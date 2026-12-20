@@ -11,6 +11,12 @@ var saverEvery: Double { Double(Settings.shared.string("saverEvery")) ?? 30 }
 /// so no zoom ever shows it blurred; with more, what the view needs.
 func saverRes(waiting: Int, wanted: CGFloat) -> CGFloat { waiting <= 8 ? 1 : max(wanted, 0.25) }
 
+/// A blurry waiting window steps out once even off screen so a quick jump finds it sharp; periodic refreshes stay
+/// visible-only.
+func mayPeek(soft: Bool, visible: Bool, waited: Double, every: Double) -> Bool {
+    (soft || visible) && waited >= (soft ? 1 : every)
+}
+
 /// Where the window goes for its picture: its right edge `out` points past the place's. nil: no room on the hidden
 /// display.
 func peekSpot(_ size: CGSize, place: CGRect, stage: CGRect, out: CGFloat = 24) -> CGPoint? {
@@ -52,11 +58,14 @@ extension CanvasView {
         let waiting = tiles.values.filter { $0.paused == .shared }
         func res(_ t: Tile) -> CGFloat { saverRes(waiting: waiting.count, wanted: t.wanted.res) }
         func soft(_ t: Tile) -> Bool { t.peekRes < res(t) * 0.95 }
+        func seen(_ t: Tile) -> Bool { cam.toView(t.layer.frame).intersects(bounds) }
         guard
             let t = waiting.filter({
-                $0.staged && !$0.closing && !isUnder($0) && now - $0.peekAt >= (soft($0) ? 1 : saverEvery)
-                    && cam.toView($0.layer.frame).intersects(bounds)
-            }).min(by: { soft($0) != soft($1) ? soft($0) : $0.peekAt < $1.peekAt }),
+                $0.staged && !$0.closing && !isUnder($0)
+                    && mayPeek(soft: soft($0), visible: seen($0), waited: now - $0.peekAt, every: saverEvery)
+            }).min(by: {
+                (soft($0) ? 0 : 1, seen($0) ? 0 : 1, $0.peekAt) < (soft($1) ? 0 : 1, seen($1) ? 0 : 1, $1.peekAt)
+            }),
             let ax = t.ax, let w = t.window, let r = place(t), let s = stageRect(t),
             let p = peekSpot(t.size, place: r, stage: s)
         else { return }

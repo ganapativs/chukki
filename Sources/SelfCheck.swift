@@ -769,6 +769,11 @@
                 && saverRes(waiting: 9, wanted: 0.125) == 0.25, "a waiting window's picture is full size while few wait"
         )
         assert(
+            mayPeek(soft: true, visible: false, waited: 1, every: 30)
+                && !mayPeek(soft: false, visible: false, waited: 60, every: 30)
+                && mayPeek(soft: false, visible: true, waited: 30, every: 30),
+            "blurry waiting windows sharpen once even off screen; periodic refreshes stay visible-only")
+        assert(
             peekSpot(spot.size, place: spot, stage: room) == CGPoint(x: 1752, y: 1117)
                 && peekSpot(CGSize(width: 400, height: 800), place: spot, stage: room) == CGPoint(x: 3080, y: 1117)
                 && peekSpot(spot.size, place: spot, stage: spot) == nil,
