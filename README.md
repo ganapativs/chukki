@@ -6,6 +6,8 @@
 
 <p align="center">All your Chrome windows, live, on one infinite canvas.</p>
 
+<p align="center"><a href="https://ganapativs.github.io/chukki">ganapativs.github.io/chukki</a></p>
+
 <p align="center">
   <a href="https://github.com/ganapativs/chukki/releases/latest"><img src="https://img.shields.io/github/v/release/ganapativs/chukki?color=D81B60" alt="Latest release"></a>
   <a href="https://github.com/ganapativs/chukki/actions/workflows/release.yml"><img src="https://github.com/ganapativs/chukki/actions/workflows/release.yml/badge.svg" alt="Build status"></a>

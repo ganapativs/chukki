@@ -1,0 +1,518 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Chukki, for people with too many Chrome windows</title>
+<meta name="description" content="A free Mac app that lays your Google Chrome windows out on one big canvas, all of them live. Tap with four fingers to go into one and work there.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="The tab you want is somewhere behind this window.">
+<meta property="og:description" content="Chukki is a free Mac app that lays your Chrome windows out on one big canvas, so you can see where you left it.">
+<meta property="og:image" content="https://ganapativs.github.io/chukki/assets/og.jpg">
+<meta property="og:url" content="https://ganapativs.github.io/chukki/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://ganapativs.github.io/chukki/">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1a151b" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="assets/chukki.svg">
+<script>if(!matchMedia('(prefers-reduced-motion: reduce), (max-height: 480px)').matches)document.documentElement.classList.add('fly')</script>
+<style>
+:root{
+  --ink:#1d1a1e; --soft:#625b64; --page:#fff; --canvas:#fdf9f8; --line:rgb(29 26 30/.12);
+  --rasp:#c2255c; --rasp-deep:#8f1c47; --mint:#bff0e6; --blush:#ffe6ed; --blush-ink:#7d1240;
+  --b1:#ffd2b3; --b2:#ffcbdd; --b3:#dcd2ff; --b4:#c4e3ff; --ba:.62;
+  --shadow:0 0 0 2px rgb(70 20 45/.07),0 10px 26px rgb(70 20 45/.17);--keyshadow:0 0 0 2px rgb(70 20 45/.06),0 50px 120px rgb(70 20 45/.3),0 16px 40px rgb(70 20 45/.14);
+  --glass:rgb(255 255 255/.62); --glass-edge:rgb(255 255 255/.85);
+  --bar:#f1ecef; --out:cubic-bezier(.23,1,.32,1);
+}
+@media (prefers-color-scheme:dark){:root{
+  --ink:#f5f0f4; --soft:#b3a9b2; --page:#1a151b; --canvas:#100c11; --line:rgb(255 255 255/.16);
+  --bar:#2c252d; --blush:#3a1023; --blush-ink:#ffc4d6;
+  --b1:#7a2d1f; --b2:#8a1d4c; --b3:#3f2f86; --b4:#173f63; --ba:.4;
+  --shadow:0 0 0 2px rgb(255 255 255/.1),0 12px 30px rgb(0 0 0/.5);--keyshadow:0 0 0 3px rgb(255 255 255/.17),0 60px 130px rgb(0 0 0/.75);
+  --glass:rgb(38 30 39/.66); --glass-edge:rgb(255 255 255/.14);
+}}
+*{box-sizing:border-box;margin:0}
+html{background:var(--canvas);color:var(--ink);-webkit-text-size-adjust:100%}
+body{font:400 17px/1.47 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",system-ui,sans-serif;letter-spacing:-.012em;-webkit-font-smoothing:antialiased;font-optical-sizing:auto}
+h1,h2{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Helvetica Neue",system-ui,sans-serif;font-weight:700;text-wrap:balance}
+h1,.big{font-size:clamp(46px,min(6.9vw,13vh),140px);line-height:.98;letter-spacing:-.04em}
+h2{font-size:clamp(32px,3.4vw,52px);line-height:1.04;letter-spacing:-.034em}
+p{color:var(--soft);text-wrap:pretty}
+img,video{display:block;max-width:100%}
+a{color:inherit}
+:focus-visible{outline:3px solid var(--rasp);outline-offset:4px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:600;font-size:19px;letter-spacing:-.022em}
+.brand img{width:34px;height:34px}
+.cta{display:flex;flex-wrap:wrap;align-items:center;gap:10px 26px}
+.btn{display:inline-flex;align-items:center;height:50px;padding:0 24px;border-radius:25px;background:var(--rasp);color:#fff;font-weight:600;text-decoration:none;white-space:nowrap;
+  box-shadow:inset 0 1px 0 rgb(255 255 255/.28),0 6px 18px rgb(194 37 92/.24);transition:transform .16s var(--out),background-color .16s}
+.btn:active{transform:scale(.97)}
+.quietlink{font-weight:500;text-underline-offset:5px;text-decoration-thickness:1px;text-decoration-color:var(--line);transition:text-decoration-color .16s;padding:12px 0}
+@media (hover:hover) and (pointer:fine){.btn:hover{background:#ad1d50}.quietlink:hover{text-decoration-color:currentColor}}
+
+.page{background:var(--page)}
+#home{display:flex;flex-direction:column;justify-content:space-between;padding:clamp(24px,3.2vw,52px) clamp(24px,4.6vw,84px) clamp(30px,5.4vw,84px)}
+#home h1{max-width:13.6em}
+#home .foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:26px 60px;margin-top:clamp(26px,4vw,60px)}
+#home .foot p{font-size:clamp(17px,1.45vw,23px);line-height:1.4;max-width:29em}
+
+#tap{background:linear-gradient(172deg,var(--rasp),var(--rasp-deep));color:#fff;display:flex;flex-direction:column;justify-content:flex-end;padding:clamp(28px,4.6vw,84px);position:relative;overflow:hidden}
+#tap p{color:#ffe3ec;font-size:clamp(17px,1.45vw,23px);line-height:1.4;max-width:26em;margin-top:clamp(18px,2vw,32px)}
+.fingers{position:absolute;right:6%;top:7%;width:min(50%,76vh);aspect-ratio:1.55}
+.fingers i{position:absolute;width:23%;aspect-ratio:1;border-radius:50%;background:var(--mint)}
+.fingers i::after{content:"";position:absolute;inset:0;border-radius:50%;border:2px solid var(--mint);opacity:0}
+.fingers i:nth-child(1){left:0;top:27%;width:24%}.fingers i:nth-child(2){left:27.5%;top:0;width:26%}.fingers i:nth-child(3){left:56%;top:8%;width:23%}.fingers i:nth-child(4){left:81%;top:47%;width:18%}
+#quiet{background:var(--blush);color:var(--blush-ink);display:flex;flex-direction:column;justify-content:center;padding:clamp(28px,4.6vw,84px) clamp(28px,11vw,200px)}
+#quiet p{color:inherit;margin-top:clamp(18px,2vw,32px);font-size:clamp(17px,1.45vw,23px);line-height:1.4;max-width:25em}
+
+.pic{overflow:hidden;background:var(--bar)}
+.pic img{width:100%;height:auto}
+.bar{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;height:40px;padding:0 16px;color:var(--soft);font-size:15px;line-height:1}
+.bar::before{content:"";width:56px;height:12px;opacity:.35;background:radial-gradient(circle at 6px 6px,currentColor 5.5px,transparent 6px) 0 0/22px 12px}
+.copy{display:flex;align-items:center;gap:4px;max-width:440px;height:44px;padding:0 4px 0 16px;border-radius:22px;background:rgb(127 110 125/.12);font:500 12.5px/1 ui-monospace,"SF Mono",Menlo,monospace;letter-spacing:0}
+.copy code{font:inherit;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--soft)}
+.copy button{font:600 13px/1 -apple-system,system-ui,sans-serif;color:var(--ink);background:var(--page);border:0;border-radius:18px;height:36px;min-width:74px;cursor:pointer;transition:transform .16s var(--out)}
+.copy button:active{transform:scale(.96)}
+#endtext>*+*{margin-top:22px}
+.or{font-size:14px!important;margin-bottom:-14px}
+#endtext small{display:block;font-size:13px;line-height:1.5;letter-spacing:0;color:var(--soft)}
+#backdrop{position:fixed;inset:-18%;z-index:-1;opacity:var(--ba);pointer-events:none;background:
+  radial-gradient(52% 60% at 6% 4%,var(--b1),transparent),radial-gradient(46% 62% at 96% 92%,var(--b3),transparent)}
+#map{display:none}
+
+/* The calm page: no JavaScript, or Reduce Motion. */
+html:not(.fly) #home{min-height:100svh}
+html:not(.fly) :is(#all,#film,#stack,#end){max-width:1180px;margin:0 auto;padding:clamp(80px,11vw,150px) 24px}
+html:not(.fly) .cap p{margin-top:14px;max-width:34em;font-size:19px}
+html:not(.fly) #pics{max-width:1180px;margin:0 auto;padding:0 24px clamp(60px,9vw,130px);columns:2;column-gap:20px}
+html:not(.fly) .pic{break-inside:avoid;margin-bottom:20px;border-radius:12px;box-shadow:var(--shadow)}
+html:not(.fly) .bar{height:30px;font-size:13px}
+html:not(.fly) #tap{min-height:100svh}html:not(.fly) #quiet{min-height:82svh}html:not(.fly) #stack .cap{margin-top:-60px}
+html:not(.fly) .reel{border-radius:14px;box-shadow:var(--shadow);margin-bottom:34px;width:100%;height:auto}
+html:not(.fly) #end{display:flex;flex-wrap:wrap;align-items:center;gap:60px 90px}
+html:not(.fly) #icon{display:none}
+html:not(.fly) #end::before{content:"";width:min(340px,70vw);aspect-ratio:1;background:url(assets/chukki.svg) center/contain}
+html:not(.fly) #endtext{flex:1 1 300px;min-width:0;max-width:460px}
+
+/* The canvas. */
+.fly body{overflow-x:hidden}
+.fly #stage{position:fixed;inset:0;overflow:clip;cursor:zoom-out;touch-action:pan-y}
+.fly #stage.grab{cursor:grabbing}
+.fly #world{position:absolute;left:0;top:0;width:0;height:0;transform-origin:0 0}
+.fly :is(#film,#stack,#end,#pics){display:contents}
+.fly :is(.tile,.cap,#icon,#endtext){position:absolute;left:0;top:0;transform-origin:0 0}
+.fly .tile{border-radius:var(--r,0);box-shadow:var(--shadow);cursor:zoom-in;transition:opacity .4s var(--out);max-width:none}
+.fly .tile.here{cursor:zoom-out}
+/* As on a Mac: the window in front has the deep shadow, the others a thin one. */
+.fly #home{box-shadow:var(--keyshadow);z-index:1}
+.fly .page{width:var(--W);height:var(--H);overflow:hidden}
+.fly .page ::selection{background:rgb(194 37 92/.25)}
+.fly .reel{width:1062px;height:666px;background:var(--canvas)}
+.fly .pic{user-select:none}.fly .pic img{-webkit-user-drag:none}
+.fly .tile:focus-visible{outline:calc(var(--r)*.7) solid var(--rasp);outline-offset:calc(var(--r)*.5)}
+.fly .moving :is(#world,.tile,.cap,#icon,#endtext){will-change:transform}
+.fly .dim .tile:not(#valley,#halfdome,#yosemite),.fly .alone .tile:not(#reel){opacity:0}
+.fly .cap{width:min(560px,calc(var(--W) - 40px));opacity:0;transition:opacity .28s var(--out);pointer-events:none}
+.fly #all{width:min(var(--capw),calc(var(--W) - 40px))}
+.fly #filmcap h2{white-space:nowrap}
+.fly .cap p{margin:10px 0 0;max-width:31em;font-size:clamp(17px,1.2vw,21px)}
+.fly .cap.on{opacity:1;transition-duration:.6s}
+.fly #icon{width:1024px;height:1024px;pointer-events:none;visibility:hidden}
+.fly #icon img{width:100%}
+.fly #endtext{width:min(460px,calc(var(--W) - 48px),max(42vw,340px));opacity:0;transition:opacity .3s var(--out);cursor:auto}
+.fly #endtext.on{opacity:1;transition:opacity .7s .12s var(--out)}
+.fly #map{display:block;position:fixed;right:18px;bottom:18px;width:clamp(100px,10.2vw,148px);aspect-ratio:1.48;border-radius:16px;cursor:pointer;background:var(--glass);border:1px solid var(--glass-edge);
+  -webkit-backdrop-filter:blur(20px) saturate(1.7);backdrop-filter:blur(20px) saturate(1.7);box-shadow:0 8px 28px rgb(70 20 45/.14);opacity:0;transform:scale(.94);transform-origin:100% 100%;pointer-events:none;transition:opacity .25s var(--out),transform .25s var(--out)}
+.fly #map.on{opacity:1;transform:none;pointer-events:auto}
+@media (prefers-reduced-transparency:reduce){.fly #map{background:var(--page);-webkit-backdrop-filter:none;backdrop-filter:none}}
+.fly #tap.on .fingers i{animation:tap .62s .5s var(--out) backwards}
+.fly #tap.on .fingers i::after{animation:ring 1s .72s var(--out)}
+.fly #tap.on i:nth-child(1){animation-delay:.53s}.fly #tap.on i:nth-child(3){animation-delay:.52s}.fly #tap.on i:nth-child(4){animation-delay:.58s}
+@keyframes tap{0%{transform:translateY(-26%) scale(1.14);opacity:.35}45%{transform:scale(.88);opacity:1}100%{transform:none}}
+@keyframes ring{0%{opacity:.9;transform:none}100%{opacity:0;transform:scale(1.75)}}
+.shot *{transition:none!important;animation:none!important}
+
+@media (max-width:700px){
+  h1,.big{font-size:clamp(46px,14.6vw,66px)}
+  #tap .big{font-size:8.6vw}#quiet{padding:28px}
+  .fly #filmcap h2{white-space:normal}
+  .fingers{width:82%;right:9%;top:13%}
+  .fly .cap p,.fly #endtext p{font-size:16px}
+  .fly #endtext>*+*{margin-top:15px}
+  html:not(.fly) #pics{columns:1}
+}
+</style>
+</head>
+<body>
+<div id="backdrop"></div>
+<div id="stage"><main id="world">
+  <div id="icon" aria-hidden="true"><picture><source srcset="assets/chukki-dark.svg" media="(prefers-color-scheme:dark)"><img src="assets/chukki.svg" alt="" width="1024" height="1024"></picture></div>
+
+  <section id="home" class="tile page">
+    <div class="brand"><img src="assets/chukki.svg" alt="" width="34" height="34">Chukki</div>
+    <div>
+      <h1>The tab you want is somewhere behind this window.</h1>
+      <div class="foot">
+        <p>Command-Tab gave you the wrong one, and five of them look the same in the Dock.</p>
+        <div class="cta"><a class="btn" href="https://github.com/ganapativs/chukki/releases/latest/download/Chukki.dmg">Download for Mac</a><a class="quietlink" href="https://github.com/ganapativs/chukki">GitHub</a></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="all" class="cap">
+    <h2>Oh, there it is.</h2>
+    <p>Chukki lays your Chrome windows out on one big canvas, all of them live. Leave them in a mess if you like. You can see where everything is.</p>
+  </section>
+
+  <div id="pics">
+    <figure class="tile pic" id="josh"><div class="bar" aria-hidden="true">joshwcomeau.com</div><img src="assets/josh-1280.webp" srcset="assets/josh-1280.webp 1280w, assets/josh.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="740" decoding="async" alt="Josh Comeau's blog, with its rainbow"></figure>
+    <figure class="tile pic" id="rijks"><div class="bar" aria-hidden="true">rijksmuseum.nl</div><img src="assets/rijks-1280.webp" srcset="assets/rijks-1280.webp 1280w, assets/rijks.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="720" decoding="async" alt="The Rijksmuseum's home page, people in front of The Night Watch"></figure>
+    <figure class="tile pic" id="earth"><div class="bar" aria-hidden="true">earth.nullschool.net</div><img src="assets/earth-1280.webp" srcset="assets/earth-1280.webp 1280w, assets/earth.webp 2250w" sizes="(max-width:700px) 90vw, 34vw" width="900" height="860" decoding="async" alt="A globe with the wind drawn on it"></figure>
+    <figure class="tile pic" id="valley"><div class="bar" aria-hidden="true">openstreetmap.org</div><img src="assets/valley-1280.webp" srcset="assets/valley-1280.webp 1280w, assets/valley.webp 2500w" sizes="(max-width:700px) 90vw, 34vw" width="1000" height="800" decoding="async" alt="OpenStreetMap, open on Yosemite Valley"></figure>
+    <figure class="tile pic" id="halfdome"><div class="bar" aria-hidden="true">en.wikipedia.org</div><img src="assets/halfdome-1280.webp" srcset="assets/halfdome-1280.webp 1280w, assets/halfdome.webp 2800w" sizes="(max-width:700px) 90vw, 34vw" width="1120" height="800" decoding="async" alt="Wikipedia's article on Half Dome"></figure>
+    <figure class="tile pic" id="yosemite"><div class="bar" aria-hidden="true">nps.gov</div><img src="assets/yosemite-1280.webp" srcset="assets/yosemite-1280.webp 1280w, assets/yosemite.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="800" decoding="async" alt="The National Park Service's page on Yosemite"></figure>
+  </div>
+
+  <section id="tap" class="tile page">
+    <div class="fingers" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    <h2 class="big">Tap with four fingers<br>to go into one.</h2>
+    <p>You get whichever window is under the pointer. Tap again and you're back out, looking at all of them.</p>
+  </section>
+
+  <section id="film">
+    <video class="tile reel" id="reel" controls muted loop playsinline preload="none" width="1062" height="666" poster="assets/tour.webp" aria-label="A recording of Chukki. Someone goes into a window, scrolls, comes back out, then moves, resizes and stacks a few of them."><source src="assets/tour.mp4" type="video/mp4"></video>
+    <div class="cap" id="filmcap">
+      <h2>These are your actual windows.</h2>
+      <p>You're still logged in and your extensions still work. This one is a recording of the app, by the way. The rest of this page is only pretending.</p>
+    </div>
+  </section>
+
+  <section id="stack"><div class="cap" id="stackcap">
+    <h2>Pile up the ones that go together.</h2>
+    <p>This one's a trip to Yosemite. Open it when you need something, and drag the rest wherever you like.</p>
+  </div></section>
+
+  <section id="quiet" class="tile page">
+    <h2 class="big">It has no idea<br>who you are.</h2>
+    <p>There's no telemetry and no account to make. If you'd rather check than trust a web page, the source is on GitHub.</p>
+  </section>
+
+  <section id="end"><div id="endtext">
+    <h2>It's free, and yours to take apart.</h2>
+    <p>Chukki means dot in Telugu and Kannada. The icon has four because that's how many fingers it takes.</p>
+    <div class="cta"><a class="btn" href="https://github.com/ganapativs/chukki/releases/latest/download/Chukki.dmg">Download for Mac</a><a class="quietlink" href="https://github.com/ganapativs/chukki">GitHub</a></div>
+    <p class="or">Or paste this into Terminal and skip the warning below:</p>
+    <div class="copy"><code id="cmd">curl -fsSL https://raw.githubusercontent.com/ganapativs/chukki/main/install.sh | sh</code><button type="button" id="copy" aria-label="Copy the install command"><span aria-live="polite">Copy</span></button></div>
+    <small>macOS stops the first launch of a downloaded copy, because Apple hasn't checked it. Click Open Anyway in System Settings, under Privacy &amp; Security.</small>
+    <small>Needs macOS 14 or later. MIT licensed, and not affiliated with Google or the sites in the pictures.</small>
+  </div></section>
+</main></div>
+<canvas id="map" aria-hidden="true"></canvas>
+<div id="track"></div>
+
+<script>
+const $=s=>document.querySelector(s), root=document.documentElement
+$('#copy').onclick=async()=>{
+  const b=$('#copy span'), t=$('#cmd')
+  try{await navigator.clipboard.writeText(t.textContent);b.textContent='Copied'}
+  catch{getSelection().selectAllChildren(t);b.textContent='Press ⌘C'}
+  setTimeout(()=>b.textContent='Copy',1800)
+}
+if(root.classList.contains('fly'))fly()
+
+function fly(){
+  const stage=$('#stage'), world=$('#world'), map=$('#map'), reel=$('#reel'), back=$('#backdrop'), icon=$('#icon'), endtext=$('#endtext')
+  const LAST=6, clamp=(v,a,b)=>Math.min(b,Math.max(a,v)), mix=(a,b,t)=>a+(b-a)*t
+  const ease=t=>t*t*(3-2*t)
+
+  /* Where each thing lies, in pixels of the overview on a 1440 x 900 (or 390 x 844) screen:
+     centre x, centre y, width. O is how far out the overview is: the home window is 1/O of the screen there. */
+  const WIDE={ref:[1440,900],O:3.4,lean:1.2,tiles:{home:[0,0],tap:[-66,-300,262],josh:[292,-290,336],rijks:[-470,-318,300],yosemite:[-462,-66,372],reel:[490,20,416],
+      earth:[-352,262,232],quiet:[420,314,250],valley:[592,-318,212],halfdome:[-598,168,212]},
+    all:158, capw:435, film:2.05, stack:{at:[-470,0],zoom:2.6,w:186,fan:[[-146,14,-8],[0,0,0],[146,14,8]],pile:[[-5,4,-5],[0,0,2],[5,-3,-1]],cap:114,left:-212,up:40},
+    icon:{fit:.35,size:()=>Math.min(W*.42,H*.74),at:[-.225,0],text:[.235,0]}, map:[1840,1000]}
+  const TALL={ref:[390,844],O:2.9,lean:1.1,tiles:{home:[0,-16],tap:[20,-290,92],josh:[-112,-340,148],rijks:[-112,-232,140],yosemite:[-131,-100,118],reel:[131,-62,118],
+      earth:[131,-334,110],quiet:[131,72,70],valley:[131,-212,104],halfdome:[-131,16,112]},
+    all:184, left:-176, capw:300, film:3.07, stack:{at:[-131,0],zoom:1.9,w:152,fan:[[-10,-74,-7],[6,-8,3],[-6,62,-3]],pile:[[-4,4,-6],[0,0,3],[4,-3,-2]],cap:140,left:-82,up:58},
+    icon:{fit:.54,size:()=>Math.min(W*.78,H*.4),at:[0,-.265],text:[0,.215]}, map:[560,860]}
+  // Every window has the shape its page was photographed in (plus the bar), so nothing is cut off.
+  const SIZE={josh:[1280,780],rijks:[1280,760],earth:[900,900],valley:[1000,840],halfdome:[1120,840],yosemite:[1280,840],reel:[1062,666]}
+  // The mess behind the home window: which edges each one sticks out of, its width, its tilt.
+  const MESS={josh:[1,-1,.6,1.4],rijks:[-1,-1,.62,-1.2],earth:[1,1,.42,-2.2],valley:[-1,1,.5,1.6],halfdome:[.06,-1,.46,-1.6],yosemite:[.1,1,.5,-1]}
+  const TILT=-7*Math.PI/180
+  let L,W,H,k,seg,stops,tiles={},cards=[],rectOf={}
+
+  function layout(){
+    W=innerWidth; H=svh()
+    L=W/H<.8?TALL:WIDE
+    k=Math.min(W/L.ref[0],H/L.ref[1]); seg=H*1.1
+    root.style.setProperty('--W',W+'px'); root.style.setProperty('--H',H+'px'); root.style.setProperty('--capw',L.capw*k+'px')
+    $('#track').style.height=`calc(${LAST*seg}px + 100lvh)`
+    // On a screen wider than the drawing the columns move apart, and the windows grow a little with them.
+    const u=k*L.O, ux=W/L.ref[0]*L.O, uw=u*Math.min(1.1,ux/u)
+    for(const [id,[x,y,w]] of Object.entries(L.tiles)){
+      const el=$('#'+id), page=el.classList.contains('page'), [bw,bh]=page?[W,H]:SIZE[id]
+      const s=w?w*uw/bw:1
+      tiles[id]={el,x:x*ux,y:y*u,s,bw,bh,r:0}
+      el.style.setProperty('--r',6*u/s+'px')
+      if(!page){el.style.width=bw+'px';el.style.height=bh+'px'}
+      place(tiles[id])
+    }
+    const S=L.stack, sx=S.at[0]*u, sy=S.at[1]*u
+    cards=Object.keys(MESS).map((id,i)=>{
+      const t=tiles[id], n=['valley','halfdome','yosemite'].indexOf(id), to=([x,y,r])=>[sx+x*u,sy+y*u,S.w*u/t.bw,r]
+      const spread=[t.x,t.y,t.s,0], [ex,ey,mw,mr]=MESS[id], ms=mw*W/t.bw
+      const mess=[tiles.home.x+ex*(W*(L.lean*.485-mw/2)),tiles.home.y+ey*(H*L.lean*.485-t.bh*ms/2),ms,mr]
+      const out=[mess[0]+ex*.03*W,mess[1]+ey*.03*W,ms,mr*.4]
+      return {t,out,w:8-i*.5,at:cards[i]?.at||[...mess],v:cards[i]?.v||[0,0,0,0],mess,spread,pile:n<0?spread:to(S.pile[n]),fan:n<0?spread:to(S.fan[n])}
+    })
+    // A page fills the screen with its round corners just outside it.
+    const fill=id=>{const t=tiles[id];return {x:t.x,y:t.y,w:t.s*(1-.62*(6*u/t.s)/Math.min(W,H))}}
+    const f=tiles.reel, fw=L.O/L.film, sw=L.O/S.zoom
+    const ic=L.icon, size=ic.size(), q=size/1024, we=k*L.O/(ic.fit*q), c=Math.cos(TILT), n=Math.sin(TILT)
+    const unrot=(x,y)=>[(c*x+n*y)*we,(-n*x+c*y)*we]
+    const icx=ic.at[0]*W, icy=ic.at[1]*H, [ox,oy]=unrot(icx+(L==TALL?200:222)*q,icy+92*q)
+    const home=tiles.home
+    stops=[{x:home.x,y:home.y,w:L.lean},{x:home.x,y:home.y,w:L.O},fill('tap'),
+      {x:f.x,y:f.y+(L==TALL?22:34)*u,w:fw},{x:sx,y:sy+S.up*u,w:sw},
+      {x:tiles.quiet.x,y:tiles.quiet.y,w:tiles.quiet.s*1.13},{x:-ox,y:-oy,w:we,r:TILT}].map(s=>[s.x,s.y,s.w,s.r||0])
+    const put=(el,x,y,s,r,anchor)=>el.style.transform=`translate(${x}px,${y}px) rotate(${r}rad) scale(${s}) translate(${anchor})`
+    put($('#all'),L==WIDE?-W/2:L.left*ux,L.all*u+(L==WIDE?(H-900*k)/2:0),L.O,0,'0,0')
+    put($('#filmcap'),f.x-f.s*531,f.y+f.s*333+24*fw,fw,0,'0,0')
+    put($('#stackcap'),sx+S.left*u,sy+S.cap*u,sw,0,'0,0')
+    let [a,b]=unrot(icx,icy); put(icon,a-ox,b-oy,q*we,-TILT,'-50%,-50%')
+    ;[a,b]=unrot(ic.text[0]*W,ic.text[1]*H); put(endtext,a-ox,b-oy,we,-TILT,'-50%,-50%')
+    const d=devicePixelRatio; map.width=map.clientWidth*d; map.height=map.clientHeight*d
+    scrollTo(0,expect=Math.round(t*seg))
+    return fill('home').w
+  }
+  // The address bar of a phone comes and goes: lay out for the small screen, once.
+  function svh(){const p=document.createElement('i');p.style.cssText='position:fixed;height:100svh';document.body.append(p);const h=p.offsetHeight;p.remove();return h||innerHeight}
+  const place=t=>t.el.style.transform=`translate(${t.x}px,${t.y}px) rotate(${t.r}deg) scale(${t.s}) translate(-50%,-50%)`
+
+  /* The camera is [x, y, w, tilt]: the world point in the middle of the screen, and world pixels per screen pixel.
+     Between two stops x and y follow w, which is a zoom around one fixed point of the screen. */
+  function path(t){
+    t=clamp(t,0,LAST); const i=Math.min(LAST-1,Math.floor(t)), a=stops[i], b=stops[i+1], e=ease(t-i)
+    let w=Math.exp(mix(Math.log(a[2]),Math.log(b[2]),e))
+    const g=Math.abs(b[2]/a[2]-1)>.25?(w-a[2])/(b[2]-a[2]):e
+    if(i>1&&i<5)w*=1+4*e*(1-e)*(.62*L.O/Math.sqrt(a[2]*b[2])-1+.35) // out and in again
+    return [mix(a[0],b[0],g),mix(a[1],b[1],g),w,mix(a[3],b[3],e)]
+  }
+
+  /* Two springs: one runs along the path (tau follows t), one holds the distance from it (off).
+     A click, a pinch or a drag only moves the target of the second one, so nothing ever jumps. */
+  let peek=null, t=0, tau=0, tauV=0, off=[0,0,0,0], offV=[0,0,0,0], free=null, freeTile=null
+  let cam=[0,0,1,0], camV=[0,0,0,0], chase=14, hold=7.5, state='', stop=-1, raf=0, last=0, expect=0
+  const spring=(x,v,to,w,dt)=>{const d=x-to,c=v+w*d,e=Math.exp(-w*dt);return [to+(d+c*dt)*e,(v-w*c*dt)*e]}
+
+  const modeAt=()=>t<.35&&(!freeTile||freeTile=='home')?'mess':Math.abs(t-4)<.1&&Math.abs(tau-4)<.45?'fan':Math.abs(tau-4)<.62?'pile':'spread'
+  function frame(now){
+    const dt=Math.min(.034,Math.max(.001,(now-last)/1000)); last=now
+    ;[tau,tauV]=spring(tau,tauV,t,chase,dt)
+    const p=path(tau); let busy=Math.abs(tau-t)+Math.abs(tauV)>.0004
+    for(let i=0;i<4;i++){
+      const to=free?free[i]-p[i]:0
+      ;[off[i],offV[i]]=spring(off[i],offV[i],to,hold,dt)
+      const next=p[i]+off[i]; camV[i]=(next-cam[i])/dt; cam[i]=next
+      busy||=Math.abs(off[i]-to)>(i<2?.1*cam[2]:.0004)
+    }
+    cam[2]=Math.max(.3,cam[2])
+    const mode=modeAt()
+    for(const c of cards){
+      const to=mode=='mess'&&c.t.el==peek?c.out:c[mode]
+      for(let i=0;i<4;i++){[c.at[i],c.v[i]]=spring(c.at[i],c.v[i],to[i],c.w,dt);busy||=Math.abs(c.at[i]-to[i])>.003*(i<2?100:1)}
+      const a=c.at; c.t.x=a[0];c.t.y=a[1];c.t.s=a[2];c.t.r=a[3]; place(c.t)
+    }
+    mark(); draw()
+    if(busy)raf=requestAnimationFrame(frame); else {
+      raf=0;stage.classList.remove('moving')
+      if(stop>0&&stop<6)reel.play().catch(()=>{}); else reel.pause()
+    }
+  }
+  function wake(){if(!raf){stage.classList.add('moving');last=performance.now();raf=requestAnimationFrame(frame)}}
+
+  function draw(){
+    const [x,y,w,r]=cam
+    world.style.transform=`translate(${W/2}px,${H/2}px) rotate(${r}rad) scale(${1/w}) translate(${-x}px,${-y}px)`
+    const z=clamp(Math.log(w)/3,0,1)
+    back.style.transform=`translate(${clamp(-x/w*.03,-60,60)}px,${clamp(-y/w*.03,-60,60)}px) scale(${1.16-.16*z})`
+    const a=clamp((w/L.O-1.04)/.3,0,1); icon.style.opacity=a; icon.style.visibility=a?'visible':'hidden'
+    drawMap()
+  }
+  const ctx=map.getContext('2d'), dark=matchMedia('(prefers-color-scheme:dark)')
+  const mapScale=()=>map.clientWidth/(L.map[0]*W/L.ref[0]*L.O)
+  function drawMap(){
+    const d=devicePixelRatio, m=mapScale(), w=map.clientWidth, h=map.clientHeight, ink=dark.matches?'255,255,255':'29,26,30'
+    ctx.setTransform(d,0,0,d,w/2*d,h/2*d); ctx.clearRect(-w/2,-h/2,w,h)
+    for(const id in tiles){
+      const o=tiles[id], tw=o.bw*o.s*m, th=o.bh*o.s*m
+      ctx.save(); ctx.translate(o.x*m,o.y*m); ctx.rotate(o.r*Math.PI/180)
+      ctx.fillStyle=id=='tap'?'#c2255c':`rgba(${ink},${id=='home'?.5:.24})`
+      ctx.beginPath(); ctx.roundRect(-tw/2,-th/2,tw,th,2); ctx.fill(); ctx.restore()
+    }
+    const vw=W*cam[2]*m, vh=H*cam[2]*m
+    ctx.strokeStyle=dark.matches?'#ff86ad':'#c2255c'; ctx.lineWidth=1.5
+    ctx.beginPath(); ctx.roundRect(clamp(cam[0]*m-vw/2,-w/2+3,w/2-9),clamp(cam[1]*m-vh/2,-h/2+3,h/2-9),Math.min(vw,w-6),Math.min(vh,h-6),4); ctx.stroke()
+  }
+  function mark(){
+    const n=Math.round(tau), s=n+(freeTile||'')+(free?'f':'')
+    if(s==state)return; state=s; stop=n
+    const on=(el,v)=>$(el).classList.toggle('on',!!v)
+    on('#all',n==1&&!freeTile); on('#tap',n==2); on('#filmcap',n==3); on('#stackcap',n==4&&!free); on('#endtext',n==6)
+    on('#map',L==WIDE&&(n==1||n==3||n==4))
+    world.classList.toggle('alone',n==3&&!free)
+    world.classList.toggle('dim',n==4&&!free)
+    for(const id in tiles)tiles[id].el.classList.toggle('here',id==current())
+  }
+  const PAGES={home:0,tap:2,reel:3,quiet:5}
+  const current=()=>freeTile||(free?null:['home',,'tap','reel',,'quiet'][Math.round(t)])
+
+  // Fly to a stop of the path. The scroll position goes along, so the next scroll starts here.
+  function go(n){
+    touched=true; n=clamp(n,0,LAST); free=freeTile=null; chase=n==1&&tau<1?6.2:7; hold=7
+    if(Math.abs(n-tau)>1.02){const p=path(n);off=cam.map((v,i)=>v-p[i]);offV=[...camV];tau=n;tauV=0}
+    t=gesture=raw0=n; locked=true; clearTimeout(idle); scrollTo(0,expect=Math.round(n*seg)); wake()
+  }
+  function focus(id){
+    touched=true
+    if(id in PAGES)return go(PAGES[id])
+    const o=tiles[id], c=cards.find(c=>c.t==o)
+    const [x,y,s]=c&&Math.round(t)!=4?c.spread:c?c.fan:[o.x,o.y,o.s]
+    const im=o.el.querySelector('img'); if(im)im.sizes=Math.ceil(Math.min(W*.88,H*.84*o.bw/o.bh))+'px' // the sharp one, for this window only
+    free=[x,y,s*Math.max(o.bw/(W*.88),o.bh/(H*.84)),0]; freeTile=id; hold=7; wake()
+  }
+  const out=()=>go(free&&Math.round(t)?Math.round(t):1)
+
+  /* Scroll. One gesture moves one stop at most, and the camera always ends at a stop. */
+  let gesture=0, dir=1, raw0=0, idle=0, touching=false, lastWheel=0, wheelAvg=0, wheelStart=0, lastInput=-1e4, touched=false, locked=false
+  addEventListener('scroll',()=>{
+    if(Math.abs(scrollY-expect)<2)return
+    if(locked&&performance.now()-lastInput<900){clearTimeout(idle);idle=setTimeout(()=>scrollTo(0,expect=Math.round(t*seg)),140);return}
+    locked=false
+    expect=-9; touched=true
+    const raw=scrollY/seg; if(raw!=raw0)dir=Math.sign(raw-raw0); raw0=raw
+    t=performance.now()-lastInput<1200?clamp(raw,gesture-1,gesture+1):raw
+    t=clamp(t,0,LAST); free=freeTile=null; chase=13; hold=7; wake()
+    clearTimeout(idle); idle=setTimeout(settle,110)
+  },{passive:true})
+  function settle(){
+    if(touching||expect>=0)return
+    const i=Math.floor(t), f=t-i
+    go(dir>0?(f>.05?i+1:i):(f<.95?i:i+1))
+  }
+  addEventListener('wheel',e=>{
+    if(e.ctrlKey){e.preventDefault();pinch(Math.exp(clamp(e.deltaY,-40,40)*.011),e.clientX,e.clientY);return}
+    const now=performance.now(), d=Math.abs(e.deltaY)
+    if(now-lastWheel>130||(d>24&&d>wheelAvg*1.9&&now-wheelStart>420)){
+      if(Math.abs(scrollY-t*seg)>2)scrollTo(0,expect=Math.round(t*seg)); locked=false; raw0=t; gesture=Math.round(t); wheelStart=now; wheelAvg=d }
+    wheelAvg=wheelAvg*.7+d*.3; lastWheel=lastInput=now
+  },{passive:false})
+  addEventListener('touchstart',e=>{
+    touching=true; lastInput=performance.now()
+    if(e.touches.length==1){locked=false;gesture=Math.round(t);raw0=scrollY/seg}
+    if(e.touches.length==4)Math.round(t)==1?focus('home'):go(1) // the real thing
+    if(e.touches.length==2)finger=span(e)
+  },{passive:true})
+  addEventListener('touchmove',e=>{
+    lastInput=performance.now()
+    if(e.touches.length==2&&finger){e.preventDefault();const s=span(e);pinch(finger[0]/s[0],s[1],s[2]);finger=s}
+  },{passive:false})
+  for(const n of ['touchend','touchcancel'])addEventListener(n,e=>{if(!e.touches.length){touching=false;finger=null;lastInput=performance.now();clearTimeout(idle);idle=setTimeout(settle,110)}},{passive:true})
+  let finger=null
+  const span=({touches:[a,b]})=>[Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY),(a.clientX+b.clientX)/2,(a.clientY+b.clientY)/2]
+
+  // Pinch: zoom around the fingers. When they let go, the camera goes in or out if that is what they meant.
+  let pinchFrom=null, pinchEnd=0
+  function pinch(m,px,py){
+    touched=true; pinchFrom??=cam[2]
+    const f=free||[...cam], w=clamp(f[2]*m,.5,stops[LAST][2]*1.2), dx=px-W/2, dy=py-H/2
+    free=[f[0]+dx*(f[2]-w),f[1]+dy*(f[2]-w),w,f[3]]; freeTile=null; hold=34; wake()
+    clearTimeout(pinchEnd); pinchEnd=setTimeout(()=>{
+      const from=pinchFrom; pinchFrom=null
+      if(from<L.O*.7&&w>from*1.25)return go(1)
+      const id=w<from&&Object.keys(tiles).find(id=>{const o=tiles[id];return Math.abs(free[0]-o.x)<o.bw*o.s/2&&Math.abs(free[1]-o.y)<o.bh*o.s/2&&o.bw*o.s/w>W*.62})
+      if(id)focus(id)
+    },160)
+  }
+  let gs=1
+  addEventListener('gesturestart',e=>{e.preventDefault();gs=1})
+  addEventListener('gesturechange',e=>{e.preventDefault();if(!finger){pinch(gs/e.scale,e.clientX,e.clientY);gs=e.scale}})
+
+  // The pointer on a window behind the home window: it slides out a little. A click goes into it.
+  for(const n of ['pointerover','pointerout'])stage.addEventListener(n,e=>{
+    if(e.pointerType!='mouse')return
+    const p=n=='pointerover'?e.target.closest('.pic'):null; if(p!=peek){peek=p;if(stop==0)wake()}
+  })
+
+  // Drag the canvas with a mouse. It keeps the speed of the hand.
+  let drag=null, dragged=false
+  stage.addEventListener('pointerdown',e=>{
+    dragged=false
+    if(e.pointerType!='mouse'||e.button||e.target.closest('a,button,code')||stop==0||stop==6)return
+    drag={x:e.clientX,y:e.clientY,vx:0,vy:0,t:e.timeStamp}
+  })
+  addEventListener('pointermove',e=>{
+    if(!drag)return
+    const dx=e.clientX-drag.x, dy=e.clientY-drag.y
+    if(!dragged){if(Math.hypot(dx,dy)<6)return;dragged=true;touched=true;stage.classList.add('grab');getSelection().removeAllRanges()}
+    const f=free||[...cam], dt=Math.max(1,e.timeStamp-drag.t)
+    free=[f[0]-dx*f[2],f[1]-dy*f[2],f[2],f[3]]; freeTile=null; hold=60
+    drag={x:e.clientX,y:e.clientY,vx:mix(drag.vx,dx/dt,.4),vy:mix(drag.vy,dy/dt,.4),t:e.timeStamp}; wake()
+  })
+  addEventListener('pointerup',e=>{
+    if(drag&&dragged&&free&&e.timeStamp-drag.t<60){hold=6;free=[free[0]-drag.vx*260*free[2],free[1]-drag.vy*260*free[2],free[2],free[3]];wake()}
+    drag=null; stage.classList.remove('grab')
+  })
+
+  stage.addEventListener('click',e=>{
+    if(dragged||!getSelection().isCollapsed)return
+    const tile=e.target.closest('.tile'), id=tile?.id
+    if(e.target.closest('a,button')&&(!tile||id==current()))return
+    if(e.target.closest('#endtext'))return
+    e.preventDefault()
+    tile&&id!=current()?focus(id):out()
+  })
+  map.addEventListener('click',e=>{
+    const m=mapScale(), x=(e.offsetX-map.clientWidth/2)/m, y=(e.offsetY-map.clientHeight/2)/m
+    focus(Object.keys(tiles).sort((a,b)=>Math.hypot(tiles[a].x-x,tiles[a].y-y)-Math.hypot(tiles[b].x-x,tiles[b].y-y))[0])
+  })
+  addEventListener('keydown',e=>{
+    if(e.metaKey||e.ctrlKey||e.altKey)return
+    const n=Math.round(t), tile=e.target.closest?.('.pic')
+    if((e.key=='Enter'||e.key==' ')&&tile){e.preventDefault();return freeTile==tile.id?out():focus(tile.id)}
+    if(e.key==' '&&e.target.closest?.('a,button'))return
+    const to={ArrowDown:n+1,ArrowRight:n+1,PageDown:n+1,' ':n+(e.shiftKey?-1:1),ArrowUp:n-1,ArrowLeft:n-1,PageUp:n-1,Home:0,End:LAST}[e.key]
+    if(e.key=='Escape'){e.preventDefault();out()} else if(to!=null){e.preventDefault();go(to)}
+  })
+  // The camera follows the keyboard focus.
+  for(const p of document.querySelectorAll('.pic')){p.tabIndex=0;p.setAttribute('role','button')}
+  stage.addEventListener('focusin',e=>{
+    if(!e.target.matches(':focus-visible'))return
+    const tile=e.target.closest('.tile')
+    if(e.target.closest('#endtext'))go(LAST); else if(tile&&tile.id!=current())tile.classList.contains('pic')?go(1):focus(tile.id)
+  })
+
+  let rw=0
+  addEventListener('resize',()=>{if(innerWidth==rw&&matchMedia('(pointer:coarse)').matches)return;rw=innerWidth;innerHeight<481?location.reload():relayout()})
+  function relayout(){layout();if(!free){off=[0,0,0,0];offV=[0,0,0,0]}wake()}
+  dark.addEventListener('change',()=>draw())
+
+  reel.controls=false; history.scrollRestoration='manual'; rw=innerWidth
+  const at=new URLSearchParams(location.search).get('t')
+  if(at!=null){root.classList.add('shot');t=tau=gesture=clamp(+at||0,0,1)*LAST;touched=true}
+  const full=layout(); cam=path(tau)
+  if(at!=null)for(const c of cards)c.at=[...c[modeAt()]]
+  else {
+    // A page that gives itself away: it fills the screen, then leans back and shows what is behind it.
+    free=cam=[...cam]; free[2]=full; freeTile='home'; off[2]=full-stops[0][2]
+    setTimeout(()=>{if(!touched){free=freeTile=null;hold=4.2;wake()}},700)
+  }
+  wake(); for(const i of document.images)i.decode().catch(()=>{})
+  window.__cam=()=>({cam:[...cam],t,tau,free:freeTile||!!free})
+}
+</script>
+</body>
+</html>
