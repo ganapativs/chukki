@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.3
+
+- Swiping between desktops stays smooth: Chukki now waits briefly before covering or slowing hidden windows, and stops its display clock right away when out of sight
+- Waiting windows that paused at a low resolution sharpen once at rest even off screen, so jumping to an unvisited window finds it crisp
+- Closed windows release their hidden covers right away and clean up tracked floating windows
+
 ## 1.1.2
 
 - The highlight on the small arrow beside the lock is a clean shape again, and no longer runs into the lock
