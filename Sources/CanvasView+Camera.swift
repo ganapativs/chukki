@@ -150,8 +150,13 @@ extension CanvasView {
         bandAt = p
         guard !calm else { return c.zoom(about: p, by: f) }  // Reduce Motion: a hard stop, nothing springs back
         let raw = (rawL ?? unband(log(c.scale))) + log(f)
-        // the limit, once on the way past it
-        if band(raw) != raw, rawL == nil || band(rawL!) == rawL! { haptic(.limit) }
+        // the limit, once a gesture and only when your hand clearly goes past it: at 100% the small unrest of two
+        // fingers crosses the limit again and again
+        if rawL == nil { limitFelt = false }
+        if !limitFelt, raw > log(Camera.maxScale) + 0.03 || raw < log(Camera.minScale) - 0.03 {
+            limitFelt = true
+            haptic(.limit)
+        }
         rawL = raw
         c.zoom(about: p, to: exp(band(raw)))
     }

@@ -99,7 +99,7 @@ extension CanvasView {
             let b = Press(
                 frame: NSRect(
                     // the lock and the last two sit apart, after the divider; the lock's arrow
-                    // (14) before the last two
+                    // (16) before the last two
                     x: 10 + CGFloat(i) * 34 + (i >= 4 ? 10 : 0) + (i >= 5 ? 12 : 0), y: 4, width: 28, height: 28))
             b.image = NSImage(systemSymbolName: item.0, accessibilityDescription: item.1)
             b.imagePosition = .imageOnly
@@ -116,7 +116,7 @@ extension CanvasView {
             return b
         }
         toolButtons[2].right = { [weak self] _ in self?.layoutMenu() }
-        addLockChevron(bar, at: toolButtons[4].frame.maxX - 2)
+        addLockChevron(bar, at: toolButtons[4].frame.maxX + 1)
         let divider = NSBox(frame: NSRect(x: 148, y: 10, width: 1, height: 16))
         divider.boxType = .separator
         bar.addSubview(divider)

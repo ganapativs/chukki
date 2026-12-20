@@ -205,7 +205,12 @@ extension CanvasView {
         }
         if lock.contains(.view) {
             canvasScroll = false
-            if starts || (e.phase.isEmpty && e.momentumPhase.isEmpty) { lockedTry(.view) }
+            if starts { lockPull = 0 }
+            // Two fingers that only rest (mayBegin) or drift are no try: 24 points, once a gesture. A wheel's notch is
+            let d = e.momentumPhase.isEmpty ? hypot(e.scrollingDeltaX, e.scrollingDeltaY) : 0
+            let was = lockPull
+            lockPull += d
+            if e.phase.isEmpty ? d > 0 : was < 24 && lockPull >= 24 { lockedTry(.view) }
             return
         }  // Lock.swift: no pan, no zoom
         if starts {
@@ -237,7 +242,10 @@ extension CanvasView {
     override func magnify(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
         if lock.contains(.view) {
-            if e.phase == .began { lockedTry(.view) }
+            if e.phase == .began { lockPinch = 0 }
+            let was = lockPinch
+            lockPinch += abs(e.magnification)
+            if was < 0.05, lockPinch >= 0.05 { lockedTry(.view) }
             return
         }
         if e.phase == .began {

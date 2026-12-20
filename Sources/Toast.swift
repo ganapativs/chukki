@@ -177,16 +177,23 @@ enum Feel: Int {
     static func one(_ a: Feel?, _ b: Feel) -> Feel { a.map { $0.rawValue > b.rawValue ? $0 : b } ?? b }
 }
 private var feel: Feel?
+#if HOOKS
+    var felt: [Feel] = []  // tests: what was asked for
+#endif
 /// One action, one feel: a button that opens a row that moves the view asks three times in one pass of the run
 /// loop, and the heaviest plays. Never per frame, never from a timer, never for what you did not cause.
 func haptic(_ f: Feel) {
     guard f.plays(Settings.shared.string("haptics")) else { return }
+    #if HOOKS
+        felt.append(f)
+    #endif
     let first = feel == nil
     feel = Feel.one(feel, f)
     guard first else { return }
     DispatchQueue.main.async {
         let me = NSHapticFeedbackManager.defaultPerformer
         let beats = feel?.beats ?? []
+        if let feel { log("feel: \(feel)") }  // a haptic you did not expect: the row says which one it was
         feel = nil
         for (i, b) in beats.enumerated() {
             if i == 0 {
@@ -231,7 +238,7 @@ final class Press: NSButton {
     var ground: NSColor? {
         didSet {
             wantsLayer = true
-            layer!.cornerRadius = bounds.height / 2
+            layer!.cornerRadius = min(bounds.width, bounds.height) / 2
             layer!.removeAnimation(forKey: "hover")
             layer!.backgroundColor = ground?.cgColor
         }
@@ -284,7 +291,7 @@ final class Press: NSButton {
         f.toValue = to
         f.duration = d
         f.timingFunction = easeOut
-        l.cornerRadius = bounds.height / 2
+        l.cornerRadius = min(bounds.width, bounds.height) / 2  // more than half the width draws a pointed oval
         l.backgroundColor = to
         l.add(f, forKey: "hover")
     }

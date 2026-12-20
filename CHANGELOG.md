@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.2
+
+- The highlight on the small arrow beside the lock is a clean shape again, and no longer runs into the lock
+- No more haptic taps you didn't ask for. Resting two fingers on the trackpad with the view locked could set one off, and so could a tiny pinch at 100% zoom.
+
 ## 1.1.1
 
 - After an update, Chukki tells you which version you have now

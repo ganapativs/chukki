@@ -189,6 +189,27 @@ func renderKeys() {
     v.steering = nil
     v.scrollWheel(with: wheel(0, 3, phase: 0))
     ok("a mouse wheel moves it too", v.steering != nil && v.steering!.to.offset.y != v.cam.offset.y)
+    // What you feel is what you did: fingers that rest or drift on the trackpad do nothing.
+    rest()
+    v.setLock([.view])
+    felt = []
+    v.scrollWheel(with: wheel(0, 0, phase: 128))
+    v.scrollWheel(with: wheel(0, 0, phase: 1))
+    v.scrollWheel(with: wheel(1, 2, phase: 2))
+    ok("locked view: two resting fingers are not felt", felt.isEmpty)
+    for _ in 0..<4 { v.scrollWheel(with: wheel(0, 40, phase: 2)) }
+    ok("a real scroll is, once", felt == [.limit])
+    v.setLock([])
+    v.cam.scale = Camera.maxScale
+    rest()
+    v.steering = nil
+    v.cam.scale = Camera.maxScale
+    felt = []
+    v.scrollWheel(with: wheel(0, 0, phase: 1, .maskCommand))
+    for n in 0..<8 { v.scrollWheel(with: wheel(0, n % 2 == 0 ? 2 : -2, phase: 2, .maskCommand)) }
+    ok("at 100% a small unrest of the fingers is not felt", felt.isEmpty)
+    for _ in 0..<4 { v.scrollWheel(with: wheel(0, 40, phase: 2, .maskCommand)) }
+    ok("a zoom past 100% is, once", felt == [.limit])
     for (dy, word) in [(Int32(40), "in"), (-40, "out")] {
         rest()
         let z = roll(0, dy, .maskCommand)
@@ -290,6 +311,16 @@ func renderKeys() {
                 "\(th.name): the open lock is as its neighbours",
                 b.ground == nil && b.contentTintColor == th.ink(Tokens.inkPrimary))
         }
+        // The arrow beside it is narrow: its hover is a capsule of its own, clear of the buttons on both sides.
+        let arrow = b.superview?.subviews.compactMap { $0 as? Press }.first { !v.toolButtons.contains($0) }
+        arrow?.wantsLayer = true
+        arrow?.fill(0.10, 0)
+        ok(
+            "the lock arrow's hover is a clean capsule between its neighbours",
+            arrow.map {
+                $0.layer?.cornerRadius == $0.bounds.width / 2 && $0.frame.minX >= b.frame.maxX
+                    && $0.frame.maxX <= v.toolButtons[5].frame.minX
+            } ?? false)
         UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
         v.paintInk(Settings.shared.theme)
     } else {

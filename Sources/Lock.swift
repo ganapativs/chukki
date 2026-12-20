@@ -101,7 +101,7 @@ extension CanvasView {
     @objc func lockPart(_ i: NSMenuItem) { setLock(lock.symmetricDifference(Lock(rawValue: i.tag))) }
     /// The arrow beside the lock, after it on the toolbar.
     func addLockChevron(_ bar: NSView, at x: CGFloat) {
-        let c = Press(frame: NSRect(x: x, y: 4, width: 14, height: 28))
+        let c = Press(frame: NSRect(x: x, y: 4, width: 16, height: 28))
         c.image = NSImage(systemSymbolName: "chevron.up", accessibilityDescription: Copy.LockText.menu)
         c.imagePosition = .imageOnly
         c.isBordered = false

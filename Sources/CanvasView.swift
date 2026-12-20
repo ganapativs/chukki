@@ -279,6 +279,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         // canvasScroll: the scroll gesture now going began on the canvas. scrollWaits: it began while the
         // view flew to your window
         scrollWaits = false
+    // The zoom limit was felt in this gesture. lockPull, lockPinch: how far this scroll and this pinch went while
+    // the view is locked.
+    var limitFelt = false, lockPull: CGFloat = 0, lockPinch: CGFloat = 0
     // your pointer while it is in a tile: shown and hidden here, its picture (arrow) moved by Hand.swift
     let cursor = CALayer()
     var arrow: CALayer { hand?.layer ?? cursor }
