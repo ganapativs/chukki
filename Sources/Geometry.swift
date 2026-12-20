@@ -199,6 +199,49 @@ enum Motion {
     case steered(Steering)
     case flying(Fly)
 }
+
+/// Mutually exclusive pointer-press state on the canvas (replaces 7 overlapping booleans/optionals).
+/// Impossible combinations (e.g. pressing a bar while dragging a tile or pressing an opener) cannot be represented.
+enum PressMode<W> {
+    case idle
+    case bar
+    case map
+    case opener(W)
+    case mark(W)
+    case tile(W, header: Bool)
+    case aborted
+
+    var isBar: Bool {
+        if case .bar = self { return true }
+        return false
+    }
+    var isMapOrBar: Bool {
+        switch self {
+        case .bar, .map: return true
+        default: return false
+        }
+    }
+    var isAborted: Bool {
+        if case .aborted = self { return true }
+        return false
+    }
+    var opener: W? {
+        if case .opener(let w) = self { return w }
+        return nil
+    }
+    var mark: W? {
+        if case .mark(let w) = self { return w }
+        return nil
+    }
+    var tile: W? {
+        if case .tile(let w, _) = self { return w }
+        return nil
+    }
+    var onHeader: Bool {
+        if case .tile(_, let h) = self { return h }
+        return false
+    }
+}
 /// A camera move you did not make by hand (fit all, fly to a tile, a coast, a zoom that springs back).
 /// Tokens.Flight is its recipe. Three parts each on a damped spring (damping z) x(t) = x1 + (d0 cos(s t) + (v0 + f
 /// d0) / s sin(s t)) e^(-f t), d0 = x0 - x1, f = z w, s = w sqrt(1 - z^2): from rest it passes the goal by 0.007%

@@ -268,8 +268,8 @@ extension CanvasView {
         // frames of the zoom the click starts
         idle = -36
         retryAccess()
+        pressMode = .idle
         dragged = false
-        pressOver = false
         downAt = e.locationInWindow
         lastDrag = downAt
         lastPull = downAt
@@ -325,11 +325,12 @@ extension CanvasView {
             dragTile = nil
             return
         }
-        dragTile = underPointer(convert(downAt, from: nil)).1
-        onHeader = false  // under(): not a tile under Settings or a bar
-        if dragTile == nil, let t = headerTile(at: convert(downAt, from: nil)) {
-            dragTile = t
-            onHeader = true
+        if let t = underPointer(convert(downAt, from: nil)).1 {
+            pressMode = .tile(t, header: false)
+        } else if let t = headerTile(at: convert(downAt, from: nil)) {
+            pressMode = .tile(t, header: true)
+        } else {
+            pressMode = .idle
         }  // the name strip: drag it to move the tile, click it to go there, click its mark to close
         if let t = dragTile, isUnder(t) { dragTile = pile(t)?.first }  // the edge of a hidden card means its pile
         if let t = dragTile, onHeader, t.closer.opacity == 1, onCloseMark(t, convert(downAt, from: nil)) {

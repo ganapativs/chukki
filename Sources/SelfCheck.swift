@@ -1555,5 +1555,43 @@
         pipKeep([])
         assert(pipFirst(900_001), "pipKeep prunes closed floating window ids")
         pipKeep([])
+        // Explicit QuitPhase state machine: every non-terminal state has an exit, zero deadlocks.
+        let q1 = quitStep(.active, .askQuit(macEnds: false, pageUp: false, fullScreen: false))
+        assert(
+            q1.phase == .vanished(openedAgain: false) && q1.reply == .cancel && q1.actions == [.vanish],
+            "normal quit vanishes")
+        let q2 = quitStep(q1.phase, .takeHomeDone)
+        assert(
+            q2.phase == .vanished(openedAgain: false) && q2.actions == [.startWindDown], "takeHome leads to windDown")
+        let q3 = quitStep(q2.phase, .windDownDone)
+        assert(q3.phase == .terminating && q3.actions == [.finishTerminate], "windDown terminates")
+        assert(
+            quitStep(.terminating, .askQuit(macEnds: false, pageUp: true, fullScreen: true)).reply == .now,
+            "terminating always answers now")
+        let qr = quitStep(.vanished(openedAgain: false), .reopen(windingDown: true, restarting: false))
+        assert(qr.phase == .active && qr.actions == [.revive], "reopen during windDown revives immediately")
+        let qfs = quitStep(.active, .askQuit(macEnds: false, pageUp: false, fullScreen: true))
+        let qfsR = quitStep(qfs.phase, .reopen(windingDown: false, restarting: false))
+        let qfsE = quitStep(qfsR.phase, .fullScreenExited)
+        let qfsH = quitStep(qfsE.phase, .takeHomeDone)
+        assert(
+            qfsH.phase == .active && qfsH.actions == [.revive], "reopen during full-screen exit revives after takeHome")
+        let qPage = quitStep(.active, .askQuit(macEnds: true, pageUp: true, fullScreen: false))
+        assert(
+            qPage.phase == .waitingPage(macWaits: true) && qPage.reply == .later && qPage.actions == [.waitPages],
+            "page full screen waits")
+        let qAbort = quitStep(qPage.phase, .pageOutFinished(ok: false, fullScreen: false))
+        assert(
+            qAbort.phase == .active && qAbort.actions == [.replyTerminate(false), .abortPageStays],
+            "refused page exit returns to active")
+        // PressMode mutual exclusion
+        var pm: PressMode<Int> = .bar
+        assert(
+            pm.isBar && pm.isMapOrBar && pm.tile == nil && pm.opener == nil && pm.mark == nil,
+            "bar excludes tile/opener/mark")
+        pm = .tile(7, header: true)
+        assert(
+            pm.tile == 7 && pm.onHeader && !pm.isBar && !pm.isMapOrBar && pm.opener == nil,
+            "tile excludes bar/map/opener")
     }
 #endif

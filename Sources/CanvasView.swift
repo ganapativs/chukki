@@ -26,8 +26,23 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // the view you went into a window from: all windows goes back to it (glide, allWindows). nil: the view is
     // no window's now
     var lookout: Camera?
-    var dragged = false, dragTile: Tile?, downAt = CGPoint.zero, lastDrag = CGPoint.zero, lastPull = CGPoint.zero,
-        onHeader = false
+    /// Mutually exclusive pointer-press state (replaces overlapping onBar/onMap/pressOver/openerDown/markDown/dragTile/onHeader).
+    var pressMode: PressMode<Tile> = .idle
+    var dragged = false, downAt = CGPoint.zero, lastDrag = CGPoint.zero, lastPull = CGPoint.zero
+    var dragTile: Tile? {
+        get { pressMode.tile }
+        set {
+            if let t = newValue {
+                pressMode = .tile(t, header: onHeader)
+            } else if case .tile = pressMode {
+                pressMode = .idle
+            }
+        }
+    }
+    var onHeader: Bool {
+        get { pressMode.onHeader }
+        set { if case .tile(let t, _) = pressMode { pressMode = .tile(t, header: newValue) } }
+    }
     var ticks = 0, worstTick = 0.0, worstNow = 0.0, lastTick = 0.0, cursorSeen = Int32(0), cursorLost = false,
         cursorReading = false
     // per second: ms from the stage frame (its displayTime) to the screen frame that shows it
@@ -234,8 +249,26 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         var mapOff: CGFloat = 0  // tests only, the most a part was behind the glass
     #endif
     weak var mapTile: Tile?  // the window whose block the pointer is on
-    // onBar: the press began on the toolbar, toast or coach line (no map steer)
-    var mapK: CGFloat = 1, mapO = CGPoint.zero, onMap = false, pressOver = false, onBar = false
+    // onBar / onMap / pressOver: views into the mutually-exclusive pressMode state machine
+    var mapK: CGFloat = 1, mapO = CGPoint.zero
+    var onBar: Bool {
+        get { pressMode.isBar }
+        set { if newValue { pressMode = .bar } else if pressMode.isBar { pressMode = .idle } }
+    }
+    var onMap: Bool {
+        get { pressMode.isMapOrBar }
+        set {
+            if newValue {
+                if !pressMode.isBar { pressMode = .map }
+            } else if pressMode.isMapOrBar {
+                pressMode = .idle
+            }
+        }
+    }
+    var pressOver: Bool {
+        get { pressMode.isAborted }
+        set { if newValue { pressMode = .aborted } else if pressMode.isAborted { pressMode = .idle } }
+    }
     var realClicks = 0
     var barsNear = false, barsUp = false, headUp = false, barsAt = 0.0, dwellAt = 0.0, pageDown: CGPoint?,
         // FocusMode.swift. focusBar: also while it goes back into the edge
@@ -310,8 +343,18 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var outs: [(quick: Bool, done: (Bool) -> Void)] = [], outAt = 0.0, changedAt = 0.0
     // one more at each new stage and display change (restreamStage), so an older SCDisplay is never put back
     var stageGen = 0
-    var movedOut: [CGWindowID: AXUIElement] = [:], comingBack: [CGWindowID: AXUIElement] = [:], outHover: Tile?,
-        markDown: Tile?  // MoveOut.swift: windows that are yours on the desktop, never tiles; those on their way back
+    var movedOut: [CGWindowID: AXUIElement] = [:], comingBack: [CGWindowID: AXUIElement] = [:], outHover: Tile?
+    // MoveOut.swift: windows that are yours on the desktop, never tiles; those on their way back
+    var markDown: Tile? {
+        get { pressMode.mark }
+        set {
+            if let t = newValue {
+                pressMode = .mark(t)
+            } else if case .mark = pressMode {
+                pressMode = .idle
+            }
+        }
+    }
     var peeking: CGWindowID?  // Saver.swift: this window stands out of its place for a picture
     // Pip.swift: the small window drawn on the canvas (not in tiles), where it waits, a click is on its way
     // into it
@@ -761,7 +804,17 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // a window a stack shows at another scale than its own: your scale, and the one it was shown at (ownZoom)
     var fitted: [CGWindowID: (own: CGFloat, fit: CGFloat)] = [:]
     let shade = CALayer(), haze = CALayer(), tint = CALayer()  // behind an open stack (Stacks.swift, showShade)
-    var openerOn: Tile?, openerDown: Tile?  // the stack whose handle is under the pointer; the one you press
+    var openerOn: Tile?
+    var openerDown: Tile? {  // the stack whose handle is under the pointer; the one you press
+        get { pressMode.opener }
+        set {
+            if let t = newValue {
+                pressMode = .opener(t)
+            } else if case .opener = pressMode {
+                pressMode = .idle
+            }
+        }
+    }
     // halo: around the window under your pointer (TileChrome.swift, pointed)
     let pickRing = CALayer(), halo = CALayer()
     weak var haloed: Tile?
