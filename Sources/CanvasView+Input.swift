@@ -60,6 +60,7 @@ extension CanvasView {
             return
         }  // control-option-Return: the window you point at, else the one with the keyboard, fills the screen, and back
         if id == 58 { return toggleLock() }  // control-option-L: Lock.swift
+        if id == 59 { return toggleZenMode() }  // control-option-Z: ZenMode.swift
         if id >= 60, id - 60 < AppDelegate.menuKeys.count {  // as its menu item: grey there, it does nothing here
             let act = AppDelegate.menuKeys[id - 60].act
             guard
@@ -206,16 +207,18 @@ extension CanvasView {
             if e.phase == .ended || e.phase == .cancelled { held = false }
             return
         }
-        if lock.contains(.view) {
+        let zoomScroll = e.modifierFlags.contains(.command)
+        let lockedPart: Lock = zoomScroll ? .zoom : .pan
+        if lock.contains(lockedPart) {
             canvasScroll = false
             if starts { lockPull = 0 }
             // Two fingers that only rest (mayBegin) or drift are no try: 24 points, once a gesture. A wheel's notch is
             let d = e.momentumPhase.isEmpty ? hypot(e.scrollingDeltaX, e.scrollingDeltaY) : 0
             let was = lockPull
             lockPull += d
-            if e.phase.isEmpty ? d > 0 : was < 24 && lockPull >= 24 { lockedTry(.view) }
+            if e.phase.isEmpty ? d > 0 : was < 24 && lockPull >= 24 { lockedTry(lockedPart) }
             return
-        }  // Lock.swift: no pan, no zoom
+        }  // Lock.swift: independent pan and zoom locks
         if starts {
             held = true
             rawL = nil
@@ -244,11 +247,11 @@ extension CanvasView {
     }
     override func magnify(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
-        if lock.contains(.view) {
+        if lock.contains(.zoom) {
             if e.phase == .began { lockPinch = 0 }
             let was = lockPinch
             lockPinch += abs(e.magnification)
-            if was < 0.05, lockPinch >= 0.05 { lockedTry(.view) }
+            if was < 0.05, lockPinch >= 0.05 { lockedTry(.zoom) }
             return
         }
         if e.phase == .began {
@@ -363,7 +366,8 @@ extension CanvasView {
         if !t.focusMark.isHidden, x > W - 71 { return "focus" }
         if !t.nearMark.isHidden, x > W - Chrome.actions { return "near" }
         for (part, l) in [
-            ("key", t.keyCap), ("mono", t.mono), ("saver", t.saver), ("sound", t.sound), ("pill", t.pill),
+            ("key", t.keyCap), ("mono", t.mono), ("pin", t.pinMark), ("saver", t.saver), ("sound", t.sound),
+            ("pill", t.pill),
         ] where !l.isHidden && x >= l.frame.minX - 2 && x <= l.frame.maxX + 2 { return part }
         return "title"
     }
@@ -387,7 +391,7 @@ extension CanvasView {
         // locked it says so (lockedDrag)
         let adds = !e.modifierFlags.isDisjoint(with: [.shift, .command])
         if !dragged, dragTile == nil, !onMap, resizing == nil,
-            adds || !lock.contains(.view) && !e.modifierFlags.contains(.option)
+            adds || !lock.contains(.pan) && !e.modifierFlags.contains(.option)
         {
             dragged = true
             boxBegin(convert(downAt, from: nil), adds: adds, flips: e.modifierFlags.contains(.command))
@@ -542,6 +546,7 @@ extension CanvasView {
             case "size": popSizeMenu(t)
             case "focus": focusWindow(t)
             case "near": jump(to: t)  // as a click on the name, but a second one does not rename
+            case "pin": togglePinLive(t)
             default:
                 if onBadge(t, p) {
                     fanOut(t)

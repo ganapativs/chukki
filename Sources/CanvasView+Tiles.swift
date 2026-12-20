@@ -34,6 +34,7 @@ extension CanvasView {
         // At rest: the left group again when the sound mark or the letter came or went (setMedia).
         if !moving,
             t.sound.isHidden != (t.sound.position.x < 0) || t.saver.isHidden != (t.saver.position.x < 0)
+                || t.pinMark.isHidden != (t.pinMark.position.x < 0)
                 || t.mono.isHidden != ((t.monoText.string as? String ?? "").isEmpty && t.appIcon == nil)
         {
             layoutStrip(t)
@@ -532,8 +533,118 @@ extension CanvasView {
 
     /// The place with the fewest windows. ponytail: more windows than places share a place, and only the front
     /// one of a place is live.
+    /// The maximum number of windows that can be pinned Always Live: strictly `liveWanted - 1` so the last live
+    /// display slot can never be exhausted when working on any other window.
+    var maxPinnedLive: Int { max(0, liveWanted - 1) }
+
+    func isPinnedLive(_ t: Tile) -> Bool { pinnedLive.contains(t.id) }
+
+    func canPinLive(_ t: Tile) -> Bool {
+        guard !isPinnedLive(t), maxPinnedLive > 0 else { return false }
+        let livePinned = pinnedLive.filter { tiles[$0] != nil }.count
+        return livePinned < maxPinnedLive
+    }
+
+    func togglePinLive(_ t: Tile) {
+        if isPinnedLive(t) {
+            unpinLive(t.id)
+            haptic(.press)
+            return
+        }
+        pinnedLive.removeAll { tiles[$0] == nil }
+        guard pinnedLive.count < maxPinnedLive else {
+            haptic(.limit)
+            return
+        }
+        pinnedLive.append(t.id)
+        haptic(.change)
+        setPinBadge(t, true)
+        rebalancePinnedSlots()
+        if t.paused == .shared { wakeUp(t) }
+        pausedLooks()
+        log("live: pinned window \(t.id) (\(pinnedLive.count)/\(maxPinnedLive))")
+    }
+
+    func unpinLive(_ id: CGWindowID) {
+        guard let i = pinnedLive.firstIndex(of: id) else { return }
+        pinnedLive.remove(at: i)
+        if let t = tiles[id] { setPinBadge(t, false) }
+        pausedLooks()
+        log("live: unpinned window \(id) (\(pinnedLive.count)/\(maxPinnedLive))")
+    }
+
+    /// Trims excess Always-Live pins cleanly (FIFO) when the user lowers Live Windows in Settings or closes tiles.
+    func trimPinnedLive() {
+        pinnedLive.removeAll { tiles[$0] == nil }
+        let cap = maxPinnedLive
+        while pinnedLive.count > cap {
+            let removed = pinnedLive.removeFirst()
+            if let t = tiles[removed] { setPinBadge(t, false) }
+        }
+        rebalancePinnedSlots()
+        pausedLooks()
+    }
+
+    /// Ensures every pinned Always-Live tile owns a distinct dedicated stage slot and moves any colliding unpinned
+    /// tiles onto the remaining unpinned slot(s).
+    func rebalancePinnedSlots() {
+        guard !places.isEmpty else { return }
+        let count = places.count
+        var reserved: Set<Int> = []
+        for id in pinnedLive {
+            guard let t = tiles[id] else { continue }
+            var s = t.slot % count
+            if reserved.contains(s), let open = (0..<count).first(where: { !reserved.contains($0) }) {
+                s = open
+                t.slot = s
+                if t.staged, page?.id != t.id {
+                    t.staged = false
+                    stageIt(t)
+                }
+            }
+            reserved.insert(s)
+        }
+        guard reserved.count < count else { return }
+        let unpinnedSlots = (0..<count).filter { !reserved.contains($0) }
+        for t in tiles.values where !pinnedLive.contains(t.id) && reserved.contains(t.slot % count) {
+            let counts = unpinnedSlots.map { slot in
+                (slot, tiles.values.filter { $0 !== t && $0.slot % count == slot }.count)
+            }
+            if let best = counts.min(by: { $0.1 < $1.1 })?.0 {
+                t.slot = best
+                if t.staged, page?.id != t.id {
+                    t.staged = false
+                    stageIt(t)
+                }
+            }
+        }
+    }
+
+    private func setPinBadge(_ t: Tile, _ on: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        t.pinMark.contents = headMarks["pin"]
+        if on { t.pinMark.blend(hidden: false, Tokens.focusRingFade) } else { t.pinMark.isHidden = true }
+        layoutLabel(t)
+        CATransaction.commit()
+    }
+
+    /// Chooses the least crowded slot, skipping slots reserved by Always-Live pinned windows whenever unpinned
+    /// slots exist (guaranteed by maxPinnedLive == max(0, liveWanted - 1)).
     func freeSlot(not t: Tile? = nil) -> Int {
-        fewest(tiles.values.filter { $0 !== t }.map(\.slot), places: places.count)
+        guard !places.isEmpty else { return 0 }
+        let count = places.count
+        let reserved = Set(
+            pinnedLive.compactMap { id -> Int? in
+                guard let pt = tiles[id], pt !== t else { return nil }
+                return pt.slot % count
+            })
+        if !reserved.isEmpty, reserved.count < count, t.map({ !isPinnedLive($0) }) ?? true {
+            var counts = Array(repeating: 0, count: count)
+            for u in tiles.values where u !== t { counts[u.slot % count] += 1 }
+            return (0..<count).filter { !reserved.contains($0) }.min { counts[$0] < counts[$1] } ?? 0
+        }
+        return fewest(tiles.values.filter { $0 !== t }.map(\.slot), places: count)
     }
 
 }

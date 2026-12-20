@@ -202,7 +202,8 @@ extension CanvasView {
         let end = at.x + l.bounds.width + 24
         if l.position != at { l.position = at }
         var k =
-            Settings.shared.bool("clock") && inside == nil && modal == nil && toast == nil && cam.scale < 0.9
+            Settings.shared.bool("clock") && !zenMode && inside == nil && modal == nil && toast == nil
+                && cam.scale < 0.9
                 && end < (pickBar?.frame.minX ?? widgets.last?.frame.minX ?? bounds.maxX)
             ? clockPart(scale: cam.scale, gap: clockGap(CGRect(origin: at, size: l.bounds.size), cam)) : 0
         // A flight that ends with a window on its place: the clock does not come for the moment it is free

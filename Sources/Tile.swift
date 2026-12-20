@@ -189,7 +189,7 @@ final class Tile: NSObject, SCStreamOutput {
     // nearMark, focusMark, sizeMark: actions on the right, left of the close mark (on hover). sound: Chrome
     // plays audio (or records) in a tab of the window: always shown.
     let pill = CALayer(), pillText = CATextLayer(), nearMark = CALayer(), focusMark = CALayer(), sizeMark = CALayer(),
-        sound = CALayer(), saver = CALayer()
+        sound = CALayer(), saver = CALayer(), pinMark = CALayer()
     // the name pill's own width in screen points (0: no name), from layoutStrip; layoutLabel cuts it to the
     // strip at rest
     var pillWidth: CGFloat = 0

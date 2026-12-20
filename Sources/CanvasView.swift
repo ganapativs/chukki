@@ -160,6 +160,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var growing = false  // setLive waits to make one more hidden display
     var dying: [CGVirtualDisplay] = []  // hidden displays on their way out (dropStage)
     // one of each per live window, in the same order. floors: each covers its display's desktop (layoutStage)
+    // Always-Live pinned window IDs (FIFO order). Always capped at max(0, liveWanted - 1) so the last live slot
+    // can never be exhausted.
+    var pinnedLive: [CGWindowID] = []
     var stages: [CGVirtualDisplay] = [], stageBounds = Area(), floors: [NSWindow] = []
     var places: [CGRect] = [] { didSet { invalidateSlotCache() } }
     var stageIDs: [CGDirectDisplayID] { stages.map(\.displayID) }

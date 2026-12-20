@@ -83,6 +83,7 @@ extension CanvasView {
         }
         // a page in full screen fills its own display: no window changes places under it
         guard !pageUp else { return later(0.5) }
+        trimPinnedLive()
         layoutStage()
         guard stages.count < liveWanted else { return }
         guard dying.isEmpty, !lidClosed(), DisplayGate.isQuiet() else { return later(0.5) }
@@ -549,7 +550,19 @@ extension CanvasView {
         guard tiles[t.id] === t else { return }
         // a staged tile has its ax (reached() runs after t.ax is set), so no AX look-up here on the
         // main thread
-        guard t.staged, let r = place(t), let ax = t.ax, let app = t.app else { return }
+        guard t.staged, let ax = t.ax, let app = t.app else { return }
+        // If focusing an unpinned tile that shares a stage slot with an Always-Live pinned tile, move this tile
+        // to an unpinned slot so focusing it never pauses the pinned window.
+        if !isPinnedLive(t), !places.isEmpty,
+            pinnedLive.contains(where: { id in tiles[id].map { samePlace($0, t) } ?? false })
+        {
+            let nextSlot = freeSlot(not: t)
+            if nextSlot != t.slot % places.count {
+                t.slot = nextSlot
+                if let dest = place(t) { move(ax, to: dest) {} }
+            }
+        }
+        guard let r = place(t) else { return }
         // a shared place has no region
         if let old = focus, old !== t { old.region = sharesPlace(old) ? nil : place(old) }
         if peeking == t.id { peekEnd(t, ax) }  // Saver.swift
@@ -1281,6 +1294,7 @@ extension CanvasView {
             armLidTrim()
         }
         tiles[t.id] = nil
+        unpinLive(t.id)
         fitted[t.id] = nil
         closeWatched.remove(t.id)
         miniClosed.remove(t.id)

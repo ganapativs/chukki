@@ -71,7 +71,7 @@ extension CanvasView {
         // right-click: all of them), go to a window, divider, the lock and its arrow (Lock.swift), keyboard
         // shortcuts, Settings. System icons; the tooltip (500 ms) gives the name and the key, VoiceOver the
         // name. A press scales the button to 0.94 and back (Press, Toast.swift).
-        let (tools, bar) = glass(NSSize(width: 274, height: 36), radius: Tokens.Radius.toolbar)
+        let (tools, bar) = glass(NSSize(width: 308, height: 36), radius: Tokens.Radius.toolbar)
         tools.frame.origin = NSPoint(x: 16, y: 16)
         let items: [(String, String, () -> Void)] = [
             (
@@ -94,6 +94,7 @@ extension CanvasView {
             ("lock.open", Copy.Tip.lock, { [weak self] in self?.toggleLock() }),  // Lock.swift; its arrow follows it
             ("keyboard", Copy.Tip.shortcuts, { [weak self] in self?.openShortcuts() }),
             ("gearshape", Copy.Tip.settings, { SettingsWindow.show() }),
+            ("eye.slash", Copy.Tip.zen, { [weak self] in self?.toggleZenMode() }),
         ]
         toolButtons = items.enumerated().map { i, item in
             let b = Press(
@@ -130,10 +131,12 @@ extension CanvasView {
     }
     /// Name and key, from the table in Copy.swift. Again when the hot-key modifiers or the last layout change.
     func toolTips() {
-        let keys = ["newWindow", "all", "layout.\(lastLayout.rawValue)", "goto", "lock", "shortcuts", "settings"]
+        let keys = [
+            "newWindow", "all", "layout.\(lastLayout.rawValue)", "goto", "lock", "shortcuts", "settings", "zen",
+        ]
         let names = [
             Copy.Tip.newWindow, Copy.Tip.all, Copy.Tip.arrange, Copy.Tip.goTo, Copy.Tip.lock, Copy.Tip.shortcuts,
-            Copy.Tip.settings,
+            Copy.Tip.settings, Copy.Tip.zen,
         ]
         for (b, (n, k)) in zip(toolButtons, zip(names, keys)) { b.toolTip = Copy.tip(n, k) }
         paintLock()
@@ -154,7 +157,7 @@ extension CanvasView {
         let h = super.hitTest(p)
         if let m = modal, let h, h.isDescendant(of: m.backdrop) || h.isDescendant(of: m.panel) { return h }
         // The mini player's keys, line, rows and right click all get a press, not only its keys.
-        if let h, [mini, playBar].contains(where: { $0.map(h.isDescendant) == true }) { return h }
+        if let h, [mini, playBar, zenPill].contains(where: { $0.map(h.isDescendant) == true }) { return h }
         return h is NSButton || h is NSText || (h != nil && h === renaming) ? h : h == nil ? nil : self
     }
     /// The toolbar, the toast or the coach line is at view point p. A click on their padding or text would
@@ -162,7 +165,7 @@ extension CanvasView {
     /// press with them, as the map keeps its own.
     func onBars(_ p: CGPoint) -> Bool {
         headZone?.contains(p) == true
-            || [toolbar, playBar, toast, coach, pickBar, fpsBox].contains {
+            || [toolbar, playBar, toast, coach, pickBar, fpsBox, zenPill].contains {
                 $0.map { !$0.isHidden && $0.alphaValue > 0 && $0.frame.contains(p) } ?? false
             }
     }
@@ -295,7 +298,7 @@ extension CanvasView {
             return CATransaction.commit()
         }
         let real = tiles.values.filter { $0.window != nil }
-        if map.isHidden, !real.isEmpty {
+        if map.isHidden, !real.isEmpty, !zenMode {
             map.isHidden = false
             layoutShelf()
             rise(map)

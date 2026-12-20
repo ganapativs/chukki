@@ -33,6 +33,7 @@ extension CanvasView {
         }
         haptic(.land)
         leaveTile()
+        go.forEach { unpinLive($0.id) }
         savePlaces()
         for t in go {
             movedOut[t.id] = t.ax!

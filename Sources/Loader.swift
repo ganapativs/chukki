@@ -578,7 +578,10 @@ extension CanvasView {
         // the main thread).
         var front: [Int: CGWindowID] = [:]
         if !places.isEmpty, tiles.count > places.count {
-            if let f = focus, f.staged { front[f.slot % places.count] = f.id }
+            for id in pinnedLive {
+                if let t = tiles[id], t.staged { front[t.slot % places.count] = id }
+            }
+            if let f = focus, f.staged, front[f.slot % places.count] == nil { front[f.slot % places.count] = f.id }
             for n in zOrder {
                 if let t = tiles[n], t.staged, front[t.slot % places.count] == nil { front[t.slot % places.count] = n }
             }

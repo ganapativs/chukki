@@ -432,7 +432,7 @@
                 && Settings(UserDefaults(suiteName: suite)!).string("newWindowProfile") == "Work",
             "switches and choices round trip through UserDefaults")
         assert(
-            st.string("haptics") == "All" && st.apply(line: "haptics=snaps") && st.string("haptics") == "Snaps"
+            st.string("haptics") == "Snaps" && st.apply(line: "haptics=all") && st.string("haptics") == "All"
                 && !st.apply(line: "haptics=loud") && st.bool("clock") && !st.bool("mapOpen") && !st.bool("clickFocus")
                 && Copy.Pref.feels.count == Settings.feels.count, "haptics has 3 steps; the map rests as a pill")
         assert(

@@ -206,7 +206,7 @@ extension CanvasView {
     }
 
     func zoom(by f: CGFloat) {
-        guard free(.view) else { return }  // Lock.swift: the menu's Zoom In and Zoom Out
+        guard free(.zoom) else { return }  // Lock.swift: the menu's Zoom In and Zoom Out
         var c = fly?.to ?? steering?.to ?? cam
         c.zoom(about: CGPoint(x: bounds.midX, y: bounds.midY), by: f)
         glide(to: c)
@@ -316,13 +316,14 @@ extension CanvasView {
         // a window that closed while the switcher showed its row: no flight to where it was (row 10 of
         // review code-3)
         guard tiles[t.id] === t else { return }
-        guard inLockedView(t) else { return lockedTry(.view) }  // Lock.swift: only the windows in the locked view
+        // Lock.swift: pan lock keeps jumps within the locked view.
+        guard inLockedView(t) else { return lockedTry(.pan) }
         // focus is a mode: it stays while you go from window to window, and ends when you leave it
         if full != nil, full?.id != t.id { enterFull(t) }
         fullBefore = nil
         if felt { haptic(.change) }
         if isUnder(t) { bringTop(t) }
-        glide(to: full == nil ? viewHome ?? tileView(t) : tileView(t))
+        glide(to: tileView(t))
         if fly != nil { depthDip(except: t) }
         focusOn(t)  // depthDip: long flights only
         coachStep("coachJumped")
@@ -379,11 +380,14 @@ extension CanvasView {
     }
     /// All your windows at once. Again: back to the window you worked in.
     func overview() {
-        guard window?.isVisible == true, window?.isOnActiveSpace == true, let all = fanView() ?? allWindows() else {
+        guard window?.isVisible == true, window?.isOnActiveSpace == true,
+            let all = fanView() ?? viewHome ?? allWindows()
+        else {
             return
-        }  // an open stack: all of its cards
-        // Lock.swift: no view of all windows while the view is locked
-        guard viewHome == nil else { return lockedTry(.view) }
+        }  // an open stack, or the locked overview camera when Pan/Zoom is locked, else all windows
+        let now = fly?.to ?? cam
+        // Already resting on the locked overview with nothing pointed at: pulse the lock softly.
+        if let home = viewHome, full == nil, now.near(home) { return lockedTry(lock.contains(.pan) ? .pan : .zoom) }
         haptic(.change)
         hover(nil)
         // focus ends at the overview: no hover goes back into the window you crossed out of, no resume
@@ -394,7 +398,6 @@ extension CanvasView {
         endFull()
         // Judged by where the view is going, so Option-Tab twice quickly turns the flight back
         // instead of starting it again. Never immediately re-enter focus on the tap that just exited it.
-        let now = fly?.to ?? cam
         if !wasFull, now.near(all),
             let t = fan.flatMap({ f in focus.flatMap { fanned($0.id) ? $0 : nil } ?? tiles[f.pile[f.pick]] }) ?? focus
                 ?? tiles.values.max(by: { $0.used < $1.used })

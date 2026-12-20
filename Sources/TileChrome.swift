@@ -144,7 +144,7 @@ extension CanvasView {
         t.pillText.alignmentMode = .center
         t.pillText.contentsScale = 2
         t.pillText.truncationMode = .end
-        for m in [t.nearMark, t.focusMark, t.sizeMark, t.sound, t.saver] {
+        for m in [t.nearMark, t.focusMark, t.sizeMark, t.sound, t.saver, t.pinMark] {
             m.anchorPoint = .zero
             m.bounds = CGRect(x: 0, y: 0, width: 18, height: 16)
             m.position.y = 8
@@ -154,6 +154,9 @@ extension CanvasView {
         t.saver.bounds.size.width = 16
         t.saver.isHidden = true
         t.saver.contents = headMarks["saver"]
+        t.pinMark.bounds.size.width = 16
+        t.pinMark.isHidden = true
+        t.pinMark.contents = headMarks["pin"]
         t.sound.bounds.size.width = 16  // an indicator on the left (taste-apple 8): 16 points and 6 of air
         t.nearMark.contents = headMarks["near"]
         t.focusMark.contents = headMarks["focus"]
@@ -171,8 +174,8 @@ extension CanvasView {
         // (layoutLabel).
         clip.addSublayer(t.label)
         for l in [
-            t.keyCap, t.keyText, t.mono, t.monoText, t.dot, t.pill, t.pillText, clip, t.label, t.saver, t.sound,
-            t.nearMark, t.focusMark, t.sizeMark, t.closer,
+            t.keyCap, t.keyText, t.mono, t.monoText, t.dot, t.pill, t.pillText, clip, t.label, t.pinMark, t.saver,
+            t.sound, t.nearMark, t.focusMark, t.sizeMark, t.closer,
         ] {
             l.actions = still
             if l !== t.keyText, l !== t.monoText, l !== t.pillText, l !== t.label { t.strip.addSublayer(l) }
@@ -213,6 +216,8 @@ extension CanvasView {
             t.monoText.frame = CGRect(x: 0, y: -2, width: 16, height: 16)
             x += 22
         }  // -2: as the key cap's text, for 10 points
+        t.pinMark.position.x = t.pinMark.isHidden ? -100 : x
+        if !t.pinMark.isHidden { x += 20 }  // Always-Live bolt badge
         t.saver.position.x = t.saver.isHidden ? -100 : x
         if !t.saver.isHidden { x += 22 }  // the leaf: it saves power (Saver.swift)
         t.sound.position.x = t.sound.isHidden ? -100 : x  // -100: laid out without it (layoutLabel looks)
@@ -464,6 +469,7 @@ extension CanvasView {
             case "near": return Copy.Strip.nearMark
             case "focus": return Copy.Strip.focusMark
             case "size": return Copy.Strip.sizeMark
+            case "pin": return Copy.Strip.pinTip
             case "saver": return Copy.Strip.saver
             case "sound": return t.media.says
             case "key": return Copy.Strip.keyTip(t.number)
@@ -660,6 +666,15 @@ extension CanvasView {
             item(Copy.Strip.rename, "rename", #selector(renameItem(_:)), keyId: "rename")
             item(Copy.Strip.sizes, "size", nil, sizeMenu(t))
             item(Copy.Strip.colour, "colour", nil, colours)
+            let pinned = isPinnedLive(t)
+            let cap = maxPinnedLive
+            let pinTitle =
+                pinned
+                ? Copy.Strip.stopLive
+                : cap == 0 ? Copy.Strip.needMoreLive : Copy.Strip.keepLive(pinnedLive.count, cap)
+            item(pinTitle, "pinLive", #selector(pinLiveItem(_:)))
+            m.items.last?.isEnabled = pinned || canPinLive(t)
+            m.items.last?.state = pinned ? .on : .off
             m.addItem(.separator())
             // Stack With: every other tile by name (this tile's whole pile goes on top of that one's);
             // Unstack: only for a tile in a pile.
@@ -794,6 +809,7 @@ extension CanvasView {
         }
     }
     @objc func unstackItem(_ i: NSMenuItem) { if let t = tiles[CGWindowID(i.tag)] { unstack(t) } }
+    @objc func pinLiveItem(_ i: NSMenuItem) { if let t = tiles[CGWindowID(i.tag)] { togglePinLive(t) } }
     @objc func colourItem(_ i: NSMenuItem) {
         if let t = tiles[CGWindowID(i.tag)], let n = i.representedObject as? String {
             targets(t).forEach { setColour($0, n) }

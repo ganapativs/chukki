@@ -1094,6 +1094,7 @@ extension CanvasView {
         defer {
             playBar?.others(all)
             playBar?.hear()
+            syncZenStatus()
         }
         guard t != playBar?.track || (t == nil) != (playBar == nil) else { return }
         guard let t else {
@@ -1115,7 +1116,14 @@ extension CanvasView {
         layoutShelf()
         log("play: \(t.tile.map { "window \($0)" } ?? t.app)")
         addSubview(b, positioned: .above, relativeTo: toolbar)
-        if toolbar?.alphaValue == 1 { rise(b) } else { b.alphaValue = 0 }
+        if zenMode {
+            b.alphaValue = 0
+            b.isHidden = true
+        } else if toolbar?.alphaValue == 1 {
+            rise(b)
+        } else {
+            b.alphaValue = 0
+        }
         fadeBars()
         if pickBar != nil { layoutPickBar() }  // its room ends at this one
     }

@@ -787,8 +787,7 @@ extension CanvasView {
     func onBadge(_ t: Tile, _ p: CGPoint) -> Bool {
         guard let b = t.badge, !b.isHidden, !onCloseMark(t, p) else { return false }
         let x = (cam.toWorld(p).x - t.layer.frame.minX) * cam.scale
-        let end = t.layer.bounds.width * cam.scale - Chrome.actions  // the sound mark is on the left (taste-apple 8)
-        return x > end - b.bounds.width - 4 && x <= end
+        return x >= b.frame.minX - 4 && x <= b.frame.maxX + 4
     }
     /// Stack peek: the pointer rests 250 ms on a stack's badge (t), and the cards under the top slide 10 screen
     /// points a step further along their rest offsets and turn 1.5 times their rest angle (spring 0.3 s,

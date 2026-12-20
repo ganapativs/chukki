@@ -23,7 +23,7 @@ final class Settings: ObservableObject {
         // VoiceOver owns Control-Option. register(defaults:) fills only unset keys, so a choice made in
         // Settings stays.
         "batterySaver": true, "openAtLogin": false, "updates": true,
-        "haptics": "All", "liveWindows": "2", "clock": true, "mapOpen": false, "clickFocus": false, "ripple": true,
+        "haptics": "Snaps", "liveWindows": "2", "clock": true, "mapOpen": false, "clickFocus": false, "ripple": true,
         "halftoneAt": "0,0", "halftoneCell": "Small",
         "playBar": true, "equalizer": true, "eqLook": Look.mirror.rawValue, "eqSmall": SmallLook.bars.rawValue,
         "eqColours": Inks.cover.rawValue, "saverEvery": "30",

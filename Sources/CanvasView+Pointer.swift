@@ -357,6 +357,23 @@ extension CanvasView {
         }
         let pages = (Array(tiles.values) + loaders).map { c.toView($0.layer.frame) }
         if let b = playBar, b.small != playSmall { b.place() }
+        if zenMode {
+            layoutZen()
+            if let pill = zenPill {
+                let to: CGFloat = (full ? !barsUp : false) ? 0 : 0.82
+                pill.isHidden = to == 0
+                pill.alphaValue = to
+            }
+            for v in [toolbar, map, playBar] as [NSView?] {
+                v?.isHidden = true
+                v?.alphaValue = 0
+            }
+            layoutClock()
+            placeMeter()
+            mini?.makeRoom()
+            playBar?.hear()
+            return
+        }
         for v in [toolbar, map, playBar] {
             // with the last window gone the map goes (layoutMap)
             guard let v, v !== map || !tiles.isEmpty else { continue }

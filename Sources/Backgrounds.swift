@@ -835,6 +835,7 @@ extension CanvasView {
             "near": mark(th.ink(Tokens.inkSecondary), "rectangle.center.inset.filled", Copy.Strip.nearMark),
             "focus": mark(th.ink(Tokens.inkSecondary), "arrow.up.left.and.arrow.down.right", Copy.Strip.focusMark),
             "size": mark(th.ink(Tokens.inkSecondary), "macbook.and.iphone", Copy.Strip.sizeMark),
+            "pin": mark(Tokens.accent, "bolt.fill", Copy.Strip.pinTip),
             "saver": mark(th.ink(Tokens.inkSecondary), "leaf.fill", Copy.Strip.saver),
             "audio": mark(th.ink(Tokens.inkPrimary), "speaker.wave.2.fill", Copy.Strip.audio),
             "recording": mark(.systemRed, "record.circle.fill", Copy.Strip.recording),
@@ -850,6 +851,7 @@ extension CanvasView {
             t.label.foregroundColor = th.ink(t === hovered ? Tokens.inkPrimary : Tokens.inkSecondary).cgColor
             t.closer.contents = closeMark
             t.saver.contents = headMarks["saver"]
+            t.pinMark.contents = headMarks["pin"]
             t.nearMark.contents = headMarks["near"]
             t.focusMark.contents = headMarks["focus"]
             t.sizeMark.contents = headMarks["size"]
@@ -890,6 +892,7 @@ extension CanvasView {
             }
         }
         paintLock()  // closed, it stands on the accent's fill in its own ink
+        paintZen(th)
         // The selection bar, the coach line and the state card are made again in the new ink.
         if let b = playBar {
             playBar = nil
