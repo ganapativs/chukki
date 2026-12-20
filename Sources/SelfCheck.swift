@@ -1245,6 +1245,11 @@
         assert(
             onScreen(f, [a]) == CGRect(x: 0, y: 33, width: 900, height: 700),
             "that screen is gone: the first one's corner")
+        let full = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        assert(
+            newHome(CGSize(width: 900, height: 700), full) == CGRect(x: 414, y: 209, width: 900, height: 700),
+            "no home known: its own size in the middle of your screen")
+        assert(newHome(CGSize(width: 2000, height: 1300), full) == full, "and never larger than your screen")
     }
 
     // Sizes.swift

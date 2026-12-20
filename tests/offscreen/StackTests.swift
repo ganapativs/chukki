@@ -122,6 +122,21 @@ func renderStacks() {
                 cards.map { Int($0.zoom * 1000) })
         }
     }
+    do {  // A quit brings every window back, also one that the app only ever saw on the hidden display.
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+        v.wantsLayer = true
+        for i in 1...3 {
+            let t = v.add(
+                id: CGWindowID(i), window: nil2(), size: CGSize(width: 900, height: 700), centre: .zero,
+                appearing: false)
+            t.ax = AXUIElementCreateApplication(getpid())
+            t.staged = i < 3
+        }
+        let screen = CGDisplayBounds(CGMainDisplayID())
+        let back = v.wayBack
+        let ok = Set(back.map(\.id)) == ["1", "2"] && back.allSatisfy { screen.contains($0.to) && !$0.minimized }
+        print(ok ? "PASS" : "FAIL", "a quit brings back each window that has no home kept: \(back.map(\.to))")
+    }
     do {  // A start shows each window where and as big as it was.
         let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
         v.wantsLayer = true

@@ -18,7 +18,7 @@ HOOKS=1 sh scripts/build.sh >build.log 2>&1 || {
 STACK_OUT=$OUT ./Chukki.app/Contents/MacOS/Chukki --selfcheck >out.txt 2>&1
 E=$?
 ((E == 0)) || {
-  tail -5 out.txt
+  grep 'Fatal error' out.txt || tail -5 out.txt
   print "FAIL the test copy did not reach its end (exit $E; 143: a screen test ends every Chukki): the rows are not all here" >>out.txt
 }
 /bin/cp -f out.txt $OUT/rows.txt

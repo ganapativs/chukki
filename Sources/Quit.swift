@@ -1,9 +1,10 @@
 // Quit: what the app took goes back. Your Chrome windows go back to the place and size they had before their first
-// move to the hidden display, minimized ones to the Dock; every capture stream stops. Two steps. letGo, at the ask
-// to quit: the streams and the sizes, beside the 0.7 s way out of full screen. takeHome, once the canvas is off
-// your screen: the places. Then the app is gone for you, and its hidden displays end one at a time behind that
-// (windDown). Opened again before the last one ended, the same copy comes back with what it still has (comeBack). A
-// place set while full screen still slides away lands a screen's width to the left (1769 points measured).
+// move to the hidden display, minimized ones to the Dock; every capture stream stops. Three steps. letGo, at the
+// ask to quit: the streams and the sizes. homeFirst: the places, so that the windows come in with your desktop.
+// takeHome, once the canvas is off your screen: a check of each one. Then the app is gone for you, and its hidden
+// displays end one at a time behind that (windDown). Opened again before the last one ended, the same copy comes
+// back with what it still has (comeBack). A place set while full screen still slides away lands a screen's width to
+// the left (1769 points measured).
 import AppKit
 
 /// Window number -> x, y, width, height (from the top left of your main screen), minimized, process. Also kept in
@@ -26,6 +27,15 @@ func onScreen(_ f: CGRect, _ screens: [CGRect]) -> CGRect {
     return CGRect(origin: s.origin, size: f.size)
 }
 
+/// The home of a window the app never saw on your screen: Chrome opened it on the hidden display, or the last run
+/// left it there. Its own size, in the middle of your main screen.
+func newHome(_ size: CGSize, _ screen: CGRect) -> CGRect {
+    let w = min(size.width, screen.width)
+    let h = min(size.height, screen.height)
+    return CGRect(
+        x: (screen.midX - w / 2).rounded(), y: (screen.midY - h / 2).rounded(), width: w, height: h)
+}
+
 extension CanvasView {
     /// Main thread, at each look of stageIt with the window's frame: only the first one off the stage counts. A
     /// home kept by a run that crashed stays: the frame of now is macOS's, from the moment the hidden display
@@ -45,18 +55,25 @@ extension CanvasView {
             $0.count == 6 && $0[5] == Double(t.pid ?? 0) ? CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) : nil
         }
     }
-    /// The windows with a home, and that home.
-    private var wayBack: [(id: String, ax: AXUIElement, to: CGRect, minimized: Bool)] {
+    /// Every window the app moved, and its home. One without a home waited on the hidden display until that ended,
+    /// 3 to 9 s after the quit, and the next start found it there again and kept no home for it either.
+    var wayBack: [(id: String, ax: AXUIElement, to: CGRect, minimized: Bool)] {
         let all = kept
         let screens = NSScreen.screens.filter { $0.localizedName != stageName }.map { flipY($0.frame) }
-        return (tiles.values.compactMap { t in t.ax.map { (t.id, $0) } } + movedOut.map { ($0.key, $0.value) })
-            .compactMap { id, ax in  // moved out with a home still kept: on its way (putOut)
+        return
+            (tiles.values.compactMap { t in t.ax.map { (t.id, $0, t.staged ? t.size : nil) } }
+            + movedOut.map { ($0.key, $0.value, nil) })
+            .compactMap { id, ax, staged in  // moved out with a home still kept: on its way (putOut)
                 var pid: pid_t = 0
                 AXUIElementGetPid(ax, &pid)
-                guard let h = all[String(id)], h.count == 6, h[5] == Double(pid) else { return nil }
-                return (
-                    String(id), ax, onScreen(CGRect(x: h[0], y: h[1], width: h[2], height: h[3]), screens), h[4] == 1
-                )
+                if let h = all[String(id)], h.count == 6, h[5] == Double(pid) {
+                    return (
+                        String(id), ax, onScreen(CGRect(x: h[0], y: h[1], width: h[2], height: h[3]), screens),
+                        h[4] == 1
+                    )
+                }
+                guard let staged, let yours = screens.first else { return nil }
+                return (String(id), ax, newHome(staged, yours), false)
             }
     }
     /// Main thread, once: at the ask to quit.
@@ -88,7 +105,22 @@ extension CanvasView {
             all.forEach(Tile.end)
         }
         DispatchQueue.global(qos: .userInitiated).async { closeKeys() }  // Song.swift
-        axQueue.async { for w in back { axSet(w.ax, size: w.to.size) } }  // each order waits for Chrome, about 65 ms
+        // each order waits for Chrome, about 65 ms: all at the same time
+        axQueue.async {
+            DispatchQueue.concurrentPerform(iterations: back.count) { axSet(back[$0].ax, size: back[$0].to.size) }
+        }
+    }
+    /// Main thread, right before the canvas leaves full screen: Chrome's windows are on your desktop when it slides
+    /// in. During the slide it is too late, see the top. At most 0.25 s for a Chrome that hangs; takeHome looks at
+    /// each window again.
+    func homeFirst() {
+        let back = wayBack
+        let g = DispatchGroup()
+        DispatchQueue.global(qos: .userInteractive).async(group: g) {
+            DispatchQueue.concurrentPerform(iterations: back.count) { axSet(back[$0].ax, at: back[$0].to.origin) }
+        }
+        let all = g.wait(timeout: .now() + 0.25) == .success
+        log("quit: \(back.count) Chrome windows sent home in front of the slide\(all ? "" : ", not all in 0.25 s")")
     }
     /// Main thread, with the canvas off your screen. then: on the main thread when all is done; nil: waits here
     /// for it (the Mac shuts down).
@@ -97,8 +129,10 @@ extension CanvasView {
         let here = Set((Array(tiles.keys) + movedOut.keys).map(String.init))
         axQueue.async {  // after every move to the stage that was still in it
             var left = kept.filter { here.contains($0.key) }  // not those of windows you closed
+            // all on your screen at the same time, then each one is checked
+            DispatchQueue.concurrentPerform(iterations: back.count) { axSet(back[$0].ax, at: back[$0].to.origin) }
+            let shown = Int((CACurrentMediaTime() - askedAt) * 1000)
             for w in back {
-                axSet(w.ax, at: w.to.origin)
                 if !(axFrame(w.ax).map { near($0, w.to) } ?? false) {
                     axSet(w.ax, size: w.to.size)
                     axSet(w.ax, at: w.to.origin)
@@ -109,7 +143,7 @@ extension CanvasView {
             }
             UserDefaults.standard.set(left.isEmpty ? nil : left, forKey: homes)
             log(
-                "quit: \(back.count) Chrome windows back where they were\(left.isEmpty ? "" : ", \(left.count) kept for the next quit")"
+                "quit: \(back.count) Chrome windows back where they were, \(shown) ms after the ask\(left.isEmpty ? "" : ", \(left.count) kept for the next quit")"
             )
         }
         guard let then else { return waitForLetGo(back.count) }

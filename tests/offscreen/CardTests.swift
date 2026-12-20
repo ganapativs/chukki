@@ -40,14 +40,21 @@ func renderCard() {
     b.alphaValue = 1
     func spin(_ s: Double) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
     func rest() { for _ in 0..<400 where b.moving { b.step(1.0 / 120) } }
+    /// Until the card is open (1) or closed (0). At most 5 s: a busy Mac runs the card's short delay late.
+    func wait(part: CGFloat) {
+        let end = CACurrentMediaTime() + 5
+        repeat {
+            spin(0.02)
+            rest()
+        } while b.part != part && CACurrentMediaTime() < end
+    }
     func ev(_ k: NSEvent.EventType, _ p: CGPoint) -> NSEvent {
         NSEvent.mouseEvent(
             with: k, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
     }
     b.mouseEntered(with: ev(.mouseMoved, .zero))
-    spin(0.15)
-    rest()
+    wait(part: 1)
     ok("open, \(b.rows.count) more, part \(b.part), frame \(b.frame)", b.part == 1 && b.rows.count == 2)
     // Core Animation's own drawing of the view; the glass has none off the screen, so a plain ground
     func shot(_ n: String) {
@@ -155,16 +162,14 @@ func renderCard() {
     ok("and again: it opens, height \(b.frame.height)", b.e == 1 && b.frame.height == full)
     // what you opened stays the bar's when the card closes and opens
     b.mouseExited(with: ev(.mouseMoved, .zero))
-    spin(0.4)
-    rest()
+    wait(part: 0)
     v.layoutPlay()
     ok(
         "the card closed (part \(b.part)), the bar keeps the one you opened: \(b.track.key)",
         b.part == 0 && b.track.key == want)
     shot("5-small")
     b.mouseEntered(with: ev(.mouseMoved, .zero))
-    spin(0.15)
-    rest()
+    wait(part: 1)
     ok("open again, \(b.rows.count) more", b.part == 1 && b.rows.count == 2 && b.track.key == want)
     // one that stops leaves, the open one stays
     v.tiles[CGWindowID(Int(first)!)]!.media = .quiet

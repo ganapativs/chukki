@@ -13,7 +13,9 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-black" alt="MIT license"></a>
 </p>
 
-![Six Chrome windows side by side on the Chukki canvas](assets/screenshots/canvas.png)
+<p align="center">
+  <img src="assets/screenshots/tour.gif" width="960" alt="Going into a window with a four-finger tap, then moving, resizing and stacking windows on the canvas">
+</p>
 
 Chukki is a Mac app for people who keep a lot of Chrome windows open. It lays them out on a canvas you can pan and zoom. Every window stays live, and you can click, type and scroll in any of them right there. These are your own Chrome windows, with your profiles, logins and extensions.
 

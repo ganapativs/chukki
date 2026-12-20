@@ -38,6 +38,9 @@ swap("Sources/Stacks.swift", r"private func sayOpener", "func sayOpener")
 # A window that is never shown is on no Space.
 swap("Sources/CanvasView+Input.swift", r"guard window\?\.isOnActiveSpace == true else \{ return \}\n(\s*hotNow = true)", r"\1")
 
+# Each row is written at once, so a crash shows where it happened.
+swap("Sources/main.swift", r"( +)signal\(SIGTRAP\)", r"\1setvbuf(stdout, nil, _IOLBF, 0)\n\g<0>")
+
 # Its own settings, and nothing on the screen: no Dock icon, no window in front, never the active app.
 swap("scripts/build.sh", r"app\.chukki\.mac", "app.chukki.offscreen")
 swap("scripts/build.sh", r"<key>NSHighResolutionCapable</key><true/>", r"\g<0><key>LSUIElement</key><true/>")

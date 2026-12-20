@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1
+
+- When you quit, your Chrome windows are back on your desktop in under a second. They could take up to 10 seconds.
+- New pictures and a short tour in the README
+
 ## 1.0.0
 
 The first public release.

@@ -417,6 +417,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             return .terminateCancel
         }
         leaving = true
+        canvas?.homeFirst()
         leftAt = CACurrentMediaTime()
         window.toggleFullScreen(nil)
         leaveTimeout()
