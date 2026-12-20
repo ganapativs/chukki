@@ -51,15 +51,22 @@ extension CanvasView {
         // still on its way out of a page's full screen: resizeWindow refuses it, and its want would stay
         // for good
         guard page?.id != t.id else { return }
+        // A stacked window entering full screen must leave any open fan and restore its own zoom first so
+        // siblings never overlap the full-screen window and 4-finger tap exits cleanly.
+        if fan != nil { gather(follow: false) }
+        if isUnder(t) { bringTop(t) }
+        if let f = fitted.removeValue(forKey: t.id) { setSize(t, zoom: f.own, centre: t.layer.position) }
         full = (t.id, t.want ?? t.size)
         log("focus: window \(t.id) fills the screen, its own size \(Int(t.size.width))x\(Int(t.size.height))")
         sizeLanded(
             t,
             CGSize(
                 width: min(bounds.width, CanvasView.tileSize.width),
-                height: min(bounds.height, CanvasView.tileSize.height)))
+                height: min(bounds.height, CanvasView.tileSize.height)),
+            immediate: true)
     }
-    /// Focus is over, whatever ended it: the window gets its own size back.
+    /// Focus is over, whatever ended it: the window gets its own size back immediately so it morphs with the
+    /// exit flight instead of snapping after landing.
     func endFull() {
         guard let f = full else { return }
         full = nil
@@ -67,12 +74,13 @@ extension CanvasView {
         log("focus: over for window \(f.id)")
         hideBars()
         hideHead()
+        solid(false)
         if let t = tiles[f.id] {
             if page?.id == f.id {
                 page?.was = f.was
                 askPageOut(t)
             } else {
-                sizeLanded(t, f.was)
+                sizeLanded(t, f.was, immediate: true)
             }
         }
     }
@@ -81,15 +89,15 @@ extension CanvasView {
         full.flatMap { $0.id == t.id ? $0.was : nil } ?? page.flatMap { $0.id == t.id ? $0.was : nil }
             ?? (resizing?.tile === t ? shrunk : nil) ?? t.want ?? t.size
     }
-    /// Chrome gets the order in the last 5% of the flight, as every change of a stream (tick): it has its new
-    /// size about when the view lands. Earlier it cost late frames.
-    func sizeLanded(_ t: Tile, _ s: CGSize) {
+    /// Resizes Chrome for focus entry/exit. When `immediate` is true, starts on axQueue right away so Chrome
+    /// delivers its new aspect-ratio frame during the flight rather than causing a double-jump after landing.
+    func sizeLanded(_ t: Tile, _ s: CGSize, immediate: Bool = false) {
         guard abs(t.size.width - s.width) > 2 || abs(t.size.height - s.height) > 2 || t.want != nil else { return }
         t.want = s
         func go() {
             guard t.want == s, tiles[t.id] === t else { return }
             let later = places.isEmpty || t.ax == nil  // no hidden display for now (lid closed)
-            if later || fly.map({ !$0.near }) ?? false {
+            if later || (!immediate && (fly.map({ !$0.near }) ?? false)) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + (later ? 0.5 : 0.03), execute: go)
             } else {
                 resizeWindow(t, to: s)
@@ -191,6 +199,17 @@ extension CanvasView {
         bg.isHidden = on
         layer?.backgroundColor = on ? .black : nil
         for t in tiles.values {
+            let other = on && t !== focus
+            if other {
+                t.layer.isHidden = true
+                t.shadow.isHidden = true
+                t.strip.isHidden = true
+            } else if !on, !t.closing {
+                let under = isUnder(t)
+                t.layer.isHidden = under && (pile(t)?.firstIndex(of: t) ?? 0) > 3
+                t.shadow.isHidden = t.layer.isHidden
+                t.strip.isHidden = under
+            }
             t.layer.backgroundColor =
                 on && t === focus ? .black : Tokens.placeholder(light: Settings.shared.theme.light).cgColor
         }

@@ -317,9 +317,10 @@ extension CanvasView {
         let b =
             t.badge
             ?? {
-                let b = capsule(t, CGRect(x: 4, y: 2, width: 12, height: 12), Tokens.badge, Tokens.Radius.keyCap)
+                let b = capsule(t, CGRect(x: 5, y: 2, width: 12, height: 12), Tokens.badge, 8)
                 t.badge = b
                 b.position.y = 16
+                b.borderWidth = 0.5
                 b.sublayers?.first?.contentsGravity = .resizeAspect  // on the strip's parts' line (taste-apple 9)
                 paintBadge(t)
                 return b
@@ -330,16 +331,17 @@ extension CanvasView {
             let w = ((s as NSString).size(withAttributes: [.font: Tokens.font(Tokens.badge)]).width).rounded(.up)
             text.string = s
             // -2: text draws from the top; this puts its middle on the badge's
-            text.frame = CGRect(x: 19, y: -2, width: w + 2, height: 16)
-            b.bounds = CGRect(x: 0, y: 0, width: 19 + w + 5, height: 16)
+            text.frame = CGRect(x: 20, y: -2, width: w + 2, height: 16)
+            b.bounds = CGRect(x: 0, y: 0, width: 20 + w + 6, height: 16)
         }
         b.blend(hidden: false)
     }
     func paintBadge(_ t: Tile) {
         guard let b = t.badge else { return }
         b.backgroundColor = ink.withAlphaComponent(Tokens.keyCapFill).cgColor
+        b.borderColor = ink.withAlphaComponent(highContrast ? 0.35 : 0.14).cgColor
         b.sublayers?.first?.contents = stackMark
-        (b.sublayers?.last as? CATextLayer)?.foregroundColor = ink.withAlphaComponent(Tokens.inkSecondary).cgColor
+        (b.sublayers?.last as? CATextLayer)?.foregroundColor = ink.withAlphaComponent(Tokens.inkPrimary).cgColor
     }
 
     // MARK: the handle.

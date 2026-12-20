@@ -280,6 +280,8 @@ extension CanvasView {
         let seen = focus === t && fly == nil && steering == nil && cam.near(tileView(t))
         let at = inside === t ? CGEvent(source: nil).flatMap { onCanvas(t, $0.location) } : nil
         let a = t.layer.frame
+        let oldPicture = t.layer.contents
+        let oldRect = t.layer.contentsRect
         let n = t.shown2
         let c = t.sizePin.map { p in
             p.dx == 0 && p.dy == 0
@@ -291,12 +293,12 @@ extension CanvasView {
         t.sizePin = nil
         // a side's drag: its other side stays where it was, whatever size Chrome gave
         setSize(t, centre: c ?? t.layer.position)
-        grow(t, from: a)
+        grow(t, from: a, oldPicture: oldPicture, oldRect: oldRect)
         if let at, let q = onStage(t, at) {
             warp(q)
             seenAt = at
         }  // the window grew or shrank about its middle: the pointer you see stays where it is
-        if seen { glide(to: tileView(t)) }  // Chrome gave another size than asked
+        if seen, !cam.near(tileView(t)) { glide(to: tileView(t)) }  // Chrome gave another size than asked
         log(
             "size: window \(t.id) shown at \(Int(t.size.width))x\(Int(t.size.height)) after \(Int((CACurrentMediaTime() - w.at) * 1000)) ms\(late ? ", no picture of that size came" : "")"
         )
@@ -304,14 +306,48 @@ extension CanvasView {
         layoutMap()
     }
 
-    /// Into focus and out of it the window's size changes by 12 to 44 points: it grows there, on panel.open's
-    /// spring, where it snapped. A bigger change is another page layout: a stretched picture of it looked worse
-    /// than the snap (takeSize).
-    private func grow(_ t: Tile, from a: CGRect) {
+    /// Into focus and out of it: small changes (<10%) spring-scale smoothly; large aspect-ratio layout morphs
+    /// (e.g. narrow mobile/tablet ↔ full screen) cross-dissolve a ghost of the previous picture while the new
+    /// layout fades in, eliminating stretched-pixel flicker completely.
+    private func grow(_ t: Tile, from a: CGRect, oldPicture: Any?, oldRect: CGRect) {
         let b = t.layer.frame
         let kx = a.width / max(b.width, 1)
         let ky = a.height / max(b.height, 1)
-        guard !calm, t.tilt == 0, kx != 1 || ky != 1, abs(kx - 1) < 0.1, abs(ky - 1) < 0.1 else { return }
+        guard !calm, t.tilt == 0, kx != 1 || ky != 1 else { return }
+        if abs(kx - 1) >= 0.1 || abs(ky - 1) >= 0.1 {
+            if let oldPicture, a.width > 1, a.height > 1 {
+                let ghost = CALayer()
+                ghost.frame = a
+                ghost.contents = oldPicture
+                ghost.contentsRect = oldRect
+                ghost.contentsGravity = .resize
+                ghost.cornerRadius = t.layer.cornerRadius
+                ghost.cornerCurve = .continuous
+                ghost.masksToBounds = true
+                ghost.zPosition = t.layer.zPosition + 0.5
+                world.insertSublayer(ghost, above: t.layer)
+                CATransaction.begin()
+                CATransaction.setAnimationDuration(0.18)
+                CATransaction.setAnimationTimingFunction(easeOut)
+                CATransaction.setCompletionBlock { ghost.removeFromSuperlayer() }
+                let fadeOut = CABasicAnimation(keyPath: "opacity")
+                fadeOut.fromValue = 1
+                fadeOut.toValue = 0
+                fadeOut.duration = 0.18
+                fadeOut.timingFunction = easeOut
+                fadeOut.fillMode = .forwards
+                fadeOut.isRemovedOnCompletion = false
+                ghost.add(fadeOut, forKey: "morphOut")
+                let fadeIn = CABasicAnimation(keyPath: "opacity")
+                fadeIn.fromValue = 0.25
+                fadeIn.toValue = 1
+                fadeIn.duration = 0.18
+                fadeIn.timingFunction = easeOut
+                t.layer.add(fadeIn, forKey: "morphIn")
+                CATransaction.commit()
+            }
+            return
+        }
         for (key, from) in [("transform.scale.x", kx), ("transform.scale.y", ky)] {
             let s = Tokens.spring(key, Tokens.panelOpen)
             s.fromValue = from

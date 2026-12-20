@@ -96,7 +96,15 @@ extension CanvasView {
         t.nearMark.position.x = W - 91  // centres at W - 16, W - 38, W - 60, W - 82: an even 22 point pitch
         let small = W < 260  // a narrow strip: the close mark only
         for m in [t.sizeMark, t.focusMark, t.nearMark] { m.blend(hidden: small) }
-        if b > 0 { t.badge!.position.x = W - Chrome.actions - t.badge!.bounds.width / 2 }
+        // Dock the stack count capsule cleanly right after the visible title text (clamped clear of actions) so it
+        // never floats awkwardly in empty space on narrow tiles.
+        if b > 0, let badge = t.badge {
+            let bw = badge.bounds.width
+            let rightEdge = W - (small ? 30 : Chrome.actions) - 4
+            let titleEnd = t.label.position.x + min(w, t.titleW) + 8
+            let bx = max(t.label.position.x + 4, min(titleEnd, rightEdge - bw))
+            badge.position.x = bx + bw / 2
+        }
         if let o = t.opener {
             let v = cam.toView(f)
             o.position = CGPoint(x: W / 2, y: openerY(v, o.bounds.width) - v.maxY)

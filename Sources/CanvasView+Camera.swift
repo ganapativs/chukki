@@ -373,9 +373,9 @@ extension CanvasView {
     func goPointed() {
         guard let t = pointed() else { return overview() }
         log("go: to window \(t.id), under the pointer")
-        let full = fullBefore != nil
+        let wantFull = fullBefore != nil || Settings.shared.bool("clickFocus")
         leaveTile(why: "overview")
-        if full { focusWindow(t) } else { jump(to: t) }
+        if wantFull { focusWindow(t) } else { jump(to: t) }
     }
     /// All your windows at once. Again: back to the window you worked in.
     func overview() {
@@ -389,12 +389,13 @@ extension CanvasView {
         // focus ends at the overview: no hover goes back into the window you crossed out of, no resume
         // takes you back (at 60% zoom backIn still went in)
         leaveTile(why: "overview")
+        let wasFull = full != nil
         let was = full?.id ?? fullBefore
         endFull()
         // Judged by where the view is going, so Option-Tab twice quickly turns the flight back
-        // instead of starting it again.
+        // instead of starting it again. Never immediately re-enter focus on the tap that just exited it.
         let now = fly?.to ?? cam
-        if fan == nil ? now.near(all) : abs(now.scale - all.scale) < 0.02,
+        if !wasFull, now.near(all),
             let t = fan.flatMap({ f in focus.flatMap { fanned($0.id) ? $0 : nil } ?? tiles[f.pile[f.pick]] }) ?? focus
                 ?? tiles.values.max(by: { $0.used < $1.used })
         {

@@ -487,13 +487,14 @@ extension CanvasView {
         showOpeners(CGPoint(x: -1e4, y: -1e4))
     }
     func hover(at p: CGPoint) {
+        let view = fly?.to ?? steering?.to ?? cam
         hover(
             headerTile(at: p) ?? mapTile
                 ?? (inside == nil
-                    ? underPointer(p).1.flatMap { $0.window != nil && cam.scale < tileView($0).scale * 0.97 ? $0 : nil }
+                    ? underPointer(p).1.flatMap { $0.window != nil && !view.near(tileView($0)) ? $0 : nil }
                     : nil))
-        // a window smaller than near full, as pointed(): at any zoom of the view (Magic Fit leaves it at
-        // 100% with small windows); under(): no hover through a bar
+        // Any window not already centered at its near-full view can be hovered and tapped — including narrow
+        // mobile/tablet windows in a 2-card fan whose height already sits at 100% scale.
     }
     func hover(_ to: Tile?) {
         // the edge of a card under a stack's top means the stack, as a click there does
@@ -531,7 +532,7 @@ extension CanvasView {
         guard drag == nil, resizing == nil, modal == nil, let t = inside ?? hovered, t.window != nil, !t.closing,
             tiles[t.id] === t
         else { return nil }
-        return (fly?.to ?? steering?.to ?? cam).scale < tileView(t).scale * 0.97 ? t : nil
+        return !(fly?.to ?? steering?.to ?? cam).near(tileView(t)) ? t : nil
     }
     /// What a key that names no window acts on: the one with the ring, else the one with the keyboard. A menu
     /// picked with the mouse: the keyboard's, for the pointer is on the menu.
