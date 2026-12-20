@@ -4,10 +4,8 @@ import AppKit
 /// The test hooks (shot, settings and film requests) are on only with a test flag. Without a flag a request file
 /// was read once a second in every run, so any process could get pictures of your pages through this app's Screen
 /// Recording grant, or set a login item.
-func hooksOn(_ a: [String]) -> Bool { a.contains { ["--hooks", "--e2e", "--sweep"].contains($0) } }
-/// The flag alone was a switch any process could pick (`open -n Chukki.app --args --hooks`). The build you run has
-/// no hooks at all; only the test copy is built with them (HOOKS=1 sh build.sh).
 #if HOOKS
+    func hooksOn(_ a: [String]) -> Bool { a.contains { ["--hooks", "--e2e", "--sweep"].contains($0) } }
     let hooks = hooksOn(CommandLine.arguments)
 #else
     let hooks = false
@@ -73,6 +71,8 @@ let focusQueue = DispatchQueue(label: "chukki.focus", qos: .userInteractive)
     }
 #endif
 let logQueue = DispatchQueue(label: "chukki.log")  // file writes stay off the main thread: one cost a late frame
+private var logHandle: FileHandle?
+private var logBytes: UInt64 = 0
 
 func log(_ s: String) {
     // Tests read times in ms (tests/screen.sh H1); a normal run keeps whole seconds.
@@ -81,22 +81,29 @@ func log(_ s: String) {
         ? String(format: "%.3fs ", Date().timeIntervalSince(started)) + s + "\n"
         : "\(Int(Date().timeIntervalSince(started)))s \(s)\n"
     logQueue.async {
-        let data = line.data(using: .utf8)!
-        let h = try? FileHandle(forWritingTo: logURL)
-        if let h, h.seekToEndOfFile() < 8_000_000 {
+        let data = Data(line.utf8)
+        if let h = logHandle, logBytes < 8_000_000 {
             h.write(data)
-            try? h.close()
+            logBytes += UInt64(data.count)
             return
         }
-        try? h?.close()
-        // ponytail: past 8 MB (about 4 hours of the 1 row a second) the log becomes run-prev.log, so the
-        // two files stay under 16 MB; a log row costs one open
-        if h != nil {
+        try? logHandle?.close()
+        logHandle = nil
+        if logBytes >= 8_000_000 {
             let prev = outDir.appendingPathComponent("run-prev.log")
             try? FileManager.default.removeItem(at: prev)
             try? FileManager.default.moveItem(at: logURL, to: prev)
+            logBytes = 0
         }
-        FileManager.default.createFile(atPath: logURL.path, contents: data, attributes: [.posixPermissions: 0o600])
+        if !FileManager.default.fileExists(atPath: logURL.path) {
+            FileManager.default.createFile(atPath: logURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        }
+        if let h = try? FileHandle(forWritingTo: logURL) {
+            logBytes = h.seekToEndOfFile()
+            h.write(data)
+            logBytes += UInt64(data.count)
+            logHandle = h
+        }
     }
 }
 

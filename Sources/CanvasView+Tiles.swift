@@ -275,8 +275,10 @@ extension CanvasView {
             }
             log("close: window \(id), Chrome's close button")
             var b: CFTypeRef?
-            if AXUIElementCopyAttributeValue(ax, kAXCloseButtonAttribute as CFString, &b) == .success {
-                AXUIElementPerformAction(b as! AXUIElement, kAXPressAction as CFString)
+            if AXUIElementCopyAttributeValue(ax, kAXCloseButtonAttribute as CFString, &b) == .success,
+                let button = asAXElement(b)
+            {
+                AXUIElementPerformAction(button, kAXPressAction as CFString)
             }
         }
         pollFast = max(pollFast, CACurrentMediaTime() + 3)  // the tile goes within 0.3 s, not at the next 2 s look

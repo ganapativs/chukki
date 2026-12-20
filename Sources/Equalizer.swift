@@ -940,75 +940,80 @@ final class Equalizer: NSObject {
     }
 }
 
-func eqCheck() {
-    let s = Spectrum()
-    var out = [Float](repeating: 0, count: Spectrum.bands)
-    for hz in [110.0, 440, 3000] {
-        s.levels(
-            (0..<Spectrum.size).map { Float(0.2 * sin(2 * .pi * hz * Double($0) / Spectrum.rate)) }, 1.0 / 60,
-            into: &out)
-        let most = out.indices.max { out[$0] < out[$1] }!
-        let bin = hz * Double(Spectrum.size) / Spectrum.rate
-        assert(
-            abs(Double(most) - Double(Spectrum.edges.lastIndex { $0 <= bin }!)) <= 1 && out[most] > 0.95,
-            "a tone of \(hz) Hz stands in its own bar, not \(most)")
-        assert(out.filter { $0 > 0.5 }.count < 12, "and not in all of them")
-    }
-    s.levels([Float](repeating: 0, count: Spectrum.size), 1.0 / 60, into: &out)
-    assert(out.allSatisfy { $0 == 0 }, "silence: no bars")
-    var b = Bar()
-    for _ in 0..<12 { b.step(1, 1.0 / 60) }
-    assert(b.at > 0.99, "up in 0.2 s")
-    var was = b.peak
-    for i in 0..<120 {
-        b.step(0, 1.0 / 60)
-        assert(b.peak >= b.at && b.peak <= was, "the mark is never under its bar and only falls")
-        if i == 15 { assert(b.peak > 0.99, "it waits first") }
-        was = b.peak
-    }
-    assert(b.at == 0 && b.peak == 0, "all down 2 s after the sound: the clock can stop")
-    let box = CGRect(x: -0.1, y: -0.1, width: Equalizer.width + 0.2, height: Equalizer.height + 0.2)
-    let n = Spectrum.bands
-    for look in Look.allCases {
-        for v in [0, 0.5, 1] as [CGFloat] {
-            for t in [0, 0.13, 7.7] as [CGFloat] {
-                let all = [CGFloat](repeating: v, count: n)
-                let p = lookPaths(
-                    look, Equalizer.width, Equalizer.height, v: all, peak: all,
-                    raw: [CGFloat](repeating: v, count: 132), t: t,
-                    old: [[CGFloat]](repeating: all, count: Look.ridges.strands.count), step: 0.9)
-                assert(p.count == look.strands.count, "\(look): a path for each strand")
-                for (q, k) in zip(p, look.strands) where !q.isEmpty {
-                    let r = q.boundingBoxOfPath.insetBy(dx: look == .mirror ? -k.width / 2 + 2 : 0, dy: -k.width / 2)
-                    assert(
-                        r.minY.isFinite && box.contains(CGRect(x: box.minX, y: r.minY, width: 1, height: r.height))
-                            && r.minX >= -0.1 && r.maxX <= Equalizer.width + 0.1,
-                        "\(look) at \(v): inside its place, \(r)")
+#if HOOKS
+    func eqCheck() {
+        let s = Spectrum()
+        var out = [Float](repeating: 0, count: Spectrum.bands)
+        for hz in [110.0, 440, 3000] {
+            s.levels(
+                (0..<Spectrum.size).map { Float(0.2 * sin(2 * .pi * hz * Double($0) / Spectrum.rate)) }, 1.0 / 60,
+                into: &out)
+            let most = out.indices.max { out[$0] < out[$1] }!
+            let bin = hz * Double(Spectrum.size) / Spectrum.rate
+            assert(
+                abs(Double(most) - Double(Spectrum.edges.lastIndex { $0 <= bin }!)) <= 1 && out[most] > 0.95,
+                "a tone of \(hz) Hz stands in its own bar, not \(most)")
+            assert(out.filter { $0 > 0.5 }.count < 12, "and not in all of them")
+        }
+        s.levels([Float](repeating: 0, count: Spectrum.size), 1.0 / 60, into: &out)
+        assert(out.allSatisfy { $0 == 0 }, "silence: no bars")
+        var b = Bar()
+        for _ in 0..<12 { b.step(1, 1.0 / 60) }
+        assert(b.at > 0.99, "up in 0.2 s")
+        var was = b.peak
+        for i in 0..<120 {
+            b.step(0, 1.0 / 60)
+            assert(b.peak >= b.at && b.peak <= was, "the mark is never under its bar and only falls")
+            if i == 15 { assert(b.peak > 0.99, "it waits first") }
+            was = b.peak
+        }
+        assert(b.at == 0 && b.peak == 0, "all down 2 s after the sound: the clock can stop")
+        let box = CGRect(x: -0.1, y: -0.1, width: Equalizer.width + 0.2, height: Equalizer.height + 0.2)
+        let n = Spectrum.bands
+        for look in Look.allCases {
+            for v in [0, 0.5, 1] as [CGFloat] {
+                for t in [0, 0.13, 7.7] as [CGFloat] {
+                    let all = [CGFloat](repeating: v, count: n)
+                    let p = lookPaths(
+                        look, Equalizer.width, Equalizer.height, v: all, peak: all,
+                        raw: [CGFloat](repeating: v, count: 132), t: t,
+                        old: [[CGFloat]](repeating: all, count: Look.ridges.strands.count), step: 0.9)
+                    assert(p.count == look.strands.count, "\(look): a path for each strand")
+                    for (q, k) in zip(p, look.strands) where !q.isEmpty {
+                        let r = q.boundingBoxOfPath.insetBy(
+                            dx: look == .mirror ? -k.width / 2 + 2 : 0, dy: -k.width / 2)
+                        assert(
+                            r.minY.isFinite && box.contains(CGRect(x: box.minX, y: r.minY, width: 1, height: r.height))
+                                && r.minX >= -0.1 && r.maxX <= Equalizer.width + 0.1,
+                            "\(look) at \(v): inside its place, \(r)")
+                    }
                 }
             }
         }
-    }
-    // an icon in one colour on black: that colour, readable on both glasses
-    for (c, hue) in [((1.0, 0.0, 0.1), 0.98), ((0.1, 0.8, 0.35), 0.39)] as [((CGFloat, CGFloat, CGFloat), CGFloat)] {
-        let g = CGContext(
-            data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        g.setFillColor(CGColor(gray: 0, alpha: 1))
-        g.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
-        g.setFillColor(CGColor(srgbRed: c.0, green: c.1, blue: c.2, alpha: 1))
-        g.fill(CGRect(x: 8, y: 8, width: 16, height: 16))
-        for light in [false, true] {
-            let all = coverColours(g.makeImage()!, light: light)
-            let d = abs(all[0].hueComponent - hue)
-            assert(
-                all.count == 3 && min(d, 1 - d) < 0.05
-                    && all.allSatisfy { contrast($0, 1, on: Tokens.solid(light: light)) >= 3 },
-                "the cover's own colour, \(all[0])")
+        // an icon in one colour on black: that colour, readable on both glasses
+        for (c, hue) in [((1.0, 0.0, 0.1), 0.98), ((0.1, 0.8, 0.35), 0.39)] as [((CGFloat, CGFloat, CGFloat), CGFloat)]
+        {
+            let g = CGContext(
+                data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            g.setFillColor(CGColor(gray: 0, alpha: 1))
+            g.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+            g.setFillColor(CGColor(srgbRed: c.0, green: c.1, blue: c.2, alpha: 1))
+            g.fill(CGRect(x: 8, y: 8, width: 16, height: 16))
+            for light in [false, true] {
+                let all = coverColours(g.makeImage()!, light: light)
+                let d = abs(all[0].hueComponent - hue)
+                assert(
+                    all.count == 3 && min(d, 1 - d) < 0.05
+                        && all.allSatisfy { contrast($0, 1, on: Tokens.solid(light: light)) >= 3 },
+                    "the cover's own colour, \(all[0])")
+            }
         }
+        assert(
+            clockText(3725) == "1:02:05" && clockText(84) == "1:24" && clockText(0) == "0:00",
+            "the times beside the keys")
+        assert(
+            Equalizer.ring(CGRect(x: 0, y: 0, width: 30, height: 30), 9).boundingBoxOfPath
+                == CGRect(x: 0, y: 0, width: 30, height: 30), "the ring goes around the cover")
     }
-    assert(
-        clockText(3725) == "1:02:05" && clockText(84) == "1:24" && clockText(0) == "0:00", "the times beside the keys")
-    assert(
-        Equalizer.ring(CGRect(x: 0, y: 0, width: 30, height: 30), 9).boundingBoxOfPath
-            == CGRect(x: 0, y: 0, width: 30, height: 30), "the ring goes around the cover")
-}
+#endif

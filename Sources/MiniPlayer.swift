@@ -219,7 +219,12 @@ final class MiniPlayer: NSView {
         alphaValue = 1
         guard dragged, let c = canvas else {
             let p = convert(e.locationInWindow, from: nil)
-            return tile === canvas?.pip ? canvas!.pipClick(p.x / bounds.width, 1 - p.y / bounds.height) : go()
+            if let c = canvas, tile === c.pip {
+                c.pipClick(p.x / bounds.width, 1 - p.y / bounds.height)
+            } else {
+                go()
+            }
+            return
         }
         letGoAt = CACurrentMediaTime()  // endPress
         if g.x == 0, g.y == 0 {  // where you see it is where it is

@@ -34,9 +34,10 @@ extension CanvasView {
         if !cam.toView(t.layer.frame).intersects(bounds)
             || (Array(tiles.values) + loaders).filter({ $0.layer.mask != nil }).count >= Tokens.blockRuns
         {
-            let f = o.copy() as! CABasicAnimation
-            f.duration = Tokens.calmFade
-            t.layer.add(f, forKey: "appear")
+            if let f = o.copy() as? CABasicAnimation {
+                f.duration = Tokens.calmFade
+                t.layer.add(f, forKey: "appear")
+            }
             return
         }
         blocks(t, reveal: true)
@@ -133,8 +134,7 @@ extension CanvasView {
         // blocks would start from a whole picture, a pop.
         let picture = !calm && t.layer.mask == nil
         for l in (picture ? [t.shadow, t.strip] : [t.layer, t.shadow, t.strip]) + extra {
-            let f = o.copy() as! CABasicAnimation
-            let a = g.copy() as! CAAnimationGroup
+            guard let f = o.copy() as? CABasicAnimation, let a = g.copy() as? CAAnimationGroup else { continue }
             // during the fade in: from where it is, no pop
             f.fromValue = l.animation(forKey: "appear") == nil ? 1 : l.presentation()?.opacity ?? 1
             // the strip is scaled 1/zoom: an absolute transform.scale would jump it to 1

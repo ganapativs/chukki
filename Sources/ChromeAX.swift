@@ -81,14 +81,26 @@ func axValues(_ e: AXUIElement, _ attrs: [String]) -> [Any?] {
     else { return attrs.map { _ in nil } }
     return a
 }
+/// Safe CoreFoundation type-checked casts: avoid raw force-casts across Accessibility & CGImage boundaries.
+func asAXElement(_ ref: Any?) -> AXUIElement? {
+    guard let ref, CFGetTypeID(ref as CFTypeRef) == AXUIElementGetTypeID() else { return nil }
+    return unsafeBitCast(ref as CFTypeRef, to: AXUIElement.self)
+}
+func asAXValue(_ ref: Any?) -> AXValue? {
+    guard let ref, CFGetTypeID(ref as CFTypeRef) == AXValueGetTypeID() else { return nil }
+    return unsafeBitCast(ref as CFTypeRef, to: AXValue.self)
+}
+func asCGImage(_ ref: Any?) -> CGImage? {
+    guard let ref, CFGetTypeID(ref as CFTypeRef) == CGImage.typeID else { return nil }
+    return unsafeBitCast(ref as CFTypeRef, to: CGImage.self)
+}
+
 /// A frame from a position and a size value of axValues; nil when either failed.
 func axRect(_ p: Any?, _ s: Any?) -> CGRect? {
-    guard let p, let s, CFGetTypeID(p as CFTypeRef) == AXValueGetTypeID(),
-        CFGetTypeID(s as CFTypeRef) == AXValueGetTypeID()
-    else { return nil }
+    guard let p = asAXValue(p), let s = asAXValue(s) else { return nil }
     var pt = CGPoint.zero
     var sz = CGSize.zero
-    guard AXValueGetValue(p as! AXValue, .cgPoint, &pt), AXValueGetValue(s as! AXValue, .cgSize, &sz) else {
+    guard AXValueGetValue(p, .cgPoint, &pt), AXValueGetValue(s, .cgSize, &sz) else {
         return nil
     }
     return CGRect(origin: pt, size: sz)
@@ -328,7 +340,9 @@ func chromeMenu(_ pid: pid_t, _ name: String) -> [AXUIElement] {  // items in or
             == .success
     else { return [] }
     // ponytail: finds the menu by its English name. Use the menu's position when another language matters.
-    guard let top = axKids(bar as! AXUIElement).first(where: { axString($0, kAXTitleAttribute) == name }) else {
+    guard let barEl = asAXElement(bar),
+        let top = axKids(barEl).first(where: { axString($0, kAXTitleAttribute) == name })
+    else {
         return []
     }
     return axKids(top).flatMap(axKids)
@@ -349,7 +363,7 @@ func chromeFocusedElement(_ pid: pid_t) -> AXUIElement? {  // the window Chrome 
         AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute as CFString, &f)
             == .success
     else { return nil }
-    return (f as! AXUIElement)
+    return asAXElement(f)
 }
 /// The app takes the front. `activate()` alone is dropped when another app is in front (macOS 14 cooperative
 /// activation), while the Accessibility front flag is not. window: raised once more after that. An app that comes

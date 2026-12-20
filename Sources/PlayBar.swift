@@ -265,7 +265,9 @@ final class PlayBar: NSView {
         let next = part == 0 ? keys : order.filter(keys.contains) + keys.filter { !order.contains($0) }
         if next != order || now.map(\.key) != rows.map(\.track.key) {
             let old = rows
-            rows = now.map { t in old.first { $0.track.key == t.key } ?? PlayRow(t, canvas!) }
+            if let c = canvas {
+                rows = now.map { t in old.first { $0.track.key == t.key } ?? PlayRow(t, c) }
+            }
             order = next
             old.filter { !rows.contains($0) }.forEach { $0.removeFromSuperview() }
             rows.filter { $0.superview == nil }.forEach { content.addSubview($0) }
@@ -1286,7 +1288,7 @@ private func playKey(_ ink: NSColor, _ size: CGFloat, _ act: @escaping () -> Voi
 /// What a window's layer shows: a live window's picture, or the still one of a window that waits.
 func ciPicture(_ at: Any) -> CIImage? {
     if let s = at as? IOSurface { return CIImage(ioSurface: s as IOSurfaceRef) }
-    return CFGetTypeID(at as CFTypeRef) == CGImage.typeID ? CIImage(cgImage: at as! CGImage) : nil
+    return asCGImage(at).map { CIImage(cgImage: $0) }
 }
 /// A frame of a critically damped spring (Tokens.panelOpen) from where x is, with the speed it has. done: how near
 /// is there.

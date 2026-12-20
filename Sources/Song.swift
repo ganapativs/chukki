@@ -151,7 +151,7 @@ func pageOf(_ e: AXUIElement?) -> AXUIElement? {
     var n = 0
     while let x = e, n < 60 {
         if axString(x, kAXRoleAttribute) == "AXWebArea" { return x }
-        e = axValues(x, [kAXParentAttribute])[0].map { $0 as! AXUIElement }
+        e = asAXElement(axValues(x, [kAXParentAttribute])[0])
         n += 1
     }
     return nil
@@ -515,8 +515,8 @@ func postsOn(_ page: AXUIElement, over v: CGRect) -> Song? {
         for _ in 0..<40 {
             let v = axValues(e, [kAXSubroleAttribute, kAXParentAttribute])
             if v[0] as? String == "AXDocumentArticle" { return true }
-            guard let up = v[1], CFGetTypeID(up as CFTypeRef) == AXUIElementGetTypeID() else { return false }
-            e = up as! AXUIElement
+            guard let up = asAXElement(v[1]) else { return false }
+            e = up
         }
         return false
     }
@@ -541,9 +541,7 @@ func playerAround(_ slider: AXUIElement, _ r: CGRect, _ f: CGRect) -> (
     var cover: CGRect?
     var last = false  // the page itself is the last box: some players lie straight in it
     for _ in 0..<14 where !last && (said == nil || cover == nil || keys[1] == nil) {
-        guard let up = axValues(e, [kAXParentAttribute])[0], CFGetTypeID(up as CFTypeRef) == AXUIElementGetTypeID()
-        else { break }
-        let box = up as! AXUIElement
+        guard let box = asAXElement(axValues(e, [kAXParentAttribute])[0]) else { break }
         let role = axString(box, kAXRoleAttribute)
         if role == kAXWindowRole { break }
         last = role == "AXWebArea"
@@ -986,126 +984,131 @@ final class SoundWatch {
 /// sound goes on and no other window has it (lookMedia). old: the title at the moment the sound ended.
 func webSounds(title: String, old: String?, moved: Bool) -> Bool { title != old || moved }
 
-func songCheck() {
-    assert(
-        !webSounds(title: "S \u{1F50A}", old: "S \u{1F50A}", moved: false)
-            && webSounds(title: "Song \u{1F50A}", old: "S \u{1F50A}", moved: false)
-            && webSounds(title: "S \u{1F50A}", old: nil, moved: false)
-            && webSounds(title: "S \u{1F50A}", old: "S \u{1F50A}", moved: true), "an old speaker mark is no sound")
-    assert(
-        songIn("Spotify - Song \u{2022} Band \u{2013} Ana (Personal)", app: "Spotify", profile: "Ana (Personal)")
-            == Song(title: "Song", by: "Band")
-            && songIn("YouTube Music", app: "YouTube Music") == Song(title: "YouTube Music"), "a web app's window title"
-    )
-    assert(
-        songIn("YouTube Music - Atma Rama | YouTube Music", app: "YouTube Music") == Song(title: "Atma Rama")
-            && songIn("Atma Rama | YouTube Music", app: "YouTube Music") == Song(title: "Atma Rama"),
-        "the app's name at the end too")
-    assert(
-        spotOf("1:24/3:45", 225_000, 0) == SongSpot(at: 84, of: 225, read: 0)
-            && spotOf("1 Minutes 24 Seconds of 3 Minutes 45 Seconds", 225, 0)?.at == 84
-            && spotOf("50", 200, 0)?.at == 50 && spotOf("25%", 200, 0)?.at == 50
-            && spotOf("1:24", 225_000, 0)?.of == 225 && spotOf("soon", 200, 0) == nil && spotOf("", 200, 0) == nil
-            && spotOf(5, 200, 0)?.at == 5, "a slider's words")
-    assert(artistIn("Band \u{2022} Album \u{2022} 2024") == "Band" && artistIn("Band") == "Band", "the artist alone")
-    let row = { (x: CGFloat, y: CGFloat, s: String) in (r: CGRect(x: x, y: y, width: 80, height: 16), s: s) }
-    let bar = [
-        row(90, 30, "0:29 / 3:26"), row(256, 14, "Song"), row(256, 36, "Ana"), row(300, 36, "& Ben"),
-        row(350, 36, "\u{2022}"), row(366, 36, "Album"), row(900, 24, "Up next"),
-    ]
-    assert(
-        songLines(bar).map { bar[$0.at].s == "Song" && $0.by == "Ana & Ben" } == true
-            && songLines([bar[0], bar[6]]) == nil && songLines([]) == nil, "a song where the page names nothing")
-    let page = CGRect(x: 0, y: 0, width: 500, height: 844)
-    let rail = CGRect(x: 32, y: 619, width: 436, height: 4)
-    let title = CGRect(x: 32, y: 535, width: 118, height: 30)
-    let art = CGRect(x: 50, y: 110, width: 398, height: 398)
-    let large = [
-        (r: title, s: "Gulabi Sadi"), (r: CGRect(x: 32, y: 573, width: 120, height: 22), s: "Sanju Rathod"),
-        (r: CGRect(x: 152, y: 573, width: 60, height: 22), s: "& G - SPXRK"),
-        (r: CGRect(x: 32, y: 634, width: 24, height: 16), s: "0:07"),
-    ]
-    assert(
-        songLines(large, gap: 40).map { $0.at == 0 && $0.by == "Sanju Rathod & G - SPXRK" } == true
-            && coverOver(
-                title, rail, page, [(page, false), (art, false), (CGRect(x: 60, y: 120, width: 30, height: 30), true)])
-                == art
-            && coverOver(title, rail, page, []) == nil, "a player that fills its page")
-    let post = [
-        (r: CGRect(x: 170, y: 20, width: 90, height: 18), s: "Someone Else"),
-        (r: CGRect(x: 234, y: 66, width: 144, height: 20), s: "Aaron"),
-        (r: CGRect(x: 416, y: 66, width: 100, height: 20), s: "@a"),
-        (r: CGRect(x: 190, y: 108, width: 890, height: 50), s: "Every\ntime"),
-        (r: CGRect(x: 208, y: 762, width: 38, height: 20), s: "246 likes"),
-    ]
-    let shown = CGRect(x: 170, y: 184, width: 983, height: 553)
-    assert(
-        postWords(post, over: shown) == Song(title: "Every time", by: "Aaron")
-            && postWords(post, over: shown.offsetBy(dx: 0, dy: 900)) == nil && postWords([], over: shown) == nil,
-        "a video in a page of posts: the words over it")
-    let five = [43, 133, 213, 350, 440].enumerated().map { i, x in
-        CGRect(x: CGFloat(x), y: i == 2 ? 670 : 690, width: i == 2 ? 72 : 32, height: i == 2 ? 72 : 32)
-    }
-    assert(
-        keysUnder(rail, five) == [1, 2, 3] && keysUnder(rail, []) == [nil, nil, nil],
-        "its keys where the page names none")
-    assert(
-        plays("Pause") == true && plays("Play (k)") == false && plays("Play/Pause") == nil && plays("") == nil
-            && plays("Wiedergabe") == nil, "the button tells whether it plays")
-    assert(
-        keyOf("Pause", []) == 1 && keyOf("Next (SHIFT+n)", []) == 2 && keyOf("Vorheriger", ["previous-button"]) == 0
-            && keyOf("Play Song by Band", []) == nil && keyOf("", []) == nil, "a player's own buttons")
-    // a red cover of 56 on a black bar, 7 lines over the place the page says
-    var px = [UInt8](repeating: 0, count: 84 * 84 * 4)
-    for y in 7..<63 { for x in 14..<70 { px[(y * 84 + x) * 4] = 200 } }
-    let told = CGRect(x: 14, y: 14, width: 56, height: 56)
-    assert(
-        coverBox(px, 84, 84, told) == CGRect(x: 14, y: 7, width: 56, height: 56)
-            && coverBox([UInt8](repeating: 0, count: 84 * 84 * 4), 84, 84, told) == told
-            && coverBox([UInt8](repeating: 90, count: 84 * 84 * 4), 84, 84, told) == told,
-        "the whole cover, and the page's word where it cannot be seen")
-    /// The user's two covers, drawn: in a box of 62 at 14, 14, a cover whose lower part is as black as the bar,
-    /// 12 points too high; and one that fills its page, on a gradient, in a box that is higher than it. And the
-    /// words beside it.
-    for (ground, foot, cover) in [
-        (false, 34, CGRect(x: 17, y: 6, width: 56, height: 56)),
-        (true, 60, CGRect(x: 14, y: 20, width: 60, height: 60)),
-        (true, 56, CGRect(x: 20, y: 14, width: 48, height: 48)),
-    ] {
-        var px = [UInt8](repeating: 0, count: 96 * 96 * 4)
-        for y in 0..<96 {
-            for x in 0..<96 {
-                let i = (y * 96 + x) * 4
-                if ground {
-                    px[i] = UInt8(40 + y / 3)
-                    px[i + 1] = UInt8(30 + x / 4)
-                }
-                if cover.contains(CGPoint(x: x, y: y)), y - Int(cover.minY) < foot {
-                    px[i + 2] = UInt8(150 + (x * 7 + y * 13) % 60)
-                    if (x / 9 + y / 7) % 3 == 0 { px[i] = 200 }
-                } else if x > 82, y % 9 < 5 {
-                    px[i] = 230
-                    px[i + 1] = 230
-                    px[i + 2] = 230
+#if HOOKS
+    func songCheck() {
+        assert(
+            !webSounds(title: "S \u{1F50A}", old: "S \u{1F50A}", moved: false)
+                && webSounds(title: "Song \u{1F50A}", old: "S \u{1F50A}", moved: false)
+                && webSounds(title: "S \u{1F50A}", old: nil, moved: false)
+                && webSounds(title: "S \u{1F50A}", old: "S \u{1F50A}", moved: true), "an old speaker mark is no sound")
+        assert(
+            songIn("Spotify - Song \u{2022} Band \u{2013} Ana (Personal)", app: "Spotify", profile: "Ana (Personal)")
+                == Song(title: "Song", by: "Band")
+                && songIn("YouTube Music", app: "YouTube Music") == Song(title: "YouTube Music"),
+            "a web app's window title"
+        )
+        assert(
+            songIn("YouTube Music - Atma Rama | YouTube Music", app: "YouTube Music") == Song(title: "Atma Rama")
+                && songIn("Atma Rama | YouTube Music", app: "YouTube Music") == Song(title: "Atma Rama"),
+            "the app's name at the end too")
+        assert(
+            spotOf("1:24/3:45", 225_000, 0) == SongSpot(at: 84, of: 225, read: 0)
+                && spotOf("1 Minutes 24 Seconds of 3 Minutes 45 Seconds", 225, 0)?.at == 84
+                && spotOf("50", 200, 0)?.at == 50 && spotOf("25%", 200, 0)?.at == 50
+                && spotOf("1:24", 225_000, 0)?.of == 225 && spotOf("soon", 200, 0) == nil && spotOf("", 200, 0) == nil
+                && spotOf(5, 200, 0)?.at == 5, "a slider's words")
+        assert(
+            artistIn("Band \u{2022} Album \u{2022} 2024") == "Band" && artistIn("Band") == "Band", "the artist alone")
+        let row = { (x: CGFloat, y: CGFloat, s: String) in (r: CGRect(x: x, y: y, width: 80, height: 16), s: s) }
+        let bar = [
+            row(90, 30, "0:29 / 3:26"), row(256, 14, "Song"), row(256, 36, "Ana"), row(300, 36, "& Ben"),
+            row(350, 36, "\u{2022}"), row(366, 36, "Album"), row(900, 24, "Up next"),
+        ]
+        assert(
+            songLines(bar).map { bar[$0.at].s == "Song" && $0.by == "Ana & Ben" } == true
+                && songLines([bar[0], bar[6]]) == nil && songLines([]) == nil, "a song where the page names nothing")
+        let page = CGRect(x: 0, y: 0, width: 500, height: 844)
+        let rail = CGRect(x: 32, y: 619, width: 436, height: 4)
+        let title = CGRect(x: 32, y: 535, width: 118, height: 30)
+        let art = CGRect(x: 50, y: 110, width: 398, height: 398)
+        let large = [
+            (r: title, s: "Gulabi Sadi"), (r: CGRect(x: 32, y: 573, width: 120, height: 22), s: "Sanju Rathod"),
+            (r: CGRect(x: 152, y: 573, width: 60, height: 22), s: "& G - SPXRK"),
+            (r: CGRect(x: 32, y: 634, width: 24, height: 16), s: "0:07"),
+        ]
+        assert(
+            songLines(large, gap: 40).map { $0.at == 0 && $0.by == "Sanju Rathod & G - SPXRK" } == true
+                && coverOver(
+                    title, rail, page,
+                    [(page, false), (art, false), (CGRect(x: 60, y: 120, width: 30, height: 30), true)])
+                    == art
+                && coverOver(title, rail, page, []) == nil, "a player that fills its page")
+        let post = [
+            (r: CGRect(x: 170, y: 20, width: 90, height: 18), s: "Someone Else"),
+            (r: CGRect(x: 234, y: 66, width: 144, height: 20), s: "Aaron"),
+            (r: CGRect(x: 416, y: 66, width: 100, height: 20), s: "@a"),
+            (r: CGRect(x: 190, y: 108, width: 890, height: 50), s: "Every\ntime"),
+            (r: CGRect(x: 208, y: 762, width: 38, height: 20), s: "246 likes"),
+        ]
+        let shown = CGRect(x: 170, y: 184, width: 983, height: 553)
+        assert(
+            postWords(post, over: shown) == Song(title: "Every time", by: "Aaron")
+                && postWords(post, over: shown.offsetBy(dx: 0, dy: 900)) == nil && postWords([], over: shown) == nil,
+            "a video in a page of posts: the words over it")
+        let five = [43, 133, 213, 350, 440].enumerated().map { i, x in
+            CGRect(x: CGFloat(x), y: i == 2 ? 670 : 690, width: i == 2 ? 72 : 32, height: i == 2 ? 72 : 32)
+        }
+        assert(
+            keysUnder(rail, five) == [1, 2, 3] && keysUnder(rail, []) == [nil, nil, nil],
+            "its keys where the page names none")
+        assert(
+            plays("Pause") == true && plays("Play (k)") == false && plays("Play/Pause") == nil && plays("") == nil
+                && plays("Wiedergabe") == nil, "the button tells whether it plays")
+        assert(
+            keyOf("Pause", []) == 1 && keyOf("Next (SHIFT+n)", []) == 2 && keyOf("Vorheriger", ["previous-button"]) == 0
+                && keyOf("Play Song by Band", []) == nil && keyOf("", []) == nil, "a player's own buttons")
+        // a red cover of 56 on a black bar, 7 lines over the place the page says
+        var px = [UInt8](repeating: 0, count: 84 * 84 * 4)
+        for y in 7..<63 { for x in 14..<70 { px[(y * 84 + x) * 4] = 200 } }
+        let told = CGRect(x: 14, y: 14, width: 56, height: 56)
+        assert(
+            coverBox(px, 84, 84, told) == CGRect(x: 14, y: 7, width: 56, height: 56)
+                && coverBox([UInt8](repeating: 0, count: 84 * 84 * 4), 84, 84, told) == told
+                && coverBox([UInt8](repeating: 90, count: 84 * 84 * 4), 84, 84, told) == told,
+            "the whole cover, and the page's word where it cannot be seen")
+        /// The user's two covers, drawn: in a box of 62 at 14, 14, a cover whose lower part is as black as the bar,
+        /// 12 points too high; and one that fills its page, on a gradient, in a box that is higher than it. And the
+        /// words beside it.
+        for (ground, foot, cover) in [
+            (false, 34, CGRect(x: 17, y: 6, width: 56, height: 56)),
+            (true, 60, CGRect(x: 14, y: 20, width: 60, height: 60)),
+            (true, 56, CGRect(x: 20, y: 14, width: 48, height: 48)),
+        ] {
+            var px = [UInt8](repeating: 0, count: 96 * 96 * 4)
+            for y in 0..<96 {
+                for x in 0..<96 {
+                    let i = (y * 96 + x) * 4
+                    if ground {
+                        px[i] = UInt8(40 + y / 3)
+                        px[i + 1] = UInt8(30 + x / 4)
+                    }
+                    if cover.contains(CGPoint(x: x, y: y)), y - Int(cover.minY) < foot {
+                        px[i + 2] = UInt8(150 + (x * 7 + y * 13) % 60)
+                        if (x / 9 + y / 7) % 3 == 0 { px[i] = 200 }
+                    } else if x > 82, y % 9 < 5 {
+                        px[i] = 230
+                        px[i + 1] = 230
+                        px[i + 2] = 230
+                    }
                 }
             }
+            let b = coverBox(px, 96, 96, CGRect(x: 14, y: 14, width: 62, height: ground ? 66 : 62))
+            assert(
+                abs(b.minX - cover.minX) <= 1 && abs(b.minY - cover.minY) <= 1 && abs(b.width - cover.width) <= 1,
+                "the whole cover: \(b), not \(cover)")
         }
-        let b = coverBox(px, 96, 96, CGRect(x: 14, y: 14, width: 62, height: ground ? 66 : 62))
+        let s = SongSpot(at: 10, of: 200, read: 100)
         assert(
-            abs(b.minX - cover.minX) <= 1 && abs(b.minY - cover.minY) <= 1 && abs(b.width - cover.width) <= 1,
-            "the whole cover: \(b), not \(cover)")
+            s.part(110) == 0.1 && s.part(999) == 1 && s.part(50) == 0.05
+                && SongSpot(at: 14, of: 200, read: 105).after(s) == s
+                && SongSpot(at: 90, of: 200, read: 105).after(s).at == 90
+                && SongSpot(at: 15, of: 90, read: 105).after(s).of == 90,
+            "the place in the song goes with the clock, and jumps only when the player did")
+        assert(
+            spotIn(5000, 200_000, 0) == SongSpot(at: 5, of: 200, read: 0) && spotIn(5, 200, 0)?.at == 5
+                && spotIn(9, 0, 0) == nil && spotIn(.nan, 9, 0) == nil
+                && spotSaid(["Duration": 200_000, "Playback Position": 12.5], new: false)?.at == 12.5
+                && spotSaid(["Total Time": 200_000], new: false) == nil
+                && spotSaid(["Total Time": 200_000], new: true)?.at == 0, "what players say of it")
     }
-    let s = SongSpot(at: 10, of: 200, read: 100)
-    assert(
-        s.part(110) == 0.1 && s.part(999) == 1 && s.part(50) == 0.05
-            && SongSpot(at: 14, of: 200, read: 105).after(s) == s
-            && SongSpot(at: 90, of: 200, read: 105).after(s).at == 90
-            && SongSpot(at: 15, of: 90, read: 105).after(s).of == 90,
-        "the place in the song goes with the clock, and jumps only when the player did")
-    assert(
-        spotIn(5000, 200_000, 0) == SongSpot(at: 5, of: 200, read: 0) && spotIn(5, 200, 0)?.at == 5
-            && spotIn(9, 0, 0) == nil && spotIn(.nan, 9, 0) == nil
-            && spotSaid(["Duration": 200_000, "Playback Position": 12.5], new: false)?.at == 12.5
-            && spotSaid(["Total Time": 200_000], new: false) == nil
-            && spotSaid(["Total Time": 200_000], new: true)?.at == 0, "what players say of it")
-}
+#endif

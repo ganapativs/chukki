@@ -192,7 +192,9 @@ func systemKeysDown() -> Bool {
 /// app (CanvasView.quitHeld) a Carbon hot key takes Command-Q first, as the jump keys do (AppDelegate); no event
 /// tap. CanvasView.hotKey 55 quits on purpose.
 private var quitKey: EventHotKeyRef?
-var quitKeyHeld: Bool { quitKey != nil }  // tests: Command-Q is this app's now, whatever app is in front
+#if HOOKS
+    var quitKeyHeld: Bool { quitKey != nil }  // tests: Command-Q is this app's now, whatever app is in front
+#endif
 func holdQuitKey(_ on: Bool) {
     guard on != (quitKey != nil) else { return }
     if let r = quitKey {

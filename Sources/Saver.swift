@@ -34,10 +34,7 @@ extension CanvasView {
         if on {
             t.peekAt = CACurrentMediaTime()
             let c = t.layer.contents
-            let w =
-                (c as? IOSurface)?.width ?? c.flatMap {
-                    CFGetTypeID($0 as CFTypeRef) == CGImage.typeID ? ($0 as! CGImage).width : nil
-                } ?? 0
+            let w = (c as? IOSurface)?.width ?? asCGImage(c)?.width ?? 0
             t.peekRes = CGFloat(w) * t.layer.contentsRect.width / (2 * max(t.size.width, 1))
         }
         CATransaction.begin()

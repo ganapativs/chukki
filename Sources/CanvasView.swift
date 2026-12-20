@@ -136,7 +136,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // did not ask for (goOut, another app), cleared by a click outside it, the overview or a jump. A move or a
     // scroll over it goes back in (backIn). hold.spot: a moment out you did not ask for (leaveForAWhile).
     var away: Tile? { hold.away }
-    var hookAfter = CGWindowID.max  // tests: window numbers above this were made by do=open (CanvasView+Camera.swift)
+    #if HOOKS
+        // tests: window numbers above this were made by do=open (CanvasView+Camera.swift)
+        var hookAfter = CGWindowID.max
+    #endif
     // when you were taken out of a window with your button down: another app came to the front, or the Space
     // changed, either can be first (dropped)
     var dragLeft = 0.0
@@ -225,8 +228,11 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var map: NSView?, mapBox = NSView(), mapFit: Press!, mapBlocks: [CGWindowID: CALayer] = [:]
     let mapRing = CALayer(), mapTitle = CATextLayer(), mapZoom = CATextLayer()
     // how far the map is open (0 the pill, 1 all of it), its speed, where it goes; mapDue: what the pointer
-    // asked for last. mapOff: tests only, the most a part was behind the glass
-    var mapPart: CGFloat = 0, mapSpeed: CGFloat = 0, mapWant: CGFloat = 0, mapDue = false, mapOff: CGFloat = 0
+    // asked for last.
+    var mapPart: CGFloat = 0, mapSpeed: CGFloat = 0, mapWant: CGFloat = 0, mapDue = false
+    #if HOOKS
+        var mapOff: CGFloat = 0  // tests only, the most a part was behind the glass
+    #endif
     weak var mapTile: Tile?  // the window whose block the pointer is on
     // onBar: the press began on the toolbar, toast or coach line (no map steer)
     var mapK: CGFloat = 1, mapO = CGPoint.zero, onMap = false, pressOver = false, onBar = false
@@ -275,10 +281,13 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // followFrame's next move back; a screenshot tool's window, and Command-Shift-3/4/5 down, at the last look
     // (lookMenus)
     var homeAt = 0.0, capWas = false, keysWas = false
-    var rawL: CGFloat?, held = false, bandAt = CGPoint.zero, filming = false, canvasScroll = false,
+    var rawL: CGFloat?, held = false, bandAt = CGPoint.zero, canvasScroll = false,
         // canvasScroll: the scroll gesture now going began on the canvas. scrollWaits: it began while the
         // view flew to your window
         scrollWaits = false
+    #if HOOKS
+        var filming = false  // film.request
+    #endif
     // The zoom limit was felt in this gesture. lockPull, lockPinch: how far this scroll and this pinch went while
     // the view is locked.
     var limitFelt = false, lockPull: CGFloat = 0, lockPinch: CGFloat = 0

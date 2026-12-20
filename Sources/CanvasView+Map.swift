@@ -264,15 +264,17 @@ extension CanvasView {
     /// turns the map round. Critically damped (Tokens.panelOpen).
     func stepMap(_ dt: CGFloat) {
         guard mapPart != mapWant else { return }
-        if hooks, mapSpeed != 0 {
-            for l in [mapBox.layer!, mapTitle, mapZoom, mapRing] {
-                if let p = l.presentation() {
-                    mapOff = max(
-                        mapOff, abs(p.frame.minX - l.frame.minX), abs(p.frame.minY - l.frame.minY),
-                        abs(p.frame.width - l.frame.width))
+        #if HOOKS
+            if hooks, mapSpeed != 0 {
+                for l in [mapBox.layer!, mapTitle, mapZoom, mapRing] {
+                    if let p = l.presentation() {
+                        mapOff = max(
+                            mapOff, abs(p.frame.minX - l.frame.minX), abs(p.frame.minY - l.frame.minY),
+                            abs(p.frame.width - l.frame.width))
+                    }
                 }
-            }
-        }  // what the screen shows against what was set
+            }  // what the screen shows against what was set
+        #endif
         springStep(&mapPart, &mapSpeed, to: mapWant, dt)  // PlayBar.swift
         shapeMap()
         layoutMap()

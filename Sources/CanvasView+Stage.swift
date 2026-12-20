@@ -1144,12 +1144,14 @@ extension CanvasView {
                                 t.mono.backgroundColor = nil
                                 self.layoutStrip(t)
                             }
-                            if mine, hooks, self.hookAfter != .max {
-                                UserDefaults.standard.set(
-                                    Array(
-                                        ((UserDefaults.standard.array(forKey: "hookWindows") as? [Int]) ?? []).suffix(
-                                            19)) + [Int(w.windowID)], forKey: "hookWindows")
-                            }  // tests: do=close <id> may close it later
+                            #if HOOKS
+                                if mine, hooks, self.hookAfter != .max {
+                                    UserDefaults.standard.set(
+                                        Array(
+                                            ((UserDefaults.standard.array(forKey: "hookWindows") as? [Int]) ?? [])
+                                                .suffix(19)) + [Int(w.windowID)], forKey: "hookWindows")
+                                }  // tests: do=close <id> may close it later
+                            #endif
                             t.slot = self.freeSlot(not: t)
                             self.name(t)
                             log(
