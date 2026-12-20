@@ -937,6 +937,59 @@ extension CanvasView {
                 self?.layoutPlay()
             }
         }
+        if !hooks {
+            NowPlayingBridge.shared.start { [weak self] snap in self?.applyNowPlaying(snap) }
+        }
+    }
+    /// Instant MediaRemote Now Playing update: keeps album art, title, artist and seek spot crisp at 0 ms lag
+    /// across YouTube Music, Spotify and any Chromium PWA/tab even when narrow, covered or paused.
+    func applyNowPlaying(_ snap: NowPlayingSnapshot) {
+        guard !Tile.quitting else { return }
+        let matched: Tile? =
+            tiles.values.first { t in
+                guard !t.closing, t.window != nil else { return false }
+                if let b = snap.bundleID, !b.isEmpty, t.app?.bundleIdentifier == b { return true }
+                return false
+            }
+            ?? tiles.values.filter { t in
+                !t.closing && t.window != nil && snap.pid > 0 && t.pid == snap.pid
+            }.sorted { a, b in
+                let aAudio = a.media == .audio ? 1 : 0
+                let bAudio = b.media == .audio ? 1 : 0
+                if aAudio != bAudio { return aAudio > bAudio }
+                let aMatch = (a.tabTitle ?? a.window?.title ?? "").localizedCaseInsensitiveContains(snap.title) ? 1 : 0
+                let bMatch = (b.tabTitle ?? b.window?.title ?? "").localizedCaseInsensitiveContains(snap.title) ? 1 : 0
+                return aMatch != bMatch ? aMatch > bMatch : a.soundAt > b.soundAt
+            }.first
+        guard let t = matched else { return }
+        let newSong = Song(title: snap.title, by: snap.artist, cover: t.song?.cover)
+        let titleChanged = t.song?.title != snap.title
+        if titleChanged || t.song?.by != snap.artist {
+            t.song = newSong
+            mediaQueue.async {
+                t.songHeard = newSong
+            }
+        }
+        if let art = snap.art {
+            t.art = art
+            t.artOf = snap.title
+            playBar?.newPicture(of: t.id)
+        } else if titleChanged, t.song?.cover != nil {
+            artLater(t)
+        }
+        if snap.duration > 1 {
+            let spot = SongSpot(at: snap.elapsed, of: snap.duration, read: snap.receivedAt)
+            if sought[t.id].map({ snap.receivedAt > $0 + 1.5 }) ?? true {
+                songSpots["\(t.id)"] = titleChanged ? spot : spot.after(songSpots["\(t.id)"])
+            }
+        }
+        if snap.isPlaying {
+            setMedia(t, .audio)
+        } else if t.media == .audio {
+            playHeld.insert(t.id)
+            setMedia(t, .quiet)
+        }
+        layoutPlay()
     }
     @objc private func heardMusic(_ n: Notification) {
         let app = n.name.rawValue.hasPrefix("com.apple") ? "com.apple.Music" : "com.spotify.client"

@@ -76,6 +76,136 @@ func spotSaid(_ u: [AnyHashable: Any], new: Bool) -> SongSpot? {
 
 struct Song: Equatable { var title = "", by = "", cover: CGRect? }  // cover: of the window, 0 to 1, y down
 
+/// Preserves a real song (e.g. "Shiva") when a transient AX walk returns no player name and the window title is
+/// only the bare app name (e.g. "YouTube Music" or "Spotify - Web Player...").
+func shouldKeepKnownSong(known: Song, fallback: Song, app: String) -> Bool {
+    guard !known.title.isEmpty else { return false }
+    let appLow = app.lowercased()
+    let knownLow = known.title.lowercased()
+    if !appLow.isEmpty, knownLow == appLow || knownLow.hasPrefix(appLow + " ") || knownLow.hasPrefix(appLow + " -") {
+        return false
+    }
+    let fbLow = fallback.title.lowercased()
+    if fbLow.isEmpty || fbLow == appLow || fbLow.hasPrefix(appLow + " -") || fbLow.hasPrefix(appLow + " \u{2013}")
+        || fbLow.contains("web player")
+    {
+        return true
+    }
+    return fallback.title == known.title && known.cover != nil
+}
+
+/// Snapshot of macOS Now Playing state from MediaRemote, matched strictly by client PID / bundle identifier so
+/// two music apps (e.g. Spotify + YouTube Music PWAs) never overwrite each other.
+struct NowPlayingSnapshot {
+    let pid: pid_t
+    let bundleID: String?
+    let title: String
+    let artist: String
+    let duration: Double
+    let elapsed: Double
+    let rate: Double
+    let isPlaying: Bool
+    let artHash: Int
+    let art: CGImage?
+    let receivedAt: Double
+}
+
+/// Single owner for macOS MediaRemote Now Playing notifications and queries. Degrades silently to no-op if
+/// MediaRemote is unavailable or returns empty data.
+final class NowPlayingBridge {
+    static let shared = NowPlayingBridge()
+    private let queue = DispatchQueue(label: "chukki.mediaremote", qos: .utility)
+    private var started = false
+    private var lastArtHash = 0
+    private var lastArtImage: CGImage?
+    private var onUpdate: ((NowPlayingSnapshot) -> Void)?
+
+    private typealias RegFn = @convention(c) (DispatchQueue) -> Void
+    private typealias InfoFn = @convention(c) (DispatchQueue, @escaping ([String: Any]) -> Void) -> Void
+    private typealias ClientFn = @convention(c) (DispatchQueue, @escaping (AnyObject?) -> Void) -> Void
+    private typealias PidFn = @convention(c) (AnyObject) -> Int32
+    private typealias BundleFn = @convention(c) (AnyObject) -> CFString?
+
+    private var regFn: RegFn?
+    private var infoFn: InfoFn?
+    private var clientFn: ClientFn?
+    private var pidFn: PidFn?
+    private var bundleFn: BundleFn?
+
+    private init() {
+        guard let h = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY) else {
+            return
+        }
+        if let s = dlsym(h, "MRMediaRemoteRegisterForNowPlayingNotifications") {
+            regFn = unsafeBitCast(s, to: RegFn.self)
+        }
+        if let s = dlsym(h, "MRMediaRemoteGetNowPlayingInfo") { infoFn = unsafeBitCast(s, to: InfoFn.self) }
+        if let s = dlsym(h, "MRMediaRemoteGetNowPlayingClient") { clientFn = unsafeBitCast(s, to: ClientFn.self) }
+        if let s = dlsym(h, "MRNowPlayingClientGetProcessIdentifier") { pidFn = unsafeBitCast(s, to: PidFn.self) }
+        if let s = dlsym(h, "MRNowPlayingClientGetBundleIdentifier") { bundleFn = unsafeBitCast(s, to: BundleFn.self) }
+    }
+
+    func start(_ handler: @escaping (NowPlayingSnapshot) -> Void) {
+        onUpdate = handler
+        guard !started, let regFn, infoFn != nil, clientFn != nil else { return }
+        started = true
+        regFn(queue)
+        let nc = NotificationCenter.default
+        for name in [
+            "kMRMediaRemoteNowPlayingInfoDidChangeNotification",
+            "kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification",
+            "kMRMediaRemoteNowPlayingApplicationDidChangeNotification",
+        ] {
+            nc.addObserver(forName: Notification.Name(name), object: nil, queue: nil) { [weak self] _ in
+                self?.fetch()
+            }
+        }
+        fetch()
+    }
+
+    func fetch() {
+        guard let infoFn, let clientFn else { return }
+        clientFn(queue) { [weak self] client in
+            guard let self, let client else { return }
+            let pid = self.pidFn?(client) ?? 0
+            let bundle = (self.bundleFn?(client) as String?)
+            infoFn(self.queue) { [weak self] info in
+                guard let self else { return }
+                guard let title = info["kMRMediaRemoteNowPlayingInfoTitle"] as? String, !title.isEmpty else { return }
+                let artist = (info["kMRMediaRemoteNowPlayingInfoArtist"] as? String) ?? ""
+                let duration = (info["kMRMediaRemoteNowPlayingInfoDuration"] as? NSNumber)?.doubleValue ?? 0
+                let rawElapsed = (info["kMRMediaRemoteNowPlayingInfoElapsedTime"] as? NSNumber)?.doubleValue ?? 0
+                let rate = (info["kMRMediaRemoteNowPlayingInfoPlaybackRate"] as? NSNumber)?.doubleValue ?? 0
+                var elapsed = rawElapsed
+                if rate > 0, let ts = info["kMRMediaRemoteNowPlayingInfoTimestamp"] as? Date {
+                    let dt = Date().timeIntervalSince(ts)
+                    if dt > 0, dt < 3600 { elapsed += dt * rate }
+                }
+                if duration > 0 { elapsed = min(max(elapsed, 0), duration) }
+                let artData = info["kMRMediaRemoteNowPlayingInfoArtworkData"] as? Data
+                let artHash = artData?.hashValue ?? 0
+                let art: CGImage?
+                if artHash != 0, artHash == self.lastArtHash, let cached = self.lastArtImage {
+                    art = cached
+                } else if let data = artData, let src = CGImageSourceCreateWithData(data as CFData, nil),
+                    let img = CGImageSourceCreateImageAtIndex(src, 0, nil)
+                {
+                    self.lastArtHash = artHash
+                    self.lastArtImage = img
+                    art = img
+                } else {
+                    art = nil
+                }
+                let snap = NowPlayingSnapshot(
+                    pid: pid, bundleID: bundle, title: title, artist: artist, duration: duration, elapsed: elapsed,
+                    rate: rate, isPlaying: rate > 0.01, artHash: artHash, art: art,
+                    receivedAt: CACurrentMediaTime())
+                DispatchQueue.main.async { self.onUpdate?(snap) }
+            }
+        }
+    }
+}
+
 /// "Song • Artist" of a web app's window title, without the app's and the profile's names that Chrome puts around it.
 func songIn(_ title: String, app: String, profile: String? = nil) -> Song {
     var s = title
@@ -529,7 +659,7 @@ func postsOn(_ page: AXUIElement, over v: CGRect) -> Song? {
 func playerAround(_ slider: AXUIElement, _ r: CGRect, _ f: CGRect) -> (
     song: Song, name: AXUIElement, asked: Int, keys: [AXUIElement?]
 )? {
-    let near = r.insetBy(dx: -24, dy: -130)
+    let near = r.insetBy(dx: -36, dy: -180)
     let t0 = CACurrentMediaTime()
     var e = slider
     var i = 0
@@ -547,7 +677,7 @@ func playerAround(_ slider: AXUIElement, _ r: CGRect, _ f: CGRect) -> (
         last = role == "AXWebArea"
         var q = axKids(box).filter { !CFEqual($0, e) }
         e = box
-        while i < 800, CACurrentMediaTime() - t0 < 0.5, let n = q.popLast() {
+        while i < 1000, CACurrentMediaTime() - t0 < 0.5, let n = q.popLast() {
             let v = axValues(
                 n,
                 [
@@ -557,6 +687,8 @@ func playerAround(_ slider: AXUIElement, _ r: CGRect, _ f: CGRect) -> (
             let b = axRect(v[1], v[2]) ?? .zero
             let role = v[0] as? String
             i += 1
+            // Skip playlist/queue lists ("Up Next") so their hundreds of rows never exhaust the element budget.
+            if role == kAXListRole || role == kAXTableRole, !b.isEmpty, !b.intersects(near) { continue }
             if role == kAXStaticTextRole, b.width > 1, near.contains(b) { lines.append((b, n, axWords(n))) }
             if role == kAXButtonRole, near.contains(b) {
                 buttons.append((b, n))

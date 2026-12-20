@@ -1694,13 +1694,30 @@ extension CanvasView {
                 for (t, m, s, of, song, spot, says) in found where self.tiles[t.id] === t {
                     t.tabStrip = s
                     if let song, song != t.song {
-                        if song.title != t.song?.title {
-                            self.songSpots["\(t.id)"] = nil
-                            t.songSince = asked
-                            t.artTries = 0
+                        let sameTitle = song.title == t.song?.title
+                        // Never replace a known real song with a bare app name (e.g. "YouTube Music").
+                        let appName = (t.appName ?? "").lowercased()
+                        let isBareApp =
+                            !appName.isEmpty
+                            && (song.title.lowercased() == appName
+                                || song.title.lowercased().hasPrefix(appName + " -")
+                                || song.title.lowercased().contains("web player"))
+                        let hasReal =
+                            t.song.map { !$0.title.isEmpty && $0.title.lowercased() != appName } ?? false
+                        if !(isBareApp && hasReal) {
+                            if !sameTitle {
+                                self.songSpots["\(t.id)"] = nil
+                                t.songSince = asked
+                                t.artTries = 0
+                            }
+                            var merged = song
+                            if sameTitle, merged.by.isEmpty, let oldBy = t.song?.by, !oldBy.isEmpty {
+                                merged.by = oldBy
+                            }
+                            if merged.cover == nil, sameTitle { merged.cover = t.song?.cover }
+                            t.song = merged
+                            if t.artOf != merged.title || t.art == nil { self.artLater(t) }
                         }
-                        t.song = song
-                        self.artLater(t)
                     } else if song != nil, t.song?.cover != nil, t.artOf != t.song?.title, t.artTries < 6,
                         asked - t.artAt > 3
                     {
@@ -1759,14 +1776,15 @@ extension CanvasView {
         let now = CACurrentMediaTime()
         let said = songIn(title, app: app, profile: profile)
         let size = axFrame(ax)?.size ?? .zero
-        // what the page said of this song before it fell silent
-        let kept = said.title == t.songHeard.title && t.songHeard.cover != nil ? t.songHeard : nil
+        // Keep the last real song read from this player if a transient AX pass returns nothing and the window
+        // title is only the bare app name (e.g. YouTube Music or Spotify Web Player).
+        let kept = shouldKeepKnownSong(known: t.songHeard, fallback: said, app: app) ? t.songHeard : nil
         if let n = t.songName {
             if t.songTitle == title, t.songSize == size, t.songSure || now - t.songAt < 1.5, axWords(n) == t.songSaid {
                 return t.songHeard
             }
         } else if now - t.songAt < (t.songThin ? 1.5 : t.songBar == nil && t.songBlanks > 10 ? 30 : 3) {
-            return posted(t, ax) ?? (t.songTitle == title ? t.songHeard : said)
+            return posted(t, ax) ?? (kept ?? (t.songTitle == title ? t.songHeard : said))
         }  // a slider with no name: a song is there, so soon again
         // A web app just opened shows no page yet (16 elements, no buttons, and the next look was 30 s
         // away).
@@ -1778,6 +1796,17 @@ extension CanvasView {
         // one that plays quiet (seen on X).
         if p.keys[1] == nil || p.name == nil && p.keys[1].flatMap(keyPlays) == false, let page { p.keys = keysIn(page) }
         if p.slider == nil, let page { p.slider = lineIn(page) }
+        // Narrow/mobile players (e.g. YouTube Music in a narrow window) place the slider above the bottom 110 pt
+        // strip, so playerIn missed it and lineIn just found it: search outward around that slider now.
+        if p.name == nil, let s = p.slider, let sr = axFrame(s), let wf = axFrame(ax), sr.width > 100,
+            let around = playerAround(s, sr, wf)
+        {
+            p.song = around.song
+            p.name = around.name
+            p.words = around.song.title
+            p.asked += around.asked
+            for k in 0..<3 where p.keys[k] == nil { p.keys[k] = around.keys[k] }
+        }
         // For 70 s the page was there with 24 elements in it, no words and no buttons, and it was asked
         // only every 30 s. The album art and title details were missing and the key went grey.
         t.songBlanks = p.name == nil ? t.songBlanks + 1 : 0

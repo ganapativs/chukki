@@ -68,6 +68,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         get { pressMode.onHeader }
         set { if case .tile(let t, _) = pressMode { pressMode = .tile(t, header: newValue) } }
     }
+    // True when mouseDown began on PlayBar/mini/toolbar so shrinking bars never fire clickOutside.
+    var barPressed = false
     var ticks = 0, worstTick = 0.0, worstNow = 0.0, lastTick = 0.0, cursorSeen = Int32(0), cursorLost = false,
         cursorReading = false
     // per second: ms from the stage frame (its displayTime) to the screen frame that shows it

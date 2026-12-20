@@ -53,8 +53,8 @@ extension CanvasView {
     /// Every 2 s: a window whose picture is too small for the view, else the one that waited longest, if you
     /// can see it. One at a time, so 30 windows cost no more than 3: each then waits longer.
     func peekSaver() {
-        guard peeking == nil, window?.occlusionState.contains(.visible) == true, fly == nil, steering == nil,
-            drag == nil, resizing == nil, modal == nil, !Tile.held, page == nil,
+        guard peeking == nil, inside == nil, window?.occlusionState.contains(.visible) == true, fly == nil,
+            steering == nil, drag == nil, resizing == nil, modal == nil, !Tile.held, page == nil,
             !popups.contains(where: { $0.layer == 101 }), NSEvent.pressedMouseButtons == 0,
             !(Settings.shared.bool("batterySaver") && onBattery())
         else { return }

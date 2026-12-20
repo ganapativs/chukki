@@ -446,13 +446,18 @@ extension CanvasView {
                 )
                 warp(to)
                 seenAt = to
-            } else if mine, e.type == .leftMouseUp || e.type == .rightMouseDown, !onMap,
-                !onBars(convert(e.locationInWindow, from: nil)),
-                mini?.frame.contains(convert(e.locationInWindow, from: nil)) != true
-            {
-                hold = holdStep(hold, .clickOutside)
-                // a click on the canvas outside the window: it is no longer yours, and no 2 s look
-                // takes you back. Not a click in another app or on another desktop
+            } else if mine, e.type == .leftMouseDown {
+                let pt = convert(e.locationInWindow, from: nil)
+                barPressed = onBars(pt) || mini?.frame.contains(pt) == true
+            } else if mine, e.type == .leftMouseUp || e.type == .rightMouseDown {
+                let wasBar = barPressed
+                if e.type == .leftMouseUp { barPressed = false }
+                let pt = convert(e.locationInWindow, from: nil)
+                if !onMap, !wasBar, !onBars(pt), mini?.frame.contains(pt) != true {
+                    hold = holdStep(hold, .clickOutside)
+                    // a click on the canvas outside the window: it is no longer yours, and no 2 s look
+                    // takes you back. Not a click in another app, on another desktop, or on the PlayBar
+                }
             } else if e.type == .mouseMoved, let a = away, !backIn(a, p), immersed, let w = window {
                 dwell(convert(w.convertPoint(fromScreen: NSPoint(x: p.x, y: mainTop() - p.y)), from: nil))
             } else if e.type == .flagsChanged, focus != nil,
@@ -512,7 +517,11 @@ extension CanvasView {
                 fadeBars()
             }  // over the window they only go: out comes from the canvas
             let u = underPointer(at, tiles: false).0
-            if u == .own || u == .bar { return goOut(t, p, why: u == .own ? "own window" : "bar") }
+            // Only leave the tile for a bar when the user actually moved onto it; a PlayBar appearing or growing
+            // under a stationary scrolling pointer must never break tile scroll focus.
+            if u == .own || (u == .bar && abs(e.deltaX) + abs(e.deltaY) > 0.5) {
+                return goOut(t, p, why: u == .own ? "own window" : "bar")
+            }
             dwell(at)  // Before the panel: out on another app's window the bars go too.
             // Another app's panel over the page (a clipboard shelf, a dictation bar, a notification):
             // the pointer you see is on it, so the real one goes there too.
