@@ -852,6 +852,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     let pickRing = CALayer(), halo = CALayer()
     weak var haloed: Tile?
     var chosen: Set<CGWindowID> = [], pickBar: NSView?,
+        pickBarState: (sig: String, label: NSTextField, close: Press)?, pickHapticAt: Double = 0,
         // the selection (Picks.swift); box: a drag over empty canvas, from: in the world
         box: (layer: CALayer, from: CGPoint, was: Set<CGWindowID>, flips: Bool)?
     var loaders: [Tile] = [], asking: Tile?, lastAsk: (profile: String?, incognito: Bool, spot: CGPoint, app: URL?)?,

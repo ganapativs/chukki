@@ -174,13 +174,40 @@ final class SwitcherRows: NSView {
     }
 }
 
+/// Highlights subsequence match positions in a Switcher row title with semibold primary ink, matching Spotlight feel.
+func highlightedTitle(
+    _ name: String, query: String, base: NSColor, match: NSColor, font: NSFont, boldFont: NSFont
+) -> NSAttributedString {
+    let baseAttr: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: base]
+    let out = NSMutableAttributedString(string: name, attributes: baseAttr)
+    let q = Array(query.trimmingCharacters(in: .whitespaces).lowercased().filter { !$0.isWhitespace })
+    guard !q.isEmpty else { return out }
+    let matchAttr: [NSAttributedString.Key: Any] = [.font: boldFont, .foregroundColor: match]
+    var qi = 0
+    var utf16Offset = 0
+    for ch in name {
+        let len = ch.utf16.count
+        let low = ch.lowercased()
+        if qi < q.count, low.count == 1, low.first == q[qi] {
+            out.addAttributes(matchAttr, range: NSRange(location: utf16Offset, length: len))
+            qi += 1
+            if qi == q.count { break }
+        }
+        utf16Offset += len
+    }
+    return out
+}
+
 /// The switcher's panel, 640 wide and as tall as its rows (4 to 7, counted at open): the field and the rows on the
-/// left, the picked window's picture on the right (its tile's own picture: no new stream). The picked row already
-/// names the window, so nothing under the picture repeats it.
+/// left, the picked window's picture on the right (its tile's own picture: no new stream), plus a subtle shortcut
+/// hint strip below the preview.
 final class Switcher: NSObject, NSTextFieldDelegate {
     unowned let v: CanvasView
-    let panel: NSView, field = NSTextField(), rows: SwitcherRows, preview = CALayer()
-    let empty: NSTextField, position: NSTextField
+    let panel: NSView, field = NSTextField(), rows: SwitcherRows, preview = CALayer(), previewWrap = CALayer()
+    let empty: NSTextField, position: NSTextField, hintBar: NSTextField
+    // Pre-computed per-tile search index built once at open so keystrokes and arrows never rebuild strings.
+    var indexed: [(tile: Tile, name: String, detail: String, text: String)] = []
+    var byID: [CGWindowID: (name: String, detail: String)] = [:]
     // the family app that had the keys (Chrome, X): Escape gives them back
     var shown: [Tile] = [], pick = 0, wasApp: NSRunningApplication?
     var current: Tile? { shown.indices.contains(pick) ? shown[pick] : nil }
@@ -196,8 +223,17 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         empty = textLabel("", Tokens.body, ink.withAlphaComponent(Tokens.inkSecondary))
         position = textLabel("", Tokens.caption, ink.withAlphaComponent(Tokens.inkTertiary))
         position.alignment = .right
+        hintBar = textLabel(
+            "\u{21A9} Open   \u{21E7}\u{21A9} Focus   \u{2318}\u{232B} Close   \u{238B} Dismiss",
+            Tokens.caption, ink.withAlphaComponent(Tokens.inkTertiary))
+        hintBar.alignment = .center
         super.init()
         rows.onStep = { [unowned self] d in self.move(d) }
+        // Crisp leading search glyph anchors the command palette visually.
+        let searchIcon = NSImageView(frame: NSRect(x: 18, y: H - 48, width: 18, height: 18))
+        searchIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
+        searchIcon.contentTintColor = ink.withAlphaComponent(Tokens.inkTertiary)
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
@@ -212,16 +248,26 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                 .foregroundColor: ink.withAlphaComponent(Tokens.inkTertiary),
             ])
         field.setAccessibilityLabel(Copy.Switcher.placeholder)
-        field.frame = NSRect(x: 20, y: H - 54, width: 220, height: 30)
-        position.frame = NSRect(x: 240, y: H - 47, width: 64, height: 16)
+        field.frame = NSRect(x: 42, y: H - 54, width: 202, height: 30)
+        position.frame = NSRect(x: 244, y: H - 47, width: 60, height: 16)
         let across = NSBox(frame: NSRect(x: 0, y: H - 68, width: 320, height: 1))
         let down = NSBox(frame: NSRect(x: 320, y: 0, width: 1, height: H))
         across.boxType = .separator
         down.boxType = .separator
-        // The preview in the tiles' own shape (288 wide), centred in its 216 pt slot: no letterbox bars. A
-        // 0.5 pt edge of the ink at 0.12.
-        let ph = min((288 * CanvasView.tileSize.height / CanvasView.tileSize.width).rounded(), 216)
-        preview.frame = CGRect(x: 336, y: H - 236 + ((216 - ph) / 2).rounded(), width: 288, height: ph)
+        // The preview in the tiles' own shape (288 wide), centred in its slot with soft ambient elevation.
+        let slotH = max(140, H - 56)
+        let ph = min((288 * CanvasView.tileSize.height / CanvasView.tileSize.width).rounded(), min(216, slotH))
+        let py = 36 + ((H - 52 - ph) / 2).rounded()
+        previewWrap.frame = CGRect(x: 336, y: py, width: 288, height: ph)
+        previewWrap.cornerRadius = Tokens.Radius.tile
+        previewWrap.cornerCurve = .continuous
+        if !solidMaterials {
+            previewWrap.shadowColor = NSColor.black.cgColor
+            previewWrap.shadowOpacity = Settings.shared.theme.light ? 0.16 : 0.42
+            previewWrap.shadowRadius = 14
+            previewWrap.shadowOffset = CGSize(width: 0, height: -4)
+        }
+        preview.frame = previewWrap.bounds
         preview.contentsGravity = .resizeAspect
         preview.cornerRadius = Tokens.Radius.tile
         preview.cornerCurve = .continuous
@@ -229,9 +275,21 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         preview.borderWidth = Tokens.hairline
         preview.borderColor = ink.withAlphaComponent(Tokens.previewEdge).cgColor
         preview.actions = ["contents": NSNull()]
-        content.layer!.addSublayer(preview)
+        previewWrap.addSublayer(preview)
+        content.layer!.addSublayer(previewWrap)
+        hintBar.frame = NSRect(x: 326, y: 12, width: 308, height: 16)
         empty.frame = NSRect(x: 20, y: H - 98, width: 284, height: 18)
-        for s in [field, position, across, down, rows, empty] as [NSView] { content.addSubview(s) }
+        for s in [searchIcon, field, position, across, down, rows, empty, hintBar] as [NSView] { content.addSubview(s) }
+        rebuildIndex()
+    }
+
+    func rebuildIndex() {
+        let all = v.ordered
+        indexed = all.map { t in
+            let l = lines(t)
+            return (t, l.name, l.detail, l.text)
+        }
+        byID = Dictionary(uniqueKeysWithValues: indexed.map { ($0.tile.id, ($0.name, $0.detail)) })
     }
 
     /// A tile's two lines: your name for it, else its page title (without its own trailing dots: the cut adds
@@ -249,15 +307,19 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                 separator: " \u{00B7} "), "\(n) \(title) \(who) \(sound)"
         )
     }
+    private func cachedLines(_ t: Tile) -> (name: String, detail: String) {
+        if let hit = byID[t.id] { return hit }
+        let x = lines(t)
+        return (x.name, x.detail)
+    }
     func filter() {
-        let all = v.ordered
         let q = field.stringValue
-        shown = switcherOrder(all.map { (text: lines($0).text, used: $0.used) }, q).map { all[$0] }
+        shown = switcherOrder(indexed.map { (text: $0.text, used: $0.tile.used) }, q).map { indexed[$0].tile }
         pick = switcherFirstPick(rows: shown.count, query: q, topIsFocus: shown.first.map { $0 === v.focus } ?? false)
         show()
         let said =
             current.map {
-                let l = lines($0)
+                let l = cachedLines($0)
                 return [l.name, l.detail].filter { !$0.isEmpty }.joined(separator: ", ")
             } ?? empty.stringValue  // VoiceOver hears the row Return takes, or that nothing matches.
         if !said.isEmpty {
@@ -275,7 +337,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         show()
         if pick != was { haptic(.pass) }
         if let t = current {
-            let l = lines(t)
+            let l = cachedLines(t)
             NSAccessibility.post(
                 element: panel, notification: .announcementRequested,
                 userInfo: [
@@ -291,10 +353,13 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         let fit = Int(rows.bounds.height / 44)
         let start = max(0, min(pick - fit / 2, shown.count - fit))
         let ink = v.ink
+        let q = field.stringValue
+        let bodyFont = Tokens.font(Tokens.body)
+        let matchFont = NSFont.systemFont(ofSize: Tokens.body.size, weight: .semibold)
         for (n, t) in shown.enumerated().dropFirst(start).prefix(fit) {
             let on = n == pick
             let fg = on ? NSColor.alternateSelectedControlTextColor : ink
-            let l = lines(t)
+            let l = cachedLines(t)
             let r = SwitcherRow(
                 frame: NSRect(x: 0, y: rows.bounds.height - CGFloat(n - start + 1) * 44, width: 304, height: 44))
             r.wantsLayer = true
@@ -341,6 +406,11 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                 x += 22
             }
             let a = textLabel(l.name, Tokens.body, fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary))
+            if !q.isEmpty {
+                a.attributedStringValue = highlightedTitle(
+                    l.name, query: q, base: fg.withAlphaComponent(on ? 0.85 : Tokens.inkSecondary),
+                    match: fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary), font: bodyFont, boldFont: matchFont)
+            }
             let b = textLabel(l.detail, Tokens.caption, fg.withAlphaComponent(on ? 0.8 : Tokens.inkSecondary))
             a.frame = NSRect(x: x, y: l.detail.isEmpty ? 13 : 21, width: 292 - x, height: 17)
             b.frame = NSRect(x: x, y: 5, width: 292 - x, height: 15)
@@ -356,27 +426,48 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             !shown.isEmpty
             ? "" : field.stringValue.isEmpty ? Copy.State.emptyTitle : Copy.Switcher.noMatch(field.stringValue)
         position.stringValue = shown.count > fit ? Copy.Switcher.position(pick + 1, shown.count) : ""
+        previewWrap.isHidden = current == nil
         preview.isHidden = current == nil
         preview.contents = current?.layer.contents
         // a grown picture: its window's part
         preview.contentsRect = current?.layer.contentsRect ?? CGRect(x: 0, y: 0, width: 1, height: 1)
     }
     /// Return or a click: the panel closes, the view flies to the window and it gets the keyboard.
-    func go() {
+    /// Shift-Return jumps straight into Focus mode.
+    func go(focusMode: Bool = false) {
         guard let t = current else { return }
         let v = self.v
         log(
-            "switcher: go to window \(t.id), row \(pick + 1) of \(shown.count), query of \(field.stringValue.count) letters"
+            "switcher: go to window \(t.id)\(focusMode ? " (focus)" : ""), row \(pick + 1) of \(shown.count), query of \(field.stringValue.count) letters"
         )  // the text of a query is not kept on disk
         v.closeModal()  // this switcher goes with it: nothing below reads self
-        v.jump(to: t)  // No ring draw: the switcher jumps like the map and the number keys.
+        if focusMode { v.focusWindow(t) } else { v.jump(to: t) }
+    }
+    func closeCurrent() {
+        guard let t = current else { return }
+        haptic(.press)
+        indexed.removeAll { $0.tile.id == t.id }
+        byID[t.id] = nil
+        v.closeWindow(t)
+        let oldPick = pick
+        filter()
+        if !shown.isEmpty {
+            pick = min(oldPick, shown.count - 1)
+            show()
+        }
     }
     func controlTextDidChange(_ n: Notification) { filter() }
     func control(_ c: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        let mods = NSApp.currentEvent?.modifierFlags.intersection(.deviceIndependentFlagsMask) ?? []
+        if sel == #selector(NSResponder.deleteToBeginningOfLine(_:)), mods.contains(.command) {
+            closeCurrent()
+            return true
+        }
         switch sel {
         case #selector(NSResponder.moveUp(_:)): move(-1)
         case #selector(NSResponder.moveDown(_:)): move(1)
-        case #selector(NSResponder.insertNewline(_:)): withExtendedLifetime(self) { go() }
+        case #selector(NSResponder.insertNewline(_:)):
+            withExtendedLifetime(self) { go(focusMode: mods.contains(.shift)) }
         case #selector(NSResponder.cancelOperation(_:)):
             let v = self.v
             let back = wasApp

@@ -673,7 +673,7 @@ extension CanvasView {
                 if let t = into {
                     DispatchQueue.main.async {
                         if self.away === t, let p = CGEvent(source: nil)?.location, self.backIn(t, p), let c, c.t === t,
-                            CACurrentMediaTime() - c.at < 1
+                            CACurrentMediaTime() - c.at < 1.5
                         {
                             self.sendClick(t, u: c.u, v: c.v)
                         }

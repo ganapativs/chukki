@@ -38,6 +38,7 @@ extension CanvasView {
         links(ts) { us in
             linkBoard.clearContents()
             linkBoard.setString(us.map(\.absoluteString).joined(separator: "\n"), forType: .string)
+            haptic(.press)
             self.showToast(Copy.Toast.copied(us.count))
         }
     }
