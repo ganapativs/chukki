@@ -13,6 +13,24 @@ extension CanvasView {
         let s = cam.scale
         // the strip's width on the screen. Bounds, not frame: a lifted tile's 1.5% must not redraw its name
         let W = t.layer.bounds.width * s
+        let show: Float = W < 140 || t.closing || drag?.hid.contains(t.id) == true ? 0 : 1
+        // Mid-motion fast path: when the strip is invisible (W < 140), hide it and skip all 8 child sublayer writes.
+        if moving, show == 0 {
+            if t.strip.opacity != 0 {
+                t.strip.opacity = 0
+                if drag == nil, !t.closing {
+                    let a = CABasicAnimation(keyPath: "opacity")
+                    a.fromValue = 1
+                    a.duration = Tokens.calmFade
+                    a.timingFunction = easeOut
+                    t.strip.add(a, forKey: "lod")
+                }
+            }
+            t.stripDirty = true
+            hasDirtyStrips = true
+            return
+        }
+        t.stripDirty = false
         // At rest: the left group again when the sound mark or the letter came or went (setMedia).
         if !moving,
             t.sound.isHidden != (t.sound.position.x < 0) || t.saver.isHidden != (t.saver.position.x < 0)
@@ -62,7 +80,6 @@ extension CanvasView {
             width: t.label.position.x + (moving ? w : t.label.bounds.width), height: CanvasView.header)
         // always there, also at full size: it carries the jump key and the close mark. Not while it closes
         // (Loader.swift)
-        let show: Float = W < 140 || t.closing || drag?.hid.contains(t.id) == true ? 0 : 1
         if t.strip.opacity != show {
             t.strip.opacity = show
             if moving, drag == nil, !t.closing {
@@ -214,34 +231,43 @@ extension CanvasView {
         endRename(commit: false)
         return true
     }
-    /// The workbench's windows in the order of their jump keys: oldest window first.
-    var ordered: [Tile] { tiles.values.filter { $0.window != nil }.sorted { $0.id < $1.id } }
+    /// The workbench's windows in the order of their jump keys: oldest window first (O(1) cached).
+    var ordered: [Tile] {
+        if let c = orderedCache { return c }
+        let c = tiles.values.filter { $0.window != nil }.sorted { $0.id < $1.id }
+        orderedCache = c
+        return c
+    }
     func renumber() {
         for (i, t) in ordered.enumerated() where t.number != i + 1 {
             t.number = i + 1
             name(t)
         }
     }
-    /// The tile whose name strip is at this point of the view.
+    /// The tile whose name strip is at this point of the view (zero-allocation reverse z-order scan).
     func headerTile(at p: CGPoint) -> Tile? {
         let h = CanvasView.header / cam.scale
-        let s = reachable.filter { $0.window != nil && $0.strip.opacity > 0 && !$0.strip.isHidden }
-        return frontmost(
-            cam.toWorld(p),
-            s.map {
-                let f = $0.layer.frame
-                return CGRect(x: f.minX, y: f.maxY, width: f.width, height: h)
-            }
-        ).map { s[$0] }
-    }
-    /// The tiles from back to front, as they lie in the world. Tiles that close or hide deep in a pile are left
-    /// out: a click goes through them. It uses a table of layers because a scan of all tiles per sublayer was
-    /// 3N x N compares, up to 3 times per pointer move (about 45,000 at 100 tiles).
-    var stacked: [Tile] {
-        let by = Dictionary(uniqueKeysWithValues: tiles.values.map { (ObjectIdentifier($0.layer), $0) })
-        return (world.sublayers ?? []).compactMap { by[ObjectIdentifier($0)] }.filter {
-            $0.layer.opacity > 0 && !$0.layer.isHidden
+        let wp = cam.toWorld(p)
+        for t in zOrdered.reversed()
+        where t.window != nil && t.layer.opacity > 0 && !t.layer.isHidden
+            && t.strip.opacity > 0 && !t.strip.isHidden && (fan == nil || fanned(t.id))
+        {
+            let f = t.layer.frame
+            if wp.x >= f.minX && wp.x <= f.maxX && wp.y >= f.maxY && wp.y <= f.maxY + h { return t }
         }
+        return nil
+    }
+    /// Back-to-front tile order cached across pointer moves and hit tests; rebuilt only on z-order or tile mutations.
+    var zOrdered: [Tile] {
+        if let c = zOrderCache { return c }
+        let by = Dictionary(uniqueKeysWithValues: tiles.values.map { (ObjectIdentifier($0.layer), $0) })
+        let c = (world.sublayers ?? []).compactMap { by[ObjectIdentifier($0)] }
+        zOrderCache = c
+        return c
+    }
+    /// The visible tiles from back to front, as they lie in the world.
+    var stacked: [Tile] {
+        zOrdered.filter { $0.layer.opacity > 0 && !$0.layer.isHidden }
     }
     /// Those your pointer can be on: behind an open stack you see none of the others.
     var reachable: [Tile] { fan == nil ? stacked : stacked.filter { fanned($0.id) } }
@@ -376,6 +402,7 @@ extension CanvasView {
     func setReach(_ t: Tile, _ g: CGRect?) {
         t.reach = g
         reachAt = CACurrentMediaTime()
+        streamsCheckDue = true
         // Without this, going to a submenu and selecting it made the tile flicker: it showed its picture
         // from before the menu once the spill went (a still page sends no picture after the stream changes
         // back). Now the tile takes the window's part of every grown picture (show), so it is never older

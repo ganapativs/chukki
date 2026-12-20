@@ -141,8 +141,11 @@ extension CanvasView {
     }
 
     func tile(at viewPoint: CGPoint) -> Tile? {
-        let s = reachable
-        return frontmost(cam.toWorld(viewPoint), s.map(\.layer.frame)).map { s[$0] }
+        let wp = cam.toWorld(viewPoint)
+        for t in zOrdered.reversed() where t.layer.opacity > 0 && !t.layer.isHidden && (fan == nil || fanned(t.id)) {
+            if t.layer.frame.contains(wp) { return t }
+        }
+        return nil
     }
 
     /// p is over the window or its title strip, on your screen.

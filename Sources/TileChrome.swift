@@ -98,6 +98,7 @@ extension CanvasView {
         t.shadow.opacity = shadowRest
         world.addSublayer(t.shadow)
         world.addSublayer(t.layer)
+        invalidateZOrder()
         guard t.window != nil || t.id == 0 else { return }  // a real window, or a placeholder (Loader.swift)
         t.strip.anchorPoint = .zero
         t.strip.actions = still
@@ -273,6 +274,7 @@ extension CanvasView {
         }
         if let f = focus, ring.superlayer != nil { world.insertSublayer(ring, above: f.layer) }
         if let p = picked, pickRing.superlayer != nil { world.insertSublayer(pickRing, above: p.layer) }
+        invalidateZOrder()
     }
 
     // MARK: focus ring: 1

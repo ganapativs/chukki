@@ -21,7 +21,32 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     static let workSize = CGSize(
         width: tileSize.width - 2 * margin, height: tileSize.height - header - titleAir - margin)
     let world = CALayer(), timeClock = Clock()  // Clock.swift
-    var tiles: [CGWindowID: Tile] = [:]
+    var tiles: [CGWindowID: Tile] = [:] { didSet { invalidateTileCaches() } }
+    // O(1) caches invalidated automatically on tiles/piles/z-order/places mutations so 100-500 windows stay 120fps.
+    var orderedCache: [Tile]?
+    var zOrderCache: [Tile]?
+    var tilePidsCache: Set<pid_t>?
+    var stagedSlotCounts: [Int: Int]?
+    var pileLookup: [CGWindowID: (pile: Int, depth: Int)] = [:]
+    var streamsCheckDue = true
+    var hasDirtyStrips = false
+
+    func invalidateTileCaches() {
+        orderedCache = nil
+        zOrderCache = nil
+        tilePidsCache = nil
+        stagedSlotCounts = nil
+        streamsCheckDue = true
+    }
+    func invalidateZOrder() { zOrderCache = nil }
+    func invalidateSlotCache() { stagedSlotCounts = nil }
+    func rebuildPileLookup() {
+        var map: [CGWindowID: (pile: Int, depth: Int)] = Dictionary(minimumCapacity: piles.count * 3)
+        for (pi, p) in piles.enumerated() {
+            for (d, id) in p.enumerated() { map[id] = (pi, d) }
+        }
+        pileLookup = map
+    }
     var cam = Camera()
     // the view you went into a window from: all windows goes back to it (glide, allWindows). nil: the view is
     // no window's now
@@ -133,7 +158,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var growing = false  // setLive waits to make one more hidden display
     var dying: [CGVirtualDisplay] = []  // hidden displays on their way out (dropStage)
     // one of each per live window, in the same order. floors: each covers its display's desktop (layoutStage)
-    var stages: [CGVirtualDisplay] = [], stageBounds = Area(), places: [CGRect] = [], floors: [NSWindow] = []
+    var stages: [CGVirtualDisplay] = [], stageBounds = Area(), floors: [NSWindow] = []
+    var places: [CGRect] = [] { didSet { invalidateSlotCache() } }
     var stageIDs: [CGDirectDisplayID] { stages.map(\.displayID) }
     var lids: [CGWindowID: NSWindow] = [:], lidPool: [NSWindow] = [], lidTrim = false,
         // CanvasView+LOD.swift, lid: this app's covers over Chrome windows nobody sees
@@ -390,7 +416,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // a click in a window while the view still flew: sent at the landing (goIn)
     var flightClick: (t: Tile, u: CGFloat, v: CGFloat, at: Double)?
     func ownsTile(_ a: NSRunningApplication?) -> Bool {
-        a.map { a in tiles.values.contains { $0.pid == a.processIdentifier } } ?? false
+        guard let pid = a?.processIdentifier else { return false }
+        if let pids = tilePidsCache { return pids.contains(pid) }
+        var pids: Set<pid_t> = []
+        for t in tiles.values { if let p = t.pid { pids.insert(p) } }
+        tilePidsCache = pids
+        return pids.contains(pid)
     }
     /// Command-Q is held (SystemHooks.swift holdQuitKey) while it would quit a tile's app (the pointer in a
     /// tile, or the keys in one with the pointer parked on the canvas) or, mid-flight, this app. Only with the
@@ -531,6 +562,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         NotificationCenter.default.addObserver(
             forName: NSColor.systemColorsDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.paintInk(Settings.shared.theme) }  // another accent colour: the lock, the key cap
+        rebuildPileLookup()
         applyTheme(animated: false)
         makeMap()
         paintInk(Settings.shared.theme)  // the map and the toolbar exist now
@@ -794,6 +826,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         // launch.
     {
         didSet {
+            rebuildPileLookup()
             if piles != oldValue { UserDefaults.standard.set(piles.map { $0.map { Int($0) } }, forKey: "stacks") }
         }
     }

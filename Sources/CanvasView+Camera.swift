@@ -244,16 +244,32 @@ extension CanvasView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         // Strips and rings are in the world layer, so a pan moves them with it. Only a change of zoom lays
-        // them out again, which saves about 10 writes per tile per frame on a pan. A tile that moves on its
-        // own lays out its own strip. Mid-motion no text draws (the label's clip cuts it), so there is no
-        // per-frame budget.
+        // them out again, viewport-culled so offscreen tiles pay zero Core Animation commits at 120 fps.
+        let vis = viewWorld.insetBy(dx: -200 / max(cam.scale, 0.01), dy: -200 / max(cam.scale, 0.01))
         if cam.scale != stripScale {
             stripScale = cam.scale
-            for t in tiles.values where t.window != nil { layoutLabel(t, moving: true) }
+            for t in tiles.values where t.window != nil {
+                if t.layer.frame.intersects(vis) {
+                    layoutLabel(t, moving: true)
+                } else {
+                    t.stripDirty = true
+                    hasDirtyStrips = true
+                }
+            }
             for t in loaders { layoutLabel(t, moving: true) }  // placeholders wear the same strip
             layoutHover()
             // the focus ring: 1.5 points on the screen at any zoom (2.5 with Increase Contrast)
             layoutRing(moving: flying)
+        } else if hasDirtyStrips {
+            var remaining = false
+            for t in tiles.values where t.stripDirty && t.window != nil {
+                if t.layer.frame.intersects(vis) {
+                    layoutLabel(t, moving: true)
+                } else {
+                    remaining = true
+                }
+            }
+            hasDirtyStrips = remaining
         }
         world.position = cam.offset
         Camera.maxScale = max(1, 1 / (focus?.zoom ?? 1))
@@ -502,34 +518,38 @@ extension CanvasView {
         // changing 100 tiles in one frame costs a late frame; 6 per frame does not, at rest. While a flight
         // settles the view still moves: one
         var budget = most
-        // The way back to the window's own surface waits until the view rests (LOD.swift:5): leaving a tile
-        // in a flight's first frame made a 16 to 17 frame stretch. A slow pan leaves steering nil, so this
-        // tick swaps at rest (LOD.swift:15). A grow for a menu is never held. A switch flight makes no size
-        // or rate change while the view moves (streamMayChange). A flight's own changes wait for its last
-        // 5% (fly.near), a hand's for the rest; a tile with no stream yet goes at once.
-        let flying = fly.map { !$0.near } ?? false
-        let moving = drag != nil || steering != nil || flying
-        let still = drag == nil && fly == nil && steering == nil && now - lastMove > 0.15
-        // Going from the window alone to its part of the stage is a new stream, so it does not happen while
-        // the view flies. Going back happens only at rest, and for a window that left its place (a new
-        // size, a nudge) only after a second: it is back at its place before that, and two new streams were
-        // made for nothing.
-        let swap = { (t: Tile) in
-            t.part == t.shown
-                ? t.filterDue : t.part != nil ? t.shown != nil || !moving : still && (t.staged || now - t.offAt > 1)
-        }
-        for visibleFirst in [true, false] {
-            for t in tiles.values
-            where budget > 0 && !Tile.held && t.paused != .shared && (t.want == nil || t.slow || t.lod.res == 0)
-                && t.wanted.fps > 0 && (streamMayChange(t.wanted, t.lod, moving: moving) || swap(t))
-                && (t.wanted.fps > 1) == visibleFirst
-            {
-                if flying, t.lod.res > 0, t.wanted != t.lod {
-                    log("rule: stream change while the view flies, window \(t.id)")
-                }
-                t.setLOD(t.wanted)
-                budget -= 1
+        if streamsCheckDue {
+            let flying = fly.map { !$0.near } ?? false
+            let moving = drag != nil || steering != nil || flying
+            let still = drag == nil && fly == nil && steering == nil && now - lastMove > 0.15
+            let swap = { (t: Tile) in
+                t.part == t.shown
+                    ? t.filterDue
+                    : t.part != nil ? t.shown != nil || !moving : still && (t.staged || now - t.offAt > 1)
             }
+            var pendingMore = false
+            for visibleFirst in [true, false] {
+                for t in tiles.values
+                where !Tile.held && t.paused != .shared && (t.want == nil || t.slow || t.lod.res == 0)
+                    && t.wanted.fps > 0 && (t.wanted != t.lod || swap(t))
+                    && (t.wanted.fps > 1) == visibleFirst
+                {
+                    guard streamMayChange(t.wanted, t.lod, moving: moving) || swap(t) else {
+                        pendingMore = true
+                        continue
+                    }
+                    guard budget > 0 else {
+                        pendingMore = true
+                        break
+                    }
+                    if flying, t.lod.res > 0, t.wanted != t.lod {
+                        log("rule: stream change while the view flies, window \(t.id)")
+                    }
+                    t.setLOD(t.wanted)
+                    budget -= 1
+                }
+            }
+            if !pendingMore, budget == most { streamsCheckDue = false }
         }
         // Your pointer in a tile, drawn at the same point of the picture from the pointer's current
         // position (one picture behind your hand). Keys also go to a tile with the pointer parked on the

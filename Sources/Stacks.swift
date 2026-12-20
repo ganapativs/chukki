@@ -103,18 +103,23 @@ func misplaced(_ p: CGPoint, _ z: CGFloat, _ at: CGPoint, _ want: CGFloat, _ sca
 }
 
 extension CanvasView {
-    /// The cards of t's pile that are on the canvas, top first. nil: t is in no pile.
+    /// The cards of t's pile that are on the canvas, top first (O(pileSize) via pileLookup). nil: t is in no pile.
     func pile(_ t: Tile) -> [Tile]? {
-        guard let p = piles.first(where: { $0.contains(t.id) }) else { return nil }
-        let c = p.compactMap { tiles[$0] }
+        if pileLookup.isEmpty, !piles.isEmpty { rebuildPileLookup() }
+        guard let info = pileLookup[t.id], info.pile < piles.count else { return nil }
+        let c = piles[info.pile].compactMap { tiles[$0] }
         return c.count > 1 ? c : nil
     }
     func fanned(_ id: CGWindowID) -> Bool { fan?.pile.contains(id) == true }
-    /// A card under the top one of a pile at rest: its strip hidden, 1 picture a second, a click or a jump
-    /// means the pile.
+    /// A card under the top one of a pile at rest: O(1) lookup via pileLookup.
     func isUnder(_ t: Tile) -> Bool {
-        guard let c = pile(t), c[0] !== t else { return false }
-        return !fanned(t.id)
+        if pileLookup.isEmpty, !piles.isEmpty { rebuildPileLookup() }
+        guard let info = pileLookup[t.id], info.depth > 0, info.pile < piles.count else { return false }
+        if fanned(t.id) { return false }
+        // Confirm at least one live card sits above it in the pile
+        let p = piles[info.pile]
+        for i in 0..<info.depth where tiles[p[i]] != nil { return true }
+        return false
     }
     /// Every under card at rest with its top card and depth (the map draws them as stacked blocks).
     func pileDepths() -> [CGWindowID: (top: Tile, depth: Int)] {
@@ -163,6 +168,7 @@ extension CanvasView {
         world.insertSublayer(c.strip, below: t.shadow)
         world.insertSublayer(c.layer, below: c.strip)
         world.insertSublayer(c.shadow, below: c.layer)
+        invalidateZOrder()
     }
 
     /// Where the cards of a pile lie (top first) with its top card where it is now.

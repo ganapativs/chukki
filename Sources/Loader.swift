@@ -145,7 +145,10 @@ extension CanvasView {
         if picture { blocks(t, reveal: false, delay: delay) }
         CATransaction.commit()
     }
-    func dropLayers(_ t: Tile) { for l in [t.shadow, t.layer, t.strip] { l.removeFromSuperlayer() } }
+    func dropLayers(_ t: Tile) {
+        for l in [t.shadow, t.layer, t.strip] { l.removeFromSuperlayer() }
+        invalidateZOrder()
+    }
 
     /// The strip's text changes at rest only (frame rule: no text layout while the view moves or a tile is
     /// dragged). It waits 50 ms at a time. `from`: change it only if it still says that, so a late wait never
@@ -541,6 +544,7 @@ extension CanvasView {
         if kind == .shared {
             t.rest()
         } else if was == .shared {
+            streamsCheckDue = true
             t.setLOD(t.wanted.res > 0 ? t.wanted : t.lod, fresh: true)
         }
         // a new window that never sent a picture: the paused look, not the skeleton under it

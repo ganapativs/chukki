@@ -31,11 +31,15 @@ func snap(_ r: CGRect, others: [CGRect], scale: CGFloat, held: (x: CGFloat?, y: 
 }
 
 /// The gaps that count as equal along x: the standard 120 and each gap between two other tiles that share a row.
+/// Uses a Set<Int> for O(1) dedup instead of O(G) linear scans.
 private func equalGaps(_ others: [CGRect]) -> [CGFloat] {
     var g: [CGFloat] = [120]
+    var seen: Set<Int> = [1200]
     for a in others {
-        for b in others where b.minX > a.maxX && b.minY < a.maxY && a.minY < b.maxY && !g.contains(b.minX - a.maxX) {
-            g.append(b.minX - a.maxX)
+        for b in others where b.minX > a.maxX && b.minY < a.maxY && a.minY < b.maxY {
+            let d = b.minX - a.maxX
+            let key = Int((d * 10).rounded())
+            if seen.insert(key).inserted { g.append(d) }
         }
     }
     return g
@@ -189,7 +193,36 @@ extension CanvasView {
         if tearNow { tearOff(t, anchor: fan?.anchor ?? g.home) }  // Stacks.swift: the card lifts, the pile closes
         // over 40% of another tile: a stack forms on release
         if !g.group, !g.tear || g.torn { aim(CGRect(origin: out.origin, size: size), skip: skip) }
-        layoutMap()
+        // Update only dragged tiles' map blocks in O(1) while they stay inside the current map frame,
+        // falling back to a full layoutMap() only when a tile pushes the world bounds outward.
+        if let map, !map.isHidden, mapK > 0 {
+            let under = piles.isEmpty ? [:] : pileDepths()
+            let fine = min(mapBox.bounds.height / 84, 1)
+            let gap = 0.25 + 0.5 * fine
+            let bounds = mapBox.bounds.insetBy(dx: 1, dy: 1)
+            var needsFull = false
+            for u in skip {
+                let r = mapRect((under[u.id]?.top ?? u).layer.frame)
+                if mapBlocks[u.id] == nil || !bounds.contains(r) {
+                    needsFull = true
+                    break
+                }
+            }
+            if needsFull {
+                layoutMap()
+            } else {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                for u in skip {
+                    if let l = mapBlocks[u.id] {
+                        let d = under[u.id].map { CGFloat(min($0.depth, 3)) } ?? 0
+                        l.frame = mapRect((under[u.id]?.top ?? u).layer.frame).insetBy(dx: gap, dy: gap).offsetBy(
+                            dx: 2 * d * fine, dy: -2 * d * fine)
+                    }
+                }
+                CATransaction.commit()
+            }
+        }
     }
     /// The hand lets go: the grid catches the tile if no guide did (snap.release spring), the tile lands on
     /// whole points, and the move can be undone.

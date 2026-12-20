@@ -29,6 +29,10 @@ final class Tile: NSObject, SCStreamOutput {
     static let queue = DispatchQueue(label: "chukki.capture")
     // streams are made, changed and stopped here, in order
     static let setup = DispatchQueue(label: "chukki.streams", qos: .userInitiated)
+    // Hard cap well below macOS replayd's ~25-stream cliff so 100s of Chrome windows never break system capture.
+    static let maxLiveStreams = 16
+    static var activeStreams = 0  // under Tile.lock: streams currently running across all tiles
+    var stripDirty = false  // viewport-culled zoom skipped this tile's strip; reconciled on pan-in or rest
     var closed = false  // under Tile.lock: the window is gone, no stream may start for it
     static let lock = NSLock()  // guards pending, pixels and every tile's frames
     static var pending: [CGWindowID: Any] = [:]  // newest picture per tile, shown on the next display tick
@@ -303,6 +307,17 @@ final class Tile: NSObject, SCStreamOutput {
         // review: no app, no grow (the whole stage would show the floor)
         let grown = part != nil && reach != nil && window?.owningApplication != nil
         guard fresh || l != lod || part != shown || size != streamSize || filterDue else { return }
+        // Enforce the replayd-safe live stream cap before mutating lod/shown so deferred tiles retry cleanly
+        // once a slot opens. The focused 120 Hz tile always bypasses the cap so active input never stalls.
+        if l.fps < stageHz {
+            Tile.lock.lock()
+            let overCap = self.stream == nil && Tile.activeStreams >= Tile.maxLiveStreams
+            Tile.lock.unlock()
+            if overCap {
+                log("stream: window \(id) deferred, \(Tile.maxLiveStreams) live streams active")
+                return
+            }
+        }
         lod = l
         lodAt = CACurrentMediaTime()
         streamSize = size
@@ -457,6 +472,7 @@ final class Tile: NSObject, SCStreamOutput {
             Tile.lock.lock()
             let stale = self.retiring
             self.retiring = self.stream
+            if self.stream == nil { Tile.activeStreams += 1 }
             self.stream = s
             self.heard = nil  // review: an id of a freed stream could be reused by the next one
             Tile.lock.unlock()
@@ -858,9 +874,11 @@ final class Tile: NSObject, SCStreamOutput {
         }  // the next stream's first picture is new, also of a page that stood still
         Tile.setup.async {
             Tile.lock.lock()
+            let had = self.stream != nil
             let both = [self.stream, self.retiring]
             self.stream = nil
             self.retiring = nil
+            if had { Tile.activeStreams = max(0, Tile.activeStreams - 1) }
             Tile.lock.unlock()
             both.forEach(Tile.end)
         }

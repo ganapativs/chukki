@@ -207,6 +207,7 @@ extension CanvasView {
                 $0.stream = nil
                 $0.retiring = nil
             }
+            Tile.activeStreams = 0
             Tile.lock.unlock()
             count = all.count
             all.forEach(Tile.end)

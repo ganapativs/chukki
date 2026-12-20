@@ -7,9 +7,15 @@ import ScreenCaptureKit
 
 var saverEvery: Double { Double(Settings.shared.string("saverEvery")) ?? 30 }
 
-/// How sharp a waiting window's picture is, as a part of its full 2x size. Full (about 28 MB each) while few wait,
-/// so no zoom ever shows it blurred; with more, what the view needs.
-func saverRes(waiting: Int, wanted: CGFloat) -> CGFloat { waiting <= 8 ? 1 : max(wanted, 0.25) }
+/// How sharp a waiting window's picture is, as a part of its full 2x size. Full (~28 MB each) while few wait
+/// (<= 8), view-driven up to 24, and strictly memory-budgeted (~64 MB total offscreen footprint, floor 0.08)
+/// past 24 so 100s of Chrome windows keep flat, low RAM.
+func saverRes(waiting: Int, wanted: CGFloat) -> CGFloat {
+    if waiting <= 8 { return 1 }
+    if waiting <= 24 { return max(wanted, 0.25) }
+    let budget = CGFloat(max(0.08, min(0.5, (64.0 / (Double(waiting) * 28.6)).squareRoot())))
+    return budget
+}
 
 /// A blurry waiting window steps out once even off screen so a quick jump finds it sharp; periodic refreshes stay
 /// visible-only.
@@ -36,6 +42,7 @@ extension CanvasView {
             let c = t.layer.contents
             let w = (c as? IOSurface)?.width ?? asCGImage(c)?.width ?? 0
             t.peekRes = CGFloat(w) * t.layer.contentsRect.width / (2 * max(t.size.width, 1))
+            compactSharedPicture(t)
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -95,6 +102,47 @@ extension CanvasView {
                     self.takeCover(t, img)
                     if hooks { log("saver: window \(t.id) has a new picture, \(img.width)x\(img.height)") }
                 }
+            }
+        }
+    }
+    /// When many windows wait (> 8), a tile transitioning to `.shared` may still retain a full-res ~28 MB
+    /// IOSurface from when it was live. Asynchronously downsample it to a compact CGImage matching its saver
+    /// budget and release the IOSurface back to macOS.
+    func compactSharedPicture(_ t: Tile, forceLow: Bool = false) {
+        let waiting = tiles.values.reduce(0) { $0 + ($1.paused == .shared ? 1 : 0) }
+        guard forceLow || waiting > 8, let c = t.layer.contents else { return }
+        let srcW = (c as? IOSurface)?.width ?? asCGImage(c)?.width ?? 0
+        let res = forceLow ? CGFloat(0.125) : saverRes(waiting: waiting, wanted: t.wanted.res)
+        let targetW = max(96, Int((t.size.width * 2 * res).rounded()))
+        let targetH = max(64, Int((t.size.height * 2 * res).rounded()))
+        guard srcW > targetW + targetW / 3 else { return }
+        let crop = t.layer.contentsRect
+        let id = t.id
+        Backgrounds.queue.async { [weak self, weak t] in
+            guard let ci = ciPicture(c) else { return }
+            let ext = ci.extent
+            let srcRect = CGRect(
+                x: ext.minX + crop.minX * ext.width, y: ext.minY + crop.minY * ext.height,
+                width: crop.width * ext.width, height: crop.height * ext.height)
+            guard srcRect.width > 1, srcRect.height > 1 else { return }
+            let cropped = ci.cropped(to: srcRect)
+            let sx = CGFloat(targetW) / srcRect.width
+            let sy = CGFloat(targetH) / srcRect.height
+            let scaled = cropped.transformed(
+                by: CGAffineTransform(translationX: -srcRect.minX, y: -srcRect.minY)
+                    .concatenating(CGAffineTransform(scaleX: sx, y: sy)))
+            guard
+                let img = Backgrounds.ci.createCGImage(
+                    scaled, from: CGRect(x: 0, y: 0, width: targetW, height: targetH))
+            else { return }
+            DispatchQueue.main.async {
+                guard let self, let t, self.tiles[id] === t, t.paused == .shared else { return }
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                t.layer.contents = img
+                t.layer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+                t.peekRes = res
+                CATransaction.commit()
             }
         }
     }

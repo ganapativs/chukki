@@ -25,20 +25,75 @@ struct History {
     }
 }
 
-/// The switcher's rows: the items whose text holds the query's letters in order (case and spaces ignored): first
-/// the ones that hold it as you typed it, then by last use.
+/// Fast subsequence + substring matcher operating directly on UTF-8 bytes for ASCII queries (0 per-item lowercased
+/// String allocations), with full Unicode fallback for non-ASCII characters.
 func switcherOrder(_ items: [(text: String, used: Double)], _ query: String) -> [Int] {
-    let q = Array(query.lowercased().filter { !$0.isWhitespace })
-    return items.indices.filter { i in
-        var n = 0
-        for c in items[i].text.lowercased() where n < q.count && c == q[n] { n += 1 }
-        return n == q.count
-    }.map {
-        (i: $0, whole: items[$0].text.lowercased().contains(query.lowercased().trimmingCharacters(in: .whitespaces)))
-    }.sorted { a, b in
+    guard !items.isEmpty else { return [] }
+    let trimmed = query.trimmingCharacters(in: .whitespaces).lowercased()
+    if trimmed.isEmpty {
+        return items.indices.sorted { a, b in
+            items[a].used != items[b].used ? items[a].used > items[b].used : a < b
+        }
+    }
+    let trimBytes = Array(trimmed.utf8)
+    let isASCII = trimBytes.allSatisfy { $0 < 128 }
+    let qBytes = trimBytes.filter { $0 != 0x20 && $0 != 0x09 && $0 != 0x0A && $0 != 0x0D }
+    var matched: [(i: Int, whole: Bool)] = []
+    matched.reserveCapacity(min(items.count, 32))
+    if isASCII {
+        let qLen = qBytes.count
+        let tLen = trimBytes.count
+        for i in items.indices {
+            let utf8 = items[i].text.utf8
+            var qi = 0
+            for b in utf8 {
+                let lb = (b >= 65 && b <= 90) ? b &+ 32 : b
+                if lb == qBytes[qi] {
+                    qi += 1
+                    if qi == qLen { break }
+                }
+            }
+            guard qi == qLen else { continue }
+            // Check contiguous substring match in ASCII
+            var whole = false
+            if tLen > 0, utf8.count >= tLen {
+                var idx = utf8.startIndex
+                let limit = utf8.index(utf8.endIndex, offsetBy: -tLen)
+                while idx <= limit {
+                    var j = idx
+                    var k = 0
+                    while k < tLen {
+                        let b = utf8[j]
+                        let lb = (b >= 65 && b <= 90) ? b &+ 32 : b
+                        if lb != trimBytes[k] { break }
+                        j = utf8.index(after: j)
+                        k += 1
+                    }
+                    if k == tLen {
+                        whole = true
+                        break
+                    }
+                    if idx == limit { break }
+                    idx = utf8.index(after: idx)
+                }
+            }
+            matched.append((i, whole))
+        }
+    } else {
+        let q = Array(trimmed.filter { !$0.isWhitespace })
+        for i in items.indices {
+            let low = items[i].text.lowercased()
+            var n = 0
+            for c in low where n < q.count && c == q[n] { n += 1 }
+            guard n == q.count else { continue }
+            matched.append((i, low.contains(trimmed)))
+        }
+    }
+    matched.sort { a, b in
         a.whole != b.whole
             ? a.whole : items[a.i].used != items[b.i].used ? items[a.i].used > items[b.i].used : a.i < b.i
-    }.map(\.i)
+    }
+    return matched.map(\.i)
 }
 /// The row Return takes at first: with no query and the window you are in on top, the one before it, so Return goes
 /// back.

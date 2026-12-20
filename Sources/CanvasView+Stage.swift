@@ -211,6 +211,7 @@ extension CanvasView {
         for t in tiles.values.sorted(by: { ($0 === focus ? 0 : 1, $0.id) < ($1 === focus ? 0 : 1, $1.id) })
         where !held.insert(t.slot % new.count).inserted {
             t.slot = freeSlot(not: t)
+            invalidateSlotCache()
             held.insert(t.slot % new.count)
         }
         log(
@@ -218,6 +219,7 @@ extension CanvasView {
         )
         for t in tiles.values where t.staged && page?.id != t.id && was[t.id] != place(t)?.origin {
             t.staged = false
+            invalidateSlotCache()
             stageIt(t)
         }  // a window whose place did not change stays put
         for t in tiles.values where t.staged && page?.id != t.id {
@@ -354,6 +356,7 @@ extension CanvasView {
         }
         if tries == 0 {
             for u in tiles.values where u !== t && samePlace(u, t) { u.newcomer = true }
+            streamsCheckDue = true
             wake()
         }  // its window comes to their place: their pictures leave it out
         // The first looks 40 ms apart, then every 0.1 s to the end of the first second, so a window that
@@ -425,12 +428,28 @@ extension CanvasView {
     }
     /// More windows than places share a place, and a picture of that part shows only the front
     /// window. Only the tile with the keyboard keeps the part; the others show their window alone.
-    func sharesPlace(_ t: Tile) -> Bool { tiles.values.contains { $0 !== t && $0.staged && samePlace($0, t) } }
+    /// O(1) via cached stagedSlotCounts (eliminates O(N^2) inside updateLOD and pausedLooks).
+    func sharesPlace(_ t: Tile) -> Bool {
+        guard !places.isEmpty else { return false }
+        let n = places.count
+        let slot = t.slot % n
+        if let counts = stagedSlotCounts {
+            let c = counts[slot] ?? 0
+            return t.staged ? c > 1 : c > 0
+        }
+        var counts: [Int: Int] = Dictionary(minimumCapacity: n)
+        for u in tiles.values where u.staged { counts[u.slot % n, default: 0] += 1 }
+        stagedSlotCounts = counts
+        let c = counts[slot] ?? 0
+        return t.staged ? c > 1 : c > 0
+    }
     /// The window is at its place: the end of a stage look, on the main thread.
     func reached(_ t: Tile, _ r: CGRect, _ tries: Int) {
         guard tiles[t.id] === t else { return }
         guard place(t) == r else { return stageIt(t, tries: tries + 1) }  // the places changed while Chrome answered
         t.staged = true
+        invalidateSlotCache()
+        streamsCheckDue = true
         note(t, nil, from: Copy.Strip.fullScreen)
         if held(t) { t.hold(0.4) }
         // From here its picture is a part of the hidden display, for every tile. Window-alone streams sent
@@ -1153,6 +1172,7 @@ extension CanvasView {
                                 }  // tests: do=close <id> may close it later
                             #endif
                             t.slot = self.freeSlot(not: t)
+                            self.invalidateSlotCache()
                             self.name(t)
                             log(
                                 "new: window \(w.windowID) \(mine ? "asked" : "from \(t.appName ?? "Chrome")")\(hooks ? " \"\(w.title ?? "")\"" : "") -> place \(t.slot)"
