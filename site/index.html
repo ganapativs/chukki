@@ -113,7 +113,7 @@ html:not(.fly) #endtext{flex:1 1 300px;min-width:0;max-width:460px}
 .fly .pic{user-select:none}.fly .pic img{-webkit-user-drag:none}
 .fly .tile:focus-visible{outline:calc(var(--r)*.7) solid var(--rasp);outline-offset:calc(var(--r)*.5)}
 .fly .moving :is(#world,.tile,.cap,#icon,#endtext){will-change:transform}
-.fly .dim .tile:not(#valley,#halfdome,#yosemite),.fly .alone .tile:not(#reel){opacity:0}
+.fly .dim .tile:not(.trip),.fly .alone .tile:not(#reel){opacity:0}
 .fly .cap{width:min(560px,calc(var(--W) - 40px));opacity:0;transition:opacity .28s var(--out);pointer-events:none}
 .fly #all{width:min(var(--capw),calc(var(--W) - 40px))}
 .fly #filmcap h2{white-space:nowrap}
@@ -167,12 +167,17 @@ html:not(.fly) #endtext{flex:1 1 300px;min-width:0;max-width:460px}
   </section>
 
   <div id="pics">
-    <figure class="tile pic" id="josh"><div class="bar" aria-hidden="true">joshwcomeau.com</div><img src="assets/josh-1280.webp" srcset="assets/josh-1280.webp 1280w, assets/josh.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="740" decoding="async" alt="Josh Comeau's blog, with its rainbow"></figure>
-    <figure class="tile pic" id="rijks"><div class="bar" aria-hidden="true">rijksmuseum.nl</div><img src="assets/rijks-1280.webp" srcset="assets/rijks-1280.webp 1280w, assets/rijks.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="720" decoding="async" alt="The Rijksmuseum's home page, people in front of The Night Watch"></figure>
     <figure class="tile pic" id="earth"><div class="bar" aria-hidden="true">earth.nullschool.net</div><img src="assets/earth-1280.webp" srcset="assets/earth-1280.webp 1280w, assets/earth.webp 2250w" sizes="(max-width:700px) 90vw, 34vw" width="900" height="860" decoding="async" alt="A globe with the wind drawn on it"></figure>
-    <figure class="tile pic" id="valley"><div class="bar" aria-hidden="true">openstreetmap.org</div><img src="assets/valley-1280.webp" srcset="assets/valley-1280.webp 1280w, assets/valley.webp 2500w" sizes="(max-width:700px) 90vw, 34vw" width="1000" height="800" decoding="async" alt="OpenStreetMap, open on Yosemite Valley"></figure>
-    <figure class="tile pic" id="halfdome"><div class="bar" aria-hidden="true">en.wikipedia.org</div><img src="assets/halfdome-1280.webp" srcset="assets/halfdome-1280.webp 1280w, assets/halfdome.webp 2800w" sizes="(max-width:700px) 90vw, 34vw" width="1120" height="800" decoding="async" alt="Wikipedia's article on Half Dome"></figure>
-    <figure class="tile pic" id="yosemite"><div class="bar" aria-hidden="true">nps.gov</div><img src="assets/yosemite-1280.webp" srcset="assets/yosemite-1280.webp 1280w, assets/yosemite.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="800" decoding="async" alt="The National Park Service's page on Yosemite"></figure>
+    <figure class="tile pic" id="gumroad"><div class="bar" aria-hidden="true">gumroad.com</div><img src="assets/gumroad-1280.webp" srcset="assets/gumroad-1280.webp 1280w, assets/gumroad.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="800" decoding="async" alt="Gumroad's home page, with big pink coins"></figure>
+    <figure class="tile pic trip" id="hampimap"><div class="bar" aria-hidden="true">openstreetmap.org</div><img src="assets/hampimap-1280.webp" srcset="assets/hampimap-1280.webp 1280w, assets/hampimap.webp 2500w" sizes="(max-width:700px) 90vw, 34vw" width="1000" height="800" decoding="async" alt="OpenStreetMap, open on Hampi"></figure>
+    <figure class="tile pic trip" id="hampiwiki"><div class="bar" aria-hidden="true">en.wikipedia.org</div><img src="assets/hampiwiki-1280.webp" srcset="assets/hampiwiki-1280.webp 1280w, assets/hampiwiki.webp 2240w" sizes="(max-width:700px) 90vw, 34vw" width="1120" height="800" decoding="async" alt="Wikipedia's article on Hampi"></figure>
+    <figure class="tile pic" id="monterey"><div class="bar" aria-hidden="true">montereybayaquarium.org</div><img src="assets/monterey-1280.webp" srcset="assets/monterey-1280.webp 1280w, assets/monterey.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="800" decoding="async" alt="A jellyfish on the Monterey Bay Aquarium's home page"></figure>
+    <figure class="tile pic" id="sarmaya"><div class="bar" aria-hidden="true">sarmaya.in</div><img src="assets/sarmaya-1280.webp" srcset="assets/sarmaya-1280.webp 1280w, assets/sarmaya.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="800" decoding="async" alt="Sarmaya, a Mumbai museum, showing an old botanical drawing"></figure>
+    <figure class="tile pic" id="ultra"><div class="bar" aria-hidden="true">ultraviolette.com</div><img src="assets/ultra-1280.webp" srcset="assets/ultra-1280.webp 1280w, assets/ultra.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="800" decoding="async" alt="A yellow Ultraviolette electric motorbike in a hangar"></figure>
+    <figure class="tile pic" id="ektype"><div class="bar" aria-hidden="true">ektype.in</div><img src="assets/ektype-1280.webp" srcset="assets/ektype-1280.webp 1280w, assets/ektype.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="800" decoding="async" alt="Ek Type, a type foundry, with posters in Indian scripts"></figure>
+    <figure class="tile pic" id="playdate"><div class="bar" aria-hidden="true">play.date</div><img src="assets/playdate-1280.webp" srcset="assets/playdate-1280.webp 1280w, assets/playdate.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="800" decoding="async" alt="The Playdate, a small yellow game console with a crank"></figure>
+    <figure class="tile pic trip" id="hampi"><div class="bar" aria-hidden="true">incredibleindia.gov.in</div><img src="assets/hampi-1280.webp" srcset="assets/hampi-1280.webp 1280w, assets/hampi.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="800" decoding="async" alt="Incredible India's page on Hampi, looking out between stone pillars"></figure>
+    <figure class="tile pic" id="paperboat"><div class="bar" aria-hidden="true">paperboatdrinks.com</div><img src="assets/paperboat-1280.webp" srcset="assets/paperboat-1280.webp 1280w, assets/paperboat.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="740" decoding="async" alt="Paper Boat's home page, a cartoon of two children with a cart of drinks"></figure>
   </div>
 
   <section id="tap" class="tile page">
@@ -191,7 +196,7 @@ html:not(.fly) #endtext{flex:1 1 300px;min-width:0;max-width:460px}
 
   <section id="stack"><div class="cap" id="stackcap">
     <h2>Pile up the ones that go together.</h2>
-    <p>This one's a trip to Yosemite. Open it when you need something, and drag the rest wherever you like.</p>
+    <p>This one's a trip to Hampi. Open it when you need something, and drag the rest wherever you like.</p>
   </div></section>
 
   <section id="quiet" class="tile page">
@@ -229,18 +234,20 @@ function fly(){
 
   /* Where each thing lies, in pixels of the overview on a 1440 x 900 (or 390 x 844) screen:
      centre x, centre y, width. O is how far out the overview is: the home window is 1/O of the screen there. */
-  const WIDE={ref:[1440,900],O:3.4,lean:1.2,tiles:{home:[0,0],tap:[-66,-300,262],josh:[292,-290,336],rijks:[-470,-318,300],yosemite:[-462,-66,372],reel:[490,20,416],
-      earth:[-352,262,232],quiet:[420,314,250],valley:[592,-318,212],halfdome:[-598,168,212]},
+  const WIDE={ref:[1440,900],O:3.4,lean:1.2,tiles:{home:[0,0],sarmaya:[-566,-322,272],ektype:[-290,-338,244],tap:[-52,-296,208],ultra:[216,-318,300],monterey:[538,-300,314],
+      hampi:[-580,-118,250],hampiwiki:[-338,-92,190],hampimap:[-590,72,222],earth:[-352,86,196],paperboat:[-566,292,270],gumroad:[-318,312,188],
+      reel:[490,20,416],playdate:[382,262,236],quiet:[602,254,186]},
     all:158, capw:435, film:2.05, stack:{at:[-470,0],zoom:2.6,w:186,fan:[[-146,14,-8],[0,0,0],[146,14,8]],pile:[[-5,4,-5],[0,0,2],[5,-3,-1]],cap:114,left:-212,up:40},
     icon:{fit:.35,size:()=>Math.min(W*.42,H*.74),at:[-.225,0],text:[.235,0]}, map:[1840,1000]}
-  const TALL={ref:[390,844],O:2.9,lean:1.1,tiles:{home:[0,-16],tap:[20,-290,92],josh:[-112,-340,148],rijks:[-112,-232,140],yosemite:[-131,-100,118],reel:[131,-62,118],
-      earth:[131,-334,110],quiet:[131,72,70],valley:[131,-212,104],halfdome:[-131,16,112]},
+  const TALL={ref:[390,844],O:2.9,lean:1.1,tiles:{home:[0,-16],paperboat:[20,-386,92],tap:[20,-262,78],sarmaya:[-113,-366,156],ultra:[-113,-252,156],hampi:[-131,-148,118],hampimap:[-131,-58,112],
+      hampiwiki:[-131,40,112],ektype:[-131,127,112],monterey:[133,-378,118],earth:[133,-279,100],playdate:[131,-179,118],gumroad:[131,-91,118],reel:[131,-5,118],quiet:[131,104,56]},
     all:184, left:-176, capw:300, film:3.07, stack:{at:[-131,0],zoom:1.9,w:152,fan:[[-10,-74,-7],[6,-8,3],[-6,62,-3]],pile:[[-4,4,-6],[0,0,3],[4,-3,-2]],cap:140,left:-82,up:58},
     icon:{fit:.54,size:()=>Math.min(W*.78,H*.4),at:[0,-.265],text:[0,.215]}, map:[560,860]}
   // Every window has the shape its page was photographed in (plus the bar), so nothing is cut off.
-  const SIZE={josh:[1280,780],rijks:[1280,760],earth:[900,900],valley:[1000,840],halfdome:[1120,840],yosemite:[1280,840],reel:[1062,666]}
+  const SIZE={earth:[900,900],gumroad:[1280,840],hampimap:[1000,840],hampiwiki:[1120,840],monterey:[1280,840],sarmaya:[1280,840],ultra:[1280,840],ektype:[1280,840],playdate:[1280,840],hampi:[1280,840],paperboat:[1280,780],reel:[1062,666]}
   // The mess behind the home window: which edges each one sticks out of, its width, its tilt.
-  const MESS={josh:[1,-1,.6,1.4],rijks:[-1,-1,.62,-1.2],earth:[1,1,.42,-2.2],valley:[-1,1,.5,1.6],halfdome:[.06,-1,.46,-1.6],yosemite:[.1,1,.5,-1]}
+  const MESS={earth:[.3,0,.36,-2],gumroad:[-1,.1,.5,-1.6],hampimap:[-.3,.2,.4,2],hampiwiki:[.2,-.2,.4,1],monterey:[1,-.1,.5,1.2],sarmaya:[-1,-1,.56,-1.2],
+    ultra:[1,-1,.58,1.4],ektype:[.04,-1,.46,-1.4],playdate:[1,1,.5,-2],hampi:[-1,1,.54,1.5],paperboat:[.1,1,.46,-1]}
   const TILT=-7*Math.PI/180
   let L,W,H,k,seg,stops,tiles={},cards=[],rectOf={}
 
@@ -250,8 +257,8 @@ function fly(){
     k=Math.min(W/L.ref[0],H/L.ref[1]); seg=H*1.1
     root.style.setProperty('--W',W+'px'); root.style.setProperty('--H',H+'px'); root.style.setProperty('--capw',L.capw*k+'px')
     $('#track').style.height=`calc(${LAST*seg}px + 100lvh)`
-    // On a screen wider than the drawing the columns move apart, and the windows grow a little with them.
-    const u=k*L.O, ux=W/L.ref[0]*L.O, uw=u*Math.min(1.1,ux/u)
+    // On a screen wider than the drawing the columns move apart, and on a wide one the windows grow a little with them.
+    const u=k*L.O, ux=W/L.ref[0]*L.O, uw=u*Math.min(L==WIDE?1.1:1,ux/u)
     for(const [id,[x,y,w]] of Object.entries(L.tiles)){
       const el=$('#'+id), page=el.classList.contains('page'), [bw,bh]=page?[W,H]:SIZE[id]
       const s=w?w*uw/bw:1
@@ -262,11 +269,11 @@ function fly(){
     }
     const S=L.stack, sx=S.at[0]*u, sy=S.at[1]*u
     cards=Object.keys(MESS).map((id,i)=>{
-      const t=tiles[id], n=['valley','halfdome','yosemite'].indexOf(id), to=([x,y,r])=>[sx+x*u,sy+y*u,S.w*u/t.bw,r]
+      const t=tiles[id], n=['hampimap','hampiwiki','hampi'].indexOf(id), to=([x,y,r])=>[sx+x*u,sy+y*u,S.w*u/t.bw,r]
       const spread=[t.x,t.y,t.s,0], [ex,ey,mw,mr]=MESS[id], ms=mw*W/t.bw
       const mess=[tiles.home.x+ex*(W*(L.lean*.485-mw/2)),tiles.home.y+ey*(H*L.lean*.485-t.bh*ms/2),ms,mr]
       const out=[mess[0]+ex*.03*W,mess[1]+ey*.03*W,ms,mr*.4]
-      return {t,out,w:8-i*.5,at:cards[i]?.at||[...mess],v:cards[i]?.v||[0,0,0,0],mess,spread,pile:n<0?spread:to(S.pile[n]),fan:n<0?spread:to(S.fan[n])}
+      return {t,out,w:8-i*.25,at:cards[i]?.at||[...mess],v:cards[i]?.v||[0,0,0,0],mess,spread,pile:n<0?spread:to(S.pile[n]),fan:n<0?spread:to(S.fan[n])}
     })
     // A page fills the screen with its round corners just outside it.
     const fill=id=>{const t=tiles[id];return {x:t.x,y:t.y,w:t.s*(1-.62*(6*u/t.s)/Math.min(W,H))}}
