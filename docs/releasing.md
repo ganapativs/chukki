@@ -8,11 +8,11 @@ Merging a new version number to `main` publishes a release. Nothing else is done
 
 The [release workflow](../.github/workflows/release.yml) tests every push to `main`. If `VERSION` has no release yet, it builds for Apple silicon and Intel, signs the app, and publishes `Chukki.dmg`, `Chukki.zip` and `checksums.txt` with the notes from `CHANGELOG.md`. A failed run can be started again from the Actions tab.
 
-`install.sh` always takes the latest release, so it never needs a change.
+`install.sh` and the app's own update ([Updates.swift](../Sources/Updates.swift)) always take the latest release, so they never need a change.
 
 ## Signing
 
-Releases are signed with a self-signed certificate named Chukki. macOS ties the Screen Recording and Accessibility permissions to it, so updates keep them. If the certificate changes, everyone has to allow both again.
+Releases are signed with a self-signed certificate named Chukki. macOS ties the Screen Recording and Accessibility permissions to it, so updates keep them. The app installs an update only if this certificate signed it: `Updates.rule` holds its fingerprint. To change the certificate, first publish a release, signed with the old one, whose rule accepts both. Everyone then has to allow the two permissions again.
 
 It lives in two repository secrets: `SIGNING_CERTIFICATE`, a base64 PKCS #12 file, and `SIGNING_PASSWORD`.
 

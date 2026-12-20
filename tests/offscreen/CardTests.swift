@@ -118,14 +118,14 @@ func renderCard() {
     var tops: [CGFloat] = []
     var es: [CGFloat] = []
     var n = 0
-    let t0 = CACurrentMediaTime()
+    let t0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)  // our own work, not the time a busy Mac gives to others
     while b.moving, n < 400 {
         b.step(1.0 / 120)
         tops.append(b.frame.height)
         es.append(b.e)
         n += 1
     }
-    let cost = (CACurrentMediaTime() - t0) / Double(n) * 1000
+    let cost = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - t0) / Double(n) / 1e6
     ok("a frame of the change costs \(String(format: "%.2f", cost)) ms here, under 2", cost < 2)
     ok(
         "the card keeps its height while two change places: \(tops.min() ?? 0) to \(tops.max() ?? 0), \(n) frames",

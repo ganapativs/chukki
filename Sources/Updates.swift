@@ -1,0 +1,128 @@
+// Updates from GitHub, the app's only network request: once a day it asks which release is the newest. Update takes
+// that release, checks that Chukki's own certificate signed it, and quits; a small script then puts it in this copy's
+// place and opens it. The same certificate signs every release, so macOS keeps the two permissions. A file the app
+// takes itself is not marked as downloaded, so macOS does not stop its first launch.
+import AppKit
+import Security
+
+@MainActor final class Updates: ObservableObject {
+    static let shared = Updates()
+    enum State: Equatable { case idle, checking, newest, noAnswer, found(String), updating, failed }
+    @Published private(set) var state = State.idle
+    nonisolated static let page = URL(string: "https://github.com/ganapativs/chukki/releases/latest")!
+    /// Who may sign an update. A new certificate needs one release signed with the old one that names both.
+    nonisolated static let rule =
+        "identifier \"app.chukki.mac\" and certificate leaf = H\"00600f7c75cb0485fc4097cd5995ce1705627fcb\""
+    private let net = URLSession(configuration: .ephemeral)  // no cookies, nothing kept on disk
+    private var timer: Timer?
+
+    /// Once a day, 30 s after a start at the earliest. The switch is read each time.
+    func start() {
+        let look = { @MainActor [self] in
+            let d = UserDefaults.standard
+            guard Settings.shared.bool("updates"), d.double(forKey: "updatesAt") + 86400 < Date().timeIntervalSince1970
+            else { return }
+            await check()
+            guard case .found(let v) = state else { return }
+            canvas?.showToast(Copy.Update.out(v), action: Copy.Update.update) { self.install() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { Task { await look() } }
+        timer = .scheduledTimer(withTimeInterval: 3600, repeats: true) { _ in Task { await look() } }
+        timer?.tolerance = 600
+    }
+    private var canvas: CanvasView? { (NSApp.delegate as? AppDelegate)?.canvas }
+
+    func check() async {
+        guard state != .checking, state != .updating else { return }
+        state = .checking
+        // the page of the newest release sends you on to .../releases/tag/v1.2.3
+        var ask = URLRequest(url: Updates.page, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        ask.httpMethod = "HEAD"
+        guard let (_, reply) = try? await net.data(for: ask), let v = reply.url.flatMap(Updates.version) else {
+            state = .noAnswer
+            return log("update: no answer from GitHub")
+        }
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "updatesAt")
+        state = Updates.newer(v, than: Copy.Pref.versionNumber) ? .found(v) : .newest
+        log("update: \(v) is the newest, this is \(Copy.Pref.versionNumber)")
+    }
+
+    func install() {
+        guard case .found(let v) = state else { return }
+        state = .updating
+        canvas?.showToast(Copy.Update.note)
+        Task {
+            do {
+                let app = Bundle.main.bundleURL
+                let new = try await Updates.fetch(v, net)
+                try Updates.swap(new, into: app, after: getpid())
+                log("update: \(v) is checked, quitting")
+                NSApp.terminate(nil)
+                // still here: the quit was stopped, and the script gave up
+                try await Task.sleep(for: .seconds(65))
+                state = .found(v)
+            } catch {
+                log("update: not installed, \(error)")
+                state = .failed
+                canvas?.showToast(Copy.Update.failed, action: Copy.Update.get) { NSWorkspace.shared.open(Updates.page) }
+            }
+        }
+    }
+
+    nonisolated static func version(_ u: URL) -> String? {
+        let t = u.lastPathComponent
+        return u.host == "github.com" && t.wholeMatch(of: #/v\d+\.\d+\.\d+/#) != nil ? String(t.dropFirst()) : nil
+    }
+    nonisolated static func newer(_ a: String, than b: String) -> Bool {
+        a.compare(b, options: .numeric) == .orderedDescending
+    }
+    /// This release, unpacked and checked.
+    nonisolated static func fetch(_ v: String, _ net: URLSession) async throws -> URL {
+        let from = URL(string: "https://github.com/ganapativs/chukki/releases/download/v\(v)/Chukki.zip")!
+        let (zip, reply) = try await net.download(from: from)
+        defer { try? FileManager.default.removeItem(at: zip) }
+        guard (reply as? HTTPURLResponse)?.statusCode == 200 else { throw Refused.noFile }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("chukki-update")
+        try? FileManager.default.removeItem(at: dir)  // the last update's
+        let p = try Process.run(URL(fileURLWithPath: "/usr/bin/ditto"), arguments: ["-x", "-k", zip.path, dir.path])
+        p.waitUntilExit()
+        let app = dir.appendingPathComponent("Chukki.app")
+        guard signed(app) else { throw Refused.signature }
+        // the signature covers Info.plist: an old release under a new name is refused
+        let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
+        guard info?["CFBundleShortVersionString"] as? String == v else { throw Refused.version }
+        return app
+    }
+    enum Refused: Error { case noFile, signature, version, place }
+    /// Whole, and signed with Chukki's certificate.
+    nonisolated static func signed(_ app: URL) -> Bool {
+        var code: SecStaticCode?
+        var need: SecRequirement?
+        return SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess
+            && SecRequirementCreateWithString(rule as CFString, [], &need) == errSecSuccess
+            && SecStaticCodeCheckValidity(
+                code!, SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate), need) == errSecSuccess
+    }
+    /// A script that outlives the app: waits for its end (8 s of hidden displays, 60 s at most), copies over the bundle
+    /// in place (a bundle moved away loses Accessibility) and opens it. A copy that went wrong is taken back.
+    nonisolated static func swap(_ new: URL, into app: URL, after pid: pid_t) throws {
+        // opened from the disk image or from Downloads: macOS runs it from a place nobody can write to
+        guard FileManager.default.isWritableFile(atPath: app.path), !app.path.contains("/AppTranslocation/") else {
+            throw Refused.place
+        }
+        let script = """
+            n=0
+            while kill -0 "$1" 2>/dev/null; do
+              n=$((n + 1)); [ $n -gt 300 ] && exit 1
+              sleep 0.2
+            done
+            sleep 3
+            if ditto "$3" "$2.old"; then
+              ditto "$2" "$3" && codesign --verify --strict "$3" || ditto "$2.old" "$3"
+            fi
+            open "$3"
+            """
+        try Process.run(
+            URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script, "update", String(pid), new.path, app.path])
+    }
+}

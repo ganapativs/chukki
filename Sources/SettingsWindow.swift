@@ -1,4 +1,4 @@
-// Settings window: the standard Mac settings window, 5 toolbar panes for the 25 controls of DESIGN.md section 7.
+// Settings window: the standard Mac settings window, 5 toolbar panes for the 26 controls of DESIGN.md section 7.
 // SwiftUI forms in an AppKit window. Every change applies at once.
 import SwiftUI
 
@@ -433,7 +433,11 @@ struct GeneralPane: View {
                 .pickerStyle(.segmented)
             }
             Section(Copy.Pref.about) {
-                LabeledContent(Copy.Pref.version, value: Copy.Pref.versionNumber)
+                UpdateRow()
+                Toggle(isOn: s.on("updates")) {
+                    Text(Copy.Update.daily)
+                    Text(Copy.Update.dailyNote)
+                }
                 // the first-run card again, over the canvas
                 Button(Copy.Pref.checkPermissions) { (NSApp.delegate as? AppDelegate)?.checkPermissions() }
             }
@@ -442,5 +446,32 @@ struct GeneralPane: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             s.readLogin()
         }  // back from System Settings
+    }
+}
+
+/// The version, and one button: check, then update.
+struct UpdateRow: View {
+    @ObservedObject var u = Updates.shared
+    var body: some View {
+        LabeledContent {
+            switch u.state {
+            case .checking: Button(Copy.Update.checking) {}.disabled(true)
+            case .updating: Button(Copy.Update.updating) {}.disabled(true)
+            case .found(let v): Button(Copy.Update.to(v)) { u.install() }.buttonStyle(.borderedProminent)
+            case .failed: Button(Copy.Update.get) { NSWorkspace.shared.open(Updates.page) }
+            default: Button(Copy.Update.check) { Task { await u.check() } }
+            }
+        } label: {
+            Text("\(Copy.Pref.version) \(Copy.Pref.versionNumber)")
+            switch u.state {
+            case .newest: Text(Copy.Update.newest)
+            case .noAnswer: Text(Copy.Update.noAnswer)
+            case .found: Text(Updates.signed(Bundle.main.bundleURL) ? Copy.Update.note : Copy.Update.ownBuild)
+            case .updating: Text(Copy.Update.note)
+            case .failed: Text(Copy.Update.failed)
+            default: EmptyView()
+            }
+        }
+        .onChange(of: u.state) { _, _ in Panes.refit() }
     }
 }

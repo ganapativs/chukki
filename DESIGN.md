@@ -154,7 +154,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 
 ## 7. Settings
 
-⌘, or `gearshape`. Standard Settings window, 5 toolbar panes, live changes (Live windows too: each new hidden display takes about 3 s). 25 controls, and one stored point with no control.
+⌘, or `gearshape`. Standard Settings window, 5 toolbar panes, live changes (Live windows too: each new hidden display takes about 3 s). 26 controls, and one stored point with no control.
 
 | Pane | Control | Default | Key |
 | --- | --- | --- | --- |
@@ -186,6 +186,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 | Music | Look: Lamps, Scope, Mirror, Ribbons, Hills, Ridges, Halftone, Beads | Mirror | `eqLook` |
 | Shortcuts | Shortcut keys use: Control-Option, or Control-Option-Command (for VoiceOver) | Control-Option | `hotKeyMods` |
 | General | Open at login | off | `openAtLogin` |
+| General | Check for updates every day | on | `updates` |
 
 Shortcuts pane shows the sheet, in a list that scrolls. General also holds About: version, "Check Permissions". Glass that fell back to Graphite says why under the swatches (the desktop picture's folder needs access). Everything else is fixed in code.
 

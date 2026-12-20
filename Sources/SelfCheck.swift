@@ -847,7 +847,8 @@
         // Every id the menus, the toolbar, the tooltips and the coach line ask for (AppDelegate,
         // CanvasView+Map, TileChrome, Copy.coach).
         for id in [
-            "about", "settings", "hide", "hideOthers", "showAll", "quit", "newWindow", "newIncognito", "closeWindow",
+            "about", "update", "settings", "hide", "hideOthers", "showAll", "quit", "newWindow", "newIncognito",
+            "closeWindow",
             "undo", "redo", "cut", "copy", "paste", "selectAll", "rename", "colour",
             "goto", "back", "forward", "all", "zoomIn", "zoomOut", "fit", "focus", "grid", "snap", "guides",
             "miniVideo", "goVideo", "playVideo", "reopen", "copyLink", "share", "deselectAll", "stackPicks", "meter",
@@ -1245,6 +1246,16 @@
         assert(
             onScreen(f, [a]) == CGRect(x: 0, y: 33, width: 900, height: 700),
             "that screen is gone: the first one's corner")
+        let tag = "https://github.com/ganapativs/chukki/releases/tag/"
+        assert(
+            Updates.version(URL(string: tag + "v1.10.2")!) == "1.10.2" && Updates.version(Updates.page) == nil
+                && Updates.version(URL(string: tag + "v1.2/../x")!) == nil
+                && Updates.version(URL(string: "https://example.com/v1.0.2")!) == nil,
+            "an update's version comes from GitHub's own address, and is numbers only")
+        assert(
+            Updates.newer("1.0.10", than: "1.0.9") && Updates.newer("2.0.0", than: "1.9.9")
+                && !Updates.newer("1.0.1", than: "1.0.1") && !Updates.newer("1.0.0", than: "1.0.1"),
+            "only a higher version is an update")
         let full = CGRect(x: 0, y: 0, width: 1728, height: 1117)
         assert(
             newHome(CGSize(width: 900, height: 700), full) == CGRect(x: 414, y: 209, width: 900, height: 700),

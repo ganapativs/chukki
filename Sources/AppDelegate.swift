@@ -64,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
         // DESIGN.md section 8: tooltips after 500 ms, in this app only
         UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 500])
+        if !hooks { Updates.shared.start() }  // a test asks nobody
         let menu = NSMenu()
         let it = Copy.menuItem
         func sub(_ title: String, _ items: [NSMenuItem?]) -> NSMenu {  // nil: a separator
@@ -78,7 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             Copy.Menu.app,
             [
                 it("about", #selector(NSApplication.orderFrontStandardAboutPanel(_:))), nil,
-                it("settings", #selector(openSettings)), nil,
+                it("update", #selector(checkForUpdates)), nil, it("settings", #selector(openSettings)), nil,
                 it("hide", #selector(NSApplication.hide(_:))),
                 it("hideOthers", #selector(NSApplication.hideOtherApplications(_:))),
                 it("showAll", #selector(NSApplication.unhideAllApplications(_:))), nil,
@@ -585,6 +586,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc func historyForward() { canvas?.goHistory(1) }
     @objc func showShortcuts() { canvas?.openShortcuts() }
     /// Settings > General > Check Permissions: the first-run card again, over the canvas.
+    /// Settings > General shows the answer, and the button that updates.
+    @objc func checkForUpdates() {
+        SettingsWindow.show(pane: 4)
+        Task { await Updates.shared.check() }
+    }
     func checkPermissions() {
         back()
         canvas?.openFirstRun(asked: true)

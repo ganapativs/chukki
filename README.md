@@ -25,7 +25,7 @@ Chukki is a Mac app for people who keep a lot of Chrome windows open. It lays th
 curl -fsSL https://raw.githubusercontent.com/ganapativs/chukki/main/install.sh | sh
 ```
 
-The script downloads the latest release, checks it and copies it to your Applications folder. Run the same line again to update.
+The script downloads the latest release, checks it and copies it to your Applications folder.
 
 You can also download `Chukki.dmg` from the [latest release](https://github.com/ganapativs/chukki/releases/latest) and drag the app to Applications. macOS will stop the first launch, because the app is not notarized by Apple. Go to System Settings > Privacy & Security and click Open Anyway. You only do this once.
 
@@ -40,7 +40,13 @@ Chukki asks for two permissions when you first open it.
 | Screen Recording | Showing your windows live. The equalizer also uses it to hear Chrome's sound. |
 | Accessibility | Moving Chrome windows, and passing your clicks and keys to them. |
 
-Nothing leaves your Mac. Chukki makes no network requests, has no account and collects no data.
+No telemetry. Chukki has no account, collects no data, and never sends anything about you or your windows.
+
+## Updates
+
+Once a day Chukki asks GitHub whether there is a newer release. That is its only network request, and you can turn it off in Settings > General. When there is one, click Update: Chukki closes, updates and opens again in about 20 seconds.
+
+You don't repeat the security steps. macOS keeps the two permissions, because every release is signed with the same certificate, and Chukki won't install a download that isn't.
 
 ## Using it
 

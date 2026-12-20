@@ -1,7 +1,9 @@
 # Changelog
 
-## 1.0.1
+## 1.1.0
 
+- Chukki looks for a new release on GitHub once a day, and updates itself when you click Update. Chukki > Check for Updates asks at once. You can turn the daily check off in Settings > General.
+- An update is installed only if it is signed with Chukki's own certificate, so macOS keeps both permissions
 - When you quit, your Chrome windows are back on your desktop in under a second. They could take up to 10 seconds.
 - New pictures and a short tour in the README
 

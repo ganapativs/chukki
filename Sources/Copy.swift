@@ -28,7 +28,8 @@ enum Copy {
 
     static let keys: [Key] = [
         // Chukki menu
-        k("about", "About Chukki"), k("settings", "Settings\u{2026}", ",", .cmd(.command), app),
+        k("about", "About Chukki"), k("update", "Check for Updates\u{2026}"),
+        k("settings", "Settings\u{2026}", ",", .cmd(.command), app),
         k("hide", "Hide Chukki", "h", .cmd(.command), app),
         k("hideOthers", "Hide Others", "h", .cmd([.command, .option]), app), k("showAll", "Show All"),
         k("quit", "Quit Chukki", "q", .cmd(.command), app),
@@ -136,7 +137,7 @@ enum Copy {
         "lock": "lock", "unlock": "lock.open", "lock.view": "hand.draw", "lock.positions": "macwindow",
         "lock.sizes": "arrow.up.left.and.arrow.down.right", "lock.arrange": "wand.and.rays", "eqLook": "waveform",
         "eqSmall": "chart.bar", "goto": "magnifyingglass", "all": "rectangle.3.group", "shortcuts": "keyboard",
-        "settings": "gearshape", "meter": "speedometer", "miniVideo": "pip",
+        "settings": "gearshape", "update": "arrow.down.circle", "meter": "speedometer", "miniVideo": "pip",
         "copyLink": "link", "share": "square.and.arrow.up", "reopen": "arrow.uturn.backward",
         "fit": "rectangle.center.inset.filled", "focus": "arrow.up.left.and.arrow.down.right",
         "exitFocus": "arrow.down.right.and.arrow.up.left", "selectAll": "checkmark.circle", "deselectAll": "circle",
@@ -270,12 +271,24 @@ enum Copy {
                     ? " Quit that app or change its shortcuts." : " Choose \u{2303}\u{2325}\u{2318} in Shortcuts.")
         }
     }
+    enum Update {
+        static let daily = "Check for updates every day",
+            dailyNote = "Asks GitHub for the newest version. No telemetry: nothing about you or your windows is sent."
+        static let check = "Check for Updates", checking = "Checking\u{2026}", newest = "This is the newest version.",
+            noAnswer = "GitHub did not answer. Try again later."
+        static func out(_ v: String) -> String { "Chukki \(v) is out." }
+        static func to(_ v: String) -> String { "Update to \(v)" }
+        static let update = "Update", updating = "Updating\u{2026}",
+            note = "Chukki closes, updates and opens again. It takes about 20 seconds.",
+            ownBuild = "This copy was built from source. After the update, macOS asks for both permissions again."
+        static let failed = "The update was not installed. You can get it from GitHub.", get = "Open GitHub"
+    }
     /// The coach line above the toolbar, until your first click into a window and your first jump.
     static func coach() -> String { "Click a window to work in it. \(cap(key("goto"))) finds any window." }
     /// App states (DESIGN.md section 9). A title (the one fact), a body (what it means), a button (the way forward).
     enum State {
         static let firstRun = "Your Chrome windows, on one canvas.",
-            firstRunBody = "Two permissions, both in System Settings. Nothing leaves this Mac.",
+            firstRunBody = "Two permissions, both in System Settings. No account, no telemetry.",
             screenRow = "Screen Recording shows your windows live.",
             accessRow = "Accessibility lets you click and type in them."
         static let openPrivacy = "Open System Settings", granted = "Allowed", done = "Done"

@@ -1,4 +1,4 @@
-// Settings: the 25 controls of DESIGN.md section 7 and Halftone's light (halftoneAt) and cell (halftoneCell) in
+// Settings: the 26 controls of DESIGN.md section 7 and Halftone's light (halftoneAt) and cell (halftoneCell) in
 // UserDefaults, one way to change them, one notification when one changed.
 import AppKit
 import IOKit.ps
@@ -15,7 +15,7 @@ final class Settings: ObservableObject {
         "hotKeyMods": NSWorkspace.shared.isVoiceOverEnabled ? "Control-Option-Command" : "Control-Option",
         // VoiceOver owns Control-Option. register(defaults:) fills only unset keys, so a choice made in
         // Settings stays.
-        "batterySaver": true, "openAtLogin": false,
+        "batterySaver": true, "openAtLogin": false, "updates": true,
         "haptics": "All", "liveWindows": "2", "clock": true, "mapOpen": false, "clickFocus": false, "ripple": true,
         "halftoneAt": "0,0", "halftoneCell": "Small",
         "playBar": true, "equalizer": true, "eqLook": Look.mirror.rawValue, "eqSmall": SmallLook.bars.rawValue,
