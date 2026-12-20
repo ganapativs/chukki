@@ -1593,5 +1593,97 @@
         assert(
             pm.tile == 7 && pm.onHeader && !pm.isBar && !pm.isMapOrBar && pm.opener == nil,
             "tile excludes bar/map/opener")
+        guaranteesCheck()
+    }
+
+    /// Empty-set (vacuously true), hostile boundary input, state-machine liveness, and scale-budget checks.
+    private func guaranteesCheck() {
+        // 1. Empty-set / vacuously-true traps
+        assert(switcherOrder([], "abc").isEmpty && switcherOrder([], "").isEmpty, "empty switcherOrder")
+        assert(switcherFirstPick(rows: 0, query: "", topIsFocus: true) == 0, "empty switcherFirstPick")
+        assert(freeSpot(near: .zero, among: [], size: CGSize(width: 1400, height: 900)) == .zero, "empty freeSpot")
+        assert(clearBy(CGRect(x: 0, y: 0, width: 100, height: 100), []) == .zero, "empty clearBy")
+        assert(fewest([], places: 0) == 0 && fewest([], places: 4) == 0, "empty fewest")
+        let screen = CGSize(width: 1440, height: 900)
+        for kind in Layout.allCases {
+            assert(arrangement(kind, [], around: .zero, focus: nil).isEmpty, "empty arrangement \(kind)")
+        }
+        assert(fillPlan([], in: screen, gap: 40, header: 28)?.isEmpty ?? true, "empty fillPlan")
+        var emptyHist = History()
+        assert(emptyHist.step(-1, alive: { _ in true }) == nil && emptyHist.step(1, alive: { _ in true }) == nil)
+
+        // 2. Hostile boundary inputs
+        for bad in [
+            "", "   ", "javascript:alert(1)", "javascript://evil.com/%0aalert(1)", "data:text/html,hi",
+            "mailto:user@example.com", "about:blank", "not a url with spaces", "ftp://example.com/file",
+        ] {
+            assert(pageLink(bad) == nil, "pageLink must reject hostile/non-web input: \(bad)")
+        }
+        assert(pageLink("example.com/docs")?.absoluteString == "https://example.com/docs", "pageLink bare host")
+        assert(pageLink("localhost:8080/app")?.absoluteString == "http://localhost:8080/app", "pageLink localhost")
+        let f = NSFont.systemFont(ofSize: 13)
+        let bf = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        for (title, q) in [
+            ("", ""), ("", "a"), ("Hello 🌍 World", "🌍w"), ("Café naïve", "cn"), ("Short", "   "),
+            ("LongTitle", "zzzzz"),
+        ] {
+            let attr = highlightedTitle(title, query: q, base: .gray, match: .white, font: f, boldFont: bf)
+            assert(attr.string == title, "highlightedTitle preserves exact string for \(title)")
+        }
+        let testSuite = "chukki.selfcheck.guarantees"
+        UserDefaults().removePersistentDomain(forName: testSuite)
+        defer { UserDefaults().removePersistentDomain(forName: testSuite) }
+        if let ud = UserDefaults(suiteName: testSuite) {
+            let st = Settings(ud)
+            assert(!st.set("nonexistentKey", 42), "Settings rejects unknown keys")
+            assert(!st.set("theme", String(repeating: "x", count: 10_000)), "Settings rejects oversized theme")
+            assert(!st.set("halftoneAt", "NaN,Inf"), "Settings rejects non-finite coordinates")
+            assert(!st.set("gridSize", Double.nan) && !st.set("gridSize", Double.infinity), "Settings rejects NaN/Inf")
+        }
+
+        // 3. Exhaustive PressMode mutual exclusion & stream cap safety
+        let modes: [PressMode<Int>] = [
+            .idle, .bar, .map, .tile(1, header: false), .tile(2, header: true), .opener(3), .mark(4),
+        ]
+        for m in modes {
+            let active = [m.isMapOrBar, m.tile != nil, m.opener != nil, m.mark != nil].filter { $0 }.count
+            assert(active <= 1, "PressMode fields are mutually exclusive")
+        }
+        assert(Tile.maxLiveStreams <= 20, "stream cap must stay below replayd's ~25-stream cliff")
+
+        // 4. Scale & frame-budget CI gates (N=250..500; budgets account for -Onone self-check runs)
+        assert(
+            saverRes(waiting: 8, wanted: 0.1) == 1.0 && abs(saverRes(waiting: 24, wanted: 0.1) - 0.25) < 1e-6,
+            "saverRes small-N contract")
+        let r500 = saverRes(waiting: 500, wanted: 0.1)
+        let estMB500 = Double(500) * (1400.0 * Double(r500) * 2.0) * (900.0 * Double(r500) * 2.0) * 4.0 / (1024 * 1024)
+        assert(estMB500 < 100.0, "saverRes at N=500 must stay under 100 MB, got \(estMB500)")
+
+        let tileSize = CGSize(width: 1400, height: 900)
+        let centres250 = (0..<250).map { i in CGPoint(x: CGFloat(i % 20) * 1520, y: CGFloat(i / 20) * 1020) }
+        let tSpot = CACurrentMediaTime()
+        let spot = freeSpot(near: .zero, among: centres250, size: tileSize)
+        let dtSpot = (CACurrentMediaTime() - tSpot) * 1000
+        assert(
+            !centres250.contains {
+                abs($0.x - spot.x) < tileSize.width + 119 && abs($0.y - spot.y) < tileSize.height + 119
+            },
+            "freeSpot must not overlap existing centres")
+        assert(dtSpot < 50.0, "freeSpot(N=250) exceeded CI budget: \(dtSpot) ms")
+
+        let items500 = (0..<500).map { (text: "Window \($0) GitHub Pull Request Review Work", used: Double($0)) }
+        let tSw = CACurrentMediaTime()
+        let hits = switcherOrder(items500, "ghpr")
+        let dtSw = (CACurrentMediaTime() - tSw) * 1000
+        assert(hits.count == 500 && dtSw < 50.0, "switcherOrder(N=500) exceeded CI budget: \(dtSw) ms")
+
+        let fly = Fly(
+            from: Camera(scale: 0.25, offset: .zero), to: Camera(scale: 1.0, offset: CGPoint(x: 4000, y: 2000)),
+            view: CGSize(width: 1728, height: 1117), at: 0)
+        let tFly = CACurrentMediaTime()
+        var acc: CGFloat = 0
+        for i in 0..<1000 { acc += fly.camera(at: Double(i) * 0.0004)?.scale ?? 0 }
+        let dtFly = (CACurrentMediaTime() - tFly) * 1000
+        assert(acc > 0 && dtFly < 50.0, "Fly.camera(1000 steps) exceeded CI budget: \(dtFly) ms")
     }
 #endif
