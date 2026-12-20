@@ -18,8 +18,17 @@ import Security
 
     /// Once a day, 30 s after a start at the earliest. The switch is read each time.
     func start() {
+        let d = UserDefaults.standard
+        let now = Copy.Pref.versionNumber
+        // 1.1.0 kept no version, only the time it asked
+        let was = d.string(forKey: "ranVersion") ?? (d.object(forKey: "updatesAt") == nil ? now : "1.1.0")
+        d.set(now, forKey: "ranVersion")
+        if Updates.newer(now, than: was) {
+            log("update: was \(was), now \(now)")
+            // the canvas is in full screen by then
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.canvas?.showToast(Copy.Update.done(now)) }
+        }
         let look = { @MainActor [self] in
-            let d = UserDefaults.standard
             guard Settings.shared.bool("updates"), d.double(forKey: "updatesAt") + 86400 < Date().timeIntervalSince1970
             else { return }
             await check()

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.1
+
+- After an update, Chukki tells you which version you have now
+
 ## 1.1.0
 
 - Chukki looks for a new release on GitHub once a day, and updates itself when you click Update. Chukki > Check for Updates asks at once. You can turn the daily check off in Settings > General.

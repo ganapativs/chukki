@@ -278,6 +278,7 @@ enum Copy {
             noAnswer = "GitHub did not answer. Try again later."
         static func out(_ v: String) -> String { "Chukki \(v) is out." }
         static func to(_ v: String) -> String { "Update to \(v)" }
+        static func done(_ v: String) -> String { "Updated. This is Chukki \(v)." }
         static let update = "Update", updating = "Updating\u{2026}",
             note = "Chukki closes, updates and opens again. It takes about 20 seconds.",
             ownBuild = "This copy was built from source. After the update, macOS asks for both permissions again."
