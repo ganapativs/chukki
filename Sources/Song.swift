@@ -116,6 +116,7 @@ final class NowPlayingBridge {
     static let shared = NowPlayingBridge()
     private let queue = DispatchQueue(label: "chukki.mediaremote", qos: .utility)
     private var started = false
+    private var fetchPending = false
     private var lastArtHash = 0
     private var lastArtImage: CGImage?
     private var onUpdate: ((NowPlayingSnapshot) -> Void)?
@@ -157,10 +158,23 @@ final class NowPlayingBridge {
             "kMRMediaRemoteNowPlayingApplicationDidChangeNotification",
         ] {
             nc.addObserver(forName: Notification.Name(name), object: nil, queue: nil) { [weak self] _ in
-                self?.fetch()
+                self?.scheduleFetch()
             }
         }
         fetch()
+    }
+
+    /// Coalesces rapid bursts of MediaRemote notifications during track transitions into a single IPC fetch.
+    private func scheduleFetch() {
+        queue.async { [weak self] in
+            guard let self, !self.fetchPending else { return }
+            self.fetchPending = true
+            self.queue.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+                guard let self else { return }
+                self.fetchPending = false
+                self.fetch()
+            }
+        }
     }
 
     func fetch() {

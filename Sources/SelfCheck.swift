@@ -1685,5 +1685,29 @@
         for i in 0..<1000 { acc += fly.camera(at: Double(i) * 0.0004)?.scale ?? 0 }
         let dtFly = (CACurrentMediaTime() - tFly) * 1000
         assert(acc > 0 && dtFly < 50.0, "Fly.camera(1000 steps) exceeded CI budget: \(dtFly) ms")
+
+        // 5. Music preservation, DisplayGate, split Lock, SettingKey completeness
+        let ytmSong = Song(title: "Shiva", by: "Artist", cover: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.5))
+        assert(
+            shouldKeepKnownSong(known: ytmSong, fallback: Song(title: "YouTube Music"), app: "YouTube Music"),
+            "YouTube Music bare app name must never wipe known song")
+        assert(
+            shouldKeepKnownSong(
+                known: ytmSong, fallback: Song(title: "Spotify - Web Player: Music"), app: "Spotify"),
+            "Spotify Web Player fallback must never wipe known song")
+        assert(
+            !shouldKeepKnownSong(known: ytmSong, fallback: Song(title: "Another Song"), app: "Spotify"),
+            "real new song title replaces old song")
+        assert(
+            DisplayGate.quietSeconds == 2.6 && lidHolds(closed: true, outside: true, quiet: 2.5)
+                && !lidHolds(closed: true, outside: true, quiet: 2.7),
+            "DisplayGate enforces 2.6 s quiet window")
+        assert(
+            Lock.pan != Lock.zoom && Lock.view == [.pan, .zoom] && Lock.parts.count == 5
+                && Copy.LockText.name(.pan) == "Pan" && Copy.LockText.name(.zoom) == "Zoom",
+            "Lock separates Pan and Zoom cleanly")
+        assert(
+            Set(SettingKey.allCases.map(\.rawValue)) == Set(Settings.defaults.keys),
+            "SettingKey enum must stay in exact 1:1 sync with Settings.defaults")
     }
 #endif

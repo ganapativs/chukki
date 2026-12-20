@@ -371,6 +371,72 @@ func renderKeys() {
             "\(name) menu: every line has an icon: \(l.filter { $0.image == nil }.map(\.title))",
             l.allSatisfy { $0.image != nil })
     }
+    // Regression guards for 2-card narrow+wide fan hover/4-finger tap, stacked Focus exit, Always-Live pin,
+    // split Lock (Pan vs Zoom + tap-to-focus), and Zen Mode center pill.
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "liveWindows": "4"], forName: UserDefaults.argumentDomain)
+    v.places = (0..<4).map { CGRect(x: 4000 + CGFloat($0) * 1800, y: 4000, width: 1728, height: 1117) }
+    let wide = v.add(
+        id: 701, window: nil2(), size: CGSize(width: 1400, height: 900), centre: CGPoint(x: 9000, y: 0),
+        appearing: false)
+    let narrow = v.add(
+        id: 702, window: nil2(), size: CGSize(width: 460, height: 900), centre: CGPoint(x: 11000, y: 0),
+        appearing: false)
+    wide.staged = true
+    narrow.staged = true
+    v.name(wide)
+    v.name(narrow)
+    v.piles = [[701, 702]]
+    v.settlePiles()
+    v.fanOut(wide)
+    land()
+    let nMid = CGPoint(x: v.cam.toView(narrow.layer.frame).midX, y: v.cam.toView(narrow.layer.frame).midY)
+    v.hover(at: nMid)
+    ok("2-card narrow+wide fan: narrow card is hoverable and pointable", v.hovered === narrow && v.pointed() === narrow)
+    v.focusWindow(narrow)
+    let enteredFocus = v.full?.id == narrow.id && v.fan == nil && v.fly?.to == v.tileView(narrow)
+    land()
+    ok("stacked narrow card enters focus cleanly with fan closed", enteredFocus)
+    v.performOverview()
+    ok("4-finger tap exits stacked focus instead of trapping", v.full == nil)
+    v.piles = []
+    v.settlePiles()
+    // Always-Live pin cap: liveWindows=4 -> max 3 pinned, last live slot never exhausted.
+    v.togglePinLive(t[0])
+    v.togglePinLive(t[1])
+    v.togglePinLive(wide)
+    ok("Always-Live pins up to liveWanted - 1 (3 of 4)", v.pinnedLive.count == 3 && !v.canPinLive(narrow))
+    v.togglePinLive(narrow)
+    ok("4th pin refused so last live slot is never exhausted", !v.isPinnedLive(narrow) && v.pinnedLive.count == 3)
+    v.unpinLive(wide.id)
+    v.unpinLive(t[1].id)
+    v.unpinLive(t[0].id)
+    ok("unpinning frees live slots cleanly", v.pinnedLive.isEmpty)
+    // Split Lock: Pan-only lock allows Command-scroll zoom; tap-to-focus still jumps into tiles when locked.
+    rest()
+    v.setLock([.pan])
+    let lockedHome = v.viewHome
+    _ = roll(-60, 40)
+    ok("Pan-only lock blocks manual pan", still())
+    _ = roll(0, 40, .maskCommand)
+    ok("Pan-only lock still allows Command-scroll zoom", v.steering != nil)
+    v.setLock([.pan, .zoom])
+    v.jump(to: t[0])
+    ok("locked Pan+Zoom still lets explicit jump focus a tile", v.fly?.to == v.tileView(t[0]))
+    land()
+    v.performOverview()
+    ok("overview returns cleanly to locked viewHome", v.fly?.to == lockedHome)
+    v.setLock([])
+    // Zen Mode: converges bottom bars into center pill and restores cleanly.
+    v.setZen(true, animated: false)
+    ok(
+        "Zen Mode hides bottom bars and shows center pill",
+        v.zenMode && v.zenPill?.isHidden == false && v.toolbar?.isHidden == true)
+    v.setZen(false, animated: false)
+    ok(
+        "exiting Zen Mode hides pill and restores toolbar",
+        !v.zenMode && v.zenPill?.isHidden == true && v.toolbar?.isHidden == false)
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
     ok("nothing of this came on your screen or took your keys", !win.isVisible && !NSApp.isActive)
     d.window = nil
     win.contentView = nil

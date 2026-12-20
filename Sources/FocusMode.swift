@@ -51,11 +51,12 @@ extension CanvasView {
         // still on its way out of a page's full screen: resizeWindow refuses it, and its want would stay
         // for good
         guard page?.id != t.id else { return }
-        // A stacked window entering full screen must leave any open fan and restore its own zoom first so
-        // siblings never overlap the full-screen window and 4-finger tap exits cleanly.
-        if fan != nil { gather(follow: false) }
+        // A stacked window entering full screen must come to top, leave any open fan, and restore its own zoom
+        // first so siblings never overlap the full-screen window and 4-finger tap exits cleanly.
         if isUnder(t) { bringTop(t) }
+        if fan != nil { gather(follow: false) }
         if let f = fitted.removeValue(forKey: t.id) { setSize(t, zoom: f.own, centre: t.layer.position) }
+        raise(t)
         full = (t.id, t.want ?? t.size)
         log("focus: window \(t.id) fills the screen, its own size \(Int(t.size.width))x\(Int(t.size.height))")
         sizeLanded(

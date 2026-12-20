@@ -32,6 +32,7 @@ final class Tile: NSObject, SCStreamOutput {
     // Hard cap well below macOS replayd's ~25-stream cliff so 100s of Chrome windows never break system capture.
     static let maxLiveStreams = 16
     static var activeStreams = 0  // under Tile.lock: streams currently running across all tiles
+    static var onStreamSlotFreed: (() -> Void)?  // main thread: wakes deferred tiles when a live stream ends
     var stripDirty = false  // viewport-culled zoom skipped this tile's strip; reconciled on pan-in or rest
     var closed = false  // under Tile.lock: the window is gone, no stream may start for it
     static let lock = NSLock()  // guards pending, pixels and every tile's frames
@@ -896,7 +897,10 @@ final class Tile: NSObject, SCStreamOutput {
             let both = [self.stream, self.retiring]
             self.stream = nil
             self.retiring = nil
-            if had { Tile.activeStreams = max(0, Tile.activeStreams - 1) }
+            if had {
+                Tile.activeStreams = max(0, Tile.activeStreams - 1)
+                DispatchQueue.main.async { Tile.onStreamSlotFreed?() }
+            }
             Tile.lock.unlock()
             both.forEach(Tile.end)
         }

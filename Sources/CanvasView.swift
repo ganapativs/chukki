@@ -568,6 +568,11 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             forName: NSColor.systemColorsDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.paintInk(Settings.shared.theme) }  // another accent colour: the lock, the key cap
         Tile.onSlotStateChange = { [weak self] in self?.invalidateSlotCache() }
+        Tile.onStreamSlotFreed = { [weak self] in
+            guard let self else { return }
+            self.streamsCheckDue = true
+            self.wake()
+        }
         rebuildPileLookup()
         applyTheme(animated: false)
         makeMap()

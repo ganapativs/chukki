@@ -380,9 +380,12 @@ extension CanvasView {
     }
     /// All your windows at once. Again: back to the window you worked in.
     func overview() {
-        guard window?.isVisible == true, window?.isOnActiveSpace == true,
-            let all = fanView() ?? viewHome ?? allWindows()
-        else {
+        guard window?.isVisible == true, window?.isOnActiveSpace == true else { return }
+        performOverview()
+    }
+    /// Pure overview transition (separated from window visibility check so offscreen tests can exercise it).
+    func performOverview() {
+        guard let all = fanView() ?? viewHome ?? allWindows() else {
             return
         }  // an open stack, or the locked overview camera when Pan/Zoom is locked, else all windows
         let now = fly?.to ?? cam

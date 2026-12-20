@@ -254,25 +254,28 @@ extension CanvasView {
                 v.layer?.removeAnimation(forKey: "zenCollapse")
                 guard shouldShow else { continue }
                 v.isHidden = false
-                if animated, !calm, let l = v.layer {
-                    let dx = centerX - v.frame.midX
-                    let expand = Tokens.spring("transform", Tokens.panelOpen)
-                    let fromT = CATransform3DConcat(
-                        CATransform3DMakeScale(0.88, 0.88, 1),
-                        CATransform3DMakeTranslation(dx * 0.4, -4, 0))
-                    expand.fromValue = NSValue(caTransform3D: fromT)
-                    expand.toValue = NSValue(caTransform3D: CATransform3DIdentity)
-                    l.add(expand, forKey: "zenExpand")
-                    NSAnimationContext.runAnimationGroup {
-                        $0.duration = Tokens.hoverOut
-                        $0.timingFunction = easeOut
-                        v.animator().alphaValue = 1
+                if !immersed || barsUp {
+                    if animated, !calm, let l = v.layer {
+                        let dx = centerX - v.frame.midX
+                        let expand = Tokens.spring("transform", Tokens.panelOpen)
+                        let fromT = CATransform3DConcat(
+                            CATransform3DMakeScale(0.88, 0.88, 1),
+                            CATransform3DMakeTranslation(dx * 0.4, -4, 0))
+                        expand.fromValue = NSValue(caTransform3D: fromT)
+                        expand.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+                        l.add(expand, forKey: "zenExpand")
+                        NSAnimationContext.runAnimationGroup {
+                            $0.duration = Tokens.hoverOut
+                            $0.timingFunction = easeOut
+                            v.animator().alphaValue = 1
+                        }
+                    } else {
+                        v.alphaValue = 1
                     }
-                } else {
-                    v.alphaValue = 1
                 }
             }
             layoutShelf()
+            layoutClock()
             fadeBars()
         }
         NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items).first {

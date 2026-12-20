@@ -531,8 +531,6 @@ extension CanvasView {
 
     var allTiles: CGRect? { tiles.values.map(\.layer.frame).reduce(nil as CGRect?) { $0?.union($1) ?? $1 } }
 
-    /// The place with the fewest windows. ponytail: more windows than places share a place, and only the front
-    /// one of a place is live.
     /// The maximum number of windows that can be pinned Always Live: strictly `liveWanted - 1` so the last live
     /// display slot can never be exhausted when working on any other window.
     var maxPinnedLive: Int { max(0, liveWanted - 1) }
