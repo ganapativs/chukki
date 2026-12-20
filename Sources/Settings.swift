@@ -4,6 +4,13 @@ import AppKit
 import IOKit.ps
 import ServiceManagement
 
+/// Typed settings keys so listeners and callers cannot silently mismatch string names.
+enum SettingKey: String, CaseIterable {
+    case theme, gradient, gridStyle, depth, motion, snapGrid, guides, miniVideo, newWindowProfile, fullScreen
+    case hotKeyMods, batterySaver, openAtLogin, updates, haptics, liveWindows, clock, mapOpen, clickFocus, ripple
+    case halftoneAt, halftoneCell, playBar, equalizer, eqLook, eqSmall, eqColours, saverEvery
+}
+
 final class Settings: ObservableObject {
     static let changed = Notification.Name("chukki.settingsChanged")  // userInfo["key"]: which one
     static let shared = Settings(.standard)
@@ -79,12 +86,14 @@ final class Settings: ObservableObject {
     }
     var withCommand: Bool { string("hotKeyMods") == Settings.mods[1] }  // VoiceOver owns control-option
     func bool(_ k: String) -> Bool { d.bool(forKey: k) }
+    func bool(_ k: SettingKey) -> Bool { bool(k.rawValue) }
     func string(_ k: String) -> String {
         let s = d.string(forKey: k) ?? ""
         guard let all = Settings.looks[k], !all.contains(s) else { return s }
         // a look that went with an update (Wave, Strings, Bubbles): the standard one
         return Settings.defaults[k] as? String ?? ""
     }
+    func string(_ k: SettingKey) -> String { string(k.rawValue) }
 
     /// The one way in for every change: the Settings window and settings.request. A value that does not fit its
     /// key is refused with a log row.

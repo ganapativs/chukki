@@ -280,6 +280,7 @@ extension CanvasView {
             }
         }
         changedAt = CACurrentMediaTime()
+        DisplayGate.markChanged(at: changedAt)
         log("quit: one hidden display removed, \(stages.count + dying.count) to go")
     }
     /// The very last step, the canvas off your screen and Chrome's windows home: the hidden displays end one at
@@ -293,22 +294,27 @@ extension CanvasView {
         guard !stages.isEmpty || !dying.isEmpty else { return }
         clearStage()
         while !stages.isEmpty || !dying.isEmpty {
-            Thread.sleep(forTimeInterval: 2.6)
+            Thread.sleep(forTimeInterval: DisplayGate.quietSeconds)
             endOne()
         }
-        Thread.sleep(forTimeInterval: 2.6)
+        Thread.sleep(forTimeInterval: DisplayGate.quietSeconds)
     }
     /// The same while the app still runs, unseen, so that it can come back at any moment. over: the last one
     /// ended 2.6 s ago, or the app came back.
     func windDown(_ over: @escaping () -> Void) {
-        changedAt = max(changedAt, CACurrentMediaTime())
+        let now = CACurrentMediaTime()
+        changedAt = max(changedAt, now)
+        DisplayGate.markChanged(at: changedAt)
         windClock = Timer(timeInterval: 0.2, repeats: true) { [weak self] c in
             guard let self else { return c.invalidate() }
             if lidClosed() {
                 self.changedAt = CACurrentMediaTime()
+                DisplayGate.markChanged(at: self.changedAt)
                 return
             }  // none ends behind a closed lid, nor in the first moments after it opened (dropStage)
-            guard CACurrentMediaTime() - self.changedAt > 2.6 else { return }
+            guard DisplayGate.isQuiet() && CACurrentMediaTime() - self.changedAt > DisplayGate.quietSeconds else {
+                return
+            }
             guard !self.stages.isEmpty || !self.dying.isEmpty else {
                 c.invalidate()
                 self.windClock = nil

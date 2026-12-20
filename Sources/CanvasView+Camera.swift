@@ -706,12 +706,8 @@ extension CanvasView {
         Tile.lock.lock()
         let pacing = !Tile.paced.isEmpty || CACurrentMediaTime() - Tile.pacedAt < 0.05
         Tile.lock.unlock()  // the paced tile: until 50 ms after its last picture
-        idle =
-            fly != nil || steering != nil || budget < most || keys || pacing || mini?.held == true || mapPart != mapWant
-                || playBar?.moving == true || lastMove > now || (inside != nil && (handStill < 4 || now - inAt < 1))
-            // runs while: a flight, a hand's steering, stream changes still waiting, Command or Control
-            // in a tile, the paced tile
-            ? 0 : idle + 1
+        let active = hasActiveMotion(now: now, budget: budget, most: most, keys: keys, pacing: pacing)
+        idle = active ? 0 : idle + 1
         // lastMove is ahead while the window still grows into your screen (sized)
         let full = fly == nil && steering == nil && drag == nil && immersed && (now >= lastMove || bg.isHidden)
         // not before the window has the screen's size: the theme, not a black rim, shows until then
@@ -727,6 +723,12 @@ extension CanvasView {
             lastTick = 0  // tick pauses the link after Tokens.linkHold
             if left { DispatchQueue.main.async { self.showPictures() } }
         }
+    }
+
+    /// Single predicate owning whether any feature needs the 120 Hz display link to keep ticking.
+    func hasActiveMotion(now: Double, budget: Int, most: Int, keys: Bool, pacing: Bool) -> Bool {
+        fly != nil || steering != nil || budget < most || keys || pacing || mini?.held == true || mapPart != mapWant
+            || playBar?.moving == true || lastMove > now || (inside != nil && (handStill < 4 || now - inAt < 1))
     }
 
     func report() {

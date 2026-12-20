@@ -36,7 +36,9 @@ func makeHiddenDisplay(_ w: Int, _ h: Int, _ i: Int) -> CGVirtualDisplay? {  // 
     // one identity for each always: every new one is a ColorSync profile for good (frkcn/terminal-app)
     desc.serialNum = UInt32(i + 1)
     guard let d = CGVirtualDisplay(descriptor: desc) else { return nil }
-    return d.apply(stageMode(w, h)) ? d : nil
+    let ok = d.apply(stageMode(w, h))
+    if ok { DisplayGate.markChanged() }
+    return ok ? d : nil
 }
 /// One mode, w x h points, Retina, at stageHz. One only: given several, macOS started the stage at the biggest
 /// (13840x6550 pixels for 3480x1145) and the shrink moved every Chrome window. It never changes while the app runs:
@@ -54,9 +56,22 @@ func lidClosed() -> Bool {
     return IORegistryEntryCreateCFProperty(root, "AppleClamshellState" as CFString, nil, 0)?.takeRetainedValue()
         as? Bool ?? false
 }
+/// Single owner of the 2.6 s WindowServer quiet window: macOS display and full-screen transitions must stay at
+/// least 2.6 s apart so WindowServer never deadlocks.
+enum DisplayGate {
+    static let quietSeconds: Double = 2.6
+    static var lastChange: Double = 0
+    static func markChanged(at now: Double = CACurrentMediaTime()) { lastChange = max(lastChange, now) }
+    static func elapsed(at now: Double = CACurrentMediaTime()) -> Double { now - lastChange }
+    static func remaining(at now: Double = CACurrentMediaTime()) -> Double { max(0, quietSeconds - elapsed(at: now)) }
+    static func isQuiet(at now: Double = CACurrentMediaTime()) -> Bool { elapsed(at: now) > quietSeconds }
+}
+
 /// The permissions came while the app runs: does the first hidden display wait? Behind a closed lid with no other
 /// screen on, until it opens; with one on (the Mac is used closed), only until the displays were quiet for 2.6 s.
-func lidHolds(closed: Bool, outside: Bool, quiet: Double) -> Bool { closed && (!outside || quiet < 2.6) }
+func lidHolds(closed: Bool, outside: Bool, quiet: Double) -> Bool {
+    closed && (!outside || quiet < DisplayGate.quietSeconds)
+}
 /// A screen that is not the Mac's own is on. Asked before there is a hidden one.
 func outsideScreen() -> Bool {
     var n: UInt32 = 0

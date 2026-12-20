@@ -564,6 +564,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         NotificationCenter.default.addObserver(
             forName: NSColor.systemColorsDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.paintInk(Settings.shared.theme) }  // another accent colour: the lock, the key cap
+        Tile.onSlotStateChange = { [weak self] in self?.invalidateSlotCache() }
         rebuildPileLookup()
         applyTheme(animated: false)
         makeMap()

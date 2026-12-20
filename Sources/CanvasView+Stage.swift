@@ -85,7 +85,7 @@ extension CanvasView {
         guard !pageUp else { return later(0.5) }
         layoutStage()
         guard stages.count < liveWanted else { return }
-        guard dying.isEmpty, !lidClosed(), CACurrentMediaTime() - changedAt > 2.6 else { return later(0.5) }
+        guard dying.isEmpty, !lidClosed(), DisplayGate.isQuiet() else { return later(0.5) }
         let s = CGDisplayBounds(stages[0].displayID).size
         guard let d = makeHiddenDisplay(Int(s.width), Int(s.height), stages.count) else {
             return log("stage: no more hidden displays, \(stages.count) of \(liveWanted) live windows")
@@ -93,6 +93,7 @@ extension CanvasView {
         stages.append(d)
         placeDisplays(Array(zip(stageIDs, stageHomes)))
         changedAt = CACurrentMediaTime()  // screenChanged then lays out the places, and every tile gets a new stream
+        DisplayGate.markChanged(at: changedAt)
         log("stage: one hidden display more, \(stages.count) of \(liveWanted)")
         later(3)
     }
@@ -233,10 +234,14 @@ extension CanvasView {
         guard !Tile.quitting, !dying.isEmpty else { return }  // a quit ends them itself
         // f between two of them: that page out first
         if focus?.ax.flatMap(axFull) == true { return pagesOut { _ in self.dropStage() } }
-        // it opens: your screen is on its way, 2.5 s of quiet first
-        if lidClosed() { changedAt = CACurrentMediaTime() }
-        if CACurrentMediaTime() - changedAt > 2.5 {
+        // it opens: your screen is on its way, 2.6 s of quiet first
+        if lidClosed() {
+            changedAt = CACurrentMediaTime()
+            DisplayGate.markChanged(at: changedAt)
+        }
+        if DisplayGate.isQuiet() {
             dying.removeFirst()
+            DisplayGate.markChanged()
             log("stage: one hidden display removed, \(dying.count) to go")
         }
         if !dying.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.dropStage() } }
@@ -246,15 +251,16 @@ extension CanvasView {
     func screenChanged() {
         lookDue = true
         changedAt = CACurrentMediaTime()
+        DisplayGate.markChanged(at: changedAt)
         guard !Tile.quitting else { return }
         // The stage was dropped (lid closed). Make it again only while a real display is the
         // main one (the stage's vendor is 0x7AB), else the new stage becomes main, is dropped, and the loop
         // repeats.
         guard !stages.isEmpty else {
             if dying.isEmpty, !NSScreen.screens.isEmpty, CGDisplayVendorNumber(CGMainDisplayID()) != 0x7AB {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {
-                    if !Tile.quitting, self.stages.isEmpty, self.dying.isEmpty,
-                        CACurrentMediaTime() - self.changedAt > 2.5, CGDisplayVendorNumber(CGMainDisplayID()) != 0x7AB
+                DispatchQueue.main.asyncAfter(deadline: .now() + DisplayGate.quietSeconds) {
+                    if !Tile.quitting, self.stages.isEmpty, self.dying.isEmpty, DisplayGate.isQuiet(),
+                        CGDisplayVendorNumber(CGMainDisplayID()) != 0x7AB
                     {
                         self.makeStage()
                     }

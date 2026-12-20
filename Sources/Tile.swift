@@ -74,8 +74,15 @@ final class Tile: NSObject, SCStreamOutput {
     // a drag of a side (Sizes.swift sideBy): the size it asks and its outline; sizePin: the side that stays
     // when the next size lands (sized)
     var sideAsk: (size: CGSize, frame: CGRect)?, sizePin: (a: CGPoint, dx: CGFloat, dy: CGFloat)?
-    var slot = 0  // its place on the hidden display
-    var staged = false { didSet { if !staged { offAt = CACurrentMediaTime() } } }  // whether the window has reached it
+    /// Fires whenever any tile's `slot` or `staged` changes so CanvasView's slot cache can never go stale.
+    static var onSlotStateChange: (() -> Void)?
+    var slot = 0 { didSet { if slot != oldValue { Tile.onSlotStateChange?() } } }  // its place on the hidden display
+    var staged = false {
+        didSet {
+            if !staged { offAt = CACurrentMediaTime() }
+            if staged != oldValue { Tile.onSlotStateChange?() }
+        }
+    }  // whether the window has reached it
     // under Tile.lock: in a part of the stage of this size in pixels, a point just inside each corner of the
     // window (parts of 1)
     var edges: (w: Int, h: Int, at: [CGPoint])?
@@ -411,13 +418,22 @@ final class Tile: NSObject, SCStreamOutput {
                     exceptingWindows: others.filter { $0.owningApplication?.processID == app!.processID })
                 : SCContentFilter(display: stage!, excludingWindows: others)
         }
+        let bypassCap = l.fps >= stageHz
         Tile.setup.async {
             Tile.lock.lock()
             let cur = self.stream
             let gone = self.closed || Tile.quitting
             let lost = self.lost
+            // Atomic check-and-reserve on the serial setup queue eliminates TOCTOU races when many tiles
+            // request streams in the same tick.
+            let overCap = !bypassCap && cur == nil && Tile.activeStreams >= Tile.maxLiveStreams
             Tile.lock.unlock()
             guard !gone else { return }
+            if overCap {
+                log("stream: window \(self.id) deferred atomically, \(Tile.maxLiveStreams) live streams active")
+                DispatchQueue.main.async { self.lod = LOD(res: 0, fps: 0) }
+                return
+            }
             // the filter first (same size), then the size: no picture of a part cut to the wrong place
             if let cur, same {
                 let size = { (then: @escaping () -> Void) in
@@ -459,23 +475,25 @@ final class Tile: NSObject, SCStreamOutput {
             let up = DispatchSemaphore(value: 0)
             Tile.lock.lock()
             self.lost = false
-            Tile.lock.unlock()
-            s.startCapture { err in
-                if let err {
-                    log("capture error \(self.id): \(err.localizedDescription)")
-                    Tile.lock.lock()
-                    self.lost = true
-                    Tile.lock.unlock()
-                }
-                up.signal()
-            }
-            Tile.lock.lock()
             let stale = self.retiring
             self.retiring = self.stream
             if self.stream == nil { Tile.activeStreams += 1 }
             self.stream = s
             self.heard = nil  // review: an id of a freed stream could be reused by the next one
             Tile.lock.unlock()
+            s.startCapture { err in
+                if let err {
+                    log("capture error \(self.id): \(err.localizedDescription)")
+                    Tile.lock.lock()
+                    self.lost = true
+                    if self.stream === s {
+                        self.stream = nil
+                        Tile.activeStreams = max(0, Tile.activeStreams - 1)
+                    }
+                    Tile.lock.unlock()
+                }
+                up.signal()
+            }
             Tile.end(stale)
             // A rate change sent while the start was still running was lost with no error (asked 120,
             // got 20 a second for 17 s). So the next change on this queue waits for the start (28 to 64

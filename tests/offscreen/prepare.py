@@ -13,11 +13,16 @@ def swap(path, old, new):
 
 
 def swap_all(paths, old, new):
+    total = 0
     for path in paths:
         with open(path) as f:
             text = f.read()
-        with open(path, "w") as f:
-            f.write(re.sub(old, new, text))
+        updated, count = re.subn(old, new, text)
+        total += count
+        if count:
+            with open(path, "w") as f:
+                f.write(updated)
+    assert total >= 1, (old, total)
 
 
 sources = glob.glob("Sources/*.swift")

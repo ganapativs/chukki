@@ -191,7 +191,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // window. With "Displays have separate Spaces" off, a full-screen Space would leave the stage's
         // windows on the desktop Space, out of capture's sight, so the canvas starts as a window then.
         log("start: displays have separate Spaces \(oneSpace ? "off: the canvas is a window" : "on")")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.fill() }
+        // Wait for DisplayGate's 2.6 s quiet window if hidden displays were just created at launch so full-screen
+        // entry never overlaps a CGVirtualDisplay reconfiguration.
+        let fillDelay = max(0.3, DisplayGate.remaining())
+        DispatchQueue.main.asyncAfter(deadline: .now() + fillDelay) { self.fill() }
         // The jump keys are taken only while this app or Chrome is the front app; in every other app the
         // keys are theirs.
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
@@ -443,7 +446,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     /// are still on their way home (takeHome): right after.
     private func revive() {
         guard let c = canvas else { return }
-        let quiet = max(0, 2.6 - (CACurrentMediaTime() - c.changedAt))
+        let quiet = DisplayGate.remaining()
         // a display just ended: no other change of the screen beside it
         let waited = c.stages.count < c.liveWanted ? quiet : 0
         quitPhase = .active
@@ -457,11 +460,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         onFront?(NSRunningApplication.current)
         let has = c.comeBack()
         log("open: back before the end, \(c.stages.count) of \(c.liveWanted) hidden displays still here")
-        // as at a launch: the displays first, then full screen
+        // as at a launch: the displays first, then full screen (respecting DisplayGate's 2.6 s quiet window)
         DispatchQueue.main.asyncAfter(deadline: .now() + waited) {
             guard !self.gone, !self.leaving else { return }
             if !has, c.stages.isEmpty { c.makeStage() }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            let after = max(0.3, DisplayGate.remaining())
+            DispatchQueue.main.asyncAfter(deadline: .now() + after) {
                 self.fill()
                 c.changedAt = CACurrentMediaTime()
                 c.setLive()
