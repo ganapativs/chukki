@@ -1387,7 +1387,7 @@ extension CanvasView {
     /// title does over a page in focus.
     func backBar(_ v: NSView, over: Bool) {
         guard !solidMaterials else { return }
-        var c = (v as? PlayBar)?.subviews.first ?? v
+        var c = (v as? PlayBar)?.subviews.first ?? (v as? ZenPillView)?.subviews.first ?? v
         if #available(macOS 26.0, *), let g = c as? NSGlassEffectView {
             c = g.contentView ?? c
         } else {

@@ -427,19 +427,193 @@ func renderKeys() {
     v.performOverview()
     ok("overview returns cleanly to locked viewHome", v.fly?.to == lockedHome)
     v.setLock([])
-    // Zen Mode: converges bottom bars into center pill and restores cleanly.
+    // Zen Mode: converges bottom bars into center capsule, stays clickable over tiles and in Focus Mode, and restores cleanly.
     v.setZen(true, animated: false)
+    let pill = v.zenPill
     ok(
         "Zen Mode hides bottom bars and shows center pill",
-        v.zenMode && v.zenPill?.isHidden == false && v.toolbar?.isHidden == true)
-    v.setZen(false, animated: false)
-    ok(
-        "exiting Zen Mode hides pill and restores toolbar",
-        !v.zenMode && v.zenPill?.isHidden == true && v.toolbar?.isHidden == false)
+        v.zenMode && pill?.isHidden == false && pill?.alphaValue == 1 && v.toolbar?.isHidden == true)
+    if let pill {
+        let mid = CGPoint(x: pill.frame.midX, y: pill.frame.midY)
+        ok("Zen pill accepts first mouse click", pill.acceptsFirstMouse(for: nil))
+        ok("Zen pill hitTest routes directly to pill", v.hitTest(mid) === pill)
+        ok("Zen pill zPosition sits above canvas tiles", (pill.layer?.zPosition ?? 0) >= 5)
+        ok("Zen pill is detected by nearBars", v.nearBars(CGPoint(x: mid.x, y: pill.frame.maxY + 20)))
+        // Even with a full-screen Focus tile directly behind the pill, showing bars makes it clickable (.bar).
+        v.fly = nil
+        v.focus = t[0]
+        v.full = (t[0].id, t[0].size)
+        v.cam = v.tileView(t[0])
+        v.fadeBars()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        ok(
+            "Zen pill hides during Focus until bottom edge dwell",
+            v.immersed && pill.alphaValue < 0.01 && !pill.isHidden)
+        v.showBars()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        ok(
+            "Zen pill appears on bottom-edge dwell in Focus and beats tile in underPointer",
+            pill.alphaValue > 0.99 && v.underPointer(mid).0 == .bar)
+        v.endFull()
+        v.cam = v.allView()!
+        v.fadeBars()
+        // Direct click on the Zen pill expands bottom bars back.
+        let down = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: mid, modifierFlags: [], timestamp: 0, windowNumber: win.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        let up = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: mid, modifierFlags: [], timestamp: 0.05, windowNumber: win.windowNumber,
+            context: nil, eventNumber: 2, clickCount: 1, pressure: 0)!
+        pill.mouseDown(with: down)
+        pill.mouseUp(with: up)
+        ok("clicking Zen pill exits Zen Mode", !v.zenMode && v.toolbar?.isHidden == false)
+    } else {
+        ok("Zen pill created", false)
+    }
+    if let dir = ProcessInfo.processInfo.environment["STACK_OUT"] {
+        renderVisualAudit(in: dir)
+    }
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
     ok("nothing of this came on your screen or took your keys", !win.isVisible && !NSApp.isActive)
     d.window = nil
     win.contentView = nil
+}
+
+/// Renders high-resolution off-screen snapshots of the full UI (toolbar, docked stack badges, Always-Live pin,
+/// narrow mobile tile, Zen Mode capsule in idle and active states, Spotlight Switcher, and PickBar) in Dark and
+/// Light themes so every visual detail can be verified directly.
+private func renderVisualAudit(in dir: String) {
+    func mockup(_ i: Int, _ s: CGSize) -> CGImage {
+        let w = Int(s.width)
+        let h = Int(s.height)
+        let c = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let dark = i % 2 == 0
+        let hue = CGFloat((i * 41 + 12) % 100) / 100
+        c.setFillColor(NSColor(white: dark ? 0.08 : 0.97, alpha: 1).cgColor)
+        c.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        c.setFillColor(NSColor(hue: hue, saturation: 0.45, brightness: dark ? 0.25 : 0.85, alpha: 1).cgColor)
+        c.fill(CGRect(x: 0, y: h - 56, width: w, height: 56))
+        c.setFillColor(NSColor(hue: hue, saturation: 0.65, brightness: 0.7, alpha: 1).cgColor)
+        c.fill(CGRect(x: 36, y: h - 56 - h / 3, width: w - 72, height: h / 3 - 28))
+        return c.makeImage()!
+    }
+    func snap(_ v: CanvasView, _ path: String) {
+        let th = Settings.shared.theme
+        v.layoutSubtreeIfNeeded()
+        v.world.transform = CATransform3DMakeScale(v.cam.scale, v.cam.scale, 1)
+        v.world.position = v.cam.offset
+        CATransaction.flush()
+        let k: CGFloat = 2
+        let w = Int(v.bounds.width * k)
+        let h = Int(v.bounds.height * k)
+        let c = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        c.scaleBy(x: k, y: k)
+        c.setFillColor(th.base.cgColor)
+        c.fill(v.bounds)
+        // Composite the CoreAnimation canvas world (tiles, shadows, headers, docked stack badge, live pin).
+        let host = CALayer()
+        host.frame = v.bounds
+        v.world.removeFromSuperlayer()
+        host.addSublayer(v.world)
+        host.render(in: c)
+        v.world.removeFromSuperlayer()
+        v.lens.addSublayer(v.world)
+        // Composite visible AppKit chrome subviews (toolbar, map, Zen pill, PickBar, Switcher modal).
+        for sub in v.subviews
+        where !sub.isHidden && sub.alphaValue > 0.01 && sub.bounds.width > 0 && sub.bounds.height > 0 {
+            guard
+                let rep = NSBitmapImageRep(
+                    bitmapDataPlanes: nil, pixelsWide: Int(sub.bounds.width * k),
+                    pixelsHigh: Int(sub.bounds.height * k), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                    isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+            else { continue }
+            rep.size = sub.bounds.size
+            sub.cacheDisplay(in: sub.bounds, to: rep)
+            if let img = rep.cgImage {
+                c.saveGState()
+                c.setAlpha(sub.alphaValue)
+                c.draw(img, in: sub.frame)
+                c.restoreGState()
+            }
+        }
+        try? NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])?.write(
+            to: URL(fileURLWithPath: path))
+    }
+    let wasSolid = drawSolid
+    drawSolid = true
+    defer { drawSolid = wasSolid }
+    for (tag, theme) in [("dark", "Graphite"), ("light", "Paper")] {
+        UserDefaults.standard.setVolatileDomain(["theme": theme], forName: UserDefaults.argumentDomain)
+        let win = CanvasWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 1440, height: 900), styleMask: .borderless, backing: .buffered,
+            defer: false)
+        win.isReleasedWhenClosed = false
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        win.contentView = v
+        v.makeMap()
+        v.paintInk(Settings.shared.theme)
+        let specs: [(CGSize, CGPoint, String)] = [
+            (CGSize(width: 1280, height: 800), CGPoint(x: 0, y: 0), "Docs"),
+            (CGSize(width: 1280, height: 800), CGPoint(x: 0, y: 0), "Notes"),
+            (CGSize(width: 1120, height: 760), CGPoint(x: 1380, y: 0), "Code"),
+            (CGSize(width: 390, height: 780), CGPoint(x: 2220, y: 0), "Player"),
+        ]
+        var tiles: [Tile] = []
+        for (i, sp) in specs.enumerated() {
+            let t = v.add(id: CGWindowID(100 + i), window: nil2(), size: sp.0, centre: sp.1, appearing: false)
+            t.tabTitle = sp.2
+            t.number = i + 1
+            t.keyText.string = "\(i + 1)"
+            t.layer.contents = mockup(i, sp.0)
+            t.layer.backgroundColor = nil
+            t.staged = true
+            tiles.append(t)
+        }
+        v.stack([tiles[1]], onto: tiles[0])
+        v.togglePinLive(tiles[2])
+        v.cam = v.allView()!
+        v.apply()
+        v.focus = tiles[2]
+        v.hover(tiles[2])
+        for t in tiles {
+            v.name(t)
+            v.layoutLabel(t)
+        }
+        v.layoutMap()
+        v.layoutShelf()
+        v.fadeBars()
+        snap(v, "\(dir)/ui-canvas-\(tag).png")
+
+        // Zen Mode idle capsule
+        v.setZen(true, animated: false)
+        snap(v, "\(dir)/ui-zen-idle-\(tag).png")
+
+        // Zen Mode capsule with active music indicator + lock indicator
+        v.setLock([.pan, .zoom])
+        v.zenPill?.update(music: true, locked: true, theme: Settings.shared.theme)
+        v.layoutZen()
+        snap(v, "\(dir)/ui-zen-active-\(tag).png")
+        v.setLock([])
+        v.setZen(false, animated: false)
+
+        if tag == "dark" {
+            // Multi-select PickBar
+            v.choose([tiles[0].id, tiles[2].id])
+            snap(v, "\(dir)/ui-pickbar-dark.png")
+            v.choose([])
+            RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        }
+        // Spotlight Switcher modal in both themes
+        v.openSwitcher()
+        snap(v, "\(dir)/ui-switcher-\(tag).png")
+        v.closeModal(animated: false)
+        win.contentView = nil
+    }
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
 }
 
 /// Settings: every key keeps a good value, refuses a bad one, tells the canvas once, and its default is one of its

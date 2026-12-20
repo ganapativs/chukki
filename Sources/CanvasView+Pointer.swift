@@ -338,7 +338,7 @@ extension CanvasView {
     /// while it is within 64 points of one. Shown 24 points away, the toolbar would lie over Chrome's new-tab
     /// button.
     func nearBars(_ at: CGPoint) -> Bool {
-        [toolbar, map, playBar].contains {
+        [toolbar, map, playBar, zenPill].contains {
             $0.map { !$0.isHidden && $0.frame.insetBy(dx: -64, dy: -64).contains(at) } ?? false
         }
     }
@@ -360,13 +360,15 @@ extension CanvasView {
         if zenMode {
             layoutZen()
             if let pill = zenPill {
-                let to: CGFloat = (full ? !barsUp : false) ? 0 : 0.82
-                pill.isHidden = to == 0
-                pill.alphaValue = to
+                pill.isHidden = false
+                backBar(pill, over: full || pages.contains { barHidden($0, bar: pill.frame) })
+                let to: CGFloat = (full ? !barsUp : barHidden(tile, bar: pill.frame) && !barsNear) ? 0 : 1
+                if pill.alphaValue != to { slide(pill, in: to == 1, by: -16) }
             }
             for v in [toolbar, map, playBar] as [NSView?] {
-                v?.isHidden = true
-                v?.alphaValue = 0
+                guard let v, v.layer?.animation(forKey: "zenCollapse") == nil else { continue }
+                v.isHidden = true
+                v.alphaValue = 0
             }
             layoutClock()
             placeMeter()
@@ -400,8 +402,8 @@ extension CanvasView {
             // a toast with no button gives a window under it all but its cross
             : toast?.descendants.last { $0 is Press }.map { $0.convert($0.bounds, to: self).insetBy(dx: -4, dy: -4) }
         let bars =
-            [toolbar, map, playBar, toastActs ? toast : nil].compactMap {
-                $0.flatMap { !$0.isHidden && $0.alphaValue > 0 ? $0.frame : nil }
+            [toolbar, map, playBar, zenPill, toastActs ? toast : nil].compactMap {
+                $0.flatMap { !$0.isHidden && $0.alphaValue > 0.01 ? $0.frame : nil }
             } + [headZone, headRim, cross].compactMap { $0 }
         let own =
             (window.map { w in

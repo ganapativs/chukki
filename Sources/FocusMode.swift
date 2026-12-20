@@ -126,7 +126,7 @@ extension CanvasView {
     /// pointer leaves the edge, because you were after a tab.
     func dwell(_ at: CGPoint) {
         // back to the page, also while another app has the front
-        if barsUp, at.y > (map?.frame.maxY ?? 0) + 60 { hideBars() }
+        if barsUp, at.y > max(map?.frame.maxY ?? 0, zenPill?.frame.maxY ?? 0) + 60 { hideBars() }
         if let h = headZone, at.y < h.minY - 60 { hideHead() }
         let low = at.y <= 3
         guard immersed, low || at.y >= bounds.maxY - 3, at.x >= bounds.minX - 60, at.x <= bounds.maxX + 60 else {

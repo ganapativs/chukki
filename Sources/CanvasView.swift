@@ -263,7 +263,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // flies to that window. Click or drag elsewhere: the view goes there.
     var soundWatch: SoundWatch?  // Song.swift
     var keyClock: Timer?  // lookKeys, while the playing bar is there
-    var toolbar: NSView?, playBar: PlayBar?, appTracks: [String: Track] = [:],
+    var toolbar: NSView?, playBar: PlayBar?, zenPillView: ZenPillView?, zenActive = false,
+        appTracks: [String: Track] = [:],
         playAsk: [CGWindowID: (on: Bool, at: Double, key: Bool)] = [:], playHeld = Set<CGWindowID>(),
         // PlayBar.swift. playAsk: what you asked of a page; key: with the Mac's media key. playHeld: pages
         // you paused. sought: when you moved its song, and an answer read before that is old

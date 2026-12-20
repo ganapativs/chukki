@@ -154,6 +154,7 @@ extension CanvasView {
     // Clicks on the map and on a state card's text are the canvas's. The buttons and text fields take their
     // own, and so does all of a modal panel and its backdrop.
     override func hitTest(_ p: NSPoint) -> NSView? {
+        if modal == nil, let z = zenPill, !z.isHidden, z.alphaValue > 0.01, let zh = z.hitTest(p) { return zh }
         let h = super.hitTest(p)
         if let m = modal, let h, h.isDescendant(of: m.backdrop) || h.isDescendant(of: m.panel) { return h }
         // The mini player's keys, line, rows and right click all get a press, not only its keys.

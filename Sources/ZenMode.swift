@@ -1,41 +1,50 @@
-// ZenMode: collapses all bottom chrome (toolbar, PlayBar, map, clock) into a single calm floating pill at the
+// ZenMode: collapses all bottom chrome (toolbar, PlayBar, map, clock) into a single calm floating capsule at the
 // bottom center, and smoothly expands everything back while respecting each visibility setting.
 import AppKit
 
-private var zenActive = false
-private weak var zenPillRef: ZenPillView?
-
-/// The minimal floating center pill shown while Zen Mode is active: carries subtle ambient cues (living music
-/// pulse when audio plays, tiny lock mark when layout is locked) and expands all controls back on click.
+/// The floating center capsule shown while Zen Mode is active. Matches the toolbar's glass height (36 pt),
+/// first-mouse clickability, hover fill, press spring, and Focus/edge-reveal behavior, while carrying compact
+/// ambient cues (living music equalizer bars when audio plays, subtle accent lock icon when layout is locked).
 final class ZenPillView: NSView {
     var onExpand: (() -> Void)?
     private let bgHost: NSView
     private let content: NSView
+    private let hoverFill = CALayer()
     private let icon = NSImageView()
     private let lockDot = NSImageView()
     private let eqWrap = NSView()
     private var eqBars: [CALayer] = []
+    private var hoverInk: NSColor = Settings.shared.theme.ink
     private var hovering = false
+    private var pressed = false
     private var musicOn = false
     private var lockOn = false
 
     override init(frame: NSRect) {
-        let (host, inner) = glass(NSSize(width: 68, height: 28), radius: 14)
+        let (host, inner) = glass(NSSize(width: 60, height: Shelf.rest), radius: Tokens.Radius.toolbar)
         bgHost = host
         content = inner
         super.init(frame: frame)
         wantsLayer = true
+        layer!.zPosition = 5  // Above canvas tiles and standard bars, below modals (8–9) and drawn pointer (10).
         bgHost.frame = bounds
         bgHost.autoresizingMask = [.width, .height]
         addSubview(bgHost)
 
+        hoverFill.cornerRadius = Tokens.Radius.toolbar - 3
+        hoverFill.cornerCurve = .continuous
+        hoverFill.backgroundColor = NSColor.clear.cgColor
+        hoverFill.actions = Chrome.still("bounds", "position", "frame")
+        content.layer!.addSublayer(hoverFill)
+
         icon.image = NSImage(systemSymbolName: "chevron.up", accessibilityDescription: Copy.Tip.exitZen)?
-            .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
         icon.imageAlignment = .alignCenter
         content.addSubview(icon)
 
         lockDot.image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: Copy.LockText.menu)?
-            .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
+            .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
+        lockDot.imageAlignment = .alignCenter
         lockDot.isHidden = true
         content.addSubview(lockDot)
 
@@ -44,7 +53,7 @@ final class ZenPillView: NSView {
         for i in 0..<3 {
             let b = CALayer()
             b.cornerRadius = 1
-            b.frame = CGRect(x: CGFloat(i) * 4, y: 0, width: 2, height: 8)
+            b.frame = CGRect(x: CGFloat(i) * 4, y: 1, width: 2, height: 8)
             eqWrap.layer!.addSublayer(b)
             eqBars.append(b)
         }
@@ -54,10 +63,18 @@ final class ZenPillView: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(Copy.Tip.exitZen)
-        alphaValue = 0.82
         relayout()
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    // Chrome is often the frontmost app: the very first click must expand Zen Mode, just like Press buttons.
+    override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+
+    // Every pixel of the capsule routes straight to ZenPillView so inner glass/icon views never swallow clicks.
+    override func hitTest(_ p: NSPoint) -> NSView? {
+        guard !isHidden, alphaValue > 0.01 else { return nil }
+        return bounds.contains(convert(p, from: superview)) ? self : nil
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -69,19 +86,22 @@ final class ZenPillView: NSView {
     }
     override func mouseEntered(with e: NSEvent) {
         hovering = true
-        animateState(pressed: false)
+        animateState()
     }
     override func mouseExited(with e: NSEvent) {
         hovering = false
-        animateState(pressed: false)
+        pressed = false
+        animateState()
     }
     override func mouseDown(with e: NSEvent) {
+        pressed = true
         haptic(.press)
-        animateState(pressed: true)
+        animateState()
     }
     override func mouseUp(with e: NSEvent) {
         let inside = bounds.contains(convert(e.locationInWindow, from: nil))
-        animateState(pressed: false)
+        pressed = false
+        animateState()
         if inside { onExpand?() }
     }
     override func accessibilityPerformPress() -> Bool {
@@ -89,17 +109,22 @@ final class ZenPillView: NSView {
         return true
     }
 
-    private func animateState(pressed: Bool) {
-        let targetAlpha: CGFloat = pressed || hovering ? 1.0 : 0.82
-        NSAnimationContext.runAnimationGroup {
-            $0.duration = pressed ? Tokens.press : Tokens.hoverIn
-            $0.timingFunction = easeOut
-            animator().alphaValue = targetAlpha
-        }
+    private func animateState() {
+        let fillAlpha: CGFloat = pressed ? 0.16 : hovering ? 0.10 : 0
+        let dur = pressed ? Tokens.press : hovering ? Tokens.hoverIn : Tokens.hoverOut
+        let to = hoverInk.withAlphaComponent(fillAlpha).cgColor
+        let anim = CABasicAnimation(keyPath: "backgroundColor")
+        anim.fromValue = hoverFill.presentation()?.backgroundColor ?? hoverFill.backgroundColor
+        anim.toValue = to
+        anim.duration = dur
+        anim.timingFunction = easeOut
+        hoverFill.backgroundColor = to
+        hoverFill.add(anim, forKey: "hover")
+
         guard !calm, let l = layer else { return }
-        let k: CGFloat = pressed ? 0.95 : hovering ? 1.04 : 1.0
+        let k: CGFloat = pressed ? 0.94 : 1.0
         CATransaction.begin()
-        CATransaction.setAnimationDuration(pressed ? Tokens.press : Tokens.hoverIn)
+        CATransaction.setAnimationDuration(pressed ? Tokens.press : Tokens.panelOpen.response)
         CATransaction.setAnimationTimingFunction(easeOut)
         l.setAffineTransform(CGAffineTransform(scaleX: k, y: k))
         CATransaction.commit()
@@ -109,6 +134,8 @@ final class ZenPillView: NSView {
         let changed = music != musicOn || locked != lockOn
         musicOn = music
         lockOn = locked
+        hoverInk = th.ink
+        appearance = NSAppearance(named: th.light ? .aqua : .darkAqua)
         icon.contentTintColor = th.ink(Tokens.inkPrimary)
         lockDot.contentTintColor = Tokens.accent
         let barColor = Tokens.accent.cgColor
@@ -127,7 +154,7 @@ final class ZenPillView: NSView {
             system = true
         }
         inner?.wantsLayer = true
-        inner?.layer?.cornerRadius = 14
+        inner?.layer?.cornerRadius = Tokens.Radius.toolbar
         inner?.layer?.backgroundColor = solidMaterials ? Tokens.solid(light: th.light).cgColor : nil
         if let inner { machine(inner, th, system: system) }
         if changed { relayout() }
@@ -147,34 +174,41 @@ final class ZenPillView: NSView {
     }
 
     func relayout() {
-        var width: CGFloat = 46
-        if musicOn { width += 18 }
-        if lockOn { width += 16 }
+        let iconW: CGFloat = 18
+        let eqW: CGFloat = 10
+        let lockW: CGFloat = 12
+        let gap: CGFloat = 8
+        var contentW = iconW
+        if musicOn { contentW += eqW + gap }
+        if lockOn { contentW += gap + lockW }
+        let width = max(56, contentW + 28)
+        let h = Shelf.rest
         let oldMid = frame.midX
-        frame.size = NSSize(width: width, height: 28)
+        frame.size = NSSize(width: width, height: h)
         if oldMid > 0 { frame.origin.x = (oldMid - width / 2).rounded() }
         bgHost.frame = bounds
-        var x: CGFloat = 12
+        hoverFill.frame = bounds.insetBy(dx: 3, dy: 3)
+
+        var x = ((width - contentW) / 2).rounded()
         if musicOn {
-            eqWrap.frame = NSRect(x: x, y: 9, width: 12, height: 10)
-            x += 18
+            eqWrap.frame = NSRect(x: x, y: (h - 10) / 2, width: eqW, height: 10)
+            x += eqW + gap
         }
-        let iconW: CGFloat = 22
-        icon.frame = NSRect(x: musicOn || lockOn ? x : (width - iconW) / 2, y: 6, width: iconW, height: 16)
-        x += iconW + 2
+        icon.frame = NSRect(x: x, y: (h - 16) / 2, width: iconW, height: 16)
+        x += iconW + gap
         if lockOn {
-            lockDot.frame = NSRect(x: x, y: 7, width: 12, height: 14)
+            lockDot.frame = NSRect(x: x, y: (h - 14) / 2, width: lockW, height: 14)
         }
     }
 }
 
 extension CanvasView {
     var zenMode: Bool { zenActive }
-    var zenPill: ZenPillView? { zenPillRef }
+    var zenPill: ZenPillView? { zenPillView }
 
     @objc func toggleZenMode() { setZen(!zenActive) }
 
-    /// Smoothly converges all bottom chrome (toolbar, PlayBar, map, clock) into one calm center pill, or expands
+    /// Smoothly converges all bottom chrome (toolbar, PlayBar, map, clock) into one calm center capsule, or expands
     /// everything back out to its configured positions.
     func setZen(_ on: Bool, animated: Bool = true) {
         guard zenActive != on else { return }
@@ -186,10 +220,15 @@ extension CanvasView {
         layoutClock()
 
         if on {
-            let pill = zenPillRef ?? makeZenPill()
+            let pill = zenPillView ?? makeZenPill()
+            // Keep the Zen capsule at the top of normal chrome subviews so nothing intercepts hover or clicks.
+            if modal == nil { addSubview(pill) }
+            pill.layer?.zPosition = 5
+            pill.layer?.removeAnimation(forKey: "edge")
             pill.update(music: playing.contains(where: \.on), locked: !lock.isEmpty, theme: Settings.shared.theme)
             layoutZen()
             pill.isHidden = false
+            let showNow = !immersed || barsUp
             if animated, !calm {
                 for v in bottomViews where !v.isHidden && v.alphaValue > 0.01 {
                     let dx = centerX - v.frame.midX
@@ -211,38 +250,44 @@ extension CanvasView {
                         $0.duration = Tokens.panelClose
                         $0.timingFunction = easeOut
                         v.animator().alphaValue = 0
-                    }) { [weak v] in
-                        if zenActive { v?.isHidden = true }
+                    }) { [weak v, weak self] in
+                        if self?.zenActive == true { v?.isHidden = true }
                     }
                 }
-                pill.alphaValue = 0
-                if let l = pill.layer {
-                    let pop = Tokens.spring("transform.scale", Tokens.panelOpen)
-                    pop.fromValue = 0.86
-                    pop.toValue = 1
-                    l.add(pop, forKey: "zenIn")
-                }
-                NSAnimationContext.runAnimationGroup {
-                    $0.duration = Tokens.hoverOut
-                    $0.timingFunction = easeOut
-                    pill.animator().alphaValue = 0.82
+                if showNow {
+                    pill.alphaValue = 0
+                    if let l = pill.layer {
+                        let pop = Tokens.spring("transform.scale", Tokens.panelOpen)
+                        pop.fromValue = 0.86
+                        pop.toValue = 1
+                        l.add(pop, forKey: "zenIn")
+                    }
+                    NSAnimationContext.runAnimationGroup {
+                        $0.duration = Tokens.hoverOut
+                        $0.timingFunction = easeOut
+                        pill.animator().alphaValue = 1
+                    }
+                } else {
+                    pill.alphaValue = 0
                 }
             } else {
                 for v in bottomViews {
                     v.alphaValue = 0
                     v.isHidden = true
                 }
-                pill.alphaValue = 0.82
+                pill.alphaValue = showNow ? 1 : 0
             }
+            fadeBars()
         } else {
-            if let pill = zenPillRef {
-                if animated, !calm {
+            if let pill = zenPillView {
+                pill.layer?.removeAnimation(forKey: "edge")
+                if animated, !calm, pill.alphaValue > 0.01 {
                     NSAnimationContext.runAnimationGroup({
                         $0.duration = Tokens.panelClose
                         $0.timingFunction = easeOut
                         pill.animator().alphaValue = 0
-                    }) {
-                        if !zenActive { pill.isHidden = true }
+                    }) { [weak self] in
+                        if self?.zenActive == false { pill.isHidden = true }
                     }
                 } else {
                     pill.alphaValue = 0
@@ -250,8 +295,15 @@ extension CanvasView {
                 }
             }
             for v in bottomViews {
-                let shouldShow = v === map ? !tiles.isEmpty : true
                 v.layer?.removeAnimation(forKey: "zenCollapse")
+                let shouldShow: Bool
+                if v === map {
+                    shouldShow = !tiles.isEmpty
+                } else if v === playBar {
+                    shouldShow = !playing.isEmpty
+                } else {
+                    shouldShow = true
+                }
                 guard shouldShow else { continue }
                 v.isHidden = false
                 if !immersed || barsUp {
@@ -284,27 +336,28 @@ extension CanvasView {
     }
 
     private func makeZenPill() -> ZenPillView {
-        let p = ZenPillView(frame: NSRect(x: 0, y: 16, width: 68, height: 28))
+        let p = ZenPillView(frame: NSRect(x: 0, y: Shelf.edge, width: 60, height: Shelf.rest))
         p.onExpand = { [weak self] in self?.setZen(false) }
         p.autoresizingMask = [.minXMargin, .maxXMargin]
         addSubview(p)
-        zenPillRef = p
+        p.layer?.zPosition = 5
+        zenPillView = p
         return p
     }
 
     func layoutZen() {
-        guard let pill = zenPillRef else { return }
+        guard let pill = zenPillView else { return }
         pill.relayout()
-        pill.frame.origin = NSPoint(x: ((bounds.width - pill.frame.width) / 2).rounded(), y: 16)
+        pill.frame.origin = NSPoint(x: ((bounds.width - pill.frame.width) / 2).rounded(), y: Shelf.edge)
     }
 
     func paintZen(_ th: Theme) {
-        zenPillRef?.update(music: playing.contains(where: \.on), locked: !lock.isEmpty, theme: th)
+        zenPillView?.update(music: playing.contains(where: \.on), locked: !lock.isEmpty, theme: th)
         layoutZen()
     }
 
     func syncZenStatus() {
-        guard zenActive, let pill = zenPillRef else { return }
+        guard zenActive, let pill = zenPillView else { return }
         pill.update(music: playing.contains(where: \.on), locked: !lock.isEmpty, theme: Settings.shared.theme)
         layoutZen()
     }

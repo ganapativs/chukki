@@ -508,6 +508,10 @@ extension CanvasView {
         let quick = kind == .switcher
         b.alphaValue = quick ? 1 : 0
         panel.alphaValue = quick ? 1 : 0  // The switcher shows and closes with no motion.
+        b.wantsLayer = true
+        panel.wantsLayer = true
+        b.layer?.zPosition = 8
+        panel.layer?.zPosition = 9
         addSubview(b)
         addSubview(panel)
         modal = (kind, b, panel)
