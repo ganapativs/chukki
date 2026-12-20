@@ -1542,5 +1542,13 @@
                 outFrame(
                     home: CGRect(x: 4000, y: 0, width: 900, height: 700), size: CGSize(width: 2000, height: 900), on: s)
             ), "its place was on another screen: the middle of this one, no larger")
+        assert(
+            linkHolds(visible: true, idleFor: 0.5) && !linkHolds(visible: true, idleFor: Tokens.linkHold + 0.1)
+                && !linkHolds(visible: false, idleFor: 0),
+            "display link pauses right away when the canvas is out of sight")
+        assert(pipFirst(900_001) && !pipFirst(900_001), "floating window handled once")
+        pipKeep([])
+        assert(pipFirst(900_001), "pipKeep prunes closed floating window ids")
+        pipKeep([])
     }
 #endif

@@ -1,6 +1,8 @@
 // CanvasView camera: apply, steer, glide, fly to views, the display-link tick and its report.
 import AppKit
 
+func linkHolds(visible: Bool, idleFor: Double) -> Bool { visible && idleFor <= Tokens.linkHold }
+
 extension CanvasView {
     func steer(_ stamp: Double, _ change: (inout Camera) -> Void) {
         guard modal == nil else { return }  // a modal panel shows: the camera is locked under the blur
@@ -431,7 +433,13 @@ extension CanvasView {
         // asleep, the main thread took no mouse event for half of every frame, and with a moving hand every
         // zoom had late frames.
         if idle > 3 {
-            if CACurrentMediaTime() - restAt > Tokens.linkHold { link.isPaused = true } else { stir() }
+            if !linkHolds(
+                visible: window?.occlusionState.contains(.visible) != false, idleFor: CACurrentMediaTime() - restAt)
+            {
+                link.isPaused = true
+            } else {
+                stir()
+            }
             return
             // at rest: no work but stir, the screen kept at 120 Hz (Tokens.linkHold); pictures go by
             // the hop (Tile.asleep)

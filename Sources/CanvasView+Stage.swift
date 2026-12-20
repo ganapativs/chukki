@@ -6,10 +6,15 @@ import ScreenCaptureKit
 /// watchdog starts a second look while the first may still run on another thread.
 private var pipLeft = Set<CGWindowID>()  // floating windows that had their one move to your screen
 private let pipLock = NSLock()
-private func pipFirst(_ id: CGWindowID) -> Bool {
+func pipFirst(_ id: CGWindowID) -> Bool {
     pipLock.lock()
     defer { pipLock.unlock() }
     return pipLeft.insert(id).inserted
+}
+func pipKeep(_ alive: Set<CGWindowID>) {
+    pipLock.lock()
+    pipLeft.formIntersection(alive)
+    pipLock.unlock()
 }
 
 extension CanvasView {
@@ -918,6 +923,7 @@ extension CanvasView {
                                             incognito: self.pendingIncognito, profiles: self.pendingProfiles)
                                 }.map(\.windowID).min()
                         self.pipLook(pips)
+                        pipKeep(there)
                         self.outMarks.filter { !there.contains($0.expect) }.forEach(self.unmarkOut)
                         self.movedOut = self.movedOut.filter { there.contains($0.key) }
                         // one you closed on the desktop
@@ -1240,6 +1246,12 @@ extension CanvasView {
             if p.mine, full?.id == t.id { full = nil }
         }  // the focus it brought goes with it
         t.stop()
+        if let w = lids.removeValue(forKey: t.id) {
+            w.alphaValue = 0
+            lidPool.append(w)
+            t.setLidded(false)
+            armLidTrim()
+        }
         tiles[t.id] = nil
         fitted[t.id] = nil
         closeWatched.remove(t.id)

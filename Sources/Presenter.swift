@@ -12,6 +12,12 @@ final class Presenter {
     let layer = CAMetalLayer()
     private let work = DispatchQueue(label: "chukki.present", qos: .userInteractive), lock = NSLock()
     private var next: (IOSurface, CGPoint)?, busy = false, onScreen = false
+    private let desc: MTLTextureDescriptor = {
+        let d = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
+        d.usage = .shaderRead
+        return d
+    }()
     /// A picture of this layer has been on your screen. Until then the layer is clear.
     var live: Bool {
         lock.lock()
@@ -53,10 +59,11 @@ final class Presenter {
         busy = false
         lock.unlock()  // the newest one, taken after the wait
         guard let (s, o) = n else { return }
-        let t = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm, width: s.width, height: s.height, mipmapped: false)
-        t.usage = .shaderRead
-        guard let d, let from = Presenter.device?.makeTexture(descriptor: t, iosurface: s, plane: 0),
+        if desc.width != s.width || desc.height != s.height {
+            desc.width = s.width
+            desc.height = s.height
+        }
+        guard let d, let from = Presenter.device?.makeTexture(descriptor: desc, iosurface: s, plane: 0),
             let b = Presenter.queue?.makeCommandBuffer(), let e = b.makeBlitCommandEncoder()
         else { return s.decrementUseCount() }
         let x = min(max(0, Int(o.x)), s.width - 1)

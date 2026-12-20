@@ -868,6 +868,7 @@ final class Equalizer: NSObject {
             p.strands[1].strokeEnd = part < 0 ? 1 : part
         } else {  // a tide: two waves, as high as the sound is loud
             let w = glassSize.width
+            guard w > 0 else { return }
             let loud = mean(0, bars.count)
             for (i, s) in p.strands.enumerated() {
                 let k = CGFloat(i)

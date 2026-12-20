@@ -268,7 +268,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var panEvents = 0, panFrames = 0, panStarved = 0, panFresh = false
     let awake = CALayer()  // stir()
     // restAt: when the view came to rest (tick's hold)
-    var link: CADisplayLink?, idle = 0, restAt = 0.0, lastCPU = clock()
+    var link: CADisplayLink?, idle = 0, restAt = 0.0, lastCPU = clock(), hideGen = 0
     // RawL = the raw ln zoom your hand asked for in this pinch or Command-scroll (the rubber band
     // shows band(rawL)); held = fingers on the trackpad; bandAt = where the zoom was pinched, for its spring
     // back. filming: film.request.
@@ -446,11 +446,22 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         ) { [weak self] n in
             // not the lids or the stage's floor
             guard let s = self, (n.object as? NSWindow) === s.window else { return }
+            let visible = s.window?.occlusionState.contains(.visible) != false
             log(
-                "canvas: \(s.window?.occlusionState.contains(.visible) == false ? "out of sight, tiles at 1 picture a second" : "in sight")"
+                "canvas: \(visible ? "in sight" : "out of sight, tiles at 1 picture a second")"
             )
             s.pipsHome()
-            s.updateLOD(force: true)
+            s.hideGen += 1
+            if visible {
+                s.updateLOD(force: true)
+            } else {
+                let gen = s.hideGen
+                // Wait past the Space swipe animation before adding lids or dropping capture streams.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak s] in
+                    guard let s, s.hideGen == gen, s.window?.occlusionState.contains(.visible) == false else { return }
+                    s.updateLOD(force: true)
+                }
+            }
             offerRate()
             s.playBar?.hear()
         }
