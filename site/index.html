@@ -112,17 +112,23 @@ html:not(.fly) #endtext{flex:1 1 300px;min-width:0;max-width:460px}
 .fly .reel{width:1062px;height:666px;background:var(--canvas)}
 .fly .pic{user-select:none}.fly .pic img{-webkit-user-drag:none}
 .fly .tile:focus-visible{outline:calc(var(--r)*.7) solid var(--rasp);outline-offset:calc(var(--r)*.5)}
-.fly .moving :is(#world,.tile,.cap,#icon,#endtext){will-change:transform}
+/* What you read and the icon do not lie on the world: there Chrome prepared them at up to 50 times their size, and
+   the last screen came in piece by piece. Each is as large as you see it, and shown only near that size (over).
+   Clear, not hidden: the Tab key and a screen reader still get to the install text. */
+.fly .over:not(.near){opacity:0!important;transition:none;pointer-events:none}
+/* The backdrop too: without this Chrome painted all of it again in every frame, and the windows waited for that. */
+.fly #backdrop,.fly .moving :is(#world,.tile,.over){will-change:transform}
 .fly .dim .tile:not(.trip),.fly .alone .tile:not(#reel){opacity:0}
 .fly .cap{width:min(560px,calc(var(--W) - 40px));opacity:0;transition:opacity .28s var(--out);pointer-events:none}
 .fly #all{width:min(var(--capw),calc(var(--W) - 40px))}
 .fly #filmcap h2{white-space:nowrap}
 .fly .cap p{margin:10px 0 0;max-width:31em;font-size:clamp(17px,1.2vw,21px)}
 .fly .cap.on{opacity:1;transition-duration:.6s}
-.fly #icon{width:1024px;height:1024px;pointer-events:none;visibility:hidden}
-.fly #icon img{width:100%}
+.fly #icon{pointer-events:none;will-change:transform,opacity}
+.fly #icon canvas{display:block;width:100%;height:100%}
+.fly #icon picture{display:none}
 .fly #endtext{width:min(460px,calc(var(--W) - 48px),max(42vw,340px));opacity:0;transition:opacity .3s var(--out);cursor:auto}
-.fly #endtext.on{opacity:1;transition:opacity .7s .12s var(--out)}
+.fly #endtext.on{opacity:1;transition:opacity .3s var(--out)}
 .fly #map{display:block;position:fixed;right:18px;bottom:18px;width:clamp(100px,10.2vw,148px);aspect-ratio:1.48;border-radius:16px;cursor:pointer;background:var(--glass);border:1px solid var(--glass-edge);
   -webkit-backdrop-filter:blur(20px) saturate(1.7);backdrop-filter:blur(20px) saturate(1.7);box-shadow:0 8px 28px rgb(70 20 45/.14);opacity:0;transform:scale(.94);transform-origin:100% 100%;pointer-events:none;transition:opacity .25s var(--out),transform .25s var(--out)}
 .fly #map.on{opacity:1;transform:none;pointer-events:auto}
@@ -147,7 +153,7 @@ html:not(.fly) #endtext{flex:1 1 300px;min-width:0;max-width:460px}
 </head>
 <body>
 <div id="backdrop"></div>
-<div id="stage"><main id="world">
+<main id="stage"><div id="world">
   <div id="icon" aria-hidden="true"><picture><source srcset="assets/chukki-dark.svg" media="(prefers-color-scheme:dark)"><img src="assets/chukki.svg" alt="" width="1024" height="1024"></picture></div>
 
   <section id="home" class="tile page">
@@ -213,7 +219,7 @@ html:not(.fly) #endtext{flex:1 1 300px;min-width:0;max-width:460px}
     <small>macOS stops the first launch of a downloaded copy, because Apple hasn't checked it. Click Open Anyway in System Settings, under Privacy &amp; Security.</small>
     <small>Needs macOS 14 or later. MIT licensed, and not affiliated with Google or the sites in the pictures.</small>
   </div></section>
-</main></div>
+</div></main>
 <canvas id="map" aria-hidden="true"></canvas>
 <div id="track"></div>
 
@@ -249,7 +255,7 @@ function fly(){
   const MESS={earth:[.3,0,.36,-2],gumroad:[-1,.1,.5,-1.6],hampimap:[-.3,.2,.4,2],hampiwiki:[.2,-.2,.4,1],monterey:[1,-.1,.5,1.2],sarmaya:[-1,-1,.56,-1.2],
     ultra:[1,-1,.58,1.4],ektype:[.04,-1,.46,-1.4],playdate:[1,1,.5,-2],hampi:[-1,1,.54,1.5],paperboat:[.1,1,.46,-1]}
   const TILT=-7*Math.PI/180
-  let L,W,H,k,seg,stops,tiles={},cards=[],rectOf={}
+  let L,W,H,k,seg,stops,tiles={},cards=[],over=[],iconSize=0
 
   function layout(){
     W=innerWidth; H=svh()
@@ -285,15 +291,22 @@ function fly(){
     stops=[{x:home.x,y:home.y,w:L.lean},{x:home.x,y:home.y,w:L.O},fill('tap'),
       {x:f.x,y:f.y+(L==TALL?22:34)*u,w:fw},{x:sx,y:sy+S.up*u,w:sw},
       {x:tiles.quiet.x,y:tiles.quiet.y,w:tiles.quiet.s*1.13},{x:-ox,y:-oy,w:we,r:TILT}].map(s=>[s.x,s.y,s.w,s.r||0])
-    const put=(el,x,y,s,r,anchor)=>el.style.transform=`translate(${x}px,${y}px) rotate(${r}rad) scale(${s}) translate(${anchor})`
+    over=[]; const put=(el,x,y,s,r,anchor)=>over.push({el,x,y,s,r,anchor})
     put($('#all'),L==WIDE?-W/2:L.left*ux,L.all*u+(L==WIDE?(H-900*k)/2:0),L.O,0,'0,0')
     put($('#filmcap'),f.x-f.s*531,f.y+f.s*333+24*fw,fw,0,'0,0')
     put($('#stackcap'),sx+S.left*u,sy+S.cap*u,sw,0,'0,0')
-    let [a,b]=unrot(icx,icy); put(icon,a-ox,b-oy,q*we,-TILT,'-50%,-50%')
+    let [a,b]=unrot(icx,icy); put(icon,a-ox,b-oy,we,-TILT,'-50%,-50%'); icon.style.width=icon.style.height=size+'px'; iconSize=size; paintIcon()
     ;[a,b]=unrot(ic.text[0]*W,ic.text[1]*H); put(endtext,a-ox,b-oy,we,-TILT,'-50%,-50%')
     const d=devicePixelRatio; map.width=map.clientWidth*d; map.height=map.clientHeight*d
     scrollTo(0,expect=Math.round(t*seg))
     return fill('home').w
+  }
+  // The icon is one picture of the size it ends at: the zoom only scales it, and Chrome draws nothing again.
+  const sheet=document.createElement('canvas'), logo=$('#icon img'); icon.append(sheet); logo.onload=()=>paintIcon()
+  function paintIcon(){
+    if(!logo.complete||!logo.naturalWidth)return
+    sheet.width=sheet.height=Math.round(iconSize*devicePixelRatio)
+    sheet.getContext('2d').drawImage(logo,0,0,sheet.width,sheet.width)
   }
   // The address bar of a phone comes and goes: lay out for the small screen, once.
   function svh(){const p=document.createElement('i');p.style.cssText='position:fixed;height:100svh';document.body.append(p);const h=p.offsetHeight;p.remove();return h||innerHeight}
@@ -346,7 +359,13 @@ function fly(){
     world.style.transform=`translate(${W/2}px,${H/2}px) rotate(${r}rad) scale(${1/w}) translate(${-x}px,${-y}px)`
     const z=clamp(Math.log(w)/3,0,1)
     back.style.transform=`translate(${clamp(-x/w*.03,-60,60)}px,${clamp(-y/w*.03,-60,60)}px) scale(${1.16-.16*z})`
-    const a=clamp((w/L.O-1.04)/.3,0,1); icon.style.opacity=a; icon.style.visibility=a?'visible':'hidden'
+    icon.style.opacity=clamp((w/L.O-1.04)/.3,0,1)
+    const c=Math.cos(r)/w, n=Math.sin(r)/w
+    for(const o of over){
+      const z=o.s/w, dx=o.x-x, dy=o.y-y, near=o.el==icon?w>L.O*1.04:z>.4&&z<2.2
+      o.el.classList.toggle('near',near)
+      if(near)o.el.style.transform=`translate(${W/2+c*dx-n*dy}px,${H/2+n*dx+c*dy}px) rotate(${r+o.r}rad) scale(${z}) translate(${o.anchor})`
+    }
     drawMap()
   }
   const ctx=map.getContext('2d'), dark=matchMedia('(prefers-color-scheme:dark)')
@@ -370,6 +389,7 @@ function fly(){
     const on=(el,v)=>$(el).classList.toggle('on',!!v)
     on('#all',n==1&&!freeTile); on('#tap',n==2); on('#filmcap',n==3); on('#stackcap',n==4&&!free); on('#endtext',n==6)
     on('#map',L==WIDE&&(n==1||n==3||n==4))
+    if(n==6)reel.pause() // out of sight soon, and each new picture of it costs time in the longest zoom
     world.classList.toggle('alone',n==3&&!free)
     world.classList.toggle('dim',n==4&&!free)
     for(const id in tiles)tiles[id].el.classList.toggle('here',id==current())
@@ -510,6 +530,7 @@ function fly(){
   reel.controls=false; history.scrollRestoration='manual'; rw=innerWidth
   const at=new URLSearchParams(location.search).get('t')
   if(at!=null){root.classList.add('shot');t=tau=gesture=clamp(+at||0,0,1)*LAST;touched=true}
+  for(const el of document.querySelectorAll('.cap,#icon,#endtext')){el.classList.add('over');el==icon?stage.prepend(el):stage.append(el)}
   const full=layout(); cam=path(tau)
   if(at!=null)for(const c of cards)c.at=[...c[modeAt()]]
   else {
