@@ -1,0 +1,811 @@
+// App delegate: windows, menus, hot keys, launch and quit.
+import AppKit
+import Carbon.HIToolbox
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation, NSWindowDelegate {
+    var window: CanvasWindow!
+    var again = false  // Reopen or Restart was pressed: a new copy starts after this one, unless the quit is given up
+    var e2e = false, switchedStageManager = false
+    // gone: off your screen, the hidden displays still end (vanish). over: they ended. macWaits: the Mac ends
+    // the session. openedAgain: opened again while it was leaving
+    var gone = false, over = false, macWaits = false, openedAgain = false
+    // who asked the app to quit, for the "quit:" log row; leaving: out of full screen before the quit, asked at
+    // leftAt
+    var quitBy = "", leaving = false, pageWait = false, pageLater = false, leftAt = 0.0, quitAt = 0.0
+    // keysTold: the toast of keys another app has, once per launch
+    var hotKeys: [EventHotKeyRef] = [], keysTold = false
+    var onFront: ((NSRunningApplication?) -> Void)?  // takes or gives back the jump keys for the app now in front
+    var stageGuard: Pipe?  // held until the app ends (guardStageManager)
+    // "kill" must also put Stage Manager back
+    let onTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+
+    /// No App Nap: macOS may slow the timers of an app that is out of sight, and the first frames after you
+    /// come back with them. The link and the timers sleep at rest by themselves (Tokens.linkHold, restTimer).
+    /// Not measured.
+    var awake: NSObjectProtocol?
+    func applicationDidFinishLaunching(_ n: Notification) {
+        awake = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep], reason: "live windows on the canvas")
+        // The log starts fresh where logURL is first read (Support.swift): a delete here was a no-op, or
+        // dropped any row written before it
+        log("start: screen recording=\(CGPreflightScreenCaptureAccess()) accessibility=\(AXIsProcessTrusted())")
+        let wasOn = stageManagerWas(
+            on: stageManagerIsOn(), putBack: UserDefaults.standard.double(forKey: "stageManagerBack"),
+            // this clock runs on in sleep, systemUptime does not
+            boot: Date().timeIntervalSince1970 - Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9)
+        UserDefaults.standard.removeObject(forKey: "stageManagerBack")
+        // Measured (SystemHooks.swift, stageManager): with it on, the windows on the hidden display that do
+        // not have the keyboard go into its strip and their tiles stop.
+        if wasOn {
+            takeStageManager()
+            switchedStageManager = true
+        }
+        log(
+            "Stage Manager: was \(wasOn ? "on, now off until this app quits" : UserDefaults.standard.bool(forKey: "stageManagerWasOn") ? "off since this app's last run, goes back on at quit" : "off, left alone")"
+        )
+        if UserDefaults.standard.bool(forKey: "stageManagerWasOn"), stageGuard == nil {
+            stageGuard = guardStageManager()
+        }
+        signal(SIGTERM, SIG_IGN)
+        // From the run loop, not from this main-queue block: a quit in full screen waits for the window
+        // (terminateLater), and the main queue cannot run while one of its blocks waits.
+        onTerm.setEventHandler {
+            self.quitBy = "SIGTERM"
+            RunLoop.main.perform(inModes: [.common]) { NSApp.terminate(nil) }
+        }
+        onTerm.resume()
+        // The standard Mac menus. Titles, keys and modifiers come from Copy.keys, which the shortcut sheet
+        // and tooltips read too. In a tile the keys are Chrome's. The hot-key items show the modifiers from
+        // Settings > Shortcuts; the Carbon hot keys do the work. Settings' theme swatches are drawn 2 s
+        // after launch so its first open is complete. Not Glass: it may read the desktop picture's file,
+        // and macOS may ask about that folder.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            AppearancePane.draw(Theme.all.filter { $0.name != "Glass" })
+        }
+        // DESIGN.md section 8: tooltips after 500 ms, in this app only
+        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 500])
+        let menu = NSMenu()
+        let it = Copy.menuItem
+        func sub(_ title: String, _ items: [NSMenuItem?]) -> NSMenu {  // nil: a separator
+            let m = NSMenu(title: title)
+            let top = NSMenuItem()
+            items.forEach { m.addItem($0 ?? .separator()) }
+            top.submenu = m
+            menu.addItem(top)
+            return m
+        }
+        _ = sub(
+            Copy.Menu.app,
+            [
+                it("about", #selector(NSApplication.orderFrontStandardAboutPanel(_:))), nil,
+                it("settings", #selector(openSettings)), nil,
+                it("hide", #selector(NSApplication.hide(_:))),
+                it("hideOthers", #selector(NSApplication.hideOtherApplications(_:))),
+                it("showAll", #selector(NSApplication.unhideAllApplications(_:))), nil,
+                it("quit", #selector(NSApplication.terminate(_:))),
+            ])
+        let fm = sub(
+            Copy.Menu.file,
+            [
+                it("newWindow", #selector(newWindow)), it("newIncognito", #selector(newIncognito)),
+                it("reopen", #selector(reopen)), nil, it("copyLink", #selector(copyLink)),
+                it("share", #selector(shareLink)), nil, it("closeWindow", #selector(closeChromeWindow)),
+            ])
+        // STRESS ST16: Command-W with Settings in front closes Settings, as on any Mac. Never the canvas:
+        // its close would quit the app (windowShouldClose).
+        let closeKey = NSMenuItem(
+            title: Copy.key("closeWindow").title, action: #selector(closeOwnWindow), keyEquivalent: "w")
+        closeKey.isHidden = true
+        closeKey.allowsKeyEquivalentWhenHidden = true
+        fm.addItem(closeKey)
+        // Edit: undo of moves and arranges (the window's undo manager names them); Cut to Select All for
+        // the switcher's field and the rename field; then the tile with the keyboard.
+        let em = sub(
+            Copy.Menu.edit,
+            [
+                it("undo", #selector(undo(_:))), it("redo", #selector(redo(_:))), nil,
+                it("cut", #selector(NSText.cut(_:))), it("copy", #selector(NSText.copy(_:))),
+                it("paste", #selector(NSText.paste(_:))), it("selectAll", #selector(NSText.selectAll(_:))),
+                it("deselectAll", #selector(deselectAll)), nil, it("rename", #selector(renameFocus)), it("colour", nil),
+            ])
+        let colours = NSMenu(title: Copy.Menu.colour)
+        colours.delegate = self
+        em.items.last?.submenu = colours  // filled for the tile with the keyboard when it opens
+        let video = NSMenuItem(title: Copy.Menu.video, action: nil, keyEquivalent: "")
+        video.image = Copy.icon("miniVideo")
+        video.submenu = NSMenu(title: Copy.Menu.video)  // MiniPlayer.swift
+        [
+            it("goVideo", #selector(goVideo)), it("playVideo", #selector(playVideo)), .separator(),
+            it("miniVideo", #selector(toggleMini)),
+        ].forEach { video.submenu!.addItem($0) }
+        _ = sub(
+            Copy.Menu.view,
+            [
+                it("goto", #selector(goTo)), it("back", #selector(historyBack)),
+                it("forward", #selector(historyForward)), it("all", #selector(allWindows)), nil,
+                it("zoomIn", #selector(zoomIn)), it("zoomOut", #selector(zoomOut)), it("fit", #selector(fitFocus)),
+                it("focus", #selector(focusThis)), nil,
+                it("grid", #selector(toggleGrid)), it("snap", #selector(toggleSnap)),
+                it("guides", #selector(toggleGuides)), nil, video, it("meter", #selector(toggleMeter)),
+                it("fullScreen", #selector(NSWindow.toggleFullScreen(_:))),
+            ])
+        let am = sub(
+            Copy.Menu.arrange,
+            Layout.allCases.map { it("layout.\($0.rawValue)", #selector(arrangeItem(_:))) } + [
+                nil, it("fan", #selector(fanItem)), it("stackPicks", #selector(stackPicks)), it("stackWith", nil),
+                it("unstack", #selector(unstackItem)), nil, it("lock", #selector(lockItem)),
+            ])  // Stacks.swift; Lock.swift
+        for (i, item) in am.items.enumerated() { item.tag = i }
+        let stackWith = NSMenu(title: Copy.Strip.stackWith)
+        stackWith.delegate = self
+        // the keyboard's way to stack: filled for the window with the keyboard
+        am.items.first { $0.representedObject as? String == "stackWith" }?.submenu = stackWith
+        let sizes = NSMenuItem(title: Copy.Strip.sizes, action: nil, keyEquivalent: "")
+        sizes.submenu = NSMenu(title: Copy.Strip.sizes)  // critique 6: filled for the window with the keyboard
+        let wm = sub(
+            Copy.Menu.window,
+            [
+                it("minimize", #selector(NSWindow.performMiniaturize(_:))),
+                it("zoom", #selector(NSWindow.performZoom(_:))), nil, sizes, it("moveOut", #selector(moveOut)),
+                it("bringBack", #selector(bringBack(_:))), nil,
+            ])
+        wm.delegate = self  // the workbench's windows are listed here, each with its jump key
+        let help = sub(Copy.Menu.help, [it("shortcuts", #selector(showShortcuts))])
+        // Command-?, the sheet's first key: kept, unlisted, while this app is in front
+        let old = NSMenuItem(title: Copy.Sheet.title, action: #selector(showShortcuts), keyEquivalent: "?")
+        old.isHidden = true
+        old.allowsKeyEquivalentWhenHidden = true
+        help.addItem(old)
+        NSApp.mainMenu = menu
+
+        // A standard window with close, minimise and full-screen buttons, and the system's own full screen
+        // (green button, control-command-F, View menu). A borderless window above everything on every Space
+        // hid the title-bar buttons and had to hide itself for other apps, so it was dropped.
+        let frame = (canvasScreen() ?? NSScreen.main!).visibleFrame  // the screen the tile size is read from
+        window = CanvasWindow(
+            contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        window.title = Copy.Menu.app
+        // below this the toolbar and the map meet, and the sheet (780) has no room
+        window.contentMinSize = NSSize(width: 860, height: 600)
+        // with Full Keyboard Access, Tab reaches every button of the toolbar and the map
+        window.autorecalculatesKeyViewLoop = true
+        // the canvas's glass and menus follow the theme (Paper is light)
+        window.appearance = NSAppearance(named: Settings.shared.theme.light ? .aqua : .darkAqua)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.acceptsMouseMovedEvents = true
+        // Stage Manager shows one app's windows at a time. Turning it off keeps the canvas on screen while
+        // Chrome is the active app (measured). With one Space for all displays no way into full screen
+        // (menu, Settings, green button, launch) is offered.
+        let oneSpace = !NSScreen.screensHaveSeparateSpaces
+        window.collectionBehavior = [.canJoinAllApplications, oneSpace ? .fullScreenNone : .fullScreenPrimary]
+        window.isReleasedWhenClosed = false
+        window.delegate = self  // a close that you did not ask for (windowShouldClose) never quits the app
+        window.contentView = CanvasView(frame: NSRect(origin: .zero, size: frame.size))
+        window.setFrame(frame, display: true)
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(window.contentView)
+        NSApp.activate(ignoringOtherApps: true)
+        // Full screen by default; --windowed, or Settings > Windows > Open in full screen off, starts as a
+        // window. With "Displays have separate Spaces" off, a full-screen Space would leave the stage's
+        // windows on the desktop Space, out of capture's sight, so the canvas starts as a window then.
+        log("start: displays have separate Spaces \(oneSpace ? "off: the canvas is a window" : "on")")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.fill() }
+        // The jump keys are taken only while this app or Chrome is the front app; in every other app the
+        // keys are theirs.
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(
+            GetEventDispatcherTarget(),
+            { _, ev, _ in
+                var k = EventHotKeyID()
+                GetEventParameter(
+                    ev, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
+                    MemoryLayout<EventHotKeyID>.size, nil, &k)
+                let id = Int(k.id)
+                DispatchQueue.main.async {
+                    ((NSApp.delegate as? AppDelegate)?.window.contentView as? CanvasView)?.hotKey(id)
+                }
+                return noErr
+            }, 1, &spec, nil, nil)
+        let front = { (app: NSRunningApplication?) in
+            // a tile's app in front (Chrome, X): the hot keys stay, the pointer stays in the tile. Edge
+            // or Brave with no tile: their keys are theirs (BREAK-IT 2)
+            let ours = !self.gone && (app?.processIdentifier == getpid() || self.canvas?.ownsTile(app) == true)
+            if ours, self.hotKeys.isEmpty {
+                // Settings > Shortcuts: control-option, or control-option-command for people whose
+                // VoiceOver owns control-option. Option-tab stays.
+                let both = controlKey | optionKey | (Settings.shared.withCommand ? cmdKey : 0)
+                let keys = Self.hotKeyTable(both)
+                var taken = 0
+                for (code, mods, id) in keys {
+                    var r: EventHotKeyRef?
+                    if RegisterEventHotKey(
+                        UInt32(code), UInt32(mods), EventHotKeyID(signature: 0x5443_4B59, id: UInt32(id)),
+                        GetEventDispatcherTarget(), 0, &r) == noErr, let r
+                    {
+                        self.hotKeys.append(r)
+                    } else {
+                        taken += 1
+                        log("hot key: key \(id) could not be taken (another app has it)")
+                    }
+                }
+                // A key another app owns failed with a log row only, while the sheet and
+                // the coach line still showed it. Say so once, with the way out.
+                if taken > 0, !self.keysTold, let v = self.canvas {
+                    self.keysTold = true
+                    v.showToast(
+                        Copy.Toast.keysTaken(taken, command: Settings.shared.withCommand),
+                        action: Settings.shared.withCommand ? nil : Copy.Pref.shortcuts
+                        // With command already on, Settings has nothing to offer
+                    ) {
+                        SettingsWindow.show(pane: SettingsWindow.paneNames.firstIndex(of: "shortcuts"))
+                    }
+                }
+            }
+            if !ours {
+                self.hotKeys.forEach { UnregisterEventHotKey($0) }
+                self.hotKeys = []
+                if let v = self.canvas, let t = v.inside, let p = CGEvent(source: nil)?.location {
+                    v.noteDrag()
+                    v.leaveForAWhile(t, p) { v.leaveTile(why: "other app") }
+                }
+                // The window stays yours through a visit to another app: only a click outside it or the overview ends that.
+            } else {
+                self.canvas?.resumeTile()
+            }  // The pointer comes back from the stage for the other app
+            // When Chukki is hidden, minimized or on another Space and Chrome comes to the front with a
+            // workbench window focused, your keys would go to a window nobody sees. So the canvas comes
+            // back, asked off the main thread. Only by your hand (Command-Tab, a click in the Dock or
+            // on a link in another app); your own Chrome windows leave the canvas where it is. While
+            // you swipe to another desktop macOS can name Chrome the front app for a moment, and
+            // another program can bring Chrome forward.
+            let ago = { (e: CGEventType) in CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: e)
+            }
+            let byHand =
+                !NSEvent.modifierFlags.contains(.control) && CACurrentMediaTime() - fingersAt > 1.5
+                && (ago(.flagsChanged) < 0.4 || min(ago(.leftMouseDown), ago(.leftMouseUp)) < 0.7)
+            if byHand, !self.gone, isChromiumApp(app),
+                NSApp.isHidden || self.window.isMiniaturized || !self.window.isOnActiveSpace,
+                let pid = app?.processIdentifier
+            {
+                axQueue.async {
+                    let f = chromeFocused(pid)
+                    DispatchQueue.main.async {
+                        // held: a page's own full screen, on its Space for a moment
+                        guard let f, let v = self.canvas, let t = v.tiles[f], t.staged, !v.held(t) else { return }
+                        log("front: Chrome has a workbench window, the canvas comes back")
+                        NSApp.unhide(nil)
+                        self.window.deminiaturize(nil)
+                        if !self.window.isOnActiveSpace { self.back() }
+                    }
+                }
+            }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) {
+            front($0.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
+            self.canvas?.quitHeld()
+        }  // Command-Q follows the front app
+        front(NSWorkspace.shared.frontmostApplication)
+        onFront = front
+        // Settings that act on the app itself; the canvas listens for its own (theme, grid, depth, battery).
+        NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] n in
+            guard let self else { return }
+            switch n.userInfo?["key"] as? String {
+            case "fullScreen":
+                if self.window.styleMask.contains(.fullScreen) != Settings.shared.bool("fullScreen") {
+                    self.window.toggleFullScreen(nil)
+                }
+            case "hotKeyMods":
+                self.hotKeys.forEach { UnregisterEventHotKey($0) }
+                self.hotKeys = []
+                self.onFront?(NSWorkspace.shared.frontmostApplication)
+                log("hot keys: now \(Settings.shared.string("hotKeyMods"))")
+                for top in NSApp.mainMenu?.items ?? [] {
+                    for i in top.submenu?.items ?? [] {
+                        if let id = i.representedObject as? String, let k = Copy.keys.first(where: { $0.id == id }) {
+                            i.keyEquivalentModifierMask = Copy.mask(k)
+                        }
+                    }
+                }
+            default: break
+            }
+        }
+        // After Stage Manager goes off, macOS rearranges for some seconds and can put another app or Space
+        // in front (measured: 4 of 4 launches lost the front). Come back once. Not once you clicked, typed
+        // or swiped: inside a window Chrome is in front by your own click, and coming back would take the
+        // keyboard from it.
+        if switchedStageManager {
+            let up = CACurrentMediaTime()
+            for delay in [3.0, 6.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    if handsOff(since: up), fingersAt < up, !NSApp.isActive || !self.window.isOnActiveSpace {
+                        log("launch: lost the front after the Stage Manager change, coming back")
+                        self.back()
+                    }
+                }
+            }
+        }
+        #if HOOKS
+            if hooks { watchPasses() }
+            if e2e, let c = canvas {
+                let t = E2E(c, self)
+                Thread.detachNewThread { t.run() }
+            }
+        #endif
+    }
+    /// The log showed a normal quit and not who asked. This row says it.
+    func applicationShouldTerminate(_ s: NSApplication) -> NSApplication.TerminateReply {
+        let ae = NSAppleEventManager.shared().currentAppleEvent
+        let pid = ae?.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value ?? 0
+        let why =
+            !quitBy.isEmpty
+            ? quitBy
+            : ae != nil
+                ? "a quit request from \(NSRunningApplication(processIdentifier: pid)?.localizedName ?? "process \(pid)")"
+                : NSApp.currentEvent.map {
+                    $0.type == .keyDown
+                        ? "the key \($0.charactersIgnoringModifiers ?? "?") with modifiers \($0.modifierFlags.intersection(.deviceIndependentFlagsMask).rawValue)"
+                        : "event type \($0.type.rawValue)"
+                } ?? "unknown"
+        if over { return .terminateNow }
+        // The Mac's own ask at a restart, a shutdown or a log out: it waits for this app, and a "cancel"
+        // stops it. For every other ask this app goes by itself (windDown).
+        let macEnds =
+            ae?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) != nil
+            || NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.loginwindow"
+        log("quit: asked by \(why)\(macEnds ? ", the Mac ends the session" : "")")
+        // on its way already; endStage waits for what is left
+        if gone { return macEnds ? .terminateNow : .terminateCancel }
+        if quitAt == 0 { quitAt = CACurrentMediaTime() }
+        openedAgain = false
+        if macEnds { macWaits = true }
+        // Asked again on the canvas's own way out: the same answer ends both. Before, the app ended at once
+        // and the hidden display went in the middle of it.
+        if leaving { return macWaits ? .terminateLater : .terminateCancel }
+        if pageWait {
+            if macEnds { pageLater = true }
+            return pageLater ? .terminateLater : .terminateCancel
+        }  // the first ask still waits for Chrome, and quits when it is out
+        // A page in full screen (YouTube's f, then Command-Q): Chrome's window goes out first, then the
+        // canvas, then the hidden display. The canvas and a Chrome window changing full screen in the same
+        // second once stopped the window server and made macOS close the login session. Nothing of this app
+        // has ended yet, so a Chrome that stays in it leaves a working canvas and a toast.
+        if let c = canvas, c.pageUp {
+            // A key or SIGTERM can come from a block of the main queue, where "later" would hold up the
+            // queue this wait needs.
+            pageWait = true
+            pageLater = macEnds
+            quitBy = why
+            log("quit: waits for a page's full screen")
+            c.pagesOut { ok in
+                self.pageWait = false
+                if self.pageLater {
+                    if !ok {
+                        NSApp.reply(toApplicationShouldTerminate: false)
+                    } else if self.leave() == .terminateNow {
+                        NSApp.reply(toApplicationShouldTerminate: true)
+                    }
+                }
+                if ok {
+                    if !self.pageLater { RunLoop.main.perform(inModes: [.common]) { NSApp.terminate(nil) } }
+                }  // as onTerm: not from a block of the main queue
+                else {
+                    self.quitBy = ""
+                    self.quitAt = 0
+                    self.again = false
+                    self.macWaits = false
+                    log("quit: given up, Chrome is still in full screen")
+                    c.showToast(Copy.Toast.pageStays)
+                }
+            }
+            return pageLater ? .terminateLater : .terminateCancel
+        }
+        return leave()
+    }
+    /// The canvas's own way out of full screen, then the end.
+    private func leave() -> NSApplication.TerminateReply {
+        canvas?.letGo()
+        // A quit in full screen left its Space empty on the screen until the next launch. Out of full
+        // screen first (about 0.7 s), then quit; at most 1.5 s. The next launch goes full screen again (the
+        // setting, above).
+        guard window.styleMask.contains(.fullScreen) else {
+            if macWaits { return .terminateNow }
+            vanish()
+            return .terminateCancel
+        }
+        leaving = true
+        leftAt = CACurrentMediaTime()
+        window.toggleFullScreen(nil)
+        leaveTimeout()
+        return macWaits ? .terminateLater : .terminateCancel
+    }
+    private func left() { if macWaits { NSApp.reply(toApplicationShouldTerminate: true) } else { vanish() } }
+    /// Gone for you at once: no window, no Dock icon, no key taken, Chrome's windows home. The hidden displays
+    /// end behind it, 2.6 s apart (Quit.swift), then the process. The process sleeps through those 8 s, and
+    /// macOS takes a click on the icon to the copy that still runs.
+    private func vanish() {
+        gone = true
+        NSApp.windows.forEach { $0.orderOut(nil) }
+        canvas?.clearStage()
+        NSApp.setActivationPolicy(.accessory)
+        onFront?(nil)
+        canvas?.quitHeld()
+        log("quit: off your screen \(Int((CACurrentMediaTime() - quitAt) * 1000)) ms after the ask")
+        canvas?.takeHome { [weak self] in
+            guard let self, self.gone else { return }
+            if self.openedAgain { return self.revive() }
+            self.canvas?.windDown {
+                self.over = true
+                NSApp.terminate(nil)
+            }
+        }
+        if canvas == nil {
+            over = true
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+        }
+    }
+    /// Opened again before the process ended: this copy comes back as a launch does. Not while Chrome's windows
+    /// are still on their way home (takeHome): right after.
+    private func revive() {
+        guard let c = canvas else { return }
+        let quiet = max(0, 2.6 - (CACurrentMediaTime() - c.changedAt))
+        // a display just ended: no other change of the screen beside it
+        let waited = c.stages.count < c.liveWanted ? quiet : 0
+        gone = false
+        openedAgain = false
+        quitBy = ""
+        quitAt = 0
+        NSApp.setActivationPolicy(.regular)
+        window.setFrame((canvasScreen() ?? NSScreen.main!).visibleFrame, display: true)
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(c)
+        NSApp.activate(ignoringOtherApps: true)
+        onFront?(NSRunningApplication.current)
+        let has = c.comeBack()
+        log("open: back before the end, \(c.stages.count) of \(c.liveWanted) hidden displays still here")
+        // as at a launch: the displays first, then full screen
+        DispatchQueue.main.asyncAfter(deadline: .now() + waited) {
+            guard !self.gone, !self.leaving else { return }
+            if !has, c.stages.isEmpty { c.makeStage() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                self.fill()
+                c.changedAt = CACurrentMediaTime()
+                c.setLive()
+            }
+        }
+    }
+    /// The canvas goes full screen, if it starts so. Not before the permissions (granted): System Settings
+    /// opens beside the card then.
+    func fill() {
+        guard granted, !gone, !leaving, !args.contains("--windowed"), NSScreen.screensHaveSeparateSpaces,
+            Settings.shared.bool("fullScreen"), !window.styleMask.contains(.fullScreen)
+        else { return }
+        if let s = canvasScreen(), window.screen != s {
+            log(
+                "launch: canvas window was on \(window.screen?.localizedName ?? "no screen"), back to \(s.localizedName)"
+            )
+            window.setFrame(s.visibleFrame, display: true)
+        }
+        window.toggleFullScreen(nil)
+    }
+    func leaveTimeout() {
+        RunLoop.main.add(
+            Timer(timeInterval: 1.5, repeats: false) { _ in
+                if self.leaving {
+                    if self.canvas?.outs.isEmpty == false || CACurrentMediaTime() - self.window.toggledAt < 1.4 {
+                        return self.leaveTimeout()
+                        // the canvas still waits for a page's full screen (CanvasWindow):
+                        // the app must not end in the middle of it
+                    }
+                    self.leaving = false
+                    log("quit: full screen exit timed out at 1.5 s")
+                    self.left()
+                }
+            }, forMode: .common)  // a timer: the main queue may be the one waiting
+    }
+    func windowDidExitFullScreen(_ n: Notification) {
+        if leaving {
+            leaving = false
+            log("quit: out of full screen in \(Int((CACurrentMediaTime() - leftAt) * 1000)) ms")
+            left()
+        }
+    }
+    /// Stage Manager goes off and comes back when the app ends: at launch, and from the toast when you turned
+    /// it on while the app runs (watchStageManager).
+    func takeStageManager() {
+        UserDefaults.standard.set(true, forKey: "stageManagerWasOn")
+        stageManager(on: false)
+        if stageGuard == nil { stageGuard = guardStageManager() }
+    }
+    func applicationWillTerminate(_ n: Notification) {
+        defer { logQueue.sync {} }  // the quit rows reach run.log before the process ends
+        canvas?.windClock?.invalidate()
+        if !over {
+            canvas?.letGo()
+            window.orderOut(nil)
+            CATransaction.flush()
+            canvas?.takeHome()
+            canvas?.endStage()
+        }  // the Mac shuts down, and waits. Quit.swift. Off your screen first: the windows go back behind it
+        if again || openedAgain { startAgain() }  // AppStates.swift
+        defer { log("quit: gone \(Int((CACurrentMediaTime() - quitAt) * 1000)) ms after the ask") }
+        guard UserDefaults.standard.bool(forKey: "stageManagerWasOn") else { return }
+        stageManager(on: true)
+        UserDefaults.standard.removeObject(forKey: "stageManagerWasOn")
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "stageManagerBack")
+        log("Stage Manager: back on, read back as \(stageManagerIsOn() ? "on" : "OFF")")
+    }
+    @objc func openSettings() { SettingsWindow.show() }
+    /// The canvas comes to the front. Calling activate() three times did nothing for 28 s when another app was
+    /// active, so: ask; 0.15 s later, if still not active, make it frontmost by Accessibility; 0.3 s after
+    /// that, open it by Launch Services, as a Dock click does. Each step that runs writes a log row.
+    @objc func back() {
+        guard !gone, !leaving else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        // The two stronger steps run only if you did nothing since the ask: a click or a key in between
+        // means you chose another app, and that choice stands.
+        let asked = CACurrentMediaTime()
+        let quiet = { handsOff(since: asked) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            guard !NSApp.isActive, quiet() else { return }
+            let r = AXUIElementSetAttributeValue(
+                AXUIElementCreateApplication(getpid()), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            log(
+                "back: activate() was refused, front app \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none"); asked by Accessibility: \(r == .success ? "ok" : "error \(r.rawValue)")"
+            )
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                guard !NSApp.isActive else {
+                    self.window.makeKeyAndOrderFront(nil)
+                    return log("back: active again by Accessibility")
+                }
+                guard quiet() else { return log("back: you clicked or typed since, left alone") }
+                log("back: still not active, opening this app by Launch Services")
+                let cfg = NSWorkspace.OpenConfiguration()
+                cfg.activates = true
+                NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: cfg) { _, err in
+                    DispatchQueue.main.async {
+                        self.window.makeKeyAndOrderFront(nil)
+                        log(
+                            "back: Launch Services \(err == nil ? "opened this app" : "failed: \(err!.localizedDescription)"), active \(NSApp.isActive)"
+                        )
+                    }
+                }
+            }
+        }
+    }
+    var canvas: CanvasView? { window?.contentView as? CanvasView }
+    @objc func allWindows() { if let v = canvas { v.byKey ? v.goPointed() : v.overview() } }
+    @objc func goTo() { canvas?.openSwitcher() }
+    @objc func historyBack() { canvas?.goHistory(-1) }
+    @objc func historyForward() { canvas?.goHistory(1) }
+    @objc func showShortcuts() { canvas?.openShortcuts() }
+    /// Settings > General > Check Permissions: the first-run card again, over the canvas.
+    func checkPermissions() {
+        back()
+        canvas?.openFirstRun(asked: true)
+    }
+    @objc func newIncognito() {
+        if let c = canvas {
+            c.openWindow(
+                profile: c.focus?.profile, incognito: true,
+                at: c.cam.toWorld(CGPoint(x: c.bounds.midX, y: c.bounds.midY)))
+        }
+    }
+    @objc func closeOwnWindow() {
+        if let k = NSApp.keyWindow, k !== window {
+            log("close: \(k.title) by Command-W")
+            k.performClose(nil)
+        }
+    }  // ST16: Settings only, never the canvas
+    @objc func closeChromeWindow() { canvas?.closeAll(subjects) }
+    @objc func moveOut() { canvas?.moveOut(subjects) }
+    @objc func bringBack(_ i: Any?) {
+        canvas?.bringBackItem(i)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+    /// From your desktop, with the canvas out of sight: the windows you moved out, by name, in the Dock icon's menu.
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        guard let c = canvas, !c.movedOut.isEmpty else { return nil }
+        let m = NSMenu()
+        for ph in c.outMarks where c.movedOut[ph.expect] != nil {
+            let i = m.addItem(
+                withTitle: Copy.Strip.bringBackNamed(ph.note ?? ""), action: #selector(bringBack(_:)), keyEquivalent: ""
+            )
+            i.target = self
+            i.tag = Int(ph.expect)
+        }
+        return m
+    }
+    /// Every hot key: its key code, its modifiers, its id (CanvasView.hotKey). both: the modifiers of Settings
+    /// > Shortcuts. tests/offscreen/ShortcutTests.swift holds it against Copy.keys.
+    static func hotKeyTable(_ both: Int) -> [(Int, Int, Int)] {
+        [(kVK_Tab, optionKey, 1)]
+            + [
+                kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8,
+                kVK_ANSI_9,
+            ].enumerated().map { ($1, both, 11 + $0) }
+            + [kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow].enumerated().map { ($1, both, 21 + $0) }
+            // the 5 layouts, in Layout order
+            + [kVK_ANSI_G, kVK_ANSI_P, kVK_ANSI_F, kVK_ANSI_T, kVK_ANSI_R].enumerated().map { ($1, both, 30 + $0) }
+            // fan out the pile, and gather it; lock the layout, and unlock it
+            + [(kVK_ANSI_S, both, 40), (kVK_ANSI_L, both, 58)]
+            + [
+                (kVK_ANSI_LeftBracket, both, 50), (kVK_ANSI_RightBracket, both, 51), (kVK_ANSI_K, both, 52),
+                (kVK_ANSI_Slash, both, 53), (kVK_ANSI_Grave, both, 54), (kVK_ANSI_V, both, 56), (kVK_Return, both, 57),
+            ]  // back, forward, the switcher, the shortcut sheet, the last window, the playing video, focus
+            + Self.menuKeys.enumerated().map { ($1.code, both, 60 + $0) }
+    }
+    /// Hot keys that do what their menu item does (Copy.keys has the letter each shows): from id 60 on, in this order.
+    static let menuKeys: [(code: Int, id: String, act: Selector)] = [
+        (kVK_ANSI_O, "moveOut", #selector(moveOut)), (kVK_ANSI_B, "bringBack", #selector(bringBack(_:))),
+        (kVK_ANSI_N, "rename", #selector(renameFocus)), (kVK_ANSI_W, "closeWindow", #selector(closeChromeWindow)),
+        (kVK_ANSI_E, "share", #selector(shareLink)), (kVK_ANSI_M, "stackPicks", #selector(stackPicks)),
+        (kVK_ANSI_U, "unstack", #selector(unstackItem)), (kVK_ANSI_Y, "playVideo", #selector(playVideo)),
+        (kVK_ANSI_C, "miniVideo", #selector(toggleMini)),
+    ]
+    /// What a command of the menu bar acts on: the selected windows, else the one you point at (a key), else
+    /// the one with the keyboard.
+    var subjects: [Tile] { canvas.map { v in v.chosen.isEmpty ? v.aimed.map { [$0] } ?? [] : v.picks } ?? [] }
+    @objc func reopen() { canvas?.reopenClosed() }
+    @objc func copyLink() { canvas?.copyLinks(subjects) }
+    @objc func shareLink() {
+        if let v = canvas {
+            let s = subjects
+            v.leaveTile()
+            v.share(s)
+        }
+    }  // the pointer comes out: the menu opens on the canvas
+    @objc func deselectAll() { canvas?.choose([]) }
+    @objc func stackPicks() { canvas?.stackPicks() }
+    @objc func goVideo() { canvas?.goVideo() }
+    @objc func playVideo() { canvas?.playPauseVideo() }
+    @objc func arrangeItem(_ i: NSMenuItem) { canvas?.arrange(Layout.allCases[i.tag]) }
+    @objc func lockItem() { canvas?.toggleLock() }
+    @objc func fanItem() {
+        if let v = canvas {
+            v.leaveTile()
+            if v.fan != nil { v.gather() } else if let t = v.keyPile() { v.fanOut(t) }
+        }
+    }
+    @objc func unstackItem() {
+        if let v = canvas, let t = v.keyPile() {
+            v.leaveTile()
+            v.unstack(t)
+        }
+    }
+    @objc func undo(_ s: Any?) { window.undoManager?.undo() }
+    @objc func redo(_ s: Any?) { window.undoManager?.redo() }
+    // Off, or the theme's own grid
+    @objc func toggleGrid() { Settings.shared.set("gridStyle", Settings.shared.gridStyle == .off ? "" : "Off") }
+    @objc func toggleSnap() { Settings.shared.set("snapGrid", !Settings.shared.bool("snapGrid")) }
+    @objc func toggleMini() {
+        Settings.shared.set("miniVideo", !Settings.shared.bool("miniVideo"))
+        canvas?.settled = false
+    }
+    @objc func toggleMeter() { canvas?.toggleMeter() }
+    @objc func toggleGuides() { Settings.shared.set("guides", !Settings.shared.bool("guides")) }
+    func validateMenuItem(_ i: NSMenuItem) -> Bool {
+        let s = Settings.shared
+        let u = window?.undoManager
+        switch i.action {
+        case #selector(undo(_:)):
+            i.title = u?.undoMenuItemTitle ?? Copy.key("undo").title
+            return u?.canUndo == true  // "Undo Move", "Undo Arrange"
+        case #selector(redo(_:)):
+            i.title = u?.redoMenuItemTitle ?? Copy.key("redo").title
+            return u?.canRedo == true
+        case #selector(focusThis): i.title = canvas?.full != nil ? Copy.Tip.exitFocusTitle : Copy.key("focus").title
+        case #selector(closeChromeWindow):
+            i.title = Copy.Strip.close(max(subjects.count, 1))
+            return !subjects.isEmpty
+        case #selector(moveOut):
+            i.title = Copy.Strip.moveOut(max(subjects.count, 1))
+            return !subjects.isEmpty
+        case #selector(bringBack(_:)) where i.tag != 0: return true
+        case #selector(bringBack(_:)):
+            let n = canvas?.movedOut.count ?? 0
+            i.title = Copy.Strip.bringBack(max(n, 1))
+            return n > 0
+        case #selector(copyLink):
+            i.title = Copy.Strip.copyLink(max(subjects.count, 1))
+            return !subjects.isEmpty
+        case #selector(shareLink): return !subjects.isEmpty
+        case #selector(deselectAll): return canvas?.chosen.isEmpty == false
+        case #selector(stackPicks): return canvas.map { $0.chosen.count > 1 && $0.pickedStack == nil } ?? false
+        case #selector(goVideo): return canvas?.videoTile != nil
+        case #selector(playVideo): return canvas.map { $0.mini != nil || $0.videoTrack != nil } ?? false
+        case #selector(renameFocus): return !subjects.isEmpty
+        case #selector(historyBack): return canvas?.canGo(-1) == true
+        case #selector(historyForward): return canvas?.canGo(1) == true
+        case #selector(toggleGrid): i.state = s.gridStyle != .off ? .on : .off
+        case #selector(toggleSnap): i.state = s.bool("snapGrid") ? .on : .off
+        case #selector(toggleMeter): i.state = canvas?.fpsBox != nil ? .on : .off
+        case #selector(toggleMini): i.state = s.bool("miniVideo") ? .on : .off
+        case #selector(toggleGuides): i.state = s.bool("guides") ? .on : .off
+        case #selector(fanItem): return canvas.map { $0.fan != nil || $0.keyPile() != nil } ?? false
+        case #selector(unstackItem): return canvas?.keyPile() != nil
+        default: break
+        }
+        return true
+    }
+    @objc func newWindow() { if let c = canvas { c.askNewWindow(at: CGPoint(x: c.bounds.midX, y: c.bounds.midY)) } }
+    @objc func zoomIn() { canvas?.zoom(by: 1.4) }
+    @objc func zoomOut() { canvas?.zoom(by: 1 / 1.4) }
+    @objc func fitFocus() { canvas?.fitFocus() }
+    @objc func focusThis() { canvas?.hotKey(57) }
+    @objc func renameFocus() {
+        if let v = canvas, let t = subjects.first {
+            v.leaveTile()
+            v.rename(t)
+        }
+    }
+    @objc func jumpItem(_ i: NSMenuItem) {
+        if let v = canvas, let t = v.tiles[CGWindowID(i.tag)] {
+            v.leaveTile()
+            v.jump(to: t)
+        }
+    }
+    func menuNeedsUpdate(_ m: NSMenu) {
+        let mods: NSEvent.ModifierFlags =
+            Settings.shared.withCommand ? [.control, .option, .command] : [.control, .option]
+        switch m.title {
+        case Copy.Menu.colour:
+            m.removeAllItems()
+            canvas.map { v in v.colourItems(for: subjects.first).forEach(m.addItem) }
+        case Copy.Strip.stackWith:
+            m.removeAllItems()
+            // no window with the keyboard: "No Window"
+            canvas.map { v in v.focus.map(v.stackItems) ?? v.colourItems(for: nil) }?.forEach(m.addItem)
+        default:  // Window
+            let none = NSMenu(title: Copy.Strip.sizes)
+            canvas?.colourItems(for: nil).forEach(none.addItem)  // no window with the keyboard: "No Window"
+            m.items.first { $0.title == Copy.Strip.sizes }?.submenu =
+                canvas.flatMap { v in v.focus.map(v.sizeMenu) } ?? none
+            for i in m.items where i.action == #selector(jumpItem(_:)) { m.removeItem(i) }
+            for t in canvas?.ordered ?? [] {
+                let i = m.addItem(
+                    withTitle: String((t.label.string as? String ?? "").drop { !$0.isLetter }.prefix(70)),
+                    action: #selector(jumpItem(_:)), keyEquivalent: t.number <= 9 ? "\(t.number)" : "")
+                i.keyEquivalentModifierMask = mods
+                i.tag = Int(t.id)
+                i.target = self
+            }
+        }
+    }
+    /// Not the window list at once: a click on a title brings this app to the front, so the window server
+    /// listed every window and Chrome answered for each of its own in the first frames of that zoom or drag (9
+    /// late frames in one drag).
+    func applicationDidBecomeActive(_ n: Notification) {
+        canvas?.retryAccess()
+        canvas?.resumeTile()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self.canvas?.lookWindows() }
+    }
+    /// The system can close the canvas window (a lock or a display change), and the app used to quit after its
+    /// last window. Only your own close quits now; any other close leaves the app running and a Dock click
+    /// shows the canvas again. A quit, not a close: with Settings still open the canvas was not the last
+    /// window, so the app stayed on with no window, its captures and the hidden display too.
+    func windowShouldClose(_ w: NSWindow) -> Bool {
+        if quitBy.isEmpty { quitBy = "the canvas window closing" }
+        NSApp.terminate(nil)
+        return false
+    }  // only the close button and Command-W ask this; a close by code does not
+    func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool {
+        log("canvas window closed, not by you: the app stays, the Dock icon shows it again")
+        return false
+    }
+    func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if leaving || gone, !macWaits, !again {
+            if leaving || canvas?.windClock == nil { openedAgain = true } else { revive() }
+            return false
+        }
+        if !window.isVisible {
+            log("canvas window shown again from the Dock")
+            window.makeKeyAndOrderFront(nil)
+        }
+        return true
+    }
+}

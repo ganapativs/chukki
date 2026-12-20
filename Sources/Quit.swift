@@ -1,0 +1,233 @@
+// Quit: what the app took goes back. Your Chrome windows go back to the place and size they had before their first
+// move to the hidden display, minimized ones to the Dock; every capture stream stops. Two steps. letGo, at the ask
+// to quit: the streams and the sizes, beside the 0.7 s way out of full screen. takeHome, once the canvas is off
+// your screen: the places. Then the app is gone for you, and its hidden displays end one at a time behind that
+// (windDown). Opened again before the last one ended, the same copy comes back with what it still has (comeBack). A
+// place set while full screen still slides away lands a screen's width to the left (1769 points measured).
+import AppKit
+
+/// Window number -> x, y, width, height (from the top left of your main screen), minimized, process. Also kept in
+/// the settings, so after a crash the next quit still knows them. The process: macOS gives the numbers again after
+/// a restart, and another window must not get them.
+private let homes = "homes"
+private var kept: [String: [Double]] { UserDefaults.standard.dictionary(forKey: homes) as? [String: [Double]] ?? [:] }
+private var count = 0
+private var askedAt = 0.0
+
+/// The window is home (MoveOut.swift): no later quit moves it.
+func dropHome(_ id: CGWindowID) {
+    let all = kept.filter { $0.key != String(id) }
+    UserDefaults.standard.set(all.isEmpty ? nil : all, forKey: homes)
+}
+
+/// A home that lies on none of your screens (one was unplugged) starts at the corner of the first one.
+func onScreen(_ f: CGRect, _ screens: [CGRect]) -> CGRect {
+    guard let s = screens.first, !screens.contains(where: { $0.intersects(f) }) else { return f }
+    return CGRect(origin: s.origin, size: f.size)
+}
+
+extension CanvasView {
+    /// Main thread, at each look of stageIt with the window's frame: only the first one off the stage counts. A
+    /// home kept by a run that crashed stays: the frame of now is macOS's, from the moment the hidden display
+    /// went.
+    func keepHome(_ t: Tile, _ f: CGRect, minimized: Bool) {
+        var all = kept
+        guard let pid = t.pid, !Tile.quitting, !stageBounds.contains(CGPoint(x: f.midX, y: f.midY)),
+            all[String(t.id)]?.last != Double(pid)
+        else { return }  // the middle: a window past the corner of your screen touches the stage
+        let live = Set(NSWorkspace.shared.runningApplications.map { Double($0.processIdentifier) })
+        all = all.filter { live.contains($0.value.last ?? 0) }  // windows of a Chrome that is gone
+        all[String(t.id)] = [f.minX, f.minY, f.width, f.height, minimized ? 1 : 0, Double(pid)]
+        UserDefaults.standard.set(all, forKey: homes)
+    }
+    func home(_ t: Tile) -> CGRect? {
+        kept[String(t.id)].flatMap {
+            $0.count == 6 && $0[5] == Double(t.pid ?? 0) ? CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) : nil
+        }
+    }
+    /// The windows with a home, and that home.
+    private var wayBack: [(id: String, ax: AXUIElement, to: CGRect, minimized: Bool)] {
+        let all = kept
+        let screens = NSScreen.screens.filter { $0.localizedName != stageName }.map { flipY($0.frame) }
+        return (tiles.values.compactMap { t in t.ax.map { (t.id, $0) } } + movedOut.map { ($0.key, $0.value) })
+            .compactMap { id, ax in  // moved out with a home still kept: on its way (putOut)
+                var pid: pid_t = 0
+                AXUIElementGetPid(ax, &pid)
+                guard let h = all[String(id)], h.count == 6, h[5] == Double(pid) else { return nil }
+                return (
+                    String(id), ax, onScreen(CGRect(x: h[0], y: h[1], width: h[2], height: h[3]), screens), h[4] == 1
+                )
+            }
+    }
+    /// Main thread, once: at the ask to quit.
+    func letGo() {
+        guard !Tile.quitting else { return }
+        askedAt = CACurrentMediaTime()
+        leaveTile()  // the pointer is not left on a display that goes away
+        saveView()
+        savePlaces()
+        playBar?.eq.end()
+        NativeMeter.shared.stop()  // before quitting: its stop goes on Tile.setup, in front of the block below
+        Tile.lock.lock()
+        Tile.quitting = true
+        Tile.lock.unlock()
+        let ts = Array(tiles.values) + (pip.map { [$0] } ?? [])
+        let back = wayBack
+        // On the queue that makes the streams, after a start that is still under way (28 to 64 ms). 8
+        // streams started at the moment of a quit once stayed on in replayd with no app to take their
+        // pictures, until replayd was restarted. Starts that still wait in the queue see quitting.
+        Tile.setup.async {
+            Tile.lock.lock()
+            let all = ts.flatMap { [$0.stream, $0.retiring] }.compactMap { $0 }
+            ts.forEach {
+                $0.stream = nil
+                $0.retiring = nil
+            }
+            Tile.lock.unlock()
+            count = all.count
+            all.forEach(Tile.end)
+        }
+        DispatchQueue.global(qos: .userInitiated).async { closeKeys() }  // Song.swift
+        axQueue.async { for w in back { axSet(w.ax, size: w.to.size) } }  // each order waits for Chrome, about 65 ms
+    }
+    /// Main thread, with the canvas off your screen. then: on the main thread when all is done; nil: waits here
+    /// for it (the Mac shuts down).
+    func takeHome(then: (() -> Void)? = nil) {
+        let back = wayBack
+        let here = Set((Array(tiles.keys) + movedOut.keys).map(String.init))
+        axQueue.async {  // after every move to the stage that was still in it
+            var left = kept.filter { here.contains($0.key) }  // not those of windows you closed
+            for w in back {
+                axSet(w.ax, at: w.to.origin)
+                if !(axFrame(w.ax).map { near($0, w.to) } ?? false) {
+                    axSet(w.ax, size: w.to.size)
+                    axSet(w.ax, at: w.to.origin)
+                }  // Chrome moved or cut it: once more
+                if w.minimized { AXUIElementSetAttributeValue(w.ax, kAXMinimizedAttribute as CFString, kCFBooleanTrue) }
+                // one that Chrome did not take keeps its home for the next quit
+                if let f = axFrame(w.ax), abs(f.minX - w.to.minX) < 3, abs(f.minY - w.to.minY) < 3 { left[w.id] = nil }
+            }
+            UserDefaults.standard.set(left.isEmpty ? nil : left, forKey: homes)
+            log(
+                "quit: \(back.count) Chrome windows back where they were\(left.isEmpty ? "" : ", \(left.count) kept for the next quit")"
+            )
+        }
+        guard let then else { return waitForLetGo(back.count) }
+        DispatchQueue.global(qos: .userInitiated).async {
+            waitForLetGo(back.count)
+            DispatchQueue.main.async(execute: then)
+        }
+    }
+    /// The app's own windows on the hidden displays. One that was still open when its display ended came to
+    /// your screen as a grey window.
+    func clearStage() {
+        (floors + lids.values + lidPool).forEach { $0.close() }
+        floors = []
+        lids = [:]
+        lidPool = []
+        tiles.values.forEach { $0.setLidded(false) }
+        CATransaction.flush()
+    }
+    /// The next hidden display ends, your main one last. The pool: it ends here, not with the process.
+    private func endOne() {
+        autoreleasepool {
+            if !dying.isEmpty {
+                _ = dying.removeFirst()
+            } else {
+                _ = stages.remove(at: stages.lastIndex { $0.displayID != CGMainDisplayID() } ?? 0)
+            }
+        }
+        changedAt = CACurrentMediaTime()
+        log("quit: one hidden display removed, \(stages.count + dying.count) to go")
+    }
+    /// The very last step, the canvas off your screen and Chrome's windows home: the hidden displays end one at
+    /// a time, each after 2.6 s with no display or full-screen change, as dropStage does while the app runs.
+    /// Ending all of them 0.3 s after the way out of full screen once stopped the window server and made macOS
+    /// close the login session. ponytail: the overlap as the cause is inferred, the fault is inside macOS. It
+    /// costs 2.6 s for each live window and 2.6 s more before the process ends, with nothing of the app on the
+    /// screen. No layout of the stage may answer these changes (screenChanged, layoutStage and the others look
+    /// at quitting). Here the main thread sleeps through it: the Mac shuts down and waits for this app.
+    func endStage() {
+        guard !stages.isEmpty || !dying.isEmpty else { return }
+        clearStage()
+        while !stages.isEmpty || !dying.isEmpty {
+            Thread.sleep(forTimeInterval: 2.6)
+            endOne()
+        }
+        Thread.sleep(forTimeInterval: 2.6)
+    }
+    /// The same while the app still runs, unseen, so that it can come back at any moment. over: the last one
+    /// ended 2.6 s ago, or the app came back.
+    func windDown(_ over: @escaping () -> Void) {
+        changedAt = max(changedAt, CACurrentMediaTime())
+        windClock = Timer(timeInterval: 0.2, repeats: true) { [weak self] c in
+            guard let self else { return c.invalidate() }
+            if lidClosed() {
+                self.changedAt = CACurrentMediaTime()
+                return
+            }  // none ends behind a closed lid, nor in the first moments after it opened (dropStage)
+            guard CACurrentMediaTime() - self.changedAt > 2.6 else { return }
+            guard !self.stages.isEmpty || !self.dying.isEmpty else {
+                c.invalidate()
+                self.windClock = nil
+                return over()
+            }
+            self.endOne()
+        }
+        RunLoop.main.add(windClock!, forMode: .common)
+    }
+    /// Opened again before the end: the windows go back to the hidden displays that are still there, with new
+    /// streams. What is missing is made later, with nothing else going on (setLive). false: no display is left,
+    /// makeStage follows.
+    func comeBack() -> Bool {
+        windClock?.invalidate()
+        windClock = nil
+        Tile.lock.lock()
+        Tile.quitting = false
+        Tile.lock.unlock()
+        refreshing = false
+        lookDue = true
+        places = []
+        settled = false
+        for t in tiles.values {
+            t.staged = false
+            t.region = nil
+        }
+        layoutStage()
+        tiles.values.forEach { stageIt($0) }
+        lookMedia()
+        wake()
+        guard !stages.isEmpty else { return false }  // each window waits for its place (stageIt)
+        restreamStage()
+        return true
+    }
+}
+func axSet(_ e: AXUIElement, at p: CGPoint) {
+    var p = p
+    AXUIElementSetAttributeValue(e, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &p)!)
+}
+private func axSet(_ e: AXUIElement, size s: CGSize) {
+    var s = s
+    AXUIElementSetAttributeValue(e, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &s)!)
+}
+/// Waits until everything letGo and takeHome asked for is done. Windows: 6 orders of 65 ms each at most; a Chrome
+/// that hangs does not hold the quit for ever.
+private func waitForLetGo(_ windows: Int) {
+    func drain(_ q: DispatchQueue, _ s: Double) -> Bool {
+        let g = DispatchGroup()
+        q.async(group: g) {}
+        return g.wait(timeout: .now() + s) == .success
+    }
+    if !drain(Tile.setup, 1) { log("quit: a stream start did not end in 1 s") }
+    log(
+        "quit: \(count) streams \(Tile.ending.wait(timeout: .now() + 2) == .success ? "stopped" : "asked to stop, no answer in 2 s")"
+    )  // A timeout is not "stopped".
+    let s = max(5, 0.4 * Double(windows))
+    if !drain(axQueue, s) { log("quit: Chrome did not take its windows back in \(Int(s)) s") }
+    // Then endStage. Before, every hidden display went with this process, at the same moment. Out of full
+    // screen that is 0.7 s or more after the ask, with the streams long gone and Chrome's windows at rest:
+    // about 130 quits in one night, no harm. From a normal window it was 0.5 s, and once the window server
+    // stopped 0.35 s after our end and macOS closed the whole login session. The same 0.7 s here; the canvas is
+    // off your screen already. ponytail: a distance that worked, the fault inside macOS is not known.
+    Thread.sleep(forTimeInterval: max(0, 0.7 - (CACurrentMediaTime() - askedAt)))
+}

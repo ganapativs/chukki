@@ -1,0 +1,18 @@
+name: CI
+on:
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Formatting
+        run: xcrun swift-format lint --strict -r -p Sources tests
+      - name: Build and self-check
+        run: sh scripts/build.sh
+      - name: Off-screen tests
+        run: zsh tests/offscreen.sh

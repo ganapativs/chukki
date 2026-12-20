@@ -1,0 +1,726 @@
+// Sizes: how big a window is, two ways. Presets (Desktop, Tablet, Mobile): the real Chrome window gets that size
+// and the page lays itself out again. This is not a device emulation: no phone user agent, no touch. Chrome keeps
+// its own smallest size. Dragging a corner: your scale of the tile (Tile.zoom), kept with the places, not a Chrome
+// resize. Fill Screen fills the available space; where that is not possible it places the windows properly without
+// resizing them.
+import AppKit
+
+/// The size presets of the strip's Window Size menu, in points. Each is cut to the stage's place (CanvasView.tileSize).
+let sizePresets: [(name: String, size: CGSize)] = [
+    (Copy.Strip.desktop, CGSize(width: 1680, height: 1050)), (Copy.Strip.laptop, CGSize(width: 1280, height: 800)),
+    (Copy.Strip.tablet, CGSize(width: 820, height: 1180)), (Copy.Strip.mobile, CGSize(width: 390, height: 844)),
+]
+
+/// Fill Screen's plan: rects (y down from the room's top-left, the strip of `header` above each) for windows of
+/// real `sizes` in `room`, `gap` apart. Tries every split into even rows and, with `big`, that window left at full
+/// height with the rest in a column; the plan covering most of the room wins; no window grows past its real size.
+/// nil: a window would get under `least` of its size.
+func fillPlan(_ sizes: [CGSize], in room: CGSize, gap: CGFloat, header: CGFloat, big: Int? = nil, least: CGFloat = 0.2)
+    -> [CGRect]?
+{
+    let n = sizes.count
+    let W = room.width
+    let H = room.height
+    guard n > 0, W > 0, H > 0 else { return nil }
+    var best: (rects: [CGRect], cover: CGFloat)?
+    func offer(_ r: [CGRect]) {
+        guard r.count == n, zip(r, sizes).allSatisfy({ $0.width >= max($1.width * least - 0.5, 1) && $0.height >= 1 })
+        else { return }
+        let c = r.reduce(0) { $0 + $1.width * $1.height } / (W * H)
+        if c > (best?.cover ?? 0) + 0.001 { best = (r, c) }
+    }
+    for rows in 1...n {  // rows as even as can be: the first ones get one more
+        let base = n / rows
+        let extra = n % rows
+        var groups: [[Int]] = []
+        var i = 0
+        for k in 0..<rows {
+            let c = base + (k < extra ? 1 : 0)
+            groups.append(Array(i..<i + c))
+            i += c
+        }
+        // Each row's height fills the width; then all rows are cut to fit the height; no window past its real size.
+        var hs = groups.map { g in
+            (W - gap * CGFloat(g.count - 1)) / g.reduce(0) { $0 + sizes[$1].width / sizes[$1].height }
+        }
+        let free = H - CGFloat(rows) * header - gap * CGFloat(rows - 1)
+        let sum = hs.reduce(0, +)
+        if sum > free { hs = hs.map { $0 * free / sum } }
+        hs = zip(hs, groups).map { h, g in min(h, g.map { sizes[$0].height }.min()!) }
+        let total = hs.reduce(0, +) + CGFloat(rows) * header + gap * CGFloat(rows - 1)
+        var y = (H - total) / 2
+        var out = [CGRect](repeating: .zero, count: n)
+        for (g, h) in zip(groups, hs) {
+            let ws = g.map { (h * sizes[$0].width / sizes[$0].height).rounded() }
+            let rw = ws.reduce(0, +) + gap * CGFloat(g.count - 1)
+            var x = (W - rw) / 2
+            y += header
+            for (j, w) in zip(g, ws) {
+                out[j] = CGRect(x: x.rounded(), y: y.rounded(), width: w, height: h.rounded())
+                x += w + gap
+            }
+            y += h + gap
+        }
+        offer(out)
+    }
+    if let b = big, n >= 2, n <= 4 {  // one window big on the left, the rest in a column at its right
+        let rest = (0..<n).filter { $0 != b }
+        let m = CGFloat(rest.count)
+        var hb = H - header
+        var hr = (H - m * header - gap * (m - 1)) / m
+        let wb = { hb * sizes[b].width / sizes[b].height }
+        let wc = { rest.map { hr * sizes[$0].width / sizes[$0].height }.max()! }
+        if wb() + gap + wc() > W {
+            let f = (W - gap) / (wb() + wc())
+            hb *= f
+            hr *= f
+        }
+        hb = min(hb, sizes[b].height)
+        hr = min(hr, rest.map { sizes[$0].height }.min()!)
+        let x0 = ((W - wb() - gap - wc()) / 2).rounded()
+        var out = [CGRect](repeating: .zero, count: n)
+        out[b] = CGRect(
+            x: x0, y: ((H - hb - header) / 2 + header).rounded(), width: wb().rounded(), height: hb.rounded())
+        let colH = m * (hr + header) + gap * (m - 1)
+        var y = (H - colH) / 2
+        for j in rest {
+            y += header
+            out[j] = CGRect(
+                x: (x0 + wb() + gap).rounded(), y: y.rounded(),
+                width: (hr * sizes[j].width / sizes[j].height).rounded(), height: hr.rounded())
+            y += hr + gap
+        }
+        offer(out)
+    }
+    return best?.rects
+}
+
+/// A picture of `w` x `h` pixels is of the stream's size `px`: 2 pixels of give (Tile.grown uses it too).
+func pictureFits(_ w: Int, _ h: Int, _ px: (w: Int, h: Int)) -> Bool { abs(w - px.w) <= 2 && abs(h - px.h) <= 2 }
+
+extension CanvasView {
+    /// The tile's model frame from its size and zoom, around `centre` (its own centre if nil). Inside the
+    /// caller's transaction or none: no implicit motion. moving: the tile springs or follows the hand. The
+    /// title then only shrinks and the ring's width waits (layoutLabel); the pass at rest (updateLOD) gives the
+    /// exact widths.
+    func setSize(_ t: Tile, size: CGSize? = nil, zoom: CGFloat? = nil, centre: CGPoint? = nil, moving: Bool = false) {
+        if let size { t.size = size }
+        if let zoom { t.zoom = min(max(zoom, scales.lowerBound), scales.upperBound) }
+        let c = centre ?? t.layer.position
+        let n = t.shown2
+        frameTile(
+            t,
+            CGRect(
+                x: (c.x - n.width / 2).rounded(), y: (c.y - n.height / 2).rounded(), width: n.width, height: n.height),
+            moving: moving)
+    }
+    func frameTile(_ t: Tile, _ r: CGRect, moving: Bool = false) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        t.layer.bounds = CGRect(origin: .zero, size: r.size)
+        t.layer.position = CGPoint(x: r.midX, y: r.midY)
+        // 10 points at the window's own size: a tile you made small had 37 in focus, over Chrome's buttons
+        t.layer.cornerRadius = Chrome.radius * t.zoom
+        t.shadow.bounds = t.layer.bounds.insetBy(dx: -Chrome.margin, dy: -Chrome.margin)
+        t.shadow.position = t.layer.position
+        for l in t.layer.sublayers ?? [] { l.frame = t.layer.bounds }  // the veil, a placeholder's face
+        layoutLabel(t, moving: moving)
+        layoutRing(moving: moving)
+        CATransaction.commit()
+        settled = false
+    }
+
+    // MARK: Window Size: the real window.
+    func sizeMenu(_ t: Tile) -> NSMenu {
+        let m = NSMenu(title: Copy.Strip.sizes)
+        let cap = CanvasView.workSize
+        m.autoenablesItems = false
+        for (i, p) in sizePresets.enumerated() {
+            let s = CGSize(width: min(p.size.width, cap.width), height: min(p.size.height, cap.height))
+            let it = m.addItem(
+                withTitle: "\(p.name)  \(Int(s.width)) \u{00D7} \(Int(s.height))", action: #selector(sizeItem(_:)),
+                keyEquivalent: "")
+            it.target = self
+            it.tag = Int(t.id)
+            it.representedObject = i
+            it.image = Copy.icon("size.\(i)")
+            it.state = abs(t.size.width - s.width) < 3 && abs(t.size.height - s.height) < 3 ? .on : .off
+        }
+        let c = m.addItem(withTitle: Copy.Strip.custom, action: #selector(customSizeItem(_:)), keyEquivalent: "")
+        c.image = Copy.icon("size.custom")
+        c.target = self
+        c.tag = Int(t.id)
+        guard ownZoom(t) != 1 else { return m }  // Reset Scale only for a tile you scaled (taste 15)
+        m.addItem(.separator())
+        let z = m.addItem(withTitle: Copy.Strip.resetScale, action: #selector(resetScaleItem(_:)), keyEquivalent: "")
+        z.image = Copy.icon("size.reset")
+        z.target = self
+        z.tag = Int(t.id)
+        return m
+    }
+    @objc func sizeItem(_ i: NSMenuItem) {
+        if let t = tiles[CGWindowID(i.tag)], let k = i.representedObject as? Int { yourSize(t, sizePresets[k].size) }
+    }
+    @objc func resetScaleItem(_ i: NSMenuItem) {
+        if let t = tiles[CGWindowID(i.tag)], free(.sizes) {
+            if fanned(t.id) {
+                fitted[t.id] = (1, t.zoom)
+                return savePlaces()
+            }
+            let z = zooms()
+            let seen = focus === t && cam.near(tileView(t))
+            morph([t.id: (t.layer.position, 1)])
+            registerUndo("Scale", centres(), zooms: z)
+            savePlaces()
+            if seen { glide(to: tileView(t)) }
+        }
+    }  // seen: the view was above 100% for your scale
+    @objc func customSizeItem(_ i: NSMenuItem) {
+        guard let t = tiles[CGWindowID(i.tag)], free(.sizes) else { return }
+        let a = NSAlert()
+        let f = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        a.messageText = Copy.Strip.customTitle
+        a.informativeText = Copy.Strip.customHint
+        f.stringValue = "\(Int(t.size.width)) \u{00D7} \(Int(t.size.height))"
+        a.accessoryView = f
+        a.addButton(withTitle: Copy.Strip.resize)
+        a.addButton(withTitle: Copy.Strip.cancel)
+        a.window.initialFirstResponder = f
+        a.window.preventsApplicationTerminationWhenModal = false  // Command-Q works while it asks
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        let n = f.stringValue.split { !$0.isNumber }.compactMap { Double($0) }  // any separator: x, × or a space
+        guard n.count == 2, n[0] >= 200, n[1] >= 200 else {
+            return showToast(Copy.Strip.badSize, action: Copy.Toast.tryAgain) { [weak self] in self?.customSizeItem(i) }
+        }
+        yourSize(t, CGSize(width: n[0], height: n[1]))
+    }
+    /// A size you pick. In focus: focus ends, at that size.
+    func yourSize(_ t: Tile, _ s: CGSize) {
+        guard free(.sizes) else { return }  // Lock.swift
+        guard full?.id == t.id else { return resizeWindow(t, to: s) }
+        full?.was = CGSize(
+            width: min(s.width, CanvasView.workSize.width), height: min(s.height, CanvasView.workSize.height))
+        endFull()
+        jump(to: t)
+    }
+    /// The real window gets `want` (cut to its place on the stage), at its place's top-left. The tile takes the
+    /// size Chrome really gave it.
+    func resizeWindow(_ t: Tile, to want: CGSize) {
+        let cap = full?.id == t.id ? CanvasView.tileSize : CanvasView.workSize
+        let s = CGSize(width: min(want.width, cap.width).rounded(), height: min(want.height, cap.height).rounded())
+        guard page?.id != t.id else { return }  // the whole hidden display is its size until its page is out (pageEnd)
+        guard let ax = t.ax, !places.isEmpty else { return showToast(Copy.Toast.stillOpening) }
+        let at = places[t.slot % places.count].origin
+        let id = t.id
+        log("size: window \(id) asked \(Int(s.width))x\(Int(s.height))")
+        if let w = t.want {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                if t.want == w {
+                    t.slow = true
+                    self.wake()
+                }
+            }
+        }
+        axQueue.async {
+            var pos = at
+            var size = s
+            AXUIElementSetAttributeValue(ax, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
+            AXUIElementSetAttributeValue(ax, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &pos)!)
+            let got = axFrame(ax)?.size ?? s
+            DispatchQueue.main.async {
+                // a newer size was asked since: its own answer counts
+                guard self.tiles[id] === t, self.page?.id != id, t.want == nil || t.want == want else { return }
+                log("size: window \(id) is \(Int(got.width))x\(Int(got.height))")
+                t.want = nil
+                self.takeSize(t, got)
+                self.wake()
+                t.staged = false
+                self.stageIt(t)  // the stage look puts it at its place and gives every tile there its part of the stage
+            }
+        }
+    }
+    /// The real window has size `got` now (a preset, Chrome's smallest size, Chrome's zoom). Filmed at 50 fps
+    /// (Desktop to Tablet): the old picture squeezed, then the new one stretched for about 250 ms while the
+    /// tile sprang; real Chrome snaps. So the stream changes size at once (Tile.size), the tile keeps its old
+    /// frame and picture, and the new size's first picture comes in the same commit as the new frame, no spring
+    /// (show). A still page may send none: after 150 ms the tile takes its frame with the newest picture.
+    func takeSize(_ t: Tile, _ got: CGSize) {
+        let cap =
+            page?.id == t.id
+            ? stageRect(t)?.size ?? t.size : full?.id == t.id ? CanvasView.tileSize : CanvasView.workSize
+        // 64: a 0 size from Accessibility gave Int(inf) in a stream size, a trap (BREAK-IT 15)
+        let s = CGSize(width: min(max(got.width, 64), cap.width), height: min(max(got.height, 64), cap.height))
+        guard s != t.size else {
+            t.sizePin = nil
+            return
+        }
+        let at = CACurrentMediaTime()
+        t.sizing = (at, nil)
+        // a part of the stage: the new size's part, before the stream changes below
+        if let r = t.region { t.region = CGRect(origin: r.origin, size: s) }
+        // into focus: the sharper picture and the new size in one change of the stream, not two 10 to 60 ms
+        // apart (tick waits while the size is asked)
+        if t.lod.res > 0, t.wanted.fps > 0 { t.lod = t.wanted }
+        t.size = s  // the stream changes size now (Tile.size)
+        // The first picture of the new size came after 28 to 53 ms (8 of 8).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self, let w = t.sizing, w.at == at, self.tiles[t.id] === t else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.sized(t, late: true)
+            if let p = w.last { self.show(t, p) }
+            CATransaction.commit()
+        }
+    }
+    /// The tile takes its new size about its centre, no spring: in the commit that shows the first picture of
+    /// that size (show), or after 150 ms.
+    func sized(_ t: Tile, late: Bool = false) {
+        guard let w = t.sizing else { return }
+        t.sizing = nil
+        let seen = focus === t && fly == nil && steering == nil && cam.near(tileView(t))
+        let at = inside === t ? CGEvent(source: nil).flatMap { onCanvas(t, $0.location) } : nil
+        let a = t.layer.frame
+        let n = t.shown2
+        let c = t.sizePin.map { p in
+            p.dx == 0 && p.dy == 0
+                ? p.a
+                : CGPoint(
+                    x: p.dx != 0 ? p.a.x + p.dx * n.width / 2 : t.layer.position.x,
+                    y: p.dy != 0 ? p.a.y + p.dy * n.height / 2 : t.layer.position.y)
+        }  // 0,0: an undo, a is the old middle
+        t.sizePin = nil
+        // a side's drag: its other side stays where it was, whatever size Chrome gave
+        setSize(t, centre: c ?? t.layer.position)
+        grow(t, from: a)
+        if let at, let q = onStage(t, at) {
+            warp(q)
+            seenAt = at
+        }  // the window grew or shrank about its middle: the pointer you see stays where it is
+        if seen { glide(to: tileView(t)) }  // Chrome gave another size than asked
+        log(
+            "size: window \(t.id) shown at \(Int(t.size.width))x\(Int(t.size.height)) after \(Int((CACurrentMediaTime() - w.at) * 1000)) ms\(late ? ", no picture of that size came" : "")"
+        )
+        savePlaces()
+        layoutMap()
+    }
+
+    /// Into focus and out of it the window's size changes by 12 to 44 points: it grows there, on panel.open's
+    /// spring, where it snapped. A bigger change is another page layout: a stretched picture of it looked worse
+    /// than the snap (takeSize).
+    private func grow(_ t: Tile, from a: CGRect) {
+        let b = t.layer.frame
+        let kx = a.width / max(b.width, 1)
+        let ky = a.height / max(b.height, 1)
+        guard !calm, t.tilt == 0, kx != 1 || ky != 1, abs(kx - 1) < 0.1, abs(ky - 1) < 0.1 else { return }
+        for (key, from) in [("transform.scale.x", kx), ("transform.scale.y", ky)] {
+            let s = Tokens.spring(key, Tokens.panelOpen)
+            s.fromValue = from
+            s.toValue = 1
+            for l in [t.layer, t.shadow] + (focus === t ? [ring] : []) { l.add(s, forKey: key) }
+        }
+        let s = Tokens.spring("position", Tokens.panelOpen)
+        s.isAdditive = true
+        s.fromValue = NSValue(point: CGPoint(x: a.minX - b.minX, y: a.maxY - b.maxY))
+        s.toValue = NSValue(point: .zero)
+        t.strip.add(s, forKey: "grow")
+        settleFor(Tokens.panelOpen)
+    }
+
+    // MARK: corner drag: your scale of the tile.
+    /// The corner or edge of a window under the pointer (view point), while no window has the pointer, at any
+    /// zoom: the window, the point that stays (world) and the side that moves. In focus only the corners: the
+    /// edges are your screen's.
+    func corner(at p: CGPoint) -> (tile: Tile, anchor: CGPoint, dx: CGFloat, dy: CGFloat)? {
+        guard inside == nil, drag == nil else { return nil }
+        for t in reachable.reversed() where t.window != nil && !isUnder(t) && page?.id != t.id {
+            let v = cam.toView(t.layer.frame)
+            let f = t.layer.frame
+            // the front tile under the pointer: no tile behind it counts
+            guard v.insetBy(dx: -gripOut, dy: -gripOut).contains(p) else { continue }
+            guard let g = grip(p, of: v), !immersed || g.dx != 0 && g.dy != 0, fan == nil || g.dx == 0 || g.dy == 0
+            // in an open stack only the sides: its layout sets the scale, and would take a corner's
+            // back
+            else { return nil }
+            return (
+                t,
+                CGPoint(
+                    x: g.dx > 0 ? f.minX : g.dx < 0 ? f.maxX : f.midX, y: g.dy > 0 ? f.minY : g.dy < 0 ? f.maxY : f.midY
+                ), g.dx, g.dy
+            )
+        }
+        return nil
+    }
+    func cornerCursor(_ c: (tile: Tile, anchor: CGPoint, dx: CGFloat, dy: CGFloat)?) {
+        guard let c else {
+            if cornerShown {
+                cornerShown = false
+                NSCursor.arrow.set()
+            }
+            return
+        }
+        cornerShown = true
+        if #available(macOS 15, *) {
+            let side: NSCursor.FrameResizePosition =
+                c.dy == 0
+                ? (c.dx > 0 ? .right : .left)
+                : c.dx == 0
+                    ? .bottom : c.dy > 0 ? (c.dx > 0 ? .topRight : .topLeft) : (c.dx > 0 ? .bottomRight : .bottomLeft)
+            NSCursor.frameResize(position: side, directions: .all).set()
+        } else {
+            NSCursor.crosshair.set()
+        }
+    }
+    /// One drag event of a corner: the scale follows the hand from the opposite corner. Within 8 screen points
+    /// of a tile's edge in the view the moving edge is pulled in, d' = d * d / 8 (no step at 8, on the edge at
+    /// 0); on an edge its guide shows, a new edge gives a tap. Command held: no pull (Guides.swift).
+    func resizeBy(_ p: CGPoint) {
+        guard let r = resizing, tiles[r.tile.id] === r.tile else {
+            resizing = nil
+            shrunk = nil
+            return
+        }
+        if r.dx == 0 || r.dy == 0 { return sideBy(p, r) }
+        if full?.id == r.tile.id {
+            shrunk = full?.was
+            full = nil
+            fadeBars()
+        }  // out of focus by its corner: it gets its own size back when you let go
+        let t = r.tile
+        let a = r.anchor
+        let h = cam.toWorld(p)
+        let w = CGPoint(x: h.x + r.grab.x, y: h.y + r.grab.y)
+        let s = t.size
+        let near = 8 / cam.scale
+        var z = min(
+            max(max((w.x - a.x) * r.dx / s.width, (w.y - a.y) * r.dy / s.height), scales.lowerBound), scales.upperBound)
+        let seen = CGRect(
+            origin: cam.toWorld(.zero), size: CGSize(width: bounds.width / cam.scale, height: bounds.height / cam.scale)
+        )
+        let edges =
+            NSEvent.modifierFlags.contains(.command)
+            ? []
+            : tiles.values.filter { $0 !== t && !$0.closing && $0.window != nil }.map(\.layer.frame).filter {
+                $0.intersects(seen)
+            }
+        let ex = a.x + r.dx * s.width * z
+        let ey = a.y + r.dy * s.height * z
+        func pull(_ v: CGFloat, _ es: [CGFloat]) -> (v: CGFloat, e: CGFloat, on: Bool)? {
+            guard let e = es.min(by: { abs($0 - v) < abs($1 - v) }), abs(e - v) < near else { return nil }
+            let d = abs(e - v)
+            return (e + (v > e ? 1 : -1) * d * d / near, e, d < near / 4)
+        }
+        var edge: CGPoint?
+        if r.dx != 0, let q = pull(ex, edges.flatMap { [$0.minX, $0.maxX] }) {
+            z = abs(q.v - a.x) / s.width
+            if q.on { edge = CGPoint(x: q.e, y: .infinity) }
+        } else if r.dy != 0, let q = pull(ey, edges.flatMap { [$0.minY, $0.maxY] }) {
+            z = abs(q.v - a.y) / s.height
+            if q.on { edge = CGPoint(x: .infinity, y: q.e) }
+        }
+        z = min(max(z, scales.lowerBound), scales.upperBound)
+        if let edge, edge != resizeEdge { haptic(.snap) }
+        resizeEdge = edge
+        // as small or as large as it goes
+        if z != t.zoom, z == scales.lowerBound || z == scales.upperBound { haptic(.limit) }
+        let n = CGSize(width: (s.width * z).rounded(), height: (s.height * z).rounded())
+        let f = CGRect(
+            x: (a.x + (r.dx - 1) / 2 * n.width).rounded(), y: (a.y + (r.dy - 1) / 2 * n.height).rounded(),
+            width: n.width, height: n.height)
+        t.zoom = z
+        frameTile(t, f, moving: true)
+        var g: [Guide] = []  // the guide on the edge, from this tile to the tiles on it
+        if let e = edge?.x, e.isFinite {
+            let m = edges.filter { $0.minX == e || $0.maxX == e } + [f]
+            g = [Guide(a: CGPoint(x: e, y: m.map(\.minY).min()!), b: CGPoint(x: e, y: m.map(\.maxY).max()!), gap: nil)]
+        }
+        if let e = edge?.y, e.isFinite {
+            let m = edges.filter { $0.minY == e || $0.maxY == e } + [f]
+            g = [Guide(a: CGPoint(x: m.map(\.minX).min()!, y: e), b: CGPoint(x: m.map(\.maxX).max()!, y: e), gap: nil)]
+        }
+        showGuides(g)
+        lastMove = CACurrentMediaTime()
+    }
+    /// Edit > Undo Resize after a side's drag: Chrome's old size, the tile's old middle. It registers the way
+    /// forward as it runs, which is the redo.
+    func sideUndo(_ t: Tile, _ s: CGSize, _ c: CGPoint) {
+        let id = t.id
+        undoStep("Resize") {
+            $0.registerUndo(withTarget: self) { v in
+                guard let t = v.tiles[id], v.free(.sizes) else { return }
+                v.sideUndo(t, t.size, t.layer.position)
+                t.sizePin = (c, 0, 0)
+                log("undo: resize, window \(id) back to \(Int(s.width))x\(Int(s.height))")
+                v.yourSize(t, s)
+            }
+        }
+    }
+    func resizeEnd() {
+        guard let r = resizing else { return }
+        if r.dx == 0 || r.dy == 0 {  // a side: the real window takes the outline's size, its other side in place
+            resizing = nil
+            sizeOutline(nil, r.tile)
+            if let k = r.tile.sideAsk, k.size != r.tile.size {
+                sideUndo(r.tile, r.tile.size, r.tile.layer.position)
+                r.tile.sizePin = (r.anchor, r.dx, r.dy)
+                log("size: window \(r.tile.id) side drag to \(Int(k.size.width))x\(Int(k.size.height))")
+                yourSize(r.tile, k.size)
+            }
+            r.tile.sideAsk = nil
+            if let w = window { cornerCursor(corner(at: convert(w.mouseLocationOutsideOfEventStream, from: nil))) }
+            return
+        }
+        resizing = nil
+        resizeEdge = nil
+        showGuides([])
+        registerUndo("Scale", r.before, zooms: r.zooms)
+        log("scale: window \(r.tile.id) at \(Int(r.tile.zoom * 100))%")
+        if let was = shrunk {  // its title was above the screen: the view moves down until you see it
+            shrunk = nil
+            sizeLanded(r.tile, was)
+            var c = cam
+            let over = c.toView(r.tile.layer.frame).maxY + CanvasView.header + CanvasView.titleAir - bounds.maxY
+            if over > 0 {
+                c.offset.y = (c.offset.y - over).rounded()
+                glide(to: c)
+            }
+        }
+        settled = false
+        updateLOD()
+        savePlaces()
+        layoutMap()
+        // still on the corner: its arrow stays
+        if let w = window { cornerCursor(corner(at: convert(w.mouseLocationOutsideOfEventStream, from: nil))) }
+    }
+    /// One drag event of a side (left, right or bottom): the real window's width or height, at the scale you
+    /// gave the tile, so width and height can change unevenly. The picture stays as it is while you drag (a
+    /// stretched page looked worse than a snap, see takeSize); an outline and the size in points show where it
+    /// goes.
+    func sideBy(
+        _ p: CGPoint,
+        _ r: (
+            tile: Tile, anchor: CGPoint, dx: CGFloat, dy: CGFloat, before: [CGWindowID: CGPoint],
+            zooms: [CGWindowID: CGFloat], grab: CGPoint
+        )
+    ) {
+        let t = r.tile
+        let a = r.anchor
+        let h = cam.toWorld(p)
+        let w = CGPoint(x: h.x + r.grab.x, y: h.y + r.grab.y)
+        let f = t.layer.frame
+        let z = t.zoom
+        let cap = CanvasView.workSize
+        // window points; 320: below it Chrome keeps its own smallest size
+        let len = { (d: CGFloat, top: CGFloat) in min(max(d / z, 320), top).rounded() }
+        let s = CGSize(
+            width: r.dx != 0 ? len((w.x - a.x) * r.dx, cap.width) : t.size.width,
+            height: r.dy != 0 ? len((w.y - a.y) * r.dy, cap.height) : t.size.height)
+        let n = CGSize(width: (s.width * z).rounded(), height: (s.height * z).rounded())
+        let o = CGRect(
+            x: r.dx != 0 ? a.x + (r.dx - 1) / 2 * n.width : f.minX,
+            y: r.dy != 0 ? a.y + (r.dy - 1) / 2 * n.height : f.minY, width: n.width, height: n.height)
+        if t.sideAsk?.size != s, s.width == 320 || s.height == 320 || s.width == cap.width || s.height == cap.height {
+            haptic(.limit)
+        }  // as small or as large as it goes
+        t.sideAsk = (s, o)
+        sizeOutline(o, t, label: "\(Int(s.width)) \u{00D7} \(Int(s.height))")
+        lastMove = CACurrentMediaTime()
+    }
+    /// The outline of a side's drag, over the tile in the world layer: the accent at 1.5 screen points, the
+    /// size in a small capsule at its middle. nil: gone.
+    func sizeOutline(_ o: CGRect?, _ t: Tile, label: String = "") {
+        guard let world = t.layer.superlayer else { return }
+        let old = world.sublayers?.first { $0.name == "sizeOutline" }
+        guard let o else {
+            old?.removeFromSuperlayer()
+            return
+        }
+        let l =
+            old
+            ?? {
+                let l = CALayer()
+                let x = CATextLayer()
+                l.name = "sizeOutline"
+                l.zPosition = 1000
+                l.cornerCurve = .continuous
+                x.name = "size"
+                x.alignmentMode = .center
+                x.cornerCurve = .continuous
+                l.addSublayer(x)
+                world.addSublayer(l)
+                return l
+            }()
+        let k = 1 / max(cam.scale, 0.05)
+        let px = (window?.backingScaleFactor ?? 2) * cam.scale
+        let x = l.sublayers?.first as? CATextLayer
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        l.frame = o
+        l.cornerRadius = Chrome.radius * t.zoom
+        l.borderWidth = 1.5 * k
+        l.borderColor = NSColor.controlAccentColor.cgColor
+        l.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.06).cgColor
+        if let x {
+            x.string = label
+            x.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+            x.fontSize = 12 * k
+            x.foregroundColor = NSColor.white.cgColor
+            x.backgroundColor = NSColor.controlAccentColor.cgColor
+            x.contentsScale = px
+            x.cornerRadius = 10 * k
+            let s = CGSize(width: 96 * k, height: 20 * k)
+            x.frame = CGRect(x: (o.width - s.width) / 2, y: (o.height - s.height) / 2, width: s.width, height: s.height)
+        }
+        CATransaction.commit()
+    }
+    func zooms() -> [CGWindowID: CGFloat] {
+        Dictionary(uniqueKeysWithValues: tiles.values.filter { $0.window != nil }.map { ($0.id, ownZoom($0)) })
+    }
+
+    // MARK: Fill Screen
+    /// The windows fill the screen at 100% zoom, each scaled (never past its real size). Too many for that:
+    /// Grid, sizes as they are.
+    func fillScreen() {
+        gather(follow: false)
+        let few = chosen.count > 1
+        let o = (few ? picks : ordered).filter { !isUnder($0) }
+        guard !o.isEmpty, let box = few ? around(o) : allTiles else { return }
+        let gap = Tokens.fillGap
+        let clear = clearRoom(gap)
+        let bottom = clear.minY
+        let room = clear.size
+        let big = (o.first { $0 === focus } ?? o.max { $0.used < $1.used }).flatMap { f in o.firstIndex { $0 === f } }
+        guard let plan = fillPlan(o.map(\.size), in: room, gap: gap, header: CanvasView.header, big: big) else {
+            log("arrange: fill screen, \(o.count) windows cannot fill one screen, placed as a grid")
+            return arrange(.grid)
+        }
+        var mid = CGPoint(x: box.midX.rounded(), y: box.midY.rounded())
+        if few {
+            let d = clearBy(
+                CGRect(x: mid.x - room.width / 2, y: mid.y - room.height / 2, width: room.width, height: room.height),
+                unpicked())
+            mid = CGPoint(x: (mid.x + d.x).rounded(), y: (mid.y + d.y).rounded())
+        }
+        let top = mid.y + room.height / 2
+        let left = mid.x - room.width / 2
+        var to: [CGWindowID: (CGPoint, CGFloat)] = [:]
+        let before = centres()
+        let z = zooms()
+        for (t, r) in zip(o, plan) {
+            // A stack gets its cell whole: the top card is cut by what the cards under it reach past
+            // it, its title in line with the others of its row.
+            let c = pile(t) ?? [t]
+            let own = { (m: Tile) in min(r.width / m.size.width, r.height / m.size.height, 1) }
+            let out = pileReach(
+                c.map { m in CGSize(width: m.size.width * own(m), height: m.size.height * own(m)) },
+                step: pileOffset(1), snug: Tokens.pileSnug)
+            let k = max(min((r.width - out.width) / r.width, (r.height - out.height) / r.height), 0.5)
+            let w = r.width * k
+            let h = r.height * k
+            to[t.id] = (CGPoint(x: left + r.minX + w / 2, y: top - r.minY - h / 2), w / t.size.width)
+            for m in c.dropFirst() { fitted[m.id] = (own(m), m.zoom) }
+        }
+        // the cards under a top ride the same spring at the same time
+        layPiles(Tokens.arrange, step: pileOffset(1), after: morph(to))
+        registerUndo("Arrange", before, zooms: z)
+        log(
+            "arrange: fill screen, \(o.count) windows, \(plan.reduce(0) { $0 + Int($1.width * $1.height) } * 100 / Int(room.width * room.height))% of the screen"
+        )
+        if lastLayout != .fill {
+            lastLayout = .fill
+            UserDefaults.standard.set(Layout.fill.rawValue, forKey: "lastLayout")
+            toolTips()
+        }
+        layoutMap()
+        savePlaces()
+        var c = cam
+        c.scale = 1
+        c.look(at: mid, in: bounds.size)
+        c.offset.y += (bottom - gap) / 2
+        c.pin(CGRect(origin: CGPoint(x: left, y: top), size: .zero))
+        glide(to: c)
+    }
+    /// Tiles go to new centres and scales on the arrange spring, staggered from the middle of the view out. The
+    /// model is set now; the motion is in the render server. Every part rides an additive delta, so a second
+    /// morph adds to one still running and nothing jumps. Reduce Motion: no ride, a fade (springMove). The
+    /// delay each one waits: layPiles brings the cards under a top along with it.
+    @discardableResult func morph(_ to: [CGWindowID: (centre: CGPoint, zoom: CGFloat)]) -> [CGWindowID: Double] {
+        let m = cam.toWorld(CGPoint(x: bounds.midX, y: bounds.midY))
+        let far = { (t: Tile) in hypot(t.layer.position.x - m.x, t.layer.position.y - m.y) }
+        // a dictionary's order is random: sorted, the stagger is a wave
+        let all = to.compactMap { id, v in tiles[id].map { ($0, v) } }.sorted { far($0.0) < far($1.0) }
+        var waits: [CGWindowID: Double] = [:]
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (i, (t, v)) in all.enumerated() {
+            waits[t.id] = Tokens.stagger(i, all.count, Tokens.staggerArrange)
+            fitted[t.id] = nil
+            ride(t, to: v.centre, zoom: v.zoom, Tokens.arrange, delay: waits[t.id]!)
+        }
+        CATransaction.commit()
+        settleFor(Tokens.arrange)
+        return waits
+    }
+    /// One window to a new centre and scale, inside the caller's transaction: the model now, everything that
+    /// hangs on it on one spring.
+    func ride(_ t: Tile, to c: CGPoint, zoom: CGFloat, _ spring: Tokens.Spring, delay d: Double = 0) {
+        let s0 = t.layer.bounds.size
+        let p0 = t.layer.position
+        let strip0 = t.strip.position
+        let sound0 = t.sound.position.x
+        let badge0 = t.badge?.position.x
+        let opener0 = t.opener?.position
+        setSize(t, zoom: zoom, centre: c, moving: true)  // the title only shrinks while the tile springs (critique 7)
+        guard !calm else { return springMove(t, by: .zero, spring) }
+        // The layers `ls` ride from `by` (plus what a move that has not begun still holds, unbegun) to 0: a
+        // point, a size, or one number for position.x.
+        func ride(_ ls: [CALayer], _ key: String, _ by: CGPoint) {
+            let size = key == "bounds.size"
+            let one = key == "position.x"
+            let tag = size ? "size" : "move"
+            let from = unbegun(ls, tag).reduce(by) { s, v in
+                let z = (v as? NSValue)?.sizeValue ?? .zero
+                let q: CGPoint =
+                    one
+                    ? CGPoint(x: (v as? NSNumber)?.doubleValue ?? 0, y: 0)
+                    : size ? CGPoint(x: z.width, y: z.height) : (v as? NSValue)?.pointValue ?? .zero
+                return CGPoint(x: s.x + q.x, y: s.y + q.y)
+            }
+            guard from != .zero else { return }
+            let a = Tokens.spring(key, spring)
+            a.isAdditive = true
+            a.fromValue =
+                one
+                ? NSNumber(value: Double(from.x))
+                : size ? NSValue(size: CGSize(width: from.x, height: from.y)) : NSValue(point: from)
+            a.toValue = one ? NSNumber(value: 0) : size ? NSValue(size: .zero) : NSValue(point: .zero)
+            if d > 0 {
+                a.beginTime = CACurrentMediaTime() + d
+                a.fillMode = .backwards
+            }
+            moveSerial += 1
+            for l in ls { l.add(a, forKey: "\(tag)\(moveSerial)") }
+        }
+        let body =
+            [t.layer, t.shadow] + (focus === t ? [ring] : []) + (picked === t ? [pickRing] : [])
+            + (haloed === t ? [halo] : [])  // the rings ride with the tile
+        ride(body, "position", CGPoint(x: p0.x - t.layer.position.x, y: p0.y - t.layer.position.y))
+        // the shadow and rings are the tile plus a constant
+        ride(body, "bounds.size", CGPoint(x: s0.width - t.layer.bounds.width, y: s0.height - t.layer.bounds.height))
+        ride([t.strip], "position", CGPoint(x: strip0.x - t.strip.position.x, y: strip0.y - t.strip.position.y))
+        // in the strip, at the tile's right end
+        ride([t.sound], "position.x", CGPoint(x: sound0 - t.sound.position.x, y: 0))
+        if let b = t.badge, let b0 = badge0 { ride([b], "position.x", CGPoint(x: b0 - b.position.x, y: 0)) }
+        if let o = t.opener, let o0 = opener0 {
+            ride([o], "position", CGPoint(x: o0.x - o.position.x, y: o0.y - o.position.y))
+        }
+    }
+    /// The part of the view clear of the toolbar and the map (critique 5: a window lay under the map by up to
+    /// 68 points), 8 points above them and `air` from the other sides.
+    func clearRoom(_ air: CGFloat) -> CGRect {
+        let bottom = ([toolbar, map].compactMap { $0 }.filter { !$0.isHidden }.map(\.frame.maxY).max() ?? 0) + 8
+        return CGRect(x: air, y: bottom, width: bounds.width - 2 * air, height: bounds.height - air - bottom)
+    }
+    /// A window's own scale: the one you gave it, also while a stack shows it fitted under its top card or laid
+    /// out (Stacks.swift). Kept with the places and by undo.
+    func ownZoom(_ t: Tile) -> CGFloat { fitted[t.id].map { $0.own * (t.zoom / $0.fit) } ?? t.zoom }
+}

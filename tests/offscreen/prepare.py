@@ -1,0 +1,55 @@
+"""Turns a copy of the sources into the off-screen test app. Runs in the copy's top folder (tests/offscreen.sh)."""
+import glob
+import re
+
+
+def swap(path, old, new):
+    with open(path) as f:
+        text = f.read()
+    text, count = re.subn(old, new, text)
+    assert count == 1, (path, old, count)
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def swap_all(paths, old, new):
+    for path in paths:
+        with open(path) as f:
+            text = f.read()
+        with open(path, "w") as f:
+            f.write(re.sub(old, new, text))
+
+
+sources = glob.glob("Sources/*.swift")
+tests = "renderStacks(); renderKeys(); renderSwitches(); renderCard(); renderFirstRun(); renderSettings()"
+offscreen = 'ProcessInfo.processInfo.environment["STACK_OUT"] != nil'
+
+# The self-check runs the tests and ends there. The canvas has no window, no display link and no Chrome.
+swap("Sources/SelfCheck.swift", r"( +)playCheck\(\)\n", rf"\1playCheck()\n\1if {offscreen} {{ {tests}; exit(0) }}\n")
+swap(
+    "Sources/CanvasView.swift",
+    r"( +)AXUIElementSetMessagingTimeout\(AXUIElementCreateSystemWide\(\), 1\)",
+    rf"\1if {offscreen} {{ layer = CALayer(); return }}\n\g<0>",
+)
+swap("Sources/CanvasView+Tiles.swift", r"func add\(id: CGWindowID, window: SCWindow,", "func add(id: CGWindowID, window: SCWindow?,")
+swap_all(["Sources/StackTests.swift", "Sources/CardTests.swift", "Sources/ShortcutTests.swift"], r"nil2\(\)", "nil")
+swap_all(sources, r"(\bt|\$0|\bu)\.window != nil", r"\1.id > 0")
+swap("Sources/Stacks.swift", r"private func sayOpener", "func sayOpener")
+# A window that is never shown is on no Space.
+swap("Sources/CanvasView+Input.swift", r"guard window\?\.isOnActiveSpace == true else \{ return \}\n(\s*hotNow = true)", r"\1")
+
+# Its own settings, and nothing on the screen: no Dock icon, no window in front, never the active app.
+swap("scripts/build.sh", r"app\.chukki\.mac", "app.chukki.offscreen")
+swap("scripts/build.sh", r"<key>NSHighResolutionCapable</key><true/>", r"\g<0><key>LSUIElement</key><true/>")
+swap_all(sources, r"makeKeyAndOrderFront\(nil\)", "displayIfNeeded()")
+swap_all(sources, r"NSApp\.activate\(ignoringOtherApps: true\)", "()")
+swap("Sources/AppStates.swift", r"\(\)\n\s*window\?\.displayIfNeeded\(\)\n\s*window\?\.makeFirstResponder\(self\)\n", "\n")
+# Glass needs the screen, so it is drawn in its solid look.
+swap("Sources/Tokens.swift", r"accessibilityDisplayShouldReduceTransparency \}", "accessibilityDisplayShouldReduceTransparency || drawSolid }")
+# The same answers on every Mac, GitHub's small virtual screens with Reduce Motion on included.
+swap_all(sources, r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceMotion", "false")
+swap(
+    "Sources/CanvasView.swift",
+    r"(static let tileSize: CGSize = \{\n)(\s+)guard let s = canvasScreen\(\) else \{ return CGSize\(width: 1440, height: 900\) \}\n.*\n",
+    r"\1\2CGSize(width: 1728, height: 1085)\n",
+)

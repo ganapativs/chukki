@@ -1,0 +1,84 @@
+// Shortcut sheet (DESIGN.md section 7): ⌘?, the hot key /, the toolbar's keyboard button or Help > Keyboard
+// Shortcuts. 840 wide and as tall as its list, over the backdrop, with every key of Copy.keys and the gestures in
+// six groups and three columns. The Shortcuts pane of Settings shows the same list (ShortcutList).
+import SwiftUI
+
+/// The heads and the gestures use the theme's second ink. The system's grey was 3.2:1 on Ember's glass (measured on
+/// screen).
+private var quiet: Color { Color(nsColor: .textColor).opacity(Tokens.inkSecondary) }
+/// The groups of Copy.groups in `columns` columns, each row a command and its key cap, or a gesture and its symbol.
+/// The caps follow Settings > Shortcuts.
+struct ShortcutList: View {
+    @ObservedObject var s = Settings.shared
+    let columns: Int
+    var body: some View {
+        let per = (Copy.groups.count + columns - 1) / columns
+        HStack(alignment: .top, spacing: 28) {
+            ForEach(0..<columns, id: \.self) { c in
+                VStack(alignment: .leading, spacing: 18) {
+                    ForEach(Array(Copy.groups.dropFirst(c * per).prefix(per)), id: \.self) { g in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(g).font(Font(Tokens.font(Tokens.sheetHead))).tracking(Tokens.sheetHead.tracking)
+                                .foregroundStyle(quiet)  // one size per rank: heads small, rows body
+                            ForEach(Copy.keys.filter { $0.group == g }, id: \.id) {
+                                ShortcutRow(k: $0, command: s.withCommand)
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+        }
+    }
+}
+
+private struct ShortcutRow: View {
+    let k: Copy.Key, command: Bool
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(k.title).font(.system(size: Tokens.body.size)).lineLimit(1)
+            Spacer(minLength: 8)
+            if let sym = k.symbol {
+                HStack(spacing: 4) {
+                    Image(systemName: sym)
+                    Text(k.key).lineLimit(1)
+                }.font(.system(size: Tokens.caption.size)).foregroundStyle(quiet)
+            } else {
+                Text(Copy.cap(k, command: command)).font(.system(size: Tokens.keyCap.size, weight: .semibold))
+                    .monospacedDigit()
+                    .padding(.horizontal, 6).frame(minHeight: 18)
+                    .background(
+                        RoundedRectangle(cornerRadius: Tokens.Radius.keyCap, style: .continuous).fill(
+                            Color.primary.opacity(Tokens.keyCapFill))
+                    )
+                    .fixedSize()
+            }
+        }
+        .frame(height: 20)  // one pitch for key rows and gesture rows: 26 points with the group's 6
+        .accessibilityElement(children: .combine)
+    }
+}
+
+extension CanvasView {
+    /// The sheet over the backdrop. Again (the same key or button) closes it, as do Escape and a click outside.
+    func openShortcuts() {
+        if modal?.kind == .sheet { return closeModal() }
+        // 840: each of the 3 columns gets 242 points, room for the longest row ("New Incognito Window" and
+        // its cap) without a cut. Height: the list's own.
+        let list = NSHostingView(
+            rootView: VStack(alignment: .leading, spacing: 20) {
+                Text(Copy.Sheet.title).font(Font(Tokens.font(Tokens.sheetTitle))).tracking(Tokens.sheetTitle.tracking)
+                ShortcutList(columns: 3)
+            }.padding(28).frame(width: 840, alignment: .topLeading))
+        let (panel, content) = glass(
+            NSSize(width: 840, height: list.fittingSize.height.rounded(.up)), radius: Tokens.Radius.sheet)
+        list.frame = content.bounds
+        list.autoresizingMask = [.width, .height]
+        content.addSubview(list)
+        openModal(.sheet, panel)
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+        window?.makeFirstResponder(self)  // Escape comes here (keyDown)
+        log("shortcuts: sheet open")
+    }
+}

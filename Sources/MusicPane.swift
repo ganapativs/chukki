@@ -1,0 +1,183 @@
+// Settings, Music: what plays and how its sound looks. Every look is drawn by the bar's own code (Equalizer.swift)
+// in the colours you picked; it stands, and plays while you point at it.
+import SwiftUI
+
+struct MusicPane: View {
+    @ObservedObject var s = Settings.shared
+    var body: some View {
+        let on = s.bool("playBar") && s.bool("equalizer")
+        let inks = s.string("eqColours")
+        let theme = s.theme.name
+        Form {
+            Section {
+                Toggle(isOn: s.on("playBar")) {
+                    Text(Copy.Pref.playBar)
+                    Text(Copy.Pref.playNote)
+                }
+                Toggle(isOn: s.on("equalizer")) {
+                    Text(Copy.Pref.equalizer)
+                    Text(Copy.Pref.eqNote)
+                }.disabled(!s.bool("playBar"))
+                Picker(Copy.Pref.eqColours, selection: s.pick("eqColours")) {
+                    ForEach(Inks.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
+                }.pickerStyle(.segmented).disabled(!on)
+            }
+            Section(Copy.Pref.eqSmall) {
+                HStack(spacing: 10) {
+                    ForEach(SmallLook.allCases, id: \.rawValue) { l in
+                        LookCard(
+                            name: l.rawValue, picked: s.string("eqSmall") == l.rawValue, height: 52, look: nil,
+                            small: l, key: inks + theme
+                        ) { s.set("eqSmall", l.rawValue) }
+                    }
+                }.padding(.vertical, 2)
+            }.disabled(!on).opacity(on ? 1 : 0.4)
+            Section(Copy.Pref.eqLook) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 2), spacing: 8) {
+                    ForEach(Look.allCases, id: \.rawValue) { l in
+                        LookCard(
+                            name: l.rawValue, picked: s.string("eqLook") == l.rawValue, height: 46, look: l, small: nil,
+                            key: inks + theme
+                        ) { s.set("eqLook", l.rawValue) }
+                    }
+                }.padding(.vertical, 2)
+            }.disabled(!on).opacity(on ? 1 : 0.4)
+        }
+    }
+}
+
+/// One look on the glass's own colour, its name under it; the ring of the theme's swatches.
+struct LookCard: View {
+    let name: String, picked: Bool, height: CGFloat, look: Look?, small: SmallLook?, key: String, pick: () -> Void
+    @State private var over = false
+    @FocusState private var focused: Bool
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Tokens.Radius.swatch, style: .continuous)
+        Button(action: {
+            focused = true
+            pick()
+        }) {
+            VStack(spacing: 4) {
+                LookPicture(look: look, small: small, key: key, plays: over && !calm).frame(maxWidth: .infinity).frame(
+                    height: height
+                )
+                .background(Color(nsColor: Tokens.solid(light: Settings.shared.theme.light))).clipShape(shape)
+                .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: Tokens.hairline)).padding(3)
+                .overlay(
+                    RoundedRectangle(cornerRadius: Tokens.Radius.swatch + 3, style: .continuous).strokeBorder(
+                        focused && NSApp.isFullKeyboardAccessEnabled
+                            ? Color.primary.opacity(0.75) : Color.accentColor.opacity(picked ? 1 : 0), lineWidth: 2))
+                Text(name).font(.system(size: Tokens.caption.size, weight: .medium)).foregroundStyle(
+                    picked ? .primary : .secondary)
+            }.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).focusEffectDisabled().focused($focused).onHover { over = $0 }
+        // the window is kept, and no exit comes
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in over = false }
+        .accessibilityLabel("\(name), \(small == nil ? Copy.Pref.eqLook : Copy.Pref.eqSmall)").accessibilityAddTraits(
+            picked ? .isSelected : [])
+    }
+}
+struct LookPicture: NSViewRepresentable {
+    let look: Look?, small: SmallLook?, key: String, plays: Bool
+    func makeNSView(context: Context) -> LookView { LookView(look, small) }
+    func updateNSView(_ v: LookView, context: Context) {
+        if v.key != key {
+            v.key = key
+            v.dress()
+        }
+        v.plays = plays
+    }
+}
+/// A look without a sound: the card's graph, or a small bar with a cover and its key.
+final class LookView: NSView {
+    private let look: Look?, small: SmallLook?, stage = CALayer(), disc = CAGradientLayer()
+    private var eq: Equalizer?, link: CADisplayLink?, last = 0.0
+    var key = ""
+    var plays = false {
+        didSet {
+            guard plays != oldValue else { return }
+            eq?.play(plays)
+            link?.invalidate()
+            link = nil
+            last = 0
+            if plays {
+                link = displayLink(target: self, selector: #selector(tick(_:)))
+                link?.add(to: .main, forMode: .common)
+            }
+        }
+    }
+    init(_ l: Look?, _ s: SmallLook?) {
+        look = l
+        small = s
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer!.addSublayer(stage)
+        setAccessibilityElement(false)
+    }
+    required init?(coder: NSCoder) { nil }
+    @objc private func tick(_ l: CADisplayLink) {
+        eq?.move(Float(last == 0 ? 1.0 / 120 : min(l.timestamp - last, 0.1)), new: false)
+        last = l.timestamp
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { plays = false }
+    }  // the clock holds this view
+    override func hitTest(_ p: NSPoint) -> NSView? { nil }  // the card's button takes the press
+    func dress() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        stage.sublayers?.forEach { $0.removeFromSuperlayer() }
+        let light = Settings.shared.theme.light
+        let ink = NSColor(white: light ? 0 : 1, alpha: 1)
+        let e = Equalizer(nil, disc, ink: ink)
+        eq = e
+        let cover = [5, 7, 1].compactMap { Tokens.tileColours[$0].color }
+        e.sample(look ?? .mirror, small ?? .bars, cover)
+        if small == nil {
+            e.card.frame = CGRect(x: 0, y: 0, width: Equalizer.width, height: Equalizer.height)
+            stage.bounds.size = e.card.frame.size
+            e.lay(1, .zero, .zero)
+            stage.addSublayer(e.card)
+        } else {
+            let p = PlayBar.parts(0, 0, bars: small == .bars ? 1 : 0)
+            stage.bounds.size = p.glass
+            stage.cornerRadius = Tokens.Radius.toolbar
+            stage.cornerCurve = .continuous
+            stage.masksToBounds = true
+            stage.backgroundColor = ink.withAlphaComponent(0.08).cgColor
+            disc.colors = cover.map(\.cgColor)
+            disc.startPoint = .zero
+            disc.endPoint = CGPoint(x: 1, y: 1)
+            disc.actions = Chrome.still("transform")
+            disc.masksToBounds = true
+            disc.bounds.size = p.art.size
+            disc.position = CGPoint(x: p.art.midX, y: p.art.midY)
+            disc.cornerRadius = small == .record ? 12 : 6
+            e.mini.frame = stage.bounds
+            e.lay(0, p.glass, p.mini)
+            let k = Chrome.mark(
+                ink.withAlphaComponent(Tokens.inkPrimary), "pause.fill", "", size: 13, weight: .semibold)
+            let mark = CALayer()
+            mark.contents = k
+            mark.contentsGravity = .center
+            mark.contentsScale = 2
+            mark.frame = p.keys[1]
+            [e.mini, disc, e.hole, mark].forEach(stage.addSublayer)
+        }
+        e.pose()
+        if plays { e.play(true) }
+        needsLayout = true
+    }
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        stage.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        let k = small == nil ? min((bounds.width - 24) / Equalizer.width, 1) : 1
+        stage.transform = CATransform3DMakeScale(k, k, 1)
+    }
+}

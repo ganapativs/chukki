@@ -1,0 +1,219 @@
+// Settings: the 25 controls of DESIGN.md section 7 and Halftone's light (halftoneAt) and cell (halftoneCell) in
+// UserDefaults, one way to change them, one notification when one changed.
+import AppKit
+import IOKit.ps
+import ServiceManagement
+
+final class Settings: ObservableObject {
+    static let changed = Notification.Name("chukki.settingsChanged")  // userInfo["key"]: which one
+    static let shared = Settings(.standard)
+    // gridStyle "" = the theme's own grid. newWindowProfile "" = Ask each time.
+    static let defaults: [String: Any] = [
+        "theme": "Graphite", "gradient": Gradient.dusk.text, "gridStyle": "", "depth": true, "motion": true,
+        "snapGrid": true, "guides": true, "miniVideo": true,
+        "newWindowProfile": "", "fullScreen": true,
+        "hotKeyMods": NSWorkspace.shared.isVoiceOverEnabled ? "Control-Option-Command" : "Control-Option",
+        // VoiceOver owns Control-Option. register(defaults:) fills only unset keys, so a choice made in
+        // Settings stays.
+        "batterySaver": true, "openAtLogin": false,
+        "haptics": "All", "liveWindows": "2", "clock": true, "mapOpen": false, "clickFocus": false, "ripple": true,
+        "halftoneAt": "0,0", "halftoneCell": "Small",
+        "playBar": true, "equalizer": true, "eqLook": Look.mirror.rawValue, "eqSmall": SmallLook.bars.rawValue,
+        "eqColours": Inks.cover.rawValue, "saverEvery": "30",
+            // PlayBar.swift, Equalizer.swift, Saver.swift. halftoneAt: Halftone's light, "x,y" in 0...1 of the
+            // view from its top left (no control: a click sets it)
+    ]
+    /// Your own colours of a theme, "#1C070C,#3E101A,#F0B08C" (Theme.colours); "" = the theme's. One key per
+    /// theme, so each keeps its own.
+    static let tints = "themeColours"
+    static func tintKey(_ t: Theme) -> String { tints + t.name }
+    static let feels = ["All", "Snaps", "Off"]  // haptics
+    static let mods = ["Control-Option", "Control-Option-Command"]
+    // liveWindows: one hidden display each; each costs WindowServer about 240 MB, a change takes effect at once
+    // (setLive)
+    static let lives = ["1", "2", "4"]
+    static let everies = ["15", "30", "60"]  // saverEvery: seconds
+    // halftoneCell: points per cell of the dither. Small (1 pt, 2 device pixels) is the default; Large is the 3
+    // points it had before the setting
+    static let cells = ["Small": CGFloat(1), "Medium": 2, "Large": 3]
+    static let looks = [
+        "halftoneCell": ["Small", "Medium", "Large"], "eqLook": Look.allCases.map(\.rawValue),
+        "eqSmall": SmallLook.allCases.map(\.rawValue), "eqColours": Inks.allCases.map(\.rawValue),
+    ]
+    let d: UserDefaults
+    @Published var loginError = ""  // the system's answer when Open at login could not be set; shown under the control
+    // Glass could not read the desktop picture and shows Graphite: said under the swatches
+    @Published var glassNote = ""
+    init(_ d: UserDefaults) {
+        self.d = d
+        d.register(defaults: Settings.defaults)
+    }
+    // theme is read many times a frame: made again only when its name or colours change
+    private var worn = (key: "", theme: Theme.all[0])
+
+    var theme: Theme {
+        let t = Theme.named(d.string(forKey: "theme"))
+        let c = string(Settings.tintKey(t))
+        let key = t.name + c
+        if c.isEmpty { return t }
+        if worn.key != key { worn = (key, wear(t)) }
+        return worn.theme
+    }
+    /// The colours in a theme's wells: yours, else its own.
+    func wells(_ t: Theme) -> [NSColor] {
+        let c = string(Settings.tintKey(t)).split(separator: ",").compactMap { colour(String($0)) }
+        return c.count == t.colours.count ? c : t.colours
+    }
+    func wear(_ t: Theme) -> Theme { string(Settings.tintKey(t)).isEmpty ? t : t.wearing(wells(t)) }
+    var gridStyle: GridStyle { theme.gridStyle(string("gridStyle").isEmpty ? nil : string("gridStyle")) }
+    var gradient: Gradient { Gradient(string("gradient")) }
+    var halftoneCell: CGFloat { Settings.cells[string("halftoneCell")] ?? 1 }
+    var halftoneAt: CGPoint { Settings.unit(string("halftoneAt")) ?? .zero }
+    /// "x,y" as a point, each clamped to 0...1. nil: not two finite numbers.
+    static func unit(_ s: String) -> CGPoint? {
+        let n = s.split(separator: ",", omittingEmptySubsequences: false).map {
+            Double($0.trimmingCharacters(in: .whitespaces))
+        }
+        guard n.count == 2, let x = n[0], let y = n[1], x.isFinite, y.isFinite else { return nil }
+        return CGPoint(x: min(max(x, 0), 1), y: min(max(y, 0), 1))
+    }
+    var withCommand: Bool { string("hotKeyMods") == Settings.mods[1] }  // VoiceOver owns control-option
+    func bool(_ k: String) -> Bool { d.bool(forKey: k) }
+    func string(_ k: String) -> String {
+        let s = d.string(forKey: k) ?? ""
+        guard let all = Settings.looks[k], !all.contains(s) else { return s }
+        // a look that went with an update (Wave, Strings, Bubbles): the standard one
+        return Settings.defaults[k] as? String ?? ""
+    }
+
+    /// The one way in for every change: the Settings window and settings.request. A value that does not fit its
+    /// key is refused with a log row.
+    @discardableResult func set(_ key: String, _ value: Any) -> Bool {
+        let text = (value as? String)?.trimmingCharacters(in: .whitespaces)
+        var v: Any
+        switch key.hasPrefix(Settings.tints) ? "" : Settings.defaults[key] {
+        case is Bool:
+            guard
+                let b = value as? Bool
+                    ?? text.flatMap({
+                        [
+                            "true": true, "on": true, "1": true, "yes": true, "false": false, "off": false, "0": false,
+                            "no": false,
+                        ][$0.lowercased()]
+                    })
+            else { return refuse(key, value) }
+            v = b
+        case is String:
+            guard let s = text else { return refuse(key, value) }
+            switch key {
+            case "theme":
+                guard let t = Theme.find(s) else { return refuse(key, value) }
+                v = t.name
+            case "gridStyle":
+                guard s.isEmpty || GridStyle.allCases.contains(where: { $0.rawValue.lowercased() == s.lowercased() })
+                else { return refuse(key, value) }
+                v = s.capitalized
+            case "hotKeyMods":
+                guard let m = Settings.mods.first(where: { $0.lowercased() == s.lowercased() }) else {
+                    return refuse(key, value)
+                }
+                v = m
+            case "saverEvery":
+                guard Settings.everies.contains(s) else { return refuse(key, value) }
+                v = s
+            case "eqLook", "eqSmall", "eqColours", "halftoneCell":
+                guard let l = Settings.looks[key]?.first(where: { $0.lowercased() == s.lowercased() }) else {
+                    return refuse(key, value)
+                }
+                v = l
+            case "liveWindows":
+                guard Settings.lives.contains(s) else { return refuse(key, value) }
+                v = s
+            case "haptics":
+                guard let f = Settings.feels.first(where: { $0.lowercased() == s.lowercased() }) else {
+                    return refuse(key, value)
+                }
+                v = f
+            case "halftoneAt":
+                guard let p = Settings.unit(s) else { return refuse(key, value) }
+                v = String(format: "%.3f,%.3f", p.x, p.y)
+            case _ where key.hasPrefix(Settings.tints):
+                guard let t = Theme.all.first(where: { Settings.tintKey($0) == key }), !t.colours.isEmpty else {
+                    return refuse(key, value)
+                }
+                let c = s.split(separator: ",", omittingEmptySubsequences: false).compactMap {
+                    colour($0.trimmingCharacters(in: .whitespaces))
+                }
+                guard
+                    s.isEmpty
+                        || c.count == t.colours.count
+                            && c.count == s.split(separator: ",", omittingEmptySubsequences: false).count
+                else { return refuse(key, value) }
+                v = c.map(hexText).joined(separator: ",")
+            case "gradient":
+                guard let g = Gradient.parse(s) else { return refuse(key, value) }
+                v = g.text
+            default: v = s
+            }
+        default: return refuse(key, value)
+        }
+        // No change: a click on the theme you have keeps its grid and tells the listeners once more
+        // (Glass's retry, Backgrounds.swift); any other key wakes no one.
+        let same = (d.object(forKey: key) as AnyObject?)?.isEqual(v as AnyObject) == true
+        if same, key != "theme" { return true }
+        if !same {
+            objectWillChange.send()
+            d.set(v, forKey: key)
+            if key == "theme" { d.set("", forKey: "gridStyle") }  // a new theme comes with its own grid
+            if key == "openAtLogin", d === UserDefaults.standard, let on = v as? Bool { login(on) }
+        }
+        NotificationCenter.default.post(name: Settings.changed, object: self, userInfo: ["key": key])
+        return true
+    }
+    private func refuse(_ key: String, _ value: Any) -> Bool {
+        log("settings: \(key)=\(value) refused, not a known key or value")
+        return false
+    }
+
+    /// One line of settings.request: key=value. openAtLogin is refused here: a login item is a lasting change
+    /// to the Mac, set in the Settings window only.
+    @discardableResult func apply(line: String) -> Bool {
+        let p = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+        return p.count == 2 && p[0] != "openAtLogin" && set(p[0], p[1])
+    }
+
+    /// macOS's own list of login items says what the switch shows: you can remove Chukki there too, and the
+    /// switch would otherwise say "on" for good.
+    static func loginShown(_ s: SMAppService.Status) -> (on: Bool, says: String) {
+        (s == .enabled || s == .requiresApproval, s == .requiresApproval ? Copy.Pref.loginApproval : "")
+    }
+    func readLogin() {
+        let now = Settings.loginShown(SMAppService.mainApp.status)
+        if loginError != now.says { loginError = now.says }
+        if now.on != bool("openAtLogin") {
+            objectWillChange.send()
+            d.set(now.on, forKey: "openAtLogin")
+        }
+    }
+    /// Open at login with the system's own login items. If the system refuses, the switch goes back and the
+    /// reason shows under it.
+    private func login(_ on: Bool) {
+        let s = SMAppService.mainApp
+        do {
+            try on ? s.register() : s.unregister()
+            loginError = on && s.status == .requiresApproval ? Copy.Pref.loginApproval : ""
+        } catch {
+            loginError = error.localizedDescription
+            if on { d.set(false, forKey: "openAtLogin") }
+            log("settings: open at login \(on ? "on" : "off") refused: \(error.localizedDescription)")
+        }
+    }
+}
+
+/// The Mac runs on its battery now. Asked once per level-of-detail pass at rest, never per frame.
+func onBattery() -> Bool {
+    guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+        let type = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue()
+    else { return false }
+    return type as String == kIOPMBatteryPowerKey
+}

@@ -1,0 +1,56 @@
+# How Chukki works
+
+## From Chrome to the canvas
+
+1. `HiddenDisplay.swift` makes a hidden display with Apple's private `CGVirtualDisplay` classes, declared in `Sources/vd.h`.
+2. Each Chrome window moves to its own place on that display through Accessibility. Chrome draws it at full rate, as on any screen.
+3. ScreenCaptureKit delivers a live picture of each window. The canvas shows it as a tile.
+4. When the pointer enters a tile, the real pointer jumps to the same point of the real window. Chrome handles everything from there. Chukki draws a pointer of its own on the canvas so that you see where you are.
+
+Chukki doesn't patch Chrome, use an extension, tap events or read Chrome's data folder. It turns Stage Manager off at launch, because Stage Manager takes windows off the hidden display, and turns it on again at quit.
+
+## Source map
+
+| Area | Files in `Sources/` |
+| --- | --- |
+| Launch, menus, hot keys, quit | `main`, `AppDelegate`, `Support`, `SystemHooks`, `Quit` |
+| Canvas, camera, input | `CanvasView` and its `+` files, `Geometry`, `Hand` |
+| Live pictures, hidden display, Chrome | `Tile`, `Presenter`, `HiddenDisplay`, `ChromeAX`, `Saver` |
+| Look and words | `Tokens`, `Themes`, `Backgrounds`, `TileChrome`, `Copy` |
+| Arranging | `Guides`, `Layouts`, `Stacks`, `Sizes`, `Picks`, `Lock` |
+| Getting around | `Switcher`, `FocusMode`, `PageFull`, `MoveOut`, `Links` |
+| Music and video | `PlayBar`, `Song`, `Equalizer`, `MusicPane`, `MiniPlayer`, `VideoPart`, `Pip` |
+| Other interface | `Shelf`, `Clock`, `Settings`, `SettingsWindow`, `ShortcutSheet`, `Loader`, `AppStates`, `Toast` |
+| Checks | `SelfCheck`, and `WebTest`, `E2E` and `Meter` in test builds |
+
+## Rules that came from measurements
+
+Breaking one of these costs frames or stability, so measure before you change them.
+
+- Don't change a capture stream while the view moves. Each change stretches 3 to 6 frames.
+- While the view moves, only set the position, transform and opacity of layers that already exist.
+- The display link sleeps at rest. Anything that `tick` moves must call `wake()` when it starts.
+- Don't call another process from the main thread on every pass.
+- ScreenCaptureKit doesn't retain `backgroundColor`. Use `CGColor.clear`, never a temporary colour.
+- Remove the hidden display rarely and at rest. See [Hidden displays can freeze the Mac](development.md#hidden-displays-can-freeze-the-mac).
+
+## Pressing a player's buttons
+
+The music bar presses the buttons of the page itself, through Accessibility. The code is in `Song.swift`.
+
+- Chromium only lets a page's button be pressed while `AXEnhancedUserInterface` is set on the app. It takes 2 seconds to start. Before that a press reports success and does nothing. Chukki sets it when it finds a player it can't press, and clears it when it quits.
+- The value is set on, on, then off. Chromium counts the requests and opens; macOS keeps the last value. If it stayed on, macOS would animate every window move in Chrome, and a resize right after a move would cancel the move.
+- A covered page does what you press but doesn't report it. `AXScrollToVisible` makes it report within about 20 ms, without moving anything.
+- A page that was covered before the first question shows nothing until it has been drawn once.
+- The Mac's media key goes to whatever played last and can't be aimed. Chukki uses it only for a single player without a button in reach, such as a tab behind another one.
+
+## Why some parts are made by hand
+
+Capture, hot keys, share, undo, settings, glass, haptics, VoiceOver and opening at login use the standard macOS interfaces. These have no public interface that does the job:
+
+| Feature | Reason |
+| --- | --- |
+| What plays, stop and play | macOS 15.4 closed the system's list of players to other apps. The public `NowPlaying` framework only publishes an app's own media. |
+| Hidden display | `CGVirtualDisplay` is private. |
+| The pointer over a tile | Its speed and shape aren't available. `NSCursor.currentSystem` is deprecated; if macOS stops answering, the log says so once. |
+| Window numbers and the four-finger tap | Both need private calls. |

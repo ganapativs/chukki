@@ -1,0 +1,1051 @@
+// The stacks, off the screen: real mouse events on a canvas with no window, no hidden display and no Chrome.
+// tests/offscreen.sh builds and runs it; it is never part of the app.
+import AppKit
+
+func renderStacks() {
+    let dir = ProcessInfo.processInfo.environment["STACK_OUT"]!
+    func page(_ i: Int, _ s: CGSize) -> CGImage {
+        let w = Int(s.width)
+        let h = Int(s.height)
+        let c = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let dark = i % 3 == 1
+        let hue = CGFloat(i * 37 % 100) / 100
+        c.setFillColor(NSColor(white: dark ? 0.06 : 0.98, alpha: 1).cgColor)
+        c.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        c.setFillColor(NSColor(hue: hue, saturation: 0.5, brightness: 0.35, alpha: 1).cgColor)
+        c.fill(CGRect(x: 0, y: h - 74, width: w, height: 74))
+        c.setFillColor(NSColor(hue: hue, saturation: 0.7, brightness: 0.8, alpha: 1).cgColor)
+        c.fill(CGRect(x: 60, y: h - 74 - h / 3, width: w - 120, height: h / 3 - 40))
+        c.setFillColor(NSColor(white: dark ? 0.6 : 0.25, alpha: 1).cgColor)
+        var y = h - h / 3 - 150
+        while y > 40 {
+            c.fill(CGRect(x: 60, y: y, width: (w - 120) * (60 + (y * 7) % 40) / 100, height: 12))
+            y -= 34
+        }
+        return c.makeImage()!
+    }
+    let kinds = [
+        CGSize(width: 1680, height: 1050), CGSize(width: 1500, height: 980), CGSize(width: 1280, height: 800),
+        CGSize(width: 820, height: 1050), CGSize(width: 390, height: 844),
+    ]
+    func scene(
+        _ name: String, _ theme: String, stack n: Int, others m: Int, mixed: Bool = true,
+        _ act: (CanvasView, [Tile], [Tile]) -> Void
+    ) {
+        UserDefaults.standard.setVolatileDomain(["theme": theme], forName: UserDefaults.argumentDomain)
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+        let th = Settings.shared.theme
+        v.ink = th.ink
+        v.shadowRest = th.shadow
+        v.tileEdge = th.edge
+        v.stackMark = Chrome.mark(th.ink.withAlphaComponent(0.62), "square.stack", "")
+        v.wantsLayer = true
+        v.lens.bounds = v.bounds
+        v.lens.position = CGPoint(x: v.bounds.midX, y: v.bounds.midY)
+        var all: [Tile] = []
+        for i in 0..<(n + m) {
+            let s = mixed ? kinds[i * 3 % 5] : kinds[0]
+            let t = v.add(
+                id: CGWindowID(i + 1), window: nil2(), size: s,
+                centre: CGPoint(x: CGFloat(i % 3) * 1900, y: -CGFloat(i / 3) * 1300), appearing: false)
+            t.tabTitle = ["GitHub: infinitary-labs", "X", "Spotify", "Glance", "Docs", "Linear", "Figma"][i % 7]
+            t.number = i + 1
+            t.keyText.string = "\(i + 1)"
+            t.layer.contents = page(i, s)
+            t.layer.backgroundColor = nil
+            t.staged = true
+            all.append(t)
+            v.name(t)
+        }
+        let cards = Array(all.prefix(n))
+        let rest = Array(all.dropFirst(n))
+        v.piles = [cards.map(\.id)]
+        act(v, cards, rest)
+        for t in all {
+            v.name(t)
+            v.layoutLabel(t)
+        }
+        let out = v.fan != nil
+        if out {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+            for t in rest {
+                t.layer.opacity = 0
+                t.strip.opacity = 0
+                t.shadow.opacity = 0
+            }
+        }
+        v.world.transform = CATransform3DMakeScale(v.cam.scale, v.cam.scale, 1)
+        v.world.position = v.cam.offset
+        func quiet(_ l: CALayer) {
+            l.removeAllAnimations()
+            l.sublayers?.forEach(quiet)
+        }
+        quiet(v.world)
+        let c = CGContext(
+            data: nil, width: 1728, height: 1117, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        c.setFillColor(th.base.cgColor)
+        c.fill(CGRect(x: 0, y: 0, width: 1728, height: 1117))
+        let host = CALayer()
+        host.frame = v.bounds
+        v.world.removeFromSuperlayer()
+        host.addSublayer(v.world)
+        host.render(in: c)
+        c.setFillColor(NSColor(white: 0.5, alpha: 0.5).cgColor)
+        c.fill(CGRect(x: 600, y: 16, width: 528, height: 36))  // where the toolbar lies
+        try! NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])!.write(
+            to: URL(fileURLWithPath: "\(dir)/\(name).png"))
+        let f = all.filter { !v.isUnder($0) }.map {
+            "\($0.id):\(Int(v.cam.toView($0.layer.frame).minX)),\(Int(v.cam.toView($0.layer.frame).minY)) \(Int(v.cam.toView($0.layer.frame).width))x\(Int(v.cam.toView($0.layer.frame).height))"
+        }
+        print(name, "scale", v.cam.scale, f.joined(separator: " | "))
+        if out {
+            v.settled = true
+            v.refan()
+            print("  at rest nothing moves:", v.settled)
+            let gone = cards.last!
+            v.tiles[gone.id] = nil
+            v.fitted[gone.id] = nil
+            v.refan()
+            print("  one card closed, the rest make room:", !v.settled || n == 2, "fan", v.fan?.pile.count ?? 0)
+            v.settled = true
+            v.refan()
+            print("  and rest again:", v.settled)
+        }
+        if out, v.fan != nil {
+            let z = v.zooms()
+            v.gather(follow: false)
+            print(
+                "  closed again, own scales kept:", v.zooms() == z, "top at its place:", v.piles.first ?? [],
+                cards.map { Int($0.zoom * 1000) })
+        }
+    }
+    do {  // A start shows each window where and as big as it was.
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+        v.wantsLayer = true
+        let was: [String: [Double]] = [
+            "1": [7401, 3676, 1, 0.319, 1704, 1041], "2": [7969, 3676, 2, 0.319, 1704, 1041],
+            "3": [7254, 3247, 3, 0.5, 500, 844],
+        ]
+        v.savedPlaces = was
+        v.tileTitles = ["1": "a", "2": "b", "3": "c"]
+        v.showSaved()
+        for t in v.loaders {
+            let p = was[String(t.expect)]!
+            let f = t.layer.frame
+            let face = t.says!.superlayer!
+            let ok =
+                abs(f.midX - p[0]) <= 1 && abs(f.midY - p[1]) <= 1 && abs(f.width - p[3] * p[4]) <= 1
+                && abs(f.height - p[3] * p[5]) <= 1 && abs(face.frame.width - f.width) <= 1
+                && abs(face.bounds.width - p[4]) <= 2
+            print(
+                ok ? "PASS" : "FAIL",
+                "a start keeps the place and size of window \(t.expect): \(f), face \(face.frame.size) drawn at \(face.bounds.size)"
+            )
+        }
+        print(v.loaders.count == 3 ? "PASS" : "FAIL", "a start shows all 3 windows")
+        Tile.quitting = true
+        let t = v.add(id: 9, window: nil2(), size: CGSize(width: 1704, height: 1041), centre: .zero)
+        t.staged = true
+        v.chromeSized(9, CGSize(width: 1292, height: 1017))
+        Tile.quitting = false
+        print(t.size.width == 1704 ? "PASS" : "FAIL", "a quit does not change a tile's size")
+    }
+    // nothing may stay behind a closed window. Tiles are made, given every per-window state a run gives them,
+    // closed through forget (the path of refresh and of a move out), and must all be freed.
+    do {
+        struct Ref {
+            weak var tile: Tile?
+            weak var layer: CALayer?
+        }
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+        v.wantsLayer = true
+        v.lens.bounds = v.bounds
+        let before = Tile.alive
+        var refs: [Ref] = []
+        var ids: [CGWindowID] = []
+        autoreleasepool {
+            for i in 0..<6 {
+                let id = CGWindowID(500 + i)
+                let s = kinds[i % 5]
+                let t = v.add(
+                    id: id, window: nil2(), size: s, centre: CGPoint(x: CGFloat(i) * 1900, y: 0), appearing: false)
+                t.layer.contents = page(i, s)
+                t.staged = true
+                t.sizing = (CACurrentMediaTime(), page(i, s))
+                ids.append(id)
+                refs.append(Ref(tile: t, layer: t.layer))
+                v.fitted[id] = (1, 1)
+                v.miniClosed.insert(id)
+                v.closeWatched.insert(id)
+            }
+            v.piles = [Array(ids.prefix(3))]
+            let t0 = v.tiles[ids[0]]!
+            let t1 = v.tiles[ids[1]]!
+            let t2 = v.tiles[ids[2]]!
+            v.hovered = t0
+            v.picked = t0
+            v.target = t1
+            v.directTile = t2
+            v.hold = holdStep(v.hold, .paused(t1, nil))
+            for id in ids { v.forget(v.tiles[id]!) }
+        }
+        // the fade, then the completion block that lets go of the layers
+        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        let held = refs.filter { $0.tile != nil }.count
+        let layers = refs.filter { $0.layer != nil }.count
+        print(
+            held == 0 ? "PASS" : "FAIL",
+            "closed windows are freed: \(held) of 6 tiles still held, Tile.alive \(Tile.alive - before) more than before"
+        )
+        print(layers == 0 ? "PASS" : "FAIL", "closed windows' layers are freed: \(layers) of 6 still held")
+        print(
+            v.tiles.isEmpty && v.fitted.isEmpty && v.miniClosed.isEmpty && v.closeWatched.isEmpty && v.directTile == nil
+                && v.away == nil ? "PASS" : "FAIL",
+            "closed windows leave no per-window state: tiles \(v.tiles.count) fitted \(v.fitted.count) miniClosed \(v.miniClosed.count) closeWatched \(v.closeWatched.count) direct \(v.directTile != nil) away \(v.away != nil)"
+        )
+    }
+    // the covers that wait at alpha 0 hold backing store in the window server: all but 2 are closed once the
+    // view rests
+    do {
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+        v.wantsLayer = true
+        let pool = (0..<6).map { _ in
+            NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: .borderless, backing: .buffered,
+                defer: true)
+        }
+        pool.forEach { $0.isReleasedWhenClosed = false }
+        v.lidPool = pool
+        v.lastMove = CACurrentMediaTime()
+        v.trimLids()
+        print(
+            v.lidPool.count == 6 && v.lidTrim ? "PASS" : "FAIL",
+            "covers stay while the view moved less than 10 s ago, and a trim is armed: \(v.lidPool.count), armed \(v.lidTrim)"
+        )
+        v.lastMove = 0
+        v.trimLids()
+        print(
+            v.lidPool.count == 2 && !v.lidTrim ? "PASS" : "FAIL",
+            "at rest all but 2 waiting covers are closed: \(v.lidPool.count) left, armed \(v.lidTrim)")
+    }
+    do {  // a memory warning lets go of the covers; a Settings window that closed is freed with its 5 panes
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+        v.wantsLayer = true
+        v.lidPool = (0..<4).map { _ in
+            NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: .borderless, backing: .buffered,
+                defer: true)
+        }
+        v.lidPool.forEach { $0.isReleasedWhenClosed = false }
+        v.relieve()
+        print(
+            v.lidPool.isEmpty ? "PASS" : "FAIL", "a memory warning closes the waiting covers: \(v.lidPool.count) left")
+        weak var gone: NSWindow?
+        autoreleasepool {
+            let w = SettingsWindow.make()
+            SettingsWindow.window = w
+            gone = w
+            SettingsWindow.release()
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        print(
+            SettingsWindow.window == nil && SettingsWindow.closeToken == nil && gone == nil ? "PASS" : "FAIL",
+            "a Settings window that is not shown is freed with its panes: window \(SettingsWindow.window != nil ? "kept" : "dropped"), \(gone != nil ? "still alive" : "freed")"
+        )
+    }
+    do {  // which stored tile references outlive a close (one tile for each)
+        struct Ref { weak var tile: Tile? }
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+        v.wantsLayer = true
+        v.lens.bounds = v.bounds
+        var refs: [(String, Ref)] = []
+        let sets: [(String, (CanvasView, Tile) -> Void)] = [
+            ("mapTile", { $0.mapTile = $1 }), ("outHover", { $0.outHover = $1 }), ("markDown", { $0.markDown = $1 }),
+            ("haloed", { $0.haloed = $1 }), ("openerOn", { $0.openerOn = $1 }), ("openerDown", { $0.openerDown = $1 }),
+            ("peeked", { $0.peeked = $1 }), ("peekFor", { $0.peekFor = $1 }),
+            ("headerClicked", { $0.headerClicked = $1 }), ("spillOf", { $0.spillOf = $1 }),
+            ("dragTile", { $0.dragTile = $1 }), ("focus", { $0.focus = $1 }),
+            ("hold.inside", { $0.hold = holdStep($0.hold, .enter($1)) }),
+        ]
+        autoreleasepool {
+            for (i, (name, set)) in sets.enumerated() {
+                let id = CGWindowID(600 + i)
+                let s = kinds[i % 5]
+                let t = v.add(
+                    id: id, window: nil2(), size: s, centre: CGPoint(x: CGFloat(i) * 1900, y: 0), appearing: false)
+                t.layer.contents = page(i, s)
+                t.sizing = (0, page(i, s))
+                t.staged = true
+                set(v, t)
+                refs.append((name, Ref(tile: t)))
+                v.forget(t)
+                if v.focus === t { v.focus = nil }
+                if v.hold.inside === t { v.hold = holdStep(v.hold, .gone(t)) }
+            }
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        let husks = refs.compactMap { $0.1.tile }
+        let full = husks.filter {
+            $0.layer.contents != nil || $0.strip.contents != nil || $0.sizing != nil || $0.art != nil
+        }
+        print(
+            full.isEmpty ? "PASS" : "FAIL",
+            "a closed window that a press or a hover still names is an empty husk, with no picture: \(husks.count) held, \(full.count) with a picture"
+        )
+    }
+    let rest: (CanvasView) -> Void = { v in
+        v.fly.map { v.cam = $0.to }
+        v.fly = nil
+    }
+    scene("review", "Graphite", stack: 3, others: 3) { v, c, r in
+        for t in c { v.setSize(t, size: CGSize(width: 1680, height: 1050), zoom: 1) }
+        v.layPiles()
+        print("review: laid, off", v.pilesOff)
+        v.setSize(c[0], size: CGSize(width: 1280, height: 800))
+        print("review: top resized, off", v.pilesOff, "(want true)")
+        v.layPiles()
+        print("review: under", c[1].layer.bounds.size, "top", c[0].layer.bounds.size, "off", v.pilesOff, "(want false)")
+        let was = v.cam.scale
+        for z in [0.06, 0.4, 1.41, 2, 4] as [CGFloat] {
+            v.cam.scale = z
+            v.layPiles()
+            if v.pilesOff { print("review: never rests at", z) }
+        }
+        v.cam.scale = was
+        v.layPiles()
+        v.ring.removeAllAnimations()
+        v.fanOut(c[0])
+        rest(v)
+        let h = v.fan!.home
+        print(
+            "review: open, outside windows reachable", v.reachable.filter { !v.fanned($0.id) }.count, "cards",
+            v.reachable.count, "near home", v.cam.near(h), "faults", v.stackFaults())
+        let o = v.tiles.values.filter { !v.fanned($0.id) }
+        print(
+            "review: outside hits",
+            o.filter { t in
+                {
+                    let q = v.cam.toView(t.layer.frame)
+                    return v.tile(at: CGPoint(x: q.midX, y: q.midY)) === t
+                }()
+            }.count, "shots", v.stacked.filter { !v.fanned($0.id) }.count)
+    }
+    for n in [2, 3, 5] {
+        for mixed in [true, false] {
+            scene("hand\(n)\(mixed)", "Graphite", stack: n, others: 3, mixed: mixed) { v, c, r in
+                for t in c { v.name(t) }
+                v.layPiles()
+                v.cam = v.allView()!
+                v.fly = nil
+                func all() {
+                    v.layPiles()
+                    v.dressStrips()
+                    v.showOpeners(CGPoint(x: 1724, y: 560))
+                }
+                all()
+                func ev(_ k: NSEvent.EventType, _ p: CGPoint, _ f: NSEvent.ModifierFlags = []) -> NSEvent {
+                    NSEvent.mouseEvent(
+                        with: k, location: p, modifierFlags: f, timestamp: 0, windowNumber: 0, context: nil,
+                        eventNumber: 0, clickCount: 1, pressure: 1)!
+                }
+                func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "hand", n, mixed ? "mixed" : "same", s) }
+                let top = v.pile(c[0])!.first!
+                let far = CGPoint(x: 1724, y: 560)
+                let home = v.cam
+                let own = v.zooms()
+                func mid(_ t: Tile) -> CGPoint {
+                    let q = v.cam.toView(t.layer.frame)
+                    return CGPoint(x: q.midX, y: q.midY)
+                }
+                func grip() -> CGPoint {
+                    let q = v.openerRect(top)!
+                    return CGPoint(x: q.midX, y: q.minY + 5)
+                }
+                func wide() -> CGFloat { top.opener!.isHidden ? 0 : top.opener!.bounds.width }
+                v.mouseMoved(with: ev(.mouseMoved, far))
+                ok("handle shows at rest, \(wide()) wide", wide() >= 30)
+                v.mouseMoved(with: ev(.mouseMoved, mid(top)))
+                ok("handle hides over the page", wide() == 0)
+                v.mouseMoved(with: ev(.mouseMoved, far))
+                ok("handle comes back", wide() >= 30)
+                v.mouseMoved(with: ev(.mouseMoved, grip()))
+                ok("handle says what it does, \(wide()) wide", wide() >= 80 && v.openerOn === top)
+                v.mouseDown(with: ev(.leftMouseDown, grip()))
+                v.mouseUp(with: ev(.leftMouseUp, grip()))
+                ok("a press on the handle opens the stack", v.fan?.pile.count == n)
+                rest(v)
+                all()
+                ok("cards apart and in the view, faults \(v.stackFaults())", v.stackFaults() == 0)
+                for t in v.fan!.pile.compactMap({ v.tiles[$0] }) {
+                    v.mouseMoved(with: ev(.mouseMoved, mid(t)))
+                    ok("card \(t.id) takes the pointer", v.hovered === t)
+                    v.mouseDown(with: ev(.leftMouseDown, mid(t)))
+                    ok("card \(t.id) takes the press", v.dragTile === t && v.fan != nil)
+                    v.dragTile = nil
+                }
+                v.mouseDown(with: ev(.leftMouseDown, CGPoint(x: 4, y: 1000)))
+                v.mouseUp(with: ev(.leftMouseUp, CGPoint(x: 4, y: 1000)))
+                ok("a press outside closes it", v.fan == nil)
+                rest(v)
+                all()
+                ok("every size is as it was", v.zooms() == own)
+                ok(
+                    "the view is as it was: \(home.scale) \(home.offset) now \(v.cam.scale) \(v.cam.offset)",
+                    abs(v.cam.scale - home.scale) < 1e-6 && abs(v.cam.offset.x - home.offset.x) < 1
+                        && abs(v.cam.offset.y - home.offset.y) < 1)
+                // The stack low in the view, its bottom edge under the bar: the stack handle must
+                // not hide behind the toolbar.
+                do {
+                    let bar = NSView(frame: CGRect(x: 16, y: 16, width: 1696, height: 36))
+                    let was = v.cam
+                    let f = v.cam.toView(top.layer.frame)
+                    v.addSubview(bar)
+                    v.toolbar = bar
+                    for low in [60, 34, 10, -20] as [CGFloat] {
+                        v.cam = was
+                        v.cam.offset.y += low - f.minY
+                        v.layoutLabel(top)
+                        v.dressStrips()
+                        v.showOpeners(far)
+                        let o = v.openerRect(top)!
+                        let drawn = v.cam.toView(top.layer.frame).maxY + top.opener!.position.y
+                        ok(
+                            "handle clear of the bar with the edge at \(Int(low)): \(Int(o.minY))",
+                            o.minY >= bar.frame.maxY && abs(drawn - o.midY) < 1 && !top.opener!.isHidden)
+                    }
+                    v.mouseMoved(with: ev(.mouseMoved, grip()))
+                    v.mouseDown(with: ev(.leftMouseDown, grip()))
+                    v.mouseUp(with: ev(.leftMouseUp, grip()))
+                    ok("and it opens the stack from there", v.fan?.pile.count == n)
+                    rest(v)
+                    v.gather()
+                    rest(v)
+                    bar.removeFromSuperview()
+                    v.toolbar = nil
+                    v.cam = was
+                    v.fly = nil
+                    all()
+                }
+                let b = top.badge!
+                let q = v.cam.toView(top.layer.frame)
+                let at = CGPoint(x: q.minX + b.frame.midX, y: q.maxY + CanvasView.header / 2)
+                v.mouseDown(with: ev(.leftMouseDown, at))
+                v.mouseUp(with: ev(.leftMouseUp, at))
+                ok("a press on the count opens it", v.fan?.pile.count == n)
+                rest(v)
+                v.gather()
+                rest(v)
+                all()
+                let name = CGPoint(x: q.minX + top.label.frame.minX + 12, y: at.y)
+                v.mouseDown(with: ev(.leftMouseDown, name, .option))
+                for i in 1...8 {
+                    v.mouseDragged(
+                        with: ev(
+                            .leftMouseDragged, CGPoint(x: name.x + CGFloat(i) * 60, y: name.y - CGFloat(i) * 20),
+                            .option))
+                }
+                v.mouseUp(with: ev(.leftMouseUp, CGPoint(x: name.x + 480, y: name.y - 160), .option))
+                ok(
+                    "an Option-drag takes the top card out: piles \(v.piles), at the drop \(r.filter { v.cam.toView($0.layer.frame).insetBy(dx: -30, dy: -30).contains(CGPoint(x: name.x + 480, y: name.y - 160)) }.map(\.id)), top \(v.cam.toView(top.layer.frame).size)",
+                    v.pile(top) == nil && (v.piles.first?.count ?? 0) == (n > 2 ? n - 1 : 0))
+            }
+        }
+    }
+    renderClickFocus()
+    renderHoverAnyZoom()
+    renderPickedStack()
+    renderKeysPointed()
+    renderSameZoom()
+    renderUndo()
+    renderHalftoneClick()
+    renderColours()
+    renderStill()
+}
+
+/// Settings > Canvas > "A click opens the window in focus": off, all stays as it was; on, a click on a window, its
+/// title or its edge opens it in focus. The click inside a live page needs a real pointer on a hidden display, so
+/// it is not tested here.
+func renderClickFocus() {
+    func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "click-focus", s) }
+    func ev(_ k: NSEvent.EventType, _ p: CGPoint, _ f: NSEvent.ModifierFlags = []) -> NSEvent {
+        NSEvent.mouseEvent(
+            with: k, location: p, modifierFlags: f, timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0,
+            clickCount: 1, pressure: 1)!
+    }
+    for on in [false, true] {
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": "Graphite", "clickFocus": on], forName: UserDefaults.argumentDomain)
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+        v.wantsLayer = true
+        v.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1117)]
+        let t = (1...2).map { i in
+            let t = v.add(
+                id: CGWindowID(i), window: nil2(), size: CGSize(width: 1400, height: 900),
+                centre: CGPoint(x: CGFloat(i) * 1900, y: 0), appearing: false)
+            t.tabTitle = "Window \(i)"
+            t.staged = true
+            v.name(t)
+            return t
+        }
+        let far = v.allView()!
+        func reset() {
+            v.endFull()
+            v.fly = nil
+            v.focus = nil
+            v.headerClicked = nil
+            v.cam = far
+            v.choose([])
+            v.dressStrips()
+            for x in t { v.layoutLabel(x) }
+        }
+        func click(_ p: CGPoint, _ f: NSEvent.ModifierFlags = []) {
+            v.mouseDown(with: ev(.leftMouseDown, p, f))
+            v.mouseUp(with: ev(.leftMouseUp, p, f))
+        }
+        func title(_ x: Tile) -> CGPoint {
+            let q = v.cam.toView(x.layer.frame)
+            return CGPoint(x: q.minX + x.label.frame.minX + 12, y: q.maxY + CanvasView.header / 2)
+        }
+        func mid(_ x: Tile) -> CGPoint {
+            let q = v.cam.toView(x.layer.frame)
+            return CGPoint(x: q.midX, y: q.midY)
+        }
+        reset()
+        ok("the test starts zoomed out: \(Int(far.scale * 100))%", far.scale < 0.6 && v.full == nil)
+        click(title(t[0]))
+        ok(
+            "\(on ? "on" : "off"): a click on the title \(on ? "opens it in focus" : "goes to it, no focus")",
+            (v.full?.id == t[0].id) == on && v.fly != nil)
+        reset()
+        t[1].paused = .stale
+        click(mid(t[1]))
+        ok(
+            "\(on ? "on" : "off"): a click on a window that stands still wakes it\(on ? " and opens it in focus" : ", no focus")",
+            (v.full?.id == t[1].id) == on)
+        t[1].paused = nil
+        reset()
+        ok(
+            "\(on ? "on" : "off"): after a click in a page: focus \(on)",
+            v.clickFocus(t[0]) == on && (v.full?.id == t[0].id) == on)
+        reset()
+        t[0].staged = false
+        click(title(t[0]))
+        ok(
+            "\(on ? "on" : "off"): a window that is not ready yet: the click goes to it as ever, no message",
+            v.full == nil && v.fly != nil && v.toast == nil)
+        t[0].staged = true
+        reset()
+        if on {
+            v.clickFocus(t[0])
+            ok("in focus already: a click is only the page's", !v.clickFocus(t[0]) && v.full?.id == t[0].id)
+        }
+        reset()
+        click(mid(t[0]), .command)
+        ok("\(on ? "on" : "off"): Command-click still selects", v.full == nil && v.picks.map(\.id) == [t[0].id])
+        reset()
+        let a = title(t[0])
+        v.mouseDown(with: ev(.leftMouseDown, a))
+        for i in 1...6 { v.mouseDragged(with: ev(.leftMouseDragged, CGPoint(x: a.x + CGFloat(i) * 20, y: a.y))) }
+        v.mouseUp(with: ev(.leftMouseUp, CGPoint(x: a.x + 120, y: a.y)))
+        ok("\(on ? "on" : "off"): a drag of the title moves the window, no focus", v.full == nil)
+        reset()
+        click(CGPoint(x: 6, y: 1100))
+        ok("\(on ? "on" : "off"): a click on the empty canvas opens nothing", v.full == nil)
+        reset()
+    }
+}
+
+/// After Magic Fit no window could be hovered and the four-finger tap went to all windows. Magic Fit makes the
+/// windows small and leaves the view at 100%: what counts is how big the window looks, not the view's zoom.
+func renderHoverAnyZoom() {
+    func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "hover", s) }
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+    let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+    v.wantsLayer = true
+    v.piles = []  // none from the tests before
+    let t = (1...6).map { i in
+        let t = v.add(
+            id: CGWindowID(i), window: nil2(),
+            size: i == 4 ? CGSize(width: 620, height: 1041) : CGSize(width: 1704, height: 1041),
+            centre: CGPoint(x: CGFloat(i) * 1900, y: 0), appearing: false)
+        t.tabTitle = "Window \(i)"
+        t.staged = true
+        v.name(t)
+        return t
+    }
+    func mid(_ x: Tile) -> CGPoint {
+        let q = v.cam.toView(x.layer.frame)
+        return CGPoint(x: q.midX, y: q.midY)
+    }
+    func each(_ what: String) {
+        for x in t {
+            let p = mid(x)
+            guard v.bounds.contains(p) else { continue }
+            v.hover(nil)
+            v.hover(at: p)
+            ok(
+                "\(what), view at \(Int(v.cam.scale * 100))%: window \(x.id) is hovered, and a tap would go to it",
+                v.hovered === x && v.pointed() === x)
+        }
+    }
+    v.arrange(.fill)
+    if let f = v.fly {
+        v.cam = f.to
+        v.fly = nil
+    }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+    ok(
+        "Magic Fit leaves the view at \(Int(v.cam.scale * 100))% with small windows: \(t.map { Int($0.zoom * 100) })",
+        v.cam.scale >= 0.9 && t.allSatisfy { $0.zoom < 0.9 })
+    each("after Magic Fit")
+    v.hover(nil)
+    v.hover(at: mid(t[1]))
+    v.fitFocus()
+    ok("going there flies to that window, until it fills the view", v.fly?.to == v.tileView(t[1]))
+    v.cam = v.tileView(t[1])
+    v.fly = nil
+    v.hover(nil)
+    v.hover(at: CGPoint(x: 864, y: 500))
+    ok("a window that fills the view has no hover: the tap goes to all windows", v.pointed() == nil && v.hovered == nil)
+    v.cam = v.allView()!
+    each("all windows")
+    // The same with stacks: closed, then open, at the view Magic Fit leaves.
+    func land() {
+        if let f = v.fly {
+            v.cam = f.to
+            v.fly = nil
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+    }
+    for piles in [[[1, 2]], [[1, 2, 3, 4]], [[1, 2], [3, 4, 5, 6]]] as [[[CGWindowID]]] {
+        if v.fan != nil { v.gather() }
+        v.piles = piles
+        v.settlePiles()
+        v.arrange(.fill)
+        land()
+        for c in piles {
+            let top = v.tiles[c[0]]!
+            let at = mid(top)
+            let word =
+                "stack of \(c.count)\(piles.count > 1 ? " beside a stack" : "") after Magic Fit, view at \(Int(v.cam.scale * 100))%"
+            v.hover(nil)
+            v.hover(at: at)
+            ok(
+                "\(word), closed: its top card is hovered, and a tap would go to it",
+                v.hovered === top && v.pointed() === top)
+            v.fanOut(top)
+            land()
+            let home = v.cam
+            for id in c {
+                let x = v.tiles[id]!
+                v.cam = home
+                v.fly = nil
+                v.hover(nil)
+                v.hover(at: mid(x))
+                let hit = v.hovered === x && v.pointed() === x && !v.isUnder(x)
+                v.goPointed()
+                ok(
+                    "\(word), open: card \(id) is hovered, and a tap goes to it",
+                    hit && v.fly?.to == v.tileView(x) && v.fan != nil)
+            }
+            v.fly = nil
+            v.cam = home
+            v.hover(nil)
+            v.gather()
+            land()
+        }
+    }
+}
+
+/// A key acts on the window you point at; from a menu or with none under the pointer, on the one with the keyboard.
+func renderKeysPointed() {
+    func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "keys", s) }
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+    let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+    v.wantsLayer = true
+    v.piles = []
+    v.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1117)]
+    let t = (1...6).map { i in
+        let t = v.add(
+            id: CGWindowID(i), window: nil2(), size: CGSize(width: 1400, height: 900),
+            centre: CGPoint(x: CGFloat(i) * 1900, y: 0), appearing: false)
+        t.staged = true
+        v.name(t)
+        return t
+    }
+    v.piles = [[3, 4], [5, 6]]
+    func mid(_ x: Tile) -> CGPoint {
+        let q = v.cam.toView(x.layer.frame)
+        return CGPoint(x: q.midX, y: q.midY)
+    }
+    func rest() {
+        v.fly = nil
+        v.cam = v.allView()!
+        v.hover(nil)
+        v.focus = t[0]
+    }
+    rest()
+    v.hover(at: mid(t[1]))
+    v.goPointed()
+    ok("with the pointer on another window it goes there, not to the old one", v.fly?.to == v.tileView(t[1]))
+    rest()
+    v.hover(nil)
+    v.goPointed()
+    ok("with none under the pointer it goes to no window", v.pointed() == nil && v.fly == nil)
+    rest()
+    v.fullBefore = t[0].id
+    v.hover(at: mid(t[1]))
+    v.goPointed()
+    ok("after focus it opens the pointed window in focus", v.full?.id == t[1].id)
+    v.endFull()
+    v.fullBefore = nil
+    rest()
+    v.hover(at: mid(t[1]))
+    v.hotNow = true
+    ok("a key acts on the pointed window", v.aimed === t[1])
+    v.hotNow = false
+    ok("a menu picked with the mouse acts on the one with the keyboard", v.aimed === t[0])
+    rest()
+    v.focus = t[2]
+    v.hover(at: mid(t[4]))
+    v.hotNow = true
+    ok("the stack key opens the pointed stack", v.keyPile().flatMap { v.pile($0)?.map(\.id) } == [5, 6])
+    v.hover(nil)
+    ok("and the keyboard's stack with none under the pointer", v.keyPile().flatMap { v.pile($0)?.map(\.id) } == [3, 4])
+    v.hotNow = false
+}
+
+/// Magic Fit, into a window by a four-finger tap and out again: the zoom must stay the same (only a manual zoom
+/// changes it). It once went from 100% to 60%.
+func renderSameZoom() {
+    func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "same zoom:", s) }
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+    let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+    v.wantsLayer = true
+    v.piles = []
+    v.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1117)]
+    let t = (1...6).map { i in
+        let t = v.add(
+            id: CGWindowID(i), window: nil2(), size: CGSize(width: 1400, height: 900),
+            centre: CGPoint(x: CGFloat(i) * 1900, y: 0), appearing: false)
+        t.staged = true
+        v.name(t)
+        return t
+    }
+    func land() {
+        if let s = v.steering {
+            v.cam = s.to
+            v.steering = nil
+        }
+        if let f = v.fly {
+            v.cam = f.to
+            v.fly = nil
+        }
+        v.apply()
+    }
+    func seen() -> Bool {
+        let r = v.allWindows()!.toView(v.allPlaces!)
+        return r.minX >= -1 && r.minY >= -1 && r.maxX <= 1729 && r.maxY <= 1118
+    }
+    func hand(_ f: (inout Camera) -> Void) {
+        v.steer(CACurrentMediaTime(), f)
+        land()
+    }
+    v.arrange(.fill)
+    land()
+    let fit = v.cam
+    ok("Magic Fit leaves the view at 100%", fit.scale == 1 && v.allWindows() == fit)
+    v.jump(to: t[1])
+    land()
+    ok("into a window and out: the same view", v.cam == v.tileView(t[1]) && v.allWindows() == fit)
+    v.jump(to: t[4])
+    v.jump(to: t[2])
+    land()
+    ok("by way of two others, one left in flight: the same view", v.allWindows() == fit)
+    t[5].closing = true
+    ok("a window closed meanwhile: the same view", v.allWindows() == fit)
+    t[5].closing = false
+    v.glide(to: v.allWindows()!)
+    land()
+    ok("out there, the next way in starts afresh", v.cam == fit && v.lookout == nil)
+    hand { $0.zoom(about: CGPoint(x: 864, y: 558), to: 0.45) }
+    let mine = v.cam
+    v.jump(to: t[0])
+    land()
+    ok("your own 45% is kept", abs(mine.scale - 0.45) < 0.001 && v.allWindows() == mine)
+    v.glide(to: fit)
+    land()
+    hand { $0.offset.x -= 300 }
+    v.jump(to: t[0])
+    land()
+    ok("a cut window moves the view, not the zoom", v.allWindows()!.scale == 1 && seen())
+    v.glide(to: fit)
+    land()
+    hand { $0.zoom(about: CGPoint(x: 864, y: 558), to: 0.45) }
+    v.jump(to: t[0])
+    land()
+    hand { $0.zoom(about: CGPoint(x: 864, y: 558), by: 0.5) }
+    ok("a zoom by hand inside ends the old view", v.lookout == nil)
+    v.arrange(.grid)
+    land()
+    let grid = v.cam
+    v.jump(to: t[3])
+    land()
+    ok("Grid: the same view too", v.allWindows() == grid && grid.scale <= 1)
+    v.arrange(.fill)
+    land()
+    v.jump(to: t[0])
+    land()
+    v.put(t[5], CGPoint(x: t[5].layer.position.x + 6000, y: 0))
+    ok("windows that no longer fit: the zoom that shows all", v.allWindows()!.scale < 1 && seen())
+    let one = CanvasView(frame: v.frame)
+    one.wantsLayer = true
+    one.piles = []
+    one.places = v.places
+    let o = one.add(id: 9, window: nil2(), size: CanvasView.workSize, centre: .zero, appearing: false)
+    o.staged = true
+    one.name(o)
+    one.cam = one.tileView(o)
+    ok(
+        "one window near full: all windows still moves the view",
+        one.allWindows().map { $0.scale <= 0.61 && !$0.near(one.cam) } == true)
+    let far = one.allWindows()!
+    one.cam = far
+    one.jump(to: o)
+    if let f = one.fly {
+        one.cam = f.to
+        one.fly = nil
+    }
+    ok("one window, in and out: the same view", one.cam == one.tileView(o) && one.allWindows() == far)
+}
+
+/// Two actions with no event between them, then the run loop's turn ends: this once raised "endUndoGrouping called
+/// with no matching begin" and the app was gone.
+func renderUndo() {
+    func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "undo:", s) }
+    let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+    v.wantsLayer = true
+    v.piles = []
+    let w = NSWindow(contentRect: v.bounds, styleMask: .borderless, backing: .buffered, defer: true)
+    w.isReleasedWhenClosed = false
+    w.contentView = v
+    let t = (1...4).map { i in
+        let t = v.add(
+            id: CGWindowID(i), window: nil2(), size: CGSize(width: 1400, height: 900),
+            centre: CGPoint(x: CGFloat(i) * 1900, y: 0), appearing: false)
+        v.name(t)
+        return t
+    }
+    func at() -> [CGPoint] { t.map(\.layer.position) }
+    func turn() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+    let a = at()
+    v.arrange(.grid)
+    let b = at()
+    v.arrange(.fill)
+    let c = at()
+    turn()
+    ok("two actions in one event: the app still runs", a != b && b != c)
+    w.undoManager!.undo()
+    let one = at() == b
+    w.undoManager!.undo()
+    ok("each is one step back", one && at() == a && !w.undoManager!.canUndo)
+    w.undoManager!.redo()
+    w.undoManager!.redo()
+    turn()
+    ok("and one step forward", at() == c && !w.undoManager!.canRedo)
+    w.contentView = nil
+}
+
+/// Every window in one stack and selected: the menu and the bar must offer Unstack, not a Stack that does nothing.
+func renderPickedStack() {
+    func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "selected stack:", s) }
+    let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+    v.wantsLayer = true
+    v.piles = []
+    let t = (1...4).map { i in
+        let t = v.add(
+            id: CGWindowID(i), window: nil2(), size: CGSize(width: 1400, height: 900),
+            centre: CGPoint(x: CGFloat(i) * 1900, y: 0), appearing: false)
+        v.name(t)
+        return t
+    }
+    func lines(_ x: Tile) -> [String] { v.tileMenu(x).items.map(\.title) }
+    func bar() -> [String] {
+        v.pickBar.map { b in b.descendants.compactMap { ($0 as? Press)?.accessibilityLabel() } } ?? []
+    }
+    v.piles = [[1, 2, 3]]
+    v.settlePiles()
+    v.choose([1, 2, 3])
+    ok(
+        "the menu has Unstack and no Stack",
+        lines(t[0]).contains(Copy.Strip.unstack) && !lines(t[0]).contains(Copy.Strip.stack))
+    ok("the bar too", bar().contains(Copy.Strip.unstack) && !bar().contains(Copy.Strip.stack))
+    v.choose([1, 2, 3, 4])
+    ok(
+        "with one more window it is Stack again",
+        lines(t[0]).contains(Copy.Strip.stack) && !lines(t[0]).contains(Copy.Strip.unstack)
+            && bar().contains(Copy.Strip.stack))
+    v.choose([1, 2, 3])
+    ok("the key and the menu bar mean the selected stack", v.keyPile() === t[0])
+    v.stackPicks()
+    ok("Stack by its key leaves it as it is", v.piles == [[1, 2, 3]] && v.chosen.count == 3)
+    v.unstack(t[0])
+    ok("Unstack takes it apart and ends the selection", v.piles.isEmpty && v.chosen.isEmpty)
+}
+
+/// A canvas with its background on, the picture made.
+private func lit(_ d: [String: Any]) -> CanvasView {
+    UserDefaults.standard.setVolatileDomain(d, forName: UserDefaults.argumentDomain)
+    let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+    v.wantsLayer = true
+    v.makeBackground()
+    v.applyTheme(animated: false)
+    let end = Date().addingTimeInterval(3)
+    while Settings.shared.theme.bitmap, v.picture == nil, Date() < end {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    }
+    return v
+}
+
+/// One click is one circle, and nothing starts later.
+func renderHalftoneClick() {
+    func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "halftone", s) }
+    let v = lit(["theme": "Halftone", "gridStyle": "Dots"])
+    var n = 0
+    func circles() -> [CALayer] { v.bg.sublayers!.filter { $0.mask != nil && $0 !== v.gridHost } }
+    func spin(_ s: Double) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
+    // The argument domain wins over a written setting, so the test moves the light in that domain and tells the
+    // canvas, as the observer does.
+    func click(_ p: CGPoint) {
+        UserDefaults.standard.setVolatileDomain(
+            [
+                "theme": "Halftone", "gridStyle": "Dots",
+                "halftoneAt": String(format: "%.3f,%.3f", p.x / 1728, 1 - p.y / 1117),
+            ], forName: UserDefaults.argumentDomain)
+        v.settingChanged("halftoneAt")
+        v.poke(at: p)
+        let was = circles().count
+        let end = Date().addingTimeInterval(0.4)
+        while circles().count == was, Date() < end { spin(0.004) }
+        n += circles().count - was
+    }
+    func last(_ a: CGImage) -> Bool { (v.backdrop.contents as! CGImage?) === a }
+    ok("the picture is there", v.picture != nil)
+    click(CGPoint(x: 400, y: 300))
+    ok("one click, one circle", n == 1 && circles().count == 1)
+    ok("and no ripple beside it", v.rippleHost == nil)
+    spin(0.7)
+    ok("it ends on the new picture, with nothing left over", circles().isEmpty && last(v.picture!))
+    spin(0.8)
+    ok("and nothing starts later", circles().isEmpty && v.rippleHost == nil)
+    n = 0
+    click(CGPoint(x: 1300, y: 900))
+    spin(0.08)
+    click(CGPoint(x: 300, y: 800))
+    ok("a second click starts its own circle at once, over the first", n == 2 && circles().count == 2)
+    spin(0.8)
+    ok("both end on the last picture", circles().isEmpty && last(v.picture!))
+}
+
+/// Settings > Appearance > Colours: every theme that has some keeps its own, refuses garbage, stays readable with
+/// any, and goes back.
+func renderColours() {
+    func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "colours", s) }
+    UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain)  // it would win over the suite
+    let suite = "chukki.colours"
+    UserDefaults().removePersistentDomain(forName: suite)
+    defer { UserDefaults().removePersistentDomain(forName: suite) }
+    let s = Settings(UserDefaults(suiteName: suite)!)
+    let with = Theme.all.filter { !$0.colours.isEmpty }
+    ok(
+        "themes with colours: \(with.map(\.name))",
+        with.count == Theme.all.count - 3 && !with.contains { ["Dusk", "Glass", "Void"].contains($0.name) })
+    for t in with {
+        let key = Settings.tintKey(t)
+        let n = t.colours.count
+        for (what, c) in [("white", "#FFFFFF"), ("black", "#000000"), ("yellow", "#FFE600"), ("blue", "#0000FF")] {
+            let all = Array(repeating: c, count: n).joined(separator: ",")
+            s.set("theme", t.name)
+            let set = s.set(key, all)
+            let w = s.theme
+            let worst = w.surfaces.map { contrast(w.ink, Tokens.inks(light: w.light).tertiary, on: $0) }.min() ?? 0
+            ok(
+                "\(t.name) in \(what): kept, text readable (\(String(format: "%.2f", worst)))",
+                set && w.name == t.name && s.string(key) == all && worst >= 4.49)
+        }
+        ok(
+            "\(t.name): garbage refused",
+            !s.set(key, "red") && !s.set(key, "#12")
+                && !s.set(key, Array(repeating: "#112233", count: n + 1).joined(separator: ",")))
+    }
+    ok("each keeps its own", with.allSatisfy { !s.string(Settings.tintKey($0)).isEmpty })
+    for t in with {
+        s.set("theme", t.name)
+        s.set(Settings.tintKey(t), "")
+        ok("\(t.name): Reset gives its own back", s.theme.base == t.base && s.wells(t) == t.colours)
+    }
+    for c in ["#FFFFFF", "#FFE600", "#0000FF"] {
+        let g = Gradient("\(c),\(c),\(c),90").shown
+        ok(
+            "Dusk in \(c): readable as it is drawn",
+            g.angle == 90
+                && g.colors.allSatisfy { contrast(.white, Tokens.inks(light: false).tertiary, on: $0) >= 4.49 })
+    }
+    ok("Dusk's own colours are drawn as they are", Gradient.dusk.shown == .dusk)
+    ok("a theme with none takes none", !s.set("themeColoursVoid", "#112233"))
+    for t in with {
+        let w = t.wearing(t.colours.map { _ in hex(0x3355AA) })
+        let t0 = CACurrentMediaTime()
+        _ = Backgrounds.backdrop(w, size: CGSize(width: 1728, height: 1117))
+        print("INFO colours \(t.name): a picture takes \(Int((CACurrentMediaTime() - t0) * 1000)) ms")
+    }
+}
+
+/// Settings > Appearance > Animations off (or the Mac's Reduce Motion): everything is at its end by the next frame.
+func renderStill() {
+    func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "still", s) }
+    func longest(_ l: CALayer?) -> Double {
+        guard let l else { return 0 }
+        return max(
+            (l.animationKeys() ?? []).compactMap { l.animation(forKey: $0)?.duration }.max() ?? 0,
+            (l.sublayers ?? []).map { longest($0) }.max() ?? 0, longest(l.mask))
+    }
+    for on in [true, false] {
+        let v = lit(["theme": "Graphite", "motion": on])
+        v.piles = []
+        v.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1117)]
+        let word = on ? "on" : "off"
+        ok(
+            "\(word): the switch is the one flag",
+            calm == !on || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        guard calm == !on else { continue }  // this Mac has Reduce Motion on: the app follows it
+        let t = (1...4).map { i in
+            let t = v.add(
+                id: CGWindowID(i), window: nil2(), size: CGSize(width: 1400, height: 900),
+                centre: CGPoint(x: CGFloat(i) * 1900, y: 0), appearing: true)
+            t.staged = true
+            v.name(t)
+            return t
+        }
+        v.cam = v.allView()!
+        v.jump(to: t[2])
+        ok(
+            "\(word): a jump \(on ? "flies" : "is there at once")",
+            on ? v.fly != nil : v.fly == nil && v.cam == v.tileView(t[2]))
+        v.fly = nil
+        v.arrange(.grid)
+        v.hover(at: CGPoint(x: 800, y: 500))
+        v.showToast("A toast")
+        v.ripple(at: CGPoint(x: 20, y: 20))
+        v.vanish(t[3]) {}
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": "Blueprint", "motion": on], forName: UserDefaults.argumentDomain)
+        v.applyTheme()
+        let d = longest(v.layer)
+        ok("\(word): the longest animation is \(String(format: "%.3f", d)) s", on ? d > 0.1 : d <= 0.002)
+    }
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+}

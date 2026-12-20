@@ -1,0 +1,905 @@
+// Stacks: piles of tiles on the canvas (DESIGN.md 5). A pile is a canvas matter only: the real windows keep their
+// own places on the hidden display. Membership, the rest look and the fan are pure functions (stacksCheck); every
+// motion is an additive spring in the render server (pile.fan, pile.gather).
+import AppKit
+import Carbon.HIToolbox
+
+/// The open stack: its cards top first, the pile's place (the top card's centre at rest), the view it was laid out
+/// for and that view's size, the card the arrows mark.
+struct Fan {
+    let pile: [CGWindowID], anchor: CGPoint, from: Camera, home: Camera, view: CGSize
+    var pick = 0
+}
+
+/// `cards` go on top of the pile of `onto` (or onto that tile alone), the first card on top. Each card leaves the
+/// pile it was in; a pile of one is no pile.
+func joined(_ piles: [[CGWindowID]], _ cards: [CGWindowID], onto: CGWindowID) -> [[CGWindowID]] {
+    guard !cards.contains(onto) else { return piles }
+    let base = piles.first { $0.contains(onto) } ?? [onto]
+    return
+        (piles.filter { $0 != base }.map { $0.filter { !cards.contains($0) } } + [
+            cards + base.filter { !cards.contains($0) }
+        ]).filter { $0.count > 1 }
+}
+/// The piles without these windows (closed, or torn off).
+func without(_ piles: [[CGWindowID]], _ ids: Set<CGWindowID>) -> [[CGWindowID]] {
+    piles.map { $0.filter { !ids.contains($0) } }.filter { $0.count > 1 }
+}
+/// The card goes on top of its pile.
+func onTop(_ piles: [[CGWindowID]], _ id: CGWindowID) -> [[CGWindowID]] {
+    piles.map { $0.contains(id) ? [id] + $0.filter { $0 != id } : $0 }
+}
+
+/// The rest look of the card at `depth` (0 = top): its offset from the top card's centre in world points (y grows
+/// upward) and its turn in degrees. Up to 3 cards show below the top one, each `step` points right and down; deeper
+/// cards lie hidden under the third. Turns of 1.5 to 2.6 degrees, so it reads as a stack at a glance.
+func pileRest(_ depth: Int, step: CGFloat = 24) -> (offset: CGPoint, degrees: CGFloat) {
+    let d = min(depth, 3)
+    return (CGPoint(x: step * CGFloat(d), y: -step * CGFloat(d)), [0, -2, 1.5, -2.6][d])
+}
+/// The step for a zoom: 24 world points at 50% and closer, doubled per halving of the zoom below that (at most
+/// 192), so the cards under the top one stand out 12 to 24 points on the screen at any zoom. 24 points at 30% were
+/// 7 pixels, no stack to see. Changes only at a doubling, and is laid at rest.
+func pileOffset(_ scale: CGFloat) -> CGFloat { 24 * pow(2, min(3, max(0, ceil(log2(0.5 / scale))))) }
+/// The card at `depth` under a top card of size `top`: its offset from the top's centre, how much smaller it is
+/// shown to fit under it, its turn. Its bottom right corner lies `step` per depth past the top's, so a stack has
+/// the same outline whatever sizes its windows have. snug: how much of the step and the turn there is room for.
+func pileCard(_ depth: Int, _ s: CGSize, under top: CGSize, step: CGFloat, snug: CGFloat = 1) -> (
+    offset: CGPoint, fit: CGFloat, degrees: CGFloat
+) {
+    let r = pileRest(depth, step: step * snug)
+    let k = min(1, top.width / s.width, top.height / s.height)
+    return (
+        CGPoint(x: r.offset.x + (top.width - s.width * k) / 2, y: r.offset.y - (top.height - s.height * k) / 2), k,
+        r.degrees * snug
+    )
+}
+/// How far a stack reaches past its top card's right and bottom edges, the turned corners counted in. sizes: top
+/// first. Only 3 cards show under the top, so more of them never make it larger.
+func pileReach(_ sizes: [CGSize], step: CGFloat, snug: CGFloat = 1) -> CGSize {
+    guard let top = sizes.first else { return .zero }
+    return sizes.prefix(4).enumerated().dropFirst().reduce(into: CGSize.zero) { out, c in
+        let q = pileCard(c.offset, c.element, under: top, step: step, snug: snug)
+        let a = abs(q.degrees) * .pi / 180
+        let w = c.element.width * q.fit
+        let h = c.element.height * q.fit
+        out.width = max(out.width, q.offset.x + (w * cos(a) + h * sin(a) - top.width) / 2)
+        out.height = max(out.height, -q.offset.y + (w * sin(a) + h * cos(a) - top.height) / 2)
+    }
+}
+/// How much of its reach a stack may use beside `others` (their title strips counted in): all of it, or so much
+/// that Magic Fit's gap stays free. A window that already lies over the top card does not count: you put it there.
+func pileSnug(_ top: CGRect, reach: CGSize, others: [CGRect]) -> CGFloat {
+    let gap = Tokens.fillGap
+    let all = CGRect(
+        x: top.minX, y: top.minY - reach.height - gap, width: top.width + reach.width + gap,
+        height: top.height + reach.height + gap)
+    return others.filter { $0.intersects(all) && !$0.intersects(top) }.reduce(1) {
+        min($0, max(0.2, ($1.minX - top.maxX - gap) / reach.width, (top.minY - $1.maxY - gap) / reach.height))
+    }
+}
+/// An open stack's places in the view (y up), by the same plan as Fill Screen.
+func fanPlan(_ sizes: [CGSize], in room: CGRect) -> [CGRect]? {
+    fillPlan(sizes, in: room.size, gap: Tokens.fanGap, header: CanvasView.header, least: 0)?.map {
+        CGRect(x: room.minX + $0.minX, y: room.maxY - $0.maxY, width: $0.width, height: $0.height)
+    }
+}
+/// The view an open stack is laid out for: the one you have. It zooms only so far that every card's scale stays in
+/// `scales`.
+func fanHome(_ c: Camera, _ plan: [CGRect], _ sizes: [CGSize], view: CGSize) -> Camera {
+    let k = zip(plan, sizes).map { $0.width / $1.width }
+    let s = max(min(c.scale, k.min()! / scales.lowerBound), k.max()! / scales.upperBound)
+    var h = c
+    if s != c.scale { h.zoom(about: CGPoint(x: view.width / 2, y: view.height / 2), to: s) }
+    return h
+}
+
+/// A card at p with scale z does not lie at `at` with scale `want`, as far as you can see it in a view of this
+/// scale. A tile lies on whole points of the world and its scale has limits (setSize), so less than a point is no
+/// reason to move; otherwise the rest pass asks forever.
+func misplaced(_ p: CGPoint, _ z: CGFloat, _ at: CGPoint, _ want: CGFloat, _ scale: CGFloat) -> Bool {
+    hypot(at.x - p.x, at.y - p.y) > max(1, 1 / scale)
+        || abs(min(max(want, scales.lowerBound), scales.upperBound) / z - 1) > 0.002
+}
+
+extension CanvasView {
+    /// The cards of t's pile that are on the canvas, top first. nil: t is in no pile.
+    func pile(_ t: Tile) -> [Tile]? {
+        guard let p = piles.first(where: { $0.contains(t.id) }) else { return nil }
+        let c = p.compactMap { tiles[$0] }
+        return c.count > 1 ? c : nil
+    }
+    func fanned(_ id: CGWindowID) -> Bool { fan?.pile.contains(id) == true }
+    /// A card under the top one of a pile at rest: its strip hidden, 1 picture a second, a click or a jump
+    /// means the pile.
+    func isUnder(_ t: Tile) -> Bool {
+        guard let c = pile(t), c[0] !== t else { return false }
+        return !fanned(t.id)
+    }
+    /// Every under card at rest with its top card and depth (the map draws them as stacked blocks).
+    func pileDepths() -> [CGWindowID: (top: Tile, depth: Int)] {
+        var r: [CGWindowID: (top: Tile, depth: Int)] = [:]
+        for p in piles where !fanned(p[0]) {
+            let c = p.compactMap { tiles[$0] }
+            guard c.count > 1 else { continue }
+            for (d, m) in c.enumerated().dropFirst() { r[m.id] = (c[0], d) }
+        }
+        return r
+    }
+    /// The pile the Arrange menu and the S hot key act on: the selected one, else the one you point at (a key),
+    /// else the one with the keyboard, else the one nearest the middle of the view.
+    func keyPile() -> Tile? {
+        for t in [pickedStack, byKey ? pointed() : nil, focus] { if let t, let c = pile(t) { return c[0] } }
+        let m = cam.toWorld(CGPoint(x: bounds.midX, y: bounds.midY))
+        return piles.compactMap { p in p.lazy.compactMap { self.tiles[$0] }.first }.filter { pile($0) != nil }
+            .min {
+                hypot($0.layer.position.x - m.x, $0.layer.position.y - m.y)
+                    < hypot($1.layer.position.x - m.x, $1.layer.position.y - m.y)
+            }
+    }
+
+    /// Turns a card to `deg` (layer transform of the tile and its shadow; the top card and loose tiles stay at
+    /// 0, pixel sharp). The turn rides an additive spring.
+    func turn(_ t: Tile, _ deg: CGFloat, _ s: Tokens.Spring, delay: Double = 0) {
+        guard t.tilt != deg else { return }
+        let old = t.tilt
+        t.tilt = deg
+        for l in [t.layer, t.shadow] { l.transform = CATransform3DMakeRotation(deg * .pi / 180, 0, 0, 1) }
+        guard !calm else { return }  // Reduce Motion: no turn; the move's fade carries it (springMove)
+        let a = Tokens.spring("transform.rotation.z", s)
+        let held = unbegun([t.layer, t.shadow], "turn").compactMap { ($0 as? NSNumber).map { CGFloat($0.doubleValue) } }
+        a.isAdditive = true
+        a.fromValue = held.reduce((old - deg) * .pi / 180, +)
+        a.toValue = 0  // A turn not yet begun is taken over
+        if delay > 0 {
+            a.beginTime = CACurrentMediaTime() + delay
+            a.fillMode = .backwards
+        }
+        moveSerial += 1
+        for l in [t.layer, t.shadow] { l.add(a, forKey: "turn\(moveSerial)") }
+    }
+    /// Card c just under card t in the world's order (its strip, tile, shadow below t's shadow).
+    func tuck(_ c: Tile, under t: Tile) {
+        world.insertSublayer(c.strip, below: t.shadow)
+        world.insertSublayer(c.layer, below: c.strip)
+        world.insertSublayer(c.shadow, below: c.layer)
+    }
+
+    /// Where the cards of a pile lie (top first) with its top card where it is now.
+    func pileLook(_ c: [Tile], step: CGFloat) -> [(tile: Tile, at: CGPoint, zoom: CGFloat, degrees: CGFloat)] {
+        let tl = c[0].layer
+        let top = CGRect(
+            x: tl.position.x - tl.bounds.width / 2, y: tl.position.y - tl.bounds.height / 2, width: tl.bounds.width,
+            // Not its frame: a card on its way to the top is still turned
+            height: tl.bounds.height)
+        let own = c.map(ownSize)
+        let strip = CanvasView.header / cam.scale
+        let sizes = [top.size] + own.dropFirst()
+        let others = tiles.values.filter { t in !c.contains { $0 === t } && !isUnder(t) && !t.closing && t.window != nil
+        }.map { t -> CGRect in
+            var f = t.layer.frame
+            f.size.height += strip
+            return f
+        }
+        let snug = pileSnug(top, reach: pileReach(sizes, step: step), others: others)
+        return c.enumerated().dropFirst().map { d, m in
+            let q = pileCard(d, own[d], under: top.size, step: step, snug: snug)
+            return (m, CGPoint(x: top.midX + q.offset.x, y: top.midY + q.offset.y), ownZoom(m) * q.fit, q.degrees)
+        }
+    }
+    /// A window's size at your own scale.
+    func ownSize(_ t: Tile) -> CGSize {
+        let z = ownZoom(t)
+        return CGSize(width: t.size.width * z, height: t.size.height * z)
+    }
+    /// A card of a pile at rest is not where it belongs: the zoom, its top card's size or a neighbour changed.
+    /// Asked at rest (updateLOD).
+    var pilesOff: Bool {
+        let step = pileOffset(cam.scale)
+        return piles.contains { p in
+            let c = p.compactMap { tiles[$0] }
+            return c.count > 1
+                && pileLook(c, step: step).contains {
+                    misplaced($0.tile.layer.position, $0.tile.zoom, $0.at, $0.zoom, cam.scale)
+                }
+        }
+    }
+    /// A window back to your own scale, at a centre.
+    func rideHome(_ t: Tile, to c: CGPoint, _ s: Tokens.Spring, delay: Double = 0) {
+        let z = ownZoom(t)
+        fitted[t.id] = nil
+        ride(t, to: c, zoom: z, s, delay: delay)
+    }
+
+    /// The rest look of every pile not fanned out: the top card stays where it is, the others ride to their
+    /// offsets and turns, 24 ms apart (pile.gather). after: the waits of top cards that move now, whose cards
+    /// go along at the same time. Strips of under cards hide; loose tiles turn back to 0 and to your own scale.
+    /// Positions, sizes, transforms and hidden only, no text, so it may run in the middle of a drag (a
+    /// tear-off).
+    func layPiles(_ s: Tokens.Spring = Tokens.pileGather, step: CGFloat? = nil, after: [CGWindowID: Double]? = nil) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        pileStep = step ?? pileOffset(cam.scale)
+        for t in tiles.values where fitted[t.id] != nil && !isUnder(t) && !fanned(t.id) {
+            rideHome(t, to: t.layer.position, s)
+        }  // first: the cards under a top are fitted to it
+        for p in piles where !fanned(p[0]) {
+            let c = p.compactMap { tiles[$0] }
+            guard c.count > 1 else { continue }
+            for (i, (m, at, zoom, degrees)) in pileLook(c, step: pileStep).enumerated() {
+                let d = i + 1
+                let delay = after.map { $0[c[0].id] ?? 0 } ?? Tokens.stagger(d, c.count, Tokens.staggerGather)
+                let own = ownZoom(m)
+                if hypot(at.x - m.layer.position.x, at.y - m.layer.position.y) > 0.5 || abs(zoom - m.zoom) > 0.001 {
+                    ride(m, to: at, zoom: zoom, s, delay: delay)
+                }
+                fitted[m.id] = own == m.zoom ? nil : (own, m.zoom)
+                turn(m, degrees, s, delay: delay)
+                tuck(m, under: c[d - 1])
+                let hide = d > 3
+                m.layer.blend(hidden: hide, s.response)
+                m.shadow.blend(hidden: hide, s.response)  // under the pile by the time it is gone
+            }
+        }
+        for t in tiles.values where t.window != nil {
+            let under = isUnder(t)
+            let hide = under || t.closing
+            t.strip.blend(hidden: hide)
+            if !under {
+                t.layer.blend(hidden: false)
+                t.shadow.blend(hidden: false)
+                turn(t, 0, s)
+            }
+            if fan != nil || pile(t)?.first !== t {
+                t.badge?.blend(hidden: true)
+                t.opener?.blend(hidden: true)
+            }
+        }
+        CATransaction.commit()
+    }
+    /// The text side: the badge with the count on each top card, every strip with its own name, and the 1 pt
+    /// edge of the cards under a top. At rest only.
+    func dressStrips() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for t in tiles.values where t.window != nil {
+            let n = fan == nil ? (pile(t).map { $0[0] === t ? $0.count : 0 } ?? 0) : 0
+            if n > 1 {
+                badge(t, n)
+                opener(t, n)
+            }
+            name(t)
+            paintEdge(t)
+            layoutLabel(t)
+        }
+        CATransaction.commit()
+        showOpeners()
+    }
+    /// After a change of the piles: the look, the text, the map, and a level-of-detail pass at rest (hidden
+    /// cards go to 1 picture a second).
+    func settlePiles(_ s: Tokens.Spring = Tokens.pileGather) {
+        layPiles(s)
+        dressStrips()
+        layoutMap()
+        // the full pass (hidden cards to 1 picture a second) comes from the 0.1 s timer once the cards stop
+        settleFor(s)
+    }
+
+    /// The stack mark and a text in a capsule, in t's strip: the badge and the handle.
+    private func capsule(_ t: Tile, _ mark: CGRect, _ f: Tokens.Face, _ radius: CGFloat) -> CALayer {
+        let b = CALayer()
+        let icon = CALayer()
+        let text = CATextLayer()
+        for l in [b, icon, text] {
+            l.actions = Chrome.still("position", "bounds", "hidden", "contents", "string")
+            l.contentsScale = 2
+        }
+        b.cornerRadius = radius
+        b.cornerCurve = .continuous
+        icon.frame = mark
+        icon.contentsGravity = .center
+        text.font = Tokens.font(f)
+        text.fontSize = f.size
+        b.addSublayer(icon)
+        b.addSublayer(text)
+        t.strip.addSublayer(b)
+        return b
+    }
+    /// The badge in a top card's strip: `square.stack` and the count, on the key cap's faint fill. Made once
+    /// per tile; its text is set on a change of count only.
+    func badge(_ t: Tile, _ n: Int) {
+        let b =
+            t.badge
+            ?? {
+                let b = capsule(t, CGRect(x: 4, y: 2, width: 12, height: 12), Tokens.badge, Tokens.Radius.keyCap)
+                t.badge = b
+                b.position.y = 16
+                b.sublayers?.first?.contentsGravity = .resizeAspect  // on the strip's parts' line (taste-apple 9)
+                paintBadge(t)
+                return b
+            }()
+        guard let text = b.sublayers?.last as? CATextLayer else { return }
+        let s = "\(n)"
+        if text.string as? String != s {
+            let w = ((s as NSString).size(withAttributes: [.font: Tokens.font(Tokens.badge)]).width).rounded(.up)
+            text.string = s
+            // -2: text draws from the top; this puts its middle on the badge's
+            text.frame = CGRect(x: 19, y: -2, width: w + 2, height: 16)
+            b.bounds = CGRect(x: 0, y: 0, width: 19 + w + 5, height: 16)
+        }
+        b.blend(hidden: false)
+    }
+    func paintBadge(_ t: Tile) {
+        guard let b = t.badge else { return }
+        b.backgroundColor = ink.withAlphaComponent(Tokens.keyCapFill).cgColor
+        b.sublayers?.first?.contents = stackMark
+        (b.sublayers?.last as? CATextLayer)?.foregroundColor = ink.withAlphaComponent(Tokens.inkSecondary).cgColor
+    }
+
+    // MARK: the handle.
+    /// A capsule on the middle of the top card's bottom edge, in its strip's layer: the stack mark and the
+    /// count. Under the pointer it says what a click does.
+    func opener(_ t: Tile, _ n: Int) {
+        let o =
+            t.opener
+            ?? {
+                let o = capsule(t, CGRect(x: 9, y: 5, width: 14, height: 14), Tokens.keyCap, 12)
+                t.opener = o
+                o.borderWidth = 1
+                o.isHidden = true
+                o.sublayers?.last?.masksToBounds = true
+                paintOpener(t)
+                return o
+            }()
+        if o.value(forKey: "n") as? Int != n {
+            o.setValue(n, forKey: "n")
+            sayOpener(t, openerOn === t)
+        }
+    }
+    func paintOpener(_ t: Tile) {
+        guard let o = t.opener else { return }
+        let th = Settings.shared.theme
+        o.backgroundColor = Tokens.solid(light: th.light).cgColor
+        o.borderColor = th.ink.withAlphaComponent(highContrast ? 0.5 : 0.18).cgColor
+        o.sublayers?.first?.contents = Chrome.mark(
+            th.ink.withAlphaComponent(Tokens.inkPrimary), "square.stack", Copy.Strip.stackMark)
+        (o.sublayers?.last as? CATextLayer)?.foregroundColor = th.ink.withAlphaComponent(Tokens.inkPrimary).cgColor
+    }
+    /// The handle's words and the width for them.
+    private func sayOpener(_ t: Tile, _ on: Bool) {
+        guard let o = t.opener, let n = o.value(forKey: "n") as? Int, let text = o.sublayers?.last as? CATextLayer
+        else { return }
+        let s = on ? Copy.Strip.showAll(n) : "\(n)"
+        let w = (s as NSString).size(withAttributes: [.font: Tokens.font(Tokens.keyCap)]).width.rounded(.up) + 2
+        let was = o.presentation()?.bounds.width ?? 0
+        text.string = s
+        text.frame = CGRect(x: 28, y: 2.5, width: w, height: 16)
+        // 2.5: text draws from the top; this puts its middle on the capsule's
+        o.bounds = CGRect(x: 0, y: 0, width: 28 + w + 10, height: 24)
+        guard !calm, !o.isHidden, was > 0 else { return }
+        let d = on ? Tokens.hoverOut : Tokens.hoverIn
+        let a = CABasicAnimation(keyPath: "bounds.size.width")
+        let f = CATransition()
+        a.fromValue = was
+        a.duration = d
+        a.timingFunction = easeOut
+        o.add(a, forKey: "grow")
+        f.duration = d
+        f.timingFunction = easeOut
+        text.add(f, forKey: "says")
+    }
+    /// Where t's handle is on the screen.
+    func openerRect(_ t: Tile) -> CGRect? {
+        guard let o = t.opener, pile(t)?.first === t else { return nil }
+        let v = cam.toView(t.layer.frame)
+        return CGRect(
+            x: v.midX - o.bounds.width / 2, y: openerY(v, o.bounds.width) - 12, width: o.bounds.width, height: 24)
+    }
+    /// Its middle: the card's bottom edge, or clear of the bars over it, on the card. The bars at rest: one
+    /// that is open covers it only while you are on it.
+    func openerY(_ v: CGRect, _ w: CGFloat) -> CGFloat {
+        let under = ([toolbar] + widgets).contains { b in
+            b.map { !$0.isHidden && $0.frame.minX - 12 < v.midX + w / 2 && $0.frame.maxX + 12 > v.midX - w / 2 }
+                ?? false
+        }
+        return under ? max(v.minY, min(Shelf.edge + Shelf.rest + 20, v.maxY - 40)) : v.minY
+    }
+    /// The stack whose handle is at view point p.
+    func opener(at p: CGPoint) -> Tile? {
+        fan != nil
+            ? nil
+            : piles.lazy.compactMap { $0.lazy.compactMap { self.tiles[$0] }.first }.first { t in
+                t.opener?.isHidden == false && t.strip.opacity > 0
+                    && self.openerRect(t)?.insetBy(dx: -4, dy: -4).contains(p) == true && self.underPointer(p).0 != .bar
+                    && self.tile(at: p).map { f in self.pile(t)?.contains { $0 === f } == true } ?? true
+            }
+    }  // not through a window that lies over it
+    /// Which handles show: every stack's, but not of the window you work in, nor of one near full, nor while
+    /// the pointer is over its page away from the handle. p: the pointer in the view, nil: not over it.
+    func showOpeners(_ p: CGPoint? = nil) {
+        // the last stack came apart under the pointer: let go of its handle, or no window gets a ring again
+        guard !piles.isEmpty || openerOn != nil else { return }
+        let p = p ?? window.map { convert($0.mouseLocationOutsideOfEventStream, from: nil) } ?? .zero
+        for q in piles {
+            if let t = q.lazy.compactMap({ self.tiles[$0] }).first, let r = openerRect(t) {
+                let v = cam.toView(t.layer.frame)
+                let used =
+                    inside === t || v.contains(p) && !r.insetBy(dx: -24, dy: -24).contains(p) && tile(at: p) === t
+                t.opener?.blend(
+                    hidden: fan != nil || used || v.width < 64 || cam.scale > tileView(t).scale * 0.9 || target === t,
+                    used ? Tokens.hoverIn : Tokens.hoverOut)
+            }
+        }
+        let on = opener(at: p)
+        guard on !== openerOn else { return }
+        let was = openerOn
+        openerOn = on
+        if let was { sayOpener(was, false) }
+        if let on {
+            sayOpener(on, true)
+            hover(nil)
+        }
+    }
+    /// The press: smaller while the button is down. Reduce Motion: fainter.
+    func pressOpener(_ t: Tile, _ down: Bool) {
+        guard let o = t.opener else { return }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(Tokens.press)
+        CATransaction.setAnimationTimingFunction(easeOut)
+        if calm {
+            o.opacity = down ? 0.6 : 1
+        } else {
+            o.setAffineTransform(down ? CGAffineTransform(scaleX: 0.95, y: 0.95) : .identity)
+        }
+        CATransaction.commit()
+    }
+
+    /// The ring of a stack target or of the fan's pick: the focus ring's look on another tile. Its frame
+    /// follows in layoutRing.
+    func showPick(_ t: Tile?) {
+        if t !== picked { pickRing.leaveGhost() }
+        picked = t
+        guard let t else { return pickRing.removeFromSuperlayer() }
+        pickRing.actions = Chrome.ringActions
+        pickRing.cornerCurve = .continuous
+        pickRing.borderColor = Tokens.accent.cgColor
+        world.insertSublayer(pickRing, above: t.layer)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layoutRing()
+        CATransaction.commit()
+    }
+    /// While a tile is dragged: the tile it covers by over 40% (of that tile) becomes the stack target, with
+    /// the ring and a scale of 0.98 (120 ms). Sets a transform and the ring's frame on a change of target only.
+    func aim(_ f: CGRect?, skip: [Tile]) {
+        let hit = f.flatMap { f in
+            stacked.last { u in
+                guard !skip.contains(where: { $0 === u }), !isUnder(u), !fanned(u.id) else { return false }
+                let i = u.layer.frame.intersection(f)
+                return !i.isNull && i.width * i.height > 0.4 * u.layer.bounds.width * u.layer.bounds.height
+            }
+        }
+        guard hit !== target else { return }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(Tokens.lift)
+        CATransaction.setAnimationTimingFunction(easeOut)
+        for (u, k) in [(target, 1.0), (hit, calm ? 1 : 0.98)] as [(Tile?, CGFloat)] {
+            if let u { for l in [u.layer, u.shadow] { l.setAffineTransform(CGAffineTransform(scaleX: k, y: k)) } }
+        }
+        CATransaction.commit()
+        target = hit
+        showPick(hit)
+    }
+
+    /// Cards (a tile, or a whole pile top first) go on top of o's pile, at that pile's place. pile.gather,
+    /// staggered; the badge pops; one haptic tick. Undo: "Stack".
+    func stack(_ cards: [Tile], onto o: Tile, before: [CGWindowID: CGPoint]? = nil, was: [[CGWindowID]]? = nil) {
+        guard free(.arrange) else { return }  // Lock.swift
+        if fan != nil { gather() }
+        let b = before ?? centres()
+        let p0 = was ?? piles
+        let anchor = (pile(o)?.first ?? o).layer.position
+        piles = joined(piles, cards.map(\.id), onto: o.id)
+        guard let top = cards.first, pile(top) != nil else { return }
+        // the one drop that keeps its bounce: it ends a drag
+        glideTiles([top.id: anchor], from: nil, spring: Tokens.pileStack)
+        raise(top)
+        settlePiles()
+        if let badge = top.badge, !calm {
+            let a = Tokens.spring("transform.scale", Tokens.badgePop)
+            a.fromValue = 0.8
+            a.toValue = 1
+            badge.add(a, forKey: "pop")
+        }  // Nothing grows from half size.
+        haptic(.land)
+        undoPiles("Stack", p0, b)
+        savePlaces()
+        log("stack: \(cards.map(\.id)) on window \(o.id), pile now \(pile(top)!.map(\.id))")
+    }
+    /// The pile comes apart: the top card stays, the others go right of it to free spots (arrange spring, by
+    /// distance). Undo: "Unstack".
+    func unstack(_ t: Tile) {
+        guard free(.arrange) else { return }  // Lock.swift
+        if fan != nil { gather() }
+        guard let cards = pile(t) else { return }
+        choose([])
+        let b = centres()
+        let p0 = piles
+        let a = cards[0].layer.position
+        let step = cards.map { ownSize($0).width }.max()! + 120
+        piles = piles.filter { !$0.contains(t.id) }
+        var taken = occupied().filter { p in !cards.contains { $0.layer.position == p } } + [a]
+        var to = [cards[0].id: a]
+        for (i, c) in cards.enumerated().dropFirst() {
+            let p = freeSpot(near: CGPoint(x: a.x + CGFloat(i) * step, y: a.y), among: taken, size: ownSize(c))
+            to[c.id] = p
+            taken.append(p)
+        }
+        glideTiles(to, from: a)
+        settlePiles(Tokens.arrange)
+        undoPiles("Unstack", p0, b)
+        savePlaces()
+        log("stack: unstacked \(cards.map(\.id))")
+    }
+    /// Undo and redo of a change of piles: the piles and every tile's centre as they were. It registers its own
+    /// way back as it runs.
+    func undoPiles(_ name: String, _ before: [[CGWindowID]], _ at: [CGWindowID: CGPoint]) {
+        undoStep(name) {
+            $0.registerUndo(withTarget: self) { v in
+                let now = v.piles
+                let c = v.centres()
+                if v.fan != nil {
+                    v.fan = nil
+                    v.showPick(nil)
+                }
+                v.piles = before
+                v.glideTiles(at, from: nil)
+                v.settlePiles()
+                v.savePlaces()
+                v.undoPiles(name, now, c)
+                log("undo: \(name.lowercased()), \(before.count) piles as they were")
+            }
+        }  // the Edit menu reads "Undo Stack" or "Undo Unstack"
+    }
+    /// A hidden card is wanted (a jump key, the map, the Window menu): it comes on top at the pile's place.
+    func bringTop(_ t: Tile) {
+        guard let cards = pile(t), cards[0] !== t else { return }
+        let a = cards[0].layer.position
+        piles = onTop(piles, t.id)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        rideHome(t, to: a, Tokens.pileGather)
+        CATransaction.commit()
+        raise(t)
+        settlePiles()
+        log("stack: window \(t.id) comes on top of its pile")
+    }
+
+    /// The open stack: its cards go from the pile to the places Fill Screen would give them in the view you
+    /// have, 18 ms apart (pile.fan), and turn flat. The view stays where it is, or comes nearer (fanHome) and
+    /// goes back as it closes, so the stack closes back into the spot you opened it from, and nothing has to be
+    /// drawn per frame. Chukki takes the keyboard for the arrows, Return and Escape.
+    func fanOut(_ t: Tile) {
+        peekAt(nil)
+        guard fan == nil, let cards = pile(t) else { return }
+        haptic(.change)
+        if inside != nil { leaveTile() }
+        endFull()
+        let sizes = cards.map { $0.want ?? $0.size }
+        guard let plan = fanPlan(sizes, in: clearRoom(Tokens.fanAir)) else {
+            return log("stack: no room to open \(cards.count) cards")
+        }
+        let from = fly?.to ?? steering?.to ?? cam
+        let home = fanHome(from, plan, sizes, view: bounds.size)
+        fan = Fan(pile: cards.map(\.id), anchor: cards[0].layer.position, from: from, home: home, view: bounds.size)
+        raise(cards[0])
+        showShade()
+        deal(cards, plan, Tokens.pileFan, step: Tokens.staggerFan)
+        layPiles()
+        dressStrips()
+        showPick(cards[0])
+        layoutMap()
+        settleFor(Tokens.pileFan)
+        if !cam.near(home) { glide(to: home) }
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+        window?.makeFirstResponder(self)
+        log("stack: fanned out \(cards.map(\.id))")
+    }
+    /// The cards of the open stack ride to their places in its view. True: one had to move.
+    @discardableResult func deal(_ cards: [Tile], _ plan: [CGRect], _ s: Tokens.Spring, step: Double = 0) -> Bool {
+        guard let home = fan?.home else { return false }
+        var moved = false
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (i, (c, r)) in zip(cards, plan).enumerated() {
+            let own = ownZoom(c)
+            let delay = Tokens.stagger(i, cards.count, step)
+            let at = home.toWorld(CGPoint(x: r.midX, y: r.midY))
+            let zoom = r.width / (home.scale * (c.want ?? c.size).width)
+            c.layer.blend(hidden: false)
+            c.shadow.blend(hidden: false)
+            if misplaced(c.layer.position, c.zoom, at, zoom, home.scale) {
+                ride(c, to: at, zoom: zoom, s, delay: delay)
+                fitted[c.id] = (own, c.zoom)
+                moved = true
+            }
+            turn(c, 0, Tokens.pileTurn, delay: delay)  // delight 3: each card turns flat as it is dealt
+        }
+        CATransaction.commit()
+        return moved
+    }
+    /// The open stack is a small canvas of its own: its cards answer as any window does (the ring under the
+    /// pointer, a click, the four-finger tap, the strip's marks, a corner), "all windows" is this view of it,
+    /// and it stays open while you work in its cards. It closes by a press outside it, Escape, Return (with
+    /// that card on top), Control-Option-S, or when you go to a window that is not in it (focusOn).
+    func fanView() -> Camera? { fan?.home }
+    /// The card that fills the view: a press beside it is not one outside the stack, and when the stack closes
+    /// the view goes with it.
+    var nearCard: Tile? {
+        let v = fly?.to ?? steering?.to ?? cam
+        let m = CGPoint(x: bounds.midX, y: bounds.midY)
+        return fan?.pile.compactMap { tiles[$0] }.first {
+            v.scale > tileView($0).scale * 0.9 && v.toView($0.layer.frame).contains(m)
+        }
+    }
+    /// A card closed, or has a new size, or the canvas has: the others make room or close the gap. Nothing
+    /// moves when each is in its place. One card left is no stack.
+    func refan() {
+        guard let f = fan else { return }
+        let ids = f.pile.filter { tiles[$0] != nil }
+        guard ids.count > 1 else { return gather() }
+        let cards = ids.compactMap { tiles[$0] }.filter { !$0.closing }
+        let sizes = cards.map { $0.want ?? $0.size }
+        guard let plan = fanPlan(sizes, in: clearRoom(Tokens.fanAir)) else { return }
+        if ids != f.pile || f.view != bounds.size {
+            fan = Fan(
+                pile: ids, anchor: f.anchor, from: f.from, home: fanHome(f.home, plan, sizes, view: bounds.size),
+                view: bounds.size, pick: min(f.pick, ids.count - 1))
+        }
+        if deal(cards, plan, Tokens.pileGather) {
+            settleFor(Tokens.pileGather)
+            layoutMap()
+        }  // only then: the rest pass asks this, and a move asks for another rest pass
+    }
+    /// An open fan owns the stage. The windows outside it go (200 ms ease-out, with the deal) and come back
+    /// when it closes (300 ms), however it closes (CanvasView.fan's didSet); what is left of them is the
+    /// blurred picture of the shade. An additive opacity animation that stays (key "fan"), as depthDip does:
+    /// that dim lifts back to 0 while the fan is open, not to 1.
+    func dimOthers(_ f: Fan?) {
+        let dim = { (l: CALayer, full: CGFloat, on: Bool) in
+            let to = on ? -full : 0
+            let now =
+                (l.animation(forKey: "fan") as? CABasicAnimation).flatMap { $0.toValue as? NSNumber }.map {
+                    CGFloat($0.doubleValue)
+                } ?? 0
+            guard abs(now - to) > 1e-6 else { return }
+            let a = CABasicAnimation(keyPath: "opacity")
+            a.isAdditive = true
+            a.fromValue = now
+            a.toValue = to
+            a.duration = on ? Tokens.fanDimIn : Tokens.fanDimOut
+            a.timingFunction = easeOut
+            a.fillMode = .both
+            a.isRemovedOnCompletion = !on
+            l.add(a, forKey: "fan")
+        }
+        for t in Array(tiles.values) + loaders where !(f?.pile.contains(t.id) ?? false) {
+            for l in [t.layer, t.shadow, t.strip] { dim(l, l === t.shadow ? CGFloat(shadowRest) : 1, f != nil) }
+        }
+        // the focus ring of a window outside the fan
+        dim(ring, 1, f.map { f in focus.map { !f.pile.contains($0.id) } ?? false } ?? false)
+        if f == nil { hideShade() }
+    }
+    /// Behind the cards, over all else in the world: one small blurred picture of the other windows (haze), and
+    /// the theme's own base colour over it at Tokens.shade. A still picture, not a live blur: you zoom and
+    /// scroll in the cards above it, and a live blur of the whole screen would be drawn again in each of those
+    /// frames. With Reduce Transparency or Increase Contrast: the colour alone, solid.
+    func showShade() {
+        guard let f = fan,
+            let low = f.pile.compactMap({ tiles[$0]?.shadow }).min(by: {
+                (world.sublayers?.firstIndex(of: $0) ?? 0) < (world.sublayers?.firstIndex(of: $1) ?? 0)
+            })
+        else { return }
+        let solid = solidMaterials || highContrast
+        let mid = f.home.toWorld(CGPoint(x: bounds.midX, y: bounds.midY))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if shade.sublayers == nil {
+            for l in [shade, haze, tint] {
+                l.actions = Chrome.still("position", "bounds", "contents", "hidden", "backgroundColor")
+            }
+            shade.isHidden = true
+            shade.addSublayer(haze)
+            shade.addSublayer(tint)
+        }
+        paintShade()
+        world.insertSublayer(shade, below: low)
+        tint.bounds = CGRect(x: 0, y: 0, width: 1e6, height: 1e6)
+        tint.position = mid  // past every edge at any zoom; one colour, no picture
+        haze.contents = nil
+        haze.isHidden = true
+        CATransaction.commit()
+        shade.blend(hidden: false, Tokens.fanDimIn)
+        guard !solid else { return }
+        let shots = stacked.filter { !fanned($0.id) }.compactMap { t in
+            t.layer.contents.map { (picture: $0, part: t.layer.contentsRect, at: t.layer.frame) }
+        }
+        let scale = f.home.scale
+        let pile = f.pile
+        guard
+            let box = shots.map(\.at).reduce(nil as CGRect?, { $0?.union($1) ?? $1 })?.insetBy(
+                dx: -60 / scale, dy: -60 / scale)
+        else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let k = min(scale / 4, 1024 / max(box.width, box.height))
+            let px = CGRect(x: 0, y: 0, width: (box.width * k).rounded(.up), height: (box.height * k).rounded(.up))
+            let all = shots.reduce(CIImage.empty()) { under, s in
+                guard let i = ciPicture(s.picture) else { return under }
+                let e = i.extent
+                let c = CGRect(
+                    x: s.part.minX * e.width, y: s.part.minY * e.height, width: s.part.width * e.width,
+                    height: s.part.height * e.height)
+                let m = CGAffineTransform(translationX: -c.minX, y: -c.minY).concatenating(
+                    CGAffineTransform(scaleX: s.at.width * k / c.width, y: s.at.height * k / c.height)
+                ).concatenating(
+                    CGAffineTransform(translationX: (s.at.minX - box.minX) * k, y: (s.at.minY - box.minY) * k))
+                return i.cropped(to: c).transformed(by: m).composited(over: under)
+            }
+            let soft = Backgrounds.ci.createCGImage(
+                all.applyingGaussianBlur(sigma: Double(Tokens.shadeBlur / scale * k)), from: px)
+            DispatchQueue.main.async {
+                // closed, or another one open by now
+                guard let soft, self.fan?.pile == pile, self.haze.contents == nil else { return }
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                self.haze.frame = box
+                self.haze.contents = soft
+                CATransaction.commit()
+                self.haze.blend(hidden: false, Tokens.fanDimIn)
+            }
+        }
+    }
+    func paintShade() {
+        tint.backgroundColor =
+            Settings.shared.theme.shade.withAlphaComponent(solidMaterials || highContrast ? 1 : Tokens.shade).cgColor
+    }
+    /// It goes with the cards, from what you see now; its picture is let go when it is gone.
+    func hideShade() {
+        shade.blend(hidden: true, Tokens.fanDimOut)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.fanDimOut + 0.1) {
+            if self.fan == nil {
+                self.shade.removeFromSuperlayer()
+                self.haze.contents = nil
+            }
+        }
+    }
+    /// The pointer on a stack's badge in t's strip (p: a view point): the badge's part of the strip, left of
+    /// the close mark.
+    func onBadge(_ t: Tile, _ p: CGPoint) -> Bool {
+        guard let b = t.badge, !b.isHidden, !onCloseMark(t, p) else { return false }
+        let x = (cam.toWorld(p).x - t.layer.frame.minX) * cam.scale
+        let end = t.layer.bounds.width * cam.scale - Chrome.actions  // the sound mark is on the left (taste-apple 8)
+        return x > end - b.bounds.width - 4 && x <= end
+    }
+    /// Stack peek: the pointer rests 250 ms on a stack's badge (t), and the cards under the top slide 10 screen
+    /// points a step further along their rest offsets and turn 1.5 times their rest angle (spring 0.3 s,
+    /// damping 0.8). When the pointer leaves, they go back on pile.gather. It hints "this opens" before the
+    /// click. Reduce Motion: none.
+    func peekAt(_ t: Tile?) {
+        guard t !== peekFor else { return }
+        peekFor = t
+        guard let t else { return peek(nil) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.peekWait) { if self.peekFor === t { self.peek(t) } }
+    }
+    /// The peek look on (t: the top card of a pile) or off (nil). Positions and transforms of layers that
+    /// exist, on render-server springs.
+    func peek(_ t: Tile?) {
+        guard t !== peeked else { return }
+        if peeked != nil {
+            peeked = nil
+            layPiles()
+            settleFor(Tokens.pileGather)
+        }
+        // no motion under a modal's blur (rule 6)
+        guard let t, !calm, fan == nil, drag == nil, modal == nil, let c = pile(t), c[0] === t else { return }
+        peeked = t
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (m, at, _, degrees) in pileLook(c, step: pileStep).prefix(3) {
+            let d = CGFloat((c.firstIndex { $0 === m } ?? 1)) * 10 / cam.scale
+            let to = CGPoint(x: at.x + d, y: at.y - d)
+            let from = m.layer.position
+            put(m, to)
+            springMove(m, by: CGPoint(x: from.x - to.x, y: from.y - to.y), Tokens.pilePeek)
+            turn(m, degrees * 1.5, Tokens.pilePeek)
+        }
+        CATransaction.commit()
+        settleFor(Tokens.pilePeek)
+    }
+    /// Gather the fan back into its pile (pile.gather, 24 ms apart), the card you work in on top. pick: that
+    /// card goes on top and gets the keyboard. follow: false when the caller moves the view itself.
+    func gather(pick: Tile? = nil, follow: Bool = true) {
+        guard let f = fan else { return }
+        if follow { haptic(.change) }  // not when it closes because of something else you did
+        let near = follow ? nearCard : nil
+        if pick == nil, near != nil { leaveTile() }  // its card moves away under the pointer
+        let pick = pick ?? near
+        let over = pick ?? focus
+        fan = nil
+        showPick(nil)
+        if let over, f.pile.contains(over.id) { piles = onTop(piles, over.id) }
+        if let top = piles.first(where: { !Set($0).isDisjoint(with: f.pile) })?.lazy.compactMap({ self.tiles[$0] })
+            .first ?? f.pile.lazy.compactMap({ self.tiles[$0] }).first
+        {  // the last one left goes back to the pile's place too
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            rideHome(top, to: f.anchor, Tokens.pileGather)
+            CATransaction.commit()
+            raise(top)
+        }
+        settlePiles()
+        savePlaces()
+        if let pick, tiles[pick.id] === pick, pick.staged {
+            jump(to: pick)
+            if lookout?.near(f.home) == true { lookout = f.from }
+        } else if follow, !f.home.near(f.from), (fly?.to ?? steering?.to ?? cam).near(f.home) {
+            glide(to: f.from)
+        }  // opening it took the view nearer, and you did not move it since: back to what you saw
+        log("stack: gathered \(f.pile)\(pick.map { ", window \($0.id) on top" } ?? "")")
+    }
+    /// The keys of an open fan, while Chukki has the keyboard: arrows move the pick, Return takes it, Escape
+    /// gathers. Any other key is not the fan's.
+    func fanKey(_ code: Int) -> Bool {
+        guard var f = fan else { return false }
+        switch code {
+        case kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow:
+            if code == kVK_LeftArrow || code == kVK_RightArrow {
+                f.pick = (f.pick + (code == kVK_LeftArrow ? -1 : 1) + f.pile.count) % f.pile.count
+            } else if let t = tiles[f.pile[f.pick]],
+                let n = neighbour(
+                    of: t.layer.position, CGPoint(x: 0, y: code == kVK_UpArrow ? 1 : -1),
+                    f.pile.compactMap { tiles[$0] }.filter { $0 !== t })
+            {
+                f.pick = f.pile.firstIndex(of: n.id)!
+            }
+            fan = f
+            showPick(tiles[f.pile[f.pick]])
+            if let t = tiles[f.pile[f.pick]] {
+                NSAccessibility.post(
+                    element: self, notification: .announcementRequested,
+                    userInfo: [.announcement: baseName(t), .priority: NSAccessibilityPriorityLevel.high.rawValue])
+            }  // the ring alone says nothing to VoiceOver
+        case kVK_Return, kVK_ANSI_KeypadEnter: gather(pick: tiles[f.pile[f.pick]])
+        case kVK_Escape: gather()
+        default: return false
+        }
+        return true
+    }
+    /// Tear-off, past 64 screen points of a drag of a fan card or an Option-drag of a pile's strip: the card
+    /// leaves the pile and lifts, the rest closes at the pile's place. In the middle of the drag: positions,
+    /// transforms and hidden only (layPiles). The text follows at the release.
+    func tearOff(_ t: Tile, anchor a: CGPoint) {
+        let rest = (fan.map { $0.pile.compactMap { tiles[$0] } } ?? pile(t) ?? []).filter { $0 !== t }
+        fan = nil
+        showPick(nil)
+        piles = without(piles, [t.id])
+        lift(t, true)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if fitted[t.id] != nil, let g = drag, let w = window {  // it takes its own size about the point you hold it by
+            let h = cam.toWorld(convert(w.mouseLocationOutsideOfEventStream, from: nil))
+            let was = t.layer.bounds.size
+            let n = ownSize(t)
+            let free = CGPoint(
+                x: h.x - (h.x - g.free.x) * n.width / was.width, y: h.y - (h.y - g.free.y) * n.height / was.height)
+            drag?.free = free
+            rideHome(t, to: CGPoint(x: free.x + n.width / 2, y: free.y + n.height / 2), Tokens.pileGather)
+        }
+        if let top = rest.first { rideHome(top, to: a, Tokens.pileGather) }
+        CATransaction.commit()
+        layPiles()
+        haptic(.change)
+        log("stack: window \(t.id) torn off its pile, \(rest.count) left at \(Int(a.x)),\(Int(a.y))")
+    }
+}

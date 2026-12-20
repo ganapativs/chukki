@@ -1,0 +1,1336 @@
+// The playing bar: what plays now, a widget of the shelf (Shelf.swift). Three sizes of one glass: cover and play
+// key beside a window in the middle, with title and artist on the open canvas, and under the pointer a card that
+// grows as the map does. Paused, the equalizer goes flat into a thin line. It knows the pages on the canvas that
+// sound (lookMedia), and Music and Spotify, which tell every app what they play. macOS keeps its own list of what
+// plays for Apple's programs only, so this app gets nothing from it: a page gives its title and a video's picture,
+// a web app its player's song, artist and cover (Song.swift), else the app's icon. ponytail: an app that played
+// before Chukki started shows at its next track or pause. While it plays, Equalizer.swift moves with the sound.
+import AppKit
+
+struct Track: Equatable {
+    var title = "", by = "", app = "", tile: CGWindowID?, on = true, at = 0.0, video = false, deaf = false
+    var key: String { tile.map { "\($0)" } ?? app }
+    // app: a bundle id. key: its name in songSpots. at: when it began, or stopped. deaf: the media keys do not
+    // reach it (strayKey)
+}
+
+/// What Music and Spotify say in their messages. Any program can send one: it is text to show, cut to a length, and
+/// nothing else.
+func trackSaid(_ u: [AnyHashable: Any]) -> (title: String, by: String, on: Bool)? {
+    guard let state = u["Player State"] as? String, state != "Stopped", let name = u["Name"] as? String, !name.isEmpty
+    else { return nil }
+    return (String(name.prefix(200)), String((u["Artist"] as? String ?? "").prefix(200)), state == "Playing")
+}
+/// The one to show: the newest that plays, else the one that stopped last, for 5 minutes.
+func trackNow(_ all: [Track], _ now: Double) -> Track? {
+    all.filter(\.on).max { $0.at < $1.at } ?? all.filter { now - $0.at < 300 }.max { $0.at < $1.at }
+}
+
+/// The Mac's own media keys (16 play or pause, 17 next, 18 previous): macOS finds the app or the page they are for,
+/// the one that played last.
+func mediaKey(_ k: Int) {
+    for down in [0xA00, 0xB00] {
+        NSEvent.otherEvent(
+            with: .systemDefined, location: .zero, modifierFlags: .init(rawValue: UInt(down)), timestamp: 0,
+            windowNumber: 0, context: nil, subtype: 8, data1: k << 16 | down, data2: -1)?.cgEvent?.post(
+                tap: .cghidEventTap)
+    }
+}
+
+final class PlayBar: NSView {
+    private(set) var track: Track
+    private weak var canvas: CanvasView?
+    private let panel: NSView, content: NSView, art = CALayer(), name = CATextLayer(), by = CATextLayer()
+    private(set) var keys: [Press] = []  // previous, play, next
+    private(set) var rows: [PlayRow] = []  // what else plays
+    /// Each player is an item of the card in a place that stands. e: how far this one is open, 0 a row like the
+    /// others, 1 with its line, its times and all its keys. Two items that change places in size keep the
+    /// card's height, so nothing under your hand moves but them.
+    private(set) var e: CGFloat = 1, eWant: CGFloat = 1
+    private var eSpeed: CGFloat = 0, order: [String] = []  // order: the items' keys from the foot up
+    private let bars = CALayer(), back = CALayer(), line = CALayer(), song = CALayer()
+    // The line, the times and the knob: one picture that dissolves
+    private var zone: Zone?, over = false,
+        tips: [NSString] = []
+    enum Zone { case cover, body }  // the cover is the way to the window, the rest opens and closes
+    // high: what the rows take. drag: your hand holds the song there. held: that song
+    private var high: CGFloat = 0, highSpeed: CGFloat = 0, drag: CGFloat?, held = Track()
+    private let badge = CALayer(), head = CALayer()  // the app on its cover; where the song is, to take hold of
+    // how far it is open, as the map's; the width its words have at rest
+    private(set) var part: CGFloat = 0, want: CGFloat = 0, words: CGFloat = 0, wordsWant: CGFloat = 0
+    private var speed: CGFloat = 0, wordsSpeed: CGFloat = 0, due = false
+    /// up: 1 while it plays: the cover at its full size, the small bars in their place. live: 1 the equalizer,
+    /// 0 the thin line.
+    private var up: CGFloat = 1, upSpeed: CGFloat = 0, live: CGFloat = 0, liveWant: CGFloat = 0, liveSpeed: CGFloat = 0,
+        clock: Timer?
+    private let wash = CAGradientLayer(), times = [CATextLayer(), CATextLayer()]
+    static var least: CGFloat { barsIn ? 88 : 72 }  // the cover, the bars if they are there, and the key
+    // the other small looks take no place of their own
+    static var barsIn: Bool { Equalizer.isOn && Settings.shared.string("eqSmall") == SmallLook.bars.rawValue }
+    private(set) var eq: Equalizer!
+    var small: Bool { wordsWant == 0 }
+    var moving: Bool {
+        part != want || words != wordsWant || up != upWant || live != liveWant || high != rowsHigh || e != eWant
+            || rows.contains { $0.e != 0 }
+    }
+    /// What the items take at rest over the 124 points of one open player; less when all are rows.
+    var rowsHigh: CGFloat { CGFloat(rows.count) * PlayRow.high - PlayRow.more * (1 - eWant) }
+    /// Where this item's foot is, now.
+    private var base: CGFloat {
+        order.prefix { $0 != track.key }.reduce(0) { y, k in
+            y + PlayRow.high + PlayRow.more * (rows.first { $0.track.key == k }?.e ?? 0)
+        }
+    }
+    /// The song's line, on the open card.
+    var songLine: CGRect { PlayBar.parts(1, 0).card.offsetBy(dx: 0, dy: base) }
+    private var upWant: CGFloat { track.on ? 1 : 0 }
+
+    /// Every part is a straight line in o (0 at rest, 1 the card), as the map's. The words do not cross the
+    /// glass: they go at their place and come at the next, as the map's do. The card grows out of the small
+    /// bar: cover, words and play key keep their order on the lower line, so the key is still under the pointer
+    /// that went for it. Over them is the song's own line, the equalizer, between the key for the track before
+    /// (at the song's start) and the one for the next (at its end). Its size never changes, so a pause moves
+    /// nothing. For the words, the middle of the capitals lies 9 points over the lower edge of a 17 point line
+    /// and 7.25 over that of a 14 point one (measured), so one line alone stands in the middle of the glass.
+    static func parts(_ o: CGFloat, _ w: CGFloat, one: Bool = false, bars: CGFloat = 1, rows: CGFloat = 0) -> (
+        glass: CGSize, art: CGRect, name: CGRect, by: CGRect, says: CGFloat, keys: [CGRect], mini: CGRect, card: CGRect,
+        times: [CGRect]
+    ) {
+        func at(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * o }
+        let open = CGSize(width: Equalizer.width + 92, height: 124 + rows)
+        let least = 72 + 16 * bars
+        let rest = w > 0 ? least + 10 + w : least
+        let g = CGSize(width: at(rest, open.width), height: at(Shelf.rest, open.height))
+        let s = at(24, 40)
+        let low = o < 0.5
+        let line = g.width - 110  // up to the play key
+        let box = { (x: CGFloat, y: CGFloat, s: CGFloat) in CGRect(x: x - s / 2, y: y - s / 2, width: s, height: s) }
+        return (
+            g, CGRect(x: at(6, 12), y: at(6, 12), width: s, height: s),
+            low
+                ? CGRect(x: 38, y: one ? 9 : 15.5, width: w, height: 17)
+                : CGRect(x: 62, y: one ? 22 : 31, width: line, height: 19),
+            low ? CGRect(x: 38, y: 3.5, width: w, height: 14) : CGRect(x: 62, y: 14.5, width: line, height: 15),
+            max(0, low ? 1 - o / 0.08 : (o - 0.57) / 0.43),
+            [box(24, 94, 28), box(g.width - at(18, 24), at(18, 32), at(28, 36)), box(open.width - 24, 94, 28)],
+            CGRect(x: g.width - 52, y: 11, width: 18.5, height: 14),
+            CGRect(x: 46, y: 76, width: Equalizer.width, height: Equalizer.height),
+            [CGRect(x: 46, y: 58, width: 60, height: 14), CGRect(x: open.width - 106, y: 58, width: 60, height: 14)]
+        )
+    }
+
+    /// The parts of one item from its own foot: e 0 a row, 1 the open player, between them a straight line, so
+    /// cover, words and keys travel and none is drawn twice. keys: previous, play, next. The middle of a line
+    /// of capitals as in parts.
+    static func item(_ e: CGFloat, one: Bool, bars: Bool) -> (
+        high: CGFloat, art: CGRect, badge: CGRect, name: CGRect, by: CGRect, keys: [CGRect], bars: CGRect, says: CGFloat
+    ) {
+        let w = Equalizer.width + 92
+        let line = w - 62 - (bars ? 106 : 80)
+        func at(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * e }
+        func box(_ x: CGFloat, _ y: CGFloat, _ s: CGFloat) -> CGRect {
+            CGRect(x: x - s / 2, y: y - s / 2, width: s, height: s)
+        }
+        return (
+            PlayRow.high + PlayRow.more * e, box(at(31, 32), at(23, 32), at(30, 40)),
+            CGRect(x: at(36, 40), y: at(5, 8), width: at(14, 17), height: at(14, 17)),
+            CGRect(x: 62, y: one ? at(14, 22) : at(22, 31), width: at(line, w - 110), height: at(17, 19)),
+            CGRect(x: 62, y: at(8, 14.5), width: at(line, w - 110), height: at(14, 15)),
+            [box(24, at(23, 94), 28), box(at(w - 58, w - 24), at(23, 32), at(28, 36)), box(w - 24, at(23, 94), 28)],
+            CGRect(x: w - 98, y: 16, width: 18.5, height: 14), max(0, (e - 0.85) / 0.15)
+        )
+    }
+
+    init(_ t: Track, _ c: CanvasView) {
+        track = t
+        canvas = c
+        (panel, content) = glass(PlayBar.parts(1, 0).glass, radius: Tokens.Radius.toolbar)
+        super.init(frame: .zero)
+        content.layer!.masksToBounds = true  // the glass uncovers the card's words as it grows
+        wantsLayer = true
+        addSubview(panel)
+        art.actions = Chrome.still("contents", "bounds", "position", "cornerRadius", "opacity")
+        art.cornerCurve = .continuous
+        art.masksToBounds = true
+        art.contentsGravity = .resizeAspectFill
+        art.minificationFilter = .trilinear
+        for (l, f, a) in [
+            (name, Tokens.pill, Tokens.inkPrimary), (by, Tokens.caption, Tokens.inkSecondary),
+            (times[0], Tokens.caption, Tokens.inkSecondary), (times[1], Tokens.caption, Tokens.inkSecondary),
+        ] {
+            l.font = Tokens.font(f)
+            l.fontSize = f.size
+            l.contentsScale = 2
+            l.truncationMode = .end
+            l.foregroundColor = c.ink.withAlphaComponent(a).cgColor
+            l.actions = Chrome.still("bounds", "position", "opacity", "contents", "string", "fontSize")
+        }
+        times[1].alignmentMode = .right
+        wash.type = .radial
+        wash.startPoint = CGPoint(x: 0.1, y: 0.26)
+        wash.endPoint = CGPoint(x: 1, y: 1.4)
+        wash.actions = Chrome.still("bounds", "position", "opacity", "colors", "startPoint", "endPoint")
+        eq = Equalizer(self, art, ink: c.ink)
+        eq.progress = { [weak self] in self?.played }
+        eq.fades = { [weak self] in self?.hear() }
+        [wash, back, line, eq.mini, art, eq.hole, badge, name, by, bars, song].forEach(content.layer!.addSublayer)
+        [eq.card, eq.rail, times[0], times[1], head].forEach(song.addSublayer)
+        back.cornerRadius = Tokens.Radius.tile
+        back.cornerCurve = .continuous
+        line.backgroundColor = c.ink.withAlphaComponent(Tokens.previewEdge).cgColor
+        for l in [badge, head, back, line, bars, song] {
+            l.actions = Chrome.still("bounds", "position", "contents", "opacity", "hidden", "backgroundColor")
+        }
+        badge.contentsGravity = .resizeAspect
+        badge.minificationFilter = .trilinear
+        head.cornerCurve = .continuous
+        head.backgroundColor = c.ink.cgColor
+        for (icon, tip, act) in [
+            ("backward.fill", Copy.Play.back, { [weak self] in self?.skip(0) }),
+            ("", "", { [weak self] in if let s = self { s.canvas?.playPause(s.track) } }),
+            ("forward.fill", Copy.Play.next, { [weak self] in self?.skip(2) }),
+        ] as [(String, String, () -> Void)] {
+            let b = playKey(c.ink, 15, act)
+            content.addSubview(b)
+            keys.append(b)
+            if !icon.isEmpty { b.dress(icon, tip) }
+        }
+        addTrackingArea(
+            NSTrackingArea(
+                rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self)
+        )
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityCustomActions(
+            [
+                NSAccessibilityCustomAction(name: Copy.Mini.go) { [weak self] in
+                    self.map { $0.canvas?.go(to: $0.track) }
+                    return true
+                },
+                NSAccessibilityCustomAction(name: Copy.Play.fold) { [weak self] in
+                    self?.fold()
+                    return true
+                },
+            ]
+                + [(Copy.Play.ahead, 10.0), (Copy.Play.behind, -10)].map { what, by in
+                    NSAccessibilityCustomAction(name: what) { [weak self] in
+                        guard let s = self, s.seeks, let p = s.spot else { return false }
+                        s.canvas?.seek(s.track, to: CGFloat(min(max(Double(s.played ?? 0) + by / p.of, 0), 1)))
+                        return true
+                    }
+                })
+        show(t)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    /// A new track: its words and picture dissolve over the old ones (not when only play or pause changed).
+    func show(_ t: Track) {
+        guard canvas != nil else { return }
+        if t.title != track.title || t.tile != track.tile, !isHidden {
+            for l in [art, name, by] {
+                let f = CATransition()
+                f.duration = Tokens.panelClose
+                f.timingFunction = easeOut
+                l.add(f, forKey: "new")
+            }
+        }
+        track = t
+        name.string = t.title
+        by.string = t.by
+        picture()
+        dressKey()
+        setAccessibilityLabel(Copy.Play.label(t.title, t.by))
+        place()
+        hear()
+    }
+    /// Its key, and the others, do what they say for this player alone, or are off.
+    private func dressKey() {
+        let can = canvas?.reaches(track) ?? false
+        keys[1].dress(
+            track.on ? "pause.fill" : "play.fill", !can ? Copy.Play.deaf : track.on ? Copy.Mini.pause : Copy.Mini.play)
+        keys[1].isEnabled = can
+        keys[1].alphaValue = can ? 1 : 0.35
+        deaf = !can
+    }
+    private var deaf = false
+    private func skip(_ k: Int) { canvas?.press(track, k) }
+    /// What else plays: an item for each, three at most, in an order that stands while you look: one that
+    /// begins comes on top.
+    func others(_ all: [Track]) {
+        let now = all.filter { $0.key != track.key }.sorted { $0.key < $1.key }.prefix(3)
+        let keys = [track.key] + now.map(\.key)
+        let was = deaf
+        dressKey()
+        if was != deaf { shape() }
+        let next = part == 0 ? keys : order.filter(keys.contains) + keys.filter { !order.contains($0) }
+        if next != order || now.map(\.key) != rows.map(\.track.key) {
+            let old = rows
+            rows = now.map { t in old.first { $0.track.key == t.key } ?? PlayRow(t, canvas!) }
+            order = next
+            old.filter { !rows.contains($0) }.forEach { $0.removeFromSuperview() }
+            rows.filter { $0.superview == nil }.forEach { content.addSubview($0) }
+            eq.rows = rows.map(\.bars) + [bars]
+            if rows.isEmpty { eWant = 1 }
+            if calm || part == 0 || superview == nil { settle() } else { canvas?.wake() }
+            shape()
+            if want == 1 { canvas?.mini?.makeRoom() }
+        }
+        for (r, t) in zip(rows, now) { r.show(t) }
+    }
+    private func settle() {
+        high = rowsHigh
+        highSpeed = 0
+        e = eWant
+        eSpeed = 0
+        rows.forEach {
+            $0.e = 0
+            $0.speed = 0
+        }
+    }
+    /// A row was clicked: it opens where it stands, and the open one becomes a row where it stands. Cover,
+    /// words and key go on from where they are on the screen, also in the middle of the change before.
+    func open(_ r: PlayRow) {
+        guard let c = canvas, rows.contains(r) else { return }
+        log("play: \(r.track.tile.map { "window \($0)" } ?? r.track.app) opens in the card")
+        haptic(.change)
+        let old = PlayRow(track, c)
+        old.e = e
+        old.speed = eSpeed
+        old.up = up
+        e = r.e
+        eSpeed = r.speed
+        eWant = 1
+        track = r.track
+        c.playPicked = track.key
+        drag = nil
+        over = false
+        tint(back, c.ink, 0, 0)
+        r.removeFromSuperview()
+        content.addSubview(old)
+        rows = (rows.filter { $0 !== r } + [old]).sorted { $0.track.key < $1.track.key }
+        eq.rows = rows.map(\.bars) + [bars]
+        name.string = track.title
+        by.string = track.by
+        up = upWant
+        upSpeed = 0
+        live = 0
+        liveSpeed = 0
+        if !calm {
+            let f = CATransition()
+            f.duration = 0.12
+            f.timingFunction = easeOut
+            song.add(f, forKey: "song")
+        }  // the line of the one before goes where it was, the new one comes where it will be
+        picture()
+        dressKey()
+        setAccessibilityLabel(Copy.Play.label(track.title, track.by))
+        changed()
+        place()
+        hear()
+    }
+    /// The open one becomes a row too, or opens again.
+    func fold() {
+        guard !rows.isEmpty else { return }
+        eWant = 1 - eWant
+        haptic(.change)
+        log("play: \(eWant == 0 ? "all are rows" : "open again")")
+        tint(back, canvas?.ink ?? .white, 0, Tokens.hoverOut)
+        changed()
+    }
+    private func changed() {
+        canvas?.mini?.makeRoom()
+        guard calm else {
+            canvas?.wake()
+            return
+        }
+        let f = CATransition()
+        f.duration = Tokens.panelClose
+        f.timingFunction = easeOut
+        content.layer!.add(f, forKey: "fold")
+        settle()
+        shape()
+    }
+    func newPicture(of id: CGWindowID) {
+        if track.tile == id {
+            let f = CATransition()
+            f.duration = Tokens.panelClose
+            f.timingFunction = easeOut
+            art.add(f, forKey: "new")
+            picture()
+        }
+        rows.first { $0.track.tile == id }?.picture()
+    }
+    /// The bars move only where you can see them and only while it plays. Called at each look (layoutPlay) and
+    /// when the bars come or go.
+    func hear() {
+        let sound = Equalizer.isOn && !Tile.held && !calm && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        let moves = sound && track.on
+        let heard = part > 0 || want > 0 ? rows.map(\.track).filter(\.on) : []
+        let on =
+            (moves || sound && !heard.isEmpty) && alphaValue > 0 && superview != nil && canvas?.playBar === self
+            && window?.occlusionState.contains(.visible) == true
+        liveWant = moves && !eq.quiet ? 1 : 0
+        if live != liveWant || up != upWant {
+            if calm || alphaValue < 0.01 || superview == nil {
+                live = liveWant
+                up = upWant
+                shape()
+            } else {
+                canvas?.wake()
+            }
+        }
+        tellTime()
+        let apps = ((track.on ? [track] : []) + (track.on ? [] : heard)).map { t in
+            t.tile == nil ? t.app : t.tile.flatMap { canvas?.tiles[$0]?.app?.bundleIdentifier } ?? chromeID
+        }  // ponytail: while this one plays the rows' bars move with it, also those of another program
+        // a web app's browser plays for it
+        eq.set(on, Set(apps + browserIDs.filter { b in apps.contains { $0.hasPrefix(b + ".app.") } }))
+    }
+    /// How much of the song is played, if its player says it (SongSpot).
+    private var spot: SongSpot? { canvas?.songSpots[track.key] }
+    private var played: CGFloat? { drag ?? spot.map { $0.part(track.on ? CACurrentMediaTime() : track.at) } }
+    /// The time played and the time left, under the ends of the line.
+    private func tellTime() {
+        let s = want > 0 || part > 0 ? spot.flatMap { $0.timed ? $0 : nil } : nil
+        let gone = s.map { (Double(played ?? 0) * $0.of).rounded(.down) }
+        for (l, t) in zip(times, [gone.map(clockText), s.map { "-" + clockText($0.of.rounded(.down) - (gone ?? 0)) }])
+        where l.string as? String != t { l.string = t }
+        placeHead()
+    }
+    /// You can take hold of the song: its player has a slider that moves.
+    private var seeks: Bool { spot != nil && track.tile.flatMap { canvas?.tiles[$0]?.songSlider } != nil }
+    /// The line you take hold of: as high as the equalizer, short on the thin line, wider in your hand.
+    private func placeHead() {
+        let o = min(max(part, 0), 1)
+        let says = max(0, (o - 0.57) / 0.43) * max(0, (e - 0.85) / 0.15)
+        let r = PlayBar.parts(o, max(words, 0)).card.offsetBy(dx: 0, dy: (base - PlayRow.more * (1 - e)) * o)
+        let on = says > 0 && seeks
+        if head.isHidden == on { head.isHidden = !on }
+        guard on else { return }
+        let w: CGFloat = drag == nil ? 2 : 4
+        let h = 14 + (r.height - 14) * min(max(live, 0), 1)
+        let x = r.minX + ((played ?? 0) * r.width * 2).rounded() / 2
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        head.bounds.size = CGSize(width: w, height: h)
+        head.cornerRadius = w / 2
+        head.position = CGPoint(x: x, y: r.midY)
+        head.opacity = Float(says)
+        CATransaction.commit()
+    }
+    private func picture() {
+        eq.takes(canvas?.cover(track, art, badge))
+        washes()
+    }
+    /// The card takes a breath of the cover's colour, from behind it.
+    private func washes() {
+        if !calm, let was = wash.presentation()?.colors ?? wash.colors {
+            let f = CABasicAnimation(keyPath: "colors")
+            f.fromValue = was
+            f.duration = Tokens.panelOpen.response
+            f.timingFunction = easeOut
+            wash.add(f, forKey: "wash")
+        }
+        wash.colors =
+            eq.cover.count == 3
+            ? [
+                eq.cover[0].withAlphaComponent(0.30).cgColor, eq.cover[2].withAlphaComponent(0.10).cgColor,
+                eq.cover[2].withAlphaComponent(0).cgColor,
+            ] : nil
+    }
+    /// A music setting changed.
+    func restyle() {
+        picture()
+        eq.restyle()
+        washes()
+        place()
+        hear()
+    }
+    /// A right click: every look, at hand where it plays.
+    override func menu(for e: NSEvent) -> NSMenu? {
+        let m = NSMenu()
+        let c = Copy.Pref.self
+        let y = convert(e.locationInWindow, from: nil).y
+        let to = NSMenuItem(title: Copy.Mini.go, action: #selector(goTo(_:)), keyEquivalent: "")
+        to.target = self
+        to.image = Copy.icon("goVideo")
+        to.representedObject = rows.first { $0.frame.minY <= y && y < $0.frame.maxY }?.track.key ?? track.key
+        m.addItem(to)
+        m.addItem(.separator())
+        for (title, key, all) in [
+            (c.eqLook, "eqLook", Look.allCases.map(\.rawValue)),
+            (c.eqSmall, "eqSmall", SmallLook.allCases.map(\.rawValue)),
+            (c.eqColours, "eqColours", Inks.allCases.map(\.rawValue)),
+        ] {
+            let top = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            for v in all {
+                let i = NSMenuItem(title: v, action: #selector(pick(_:)), keyEquivalent: "")
+                i.target = self
+                i.representedObject = [key, v]
+                i.state = Settings.shared.string(key) == v ? .on : .off
+                sub.addItem(i)
+            }
+            top.image = Copy.icon(key == "eqColours" ? "colour" : key)
+            top.submenu = sub
+            top.isEnabled = Equalizer.isOn
+            m.autoenablesItems = false
+            m.addItem(top)
+        }
+        m.addItem(.separator())
+        let s = NSMenuItem(title: c.musicSettings, action: #selector(musicSettings), keyEquivalent: "")
+        s.target = self
+        s.image = Copy.icon("settings")
+        m.addItem(s)
+        return m.withIcons
+    }
+    @objc private func goTo(_ i: NSMenuItem) {
+        if let t = ([track] + rows.map(\.track)).first(where: { $0.key == i.representedObject as? String }) {
+            canvas?.go(to: t)
+        }
+    }
+    @objc private func pick(_ i: NSMenuItem) {
+        if let p = i.representedObject as? [String] {
+            haptic(.change)
+            Settings.shared.set(p[0], p[1])
+        }
+    }
+    @objc private func musicSettings() { SettingsWindow.show(pane: SettingsWindow.paneNames.firstIndex(of: "music")) }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            eq.end()
+            clock?.invalidate()
+            clock = nil
+        }
+    }
+    /// With a window in the middle, or a selection's bar, only the cover and the key.
+    func place() {
+        guard let c = canvas, let bar = c.toolbar else { return }
+        let w =
+            [(track.title, Tokens.pill), (track.by, Tokens.caption)].map {
+                ($0.0 as NSString).size(withAttributes: [.font: Tokens.font($0.1)]).width
+            }.max()!.rounded(.up) + 2
+        let room = c.mapFrame(1).minX - bar.frame.maxX - 2 * Shelf.gap - PlayBar.least - 10
+        wordsWant = c.playSmall || room < 48 ? 0 : min(w, 168, room)
+        if calm || alphaValue < 0.01 || superview == nil {
+            words = wordsWant
+            wordsSpeed = 0
+        } else if moving {
+            c.wake()
+        }
+        shape()
+    }
+    private var glyph: CGFloat = 0
+    private func shape() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let o = min(max(part, 0), 1)
+        let one = track.by.isEmpty
+        let p = PlayBar.parts(o, max(words, 0), one: one, bars: PlayBar.barsIn ? min(max(up, 0), 1) : 0, rows: high)
+        let says = max(0, (o - 0.57) / 0.43)
+        let r = Tokens.Radius.toolbar + (Tokens.Radius.sheet - Tokens.Radius.toolbar) * o
+        let keysIn = max(0, o * 2 - 1)
+        let e = min(max(e, 0), 1)
+        let it = PlayBar.item(e, one: one, bars: track.on && Equalizer.isOn)
+        let full = PlayBar.item(1, one: one, bars: true)
+        let y = base * o
+        let own = says * it.says
+        func moved(_ r: CGRect, _ a: CGRect, _ b: CGRect) -> CGRect {
+            CGRect(
+                x: r.minX + (a.minX - b.minX) * o, y: r.minY + (a.minY - b.minY) * o + y,
+                width: max(r.width + (a.width - b.width) * o, 0), height: r.height + (a.height - b.height) * o)
+        }  // r: where it is on the card that is open so far; a, b: the item now, and open
+        setFrameSize(p.glass)
+        canvas?.layoutShelf()
+        panel.frame = bounds
+        if #available(macOS 26.0, *), let g = panel as? NSGlassEffectView {
+            g.cornerRadius = r
+        } else {
+            panel.layer?.cornerRadius = r
+        }
+        content.frame = bounds
+        content.layer!.cornerRadius = r
+        let k = 1 - 0.12 * (1 - up) * (1 - o * (1 - e))
+        let a = moved(p.art, it.art, full.art)
+        art.bounds.size = CGSize(width: a.width * k, height: a.height * k)
+        art.position = CGPoint(x: a.midX, y: a.midY)  // not its frame: a record turns
+        art.cornerRadius = ((Equalizer.isOn && eq.smallLook == .record ? 12 : 6) * (1 - o) + (6 + 4 * e) * o) * k
+        name.frame = moved(p.name, it.name, full.name)
+        by.frame = moved(p.by, it.by, full.by)
+        for (l, small, big) in [(name, Tokens.pill, Tokens.songTitle), (by, Tokens.caption, Tokens.nameStrip)] {
+            letters(l, small, big, o < 0.5 ? 0 : e)
+        }
+        let down = y - PlayRow.more * (1 - e) * o  // the song's line and the times come out from under the words
+        for (l, r) in zip(times, p.times) {
+            l.frame = r.offsetBy(dx: 0, dy: down)
+            l.opacity = Float(own)
+        }
+        song.frame = bounds
+        wash.frame = bounds
+        // while one opens and one closes the glow stays, and goes over to the new colour
+        wash.opacity = Float(o * max(e, rows.map(\.e).max() ?? 0))
+        wash.startPoint.y = (y + 32) / max(p.glass.height, 1)
+        wash.endPoint.y = wash.startPoint.y + 1.14
+        eq.mini.isHidden = !Equalizer.isOn
+        eq.mini.frame = bounds
+        eq.mini.opacity = Float(max(0, 1 - o / 0.08) * (PlayBar.barsIn ? up : 1))
+        eq.stand(p.card.offsetBy(dx: 0, dy: down), live: min(max(live, 0), 1), own)
+        eq.lay(o, p.glass, p.mini)
+        badge.frame = it.badge.offsetBy(dx: p.art.maxX - full.art.maxX, dy: p.art.minY - full.art.minY + y)
+        badge.opacity = Float(says)
+        placeHead()
+        bars.frame = it.bars.offsetBy(dx: 0, dy: y)
+        bars.opacity = Float(says * (1 - e))
+        bars.isHidden = !track.on || !Equalizer.isOn || e == 1
+        back.frame = CGRect(x: 8, y: y + 4, width: max(p.glass.width - 16, 0), height: it.high - 8)
+        line.frame = CGRect(x: 16, y: y, width: max(p.glass.width - 32, 0), height: 0.5)
+        line.opacity = Float(says)
+        line.isHidden = order.first == track.key
+        var foot: CGFloat = 0
+        for k in order {  // each item on the one under it
+            guard k != track.key, let r = rows.first(where: { $0.track.key == k }) else {
+                foot += k == track.key ? it.high : 0
+                continue
+            }
+            r.alphaValue = says
+            r.isHidden = says == 0
+            r.lay(foot, first: foot == 0)
+            foot += r.frame.height
+        }
+        for l in [name, by] { l.opacity = Float(p.says * (o < 0.5 && moving ? min(1, words / max(wordsWant, 48)) : 1)) }
+        let size = ((13 + 7 * o * e) * 2).rounded() / 2
+        if size != glyph {
+            glyph = size
+            keys[1].symbolConfiguration = .init(pointSize: size, weight: .semibold)
+        }
+        for (i, b) in keys.enumerated() {
+            b.frame = moved(p.keys[i], it.keys[i], full.keys[i])
+            if i != 1 {
+                b.alphaValue = keysIn * (i == 0 ? it.says : 1)
+                b.isHidden = b.alphaValue == 0 || deaf
+            }
+        }  // a hidden key takes no press
+        panel.layoutSubtreeIfNeeded()
+        removeAllToolTips()
+        if part == 1, e == 0 || e == 1 {
+            tips = [Copy.Mini.go as NSString, track.title as NSString]
+            addToolTip(a, owner: tips[0], userData: nil)
+            addToolTip(name.frame, owner: tips[1], userData: nil)
+        }
+    }
+    func step(_ dt: CGFloat) {
+        if moving {
+            springStep(&part, &speed, to: want, dt)
+            springStep(&words, &wordsSpeed, to: wordsWant, dt, done: 0.5)
+            springStep(&up, &upSpeed, to: upWant, dt)
+            springStep(&live, &liveSpeed, to: liveWant, dt)
+            springStep(&high, &highSpeed, to: rowsHigh, dt, done: 0.5)
+            springStep(&e, &eSpeed, to: eWant, dt)
+            rows.forEach { springStep(&$0.e, &$0.speed, to: 0, dt) }
+            shape()
+        }
+    }
+
+    override func mouseEntered(with e: NSEvent) { hover(true) }
+    override func mouseExited(with e: NSEvent) {
+        hover(false)
+        point(false)
+    }
+    override func mouseMoved(with e: NSEvent) {
+        let y = convert(e.locationInWindow, from: nil).y - base
+        point(self.e < 0.5 && part == 1 && y >= 0 && y < PlayRow.high)
+    }
+    /// As a row, it answers the pointer as the rows do.
+    private func point(_ on: Bool) {
+        guard on != over, zone == nil else { return }
+        over = on
+        if let i = canvas?.ink { tint(back, i, on ? 0.06 : 0, on ? Tokens.hoverIn : Tokens.hoverOut) }
+    }
+    /// As the map: a hand on its way past opens nothing.
+    private func hover(_ on: Bool) {
+        due = on
+        if !on, drag != nil { return }  // your hand holds the song
+        DispatchQueue.main.asyncAfter(deadline: .now() + (on ? 0.05 : 0.2)) { [weak self] in
+            guard let s = self, s.due == on, s.want != (on ? 1 : 0) else { return }
+            if on, s.part == 0 {
+                s.canvas?.layoutPlay()
+                guard s.superview != nil, s.canvas?.playBar === s else { return }
+            }  // the items in their order of now
+            if !on { s.eWant = 1 }
+            s.want = on ? 1 : 0
+            log("play: \(on ? "open" : "a pill again")")
+            if on {
+                s.picture()
+                s.rows.forEach { $0.picture() }
+            } else {
+                s.canvas?.layoutPlay()
+            }  // a video's picture of now; closed, it shows what plays now
+            s.clock?.invalidate()
+            s.clock =
+                on
+                ? Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak s] _ in
+                    s?.tellTime()
+                    s?.eq.tell()
+                } : nil  // only while the card is open
+            s.tellTime()
+            s.canvas?.mini?.makeRoom()
+            if calm {
+                s.part = s.want
+                s.settle()
+                s.shape()
+            } else {
+                s.canvas?.wake()
+            }
+        }
+    }
+    override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+    override func hitTest(_ p: NSPoint) -> NSView? {
+        let h = super.hitTest(p)
+        return h == nil || h is Press || h is PlayRow ? h : self
+    }
+    /// On the song's line your hand takes hold of it: it goes with the hand, and the player gets the place when
+    /// you let go. A press here is not the canvas's, nor its drag: the canvas would begin a selection from its
+    /// last click.
+    override func mouseDown(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        if part > 0.9, self.e > 0.9, seeks, songLine.insetBy(dx: -6, dy: -4).contains(p) {
+            held = track
+            hold(e)
+            return
+        }
+        zone = at(p)
+        if zone == .cover {
+            art.opacity = 0.6
+        } else if zone == .body, part == 1, let i = canvas?.ink {
+            tint(back, i, 0.10, Tokens.press)
+        }
+    }
+    /// A small bar, and a card with one player, are one thing: a click goes to the window.
+    private func at(_ p: CGPoint) -> Zone? {
+        let y = p.y - base
+        return !bounds.contains(p)
+            ? nil
+            : part < 0.9 || rows.isEmpty || art.frame.insetBy(dx: -4, dy: -4).contains(p)
+                ? .cover : y >= 0 && y < PlayRow.high + PlayRow.more * e ? .body : nil
+    }
+    override func mouseDragged(with e: NSEvent) { if drag != nil { hold(e) } }
+    private func hold(_ e: NSEvent) {
+        let r = songLine
+        drag = min(max((convert(e.locationInWindow, from: nil).x - r.minX) / r.width, 0), 1)
+        tellTime()
+        eq.tell()
+    }
+    override func mouseUp(with e: NSEvent) {
+        if let f = drag {
+            if (held.key, held.title) == (track.key, track.title) {
+                canvas?.seek(track, to: f)
+                haptic(.pass)
+            }
+            drag = nil
+            tellTime()
+            eq.tell()
+            if !bounds.contains(convert(e.locationInWindow, from: nil)) { hover(false) }
+            return
+        }
+        let was = zone
+        zone = nil
+        art.opacity = 1
+        if let i = canvas?.ink { tint(back, i, over ? 0.06 : 0, Tokens.hoverOut) }
+        guard let was, was == at(convert(e.locationInWindow, from: nil)) else { return }  // let go elsewhere: nothing
+        if was == .cover { canvas?.go(to: track) } else { fold() }
+    }
+    override func scrollWheel(with e: NSEvent) {}
+}
+
+/// One more that plays, an item of the open card: its cover with its app on it, its words, its own keys. A click
+/// opens it (PlayBar.open); its cover goes to its window. e: what is left of the open player it was.
+final class PlayRow: NSView {
+    static let high: CGFloat = 46, more: CGFloat = 78  // more: what an open one is higher, 124 in all
+    private(set) var track: Track
+    var e: CGFloat = 0, speed: CGFloat = 0, up: CGFloat = 1
+    private weak var canvas: CanvasView?
+    private let art = CALayer(), badge = CALayer(), name = CATextLayer(), by = CATextLayer(), line = CALayer(),
+        back = CALayer(), ink: NSColor
+    let bars = CALayer()  // Equalizer.rows
+    private(set) var keys: [Press] = []  // play, next
+    private var zone: PlayBar.Zone?, over = false, tips: [NSString] = [], glyph: CGFloat = 13
+    init(_ t: Track, _ c: CanvasView) {
+        track = t
+        canvas = c
+        ink = c.ink
+        super.init(frame: .zero)
+        wantsLayer = true
+        let still = Chrome.still(
+            "contents", "string", "hidden", "opacity", "bounds", "position", "cornerRadius", "fontSize",
+            "backgroundColor")
+        art.cornerCurve = .continuous
+        art.masksToBounds = true
+        art.contentsGravity = .resizeAspectFill
+        badge.contentsGravity = .resizeAspect
+        back.cornerRadius = Tokens.Radius.tile
+        back.cornerCurve = .continuous
+        line.backgroundColor = ink.withAlphaComponent(Tokens.previewEdge).cgColor
+        for (l, f, a) in [(name, Tokens.pill, Tokens.inkPrimary), (by, Tokens.caption, Tokens.inkSecondary)] {
+            l.font = Tokens.font(f)
+            l.fontSize = f.size
+            l.contentsScale = 2
+            l.truncationMode = .end
+            l.foregroundColor = ink.withAlphaComponent(a).cgColor
+        }
+        for l in [back, art, badge, name, by, line, bars] {
+            l.actions = still
+            l.minificationFilter = .trilinear
+            layer!.addSublayer(l)
+        }
+        for act in [
+            { [weak self] in if let s = self { s.canvas?.playPause(s.track) } },
+            { [weak self] in if let s = self { s.canvas?.press(s.track, 2) } },
+        ] as [() -> Void] {
+            let b = playKey(ink, 13, act)
+            addSubview(b)
+            keys.append(b)
+        }
+        addTrackingArea(
+            NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        keys[1].dress("forward.fill", Copy.Play.next)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        show(t)
+        picture()
+        setAccessibilityCustomActions(
+            [
+                (Copy.Play.open, { [weak self] in self.map { $0.canvas?.playBar?.open($0) } }),
+                (Copy.Mini.go, { [weak self] in self.map { $0.canvas?.go(to: $0.track) } }),
+            ].map { what, act in
+                NSAccessibilityCustomAction(name: what) {
+                    act()
+                    return true
+                }
+            })
+    }
+    required init?(coder: NSCoder) { nil }
+    func show(_ t: Track) {
+        let new = t.title != track.title || name.string == nil
+        let can = canvas?.reaches(t) ?? false
+        track = t
+        name.string = t.title
+        by.string = t.by
+        setAccessibilityLabel(Copy.Play.label(t.title, t.by))
+        if new { picture() }
+        bars.isHidden = !t.on || !Equalizer.isOn
+        keys[0].dress(
+            t.on ? "pause.fill" : "play.fill", !can ? Copy.Play.deaf : t.on ? Copy.Mini.pause : Copy.Mini.play)
+        keys[0].isEnabled = can
+        keys[0].alphaValue = can ? 1 : 0.35
+        keys[1].isHidden = !can
+        if frame.width > 0 { lay(frame.minY, first: line.isHidden) }
+    }
+    /// Its parts for e, on the foot y of the card.
+    func lay(_ y: CGFloat, first: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let e = min(max(e, 0), 1)
+        let it = PlayBar.item(e, one: track.by.isEmpty, bars: track.on && Equalizer.isOn)
+        let k = 1 - 0.12 * (1 - up) * e
+        let to = CGRect(x: 0, y: y, width: Equalizer.width + 92, height: it.high)
+        if frame != to { frame = to }
+        art.frame = it.art.insetBy(dx: it.art.width * (1 - k) / 2, dy: it.art.height * (1 - k) / 2)
+        art.cornerRadius = (6 + 4 * e) * k
+        badge.frame = it.badge
+        name.frame = it.name
+        by.frame = it.by
+        bars.frame = it.bars
+        bars.opacity = Float(1 - e)
+        letters(name, Tokens.pill, Tokens.songTitle, e)
+        letters(by, Tokens.caption, Tokens.nameStrip, e)
+        line.frame = CGRect(x: 16, y: 0, width: to.width - 32, height: 0.5)
+        line.isHidden = first
+        back.frame = CGRect(x: 8, y: 4, width: to.width - 16, height: it.high - 8)
+        keys[0].frame = it.keys[1]
+        keys[1].frame = it.keys[2]
+        let size = ((13 + 7 * e) * 2).rounded() / 2
+        if size != glyph {
+            glyph = size
+            keys[0].symbolConfiguration = .init(pointSize: size, weight: .semibold)
+        }
+        if e == 0, tips.last as String? != track.title {
+            removeAllToolTips()
+            tips = [Copy.Mini.go as NSString, track.title as NSString]
+            addToolTip(it.art, owner: tips[0], userData: nil)
+            addToolTip(it.name, owner: tips[1], userData: nil)
+        }
+    }
+    func picture() { _ = canvas?.cover(track, art, badge) }
+    override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+    override func hitTest(_ p: NSPoint) -> NSView? {
+        let h = super.hitTest(p)
+        return h == nil || h is Press ? h : self
+    }
+    override func mouseEntered(with e: NSEvent) {
+        over = true
+        if zone == nil { tint(back, ink, 0.06, Tokens.hoverIn) }
+    }
+    override func mouseExited(with e: NSEvent) {
+        over = false
+        if zone == nil { tint(back, ink, 0, Tokens.hoverOut) }
+    }
+    private func at(_ e: NSEvent) -> PlayBar.Zone? {
+        let p = convert(e.locationInWindow, from: nil)
+        return !bounds.contains(p) ? nil : art.frame.insetBy(dx: -4, dy: -4).contains(p) ? .cover : .body
+    }
+    override func mouseDown(with e: NSEvent) {
+        zone = at(e)
+        if zone == .cover { art.opacity = 0.6 } else { tint(back, ink, 0.10, Tokens.press) }
+    }
+    override func mouseDragged(with e: NSEvent) {}
+    override func mouseUp(with e: NSEvent) {
+        let was = zone
+        zone = nil
+        art.opacity = 1
+        tint(back, ink, over ? 0.06 : 0, Tokens.hoverOut)
+        guard let was, was == at(e) else { return }  // let go elsewhere: nothing
+        if was == .cover { canvas?.go(to: track) } else { canvas?.playBar?.open(self) }
+    }
+}
+/// The words of an item between a row's (e 0) and the open player's: the size goes with it, the weight changes half
+/// way.
+private func letters(_ l: CATextLayer, _ small: Tokens.Face, _ big: Tokens.Face, _ e: CGFloat) {
+    let f = e < 0.5 ? small : big
+    let size = ((small.size + (big.size - small.size) * e) * 4).rounded() / 4
+    if l.fontSize != size || (l.font as? NSFont) != Tokens.font(f) {
+        l.font = Tokens.font(f)
+        l.fontSize = size
+    }
+}
+/// The ground of an item under the pointer, or under a press.
+func tint(_ l: CALayer, _ ink: NSColor, _ a: CGFloat, _ d: Double) {
+    let to = ink.withAlphaComponent(a).cgColor
+    let f = CABasicAnimation(keyPath: "backgroundColor")
+    f.fromValue = l.presentation()?.backgroundColor ?? l.backgroundColor
+    f.toValue = to
+    f.duration = d
+    f.timingFunction = easeOut
+    l.backgroundColor = to
+    l.add(f, forKey: "tint")
+}
+
+extension CanvasView {
+    /// Called once, at the start.
+    // at once: by default an app that is not in front gets these messages when it comes to the front
+    func hearMusic() {
+        for n in ["com.apple.Music.playerInfo", "com.spotify.client.PlaybackStateChanged"] {
+            DistributedNotificationCenter.default().addObserver(
+                self, selector: #selector(heardMusic(_:)), name: .init(n), object: nil,
+                suspensionBehavior: .deliverImmediately)
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] n in  // one that crashed says no "Stopped"
+            if let id = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier,
+                self?.appTracks.removeValue(forKey: id) != nil
+            {
+                self?.layoutPlay()
+            }
+        }
+    }
+    @objc private func heardMusic(_ n: Notification) {
+        let app = n.name.rawValue.hasPrefix("com.apple") ? "com.apple.Music" : "com.spotify.client"
+        appTracks[app] = trackSaid(n.userInfo ?? [:]).map { s in
+            let was = appTracks[app]
+            if let spot = spotSaid(n.userInfo ?? [:], new: was != nil && was!.title != s.title) {
+                songSpots[app] = spot
+            } else if was?.title != s.title {
+                songSpots[app] = nil
+            } else if let was, !was.on, s.on {
+                resumed(app, was.at)
+            }
+            return Track(
+                title: s.title, by: s.by.isEmpty ? (app == "com.apple.Music" ? "Music" : "Spotify") : s.by, app: app,
+                on: s.on, at: was?.on == s.on ? was!.at : CACurrentMediaTime())
+        }
+        layoutPlay()
+    }
+    /// Everything that plays or stopped a moment ago, the newest first.
+    var playing: [Track] {
+        let now = CACurrentMediaTime()
+        var all = Array(appTracks.values)
+        for t in tiles.values where !t.closing && t.window != nil && (t.media == .audio || playHeld.contains(t.id)) {
+            // Chrome's sound mark follows a press 2 to 4 s later
+            let asked = playAsk[t.id].flatMap { now - $0.at < 5 ? $0.on : nil }
+            let page = t.tabTitle ?? t.window?.title ?? ""
+            let said = t.song.flatMap { $0.title.isEmpty ? nil : $0 }
+            let title = said?.title ?? tileNames[String(t.id)] ?? t.soundOf ?? soundSaid(title: page, tabs: []) ?? page
+            let by = said.flatMap { $0.by.isEmpty ? nil : $0.by } ?? t.appName ?? t.profile ?? ""
+            all.append(
+                Track(
+                    title: title, by: by == title ? "" : by, tile: t.id, on: asked ?? (t.media == .audio),
+                    at: t.soundAt, video: t.videoAt > 0, deaf: t.deaf))
+        }
+        return all.filter { $0.on || now - $0.at < 300 }.sorted { ($0.on ? 1 : 0, $0.at) > ($1.on ? 1 : 0, $1.at) }
+    }
+    /// It plays on from where it stood.
+    func resumed(_ k: String, _ stood: Double) {
+        if let s = songSpots[k] {
+            songSpots[k] = SongSpot(at: s.at + max(stood - s.read, 0), of: s.of, read: CACurrentMediaTime())
+        }
+    }
+    func askPlay(_ t: Track, _ on: Bool, key: Bool) {
+        if let w = t.tile.flatMap({ tiles[$0] }), w.isWeb, let ax = w.ax {
+            // you asked for it: its mark counts; you stopped it: the mark that stays tells nothing till
+            // the song moves on (for a page whose button has other words)
+            mediaQueue.async {
+                w.songOld = on ? nil : axString(ax, kAXTitleAttribute)
+                if !on {
+                    w.songNew = false
+                    w.songAtSec = -1
+                }
+            }
+        }
+        if on, !t.on { resumed(t.tile.map { "\($0)" } ?? t.app, t.at) }
+        let now = CACurrentMediaTime()  // the 5 minutes begin at the pause
+        if let id = t.tile {
+            playAsk[id] = (on, now, key)
+            playHeld.insert(id)
+            tiles[id]?.soundAt = now
+        } else {
+            appTracks[t.app]?.on = on
+            appTracks[t.app]?.at = now
+        }  // a page you paused here stays, to play again
+        layoutPlay()
+    }
+    /// A page that makes its own sound (a game, web audio) is no player to macOS: a pause for it went to the
+    /// page that played before, and started that one (a paused YouTube video). Window t began to sound right
+    /// after a pause asked for another, and that one still sounds: t gets the key back, and the bar's keys go
+    /// off for the other until it is quiet.
+    func strayKey(_ t: Tile) {
+        guard
+            let (id, _) = playAsk.filter({
+                $0.key != t.id && !$0.value.on && $0.value.key && CACurrentMediaTime() - $0.value.at < 12
+            }).max(by: { $0.value.at < $1.value.at })
+        else { return }
+        // Chrome's sound mark of a page that did stop is gone by then
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, t.media == .audio, let w = self.tiles[id], w.media == .audio, !w.deaf else { return }
+            w.deaf = true
+            self.playAsk[id] = nil
+            mediaKey(16)
+            log("play: the key was not for window \(id), window \(t.id) gets it back")
+            self.layoutPlay()
+        }
+    }
+    /// The bar shows what plays now, or goes. Called when something changes and at each look for sound (2 s);
+    /// the same track costs a comparison.
+    func layoutPlay() {
+        playHeld.formIntersection(tiles.keys)
+        playAsk = playAsk.filter { tiles[$0.key] != nil }
+        sought = sought.filter { tiles[$0.key] != nil }
+        for k in songSpots.keys { if let id = CGWindowID(k), tiles[id] == nil { songSpots[k] = nil } }
+        let all = playing
+        // under your hand the card keeps its song: paused, it would change places with the next, and a
+        // second press stopped that one
+        let open = playBar.flatMap { b in b.want == 1 ? all.first { $0.key == b.track.key } : nil }
+        if let k = playPicked, !all.contains(where: { $0.key == k }) { playPicked = nil }
+        // the one you opened stays the bar's, till it stops and another plays
+        let picked = all.first { $0.key == playPicked && ($0.on || !all.contains(where: \.on)) }
+        let t = Settings.shared.bool("playBar") ? open ?? picked ?? trackNow(all, CACurrentMediaTime()) : nil
+        defer {
+            playBar?.others(all)
+            playBar?.hear()
+        }
+        guard t != playBar?.track || (t == nil) != (playBar == nil) else { return }
+        guard let t else {
+            let b = playBar
+            playBar = nil
+            keyClock?.invalidate()
+            keyClock = nil
+            log("play: gone")
+            if let b { sink(b, Tokens.panelClose) }
+            if pickBar != nil { layoutPickBar() }
+            return
+        }
+        if let b = playBar { return b.show(t) }
+        keyClock?.invalidate()
+        keyClock = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.lookKeys() }
+        keyClock?.tolerance = 0.1
+        let b = PlayBar(t, self)
+        playBar = b
+        layoutShelf()
+        log("play: \(t.tile.map { "window \($0)" } ?? t.app)")
+        addSubview(b, positioned: .above, relativeTo: toolbar)
+        if toolbar?.alphaValue == 1 { rise(b) } else { b.alphaValue = 0 }
+        fadeBars()
+        if pickBar != nil { layoutPickBar() }  // its room ends at this one
+    }
+    func go(to t: Track) {
+        guard let id = t.tile else {
+            if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: t.app) {
+                NSWorkspace.shared.openApplication(at: u, configuration: .init())
+            }
+            return
+        }
+        if let w = tiles[id] {
+            log("play: to window \(id)")
+            leaveTile()
+            jump(to: w)
+        }
+    }
+    /// Whether a key here does something for t alone: a web app has its own buttons (playerIn); for the rest
+    /// there is the Mac's media key, which goes to the one that began or stopped last.
+    func reaches(_ t: Track) -> Bool {
+        !t.deaf
+            && (t.tile.flatMap { tiles[$0] }?.isWeb == true
+                || t.tile.flatMap { tiles[$0] }.map { $0.songKeys[1] != nil || soundsInFront($0) } == true
+                || playing.max { $0.at < $1.at }?.key == t.key)
+    }
+    /// With two players on, each is independent: stopping Spotify must not start YouTube Music. A player plays
+    /// only on its own action.
+    func playPause(_ t: Track) {
+        let web = t.tile.flatMap { tiles[$0] }?.isWeb == true
+        log("play: \(t.on ? "pause" : "play") asked of \(t.tile.map { "window \($0)" } ?? t.app)")
+        askPlay(t, !t.on, key: !web)
+        press(t, 1, want: !t.on)
+    }
+    // one press after the other
+    private static let playerKeys = DispatchQueue(label: "player keys", qos: .userInitiated)
+    /// k: 0 the track before, 1 play or pause, 2 the next. want: what 1 is for; a page that is there already
+    /// gets no press.
+    func press(_ t: Track, _ k: Int, want: Bool? = nil) {
+        let key = { mediaKey([18, 16, 17][k]) }
+        guard let w = t.tile.flatMap({ tiles[$0] }), let ax = w.ax else { return key() }
+        let known = w.songKeys
+        let web = w.isWeb
+        let sounds = web || soundsInFront(w)
+        let part = w.videoPart
+        CanvasView.playerKeys.async {
+            var keys = known
+            var b = keys[k]
+            var done: (done: Bool, ms: Int)?
+            if let x = b, !web, want == false {
+                stirPage(pageOf(x))
+                usleep(25_000)
+                if keyPlays(keys[1] ?? x) != true { b = nil }
+            }  // a window with tabs: the sound is another tab's
+            if let x = b { done = push(x, pageOf(x), want: want) }
+            let till = CACurrentMediaTime() + 2.5
+            var thin = true
+            while done == nil, thin, sounds || b != nil, let page = pageIn(ax) ?? w.pid.flatMap({ wakePage($0, ax) })
+            // not looked for yet, or the page made new ones. A page that shows nothing yet gets 2.5 s:
+            // before, its key went grey at once
+            {
+                stirPage(page)
+                usleep(25_000)
+                let p = web ? playerIn(ax) : nil
+                // a page of posts: the key over this video, or the one Pause there is
+                let posts = p != nil && p!.name == nil && want != nil
+                keys = posts ? [nil, boxOf(part, ax).flatMap { keyOver($0, page) }, nil] : p?.keys ?? [nil, nil, nil]
+                for playing in want == nil
+                    ? [true, false] : posts ? want == false ? [true] : [] : [want == false, want == true]
+                where keys[1] == nil { keys = keysIn(page, playing: playing) }
+                if let x = keys[k] { done = push(x, pageOf(x), want: want) }
+                thin = p.map { thinPage($0.name, $0.slider, keys, $0.asked) } == true && CACurrentMediaTime() < till
+                if thin, let pid = w.pid {
+                    askOpen(pid)
+                    usleep(200_000)
+                }
+            }
+            DispatchQueue.main.async {
+                guard self.tiles[w.id] === w else { return }
+                if let done {
+                    w.songKeys = keys
+                    mediaQueue.async {
+                        w.songKeysHeard = keys
+                        w.songPage = pageOf(keys[1])
+                    }
+                    self.playAsk[w.id]?.key = false
+                    log(
+                        "play: window \(w.id) \(want == nil ? "took the press" : done.done ? want! ? "plays" : "stands" : "did not answer the press"), \(done.ms) ms"
+                    )
+                    for s in want == nil ? [0.3, 1.2] : [0, 1.2] {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + s) { self.lookMedia() }
+                    }  // the next song at once, not at the next look
+                    return
+                }
+                let only =
+                    !self.tiles.values.contains {
+                        $0 !== w && ($0.media == .audio || soundSaid(title: $0.tabTitle ?? "", tabs: []) != nil)
+                        // Any other window that sounds could get it: with ten real sites
+                        // open, a stop for one stopped another.
+                    } && self.playing.allSatisfy { $0.key == t.key || want == false && !$0.on }
+                // A pause goes to the one that plays
+                log(
+                    "play: window \(w.id) has no button \(k)\(only ? ", the Mac's key goes out" : "")")
+                if only {
+                    self.playAsk[w.id]?.key = true
+                    key()
+                } else if k == 1 {
+                    w.deaf = true
+                    self.playAsk[w.id] = nil
+                    self.layoutPlay()
+                }  // the Mac's key could be another's
+            }
+        }
+    }
+    private static let seeks = DispatchQueue(label: "player seeks", qos: .userInitiated)
+    /// The tab in front is the one that sounds: its page is there to be asked, a tab's behind it is not.
+    func soundsInFront(_ t: Tile) -> Bool { soundSaid(title: t.tabTitle ?? t.window?.title ?? "", tabs: []) != nil }
+    /// The song goes to the part f of it.
+    func seek(_ t: Track, to f: CGFloat) {
+        guard let w = t.tile.flatMap({ tiles[$0] }), let bar = w.songSlider, let s = songSpots[t.key] else { return }
+        let ax = w.ax
+        let now = CACurrentMediaTime()
+        let was = s
+        songSpots[t.key] = SongSpot(at: Double(f) * s.of, of: s.of, read: t.on ? now : t.at)
+        sought[w.id] = now + 15  // till the player is there
+        Tile.lock.lock()
+        w.seekNo += 1
+        let mine = w.seekNo
+        Tile.lock.unlock()
+        let still = { () -> Bool in
+            Tile.lock.lock()
+            defer { Tile.lock.unlock() }
+            return w.seekNo == mine && !Tile.quitting
+        }  // two at once pulled the slider to two places
+        // a page that is painted says at once where it is
+        if lids[w.id] != nil { lid(Set(lids.keys).subtracting([w.id])) }
+        CanvasView.seeks.async {
+            var ok = moveSlider(bar, to: Double(f), while: still)
+            var new: AXUIElement?
+            if !ok, still(), let ax, let b = playerIn(ax).slider ?? pageIn(ax).flatMap(lineIn), !CFEqual(b, bar) {
+                new = b
+                ok = moveSlider(b, to: Double(f), while: still)
+            }  // the page made a new slider, with a new song or a new size
+            DispatchQueue.main.async {
+                guard still() else { return }
+                if let new {
+                    w.songSlider = new
+                    mediaQueue.async { w.songBar = new }
+                }
+                log(
+                    "play: window \(w.id) \(ok ? "is" : "would not go") at \(Int(f * 100))% of the song, from \(Int(was.part(now) * 100))%\(new != nil ? ", with a new slider" : ""), \(Int((CACurrentMediaTime() - now) * 1000)) ms"
+                )
+                mediaQueue.asyncAfter(deadline: .now() + 2) {
+                    if still(), let s = w.songBar.flatMap(sliderSpot) {
+                        log(
+                            "play: window \(w.id) 2 s later its player says \(Int(s.at)) of \(Int(s.of)) s, asked for \(Int(Double(f) * s.of))"
+                        )
+                    }
+                }
+                self.sought[w.id] = CACurrentMediaTime()
+                if !ok {
+                    haptic(.limit)
+                    self.songSpots[t.key] = was
+                    mediaQueue.async { w.songAt = -99 }
+                }
+            }
+        }
+    }
+    /// t's picture in art, its app on it in badge (not when the picture is the app's own icon, which has an
+    /// empty edge to cut).
+    func cover(_ t: Track, _ art: CALayer, _ badge: CALayer) -> CGImage? {
+        let p = playPicture(t)
+        art.contents = p.image
+        art.contentsRect =
+            p.icon ? CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8) : CGRect(x: 0, y: 0, width: 1, height: 1)
+        badge.contents = p.icon ? nil : appPicture(t).image
+        return p.image
+    }
+    /// The picture of the app that plays.
+    func appPicture(_ t: Track) -> (image: CGImage?, icon: Bool) {
+        let i =
+            t.tile.map { id in tiles[id].flatMap { $0.appIcon ?? $0.app?.icon } }
+            ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: t.app).map {
+                NSWorkspace.shared.icon(forFile: $0.path)
+            }
+        var r = CGRect(x: 0, y: 0, width: 128, height: 128)
+        return (i?.cgImage(forProposedRect: &r, context: nil, hints: nil), true)
+    }
+    /// A web app's cover (takeCover), the last one for the 3 s a new song needs to show; a video's own picture;
+    /// else the app's icon. A copy: the picture on the tile is Chrome's and goes back to it.
+    func playPicture(_ t: Track) -> (image: CGImage?, icon: Bool) {
+        guard let w = t.tile.flatMap({ tiles[$0] }) else { return appPicture(t) }
+        if let a = w.art, w.song?.cover != nil, w.artOf == w.song?.title || CACurrentMediaTime() - w.songSince < 3 {
+            return (a, false)
+        }
+        let v = w.videoPart
+        let whole = w.layer.contentsRect == CGRect(x: 0, y: 0, width: 1, height: 1)
+        guard w.song?.cover == nil, w.videoAt > 0, w.blackLooks == 0, !v.isNull, whole, let at = w.layer.contents else {
+            return appPicture(t)
+        }
+        guard let i = ciPicture(at) else { return appPicture(t) }
+        let b = i.extent
+        let r = CGRect(
+            x: v.minX * b.width, y: (1 - v.maxY) * b.height, width: v.width * b.width, height: v.height * b.height)
+        let k = 136 / max(min(r.width, r.height), 1)  // y up
+        return Backgrounds.ci.createCGImage(
+            i.transformed(by: .init(scaleX: k, y: k)),
+            from: CGRect(x: r.midX * k - 68, y: r.midY * k - 68, width: 136, height: 136)
+        ).map { ($0, false) } ?? appPicture(t)
+    }
+}
+
+/// A key of the card or of a row in it.
+private func playKey(_ ink: NSColor, _ size: CGFloat, _ act: @escaping () -> Void) -> Press {
+    let b = Press(title: "", act)
+    b.isBordered = false
+    b.imagePosition = .imageOnly
+    b.press = true
+    b.wantsLayer = true
+    b.hoverInk = ink
+    b.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
+    b.symbolConfiguration = .init(pointSize: size, weight: .semibold)
+    return b
+}
+/// What a window's layer shows: a live window's picture, or the still one of a window that waits.
+func ciPicture(_ at: Any) -> CIImage? {
+    if let s = at as? IOSurface { return CIImage(ioSurface: s as IOSurfaceRef) }
+    return CFGetTypeID(at as CFTypeRef) == CGImage.typeID ? CIImage(cgImage: at as! CGImage) : nil
+}
+/// A frame of a critically damped spring (Tokens.panelOpen) from where x is, with the speed it has. done: how near
+/// is there.
+func springStep(_ x: inout CGFloat, _ speed: inout CGFloat, to want: CGFloat, _ dt: CGFloat, done: CGFloat = 0.002) {
+    let w = 2 * .pi / CGFloat(Tokens.panelOpen.response)
+    let d = x - want
+    let b = speed + w * d
+    let e = exp(-w * dt)
+    x = want + (d + b * dt) * e
+    speed = (b - w * (d + b * dt)) * e
+    if abs(x - want) < done, abs(speed) < done * 50 {
+        x = want
+        speed = 0
+    }
+}
+
+extension CanvasView {
+    /// The window the view lies on, near full or in focus, also while the pointer is out at the bars.
+    var centred: Tile? {
+        focus.flatMap { t in t.window != nil && !t.closing && (fly?.to ?? cam).near(tileView(t)) ? t : nil }
+    }
+    /// Only the cover and the key: a window in the middle, a selection's bar on the right, or a large window
+    /// under the bar's place.
+    var playSmall: Bool {
+        guard centred == nil, chosen.isEmpty else { return true }
+        let c = fly?.to ?? cam
+        let at = CGRect(
+            x: mapFrame(0).minX - Shelf.gap - PlayBar.least, y: Shelf.edge, width: PlayBar.least, height: Shelf.rest)
+        return tiles.values.contains {
+            let f = c.toView($0.layer.frame)
+            return f.width > bounds.width / 2 && f.intersects(at)
+        }
+    }
+    /// Any page can lie under a bar, a white one under white ink too: there it stands on its own colour, as the
+    /// title does over a page in focus.
+    func backBar(_ v: NSView, over: Bool) {
+        guard !solidMaterials else { return }
+        var c = (v as? PlayBar)?.subviews.first ?? v
+        if #available(macOS 26.0, *), let g = c as? NSGlassEffectView {
+            c = g.contentView ?? c
+        } else {
+            c = c.subviews.first ?? c
+        }
+        let to = over ? Tokens.solid(light: Settings.shared.theme.light).withAlphaComponent(0.72).cgColor : nil
+        if c.layer?.backgroundColor != to { c.layer?.backgroundColor = to }
+    }
+}

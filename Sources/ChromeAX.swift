@@ -1,0 +1,408 @@
+// Chrome and Accessibility: find, read and move real Chrome windows, and Chrome's menus.
+import AppKit
+import CoreAudio
+
+let chromeID = "com.google.Chrome"
+/// Chromium-family browsers. A web app of one runs as its own process, with the id "<browser id>.app.<app id>" and
+/// the executable app_mode_loader (for Chrome: com.google.Chrome.app.lodlkdfmihgonocnmddehnfgiljnadcf, measured).
+/// Its windows belong to that process, not to Chrome.
+let browserIDs: Set<String> = [
+    "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary",
+    "org.chromium.Chromium",
+    "com.microsoft.edgemac", "com.microsoft.edgemac.Beta", "com.microsoft.edgemac.Dev", "com.microsoft.edgemac.Canary",
+    "com.brave.Browser", "com.brave.Browser.beta",
+    "com.brave.Browser.nightly", "company.thebrowser.Browser", "com.vivaldi.Vivaldi", "com.operasoftware.Opera",
+    "com.operasoftware.OperaGX",
+]
+/// The one rule for "its windows can be tiles": a browser of the set, a web app of one, or any web app by its
+/// executable.
+func isChromium(_ bundleID: String?, exe: String?) -> Bool {
+    bundleID.map(browserIDs.contains) == true || isWebApp(bundleID, exe: exe)
+}
+/// A web app's own process (X): every window it has is the app, so every one is a tile. A full browser's are not
+/// all yours to take (DevTools, sign-in pop-ups).
+func isWebApp(_ bundleID: String?, exe: String?) -> Bool {
+    exe == "app_mode_loader" || bundleID.map { b in browserIDs.contains { b.hasPrefix($0 + ".app.") } } == true
+}
+/// Another app's window over point p of window id (screen points), from the windows above it: its owner's name, or
+/// nil. The window's own app (its menus), this app, and the system's own layers (the cursor, the menu bar) do not
+/// count.
+func foreignOver(_ id: CGWindowID, pid: pid_t?, at p: CGPoint) -> String? {
+    guard let list = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], id) as? [[String: Any]] else {
+        return "an unknown window (no window list)"
+    }  // no list is not "nothing over it": no click is sent
+    for w in list {
+        let o = w[kCGWindowOwnerPID as String] as? pid_t
+        let l = w[kCGWindowLayer as String] as? Int ?? 0
+        guard o != pid, o != getpid(), (0..<Int(CGWindowLevelForKey(.cursorWindow))).contains(l),
+            ((w[kCGWindowAlpha as String] as? Double) ?? 1) > 0,
+            (w[kCGWindowOwnerName as String] as? String) != "Window Server",
+            let b = wsFrame(w), b.contains(p)
+        else { continue }
+        return
+            "\(w[kCGWindowOwnerName as String] as? String ?? "another app")'s window \(w[kCGWindowNumber as String] as? Int ?? 0)"
+    }
+    return nil
+}
+func isWebApp(_ a: NSRunningApplication?) -> Bool {
+    a.map { isWebApp($0.bundleIdentifier, exe: $0.executableURL?.lastPathComponent) } ?? false
+}
+func isChromiumApp(_ a: NSRunningApplication?) -> Bool {
+    a.map { isChromium($0.bundleIdentifier, exe: $0.executableURL?.lastPathComponent) } ?? false
+}
+/// The new-window menu's apps: every installed web app of any Chromium browser (~/Applications/<browser>
+/// Apps.localized; a web app's Info.plist has CrAppModeShortcutID), then the other Chromium browsers that are
+/// installed. Measured 2 ms + 1.9 ms.
+func chromiumApps() -> [URL] {
+    let fm = FileManager.default
+    let home = fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
+    let shims = ((try? fm.contentsOfDirectory(at: home, includingPropertiesForKeys: nil)) ?? []).filter {
+        $0.pathExtension == "localized"
+    }
+    .flatMap { (try? fm.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? [] }
+    .filter { Bundle(url: $0)?.object(forInfoDictionaryKey: "CrAppModeShortcutID") != nil }
+    let browsers = Set(
+        browserIDs.subtracting([chromeID]).compactMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
+    )
+    return shims.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        + browsers.sorted { $0.lastPathComponent < $1.lastPathComponent }
+}
+// Accessibility helpers (public API): find and move the real Chrome window.
+func axFrame(_ e: AXUIElement) -> CGRect? {
+    let v = axValues(e, [kAXPositionAttribute, kAXSizeAttribute])
+    return axRect(v[0], v[1])
+}
+/// Several attributes in one round trip to the app: each single question is a wait on Chrome's main thread. A
+/// failed one comes back as an error value, which `as? String`, `as? Bool` and axRect read as nothing.
+func axValues(_ e: AXUIElement, _ attrs: [String]) -> [Any?] {
+    var v: CFArray?
+    guard AXUIElementCopyMultipleAttributeValues(e, attrs as CFArray, [], &v) == .success, let a = v as? [Any],
+        a.count == attrs.count
+    else { return attrs.map { _ in nil } }
+    return a
+}
+/// A frame from a position and a size value of axValues; nil when either failed.
+func axRect(_ p: Any?, _ s: Any?) -> CGRect? {
+    guard let p, let s, CFGetTypeID(p as CFTypeRef) == AXValueGetTypeID(),
+        CFGetTypeID(s as CFTypeRef) == AXValueGetTypeID()
+    else { return nil }
+    var pt = CGPoint.zero
+    var sz = CGSize.zero
+    guard AXValueGetValue(p as! AXValue, .cgPoint, &pt), AXValueGetValue(s as! AXValue, .cgSize, &sz) else {
+        return nil
+    }
+    return CGRect(origin: pt, size: sz)
+}
+
+func axString(_ e: AXUIElement, _ attr: String) -> String? {
+    var v: CFTypeRef?
+    AXUIElementCopyAttributeValue(e, attr as CFString, &v)
+    return v as? String
+}
+func axBool(_ e: AXUIElement, _ attr: String) -> Bool {
+    var v: CFTypeRef?
+    AXUIElementCopyAttributeValue(e, attr as CFString, &v)
+    return (v as? Bool) ?? false
+}
+/// Is the window in full screen? nil: Chrome did not answer (busy with its own way in or out). No answer is never
+/// "out".
+func axFull(_ e: AXUIElement) -> Bool? { axValues(e, ["AXFullScreen"])[0] as? Bool }
+func axWindows(_ pid: pid_t) -> [AXUIElement] {
+    var v: CFTypeRef?
+    AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXWindowsAttribute as CFString, &v)
+    return v as? [AXUIElement] ?? []
+}
+
+/// The tab list of a Chrome window: the first element with role AXTabGroup, breadth first, at most 200 elements
+/// looked at.
+func findTabStrip(_ w: AXUIElement) -> AXUIElement? {
+    var q = [w]
+    var n = 0
+    // never into the page: asking a web area for its children turns on Chrome's page accessibility, a cost on
+    // every change of the page
+    while !q.isEmpty, n < 200 {
+        let e = q.removeFirst()
+        let role = axString(e, kAXRoleAttribute)
+        n += 1
+        if role == kAXTabGroupRole { return e }
+        if role != "AXWebArea" { q += axKids(e) }
+    }
+    return nil
+}
+/// The browser's own words for sound: this is the one place that knows them. The window's title says it of the tab
+/// in front, wherever the browser draws its tabs; the tab list only adds the tabs behind it.
+func mediaSaid(title: String, tabs: [String]) -> Media {
+    if tabs.contains(where: { $0.lowercased().contains("recording") }) { return .recording }
+    return soundSaid(title: title, tabs: tabs) == nil ? .quiet : .audio
+}
+/// The title of the tab that sounds, without the browser's words for it. "" if it says no more than that. A web
+/// app's window has no tabs: its title bar ends in a speaker (YouTube Music, Spotify).
+func soundSaid(title: String, tabs: [String]) -> String? {
+    for s in [title] + tabs {
+        if let r = s.range(of: "audio playing", options: .caseInsensitive) ?? s.range(
+            of: "playing audio", options: .caseInsensitive)
+            ?? s.range(of: "\u{1F50A}", options: [.anchored, .backwards])
+        {
+            return s[..<r.lowerBound].trimmingCharacters(in: CharacterSet(charactersIn: " -\u{2013}\u{2014}"))
+        }
+    }
+    return nil
+}
+/// What each tab says of itself. Tabs at the side lie some groups deep in the list, tabs at the top right in it.
+func tabNames(_ strip: AXUIElement) -> [String] {
+    var q = [strip]
+    var names: [String] = []
+    var n = 0
+    while !q.isEmpty, n < 400 {
+        for e in axKids(q.removeFirst()) {  // one round trip per tab
+            let v = axValues(e, [kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute])
+            n += 1  // value: a plain text's words
+            names += v.dropFirst().compactMap { $0 as? String }
+            if let r = v[0] as? String, !["AXRadioButton", "AXButton", "AXWebArea"].contains(r) { q.append(e) }
+        }
+    }
+    return names
+}
+/// A browser window's address field: its first text field. Never into the page (as findTabStrip).
+func addressField(_ e: AXUIElement, _ depth: Int = 0) -> AXUIElement? {
+    let role = axString(e, kAXRoleAttribute) ?? ""
+    if role == "AXWebArea" || depth > 14 { return nil }
+    if role == "AXTextField" { return e }
+    for k in axKids(e) { if let f = addressField(k, depth + 1) { return f } }
+    return nil
+}
+/// Whether a Chrome process plays (output) or records (input) audio now. Core Audio's process list, macOS 14.2 and
+/// later; before that: output true (the tab strip is read).
+func chromeAudio(_ ours: Set<String>) -> (output: Bool, input: Bool) {
+    guard #available(macOS 14.2, *) else { return (true, false) }
+    var out = false
+    var inp = false
+    for id in audioProcesses() {
+        var b = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyBundleID, mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var name: Unmanaged<CFString>?
+        var ns = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(id, &b, 0, nil, &ns, &name) == noErr,
+            let bid = name?.takeRetainedValue() as String?, ours.contains(where: { bid.hasPrefix($0) })
+        else { continue }
+        func flag(_ s: AudioObjectPropertySelector) -> Bool {
+            var c = AudioObjectPropertyAddress(
+                mSelector: s, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            var v: UInt32 = 0
+            var vs = UInt32(4)
+            return AudioObjectGetPropertyData(id, &c, 0, nil, &vs, &v) == noErr && v != 0
+        }
+        out = out || flag(kAudioProcessPropertyIsRunningOutput)
+        inp = inp || flag(kAudioProcessPropertyIsRunningInput)
+    }
+    return (out, inp)
+}
+func axKids(_ e: AXUIElement) -> [AXUIElement] {
+    var v: CFTypeRef?
+    AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &v)
+    return v as? [AXUIElement] ?? []
+}
+/// The window number of an Accessibility window. Private and read-only, and what Mac window managers use (yabai,
+/// AltTab, Hammerspoon). The public way is to guess by frame and title, which breaks when 2 windows share a frame,
+/// and under Stage Manager, which reports small frames.
+@_silgen_name("_AXUIElementGetWindow") func _AXUIElementGetWindow(_ e: AXUIElement, _ id: inout CGWindowID) -> AXError
+func axWindowID(_ e: AXUIElement) -> CGWindowID? {
+    var id = CGWindowID(0)
+    return _AXUIElementGetWindow(e, &id) == .success ? id : nil
+}
+/// A browser window of Chrome (any profile, incognito too): its title ends in "Google Chrome" or "Google Chrome –
+/// <profile>". Chrome's own process only: a web app runs as its own process, and refresh takes all of its windows
+/// (isChromium).
+func isBrowserWindow(_ title: String?) -> Bool { title?.contains(" - Google Chrome") == true }
+/// Chrome's windows on your other desktops and in full screen, which the Accessibility list (current desktop only)
+/// lacks. The AltTab way: an element from a remote token (process, 0, "coco", element number), numbers tried in
+/// order. Private, no entitlement. Found elements are kept; a scan runs only for windows not found yet, at most
+/// every 10 s, off the main thread.
+@_silgen_name("_AXUIElementCreateWithRemoteToken") func _AXUIElementCreateWithRemoteToken(_ data: CFData) -> Unmanaged<
+    AXUIElement
+>?
+// otherMissed: windows a full scan did not find, and when. Element numbers do not change, so a miss is not looked
+// for again for 60 s (a busy Chrome can miss a window that is there). Each miss in a row doubles the wait: 60 s, 2
+// min, ... 32 min. Without it, 3 windows missed by every scan cost 83 to 103 ms each.
+private var otherDesktops: [CGWindowID: AXUIElement] = [:]
+private var otherScanAt = 0.0
+private var otherMissed: [CGWindowID: (at: Double, n: Int)] = [:]
+private let otherLock = NSLock()
+/// Seconds before a window missed n scans in a row is looked for again.
+func missWait(_ n: Int) -> Double { 60 * Double(1 << min(max(n - 1, 0), 5)) }
+/// wanted: per process (Chrome, a web app, another browser), its windows to find. One call per refresh: the cache
+/// and the 10 s gate are shared, so a call per process would drop the first one's windows and never scan the
+/// second.
+func otherDesktopWindows(_ wanted: [pid_t: Set<CGWindowID>]) -> [CGWindowID: AXUIElement] {
+    otherLock.lock()
+    defer { otherLock.unlock() }
+    let want = Set(wanted.values.joined())
+    otherDesktops = otherDesktops.filter { want.contains($0.key) }
+    let now = CACurrentMediaTime()
+    // A miss holds 60 s also when one window list left the window out; otherwise it came back as new and was
+    // scanned again every 10 s. Not longer: a window that came to this desktop is found by axMap and leaves
+    // want, and if it goes to another desktop again it is looked for within 60 s, not after its old wait of up
+    // to 32 min.
+    otherMissed = otherMissed.filter { want.contains($0.key) || now - $0.value.at < 60 }
+    // A window missed before is looked for again while the view rests, or a minute later (a playing video never
+    // lets it rest). 5,000 questions to Chrome in 0.2 s fell into a zoom and made 11 of its frames late.
+    Tile.lock.lock()
+    let rest = Tile.asleep
+    Tile.lock.unlock()
+    let due = want.subtracting(otherDesktops.keys).filter { m in
+        otherMissed[m].map { now - $0.at >= missWait($0.n) + (rest ? 0 : 60) } ?? true
+    }
+    guard !due.isEmpty, CACurrentMediaTime() - otherScanAt > 10 else { return otherDesktops }
+    otherScanAt = CACurrentMediaTime()
+    let t0 = CACurrentMediaTime()
+    var tried = 0
+    var notFound: [CGWindowID] = []
+    for (pid, ids) in wanted {  // one scan per process with a window to find
+        var missing = due.intersection(ids)
+        guard !missing.isEmpty else { continue }
+        var token = Data(count: 20)
+        token.replaceSubrange(0..<4, with: withUnsafeBytes(of: pid) { Data($0) })
+        token.replaceSubrange(8..<12, with: withUnsafeBytes(of: Int32(0x636f_636f)) { Data($0) })
+        // ponytail: a linear scan; Chrome's element numbers grow with its lifetime, 5000 covers days of use
+        for n in UInt64(0)..<5000 where !missing.isEmpty {
+            tried += 1
+            token.replaceSubrange(12..<20, with: withUnsafeBytes(of: n) { Data($0) })
+            guard let e = _AXUIElementCreateWithRemoteToken(token as CFData)?.takeRetainedValue(),
+                axString(e, kAXRoleAttribute) == kAXWindowRole as String,
+                let id = axWindowID(e), missing.contains(id)
+            else { continue }
+            otherDesktops[id] = e
+            missing.remove(id)
+            otherMissed[id] = nil
+        }
+        for id in missing { otherMissed[id] = (CACurrentMediaTime(), (otherMissed[id]?.n ?? 0) + 1) }
+        notFound += missing
+    }
+    log(
+        "chrome: \(otherDesktops.count) window(s) on other desktops found in \(tried) tries, \(Int((CACurrentMediaTime() - t0) * 1000)) ms\(notFound.isEmpty ? "" : ", not found: \(notFound.sorted())")"
+    )
+    return otherDesktops
+}
+/// Chrome's windows on the current Space, by window number.
+func axMap(_ pid: pid_t) -> [CGWindowID: AXUIElement] {
+    var m: [CGWindowID: AXUIElement] = [:]
+    for e in axWindows(pid) { if let id = axWindowID(e) { m[id] = e } }
+    return m
+}
+/// The Accessibility element of window `id`: the known one while it is still that window, else looked up. Any
+/// thread; off the main thread it waits for Chrome there (M4, M5).
+func axWindow(_ id: CGWindowID, pid: pid_t, known: AXUIElement?) -> AXUIElement? {
+    known.flatMap(axWindowID) == id ? known : axMap(pid)[id]
+}
+/// Chrome's windows that are not tiles (menus, lists, bubbles), with their layer: 101 is the layer of an open menu.
+func popupsOf(_ pid: pid_t?, not ids: Set<CGWindowID>, in list: [[String: Any]]) -> [(frame: CGRect, layer: Int)] {
+    list.filter {
+        ($0[kCGWindowOwnerPID as String] as? pid_t) == pid
+            && !ids.contains(($0[kCGWindowNumber as String] as? CGWindowID) ?? 0)
+    }
+    .compactMap { w in wsFrame(w).map { ($0, (w[kCGWindowLayer as String] as? Int) ?? 0) } }
+}
+
+/// A Window Server list row's frame (top-left coordinates); nil when the row has no bounds, never a crash (S6).
+func wsFrame(_ w: [String: Any]) -> CGRect? {
+    (w[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
+}
+/// Where the window is on the screen right now (top-left coordinates, like Accessibility).
+func liveFrame(_ id: CGWindowID) -> CGRect? {
+    (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first.flatMap(wsFrame)
+}
+
+/// A window Chrome is closing stays in the list for seconds, but on no screen.
+func onScreen(_ id: CGWindowID) -> Bool {
+    (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first?[
+        kCGWindowIsOnscreen as String] as? Bool == true
+}
+
+/// Chrome's Window menu lists its windows on every Space, by title. Accessibility's window list only has the
+/// current Space.
+func chromeMenu(_ pid: pid_t, _ name: String) -> [AXUIElement] {  // items in order; a separator has an empty title
+    var bar: CFTypeRef?
+    guard
+        AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXMenuBarAttribute as CFString, &bar)
+            == .success
+    else { return [] }
+    // ponytail: finds the menu by its English name. Use the menu's position when another language matters.
+    guard let top = axKids(bar as! AXUIElement).first(where: { axString($0, kAXTitleAttribute) == name }) else {
+        return []
+    }
+    return axKids(top).flatMap(axKids)
+}
+/// Chrome's profiles, asked from Chrome itself: the profile lines of its Profiles menu. current = the profile of
+/// Chrome's active window. macOS refuses other apps any read of Chrome's data folder (errno 1, measured), so no
+/// file is read.
+func chromeProfiles(_ pid: pid_t) -> [(item: AXUIElement, name: String, current: Bool)] {
+    chromeMenu(pid, "Profiles").filter { axString($0, kAXIdentifierAttribute) == "switchToProfileFromMenu:" }
+        .map { ($0, axString($0, kAXTitleAttribute) ?? "", !(axString($0, "AXMenuItemMarkChar") ?? "").isEmpty) }
+}
+/// Chrome's File menu starts with: New tab, New window, New Incognito window, Re-open closed. The order is fixed;
+/// the words change with the language.
+enum FileItem: Int { case newTab, newWindow, newIncognito, reopenClosed }
+func chromeFocusedElement(_ pid: pid_t) -> AXUIElement? {  // the window Chrome itself calls focused
+    var f: CFTypeRef?
+    guard
+        AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute as CFString, &f)
+            == .success
+    else { return nil }
+    return (f as! AXUIElement)
+}
+/// The app takes the front. `activate()` alone is dropped when another app is in front (macOS 14 cooperative
+/// activation), while the Accessibility front flag is not. window: raised once more after that. An app that comes
+/// to the front gives the keyboard to the window it had before, so a raise sent first was lost, and every click on
+/// a tile waited about 300 ms for the second one.
+func bringFront(
+    _ app: NSRunningApplication, window: AXUIElement? = nil, if still: @escaping () -> Bool = { true },
+    then: @escaping () -> Void = {}
+) {  // then: on the main thread, when all of it is done or was not allowed
+    app.activate()
+    let pid = app.processIdentifier
+    focusQueue.async {
+        defer { DispatchQueue.main.async(execute: then) }
+        guard DispatchQueue.main.sync(execute: still) else { return }  // the main thread never waits for focusQueue
+        AXUIElementSetAttributeValue(
+            AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        if let window { AXUIElementPerformAction(window, kAXRaiseAction as CFString) }
+    }
+}
+func chromeFocused(_ pid: pid_t) -> CGWindowID? { chromeFocusedElement(pid).flatMap(axWindowID) }
+/// Chrome ends a window's title with "Google Chrome – <profile>" when it has more than one profile. This is the
+/// truth: the tick in the Profiles menu is stale while Chrome is not the active app.
+func profileIn(_ title: String?) -> String? {
+    guard let title, let r = title.range(of: "Google Chrome – ", options: .backwards) else { return nil }
+    return String(title[r.upperBound...])
+}
+/// Is a new Chrome window the one you asked for, not one of your own (a page's pop-up, Command-N)? With more than
+/// one profile: it has a title, an incognito ask wants an incognito window, a normal ask one of the asked profile
+/// (profileIn) or a normal one. ponytail: with one profile nothing tells windows apart, so the first new window is
+/// taken; a Chrome-made marker would close it.
+func isAskedWindow(_ title: String?, profile: String?, incognito: Bool, profiles: Int) -> Bool {
+    // -1: the count is asked and not here yet (openWindow). A pop-up or your own Command-N in that round trip
+    // was taken as the asked window
+    guard profiles >= 0 else { return false }
+    guard profiles > 1 else { return true }
+    guard let title, !title.isEmpty else { return false }  // no title yet: asked again at the next look
+    if incognito { return title.localizedCaseInsensitiveContains("incognito") }
+    return profile.map { profileIn(title) == $0 } ?? !title.hasSuffix("(Incognito)")
+}
+@discardableResult func chromeFile(_ pid: pid_t, _ i: FileItem) -> Bool {
+    let m = chromeMenu(pid, "File")
+    return m.count > i.rawValue && AXUIElementPerformAction(m[i.rawValue], kAXPressAction as CFString) == .success
+}
+/// A browser window of Chrome newer than `id`, as "number WxH". Chrome's own small windows are not one (measured:
+/// the toolbar strip of a full-screen window is 1728x124, bubbles are 448x144 and 1298x178). One of these once made
+/// a test wait 40 s for a window that never came.
+func newChromeWindow(after id: CGWindowID, pid: pid_t) -> String? {
+    for w in (CGWindowListCopyWindowInfo([.optionAll], 0) as? [[String: Any]]) ?? [] {
+        guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
+            let n = w[kCGWindowNumber as String] as? CGWindowID, n > id,
+            let r = wsFrame(w), r.width > 300, r.height > 300
+        else { continue }
+        return "\(n) \(Int(r.width))x\(Int(r.height))"
+    }
+    return nil
+}

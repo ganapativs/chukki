@@ -1,0 +1,493 @@
+// CanvasView map and toolbar, and what VoiceOver sees of the canvas.
+import AppKit
+
+/// VoiceOver: one element per window on the canvas, a button whose kind reads "window". Its frame is asked when
+/// VoiceOver needs it, from the camera then, so nothing is set per frame. Press: the view flies there and the
+/// window gets the keyboard, as a click on its map block does.
+final class AXItem: NSAccessibilityElement {
+    var frameNow: () -> NSRect = { .zero }, press: () -> Void = {}
+    override func accessibilityFrame() -> NSRect { frameNow() }
+    override func accessibilityPerformPress() -> Bool {
+        press()
+        return true
+    }
+}
+
+extension CanvasView {
+    func makeMap() {
+        mapWant = Settings.shared.bool("mapOpen") ? 1 : 0
+        mapPart = mapWant
+        mapDue = mapWant == 1
+        // Toast.swift: the system's own glass
+        let (panel, content) = glass(mapFrame(1).size, radius: Tokens.Radius.map)
+        panel.autoresizingMask = [.minXMargin, .maxYMargin]
+        content.autoresizingMask = [.width, .height]
+        // The count in the key cap's face, the zoom in the caption's: both tabular, so a live number does not jitter.
+        for (l, align, f) in [
+            (mapTitle, CATextLayerAlignmentMode.left, Tokens.keyCap), (mapZoom, .right, Tokens.caption),
+        ] {
+            l.font = Tokens.font(f)
+            l.fontSize = f.size
+            l.contentsScale = 2
+            l.alignmentMode = align
+            l.truncationMode = .end
+            content.layer!.addSublayer(l)
+        }
+        // The zoom readout is a button: click it, or press it with the keyboard or VoiceOver, and every
+        // window comes into view. Its text brightens under the pointer.
+        let fit = Press(frame: .zero)
+        fit.title = ""
+        fit.isBordered = false
+        fit.act = { [weak self] in
+            log("map: the zoom readout, fit all")
+            self?.fitAll()
+        }
+        fit.target = fit
+        fit.action = #selector(Press.fire)
+        fit.toolTip = Copy.Tip.fitAll
+        fit.setAccessibilityLabel(Copy.Tip.fitAll)
+        fit.onHover = { [weak self] on in
+            guard let s = self else { return }
+            s.mapZoom.foregroundColor = s.ink.withAlphaComponent(on ? 1 : Tokens.inkPrimary).cgColor
+        }
+        content.addSubview(fit)
+        mapFit = fit
+        mapBox.wantsLayer = true
+        mapBox.layer!.masksToBounds = true
+        mapRing.cornerRadius = Tokens.Radius.mapBlock
+        mapRing.zPosition = 1
+        // no fill: at overview a fill tinted the whole map
+        mapRing.borderColor = Tokens.accent.cgColor
+        mapBox.layer!.addSublayer(mapRing)
+        content.addSubview(mapBox)
+        panel.isHidden = true
+        panel.setAccessibilityElement(true)
+        panel.setAccessibilityRole(.group)
+        panel.setAccessibilityLabel(Copy.Map.label)
+        addSubview(panel)
+        map = panel
+        shapeMap()
+        // DESIGN.md section 8: plus (its menu grows up), all windows, arrange (click: the last layout;
+        // right-click: all of them), go to a window, divider, the lock and its arrow (Lock.swift), keyboard
+        // shortcuts, Settings. System icons; the tooltip (500 ms) gives the name and the key, VoiceOver the
+        // name. A press scales the button to 0.94 and back (Press, Toast.swift).
+        let (tools, bar) = glass(NSSize(width: 274, height: 36), radius: Tokens.Radius.toolbar)
+        tools.frame.origin = NSPoint(x: 16, y: 16)
+        let items: [(String, String, () -> Void)] = [
+            (
+                "plus", Copy.Tip.newWindow,
+                { [weak self] in
+                    if let s = self { s.askNewWindow(at: CGPoint(x: s.bounds.midX, y: s.bounds.midY), fromBar: true) }
+                }
+            ),
+            ("rectangle.3.group", Copy.Tip.all, { [weak self] in self?.overview() }),
+            (
+                "wand.and.rays", Copy.Tip.arrange,
+                { [weak self] in
+                    if let s = self {
+                        s.leaveTile()
+                        s.arrange(s.lastLayout)
+                    }
+                }
+            ),
+            ("magnifyingglass", Copy.Tip.goTo, { [weak self] in self?.openSwitcher() }),
+            ("lock.open", Copy.Tip.lock, { [weak self] in self?.toggleLock() }),  // Lock.swift; its arrow follows it
+            ("keyboard", Copy.Tip.shortcuts, { [weak self] in self?.openShortcuts() }),
+            ("gearshape", Copy.Tip.settings, { SettingsWindow.show() }),
+        ]
+        toolButtons = items.enumerated().map { i, item in
+            let b = Press(
+                frame: NSRect(
+                    // the lock and the last two sit apart, after the divider; the lock's arrow
+                    // (14) before the last two
+                    x: 10 + CGFloat(i) * 34 + (i >= 4 ? 10 : 0) + (i >= 5 ? 12 : 0), y: 4, width: 28, height: 28))
+            b.image = NSImage(systemSymbolName: item.0, accessibilityDescription: item.1)
+            b.imagePosition = .imageOnly
+            b.isBordered = false
+            // plus is thin and reads smaller: one point more balances it
+            b.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: i == 0 ? 15 : 14, weight: .medium)
+            b.act = item.2
+            b.target = b
+            b.action = #selector(Press.fire)
+            b.press = true
+            b.hoverInk = ink
+            b.setAccessibilityLabel(item.1)
+            bar.addSubview(b)
+            return b
+        }
+        toolButtons[2].right = { [weak self] _ in self?.layoutMenu() }
+        addLockChevron(bar, at: toolButtons[4].frame.maxX - 2)
+        let divider = NSBox(frame: NSRect(x: 148, y: 10, width: 1, height: 16))
+        divider.boxType = .separator
+        bar.addSubview(divider)
+        addSubview(tools)
+        toolbar = tools
+        toolTips()
+        hearMusic()  // PlayBar.swift
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(Copy.Canvas.label)
+    }
+    /// Name and key, from the table in Copy.swift. Again when the hot-key modifiers or the last layout change.
+    func toolTips() {
+        let keys = ["newWindow", "all", "layout.\(lastLayout.rawValue)", "goto", "lock", "shortcuts", "settings"]
+        let names = [
+            Copy.Tip.newWindow, Copy.Tip.all, Copy.Tip.arrange, Copy.Tip.goTo, Copy.Tip.lock, Copy.Tip.shortcuts,
+            Copy.Tip.settings,
+        ]
+        for (b, (n, k)) in zip(toolButtons, zip(names, keys)) { b.toolTip = Copy.tip(n, k) }
+        paintLock()
+    }
+    /// Right-click on the Arrange button: the layouts, growing up from the toolbar like the plus menu.
+    func layoutMenu() {
+        guard let bar = toolbar else { return }
+        let m = layoutItems()
+        m.items[lastLayout.index].state = .on
+        log("menu: open, \(m.items.count) lines")  // Same as the plus menu.
+        m.withIcons.popUp(
+            positioning: m.items.last,
+            at: CGPoint(x: bar.frame.minX + toolButtons[2].frame.minX, y: bar.frame.maxY + 34), in: self)
+    }
+    // Clicks on the map and on a state card's text are the canvas's. The buttons and text fields take their
+    // own, and so does all of a modal panel and its backdrop.
+    override func hitTest(_ p: NSPoint) -> NSView? {
+        let h = super.hitTest(p)
+        if let m = modal, let h, h.isDescendant(of: m.backdrop) || h.isDescendant(of: m.panel) { return h }
+        // The mini player's keys, line, rows and right click all get a press, not only its keys.
+        if let h, [mini, playBar].contains(where: { $0.map(h.isDescendant) == true }) { return h }
+        return h is NSButton || h is NSText || (h != nil && h === renaming) ? h : h == nil ? nil : self
+    }
+    /// The toolbar, the toast or the coach line is at view point p. A click on their padding or text would
+    /// reach the canvas (hitTest) and go into the tile under them, so mouseDown and rightMouseDown keep such a
+    /// press with them, as the map keeps its own.
+    func onBars(_ p: CGPoint) -> Bool {
+        headZone?.contains(p) == true
+            || [toolbar, playBar, toast, coach, pickBar, fpsBox].contains {
+                $0.map { !$0.isHidden && $0.alphaValue > 0 && $0.frame.contains(p) } ?? false
+            }
+    }
+
+    /// The map's place when it is open by `o`: at 0 a pill as high as the toolbar, at 1 the whole map. It grows
+    /// out of its bottom right corner.
+    func mapFrame(_ o: CGFloat) -> CGRect {
+        let w = 176 + 32 * o
+        return CGRect(x: bounds.maxX - 16 - w, y: 16, width: w, height: 36 + 100 * o)
+    }
+    var mapRadius: CGFloat { Tokens.Radius.toolbar + (Tokens.Radius.map - Tokens.Radius.toolbar) * mapPart }
+    /// Every part is a straight line in `o`, so at any moment each is as far on its way as the glass, and text
+    /// and glass move in sync. The words do not travel across the glass, where the small map would run over
+    /// them: they go at their place in the pill and come at their place in the open map. The zoom keeps its
+    /// place, so its button never runs away from the pointer.
+    static func mapParts(_ o: CGFloat) -> (picture: CGRect, title: CGRect, says: CGFloat, zoom: CGRect) {
+        let w = 176 + 32 * o
+        let pill = o < 0.5
+        return (
+            CGRect(x: 10 + 4 * o, y: 8 + 30 * o, width: 44 + 136 * o, height: 20 + 64 * o),
+            CGRect(x: pill ? 62 + 32 * o : 14, y: 11, width: pill ? 68 : 132, height: 14),
+            max(0, pill ? 1 - o / 0.15 : (o - 0.57) / 0.43), CGRect(x: w - 52 - 2 * o, y: 11, width: 40, height: 14)
+        )
+    }
+    /// The glass and all that is on it, in one commit: no layer eases on its own (the words and the ring ran
+    /// 0.25 s behind the glass), and the glass lays itself out now, not a frame later.
+    func shapeMap() {
+        guard let map else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let o = min(max(mapPart, 0), 1)
+        let f = mapFrame(o)
+        let p = CanvasView.mapParts(o)
+        map.frame = f
+        layoutShelf()
+        func fill(_ c: NSView?) {
+            c?.frame = CGRect(origin: .zero, size: f.size)
+            c?.layer?.cornerRadius = mapRadius
+        }
+        if #available(macOS 26.0, *), let g = map as? NSGlassEffectView {
+            g.cornerRadius = mapRadius
+            fill(g.contentView)
+        } else if let c = map.subviews.first {
+            map.layer?.cornerRadius = mapRadius
+            fill(c)
+            machine(c, Settings.shared.theme)
+        }  // its rim is drawn for one size
+        mapBox.frame = p.picture
+        mapTitle.frame = p.title
+        mapTitle.opacity = Float(p.says)
+        mapZoom.frame = p.zoom
+        mapFit.frame = CGRect(x: p.zoom.minX - 4, y: 4, width: 52, height: 28)
+        mapRing.borderWidth = 1 + 0.5 * o
+        // open: the focus ring's weight; at rest nothing in the pill asks for your eye
+        mapRing.opacity = Float(0.5 + 0.5 * o)
+        map.layoutSubtreeIfNeeded()
+        if immersed { placeMeter() }
+    }
+    /// The pointer is at view point p, or not on the canvas (nil). On the map: it opens after 50 ms, so a hand
+    /// on its way past opens nothing, and closes 0.2 s after the hand left.
+    func overMap(_ p: CGPoint?) {
+        let on =
+            p.flatMap { p in
+                map.map { !$0.isHidden && $0.alphaValue > 0.5 && $0.frame.insetBy(dx: -4, dy: -4).contains(p) }
+            } ?? false
+        let want = on || onMap || Settings.shared.bool("mapOpen")
+        let t =
+            on && mapPart > 0.5
+            ? p.flatMap(mapPoint(at:)).flatMap { w in
+                let s = stacked
+                return frontmost(w, s.map(\.layer.frame)).map { s[$0] }
+            } : nil
+        if t !== mapTile {
+            mapTile = t
+            layoutMap()
+        }  // no haptic: a hand on its way to the toolbar crosses the map too
+        guard want != mapDue else { return }
+        mapDue = want
+        DispatchQueue.main.asyncAfter(deadline: .now() + (want ? 0.05 : 0.2)) { [weak self] in
+            if let s = self, s.mapDue == want { s.openMap(want) }
+        }
+    }
+    func openMap(_ on: Bool) {
+        guard mapWant != (on ? 1 : 0) else { return }
+        mapWant = on ? 1 : 0
+        log("map: \(on ? "open" : "a pill again")")
+        if calm {
+            mapPart = mapWant
+            mapSpeed = 0
+            shapeMap()
+            layoutMap()
+        } else {
+            wake()
+        }
+        mini?.makeRoom()
+    }
+    /// A frame of the way there: a spring from where it is, with the speed it has, so a hand that turns back
+    /// turns the map round. Critically damped (Tokens.panelOpen).
+    func stepMap(_ dt: CGFloat) {
+        guard mapPart != mapWant else { return }
+        if hooks, mapSpeed != 0 {
+            for l in [mapBox.layer!, mapTitle, mapZoom, mapRing] {
+                if let p = l.presentation() {
+                    mapOff = max(
+                        mapOff, abs(p.frame.minX - l.frame.minX), abs(p.frame.minY - l.frame.minY),
+                        abs(p.frame.width - l.frame.width))
+                }
+            }
+        }  // what the screen shows against what was set
+        springStep(&mapPart, &mapSpeed, to: mapWant, dt)  // PlayBar.swift
+        shapeMap()
+        layoutMap()
+    }
+
+    /// ringOnly: per frame of a camera move, the view's ring and the readout's 10% steps; the
+    /// blocks, the count and the exact zoom follow at rest (updateLOD's pass).
+    func layoutMap(ringOnly: Bool = false) {
+        guard let map else { return }
+        let morph = mapPart != mapWant  // on its way open or closed: whoever asks, nothing eases on its own
+        if ringOnly {
+            guard !map.isHidden, mapK > 0 else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if mapRing.animationKeys() != nil { mapRing.removeAllAnimations() }  // still on its way from the last rest
+            mapRing.frame = viewRing()
+            zoomText()
+            return CATransaction.commit()
+        }
+        let real = tiles.values.filter { $0.window != nil }
+        if map.isHidden, !real.isEmpty {
+            map.isHidden = false
+            layoutShelf()
+            rise(map)
+        }
+        guard let box = allTiles, !real.isEmpty else {
+            if !map.isHidden, map.alphaValue == 1 {
+                NSAnimationContext.runAnimationGroup({
+                    $0.duration = Tokens.panelClose
+                    map.animator().alphaValue = 0
+                }) { [weak self] in
+                    if self?.allTiles == nil {
+                        map.isHidden = true
+                        self?.layoutShelf()
+                    }
+                }
+            }
+            return
+        }
+        let area = mapBox.bounds
+        // a single window does not fill the whole map
+        mapK = min(area.width / box.width, area.height / box.height, 0.05 * area.height / 84)
+        mapO = CGPoint(x: area.midX - box.midX * mapK, y: area.midY - box.midY * mapK)
+        CATransaction.begin()
+        CATransaction.setDisableActions(calm || morph)
+        CATransaction.setAnimationDuration(Tokens.hoverOut)
+        // a block glides to its window's new place, and a new window's fades in
+        CATransaction.setAnimationTimingFunction(easeOut)
+        // a pile: stacked blocks, 2 map points apart, under its top card's block
+        let under = piles.isEmpty ? [:] : pileDepths()
+        let fine = min(area.height / 84, 1)
+        let gap = 0.25 + 0.5 * fine  // in the pill the gaps and corners are small too
+        for t in real {
+            let l =
+                mapBlocks[t.id]
+                ?? {
+                    let l = CALayer()
+                    l.backgroundColor =
+                        (colour(t)?.withAlphaComponent(Tokens.mapColour) ?? ink.withAlphaComponent(Chrome.mapBlock))
+                        .cgColor
+                    l.isHidden = true
+                    mapBox.layer!.addSublayer(l)
+                    mapBlocks[t.id] = l
+                    return l
+                }()
+            let d = under[t.id].map { CGFloat(min($0.depth, 3)) } ?? 0
+            l.frame = mapRect((under[t.id]?.top ?? t).layer.frame).insetBy(dx: gap, dy: gap).offsetBy(
+                dx: 2 * d * fine, dy: -2 * d * fine)
+            l.cornerRadius = Tokens.Radius.mapBlock * (0.5 + 0.5 * fine)
+            l.borderColor = ink.cgColor
+            l.borderWidth = t === mapTile && t !== mapAt ? 1.5 : 0  // the block you are in has the ring only
+            if morph, l.animationKeys() != nil { l.removeAllAnimations() }  // still gliding from the last pass
+            if l.zPosition != -d { l.zPosition = -d }
+            l.blend(hidden: false)
+        }
+        for (id, l) in mapBlocks where tiles[id] == nil {
+            mapBlocks[id] = nil
+            l.blend(hidden: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { l.removeFromSuperlayer() }
+        }
+        if morph, mapRing.animationKeys() != nil { mapRing.removeAllAnimations() }
+        mapRing.frame = viewRing()
+        zoomText()
+        let n = Copy.Map.count(real.count)
+        let says = mapTile.map(baseName) ?? n
+        if mapTitle.string as? String != says { mapTitle.string = says }
+        if map.accessibilityLabel() != "\(Copy.Map.label), \(n)" {
+            map.setAccessibilityLabel("\(Copy.Map.label), \(n)")
+        }  // VoiceOver cannot see the text layer.
+        CATransaction.commit()
+    }
+    /// Each new readout text is drawn on the main thread. While the view moves it changes in steps of 10%, at
+    /// rest it is exact (updateLOD's pass at rest calls layoutMap).
+    private func zoomText() {
+        let z =
+            "\(fly != nil || steering != nil ? Int((cam.scale * 10).rounded()) * 10 : Int((cam.scale * 100).rounded()))%"
+        if mapZoom.string as? String != z { mapZoom.string = z }
+    }
+    /// A world rect in the map's points, and the part of the world the view shows now.
+    func mapRect(_ r: CGRect) -> CGRect {
+        CGRect(x: r.minX * mapK + mapO.x, y: r.minY * mapK + mapO.y, width: r.width * mapK, height: r.height * mapK)
+    }
+    var viewWorld: CGRect {
+        CGRect(
+            origin: cam.toWorld(.zero), size: CGSize(width: bounds.width / cam.scale, height: bounds.height / cam.scale)
+        )
+    }
+    /// The view's ring, held inside the map. A view that holds every window rings the whole map ("you see
+    /// all"), never a clipped box. Off the map there is no ring. In a window at about 100% the ring hugs its
+    /// block: taken from the view's own rect it sat 1 to 2 points off the block on some sides, and the map's
+    /// rim cut it on others, beside a white hover line. The window the view rests on, wherever the pointer is
+    /// (bare needs it inside the window; on the map it is not).
+    var mapAt: Tile? { focus.flatMap { (fly?.to ?? cam).near(tileView($0)) ? $0 : nil } }
+    // on the block's own edge: 1 point out, the map's rim clipped it on one side
+    func viewRing() -> CGRect { mapAt.flatMap { mapBlocks[$0.id]?.frame } ?? ringIn(mapRect(viewWorld)) }
+    func ringIn(_ r: CGRect) -> CGRect {
+        let c = r.insetBy(dx: -1, dy: -1).intersection(mapBox.bounds.insetBy(dx: 0.75, dy: 0.75))
+        return c.isNull ? .zero : c
+    }
+    /// VoiceOver's children: the views (toolbar, map, cards, toasts), then a button per window, in jump-key
+    /// order. Cards hidden deep in a stack are left out.
+    override func accessibilityChildren() -> [Any]? {
+        // what lies behind the blur is out of reach, as for the pointer
+        if let m = modal { return NSAccessibility.unignoredChildren(from: [m.panel]) }
+        for id in axItems.keys where tiles[id] == nil { axItems[id] = nil }
+        let items = ordered.filter { !isUnder($0) }.map { t -> AXItem in
+            let e =
+                axItems[t.id]
+                ?? {
+                    let e = AXItem()
+                    e.setAccessibilityRole(.button)
+                    e.setAccessibilityRoleDescription(Copy.A11y.window)
+                    e.setAccessibilityParent(self)
+                    e.frameNow = { [weak self, weak t] in
+                        guard let s = self, let t, let w = s.window else { return .zero }
+                        return w.convertToScreen(s.convert(s.cam.toView(t.layer.frame), to: nil))
+                    }
+                    e.press = { [weak self, weak t] in
+                        guard let s = self, let t else { return }
+                        s.leaveTile()
+                        s.jump(to: t)
+                    }
+                    // Critique 6: the strip's actions, which show only on hover, as VoiceOver's
+                    // actions of the window (VO-Command-Space), with the menu bar's names. Fit
+                    // is the item's own press (above).
+                    let act = {
+                        [weak self, weak t] (name: String, run: @escaping (CanvasView, Tile) -> Void)
+                            -> NSAccessibilityCustomAction in
+                        NSAccessibilityCustomAction(name: name) {
+                            guard let s = self, let t else { return false }
+                            run(s, t)
+                            return true
+                        }
+                    }
+                    e.setAccessibilityCustomActions([
+                        act(Copy.key("focus").title) { s, t in
+                            s.leaveTile()
+                            s.focusWindow(t)
+                        }, act(Copy.Strip.sizes) { s, t in s.popSizeMenu(t) },
+                        act(Copy.key("rename").title) { s, t in
+                            s.leaveTile()
+                            s.rename(t)
+                        }, act(Copy.key("closeWindow").title) { s, t in s.closeWindow(t) },
+                    ])
+                    axItems[t.id] = e
+                    return e
+                }()
+            let said = t.note ?? baseName(t)
+            let label = said.isEmpty ? Copy.Strip.fallback(t.number) : said
+            // the strip's own text: the name, or what the window waits for
+            let n = fan == nil ? pile(t)?.count ?? 0 : 0
+            let acts = e.accessibilityCustomActions() ?? []
+            let has = acts.last?.name == Copy.key("fan").title  // a stack's handle, as an action
+            if has != (n > 1) {
+                e.setAccessibilityCustomActions(
+                    n > 1
+                        ? acts + [
+                            NSAccessibilityCustomAction(name: Copy.key("fan").title) { [weak self, weak t] in
+                                guard let s = self, let t, s.fan == nil, s.pile(t) != nil else { return false }
+                                s.fanOut(t)
+                                return true
+                            }
+                        ] : acts.dropLast())
+            }
+            e.setAccessibilitySelected(chosen.contains(t.id))
+            // a stack's top card: its count, which the badge shows on screen
+            e.setAccessibilityLabel(n > 1 ? Copy.A11y.stack(label, n) : label)
+            return e
+        }
+        let out = outMarks.map { ph -> AXItem in
+            let e = ph.markItem ?? AXItem()
+            ph.markItem = e
+            e.setAccessibilityRole(.button)
+            e.setAccessibilityParent(self)
+            e.setAccessibilityLabel(Copy.Strip.bringBackNamed(ph.note ?? ""))
+            e.frameNow = { [weak self, weak ph] in
+                guard let s = self, let ph, let w = s.window else { return .zero }
+                return w.convertToScreen(s.convert(s.cam.toView(ph.layer.frame), to: nil))
+            }
+            e.press = { [weak self, weak ph] in
+                if let s = self, let ph, s.movedOut[ph.expect] != nil { s.bringBack([ph.expect]) }
+            }
+            return e
+        }
+        return (super.accessibilityChildren() ?? []) + items + out
+    }
+
+    /// The canvas point under the pointer when the pointer is on the map.
+    func mapPoint(_ e: NSEvent) -> CGPoint? { mapPoint(at: convert(e.locationInWindow, from: nil)) }
+    func mapPoint(at v: CGPoint) -> CGPoint? {
+        guard let map, !map.isHidden, map.alphaValue > 0.5, mapK > 0, map.frame.contains(v) else { return nil }
+        let p = mapBox.convert(v, from: self)
+        // a press on the count is no place on the canvas; a drag goes on past the picture
+        guard onMap || mapBox.bounds.insetBy(dx: -8, dy: -8).contains(p) else { return nil }
+        return CGPoint(x: (p.x - mapO.x) / mapK, y: (p.y - mapO.y) / mapK)
+    }
+
+}

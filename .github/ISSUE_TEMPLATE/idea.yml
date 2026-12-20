@@ -1,0 +1,11 @@
+name: Idea
+description: Something Chukki could do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help you?
+      description: Tell us about the situation as well as the feature.
+    validations:
+      required: true

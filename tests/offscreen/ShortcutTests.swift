@@ -1,0 +1,390 @@
+// Every shortcut and every setting, off the screen: the key is taken, does what its name says, and does nothing
+// where its menu item is grey. Each setting keeps its value, refuses garbage and is heard by the canvas.
+// tests/offscreen.sh builds and runs it; it is never part of the app.
+import AppKit
+import Carbon.HIToolbox
+
+private let letters: [String: Int] = [
+    "a": kVK_ANSI_A, "b": kVK_ANSI_B, "c": kVK_ANSI_C, "e": kVK_ANSI_E, "f": kVK_ANSI_F, "g": kVK_ANSI_G,
+    "k": kVK_ANSI_K, "l": kVK_ANSI_L, "m": kVK_ANSI_M, "n": kVK_ANSI_N, "o": kVK_ANSI_O, "p": kVK_ANSI_P,
+    "r": kVK_ANSI_R, "s": kVK_ANSI_S, "t": kVK_ANSI_T, "u": kVK_ANSI_U, "v": kVK_ANSI_V, "w": kVK_ANSI_W,
+    "y": kVK_ANSI_Y, "[": kVK_ANSI_LeftBracket, "]": kVK_ANSI_RightBracket, "/": kVK_ANSI_Slash, "`": kVK_ANSI_Grave,
+    "\r": kVK_Return,
+]
+
+func renderKeys() {
+    func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "shortcut:", s) }
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+    // The table of hot keys and the table people read say the same.
+    for command in [false, true] {
+        let both = controlKey | optionKey | (command ? cmdKey : 0)
+        let all = AppDelegate.hotKeyTable(both)
+        for k in Copy.keys {
+            guard case .hot = k.mods, k.key.count == 1 else { continue }
+            ok(
+                "\(Copy.cap(k, command: command)) \(k.title) is taken",
+                letters[k.key].map { c in all.contains { $0.0 == c && $0.1 == both } } ?? false)
+        }
+        ok(
+            "no two keys are the same",
+            Set(all.map { "\($0.0) \($0.1)" }).count == all.count && Set(all.map(\.2)).count == all.count)
+    }
+    // A canvas in a window that is never shown, with the app's own delegate, so each key goes the app's whole way.
+    let old = NSApp.delegate
+    let d = AppDelegate()
+    NSApp.delegate = d
+    defer { NSApp.delegate = old }
+    let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+    v.wantsLayer = true
+    v.piles = []
+    v.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1117)]
+    let win = CanvasWindow(contentRect: v.bounds, styleMask: .borderless, backing: .buffered, defer: true)
+    win.isReleasedWhenClosed = false
+    win.contentView = v
+    d.window = win
+    let t = (1...6).map { i in
+        let t = v.add(
+            id: CGWindowID(i), window: nil2(), size: CGSize(width: 1400, height: 900),
+            centre: CGPoint(x: CGFloat((i - 1) % 3) * 1900, y: -CGFloat((i - 1) / 3) * 1300), appearing: false)
+        t.staged = true
+        v.name(t)
+        return t
+    }
+    func land() {
+        if let f = v.fly {
+            v.cam = f.to
+            v.fly = nil
+        }
+    }
+    func rest() {
+        v.endFull()
+        v.fly = nil
+        if v.fan != nil { v.gather() }
+        v.fly = nil
+        v.piles = []
+        v.choose([])
+        v.closeModal(animated: false)
+        v.cam = v.allView()!
+        v.hover(nil)
+        v.focus = t[0]
+        t[0].used = 100
+    }
+    func key(_ id: Int) { v.hotKey(id) }
+    let o = v.ordered
+    for n in 1...9 {
+        rest()
+        v.focus = nil
+        key(10 + n)
+        ok(
+            "\(n) goes to window \(n)\(n > 6 ? ", there is none: nothing moves" : "")",
+            n > 6 ? v.fly == nil : v.fly?.to == v.tileView(o[n - 1]))
+    }
+    for (id, from, to, word) in [(21, 1, 0, "left"), (22, 0, 1, "right"), (23, 3, 0, "up"), (24, 0, 3, "down")] {
+        rest()
+        v.focus = t[from]
+        key(id)
+        ok("arrow \(word) goes to the window there", v.fly?.to == v.tileView(t[to]))
+    }
+    rest()
+    v.focus = t[0]
+    key(21)
+    ok("arrow left with none there: nothing moves", v.fly == nil)
+    rest()
+    t[4].used = 90
+    key(54)
+    ok("the last window", v.fly?.to == v.tileView(t[4]))
+    t[4].used = 0
+    for (i, l) in Layout.allCases.enumerated() {
+        rest()
+        let was = t.map(\.layer.position)
+        key(30 + i)
+        ok("layout \(l.rawValue) can be undone", win.undoManager?.canUndo == true)
+        win.undoManager?.undo()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        ok(
+            "and undo puts every window back",
+            zip(was, t.map(\.layer.position)).allSatisfy { hypot($0.x - $1.x, $0.y - $1.y) < 1 })
+    }
+    rest()
+    key(58)
+    ok("L locks", !v.lock.isEmpty)
+    key(58)
+    ok("L again unlocks", v.lock.isEmpty)
+    rest()
+    key(52)
+    ok("K opens the switcher", v.modal?.kind == .switcher)
+    key(52)
+    ok("K again closes it", v.modal == nil)
+    rest()
+    key(53)
+    ok("/ opens the shortcuts", v.modal?.kind == .sheet)
+    key(53)
+    ok("/ again closes them", v.modal == nil)
+    rest()
+    key(52)
+    key(53)
+    ok("/ with the switcher open shows the shortcuts", v.modal?.kind == .sheet)
+    v.closeModal(animated: false)
+    rest()
+    key(57)
+    ok("Return focuses", v.full?.id == t[0].id)
+    key(57)
+    ok("Return again leaves focus", v.full == nil)
+    rest()
+    v.choose([2, 3])
+    key(60 + 5)
+    ok("M stacks the selected windows", v.piles.map { $0.sorted() } == [[2, 3]] && v.chosen.isEmpty)
+    v.focus = t[1]
+    v.fly = nil
+    key(40)
+    ok("S opens the stack", v.fan != nil)
+    key(40)
+    ok("S again closes it", v.fan == nil)
+    v.fly = nil
+    v.focus = v.tiles[v.piles.first?.first ?? 2]
+    key(60 + 6)
+    ok("U takes the stack apart", v.piles.isEmpty)
+    rest()
+    key(60 + 5)
+    ok("M with nothing selected does nothing", v.piles.isEmpty)
+    key(60 + 6)
+    ok("U with no stack does nothing", v.piles.isEmpty)
+    rest()
+    v.history = History()
+    key(50)
+    ok("[ with no history does nothing", v.fly == nil)
+    rest()
+    let mini = Settings.shared.bool("miniVideo")
+    key(60 + 8)
+    ok("C turns Show in Corner", Settings.shared.bool("miniVideo") != mini)
+    key(60 + 8)
+    ok("and back", Settings.shared.bool("miniVideo") == mini)
+    // Two fingers, the wheel, Command-scroll, a pinch: what each does to the view, and what holds it.
+    func wheel(_ dx: Int32, _ dy: Int32, phase: Int64, _ flags: CGEventFlags = []) -> NSEvent {
+        let e = CGEvent(
+            scrollWheelEvent2Source: nil, units: phase == 0 ? .line : .pixel, wheelCount: 2, wheel1: dy, wheel2: dx,
+            wheel3: 0)!
+        e.setIntegerValueField(.scrollWheelEventIsContinuous, value: phase == 0 ? 0 : 1)
+        e.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+        e.flags = flags
+        return NSEvent(cgEvent: e)!
+    }
+    func roll(_ dx: Int32, _ dy: Int32, _ flags: CGEventFlags = []) -> NSEvent {
+        v.steering = nil
+        v.scrollWheel(with: wheel(0, 0, phase: 1, flags))
+        let e = wheel(dx, dy, phase: 2, flags)
+        v.scrollWheel(with: e)
+        return e
+    }
+    func still() -> Bool { v.steering == nil && v.fly == nil }
+    rest()
+    let e = roll(-60, 40)
+    ok(
+        "two fingers move the view as far as the hand",
+        v.steering.map {
+            abs($0.to.offset.x - v.cam.offset.x - e.scrollingDeltaX) < 0.01
+                && abs($0.to.offset.y - v.cam.offset.y + e.scrollingDeltaY) < 0.01 && $0.to.scale == v.cam.scale
+        } ?? false && e.scrollingDeltaX != 0)
+    rest()
+    v.steering = nil
+    v.scrollWheel(with: wheel(0, 3, phase: 0))
+    ok("a mouse wheel moves it too", v.steering != nil && v.steering!.to.offset.y != v.cam.offset.y)
+    for (dy, word) in [(Int32(40), "in"), (-40, "out")] {
+        rest()
+        let z = roll(0, dy, .maskCommand)
+        let p = v.convert(z.locationInWindow, from: nil)
+        ok(
+            "Command-scroll zooms \(word), and the point under the pointer stays",
+            v.steering.map {
+                ($0.to.scale > v.cam.scale) == (dy > 0)
+                    && hypot($0.to.toWorld(p).x - v.cam.toWorld(p).x, $0.to.toWorld(p).y - v.cam.toWorld(p).y) < 0.5
+            } ?? false)
+    }
+    rest()
+    v.setLock([.view])
+    _ = roll(-60, 40)
+    ok("locked: two fingers move nothing", still())
+    _ = roll(0, 40, .maskCommand)
+    ok("locked: Command-scroll zooms nothing", still())
+    v.zoom(by: 1.4)
+    ok("locked: Zoom In does nothing", still())
+    v.setLock([])
+    rest()
+    key(52)
+    _ = roll(-60, 40)
+    ok("the switcher is open: the view stays", still())
+    rest()
+    key(57)
+    land()
+    _ = roll(-60, 40)
+    ok("in focus: two fingers move nothing", v.locked === t[0] && still())
+    rest()
+    v.zoom(by: 1.4)
+    let one = v.fly?.to.scale ?? 0
+    v.zoom(by: 1.4)
+    ok("Zoom In twice in a row is two steps", abs((v.fly?.to.scale ?? 0) / one - 1.4) < 0.001)
+    if !calm {
+        for (from, f, end, word) in [
+            (Camera.maxScale, CGFloat(1.2), Camera.maxScale, "in"), (Camera.minScale, 0.8, Camera.minScale, "out"),
+        ] {
+            rest()
+            v.steering = nil
+            v.rawL = nil
+            v.cam.scale = from
+            // Over a window a pinch in ends in it
+            v.cam.look(at: CGPoint(x: 30000, y: 30000), in: v.bounds.size)
+            let mid = CGPoint(x: 864, y: 558)
+            for i in 1...30 { v.steer(Double(i) / 120) { v.bandZoom(&$0, about: mid, by: f) } }
+            let far = v.steering?.to.scale ?? from
+            ok(
+                "a pinch \(word) past the limit gives a little, never over a quarter",
+                far != end && max(far / end, end / far) <= 1.2501)
+            v.pinchEnded(mid)
+            ok("and comes back to the limit", v.steering == nil && abs((v.fly?.to ?? v.cam).scale - end) < 0.0001)
+            v.steering = nil
+        }
+    }
+    // The key for Play or Pause, with the video's window in view (no corner player), and grey with none.
+    let y = NSMenuItem(title: "", action: #selector(AppDelegate.playVideo), keyEquivalent: "")
+    rest()
+    ok("Play or Pause Video is grey with no video", !d.validateMenuItem(y))
+    t[2].media = .audio
+    t[2].videoAt = CACurrentMediaTime()
+    ok("and works with the video's window in view", v.mini == nil && d.validateMenuItem(y))
+    t[2].deaf = true
+    ok("grey for a page that no key reaches, as in the playing bar", !d.validateMenuItem(y))
+    t[2].deaf = false
+    if let k = v.videoTrack { v.askPlay(k, false, key: false) }
+    t[2].media = .quiet
+    v.watchMini()
+    ok("paused, it plays it again", t[2].videoAt == 0 && d.validateMenuItem(y) && v.videoTrack?.tile == t[2].id)
+    for i in [3, 4] {
+        t[i].media = .audio
+        t[i].videoAt = 50
+        t[i].soundAt = Double(i)
+    }
+    ok("two videos: the one that began last", v.videoTile === t[4])
+    t[4].soundAt = 1
+    ok("and the other way round", v.videoTile === t[3])
+    for i in [3, 4] {
+        t[i].media = .quiet
+        t[i].videoAt = 0
+        t[i].soundAt = 0
+    }
+    v.videoHeld = nil
+    v.playHeld = []
+    v.playAsk = [:]
+    // The closed lock on the toolbar keeps its own ink and fill through a theme, as its neighbours take the theme's.
+    if v.lockButton == nil { v.makeMap() }
+    if let b = v.lockButton {
+        for th in Theme.all {
+            UserDefaults.standard.setVolatileDomain(["theme": th.name], forName: UserDefaults.argumentDomain)
+            v.setLock(.all)
+            v.paintInk(th)
+            ok(
+                "\(th.name): the closed lock stands out",
+                b.ground != nil && b.contentTintColor?.cgColor == Tokens.onAccent(b)
+                    && b.layer?.backgroundColor == Tokens.accentFill(b))
+            v.setLock([])
+            ok(
+                "\(th.name): the open lock is as its neighbours",
+                b.ground == nil && b.contentTintColor == th.ink(Tokens.inkPrimary))
+        }
+        UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+        v.paintInk(Settings.shared.theme)
+    } else {
+        ok("the toolbar has a lock", false)
+    }
+    // Select All in an open stack.
+    rest()
+    v.piles = [[2, 3]]
+    v.settlePiles()
+    v.fanOut(t[1])
+    land()
+    v.selectAll(nil)
+    let every = NSMenuItem(title: "", action: #selector(NSText.selectAll(_:)), keyEquivalent: "")
+    ok(
+        "Select All in an open stack is grey and selects nothing that the close would hide",
+        v.chosen.isEmpty && !v.validateMenuItem(every))
+    rest()
+    ok("and is back when it is closed", v.validateMenuItem(every))
+    ok("and macOS can ask for it", v.responds(to: NSSelectorFromString("validateMenuItem:")))
+    v.selectAll(nil)
+    ok("Select All selects every window", v.chosen.count == 6)
+    d.deselectAll()
+    ok("Deselect All", v.chosen.isEmpty)
+    // The name field lets light through: the title under it is away while you write, and back after.
+    rest()
+    v.cam = v.tileView(t[0])
+    v.rename(t[0])
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    let under = [t[0].label, t[0].pill, t[0].dot]
+    ok("renaming: the old title is not behind the field", v.renaming != nil && under.allSatisfy { $0.opacity == 0 })
+    v.endRename(commit: false)
+    ok("and is back after it", v.renaming == nil && under.allSatisfy { $0.opacity == 1 })
+    // What can be done is in the sheet.
+    for id in ["deselectAll", "selectAll", "goto"] { ok("the shortcuts list \(id)", Copy.key(id).group != nil) }
+    // No menu has icons on some lines' parents and none on others.
+    t[0].media = .audio
+    t[0].soundAt = CACurrentMediaTime()
+    v.layoutPlay()
+    let press = NSEvent.mouseEvent(
+        with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+        eventNumber: 0, clickCount: 1, pressure: 1)!
+    for (name, m) in [
+        ("window", v.tileMenu(t[0])), ("lock", v.lockItems()), ("playing bar", v.playBar?.menu(for: press) ?? NSMenu()),
+    ] {
+        ok("\(name) menu: it has lines", !m.items.isEmpty)
+        let l = m.items.filter { !$0.isSeparatorItem }
+        ok(
+            "\(name) menu: every line has an icon: \(l.filter { $0.image == nil }.map(\.title))",
+            l.allSatisfy { $0.image != nil })
+    }
+    ok("nothing of this came on your screen or took your keys", !win.isVisible && !NSApp.isActive)
+    d.window = nil
+    win.contentView = nil
+}
+
+/// Settings: every key keeps a good value, refuses a bad one, tells the canvas once, and its default is one of its
+/// own values.
+func renderSwitches() {
+    func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "setting:", s) }
+    UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain)
+    let suite = "chukki.switches"
+    UserDefaults().removePersistentDomain(forName: suite)
+    defer {
+        UserDefaults().removePersistentDomain(forName: suite)
+        UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+    }
+    let s = Settings(UserDefaults(suiteName: suite)!)
+    var heard: [String] = []
+    let token = NotificationCenter.default.addObserver(forName: Settings.changed, object: s, queue: nil) {
+        heard.append($0.userInfo?["key"] as? String ?? "")
+    }
+    defer { NotificationCenter.default.removeObserver(token) }
+    let values: [String: [String]] = [
+        "theme": Theme.all.map(\.name), "gridStyle": GridStyle.allCases.map(\.rawValue), "hotKeyMods": Settings.mods,
+        "haptics": Settings.feels, "liveWindows": Settings.lives, "saverEvery": Settings.everies,
+        "halftoneAt": ["0.250,0.750", "1.000,0.000"],
+    ].merging(Settings.looks) { $1 }
+    // a login item is a lasting change to the Mac
+    for (k, def) in Settings.defaults.sorted(by: { $0.key < $1.key }) where k != "openAtLogin" {
+        if let was = def as? Bool {
+            heard = []
+            s.set(k, !was)
+            let one = heard == [k] && s.bool(k) == !was
+            s.set(k, !was)
+            ok("\(k): turns, is heard once, and the same value wakes no one", one && heard == [k])
+            ok("\(k): garbage refused", !s.set(k, "maybe") && s.bool(k) == !was)
+            s.set(k, was)
+        } else if let all = values[k] {
+            for x in all.reversed() { ok("\(k) = \(x)", s.set(k, x) && s.string(k) == x) }
+            ok("\(k): garbage refused", !s.set(k, "nonsense") && s.string(k) == all[0])
+        }
+    }
+    ok("gradient: garbage refused", !s.set("gradient", "red"))
+    let all = Set(Settings.defaults.keys)
+    let named = Set(values.keys).union(["gradient", "newWindowProfile"]).union(
+        Settings.defaults.filter { $0.value is Bool }.keys)
+    ok("every setting is in this test: \(all.subtracting(named).sorted())", all.subtracting(named).isEmpty)
+}

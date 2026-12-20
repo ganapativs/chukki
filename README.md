@@ -1,0 +1,121 @@
+<p align="center">
+  <img src="assets/logo/chukki-256.png" width="128" alt="Chukki icon">
+</p>
+
+<h1 align="center">Chukki</h1>
+
+<p align="center">All your Chrome windows, live, on one infinite canvas.</p>
+
+<p align="center">
+  <a href="https://github.com/ganapativs/chukki/releases/latest"><img src="https://img.shields.io/github/v/release/ganapativs/chukki?color=D81B60" alt="Latest release"></a>
+  <a href="https://github.com/ganapativs/chukki/actions/workflows/release.yml"><img src="https://github.com/ganapativs/chukki/actions/workflows/release.yml/badge.svg" alt="Build status"></a>
+  <img src="https://img.shields.io/badge/macOS-14%2B-black" alt="macOS 14 or later">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-black" alt="MIT license"></a>
+</p>
+
+![Six Chrome windows side by side on the Chukki canvas](assets/screenshots/canvas.png)
+
+Chukki is a Mac app for people who keep a lot of Chrome windows open. It lays them out on a canvas you can pan and zoom. Every window stays live, and you can click, type and scroll in any of them right there. These are your own Chrome windows, with your profiles, logins and extensions.
+
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ganapativs/chukki/main/install.sh | sh
+```
+
+The script downloads the latest release, checks it and copies it to your Applications folder. Run the same line again to update.
+
+You can also download `Chukki.dmg` from the [latest release](https://github.com/ganapativs/chukki/releases/latest) and drag the app to Applications. macOS will stop the first launch, because the app is not notarized by Apple. Go to System Settings > Privacy & Security and click Open Anyway. You only do this once.
+
+You need macOS 14 or later and Google Chrome with English menus.
+
+## Permissions
+
+Chukki asks for two permissions when you first open it.
+
+| Permission | What it is for |
+| --- | --- |
+| Screen Recording | Showing your windows live. The equalizer also uses it to hear Chrome's sound. |
+| Accessibility | Moving Chrome windows, and passing your clicks and keys to them. |
+
+Nothing leaves your Mac. Chukki makes no network requests, has no account and collects no data.
+
+## Using it
+
+Put four fingers on the trackpad and tap: the window under the pointer fills the view. Tap again to see them all. Pinch to zoom, scroll to pan, and click a window to work in it.
+
+![Reading a Wikipedia page inside a window on the canvas](assets/screenshots/window.png)
+
+The other keys worth learning first:
+
+| Keys | What they do |
+| --- | --- |
+| <kbd>Option</kbd> <kbd>Tab</kbd> | Show all windows, or go into the one under the pointer |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>K</kbd> | Find a window by name |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>1</kbd> to <kbd>9</kbd> | Jump to a window |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>G</kbd> | Arrange everything in a grid |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>Return</kbd> | Focus: one window, edge to edge |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>/</kbd> | Show [every shortcut](assets/screenshots/shortcuts.png) |
+
+Drag one window onto another to stack them. Open a stack and it lays its windows out for you.
+
+![An open stack with three windows](assets/screenshots/stack.png)
+
+Some other things it does:
+
+- Arranges windows by grid, Chrome profile, last use, or around the one you are in.
+- Shows what is playing, with play, next and seek, and an equalizer in [eight looks](assets/screenshots/equalizer.png).
+- Keeps a playing video in the corner when you move away from it.
+- Moves a window out to your desktop, and back in.
+- Comes with 12 themes, light and dark.
+
+![The 12 themes](assets/screenshots/themes.png)
+
+## How it works
+
+1. Chukki creates a display that you can't see, and moves your Chrome windows onto it. Chrome thinks they are on a normal screen, so it keeps drawing them.
+2. macOS's ScreenCaptureKit sends a live picture of each window, and the canvas shows those pictures as tiles.
+3. When you go into a tile, your pointer moves to the same spot in the real window. Hover, clicks, scrolling and typing are then handled by Chrome itself.
+4. When you quit, the windows go back to where they were.
+
+There is no extension and no change to Chrome, and Chukki never reads Chrome's files. The hidden display uses a private macOS interface (`CGVirtualDisplay`), because there is no public one. [How it works](docs/how-it-works.md) has the details.
+
+## Performance
+
+Measured on one Apple silicon MacBook with a 120 Hz display. Expect other numbers on your Mac.
+
+| What | Measured |
+| --- | --- |
+| Chukki's memory | 57 MB after launch with 6 windows, about 350 MB after a while |
+| Extra memory in macOS | About 0.6 to 1.8 GB, depending on how many windows are live |
+| Chukki's CPU in light use | About 6% of one core |
+| CPU with a 60 fps YouTube video | 26 to 33% of one core |
+| Scrolling the canvas | 120 fps with 12 windows, about 110 fps with 60 |
+
+The extra memory is the cost of the hidden display. It belongs to macOS's WindowServer process, so you won't see it next to Chukki in Activity Monitor. In Settings > Canvas you can choose how many windows stay live. The others get a new picture every 15 to 60 seconds.
+
+## Limitations
+
+- Only Google Chrome works, and only with English menus.
+- Protected video, such as Netflix, shows black in a tile. Move the window out to watch it.
+- Stage Manager is off while Chukki runs. It comes back when you quit.
+- About one fast zoom in four drops a frame.
+- Intel Macs get a build, but nobody has tested it on one.
+- After you quit, Chukki needs about 8 seconds in the background to take its displays down one by one. Please let it finish and don't force quit it: macOS can end your session when several displays disappear at once.
+
+## Build it yourself
+
+You need the Xcode 27 command line tools. There are no packages to install.
+
+```sh
+git clone https://github.com/ganapativs/chukki.git
+cd chukki
+scripts/build.sh
+open Chukki.app
+```
+
+[CONTRIBUTING.md](CONTRIBUTING.md) covers how to make a change, and [docs/development.md](docs/development.md) has the test commands.
+
+## License
+
+[MIT](LICENSE). Chukki is not affiliated with Google. Chrome is a trademark of Google LLC.

@@ -1,0 +1,511 @@
+// CanvasView tiles: add, names, rename, close, arrange, places.
+import AppKit
+import ScreenCaptureKit
+
+extension CanvasView {
+    /// The strip above a tile (TileChrome.swift): a constant 28 points on the screen at any zoom, one layer
+    /// group moved and scaled whole. `moving` is true on every frame the view moves. Redrawing the text at each
+    /// change of the name's width cost ticks of 15 to 23 ms, so mid-motion the clip (the label's superlayer)
+    /// cuts the name; the exact width comes at rest.
+    func layoutLabel(_ t: Tile, moving: Bool = false) {
+        if t.card != .zero { return layoutCard(t) }  // a window you moved out (MoveOut.swift)
+        let f = t.layer.frame
+        let s = cam.scale
+        // the strip's width on the screen. Bounds, not frame: a lifted tile's 1.5% must not redraw its name
+        let W = t.layer.bounds.width * s
+        // At rest: the left group again when the sound mark or the letter came or went (setMedia).
+        if !moving,
+            t.sound.isHidden != (t.sound.position.x < 0) || t.saver.isHidden != (t.saver.position.x < 0)
+                || t.mono.isHidden != ((t.monoText.string as? String ?? "").isEmpty && t.appIcon == nil)
+        {
+            layoutStrip(t)
+            return
+        }
+        t.strip.position = CGPoint(x: f.minX, y: f.maxY)
+        t.strip.setAffineTransform(CGAffineTransform(scaleX: 1 / s, y: 1 / s))
+        // Its colour's edge (2 points on the screen) or the theme's hairline (1). While moving, set only
+        // when 10% off; exact at rest (updateLOD's pass). A border width is a redraw.
+        if t.layer.borderColor != nil, !moving || abs(t.layer.borderWidth * s / t.edgeWidth - 1) > 0.1 {
+            t.layer.borderWidth = t.edgeWidth / s
+        }
+        let b = t.badge.map { $0.isHidden ? 0 : $0.bounds.width + 6 } ?? 0
+        let room = Chrome.actions + b  // a pile's badge sits left of the actions (Stacks.swift)
+        // Critique 3: at rest the pill is cut to the room left of the actions; under 36 points the colour
+        // dot stands for it. Mid-motion it waits, as the title's width does.
+        if !moving, t.pillWidth > 0 {
+            let pw = min(t.pillWidth, max(W - t.pill.frame.minX - room - 8, 0))
+            let fits = pw >= 36
+            if t.pill.isHidden == fits {
+                t.pill.blend(hidden: !fits)
+                t.dot.blend(hidden: fits)
+            }
+            if fits {
+                if t.pill.bounds.width != pw {
+                    t.pill.frame.size.width = pw
+                    t.pillText.frame.size.width = pw - 12
+                }
+                t.label.position.x = t.pill.frame.maxX + 8
+            } else {
+                t.dot.backgroundColor = t.pill.backgroundColor
+                t.dot.frame = CGRect(x: t.pill.frame.minX, y: 12, width: 8, height: 8)
+                t.label.position.x = t.dot.frame.maxX + 6
+            }
+        }
+        let w = min(max(W - t.label.position.x - room - 4, 0), t.titleW)
+        // never wider than its text, nor than its tile on the screen, and the actions have their room
+        let have = t.label.bounds.width
+        // Mid-motion the clip cuts the text and no text draws; the exact width and its ellipsis come at
+        // rest.
+        if !moving, abs(have - w) > 4 { t.label.bounds.size.width = w }
+        t.label.superlayer?.bounds.size = CGSize(
+            // a bounds change on the clip draws nothing; at rest it holds the whole label, as before
+            width: t.label.position.x + (moving ? w : t.label.bounds.width), height: CanvasView.header)
+        // always there, also at full size: it carries the jump key and the close mark. Not while it closes
+        // (Loader.swift)
+        let show: Float = W < 140 || t.closing || drag?.hid.contains(t.id) == true ? 0 : 1
+        if t.strip.opacity != show {
+            t.strip.opacity = show
+            if moving, drag == nil, !t.closing {
+                let a = CABasicAnimation(keyPath: "opacity")
+                a.fromValue = 1 - show
+                a.duration = Tokens.calmFade
+                a.timingFunction = easeOut
+                t.strip.add(a, forKey: "lod")
+            }  // The W < 140 rule fades in over 120 ms; a drag (Guides) and a close keep their own fades.
+        }
+        t.closer.position.x = W - 24
+        t.sizeMark.position.x = W - 47
+        t.focusMark.position.x = W - 69
+        t.nearMark.position.x = W - 91  // centres at W - 16, W - 38, W - 60, W - 82: an even 22 point pitch
+        let small = W < 260  // a narrow strip: the close mark only
+        for m in [t.sizeMark, t.focusMark, t.nearMark] { m.blend(hidden: small) }
+        if b > 0 { t.badge!.position.x = W - Chrome.actions - t.badge!.bounds.width / 2 }
+        if let o = t.opener {
+            let v = cam.toView(f)
+            o.position = CGPoint(x: W / 2, y: openerY(v, o.bounds.width) - v.maxY)
+        }  // the middle of the page's bottom edge (Stacks.swift)
+    }
+    /// The tile's own name: yours, else page title, then profile, as the switcher has it (a cut takes the end,
+    /// and the title is what tells windows apart).
+    func baseName(_ t: Tile) -> String { tileNames[String(t.id)] ?? title(t) }
+    /// The page's title: the live one from Chrome's notification, else the window list's; then the profile when
+    /// the strip has no letter for it.
+    func title(_ t: Tile, profile: Bool = true) -> String {
+        [
+            t.tabTitle ?? t.window?.title ?? "",
+            t.incognito ? Copy.Strip.incognito : profile ? t.profile ?? t.appName ?? "" : "",
+        ].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
+    }
+    /// The strip's text: a note (a wait, a paused look) wins. A stack's count is its badge's (VoiceOver reads
+    /// it, CanvasView+Map.swift).
+    func name(_ t: Tile) {
+        let m = letter(t) ?? ""
+        let s = t.note ?? title(t, profile: m.isEmpty)  // your name is the pill (layoutStrip), the title follows it
+        if t.label.string as? String != s {  // a set redraws the text, also when it is the same text
+            t.label.string = s
+            // The label as wide as its text (+2 for rounding): a 1680 point tile at 100% held a 1500
+            // point label (about 380 KB of text picture, estimated), and every zoom step drew it again
+            let w = (s as NSString).size(withAttributes: [.font: Tokens.font(Tokens.nameStrip)]).width.rounded(.up) + 2
+            if w != t.titleW {
+                t.titleW = w
+                t.label.bounds.size.width = 0
+                layoutLabel(t)
+            }  // 0: a new text always gets its exact width; the 4 point rule kept "Loading." cut by 3 points
+        }
+        if (t.pillText.string as? String) != tileNames[String(t.id)] { layoutStrip(t) }
+        // the digit only; the whole key is the cap's tooltip (Copy.Strip.keyTip)
+        let key = t.number >= 1 && t.number <= 9 ? "\(t.number)" : ""
+        if t.keyText.string as? String ?? "" != key || t.monoText.string as? String ?? "" != m {
+            t.keyText.string = key
+            t.monoText.string = m
+            layoutStrip(t)
+        }
+    }
+    /// The letter of t's profile when the canvas holds windows of 2 or more profiles, else nil (with one
+    /// profile the strip stays as it was). ponytail: profiles are counted from the windows on the canvas, not
+    /// from Chrome's menu (a call to Chrome); a second profile with no window here needs no letter.
+    func letter(_ t: Tile) -> String? {
+        // Always show the Chrome profile indicator, also with one profile.
+        guard !t.incognito, let p = t.profile, !p.isEmpty else { return nil }
+        return monogram(p)
+    }
+    func rename(_ t: Tile) {
+        // in focus its strip is off the screen
+        if fills(t) { focusWindow(t) } else if !(fly?.to ?? cam).near(tileView(t)) { glide(to: tileView(t)) }
+        namingSoon = true  // the landing does not give the keyboard to Chrome
+        // the field sits on the name strip, so the first click's flight lands first. Not if you went
+        // elsewhere meanwhile
+        landed {
+            self.namingSoon = false
+            if self.modal == nil, self.tiles[t.id] === t, self.cam.near(self.tileView(t)) { self.openName(t) }
+        }
+    }
+    private func openName(_ t: Tile) {
+        endRename(commit: true)
+        // In the strip, clear of the focus ring (3.5 points out of the tile):
+        let s = t.want ?? t.size
+        let w = s.width * t.zoom
+        let h = s.height * t.zoom
+        // the frame it is getting: out of focus the layer keeps the old one until the new size's first
+        // picture (sized)
+        let m = t.layer.position
+        let v = cam.toView(CGRect(x: m.x - w / 2, y: m.y - h / 2, width: w, height: h))
+        let x = t.label.position.x - (t.pill.isHidden ? 0 : t.pill.bounds.width + 8)
+        // Critique 15: the small control at its own height, 19, centred on the strip's parts (y 16); the
+        // live title, not the window list's.
+        let f = NSTextField(
+            frame: NSRect(
+                x: v.minX + max(x - 4, 4), y: v.maxY + 6.5, width: min(max(v.width - x - Chrome.actions, 120), 420),
+                height: 19))
+        f.bezelStyle = .roundedBezel
+        f.controlSize = .small
+        f.focusRingType = .none
+        f.stringValue = tileNames[String(t.id)] ?? t.tabTitle ?? t.window?.title ?? ""
+        f.placeholderString = Copy.Strip.renamePlaceholder
+        f.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        f.tag = Int(t.id)
+        f.target = self
+        f.action = #selector(renamed(_:))
+        f.delegate = self
+        f.setAccessibilityLabel(Copy.Strip.renameLabel)
+        f.alphaValue = 0
+        addSubview(f)
+        renaming = f
+        // the field lets light through: the title showed behind your letters
+        [t.label, t.pill, t.dot].forEach { $0.opacity = 0 }
+        NSAnimationContext.runAnimationGroup {
+            $0.duration = Tokens.hoverIn
+            $0.timingFunction = easeOut
+            f.animator().alphaValue = 1
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+        window?.makeFirstResponder(f)
+        log(
+            "rename: window \(t.id), field open at \(Int(f.frame.minX)),\(Int(f.frame.minY)) \(bounds.contains(f.frame) ? "in sight" : "OUT of sight")"
+        )
+    }
+    @objc func renamed(_ f: NSTextField) { endRename(commit: true) }  // return
+    func endRename(commit: Bool) {
+        guard let f = renaming else { return }
+        renaming = nil  // first: taking the field away ends its editing, which can call this again
+        var n = f.stringValue.trimmingCharacters(in: .whitespaces)
+        let was = tileNames[String(f.tag)]
+        // the title it opened with, not edited: no name
+        if was == nil, let t = tiles[CGWindowID(f.tag)], n == (t.tabTitle ?? t.window?.title ?? "") { n = "" }
+        if commit {
+            tileNames[String(f.tag)] = n.isEmpty ? nil : n
+            UserDefaults.standard.set(tileNames, forKey: "names")
+        }
+        window?.makeFirstResponder(self)
+        f.isEnabled = false
+        sink(f, Tokens.hoverIn, to: 0)
+        if let t = tiles[CGWindowID(f.tag)] {
+            [t.label, t.pill, t.dot].forEach { $0.opacity = 1 }
+            if tileNames[String(f.tag)] != was { layoutStrip(t, animated: true) }
+            name(t)
+        }  // The title slides, the pill fades in
+        log(
+            "rename: window \(f.tag), field closed, \(!commit ? "name as it was" : n.isEmpty ? "the page's title again" : "your name kept")"
+        )
+    }
+    func control(_ c: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {  // escape
+        guard sel == #selector(NSResponder.cancelOperation(_:)), c === renaming else { return false }
+        endRename(commit: false)
+        return true
+    }
+    /// The workbench's windows in the order of their jump keys: oldest window first.
+    var ordered: [Tile] { tiles.values.filter { $0.window != nil }.sorted { $0.id < $1.id } }
+    func renumber() {
+        for (i, t) in ordered.enumerated() where t.number != i + 1 {
+            t.number = i + 1
+            name(t)
+        }
+    }
+    /// The tile whose name strip is at this point of the view.
+    func headerTile(at p: CGPoint) -> Tile? {
+        let h = CanvasView.header / cam.scale
+        let s = reachable.filter { $0.window != nil && $0.strip.opacity > 0 && !$0.strip.isHidden }
+        return frontmost(
+            cam.toWorld(p),
+            s.map {
+                let f = $0.layer.frame
+                return CGRect(x: f.minX, y: f.maxY, width: f.width, height: h)
+            }
+        ).map { s[$0] }
+    }
+    /// The tiles from back to front, as they lie in the world. Tiles that close or hide deep in a pile are left
+    /// out: a click goes through them. It uses a table of layers because a scan of all tiles per sublayer was
+    /// 3N x N compares, up to 3 times per pointer move (about 45,000 at 100 tiles).
+    var stacked: [Tile] {
+        let by = Dictionary(uniqueKeysWithValues: tiles.values.map { (ObjectIdentifier($0.layer), $0) })
+        return (world.sublayers ?? []).compactMap { by[ObjectIdentifier($0)] }.filter {
+            $0.layer.opacity > 0 && !$0.layer.isHidden
+        }
+    }
+    /// Those your pointer can be on: behind an open stack you see none of the others.
+    var reachable: [Tile] { fan == nil ? stacked : stacked.filter { fanned($0.id) } }
+    /// Closes the tile's Chrome window with the window's own close button. Chrome's File > Re-open closed
+    /// brings it back at its spot. The tile goes at once; if the window is still there 1.5 s later, it comes
+    /// back (closeLook, Loader.swift).
+    func closeWindow(_ t: Tile) {
+        guard let pid = t.pid else { return }
+        if page?.id == t.id {
+            return pagesOut(quick: true) {
+                if $0 {
+                    self.pageEnd(t)
+                    self.closeWindow(t)
+                } else {
+                    self.showToast(Copy.Toast.pageStays)
+                }
+            }
+        }  // Chrome's close button does nothing while the page is in full screen: out first
+        haptic(.change)
+        closeLook(t, pressed: false)
+        let known = t.ax
+        let id = t.id
+        // finding the window is a question to Chrome: it waits here, not on the main thread (log rows:
+        // slow: 5 to 17 ms)
+        axQueue.async {
+            // from Chrome's press, not from your click: with 40 windows the last press came 3 s after
+            // it, and its tile was back by then
+            defer { DispatchQueue.main.async { self.closeCheck(t) } }
+            guard let ax = axWindow(id, pid: pid, known: known) else {
+                return log("close: window \(id) not found by Accessibility")
+            }
+            log("close: window \(id), Chrome's close button")
+            var b: CFTypeRef?
+            if AXUIElementCopyAttributeValue(ax, kAXCloseButtonAttribute as CFString, &b) == .success {
+                AXUIElementPerformAction(b as! AXUIElement, kAXPressAction as CFString)
+            }
+        }
+        pollFast = max(pollFast, CACurrentMediaTime() + 3)  // the tile goes within 0.3 s, not at the next 2 s look
+    }
+    func savePlaces() {
+        // quitting: the windows take their old sizes back (Quit.swift), not yours on the canvas. finding
+        // 11: before the first look with places no window is adopted yet; a save then wipes every saved
+        // spot (also a quit in the first 3 s)
+        guard seeded, !Tile.quitting else { return }
+        let at = centres()  // the cards of an open stack: at its pile's place
+        var now = Dictionary(
+            uniqueKeysWithValues: tiles.values.filter { $0.window != nil }.map {
+                (
+                    String($0.id),
+                    [
+                        Double(at[$0.id]?.x ?? 0), Double(at[$0.id]?.y ?? 0), $0.used, Double(ownZoom($0)),
+                        Double(sizeKept($0).width), Double(sizeKept($0).height),
+                    ]
+                )
+            })  // centre, last use, your scale, the window's size
+        var titles = Dictionary(
+            uniqueKeysWithValues: tiles.values.filter { $0.window != nil && !$0.incognito }.map {
+                (String($0.id), title($0))
+                // the page title: the launch placeholders and the match of a reopened window (Stage
+                // refresh) compare with it; your name is in tileNames. Never an incognito page's
+                // title on disk
+            })
+        // A window of the last run that is not back yet keeps its saved place, name and colour until it is
+        // seen or 60 s after launch. Otherwise a look before Chrome's windows were listed saved "no tiles"
+        // and every window got a new spot each launch. The launch placeholder gives up at 8 s, but macOS
+        // can bring a window back later.
+        for k in launchWaiting().union((Array(movedOut.keys) + comingBack.keys).map(String.init)) where now[k] == nil {
+            now[k] = savedPlaces[k]
+            titles[k] = tileTitles[k]
+        }
+        if now != savedPlaces {
+            savedPlaces = now
+            UserDefaults.standard.set(now, forKey: "places")
+        }
+        if !titles.isEmpty, titles != tileTitles {
+            tileTitles = titles
+            UserDefaults.standard.set(titles, forKey: "titles")
+        }
+        if !now.isEmpty, tileNames.keys.contains(where: { now[$0] == nil }) {
+            tileNames = tileNames.filter { now[$0.key] != nil }
+            UserDefaults.standard.set(tileNames, forKey: "names")
+        }
+        if !now.isEmpty, tileColours.keys.contains(where: { now[$0] == nil }) {
+            tileColours = tileColours.filter { now[$0.key] != nil }
+            UserDefaults.standard.set(tileColours, forKey: "colours")
+        }
+    }
+    /// The last run's windows that may still come back (launchIDs): empty, and forgotten, from 60 s after launch.
+    /// A window of the last run came back under a new number: its saved place, name, colour and title go with it.
+    func rekey(_ old: String, to new: String) {
+        launchIDs.remove(old)
+        launchIDs.insert(new)
+        if let p = savedPlaces.removeValue(forKey: old) { savedPlaces[new] = p }
+        if let v = tileNames.removeValue(forKey: old) {
+            tileNames[new] = v
+            UserDefaults.standard.set(tileNames, forKey: "names")
+        }
+        if let v = tileColours.removeValue(forKey: old) {
+            tileColours[new] = v
+            UserDefaults.standard.set(tileColours, forKey: "colours")
+        }
+        if let v = tileTitles.removeValue(forKey: old) { tileTitles[new] = v }
+    }
+    func launchWaiting() -> Set<String> {
+        if !launchIDs.isEmpty, Date().timeIntervalSince(savedAt) > 60 {
+            launchIDs = []
+            log("launch: 60 s, the windows of the last run that did not come back are forgotten")
+        }
+        return launchIDs
+    }
+    func saveView() {
+        if !tiles.isEmpty {
+            UserDefaults.standard.set([Double(cam.scale), Double(cam.offset.x), Double(cam.offset.y)], forKey: "view")
+        }
+    }
+    func restoreView() {  // the first look at the workbench: the view you left, or all windows
+        guard !tiles.isEmpty else { return }
+        if let v = UserDefaults.standard.array(forKey: "view") as? [Double], v.count == 3, v[0] >= 0.06, v[0] <= 1 {
+            cam.scale = CGFloat(v[0])
+            cam.offset = CGPoint(x: v[1], y: v[2])
+            apply()
+        } else {
+            fitAll()
+        }
+    }
+
+    /// Chrome's menus reach past the window (menuReach): its picture grows to take them in, while the window
+    /// and the tile stay where they are. nil means the window alone again. The next tick changes the stream
+    /// (t.part); its grown pictures are shown by the spill layer (show).
+    func setReach(_ t: Tile, _ g: CGRect?) {
+        t.reach = g
+        reachAt = CACurrentMediaTime()
+        // Without this, going to a submenu and selecting it made the tile flicker: it showed its picture
+        // from before the menu once the spill went (a still page sends no picture after the stream changes
+        // back). Now the tile takes the window's part of every grown picture (show), so it is never older
+        // than the spill.
+        if g == nil, spillOf === t {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                if t.reach == nil, self.spillOf === t { self.hideSpill() }
+            }
+            // The spill goes with the first picture of the window alone (show); this covers a still
+            // page that sends none.
+        }
+        if let g {
+            log("menu: the picture of window \(t.id) grows to \(g) to show Chrome's menus past the window's edge")
+        }
+        wake()
+    }
+    func hideSpill() {
+        spill.isHidden = true
+        spill.contents = nil
+        spillOf = nil
+        fadeBars()
+    }
+    /// A new picture of t. Of the window alone: on the tile. Grown (setReach): the tile shows the window's part
+    /// of it, and the spill layer shows the whole, over the canvas and the tiles around, at the grown part's
+    /// place. A grown one that comes late, after the menus closed: on the tile only.
+    func show(_ t: Tile, _ surface: Any) {
+        let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
+        // a new window size (takeSize): the old size's pictures wait, the first of the new size comes with
+        // the new frame
+        if t.sizing != nil, let s = surface as? IOSurface {
+            guard pictureFits(s.width, s.height, t.px) else {
+                t.sizing?.last = surface
+                return
+            }
+            sized(t)  // the caller's commit (showPictures): frame and picture on the same frame of your screen
+        }
+        guard let s = surface as? IOSurface, let g = t.grown(s.width, s.height) else {
+            if let m = mini, m.tile === t { m.picture.contents = surface }  // MiniPlayer.swift
+            // Tile.markPart: the window's part of a picture that holds its small windows too, in pixels
+            // with y down; a layer's unit space has y up
+            let s = surface as? IOSurface
+            let cut = s.flatMap {
+                (IOSurfaceCopyValue($0, Tile.partKey) as? [CGFloat]).flatMap {
+                    $0.count == 4 ? CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) : nil
+                }
+            }
+            let rect =
+                s.flatMap { s in
+                    cut.map {
+                        CGRect(
+                            x: $0.minX / CGFloat(s.width), y: 1 - $0.maxY / CGFloat(s.height),
+                            width: $0.width / CGFloat(s.width), height: $0.height / CGFloat(s.height))
+                    }
+                } ?? whole
+            if let s,
+                direct(
+                    t, s, crop: cut.map { $0.integral } ?? CGRect(x: 0, y: 0, width: s.width, height: s.height),
+                    rect: rect)
+            {
+            } else {
+                t.layer.contents = surface
+                if t.layer.contentsRect != rect { t.layer.contentsRect = rect }
+            }
+            // the window alone again: the spill goes in the same frame as the tile's new picture comes,
+            // so nothing flickers
+            if spillOf === t { hideSpill() }
+            return
+        }
+        guard let r = place(t) else { return }
+        // The unit space of a layer on macOS has y from the bottom, while the stage's goes down. g is r
+        // grown by 8 points or more on every side (less only at the stage's edge), so a grow to the side
+        // crops the same either way; a grow down or up needs the y checked in a do=shot of the tile after
+        // the menu closes.
+        let rect = CGRect(
+            x: (r.minX - g.minX) / g.width, y: (g.maxY - r.maxY) / g.height, width: r.width / g.width,
+            height: r.height / g.height)
+        let px = CGFloat(s.width) / g.width
+        if !direct(
+            t, s,
+            crop: CGRect(
+                x: ((r.minX - g.minX) * px).rounded(), y: ((r.minY - g.minY) * px).rounded(),
+                width: (r.width * px).rounded(), height: (r.height * px).rounded()), rect: rect)
+        {
+            t.layer.contents = surface
+            t.layer.contentsRect = rect
+        }
+        // A grown picture after the menus closed: tile and spill show the same one. `reach` is set only for
+        // the tile the pointer is in (inside's didSet clears it).
+        guard t.reach != nil || spillOf === t else { return }
+        // Geometry.swift: the stage's y goes down, the world's up
+        spill.frame = spillFrame(tile: t.layer.frame, place: r, grown: g)
+        spill.contents = surface
+        if spill.isHidden {
+            spill.isHidden = false
+            spillOf = t
+            fadeBars()
+            log("menu: grown picture shown \(Int((CACurrentMediaTime() - reachAt) * 1000)) ms after the menu was seen")
+        }  // a menu past the tile can lie where the toolbar or the map is
+    }
+
+    @discardableResult
+    func add(id: CGWindowID, window: SCWindow, size: CGSize, centre c: CGPoint, appearing: Bool = true) -> Tile {
+        // The centre: the asked spot, the saved place, the old spot or beside the focus (refresh;
+        // savePlaces keeps them).
+        let t = Tile(
+            id: id, window: window, size: size, origin: CGPoint(x: c.x - size.width / 2, y: c.y - size.height / 2))
+        tiles[id] = t
+        // the theme's ink (Backgrounds.swift paintInk)
+        t.label.foregroundColor = ink.withAlphaComponent(Tokens.inkSecondary).cgColor
+        dress(t)  // TileChrome.swift: shadow, tile, strip into the world
+        layoutLabel(t)
+        // tile.appear (Loader.swift). Not when it takes over a placeholder: that one already came in
+        if appearing { appear(t) }
+        firstTileRing(t)  // delight 1, once ever
+        return t
+    }
+
+    var allTiles: CGRect? { tiles.values.map(\.layer.frame).reduce(nil as CGRect?) { $0?.union($1) ?? $1 } }
+
+    /// The place with the fewest windows. ponytail: more windows than places share a place, and only the front
+    /// one of a place is live.
+    func freeSlot(not t: Tile? = nil) -> Int {
+        fewest(tiles.values.filter { $0 !== t }.map(\.slot), places: places.count)
+    }
+
+}
+
+/// A profile's letter: the first letter of the part in parentheses when there is one ("Alex (Team)" gives T), else
+/// of the name. Upper case; nil for no letter.
+func monogram(_ profile: String) -> String? {
+    let inner = profile.firstIndex(of: "(").map { profile[profile.index(after: $0)...] }
+    return (inner?.first { $0.isLetter || $0.isNumber } ?? profile.first { $0.isLetter || $0.isNumber }).map {
+        String($0).uppercased()
+    }
+}

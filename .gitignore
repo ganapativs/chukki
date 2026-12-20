@@ -1,0 +1,11 @@
+Chukki.app/
+*.dmg
+run.log
+film/
+*.png
+!assets/**/*.png
+*.trace
+*.request
+.DS_Store
+.claude/
+dist/

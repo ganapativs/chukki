@@ -1,0 +1,1530 @@
+// Self-check (--selfcheck): asserts on the pure maths, each file's at the end under its name. In the test copy
+// only: the build you run has none of it (build.sh).
+#if HOOKS
+    import AppKit
+
+    func selfCheck() {
+        let tile = CGSize(width: 1642, height: 1031)
+        let there = [CGPoint(x: 0, y: 0), CGPoint(x: 1682, y: 0)]
+        assert(
+            isBrowserWindow("New Tab - Google Chrome – Work") && isBrowserWindow("New Incognito Tab - Google Chrome")
+                && !isBrowserWindow("X") && !isBrowserWindow(nil),
+            "every browser window of Chrome is taken by its title; web apps are taken by their process (isChromium)")
+        assert(
+            isChromium("com.google.Chrome", exe: "Google Chrome")
+                && isChromium("com.google.Chrome.app.lodlkdfmihgonocnmddehnfgiljnadcf", exe: "app_mode_loader")
+                && isChromium("com.microsoft.edgemac.app.abc", exe: nil) && isChromium("com.brave.Browser", exe: nil)
+                && isChromium("company.thebrowser.Browser", exe: nil)
+                && isChromium("com.google.Chrome.canary.app.x", exe: nil)
+                && isChromium("org.example.Thorium.app.x", exe: "app_mode_loader")
+                && isChromium(nil, exe: "app_mode_loader"),
+            "Chrome, its web apps (X, measured), other Chromium browsers and their web apps, and any web app by its executable: their windows can be tiles"
+        )
+        assert(
+            !isChromium("com.google.Chrome.helper", exe: "Google Chrome Helper")
+                && !isChromium("com.google.Chrome.application", exe: nil)
+                && !isChromium("com.apple.Safari", exe: "Safari") && !isChromium(nil, exe: nil),
+            "Chrome's helpers, an id that only starts the same (no dot after app), Safari and an unknown process are not"
+        )
+        assert(
+            isWebApp("com.google.Chrome.app.lodlkdfmihgonocnmddehnfgiljnadcf", exe: "app_mode_loader")
+                && isWebApp(nil, exe: "app_mode_loader") && isWebApp("com.brave.Browser.app.x", exe: nil)
+                && !isWebApp("com.brave.Browser", exe: "Brave Browser") && !isWebApp(chromeID, exe: "Google Chrome"),
+            "every window of a web app is a tile; a full browser's are not (its DevTools and sign-in pop-ups stay yours)"
+        )
+        let mac = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        let one = stageSize(CGSize(width: 1728, height: 1085))
+        let two = stageSpots([mac, CGRect(x: -1043, y: -2160, width: 3840, height: 2160)], one, 4)
+        assert(
+            one == CGSize(width: 1808, height: 1135) && one.height - 1085 - 8 >= 40,
+            "a hidden display has your screen's shape, with room for its menu bar over the window")
+        assert(
+            two.first == CGPoint(x: 1728, y: 1117) && two[1] == CGPoint(x: 3536, y: -18) && two.count == 4,
+            "hidden displays: the first at your outer corner, the next at the last one's top right corner")
+        assert(
+            stageSpots(
+                [CGRect(x: 0, y: 0, width: 1000, height: 1000), CGRect(x: 1000, y: -900, width: 900, height: 900)],
+                CGSize(width: 500, height: 1100), 2) == [CGPoint(x: 1000, y: 1000), CGPoint(x: 1500, y: 2100)],
+            "a real display in the way: the next hidden one goes to the bottom right corner")
+        for (i, p) in two.enumerated() {
+            for q in two[..<i] {
+                assert(
+                    !CGRect(origin: p, size: one).intersects(CGRect(origin: q, size: one)),
+                    "no hidden display lies over another")
+            }
+        }
+        assert(
+            Tile.gate(stageHz) == stageHz * 2 && Tile.gate(20) == 20 && Tile.gate(1) == 1,
+            "the capture gate: half a stage frame for the tile you work in, the asked rate for the rest")
+        assert(
+            freeSpot(near: CGPoint(x: 5000, y: 5000), among: there, size: tile) == CGPoint(x: 5000, y: 5000),
+            "a free spot stays where you asked")
+        // Two windows opened 805 points apart must not lie over each other.
+        let moved = freeSpot(near: CGPoint(x: 805, y: 103), among: there, size: tile)
+        assert(
+            !there.contains { abs($0.x - moved.x) < 1682 && abs($0.y - moved.y) < 1071 },
+            "a new tile must not lie over another tile")
+        assert(hypot(moved.x - 805, moved.y - 103) < 1500, "and it stays within about one tile of the spot you asked")
+        // a re-opened window lay over the tile that was moved to its old spot
+        let back = freeSpot(near: CGPoint(x: 30, y: -20), among: there, size: tile)
+        assert(
+            back.x == 0 && abs(back.y) == 1031 + CanvasView.header + 120,
+            "a window that comes back to a taken spot goes in line with the tile there, one row away")
+        var c = Camera(scale: 0.3, offset: CGPoint(x: 17, y: -40))
+        let p = CGPoint(x: 400, y: 250)
+        let before = c.toWorld(p)
+        c.zoom(about: p, by: 1.7)
+        let after = c.toWorld(p)
+        assert(
+            abs(before.x - after.x) < 1e-6 && abs(before.y - after.y) < 1e-6,
+            "zoom must keep the point under the pointer fixed")
+        c.show(CGRect(x: 100, y: 100, width: 800, height: 600), in: CGSize(width: 1600, height: 1000), margin: 1)
+        assert(
+            c.scale == 1 && c.toView(CGRect(x: 100, y: 100, width: 800, height: 600)).midX == 800,
+            "show must centre the rect")
+        assert(LOD.pick(zoom: 1, visible: 1) == LOD(res: 1, fps: 20), "100% zoom needs the full picture")
+        assert(LOD.pick(zoom: 0.1, visible: 1) == LOD(res: 0.125, fps: 5), "overview needs a small, slow picture")
+        assert(LOD.pick(zoom: 1, visible: 0).fps == 1, "off-screen tiles must nearly stop")
+        assert(LOD.pick(zoom: 1, visible: 0.1) == LOD(res: 1, fps: 5), "an edge sliver stays sharp but slow")
+        assert(
+            LOD.rate(zoom: 1) == stageHz && LOD.rate(zoom: 0.6) == min(60, stageHz)
+                && LOD.rate(zoom: 0.2) == min(30, stageHz),
+            "the fast rate follows the window's size on your screen (W90)")
+        for z in stride(from: 0.02, through: 1.0, by: 0.01) {
+            assert(
+                LOD.pick(zoom: z, visible: 1).res >= min(z, 1) - 1e-9,
+                "picture must never be blurrier than the screen needs")
+        }
+        let v = CGSize(width: 1600, height: 1000)
+        let from = Camera(scale: 0.1, offset: CGPoint(x: 300, y: 200))
+        var to = from
+        to.show(CGRect(x: 9000, y: -4000, width: 1440, height: 900), in: v)
+        let f = Fly(from: from, to: to, view: v, at: 0)
+        let c0 = f.camera(at: 0)!
+        assert(
+            abs(c0.scale - from.scale) < 1e-9 && abs(c0.offset.x - from.offset.x) < 1e-6 && f.camera(at: 5) == nil,
+            "a flight starts where the view is and ends")
+        var last = CGFloat.infinity
+        var lastScale = from.scale
+        var frames = 0
+        // The flight's length now follows its distance (0.28 to 0.42 s response), so the loop
+        // runs until it lands instead of a fixed 79 frames.
+        while let c = f.camera(at: Double(frames + 1) / 120) {  // 120 pictures per second until it lands
+            frames += 1
+            let p = c.toView(CGRect(origin: f.focal, size: .zero)).origin
+            let d = hypot(p.x - 800, p.y - 500)
+            assert(
+                d <= last + 0.5 && c.scale >= lastScale * 0.9999 && c.scale <= to.scale * 1.0002,
+                "the place you fly to comes nearer on every picture: no swing away, no overshoot you can see")
+            last = d
+            lastScale = c.scale
+        }
+        assert(
+            last < 2 && frames > 30 && frames < 120,
+            "the landing step is under 2 points, and the flight takes 0.25 to 1 s: \(frames) frames")
+        // The way out of a window is the way in, backwards: its middle comes nearer to its place on every
+        // picture, and the window only gets smaller.
+        do {
+            let back = Fly(from: to, to: from, view: v, at: 0)
+            let tile = to.toWorld(CGPoint(x: 800, y: 500))
+            let home = CGPoint(x: tile.x * from.scale + from.offset.x, y: tile.y * from.scale + from.offset.y)
+            var far = CGFloat.infinity
+            var size = to.scale
+            var n = 0.0
+            while let c = back.camera(at: n / 120) {
+                let d = hypot(tile.x * c.scale + c.offset.x - home.x, tile.y * c.scale + c.offset.y - home.y)
+                assert(
+                    d <= far + 0.5 && c.scale <= size * 1.0001,
+                    "a zoom out never moves the window away from its place: \(d) after \(far)")
+                far = d
+                size = c.scale
+                n += 1
+            }
+            assert(far < 2 && n > 30, "and it lands there: \(far)")
+        }
+        // A jump that starts mid-flight keeps the view's place, zoom and speed on the frame it starts (no
+        // stop and restart). A zoom-in flight, and a long flight at one zoom (the arc), each retargeted 0.1
+        // s in. Speeds compared as the screen speed of a world point and of ln zoom, over 1 ms.
+        let neighbour = { (s: CGFloat, x: CGFloat) -> Camera in
+            var c = Camera(scale: s)
+            c.show(CGRect(x: x, y: 0, width: 1440, height: 900), in: v, maxScale: s, margin: 1)
+            return c
+        }
+        for (a0, a1, b1) in [
+            (from, to, neighbour(1, 7000)), (neighbour(1, 0), neighbour(1, 6000), neighbour(1, -3000)),
+        ] {
+            let a = Fly(from: a0, to: a1, view: v, at: 0)
+            let tr = 0.1
+            let h = 0.0001
+            let w = CGPoint(x: 4321, y: 765)
+            let now = a.camera(at: tr)!
+            let b = Fly(
+                from: now, around: (a.camera(at: tr - 0.001)!, a.camera(at: tr + 0.001)!), to: b1, view: v, at: tr)
+            let start = b.camera(at: tr)!
+            // the screen speed of world point w, and of ln zoom
+            let speed = { (c0: Camera, c1: Camera, dt: Double) -> (CGPoint, CGFloat) in
+                (
+                    CGPoint(
+                        x: (w.x * (c1.scale - c0.scale) + c1.offset.x - c0.offset.x) / CGFloat(dt),
+                        y: (w.y * (c1.scale - c0.scale) + c1.offset.y - c0.offset.y) / CGFloat(dt)),
+                    log(c1.scale / c0.scale) / CGFloat(dt)
+                )
+            }
+            let (va, sa) = speed(a.camera(at: tr - h)!, a.camera(at: tr + h)!, 2 * h)
+            let (vb, sb) = speed(start, b.camera(at: tr + h)!, h)
+            assert(
+                abs(start.scale - now.scale) < 1e-9
+                    && hypot(start.offset.x - now.offset.x, start.offset.y - now.offset.y) < 1e-6,
+                "a retargeted flight starts where the view is")
+            assert(
+                hypot(va.x - vb.x, va.y - vb.y) < 0.05 * hypot(va.x, va.y) + 2 && abs(sa - sb) < 0.05 * abs(sa) + 0.02,
+                "a retargeted flight keeps the view's speed: \(va) -> \(vb) points/s, \(sa) -> \(sb) ln zoom/s, arc \(a.arc != 0)"
+            )
+            assert(b.camera(at: tr + 3) == nil, "and it lands")
+        }
+        let longFly = Fly(from: neighbour(1, 0), to: neighbour(1, 6000), view: v, at: 0)
+        let midway = longFly.camera(at: 0.15)!
+        assert(
+            longFly.arc < 0 && midway.scale < 0.9,
+            "a flight over 1.2 view widths at one zoom dips its zoom mid-way (the arc): \(midway.scale)")
+        assert(
+            !Fly(from: neighbour(1, 0), to: neighbour(1, 1500), view: v, at: 0).long,
+            "a neighbour jump is short: no arc, no dim")
+        // The rubber band: monotonic, the identity inside the limits, never past its hard
+        // bound, and unband undoes it.
+        var prevBand = -CGFloat.infinity
+        for i in -400...400 {
+            let x = CGFloat(i) / 40
+            let y = band(x)
+            let lo = log(Camera.minScale)
+            let hi = log(Camera.maxScale)
+            let d = Tokens.Flight.band
+            assert(
+                y >= prevBand && y > lo - d && y < hi + d,
+                "the zoom limit's band is monotonic and stays under its hard bound: \(x) -> \(y)")
+            assert(x < lo || x > hi || y == x, "inside the limits your hand moves the zoom 1 to 1")
+            assert(
+                abs(unband(y) - x) < 1e-6,
+                "unband undoes band, so a gesture that starts past a limit goes on with no jump: \(x) -> \(unband(y))")
+            prevBand = y
+        }
+        let pl = CGRect(x: 1000, y: 100, width: 1728, height: 1057)
+        let stg = CGRect(x: 0, y: 0, width: 6920, height: 3275)
+        assert(
+            menuReach(place: pl, popups: [CGRect(x: 999, y: 1130, width: 300, height: 28)], stage: stg) == nil,
+            "Chrome's link bubble, 1 point outside the window, does not grow the picture")
+        assert(
+            menuReach(place: pl, popups: [CGRect(x: 2600, y: 150, width: 148, height: 30)], stage: stg) == nil,
+            "a tooltip 20 points past the edge does not grow the picture")
+        assert(
+            menuReach(place: pl, popups: [pl.offsetBy(dx: 22, dy: 22)], stage: stg) == nil,
+            "a new window cascaded over the window does not grow the picture")
+        assert(
+            menuReach(
+                place: pl,
+                popups: [
+                    CGRect(x: 2400, y: 150, width: 320, height: 600), CGRect(x: 2716, y: 300, width: 260, height: 400),
+                ], stage: stg) == CGRect(x: 992, y: 92, width: 1992, height: 1073),
+            "a submenu 248 points past the right edge, on a menu in the window: the picture takes in both, 8 points more"
+        )
+        assert(
+            menuReach(place: pl, popups: [CGRect(x: 5000, y: 150, width: 300, height: 300)], stage: stg) == nil,
+            "a menu of another window, not touching this one, does not grow it")
+        assert(
+            menuReach(
+                place: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                popups: [CGRect(x: 100, y: 800, width: 300, height: 700)], stage: stg)
+                == CGRect(x: 0, y: 0, width: 1448, height: 1508),
+            "a long menu 600 points below: all of it, cut at the stage's edge")
+        assert(
+            menuReach(place: pl, popups: [CGRect(x: 0, y: 1130, width: 6920, height: 124)], stage: stg) == nil,
+            "run 30: a strip across the whole stage, touching the window, is no menu")
+        assert(
+            menuReach(
+                place: CGRect(x: 1000, y: 100, width: 390, height: 844),
+                popups: [CGRect(x: 1100, y: 300, width: 800, height: 500)], stage: stg)
+                == CGRect(x: 992, y: 92, width: 916, height: 860),
+            "a file picker wider than a small window grows the picture")
+        let chain = (0..<4).map { CGRect(x: 2700 + CGFloat($0) * 300, y: 150, width: 300, height: 100) }
+        assert(
+            menuReach(place: pl, popups: chain.reversed(), stage: stg)
+                == CGRect(x: 992, y: 92, width: 2916, height: 1073),
+            "a chain of 4 menus, the list back to front: all of it, not the first 3")
+        // The spill's place and the pointer hold, out of the UI code.
+        let tf = CGRect(x: 100, y: 200, width: 500, height: 300)
+        let tr = CGRect(x: 1000, y: 100, width: 1000, height: 600)
+        let tk: CGFloat = 0.5
+        assert(spillFrame(tile: tf, place: tr, grown: tr) == tf, "not grown: the spill lies on the tile")
+        let right = spillFrame(tile: tf, place: tr, grown: CGRect(x: 1000, y: 100, width: 1248, height: 600))
+        assert(
+            right.minX == tf.minX && right.width == tf.width + 248 * tk && right.minY == tf.minY,
+            "grown 248 points to the right: same left edge, wider by 248 at the tile's zoom")
+        let up = spillFrame(tile: tf, place: tr, grown: CGRect(x: 1000, y: 0, width: 1000, height: 700))
+        assert(
+            up.maxY == tf.maxY + 100 * tk && up.minY == tf.minY,
+            "grown 100 points up on the stage (smaller y): higher in the world, same bottom")
+        assert(
+            holdsPointer([(CGRect(x: 1900, y: 300, width: 300, height: 400), 101)], CGPoint(x: 10, y: 10), place: tr),
+            "an open menu of the window holds the pointer anywhere")
+        assert(
+            !holdsPointer([(CGRect(x: 999, y: 710, width: 300, height: 28), 0)], CGPoint(x: 2100, y: 500), place: tr),
+            "a link bubble that is not under the pointer does not hold it")
+        assert(
+            holdsPointer([(CGRect(x: 2050, y: 400, width: 200, height: 200), 0)], CGPoint(x: 2100, y: 500), place: tr),
+            "a small window under the pointer holds it")
+        // A laptop and a display on its right that reaches lower: the laptop's corner lies
+        // inside that display, the outer corner in none.
+        let lap = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let dell = CGRect(x: 1512, y: 0, width: 1920, height: 1080)
+        assert(
+            dell.contains(CGPoint(x: lap.maxX + 1, y: lap.maxY - 1))
+                && outerCorner([lap, dell]) == CGPoint(x: 3432, y: 1080)
+                && outerCorner([lap]) == CGPoint(x: 1512, y: 982) && outerCorner([]) == nil,
+            "the stage goes past every display")
+        assert(
+            fewest([6, 2, 3, 4, 5], places: 6) == 1 && fewest([0, 1], places: 3) == 2 && fewest([], places: 0) == 0,
+            "slot 6 of 6 places is at place 0: the free place is 1 (row 15)")
+        // Row 1 of review code-3: the asked window, by its title, when Chrome has more than one profile.
+        // With one, any new window of the ask.
+        assert(
+            isAskedWindow(nil, profile: "Work", incognito: false, profiles: 1)
+                && isAskedWindow("New Tab - Google Chrome – Work", profile: "Work", incognito: false, profiles: 2)
+                && !isAskedWindow("Sign in - Google Chrome – Personal", profile: "Work", incognito: false, profiles: 2)
+                && !isAskedWindow("", profile: "Work", incognito: false, profiles: 2)
+                && isAskedWindow("New Incognito Tab - Google Chrome", profile: "Work", incognito: true, profiles: 2)
+                && !isAskedWindow("New Tab - Google Chrome – Work", profile: "Work", incognito: true, profiles: 2)
+                && isAskedWindow("New Tab - Google Chrome – Work", profile: nil, incognito: false, profiles: 3)
+                && !isAskedWindow("New Tab - Google Chrome", profile: nil, incognito: false, profiles: -1),
+            "a pop-up of your own other profile, a window with no title yet, or the wrong incognito state is not the asked window"
+        )
+        // No flag, no hooks; and a request line cannot set a login item.
+        assert(
+            isTap4(most: 4, moved: 0.01, held: 0.2) && !isTap4(most: 3, moved: 0.01, held: 0.2)
+                && !isTap4(most: 5, moved: 0.01, held: 0.2) && !isTap4(most: 4, moved: 0.2, held: 0.2)
+                && !isTap4(most: 4, moved: 0.01, held: 0.6),
+            "a four-finger tap: 4 fingers, still, short; not a swipe, a rest of the hand, or 3 or 5 fingers")
+        // Measured: Command-Shift-4 held for 4 looks pushed the pointer out 4 times; a recording keeps the
+        // tool's window up for its whole length.
+        func starts(_ looks: [(Bool, Bool)]) -> Int {
+            var k = false
+            var c = false
+            var n = 0
+            for (a, b) in looks {
+                if shotStarts(a, k, b, c) { n += 1 }
+                k = a
+                c = b
+            }
+            return n
+        }
+        assert(
+            starts([(true, false), (true, false), (true, true), (true, true), (false, true), (false, true)]) == 1
+                && starts(Array(repeating: (false, true), count: 40)) == 1
+                && starts([(true, false), (false, false), (true, false)]) == 2,
+            "a screenshot starts once per press and once per recording, not at every look while they last")
+        // A window 1704x1041 and the address bar's list 15 pt above it, drawn together at 0.9858 into the
+        // picture's top left: the window's part starts 15 pt down.
+        let part = Tile.partIn(
+            CGRect(x: 0, y: -15, width: 1704, height: 1056), CGRect(x: 0, y: 0, width: 1704, height: 1041),
+            content: CGRect(x: 0, y: 0, width: 1679.8, height: 1041), scale: 0.9858, factor: 2)
+        assert(
+            part.map {
+                abs($0.minY - 29.6) < 0.1 && $0.minX == 0 && abs($0.width - 3359.6) < 0.5
+                    && abs($0.height - 2052.4) < 0.5
+            } == true
+                && Tile.partIn(
+                    CGRect(x: 0, y: 0, width: 1704, height: 1041), CGRect(x: 0, y: 0, width: 1704, height: 1041),
+                    content: CGRect(x: 0, y: 0, width: 1679.8, height: 1041), scale: 0.9858, factor: 2) == nil,
+            "a picture with the window's small windows in it: the window's own part is found, and a union that does not fit the picture finds none"
+        )
+        assert(
+            !hooksOn(["Chukki"]) && !hooksOn(["Chukki", "--windowed"]) && hooksOn(["Chukki", "--hooks"])
+                && hooksOn(["Chukki", "--e2e"]),
+            "the request files are read only with --hooks or --e2e")
+        // Steering: 60 events a second, 120 frames a second, a steady hand. Every frame must move, and by
+        // the same step.
+        var cam = Camera(scale: 0.5, offset: .zero)
+        var seg: (from: Camera, to: Camera, t0: Double, dur: Double)?
+        var steps: [CGFloat] = []
+        for frame in 0..<40 {
+            let shown = Double(frame) / 120
+            if frame % 2 == 0 {
+                var to = seg?.to ?? cam
+                to.offset.x += 30
+                seg = (cam, to, shown - 1.0 / 120, 2.0 / 120)
+            }  // an event just after the frame before this one
+            let before = cam.offset.x
+            if let s = seg { cam = s.from.mixed(s.to, CGFloat(min(max((shown - s.t0) / s.dur, 0), 1))) }
+            if frame >= 2 { steps.append(cam.offset.x - before) }
+        }
+        assert(
+            steps.allSatisfy { abs($0 - 15) < 1e-6 },
+            "a steady move at 60 events a second moves the view by the same step on every one of 120 frames: \(steps.prefix(6))"
+        )
+        let low = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let over = CGRect(x: 50, y: 50, width: 100, height: 100)
+        assert(
+            frontmost(CGPoint(x: 70, y: 70), [low, over]) == 1 && frontmost(CGPoint(x: 70, y: 70), [over, low]) == 1
+                && frontmost(CGPoint(x: 10, y: 10), [low, over]) == 0 && frontmost(CGPoint(x: 500, y: 0), [low]) == nil,
+            "a click where tiles overlap goes to the tile in front (finding 10)")
+        for s in [1, 0.97, 0.5] as [CGFloat] {
+            var v = Camera(scale: s, offset: CGPoint(x: 13.4, y: -7.7))
+            let r = CGRect(x: 100.3, y: 41.6, width: 1728, height: 1057)
+            v.pin(r)
+            let at = v.toView(r).origin
+            assert(
+                abs(at.x - at.x.rounded()) < 1e-9 && abs(at.y - at.y.rounded()) < 1e-9 && abs(v.offset.x - 13.4) <= 0.5
+                    && abs(v.offset.y + 7.7) <= 0.5,
+                "a pinned view puts the tile's corner on a whole point and moves under half a point (finding 2): \(at)")
+        }
+        // A new-window ask that fails sends the view back. The placeholder's view at 100% has a half-point
+        // offset, and the pass at rest rounds it: the landed view must still count as "not moved"; a hand's
+        // move of 40 points or a zoom must not.
+        var asked = Camera(scale: 1, offset: CGPoint(x: 3.25, y: -9))
+        asked.show(
+            CGRect(x: 812.5, y: -40.5, width: 1728, height: 1085), in: CGSize(width: 1728, height: 1085), margin: 1)
+        asked.pin(CGRect(x: 812.5, y: -40.5, width: 1728, height: 1085))
+        var rested = asked
+        rested.offset = CGPoint(x: rested.offset.x.rounded(), y: rested.offset.y.rounded())
+        var panned = rested
+        panned.offset.x += 40
+        var zoomed = rested
+        zoomed.zoom(about: CGPoint(x: 864, y: 540), by: 0.9)
+        assert(
+            asked.offset.x != asked.offset.x.rounded() && rested.near(asked) && !panned.near(asked)
+                && !zoomed.near(asked), "a landed view rounded at rest is the same view; a hand's pan or zoom is not")
+        // Item 3: the toolbar (16,16 228x36) and the map fade under a pointer anywhere in a tile that
+        // covers them, the bottom corners too.
+        let bar = CGRect(x: 16, y: 16, width: 228, height: 36)
+        let full = CGRect(x: 0, y: 0, width: 1728, height: 1085)
+        assert(
+            barHidden(full, bar: bar) && !barHidden(nil, bar: bar)
+                && !barHidden(CGRect(x: 400, y: 300, width: 800, height: 500), bar: bar),
+            "a tile that covers the bar hides it; a tile that does not cover it, or no tile, shows it")
+        // Settings in a private suite: the user's own settings stay as they are, and Open at login touches
+        // no system setting there.
+        let suite = "chukki.selfcheck"
+        UserDefaults().removePersistentDomain(forName: suite)
+        let st = Settings(UserDefaults(suiteName: suite)!)
+        assert(
+            st.bool("ripple") && st.halftoneAt == .zero && st.apply(line: "halftoneAt=2,-1")
+                && st.string("halftoneAt") == "1.000,0.000" && !st.apply(line: "halftoneAt=a,b")
+                && st.halftoneAt == CGPoint(x: 1, y: 0) && st.apply(line: "ripple=false") && !st.bool("ripple"),
+            "ripple and halftoneAt go through settings.request; garbage is refused")
+        assert(
+            st.theme.name == "Graphite" && st.gridStyle == .dots && st.bool("depth") && st.bool("snapGrid")
+                && st.bool("guides") && st.bool("fullScreen") && st.bool("batterySaver")
+                && !st.bool("openAtLogin") && st.string("newWindowProfile").isEmpty
+                && st.withCommand == NSWorkspace.shared.isVoiceOverEnabled && st.gradient == .dusk,
+            "the defaults of section 7")
+        assert(
+            st.apply(line: "theme=blueprint") && st.theme.name == "Blueprint" && st.gridStyle == .lines,
+            "a theme by name in any case, with its own grid")
+        assert(
+            st.apply(line: "gridStyle=off") && st.gridStyle == .off && st.apply(line: "theme = Paper")
+                && st.gridStyle == .dots && st.theme.light, "a grid style parses; a new theme brings its own grid")
+        assert(
+            !st.apply(line: "gridStyle=stripes") && !st.apply(line: "theme=Neon") && !st.apply(line: "depth=maybe")
+                && !st.apply(line: "colour=red") && !st.apply(line: "theme")
+                && st.theme.name == "Paper" && st.bool("depth"), "a wrong key or value is refused and changes nothing")
+        assert(
+            st.apply(line: "depth=off") && !st.bool("depth") && st.apply(line: "hotKeyMods=control-option-command")
+                && st.withCommand && st.apply(line: "newWindowProfile=Work")
+                && Settings(UserDefaults(suiteName: suite)!).string("newWindowProfile") == "Work",
+            "switches and choices round trip through UserDefaults")
+        assert(
+            st.string("haptics") == "All" && st.apply(line: "haptics=snaps") && st.string("haptics") == "Snaps"
+                && !st.apply(line: "haptics=loud") && st.bool("clock") && !st.bool("mapOpen") && !st.bool("clickFocus")
+                && Copy.Pref.feels.count == Settings.feels.count, "haptics has 3 steps; the map rests as a pill")
+        assert(
+            Settings.loginShown(.enabled) == (true, "") && Settings.loginShown(.notRegistered) == (false, "")
+                && Settings.loginShown(.notFound) == (false, "")
+                && Settings.loginShown(.requiresApproval) == (true, Copy.Pref.loginApproval),
+            "the login switch shows what macOS says")
+        assert(
+            !st.apply(line: "openAtLogin=true") && !st.bool("openAtLogin") && st.set("openAtLogin", true)
+                && st.bool("openAtLogin"),
+            "a request line cannot set a login item; the Settings window (set) still can (row 7)")
+        assert(
+            st.apply(line: "gradient=#112233,#445566,#778899,90") && st.gradient.text == "#112233,#445566,#778899,90"
+                && !st.apply(line: "gradient=red") && Gradient("nonsense") == .dusk,
+            "a gradient round trips through its text; nonsense is refused or gives Dusk's")
+        let axis = Gradient(colors: Gradient.dusk.colors, angle: 90).points
+        let dusk = Gradient.dusk.points
+        assert(
+            abs(axis.0.x) < 1e-9 && abs(axis.1.x - 1) < 1e-9 && abs(axis.0.y - 0.5) < 1e-9 && dusk.0.x < 0.5
+                && dusk.0.y > 0.5, "90 degrees runs left to right; Dusk's 135 runs from the top left")
+        assert(
+            Set(Theme.all.map(\.name)).count == Theme.all.count && Theme.named("VOID").gridStyle("Dots") == .off
+                && Theme.named("nope").name == "Graphite",
+            "theme names are unique; Void has no grid; an unknown name is Graphite")
+        // Themes that went still load: Drafting as Blueprint, Aurora as Dusk, in any case, from a saved
+        // value and from a request. Every survivor loads as itself.
+        let old = UserDefaults(suiteName: suite)!
+        old.set("Drafting", forKey: "theme")
+        assert(
+            Settings(old).theme.name == "Blueprint" && Theme.named("AURORA").name == "Dusk" && Theme.find("nope") == nil
+                && Theme.all.allSatisfy { Theme.named($0.name.uppercased()).name == $0.name }
+                && Theme.renamed.values.allSatisfy { v in Theme.all.contains { $0.name == v } }
+                && Theme.all.allSatisfy { !Theme.renamed.keys.contains($0.name.lowercased()) }
+                && st.apply(line: "theme=drafting") && st.string("theme") == "Blueprint"
+                && st.apply(line: "theme=aurora") && st.string("theme") == "Dusk",
+            "a removed theme id loads as its closest survivor")
+        // Halftone's cell: Small (1 point) by default, Medium 2, Large 3 as before the setting; a wrong
+        // word is refused, a stored wrong word reads as Small.
+        assert(
+            st.halftoneCell == 1 && st.apply(line: "halftoneCell=large") && st.halftoneCell == 3
+                && st.apply(line: "halftoneCell=Medium") && st.halftoneCell == 2 && !st.apply(line: "halftoneCell=huge")
+                && st.halftoneCell == 2, "halftoneCell: small, medium, large")
+        old.set("huge", forKey: "halftoneCell")
+        assert(Settings(old).halftoneCell == 1, "a stored cell that is not a size reads as Small")
+        if let a = Backgrounds.halftone(CGSize(width: 90, height: 60)),
+            let b = Backgrounds.halftone(CGSize(width: 30, height: 20))
+        {
+            assert(a.width == 90 && b.width == 30, "a smaller cell is a bigger picture: 1 pixel per cell")
+        } else {
+            assertionFailure("the Halftone picture is made")
+        }
+        // Textures: a tile of the stated size, a coverage in the measured range (contours 0.065, waves 0.09
+        // of mean alpha), made once (the same image again).
+        for (kind, w, h, lo, hi) in [(Texture.contours, 768, 768, 0.03, 0.12), (.waves, 512, 256, 0.04, 0.16)] {
+            guard let t = Backgrounds.tile(kind, .white), let data = t.dataProvider?.data,
+                let b = CFDataGetBytePtr(data)
+            else {
+                assertionFailure("the \(kind) tile is made")
+                continue
+            }
+            var sum = 0.0
+            for y in 0..<t.height { for x in 0..<t.width { sum += Double(b[y * t.bytesPerRow + x * 4 + 3]) / 255 } }
+            let mean = sum / Double(w * h)
+            assert(
+                t.width == w && t.height == h && mean >= lo && mean <= hi && Backgrounds.tile(kind, .white) === t,
+                "the \(kind) tile: size, coverage \(mean), kept")
+        }
+        assert(
+            Theme.all.filter { $0.texture != nil }.allSatisfy { $0.bitmap && $0.texture!.alpha <= 0.2 }
+                && Backgrounds.backdrop(.named("Tide"), size: CGSize(width: 160, height: 100))?.width == 40,
+            "a texture is a faint tile over the light; a mesh is a quarter of the window")
+        assert(
+            Theme.all.filter(\.light).map(\.name) == ["Dawn", "Paper"]
+                && Set(Theme.all.map(\.name)).count == Theme.all.count, "the light themes; no name twice")
+        UserDefaults().removePersistentDomain(forName: suite)
+        for r in 1...3 {
+            assert(
+                abs(gridAlpha(r, 0, minor: 0.16, major: 0.24) - gridAlpha(r - 1, 1, minor: 0.16, major: 0.24)) < 1e-9,
+                "no grid level pops at a doubling of the zoom (rank \(r))")
+        }
+        assert(
+            gridAlpha(0, 0, minor: 0.16, major: 0.24) == 0 && gridAlpha(3, 0.5, minor: 0.16, major: 0.24) == 0.24,
+            "the finest level starts invisible; every 8th step is always the brighter one")
+        // Contrast: every ink strength on every surface text can sit on, for every
+        // theme, at 4.5:1 or better. Glass: its fallback's surfaces.
+        for th in Theme.all {
+            let i = Tokens.inks(light: th.light)
+            for (level, a) in [("primary", Tokens.inkPrimary), ("secondary", i.secondary), ("tertiary", i.tertiary)] {
+                for bg in th.surfaces {
+                    let r = contrast(th.ink, a, on: bg)
+                    assert(
+                        r >= 4.5, "\(th.name) ink \(level) (\(a)) is \(String(format: "%.2f", r)):1 on \(bg), under 4.5"
+                    )
+                }
+            }
+        }
+        // A placeholder's text (dark themes and Paper), the profile's letter on its circle, a
+        // state card's symbol, and the strip's letter on every theme.
+        for light in [false, true] {
+            let fill = Tokens.placeholder(light: light)
+            let k = NSColor(white: light ? 0 : 1, alpha: 1)
+            let say = Tokens.placeholderInk(light: light).alphaComponent
+            assert(
+                contrast(k, say, on: fill) >= 4.5 && contrast(k, Tokens.inkPrimary, on: fill) >= 4.5,
+                "the text inside a placeholder tile reads at 4.5:1 (light \(light))")
+            assert(
+                contrast(k, say, on: mix(k, over: fill, Tokens.Skeleton.mark)) >= 4.5,
+                "the placeholder's profile letter reads on its circle (light \(light))")
+            assert(
+                contrast(k, Tokens.stateIcon, on: fill) >= 3,
+                "a state card's symbol reads as a mark, 3:1 (light \(light))")
+        }
+        for th in Theme.all {
+            for bg in th.surfaces {
+                assert(
+                    contrast(th.ink, Tokens.inkPrimary, on: mix(th.ink, over: bg, Tokens.monogram)) >= 4.5,
+                    "\(th.name): the strip's profile letter reads on its circle")
+            }
+        }
+        assert(
+            monogram("Alex (Team)") == "T" && monogram("Alex (Personal)") == "P" && monogram("work") == "W"
+                && monogram("(  )") == nil && monogram("") == nil,
+            "a profile's letter: the part in parentheses first, else the name, upper case")
+        assert(
+            withoutDots("Loading...") == "Loading" && withoutDots("Wait\u{2026}") == "Wait"
+                && withoutDots("Mr. X.") == "Mr. X" && withoutDots("...") == "..." && withoutDots("Plain") == "Plain",
+            "a title's own trailing dots go before the cut adds one ellipsis")
+        // Halftone's light at (0, 0) is the picture from before it could move: 12 cells of a 40x25 picture,
+        // lit or not as the old code (corner only) made them.
+        if let img = Backgrounds.halftone(CGSize(width: 40, height: 25)), let data = img.dataProvider?.data,
+            let b = CFDataGetBytePtr(data)
+        {
+            let lit = [(0, 0), (1, 1), (32, 0), (13, 9), (24, 16), (2, 22)]
+            let dark = [(3, 0), (2, 1), (30, 0), (12, 9), (0, 15), (39, 24)]
+            let red = { (x: Int, y: Int) in b[y * img.bytesPerRow + x * 4] }
+            assert(
+                lit.allSatisfy { red($0.0, $0.1) == 0x3A } && dark.allSatisfy { red($0.0, $0.1) == 0x0A },
+                "Halftone at (0, 0) draws as before the light could move")
+        } else {
+            assertionFailure("the Halftone picture is made")
+        }
+        assert(
+            Settings.unit("2,-1") == CGPoint(x: 1, y: 0) && Settings.unit(" 0.25 , 0.5") == CGPoint(x: 0.25, y: 0.5)
+                && Settings.unit("0,0") == .zero,
+            "halftoneAt clamps to 0...1")
+        assert(
+            ["", "a,b", "1", "1,2,3", ",", "nan,0", "inf,1"].allSatisfy { Settings.unit($0) == nil },
+            "halftoneAt garbage is no point (the light stays in the corner)")
+        guidesCheck()
+        layoutsCheck()
+        stacksCheck()
+        sizesCheck()
+        picksCheck()
+        linksCheck()
+        videoPartCheck()
+        miniCheck()
+        focusModeCheck()
+        clockCheck()
+        coverCheck()
+        playCheck()
+        eqCheck()
+        songCheck()
+        edgeCheck()
+        stageManagerCheck()
+        // Guides.swift, Layouts.swift, Stacks.swift, Sizes.swift, Picks.swift, Links.swift,
+        // VideoPart.swift, MiniPlayer.swift, Quit.swift
+        quitCheck()
+        for th in Theme.all {
+            for c in (th.light ? Tokens.paperColours : Tokens.darkColours) {
+                guard let k = c.color else { continue }
+                assert(
+                    contrast(Chrome.onColour(k), 1, on: k) >= 4.5,
+                    "pill and key cap text reads on \(c.name) (WCAG 4.5:1)")
+                for s in th.surfaces {
+                    assert(
+                        contrast(k, 1, on: s) >= 3,
+                        "\(c.name)'s edge shows on \(th.name) (3:1), is \(contrast(k, 1, on: s))")
+                    assert(
+                        contrast(th.ink, Tokens.inkPrimary, on: mix(k, over: s, Tokens.capTint)) >= 4.5,
+                        "the key reads on \(c.name)'s tint on \(th.name) (4.5:1)")
+                }
+            }
+        }
+        // A still window is asked about at every size of its picture (Tile.stream): its changed part keeps
+        // the window's shape, the picture's two sizes are rounded apart.
+        for size in [
+            CGSize(width: 1704, height: 1041), CGSize(width: 1728, height: 300), CGSize(width: 390, height: 844),
+        ] {
+            for r in LOD.steps {
+                let w = max(64, Int(size.width * 2 * r))
+                let h = max(64, Int(size.height * 2 * r))
+                let k = min(CGFloat(w) / size.width, CGFloat(h) / size.height)
+                assert(
+                    Tile.whole(CGSize(width: floor(size.width * k), height: floor(size.height * k)), w, h),
+                    "a picture all of which changed counts as whole at \(r) of \(size)")
+            }
+        }
+        // The map pill on its way (CanvasView+Map.swift): each part as far as the glass, nothing off the
+        // glass, the small map never over words you can read.
+        for i in 0...100 {
+            let o = CGFloat(i) / 100
+            let p = CanvasView.mapParts(o)
+            let glass = CGRect(x: 0, y: 0, width: 176 + 32 * o, height: 36 + 100 * o)
+            assert(
+                glass.contains(p.picture) && glass.contains(p.zoom) && !p.picture.intersects(p.zoom)
+                    && (p.says <= 0.5 || !p.picture.intersects(p.title)) && (p.says == 0 || glass.contains(p.title)),
+                "the map's parts at \(o)")
+        }
+        assert(!Tile.whole(CGSize(width: 1704, height: 60), 1704, 1041), "a strip of the page is not the whole picture")
+        assert(
+            [130, 260, 390, 520].allSatisfy { Tile.step($0, rest: false) == 1 } && Tile.step(2082, rest: false) == 8
+                && Tile.step(2082, rest: true) == 64,
+            "every row of a small picture is compared, every 8th of a full one")
+        // Tile.same: a letter (12 rows of pixels) is met in the same frame at every 8th row, a text cursor
+        // (36 rows) within 3 frames at every 64th, wherever it is.
+        for (step, rows, most) in [(8, 12, 1), (64, 36, 3)] {
+            for top in 0..<64 {
+                let mk = { () -> IOSurface in
+                    IOSurface(properties: [
+                        .width: 16, .height: 256, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+                    ])!
+                }
+                let a = mk()
+                let b = mk()
+                for (s, v) in [(a, Int32(9)), (b, 9)] {
+                    s.lock(options: [], seed: nil)
+                    memset(s.baseAddress, v, s.allocationSize)
+                    s.unlock(options: [], seed: nil)
+                }
+                assert(
+                    (0..<64).allSatisfy { Tile.same(a, b, $0, every: step) },
+                    "the same picture is the same at every phase")
+                b.lock(options: [], seed: nil)
+                for y in top..<top + rows {
+                    b.baseAddress.storeBytes(of: 1, toByteOffset: y * b.bytesPerRow + 40, as: UInt8.self)
+                }
+                b.unlock(options: [], seed: nil)
+                assert(
+                    (0..<64).allSatisfy { p in (1...most).contains { !Tile.same(a, b, (p + $0 * 27) % 64, every: step) }
+                    }, "a change of \(rows) rows at \(top) is seen within \(most) frames at every \(step)th row")
+                if step == 8 {
+                    assert(
+                        (0..<64).allSatisfy { Tile.change(a, b, $0, every: 64, near: [top + 40]) != nil },
+                        "where the page moved last, a letter is met in the same frame at every 64th row too")
+                }
+            }
+        }
+        switcherCheck()
+        appStatesCheck()
+        copyCheck()
+        holdCheck()  // Switcher.swift, AppStates.swift, Copy.swift, Geometry.swift
+        // A thumb that rests through many scroll strokes. It lands at (0.5, 0.1); stroke 1 moves two
+        // fingers 0.05 and the thumb 0.01 (under 0.015). The fingers lift (count 1) and land again (count
+        // 3): the thumb drifts 0.01 more, 0.02 since it landed, but within this stroke it is still. Pads -1
+        // and -2: their own numbers.
+        let thumb: Int32 = 1
+        let fa: Int32 = 2
+        let fb: Int32 = 3
+        func touch(_ pad: Int, _ ts: [(Int32, Float, Float)]) -> Int {
+            ts.filter { swipeMoved(pad: pad, n: Int32(ts.count), id: $0.0, x: $0.1, y: $0.2) }.count
+        }
+        _ = touch(-1, [(thumb, 0.5, 0.1), (fa, 0.3, 0.5), (fb, 0.4, 0.5)])
+        assert(
+            touch(-1, [(thumb, 0.51, 0.1), (fa, 0.3, 0.55), (fb, 0.4, 0.55)]) == 2,
+            "stroke 1: two scroll fingers move, the resting thumb does not")
+        _ = touch(-1, [(thumb, 0.51, 0.1)])  // the scroll fingers lift
+        _ = touch(-1, [(thumb, 0.52, 0.1), (fa + 10, 0.3, 0.5), (fb + 10, 0.4, 0.5)])
+        assert(
+            touch(-1, [(thumb, 0.52, 0.1), (fa + 10, 0.3, 0.55), (fb + 10, 0.4, 0.55)]) == 2,
+            "stroke 2: the thumb drifted 0.02 since it landed, not since this stroke: still 2, no swipe")
+        _ = touch(-2, [(thumb, 0.1, 0.1), (fa, 0.2, 0.1), (fb, 0.3, 0.1)])
+        assert(
+            touch(-2, [(thumb, 0.1, 0.2), (fa, 0.2, 0.2), (fb, 0.3, 0.2)]) == 3
+                && touch(-1, [(thumb, 0.52, 0.1), (fa + 10, 0.3, 0.56), (fb + 10, 0.4, 0.56)]) == 2,
+            "a 3-finger swipe on another trackpad with the same touch numbers counts 3 there, and leaves pad -1's start points alone"
+        )
+        swipeFrom = [:]
+        let pad = UserDefaults(suiteName: "chukki.selfcheck.pad")!
+        pad.removePersistentDomain(forName: "chukki.selfcheck.pad")
+        let n0 = swipeFingersNeeded(pad)
+        pad.set(true, forKey: "TrackpadThreeFingerDrag")
+        let n1 = swipeFingersNeeded(pad)
+        pad.set(false, forKey: "TrackpadThreeFingerDrag")
+        pad.set(0, forKey: "TrackpadThreeFingerHorizSwipeGesture")
+        pad.set(0, forKey: "TrackpadThreeFingerVertSwipeGesture")
+        let n2 = swipeFingersNeeded(pad)
+        pad.removePersistentDomain(forName: "chukki.selfcheck.pad")
+        assert(
+            n0 == 3 && n1 == 4 && n2 == 4 && !fingersLeave(3, need: 4) && fingersLeave(4, need: 4),
+            "three-finger drag on, or three-finger swipes off: 3 fingers stay in the tile, 4 leave (STRESS AC07)")
+        assert(
+            !fingersLeave(2, need: 3) && fingersLeave(3, need: 3) && fingersLeave(4, need: 3),
+            "a resting thumb with a two-finger scroll (2 moving) stays in the tile; 3 or more moving fingers leave it (H7)"
+        )
+        // Switch flight: no stream change while the view moves, except a tile's first stream; at rest any change goes.
+        let half = LOD(res: 0.5, fps: 10)
+        let sharp = LOD(res: 1, fps: stageHz)
+        assert(
+            !streamMayChange(sharp, half, moving: true) && streamMayChange(sharp, LOD(res: 0, fps: 0), moving: true)
+                && streamMayChange(sharp, half, moving: false) && !streamMayChange(half, half, moving: false),
+            "a flight changes no stream (run-prev.log: 69 slow commits in 12 flights in); a first stream goes at once; at rest a change goes"
+        )
+        assert(
+            f.progress(at: 0) == 0 && f.progress(at: 0.5) > Tokens.Flight.liftAt && !f.coasting
+                && Fly(from: from, to: to, view: v, at: 0, coast: 4).coasting,
+            "a flight passes 95% (fly.near) before it lands; only a coast is caught by a press")
+        assert(
+            Copy.cap(Copy.key("last"), command: false) == "\u{2303}\u{2325}`",
+            "the last-window key's cap: control-option-backtick")
+        // One answer to "what is under the pointer". Settings lies over a bar, a bar over a tile, the front
+        // tile over the one behind.
+        let t1 = CGRect(x: 0, y: 0, width: 800, height: 500)
+        let t2 = CGRect(x: 400, y: 200, width: 800, height: 500)
+        let tb = CGRect(x: 16, y: 16, width: 228, height: 36)
+        let sw = CGRect(x: 0, y: 0, width: 300, height: 300)
+        assert(
+            under(CGPoint(x: 20, y: 20), bars: [tb], own: [], tilesBackToFront: [t1, t2]) == .bar
+                && under(CGPoint(x: 20, y: 20), bars: [tb], own: [sw], tilesBackToFront: [t1]) == .own
+                && under(CGPoint(x: 500, y: 300), bars: [tb], own: [], tilesBackToFront: [t1, t2]) == .tile(1)
+                && under(CGPoint(x: 100, y: 100), bars: [tb], own: [], tilesBackToFront: [t1, t2]) == .tile(0)
+                && under(CGPoint(x: 5000, y: 0), bars: [tb], own: [], tilesBackToFront: [t1]) == .empty,
+            "a bar over a tile is the bar; Settings over all; where tiles overlap, the front one")
+        let pair = [CGRect(x: 1800, y: 0, width: 1704, height: 1041), CGRect(x: 3600, y: 0, width: 1704, height: 1041)]
+        assert(
+            pipSpot(CGSize(width: 300, height: 390), places: pair, busy: 1) == CGPoint(x: 1820, y: 631)
+                && pipSpot(CGSize(width: 300, height: 390), places: pair, busy: 0) == CGPoint(x: 4984, y: 631)
+                && pipSpot(CGSize(width: 300, height: 390), places: [pair[0]], busy: 0) != nil
+                && pipSpot(.zero, places: [], busy: nil) == nil,
+            "a page's small window waits in the other place, at its far side")
+        let spot = CGRect(x: 1728, y: 1117, width: 1728, height: 1085)
+        let room = CGRect(x: 1728, y: 1117, width: 1808, height: 1135)
+        assert(
+            saverRes(waiting: 3, wanted: 0.25) == 1 && saverRes(waiting: 9, wanted: 0.75) == 0.75
+                && saverRes(waiting: 9, wanted: 0.125) == 0.25, "a waiting window's picture is full size while few wait"
+        )
+        assert(
+            peekSpot(spot.size, place: spot, stage: room) == CGPoint(x: 1752, y: 1117)
+                && peekSpot(CGSize(width: 400, height: 800), place: spot, stage: room) == CGPoint(x: 3080, y: 1117)
+                && peekSpot(spot.size, place: spot, stage: spot) == nil,
+            "a waiting window steps 24 points past its place for a picture, never off its display")
+        let eye = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        assert(
+            leavesBlank(eye, others: [CGRect(x: 1800, y: 0, width: 1728, height: 1117)], view: eye)
+                && !leavesBlank(
+                    CGRect(x: 0, y: 0, width: 860, height: 1117),
+                    others: [CGRect(x: 868, y: 0, width: 860, height: 1117)], view: eye)
+                && !leavesBlank(CGRect(x: 100, y: 100, width: 500, height: 300), others: [], view: eye),
+            "a close goes to all windows only from a window that filled the view")
+        assert(
+            mediaSaid(title: "Film \u{2013} Audio playing", tabs: []) == .audio
+                && mediaSaid(title: "Film", tabs: ["film", "song - audio playing"]) == .audio
+                && mediaSaid(title: "Recording a song", tabs: []) == .quiet
+                && mediaSaid(title: "Call", tabs: ["call - microphone recording"]) == .recording,
+            "sound is read from the title first, with no tab list too")
+        assert(
+            exitWord("hotKey(_:)") == "hotKey" && exitWord("edge") == "edge"
+                && exitWhys.contains(exitWord("smartMagnify(with:)")) && !exitWhys.contains("unknown"),
+            "an out: row's why is a word of exitWhys, function names without labels; unknown is never one (6.3 D1)")
+        assert(
+            missWait(1) == 60 && missWait(2) == 120 && missWait(6) == 1920 && missWait(9) == 1920 && missWait(0) == 60,
+            "a window missed on other desktops: 60 s, doubling, 32 min at most")
+        print("selfcheck ok")
+    }
+
+    // AppStates.swift
+    func appStatesCheck() {
+        func s(_ change: (inout AppFacts) -> Void) -> AppState {
+            var f = AppFacts()
+            change(&f)
+            return appState(f)
+        }
+        assert(s { _ in } == .ok, "all is well: no card")
+        assert(
+            s { $0.screen = false } == .firstRun && s { $0.access = false } == .firstRun
+                && s {
+                    $0.screen = false
+                    $0.running = false
+                } == .firstRun, "a missing grant: the first-run card, before anything else")
+        assert(s { $0.screenAtLaunch = false } == .reopen, "Screen Recording allowed during this run: reopen")
+        assert(
+            s {
+                $0.stageOK = false
+                $0.running = false
+            } == .noDisplay, "the workspace failed: that card, whatever Chrome does")
+        assert(
+            s {
+                $0.installed = false
+                $0.running = false
+            } == .notInstalled, "no Chrome on this Mac")
+        assert(
+            s {
+                $0.running = false
+                $0.tiles = 0
+            } == .noChrome, "Chrome is not open")
+        assert(s { $0.tiles = 0 } == .empty, "no windows yet: the ghost tile")
+        assert(
+            !lidHolds(closed: false, outside: false, quiet: 0) && lidHolds(closed: true, outside: false, quiet: 99)
+                && lidHolds(closed: true, outside: true, quiet: 1) && !lidHolds(closed: true, outside: true, quiet: 3),
+            "permissions while it runs: a closed lid holds the start only with no other screen on, or while the displays change"
+        )
+        assert(
+            Set(AppState.allCases.map(\.rawValue)) == [
+                "firstrun", "reopen", "nodisplay", "notinstalled", "nochrome", "empty", "ok",
+            ], "the names do=state takes")
+    }
+
+    // Copy.swift
+    func copyCheck() {
+        assert(Copy.icons.keys.allSatisfy { Copy.icon($0) != nil }, "every menu icon is a symbol this system has")
+        let ids = Copy.keys.map(\.id)
+        assert(Set(ids).count == ids.count, "every command has its own id")
+        // Every id the menus, the toolbar, the tooltips and the coach line ask for (AppDelegate,
+        // CanvasView+Map, TileChrome, Copy.coach).
+        for id in [
+            "about", "settings", "hide", "hideOthers", "showAll", "quit", "newWindow", "newIncognito", "closeWindow",
+            "undo", "redo", "cut", "copy", "paste", "selectAll", "rename", "colour",
+            "goto", "back", "forward", "all", "zoomIn", "zoomOut", "fit", "focus", "grid", "snap", "guides",
+            "miniVideo", "goVideo", "playVideo", "reopen", "copyLink", "share", "deselectAll", "stackPicks", "meter",
+            "fullScreen", "fan", "stackWith", "unstack", "minimize", "zoom", "moveOut", "bringBack", "shortcuts",
+        ] + Layout.allCases.map({ "layout.\($0.rawValue)" }) {
+            assert(ids.contains(id), "the table has \(id)")
+        }
+        assert(
+            Copy.groups.allSatisfy { g in Copy.keys.contains { $0.group == g } }
+                && Copy.keys.allSatisfy { $0.group.map(Copy.groups.contains) ?? true },
+            "every sheet group has rows, and every row is in a group the sheet shows")
+        let caps = Copy.keys.filter { !$0.mods.isNone && $0.id != "number" && $0.id != "nearest" }.map { Copy.cap($0) }
+        assert(
+            Set(caps).count == caps.count,
+            "no two commands share a key: \(Dictionary(grouping: caps) { $0 }.filter { $0.value.count > 1 }.keys)")
+        for m in AppDelegate.menuKeys {
+            let k = Copy.key(m.id)
+            assert(
+                k.key.count == 1 && Copy.cap(k, command: false) == "\u{2303}\u{2325}" + k.key.uppercased()
+                    && k.group != nil, "\(m.id) is shown with the hot key it has")
+        }
+        assert(
+            AppDelegate.menuKeys.map(\.code) == [31, 11, 45, 13, 14, 46, 32, 16, 8]
+                && AppDelegate.menuKeys.map { Copy.key($0.id).key }.joined() == "obnwemuyc",
+            "the key codes are those letters")
+        assert(
+            Copy.cap(Copy.key("goto"), command: false) == "\u{2303}\u{2325}K"
+                && Copy.cap(Copy.key("goto"), command: true) == "\u{2303}\u{2325}\u{2318}K",
+            "a hot key's cap shows the modifiers of Settings > Shortcuts")
+        assert(
+            Copy.cap(Copy.key("newIncognito")) == "\u{21E7}\u{2318}N" && Copy.cap(Copy.key("all")) == "\u{2325}Tab"
+                && Copy.cap(Copy.key("shortcuts"), command: false) == "\u{2303}\u{2325}/"
+                && Copy.cap(Copy.key("g.pinch")) == "Pinch", "caps in Apple's order; a gesture shows how")
+        assert(
+            Copy.Pref.mods.count == Settings.mods.count && Copy.Map.count(1) == "1 window"
+                && Copy.Map.count(4) == "4 windows", "one label per setting value; the map counts in words")
+    }
+
+    // FocusMode.swift
+    func edgeCheck() {
+        assert(
+            homeFrame(
+                CGRect(x: 1728, y: 4240, width: 7112, height: 332),
+                from: CGRect(x: 1728, y: 1117, width: 7112, height: 3455),
+                to: CGRect(x: 0, y: 0, width: 1728, height: 1117)) == CGRect(x: 0, y: 785, width: 1728, height: 332),
+            "a shelf along the hidden display's bottom comes along the bottom of yours")
+        let f = CGRect(x: 100, y: 100, width: 400, height: 300)
+        assert(
+            grip(CGPoint(x: 498, y: 102), of: f).map { $0 == (1, -1) } == true
+                && grip(CGPoint(x: 102, y: 250), of: f).map { $0 == (-1, 0) } == true
+                && grip(CGPoint(x: 300, y: 96), of: f).map { $0 == (0, -1) } == true,
+            "a corner, the left edge and the bottom edge are the canvas's")
+        assert(
+            grip(CGPoint(x: 300, y: 399), of: f) == nil && grip(CGPoint(x: 300, y: 250), of: f) == nil
+                && !inPage(CGPoint(x: 300, y: 399), of: f), "the top edge is the title's, the page is Chrome's")
+        for s in stride(from: CGFloat(0), through: 400, by: 2.5) {
+            assert(
+                abs(edgeOut(edgeIn(s, 400), 400) - s) < 0.001 && edgeIn(s, 400) >= edgeBand
+                    && edgeIn(s, 400) <= 400 - edgeBand,
+                "focus: every point of your screen has one point of the window, none on its border")
+        }
+        do {  // a pointer that is out stays out once macOS has cut its place to whole points
+            let f = CGRect(x: 96.8, y: 106.7, width: 1533.6, height: 936.9)
+            for d in stride(from: CGFloat(0), through: 30, by: 0.1) {
+                for p in [
+                    CGPoint(x: f.maxX - d, y: 481.3), CGPoint(x: f.minX + d, y: 481.3),
+                    CGPoint(x: 862.6, y: f.maxY - d), CGPoint(x: 862.6, y: f.minY + d),
+                    CGPoint(x: f.maxX - d, y: f.maxY - d), CGPoint(x: f.maxX - d, y: f.minY + d),
+                    CGPoint(x: f.minX + d, y: f.maxY - d),
+                ] where !inPage(p, of: f) {
+                    let q = outward(p, of: f)
+                    assert(
+                        !inPage(CGPoint(x: q.x.rounded(.down), y: q.y.rounded(.down)), of: f),
+                        "edge: out at \(p), in again at \(q)")
+                }
+            }
+        }
+        let hm = HandMap(
+            r: CGRect(x: 2000, y: 100, width: 800, height: 600), v: CGRect(x: 50, y: 40, width: 400, height: 300),
+            b: CGRect(x: 0, y: 0, width: 440, height: 400), k: 0.5, whole: false)
+        assert(
+            hm.drawn(CGPoint(x: 2200, y: 300)) == CGPoint(x: 150, y: 240)
+                && hm.onGlass(hm.drawn(CGPoint(x: 2790, y: 300))).x == 439,
+            "hand: the pointer is drawn over the same point of the page, and stays on the glass")
+        // Pace: 100 points of hand are 100 on the glass at any zoom, and the real pointer ends under the one you see.
+        let all = CGRect(x: 0, y: 0, width: 7000, height: 3400)
+        for k in [0.1, 0.46, 0.9, 1, 2] as [CGFloat] {
+            var real = CGPoint(x: 3000, y: 1700)
+            var p = Pace(real)
+            for _ in 0..<100 {
+                real.x += 1
+                p.take(real, k)
+                real.x += CGFloat(p.owed(all).dx)
+            }
+            assert(
+                abs((p.at.x - 3000) * k - 100) < 0.01 && abs(real.x - p.at.x) <= 1 / k + 1 && real.y == 1700,
+                "hand: at \(k) of its size a window does not change the hand's pace")
+        }
+        var far = Pace(CGPoint(x: 6990, y: 5))
+        far.take(CGPoint(x: 6999, y: 5), 0.5)
+        _ = far.owed(all)
+        assert(far.at.x <= 6999 && far.due.x <= 6999, "hand: the one you see stops where the real one must")
+    }
+    func stageManagerCheck() {
+        assert(
+            stageManagerWas(on: true, putBack: 0, boot: 100) && stageManagerWas(on: false, putBack: 90, boot: 100),
+            "on, or put back just before a restart: yours")
+        assert(
+            !stageManagerWas(on: false, putBack: 0, boot: 100) && !stageManagerWas(on: false, putBack: 110, boot: 100),
+            "off and never touched, or off by your own hand since the last quit: left alone")
+    }
+    func focusModeCheck() {
+        assert(
+            handStep(-7112, -3455, jumped: false) == .zero && handStep(12, 3, jumped: true) == .zero,
+            "a jump's own distance never moves the pointer")
+        assert(handStep(12, 3, jumped: false) == CGPoint(x: 12, y: 3), "your hand does")
+    }
+    func clockCheck() {
+        let out = stride(from: 1.0, through: 0.3, by: -0.02).map { clockPart(scale: $0, gap: 800 * (1 - $0)) }
+        assert(
+            out.first == 0 && out.last == 1 && zip(out, out.dropFirst()).allSatisfy { $0 <= $1 && $1 - $0 < 0.2 },
+            "zooming out of a window: the clock only grows, and in small steps")
+        assert(
+            clockPart(scale: 0.5, gap: 8) == 0 && clockPart(scale: 0.9, gap: 999) == 0,
+            "never over a window, never at 90% zoom")
+        let c = Clock()
+        c.tick(animated: false)
+        assert(c.feet.max()! - c.feet.min()! <= 0.25, "the time, AM and the date stand on one line: \(c.feet)")
+    }
+    func playCheck() {
+        for bars in [0, 0.5, 1] as [CGFloat] {
+            for w in [0, 48, 168] as [CGFloat] {
+                // nothing leaves the glass, and words you can read never lie under a key or the
+                // picture
+                for i in 0...100 {
+                    let o = CGFloat(i) / 100
+                    let p = PlayBar.parts(o, w, bars: bars)
+                    let glass = CGRect(origin: .zero, size: p.glass)
+                    assert(
+                        glass.contains(p.art) && glass.contains(p.keys[1]),
+                        "playing bar at \(o): the picture and the key are on the glass")
+                    if p.says > 0, w > 0 || o >= 0.5 {
+                        assert(
+                            [p.name, p.by].allSatisfy { r in
+                                (o > 0 && o < 1 ? r.minY >= 0 : glass.contains(r)) && !r.intersects(p.art)
+                                    && !r.intersects(p.keys[1])
+                            }, "playing bar at \(o), words \(w): they have their own place")
+                    }
+                    if o < 0.08, bars == 1 {
+                        assert(
+                            !p.mini.intersects(p.art) && !p.mini.intersects(p.keys[1])
+                                && (w == 0 || o > 0 || !p.mini.intersects(p.name)),
+                            "playing bar: the small bars have their own place")
+                    }
+                    if o == 1 {
+                        assert(
+                            glass.contains(p.card)
+                                && ([p.by, p.art] + p.keys + p.times).allSatisfy { !p.card.intersects($0) },
+                            "playing bar: the song's line has its own place")
+                    }
+                    if o == 1 {
+                        assert(
+                            p.keys.enumerated().allSatisfy { i, k in
+                                glass.contains(k) && !k.intersects(p.art)
+                                    && [p.by, p.name].allSatisfy { !k.intersects($0) }
+                                    && p.times.allSatisfy { !$0.intersects(k) }
+                            }, "playing bar: the open card's keys")
+                    }
+                    if i < 100 {
+                        let q = PlayBar.parts(o + 0.01, w, bars: bars)
+                        let r = { (a: CGSize, k: CGRect) in k.offsetBy(dx: -a.width, dy: 0) }
+                        assert(
+                            r(p.glass, p.keys[1]).contains(CGPoint(x: -18, y: 18)) && q.glass.width >= p.glass.width,
+                            "playing bar at \(o): the play key stays under the pointer")
+                    }
+                }
+            }
+        }
+        assert(
+            trackSaid(["Player State": "Playing", "Name": "Song", "Artist": "Band"]).map {
+                $0.title == "Song" && $0.by == "Band" && $0.on
+            } == true && trackSaid(["Player State": "Stopped", "Name": "Song"]) == nil && trackSaid(["Name": 4]) == nil,
+            "what a music app says")
+        let a = Track(title: "a", on: true, at: 5)
+        let b = Track(title: "b", on: false, at: 9)
+        assert(
+            trackNow([a, b], 10) == a && trackNow([b], 10) == b && trackNow([b], 400) == nil,
+            "the one that plays, else the one that stopped last, for 5 minutes")
+        assert(
+            soundSaid(title: "YouTube Music", tabs: ["Back", "YouTube Music \u{1F50A}"]) == "YouTube Music"
+                && soundSaid(title: "\u{1F50A} news", tabs: []) == nil
+                && soundSaid(title: "Music \u{1F507}", tabs: []) == nil,
+            "a web app's title bar says it with a speaker at its end")
+        assert(
+            soundSaid(title: "Film", tabs: ["Mail", "Song - Audio playing - 90 MB"]) == "Song"
+                && soundSaid(title: "Film \u{2013} Audio playing", tabs: []) == "Film"
+                && soundSaid(title: "Film", tabs: ["Mail"]) == nil, "the tab that sounds gives the name")
+        var x: CGFloat = 0
+        var v: CGFloat = 0
+        var most: CGFloat = 0
+        for _ in 0..<120 {
+            springStep(&x, &v, to: 1, 1.0 / 120)
+            most = max(most, x)
+        }
+        assert(x == 1 && v == 0 && most <= 1.001, "the bars' spring lands in a second and never goes past")
+    }
+    func coverCheck() {
+        assert(
+            !mayCover(.quiet, known: false) && !mayCover(.recording, known: true) && mayCover(.quiet, known: true)
+                && mayCover(.audio, known: true), "a window in a call is never covered")
+    }
+
+    // Geometry.swift
+    func holdCheck() {
+        let spot = Spot(u: 0.5, v: 0.5, at: .zero, since: 0)
+        let all: [Hold<Int>] = [.free, .inside(1), .away(1, nil), .away(1, spot)]
+        for s in all {
+            assert(
+                holdStep(s, .enter(2)) == .inside(2) && holdStep(s, .end) == .free
+                    && holdStep(s, .paused(1, spot)) == .away(1, spot),
+                "from any state: enter goes in, end frees, another app keeps the window with its spot")
+            assert(holdStep(s, .gone(2)) == s, "another window closing changes nothing")
+        }
+        assert(
+            holdStep(all[1], .out) == .away(1, nil),
+            "over the edge, a finger touch, a system key: on the canvas, the window still yours")
+        for s in all.dropFirst(2) {  // away, with and without a spot
+            assert(
+                holdStep(s, .out) == s && holdStep(s, .spotDone) == .away(1, nil),
+                "away stays away: a second way out or a used spot does not end it")
+            assert(
+                holdStep(s, .clickOutside) == .free && holdStep(s, .gone(1)) == .free,
+                "only a click outside (or the window closing) ends it")
+        }
+        assert(
+            holdStep(all[1], .clickOutside) == all[1] && holdStep(all[1], .gone(1)) == all[1]
+                && holdStep(all[1], .spotDone) == all[1], "in a window: only out, end and enter change it")
+        assert(
+            holdStep(all[0], .out) == .free && holdStep(all[0], .clickOutside) == .free
+                && holdStep(all[0], .spotDone) == .free, "free with nothing to leave stays free")
+        assert(
+            all[3].spot == spot && all[1].spot == nil && all[1].away == nil && all[3].inside == nil && all[3].away == 1,
+            "no spot without a window that is yours, and never in and away at once")
+    }
+
+    // Guides.swift
+    func guidesCheck() {
+        let a = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let none: (x: CGFloat?, y: CGFloat?) = (nil, nil)
+        let e = snap(CGRect(x: 105, y: 300, width: 100, height: 100), others: [a], scale: 1, held: none, off: false)
+        assert(
+            e.origin == CGPoint(x: 100, y: 300) && e.held.x == 100 && e.held.y == nil
+                && e.guides == [Guide(a: CGPoint(x: 100, y: -24), b: CGPoint(x: 100, y: 424), gap: nil)],
+            "edge snap: a left edge 5 points from another tile's right edge goes to it, with one line over both tiles plus 24: \(e)"
+        )
+        assert(
+            snap(CGRect(x: 112, y: 300, width: 100, height: 100), others: [a], scale: 0.5, held: none, off: false)
+                .origin.x == 100, "8 screen points at 50% zoom are 16 world points")
+        let c = snap(CGRect(x: 28, y: 300, width: 50, height: 50), others: [a], scale: 1, held: none, off: false)
+        assert(
+            c.origin.x == 25 && c.guides.contains { $0.a.x == 50 && $0.gap == nil },
+            "centre snap: the centres line up: \(c)")
+        let b = CGRect(x: 220, y: 0, width: 100, height: 100)
+        let g = snap(CGRect(x: 436, y: 0, width: 100, height: 100), others: [a, b], scale: 1, held: none, off: false)
+        assert(
+            g.origin == CGPoint(x: 440, y: 0) && g.guides.filter { $0.gap == 120 }.count == 2,
+            "equal gap: 120 from its neighbour, as the 2 tiles before it, both gaps shown: \(g)")
+        assert(
+            snap(CGRect(x: 110, y: 300, width: 100, height: 100), others: [a], scale: 1, held: none, off: false).origin
+                .x == 110, "10 points away: no new snap")
+        assert(
+            snap(CGRect(x: 110, y: 300, width: 100, height: 100), others: [a], scale: 1, held: (100, nil), off: false)
+                .origin.x == 100, "a snap holds up to 12 points")
+        let r = snap(
+            CGRect(x: 113, y: 300, width: 100, height: 100), others: [a], scale: 1, held: (100, nil), off: false)
+        assert(
+            r.origin.x == 113 && r.held.x == nil, "release distance: past 12 points the tile goes with the hand again")
+        let off = snap(
+            CGRect(x: 105, y: 300, width: 100, height: 100), others: [a], scale: 1, held: (100, nil), off: true)
+        assert(
+            off.origin == CGPoint(x: 105, y: 300) && off.guides.isEmpty && off.held.x == nil,
+            "Command held: no snapping, no lines")
+        assert(
+            gridSnap(CGPoint(x: 45, y: 81), scale: 1) == CGPoint(x: 40, y: 80)
+                && gridSnap(CGPoint(x: 55, y: -3), scale: 1) == CGPoint(x: 55, y: 0)
+                && gridSnap(CGPoint(x: 55, y: 0), scale: 0.1).x == 40,
+            "grid snap: the nearest 40 point world point within 8 screen points")
+    }
+
+    // Layouts.swift
+    func layoutsCheck() {
+        let sz = CGSize(width: 1727, height: 1057)
+        let used: [Double] = [5, 1, 7, 3, 0, 9, 2]
+        let names = ["Work", "Home"]  // odd sides: the origins must still be whole
+        let items: [LayoutItem] = (1...7).map { (i: Int) -> LayoutItem in
+            LayoutItem(
+                id: CGWindowID(i), profile: i % 3 == 0 ? nil : names[i % 2], incognito: i == 5, used: used[i - 1],
+                size: sz)
+        }
+        let mid = CGPoint(x: 100.5, y: -33)
+        for k in Layout.allCases {
+            let c = arrangement(k, items, around: mid, focus: 4)
+            let r: [CGRect] = c.values.map {
+                CGRect(x: $0.x - sz.width / 2, y: $0.y - sz.height / 2, width: sz.width, height: sz.height)
+            }
+            let whole = r.allSatisfy { (q: CGRect) -> Bool in q.minX == q.minX.rounded() && q.minY == q.minY.rounded() }
+            assert(c.count == items.count && whole, "\(k): every tile placed, every origin on whole points")
+            for i in r.indices {
+                for j in r.indices where j > i { assert(!r[i].intersects(r[j]), "\(k): no two tiles overlap") }
+            }
+        }
+        let around = arrangement(.around, items, around: mid, focus: 4)
+        let f = around[4]!
+        let d = { (id: CGWindowID) -> CGFloat in hypot(around[id]!.x - f.x, around[id]!.y - f.y) }
+        assert(
+            abs(f.x - mid.x) <= 0.5 && abs(f.y - mid.y) <= 0.5 && d(6) < d(5),
+            "around: the focus stays in the middle, the most recent nearest, the oldest farther")
+        let row = arrangement(.recent, items, around: .zero, focus: nil)
+        let byUse: [CGFloat] = items.sorted { $0.used < $1.used }.map { row[$0.id]!.x }
+        let xs: [CGFloat] = row.values.map { $0.x }.sorted()
+        assert(byUse == xs && Set(row.values.map { $0.y }).count == 1, "by last use: one row, oldest left")
+        let prof = arrangement(.profile, items, around: .zero, focus: nil)
+        let others: [CGFloat] = prof.filter { $0.key != 5 }.map { $0.value.y }
+        assert(prof[5]!.y < others.min()!, "by profile: incognito is the last row")
+        // A pile after do=arrange profile: every layout gives each of N tiles its own cell, also with
+        // mixed, missing (nil or "") and equal profiles and incognito, so two loose tiles never share a
+        // spot. Centres at least one pitch apart on one axis (1 point for the whole-point rounding).
+        let pitch = CGSize(width: sz.width + 120, height: sz.height + CanvasView.header + 120)
+        let profs: [String?] = [nil, "", "Work", "Work", "Personal", nil, "Team", "Team"]
+        for n in 1...12 {
+            let its = (0..<n).map { i in
+                LayoutItem(
+                    id: CGWindowID(100 + i), profile: profs[i % profs.count], incognito: i % 5 == 4,
+                    used: Double((i * 7) % n), size: sz)
+            }
+            for k in Layout.allCases {
+                let c = Array(arrangement(k, its, around: mid, focus: CGWindowID(100 + n / 2)).values)
+                assert(c.count == n, "\(k) on \(n) tiles: every tile placed")
+                for i in c.indices {
+                    for j in c.indices where j > i {
+                        assert(
+                            abs(c[i].x - c[j].x) >= pitch.width - 1 || abs(c[i].y - c[j].y) >= pitch.height - 1,
+                            "\(k) on \(n) tiles: two tiles closer than the pitch")
+                    }
+                }
+            }
+        }
+    }
+
+    // Links.swift
+    func linksCheck() {
+        assert(
+            pageLink("example.com/a?b=c") == URL(string: "https://example.com/a?b=c")
+                && pageLink("http://example.com") == URL(string: "http://example.com")
+                && pageLink("localhost:3000/x") == URL(string: "http://localhost:3000/x"),
+            "an address as Chrome shows it becomes a link")
+        assert(
+            pageLink("") == nil && pageLink(nil) == nil && pageLink("how to fly") == nil && pageLink("weather") == nil
+                && pageLink("about:blank") == nil, "an empty tab and a search are no link")
+    }
+
+    // MiniPlayer.swift
+    func miniCheck() {
+        let b = CGSize(width: 1728, height: 1084)
+        assert(
+            MiniPlayer.size(400, shape: 16 / 9, in: b) == CGSize(width: 400, height: 225)
+                && MiniPlayer.size(10, shape: 16 / 9, in: b).width == 240,
+            "a 16:9 video is as wide as asked, 240 at least")
+        let tall = MiniPlayer.size(400, shape: 9 / 16, in: b)
+        assert(
+            abs(tall.width * tall.height - 90_000) < 600
+                && abs(MiniPlayer.wide(of: tall.width, shape: 9 / 16) - 400) < 2,
+            "a tall one has the same area, and gives the same size back: \(tall)")
+    }
+
+    // Picks.swift
+    func picksCheck() {
+        let b = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let far = CGRect(x: 400, y: 0, width: 100, height: 100)
+        let on = CGRect(x: 50, y: -300, width: 100, height: 1000)
+        assert(clearBy(b, []) == .zero && clearBy(b, [far]) == .zero, "a block with room stays")
+        let d = clearBy(b, [far, on])
+        let r = b.offsetBy(dx: d.x, dy: d.y)
+        assert(
+            d == CGPoint(x: -170, y: 0) && !r.intersects(on) && !r.intersects(far),
+            "a block on another window goes the shortest way past all of them: \(d)")
+    }
+
+    // Quit.swift
+    func quitCheck() {
+        let a = CGRect(x: 0, y: 33, width: 1728, height: 1084)
+        let b = CGRect(x: 1728, y: 0, width: 2560, height: 1440)
+        let f = CGRect(x: 2000, y: 100, width: 900, height: 700)
+        assert(onScreen(f, [a, b]) == f, "a home on your second screen stays there")
+        assert(
+            onScreen(f, [a]) == CGRect(x: 0, y: 33, width: 900, height: 700),
+            "that screen is gone: the first one's corner")
+    }
+
+    // Sizes.swift
+    func sizesCheck() {
+        assert(
+            pictureFits(1640, 2050, (1640, 2050)) && pictureFits(1641, 2049, (1640, 2050))
+                && !pictureFits(3360, 2050, (1640, 2050)) && !pictureFits(1640, 2100, (1640, 2050)),
+            "resize: only a picture of the new stream size is shown, the old size (Desktop's 3360 wide) waits")
+        let s = CGSize(width: 1680, height: 1025)
+        let room = CGSize(width: 1680, height: 1050)
+        for n in 1...6 {
+            guard let r = fillPlan(Array(repeating: s, count: n), in: room, gap: 24, header: 28, big: 0) else {
+                assert(false, "fill: \(n) windows have a plan")
+                continue
+            }
+            for (i, a) in r.enumerated() {
+                assert(
+                    a.minX >= -0.5 && a.maxX <= room.width + 0.5 && a.minY - 28 >= -0.5 && a.maxY <= room.height + 0.5,
+                    "fill: \(n) windows, window \(i) in the room with its strip: \(a)")
+                assert(a.width <= s.width + 0.5 && a.height <= s.height + 0.5, "fill: no window past its real size")
+                for b in r[(i + 1)...] {
+                    assert(
+                        !a.insetBy(dx: 1, dy: 1).intersects(b.insetBy(dx: 0, dy: -28)),
+                        "fill: \(n) windows, two overlap: \(a) \(b)")
+                }
+            }
+        }
+        assert(
+            fillPlan(Array(repeating: s, count: 3), in: room, gap: 24, header: 28)!.reduce(0) {
+                $0 + $1.width * $1.height
+            } > 0.5 * room.width * room.height, "fill: 3 windows cover over half the screen")
+        assert(
+            fillPlan(Array(repeating: s, count: 80), in: room, gap: 24, header: 28) == nil,
+            "fill: 80 windows cannot fill one screen at 20%: nil, Fill Screen then places them without a change of size"
+        )
+    }
+
+    // Stacks.swift
+    func stacksCheck() {
+        assert(
+            joined([[1, 2]], [3], onto: 2) == [[3, 1, 2]] && joined([[1, 2]], [1], onto: 3) == [[1, 3]]
+                && joined([[1, 2]], [1, 2], onto: 3) == [[1, 2, 3]],
+            "a card or a whole pile goes on top of the other pile; the pile it left goes when one card is left")
+        assert(
+            joined([[1, 2]], [1], onto: 1) == [[1, 2]] && onTop([[1, 2, 3], [4, 5]], 3) == [[3, 1, 2], [4, 5]]
+                && without([[1, 2], [3, 4, 5]], [1, 4]) == [[3, 5]],
+            "no card stacks onto itself; a card comes on top; closed windows leave their piles")
+        assert(
+            pileRest(0).offset == .zero && pileRest(0).degrees == 0 && pileRest(1).offset == CGPoint(x: 24, y: -24)
+                && pileRest(2).degrees == 1.5
+                && pileRest(3).degrees == -2.6 && pileRest(7).offset == pileRest(3).offset,
+            "rest: the top card flat at the place, up to 3 below, 24 points right and down each, the rest hidden under the third"
+        )
+        for z in stride(from: CGFloat(0.06), through: 1.0, by: 0.01) {
+            let px = pileOffset(z) * z
+            assert(
+                px >= 11.5 && (z < 0.07 || px <= 24.01) && pileOffset(z) <= 192,
+                "a stack's step is 12 to 24 points on the screen at any zoom (\(z): \(px))")
+        }
+        let desk = CGSize(width: 1680, height: 1050)
+        let lap = CGSize(width: 1280, height: 800)
+        let pad = CGSize(width: 820, height: 1180)
+        let phone = CGSize(width: 390, height: 844)
+        let kinds = [desk, lap, pad, phone]
+        // The open stack, every count from 2 to 40, windows of one size and of all sizes, on a laptop's and
+        // a large screen, at every zoom: in the room, in rows, none over another or its title, the view
+        // moved only when it must.
+        for room in [
+            CGRect(x: 56, y: 70, width: 1616, height: 991), CGRect(x: 56, y: 70, width: 2448, height: 1314),
+            CGRect(x: 56, y: 70, width: 900, height: 620),
+        ] {
+            for n in 2...40 {
+                for sizes in kinds.map({ Array(repeating: $0, count: n) }) + [
+                    (0..<n).map { kinds[$0 % 4] }, (0..<n).map { kinds[3 - $0 % 4] },
+                    (0..<n).map { $0 == 0 ? phone : desk },
+                ] {
+                    guard let p = fanPlan(sizes, in: room) else {
+                        assert(false, "open stack: \(n) cards have a plan in \(room.size)")
+                        continue
+                    }
+                    for (i, r) in p.enumerated() {
+                        assert(
+                            room.insetBy(dx: -1 - CGFloat(n) / 4, dy: -1 - CGFloat(n) / 4).contains(
+                                CGRect(x: r.minX, y: r.minY, width: r.width, height: r.height + 28)),
+                            // n / 4: each width is rounded to a whole point; the room
+                            // has 56 points of air round it
+                            "open stack \(n): card \(i) and its title in the room: \(r)")
+                        assert(
+                            r.width <= sizes[i].width + 1
+                                && abs(r.width / r.height / (sizes[i].width / sizes[i].height) - 1) < 0.1,
+                            "open stack \(n): card \(i) is not past its size, nor stretched: \(r)")
+                        for b in p[(i + 1)...] {
+                            assert(
+                                !CGRect(x: r.minX, y: r.minY, width: r.width, height: r.height + 28).insetBy(
+                                    dx: 1, dy: 1
+                                ).intersects(CGRect(x: b.minX, y: b.minY, width: b.width, height: b.height + 28)),
+                                "open stack \(n): two cards overlap: \(r) \(b)")
+                            assert(
+                                b.minY >= r.maxY || b.maxY <= r.minY
+                                    || (abs(b.minY - r.minY) <= 1 && abs(b.maxY - r.maxY) <= 1),
+                                "open stack \(n): the cards of a row have one top and one bottom: \(r) \(b)")
+                        }
+                    }
+                    for z in [Camera.minScale, 0.12, 0.3, 0.6, 1] {
+                        let h = fanHome(
+                            Camera(scale: z, offset: .zero), p, sizes, view: CGSize(width: 1728, height: 1117))
+                        let k = zip(p, sizes).map { $0.width / $1.width / h.scale }
+                        assert(
+                            k.min()! >= scales.lowerBound * 0.999 || k.max()! > scales.upperBound * 0.999,
+                            "open stack \(n) at \(z): every card has a scale the app can show: \(k)")
+                        assert(k.max()! <= scales.upperBound * 1.001, "open stack \(n) at \(z): no card over 200%")
+                    }
+                }
+            }
+        }
+        // The closed stack: one outline for any sizes, no larger with more cards, and clear of the windows beside it.
+        for top in kinds {
+            for under in kinds {
+                let three = pileReach([top, under, under, under], step: 24)
+                let many = pileReach([top] + Array(repeating: under, count: 30), step: 24)
+                assert(three == many, "a stack of 31 reaches no further than one of 4")
+                for d in 1...3 {
+                    let q = pileCard(d, under, under: top, step: 24)
+                    let w = under.width * q.fit
+                    let h = under.height * q.fit
+                    assert(
+                        w <= top.width + 0.5 && h <= top.height + 0.5
+                            && abs(q.offset.x + w / 2 - top.width / 2 - 24 * CGFloat(d)) < 0.01
+                            && abs(-q.offset.y + h / 2 - top.height / 2 - 24 * CGFloat(d)) < 0.01,
+                        "card \(d): no larger than the top, its corner one step per card past the top's")
+                }
+                let at = CGRect(origin: .zero, size: top)
+                for gap in [CGFloat(60), 90, 160, 400] {
+                    let right = CGRect(x: top.width + gap, y: 0, width: 800, height: 900)
+                    let below = CGRect(x: 0, y: -900 - gap, width: 800, height: 900)
+                    let k = pileSnug(at, reach: three, others: [right, below])
+                    let r = pileReach([top, under, under, under], step: 24, snug: k)
+                    assert(
+                        k >= 0.2 && k <= 1 && (k == 0.2 || r.width <= gap - 23 && r.height <= gap - 23),
+                        "a stack keeps off windows \(gap) points away: \(k), reach \(r)")
+                }
+                assert(
+                    pileSnug(at, reach: three, others: []) == 1
+                        && pileSnug(at, reach: three, others: [at.insetBy(dx: 10, dy: 10)]) == 1,
+                    "alone, or with a window you laid over it: the whole spread")
+            }
+        }
+        for z in [0.06, 0.5, 1, 2, 4] as [CGFloat] {
+            assert(
+                !misplaced(.zero, 1, CGPoint(x: 0.5, y: 0.5), 1, z)
+                    && misplaced(.zero, 1, CGPoint(x: 1 + 1 / z, y: 0), 1, z),
+                "a card on whole points rests, one that is off moves (\(z))")
+        }
+        assert(
+            !misplaced(.zero, 0.1, .zero, 0.05, 1) && misplaced(.zero, 1, .zero, 0.76, 1),
+            "a card at the smallest scale rests; one in its place with another size under it does not")
+        for th in Theme.all {
+            for page in [NSColor.white, .black] {
+                let back = mix(th.shade, over: page, Tokens.shade)
+                let c = contrast(th.ink, Tokens.inks(light: th.light).secondary, on: back)
+                assert(
+                    c >= 4.5,
+                    "\(th.name): the titles on the shade over a \(page == .white ? "white" : "black") page: \(c)")
+            }
+        }
+    }
+
+    // Switcher.swift
+    func switcherCheck() {
+        assert(
+            frontAllowed(own: true, now: 5, then: nil) && frontAllowed(own: false, now: 5, then: 5)
+                && !frontAllowed(own: false, now: 6, then: 5) && !frontAllowed(own: false, now: 5, then: nil),
+            "a late raise takes the front from the app you left, never from one you went to since")
+        assert(
+            Feel.one(nil, .press) == .press && Feel.one(.press, .change) == .change && Feel.one(.land, .press) == .land,
+            "one action, one feel: the heaviest")
+        assert(
+            Feel.snap.plays("Snaps") && Feel.limit.plays("Snaps") && !Feel.press.plays("Snaps")
+                && Feel.press.plays("All") && !Feel.land.plays("Off"), "the setting Haptic feedback")
+        let items: [(text: String, used: Double)] = [("Gmail Work", 5), ("Docs Home", 9), ("GitHub Work", 1)]
+        assert(switcherOrder(items, "") == [1, 0, 2], "empty query: every window, most recent first")
+        assert(
+            switcherOrder(items, "work") == [0, 2] && switcherOrder(items, "WORK") == [0, 2],
+            "the matches keep their order of recent use; case does not count")
+        assert(switcherOrder(items, "gh wk") == [2], "letters in order, not side by side, and spaces do not count")
+        assert(
+            switcherOrder([("Daily old chats", 9), ("Docs Home", 5)], "doc ") == [1, 0],
+            "the name that holds your word comes before scattered letters used later")
+        assert(switcherOrder(items, "xyz").isEmpty && switcherOrder([], "a").isEmpty, "no match: no rows")
+        assert(
+            switcherFirstPick(rows: 3, query: "", topIsFocus: true) == 1
+                && switcherFirstPick(rows: 3, query: "g", topIsFocus: true) == 0
+                && switcherFirstPick(rows: 1, query: "", topIsFocus: true) == 0
+                && switcherFirstPick(rows: 3, query: "", topIsFocus: false) == 0,
+            "empty query: Return goes back to the window before")
+        var h = History()
+        for id in [1, 2, 2, 3] as [CGWindowID] { h.push(id) }
+        assert(h.list == [1, 2, 3], "no duplicates in a row")
+        assert(
+            h.step(-1) { _ in true } == 2 && h.step(-1) { _ in true } == 1 && h.step(-1) { _ in true } == nil
+                && h.at == 0, "back to the start, and no further")
+        assert(h.step(1) { $0 != 2 } == 3, "a closed window is skipped")
+        _ = h.step(-1) { _ in true }
+        h.push(4)
+        assert(
+            h.list == [1, 2, 4] && h.step(1) { _ in true } == nil, "a new window after a step back drops the ones ahead"
+        )
+        for id in 10..<70 as Range<CGWindowID> { h.push(id) }
+        assert(h.list.count == 50 && h.list.last == 69 && h.at == 49, "capped at 50, newest kept")
+    }
+
+    // VideoPart.swift
+    func videoPartCheck() {
+        let w = 840
+        let h = 512
+        let row = w * 4
+        let box = CGRect(x: 100, y: 90, width: 480, height: 270)
+        var px = [UInt8](repeating: 240, count: row * h)
+        var seed: UInt32 = 7
+        var v = VideoPart()
+        var music = VideoPart()
+        func noise() -> UInt8 {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            return UInt8(seed >> 24)
+        }
+        func fill(_ r: CGRect) {
+            for y in Int(r.minY)..<Int(r.maxY) {
+                for x in Int(r.minX)..<Int(r.maxX) { px[y * row + x * 4 + 1] = noise() }
+            }
+        }
+        fill(CGRect(x: 0, y: 0, width: w, height: 60))
+        fill(CGRect(x: 604, y: 90, width: 200, height: 400))
+        fill(CGRect(x: 100, y: 380, width: 480, height: 40))  // the browser's bar, a list at the right, the title below
+        for i in 0..<(2 * VideoPart.round + 1) {
+            fill(CGRect(x: 240, y: 160, width: 200, height: 120))
+            if i == 0 { fill(box) }  // only the middle of the video moves
+            v.look(px, w, h, row)
+        }
+        let r = CGRect(
+            x: v.part.minX * 840, y: v.part.minY * 512, width: v.part.width * 840, height: v.part.height * 512)
+        assert(v.rounds == 2 && near(r, box), "the player is found from the part of it that moves: \(r)")
+        var plain = VideoPart()  // one colour a frame, the edges inside a cell
+        for i in 0..<(2 * VideoPart.round + 1) {
+            for y in 90..<360 { for x in 100..<580 { px[y * row + x * 4 + 1] = UInt8(i % 5 * 40) } }
+            plain.look(px, w, h, row)
+        }
+        assert(
+            near(
+                CGRect(
+                    x: plain.part.minX * 840, y: plain.part.minY * 512, width: plain.part.width * 840,
+                    height: plain.part.height * 512), box),
+            "no strip of the page beside a video of one colour: \(plain.part)")
+        for _ in 0..<(2 * VideoPart.round + 1) {
+            fill(CGRect(x: 110, y: 350, width: 400, height: 6))
+            music.look(px, w, h, row)
+        }
+        assert(music.rounds == 0, "a progress bar is no video")
+        // Protected video (MoveOut.swift)
+        func paint(_ r: CGRect, _ v: UInt8) {
+            for y in Int(r.minY)..<Int(r.maxY) {
+                for x in Int(r.minX)..<Int(r.maxX) { for c in 0..<3 { px[y * row + x * 4 + c] = v } }
+            }
+        }
+        let all = CGRect(x: 0, y: 0, width: w, height: h)
+        paint(all, 240)
+        paint(box, 0)
+        assert(VideoPart.blackBox(px, w, h, row), "a black player on a light page is protected video")
+        paint(box, 1)
+        assert(!VideoPart.blackBox(px, w, h, row), "a dark scene is not")
+        paint(all, 0)
+        for y in stride(from: 0, to: 500, by: 34) { paint(CGRect(x: 200, y: y, width: 400, height: 17), 200) }
+        assert(!VideoPart.blackBox(px, w, h, row), "a black page with text is not")
+        let s = CGRect(x: 0, y: 33, width: 1728, height: 1084)
+        assert(
+            outFrame(home: CGRect(x: 1, y: 33, width: 1704, height: 1018), size: .zero, on: s).minX == 1,
+            "a window goes back to the place it had")
+        assert(
+            s.contains(
+                outFrame(
+                    home: CGRect(x: 4000, y: 0, width: 900, height: 700), size: CGSize(width: 2000, height: 900), on: s)
+            ), "its place was on another screen: the middle of this one, no larger")
+    }
+#endif

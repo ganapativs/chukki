@@ -1,0 +1,775 @@
+// CanvasView: the canvas view itself, its stored state, init and layers.
+import AppKit
+
+final class CanvasView: NSView, NSTextFieldDelegate {
+    /// Every workbench window, in points: the whole screen, less the strip above the tile. The tile you work in
+    /// fills the screen at 100% zoom with sharp text. Read once at launch from the screen the app starts on
+    /// (below its camera notch). Limit: off full screen, or on a screen of another size, a tile is larger than
+    /// the view and text is resampled under 100%. The root fix (size places and staged windows again at rest
+    /// after a resize) is over 40 lines in CanvasView+Stage.swift and is not done, because full screen is the
+    /// default.
+    static let header: CGFloat = 28
+    /// The whole screen, so the tile uses the maximum space: no canvas shows around it and no title above it.
+    /// FocusMode.swift has the ways out.
+    static let tileSize: CGSize = {
+        guard let s = canvasScreen() else { return CGSize(width: 1440, height: 900) }
+        return CGSize(width: s.frame.width, height: s.frame.height - s.safeAreaInsets.top)
+    }()
+    /// The size a window has on the canvas: at 100% with its title above it and `margin` of canvas around, near
+    /// full screen. Focus (FocusMode.swift) gives it the whole of tileSize.
+    static let margin: CGFloat = 12, titleAir: CGFloat = 4
+    static let workSize = CGSize(
+        width: tileSize.width - 2 * margin, height: tileSize.height - header - titleAir - margin)
+    let world = CALayer(), timeClock = Clock()  // Clock.swift
+    var tiles: [CGWindowID: Tile] = [:]
+    var cam = Camera()
+    // the view you went into a window from: all windows goes back to it (glide, allWindows). nil: the view is
+    // no window's now
+    var lookout: Camera?
+    var dragged = false, dragTile: Tile?, downAt = CGPoint.zero, lastDrag = CGPoint.zero, lastPull = CGPoint.zero,
+        onHeader = false
+    var ticks = 0, worstTick = 0.0, worstNow = 0.0, lastTick = 0.0, cursorSeen = Int32(0), cursorLost = false,
+        cursorReading = false
+    // per second: ms from the stage frame (its displayTime) to the screen frame that shows it
+    var lagSum = 0.0, lagN = 0, lagMax = 0.0
+    var fpsBox: NSView?, fpsText: [NSTextField] = [], fpsLows: [Int] = []  // Meter.swift
+    // per second: frames of your screen while the paced tile was at the stage's rate, and those with no new
+    // picture
+    var pacedTicks = 0, pacedRepeats = 0
+    var lastMove = 0.0
+    /// settled: the pass at rest (updateLOD) is done. Each `settled = false` starts the 0.1 s looks that run
+    /// it, and they end with it: 0 wake-ups a second at rest, 10 before.
+    var settled = false { didSet { if !settled { armRest() } } }
+    private var restTimer: Timer?
+    private func armRest() {
+        guard restTimer == nil else { return }
+        restTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] t in
+            self?.updateLOD()
+            if self?.settled != false {
+                t.invalidate()
+                self?.restTimer = nil
+            }
+        }
+        // A timer may fire late, so the system can wake the CPU once for several of them
+        restTimer!.tolerance = 0.02
+    }
+    var denied = false, deniedAt = 0.0, refreshing = false, refreshN = 0, seeded = false, profileNames: [String] = [],
+        // Main: Chrome began to send sound
+        profilesAt = 0.0, sweptAt = -99.0, soundOnAt = -99.0,
+        // MediaQueue's, the same
+        soundFrom: Double? = nil,
+        // Window or app: where its song is
+        songSpots: [String: SongSpot] = [:], mediaAgain = false,
+        mediaBusy = false, mediaKnown = false, mediaAt = 0.0, mediaOn = false, placeWait = Set<CGWindowID>(),
+        wakePending = false,
+        // On-screen windows front to back, from refresh off the main thread.
+        zOrder: [CGWindowID] = []
+    var pendingSpot: CGPoint?, pendingProfile: String?, pendingIncognito = false, pendingProfiles = 0,
+        // the window you just asked for; Chrome's profile count then; the process it must come from
+        pendingPid: pid_t = 0
+    /// Until then the window list is asked every 0.3 s (a window is on its way, or goes). The timer lives only
+    /// that long.
+    var pollFast = 0.0 {
+        didSet {
+            if fastTimer == nil, pollFast > CACurrentMediaTime() {
+                fastTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] t in
+                    if let s = self, CACurrentMediaTime() < s.pollFast {
+                        s.refresh()
+                    } else {
+                        t.invalidate()
+                        self?.fastTimer = nil
+                    }
+                }
+                fastTimer!.tolerance = 0.06
+            }
+        }
+    }
+    private var fastTimer: Timer?
+    /// Something happened that can change the list of windows: an Accessibility notice, an app that came, went
+    /// or came to the front, or another window with the keyboard. The 2 s look asks Chrome about every window
+    /// only then, and every 10 s for what no notice tells (lookWindows). Before, 100 windows meant 100
+    /// questions to Chrome every 2 s, also in the middle of a scroll.
+    var lookDue = true, lookedAt = 0.0
+    func lookWindows() {
+        resumeTile()  // the screenshot case: no app comes to the front when it ends
+        guard
+            window?.occlusionState.contains(.visible) != true
+                || (fly == nil && steering == nil && drag == nil && resizing == nil)
+        else { return }  // the next look, at most 2 s on: the list costs late frames. Out of sight no flight lands
+        // behind a closed lid the hidden display lies elsewhere, so no window is at its place
+        if stageIDs.contains(CGMainDisplayID()) { return }
+        // another app is active on the stage: it can open a window there with no notice
+        let stranger = !NSApp.isActive && !familyFront && barOn(stageIDs) == "stage"
+        if lookDue || stranger || !seeded || !watchMissed.isEmpty || CACurrentMediaTime() - lookedAt > 9.5
+            || tiles.values.contains(where: { !$0.staged })
+        {
+            refresh()
+        }
+    }
+    // pendingTaken: the one window this ask moved (chromeMadeWindow)
+    var menuSpot = CGPoint.zero, lastMaxID = CGWindowID(0), pendingAfter = CGWindowID(0), pendingTaken: CGWindowID?
+    // windows of the last run that may still come back (showSaved): alive for places, names, colours and piles
+    // until seen, or 60 s
+    var launchIDs: Set<String> = []
+    var graveyard: [(title: String, centre: CGPoint)] = []  // closed windows: a reopened one returns to its spot
+    // The stage: a display you cannot see. The real Chrome windows live there, each at its own place, never
+    // covered, so they keep painting.
+    var windClock: Timer?  // the hidden displays end behind a quit (Quit.swift)
+    var growing = false  // setLive waits to make one more hidden display
+    var dying: [CGVirtualDisplay] = []  // hidden displays on their way out (dropStage)
+    // one of each per live window, in the same order. floors: each covers its display's desktop (layoutStage)
+    var stages: [CGVirtualDisplay] = [], stageBounds = Area(), places: [CGRect] = [], floors: [NSWindow] = []
+    var stageIDs: [CGDirectDisplayID] { stages.map(\.displayID) }
+    var lids: [CGWindowID: NSWindow] = [:], lidPool: [NSWindow] = [], lidTrim = false,
+        // CanvasView+LOD.swift, lid: this app's covers over Chrome windows nobody sees
+        pressure: DispatchSourceMemoryPressure?
+    // a picture grown past its window to show Chrome's menus (show, CanvasView+Tiles.swift); over every tile
+    let spill = CALayer()
+    var spillOf: Tile?
+    // the look for Chrome's menus (lookMenus): one at a time, its timer only while the pointer is in a tile;
+    // lookSoon: fast until then; lookAgain: a look was asked during one
+    var reachAt = 0.0, wideTill = 0.0, looking = false, lookAgain = false, lookSoon = 0.0, lookTimer: Timer?
+    // apply(): the zoom the strips were last laid out at, and whether a label still waits for its redraw
+    var stripScale: CGFloat = 0
+    var exiting = false  // endInside is clearing inside (its row is written)
+    // The window that is still yours while the pointer is on the canvas (hold.away): set by every way out you
+    // did not ask for (goOut, another app), cleared by a click outside it, the overview or a jump. A move or a
+    // scroll over it goes back in (backIn). hold.spot: a moment out you did not ask for (leaveForAWhile).
+    var away: Tile? { hold.away }
+    var hookAfter = CGWindowID.max  // tests: window numbers above this were made by do=open (CanvasView+Camera.swift)
+    // when you were taken out of a window with your button down: another app came to the front, or the Space
+    // changed, either can be first (dropped)
+    var dragLeft = 0.0
+    func noteDrag() { if NSEvent.pressedMouseButtons & 1 == 1 { dragLeft = CACurrentMediaTime() } }
+    // the window that just opened and got the keyboard: a Space change in the 3 s after it brings the canvas
+    // back at once
+    var freshAt: (id: CGWindowID, at: Double)?
+    var focus: Tile? {
+        didSet {
+            if oldValue !== focus {
+                if let f = focus, lids[f.id] != nil { lid(Set(lids.keys).subtracting([f.id])) }
+                focusChanged(oldValue)
+                quitHeld()
+                lookDue = true
+            }
+        }
+    }  // has the keyboard. Its picture is the part of the stage under its window. The ring follows (TileChrome.swift).
+    /// Whose the pointer is (Hold, Geometry.swift). Written only as `hold = holdStep(hold, event)`: goIn,
+    /// endInside, leaveTile, leaveForAWhile, resumeTile, pointer, overview, refresh.
+    var hold = Hold<Tile>.free {
+        // the pointer is in a tile: the coach line goes, and the toolbar and map where the tile covers them
+        // (fadeBars): fade only
+        didSet {
+            let old = oldValue.inside
+            if inside == nil { dropping = false }
+            // every way out goes through endInside
+            if inside == nil, let o = old, !exiting { log("out: window \(o.id) why=unknown") }
+            if (inside == nil) != (old == nil) {
+                NSAnimationContext.runAnimationGroup {
+                    $0.duration = Tokens.hoverOut
+                    $0.timingFunction = easeOut
+                    coach?.animator().alphaValue = inside == nil ? 1 : 0
+                }
+                lookTimer?.invalidate()
+                lookTimer = startLooks()
+                quitHeld()
+            }
+            // The tile with the keyboard captures every picture only while the pointer is in it
+            // (updateLOD): a pass at rest. `wake`: only tick hides the drawn pointer, and a sleeping
+            // link left a frozen arrow on the tile after a 3-finger swipe, a launcher key or a
+            // screenshot.
+            if old !== inside {
+                barsNear = inside != nil && (old == nil || barsNear) && nearBars(viewPoint(seenAt))
+                settled = false
+                wake()
+                fadeBars()
+                if inside != nil, barsUp || headUp { linger() }
+            }  // on a change only: each move on the canvas sets nil again
+            if inside != nil { canvasScroll = false }  // a scroll from here on began in the tile (scrollWheel)
+            if let o = old, o !== inside, o.reach != nil { setReach(o, nil) }
+            if let o = old, o !== inside {
+                setWide(o, false)
+                wideTill = 0
+            }
+            if old !== inside { popups = [] }  // the 0.2 s look's list is of the tile you were in
+        }
+    }
+    var inside: Tile? { hold.inside }
+    var frameDue = false  // a frame waits for its 4 ms (tick)
+    weak var bare: Tile?  // the window the view is in at about 100%: no ring and no edge (layoutRing)
+    lazy var frameTimer: DispatchSourceTimer = {  // each frame's work, 4 ms after the display link (tick)
+        let t = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
+        t.setEventHandler { [weak self] in
+            guard let s = self, s.frameDue, let l = s.link else { return }
+            s.frameDue = false
+            s.frame(l)
+        }
+        t.activate()
+        return t
+    }()
+    // the pointer in a window: frames it stood still, when it went in, where it was drawn; where followHand
+    // last saw it
+    var handStill = 0, inAt = 0.0, handAt = CGPoint.zero, handWas = CGPoint.zero
+    // The map: every window as a small block, and a ring for what your screen shows. Click a block: the view
+    // flies to that window. Click or drag elsewhere: the view goes there.
+    var soundWatch: SoundWatch?  // Song.swift
+    var keyClock: Timer?  // lookKeys, while the playing bar is there
+    var toolbar: NSView?, playBar: PlayBar?, appTracks: [String: Track] = [:],
+        playAsk: [CGWindowID: (on: Bool, at: Double, key: Bool)] = [:], playHeld = Set<CGWindowID>(),
+        // PlayBar.swift. playAsk: what you asked of a page; key: with the Mac's media key. playHeld: pages
+        // you paused. sought: when you moved its song, and an answer read before that is old
+        playPicked: String?, sought: [CGWindowID: Double] = [:]
+    // the window whose video you saw last, when its sound ended: Play or Pause Video plays it again
+    // (MiniPlayer.swift)
+    var videoHeld: CGWindowID?
+    var map: NSView?, mapBox = NSView(), mapFit: Press!, mapBlocks: [CGWindowID: CALayer] = [:]
+    let mapRing = CALayer(), mapTitle = CATextLayer(), mapZoom = CATextLayer()
+    // how far the map is open (0 the pill, 1 all of it), its speed, where it goes; mapDue: what the pointer
+    // asked for last. mapOff: tests only, the most a part was behind the glass
+    var mapPart: CGFloat = 0, mapSpeed: CGFloat = 0, mapWant: CGFloat = 0, mapDue = false, mapOff: CGFloat = 0
+    weak var mapTile: Tile?  // the window whose block the pointer is on
+    // onBar: the press began on the toolbar, toast or coach line (no map steer)
+    var mapK: CGFloat = 1, mapO = CGPoint.zero, onMap = false, pressOver = false, onBar = false
+    var realClicks = 0
+    var barsNear = false, barsUp = false, headUp = false, barsAt = 0.0, dwellAt = 0.0, pageDown: CGPoint?,
+        // FocusMode.swift. focusBar: also while it goes back into the edge
+        edgePast: CGFloat = 0, edgeWaits = false, focusBar: NSView?
+    // CanvasView+Input.swift: where another app's drag rests; it is in a window
+    var dropAt: (p: CGPoint, since: Double)?, dropping = false
+    // CanvasView+Pointer.swift: other apps' panels over the canvas, and those on the hidden display last moved
+    var panels: [CGRect] = [], strayAt: [CGWindowID: Double] = [:]
+    // the window that fills the screen and the size it had; the one that did when you went to the overview
+    var full: (id: CGWindowID, was: CGSize)?, fullBefore: CGWindowID?
+    /// What moves the view: nothing, your hand, or a flight. One value, so a flight and a hand cannot both move it.
+    // afterFlight: focusOn's raise and activation of the window's app, sent when the flight lands or a hand
+    // takes the view over (tick)
+    var motion = Motion.rest, afterFlight: (() -> Void)?
+    var fly: Fly? {
+        get {
+            if case .flying(let f) = motion { return f }
+            return nil
+        }
+        set { if let f = newValue { motion = .flying(f) } else if case .flying = motion { motion = .rest } }
+    }
+    // Scroll, pinch and drag only set where the view must go; tick() takes it there in equal steps per frame
+    // over the time between events (the trackpad sends ~60 a second, the screen shows 120; moved per event,
+    // every second frame stood still).
+    var steering: Steering? {
+        get {
+            if case .steered(let s) = motion { return s }
+            return nil
+        }
+        set { if let s = newValue { motion = .steered(s) } else if case .steered = motion { motion = .rest } }
+    }
+    // the flight into window id: its start and its late frames, for the "flight:" row at the landing (tick)
+    var flightThere = 0.0, flightLog: (id: CGWindowID, at: Double, slow: Int, late: String)?
+    var steerStamp = 0.0, shownAt = 0.0, frameDur = 1.0 / 120
+    // for the log: frames of a move that had no new event
+    var panEvents = 0, panFrames = 0, panStarved = 0, panFresh = false
+    let awake = CALayer()  // stir()
+    // restAt: when the view came to rest (tick's hold)
+    var link: CADisplayLink?, idle = 0, restAt = 0.0, lastCPU = clock()
+    // RawL = the raw ln zoom your hand asked for in this pinch or Command-scroll (the rubber band
+    // shows band(rawL)); held = fingers on the trackpad; bandAt = where the zoom was pinched, for its spring
+    // back. filming: film.request.
+    // followFrame's next move back; a screenshot tool's window, and Command-Shift-3/4/5 down, at the last look
+    // (lookMenus)
+    var homeAt = 0.0, capWas = false, keysWas = false
+    var rawL: CGFloat?, held = false, bandAt = CGPoint.zero, filming = false, canvasScroll = false,
+        // canvasScroll: the scroll gesture now going began on the canvas. scrollWaits: it began while the
+        // view flew to your window
+        scrollWaits = false
+    // your pointer while it is in a tile: shown and hidden here, its picture (arrow) moved by Hand.swift
+    let cursor = CALayer()
+    var arrow: CALayer { hand?.layer ?? cursor }
+    // keysSent: tick acted on this press of the system keys. watchMissed: processes whose observer failed,
+    // logged once each
+    var keysSent = false, watchMissed: Set<pid_t> = []
+    // one observer per Chromium-family process; closeWatched: tiles whose window tells us when it goes
+    var watchers: [pid_t: AXObserver] = [:], closeWatched: Set<CGWindowID> = []
+    // Chrome's windows that are not tiles, from the 0.2 s look while the pointer is in a tile
+    var popups: [(frame: CGRect, layer: Int)] = []
+    var stageShapeSeen: [CGRect] = []  // each hidden display's bounds and pixel size at the last restreamStage
+    // PageFull.swift: the window whose page is in full screen on the hidden display
+    var page: (id: CGWindowID, was: CGSize, mine: Bool)?
+    // changedAt: the last display change (screenChanged), for the quiet time before a hidden display ends or is
+    // made. outs, outAt: who waits for every page to be out of full screen (pagesOut), and when the last wait
+    // ended well
+    var outs: [(quick: Bool, done: (Bool) -> Void)] = [], outAt = 0.0, changedAt = 0.0
+    // one more at each new stage and display change (restreamStage), so an older SCDisplay is never put back
+    var stageGen = 0
+    var movedOut: [CGWindowID: AXUIElement] = [:], comingBack: [CGWindowID: AXUIElement] = [:], outHover: Tile?,
+        markDown: Tile?  // MoveOut.swift: windows that are yours on the desktop, never tiles; those on their way back
+    var peeking: CGWindowID?  // Saver.swift: this window stands out of its place for a picture
+    // Pip.swift: the small window drawn on the canvas (not in tiles), where it waits, a click is on its way
+    // into it
+    var pip: Tile?, pipAt: CGPoint?, pipBusy = false
+    // floating windows moved to your screen, and where they were on the stage (pipsHome)
+    var pipsOut: [CGWindowID: (e: AXUIElement, home: CGPoint)] = [:]
+    var stageMoves = 0  // Moves of the stage to the corner since it was last there; macOS may refuse it
+    // read up to 30 times a second: the list of running apps is asked only when Chrome was not running or quit
+    private var chromeApp: NSRunningApplication?
+    var chrome: NSRunningApplication? {
+        if let c = chromeApp, !c.isTerminated { return c }
+        chromeApp = NSRunningApplication.runningApplications(withBundleIdentifier: chromeID).first
+        return chromeApp
+    }
+    /// The app in front has a tile here: Chrome, or a web app (X). Any Chromium browser counted before, so
+    /// Command-Q in Edge with no tile was held (BREAK-IT 2).
+    var familyFront: Bool { ownsTile(NSWorkspace.shared.frontmostApplication) }
+    /// What you do now is meant for the canvas: it or a window's app has the front, or the canvas is what lies
+    /// under your pointer. A music app with no tile took the front when its song was played from the bar, and
+    /// the next four-finger tap did nothing.
+    var yours: Bool {
+        NSApp.isActive || familyFront
+            || window.map {
+                $0.isOnActiveSpace
+                    && NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0)
+                        == $0.windowNumber
+            } == true
+    }
+    var frontThen: pid_t?, frontAt = 0.0  // the app in front when focusOn was asked, and when that was (mayFront)
+    // Raises on their way to Chrome: one that came in the middle of a click lost the click, so a click waits
+    // for them (whenFocused).
+    var raising = 0
+    // a click in a window while the view still flew: sent at the landing (goIn)
+    var flightClick: (t: Tile, u: CGFloat, v: CGFloat, at: Double)?
+    func ownsTile(_ a: NSRunningApplication?) -> Bool {
+        a.map { a in tiles.values.contains { $0.pid == a.processIdentifier } } ?? false
+    }
+    /// Command-Q is held (SystemHooks.swift holdQuitKey) while it would quit a tile's app (the pointer in a
+    /// tile, or the keys in one with the pointer parked on the canvas) or, mid-flight, this app. Only with the
+    /// canvas on screen. Asked again on a change of inside, focus, the front app (AppDelegate) and the Space.
+    func quitHeld() {
+        let shown = window?.isVisible == true && window?.isOnActiveSpace == true
+        holdQuitKey(shown && (inside != nil ? NSApp.isActive || familyFront : focus != nil && familyFront))
+    }
+
+    // after a refused ask: try again on a click or when the app comes back to front, at most every 3 s
+    func retryAccess() {
+        guard denied, CACurrentMediaTime() - deniedAt > 3 else { return }
+        denied = false
+        refresh()
+    }
+
+    var mini: MiniPlayer?, miniNow: CGFloat = 0, miniClosed = Set<CGWindowID>()  // MiniPlayer.swift
+    var presenter: Presenter?, directTile: Tile?, directLast: (IOSurface, CGRect)?, directAt = 0.0, directN = 0,
+        directStill = 0  // Presenter.swift
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        for l in [gridRows, gridRow, gridCell] {
+            l.anchorPoint = .zero
+            l.actions = [
+                "position": NSNull(), "bounds": NSNull(), "contents": NSNull(), "instanceTransform": NSNull(),
+                "instanceCount": NSNull(), "hidden": NSNull(),
+            ]
+        }
+        gridRows.addSublayer(gridRow)
+        gridRow.addSublayer(gridCell)
+        makeBackground()  // Backgrounds.swift: the theme's background and grid, under the world
+        world.anchorPoint = .zero
+        // raise() adds a tile's layers again; otherwise each raise is a 0.25 s crossfade of the whole
+        // world, with two copies in a flight.
+        world.actions = ["sublayers": NSNull()]
+        // its transform keeps the implicit animation: the backdrop's timing
+        lens.actions = ["position": NSNull(), "bounds": NSNull()]
+        lens.bounds = bounds
+        lens.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        layer!.addSublayer(lens)
+        lens.addSublayer(world)
+        // a busy Chrome must not stall this app: the default wait is 6 s per question
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1)
+        link = displayLink(target: self, selector: #selector(tick(_:)))
+        // A ProMotion screen drops to 48 per second when it thinks little moves (measured: 21.3 ms between
+        // ticks); a moving canvas wants the full rate. The minimum is 120, not 80: with 80 a tour had 4 to
+        // 9 ticks 13 or 21 ms apart once the tiles stopped redrawing 100 times a second. The link runs only
+        // while something moves, so this costs nothing at rest.
+        link!.preferredFrameRateRange = CAFrameRateRange(minimum: 120, maximum: 120, preferred: 120)
+        link!.add(to: .main, forMode: .common)
+        Tile.show = { [weak self] in self?.showPictures() }
+        cursor.isHidden = true
+        cursor.zPosition = 10
+        cursor.contentsScale = 2
+        spill.isHidden = true
+        spill.zPosition = 100
+        spill.actions = Chrome.still("contents", "hidden", "position", "bounds")
+        world.addSublayer(spill)
+        // it follows your hand, it never eases
+        cursor.actions = Chrome.still("position", "contents", "bounds", "hidden", "anchorPoint")
+        layer!.addSublayer(cursor)
+        hand = Hand(self) { [weak self] in self?.wake() }
+        if let h = hand {
+            h.layer.contentsScale = 2
+            h.layer.actions = cursor.actions
+            cursor.addSublayer(h.host)
+        } else {
+            log("pointer: no layer context of its own, the main thread draws it")
+        }
+        armRest()
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.report() }.tolerance = 0.2
+        pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        pressure?.setEventHandler { [weak self] in self?.relieve() }
+        pressure?.resume()  // macOS asks every app for memory: relieve
+        #if HOOKS
+            if hooks {
+                hookMenus()
+                RunLoop.main.add(
+                    Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.readRequests() }, forMode: .common
+                )
+            }  // tests only (readRequests, WebTest.swift)
+        #endif
+        // between them lookKeys, while the bar is there
+        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.lookMedia() }.tolerance = 0.4
+        soundWatch = SoundWatch { [weak self] in
+            self?.lookMedia()
+            for s in [0.4, 1] { DispatchQueue.main.asyncAfter(deadline: .now() + s) { self?.lookMedia() } }
+        }  // again: Chrome marks the page a moment after its sound begins
+        // The stage's rate is fixed for the run (HiddenDisplay.swift:12). If a 120 Hz screen comes later (a
+        // lid opened after a 60 Hz launch), offer a restart once, and only where it can be seen (an undock
+        // wakes to the lock screen). Asked at launch, on a screen change and when the canvas comes into
+        // sight.
+        var rateTold = false
+        let offerRate = { [weak self] in
+            guard let s = self, stageHz == 60, !rateTold, s.window?.occlusionState.contains(.visible) == true,
+                let hz = canvasScreen()?.maximumFramesPerSecond, hz >= 100
+            else { return }
+            rateTold = true
+            log("stage: the canvas screen does \(hz) Hz, the stage stays at 60 until a restart")
+            s.showToast(Copy.Toast.stage60, action: Copy.Toast.restart) { [weak s] in s?.reopenApp() }
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main
+        ) { [weak self] n in
+            // not the lids or the stage's floor
+            guard let s = self, (n.object as? NSWindow) === s.window else { return }
+            log(
+                "canvas: \(s.window?.occlusionState.contains(.visible) == false ? "out of sight, tiles at 1 picture a second" : "in sight")"
+            )
+            s.pipsHome()
+            s.updateLOD(force: true)
+            offerRate()
+            s.playBar?.hear()
+        }
+        NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] n in
+            self?.settingChanged(n.userInfo?["key"] as? String ?? "")
+        }
+        // Reduce Motion, Increase Contrast, Reduce Transparency: the vignette, the solid materials and
+        // Glass's fallback follow at once.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.applyTheme()
+            self?.playBar?.hear()
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSColor.systemColorsDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.paintInk(Settings.shared.theme) }  // another accent colour: the lock, the key cap
+        applyTheme(animated: false)
+        makeMap()
+        paintInk(Settings.shared.theme)  // the map and the toolbar exist now
+        startCoach()  // Toast.swift
+        Tile.stopped = { [weak self] t in self?.watchStale(t) }
+        Tile.hold = { [weak self] in self?.showToast(Copy.Toast.held) }
+        // macOS's capture service (replayd) can take streams and send no app a picture until it is
+        // restarted, and every tile then went Stale with no word why. After 3 silent streams in 20 s, say
+        // so once, with what helps. A wake starts the count again.
+        var silentAt: [Double] = []
+        var told = false
+        // No observer of wake or unlock existed, so Stale tiles waited for a click. 1 s after either, each
+        // gets a new stream, and again at 4 s: after a sleep a tile is Stale only 3 s after its stream
+        // stopped, so the 1 s pass found none.
+        let wakeUp: (Notification) -> Void = { [weak self] n in
+            guard let self, !self.wakePending else { return }  // an unlock sends up to 4 of these: one pass (review)
+            self.wakePending = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                self.wakePending = false
+                told = false
+                silentAt = []
+                for d in [0.0, 3.0] {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + d) {
+                        let stale = self.tiles.values.filter { $0.paused == .stale }
+                        log("wake: \(n.name.rawValue), new streams for \(stale.count) stale windows")
+                        stale.forEach {
+                            $0.restreams = 0
+                            $0.setLOD($0.lod, fresh: true)
+                        }
+                    }
+                }
+            }
+        }
+        for name in [
+            NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.sessionDidBecomeActiveNotification,
+        ] { NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main, using: wakeUp) }
+        DistributedNotificationCenter.default().addObserver(
+            forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main, using: wakeUp)
+        Tile.silent = { [weak self] in
+            // Out of sight (a lock, another app) the lids stop Chrome's paint; a toast nobody sees
+            // would spend `told` for the run.
+            guard self?.window?.occlusionState.contains(.visible) == true else { return }
+            let now = CACurrentMediaTime()
+            silentAt = silentAt.filter { now - $0 < 20 } + [now]
+            guard silentAt.count >= 3, !told else { return }
+            told = true
+            log("capture: 3 new streams sent no picture in 20 s, macOS screen capture may be down")
+            self?.showToast(Copy.Toast.captureDown, action: Copy.State.openPrivacy) {
+                openPrivacy("Privacy_ScreenCapture")
+            }
+        }
+        Tile.poked = { [weak self] t in
+            guard let s = self, s.inside === t else { return }
+            s.lookSoon = CACurrentMediaTime() + 0.5
+            s.lookMenus()
+        }
+        Tile.others = { [weak self] t in
+            (self?.tiles.values.compactMap { $0 === t ? nil : $0.window } ?? []) + [self?.pip?.window].compactMap { $0 }
+        }
+        // Loader.swift: the saved tiles as placeholders at once, filled in as the windows are found
+        if granted { showSaved() }
+        makeStage()
+        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            if !Tile.quitting {
+                self?.lookWindows()
+                self?.peekSaver()
+            }
+        }.tolerance = 0.4
+        for name in [
+            NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification,
+            NSWorkspace.didActivateApplicationNotification, NSWorkspace.didHideApplicationNotification,
+            NSWorkspace.activeSpaceDidChangeNotification,
+        ] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) {
+                [weak self] _ in self?.lookDue = true
+            }
+        }
+        // The pointer is watched everywhere: inside a tile it is on the hidden display, where this app has
+        // no window. Also drags and modifier changes, so the display link may sleep while the pointer rests
+        // in a tile (each wakes it; Command or Control held keeps it awake for the system-key poll in
+        // tick). Presses too, because Chrome's menus open on the press. No moves here: each one is a
+        // question to the window server on the main thread, 0.7 ms and more while it draws. With a moving
+        // hand every zoom had late frames (127 to 161 in 24 zooms; 6 without). followHand reads where the
+        // pointer is (0.01 ms).
+        lookTimer = startLooks()
+        NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .leftMouseUp, .flagsChanged]) {
+            [weak self] e in self?.pointer(e)
+        }
+        // The same events while this app is the active one: a global monitor never gets them then (row 18
+        // of review code-3: a failed focus left Command unseen).
+        NSEvent.addLocalMonitorForEvents(matching: [
+            .mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseUp, .leftMouseDragged, .flagsChanged,
+        ]) { [weak self] e in
+            if hooks, e.type == .leftMouseDown {
+                log(
+                    "press: to \(e.window.map { "\(type(of: $0))" } ?? "no window") view \(e.window?.contentView?.superview?.hitTest(e.locationInWindow).map { "\(type(of: $0))" } ?? "none") at y \(Int(e.locationInWindow.y))"
+                )
+            }  // tests only: a press that never reached the canvas
+            self?.pointer(e, mine: true)
+            if e.type == .leftMouseUp { DispatchQueue.main.async { self?.endPress() } }
+            return e
+        }
+        NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil) {
+            [weak self] _ in DispatchQueue.main.async { self?.endPress() }
+        }  // after its command ran
+        // A finger gesture ends the window as yours, also when the pointer is already past its edge or out
+        // for a moment (away, resume): no hover goes back in. Touches of 3 or 4 fingers that were no tap
+        // took the pointer out and ended the window's hold (away), so the next scroll moved the canvas. The
+        // pointer still comes out (a swipe between desktops must act on your screen), but the window stays
+        // yours: goOut keeps it, and the next move or scroll over it goes back in.
+        onFingers = { [weak self] n in
+            fingersAt = CACurrentMediaTime()
+            guard let s = self, let t = s.inside, let p = CGEvent(source: nil)?.location else { return }
+            // A card held with one finger while two scroll the board counts as 3 moving fingers: the
+            // pointer went out mid-drag and was jumped back 7 times. With a button down it is a drag,
+            // not a swipe between desktops.
+            if NSEvent.pressedMouseButtons != 0 {
+                return log("touch: \(n) fingers in window \(t.id) with a button down: a drag, the pointer stays in")
+            }
+            log("touch: \(n) fingers in window \(t.id), menu bar on \(barOn(s.stageIDs))")
+            s.goOut(t, p, why: "fingers")
+        }
+        onTap4 = { [weak self] in
+            if Tile.quitting { return }
+            if let s = self, !NSWorkspace.shared.isVoiceOverEnabled {
+                guard s.yours else {
+                    return log(
+                        "tap: not for the canvas, front app \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none")"
+                    )
+                }
+                s.goPointed()
+            }
+            // as Option-Tab. In another app the tap is that app's, and under VoiceOver it is
+            // VoiceOver's (Option-Tab does the same)
+        }
+        watchFingers()
+        // A Space change by a key that systemKeysDown does not poll (Control-1 to 9, Mission Control, a
+        // Dock click): the pointer leaves the tile, only when the canvas left the screen. A video's own
+        // full screen made a Space on the hidden display; the canvas stayed, yet the pointer came out and
+        // the next scroll moved the whole canvas.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            log(
+                "space: changed, canvas \(self?.window?.isOnActiveSpace == true ? "shown" : "away"), menu bar on \(barOn(self?.stageIDs ?? [])), front app \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none")"
+            )
+            if let s = self, s.window?.isOnActiveSpace == false, let t = s.inside,
+                let p = CGEvent(source: nil)?.location
+            {
+                s.noteDrag()
+                s.goOut(t, p, why: "space")
+            }
+            if self?.window?.isOnActiveSpace == false {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self?.handOver() }
+            }
+            self?.resumeTile()  // back on the canvas's Space: the window you were taken out of
+            self?.quitHeld()
+            // A new window born beside one of your own on the desktop takes the screen there. This is
+            // the only path back after a new window's Space change: it comes back on the change itself.
+            if let s = self, let f = s.freshAt, let t = s.tiles[f.id], CACurrentMediaTime() - f.at < 3,
+                s.window?.isOnActiveSpace == false
+            {
+                log(
+                    "stage: the canvas left the screen \(Int((CACurrentMediaTime() - f.at) * 1000)) ms after window \(t.id) opened, coming back at once"
+                )
+                s.freshAt = nil  // once per window: a Space change you make yourself in those 3 s is yours
+                (NSApp.delegate as? AppDelegate)?.back()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { if s.tiles[t.id] === t { s.focusOn(t) } }
+            }
+            self?.glassAgain()  // Glass: that Space's wallpaper (Backgrounds.swift)
+        }
+        // Tests only: which app came to the front, in order.
+        if hooks {
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+            ) { [weak self] n in
+                let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                log(
+                    "front: \(app?.localizedName ?? "?"), canvas on this Space \(self?.window?.isOnActiveSpace == true)"
+                )
+            }
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let s = self else { return }
+            // This comes for many changes that leave the stage as it was (25 in one group); new streams
+            // only when the stage itself changed.
+            s.screenChanged()
+            if !s.stages.isEmpty, s.stageIDs.map(stageShape) != s.stageShapeSeen { s.restreamStage() }
+            offerRate()
+        }
+        // a drop from another app onto a tile (draggingEntered)
+        registerForDraggedTypes([.fileURL, .URL, .string, .png, .tiff])
+        refresh()
+        offerRate()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var acceptsFirstResponder: Bool { true }
+    // Chrome is often the active app: a click on the canvas must still count. macOS brings this app to the
+    // front about 38 ms after the press (26 ms of main thread); shouldDelayWindowOrdering with
+    // preventWindowOrdering did not stop it (27 of 27 presses).
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    // MARK: stored state that the extensions use (grid, tile names, places)
+    let texHost = CALayer()  // a texture theme's tiles (Backgrounds.putTexture)
+    let glow = CAGradientLayer(), wideGlow = CAGradientLayer(), gridHost = CALayer(), gridRows = CAReplicatorLayer(),
+        gridRow = CAReplicatorLayer(), gridCell = CALayer()
+    var rippleHost: CALayer?, rippleCam = Camera()  // the ripple that runs, the view it started in
+    var gridP: CGFloat = -1, gridStep = -1, gridPictures: [Int: CGImage] = [:]
+    // The theme (Backgrounds.swift): the background group, a bitmap theme's picture and its size key, Glass's
+    // dim, the depth vignette, the ink of the app's text.
+    let bg = CALayer(), backdrop = CALayer(), dim = CALayer(), vignette = CAGradientLayer()
+    var picture: CGImage?, picKey: String?, picWanted: String?, wallStale = true, shownLook: String?,
+        ink = NSColor.white, dipped = false, pourAt: CGPoint?, tileEdge: CGFloat = 0
+    // P4 (Guides, Layouts, TileChrome): the drag going on, the strip under the pointer, the focus ring, the
+    // guide overlay and its pool, tile colours, the shadow's strength.
+    var savedAt = started  // showSaved ran: at launch, or when the permissions came
+    var hotNow = false  // a hot key is being answered (aimed)
+    var drag: Drag?, hovered: Tile?, demo = false, closeMark: Any?, headMarks: [String: Any] = [:],
+        ringWidth: CGFloat = 1.5  // demo: do=menu shows its menu and takes shot.request itself (WebTest.swift)
+    let ring = CALayer(), guideLayer = CALayer()
+    var guideLines: [CALayer] = [], guideLabels: [CATextLayer] = []
+    var tileColours: [String: String] = UserDefaults.standard.dictionary(forKey: "colours") as? [String: String] ?? [:]
+    var shadowRest: Float = 0.6, shadowLift: Float = 1  // 0.45 and 0.75 of the bitmap's 0.75; Paper 0.24 and 0.30
+    var gridLook: (style: GridStyle, color: NSColor, minor: CGFloat, major: CGFloat) = (.dots, .white, 0.16, 0.24)
+    // Your own name for a tile: double-click its name strip, type, press Return (Escape keeps the old name;
+    // empty gives the page's title back). A name equal to the page's title is no name, so it is dropped as
+    // read. ponytail: names are kept by window number, which restarts with the Mac; names of gone windows drop
+    // at each save.
+    var tileNames: [String: String] = {
+        let n = UserDefaults.standard.dictionary(forKey: "names") as? [String: String] ?? [:]
+        let t = UserDefaults.standard.dictionary(forKey: "titles") as? [String: String] ?? [:]
+        return n.filter { k, v in t[k].map { !$0.hasPrefix(v) } ?? true }
+    }()
+    var trail: [(t: Double, cam: Camera)] = [], thrown: (from: Camera, to: Camera, dt: Double)?  // flung, glide
+    var stageAlone = false  // the stage is the main display (lid closed): a look in 3 s is on its way (layoutStage)
+    var renaming: NSTextField?, namingSoon = false, headerClicked: Tile?
+    var
+        resizing:
+            (
+                tile: Tile, anchor: CGPoint, dx: CGFloat, dy: CGFloat, before: [CGWindowID: CGPoint],
+                zooms: [CGWindowID: CGFloat], grab: CGPoint
+            )?,
+        // Sizes.swift; resizeEdge: the edge the resize last snapped to (its tick)
+        resizeEdge: CGPoint?, shrunk: CGSize?, cornerShown = false
+    /// Where each window is on the canvas, and the view, kept for the next start of this app. ponytail: kept by
+    /// window number. Numbers start again when the Mac restarts; a stale entry then puts one new tile at an old
+    /// spot.
+    var savedPlaces: [String: [Double]] =
+        UserDefaults.standard.dictionary(forKey: "places") as? [String: [Double]] ?? [:]
+    // State for stacks (Stacks.swift, Loader.swift). piles: window numbers, top card first, kept in "stacks" at
+    // each change. fan: the pile laid out side by side. target: the tile a drag would stack onto. picked: the
+    // tile pickRing marks (that target, or the fan's pick). loaders: placeholders. asking: the one for the new
+    // window you asked for.
+    var piles: [[CGWindowID]] = ((UserDefaults.standard.array(forKey: "stacks") as? [[Int]]) ?? []).map {
+        $0.compactMap { CGWindowID(exactly: $0) }
+    }.filter { $0.count > 1 }
+        // A bad "stacks" value (negative, too big, a pile under 2 cards) is dropped, so it is not a crash at every
+        // launch.
+    {
+        didSet {
+            if piles != oldValue { UserDefaults.standard.set(piles.map { $0.map { Int($0) } }, forKey: "stacks") }
+        }
+    }
+    // An open fan owns the stage (Stacks.swift)
+    var fan: Fan? { didSet { if (fan == nil) != (oldValue == nil) { dimOthers(fan) } } }
+    // the peek of a stack (Stacks.swift)
+    var target: Tile?, picked: Tile?, stackMark: Any?, peekFor: Tile?, peeked: Tile?
+    // a window a stack shows at another scale than its own: your scale, and the one it was shown at (ownZoom)
+    var fitted: [CGWindowID: (own: CGFloat, fit: CGFloat)] = [:]
+    let shade = CALayer(), haze = CALayer(), tint = CALayer()  // behind an open stack (Stacks.swift, showShade)
+    var openerOn: Tile?, openerDown: Tile?  // the stack whose handle is under the pointer; the one you press
+    // halo: around the window under your pointer (TileChrome.swift, pointed)
+    let pickRing = CALayer(), halo = CALayer()
+    weak var haloed: Tile?
+    var chosen: Set<CGWindowID> = [], pickBar: NSView?,
+        // the selection (Picks.swift); box: a drag over empty canvas, from: in the world
+        box: (layer: CALayer, from: CGPoint, was: Set<CGWindowID>, flips: Bool)?
+    var loaders: [Tile] = [], asking: Tile?, lastAsk: (profile: String?, incognito: Bool, spot: CGPoint, app: URL?)?,
+        toast: NSView?, toastActs = false  // toastActs: the toast has a button that Return presses
+    // each tile's display name, for the launch placeholders
+    var tileTitles: [String: String] = UserDefaults.standard.dictionary(forKey: "titles") as? [String: String] ?? [:]
+    // State for Switcher, ShortcutSheet, AppStates and Toast. lens: holds the world; a modal surface scales it
+    // to 0.985, the camera never sets it. modal: the panel over the backdrop. history: the windows you worked
+    // in; historyMove: a step through it is no new entry.
+    let lens = CALayer()
+    // modalAt: when it opened (updateLOD)
+    var modal: (kind: ModalKind, backdrop: Backdrop, panel: NSView)?, modalAt = 0.0, switcher: Switcher?
+    var history = History(), historyMove = false, coach: NSView?, toolButtons: [Press] = []
+    // the Arrange button's click
+    var lastLayout = Layout(rawValue: UserDefaults.standard.string(forKey: "lastLayout") ?? "") ?? .grid
+    // App states: the grant at this run's start, a look forced by do=state, the card on screen, the workspace
+    // that failed twice, Chrome that did not start in 10 s.
+    let screenAtLaunch = CGPreflightScreenCaptureAccess()
+    var stageManagerSeen = false  // you dismissed its toast: not again until it is turned on again
+    // Stage Manager came on while the app runs: its toast stays, and comes back when another one goes
+    // (watchStageManager)
+    var stageManagerCame = false
+    var forcedState: AppState?, shownState = AppState.ok, shownCard = "ok false false", stateView: NSView?,
+        stageFailed = false, chromeLate = false
+    var firstRunClosed = false, firstRunAsked = false, grantViews: [(button: NSButton, check: NSImageView)] = []
+    // VoiceOver's element for each window (made once per tile, CanvasView+Map.swift); the view before a
+    // new-window ask, rolled back if Chrome says no (Loader.swift); the pile offset the piles were last laid
+    // out with (Stacks.swift: it follows the zoom, at rest).
+    var axItems: [CGWindowID: AXItem] = [:], askedFrom: (tile: Tile, from: Camera, to: Camera)?, pileStep: CGFloat = 24
+}

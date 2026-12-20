@@ -1,0 +1,474 @@
+// Pure maths: camera, flights, level of detail, free spots, menu reach.
+import AppKit
+
+/// World point p is drawn at p * scale + offset in the view.
+struct Camera: Equatable {
+    var scale: CGFloat = 0.25
+    var offset = CGPoint.zero
+    func toWorld(_ p: CGPoint) -> CGPoint { CGPoint(x: (p.x - offset.x) / scale, y: (p.y - offset.y) / scale) }
+    func toView(_ r: CGRect) -> CGRect {
+        CGRect(
+            x: r.minX * scale + offset.x, y: r.minY * scale + offset.y, width: r.width * scale, height: r.height * scale
+        )
+    }
+    static let minScale: CGFloat = 0.06
+    // more while the window with the keyboard has a scale of yours under 100%: up to its own 100% (apply)
+    static var maxScale: CGFloat = 1
+    mutating func zoom(about p: CGPoint, by f: CGFloat) {
+        zoom(about: p, to: min(Camera.maxScale, max(Camera.minScale, scale * f)))
+    }
+    /// No limit here: the rubber band (band) may take the zoom a little past 6% and 100% while your fingers are
+    /// on the trackpad.
+    mutating func zoom(about p: CGPoint, to s: CGFloat) {
+        let w = toWorld(p)
+        scale = s
+        offset = CGPoint(x: p.x - w.x * scale, y: p.y - w.y * scale)
+    }
+    mutating func show(_ r: CGRect, in view: CGSize, maxScale: CGFloat = 1, margin: CGFloat = 0.9) {
+        scale = min(maxScale, min(view.width / r.width, view.height / r.height) * margin)
+        look(at: CGPoint(x: r.midX, y: r.midY), in: view)
+    }
+    /// The view a part u (0...1) of the way from this one to b: the zoom in equal ratios, the place by the
+    /// zoom's share of its way, so the point under a pinch stands still in between.
+    func mixed(_ b: Camera, _ u: CGFloat) -> Camera {
+        let s = scale * pow(b.scale / scale, u)
+        let k = abs(b.scale - scale) < 1e-6 * scale ? u : (s - scale) / (b.scale - scale)
+        return Camera(
+            scale: s,
+            offset: CGPoint(x: offset.x + (b.offset.x - offset.x) * k, y: offset.y + (b.offset.y - offset.y) * k))
+    }
+    mutating func look(at c: CGPoint, in view: CGSize) {
+        offset = CGPoint(x: (view.width / 2 - c.x * scale).rounded(), y: (view.height / 2 - c.y * scale).rounded())
+    }
+    /// Moves the view by under half a point, so the corner of world rect r falls on a whole point of the screen
+    /// (else the picture is resampled).
+    mutating func pin(_ r: CGRect) {
+        offset = CGPoint(
+            x: (r.minX * scale + offset.x).rounded() - r.minX * scale,
+            y: (r.minY * scale + offset.y).rounded() - r.minY * scale)
+    }
+    /// The same view to the eye: the rest pass rounds a 100% view to whole points (updateLOD), so a landed view
+    /// is not == the flight's goal there.
+    func near(_ b: Camera) -> Bool {
+        abs(log(scale / b.scale)) < 0.001 && abs(offset.x - b.offset.x) <= 1 && abs(offset.y - b.offset.y) <= 1
+    }
+}
+
+/// A window's edge is the canvas's, not Chrome's: there you drag your scale of the window (Sizes.swift). Chrome's
+/// own resize border lies in the same points, and a drag at the corner of a window near full screen resized the
+/// real window. So the pointer is in the window only inside `inPage`.
+let edgeBand: CGFloat = 4
+let cornerBand: CGFloat = 12
+let gripOut: CGFloat = 8
+/// Your scale of a window. Over 100% too: every window starts at 100%, and with that as the limit a drag outward
+/// did nothing.
+let scales: ClosedRange<CGFloat> = 0.1...2
+func atCorner(_ p: CGPoint, of f: CGRect) -> Bool {
+    min(p.x - f.minX, f.maxX - p.x) < cornerBand && min(p.y - f.minY, f.maxY - p.y) < cornerBand
+}
+func inPage(_ p: CGPoint, of f: CGRect) -> Bool {
+    f.insetBy(dx: edgeBand, dy: edgeBand).contains(p) && !atCorner(p, of: f)
+}
+/// p at the next whole point away from f's middle. macOS cuts a jump's target to whole points: out at 1626.6 past
+/// an edge at 1626.4 landed on 1626, inside, and the pointer went in again 8 ms later (right and bottom edge, 2 of
+/// 5 runs).
+func outward(_ p: CGPoint, of f: CGRect) -> CGPoint {
+    CGPoint(x: p.x.rounded(p.x > f.midX ? .up : .down), y: p.y.rounded(p.y > f.midY ? .up : .down))
+}
+/// The part of f's edge at p (view points, y up), up to `gripOut` points outside it: -1, 0 or 1 on each axis. Not
+/// the top edge: the title is there.
+func grip(_ p: CGPoint, of f: CGRect) -> (dx: CGFloat, dy: CGFloat)? {
+    guard f.insetBy(dx: -gripOut, dy: -gripOut).contains(p), !inPage(p, of: f) else { return nil }
+    let dx: CGFloat = p.x < f.midX ? -1 : 1
+    let dy: CGFloat = p.y < f.midY ? -1 : 1
+    if atCorner(p, of: f) { return (dx, dy) }
+    if min(p.x - f.minX, f.maxX - p.x) < edgeBand { return (dx, 0) }
+    return dy < 0 ? (0, -1) : nil
+}
+/// Focus: the window lies edge to edge and the pointer reaches your screen's edges, but never Chrome's resize
+/// border: the last 16 points of your screen are the 12 points inside that border. d: from the window's edge, w:
+/// its length. `edgeIn` is the way back.
+func edgeOut(_ d: CGFloat, _ w: CGFloat) -> CGFloat {
+    d < 16 ? (d - edgeBand) * 4 / 3 : d > w - 16 ? w - (w - d - edgeBand) * 4 / 3 : d
+}
+func edgeIn(_ s: CGFloat, _ w: CGFloat) -> CGFloat {
+    s < 16 ? edgeBand + s * 3 / 4 : s > w - 16 ? w - edgeBand - (w - s) * 3 / 4 : s
+}
+/// Frame f of display a, on display b: as far from the same edges in parts of the free space, no larger than b. A
+/// shelf along the bottom stays one.
+func homeFrame(_ f: CGRect, from a: CGRect, to b: CGRect) -> CGRect {
+    let w = min(f.width, b.width)
+    let h = min(f.height, b.height)
+    let part = { (at: CGFloat, free: CGFloat) -> CGFloat in free > 1 ? min(max(at / free, 0), 1) : 0.5 }
+    return CGRect(
+        x: (b.minX + part(f.minX - a.minX, a.width - f.width) * (b.width - w)).rounded(),
+        y: (b.minY + part(f.minY - a.minY, a.height - f.height) * (b.height - h)).rounded(), width: w, height: h)
+}
+
+/// The toolbar or the map (bar, view points) is hidden while the pointer is in a tile whose view rect covers part
+/// of it; with the pointer in no tile (tile nil) it shows. The old 80-point reveal made the page under both bars
+/// (about 5.5%, the bottom corners) impossible to click.
+func barHidden(_ tile: CGRect?, bar: CGRect) -> Bool { tile?.intersects(bar) ?? false }
+
+/// The front thing at view point p: a window of this app, a bar that shows, a tile (index, back to front) or
+/// nothing. One rule for every "what is under the pointer" question. A bar lies over the tile under it, so its
+/// buttons must win there.
+enum Under: Equatable {
+    case own, bar
+    case tile(Int)
+    case empty
+}
+func under(_ p: CGPoint, bars: [CGRect], own: [CGRect], tilesBackToFront: [CGRect]) -> Under {
+    if own.contains(where: { $0.contains(p) }) { return .own }
+    if bars.contains(where: { $0.contains(p) }) { return .bar }
+    return frontmost(p, tilesBackToFront).map(Under.tile) ?? .empty
+}
+/// Whose the pointer is, as one value: in a window, or on the canvas with a window that is still yours (and maybe a
+/// spot to go back to by itself), or free. One value, so "in one window and still away from another" or "a spot to
+/// go back to with no window" cannot be written. W: the window (a Tile; an Int in selfCheck).
+enum Hold<W: Equatable>: Equatable {
+    case free
+    case inside(W)
+    case away(W, Spot?)
+    var inside: W? {
+        if case .inside(let w) = self { return w }
+        return nil
+    }
+    var away: W? {
+        if case .away(let w, _) = self { return w }
+        return nil
+    }
+    var spot: Spot? {
+        if case .away(_, let s) = self { return s }
+        return nil
+    }
+}
+/// Where the pointer was in the window (0...1), where it was put on your screen, and when: back in there within 20
+/// s if no hand moved it (resumeTile).
+struct Spot: Equatable { var u, v: CGFloat, at: CGPoint, since: Double }
+enum HoldEvent<W> {
+    case enter(W)  // a click on the tile, a move or a scroll over the window that is yours, the hot key, the resume
+    // not by your ask: its edge, a finger touch, a system key, a Space change, Settings over it. The window
+    // stays yours
+    case out
+    // another app in front or the system's screenshot: yours, with the spot to go back to; or it got the
+    // keyboard with the pointer on the canvas (focusOn): yours, no spot
+    case paused(W, Spot?)
+    case spotDone  // the spot was used, or its 20 s are over
+    case end  // by your ask (a key, the overview, a jump), or the window is gone: nothing is yours
+    case clickOutside  // a click on the canvas outside the window
+    case gone(W)  // that window closed while the pointer was on the canvas
+}
+/// Every change of the hold, with no effect of its own: the callers warp, log and focus (CanvasView+Pointer.swift).
+/// From away, only enter, end, clickOutside and gone lead elsewhere, so a window keeps focus until you click
+/// outside it.
+func holdStep<W: Equatable>(_ s: Hold<W>, _ e: HoldEvent<W>) -> Hold<W> {
+    switch (s, e) {
+    case (_, .enter(let w)): return .inside(w)
+    case (.inside(let w), .out): return .away(w, nil)
+    case (_, .paused(let w, let p)): return .away(w, p)
+    case (.away(let w, _), .spotDone): return .away(w, nil)
+    case (_, .end), (.away, .clickOutside): return .free
+    case (.away(let w, _), .gone(let g)) where w == g: return .free
+    // free: out, spotDone, clickOutside, gone; inside: spotDone, clickOutside, gone (leaveTile ends it, with
+    // its row); away: out, gone of another window
+    case (.free, _), (.inside, _), (.away, _): return s
+    }
+}
+/// The words an "out:" row may give (endInside). A new way out of a window needs a new word here; the gate fails a
+/// run on any other word. Function names come from #function, without their labels (exitWord). The front may go to
+/// a tile's app: yours has it, or the app that had it when you asked still does.
+func frontAllowed(own: Bool, now: pid_t?, then: pid_t?) -> Bool { own || then != nil && now == then }
+let exitWhys: Set<String> = [
+    "overview", "no stage", "off the stage", "own window", "bar", "drag", "top", "screenshot", "edge", "system key",
+    "fingers", "space", "other app", "closed", "minimized",
+    "hotKey", "smartMagnify", "reached", "openModal", "goHistory", "run", "request", "jumpItem", "fanItem",
+    "unstackItem", "renameFocus",
+    "layoutItem", "renameItem", "makeMap", "accessibilityChildren", "startLoader", "fanOut", "testZoom", "openApp",
+    "letGo", "go", "goVideo", "fitItem", "moveOut", "shareLink", "other window",
+]
+/// #function's caller name without its labels: "hotKey(_:)" is "hotKey".
+func exitWord(_ f: String) -> String { String(f.prefix { $0 != "(" }) }
+/// The front one of the rects that hold p; the list goes from back to front. The first in dictionary
+/// order could lie under another tile.
+func frontmost(_ p: CGPoint, _ backToFront: [CGRect]) -> Int? { backToFront.lastIndex { $0.contains(p) } }
+
+typealias Steering = (from: Camera, to: Camera, t0: Double, dur: Double)
+enum Motion {
+    case rest
+    case steered(Steering)
+    case flying(Fly)
+}
+/// A camera move you did not make by hand (fit all, fly to a tile, a coast, a zoom that springs back).
+/// Tokens.Flight is its recipe. Three parts each on a damped spring (damping z) x(t) = x1 + (d0 cos(s t) + (v0 + f
+/// d0) / s sin(s t)) e^(-f t), d0 = x0 - x1, f = z w, s = w sqrt(1 - z^2): from rest it passes the goal by 0.007%
+/// of the way. A new flight starts with the speed the view has now (v0, from `around`), so a jump during a jump
+/// does not stop.
+// The parts: the screen place of one world point and ln zoom. The point is the one that ends at `about`; on the way
+// out it is the one in the middle now, so a window goes to its place on the straight line it came in on (following
+// the view's end, a small window 7.6 times its size went 465 points the wrong way first). A long flight (over 1.2
+// view widths, zoom under 2x) moves the middle world point instead and its zoom dips on sin(pi p) (the arc), so
+// both ends stay in view. p = progress; its speed is 0 at the start, so the arc adds nothing to a taken-over speed.
+struct Fly {
+    // fresh: from rest, not on the screen yet. Its clock starts with its first frame (tick)
+    var t0: Double, fresh = false
+    let to: Camera, w: CGFloat, fade: CGFloat, sway: CGFloat, mid: CGPoint, focal: CGPoint, arc: CGFloat, long: Bool,
+        x1: [CGFloat], d0: [CGFloat], k: [CGFloat], coasting: Bool
+    // 95% of the way: the landing's pictures were asked for, and the streams may change now (tick,
+    // streamMayChange)
+    var near = false
+    /// response: a fixed response in s (else by distance). coast: a pure decay at this rate, v0 = -coast d0 (a
+    /// flick that slows down, never turns back).
+    init(
+        from: Camera, around: (Camera, Camera)? = nil, to: Camera, view: CGSize, at t0: Double, about: CGPoint? = nil,
+        response: CGFloat? = nil, coast: CGFloat? = nil
+    ) {
+        let F = Tokens.Flight.self
+        let W = view.width
+        let m = CGPoint(x: view.width / 2, y: view.height / 2)
+        let h = 0.001  // around: the views 1 ms before and after (glide)
+        let a = from.toWorld(m)
+        let b = to.toWorld(m)
+        let zoom = abs(log2(to.scale / from.scale))
+        let D = hypot(b.x - a.x, b.y - a.y) * max(from.scale, to.scale)
+        let long = D > F.arcFrom * W
+        let arc = response == nil && coast == nil && long && zoom < 1 ? log(max(F.arcDepth, F.arcFrom * W / D)) : 0
+        let mid = arc == 0 ? about ?? m : m
+        let focal = (about == nil && to.scale < from.scale ? from : to).toWorld(mid)
+        let r =
+            response
+            ?? min(
+                max(F.response + F.perDoubling * log2(max(D, 0.6 * W * zoom) / (F.arcFrom * W)), F.response),
+                F.responseMax)
+        let w = coast ?? 2 * .pi / r
+        let comps = { (c: Camera) -> [CGFloat] in
+            let p =
+                arc != 0
+                ? c.toWorld(mid) : CGPoint(x: focal.x * c.scale + c.offset.x, y: focal.y * c.scale + c.offset.y)
+            return [p.x, p.y, log(c.scale)]
+        }
+        let x0 = comps(from)
+        let x1 = comps(to)
+        let d0 = zip(x0, x1).map { $0 - $1 }
+        let v =
+            coast != nil
+            ? d0.map { -w * $0 }
+            // the speed now, from the view h before and after
+            : around.map { a in zip(comps(a.1), comps(a.0)).map { ($0 - $1) / CGFloat(2 * h) } } ?? [0, 0, 0]
+        self.t0 = t0
+        self.to = to
+        self.w = w
+        self.mid = mid
+        self.focal = focal
+        self.arc = arc
+        self.long = long
+        let fade = coast ?? w * F.damping
+        let sway = coast != nil ? 0 : w * sqrt(1 - F.damping * F.damping)
+        self.fade = fade
+        self.sway = sway
+        self.x1 = x1
+        self.d0 = d0
+        k = zip(v, d0).map { sway == 0 ? 0 : ($0 + fade * $1) / sway }
+        coasting = coast != nil
+    }
+    /// The camera at time `now`. nil = arrived: every part within 0.5 point (0.0005 of ln zoom), and its speed
+    /// cannot take it out of that again (a damped spring never gains energy).
+    func camera(at now: Double) -> Camera? {
+        let t = CGFloat(max(0, now - t0))
+        let e = exp(-fade * t)
+        let c0 = cos(sway * t)
+        let s0 = sin(sway * t)
+        let tol: [CGFloat] = arc != 0 ? [0.5 / to.scale, 0.5 / to.scale, 0.0005] : [0.5, 0.5, 0.0005]
+        let off = (0..<3).map { (d0[$0] * c0 + k[$0] * s0) * e }
+        let speed = (0..<3).map { (k[$0] * c0 - d0[$0] * s0) * sway * e - fade * off[$0] }
+        if (0..<3).allSatisfy({ hypot(off[$0], speed[$0] / w) < tol[$0] }) { return nil }
+        let x = (0..<3).map { x1[$0] + off[$0] }
+        var c = to
+        if arc != 0 {
+            c.scale = exp(x[2] + arc * sin(.pi * progress(at: now)))
+            c.offset = CGPoint(x: mid.x - x[0] * c.scale, y: mid.y - x[1] * c.scale)
+        } else {
+            c.scale = exp(x[2])
+            c.offset = CGPoint(x: x[0] - focal.x * c.scale, y: x[1] - focal.y * c.scale)
+        }
+        return c
+    }
+    /// How far along a flight from rest is at `now`, 0...1 (the depth dim lifts at 0.95).
+    func progress(at now: Double) -> CGFloat {
+        let t = CGFloat(max(0, now - t0))
+        return 1 - (cos(sway * t) + (sway == 0 ? 0 : fade / sway * sin(sway * t))) * exp(-fade * t)
+    }
+}
+
+/// The rubber band past a zoom limit, on ln zoom: inside [lo, hi] the zoom follows your hand; past a limit it gives
+/// at 0.55 of your hand's speed and less, and never more than `band` (ln 1.25) past it. Monotonic, so a hand that
+/// turns back comes back at once.
+func band(_ x: CGFloat) -> CGFloat {
+    let lo = log(Camera.minScale)
+    let hi = log(Camera.maxScale)
+    let d = Tokens.Flight.band
+    let k = Tokens.Flight.bandGive
+    let soft = { (o: CGFloat) in o * d * k / (d + k * o) }
+    return x > hi ? hi + soft(x - hi) : x < lo ? lo - soft(lo - x) : x
+}
+/// The hand position that band() shows at y: a gesture that starts while the view is past a limit goes on from
+/// there, with no jump.
+func unband(_ y: CGFloat) -> CGFloat {
+    let lo = log(Camera.minScale)
+    let hi = log(Camera.maxScale)
+    let d = Tokens.Flight.band
+    let k = Tokens.Flight.bandGive
+    let hard = { (o: CGFloat) in o * d / (k * max(d - o, 1e-6)) }
+    return y > hi ? hi + hard(min(y - hi, d * 0.999)) : y < lo ? lo - hard(min(lo - y, d * 0.999)) : y
+}
+/// See CanvasView+LOD.swift:5. A stream's size or rate changes only while the view rests (or in the last 5% of a
+/// flight, where it barely moves); a tile with no stream yet gets its first one at once. Changing during a flight
+/// gave 69 slow commits in 12 flights in, 1 in 12 out.
+func streamMayChange(_ wanted: LOD, _ lod: LOD, moving: Bool) -> Bool { wanted != lod && (!moving || lod.res == 0) }
+let easeOut = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)  // fast first, soft end
+// 1 - (1 - u)^3: the depth dim, whose value now is worked out in code (depthNow)
+let cubicOut = CAMediaTimingFunction(controlPoints: 0.33, 1, 0.68, 1)
+// Settings > Appearance > Animations is off, or the Mac's own Reduce motion is on: nothing flies, grows or fades
+// (Tokens.time)
+var calm: Bool { !Settings.shared.bool("motion") || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+/// Level of detail: how much of the full 2x picture a tile captures, and how often.
+/// This keeps capture cost tied to screen size, not to the number of tiles.
+struct LOD: Equatable {
+    var res: CGFloat  // fraction of the full 2x resolution
+    var fps: Int
+    static let steps: [CGFloat] = [0.125, 0.1875, 0.25, 0.375, 0.5, 0.75, 1]
+    /// visible = fraction of the tile that is inside the view, 0...1. The rate of a fast window your pointer is
+    /// not in (the one with the keyboard, a moving page): every stage frame at about 100%, 60 from 40%, 30
+    /// below. Each picture is a copy in the window server, which also draws your pointer. For a page that
+    /// repaints all of itself, the window server sat at 59 to 75% at any zoom with 120 a second, against 42 to
+    /// 45% for Chrome alone.
+    static func rate(zoom: CGFloat) -> Int { zoom >= 0.9 ? stageHz : zoom >= 0.4 ? min(60, stageHz) : min(30, stageHz) }
+    static func pick(zoom: CGFloat, visible: CGFloat, near: Bool = false) -> LOD {
+        let res = steps.first { $0 >= zoom } ?? 1  // smallest step that is still sharp at this zoom
+        // Off screen: 1 picture a second. Small when far away; at the view's sharpness when it is one
+        // screen away or less, so a pan shows it sharp with no change of its stream.
+        guard visible > 0 else { return LOD(res: near ? res : 0.125, fps: 1) }
+        // Only the tile you work in is fast (120, set in updateLOD). The others are for a look, not for
+        // work: every picture of every tile is work for the system's window server. Measured on battery: 4
+        // tiles at 57 pictures a second each put the window server at 96% of one core and cost 10% of the
+        // battery in under 10 minutes.
+        return LOD(res: res, fps: visible < 0.25 ? 5 : zoom >= 0.5 ? 20 : zoom >= 0.2 ? 10 : 5)
+    }
+}
+
+/// The spot nearest to `c` where a new tile of `size` overlaps none of `centres`, 40 points of air between. When
+/// taken, it goes right, left, above or below a tile, in line with it and at arrange()'s pitch: the free one
+/// nearest to `c`. The spot right of the rightmost tile is always free.
+func freeSpot(near c: CGPoint, among centres: [CGPoint], size: CGSize) -> CGPoint {
+    let free = { (p: CGPoint) in
+        !centres.contains { abs($0.x - p.x) < size.width + 40 && abs($0.y - p.y) < size.height + 40 }
+    }
+    if free(c) { return c }
+    let px = size.width + 120
+    let py = size.height + CanvasView.header + 120
+    return centres.flatMap {
+        [
+            CGPoint(x: $0.x + px, y: $0.y), CGPoint(x: $0.x - px, y: $0.y), CGPoint(x: $0.x, y: $0.y - py),
+            CGPoint(x: $0.x, y: $0.y + py),
+        ]
+    }
+    .filter(free).min { hypot($0.x - c.x, $0.y - c.y) < hypot($1.x - c.x, $1.y - c.y) } ?? c
+}
+
+/// A window closes: does the view now look at empty canvas? It took half the view or more, and no other window has
+/// a quarter of it. All in view points.
+func leavesBlank(_ gone: CGRect, others: [CGRect], view: CGRect) -> Bool {
+    func share(_ r: CGRect) -> CGFloat {
+        let s = r.intersection(view)
+        return s.isNull ? 0 : s.width * s.height / (view.width * view.height)
+    }
+    return share(gone) >= 0.5 && !others.contains { share($0) >= 0.25 }
+}
+/// The part of the stage a tile's picture shows while Chrome's menus reach past its window: the place r grown to
+/// take them in, 8 points more, inside the stage. Before, the picture slid to show a submenu and the layout kept
+/// shifting. Now the window never moves: the picture grows and the stream shows only Chrome's windows, so the grown
+/// part is clear around the menus (Tile.setLOD). nil: nothing reaches over 24 points past an edge (link bubble 1,
+/// tooltip 20).
+func menuReach(place r: CGRect, popups: [CGRect], stage: CGRect, ahead: [CGRect] = []) -> CGRect? {
+    // Run 30: full screen's strips across the whole stage (6920 pt wide) are no menus; they slid the picture
+    // 840 pt. A sheet or a file picker can be wider than a small window (390 pt wide), so the cut is 90% of the
+    // stage, not the window.
+    let popups =
+        // A new window cascaded over this one is no menu.
+        popups.filter { $0.width < stage.width * 0.9 && !($0.width > r.width * 0.8 && $0.height > r.height * 0.8) }
+        // While a menu is open the picture already covers where its submenus open (117 to 131 ms, mostly
+        // the stream's resize). ponytail: 400 pt each side and 300 pt down guess Chrome's widest submenu.
+        // After the filter, so the cascade rule cannot drop it on a small window.
+        + ahead.map { CGRect(x: $0.minX - 400, y: $0.minY, width: $0.width + 800, height: $0.height + 300) }
+    var u = r
+    var grew = true
+    while grew {
+        grew = false
+        for b in popups where !u.contains(b) && b.intersects(u.insetBy(dx: -8, dy: -8)) {
+            u = u.union(b)
+            grew = true
+        }
+    }  // a submenu hangs on a menu that hangs on the window: to a fixed point, whatever the order of the list
+    // in the display's corner only a menu's empty shadow margin goes past the window: no new stream for that
+    u = u.intersection(stage)
+    guard u.minX < r.minX - 24 || u.maxX > r.maxX + 24 || u.minY < r.minY - 24 || u.maxY > r.maxY + 24 else {
+        return nil
+    }
+    let g = u.insetBy(dx: -8, dy: -8).intersection(stage).integral
+    return g.isNull || g.isEmpty ? nil : g
+}
+/// Where the spill layer goes in the world: the grown picture g of the window at stage place r, drawn at the tile's
+/// frame f. The stage's y goes down, the world's up.
+func spillFrame(tile f: CGRect, place r: CGRect, grown g: CGRect) -> CGRect {
+    let k = f.width / r.width  // tile points per stage point: the tile's zoom
+    return CGRect(
+        x: f.minX + (g.minX - r.minX) * k, y: f.maxY - (g.maxY - r.minY) * k, width: g.width * k, height: g.height * k)
+}
+/// Chrome's small windows hold the pointer in the tile while one is under it, or while a menu (layer
+/// 101) of the window at r is open.
+func holdsPointer(_ l: [(frame: CGRect, layer: Int)], _ p: CGPoint, place r: CGRect) -> Bool {
+    l.contains { $0.frame.contains(p) || ($0.layer == 101 && $0.frame.intersects(r)) }
+}
+/// The bottom-right corner of the display that reaches furthest right plus down. No display has a point past it on
+/// both axes, so the stage put there lies in none.
+func outerCorner(_ displays: [CGRect]) -> CGPoint? {
+    displays.max { $0.maxX + $0.maxY < $1.maxX + $1.maxY }.map { CGPoint(x: $0.maxX, y: $0.maxY) }
+}
+/// The place (0 to places - 1) that the fewest of these slots fall on. A slot counts at slot % places, as place()
+/// reads it: after the stage is made again with fewer places, slots past the end still count where their windows
+/// are.
+func fewest(_ slots: [Int], places n: Int) -> Int {
+    (0..<n).min { a, b in slots.filter { $0 % n == a }.count < slots.filter { $0 % n == b }.count } ?? 0
+}
+/// The hidden displays: one for each live window.
+struct Area {
+    var each: [CGRect] = []
+    var isEmpty: Bool { each.isEmpty }
+    func at(_ p: CGPoint) -> CGRect? { each.first { $0.contains(p) } }
+    func contains(_ p: CGPoint) -> Bool { at(p) != nil }
+    func contains(_ r: CGRect) -> Bool { each.contains { $0.contains(r) } }
+}
+/// A hidden display for a window of size s: 80 points wider, and the shape of your screen, so a page's full screen
+/// on it fills yours edge to edge. Its menu bar fits above the window (42 points at 1728x1085).
+func stageSize(_ s: CGSize) -> CGSize {
+    CGSize(width: s.width + 80, height: ((s.width + 80) * s.height / s.width).rounded())
+}
+/// The top-left points of n hidden displays of size s: the first at the outer corner of the real ones, each next
+/// one at the last one's top right corner. Two of them touch at one point only, and not at a bottom right corner,
+/// where a hand pushes most. Where a real display is in the way, at the bottom right corner: past the outer corner
+/// there is none.
+func stageSpots(_ real: [CGRect], _ s: CGSize, _ n: Int) -> [CGPoint] {
+    guard var p = outerCorner(real) else { return [] }
+    var out = [p]
+    while out.count < n {
+        let up = CGPoint(x: p.x + s.width, y: p.y - s.height)
+        let free = !real.contains { $0.insetBy(dx: -1, dy: -1).intersects(CGRect(origin: up, size: s)) }
+        p = free ? up : CGPoint(x: p.x + s.width, y: p.y + s.height)
+        out.append(p)
+    }
+    return out
+}
+func near(_ a: CGRect, _ b: CGRect) -> Bool {
+    abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 3 && abs(a.width - b.width) < 3 && abs(a.height - b.height) < 3
+}

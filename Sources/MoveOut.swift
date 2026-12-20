@@ -1,0 +1,391 @@
+// Move out: a window leaves the canvas and is a plain Chrome window on your desktop again, until you bring it back
+// or Chukki opens again. macOS gives every capture a black picture of protected video, so only the real window can
+// show it, and moving out is the way to watch it.
+import AppKit
+import IOSurface
+
+/// Where a window goes on your screen s: the home it had there, else the middle, no larger than the screen. All
+/// from the top left.
+func outFrame(home: CGRect?, size: CGSize, on s: CGRect) -> CGRect {
+    if let h = home, s.contains(CGPoint(x: h.midX, y: h.midY)) { return h }
+    let z = CGSize(width: min(size.width, s.width), height: min(size.height, s.height))
+    return CGRect(x: s.midX - z.width / 2, y: s.midY - z.height / 2, width: z.width, height: z.height).integral
+}
+
+extension CanvasView {
+    @objc func moveOutItem(_ i: NSMenuItem) { if let t = tiles[CGWindowID(i.tag)] { moveOut(targets(t)) } }
+    /// The windows go to the screen the canvas is on, the last one in front with the keyboard. Their spot, name
+    /// and colour here are kept (savePlaces).
+    func moveOut(_ ts: [Tile]) {
+        if let t = ts.first(where: { page?.id == $0.id }) {  // as closeWindow: out of the page's full screen first
+            return pagesOut(quick: true) {
+                if $0 {
+                    self.pageEnd(t)
+                    self.moveOut(ts)
+                } else {
+                    self.showToast(Copy.Toast.pageStays)
+                }
+            }
+        }
+        let go = ts.filter { $0.ax != nil && $0.pid != nil && tiles[$0.id] === $0 }
+        guard !go.isEmpty, let screen = window?.screen.map({ flipY($0.visibleFrame) }) else {
+            return showToast(Copy.Toast.stillOpening)
+        }
+        haptic(.land)
+        leaveTile()
+        savePlaces()
+        for t in go {
+            movedOut[t.id] = t.ax!
+            if focus === t { focus = nil }  // no jump to the next window: you go with this one
+            let size = sizeKept(t)
+            let zoom = ownZoom(t)
+            let to = outFrame(home: home(t), size: size, on: screen)
+            let name = tileNames[String(t.id)] ?? t.tabTitle ?? t.window?.title ?? ""
+            let own = CGSize(width: size.width * zoom, height: size.height * zoom)
+            let piled = piles.contains { $0.contains(t.id) }
+            let seen = calm ? nil : still(t)
+            forget(t)
+            let ph = markOut(
+                t.id, at: piled ? freeSpot(near: t.layer.position, among: occupied(), size: own) : t.layer.position,
+                name, size, zoom, t.appIcon ?? t.app?.icon)  // its own spot; beside the pile if it was a card of one
+            if let seen {
+                world.insertSublayer(seen, below: ph.layer)
+                iris(seen, ph.layer.frame.size, opens: false) {
+                    seen.removeFromSuperlayer()
+                    seen.contents = nil
+                }
+            }
+            if full?.id == t.id { endFull() }  // after the tile is gone: no order for its old size goes to Chrome
+            putOut(t.id, t.ax!, t.pid!, to, front: t === go.last)
+        }
+        refresh()
+    }
+    /// Until the window is there: a busy Chrome drops an order, and macOS does while a window leaves full
+    /// screen. After 15 looks it is a tile again, never lost on the hidden display.
+    private func putOut(_ id: CGWindowID, _ ax: AXUIElement, _ pid: pid_t, _ to: CGRect, front: Bool, _ n: Int = 0) {
+        guard movedOut[id] != nil, !Tile.quitting else { return }  // asked back, or closed
+        guard n < 18 else {
+            movedOut[id] = nil
+            lookDue = true
+            return log("moved out: window \(id) did not go, it is a tile again")
+        }
+        axQueue.async {
+            if axBool(ax, "AXFullScreen") {
+                AXUIElementSetAttributeValue(ax, "AXFullScreen" as CFString, kCFBooleanFalse)
+            }
+            AXUIElementSetAttributeValue(ax, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            DispatchQueue.main.async {
+                self.move(ax, to: to) {
+                    axQueue.async {
+                        let there =
+                            axFrame(ax).map { abs($0.midX - to.midX) < 100 && abs($0.midY - to.midY) < 100 } == true
+                            && !axBool(ax, "AXFullScreen")  // Chrome and the menu bar can shift it a little
+                        if there, front {
+                            AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
+                            AXUIElementSetAttributeValue(ax, kAXMainAttribute as CFString, kCFBooleanTrue)
+                        }
+                        DispatchQueue.main.async {
+                            guard there else {
+                                return DispatchQueue.main.asyncAfter(deadline: .now() + (n < 5 ? 0.1 : 0.4)) {
+                                    self.putOut(id, ax, pid, to, front: front, n + 1)
+                                }
+                            }
+                            dropHome(id)
+                            log("moved out: window \(id) to \(to) after \(n) looks")
+                            if front { NSRunningApplication(processIdentifier: pid).map { bringFront($0, window: ax) } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    /// Its spot on the canvas says where it is, and a click there brings it back. A small card, as large on the
+    /// screen at every zoom as a name strip is: its app's icon with an arrow out, its name, where it is. size
+    /// and zoom are the window's own, for the view that goes to it.
+    @discardableResult func markOut(
+        _ id: CGWindowID, at c: CGPoint, _ name: String, _ size: CGSize, _ zoom: CGFloat, _ icon: NSImage?
+    ) -> Tile {
+        let t = Tile(id: 0, window: nil, size: size, origin: .zero)
+        let k = Settings.shared.theme.ink
+        let light = Settings.shared.theme.light
+        let fill = Tokens.placeholder(light: light)
+        let face = CALayer()
+        let wide = { (s: String, f: Tokens.Face) in
+            (s as NSString).size(withAttributes: [.font: Tokens.font(f)]).width.rounded(.up) + 2
+        }
+        let w = min(max(wide(name, Tokens.pill), wide(Copy.Strip.stillComing, Tokens.caption)), 176)
+        t.zoom = zoom
+        t.expect = id
+        t.note = name
+        t.appIcon = icon
+        t.card = CGSize(width: 52 + w + 14, height: 52)
+        face.frame = CGRect(origin: .zero, size: t.card)
+        face.backgroundColor = fill.cgColor
+        face.cornerRadius = Tokens.Radius.tile
+        face.cornerCurve = .continuous
+        face.borderWidth = 1
+        face.borderColor = k.withAlphaComponent(Tokens.previewEdge).cgColor
+        // in the middle of its window, when that comes (takeOver)
+        face.autoresizingMask = [.layerMinXMargin, .layerMaxXMargin, .layerMinYMargin, .layerMaxYMargin]
+        func text(_ f: Tokens.Face, _ a: CGFloat, _ y: CGFloat, _ h: CGFloat, _ s: String) -> CATextLayer {
+            let l = CATextLayer()
+            l.frame = CGRect(x: 52, y: y, width: w, height: h)
+            l.font = Tokens.font(f)
+            l.fontSize = f.size
+            l.foregroundColor = k.withAlphaComponent(a).cgColor
+            l.truncationMode = .end
+            l.contentsScale = 2
+            l.string = s
+            l.actions = Chrome.still("string", "contents")
+            face.addSublayer(l)
+            return l
+        }
+        _ = text(Tokens.pill, Tokens.inkPrimary, 26, 17, name)
+        t.says = text(Tokens.caption, Tokens.inkSecondary, 10, 14, Copy.Strip.isOut)
+        let pic = CALayer()
+        let out = CALayer()
+        pic.frame = CGRect(x: 12, y: 12, width: 28, height: 28)
+        pic.contents = icon?.layerContents(forContentsScale: 2)
+        pic.contentsGravity = .resizeAspect
+        pic.minificationFilter = .trilinear
+        out.frame = CGRect(x: 29, y: 8, width: 16, height: 16)
+        out.cornerRadius = 8
+        out.backgroundColor = k.cgColor
+        out.borderWidth = 2
+        out.borderColor = fill.cgColor  // the rim in the card's colour cuts it out of the icon
+        out.contents = Chrome.mark(fill, "arrow.up.forward", Copy.Strip.isOut, size: 7, weight: .heavy)
+        out.contentsGravity = .center
+        out.contentsScale = 2
+        face.addSublayer(pic)
+        face.addSublayer(out)
+        loaders.append(t)
+        dress(t)
+        t.shadow.isHidden = true
+        t.strip.isHidden = true  // flat, with no strip: no window lies here
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        t.layer.backgroundColor = nil
+        t.layer.bounds.size = t.card
+        t.layer.position = c
+        t.layer.addSublayer(face)
+        layoutCard(t)
+        CATransaction.commit()
+        markFades(face, in: true)
+        return t
+    }
+    /// Each frame the zoom changes: the same size on the screen, and never wider than its window would be there.
+    func layoutCard(_ t: Tile) {
+        let k = min(1 / cam.scale, t.size.width * t.zoom * 0.9 / t.card.width)
+        t.layer.setAffineTransform(CGAffineTransform(scaleX: k, y: k))
+    }
+    private func markFades(_ face: CALayer?, in on: Bool) {
+        guard let face else { return }
+        let o = CABasicAnimation(keyPath: "opacity")
+        o.fromValue = on ? 0 : 1
+        o.toValue = on ? 1 : 0
+        o.duration = calm ? Tokens.calmFade : on ? Tokens.tileAppearFade : Tokens.tileClose
+        o.timingFunction = easeOut
+        face.add(o, forKey: "fade")
+        if !on { face.opacity = 0 }
+        guard !calm else { return }
+        let s = on ? Tokens.spring("transform.scale", Tokens.tileAppear) : CABasicAnimation(keyPath: "transform.scale")
+        s.fromValue = on ? 0.94 : 1
+        s.toValue = on ? 1 : 0.96
+        if !on {
+            s.duration = Tokens.tileClose
+            s.timingFunction = easeOut
+        }
+        face.add(s, forKey: "size")
+    }
+    /// The window closes into its card, and opens out of it, around its middle: one way, there and back. small:
+    /// the card, in world points.
+    func iris(_ l: CALayer, _ small: CGSize, opens: Bool, then: (() -> Void)? = nil) {
+        let mask = CALayer()
+        let a = Tokens.spring("bounds.size", Tokens.panelOpen)
+        let all = l.bounds.size
+        let from = opens ? small : all
+        let to = opens ? all : small
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock {
+            if l.mask === mask {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                l.mask = nil
+                CATransaction.commit()
+            }
+            then?()
+        }
+        mask.backgroundColor = NSColor.black.cgColor
+        mask.cornerRadius = l.cornerRadius
+        mask.cornerCurve = .continuous
+        mask.position = CGPoint(x: l.bounds.midX, y: l.bounds.midY)
+        mask.bounds.size = to
+        a.fromValue = NSValue(size: from)
+        a.toValue = NSValue(size: to)
+        mask.add(a, forKey: "iris")
+        l.mask = mask
+        if !opens {
+            let o = CABasicAnimation(keyPath: "opacity")
+            o.fromValue = 1
+            o.toValue = 0
+            o.duration = Tokens.panelOpen.response
+            o.timingFunction = easeOut
+            l.opacity = 0
+            l.add(o, forKey: "fade")
+        }
+        CATransaction.commit()
+    }
+    /// The last picture of a tile, where it is, for the moment after it is gone.
+    private func still(_ t: Tile) -> CALayer {
+        let l = CALayer()
+        l.frame = t.layer.frame
+        l.contents = t.layer.contents
+        l.contentsRect = t.layer.contentsRect
+        l.contentsGravity = t.layer.contentsGravity
+        l.cornerRadius = t.layer.cornerRadius
+        l.minificationFilter = .trilinear
+        l.backgroundColor = t.layer.backgroundColor
+        return l
+    }
+    /// A window you moved out closed, or the theme went light or dark: its mark goes, or is drawn again.
+    func unmarkOut(_ ph: Tile) {
+        loaders.removeAll { $0 === ph }
+        if outHover === ph { outHover = nil }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock { self.dropLayers(ph) }
+        markFades(ph.says?.superlayer, in: false)
+        CATransaction.commit()
+    }
+    func repaintMarks() {
+        for ph in outMarks
+        where ph.says?.superlayer?.backgroundColor != Tokens.placeholder(light: Settings.shared.theme.light).cgColor {
+            let says = ph.says?.string as? String
+            unmarkOut(ph)
+            markOut(ph.expect, at: ph.layer.position, ph.note ?? "", ph.size, ph.zoom, ph.appIcon).says?.string = says
+        }
+    }
+    var outMarks: [Tile] {
+        loaders.isEmpty ? [] : loaders.filter { movedOut[$0.expect] != nil || comingBack[$0.expect] != nil }
+    }
+    func outMark(at p: CGPoint) -> Tile? { outMarks.first { cam.toView($0.layer.frame).contains(p) } }
+    /// What the window takes on the canvas when it is back.
+    func place(of ph: Tile) -> CGRect {
+        let w = ph.size.width * ph.zoom
+        let h = ph.size.height * ph.zoom
+        return CGRect(x: ph.layer.position.x - w / 2, y: ph.layer.position.y - h / 2, width: w, height: h)
+    }
+    /// Under the pointer a card says what a click does.
+    func hoverMark(_ ph: Tile?) {
+        let ph = ph.flatMap { movedOut[$0.expect] != nil ? $0 : nil }
+        guard ph !== outHover else { return }
+        for (t, on) in [(outHover, false), (ph, true)] {
+            guard let t, let l = t.says, let face = l.superlayer, movedOut[t.expect] != nil else { continue }
+            let f = CATransition()
+            let k = Settings.shared.theme.ink
+            f.duration = on ? Tokens.hoverIn : Tokens.hoverOut
+            f.timingFunction = easeOut
+            l.add(f, forKey: "says")
+            l.string = on ? Copy.Strip.bringIt : Copy.Strip.isOut
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(f.duration)
+            CATransaction.setAnimationTimingFunction(easeOut)
+            face.borderColor = k.withAlphaComponent(on ? 0.4 : Tokens.previewEdge).cgColor
+            CATransaction.commit()
+        }
+        outHover = ph
+    }
+    /// It answers the press, not the release.
+    func pressMark(_ ph: Tile, _ down: Bool) {
+        guard let face = ph.says?.superlayer else { return }
+        if calm {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            face.opacity = down ? 0.6 : 1
+            CATransaction.commit()
+            return
+        }
+        let a = down ? CABasicAnimation(keyPath: "transform.scale") : Tokens.spring("transform.scale", Tokens.pressBack)
+        let to: CGFloat = down ? 0.97 : 1
+        a.fromValue = face.presentation()?.transform.m11 ?? face.transform.m11
+        a.toValue = to
+        if down {
+            a.duration = Tokens.press
+            a.timingFunction = easeOut
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        face.transform = CATransform3DMakeScale(to, to, 1)
+        face.add(a, forKey: "press")
+        CATransaction.commit()
+    }
+    /// Its window is there: the card stands in the middle of it until the first picture (dropFace), and the
+    /// window opens around it.
+    func openMark(_ ph: Tile, _ t: Tile) {
+        guard let face = t.says?.superlayer, let hold = face.superlayer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        hold.frame = t.layer.bounds
+        face.position = CGPoint(x: hold.bounds.midX, y: hold.bounds.midY)
+        let k = ph.layer.transform.m11
+        face.transform = CATransform3DMakeScale(k, k, 1)
+        CATransaction.commit()
+        if calm {
+            appear(t)
+        } else {
+            iris(t.layer, ph.layer.frame.size, opens: true)
+            for l in [t.shadow, t.strip] {
+                let o = CABasicAnimation(keyPath: "opacity")
+                o.fromValue = 0
+                o.toValue = l.opacity
+                o.duration = Tokens.panelOpen.response
+                o.timingFunction = easeOut
+                l.add(o, forKey: "appear")
+            }
+        }
+    }
+    /// The window of a menu item (its tag), or every window you moved out, back at its spot on the canvas; the
+    /// view goes to the last one (reached).
+    @objc func bringBackItem(_ i: Any?) {
+        let one = CGWindowID((i as? NSMenuItem)?.tag ?? 0)
+        bringBack(movedOut.keys.filter { one == 0 || $0 == one })
+    }
+    func bringBack(_ ids: [CGWindowID]) {
+        log("moved out: \(ids.count) asked back")
+        haptic(.land)
+        for id in ids { comingBack[id] = movedOut.removeValue(forKey: id) }
+        let marks = loaders.filter { ids.contains($0.expect) }
+        for ph in marks {
+            if outHover === ph { outHover = nil }
+            ph.says?.string = Copy.Strip.comingBack
+            whileWaiting(3, ph) { ph.says?.string = Copy.Strip.stillComing }
+        }
+        if marks.count == 1 { glide(to: tileView(marks[0])) }
+        pollFast = max(pollFast, CACurrentMediaTime() + 3)
+        refresh()
+    }
+    /// Once a second for a window in view that plays sound (watchMini): 10 looks in a row with a plain black
+    /// box in its picture, and you are told once where it does show. ponytail: a guess from the picture. A film
+    /// that is black for 10 s looks the same; macOS does not say which it is.
+    func lookProtected(_ t: Tile) {
+        guard t.media == .audio, t.staged, t.paused == nil, t.blackLooks < 10,
+            window?.occlusionState.contains(.visible) == true,
+            let s = (directTile === t ? directLast?.0 : nil) ?? t.layer.contents as? IOSurface
+        else { return }
+        DispatchQueue.global(qos: .utility).async {
+            s.lock(options: .readOnly, seed: nil)
+            let black = VideoPart.blackBox(
+                s.baseAddress.assumingMemoryBound(to: UInt8.self), s.width, s.height, s.bytesPerRow)
+            s.unlock(options: .readOnly, seed: nil)
+            DispatchQueue.main.async {
+                guard self.tiles[t.id] === t, t.blackLooks < 10 else { return }
+                t.blackLooks = black ? t.blackLooks + 1 : 0
+                if t.blackLooks == 10 {
+                    log("protected: window \(t.id) plays sound over a black box")
+                    self.showToast(Copy.Toast.protected, action: Copy.Toast.moveOut) { self.moveOut([t]) }
+                }
+            }
+        }
+    }
+}

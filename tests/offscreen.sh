@@ -1,0 +1,27 @@
+#!/bin/zsh
+# offscreen.sh [folder for pictures]: every stack rule and the playing bar's card and looks (CardTests.swift), with
+# real mouse events but off the screen. Safe while you use the Mac: no Chrome, no permission, no hidden display.
+# It has settings of its own (app.chukki.offscreen), never the app's. It builds a changed copy of Sources/ in a
+# temporary folder (windows that are none, the test file in) and deletes it. Exit 1: a FAIL.
+W=${0:A:h}/..
+D=$(mktemp -d)
+OUT=${1:-$D/out}
+/bin/mkdir -p $OUT
+trap '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "${D:A}/Chukki.app" 2>/dev/null; defaults delete app.chukki.offscreen 2>/dev/null; /bin/rm -rf "$D"' EXIT
+/bin/cp -R $W/Sources $W/assets $W/scripts $W/VERSION $D/
+/bin/cp $W/tests/offscreen/StackTests.swift $W/tests/offscreen/CardTests.swift $W/tests/offscreen/FirstRunTests.swift $W/tests/offscreen/ShortcutTests.swift $D/Sources/
+cd $D
+python3 $W/tests/offscreen/prepare.py || exit 2
+HOOKS=1 sh scripts/build.sh >build.log 2>&1 || {
+  grep -E 'error:|Assert|Fatal' build.log | head; exit 2
+}
+STACK_OUT=$OUT ./Chukki.app/Contents/MacOS/Chukki --selfcheck >out.txt 2>&1
+E=$?
+((E == 0)) || {
+  tail -5 out.txt
+  print "FAIL the test copy did not reach its end (exit $E; 143: a screen test ends every Chukki): the rows are not all here" >>out.txt
+}
+/bin/cp -f out.txt $OUT/rows.txt
+grep FAIL out.txt
+print "off screen: $(grep -c PASS out.txt) pass, $(grep -c FAIL out.txt) fail"
+[[ $(grep -c PASS out.txt) -gt 100 && $(grep -c FAIL out.txt) == 0 ]]

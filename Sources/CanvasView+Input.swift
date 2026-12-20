@@ -1,0 +1,911 @@
+// CanvasView input: mouse, scroll, pinch, keys, hot keys, new-window menus.
+import AppKit
+import Carbon.HIToolbox
+
+extension CanvasView {
+    /// The keys that work from anywhere in the workbench, also while the keyboard is in a tile (Chrome and
+    /// macOS use none): 1 = option-tab, 11...19 = control-option-1...9, 21...24 = control-option-arrow, 50 and
+    /// 51 = control-option-[ and ], 52 = -J (switcher), 53 = -/ (shortcut sheet), 56 = -V (the playing video),
+    /// 55 = Command-Q while it would quit a tile's app (quitHeld): Chukki quits instead, 54 =
+    /// control-option-backtick (the window you worked in last, and back).
+    func hotKey(_ id: Int) {
+        // Command-Q with the keyboard in a window showed a toast and quit nothing. You see one app, Chukki:
+        // it quits, Chrome stays.
+        if id == 55, let t = inside ?? focus {
+            log(
+                "keys: command-Q in window \(t.id), pointer \(inside == nil ? "on the canvas" : "in it"): Chukki quits, \(t.app?.localizedName ?? "Chrome") stays"
+            )
+            (NSApp.delegate as? AppDelegate)?.quitBy = "the key q in window \(t.id)"
+            return RunLoop.main.perform(inModes: [.common]) { NSApp.terminate(nil) }
+            // Runs from the run loop, as SIGTERM's quit does (AppDelegate.swift): a quit in full screen
+            // waits for the window, and neither this hot key's handler nor a main-queue block may be
+            // the one waiting (the quit used to wait its full 1.5 s).
+        }
+        guard window?.isOnActiveSpace == true else { return }
+        hotNow = true
+        defer { hotNow = false }
+        endLostPress()
+        // BREAK-IT 13: an arrange or a jump flew the view out from under the hand, and one undo undid both
+        guard drag == nil, resizing == nil else { return log("keys: hot key \(id) during a drag, not taken") }
+        // A Chrome menu open in the tile you leave would stay open on the stage. Escape closes it: sent to
+        // Chrome's process only, never to the system's event stream, and only when Chrome has a window at
+        // the pop-up menu layer (101). Read from the menu look's list (at most 1/30 s old with a menu open,
+        // 0.2 s else), so no window list on the main thread.
+        // the process of the tile you are in: Chrome's, or X's
+        if let pid = inside?.pid, popups.contains(where: { $0.layer == 101 }) {
+            for down in [true, false] {
+                CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_Escape), keyDown: down)?.postToPid(pid)
+            }
+            log("menu: Escape to Chrome before the jump, a menu was open")
+        }
+        if let m = modal {  // a hot key closes the modal panel; the one that opened it only closes it
+            let again = (id == 52 && m.kind == .switcher) || (id == 53 && m.kind == .sheet)
+            closeModal()
+            if again { return }
+        }
+        if id == 52 { return openSwitcher() }
+        if id == 53 { return openShortcuts() }
+        if id == 40 {
+            if fan != nil { gather() } else if let t = keyPile() { fanOut(t) }
+            return
+            // control-option-S: fan out the pile you point at, else the one with the keyboard (or
+            // nearest the middle), again: gather
+        }
+        if id == 1 { return goPointed() }
+        if id == 57 {
+            if let t = pointed() ?? focus ?? ordered.max(by: { $0.used < $1.used }) {
+                leaveTile()
+                focusWindow(t)
+            }
+            return
+        }  // control-option-Return: the window you point at, else the one with the keyboard, fills the screen, and back
+        if id == 58 { return toggleLock() }  // control-option-L: Lock.swift
+        if id >= 60, id - 60 < AppDelegate.menuKeys.count {  // as its menu item: grey there, it does nothing here
+            let act = AppDelegate.menuKeys[id - 60].act
+            guard
+                (NSApp.delegate as? AppDelegate)?.validateMenuItem(
+                    NSMenuItem(title: "", action: act, keyEquivalent: "")) == true
+            else { return }
+            haptic(.press)
+            NSApp.sendAction(act, to: NSApp.delegate, from: nil)
+            return
+        }
+        if id == 56 { return goVideo() }  // control-option-V: the window that plays a video
+        if id == 50 || id == 51 { return goHistory(id == 50 ? -1 : 1) }
+        if id >= 30, id < 30 + Layout.allCases.count {
+            leaveTile()
+            return arrange(Layout.allCases[id - 30])
+        }  // control-option-G, P, F, T, R
+        var to: Tile?
+        if id >= 11, id <= 19 {
+            let o = ordered
+            if id - 11 < o.count { to = o[id - 11] }
+        } else if id >= 21, id <= 24 {
+            // in an open stack: from card to card
+            let here = fan.map { f in focus.flatMap { fanned($0.id) ? $0 : nil } ?? tiles[f.pile[f.pick]] } ?? focus
+            let from =
+                here.map { CGPoint(x: $0.layer.frame.midX, y: $0.layer.frame.midY) }
+                ?? cam.toWorld(CGPoint(x: bounds.midX, y: bounds.midY))
+            // left, right, up, down: the canvas's y grows upward
+            let d = [CGPoint(x: -1, y: 0), CGPoint(x: 1, y: 0), CGPoint(x: 0, y: 1), CGPoint(x: 0, y: -1)][id - 21]
+            // a pile is one tile for the arrows
+            to = neighbour(of: from, d, ordered.filter { $0 !== here && !isUnder($0) && (fan == nil || fanned($0.id)) })
+        } else if id == 54 {
+            to = ordered.filter { $0 !== focus && !isUnder($0) }.max { $0.used < $1.used }
+        }  // focusOn sets used, so 2 windows toggle; with more, the newest other one
+        guard let t = to, t.staged else { return }
+        log("jump: to window \(t.id) by key \(id)")
+        leaveTile()
+        jump(to: t)
+    }
+    /// The nearest of `ts` in direction d from a point of the world.
+    func neighbour(of from: CGPoint, _ d: CGPoint, _ ts: [Tile]) -> Tile? {
+        ts.compactMap { t -> (Tile, CGFloat)? in
+            let v = CGPoint(x: t.layer.frame.midX - from.x, y: t.layer.frame.midY - from.y)
+            let along = v.x * d.x + v.y * d.y
+            let across = abs(v.x * d.y - v.y * d.x)
+            return along > 0 && across <= along * 1.5 ? (t, hypot(v.x, v.y)) : nil
+        }.min { $0.1 < $1.1 }?.0
+    }
+    /// A file, link or picture dragged from another app onto a tile goes in to the tile at that point, with no
+    /// click and no flight. The real pointer, still dragging, is then over the window on the stage, and Chrome
+    /// takes the drop (an upload field, a link that opens). A drag that started here is not one. Only where the
+    /// drag rests for 0.15 s, as before every drop. The real pointer on the hidden display reaches no Dock, hot
+    /// corner or other desktop, so on its way over a window it stays on your screen, and from a window it comes
+    /// out at the edge (pointer()).
+    override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation {
+        dropAt = nil
+        return draggingUpdated(s)
+    }
+    override func draggingExited(_ s: NSDraggingInfo?) { dropAt = nil }
+    override func draggingUpdated(_ s: NSDraggingInfo) -> NSDragOperation {
+        let p = convert(s.draggingLocation, from: nil)
+        let now = CACurrentMediaTime()
+        guard s.draggingSource == nil, inside == nil, bounds.insetBy(dx: 8, dy: 8).contains(p), let t = tile(at: p),
+            t.paused == nil
+        else {
+            dropAt = nil
+            return []
+        }
+        guard let d = dropAt, hypot(p.x - d.p.x, p.y - d.p.y) < 12 else {
+            dropAt = (p, now)
+            return []
+        }
+        guard now - d.since >= 0.15 else { return [] }
+        dropAt = nil
+        let r = cam.toView(t.layer.frame)
+        log("drop: a drag from another app came onto window \(t.id), going in")
+        goIn(t, u: (p.x - r.minX) / r.width, v: (r.maxY - p.y) / r.height, click: false, fly: false)
+        dropping = inside === t
+        return []
+    }
+
+    func tile(at viewPoint: CGPoint) -> Tile? {
+        let s = reachable
+        return frontmost(cam.toWorld(viewPoint), s.map(\.layer.frame)).map { s[$0] }
+    }
+
+    /// p is over the window or its title strip, on your screen.
+    func overYours(_ t: Tile, _ p: CGPoint) -> Bool {
+        var r = screenRect(t)
+        r.origin.y -= CanvasView.header
+        r.size.height += CanvasView.header
+        return r.contains(p)
+    }
+    /// This scroll goes on in the page under the pointer: a new event, not a copy, which would still name this
+    /// app's window as its target. Chrome needs the gesture's first phase; without it the page did not move.
+    func pageScroll(_ e: NSEvent, first: Bool) {
+        guard
+            let c = CGEvent(
+                scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(e.scrollingDeltaY.rounded()),
+                wheel2: Int32(e.scrollingDeltaX.rounded()), wheel3: 0)
+        else { return }
+        if first {
+            c.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+            c.setIntegerValueField(.scrollWheelEventScrollPhase, value: 1)
+        }
+        c.flags = e.cgEvent?.flags ?? []
+        c.post(tap: .cghidEventTap)
+    }
+    override func scrollWheel(with e: NSEvent) {
+        // The coast of an earlier fling must not end a jump's flight; the keys already went to
+        // that tile
+        if fly != nil, !e.momentumPhase.isEmpty { return }
+        // A scroll that starts over the window that is still yours (away) is the page's, never a pan: the
+        // pointer goes back in and this event goes after it. If it cannot go in now (another app is in
+        // front, a bar lies there), the scroll does nothing. A wheel with no phases asks at each notch. A
+        // scroll that begins while the view still flies to that window waits for the landing, and its next
+        // event goes in.
+        if fly != nil, let a = away, flightLog?.id == a.id, !e.modifierFlags.contains(.command) {
+            canvasScroll = false
+            scrollWaits = !e.phase.isEmpty
+            return
+        }
+        let starts = e.phase == .began || e.phase == .mayBegin || (scrollWaits && e.phase == .changed)
+        scrollWaits = false
+        if !e.modifierFlags.contains(.command), starts || (e.phase.isEmpty && e.momentumPhase.isEmpty), let a = away,
+            tiles[a.id] === a, let p = CGEvent(source: nil)?.location, overYours(a, p)
+        {
+            canvasScroll = false
+            // over its title: the window's, so not a pan of the canvas; there is no page under the
+            // pointer to scroll
+            guard screenRect(a).contains(p) else { return }
+            if backIn(a, p, edge: true) {
+                pageScroll(e, first: starts)
+            } else {
+                log("scroll: over window \(a.id), which is still yours, but the pointer cannot go in now: no pan")
+            }
+            return
+        }
+        // Focus mode: the canvas stays. Command-scroll and a pinch leave.
+        if !e.modifierFlags.contains(.command), locked != nil {
+            canvasScroll = false
+            if e.phase == .ended || e.phase == .cancelled { held = false }
+            return
+        }
+        if lock.contains(.view) {
+            canvasScroll = false
+            if starts || (e.phase.isEmpty && e.momentumPhase.isEmpty) { lockedTry(.view) }
+            return
+        }  // Lock.swift: no pan, no zoom
+        if starts {
+            held = true
+            rawL = nil
+            canvasScroll = true
+        }  // fingers on: a new gesture, a new raw zoom for the rubber band
+        // The rest of a gesture that began in a tile, after the pointer was taken out (a moving thumb, a
+        // page's new window, another app, a Space change): not a pan. A mouse wheel has no phase and always
+        // pans.
+        else if !canvasScroll, !(e.phase.isEmpty && e.momentumPhase.isEmpty) {
+            return
+        }
+        let p = convert(e.locationInWindow, from: nil)
+        let k: CGFloat = e.hasPreciseScrollingDeltas ? 1 : 12
+        steer(e.timestamp) { c in
+            if e.modifierFlags.contains(.command) {
+                bandZoom(&c, about: p, by: exp(e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 0.006 : 0.06)))
+            } else {
+                c.offset.x += e.scrollingDeltaX * k
+                c.offset.y -= e.scrollingDeltaY * k
+            }
+        }
+        if e.phase == .ended || e.phase == .cancelled {
+            held = false
+            if steering == nil { settleBand() }
+        }  // else when the steering (or the coast after it) ends: tick
+    }
+    override func magnify(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        if lock.contains(.view) {
+            if e.phase == .began { lockedTry(.view) }
+            return
+        }
+        if e.phase == .began {
+            held = true
+            rawL = nil
+        }
+        if e.magnification != 0 { steer(e.timestamp) { bandZoom(&$0, about: p, by: 1 + e.magnification) } }
+        // back from past a limit, or a fast pinch coasts on
+        if e.phase == .ended || e.phase == .cancelled { pinchEnded(p) }
+    }
+    override func mouseDown(with e: NSEvent) {
+        // a click from the real mouse, not from the test
+        if e.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) != Int64(getpid()) { realClicks += 1 }
+        // a press catches a coast where it is. A flight goes on: a click on a window bends it with its
+        // speed (glide), a drag takes the view over, a click on the landing window in the last 5% goes in
+        // (goIn)
+        if fly?.coasting == true { fly = nil }
+        wake()
+        // a press keeps the screen's clock running for 0.3 s: it runs up from rest now, not in the first
+        // frames of the zoom the click starts
+        idle = -36
+        retryAccess()
+        dragged = false
+        pressOver = false
+        downAt = e.locationInWindow
+        lastDrag = downAt
+        lastPull = downAt
+        pressedRim(convert(downAt, from: nil))  // FocusMode.swift
+        onBar =
+            onBars(convert(downAt, from: nil))
+            // under(): the map's padding too, never the tile under it
+            || (underPointer(convert(downAt, from: nil)).0 == .bar && mapPoint(e) == nil)
+        if onBar {
+            onMap = true
+            dragTile = nil
+            return endRename(commit: true)
+            // the toolbar's padding, the toast's text, the coach line: the press is theirs (mouseUp and
+            // mouseDragged then do nothing)
+        }
+        if let w = mapPoint(e) {
+            onMap = true
+            dragTile = nil
+            let s = stacked
+            if let i = frontmost(w, s.map(\.layer.frame)) {
+                jump(to: s[i])
+            } else if free(.view) {
+                var c = cam
+                c.look(at: w, in: bounds.size)
+                glide(to: c)
+            }  // A flight, not a cut
+            return
+        }
+        endRename(commit: true)  // a click outside the name field takes what you typed
+        if let t = opener(at: convert(downAt, from: nil)) {
+            openerDown = t
+            dragTile = nil
+            return pressOpener(t, true)
+        }  // a stack's handle (Stacks.swift)
+        if headerTile(at: convert(downAt, from: nil)) == nil, let c = corner(at: convert(downAt, from: nil)) {
+            let f = c.tile.layer.frame
+            let w = cam.toWorld(convert(downAt, from: nil))
+            resizing = (
+                c.tile, c.anchor, c.dx, c.dy, centres(), zooms(),
+                CGPoint(x: c.anchor.x + c.dx * f.width - w.x, y: c.anchor.y + c.dy * f.height - w.y)
+            )
+            dragTile = nil
+            raise(c.tile)
+            return
+        }  // Sizes.swift: a corner scales the tile
+        if fan != nil, nearCard == nil, tile(at: convert(downAt, from: nil)) == nil,
+            headerTile(at: convert(downAt, from: nil)) == nil
+        {  // outside the open stack: it closes, and the press is spent on that, as a click beside a menu
+            hold = holdStep(hold, .clickOutside)
+            gather()
+            onMap = true
+            onBar = true
+            dragTile = nil
+            return
+        }
+        dragTile = underPointer(convert(downAt, from: nil)).1
+        onHeader = false  // under(): not a tile under Settings or a bar
+        if dragTile == nil, let t = headerTile(at: convert(downAt, from: nil)) {
+            dragTile = t
+            onHeader = true
+        }  // the name strip: drag it to move the tile, click it to go there, click its mark to close
+        if let t = dragTile, isUnder(t) { dragTile = pile(t)?.first }  // the edge of a hidden card means its pile
+        if let t = dragTile, onHeader, t.closer.opacity == 1, onCloseMark(t, convert(downAt, from: nil)) {
+            t.closer.opacity = 0.5
+        }  // The close mark answers the press, not the release
+        if let t = dragTile, onHeader, Chrome.plate.superlayer === t.strip, Chrome.plate.opacity > 0 {
+            pressPlate(true)
+        }  // the action under the pointer (TileChrome.swift)
+        if dragTile == nil, let ph = outMark(at: convert(downAt, from: nil)) {
+            markDown = ph
+            pressMark(ph, true)
+        }
+    }
+    /// The close mark takes the last 28 points of the strip; its tooltip asks the same (TileChrome.swift).
+    /// 40 took clicks on the name.
+    func onCloseMark(_ t: Tile, _ p: CGPoint) -> Bool {
+        (cam.toWorld(p).x - t.layer.frame.minX) * cam.scale > t.layer.bounds.width * cam.scale - 28
+    }
+    /// Which part of t's strip is at view point p: close, size, focus, near full (the actions, from the right,
+    /// 22 points each), then key, mono, sound, pill (the left group), or title. As the strip lays them out
+    /// (layoutStrip, layoutLabel).
+    func headerPart(_ t: Tile, _ p: CGPoint) -> String {
+        let x = (cam.toWorld(p).x - t.layer.frame.minX) * cam.scale
+        let W = t.layer.bounds.width * cam.scale
+        if x > W - 28 { return "close" }
+        if !t.sizeMark.isHidden, x > W - 49 { return "size" }
+        if !t.focusMark.isHidden, x > W - 71 { return "focus" }
+        if !t.nearMark.isHidden, x > W - Chrome.actions { return "near" }
+        for (part, l) in [
+            ("key", t.keyCap), ("mono", t.mono), ("saver", t.saver), ("sound", t.sound), ("pill", t.pill),
+        ] where !l.isHidden && x >= l.frame.minX - 2 && x <= l.frame.maxX + 2 { return part }
+        return "title"
+    }
+    /// Window Size's menu, under its mark: from the strip and from VoiceOver's action (CanvasView+Map.swift).
+    func popSizeMenu(_ t: Tile) {
+        log("size: menu of window \(t.id)")
+        let v = cam.toView(t.layer.frame)
+        sizeMenu(t).withIcons.popUp(
+            positioning: nil, at: CGPoint(x: v.minX + t.sizeMark.frame.minX, y: v.maxY + 2), in: self)
+    }
+    override func mouseDragged(with e: NSEvent) {
+        if pressOver || openerDown != nil { return }
+        let p = e.locationInWindow
+        if !dragged, hypot(p.x - downAt.x, p.y - downAt.y) < 4 { return }  // a click with a shaky hand is still a click
+        if !dragged {
+            fly = nil
+            hover(nil)
+            showPlate(nil, nil)
+        }  // a drag takes the view over, and no window is pointed at
+        // a drag over empty canvas selects (Picks.swift); with Option it moves the view, and with the view
+        // locked it says so (lockedDrag)
+        let adds = !e.modifierFlags.isDisjoint(with: [.shift, .command])
+        if !dragged, dragTile == nil, !onMap, resizing == nil,
+            adds || !lock.contains(.view) && !e.modifierFlags.contains(.option)
+        {
+            dragged = true
+            boxBegin(convert(downAt, from: nil), adds: adds, flips: e.modifierFlags.contains(.command))
+        }
+        if box != nil { return boxTo(convert(p, from: nil)) }
+        // a drag of the strip is no close
+        if let t = dragTile, onHeader, t.closer.opacity == 0.5 { t.closer.opacity = 1 }
+        pressPlate(false)
+        if !onMap, lockedDrag(p) { return }  // Lock.swift: a locked part keeps the press
+        if resizing != nil {
+            dragged = true
+            return wake()
+        }  // pull
+        if onMap {
+            dragged = true
+            if !onBar, let w = mapPoint(e), free(.view) { steer(e.timestamp) { $0.look(at: w, in: bounds.size) } }
+            return
+        }  // drag on the map: the view follows your hand, resampled per frame
+        if !dragged, let t = dragTile {
+            dragBegin(t, tear: fanned(t.id) || (onHeader && e.modifierFlags.contains(.option) && pile(t) != nil))
+        }  // Guides.swift: lift, and above the others. A fan card or an Option-drag of a pile's strip can tear off
+        dragged = true
+        // drag a tile: anywhere on the canvas, guides snap it; Command held: no snapping (pull)
+        if dragTile != nil { return wake() }
+        let d = CGPoint(x: p.x - lastDrag.x, y: p.y - lastDrag.y)
+        lastDrag = p
+        steer(e.timestamp) {
+            $0.offset.x += d.x
+            $0.offset.y += d.y
+        }  // an Option-drag of empty space: move the view
+    }
+    /// The tile or the corner goes to where your hand is now: once a frame (tick), and at the place where you
+    /// let go. Once per mouse event it moved between frames, and with one move each only 67 of 96 frames moved
+    /// it.
+    func pull(to at: CGPoint? = nil) {
+        guard resizing != nil || drag != nil, let p = at ?? window?.mouseLocationOutsideOfEventStream,
+            at != nil || p != lastPull
+        else { return }
+        lastPull = p
+        #if HOOKS
+            defer { if at == nil { steps.add(p) } }
+        #endif
+        if resizing != nil { return resizeBy(convert(p, from: nil)) }
+        let d = CGPoint(x: p.x - lastDrag.x, y: p.y - lastDrag.y)
+        lastDrag = p
+        dragBy(d, free: NSEvent.modifierFlags.contains(.command))
+    }
+    /// A drag of a tile, a corner or the map whose mouse-up never came (the app or the Space changed mid-drag)
+    /// ends as the up would end it. Without this, every hot key was refused until the next press, no full
+    /// level-of-detail pass ran and a strip's note retried every 50 ms. Asked at each hot key and once a
+    /// second.
+    func endLostPress() {
+        if NSEvent.pressedMouseButtons & 1 == 0, lockedUp() {
+            pressOver = true
+            return
+        }  // Lock.swift: the window a locked drag held goes back
+        if let t = openerDown, NSEvent.pressedMouseButtons & 1 == 0 {
+            openerDown = nil
+            pressOpener(t, false)
+        }
+        guard drag != nil || resizing != nil || onMap || box != nil, NSEvent.pressedMouseButtons & 1 == 0 else {
+            return
+        }
+        log(
+            "press: no button is down and no mouse-up came: the \(resizing != nil ? "corner drag" : drag != nil ? "tile drag" : "map drag") ends here"
+        )
+        if let t = dragTile, onHeader, t.closer.opacity == 0.5 { t.closer.opacity = 1 }
+        pressPlate(false)
+        if box != nil {
+            boxEnd()
+        } else if onMap {
+            onMap = false
+            overMap(nil)
+        } else if resizing != nil {
+            resizeEnd()
+        } else {
+            dragEnd(free: false)
+            savePlaces()
+        }
+        // Drags still in the queue do not count either: the first one moved the view by the whole way since
+        // the press, and it coasted on.
+        pressOver = true
+        dragged = true
+        dragTile = nil
+        settled = false
+        updateLOD()  // a mouse-up still in the queue ends nothing more: not a click on the tile, nor on its close mark
+    }
+    override func mouseUp(with e: NSEvent) {
+        if let ph = markDown {
+            markDown = nil
+            pressMark(ph, false)
+        }
+        if let t = openerDown {
+            openerDown = nil
+            pressOpener(t, false)
+            if opener(at: convert(e.locationInWindow, from: nil)) === t { fanOut(t) }
+            return
+        }
+        // a full pass when the view rests, not now: a drag of empty space ends while the view still
+        // steers its last steps.
+        if onMap {
+            onMap = false
+            overMap(convert(e.locationInWindow, from: nil))
+            settled = false
+            return updateLOD()
+        }
+        if lockedUp() { return }
+        if dragged, resizing != nil || drag != nil { pull(to: e.locationInWindow) }
+        if let r = resizing {  // a click on a window's edge, with no drag, is a click on the window
+            if dragged { return resizeEnd() }
+            resizing = nil
+            dragTile = r.tile
+            onHeader = false
+        }
+        if box != nil {
+            boxEnd()
+            settled = false
+            return updateLOD()
+        }
+        if let t = dragTile, onHeader, t.closer.opacity == 0.5 { t.closer.opacity = 1 }
+        pressPlate(false)
+        guard !dragged else {
+            // the grid catches it if no guide did; it rests on whole points
+            if dragTile != nil { dragEnd(free: e.modifierFlags.contains(.command)) } else { panEnded() }
+            settled = false
+            updateLOD()
+            savePlaces()
+            return
+        }
+        let p = convert(e.locationInWindow, from: nil)
+        log("canvas: click \(e.clickCount) on \(dragTile.map { "tile \($0.id)" } ?? "empty canvas")")
+        if !e.modifierFlags.isDisjoint(with: [.command, .shift]) {
+            if let t = dragTile { togglePick(t) }
+            return
+        }  // Command-click or Shift-click selects; beside a tile it keeps what is selected
+        choose([])
+        // MoveOut.swift; a second click, while it comes, is not a new window
+        if dragTile == nil, let ph = outMark(at: p) { return movedOut[ph.expect] != nil ? bringBack([ph.expect]) : () }
+        // one motion at a spot: Halftone's light and the ripple; the second click of a double-click lets it
+        // run (the mesh moves, no shape is added)
+        if dragTile == nil, e.clickCount != 2 { clickBackground(at: p) }
+        // The second click of a double-click on a name strip: the first one started a flight, so this click
+        // is not on the strip any more. It still means that tile.
+        if e.clickCount == 2, let t = headerClicked, tiles[t.id] === t {
+            headerClicked = nil
+            return rename(t)
+        }
+        headerClicked = nil
+        if let t = dragTile, onHeader {
+            switch headerPart(t, p) {
+            case "close": closeWindow(t)
+            case "size": popSizeMenu(t)
+            case "focus": focusWindow(t)
+            case "near": jump(to: t)  // as a click on the name, but a second one does not rename
+            default:
+                if onBadge(t, p) {
+                    fanOut(t)
+                } else {
+                    headerClicked = t
+                    if !clickFocus(t) { jump(to: t) }
+                }  // the pile's badge; else the name: go there (a second click renames)
+            }
+        } else if let t = dragTile {
+            let r = cam.toView(t.layer.frame)
+            if t.paused != nil {
+                wakeUp(t)
+                clickFocus(t)
+                return
+            }  // Loader.swift: a paused tile's click does what its strip says, no click goes into the page
+            if !r.contains(p) {
+                if !clickFocus(t) { focusOn(t) }
+                return
+                // the edge you drag, just outside the window, or the edge of a hidden card (its
+                // pile's top card): the window, no click in its page
+            }
+            goIn(t, u: (p.x - r.minX) / r.width, v: (r.maxY - p.y) / r.height)
+        } else if e.clickCount == 2 {
+            askNewWindow(at: p)
+        }
+    }
+    /// Smart zoom (a two-finger double-tap, the Mac's own "zoom to this"): on a window or its name strip, the
+    /// view fits it and it gets the keyboard; on empty canvas, it fits all windows, and again back, as
+    /// Option-Tab. In a tile the tap is Chrome's: the pointer is on the stage.
+    override func smartMagnify(with e: NSEvent) {
+        guard modal == nil else { return }
+        let p = convert(e.locationInWindow, from: nil)
+        hover(at: p)
+        goPointed()
+    }
+    override func keyDown(with e: NSEvent) {
+        if modal != nil {
+            if Int(e.keyCode) == kVK_Escape {
+                closeModal()
+                log("modal: closed with Escape")
+            }
+            return
+        }  // the shortcut sheet or the first-run card has the keyboard
+        if Int(e.keyCode) == kVK_ANSI_K,
+            e.modifierFlags.intersection([.command, .option, .control, .shift]) == .command
+        {
+            return openSwitcher()
+        }  // the usual search key. In a page it is the page's own (Slack, Notion): there Control-Option-K
+        // the selection (Picks.swift): Escape ends it, Command-Delete closes it, as Finder's keys
+        if !chosen.isEmpty, fan == nil {
+            if Int(e.keyCode) == kVK_Escape { return choose([]) }
+            if Int(e.keyCode) == kVK_Delete, e.modifierFlags.contains(.command) { return closeAll(picks) }
+        }
+        if fanKey(Int(e.keyCode)) { return }  // Stacks.swift: arrows, Return and Escape while a fan is open, only
+        // no plain letters as commands: a dictation tool types into the front app (the menus carry the
+        // keys)
+        super.keyDown(with: e)
+    }
+
+    // Double-click empty canvas: choose whose window opens there. It is a normal Chrome window, so tabs,
+    // extensions and logins are Chrome's own. No ring at the spot: The placeholder and the flight to it show
+    // where it opens.
+    func askNewWindow(at p: CGPoint, fromBar: Bool = false) {
+        menuSpot = cam.toWorld(p)
+        // Settings > Windows: one profile for every new window, so no menu
+        let fixed = Settings.shared.string("newWindowProfile")
+        if !fixed.isEmpty {
+            log("menu: none, new windows open with profile \(fixed)")
+            return openWindow(profile: fixed, incognito: false, at: menuSpot)
+        }
+        // BREAK-IT 6: the profiles were asked of Chrome here, on the main thread: 25 to 35 Accessibility
+        // round trips, seconds with a busy Chrome. The menu uses the last answer; a new one is asked off
+        // the main thread for the next menu.
+        let t0 = CACurrentMediaTime()
+        let m = newWindowMenu()
+        slow("new-window menu", t0)
+        log("menu: open, \(m.items.count) lines")
+        if fromBar, let bar = toolbar {
+            m.withIcons.popUp(
+                positioning: m.items.last, at: CGPoint(x: bar.frame.minX, y: bar.frame.maxY + 34), in: self)
+        }  // it grows up from the button
+        else {
+            m.withIcons.popUp(positioning: nil, at: p, in: self)
+        }
+        log("menu: closed")
+    }
+    /// One line per Chrome profile, the same incognito, then web apps and other Chromium browsers. menuSpot
+    /// must be set.
+    func newWindowMenu() -> NSMenu {
+        let m = NSMenu()
+        let names = profileNames.isEmpty ? [""] : profileNames
+        askProfiles()
+        for incognito in [false, true] {
+            for name in names {
+                let i = m.addItem(
+                    withTitle: Copy.NewWindow.line(name, incognito: incognito), action: #selector(pick(_:)),
+                    keyEquivalent: "")
+                i.target = self
+                i.image = Copy.icon(incognito ? "newIncognito" : "profile")
+                i.representedObject = [name, incognito] as [Any]
+            }
+            if !incognito { m.addItem(.separator()) }
+        }
+        // web apps (X) and other Chromium browsers, with their icons: about 4 ms (measured, 2 + 1.9)
+        let apps = chromiumApps()
+        if !apps.isEmpty { m.addItem(.separator()) }
+        for u in apps {
+            let i = m.addItem(
+                withTitle: u.deletingPathExtension().lastPathComponent, action: #selector(pickApp(_:)),
+                keyEquivalent: "")
+            i.target = self
+            i.representedObject = u
+            i.image = NSWorkspace.shared.icon(forFile: u.path)
+            i.image?.size = NSSize(width: 16, height: 16)
+        }
+        return m
+    }
+    /// Chrome's profile names, for the new-window menu: asked on axQueue at launch (refresh) and at each menu.
+    func askProfiles() {
+        // at most every 30 s, and never in front of a pick's work on axQueue (review)
+        guard let pid = chrome?.processIdentifier, CACurrentMediaTime() - profilesAt > 30 else { return }
+        profilesAt = CACurrentMediaTime()
+        mediaQueue.async {
+            let p = chromeProfiles(pid).map(\.name)
+            DispatchQueue.main.async { if !p.isEmpty { self.profileNames = p } }
+        }
+    }
+    @objc func pick(_ i: NSMenuItem) {
+        guard let a = i.representedObject as? [Any], let name = a.first as? String, let incognito = a.last as? Bool
+        else { return log("menu: \(i.title) has no profile to open") }
+        log("menu: picked \(i.title)")
+        openWindow(profile: name.isEmpty ? nil : name, incognito: incognito, at: menuSpot)
+    }
+
+    @objc func pickApp(_ i: NSMenuItem) {
+        log("menu: picked \(i.title)")
+        if let u = i.representedObject as? URL { openApp(u, at: menuSpot) }
+    }
+    /// A web app (X) or another Chromium browser from the new-window menu. If it has a tile already, the view
+    /// goes to its newest one. Otherwise Launch Services starts or reopens it (no shell, no child process, as
+    /// openChrome in AppStates.swift), and its first new window is the asked tile.
+    func openApp(_ url: URL, at spot: CGPoint) {
+        guard !places.isEmpty else { return showToast(Copy.Toast.notReady) }
+        let id = Bundle(url: url)?.bundleIdentifier
+        let name = url.deletingPathExtension().lastPathComponent
+        if let t = tiles.values.filter({ $0.window?.owningApplication?.bundleIdentifier == id }).max(by: {
+            $0.used < $1.used
+        }) {
+            log("open: \(name) has a window here, going there")
+            leaveTile()
+            return jump(to: t)
+        }
+        let ph = startLoader(at: spot, profile: name, incognito: false)
+        lastAsk = (name, false, spot, url)
+        pendingSpot = ph.layer.position
+        pendingProfile = nil
+        pendingIncognito = false
+        pendingProfiles = 0
+        pendingPid = 0  // pid: when Launch Services answers
+        pendingAfter = lastMaxID
+        pendingTaken = nil
+        pollFast = CACurrentMediaTime() + 20
+        log("open: app \(name) at \(Int(spot.x)),\(Int(spot.y))")
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = false
+        NSWorkspace.shared.openApplication(at: url, configuration: cfg) { app, err in
+            DispatchQueue.main.async {
+                guard let app else {
+                    log("open: \(name) did not start: \(err?.localizedDescription ?? "?")")
+                    return self.failLoader(ph)
+                }
+                guard self.asking === ph else { return }
+                self.pendingPid = app.processIdentifier
+                self.watchChrome(app.processIdentifier)  // its window-made notice moves the window to the stage at once
+            }
+        }
+    }
+
+    // Opens a normal Chrome window the way you would: Chrome's Profiles menu, then File > New window. The next
+    // new Chrome window is the tile.
+    func openWindow(profile: String?, incognito: Bool, at spot: CGPoint) {
+        let t0 = CACurrentMediaTime()
+        defer { slow("open window", t0) }
+        guard !places.isEmpty else { return showToast(Copy.Toast.notReady) }
+        // Loader.swift: frame 0 is a placeholder at a free spot and the flight to it
+        let ph = startLoader(at: spot, profile: profile, incognito: incognito)
+        lastAsk = (profile, incognito, spot, nil)
+        pendingSpot = ph.layer.position
+        pendingProfile = profile
+        pendingIncognito = incognito  // the window lands where its placeholder is
+        // window numbers only grow: an older window that shows up again is not the one you asked for
+        pendingAfter = lastMaxID
+        pendingTaken = nil
+        pendingProfiles = 0
+        pendingPid = 0  // the profile count comes from Chrome below, before any menu press; the pid with it
+        pollFast = CACurrentMediaTime() + 20
+        log("open: profile=\(profile ?? "-") incognito=\(incognito) at \(Int(spot.x)),\(Int(spot.y))")
+        guard let chrome else {  // Chrome is not running: start it
+            // As openChrome() does, by Launch Services: a child process of this app would run its
+            // camera, microphone and screen checks under this app's grants. No profile is passed:
+            // Chrome's switch wants a folder name this app cannot read, so the window opens in Chrome's
+            // last profile, and the tile shows the profile its title names.
+            pendingProfile = nil
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: chromeID) else {
+                log("open: Chrome is not installed")
+                failLoader(ph)
+                return showToast(Copy.Toast.chromeDidntStart)
+            }
+            let cfg = NSWorkspace.OpenConfiguration()
+            cfg.activates = false
+            cfg.arguments = [incognito ? "--incognito" : "--new-window"]
+            NSWorkspace.shared.openApplication(at: url, configuration: cfg) { app, err in
+                DispatchQueue.main.async {
+                    if let app {
+                        if self.asking === ph { self.pendingPid = app.processIdentifier }
+                    } else {
+                        log("open: Chrome did not start: \(err?.localizedDescription ?? "?")")
+                        self.failLoader(ph)
+                        self.showToast(Copy.Toast.chromeDidntStart)
+                    }
+                }
+            }
+            return
+        }
+        let pid = chrome.processIdentifier
+        let after = pendingAfter
+        pendingPid = pid
+        // on its way (axQueue below, before any press): until it is here no new window is the asked one
+        // (isAskedWindow)
+        pendingProfiles = -1
+        watchChrome(pid)
+        // Every question and press to Chrome below runs on axQueue: Chrome answers on its own main thread,
+        // and on this app's main thread that cost 5 to 17 ms per window. The steps keep their order; what
+        // needs this app's main thread (activate, the focus wait, timers) hops back.
+        // axQueue: the profile File > New window will use
+        let front = { chromeFocusedElement(pid).flatMap { profileIn(axString($0, kAXTitleAttribute)) } }
+        let state = { (space: Bool) in
+            "Chrome's focused window \(chromeFocused(pid) ?? 0) of profile \(front() ?? "?"), canvas on this Space \(space)"
+        }  // axQueue
+        func new() {  // main thread
+            let space = window?.isOnActiveSpace ?? false
+            axQueue.async {
+                log("open: File > New \(incognito ? "Incognito window" : "window") | \(state(space))")
+                let pressed = chromeFile(pid, incognito ? .newIncognito : .newWindow)
+                DispatchQueue.main.async {
+                    if !pressed {
+                        log("open: File menu press failed")
+                        self.failLoader(ph)
+                    }  // its toast says Chrome didn't open the window
+                    // Chrome is not brought to the front here: its new window can be born on a
+                    // desktop Space, and macOS goes to the Space of the front app's window,
+                    // away from the full-screen canvas. Chrome's notice hands the window over
+                    // (chromeMadeWindow); with no window after 1.5 s, Chrome comes to the front
+                    // the old way.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        if self.pendingSpot != nil, self.asking === ph {
+                            log("open: no new window taken in 1.5 s, Chrome comes to the front")
+                            chrome.activate()
+                        }
+                        // Only this open's timer may bring Chrome forward: the last open's
+                        // timer used to fire in the next open and raise the top window
+                        // repeatedly.
+                    }
+                    // Chrome can leave the screen on the Space of your own full-screen window,
+                    // while the new window is a normal window on the canvas's Space (measured:
+                    // 1700x900@22,59, never seen by Accessibility). Come back to that Space so
+                    // the window can be taken.
+                    for delay in [0.8, 2.0, 4.0] {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                            guard self.pendingSpot != nil, self.asking === ph, self.window?.isOnActiveSpace == false
+                            else { return }
+                            log("open: the screen is on another Space, coming back for the new window")
+                            (NSApp.delegate as? AppDelegate)?.back()
+                        }
+                    }
+                }
+            }
+        }
+        let home = tiles.values.filter { $0.staged && !$0.incognito && $0.profile == profile && $0.pid == pid }.max {
+            $0.used < $1.used
+        }  // Chrome's own: an X tile has no profile either
+        let known = home?.ax
+        let space = window?.isOnActiveSpace ?? false
+        let chromeFront = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == chromeID
+        axQueue.async {
+            log("open: before | \(state(space))")
+            // before any press: chromeMadeWindow and refresh need the count to tell the asked window
+            // from yours (isAskedWindow)
+            let all = chromeProfiles(pid)
+            DispatchQueue.main.async { if self.asking === ph { self.pendingProfiles = all.count } }
+            // A workbench window of that profile is the best start: Chrome opens the new window beside
+            // it on the stage, windowed. Nothing shows on your screen.
+            if let home, let ax = axWindow(home.id, pid: pid, known: known) {
+                log("open: from workbench window \(home.id) of that profile")
+                AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
+                return DispatchQueue.main.async {
+                    if self.tiles[home.id] === home { home.ax = ax }
+                    chrome.activate()
+                    self.whenFocused(home) { ready in
+                        // A window Chrome would not focus (61 looks) failed every open
+                        // after the first. With no profile asked, the path without a
+                        // workbench window presses File > New in Chrome's focused window
+                        // anyway. A named profile still fails, since the window could be
+                        // another profile's.
+                        if ready || profile == nil {
+                            if !ready {
+                                log(
+                                    "open: Chrome did not bring that window to the front, File > New in its focused window"
+                                )
+                            }
+                            // The new window has the keyboard, but Chrome itself may
+                            // still count another profile as the active one for a
+                            // moment, and New Window then opened in that one (about 1
+                            // run in 3). Chrome's Profiles menu says which profile is
+                            // active.
+                            func look(_ n: Int) {
+                                axQueue.asyncAfter(deadline: .now() + (n == 0 ? 0 : 0.05)) {
+                                    let now =
+                                        profile == nil || all.count < 2
+                                        ? nil : chromeProfiles(pid).first { $0.current }?.name
+                                    if n == 20, let now, now != profile {
+                                        log("open: Chrome's active profile is still another one after 1 s")
+                                        return DispatchQueue.main.async { self.failLoader(ph) }
+                                    }  // never a window in the wrong profile
+                                    guard let name = profile, all.count > 1, now != name, n < 20 else {
+                                        if n > 0 {
+                                            log("open: Chrome's active profile is the asked one after \(n * 50) ms")
+                                        }
+                                        return DispatchQueue.main.async { new() }
+                                    }
+                                    look(n + 1)
+                                }
+                            }
+                            look(0)
+                        } else {
+                            log("open: Chrome did not bring that window to the front")
+                            self.failLoader(ph)
+                        }
+                    }
+                }
+            }
+            func viaMenus(_ inFront: Bool) {  // axQueue
+                guard let name = profile, all.count > 1, front() != name, let p = all.first(where: { $0.name == name })
+                else { return DispatchQueue.main.async { new() } }
+                // Another profile than Chrome's active one: Chrome first shows a window of it, or
+                // makes one. Then New window is that profile's.
+                log("open: Profiles menu > \(name) | Chrome in front: \(inFront)")
+                AXUIElementPerformAction(p.item, kAXPressAction as CFString)
+                func look(_ n: Int) {  // every 0.2 s, at most 21 looks
+                    axQueue.asyncAfter(deadline: .now() + 0.2) {
+                        guard front() == name || n > 20 else { return look(n + 1) }
+                        if !incognito, let made = newChromeWindow(after: after, pid: pid) {
+                            return log("open: the profile had no window, Chrome made one: \(made)")
+                        }  // that one is yours
+                        DispatchQueue.main.async { new() }
+                    }
+                }
+                look(1)
+            }
+            // No workbench window of that profile: Chrome will show or use one of your own windows.
+            // While Chrome is the front app, macOS follows it to that window's Space. So this app takes
+            // the front first, and Chrome does its menu work in the background, where macOS does not
+            // follow it.
+            guard chromeFront else { return viaMenus(false) }
+            DispatchQueue.main.async {
+                NSApp.activate(ignoringOtherApps: true)
+                func look(_ n: Int) {  // until this app has the front, at most 0.3 s
+                    let front = NSWorkspace.shared.frontmostApplication
+                    guard front == .current || n >= 15 else {
+                        return DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { look(n + 1) }
+                    }
+                    axQueue.async { viaMenus(front?.bundleIdentifier == chromeID) }
+                }
+                look(0)
+            }
+        }
+    }
+
+}

@@ -1,0 +1,765 @@
+// TileChrome: what a tile wears around its picture: the name strip (key cap, colour dot, name, close mark), the
+// shared shadow, focus ring, colour, hover and the strip's right-click menu (DESIGN.md 1 and 4). Per frame a strip
+// gets position and transform (a coloured tile its 1 point edge); layout of its parts only on a change of name, key
+// or colour.
+import AppKit
+
+enum Chrome {
+    /// The one shadow picture all tiles share, a 9-slice (`contentsCenter`): black, blur 24, offset 0,-8, at
+    /// 0.75 (the dragged strength). A tile shows it at rest by opacity (0.45 of 0.75, Paper 0.24). The middle
+    /// is cut out so a fading tile shows no black slab. Then a contact line, blur 1.5 at 0.6, tight on the
+    /// edge.
+    static let margin: CGFloat = 56, radius: CGFloat = 10, side = 2 * (margin + radius) + 2
+    static let shadow: CGImage? = {
+        let k: CGFloat = 2
+        let inner = (side - 2 * margin) * k  // pixels: Core Graphics does not scale shadow values by the transform
+        guard let c = Backgrounds.context(Int(side * k), Int(side * k)) else { return nil }
+        let shape = CGPath(
+            roundedRect: CGRect(x: margin * k, y: margin * k, width: inner, height: inner), cornerWidth: radius * k,
+            cornerHeight: radius * k, transform: nil)
+        c.setShadow(
+            offset: CGSize(width: 0, height: -8 * k), blur: 24 * k, color: NSColor(white: 0, alpha: 0.75).cgColor)
+        c.addPath(shape)
+        c.setFillColor(.black)
+        c.fillPath()
+        c.setShadow(offset: .zero, blur: 1.5 * k, color: NSColor(white: 0, alpha: 0.6).cgColor)
+        c.addPath(shape)
+        c.fillPath()
+        c.setShadow(offset: .zero, blur: 0, color: nil)
+        c.setBlendMode(.clear)
+        c.addPath(shape)
+        c.fillPath()
+        return c.makeImage()
+    }()
+    /// A layer's actions with no implicit animation for the keys named: a change of them shows at once.
+    static func still(_ keys: String...) -> [String: CAAction] {
+        Dictionary(uniqueKeysWithValues: keys.map { ($0, NSNull() as CAAction) })
+    }
+    // the focus ring and the pick ring
+    static let ringActions = still("position", "bounds", "borderWidth", "cornerRadius", "borderColor")
+    // the strip's right end: Fit, Focus, Window Size and Close, 22 points each and 10 of air
+    static let actions: CGFloat = 98
+    static let mapBlock: CGFloat = 0.38  // a window's block on the map, of the ink, when it has no colour
+    /// The close mark (`xmark`) in the theme's ink: one picture for every strip, made again only on a theme change.
+    /// 11 points medium: the one size and weight of the strip's marks (close, Fit, Window Size, sound), taste-apple 6.
+    static func mark(
+        _ ink: NSColor, _ symbol: String = "xmark", _ what: String = Copy.Strip.closeMark, size: CGFloat = 11,
+        weight: NSFont.Weight = .medium
+    ) -> Any? {  // also the stack badge, the placeholder's, the state cards'
+        let cfg = NSImage.SymbolConfiguration(pointSize: size, weight: weight).applying(
+            NSImage.SymbolConfiguration(paletteColors: [ink]))
+        return NSImage(systemSymbolName: symbol, accessibilityDescription: what)?.withSymbolConfiguration(cfg)?
+            .layerContents(forContentsScale: 2)
+    }
+    /// The dot of a colour in a menu; None is an empty ring.
+    static func swatch(_ c: NSColor?) -> NSImage {
+        NSImage(size: NSSize(width: 12, height: 12), flipped: false) { r in
+            let p = NSBezierPath(ovalIn: r.insetBy(dx: 1.5, dy: 1.5))
+            if let c {
+                c.setFill()
+                p.fill()
+            } else {
+                NSColor.secondaryLabelColor.setStroke()
+                p.lineWidth = 1
+                p.stroke()
+            }
+            return true
+        }
+    }
+    /// The text on a name pill of colour c: black or white, whichever has the larger WCAG contrast (all 8
+    /// colours get black, 5.9 to 7.4:1).
+    static func onColour(_ c: NSColor) -> NSColor {
+        contrast(.black, 1, on: c) >= contrast(.white, 1, on: c) ? .black : .white
+    }
+    /// The hover plate: one for the canvas, under the strip's action at the pointer (close, Window Size, Fit).
+    /// 20 by 20, the native toolbar button's feel.
+    static let plate: CALayer = {
+        let l = CALayer()
+        l.opacity = 0
+        l.bounds = CGRect(x: 0, y: 0, width: 20, height: 20)
+        l.cornerRadius = 5
+        l.cornerCurve = .continuous
+        l.actions = Chrome.still("position", "bounds", "backgroundColor")  // opacity and the press's scale ease
+        return l
+    }()
+}
+
+extension CanvasView {
+    /// Once per tile, in add(): its shadow under it, and for a real window the strip above it.
+    func dress(_ t: Tile) {
+        let still = Chrome.still("position", "bounds", "transform", "contents", "hidden", "backgroundColor")
+        t.shadow.actions = Chrome.still("position", "bounds")  // opacity and transform ease with the lift
+        t.shadow.contents = Chrome.shadow
+        t.shadow.contentsScale = 2
+        let c = (Chrome.margin + Chrome.radius) / Chrome.side
+        t.shadow.contentsCenter = CGRect(x: c, y: c, width: 2 / Chrome.side, height: 2 / Chrome.side)
+        t.shadow.bounds = t.layer.bounds.insetBy(dx: -Chrome.margin, dy: -Chrome.margin)
+        t.shadow.position = t.layer.position
+        t.shadow.opacity = shadowRest
+        world.addSublayer(t.shadow)
+        world.addSublayer(t.layer)
+        guard t.window != nil || t.id == 0 else { return }  // a real window, or a placeholder (Loader.swift)
+        t.strip.anchorPoint = .zero
+        t.strip.actions = still
+        t.keyCap.cornerRadius = Tokens.Radius.keyCap
+        t.keyCap.cornerCurve = .continuous
+        t.keyText.font = Tokens.font(Tokens.keyCap)
+        t.keyText.fontSize = Tokens.keyCap.size
+        t.keyText.alignmentMode = .center
+        t.keyText.contentsScale = 2
+        t.keyCap.addSublayer(t.keyText)
+        t.dot.cornerRadius = 4
+        // The strip's parts sit on y 16, 2 points over the strip's middle: 7 points of air to the tile, 3.5
+        // clear of the focus ring (taste-apple 9).
+        t.label.font = Tokens.font(Tokens.nameStrip)
+        t.label.fontSize = Tokens.nameStrip.size
+        t.label.contentsScale = 2
+        t.label.truncationMode = .end
+        t.label.anchorPoint = .zero
+        t.label.bounds = CGRect(x: 0, y: 0, width: 260, height: 16)
+        t.label.position = CGPoint(x: 8, y: 7)  // 7: the 12 point text's middle on y 16
+        t.closer.anchorPoint = .zero
+        t.closer.bounds = CGRect(x: 0, y: 0, width: 16, height: 16)
+        t.closer.position.y = 8
+        t.closer.contentsGravity = .center
+        t.closer.contentsScale = 2
+        t.closer.contents = closeMark
+        t.closer.opacity = 0
+        t.mono.cornerRadius = 8
+        t.mono.isHidden = true
+        t.mono.addSublayer(t.monoText)
+        t.pill.cornerRadius = 9
+        t.pill.cornerCurve = .continuous
+        t.pill.isHidden = true
+        t.pill.addSublayer(t.pillText)  // 9 on 18: a capsule
+        t.pillText.font = Tokens.font(Tokens.keyCap)
+        t.pillText.fontSize = Tokens.keyCap.size
+        t.pillText.alignmentMode = .center
+        t.pillText.contentsScale = 2
+        t.pillText.truncationMode = .end
+        for m in [t.nearMark, t.focusMark, t.sizeMark, t.sound, t.saver] {
+            m.anchorPoint = .zero
+            m.bounds = CGRect(x: 0, y: 0, width: 18, height: 16)
+            m.position.y = 8
+            m.contentsGravity = .center
+            m.contentsScale = 2
+        }
+        t.saver.bounds.size.width = 16
+        t.saver.isHidden = true
+        t.saver.contents = headMarks["saver"]
+        t.sound.bounds.size.width = 16  // an indicator on the left (taste-apple 8): 16 points and 6 of air
+        t.nearMark.contents = headMarks["near"]
+        t.focusMark.contents = headMarks["focus"]
+        t.sizeMark.contents = headMarks["size"]
+        for m in [t.nearMark, t.focusMark, t.sizeMark] { m.opacity = 0 }
+        t.sound.isHidden = true
+        t.monoText.font = Tokens.font(Tokens.monoLetter)
+        t.monoText.fontSize = Tokens.monoLetter.size
+        t.monoText.alignmentMode = .center
+        t.monoText.contentsScale = 2
+        let clip = CALayer()
+        clip.anchorPoint = .zero
+        clip.masksToBounds = true
+        // Origin at the strip's, so the label keeps its coordinates; a bounds change here draws nothing
+        // (layoutLabel).
+        clip.addSublayer(t.label)
+        for l in [
+            t.keyCap, t.keyText, t.mono, t.monoText, t.dot, t.pill, t.pillText, clip, t.label, t.saver, t.sound,
+            t.nearMark, t.focusMark, t.sizeMark, t.closer,
+        ] {
+            l.actions = still
+            if l !== t.keyText, l !== t.monoText, l !== t.pillText, l !== t.label { t.strip.addSublayer(l) }
+        }
+        t.keyCap.actions?["backgroundColor"] = nil  // the cap's colour eases with the focus (focusRingFade)
+        world.addSublayer(t.strip)
+        paintCap(t)
+        paintColour(t)
+    }
+
+    /// The strip's parts left to right, in screen points: key cap (the digit), profile letter, saver leaf,
+    /// sound mark, your name in a pill of the tile's colour, the page's title. Indicators left, actions right:
+    /// on hover Fit, Window Size and Close (layoutLabel). Laid out on a change of key, letter, sound, name or
+    /// colour only. Chips: key cap 18 high, letter a 16 point circle, pill an 18 point capsule; all centred on
+    /// y 16. animated: a change of name or colour you made: the title slides to its new place and the pill
+    /// fades in, 160 ms. Reduce Motion: the fade only.
+    func layoutStrip(_ t: Tile, animated: Bool = false) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let x0 = t.label.position.x
+        var x: CGFloat = 8
+        let key = t.keyText.string as? String ?? ""
+        t.keyCap.blend(hidden: key.isEmpty)
+        if !key.isEmpty {
+            let w = max(
+                ((key as NSString).size(withAttributes: [.font: Tokens.font(Tokens.keyCap)]).width + 10).rounded(.up),
+                18)  // one digit: a square
+            t.keyCap.frame = CGRect(x: x, y: 7, width: w, height: 18)
+            // -0.5: text draws from the top; this puts its middle on the cap's
+            t.keyText.frame = CGRect(x: 0, y: -0.5, width: w, height: 16)
+            x += w + 6
+        }
+        let m = t.monoText.string as? String ?? ""
+        // Indicators always show. A web app or another browser shows its icon in the letter's place.
+        t.mono.blend(hidden: m.isEmpty && t.appIcon == nil)
+        if !t.mono.isHidden {
+            t.mono.frame = CGRect(x: x, y: 8, width: 16, height: 16)
+            t.monoText.frame = CGRect(x: 0, y: -2, width: 16, height: 16)
+            x += 22
+        }  // -2: as the key cap's text, for 10 points
+        t.saver.position.x = t.saver.isHidden ? -100 : x
+        if !t.saver.isHidden { x += 22 }  // the leaf: it saves power (Saver.swift)
+        t.sound.position.x = t.sound.isHidden ? -100 : x  // -100: laid out without it (layoutLabel looks)
+        if !t.sound.isHidden { x += 22 }
+        let c = colour(t)
+        let named = tileNames[String(t.id)]
+        t.pill.blend(hidden: named == nil)
+        t.dot.blend(hidden: true)  // it stands for a pill with no room (layoutLabel)
+        let w =
+            named.map {
+                min(
+                    (($0 as NSString).size(withAttributes: [.font: Tokens.font(Tokens.keyCap)]).width + 16).rounded(
+                        .up), 220)
+            } ?? 0
+        t.pillWidth = w
+        if let named {
+            // Critique 4: the text by WCAG contrast, not a guess from gamma values. No colour: the key
+            // cap's accent fill and its own text colour.
+            t.pill.backgroundColor = c?.cgColor ?? Tokens.accentFill(self)
+            t.pillText.foregroundColor = c.map { Chrome.onColour($0).cgColor } ?? Tokens.onAccent(self)
+            t.pillText.string = named
+            t.pill.frame = CGRect(x: x, y: 7, width: w, height: 18)
+            t.pillText.frame = CGRect(x: 6, y: -0.5, width: w - 12, height: 16)  // -0.5: as the key cap's
+            x += w + 8
+        } else {
+            t.pillText.string = nil
+        }
+        t.label.position.x = x
+        layoutLabel(t)  // cuts the pill to the strip
+        if animated, t.strip.opacity > 0 {
+            let dx = x0 - t.label.position.x
+            if dx != 0, !calm {
+                let a = CABasicAnimation(keyPath: "position.x")
+                a.isAdditive = true
+                a.fromValue = dx
+                a.toValue = 0
+                a.duration = Tokens.stripChange
+                a.timingFunction = easeOut
+                t.label.add(a, forKey: "slide")
+            }
+            if !t.pill.isHidden {
+                let f = CABasicAnimation(keyPath: "opacity")
+                f.fromValue = 0
+                f.toValue = 1
+                f.duration = Tokens.stripChange
+                f.timingFunction = easeOut
+                t.pill.add(f, forKey: "in")
+            }
+        }
+        CATransaction.commit()
+    }
+
+    /// Puts a tile's centre at p with what hangs on it: shadow, strip, ring. Inside the caller's transaction.
+    func put(_ t: Tile, _ p: CGPoint) {
+        t.layer.position = p
+        t.shadow.position = p
+        layoutLabel(t)
+        if focus === t || picked === t { layoutRing(moving: drag != nil) }
+    }
+    /// The tile, its shadow and its strip on top of the others, with its whole pile in pile order; the rings
+    /// stay just above their tiles.
+    func raise(_ t: Tile) {
+        for c in (pile(t) ?? [t]).reversed() {
+            for l in [c.shadow, c.layer, c.strip] where l.superlayer === world { world.addSublayer(l) }
+        }
+        if let f = focus, ring.superlayer != nil { world.insertSublayer(ring, above: f.layer) }
+        if let p = picked, pickRing.superlayer != nil { world.insertSublayer(pickRing, above: p.layer) }
+    }
+
+    // MARK: focus ring: 1
+    // 5 points of accent (2.5 with Increase Contrast), 2 points outside the tile, at any zoom. A coloured
+    // window's is 3 points of its colour: no second colour beside it. Per frame it gets a frame; its border
+    // width and corner radius only when 10% off while moving (a change of either redraws it), and exactly at
+    // rest.
+    func focusChanged(_ old: Tile?) {
+        endDirect()  // Presenter.swift: only the window you work in
+        hideBars()
+        hideHead()  // FocusMode.swift: another window
+        if let o = old { paintCap(o) }
+        // a colour only: nothing eases on the others, a flight may be on its way
+        for u in [old, focus].compactMap({ $0 }) where u.edgeWidth > 1 { paintEdge(u, Tokens.focusRingFade) }
+        layoutHover()
+        ring.leaveGhost()
+        // dimmed for a window outside an open stack (dimOthers): now it goes to a card, or the stack is
+        // closed
+        ring.removeAnimation(forKey: "fan")
+        guard let t = focus else { return ring.removeFromSuperlayer() }
+        if !historyMove { history.push(t.id) }  // Switcher.swift: back and forward
+        paintCap(t)
+        paintRing()
+        if ring.superlayer == nil {
+            ring.actions = Chrome.ringActions
+            ring.cornerCurve = .continuous
+        }
+        ring.opacity = 1  // a close (Loader.swift) may have faded it with the tile
+        world.insertSublayer(ring, above: t.layer)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layoutRing()
+        CATransaction.commit()
+        let a = CABasicAnimation(keyPath: "opacity")  // focus.ring: ease-out
+        a.fromValue = 0
+        a.toValue = 1
+        a.duration = Tokens.focusRingFade
+        a.timingFunction = easeOut
+        ring.add(a, forKey: "in")
+    }
+    func layoutRing(moving: Bool = false) {
+        let s = cam.scale
+        for (r, t) in [(pickRing, picked), (halo, haloed), (ring, focus)] {
+            guard let t, r.superlayer != nil else { continue }
+            let w = r === ring && t.edgeWidth > 1 ? Tokens.colourRing : ringWidth
+            let out = (2 + w) / s
+            r.frame = t.layer.frame.insetBy(dx: -out, dy: -out)
+            if !moving || abs(r.borderWidth * s / w - 1) > 0.1 {
+                r.borderWidth = w / s
+                r.cornerRadius = Chrome.radius * t.zoom + out
+            }
+        }
+        // In the window at about 100%, in focus or not: no line around it at all, its key cap keeps the colour.
+        if locked !== bare {
+            let o = bare
+            bare = locked
+            for u in [o, bare].compactMap({ $0 }) { paintEdge(u, Tokens.focusRingFade) }
+        }
+        // not in focus either: its round corners showed blue in your screen's
+        let twice = bare != nil || bg.isHidden || focus.map { chosen.contains($0.id) } == true
+        ring.blend(hidden: twice, Tokens.focusRingFade)  // one line, not two, around a selected window
+        for id in chosen {
+            if let m = tiles[id]?.mark, !moving || abs(m.borderWidth * s / (2 * ringWidth) - 1) > 0.1 {
+                m.fit(s, 2 * ringWidth)
+            }
+        }
+    }
+    func paintRing(_ d: Double = 0) { ring.tint((focus.flatMap(colour) ?? Tokens.accent).cgColor, d) }
+    /// The key cap: the window's colour, or the accent fill, with its text colour for the tile with the
+    /// keyboard; else a tint of the colour, or the ink's faint fill.
+    func paintCap(_ t: Tile) {
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(Tokens.focusRingFade)
+        CATransaction.setAnimationTimingFunction(easeOut)
+        let on = focus === t
+        let c = colour(t)
+        t.label.ink(
+            ink.withAlphaComponent(on || hovered === t ? Tokens.inkPrimary : Tokens.inkSecondary).cgColor,
+            Tokens.focusRingFade)  // The key window's title is primary, as in macOS; it eases with the cap (120 ms).
+        t.keyCap.backgroundColor =
+            on
+            ? c?.cgColor ?? Tokens.accentFill(self)
+            : (c?.withAlphaComponent(Tokens.capTint) ?? ink.withAlphaComponent(Tokens.keyCapFill)).cgColor
+        t.keyText.ink(
+            on
+                ? c.map { Chrome.onColour($0).cgColor } ?? Tokens.onAccent(self)
+                : ink.withAlphaComponent(c == nil ? Tokens.inkSecondary : Tokens.inkPrimary).cgColor,
+            Tokens.focusRingFade)
+        t.mono.backgroundColor = t.appIcon == nil ? ink.withAlphaComponent(Tokens.monogram).cgColor : nil
+        t.monoText.ink(ink.withAlphaComponent(Tokens.inkPrimary).cgColor, Tokens.focusRingFade)
+        CATransaction.commit()
+    }
+
+    // MARK: colour: a 2 point edge, which steps out into the focus ring with the keyboard; the key cap; the name's pill; the map block; kept in UserDefaults "colours" by window number, dropped with the names
+    // No colour: the ink's hairline at the theme's strength (Theme.edge). A card under a stack's top: the ink
+    // at 0.22. Increase Contrast: hairline 0.3 or more.
+    func colour(_ t: Tile) -> NSColor? {
+        tileColours[String(t.id)].flatMap { n in Tokens.tileColours.first { $0.name == n }?.color }
+    }
+    func setColour(_ t: Tile, _ name: String) {
+        tileColours[String(t.id)] = name == "None" ? nil : name
+        UserDefaults.standard.set(tileColours, forKey: "colours")
+        paintEdge(t, Tokens.stripChange)
+        paintCap(t)
+        layoutStrip(t, animated: true)
+        if focus === t {
+            paintRing(Tokens.stripChange)
+            layoutRing()
+        }
+        log("colour: window \(t.id) \(name.lowercased())")
+    }
+    func paintColour(_ t: Tile) {
+        paintEdge(t)
+        layoutStrip(t)
+    }
+    /// The edge and the map block only: also from dressStrips, at rest, when a card goes under or comes on top.
+    func paintEdge(_ t: Tile, _ d: Double = 0) {
+        let c = colour(t)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let e = highContrast ? max(tileEdge, 0.3) : tileEdge
+        let edge =
+            bare === t
+            ? (c ?? ink).withAlphaComponent(0)
+            : c.map { focus === t || t.mark != nil ? $0.withAlphaComponent(0) : $0 }
+                ?? (t.window == nil
+                    ? nil
+                    : isUnder(t) ? ink.withAlphaComponent(Tokens.underEdge) : e > 0 ? ink.withAlphaComponent(e) : nil)
+        t.edgeWidth = c == nil ? 1 : Tokens.colourEdge
+        // selected: its line is the colour too
+        t.mark?.paint(c ?? Tokens.accent, tick: c.map(Chrome.onColour) ?? .white)
+        t.layer.tint(edge?.cgColor, d)
+        t.layer.borderWidth = edge == nil ? 0 : t.edgeWidth / cam.scale
+        mapBlocks[t.id]?.backgroundColor =
+            (c?.withAlphaComponent(Tokens.mapColour) ?? ink.withAlphaComponent(Chrome.mapBlock)).cgColor
+        CATransaction.commit()
+    }
+
+    // MARK: hover: the strip under the pointer gets primary ink and its actions, in 80 ms; the strip it leaves goes back in 150 ms
+    // The view's own mouse-moved events, from a tracking area.
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if trackingAreas.isEmpty {
+            addTrackingArea(
+                NSTrackingArea(
+                    rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                    owner: self))
+        }
+    }
+    override func mouseMoved(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        let t = headerTile(at: p)
+        let part = t.map { headerPart($0, p) }
+        // Taste-apple 7: zoomed out, the tile under the pointer shows its strip's actions too, the bigger
+        // target. The strip still owns the clicks.
+        overMap(p)  // CanvasView+Map.swift
+        // What is under the pointer half way through a zoom means nothing, and the marks, the ring and the
+        // tip cost a frame there (9 of 24 zooms).
+        guard fly == nil else { return }
+        hover(at: p)
+        layoutHover()
+        showPlate(t, part)
+        hoverMark(t == nil && underPointer(p).0 != .bar ? outMark(at: p) : nil)
+        showOpeners(p)
+        peekAt(openerOn ?? t.flatMap { onBadge($0, p) ? $0 : nil })  // the peek of a stack (Stacks.swift)
+        // The strip's tooltips: the view's own, there only while the pointer is on that part (headerPart,
+        // as in mouseUp). The title's is the whole title.
+        let tip = t.flatMap { t -> String? in
+            switch part ?? "" {
+            case "close": return Copy.Tip.close
+            case "near": return Copy.Strip.nearMark
+            case "focus": return Copy.Strip.focusMark
+            case "size": return Copy.Strip.sizeMark
+            case "saver": return Copy.Strip.saver
+            case "sound": return t.media.says
+            case "key": return Copy.Strip.keyTip(t.number)
+            // the whole name: the pill can cut it
+            case "pill": return Copy.Strip.pillTip(tileNames[String(t.id)] ?? "")
+            case "mono": return t.profile
+            default:
+                return [tileNames[String(t.id)], t.tabTitle ?? t.window?.title].compactMap { $0 }.joined(
+                    separator: "\n")
+            }
+        }
+        if toolTip != tip { toolTip = tip }
+        cornerCursor(t == nil && openerOn == nil ? corner(at: p) : nil)
+    }
+    override func mouseExited(with e: NSEvent) {
+        overMap(nil)
+        hover(nil)
+        hoverMark(nil)
+        showPlate(nil, nil)
+        peekAt(nil)
+        showOpeners(CGPoint(x: -1e4, y: -1e4))
+    }
+    func hover(at p: CGPoint) {
+        hover(
+            headerTile(at: p) ?? mapTile
+                ?? (inside == nil
+                    ? underPointer(p).1.flatMap { $0.window != nil && cam.scale < tileView($0).scale * 0.97 ? $0 : nil }
+                    : nil))
+        // a window smaller than near full, as pointed(): at any zoom of the view (Magic Fit leaves it at
+        // 100% with small windows); under(): no hover through a bar
+    }
+    func hover(_ to: Tile?) {
+        // the edge of a card under a stack's top means the stack, as a click there does
+        let to = openerOn != nil ? nil : to.flatMap { isUnder($0) ? pile($0)?.first : $0 }
+        // what lies outside an open stack is behind it: a press there closes the stack
+        let t = to.flatMap { fan == nil || fanned($0.id) ? $0 : nil }
+        guard t !== hovered else { return }
+        if let i = t.flatMap({ fan?.pile.firstIndex(of: $0.id) }) {
+            fan?.pick = i
+            showPick(nil)
+        }  // the pointer's ring takes over from the arrow keys', which go on from here
+        let old = hovered
+        hovered = t
+        layoutHover()
+        // the pass at rest warms the new one and lowers the old (warmth, CanvasView+LOD.swift): a click
+        // then flies with no stream change
+        if cam.scale < 0.5 { settled = false }
+        for (u, on) in [(old, false), (t, true)] {
+            guard let u else { continue }
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(on ? Tokens.hoverIn : Tokens.hoverOut)
+            CATransaction.setAnimationTimingFunction(easeOut)
+            u.label.ink(
+                ink.withAlphaComponent(on || focus === u ? Tokens.inkPrimary : Tokens.inkSecondary).cgColor,
+                on ? Tokens.hoverIn : Tokens.hoverOut)
+            // The centre mark hides too, like the other responsive buttons.
+            for m in [u.closer, u.sizeMark, u.focusMark, u.nearMark] { m.opacity = on ? 1 : 0 }
+            CATransaction.commit()
+        }
+    }
+    /// The window a four-finger tap, Option-Tab, Command-0, Control-Option-Return and the keys of `aimed` act
+    /// on: the one under your pointer, while the view shows it smaller than near full. The ring shows which;
+    /// after a way out it comes with the next move of your hand, so the same tap again still goes back.
+    func pointed() -> Tile? {
+        guard drag == nil, resizing == nil, modal == nil, let t = inside ?? hovered, t.window != nil, !t.closing,
+            tiles[t.id] === t
+        else { return nil }
+        return (fly?.to ?? steering?.to ?? cam).scale < tileView(t).scale * 0.97 ? t : nil
+    }
+    /// What a key that names no window acts on: the one with the ring, else the one with the keyboard. A menu
+    /// picked with the mouse: the keyboard's, for the pointer is on the menu.
+    var aimed: Tile? { (byKey ? pointed() : nil) ?? focus }
+    var byKey: Bool {
+        hotNow
+            || NSApp.currentEvent.map {
+                $0.type == .keyDown && !$0.modifierFlags.isDisjoint(with: [.command, .control, .option])
+            } ?? false
+    }
+    /// Its ring: the focus ring's shape in the ink, half as strong. None on the window with the keyboard, whose
+    /// ring is the accent's. In 80 ms, out 150 ms.
+    func layoutHover() {
+        let t = pointed().flatMap { $0 === focus || $0 === inside || isUnder($0) || bg.isHidden ? nil : $0 }
+        if t !== haloed {
+            halo.leaveGhost()
+            haloed = t
+            guard let t else { return halo.removeFromSuperlayer() }
+            halo.actions = Chrome.ringActions
+            halo.cornerCurve = .continuous
+            halo.borderColor = ink.withAlphaComponent(highContrast ? 0.9 : 0.5).cgColor
+            world.insertSublayer(halo, above: t.layer)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layoutRing()
+            CATransaction.commit()
+            let a = CABasicAnimation(keyPath: "opacity")
+            a.fromValue = 0
+            a.toValue = 1
+            a.duration = Tokens.hoverIn
+            a.timingFunction = easeOut
+            halo.add(a, forKey: "in")
+        }
+    }
+    /// The hover plate (Chrome.plate) under the action at the pointer: close, size or centre of t's strip; else
+    /// it fades. In 80 ms, out 150 ms, the key cap's faint ink.
+    func showPlate(_ t: Tile?, _ part: String?) {
+        let pl = Chrome.plate
+        var m: CALayer? = nil
+        if let t {
+            switch part {
+            case "close": m = t.closer
+            case "size": m = t.sizeMark
+            case "focus": m = t.focusMark
+            case "near": m = t.nearMark
+            default: break
+            }
+        }
+        if m?.isHidden == true { m = nil }
+        CATransaction.begin()
+        CATransaction.setAnimationTimingFunction(easeOut)
+        if let t, let m {
+            let at = CGPoint(x: m.frame.midX, y: m.frame.midY)
+            if pl.superlayer !== t.strip { t.strip.insertSublayer(pl, at: 0) }
+            if pl.position != at { pl.position = at }  // from one action to the next: it moves, as a toolbar's does
+            pl.backgroundColor = ink.withAlphaComponent(Tokens.keyCapFill).cgColor
+            CATransaction.setAnimationDuration(Tokens.hoverIn)
+            if pl.opacity != 1 { pl.opacity = 1 }
+        } else {
+            CATransaction.setAnimationDuration(Tokens.hoverOut)
+            if pl.opacity != 0 { pl.opacity = 0 }
+        }
+        CATransaction.commit()
+    }
+    /// A press on an action: the plate to 0.97, back on the release (Tokens.press). Reduce Motion: no scale.
+    func pressPlate(_ down: Bool) {
+        let k: CGFloat = down && !calm ? 0.97 : 1
+        guard Chrome.plate.affineTransform().a != k else { return }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(Tokens.press)
+        CATransaction.setAnimationTimingFunction(easeOut)
+        Chrome.plate.setAffineTransform(CGAffineTransform(scaleX: k, y: k))
+        CATransaction.commit()
+    }
+
+    // MARK: right-click a tile or its strip: Rename…, Colour, Close Window; several selected: what acts on them all
+    // Right-click empty canvas: New Window Here, Arrange, Go to Window.
+    override func rightMouseDown(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        pressedRim(p)
+        let u = underPointer(p)  // as a left click finds its tile
+        // The toolbar's padding, the map, the toast and the coach line: no menu of the tile or canvas under
+        // them.
+        if onBars(p) || u.0 == .bar { return }
+        // In the window you work in the pointer is on the stage, and the menu is Chrome's.
+        guard var t = u.1 ?? headerTile(at: p) else { return canvasMenu(e, p) }
+        if isUnder(t), let top = pile(t)?.first { t = top }
+        endRename(commit: true)
+        log("menu: window \(t.id), right-click, \(targets(t).count) windows")
+        NSMenu.popUpContextMenu(tileMenu(t).withIcons, with: e, for: self)
+    }
+    func tileMenu(_ t: Tile) -> NSMenu {
+        let m = NSMenu()
+        let n = targets(t).count
+        m.autoenablesItems = false
+        func item(_ title: String, _ icon: String, _ a: Selector? = nil, _ sub: NSMenu? = nil) {
+            let i = m.addItem(withTitle: title, action: a, keyEquivalent: "")
+            i.image = Copy.icon(icon)
+            i.target = self
+            i.tag = Int(t.id)
+            i.submenu = sub
+        }
+        let colours = NSMenu(title: Copy.Strip.colour)
+        colourItems(for: t).forEach(colours.addItem)
+        if n > 1 {  // several selected: what acts on them all
+            m.addItem(.sectionHeader(title: Copy.Strip.selected(n)))
+            item(Copy.Canvas.arrange, "arrange", nil, layoutItems())
+            if pickedStack != nil {
+                item(Copy.Strip.unstack, "unstack", #selector(unstackItem(_:)))
+            } else {
+                item(Copy.Strip.stack, "stack", #selector(stackPicks))
+            }
+            item(Copy.Strip.colour, "colour", nil, colours)
+        } else {
+            if fills(t) {
+                item(Copy.Tip.exitFocusTitle, "exitFocus", #selector(focusItem(_:)))
+            } else {
+                item(Copy.key("fit").title, "fit", #selector(fitItem(_:)))
+                item(Copy.key("focus").title, "focus", #selector(focusItem(_:)))
+            }
+            item(Copy.Strip.rename, "rename", #selector(renameItem(_:)))
+            item(Copy.Strip.sizes, "size", nil, sizeMenu(t))
+            item(Copy.Strip.colour, "colour", nil, colours)
+            m.addItem(.separator())
+            // Stack With: every other tile by name (this tile's whole pile goes on top of that one's);
+            // Unstack: only for a tile in a pile.
+            let ss = NSMenu(title: Copy.Strip.stackWith)
+            stackItems(for: t).forEach(ss.addItem)
+            item(Copy.Strip.stackWith, "stackWith", nil, ss)
+            m.items.last?.isEnabled = !ss.items.isEmpty
+            if pile(t) != nil { item(Copy.Strip.unstack, "unstack", #selector(unstackItem(_:))) }
+        }
+        m.addItem(.separator())
+        item(Copy.Strip.copyLink(n), "copyLink", #selector(copyLinkItem(_:)))  // Links.swift
+        item(Copy.Strip.share, "share", #selector(shareItem(_:)))
+        m.addItem(.separator())
+        item(Copy.Strip.moveOut(n), "moveOut", #selector(moveOutItem(_:)))  // MoveOut.swift
+        item(Copy.Strip.close(n), "closeWindow", #selector(closeItem(_:)))
+        return m
+    }
+    /// Stack With: every other window by name (t's whole stack goes on top of that one's). The strip's menu and
+    /// Arrange > Stack With (the window with the keyboard).
+    func stackItems(for t: Tile) -> [NSMenuItem] {
+        let mine = pile(t) ?? [t]
+        return ordered.filter { o in !mine.contains { $0 === o } }.map { o in
+            let i = NSMenuItem(
+                title: baseName(o).isEmpty ? Copy.Strip.fallback(o.number) : String(baseName(o).prefix(70)),
+                action: #selector(stackWithItem(_:)), keyEquivalent: "")
+            i.target = self
+            i.tag = Int(t.id)
+            i.representedObject = o.id
+            return i
+        }
+    }
+    func canvasMenu(_ e: NSEvent, _ p: CGPoint) {
+        endRename(commit: true)
+        let m = NSMenu()
+        let here = m.addItem(withTitle: Copy.Canvas.newHere, action: #selector(newHereItem(_:)), keyEquivalent: "")
+        here.image = Copy.icon("newWindow")
+        here.target = self
+        here.representedObject = NSValue(point: p)
+        // The profiles go one level in. Picking New Window Here used to close this menu and pop a second
+        // one at the same spot, a blink.
+        if Settings.shared.string("newWindowProfile").isEmpty {
+            menuSpot = cam.toWorld(p)
+            here.submenu = newWindowMenu()
+        }  // an item with a submenu sends no action
+        func item(_ id: String, _ a: Selector) {
+            let i = Copy.menuItem(id, a)
+            i.target = self
+            m.addItem(i)
+        }
+        item("reopen", #selector(reopenClosed))
+        if !movedOut.isEmpty {
+            let one = outMark(at: p)?.expect ?? 0
+            item("bringBack", #selector(bringBackItem(_:)))
+            m.items.last?.title = Copy.Strip.bringBack(one == 0 ? movedOut.count : 1)
+            m.items.last?.tag = Int(one)
+        }
+        m.addItem(.separator())
+        item("selectAll", #selector(selectAll(_:)))
+        let a = m.addItem(withTitle: Copy.Canvas.arrange, action: nil, keyEquivalent: "")
+        a.image = Copy.icon("arrange")
+        a.submenu = layoutItems()
+        m.addItem(.separator())
+        item("all", #selector(allItem))
+        item("goto", #selector(gotoItem))
+        log("menu: right-click on empty canvas")
+        NSMenu.popUpContextMenu(m.withIcons, with: e, for: self)
+    }
+    @objc func newHereItem(_ i: NSMenuItem) {
+        if let p = (i.representedObject as? NSValue)?.pointValue { askNewWindow(at: p) }
+    }
+    @objc func layoutItem(_ i: NSMenuItem) {
+        leaveTile()
+        arrange(Layout.allCases[i.tag])
+    }
+    @objc func gotoItem() { openSwitcher() }
+    @objc func allItem() { fitAll() }
+    @objc func fitItem(_ i: NSMenuItem) {
+        if let t = tiles[CGWindowID(i.tag)] {
+            leaveTile()
+            endFull()
+            jump(to: t)
+        }
+    }
+    @objc func focusItem(_ i: NSMenuItem) {
+        if let t = tiles[CGWindowID(i.tag)] {
+            leaveTile()
+            focusWindow(t)
+        }
+    }
+    /// The 8 colours with their dot, then None; a check mark on the tile's own.
+    func colourItems(for t: Tile?) -> [NSMenuItem] {
+        guard let t else {
+            let i = NSMenuItem(title: Copy.Strip.noWindow, action: nil, keyEquivalent: "")
+            i.isEnabled = false
+            return [i]
+        }
+        let now = tileColours[String(t.id)] ?? "None"
+        return Tokens.tileColours.flatMap { c -> [NSMenuItem] in
+            let i = NSMenuItem(title: c.name, action: #selector(colourItem(_:)), keyEquivalent: "")
+            i.target = self
+            i.tag = Int(t.id)
+            i.representedObject = c.name
+            i.image = Chrome.swatch(c.color)
+            i.state = c.name == now ? .on : .off
+            return c.color == nil ? [.separator(), i] : [i]
+        }
+    }
+    @objc func renameItem(_ i: NSMenuItem) {
+        if let t = tiles[CGWindowID(i.tag)] {
+            leaveTile()
+            rename(t)
+        }
+    }
+    @objc func closeItem(_ i: NSMenuItem) { if let t = tiles[CGWindowID(i.tag)] { closeAll(targets(t)) } }
+    @objc func stackWithItem(_ i: NSMenuItem) {
+        if let t = tiles[CGWindowID(i.tag)], let o = (i.representedObject as? CGWindowID).flatMap({ tiles[$0] }) {
+            stack(pile(t) ?? [t], onto: o)
+        }
+    }
+    @objc func unstackItem(_ i: NSMenuItem) { if let t = tiles[CGWindowID(i.tag)] { unstack(t) } }
+    @objc func colourItem(_ i: NSMenuItem) {
+        if let t = tiles[CGWindowID(i.tag)], let n = i.representedObject as? String {
+            targets(t).forEach { setColour($0, n) }
+        }
+    }
+}

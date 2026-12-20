@@ -1,0 +1,863 @@
+// CanvasView pointer: in and out of a tile, and following the real pointer.
+import AppKit
+
+/// Every pointer jump of this app. macOS drops the hand's moves for 0.25 s after a jump (its local events
+/// suppression interval). CGAssociateMouseAndMouseCursorPosition ends that only for the app in front, and at a
+/// window's edge Chrome is in front, not this app. So the interval itself is set to 0 for this app, once: the hand
+/// is free 11 ms after a jump instead of 264 ms (do=holdtest). The call is deprecated, not gone; it is found by
+/// name, and a test row fails if it is missing.
+func warp(_ p: CGPoint) {
+    _ = noJumpFreeze
+    hand?.aim(nil)  // the next frame, or goIn, says where it is then
+    let t0 = CACurrentMediaTime()
+    CGWarpMouseCursorPosition(p)
+    slow("warp: the jump", t0)
+    let t1 = CACurrentMediaTime()
+    CGAssociateMouseAndMouseCursorPosition(1)
+    slow("warp: the hand joined again", t1)
+    lastWarp = CACurrentMediaTime()
+}
+// Main thread: where you last saw the pointer, always a point of your screen: in a tile where it is drawn, never on
+// the hidden display.
+var seenAt = CGPoint.zero
+var lastWarp = 0.0  // main thread: when the pointer last jumped, 0 after the next move (pointer())
+private let noJumpFreeze: Void = {
+    guard let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSetLocalEventsSuppressionInterval") else {
+        return log("pointer: CGSetLocalEventsSuppressionInterval not found, a jump may hold the pointer for 0.25 s")
+    }
+    let e = unsafeBitCast(f, to: (@convention(c) (Double) -> Int32).self)(0)
+    if e != 0 { log("pointer: the jump freeze could not be turned off, error \(e)") }
+}()
+
+extension CanvasView {
+    /// The pointer comes back from the hidden display, to the spot where you see it: only your hand moves the
+    /// pointer you see.
+    func leaveTile(why: String = #function) {
+        guard let t = inside else {
+            hold = holdStep(hold, .end)
+            return
+            // you asked to leave (a key, a gesture, the overview): moving over the window again does
+            // not go in, and no 2 s look takes you back
+        }
+        let to = CGEvent(source: nil).flatMap { onCanvas(t, $0.location) }
+        endInside(why: why, to: to)
+        if let to {
+            warp(to)
+            seenAt = to
+        }
+    }
+    /// Where the pointer at stage point p is drawn on your screen (screen points), 2 points inside the canvas.
+    func onCanvas(_ t: Tile, _ p: CGPoint, seen: Bool = true) -> CGPoint? {
+        guard let r = place(t), let win = window else { return nil }
+        let at = (seen && t === inside ? hand?.seen : nil) ?? drawn(p, t, r)
+        let q = win.convertPoint(
+            toScreen: convert(
+                CGPoint(x: min(max(at.x, 2), bounds.maxX - 2), y: min(max(at.y, 2), bounds.maxY - 2)), to: nil))
+        return CGPoint(x: q.x, y: mainTop() - q.y)
+    }
+    /// Every end of "the pointer is in a window" comes here, and its row says why (exitWhys). inside's didSet
+    /// writes why=unknown for any other. `to`: where goOut puts the pointer, for the same row. yours: the
+    /// window stays yours (goOut); otherwise nothing is.
+    func endInside(why: String, to: CGPoint? = nil, yours: Bool = false) {
+        guard let t = inside else { return }
+        let w = exitWord(why)
+        pageDown = nil  // a press that ends outside is no click
+        logBar(
+            "out: window \(t.id) why=\(w)\(exitWhys.contains(w) ? "" : " (not in exitWhys)")\(to.map { " to \(Int($0.x)),\(Int($0.y))" } ?? "")",
+            stageIDs)
+        exiting = true
+        hold = holdStep(hold, yours ? .out : .end)
+        exiting = false
+        cursor.isHidden = true  // Hidden with the warp, not one tick later, so no frame shows two pointers.
+    }
+    /// Out of tile t not by your ask (another app in front, the system's screenshot): `leave` takes the pointer
+    /// out and keeps the spot. Back in front within 20 s with no hand moving the pointer, it goes back into the
+    /// window at that spot, no click.
+    func leaveForAWhile(_ t: Tile, _ p: CGPoint, leave: () -> Void) {
+        let uv = place(t).map { r in
+            (min(max((p.x - r.minX) / r.width, 0), 1), min(max((p.y - r.minY) / r.height, 0), 1))
+        }  // no place: yours, with no spot to go back to
+        leave()
+        hold = holdStep(
+            hold,
+            .paused(
+                t,
+                uv.map {
+                    Spot(u: $0.0, v: $0.1, at: CGEvent(source: nil)?.location ?? .zero, since: CACurrentMediaTime())
+                }))  // at: where `leave` put the pointer
+    }
+    func held(_ t: Tile) -> Bool {
+        Tile.lock.lock()
+        defer { Tile.lock.unlock() }
+        return t.holdTill == .max
+    }  // its window is still out of its place (full screen)
+    /// Back into the window `leaveForAWhile` left, if nothing else happened since (see there). Called when this
+    /// app or Chrome comes to the front, and every 2 s.
+    func resumeTile() {
+        guard case .away(let t, let s?) = hold else { return }
+        guard CACurrentMediaTime() - s.since < 20 else {
+            hold = holdStep(hold, .spotDone)
+            return
+        }  // another app stayed in front: forget the spot, and the window list below every 2 s
+        // Run 30: this app came to the front before its Space was on screen. Not yet: wait (the Space
+        // change and the 2 s look ask again). Over: forget the spot.
+        if window?.isOnActiveSpace != true || !(NSApp.isActive || familyFront) || held(t) { return }
+        // The window list comes last: on the main thread it cost up to 21.4 ms, so it is asked only when a
+        // resume is about to happen.
+        if ((CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]]) ?? []).contains(where: {
+            ($0[kCGWindowOwnerName as String] as? String)?.lowercased().contains("screencapture") == true
+        }) {
+            return
+        }
+        hold = holdStep(hold, .spotDone)
+        let p = CGEvent(source: nil)?.location ?? .zero
+        guard hypot(p.x - s.at.x, p.y - s.at.y) < 40, tiles[t.id] === t, t.staged, t.paused != .minimized, modal == nil
+        else { return }  // minimized: its window is in the Dock
+        log("resume: back in window \(t.id) after a moment out you did not ask for")
+        goIn(t, u: s.u, v: s.v, click: false, fly: false)
+    }
+    // The pointer goes into the tile: the real pointer jumps to the same point of the real window on the stage.
+    // u, v = where in the tile, 0...1 from its top-left. From then on every move, click, scroll and key is
+    // Chrome's own.
+    func goIn(_ t: Tile, u: CGFloat, v: CGFloat, click allowed: Bool = true, fly: Bool = true) {
+        guard t.staged, let r = place(t) else {
+            log("in: window \(t.id) is not at its place on the stage yet: no way in")
+            return showToast(Copy.Toast.stillOpening)
+        }
+        coachStep("coachClicked")  // Toast.swift
+        // At any zoom a click is a click in the page, and the view stays. The title, a key, the map and the
+        // focus mark fly. In the last 5% of a flight (fly.near) it is a click too: the flight lands, and
+        // whenFocused sends it after the activation.
+        let click = allowed && (self.fly.map { $0.near } ?? true)
+        // Earlier in a flight (four fingers, then a quick click): the view goes on to where it was going,
+        // the window gets the keyboard, and the pointer stays in your hand and goes in at the landing
+        // (tick). Where the window will not be under your hand then (a flight into another window), the
+        // flight bends to it.
+        guard click || !fly else {
+            let f = cam.toView(t.layer.frame)
+            let p = CGPoint(x: f.minX + u * f.width, y: f.maxY - v * f.height)
+            if self.fly.map({ $0.to.toView(t.layer.frame).contains(p) }) == true { focusOn(t) } else { jump(to: t) }
+            // no click is lost: it goes to the point of the page you clicked when the view has landed
+            // (frame)
+            if allowed { flightClick = (t, u, v, CACurrentMediaTime()) }
+            return
+        }
+        let t0 = CACurrentMediaTime()
+        defer { slow("way in", t0) }
+        // before focusOn: its pass gives this tile its full rate, at once at rest, at 95% of a flight
+        // (tick)
+        hold = holdStep(hold, .enter(t))
+        focusOn(t)
+        let target = spot(t, u, v, in: r)
+        wake()
+        arrow.position = drawn(target, t, r)
+        cursor.isHidden = false  // before the jump: no frame without a pointer
+        warp(target)
+        hand?.aim(handMap(t, r))
+        inAt = CACurrentMediaTime()
+        if let q = onCanvas(t, target) { seenAt = q }
+        logBar(
+            "in: window \(t.id) at \(Int(target.x - r.minX)),\(Int(target.y - r.minY)) zoom \(Int(cam.scale * 100))% click=\(click)",
+            stageIDs)
+        if click { sendClick(t, u: u, v: v) }
+    }
+    /// A point of the window on the stage, never on Chrome's resize border.
+    private func spot(_ t: Tile, _ u: CGFloat, _ v: CGFloat, in r: CGRect) -> CGPoint {
+        let whole = edgeToEdge(t)
+        let x = min(max(u, 0), 1) * r.width
+        let y = min(max(v, 0), 1) * r.height
+        let e = edgeBand + 1
+        return CGPoint(
+            x: r.minX + (whole ? edgeIn(x, r.width) : min(max(x, e), r.width - e)),
+            y: r.minY + (whole ? edgeIn(y, r.height) : min(max(y, e), r.height - e)))
+    }
+    /// Your click at that point of the page, as soon as the window has the keyboard.
+    func sendClick(_ t: Tile, u: CGFloat, v: CGFloat) {
+        whenFocused(t) { ready in
+            // You can leave or jump away in the 0.3 s focus wait. A late click would warp
+            // the pointer back onto the stage and click a window you left.
+            guard ready, self.inside === t, let r = self.place(t) else {
+                return log("in: window \(t.id) did not get the focus, or the pointer left it: no click sent")
+            }
+            // The click goes to whatever is on top at that point of the stage. Another app's window or
+            // a system dialog would get a click you never saw land, so one short window list is asked
+            // off the main thread. A Chrome bubble over the point is not in a picture of the window
+            // alone: then no click is sent and the next click is yours. In a part of the stage you see,
+            // the click is its.
+            let pid = t.shown != nil ? t.pid : nil
+            let target = self.spot(t, u, v, in: r)  // asked now: the places may have changed since
+            // a window list, not Accessibility: never behind axQueue's looks (review)
+            DispatchQueue.global(qos: .userInteractive).async {
+                let other = foreignOver(t.id, pid: pid, at: target)
+                DispatchQueue.main.async {
+                    if let other {
+                        return log("in: window \(t.id): \(other) lies over the click on the stage, no click sent")
+                    }
+                    self.madeClick(at: target) { self.inside === t }
+                }
+            }
+        }
+    }
+    /// After your press on the canvas, or a menu. A click brings this app to the front as you let go; a drag
+    /// and a right-click do not, so this app thinks it is active while the Mac still says Chrome is. So the
+    /// front is asked for. The small video gives it back at once: you were typing in a window and go on there.
+    func endPress() {
+        guard NSApp.isActive, NSWorkspace.shared.frontmostApplication != .current else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        guard mini?.letGoAt ?? 0 > CACurrentMediaTime() - 0.5, let t = focus else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            if self.focus === t, self.modal == nil, self.renaming == nil, NSApp.isActive { t.app?.activate() }
+        }
+    }
+    /// A click made by this app at p (screen points): move, down 10 ms later, up 40 ms after that (down and up
+    /// at the same instant were lost, measured). `still` is asked before each. The pointer you see stays in
+    /// your hand (Hand.put).
+    func madeClick(at p: CGPoint, while still: @escaping () -> Bool) {
+        for (i, type) in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp].enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + [0, 0.01, 0.05][i]) {
+                guard still(),
+                    let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)
+                else { return }
+                if let hand { hand.put(p) { e.post(tap: .cghidEventTap) } } else { e.post(tap: .cghidEventTap) }
+            }
+        }
+    }
+
+    /// Over the edge the pointer comes onto the canvas, but the window stays yours: back over it, it goes
+    /// straight in with no click. Only a click outside or the overview clears `away`; a jump makes the window
+    /// it goes to yours (focusOn). Not while the view flies, or the pointer you see would ride along with the
+    /// tile. In and out use the same line (inPage): with 6 in and 4 out the pointer crossed a band of 10 points
+    /// twice at each edge. Returns whether the pointer went in. edge: a scroll at the window's edge is the
+    /// page's too.
+    @discardableResult func backIn(_ t: Tile, _ p: CGPoint, edge: Bool = false) -> Bool {
+        let f = screenRect(t)
+        guard f.contains(p), edge || (edgeToEdge(t) ? !atCorner(p, of: f) : inPage(p, of: f)), let w = window,
+            // the cheap test first: this runs on every move while away is set
+            w.isOnActiveSpace, tiles[t.id] === t, t.staged, t.paused == nil, modal == nil, fly == nil,
+            NSApp.isActive || familyFront
+        else { return false }
+        let at = convert(w.convertPoint(fromScreen: NSPoint(x: p.x, y: mainTop() - p.y)), from: nil)
+        let s = screenRect(t)
+        // Past the tile's bottom edge the toolbar came back; the toolbar lies over the tile, so the move
+        // onto it went back in and the toolbar faded away again. Over a bar you stay on the canvas.
+        // not under another tile, Settings, the toolbar or the map (under())
+        guard underPointer(at).1 === t, opener(at: at) == nil else { return false }
+        // The window stays yours through a finger touch, another app and a Space change, so something of
+        // the system can lie over the canvas now (Mission Control, Notification Center, another app's
+        // panel). The pointer goes in only when a click at that point would be the canvas's.
+        guard
+            NSWindow.windowNumber(at: NSPoint(x: p.x, y: mainTop() - p.y), belowWindowWithWindowNumber: 0)
+                == w.windowNumber
+        else { return false }
+        log("back in: window \(t.id), no click outside it since the pointer left it")
+        goIn(t, u: (p.x - s.minX) / s.width, v: (p.y - s.minY) / s.height, click: false, fly: false)
+        return inside === t
+    }
+    // The pointer left the window on the stage, not by your ask (its edge, a finger touch, a system key, a
+    // Space change, Settings over it). It comes onto the canvas at the point where it was drawn, with no jump
+    // and no push away from the edge, and the window stays yours (away): the keyboard stays, and a move or a
+    // scroll over it goes back in.
+    func goOut(_ t: Tile, _ p: CGPoint, why: String = #function) {
+        let f = screenRect(t)
+        guard var to = onCanvas(t, p) else { return endInside(why: why, yours: true) }
+        // For 1.5 ms after an added move, Hand.seen is the last frame's place, still inside for a fast
+        // hand: the pointer landed in the window and went in again. p is past the edge.
+        if why == "edge", inPage(to, of: f), let q = onCanvas(t, p, seen: false) { to = q }
+        to = outward(to, of: f)
+        endInside(why: why, to: to, yours: true)
+        warp(to)
+        seenAt = to
+    }
+
+    /// You went to another desktop and Chrome is still the front app: it has windows on the hidden display, so
+    /// macOS sees no reason to change it, and your keys would go to a window you cannot see. The app whose
+    /// window is on top there gets the front, as after any swipe.
+    func handOver() {
+        guard window?.isOnActiveSpace == false, familyFront,
+            let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        else { return }
+        let here = flipY(window?.screen?.frame ?? .zero)
+        let list =
+            (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]]) ?? []
+        let top = list.first { w in
+            (w[kCGWindowLayer as String] as? Int) == 0 && (w[kCGWindowOwnerPID as String] as? pid_t) != getpid()
+                && wsFrame(w).map { $0.intersection(here).width > 100 } == true
+        }
+        let pid = top?[kCGWindowOwnerPID as String] as? pid_t
+        guard pid != front,
+            let app = pid.map({ NSRunningApplication(processIdentifier: $0) })
+                ?? NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
+        else { return }  // an empty desktop: the Finder's
+        log(
+            "space: the canvas is away and Chrome still had the front, it goes to \(app.localizedName ?? "the app there")"
+        )
+        app.activate()
+    }
+    /// The point of the real window that is drawn at p on your screen: the way back of onCanvas.
+    func onStage(_ t: Tile, _ p: CGPoint) -> CGPoint? {
+        guard let r = place(t) else { return nil }
+        let f = screenRect(t)
+        let x = p.x - f.minX
+        let y = p.y - f.minY
+        let k = cam.scale * t.zoom
+        let whole = edgeToEdge(t)
+        return CGPoint(
+            x: r.minX + (whole ? edgeIn(x, r.width) : x / k), y: r.minY + (whole ? edgeIn(y, r.height) : y / k))
+    }
+    /// Where the pointer in tile t is drawn on the canvas (view points, y up), from where the real one is on
+    /// its place r of the stage.
+    func drawnPointer(_ t: Tile, _ r: CGRect) -> CGPoint {
+        let m = NSEvent.mouseLocation
+        let p = CGPoint(x: m.x, y: mainTop() - m.y)
+        #if HOOKS
+            steps.add(p)
+        #endif
+        let h = handMap(t, r)
+        return h.onGlass(h.drawn(p))
+    }
+    /// Not at or past the canvas's own edge, where there is nothing to go out to. Half a point in: the last row
+    /// of a window that fills the screen is that edge.
+    func onView(_ at: CGPoint) -> Bool { bounds.insetBy(dx: 0.5, dy: 0.5).contains(at) }
+    func drawn(_ p: CGPoint, _ t: Tile, _ r: CGRect) -> CGPoint {
+        handMap(t, r).drawn(p)
+    }
+    func handMap(_ t: Tile, _ r: CGRect) -> HandMap {
+        HandMap(
+            r: r, v: cam.toView(t.layer.frame), b: bounds, k: cam.scale * t.zoom, whole: edgeToEdge(t),
+            stage: stageRect(t) ?? .zero)
+    }
+    /// The pointer at stage point p, drawn at `at`, is past the part of the window that is Chrome's.
+    func pastEdge(_ t: Tile, _ p: CGPoint, _ r: CGRect, _ at: CGPoint) -> Bool {
+        let v = cam.toView(t.layer.frame)
+        return edgeToEdge(t) ? !r.contains(p) || atCorner(at, of: v) : !inPage(at, of: v)
+    }
+    /// DESIGN.md 8: the toolbar and the map fade out while the pointer is in a tile that covers them, and back
+    /// when it leaves (out 140 ms, in 150 ms, ease-out). Called on a change of `inside` and at rest, never per
+    /// frame. alphaValue and a slide of 16 points: both stay in VoiceOver's list and keep their keys. They come
+    /// out when the pointer leaves the window onto the canvas (inside is nil, nothing covers them), and stay
+    /// while it is within 64 points of one. Shown 24 points away, the toolbar would lie over Chrome's new-tab
+    /// button.
+    func nearBars(_ at: CGPoint) -> Bool {
+        [toolbar, map, playBar].contains {
+            $0.map { !$0.isHidden && $0.frame.insetBy(dx: -64, dy: -64).contains(at) } ?? false
+        }
+    }
+    func viewPoint(_ p: CGPoint) -> CGPoint {
+        window.map { convert($0.convertPoint(fromScreen: NSPoint(x: p.x, y: mainTop() - p.y)), from: nil) } ?? p
+    }
+    func fadeBars() {
+        let c = fly?.to ?? cam
+        // judged by the landing: the bars go as the flight starts
+        let tile = inside.map { c.toView(spillOf === $0 ? $0.layer.frame.union(spill.frame) : $0.layer.frame) }
+        let full = immersed
+        if !full {
+            hideBars()
+            hideHead()
+            solid(false)
+        }
+        let pages = (Array(tiles.values) + loaders).map { c.toView($0.layer.frame) }
+        if let b = playBar, b.small != playSmall { b.place() }
+        for v in [toolbar, map, playBar] {
+            // with the last window gone the map goes (layoutMap)
+            guard let v, v !== map || !tiles.isEmpty else { continue }
+            // Any window, not only the one in the middle.
+            backBar(v, over: full || pages.contains { barHidden($0, bar: v.frame) })
+            let to: CGFloat = (full ? !barsUp : barHidden(tile, bar: v.frame) && !barsNear) ? 0 : 1
+            guard v.alphaValue != to else { continue }
+            slide(v, in: to == 1, by: -16)  // FocusMode.swift
+        }
+        if inside != nil { overMap(nil) }
+        placeMeter()
+        mini?.makeRoom()
+        playBar?.hear()
+    }
+
+    /// What is under view point `at` (under(), Geometry.swift), and the tile when it is one. own: a titled
+    /// window of this app (Settings) in front of the canvas. tiles: false when only Settings matters
+    /// (pointer(), up to 120 moves a second): no tile stack is built.
+    func underPointer(_ at: CGPoint, tiles: Bool = true) -> (Under, Tile?) {
+        let s = tiles ? reachable : []
+        let cross =
+            toastActs
+            ? nil
+            // a toast with no button gives a window under it all but its cross
+            : toast?.descendants.last { $0 is Press }.map { $0.convert($0.bounds, to: self).insetBy(dx: -4, dy: -4) }
+        let bars =
+            [toolbar, map, playBar, toastActs ? toast : nil].compactMap {
+                $0.flatMap { !$0.isHidden && $0.alphaValue > 0 ? $0.frame : nil }
+            } + [headZone, headRim, cross].compactMap { $0 }
+        let own =
+            (window.map { w in
+                NSApp.windows.filter {
+                    $0 !== w && $0.isVisible && $0.styleMask.contains(.titled) && $0.orderedIndex < w.orderedIndex
+                }.map { convert(w.convertFromScreen($0.frame), from: nil) }
+            } ?? []) + (mini.map { [$0.frame] } ?? [])  // the mini player over a tile: the pointer comes out onto it
+        let u = under(at, bars: bars, own: own, tilesBackToFront: s.map { cam.toView($0.layer.frame) })
+        if case .tile(let i) = u { return (u, s[i]) }
+        return (u, nil)
+    }
+
+    /// mine: the event is for a window of this app (the local monitor); else it went to another app (the global one).
+    func pointer(_ e: NSEvent, mine: Bool = false) {
+        if pipBusy { return }  // Pip.swift: the pointer is in the small window for a click and comes back by itself
+        let t0 = CACurrentMediaTime()
+        defer { slow("pointer", t0) }
+        let jumped = lastWarp > 0  // no move since the last jump
+        if e.type == .mouseMoved { lastWarp = 0 }
+        // where it is now, not where the event was: a move queued before a warp out of a tile still says
+        // the stage. No stage (lid closed): no tile holds the pointer
+        guard !stageBounds.isEmpty, var p = CGEvent(source: nil)?.location else {
+            endInside(why: "no stage")
+            return
+        }
+        // over the one point where two hidden displays meet: back to the corner of its own. Right after a
+        // jump it is the old place, and the next move says the new one
+        if let i = inside, let d = stageRect(i), !d.contains(p), stageBounds.contains(p) {
+            // a drag from another app sends no move that ends the jump
+            if jumped, e.type != .leftMouseDragged || t0 - inAt < 0.3 { return }
+            p = CGPoint(x: min(max(p.x, d.minX + 1), d.maxX - 2), y: min(max(p.y, d.minY + 1), d.maxY - 2))
+            warp(p)
+            lastWarp = 0
+            // not a jump: the next crossing, in a drag too, comes back at once
+            hand?.aim(place(i).map { handMap(i, $0) })
+        } else if let d = inside.flatMap(stageRect), p.x >= d.minX, p.y >= d.minY {
+            p = CGPoint(x: min(p.x, d.maxX - 1), y: min(p.y, d.maxY - 1))
+        }  // past its outer edges lies no display: a hand that pushes there is at the edge
+        // "In a tile" means on the stage: a display change or a wake can move the stage away from under the
+        // pointer.
+        guard let t = inside, tiles[t.id] === t, let r = place(t), stageBounds.contains(p) else {
+            if inside != nil { endInside(why: "off the stage") }  // its didSet is not run on every move over the canvas
+            if !stageBounds.contains(p) { seenAt = p }
+            // a fast hand crossed the one point where the two displays meet, or a jump out of a tile
+            // has not landed yet: back to where you saw it last, moved on by your hand.
+            if stageBounds.contains(p) {
+                // Goes to the middle of the canvas, not your screen's bottom-right corner, where
+                // the map is.
+                let b =
+                    NSScreen.screens.map { flipY($0.frame) }.first {
+                        $0.contains(seenAt) && !stageBounds.contains(seenAt)
+                    } ?? CGDisplayBounds(CGMainDisplayID())
+                let d = handStep(e.deltaX, e.deltaY, jumped: jumped)
+                let to = CGPoint(
+                    x: min(max(seenAt.x + d.x, b.minX + 1), b.maxX - 2),
+                    y: min(max(seenAt.y + d.y, b.minY + 1), b.maxY - 2))
+                log(
+                    "pointer: on the hidden display with no window holding it, back to \(Int(to.x)),\(Int(to.y)) where you saw it"
+                )
+                warp(to)
+                seenAt = to
+            } else if mine, e.type == .leftMouseUp || e.type == .rightMouseDown, !onMap,
+                !onBars(convert(e.locationInWindow, from: nil)),
+                mini?.frame.contains(convert(e.locationInWindow, from: nil)) != true
+            {
+                hold = holdStep(hold, .clickOutside)
+                // a click on the canvas outside the window: it is no longer yours, and no 2 s look
+                // takes you back. Not a click in another app or on another desktop
+            } else if e.type == .mouseMoved, let a = away, !backIn(a, p), immersed, let w = window {
+                dwell(convert(w.convertPoint(fromScreen: NSPoint(x: p.x, y: mainTop() - p.y)), from: nil))
+            } else if e.type == .flagsChanged, focus != nil,
+                !e.modifierFlags.intersection([.command, .control]).isEmpty, familyFront
+            {
+                wake()
+                // Command or Control with the keyboard in a tile and the pointer on the canvas:
+                // tick polls the system keys. Not a Shift in another app
+            }
+            return
+        }
+        // the canvas draws this pointer per tick: the link runs while it moves, and sleeps when it rests
+        wake()
+        if e.type == .flagsChanged {  // a shortcut may open another app's panel: looks 30 a second for it (bringHome)
+            if !e.modifierFlags.intersection([.command, .control, .option]).isEmpty {
+                lookSoon = max(lookSoon, t0 + 1)
+            }
+            return
+        }
+        if dropping, NSEvent.pressedMouseButtons == 0 || e.type == .leftMouseUp { dropping = false }  // dropped here
+        if let q = onCanvas(t, p) { seenAt = q }
+        // Taken from p, not a second read of the pointer: between the two reads it moved, and one move was
+        // both past the edge and still inside, so it went out and in again.
+        let at = drawn(p, t, r)
+        // The drawn pointer stays on your screen, as at any screen edge: where the tile reaches the
+        // canvas's edge or past it there is nothing to go out to. Without this the pointer went out at the
+        // window's edge, landed 2 points inside the canvas and so inside the tile, and the next move took
+        // it in again, in and out on every move.
+        // half a point: the last row of a window that fills the screen is the screen's edge, not a way out
+        if !onView(at), !held(t) {
+            // held: in full screen the window covers the hidden display and the pointer may be anywhere
+            // on it.
+            // the title is out: from here a move up goes on to the Mac's menu bar
+            if e.type == .mouseMoved, headUp, at.y > bounds.maxY - 4 { return goOut(t, p, why: "top") }
+            // another app's drag, at the edge of your screen: the Dock, a hot corner, another desktop
+            if dropping, NSEvent.pressedMouseButtons != 0 { return goOut(t, p, why: "drag") }
+            dwell(at)  // FocusMode.swift
+            if e.type == .leftMouseDown || e.type == .rightMouseDown {
+                pressedPage()
+                if e.type == .leftMouseDown, !r.contains(p), let q = edgeHome(t) {
+                    log(
+                        "pointer: a press while your hand pushed past the edge, the click goes where you see the pointer"
+                    )
+                    return madeClick(at: q) { self.inside === t }
+                }
+            }
+            return pullBack(
+                t, past: max(bounds.minX - at.x, at.x - bounds.maxX, bounds.minY - at.y, at.y - bounds.maxY, 0.01))
+        }
+        edgePast = 0
+        // Settings lay over the tile, the real pointer stayed on the stage, and every click was Chrome's.
+        // On another window of this app the pointer comes out too, at the same spot, so the click is that
+        // window's.
+        if e.type == .mouseMoved {
+            if !immersed, barsNear, !nearBars(at) {
+                barsNear = false
+                fadeBars()
+            }  // over the window they only go: out comes from the canvas
+            let u = underPointer(at, tiles: false).0
+            if u == .own || u == .bar { return goOut(t, p, why: u == .own ? "own window" : "bar") }
+            dwell(at)  // Before the panel: out on another app's window the bars go too.
+            // Another app's panel over the page (a clipboard shelf, a dictation bar, a notification):
+            // the pointer you see is on it, so the real one goes there too.
+            if panels.contains(where: { $0.contains(seenAt) }), let w = window,
+                case let n = NSWindow.windowNumber(
+                    at: NSPoint(x: seenAt.x, y: mainTop() - seenAt.y), belowWindowWithWindowNumber: 0), n > 0,
+                n != w.windowNumber
+            {
+                log(
+                    "panel: window \(n) of \(((CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(max(n, 0))) as? [[String: Any]])?.first?[kCGWindowOwnerName as String] as? String) ?? "?") lies over the page"
+                )
+                return goOut(t, p, why: "other window")
+            }
+        }
+        // a press may open a menu: a look now and 30 a second for 0.5 s
+        if [.leftMouseDown, .rightMouseDown, .leftMouseUp].contains(e.type) {
+            // No guess. A guessed wide picture made 2 new streams per tab click at the part-of-stage
+            // rate. The menu's own evidence (the look, AX notices) makes the picture wide, already
+            // grown: one new stream for a menu, none for a tab click. Cost: a menu shows up to 33 ms
+            // later.
+            if e.type == .rightMouseDown {
+                wideTill = CACurrentMediaTime() + 1.5
+                setWide(t, true)
+            }  // review: a right press always opens a menu; its stream change overlaps Chrome drawing it
+            lookSoon = CACurrentMediaTime() + 0.5
+            lookMenus()
+            if e.type != .leftMouseUp { pressedPage() }
+            if e.type == .leftMouseDown { pageDown = p }
+        }
+        if e.type == .leftMouseUp, let d = pageDown {
+            pageDown = nil
+            if hypot(p.x - d.x, p.y - d.y) < 4 { clickFocus(t) }
+        }  // a drag selects text, no click
+        if e.type == .leftMouseUp {  // you may have dragged the real window by its tab strip: put it back at its place
+            if let ax = t.ax {
+                axQueue.async {
+                    if let f = axFrame(ax), !near(f, r) {
+                        DispatchQueue.main.async { if let q = self.place(t) { self.move(ax, to: q) {} } }
+                    }
+                }
+            }
+            // place(t) now, not r: the places may have changed since. At once; the look below is for a
+            // move that Chrome's own drag undid
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                guard let pid = t.pid else { return }
+                let known = t.ax
+                // Chrome is busy with your click, so the question waits here, not on the main
+                // thread (it cost 5.6 ms of pointer time there).
+                axQueue.async {
+                    guard let ax = axWindow(t.id, pid: pid, known: known), let f = axFrame(ax), !near(f, r) else {
+                        return
+                    }
+                    DispatchQueue.main.async {
+                        if self.tiles[t.id] === t {
+                            t.staged = false
+                            self.stageIt(t)
+                        }
+                    }
+                }
+            }
+        }
+        // Loop 1 review CM11: a press past the edge before the look let the pointer out lands on the bare
+        // stage. Only a row for now: does it happen in a normal run?
+        if e.type == .leftMouseDown, !r.contains(p), !holdsPointer(popups, p, place: r) {
+            log(
+                "pointer: a press at \(Int(p.x - r.minX)),\(Int(p.y - r.minY)) past window \(t.id)'s edge, before the look let the pointer out"
+            )
+        }
+        // held: the window is in full screen for a moment and larger than its place
+        guard pastEdge(t, p, r, at), NSEvent.pressedMouseButtons == 0 || dropping, !held(t) else { return }
+        // Chrome's own menus and lists are small windows that can reach past the window's edge, so the
+        // pointer may go there. An open Chrome menu of this tile (layer 101) holds the pointer in the tile
+        // until it closes, else your first click on the canvas only closes it. Use the 0.2 s look's list
+        // first, a list of its own only when it has nothing.
+        guard !holdsPointer(popups, p, place: r) else { return }
+        // The way out waited for a fresh window list off the main thread. For those 1 to 3 moves the real
+        // pointer ran on over the hidden display, stopped at that display's edge, and came out wherever it
+        // had got to (clamped to your screen's bottom edge). With no menu of this window at the last look
+        // (0.2 s old at most) and no press in the last 0.5 s that could have opened one, it goes out now,
+        // in this same move.
+        if popups.isEmpty, t0 > lookSoon { return goOut(t, p, why: "edge") }
+        // The list of the menu look is up to 1/30 s old when a menu is open, 0.2 s else. So a fresh look
+        // runs before the pointer goes out, off the main thread (lookMenus ends it). This list on the main
+        // thread made a move past the edge cost up to 21 ms, a dropped frame or two.
+        lookMenus()
+    }
+
+    // Your hand while another app has the mouse. Found by the name of the screenshot tool's window, looked for
+    // while the pointer is in a tile. Not proven by a test. The same look finds Chrome's menus and lists,
+    // windows of their own that can open past the window's edge (a submenu of the 3-dot menu does): the picture
+    // then grows to take them in (menuReach) and is the window alone again when they are gone. The look runs
+    // every 1/30 s while a menu of the tile is open (layer 101) or the picture is grown, at once after a press
+    // in the tile, else every 0.2 s. It is not run faster for other Chrome windows: the link bubble would keep
+    // it at 30 window lists a second. The timer runs only while the pointer is in a tile (inside's didSet).
+    /// Your hand while another app has the mouse: a look at where the pointer is, per frame in a window and by
+    /// this timer (30 a second in one, for a display link that sleeps or that macOS holds back; 10 outside,
+    /// where it only finds a pointer lost on the hidden display).
+    func followHand() {
+        guard let p = CGEvent(source: nil)?.location, p != handWas else { return }
+        handWas = p
+        guard inside != nil || stageBounds.contains(p) else {
+            seenAt = p
+            return
+        }  // over another app too: a pointer lost on the hidden display comes back here
+        let down = NSEvent.pressedMouseButtons != 0
+        if let e = NSEvent.mouseEvent(
+            with: down ? .leftMouseDragged : .mouseMoved, location: NSEvent.mouseLocation,
+            modifierFlags: NSEvent.modifierFlags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
+            context: nil, eventNumber: 0, clickCount: 0, pressure: 0)
+        {
+            pointer(e)
+        }
+    }
+    func startLooks() -> Timer {
+        var n = 0
+        let l = Timer.scheduledTimer(withTimeInterval: inside == nil ? 0.1 : 1.0 / 30, repeats: true) { [weak self] _ in
+            guard let s = self else { return }
+            if s.inside == nil || CACurrentMediaTime() - s.lastTick > 0.05 { s.followHand() }  // else each frame does
+            // a window list asks the window server; mid-flight nothing over the tile can change
+            guard s.inside != nil, s.fly == nil else { return }
+            n += 1
+            if !s.popups.contains(where: { $0.layer == 101 }), s.inside?.reach == nil, n % 6 != 0,
+                CACurrentMediaTime() > s.lookSoon, !NSEvent.modifierFlags.contains(.command)
+            {
+                return
+            }
+            s.lookMenus()
+        }
+        l.tolerance = inside == nil ? 0.02 : 0.005
+        RunLoop.main.add(l, forMode: .common)
+        return l
+    }
+    /// Something lies over the tile's window, or not any more (Tile.wide). foreign: another app's window does,
+    /// so the picture shows other apps' windows until nothing lies over it. The next tick changes the filter.
+    func setWide(_ t: Tile, _ w: Bool, _ why: [String] = [], foreign: Bool = false) {
+        if !w {
+            t.foreign = false
+        } else if foreign, !t.foreign {
+            t.foreign = true
+            wake()
+        }
+        guard t.wide != w else { return }
+        t.wide = w
+        wake()
+        log("capture: window \(t.id) \(w ? "part of the stage, over it: \(Set(why).sorted())" : "its own surface")")
+    }
+    /// Another app's panel on the hidden display, where nobody sees it. Such an app opens on the active
+    /// display, and Chrome with the keyboard makes that the hidden one; macOS lets no other app change it
+    /// (CGSSetActiveMenuBarDisplayIdentifier returns 0 and does nothing). So the panel is moved to your screen,
+    /// at the same place there, no wider than it.
+    func bringHome(_ id: CGWindowID, _ pid: pid_t, _ f: CGRect, _ name: String) {
+        let s = CGDisplayBounds(CGMainDisplayID())
+        let to = homeFrame(f, from: stageBounds.at(CGPoint(x: f.midX, y: f.midY)) ?? f, to: s)
+        axQueue.async {
+            guard let ax = axWindow(id, pid: pid, known: nil) else {
+                return log("panel: \(name)'s window \(id) on the hidden display cannot be reached")
+            }
+            self.move(ax, to: to) {
+                log(
+                    "panel: \(name)'s window \(id) came from the hidden display, \(Int(f.width))x\(Int(f.height)) to \(Int(to.minX)),\(Int(to.minY)) \(Int(to.width))x\(Int(to.height))"
+                )
+            }
+        }
+    }
+    /// The address bar's list made the picture a part of the stage, cut at the window's place, while the window
+    /// itself sat some points lower, so the page jumped down in the tile. The part follows the real window, and
+    /// the window goes back to its place when no button is down and no menu is open (a move closes Chrome's
+    /// lists), at most every 2 s.
+    func followFrame(_ t: Tile, _ f: CGRect?, _ r: CGRect, menus: Bool) {
+        guard let o = t.region else { return }  // nil: the window shares its place and shows alone
+        guard let f, !near(f, r), abs(f.minX - r.minX) < 80, abs(f.minY - r.minY) < 80, abs(f.width - r.width) <= 2,
+            abs(f.height - r.height) <= 2, t.staged, !held(t)
+        else {
+            if o != r, f.map({ near($0, r) }) ?? true {
+                t.region = r
+                wake()
+            }  // back at its place
+            return
+        }
+        let g = CGRect(origin: f.origin, size: r.size)
+        if g != o {
+            log(
+                "stage: window \(t.id) is \(Int(f.minX - r.minX)),\(Int(f.minY - r.minY)) off its place, its stage picture follows it"
+            )
+            t.region = g
+            wake()
+        }
+        guard !menus, NSEvent.pressedMouseButtons == 0, let ax = t.ax, CACurrentMediaTime() > homeAt else { return }
+        homeAt = CACurrentMediaTime() + 2
+        move(ax, to: r) {}
+    }
+    /// One look at a time, off the main thread.
+    func lookMenus() {
+        if looking {
+            lookAgain = true
+            return
+        }  // an AX menu notice during a look is not dropped: one more look when this one ends
+        guard let t = inside, let r = place(t) else { return }
+        looking = true
+        let pid = t.pid
+        let pids = Set(tiles.values.compactMap(\.pid))
+        let ids = Set(tiles.keys)
+        let stage = stageRect(t) ?? r
+        let hidden = stageBounds
+        let tid = t.id
+        // the menus of the tile's own process: Chrome's, or X's
+        let here = window?.screen.map { flipY($0.frame) } ?? .zero
+        DispatchQueue.global(qos: .userInteractive).async {
+            // Only the tile's window and what lies above it (audit perf 3): a window below the tile
+            // cannot be over it, and the list is 3 to 5 times shorter.
+            let list =
+                (CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .optionIncludingWindow], tid)
+                    as? [[String: Any]]) ?? []
+            // The screenshot's own window shows 190 ms after Command-Shift-4. The keys themselves are
+            // seen at the next look (30 a second while Command is held): Command and Shift with 3, 4 or
+            // 5 down. A read of key state, no event tap.
+            let keys =
+                CGEventSource.flagsState(.combinedSessionState).isSuperset(of: [.maskCommand, .maskShift])
+                && [20, 21, 23].contains { CGEventSource.keyState(.combinedSessionState, key: $0) }
+            let cap = list.contains {
+                ($0[kCGWindowOwnerName as String] as? String)?.lowercased().contains("screencapture") == true
+            }  // the tool's window: a new one is a screenshot starting (main block, capWas)
+            // menuReach drops what is no menu (full screen's strips across the whole stage).
+            let mine = popupsOf(pid, not: ids, in: list)
+            // Chrome's full-screen notice ("Press Esc to exit full screen", 449x50 pt) would grow the
+            // picture, and the hold that full screen sets came after the grow. So the picture grows
+            // only while the tile's own window is at its place, judged from this same list.
+            let own = list.first { ($0[kCGWindowNumber as String] as? CGWindowID) == t.id }
+            let real = own.flatMap(wsFrame)
+            let home = real.map { near($0, r) } ?? false
+            let g =
+                home
+                ? menuReach(
+                    place: r, popups: mine.map(\.frame), stage: stage,
+                    ahead: mine.filter { $0.layer == 101 && $0.frame.intersects(r) }.map(\.frame)) : nil
+            let gone = own == nil
+            // What lies over the window and is not in its own surface: Chrome's menus and lists,
+            // another app's window (an input method's list). Not this app's (the floor, the lids), not
+            // a tile, not Chrome's strips of 40 pt or less (the link bubble while you hover links would
+            // cost the full rate on every page you scroll).
+            var alien = false
+            let me = getpid()
+            let over = list.compactMap { w -> String? in
+                guard let n = w[kCGWindowNumber as String] as? CGWindowID, !ids.contains(n),
+                    let o = w[kCGWindowOwnerPID as String] as? pid_t, o != me,
+                    ((w[kCGWindowAlpha as String] as? Double) ?? 1) > 0, let b = wsFrame(w),
+                    // under 0: the desktop and wallpaper of every display
+                    b.intersects(r.insetBy(dx: 1, dy: 1)), ((w[kCGWindowLayer as String] as? Int) ?? 0) >= 0,
+                    (w[kCGWindowOwnerName as String] as? String) != "Window Server"
+                else { return nil }  // the menu bar, the recording dot
+                // Skips the link bubble and the window buttons (66x20 at 10,11), which come and go.
+                if o == pid, (w[kCGWindowLayer as String] as? Int) == 0, b.height <= 40 { return nil }
+                if o != pid { alien = true }
+                return
+                    "\(w[kCGWindowOwnerName as String] as? String ?? "?") layer \(w[kCGWindowLayer as String] as? Int ?? 0) \(Int(b.width))x\(Int(b.height)) at \(Int(b.minX - r.minX)),\(Int(b.minY - r.minY))"
+            }
+            let foreign = alien
+            let panels = list.compactMap { w -> CGRect? in
+                guard let o = w[kCGWindowOwnerPID as String] as? pid_t, o != me,
+                    (w[kCGWindowLayer as String] as? Int ?? 0) > 0,
+                    (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05, let b = wsFrame(w), b.intersects(here)
+                else { return nil }
+                return b
+            }
+            let strays = list.compactMap { w -> (id: CGWindowID, pid: pid_t, frame: CGRect, name: String)? in
+                guard let n = w[kCGWindowNumber as String] as? CGWindowID,
+                    let o = w[kCGWindowOwnerPID as String] as? pid_t, o != me, !pids.contains(o),
+                    let l = w[kCGWindowLayer as String] as? Int, (1...101).contains(l),
+                    (w[kCGWindowAlpha as String] as? Double ?? 1) > 0, let b = wsFrame(w), b.width > 60, b.height > 60,
+                    // inside this window: you see it in the picture (a password manager's list
+                    // at its field)
+                    hidden.contains(CGPoint(x: b.midX, y: b.midY)), !r.insetBy(dx: -2, dy: -2).contains(b),
+                    let path = NSRunningApplication(processIdentifier: o)?.bundleURL?.path, !path.hasPrefix("/System/"),
+                    !path.contains("/Input Methods/"), let name = w[kCGWindowOwnerName as String] as? String
+                else { return nil }
+                return (n, o, b, name)
+            }
+            DispatchQueue.main.async {
+                self.looking = false
+                self.panels = panels
+                // A screen recording pushed the pointer out about 20 times in 8 s (why=screenshot),
+                // because the recording keeps the tool's window up. So only a window that is new
+                // since the last look starts a screenshot, and only a new press of the keys: held,
+                // Command-Shift-4 pushed the pointer out 4 times in 1 s, each look after the way
+                // back in seeing the keys still down.
+                let shot = shotStarts(keys, self.keysWas, cap, self.capWas)
+                self.capWas = cap
+                self.keysWas = keys
+                self.strayAt = self.strayAt.filter { $0.value > CACurrentMediaTime() }
+                for s in strays where CACurrentMediaTime() > self.strayAt[s.id] ?? 0 {
+                    self.strayAt[s.id] = CACurrentMediaTime() + 0.5
+                    self.bringHome(s.id, s.pid, s.frame, s.name)
+                }
+                defer {
+                    if self.lookAgain {
+                        self.lookAgain = false
+                        self.lookMenus()
+                    }
+                }
+                guard self.inside === t else { return }
+                self.popups = mine  // pointer() reads this, not a window list of its own on every move
+                self.followFrame(t, real, r, menus: !mine.isEmpty)
+                // Command-W in a tile; the tile goes within 0.3 s, not at the next 2 s
+                // look
+                if gone { self.pollFast = max(self.pollFast, CACurrentMediaTime() + 1) }
+
+                if shot, let p = CGEvent(source: nil)?.location {
+                    log("screenshot: the system's screenshot started, pointer back on the canvas")
+                    return self.leaveForAWhile(t, p) { self.goOut(t, p, why: "screenshot") }
+                }
+                // The pointer past the window's edge with no menu there (pointer() asked this
+                // look), or a menu that held it has closed: out. There is no hold at the edge,
+                // since a hold made the pointer stick around the border.
+                if let q = CGEvent(source: nil)?.location, stage.contains(q),
+                    self.pastEdge(t, q, r, self.drawn(q, t, r)), self.onView(self.drawn(q, t, r)),
+                    NSEvent.pressedMouseButtons == 0, !self.held(t), !holdsPointer(mine, q, place: r)
+                {
+                    return self.goOut(t, q, why: "edge")
+                }
+                if !over.isEmpty {
+                    self.wideTill = max(self.wideTill, CACurrentMediaTime() + 0.5)
+                }  // half a second of give: a submenu closes and the next one opens
+                else if g == nil, t.reach != nil {
+                    self.wideTill = min(self.wideTill, CACurrentMediaTime() + 0.15)
+                    // When the grown menus have all closed and nothing is over the page, one
+                    // stream change goes back to the window alone 150 ms later (a bubble the
+                    // pick opens still comes in that time). No shrink now and swap 0.5 s later.
+                }
+                self.setWide(t, CACurrentMediaTime() < self.wideTill, over, foreign: foreign)
+                // A submenu 18 pt over the window got its own ahead box and grew the grown picture
+                // again (a stream change). A grown picture that holds every menu stays.
+                let k = g.flatMap { n in
+                    t.reach.flatMap { c in mine.allSatisfy { !$0.frame.intersects(n) || c.contains($0.frame) } ? c : nil
+                    } ?? n
+                }
+                if k != t.reach, k != nil || !t.wide || !over.isEmpty {
+                    if k != nil {
+                        log(
+                            "menu: Chrome's small windows at window \(t.id), place \(r): \(mine.filter { $0.frame.intersects(r.insetBy(dx: -300, dy: -300)) }.map { "\($0.frame) layer \($0.layer)" })"
+                        )
+                    }
+                    self.setReach(t, k)
+                }  // Reach goes with wide: one new stream, no shrink first.
+            }
+        }
+    }
+
+}

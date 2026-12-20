@@ -1,0 +1,48 @@
+name: Release
+# Every push to main is tested. When VERSION holds a number that has no release yet, it is built, signed and published.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: release
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+  release:
+    needs: test
+    runs-on: xcode-27
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Is this version new?
+        id: version
+        run: |
+          v=$(cat VERSION); echo "tag=v$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" >/dev/null 2>&1; then echo "v$v is out already"; else echo "new=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Load the signing certificate
+        if: steps.version.outputs.new
+        env:
+          CERTIFICATE: ${{ secrets.SIGNING_CERTIFICATE }}
+          PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          k=$RUNNER_TEMP/signing.keychain-db; p=$(uuidgen)
+          security create-keychain -p "$p" "$k"; security set-keychain-settings "$k"; security unlock-keychain -p "$p" "$k"
+          echo "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security import "$RUNNER_TEMP/signing.p12" -k "$k" -P "$PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$p" "$k" >/dev/null
+          security list-keychains -d user -s "$k" login.keychain-db
+          rm "$RUNNER_TEMP/signing.p12"
+      - name: Build and package
+        if: steps.version.outputs.new
+        run: SIGN=Chukki sh scripts/release.sh
+      - name: Publish
+        if: steps.version.outputs.new
+        run: |
+          awk -v v="$(cat VERSION)" '/^## / {on = $2 == v; next} on' CHANGELOG.md > notes.md
+          gh release create "${{ steps.version.outputs.tag }}" dist/* --target "$GITHUB_SHA" --title "Chukki $(cat VERSION)" --notes-file notes.md --generate-notes

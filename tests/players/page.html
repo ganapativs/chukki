@@ -1,0 +1,10 @@
+<!doctype html><title>Test Player</title><link rel=manifest href=/m.json>
+<style>body{margin:0;font:16px system-ui;background:#111;color:#fff}#c{display:block;width:300px;height:300px;margin:60px auto 24px}h2,p{margin:4px 40px;font-size:18px;font-weight:400}input{display:block;width:88%;margin:30px auto}nav{display:flex;justify-content:center;gap:30px}button{width:60px;height:60px}</style>
+<img id=c alt="" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='300' height='300'><rect width='300' height='300' fill='%23a33'/></svg>">
+<h2 id=h>Song 1</h2><p>Test Band</p><input type=range id=s min=0 max=60 value=0 aria-label="Seek">
+<nav><button id=p aria-label="Previous">&lt;</button><button id=b aria-label="Play">o</button><button id=n aria-label="Next">&gt;</button></nav><audio id=a loop src=/tone.wav></audio>
+<script>
+let k=1;const tell=()=>navigator.mediaSession.metadata=new MediaMetadata({title:h.textContent,artist:'Test Band'}),to=d=>{k+=d;h.textContent='Song '+k;a.currentTime=0;tell()}
+a.volume=.01;b.onclick=()=>a.paused?a.play():a.pause();n.onclick=()=>to(1);p.onclick=()=>to(-1)
+a.onplay=()=>{b.ariaLabel='Pause';tell()};a.onpause=()=>b.ariaLabel='Play';a.ontimeupdate=()=>s.value=a.currentTime;s.oninput=()=>a.currentTime=s.value
+</script>

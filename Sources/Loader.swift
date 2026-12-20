@@ -1,0 +1,700 @@
+// Loader: placeholders while Chrome makes a window (DESIGN.md 4 Loader, 10 New window), the launch placeholders
+// (9), the optimistic close (10), the three paused looks (4) and the first-tile ring (12); the toast is in
+// Toast.swift. A placeholder is a Tile with id 0 and no window: it counts for free spots and is never in `tiles`.
+// Every animation is added once and runs in the render server.
+import AppKit
+
+extension CanvasView {
+    /// Centres of every tile and placeholder (but x): a new tile lies over none of them.
+    func occupied(not x: Tile? = nil) -> [CGPoint] {
+        (Array(tiles.values) + loaders).filter { $0 !== x }.map(\.layer.position)
+    }
+    /// The room a new window needs (freeSpot): a full one, beside the biggest there is (a window you scaled over 100%).
+    var spotSize: CGSize {
+        let w = CanvasView.workSize
+        let f = tiles.values.map(\.layer.frame.size)
+        return CGSize(
+            width: (w.width + max(w.width, f.map(\.width).max() ?? 0)) / 2,
+            height: (w.height + max(w.height, f.map(\.height).max() ?? 0)) / 2)
+    }
+
+    /// tile.appear: the picture comes in as square blocks in a diagonal wave from its top-left corner (blocks),
+    /// the strip and shadow fade in with it, and the whole tile settles from 0.98 on a spring (0.32, 0.86).
+    /// Reduce Motion: a fade only, 120 ms.
+    func appear(_ t: Tile) {
+        let o = CABasicAnimation(keyPath: "opacity")
+        o.fromValue = 0
+        o.toValue = 1
+        o.duration = calm ? Tokens.calmFade : Tokens.blockIn.sweep
+        o.timingFunction = easeOut
+        for l in calm ? [t.layer, t.shadow, t.strip] : [t.shadow, t.strip] { l.add(o, forKey: "appear") }
+        guard !calm else { return }
+        // At most Tokens.blockRuns reveals at once (each is a masked pass over a live picture); a
+        // tile off the screen or past that fades in.
+        if !cam.toView(t.layer.frame).intersects(bounds)
+            || (Array(tiles.values) + loaders).filter({ $0.layer.mask != nil }).count >= Tokens.blockRuns
+        {
+            let f = o.copy() as! CABasicAnimation
+            f.duration = Tokens.calmFade
+            t.layer.add(f, forKey: "appear")
+            return
+        }
+        blocks(t, reveal: true)
+        let s = Tokens.spring("transform.scale", Tokens.tileAppear)
+        s.fromValue = 0.98
+        s.toValue = 1
+        for l in [t.layer, t.shadow] { l.add(s, forKey: "grow") }
+    }
+    /// A page builds up in square blocks on open, and the same in reverse on close. The picture is masked by
+    /// square blocks that grow from 40% and fade in, diagonal by diagonal (out: from the far corner), one block
+    /// layer copied by two replicator layers. A block is Tokens.blockSize screen points, at most
+    /// Tokens.blockMost of them (40 world points were 4 screen points at 10%, a plain dissolve). delay: the
+    /// blocks hold still that long first (failLoader: after its shake).
+    func blocks(_ t: Tile, reveal: Bool, delay: Double = 0) {
+        let b = t.layer.bounds
+        let c = max(Tokens.blockSize / cam.scale, (b.width * b.height / Tokens.blockMost).squareRoot())
+        let cols = Int((b.width / c).rounded(.up))
+        let rows = Int((b.height / c).rounded(.up))
+        let (sweep, each) = reveal ? Tokens.blockIn : Tokens.blockOut
+        let step = sweep / Double(cols + rows)
+        let cell = CALayer()
+        let across = CAReplicatorLayer()
+        let down = CAReplicatorLayer()
+        let mask = CALayer()
+        // In: the wave starts at the top-left block (y grows up in the tile's layer, as in the world). Out:
+        // at the bottom-right one.
+        cell.frame = CGRect(
+            x: reveal ? 0 : CGFloat(cols - 1) * c, y: reveal ? CGFloat(rows - 1) * c : 0, width: c + 0.5,
+            height: c + 0.5)  // +0.5: no hairline between blocks
+        cell.backgroundColor = NSColor.black.cgColor
+        let o = CABasicAnimation(keyPath: "opacity")
+        let s = CABasicAnimation(keyPath: "transform.scale")
+        let g = CAAnimationGroup()
+        o.fromValue = reveal ? 0 : 1
+        o.toValue = reveal ? 1 : 0
+        s.fromValue = reveal ? 0.4 : 1
+        s.toValue = reveal ? 1 : 0.4
+        g.animations = [o, s]
+        g.duration = each
+        g.timingFunction = easeOut
+        g.fillMode = .both
+        g.isRemovedOnCompletion = false
+        g.beginTime = cell.convertTime(CACurrentMediaTime(), from: nil) + delay
+        cell.add(g, forKey: "block")
+        down.instanceCount = rows
+        down.instanceTransform = CATransform3DMakeTranslation(0, reveal ? -c : c, 0)
+        down.instanceDelay = step
+        down.addSublayer(cell)
+        across.instanceCount = cols
+        across.instanceTransform = CATransform3DMakeTranslation(reveal ? c : -c, 0, 0)
+        across.instanceDelay = step
+        across.addSublayer(down)
+        for l in [down, across, mask] { l.frame = b }
+        mask.addSublayer(across)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if t.layer.mask === mask {
+                t.layer.mask = nil
+                if !reveal { t.layer.opacity = 0 }
+            }
+            CATransaction.commit()
+        }  // no implicit fade: the picture would pop back, then fade
+        let hold = CABasicAnimation(keyPath: "opacity")
+        hold.fromValue = 1
+        hold.toValue = 1
+        hold.duration = delay + sweep + each  // the transaction ends when the last block does
+        mask.add(hold, forKey: "hold")
+        t.layer.mask = mask
+        CATransaction.commit()
+    }
+    /// tile.close (DESIGN.md, the motion table): the blocks leave, to 96% and clear, after `delay`. The model
+    /// opacity is 0 from now; `then` runs at the end.
+    func vanish(_ t: Tile, delay: Double = 0, extra: [CALayer] = [], then: (() -> Void)? = nil) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock(then)
+        let o = CABasicAnimation(keyPath: "opacity")
+        let s = CABasicAnimation(keyPath: "transform.scale")
+        let g = CAAnimationGroup()
+        o.toValue = 0
+        s.fromValue = 1
+        s.toValue = 0.96
+        g.duration = calm ? Tokens.tileClose : Tokens.blockOut.sweep + Tokens.blockOut.cell
+        g.timingFunction = easeOut
+        if delay > 0 {
+            g.beginTime = CACurrentMediaTime() + delay
+            g.fillMode = .backwards
+        }
+        // The picture leaves block by block (the reverse of its reveal); the strip, shadow and ring fade
+        // with it. A close during the reveal lets the reveal's blocks run on and fades the picture: new
+        // blocks would start from a whole picture, a pop.
+        let picture = !calm && t.layer.mask == nil
+        for l in (picture ? [t.shadow, t.strip] : [t.layer, t.shadow, t.strip]) + extra {
+            let f = o.copy() as! CABasicAnimation
+            let a = g.copy() as! CAAnimationGroup
+            // during the fade in: from where it is, no pop
+            f.fromValue = l.animation(forKey: "appear") == nil ? 1 : l.presentation()?.opacity ?? 1
+            // the strip is scaled 1/zoom: an absolute transform.scale would jump it to 1
+            a.animations = calm || l === t.strip ? [f] : [f, s]
+            l.add(a, forKey: "close")
+            l.opacity = 0
+        }
+        if picture { blocks(t, reveal: false, delay: delay) }
+        CATransaction.commit()
+    }
+    func dropLayers(_ t: Tile) { for l in [t.shadow, t.layer, t.strip] { l.removeFromSuperlayer() } }
+
+    /// The strip's text changes at rest only (frame rule: no text layout while the view moves or a tile is
+    /// dragged). It waits 50 ms at a time. `from`: change it only if it still says that, so a late wait never
+    /// puts an older text over a newer one.
+    func note(_ t: Tile, _ s: String?, from: String?? = nil) {
+        if let from, t.note != from { return }
+        if fly != nil || steering != nil || drag != nil {
+            let now = t.note
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.note(t, s, from: now) }
+        }
+        t.note = s
+        name(t)
+    }
+    /// After s seconds, while t is still a placeholder.
+    func whileWaiting(_ s: Double, _ t: Tile, _ f: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + s) { if self.loaders.contains(where: { $0 === t }) { f() } }
+    }
+
+    /// A placeholder tile at c, `strip` in its name strip, coming in with tile.appear. Its face is made once,
+    /// before any flight: a Chrome window's bands (title bar and 3 dots, toolbar and address field, the
+    /// progress track where the sweep runs) and in the middle the profile's letter in a circle (incognito:
+    /// `eyeglasses`), `title` and the line that says what happens (say). World points.
+    func placeholder(at c: CGPoint, _ strip: String, title: String, letter: String? = nil, incognito: Bool = false)
+        -> Tile
+    {
+        let s = CanvasView.workSize
+        let t = Tile(id: 0, window: nil, size: s, origin: CGPoint(x: c.x - s.width / 2, y: c.y - s.height / 2))
+        t.note = strip
+        t.label.foregroundColor = ink.withAlphaComponent(Tokens.inkSecondary).cgColor
+        typealias Sk = Tokens.Skeleton
+        let light = Settings.shared.theme.light
+        let k = NSColor(white: light ? 0 : 1, alpha: 1)
+        let say = Tokens.placeholderInk(light: light)
+        let W = s.width
+        let H = s.height
+        let face = CALayer()
+        face.frame = t.layer.bounds
+        func box(_ r: CGRect, _ a: CGFloat, radius: CGFloat = 0) -> CALayer {
+            let l = CALayer()
+            l.frame = r
+            l.backgroundColor = k.withAlphaComponent(a).cgColor
+            l.cornerRadius = radius
+            face.addSublayer(l)
+            return l
+        }
+        func text(_ r: CGRect, _ f: Tokens.Face, _ c: NSColor, _ v: Any) -> CATextLayer {
+            let l = CATextLayer()
+            l.frame = r
+            l.font = Tokens.font(f)
+            l.fontSize = f.size
+            l.foregroundColor = c.cgColor
+            l.alignmentMode = .center
+            l.truncationMode = .end
+            l.contentsScale = 2
+            l.string = v
+            l.actions = ["string": NSNull(), "contents": NSNull()]
+            face.addSublayer(l)
+            return l
+        }
+        // y counts from the tile's top: H - top - height
+        _ = box(CGRect(x: 0, y: H - 38, width: W, height: 38), Sk.band)
+        for x in [20, 40, 60] as [CGFloat] {
+            _ = box(CGRect(x: x - 6, y: H - 25, width: 12, height: 12), Sk.dots, radius: 6)
+        }
+        _ = box(CGRect(x: 0, y: H - 76, width: W, height: 38), Sk.bar)
+        _ = box(CGRect(x: 132, y: H - 69, width: (0.42 * W).rounded(), height: 24), Sk.field, radius: 12)
+        _ = box(CGRect(x: 0, y: H - 77, width: W, height: 2), Sk.track)
+        let mark = letter != nil || incognito
+        let group: CGFloat = (mark ? 72 : 0) + 28 + 6 + 18  // circle 56 and 16, title 28, 6, the line 18
+        var y = (H / 2 + group / 2).rounded()
+        if mark {
+            let o = box(CGRect(x: (W / 2 - 28).rounded(), y: y - 56, width: 56, height: 56), Sk.mark, radius: 28)
+            if let letter {
+                o.addSublayer(text(CGRect(x: 0, y: 12, width: 56, height: 30), Tokens.loaderMonogram, say, letter))
+            }  // 12: the letter's middle on the circle's
+            else {
+                let e = CALayer()
+                e.frame = o.bounds
+                e.contentsGravity = .center
+                e.contentsScale = 2
+                e.contents = Chrome.mark(say, "eyeglasses", Copy.Strip.incognito, size: 24, weight: .regular)
+                o.addSublayer(e)
+            }
+            y -= 72
+        }
+        let p = NSMutableParagraphStyle()
+        p.alignment = .center
+        p.lineBreakMode = .byTruncatingTail
+        let f = Tokens.emptyTitle
+        let big = NSAttributedString(
+            string: title,
+            attributes: [
+                .font: Tokens.font(f), .kern: f.tracking, .foregroundColor: k.withAlphaComponent(Tokens.inkPrimary),
+                .paragraphStyle: p,
+            ])
+        _ = text(CGRect(x: 24, y: y - 28, width: W - 48, height: 28), f, k, big)
+        t.says = text(CGRect(x: 24, y: y - 52, width: W - 48, height: 18), Tokens.body, say, "")
+        t.layer.addSublayer(face)
+        loaders.append(t)
+        dress(t)
+        name(t)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layoutLabel(t)
+        CATransaction.commit()
+        appear(t)
+        return t
+    }
+
+    /// Frame 0 of a new window: a placeholder at a free spot (strip "New window · <profile>" for the whole
+    /// wait), tile.appear and the flight to it. 150 ms: the sweep and "Opening a new window in Chrome…". 3 s:
+    /// "Chrome is slow to answer. Still waiting." At `fail` s with no window: failLoader. demo: no Chrome, no
+    /// fail timer.
+    @discardableResult func startLoader(
+        at spot: CGPoint, profile: String?, incognito: Bool, demo: Bool = false, fail: Double = 12
+    ) -> Tile {
+        if !demo, let old = asking {
+            asking = nil
+            loaders.removeAll { $0 === old }
+            vanish(old) { self.dropLayers(old) }
+        }  // a newer ask wins; the old one goes quietly
+        let who = incognito ? Copy.Strip.incognito : profile
+        let t = placeholder(
+            at: freeSpot(near: spot, among: occupied(), size: spotSize), Copy.Strip.newWindow(who),
+            title: who ?? Copy.Strip.newWindow(nil),
+            letter: incognito ? nil : profile.flatMap(monogram), incognito: incognito)
+        if !demo { asking = t }
+        if inside != nil { leaveTile() }
+        // the view you asked from: if Chrome says no, the view goes back there (failLoader)
+        askedFrom = (t, cam, tileView(t))
+        glide(to: tileView(t))
+        whileWaiting(0.15, t) {
+            self.shimmer(t, for: fail)
+            self.say(t, Copy.Strip.opening, from: "")
+        }
+        whileWaiting(3, t) { self.say(t, Copy.Strip.slow) }
+        if !demo {
+            whileWaiting(fail, t) {
+                if self.asking === t {
+                    log("open: no window in \(Int(fail)) s")
+                    self.failLoader(t)
+                }
+            }
+        }
+        return t
+    }
+    /// The middle line of a placeholder, at rest only, as note does for the strip. `from`: only if it still says that.
+    func say(_ t: Tile, _ s: String, from: String? = nil) {
+        guard loaders.contains(where: { $0 === t }) else { return }  // the window came: its face is not written on
+        if let from, t.says?.string as? String != from { return }
+        if fly != nil || steering != nil || drag != nil {
+            let now = t.says?.string as? String
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.say(t, s, from: now) }
+        }
+        t.says?.string = s
+    }
+    /// The sweep: an accent gradient 0.3 of the tile wide runs left to right every 1.2 s on the progress track,
+    /// as Chrome shows progress. One gradient, drawn once; only its position moves, in the render server, for
+    /// the wait only (`for` seconds), then it rests left of the tile (clipped). Reduce Motion: none, the track
+    /// alone.
+    func shimmer(_ t: Tile, for s: Double) {
+        guard !calm, t.shimmer == nil else { return }
+        let w = t.layer.bounds.width
+        let h = t.layer.bounds.height
+        let g = CAGradientLayer()
+        let c = Tokens.accent
+        let period = Tokens.Skeleton.sweepPeriod
+        g.colors = [0, Tokens.Skeleton.sweep, 0].map { c.withAlphaComponent($0).cgColor }
+        g.startPoint = CGPoint(x: 0, y: 0.5)
+        g.endPoint = CGPoint(x: 1, y: 0.5)
+        g.actions = ["position": NSNull(), "bounds": NSNull()]
+        g.bounds = CGRect(x: 0, y: 0, width: w * 0.3, height: 2)
+        g.position = CGPoint(x: -w * 0.15, y: h - 76)  // on the track, 75 to 77 from the top
+        let a = CABasicAnimation(keyPath: "position.x")
+        a.fromValue = -w * 0.15
+        a.toValue = w * 1.15
+        a.duration = period
+        a.repeatCount = Float((s / period).rounded(.up))
+        a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        t.layer.addSublayer(g)
+        g.add(a, forKey: "band")
+        t.shimmer = g
+    }
+    func stopShimmer(_ t: Tile) {
+        t.shimmer?.removeFromSuperlayer()
+        t.shimmer = nil
+    }
+    func dropFace(_ t: Tile) {
+        var l = t.says?.superlayer
+        if let up = l?.superlayer, up !== t.layer { l = up }
+        l?.removeFromSuperlayer()
+        t.says = nil
+    }  // a moved-out card stands in a layer of its own (openMark)
+
+    /// 12 s, or Chrome refused: the shimmer stops, the tile shakes (3 times, 6 points, 300 ms), closes
+    /// (tile.close) and the toast offers Try Again. The ask ends with it: pendingSpot goes, so a late Chrome
+    /// window is not moved or taken. Only this placeholder's ask ends: an older ask's late failure leaves a
+    /// newer ask alone.
+    func failLoader(_ t: Tile?, demo: Bool = false) {
+        guard let t, loaders.contains(where: { $0 === t }) else { return }
+        if asking === t {
+            asking = nil
+            pendingSpot = nil
+        }
+        loaders.removeAll { $0 === t }
+        stopShimmer(t)
+        if !calm {
+            let k = CAKeyframeAnimation(keyPath: "position.x")
+            let d = 6 / cam.scale
+            k.values = [0, -d, d, -d, d, -d, d, 0]
+            k.isAdditive = true
+            k.duration = 0.3
+            for l in [t.layer, t.shadow, t.strip] { l.add(k, forKey: "shake") }
+        }
+        vanish(t, delay: calm ? 0 : 0.3) { self.dropLayers(t) }
+        viewBack(t, after: (calm ? 0 : 0.3) + Tokens.tileClose)
+        let ask = lastAsk
+        showToast(Copy.Toast.notOpened, action: Copy.Toast.tryAgain) { [weak self] in
+            if demo { return log("loader-demo: Try Again pressed (demo: no window is asked for)") }
+            if let a = ask {
+                if let u = a.app {
+                    self?.openApp(u, at: a.spot)
+                } else {
+                    self?.openWindow(profile: a.profile, incognito: a.incognito, at: a.spot)
+                }
+            }
+        }
+        log("open: the placeholder failed, shake, close, toast\(demo ? " (demo)" : "")")
+    }
+    /// A placeholder went with no window in its place: the view goes back to where you asked from, after the
+    /// close, unless you moved it since (it is not on the placeholder's view now, within a point: Camera.near).
+    func viewBack(_ t: Tile, after s: Double) {
+        guard let a = askedFrom, a.tile === t else { return }
+        askedFrom = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + s) {
+            if self.fly == nil, self.steering == nil, self.modal == nil, self.cam.near(a.to) {
+                self.glide(to: a.from)
+                log("open: no window came, the view goes back to where you asked from")
+            }
+        }
+    }
+    /// The real window takes the placeholder's place: same spot, same size, nothing jumps. The face and the
+    /// sweep move over and stay until the first picture, which fades in (tick).
+    func takeOver(_ ph: Tile, by t: Tile) {
+        if asking === ph { asking = nil }
+        if askedFrom?.tile === ph { askedFrom = nil }  // a window is there now: the view stays on it
+        loaders.removeAll { $0 === ph }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let f = ph.says?.superlayer {
+            if ph.card == .zero {
+                t.layer.addSublayer(f)
+            } else {
+                let hold = CALayer()
+                hold.addSublayer(f)
+                t.layer.addSublayer(hold)
+            }
+            t.says = ph.says
+        }
+        if let s = ph.shimmer {
+            t.layer.addSublayer(s)
+            t.shimmer = s
+        }
+        dropLayers(ph)
+        CATransaction.commit()
+        t.unveil = true
+        log("new: window \(t.id) took over its placeholder")
+    }
+    /// The first picture of a tile that took over a placeholder fades in over its face (180 ms) and the sweep
+    /// goes. A stale tile with a picture again is live. In tick, once per tile.
+    func firstPicture(_ t: Tile) {
+        if t.unveil {
+            t.unveil = false
+            let f = CATransition()
+            f.type = .fade
+            f.duration = Tokens.unveil
+            t.layer.add(f, forKey: "unveil")
+            stopShimmer(t)
+            dropFace(t)
+        }
+        if t.paused == .stale, !t.forced {
+            setPaused(t, nil)
+            log("paused: window \(t.id) has pictures again")
+        }
+    }
+
+    /// Launch: every saved tile shows at once as a placeholder with its saved name at its saved place; windows
+    /// fill them in as they are found (refresh). 8 s with no window: "No longer open in Chrome"
+    /// (Copy.Strip.notFound), then it fades after 2 s.
+    func showSaved() {
+        // tiles from earlier runs: the first-tile ring is long past
+        if !savedPlaces.isEmpty { UserDefaults.standard.set(true, forKey: "firstTile") }
+        launchIDs = Set(savedPlaces.keys)
+        savedAt = Date()  // savePlaces keeps these until each is seen, or 60 s (row 2 of review code-3)
+        for (k, p) in savedPlaces where p.count >= 2 {
+            guard let id = CGWindowID(k), let name = tileNames[k] ?? tileTitles[k] else { continue }
+            let t = placeholder(at: CGPoint(x: p[0], y: p[1]), name, title: name)
+            t.expect = id
+            if p.count > 5, let face = t.says?.superlayer {  // at the size it had; the face is drawn smaller, not cut
+                let cap = CanvasView.workSize
+                face.setAffineTransform(CGAffineTransform(scaleX: p[3], y: p[3]))
+                setSize(t, size: CGSize(width: min(p[4], cap.width), height: min(p[5], cap.height)), zoom: p[3])
+            }
+            whileWaiting(8, t) {
+                if self.chrome != nil {
+                    self.note(t, Copy.Strip.notFound)
+                    self.say(t, Copy.Strip.notFound)
+                }  // no Chrome yet: the state card says so, the window is not gone
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    guard self.loaders.contains(where: { $0 === t }) else { return }
+                    self.loaders.removeAll { $0 === t }
+                    self.vanish(t) { self.dropLayers(t) }
+                    log("launch: window \(id) not found, its placeholder went")
+                }
+            }
+        }
+        guard !loaders.isEmpty else { return }
+        if let v = UserDefaults.standard.array(forKey: "view") as? [Double], v.count == 3, v[0] >= 0.06, v[0] <= 1 {
+            cam.scale = CGFloat(v[0])
+            cam.offset = CGPoint(x: v[1], y: v[2])
+            apply()
+        }
+        log("launch: \(loaders.count) placeholders at their saved places")
+    }
+
+    /// Optimistic close: the tile goes at once (tile.close). If its window is still there after 1.5 s (Chrome
+    /// asks "Leave site?"), it comes back with the keyboard and says why.
+    func closeLook(_ t: Tile, pressed: Bool = true) {
+        guard !t.closing else { return }
+        t.closing = true
+        if hovered === t { hover(nil) }
+        vanish(t, extra: focus === t ? [ring] : [])
+        if pressed { closeCheck(t) }
+        let v = fly?.to ?? steering?.to ?? cam
+        let rest = tiles.values.filter { !$0.closing }
+        if viewHome == nil, drag == nil, window?.isOnActiveSpace == true,
+            leavesBlank(v.toView(t.layer.frame), others: rest.map { v.toView($0.layer.frame) }, view: bounds),
+            let all = fanView() ?? allWindows()
+        {
+            if inside === t { leaveTile(why: "closed") }
+            log("close: window \(t.id) filled the view, to all windows")
+            if let f = full, f.id == t.id {
+                t.fullWas = f.was
+                full = nil
+                dwellAt = 0
+                hideBars()
+                hideHead()
+            }  // no order for its old size: it closes (closeCheck gives it back to one that stays)
+            // else the keys go to Chrome's next window, which you do not see
+            if familyFront { NSApp.activate(ignoringOtherApps: true) }
+            focus = nil
+            glide(to: all)  // nil: its end (refresh) does not send the view into the next window
+        }
+    }
+    /// A busy Chrome (13 windows, heavy tabs) closed the window after 1.5 s, and the tile came back as a ghost,
+    /// flew in, and went again. So the window server is asked first: a window that is gone waits for the window
+    /// list; one still there is asked again at 3 s, then the tile comes back. With 56 windows closed at once,
+    /// Chrome takes a window off the screen and drops it seconds later; 31 of those tiles came back and the
+    /// view flew to each. A window that asks is on the screen; one on no screen is asked for up to 12 s.
+    func closeCheck(_ t: Tile, look: Int = 1) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            guard self.tiles[t.id] === t, t.closing else { return }  // the window went: refresh took the tile away
+            if liveFrame(t.id) == nil { return self.refresh() }  // gone: the window list takes the tile away
+            // a tile still here at 3 s comes back: a "Leave site?" must not sit unseen on the stage
+            if look < (onScreen(t.id) ? 2 : 8) { return self.closeCheck(t, look: look + 1) }
+            t.closing = false
+            t.setLidded(false)  // chromeClosedWindow froze its picture: it comes back live
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for l in [t.layer, t.shadow, t.strip, self.ring] { l.opacity = 1 }
+            t.strip.isHidden = self.isUnder(t)
+            CATransaction.commit()
+            self.appear(t)
+            self.jump(to: t)
+            if let s = t.fullWas {
+                t.fullWas = nil
+                self.sizeLanded(t, s)
+            }
+            let why = Copy.Strip.closeAsked
+            self.note(t, why)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { self.note(t, nil, from: why) }
+            log("close: window \(t.id) is still there after \(look * 3 / 2) s, Chrome asks first: the tile is back")
+        }
+    }
+
+    /// The paused looks: a dim layer over the picture (black 0.35, Minimized 0.5, 200 ms), the strip says why,
+    /// and a click does what it says (wakeUp). Shared place: no dim and no words, its title stays and a leaf
+    /// stands beside it (Saver.swift).
+    func setPaused(_ t: Tile, _ kind: Paused?) {
+        guard t.paused != kind else { return }
+        let was = t.paused
+        t.paused = kind
+        if kind == .shared {
+            t.rest()
+        } else if was == .shared {
+            t.setLOD(t.wanted.res > 0 ? t.wanted : t.lod, fresh: true)
+        }
+        // a new window that never sent a picture: the paused look, not the skeleton under it
+        if kind != nil { dropFace(t) }
+        let v =
+            t.veil
+            ?? {
+                let l = CALayer()
+                l.backgroundColor = NSColor.black.cgColor
+                l.opacity = 0
+                l.frame = t.layer.bounds
+                l.actions = ["position": NSNull(), "bounds": NSNull()]
+                t.layer.addSublayer(l)
+                t.veil = l
+                return l
+            }()
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(Tokens.time(0.2))
+        CATransaction.setAnimationTimingFunction(easeOut)
+        v.opacity = kind == nil || kind == .shared ? 0 : kind == .minimized ? 0.5 : 0.35
+        CATransaction.commit()
+        note(t, kind?.says)
+        setSaver(t, kind == .shared)
+    }
+    /// The looks that follow the workbench: Minimized (from refresh's look at Chrome), Shared place (a window
+    /// behind another at its place on the hidden display).
+    func pausedLooks(mini: Set<CGWindowID>? = nil) {
+        // The front window of a place is painted by Chrome and live; only the windows behind it there are
+        // paused (30 windows on 12 places: 18 dim, not 29). Front: the focus at its place (its raise is
+        // still on axQueue), else the first tile of that place in refresh's window order (zOrder, read off
+        // the main thread).
+        var front: [Int: CGWindowID] = [:]
+        if !places.isEmpty, tiles.count > places.count {
+            if let f = focus, f.staged { front[f.slot % places.count] = f.id }
+            for n in zOrder {
+                if let t = tiles[n], t.staged, front[t.slot % places.count] == nil { front[t.slot % places.count] = n }
+            }
+        }
+        for t in tiles.values where t.window != nil && !t.forced && t.paused != .stale {
+            let m = mini.map { $0.contains(t.id) } ?? (t.paused == .minimized)
+            setPaused(
+                t,
+                m
+                    ? .minimized
+                    : t.staged && t.region == nil && sharesPlace(t) && front[t.slot % places.count] != t.id
+                        ? .shared : nil)
+        }
+    }
+    /// After Stop sharing (Tile.held) no tile gets a stream until a click on a Stale tile. A window that came
+    /// after it had no stream to stop, so no Stale look and nothing to click: it stayed blank for the run once
+    /// the Stale ones were closed. Each window with no picture for 3 s is Stale while capture is held; the
+    /// toast says "Click any window".
+    func heldLooks() {
+        guard Tile.held else { return }
+        let now = CACurrentMediaTime()
+        for t in tiles.values where t.window != nil && t.paused == nil {
+            Tile.lock.lock()
+            let seen = t.lastPicture
+            Tile.lock.unlock()
+            if now - seen > 3 {
+                setPaused(t, .stale)
+                log("paused: window \(t.id) has no stream while capture is stopped: Stale, a click on it starts all")
+            }
+        }
+    }
+    /// A click on a paused tile: Stale restarts its stream, Minimized brings the window back, Shared place
+    /// makes it the live one there. No click goes into the page.
+    func wakeUp(_ t: Tile) {
+        guard let k = t.paused else { return }
+        t.forced = false
+        switch k {
+        case .stale where Tile.held:
+            Tile.held = false
+            for s in tiles.values where s.paused == .stale {
+                s.restreams = 0
+                if s.lod.res > 0 { s.setLOD(s.lod, fresh: true) }
+                if lids[s.id] != nil { setPaused(s, nil) }
+            }
+            pip.map { $0.setLOD($0.lod, fresh: true) }
+            // res 0: a window that came while capture was stopped (heldLooks), updateLOD gives it its
+            // first stream. Under a lid (out of the view) a tile shows no picture by design, so none
+            // would end its Stale look
+            updateLOD(force: true)
+        case .stale: t.setLOD(t.lod, fresh: true)
+        case .minimized:
+            t.staged = false
+            stageIt(t)
+        case .shared: jump(to: t)
+        }
+        log(
+            "paused: click on window \(t.id) (\(k)), \(k == .stale ? "new stream" : k == .minimized ? "back from the Dock" : "it is the live one at its place now")"
+        )
+    }
+    /// A stream stopped by the system: no picture 3 s later is the Stale look; one more stream 2 s after that;
+    /// then a click restarts it.
+    func watchStale(_ t: Tile) {
+        let at = CACurrentMediaTime()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            Tile.lock.lock()
+            let seen = t.lastPicture
+            Tile.lock.unlock()
+            guard self.tiles[t.id] === t, seen < at else { return }
+            let was = t.paused
+            self.setPaused(t, .stale)
+            // Each silent retry called this again and started one more loop
+            guard was != .stale else { return }
+            log("paused: window \(t.id) had no picture for 3 s")
+            t.restreams = 0
+            self.restreamStale(t, after: 2)
+        }
+    }
+    /// After a lock, sleep or Stop sharing a Stale tile got one more stream at 5 s and then none: it stayed dim
+    /// until clicked, one click per tile. Now one more comes every 10 s while it is Stale, and at once on wake
+    /// and unlock (CanvasView init). A picture ends the Stale look (setPaused nil) and the loop.
+    func restreamStale(_ t: Tile, after s: Double) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + s) {
+            guard self.tiles[t.id] === t, t.paused == .stale else { return }
+            t.setLOD(t.lod, fresh: true)
+            log("paused: window \(t.id), one more stream")
+            if t.restreams < 30 {
+                t.restreams += 1
+                self.restreamStale(t, after: 10)
+            }
+        }
+    }
+
+    /// Delight 1: the first tile ever gets an accent ring that grows from 1 to 1.15 and fades, 500 ms. Once
+    /// (key firstTile).
+    func firstTileRing(_ t: Tile) {
+        guard !UserDefaults.standard.bool(forKey: "firstTile") else { return }
+        UserDefaults.standard.set(true, forKey: "firstTile")
+        guard !calm else { return }
+        let r = CALayer()
+        let out = 4 / cam.scale
+        r.frame = t.layer.frame.insetBy(dx: -out, dy: -out)
+        r.cornerRadius = Chrome.radius * t.zoom + out
+        r.cornerCurve = .continuous
+        r.borderColor = Tokens.accent.cgColor
+        r.borderWidth = 2 / cam.scale
+        r.opacity = 0
+        world.addSublayer(r)
+        let s = CABasicAnimation(keyPath: "transform.scale")
+        let o = CABasicAnimation(keyPath: "opacity")
+        let g = CAAnimationGroup()
+        s.fromValue = 1
+        s.toValue = 1.15
+        o.fromValue = 1
+        o.toValue = 0
+        g.animations = [s, o]
+        g.duration = 0.5
+        g.timingFunction = easeOut
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { r.removeFromSuperlayer() }
+        r.add(g, forKey: nil)
+        CATransaction.commit()
+    }
+}

@@ -1,0 +1,788 @@
+// CanvasView camera: apply, steer, glide, fly to views, the display-link tick and its report.
+import AppKit
+
+extension CanvasView {
+    func steer(_ stamp: Double, _ change: (inout Camera) -> Void) {
+        guard modal == nil else { return }  // a modal panel shows: the camera is locked under the blur
+        var to = steering?.to ?? cam
+        change(&to)
+        guard to != (steering?.to ?? cam) else { return }
+        lookout = nil  // your hand chose another view
+        // whole frames between two events: 1 at 120 events a second, 2 at 60
+        let n = max(1, min(3, ((stamp - steerStamp) / frameDur).rounded()))
+        // from what the screen shows now, counted from the frame that showed it
+        steering = (cam, to, max(shownAt, CACurrentMediaTime() - frameDur), n * frameDur)
+        trail = trail.filter { stamp - $0.t < 0.08 } + [(stamp, to)]
+        steerStamp = stamp
+        panEvents += 1
+        panFresh = true
+        wake()
+    }
+    /// Your hand lets go: the view it was at and the one it is at now, and the seconds between, from its last
+    /// 80 ms; nil: it had stopped. Not from the steering: that is over one frame after an event, so a coast
+    /// came only sometimes.
+    func flung() -> (from: Camera, to: Camera, dt: Double)? {
+        guard !calm, let a = trail.first, let z = trail.last, z.t - a.t > 0.004, CACurrentMediaTime() - z.t < 0.05
+        else { return nil }
+        return (a.cam, z.cam, z.t - a.t)
+    }
+    /// Flies the view to camera `c` (Fly, Tokens.Flight) from its current position and speed, so a jump during
+    /// a jump bends the path. A scroll, pinch or drag takes over at once (apply() ends the flight); a click
+    /// only catches a coast. Reduce Motion: a cut under a 120 ms crossfade (Tokens.calmFade).
+    func glide(to c: Camera, about: CGPoint? = nil, response: CGFloat? = nil, coast: CGFloat? = nil) {
+        guard modal == nil, !viewHeld(c) else { return }  // Lock.swift: pan and zoom locked, the view stays
+        lookout =
+            (Array(tiles.values) + loaders).contains { c.near(tileView($0)) }
+            ? lookout ?? fly?.to ?? steering?.to ?? cam : nil
+        let moving = fly != nil || steering != nil || thrown != nil
+        let now = CACurrentMediaTime()
+        // cam is the view of the frame shown at shownAt; a flight set after the last frame has not moved
+        // yet, so it starts at its own t0.
+        let t0 = moving ? max(shownAt, fly?.t0 ?? steering?.t0 ?? 0) : now
+        let around =
+            thrown.map { s in
+                (s.from.mixed(s.to, CGFloat(1 - 0.001 / s.dt)), s.from.mixed(s.to, CGFloat(1 + 0.001 / s.dt)))
+            } ?? (moving ? viewMoving(at: t0 - 0.001).flatMap { a in viewMoving(at: t0 + 0.001).map { (a, $0) } } : nil)
+        steering = nil
+        rawL = nil
+        trail = []
+        flightClick = nil  // goIn sets it after this
+        guard c != cam else {
+            fly = nil
+            return
+        }
+        if calm || bounds.isEmpty {
+            if calm, !bounds.isEmpty {
+                let f = CATransition()
+                f.type = .fade
+                f.duration = Tokens.calmFade
+                f.timingFunction = easeOut
+                lens.add(f, forKey: "cut")
+            }
+            cam = c
+            return apply()
+        }
+        fly = Fly(
+            from: cam, around: around, to: c, view: bounds.size, at: t0, about: about, response: response, coast: coast)
+        fly?.fresh = !moving
+        flightLog = nil  // focusOn names the window it flies into
+        fadeBars()  // the toolbar and the map go or come with the flight, not after it
+        // the pictures for the place you land on are asked for now, so they are sharp when you arrive
+        updateLOD(force: true)
+    }
+    /// The view the running flight or steering gives at time t: for the speed a new flight starts with.
+    func viewMoving(at t: Double) -> Camera? {
+        if let f = fly { return f.camera(at: t) ?? f.to }
+        if let s = steering { return s.from.mixed(s.to, CGFloat(min(max((t - s.t0) / s.dur, 0), 1))) }
+        return nil
+    }
+
+    /// The display link sleeps when nothing moves (tick, idle). A camera move, the pointer in a tile or a
+    /// level-of-detail change wakes it; a picture does not.
+    func wake() {
+        idle = 0
+        Tile.lock.lock()
+        Tile.asleep = false
+        Tile.lock.unlock()
+        link?.isPaused = false
+    }
+    /// New pictures of the tiles, all in one commit: per tick while the link runs, and by one hop to the main
+    /// thread when it sleeps (Tile.present).
+    func showPictures(tick: Bool = false) {
+        Tile.lock.lock()
+        var fresh = Tile.pending
+        Tile.pending = [:]
+        // not removeAll(keepingCapacity:): its storage is shared with fresh, so that made a new table every
+        // tick
+        Tile.hopping = false
+        var ones: [CGWindowID: (Any, UInt64)] = [:]
+        var more = false  // one paced picture per fast tile per frame of your screen
+        for id in Array(Tile.paced.keys) {
+            var q = Tile.paced[id]!
+            ones[id] = q.removeFirst()
+            Tile.paced[id] = q.isEmpty ? nil : q
+            more = more || !q.isEmpty
+        }
+        Tile.lock.unlock()
+        // a pending picture is newer (setLOD empties the queue when the rate changes)
+        for (id, (s, _)) in ones where fresh[id] == nil { fresh[id] = s }
+        // the report's screen and lag counters: tests and the frame-rate box only, not every frame of a
+        // normal run
+        if hooks || fpsBox != nil, tick, let f = focus, f.lod.fps >= stageHz {
+            let one = ones[f.id]
+            pacedTicks += 1
+            if one == nil { pacedRepeats += 1 }
+            if let (_, at) = one, at > 0 {  // lag: from the stage frame to the frame of your screen that shows it
+                let ms = (shownAt - Double(at) / Double(Tile.second)) * 1000
+                if ms > -50, ms < 500 {
+                    lagSum += ms
+                    lagN += 1
+                    lagMax = max(lagMax, ms)
+                }
+            }
+        }
+        // a paced picture came while the link slept: from now on one per frame of your screen
+        if !tick, !ones.isEmpty || more { wake() }
+        guard !fresh.isEmpty else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (id, surface) in fresh {
+            if id == pip?.id {
+                pip?.layer.contents = surface
+                if mini?.tile === pip { mini?.picture.contents = surface }
+                continue
+            }
+            guard let t = tiles[id] else { continue }
+            if t.unveil || t.paused == .stale { firstPicture(t) }
+            show(t, surface)
+        }  // Loader.swift: once per tile
+        if let s = switcher, let t = s.current, fresh[t.id] != nil {
+            if t === directTile { keepDirect() }
+            s.preview.contents = t.layer.contents
+            s.preview.contentsRect = t.layer.contentsRect
+        }  // the switcher's picture: the tile's own, no stream of its own (of a grown one, the window's part)
+        CATransaction.commit()
+    }
+
+    /// Rubber band: a pinch or Command-scroll past 6% or 100% gives softly (band), from
+    /// the raw zoom your hand asked for since the gesture began.
+    func bandZoom(_ c: inout Camera, about p: CGPoint, by f: CGFloat) {
+        bandAt = p
+        guard !calm else { return c.zoom(about: p, by: f) }  // Reduce Motion: a hard stop, nothing springs back
+        let raw = (rawL ?? unband(log(c.scale))) + log(f)
+        // the limit, once on the way past it
+        if band(raw) != raw, rawL == nil || band(rawL!) == rawL! { haptic(.limit) }
+        rawL = raw
+        c.zoom(about: p, to: exp(band(raw)))
+    }
+    /// Past a zoom limit and no finger on the trackpad: the zoom springs back to the limit about the point it
+    /// was pinched at, from the speed it has (critically damped, 0.3 s).
+    func settleBand() {
+        var c = steering?.to ?? cam
+        guard c.scale > Camera.maxScale || c.scale < Camera.minScale else { return }
+        c.zoom(about: bandAt, to: min(Camera.maxScale, max(Camera.minScale, c.scale)))
+        glide(to: c, about: bandAt, response: Tokens.Flight.settle)
+    }
+    /// Fingers off after a pinch: back from past a limit, or a fast pinch coasts on a little. New
+    /// input takes over at any frame.
+    func pinchEnded(_ p: CGPoint) {
+        held = false
+        rawL = nil
+        thrown = flung()
+        defer { thrown = nil }
+        let target = steering?.to ?? cam
+        if catchPinch(target) { return }
+        if target.scale > Camera.maxScale || target.scale < Camera.minScale { return settleBand() }
+        guard let s = thrown else { return }
+        let v = log(s.to.scale / s.from.scale) / CGFloat(s.dt)
+        let F = Tokens.Flight.self
+        guard abs(v) > F.flickZoom else { return }
+        var c = s.to
+        c.zoom(about: p, to: min(Camera.maxScale, max(Camera.minScale, s.to.scale * exp(F.zoomCoast * v))))
+        glide(to: c, about: p, coast: 1 / F.zoomCoast)
+    }
+    /// A drag of the empty canvas let go while still moving (over 150 points a second): the view coasts on and
+    /// slows down, as a scroll view does.
+    func panEnded() {
+        thrown = flung()
+        defer { thrown = nil }
+        guard let s = thrown else { return }
+        let F = Tokens.Flight.self
+        let v = CGPoint(
+            x: (s.to.offset.x - s.from.offset.x) / CGFloat(s.dt), y: (s.to.offset.y - s.from.offset.y) / CGFloat(s.dt))
+        guard hypot(v.x, v.y) > F.flickPan else { return }
+        var c = s.to
+        // it comes to rest on whole points
+        c.offset = CGPoint(x: (c.offset.x + v.x / F.panDecay).rounded(), y: (c.offset.y + v.y / F.panDecay).rounded())
+        glide(to: c, coast: F.panDecay)
+        if hooks { log("coast: \(Int(hypot(v.x, v.y))) points a second") }
+    }
+
+    func zoom(by f: CGFloat) {
+        guard free(.view) else { return }  // Lock.swift: the menu's Zoom In and Zoom Out
+        var c = fly?.to ?? steering?.to ?? cam
+        c.zoom(about: CGPoint(x: bounds.midX, y: bounds.midY), by: f)
+        glide(to: c)
+    }  // Two Command-= in a row give 1.96x
+    func fitFocus() {
+        if let t = pointed() { return jump(to: t) }
+        endFull()
+        if let t = focus ?? ordered.max(by: { $0.used < $1.used }) { glide(to: tileView(t)) }
+    }
+    func apply(flying: Bool = false) {
+        // the view moves: a window within half a screen of it, or of the flight's end, is painted again, so
+        // a tile that comes into view is live. The others stay covered:
+        if !lids.isEmpty {
+            // These came off at the start of each zoom and went on again at its landing, and Chrome
+            // painted all of them in the zoom's first frames. In a measured run, 11 of 50 zooms had a
+            // late frame, most in the first 60 ms.
+            let near = bounds.insetBy(dx: -bounds.width / 2, dy: -bounds.height / 2)
+            let views = [cam] + (fly.map { [$0.to] } ?? [])
+            lid(
+                Set(
+                    lids.keys.filter { id in
+                        tiles[id].map { t in !views.contains { $0.toView(t.layer.frame).intersects(near) } } ?? false
+                    }))
+        }
+        // its rings are fixed to the window and the mesh is not. One compare a frame
+        if rippleHost != nil, cam != rippleCam { endRipple() }
+        // the view moves under a still pointer: the peek closes. One compare a frame
+        if peekFor != nil { peekAt(nil) }
+        // the view moves: the name field would stay behind, so it takes what you typed and goes
+        endRename(commit: true)
+        if !flying { motion = .rest }
+        layoutGrid()
+        wake()
+        layoutClock(zooming: flying && cam.scale != stripScale)  // it grows and fades with the zoom (Clock.swift)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        // Strips and rings are in the world layer, so a pan moves them with it. Only a change of zoom lays
+        // them out again, which saves about 10 writes per tile per frame on a pan. A tile that moves on its
+        // own lays out its own strip. Mid-motion no text draws (the label's clip cuts it), so there is no
+        // per-frame budget.
+        if cam.scale != stripScale {
+            stripScale = cam.scale
+            for t in tiles.values where t.window != nil { layoutLabel(t, moving: true) }
+            for t in loaders { layoutLabel(t, moving: true) }  // placeholders wear the same strip
+            layoutHover()
+            // the focus ring: 1.5 points on the screen at any zoom (2.5 with Increase Contrast)
+            layoutRing(moving: flying)
+        }
+        world.position = cam.offset
+        Camera.maxScale = max(1, 1 / (focus?.zoom ?? 1))
+        world.setAffineTransform(CGAffineTransform(scaleX: cam.scale, y: cam.scale))
+        layoutDepth()
+        // Per frame the map's view ring only; the blocks and the zoom readout at rest
+        // (updateLOD). In this commit: one a frame, not two
+        layoutMap(ringOnly: true)
+        CATransaction.commit()
+        lastMove = max(lastMove, CACurrentMediaTime())
+        settled = false  // max: a spring that still settles (settleFor) keeps its later time
+    }
+
+    /// The view of one window, always the same two. Focus: the window from edge to edge. Else near full: its
+    /// title above it and 12 points of canvas around, at 100% at most, so its text is sharp.
+    func tileView(_ t: Tile) -> Camera {
+        var c = cam
+        let s = t.want ?? t.size
+        let mid = t.layer.position
+        let w = (s.width * t.zoom).rounded()
+        let h = (s.height * t.zoom).rounded()
+        let f = CGRect(x: (mid.x - w / 2).rounded(), y: (mid.y - h / 2).rounded(), width: w, height: h)
+        let m = CanvasView.margin
+        if fills(t) {
+            c.scale = page?.id == t.id ? min(bounds.width / w, bounds.height / h) : 1 / t.zoom
+            c.look(at: CGPoint(x: f.midX, y: f.midY), in: bounds.size)
+        } else {
+            let room = CGRect(
+                x: m, y: m, width: bounds.width - 2 * m,
+                height: bounds.height - CanvasView.header - CanvasView.titleAir - m)
+            let k = min(room.width / w, room.height / h)
+            // Chrome gives a window a point or two more than asked: 100%, not a soft 99.9%
+            c.scale = k > 0.99 / t.zoom ? 1 / t.zoom : k
+            c.offset = CGPoint(x: room.midX - f.midX * c.scale, y: room.midY - f.midY * c.scale)
+        }
+        c.pin(f)  // The tile's edge on a whole point
+        return c
+    }
+
+    /// A click on a window's block in the map: the view flies to that window and it gets the keyboard (a hidden
+    /// card of a pile comes on top first, Stacks.swift). If the jump is not taken within 1 s it is asked once
+    /// more, then a toast says so. Only the newest jump is checked.
+    func jump(to t: Tile, felt: Bool = true) {  // felt: false, a window closed by itself
+        // a window that closed while the switcher showed its row: no flight to where it was (row 10 of
+        // review code-3)
+        guard tiles[t.id] === t else { return }
+        guard inLockedView(t) else { return lockedTry(.view) }  // Lock.swift: only the windows in the locked view
+        // focus is a mode: it stays while you go from window to window, and ends when you leave it
+        if full != nil, full?.id != t.id { enterFull(t) }
+        fullBefore = nil
+        if felt { haptic(.change) }
+        if isUnder(t) { bringTop(t) }
+        glide(to: full == nil ? viewHome ?? tileView(t) : tileView(t))
+        if fly != nil { depthDip(except: t) }
+        focusOn(t)  // depthDip: long flights only
+        coachStep("coachJumped")
+        if focus === t {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.checkKeyboard(t) }
+        }
+    }
+    func checkKeyboard(_ t: Tile, flying: Bool = false, again: Bool = false) {
+        guard focus === t, centred === t || inside === t,
+            // Only while you are still in the window: after a tap it may be one you just left.
+            mayFront(t),
+            tiles[t.id] === t, renaming == nil, modal == nil, let pid = t.pid
+        else { return }
+        // A flight longer than 1 s: the activation waits for the landing, so the 1 s counts from there.
+        if afterFlight != nil {
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                self?.checkKeyboard(t, flying: true)
+            }
+        }
+        if flying {
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.checkKeyboard(t) }
+        }
+        focusQueue.async {
+            let ok = chromeFocused(pid) == t.id
+            DispatchQueue.main.async {
+                guard self.focus === t, self.modal == nil,
+                    !ok || NSWorkspace.shared.frontmostApplication?.processIdentifier != pid
+                else { return }
+                let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "none"
+                if !again {
+                    log(
+                        "jump: window \(t.id) has no keyboard yet (its app's focused window: \(ok), front app \(front)), asked again"
+                    )
+                    self.focusOn(t)
+                    return DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.checkKeyboard(t, again: true) }
+                }
+                log(
+                    "jump: window \(t.id) did not take the keyboard in 0.9 s (its app's focused window: \(ok), front app \(front))"
+                )
+                self.showToast(Copy.Toast.noKeyboard)
+            }
+        }
+    }
+
+    /// Option-Tab, the four-finger tap and the two-finger double-tap, one rule: to the window with the ring, in
+    /// focus when you came out of focus to look around; with none, all windows, and again: back to the window
+    /// you worked in.
+    func goPointed() {
+        guard let t = pointed() else { return overview() }
+        log("go: to window \(t.id), under the pointer")
+        let full = fullBefore != nil
+        leaveTile(why: "overview")
+        if full { focusWindow(t) } else { jump(to: t) }
+    }
+    /// All your windows at once. Again: back to the window you worked in.
+    func overview() {
+        guard window?.isVisible == true, window?.isOnActiveSpace == true, let all = fanView() ?? allWindows() else {
+            return
+        }  // an open stack: all of its cards
+        // Lock.swift: no view of all windows while the view is locked
+        guard viewHome == nil else { return lockedTry(.view) }
+        haptic(.change)
+        hover(nil)
+        // focus ends at the overview: no hover goes back into the window you crossed out of, no resume
+        // takes you back (at 60% zoom backIn still went in)
+        leaveTile(why: "overview")
+        let was = full?.id ?? fullBefore
+        endFull()
+        // Judged by where the view is going, so Option-Tab twice quickly turns the flight back
+        // instead of starting it again.
+        let now = fly?.to ?? cam
+        if fan == nil ? now.near(all) : abs(now.scale - all.scale) < 0.02,
+            let t = fan.flatMap({ f in focus.flatMap { fanned($0.id) ? $0 : nil } ?? tiles[f.pile[f.pick]] }) ?? focus
+                ?? tiles.values.max(by: { $0.used < $1.used })
+        {
+            if was == t.id { focusWindow(t) } else { jump(to: t) }
+        } else {
+            fullBefore = was
+            glide(to: all)
+            if fly != nil { flightLog = (0, CACurrentMediaTime(), 0, "") }
+        }
+    }
+
+    /// Every window's place, with the marks of the windows you moved out (MoveOut.swift).
+    var allPlaces: CGRect? {
+        (tiles.values.filter { !$0.closing }.map(\.layer.frame) + outMarks.map(place)).reduce(nil as CGRect?) {
+            $0?.union($1) ?? $1
+        }
+    }
+    /// All windows at the zoom you had, so going into a window and out again does not change scale; only a
+    /// manual zoom should. This is the view you went in from, moved only as far as a window is cut. Another
+    /// zoom is used only when they do not fit at that one.
+    func allWindows() -> Camera? {
+        guard let r = allPlaces else { return nil }
+        var c = lookout ?? fly?.to ?? steering?.to ?? cam
+        // one window, near full: the same view again would be a tap that does nothing
+        if tiles.count == 1, let t = tiles.values.first, c.near(tileView(t)) { return allView(r) }
+        let v = c.toView(r)
+        let w = bounds.width
+        let h = bounds.height - CanvasView.header  // a title over the top row
+        guard v.width <= w, v.height <= h else { return allView(r) }
+        c.offset.x += (max(0, -v.minX) - max(0, v.maxX - w)).rounded(.awayFromZero)
+        c.offset.y += (max(0, -v.minY) - max(0, v.maxY - h)).rounded(.awayFromZero)
+        return c
+    }
+    /// The view of every window, with 80 points of air, at 60% zoom at most; windows that Magic Fit made small
+    /// may come as near as 60% of their real size, at 100% at most.
+    func allView() -> Camera? { allPlaces.map(allView) }
+    func allView(_ r: CGRect) -> Camera {
+        var c = cam
+        c.show(
+            r.insetBy(dx: -80, dy: -80), in: bounds.size,
+            maxScale: min(1, 0.6 / min(tiles.values.map(\.zoom).max() ?? 1, 1)), margin: 1)
+        return c
+    }
+    func fitAll() { if let c = allView() { glide(to: c) } }
+
+    @objc func tick(_ link: CADisplayLink) {
+        // Fires 4 ms into the frame, not at its start. The window server collects the changes of all apps
+        // about when this link fires; committed then, 1 picture in 4 came too late and was never shown.
+        // Measured over 4 to 8 s scrolls: no wait 88 fps, 2 ms 112, 3 ms 115, 4 ms 117, 5 ms 116. With more
+        // windows open 4 ms fell to 97 to 112, so the window you work in goes through Presenter.swift and
+        // this wait covers the rest: moves of the view and the other tiles. It is a timer, not a sleep:
+        // asleep, the main thread took no mouse event for half of every frame, and with a moving hand every
+        // zoom had late frames.
+        if idle > 3 {
+            if CACurrentMediaTime() - restAt > Tokens.linkHold { link.isPaused = true } else { stir() }
+            return
+            // at rest: no work but stir, the screen kept at 120 Hz (Tokens.linkHold); pictures go by
+            // the hop (Tile.asleep)
+        }
+        let early = link.timestamp + 0.004 - CACurrentMediaTime()
+        guard !frameDue, early > 0.0002, early < 0.005 else {
+            frameDue = false
+            return frame(link)
+        }  // the last one still waits: the main thread was busy, so now
+        frameDue = true
+        frameTimer.schedule(deadline: .now() + early, leeway: .nanoseconds(0))
+    }
+    /// A point nobody sees (black at 1 or 2%) changes in every frame of the hold. The display link alone did
+    /// not keep the screen at 120 Hz: with nothing new on it, the next zoom into a window had one 19 ms frame
+    /// about 120 ms in (11 of 30 zooms, against 1 of 28 with the point).
+    func stir() {
+        if awake.superlayer == nil {
+            awake.frame = CGRect(x: 300, y: 300, width: 1, height: 1)
+            awake.backgroundColor = .black
+            awake.actions = Chrome.still("opacity")
+            layer?.addSublayer(awake)
+        }
+        awake.opacity = awake.opacity > 0.015 ? 0.01 : 0.02
+    }
+    func frame(_ link: CADisplayLink) {
+        let now = CACurrentMediaTime()
+        // Every move is worked out for the moment this frame will be on the screen, not for the moment this
+        // code runs: the code runs 1 to 3 ms early or late, the screen does not.
+        let shown = max(link.targetTimestamp, now)
+        if link.duration > 0.004 { frameDur = link.duration }
+        shownAt = shown
+        // One commit per frame: the pictures, the drawn pointer and the view move together. Each top-level
+        // commit waits while the window server is behind (22 to 37 ms at a video start), and a separate
+        // commit for the drawn pointer made a second wait at the end of the run-loop pass. The row
+        // separates that wait from the tick's own work.
+        CATransaction.begin()
+        defer {
+            let c0 = CACurrentMediaTime()
+            CATransaction.commit()
+            slow("commit", c0)
+            slow("tick", now)
+            if inside != nil { followHand() }
+        }  // after the commit: what a move costs (a way out, a panel) never holds this frame
+        if lastTick > 0 {
+            let gap = now - lastTick
+            worstNow = gap
+            worstTick = max(worstTick, gap)
+            // not a gap that began before the flight: nothing moved then
+            if gap > frameDur * 1.5, let l = flightLog, now - l.at >= gap {
+                flightLog?.slow += 1
+                flightLog?.late += " \(Int((now - l.at) * 1000))+\(Int(gap * 1000))"
+            }  // a late frame of the flight into a window (the "flight:" row)
+        }
+        lastTick = now
+        ticks += 1
+        // all new pictures of this frame, and one picture of the paced tile: committed with the rest of the
+        // tick (the defer above)
+        showPictures(tick: true)
+        let most = fly == nil ? 6 : 1
+        // changing 100 tiles in one frame costs a late frame; 6 per frame does not, at rest. While a flight
+        // settles the view still moves: one
+        var budget = most
+        // The way back to the window's own surface waits until the view rests (LOD.swift:5): leaving a tile
+        // in a flight's first frame made a 16 to 17 frame stretch. A slow pan leaves steering nil, so this
+        // tick swaps at rest (LOD.swift:15). A grow for a menu is never held. A switch flight makes no size
+        // or rate change while the view moves (streamMayChange). A flight's own changes wait for its last
+        // 5% (fly.near), a hand's for the rest; a tile with no stream yet goes at once.
+        let flying = fly.map { !$0.near } ?? false
+        let moving = drag != nil || steering != nil || flying
+        let still = drag == nil && fly == nil && steering == nil && now - lastMove > 0.15
+        // Going from the window alone to its part of the stage is a new stream, so it does not happen while
+        // the view flies. Going back happens only at rest, and for a window that left its place (a new
+        // size, a nudge) only after a second: it is back at its place before that, and two new streams were
+        // made for nothing.
+        let swap = { (t: Tile) in
+            t.part == t.shown
+                ? t.filterDue : t.part != nil ? t.shown != nil || !moving : still && (t.staged || now - t.offAt > 1)
+        }
+        for visibleFirst in [true, false] {
+            for t in tiles.values
+            where budget > 0 && !Tile.held && t.paused != .shared && (t.want == nil || t.slow || t.lod.res == 0)
+                && t.wanted.fps > 0 && (streamMayChange(t.wanted, t.lod, moving: moving) || swap(t))
+                && (t.wanted.fps > 1) == visibleFirst
+            {
+                if flying, t.lod.res > 0, t.wanted != t.lod {
+                    log("rule: stream change while the view flies, window \(t.id)")
+                }
+                t.setLOD(t.wanted)
+                budget -= 1
+            }
+        }
+        // Your pointer in a tile, drawn at the same point of the picture from the pointer's current
+        // position (one picture behind your hand). Keys also go to a tile with the pointer parked on the
+        // canvas, because Chrome is the active app and its menu bar is on the stage. Modifiers are checked
+        // first: the app asks only while Command or Control is down.
+        let mods = !NSEvent.modifierFlags.intersection([.command, .control]).isEmpty
+        let keysIn =
+            inside
+            ?? (mods && focus != nil && !NSApp.isActive && familyFront && window?.isOnActiveSpace == true ? focus : nil)
+        // One action per press: activate is not immediate, so for a few ticks the keys still count through
+        // focus. Cleared when the keys go up.
+        let keysHit = keysIn != nil && systemKeysDown()
+        if keysHit, !keysSent, let t = keysIn {
+            log(
+                "keys: command-tab, command-space or control-arrow in window \(t.id), pointer \(inside == nil ? "on the canvas" : "in it"), menu bar on \(barOn(stageIDs))"
+            )
+            // control-arrow is a swipe by key: the canvas does not come back after it (AppDelegate,
+            // byHand)
+            if NSEvent.modifierFlags.contains(.control) { fingersAt = CACurrentMediaTime() }
+            if inside != nil, let p = CGEvent(source: nil)?.location { goOut(t, p, why: "system key") }
+            // With Chrome active its window makes the stage the active display (log: "menu bar on
+            // stage") and the system draws the switcher there, unseen. This app becomes the active one,
+            // so a command-tab back lands on the canvas.
+            NSApp.activate(ignoringOtherApps: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                log(
+                    "keys: 150 ms later, menu bar on \(barOn(self.stageIDs)), active app \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")"
+                )
+            }
+        }  // ponytail: polled per tick (8 ms), so the first press may already be on the stage
+        keysSent = keysHit
+        if let t = inside, tiles[t.id] === t, let r = place(t) {
+            let seed = cursorSeed?()
+            // One read of the shape costs 4 to 5 ms of the 8.3 ms a frame has. With the seed: only when
+            // the shape changed (and once a second, in case the seed lies). Without: 10 times a second.
+            if !cursorReading, edgePast == 0,
+                arrow.contents == nil
+                    || (fly == nil && (seed.map { $0 != cursorSeen || ticks % 120 == 0 } ?? (ticks % 12 == 0)))
+            {  // not during a flight; the seed catches up after it
+                cursorSeen = seed ?? 0
+                cursorReading = true
+                // One read costs 4 to 13.5 ms (measured), so it runs off the main thread and the
+                // frame does not wait. The new shape shows one frame later.
+                DispatchQueue.global(qos: .userInteractive).async {
+                    let c0 = CACurrentMediaTime()
+                    let seen = NSCursor.currentSystem
+                    let c = seen ?? .arrow
+                    let size = c.image.size
+                    let img = c.image.layerContents(forContentsScale: 2)
+                    let anchor = CGPoint(x: c.hotSpot.x / max(size.width, 1), y: 1 - c.hotSpot.y / max(size.height, 1))
+                    let ms = (CACurrentMediaTime() - c0) * 1000
+                    DispatchQueue.main.async {
+                        self.cursorReading = false
+                        self.arrow.contents = img
+                        self.arrow.bounds.size = size
+                        self.arrow.anchorPoint = anchor  // its actions are off (init)
+                        if seen == nil, !self.cursorLost {
+                            self.cursorLost = true
+                            log("pointer: macOS gives no pointer shape, the arrow stands for all")
+                        }  // Apple says a later macOS will always do so
+                        if ms > 4 { log(String(format: "slow: cursor shape %.1f ms, off the main thread", ms)) }
+                    }
+                }
+            }
+            let at = drawnPointer(t, r)
+            if at != handAt {
+                handStill = 0
+                handAt = at
+            } else {
+                handStill += 1
+            }
+            if let h = hand { h.aim(handMap(t, r)) } else { cursor.position = at }  // Hand.swift draws it
+            cursor.isHidden = false
+        } else {
+            hand?.aim(nil)
+            if !cursor.isHidden { cursor.isHidden = true }
+        }
+        if dragged, NSEvent.pressedMouseButtons & 1 == 1 { pull() }  // the tile or the corner in your hand
+        stepMap(min(frameDur, 1.0 / 60))  // the map on its way open or closed
+        playBar?.step(min(frameDur, 1.0 / 60))
+        mini?.follow(late: worstNow > frameDur * 1.5)  // the video picture in your hand
+        // 95% of the way (the depth lift's point): the landing's sizes and rates are asked for, and set
+        // from the next tick, where a late frame moves the view 1/9 as far as at the peak.
+        if fly?.fresh == true {
+            fly?.fresh = false
+            fly?.t0 = shown - frameDur
+        }  // the work of its start took 5 to 25 ms: without this the first frame you saw was up to 12% of the way
+        if let f = fly, !f.near, f.progress(at: shown) > Tokens.Flight.liftAt {
+            fly?.near = true
+            flightThere = now
+            updateLOD(force: true)
+        }
+        if let f = fly {
+            if let c = f.camera(at: shown) {
+                cam = c
+                apply(flying: true)
+            } else {
+                cam = f.to
+                apply()
+            }
+        } else if let s = steering {
+            let u = min(max((shown - s.t0) / s.dur, 0), 1)
+            cam = s.from.mixed(s.to, CGFloat(u))
+            apply(flying: true)
+            panFrames += 1
+            if !panFresh { panStarved += 1 }
+            panFresh = false
+            if u >= 1 {
+                steering = nil
+                if !held { settleBand() }
+            }  // a wheel or a coasting scroll that left the zoom past its limit: back
+        }
+        if fly == nil {  // the flight landed, or a hand took the view over
+            let into = steering == nil ? flightLog.flatMap { l in away.flatMap { $0.id == l.id ? $0 : nil } } : nil
+            // Landed on the window that is yours, with the pointer over it: it goes in where it is.
+            // This runs after the frame's commit, because the way in held the landing's frame for up to
+            // 41 ms.
+            let c = flightClick
+            flightClick = nil  // your click during the flight (goIn)
+            defer {
+                if let t = into {
+                    DispatchQueue.main.async {
+                        if self.away === t, let p = CGEvent(source: nil)?.location, self.backIn(t, p), let c, c.t === t,
+                            CACurrentMediaTime() - c.at < 1
+                        {
+                            self.sendClick(t, u: c.u, v: c.v)
+                        }
+                    }
+                }
+            }
+            if let l = flightLog {
+                flightLog = nil
+                log(
+                    "flight: \(l.id == 0 ? "to all windows" : "in window \(l.id)"), \(Int((now - l.at) * 1000)) ms, 95% there after \(Int((flightThere - l.at) * 1000)) ms,\(l.late.isEmpty ? "" : " late at\(l.late) ms,") slow frames \(l.slow)"
+                )
+            }
+            if modal == nil, let a = afterFlight {
+                afterFlight = nil
+                a()
+                focusTip()
+                // focusOn's raise and activation wait for the landing: at 99% of the way they cost
+                // 3 to 6 late frames. A panel opened mid-flight keeps it until it closes
+                // (closeModal wakes).
+            }
+        }
+        // 95% of the way, or a hand took the view over: the others come back
+        if dipped, fly.map({ $0.progress(at: shown) > Tokens.Flight.liftAt }) ?? true { depthLift() }
+        // Nothing moved for 4 ticks: stop ticking. 120 wake-ups a second become 0 until a move, your hand
+        // or a stream change wakes it. Pictures do not wake it (showPictures). Before this, at rest with 4
+        // tiles at 30% zoom, ticks/s was 120, because a page that redraws every frame sent a picture every
+        // tick and each one kept the link awake.
+        let keys = keysIn != nil && mods  // systemKeysDown above is polled per tick
+        Tile.lock.lock()
+        let pacing = !Tile.paced.isEmpty || CACurrentMediaTime() - Tile.pacedAt < 0.05
+        Tile.lock.unlock()  // the paced tile: until 50 ms after its last picture
+        idle =
+            fly != nil || steering != nil || budget < most || keys || pacing || mini?.held == true || mapPart != mapWant
+                || playBar?.moving == true || lastMove > now || (inside != nil && (handStill < 4 || now - inAt < 1))
+            // runs while: a flight, a hand's steering, stream changes still waiting, Command or Control
+            // in a tile, the paced tile
+            ? 0 : idle + 1
+        // lastMove is ahead while the window still grows into your screen (sized)
+        let full = fly == nil && steering == nil && drag == nil && immersed && (now >= lastMove || bg.isHidden)
+        // not before the window has the screen's size: the theme, not a black rim, shows until then
+        solid(full && focus.map { edgeToEdge($0) && $0.sizing == nil } == true)
+        if idle > 3 {
+            Tile.lock.lock()
+            Tile.asleep = true
+            // a picture that came in this instant is shown by the hop
+            let left = !Tile.pending.isEmpty && !Tile.hopping
+            if left { Tile.hopping = true }
+            Tile.lock.unlock()
+            restAt = now
+            lastTick = 0  // tick pauses the link after Tokens.linkHold
+            if left { DispatchQueue.main.async { self.showPictures() } }
+        }
+    }
+
+    func report() {
+        let t0 = CACurrentMediaTime()
+        defer { slow("report", t0) }
+        Tile.lock.lock()
+        let f = tiles.values.map(\.frames).sorted()
+        let top =
+            tiles.values.max { $0.frames < $1.frames }.map {
+                "window \($0.id) at \($0.frames)/s, asked \($0.lod.fps)"
+                    + ($0.lod.fps >= stageHz
+                        ? " [stage frames: \($0.complete) new, \($0.idle) idle, \($0.skipped) not sent; longest stretch without a new picture \($0.longest); overwritten \($0.overwritten); screen: \(pacedTicks) frames, \(pacedRepeats) with no new picture; lag after the stage: mean \(lagN > 0 ? String(format: "%.1f", lagSum / Double(lagN)) : "-") ms, max \(String(format: "%.1f", lagMax)) ms]"
+                        : "")
+            } ?? "-"
+        let drawn = (focus ?? tiles.values.max { $0.frames < $1.frames })?.complete ?? 0
+        let put = pacedTicks - pacedRepeats
+        let lag = lagN > 0 ? lagSum / Double(lagN) : nil
+        let wasMoving = Set(tiles.values.filter(moving).map(\.id))
+        tiles.values.forEach { $0.rate = $0.frames }
+        // a page started or stopped moving: the pass at rest sets its rate
+        if Set(tiles.values.filter(moving).map(\.id)) != wasMoving { settled = false }
+        tiles.values.forEach {
+            $0.frames = 0
+            $0.complete = 0
+            $0.idle = 0
+            $0.skipped = 0
+            $0.overwritten = 0
+            $0.longest = 0
+        }
+        pacedTicks = 0
+        pacedRepeats = 0
+        lagSum = 0
+        lagN = 0
+        lagMax = 0
+        let mpx = Double(Tile.pixels) / 1e6
+        Tile.pixels = 0
+        let widths = tiles.values.map { ($0, $0.got) }
+        Tile.lock.unlock()
+        restDirect()  // Presenter.swift
+        watchMini()  // MiniPlayer.swift
+        fpsShow(chrome: drawn, canvas: put, delay: lag)  // Meter.swift
+        // Not while the view moves or a tile is dragged or settles: a new stream mid-motion stretches 3 to
+        // 6 frames (row 6 of review code-3). The next report at rest heals it.
+        let still = t0 - lastMove > 0.15 && drag == nil
+        for (t, got) in widths where still && t.window != nil && got > 0 && t.lod == t.wanted {
+            let want = max(64, Int(t.size.width * 2 * t.lod.res))
+            guard got < want, t0 - t.lodAt > 1, t.healed != want else {
+                if got >= want { t.healed = 0 }
+                continue
+            }
+            t.healed = want
+            Tile.repairs += 1
+            log(
+                "blurry: window \(t.id) shows pictures \(got) px wide \(String(format: "%.1f", t0 - t.lodAt)) s after \(want) px was asked: new stream"
+            )
+            t.setLOD(t.lod, fresh: true)
+        }
+        // top: the tile with the most pictures and the rate its stream asks for, so a stream above its
+        // level-of-detail rate shows. link: stopped at rest (tick, idle).
+        let line =
+            "tiles=\(f.count) updating=\(f.filter { $0 > 0 }.count) pictures/s med=\(f.isEmpty ? 0 : f[f.count / 2]) max=\(f.last ?? 0) top=\(top) | captured=\(Int(mpx))Mpx/s reconfigs=\(Tile.reconfigs) | ticks/s=\(ticks) link=\(link?.isPaused == false ? "running" : "stopped") worst gap=\(String(format: "%.1f", worstTick * 1000))ms | zoom=\(Int(cam.scale * 100))%"
+        if panFrames > 0 {
+            log(
+                "pan: \(panEvents) events moved the view over \(panFrames) frames; \(panStarved) of those frames had no new event and still moved"
+            )
+        }
+        panEvents = 0
+        panFrames = 0
+        panStarved = 0
+        // At rest the row says nothing new, and it went to disk every second (measured: 537 B/s, about 46
+        // MB a day for a canvas left open). So: while the link ticks or a tile sends pictures, with hooks,
+        // and every 30 s at rest for the memory.
+        let busy = ticks > 0 || (f.last ?? 0) > 0 || hooks || Int(Date().timeIntervalSince(started)) % 30 == 0
+        Tile.reconfigs = 0
+        ticks = 0
+        worstTick = 0
+        let cpu = clock()
+        // ponytail: a 1 s timer can step over the 30th second now and then; a row skipped at rest loses nothing
+        if busy {
+            log(
+                line
+                    + " | mem=\(footprintMB())MB cpu=\(Int(Double(cpu - lastCPU) / Double(CLOCKS_PER_SEC) * 100))% of one core"
+            )
+        }  // this app only; capture work inside the system is not in it
+        // the numbers go to run.log only. Messages are toasts (Toast.swift); help is the coach line and the
+        // shortcut sheet
+        lastCPU = cpu
+        endLostPress()  // CanvasView+Input.swift: a drag with no button down
+        heldLooks()  // Loader.swift: Stop sharing, a window with no stream
+        checkState()  // AppStates.swift: once a second
+        watchStageManager()  // SystemHooks.swift
+    }
+}

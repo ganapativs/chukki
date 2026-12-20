@@ -1,0 +1,378 @@
+// Focus: one window fills your screen, edge to edge, and nothing else is on it. Only the focus mark on its title,
+// Control-Option-Return and the menus start it; a click on the title does not. The window gets your screen's size,
+// and its own size back when focus ends. At the top edge its title comes out, with the way out of focus; at the
+// bottom edge the toolbar and the map.
+import AppKit
+
+/// What your hand did in an event, for a pointer this app has to put back itself. The first event after a jump
+/// carries the jump's own distance, thousands of points when the two displays are between: that is not your hand,
+/// and neither is any step over 200 points.
+func handStep(_ dx: CGFloat, _ dy: CGFloat, jumped: Bool) -> CGPoint {
+    jumped || hypot(dx, dy) > 200 ? .zero : CGPoint(x: dx, y: dy)
+}
+
+extension CanvasView {
+    /// The window in focus; the rest of the canvas is not seen.
+    func fills(_ t: Tile) -> Bool { full?.id == t.id }
+    /// It has your screen's size by now, and the view lies on it: the pointer's way to its edges (edgeOut).
+    func edgeToEdge(_ t: Tile) -> Bool {
+        fills(t) && t.size.width >= bounds.width - 2 && t.size.height >= bounds.height - 2 && immersed
+    }
+    /// The window the view is locked to, judged by where the view is going: no scroll moves the canvas until
+    /// you leave it.
+    var locked: Tile? {
+        focus.flatMap { t in (fills(t) || (inside ?? away) === t) && (fly?.to ?? cam).near(tileView(t)) ? t : nil }
+    }
+    var immersed: Bool { full != nil && (locked.map(fills) ?? false) }
+
+    /// The focus mark, Control-Option-Return, the menus. Again: near full, as a click on the title.
+    func focusWindow(_ t: Tile) {
+        if fills(t) {
+            endFull()
+            return jump(to: t)
+        }
+        guard t.staged, t.window != nil, !places.isEmpty else { return showToast(Copy.Toast.stillOpening) }
+        enterFull(t)
+        jump(to: t)
+    }
+    /// Settings > Canvas > "A click opens the window in focus" (off by default). The page has had the click by
+    /// now. false: nothing to do, the caller goes on as usual.
+    @discardableResult func clickFocus(_ t: Tile) -> Bool {
+        guard Settings.shared.bool("clickFocus"), t.staged, t.window != nil, !places.isEmpty, !fills(t), page == nil,
+            modal == nil, tiles[t.id] === t, inLockedView(t)
+        else { return false }
+        log("focus: by a click on window \(t.id)")
+        leaveTile()
+        focusWindow(t)
+        return true
+    }
+    func enterFull(_ t: Tile) {
+        endFull()
+        // still on its way out of a page's full screen: resizeWindow refuses it, and its want would stay
+        // for good
+        guard page?.id != t.id else { return }
+        full = (t.id, t.want ?? t.size)
+        log("focus: window \(t.id) fills the screen, its own size \(Int(t.size.width))x\(Int(t.size.height))")
+        sizeLanded(
+            t,
+            CGSize(
+                width: min(bounds.width, CanvasView.tileSize.width),
+                height: min(bounds.height, CanvasView.tileSize.height)))
+    }
+    /// Focus is over, whatever ended it: the window gets its own size back.
+    func endFull() {
+        guard let f = full else { return }
+        full = nil
+        dwellAt = 0
+        log("focus: over for window \(f.id)")
+        hideBars()
+        hideHead()
+        if let t = tiles[f.id] {
+            if page?.id == f.id {
+                page?.was = f.was
+                askPageOut(t)
+            } else {
+                sizeLanded(t, f.was)
+            }
+        }
+    }
+    /// The size to keep for the next start: not the screen's, when the window is in focus or was until a moment ago.
+    func sizeKept(_ t: Tile) -> CGSize {
+        full.flatMap { $0.id == t.id ? $0.was : nil } ?? page.flatMap { $0.id == t.id ? $0.was : nil }
+            ?? (resizing?.tile === t ? shrunk : nil) ?? t.want ?? t.size
+    }
+    /// Chrome gets the order in the last 5% of the flight, as every change of a stream (tick): it has its new
+    /// size about when the view lands. Earlier it cost late frames.
+    func sizeLanded(_ t: Tile, _ s: CGSize) {
+        guard abs(t.size.width - s.width) > 2 || abs(t.size.height - s.height) > 2 || t.want != nil else { return }
+        t.want = s
+        func go() {
+            guard t.want == s, tiles[t.id] === t else { return }
+            let later = places.isEmpty || t.ax == nil  // no hidden display for now (lid closed)
+            if later || fly.map({ !$0.near }) ?? false {
+                DispatchQueue.main.asyncAfter(deadline: .now() + (later ? 0.5 : 0.03), execute: go)
+            } else {
+                resizeWindow(t, to: s)
+            }
+        }
+        DispatchQueue.main.async(execute: go)
+    }
+
+    /// A pinch that ends near 100% with one window over most of the view: it goes into that window, as a click
+    /// on its title does.
+    func catchPinch(_ c: Camera) -> Bool {
+        guard let t = tile(at: CGPoint(x: bounds.midX, y: bounds.midY)), c.scale * t.zoom >= 0.85, t.staged,
+            t.paused == nil
+        else { return false }
+        let s = c.toView(t.layer.frame).intersection(bounds)
+        guard !s.isNull, s.width * s.height >= 0.7 * bounds.width * bounds.height else { return false }
+        log("pinch: into window \(t.id)")
+        jump(to: t)
+        return true
+    }
+
+    /// The pointer is at the screen's top or bottom edge, or your hand pushes on past it: after 0.2 s there the
+    /// title, or the toolbar and the map, come out of that edge. One rule for both. A push that needed 0.15 s
+    /// with no break and 80 points past the edge worked once in 38 s of focus. A press there ends it until the
+    /// pointer leaves the edge, because you were after a tab.
+    func dwell(_ at: CGPoint) {
+        // back to the page, also while another app has the front
+        if barsUp, at.y > (map?.frame.maxY ?? 0) + 60 { hideBars() }
+        if let h = headZone, at.y < h.minY - 60 { hideHead() }
+        let low = at.y <= 3
+        guard immersed, low || at.y >= bounds.maxY - 3, at.x >= bounds.minX - 60, at.x <= bounds.maxX + 60 else {
+            if dwellAt != 0 { dwellAt = 0 }
+            return
+        }
+        guard dwellAt == 0 else { return }
+        let now = CACurrentMediaTime()
+        dwellAt = now
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let s = self, s.dwellAt == now, s.immersed, s.modal == nil, NSEvent.pressedMouseButtons == 0,
+                s.window?.isOnActiveSpace == true, NSApp.isActive || s.familyFront, let t = s.focus
+            else { return }
+            UserDefaults.standard.set(2, forKey: "focusHints")
+            if low { s.showBars() } else { s.showHead(t) }
+        }
+    }
+    /// A press in the page: the bars go, and do not come for this visit to the edge.
+    func pressedPage() {
+        hideBars()
+        hideHead()
+        if dwellAt != 0 { dwellAt = -1 }
+    }
+    /// A press in the last points at the top with the title out, beside it: it is the page's (a tab of Chrome's
+    /// lies there).
+    func pressedRim(_ p: CGPoint) { if headRim?.contains(p) == true, headZone?.contains(p) != true { pressedPage() } }
+    /// Your hand pushes past the edge of the screen: the pointer you see stays at the edge (drawnPointer) and
+    /// slides along it, while the real one runs on over the hidden display. It comes back once in 30 ms, at
+    /// once when your hand turns round, and when it stops. A jump on every move cost about 5 ms each and ate
+    /// what your hand did along the edge.
+    func pullBack(_ t: Tile, past: CGFloat) {
+        let turned = past < edgePast - 2
+        edgePast = past
+        if turned || past > 40 {
+            edgeHome(t)
+            return
+        }
+        guard !edgeWaits else { return }
+        edgeWaits = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+            guard let s = self else { return }
+            s.edgeWaits = false
+            if s.inside === t { if s.edgePast > 0 { s.edgeHome(t) } } else { s.edgePast = 0 }
+        }
+    }
+    @discardableResult func edgeHome(_ t: Tile) -> CGPoint? {
+        edgePast = 0
+        guard let r = place(t), let d = stageRect(t), var p = CGEvent(source: nil)?.location, p.x >= d.minX,
+            p.y >= d.minY
+        else { return nil }
+        // as pointer() does: a push can stand past the last display
+        p = CGPoint(x: min(p.x, d.maxX - 1), y: min(p.y, d.maxY - 1))
+        let at = drawn(p, t, r)
+        let b = bounds.insetBy(dx: 1, dy: 1)
+        let k = cam.scale * t.zoom * (edgeToEdge(t) ? 4 / 3 : 1)  // 4 / 3: edgeOut's step at the edge
+        guard !onView(at) else { return nil }
+        let home = CGPoint(
+            x: p.x + (min(max(at.x, b.minX), b.maxX) - at.x) / k, y: p.y - (min(max(at.y, b.minY), b.maxY) - at.y) / k)
+        warp(home)
+        hand?.aim(handMap(t, r))
+        return home
+    }
+    /// At rest in focus mode there is black behind the window, as in the Mac's full screen: the theme showed in
+    /// the window's round corners, light ones on a dark page with Paper. The canvas's layers are not drawn
+    /// then.
+    func solid(_ on: Bool) {
+        guard bg.isHidden != on else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        bg.isHidden = on
+        layer?.backgroundColor = on ? .black : nil
+        for t in tiles.values {
+            t.layer.backgroundColor =
+                on && t === focus ? .black : Tokens.placeholder(light: Settings.shared.theme.light).cgColor
+        }
+        layoutRing()
+    }
+    /// The toolbar and the map, for as long as you use them.
+    func showBars() {
+        guard !barsUp, immersed else { return }
+        barsUp = true
+        log("bars: up, the pointer is at the bottom edge")
+        fadeBars()
+        linger()
+    }
+    func hideBars() {
+        guard barsUp else { return }
+        barsUp = false
+        log("bars: down")
+        fadeBars()
+    }
+    /// The pointer is back on the page, not on a bar: they go after a moment. Not while it rests at their edge.
+    func linger() {
+        let now = CACurrentMediaTime()
+        barsAt = now
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
+            guard let s = self, s.barsAt == now, s.inside != nil, let w = s.window else { return }
+            let y = mainTop() - w.frame.minY - seenAt.y
+            if y >= 24 { s.hideBars() }
+            if y < s.bounds.maxY - 8 { s.hideHead() }
+            if s.barsUp || s.headUp { s.linger() }
+        }
+    }
+    /// The window's title, out of the top edge, for as long as the pointer is on it.
+    func showHead(_ t: Tile) {
+        guard !headUp, immersed, focus === t else { return }
+        let bar = focusBar ?? headView(t)  // on its way back into the edge: the same one turns round
+        if bar.superview == nil {
+            bar.alphaValue = 0
+            addSubview(bar)
+            focusBar = bar
+        }
+        headUp = true
+        log("title: over the page")
+        slide(bar, in: true, by: bounds.maxY - bar.frame.minY)
+        linger()
+    }
+    func hideHead() {
+        guard headUp, let b = focusBar else { return }
+        headUp = false
+        log("title: gone")
+        slide(b, in: false, by: bounds.maxY - b.frame.minY) { [weak self] in
+            if self?.headUp == false {
+                b.removeFromSuperview()
+                if self?.focusBar === b { self?.focusBar = nil }
+            }
+        }
+    }
+    /// A panel comes out of the screen's edge it belongs to, or goes back into it, from where you see it now: a
+    /// change of mind half way turns it round. by: how far off it starts (up is positive). Reduce Motion: the
+    /// fade only.
+    func slide(_ v: NSView, in show: Bool, by: CGFloat, then: @escaping () -> Void = {}) {
+        if calm {
+            v.layer?.removeAnimation(forKey: "edge")
+        } else if let l = v.layer {
+            let seen = l.presentation()
+            let off =
+                (seen?.opacity ?? 0) < 0.01
+                ? by : min(max(((seen?.position.y ?? l.position.y) - l.position.y) / by, 0), 1) * by
+            let a = show ? Tokens.spring("position.y", Tokens.panelOpen) : CABasicAnimation(keyPath: "position.y")
+            a.isAdditive = true
+            a.fromValue = off
+            a.toValue = show ? 0 : by
+            if !show {
+                a.duration = Tokens.panelClose
+                a.timingFunction = easeOut
+                a.fillMode = .forwards
+                a.isRemovedOnCompletion = false
+            }  // it stays off until it is gone: no last frame back in its place
+            l.add(a, forKey: "edge")
+        }
+        NSAnimationContext.runAnimationGroup(
+            {
+                $0.duration = show ? Tokens.hoverOut : Tokens.panelClose
+                $0.timingFunction = easeOut
+                v.animator().alphaValue = show ? 1 : 0
+            }, completionHandler: then)
+    }
+    /// The title and the rim around it up to the screen's edge. The page's tabs on both sides of it stay yours.
+    var headZone: CGRect? {
+        headUp
+            ? focusBar.map {
+                CGRect(
+                    x: $0.frame.minX - 6, y: $0.frame.minY - 6, width: $0.frame.width + 12,
+                    height: bounds.maxY - $0.frame.minY + 6)
+            } : nil
+    }
+    /// With the title out, the last 4 points at the top: the pointer is the canvas's there, so one more push
+    /// goes on to the Mac's menu bar.
+    var headRim: CGRect? { headUp ? CGRect(x: 0, y: bounds.maxY - 4, width: bounds.width, height: 4) : nil }
+    /// One small bar in the middle, under the camera: the way out first, with a shape of its own; the window's
+    /// name with its menu; close at the far end. It is no wider than its parts. A bar as wide as the screen lay
+    /// on every tab of the page and had its two marks 870 points from the pointer.
+    private func headView(_ t: Tile) -> NSView {
+        let id = t.id
+        let out = textLabel(Copy.Tip.exitFocus, Tokens.nameStrip, ink)
+        let name = textLabel(baseName(t), Tokens.nameStrip, ink)
+        let ow = out.fittingSize.width.rounded(.up)
+        let ew = 30 + ow + 12
+        let rest = 4 + ew + 4 + 10 + 4 + 12 + 10 + 4 + 28 + 4  // everything but the name
+        let nw = max(min(name.fittingSize.width.rounded(.up), 220, bounds.width - 32 - rest), 0)
+        let W = rest + nw
+        let (bar, content) = glass(NSSize(width: W, height: 36), radius: Tokens.Radius.toolbar)
+        if !solidMaterials {
+            content.layer?.backgroundColor =
+                Tokens.solid(light: Settings.shared.theme.light).withAlphaComponent(0.72).cgColor
+        }  // any page lies under it, a white one under white ink too: 6 to 1 at least (worked out, not measured)
+        func button(_ x: CGFloat, _ w: CGFloat, _ tip: String, _ symbol: String?, _ act: @escaping () -> Void) -> Press
+        {
+            let b = Press(title: "", act)
+            b.frame = NSRect(x: x, y: 4, width: w, height: 28)
+            b.isBordered = false
+            b.press = true
+            b.hoverInk = ink
+            b.toolTip = tip
+            b.setAccessibilityLabel(tip)
+            if let symbol {
+                b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)
+                b.imagePosition = .imageOnly
+                b.symbolConfiguration = .init(pointSize: 11, weight: .medium)
+            }
+            content.addSubview(b)
+            return b
+        }
+        func mark(_ symbol: String, _ x: CGFloat, _ w: CGFloat, _ size: CGFloat) {
+            let v = NSImageView(frame: NSRect(x: x, y: 10, width: w, height: 16))
+            v.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            v.symbolConfiguration = .init(pointSize: size, weight: .medium)
+            v.contentTintColor = ink
+            content.addSubview(v)
+        }
+        let cap = NSView(frame: NSRect(x: 4, y: 4, width: ew, height: 28))
+        cap.wantsLayer = true
+        cap.layer!.cornerRadius = 14
+        cap.layer!.cornerCurve = .continuous
+        cap.layer!.backgroundColor = ink.withAlphaComponent(Tokens.keyCapFill).cgColor
+        content.addSubview(cap)
+        mark("arrow.down.right.and.arrow.up.left", 12, 16, 11)
+        out.frame = NSRect(x: 4 + 28, y: 10, width: ow, height: 16)
+        content.addSubview(out)
+        _ = button(4, ew, Copy.tip(Copy.Tip.exitFocus, "focus"), nil) { [weak self] in
+            if let s = self, let t = s.tiles[id] { s.focusWindow(t) }
+        }  // first of the Press buttons: tests click it (WebTest.swift)
+        let nx = 4 + ew + 4
+        name.frame = NSRect(x: nx + 10, y: 10, width: nw, height: 16)
+        content.addSubview(name)
+        mark("chevron.down", nx + 10 + nw + 4, 12, 8)
+        let menu = button(nx, 10 + nw + 4 + 12 + 10, title(t), nil) { [weak self] in
+            guard let s = self, let t = s.tiles[id], let b = s.focusBar else { return }
+            log("menu: window \(id), its title in focus")
+            s.tileMenu(t).withIcons.popUp(
+                positioning: nil, at: CGPoint(x: b.frame.minX + nx, y: b.frame.minY - 2), in: s)
+        }
+        menu.setAccessibilityRole(.menuButton)
+        _ = button(W - 32, 28, Copy.Tip.close, "xmark") { [weak self] in
+            if let s = self, let t = s.tiles[id] { s.closeWindow(t) }
+        }
+        // With no camera notch the Mac's menu bar comes down over the canvas's top while the pointer is
+        // there: the title lies below it.
+        let menuBar = (window?.screen?.safeAreaInsets.top ?? 0) > 0 ? 0 : NSStatusBar.system.thickness + 6
+        bar.setFrameOrigin(NSPoint(x: ((bounds.width - W) / 2).rounded(), y: bounds.height - menuBar - 6 - 36))
+        bar.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin]
+        bar.setAccessibilityElement(true)
+        bar.setAccessibilityRole(.group)
+        bar.setAccessibilityLabel(title(t))
+        return bar
+    }
+    /// The first two times a window is in focus: how to get the tools and how to leave. Never again once you
+    /// were at an edge.
+    func focusTip() {
+        let d = UserDefaults.standard
+        let n = d.integer(forKey: "focusHints")
+        guard n < 2, immersed else { return }
+        d.set(n + 1, forKey: "focusHints")
+        showToast(Copy.Toast.focusMode)
+    }
+}
