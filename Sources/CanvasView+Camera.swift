@@ -490,7 +490,8 @@ extension CanvasView {
         // zoom had late frames.
         if idle > 3 {
             if !linkHolds(
-                visible: window?.occlusionState.contains(.visible) != false, idleFor: CACurrentMediaTime() - restAt)
+                visible: window?.occlusionState.contains(.visible) != false && window?.isOnActiveSpace != false,
+                idleFor: CACurrentMediaTime() - restAt)
             {
                 link.isPaused = true
             } else {

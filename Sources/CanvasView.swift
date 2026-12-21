@@ -148,7 +148,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         if stageIDs.contains(CGMainDisplayID()) { return }
         // another app is active on the stage: it can open a window there with no notice
         let stranger = !NSApp.isActive && !familyFront && barOn(stageIDs) == "stage"
-        if lookDue || stranger || !seeded || !watchMissed.isEmpty || CACurrentMediaTime() - lookedAt > 9.5
+        let staleWait = window?.isOnActiveSpace == false ? 30.0 : 9.5
+        if lookDue || stranger || !seeded || !watchMissed.isEmpty || CACurrentMediaTime() - lookedAt > staleWait
             || tiles.values.contains(where: { !$0.staged })
         {
             refresh()
@@ -743,8 +744,18 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 s.noteDrag()
                 s.goOut(t, p, why: "space")
             }
-            if self?.window?.isOnActiveSpace == false {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self?.handOver() }
+            if let s = self {
+                s.hideGen += 1
+                if s.window?.isOnActiveSpace == false {
+                    let gen = s.hideGen
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { s.handOver() }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak s] in
+                        guard let s, s.hideGen == gen, s.window?.isOnActiveSpace == false else { return }
+                        s.updateLOD(force: true)
+                    }
+                } else if !s.lids.isEmpty || s.tiles.values.contains(where: { $0.lod.fps <= 1 && $0.lod.res > 0 }) {
+                    s.updateLOD(force: true)
+                }
             }
             self?.resumeTile()  // back on the canvas's Space: the window you were taken out of
             self?.quitHeld()

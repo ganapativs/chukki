@@ -29,7 +29,7 @@ var onTap4: (() -> Void)?
 func shotStarts(_ keys: Bool, _ keysWas: Bool, _ cap: Bool, _ capWas: Bool) -> Bool {
     (keys && !keysWas) || (cap && !capWas && !keysWas)
 }
-func isTap4(most: Int32, moved: Float, held: Double) -> Bool { most == 4 && moved < 0.05 && held < 0.35 }
+func isTap4(most: Int32, moved: Float, held: Double) -> Bool { most == 4 && moved < 0.075 && held < 0.35 }
 var tapFrom = 0.0
 var tapMost: Int32 = 0
 var tapMoved: Float = 0

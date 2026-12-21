@@ -388,9 +388,9 @@ final class Tile: NSObject, SCStreamOutput {
         // the canvas draws the pointer itself, one picture behind your hand: a pointer inside the capture
         // is about 3 behind
         cfg.showsCursor = false
-        // 8 at the stage's rate: 2 wait in the paced queue, 2 in the Presenter, 1 is the layer's contents;
-        // the smallest pool of pictures per stream: memory per tile, not smoothness
-        cfg.queueDepth = l.fps >= stageHz ? 8 : 3
+        // 5 at the stage's rate: holds 2 paced + 2 presenter + 1 on screen while trimming Retina IOSurface RAM;
+        // 2 at lower rates is enough for the newest-frame slot.
+        cfg.queueDepth = l.fps >= stageHz ? 5 : 2
         cfg.ignoreShadowsSingleWindow = true
         cfg.scalesToFit = true
         if let part, let o = on?.at { cfg.sourceRect = part.offsetBy(dx: -o.x, dy: -o.y) }
@@ -667,9 +667,26 @@ final class Tile: NSObject, SCStreamOutput {
             let all = r.map { Tile.whole($0.size, CVPixelBufferGetWidth(pb), CVPixelBufferGetHeight(pb)) } ?? false
             phase = (phase + 27) % 64
             if quiet > stageHz / 2 { moved = [] }
-            let rest =
-                quick && (quiet > stageHz / 2 || !moved.isEmpty)
-                && CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput) > 0.5
+            let now = CACurrentMediaTime()
+            if now - inputCheckAt > 0.05 {
+                inputCheckAt = now
+                inputIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput)
+            }
+            let rest = quick && (quiet > stageHz / 2 || !moved.isEmpty) && inputIdle > 0.5
+            // A page completely static for >1 s with no user input skips 3 of 4 IOSurface row scans; any mouse
+            // move, click, scroll, or key resets inputIdle within 50 ms.
+            if old == nil && all && quick && quiet > stageHz && inputIdle > 0.5 {
+                staticSkip += 1
+                if (staticSkip & 3) != 0 {
+                    Tile.lock.lock()
+                    idle += 1
+                    stretch += 1
+                    Tile.lock.unlock()
+                    return
+                }
+            } else {
+                staticSkip = 0
+            }
             let row =
                 old == nil && all
                 ? Tile.change(
@@ -706,6 +723,7 @@ final class Tile: NSObject, SCStreamOutput {
         if mine, cur { look(surface) }
     }
     private var head = HeadWatch()  // capture queue
+    private var inputCheckAt = 0.0, inputIdle = 0.0, staticSkip = 0  // capture queue
     /// VideoPart.swift: 8 looks a second, on the capture queue, only while the window plays sound.
     private func look(_ s: IOSurface) {
         let now = CACurrentMediaTime()
@@ -822,7 +840,7 @@ final class Tile: NSObject, SCStreamOutput {
     // moved: the rows where the last changes were found, 4 at most. capture queue: the picture shown now (its
     // buffer too, so the stream does not draw into it); quiet: still frames in a row
     private var onShow: IOSurface?, onShowBuffer: CVPixelBuffer?, phase = 0, quiet = 0, moved: [Int] = []
-    private static let anyInput = CGEventType(rawValue: ~0)!  // kCGAnyInputEventType
+    static let anyInput = CGEventType(rawValue: ~0)!  // kCGAnyInputEventType
     /// All of a w x h picture changed, says the system. By area: a picture keeps the window's shape, so at 5 of
     /// the 7 sizes (LOD.steps) that part can be half a pixel narrower than the picture. Compared exactly, a
     /// window you had left sent 120 "new" pictures a second of its still page to the overview (the app at 24%

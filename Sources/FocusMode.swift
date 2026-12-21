@@ -62,7 +62,7 @@ extension CanvasView {
             image: img, size: t.size, title: t.tabTitle ?? "", appName: t.appName, at: CACurrentMediaTime())
         snapOrder.removeAll { $0 == t.id }
         snapOrder.append(t.id)
-        while snapOrder.count > 8 {
+        while snapOrder.count > 4 {
             let old = snapOrder.removeFirst()
             tiles[old]?.canvasSnap = nil
             tiles[old]?.focusSnap = nil
@@ -84,7 +84,7 @@ extension CanvasView {
     }
     private func snapMatches(_ snap: TileSnap, target: CGSize, tile t: Tile) -> Bool {
         guard abs(snap.size.width - target.width) < 6, abs(snap.size.height - target.height) < 6,
-            CACurrentMediaTime() - snap.at < 600
+            CACurrentMediaTime() - snap.at < 180
         else { return false }
         if let app = t.appName, snap.appName == app { return true }
         return !snap.title.isEmpty && snap.title == (t.tabTitle ?? "")

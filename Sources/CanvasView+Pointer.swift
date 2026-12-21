@@ -237,7 +237,6 @@ extension CanvasView {
             NSApp.isActive || familyFront
         else { return false }
         let at = convert(w.convertPoint(fromScreen: NSPoint(x: p.x, y: mainTop() - p.y)), from: nil)
-        let s = screenRect(t)
         // Past the tile's bottom edge the toolbar came back; the toolbar lies over the tile, so the move
         // onto it went back in and the toolbar faded away again. Over a bar you stay on the canvas.
         // not under another tile, Settings, the toolbar or the map (under())
@@ -250,7 +249,7 @@ extension CanvasView {
                 == w.windowNumber
         else { return false }
         log("back in: window \(t.id), no click outside it since the pointer left it")
-        goIn(t, u: (p.x - s.minX) / s.width, v: (p.y - s.minY) / s.height, click: false, fly: false)
+        goIn(t, u: (p.x - f.minX) / f.width, v: (p.y - f.minY) / f.height, click: false, fly: false)
         return inside === t
     }
     // The pointer left the window on the stage, not by your ask (its edge, a finger touch, a system key, a
@@ -438,11 +437,12 @@ extension CanvasView {
                 headZone, headRim, cross,
                 splitSeam.flatMap { !$0.isHidden && $0.alphaValue > 0.01 ? $0.activeHitRect(in: self) : nil },
             ].compactMap { $0 }
-        let own =
+        let own: [CGRect] =
             (window.map { w in
-                NSApp.windows.filter {
-                    $0 !== w && $0.isVisible && $0.styleMask.contains(.titled) && $0.orderedIndex < w.orderedIndex
-                }.map { convert(w.convertFromScreen($0.frame), from: nil) }
+                let titled = NSApp.windows.filter { $0 !== w && $0.isVisible && $0.styleMask.contains(.titled) }
+                guard !titled.isEmpty else { return [] }
+                let idx = w.orderedIndex
+                return titled.filter { $0.orderedIndex < idx }.map { convert(w.convertFromScreen($0.frame), from: nil) }
             } ?? []) + (mini.map { [$0.frame] } ?? [])  // the mini player over a tile: the pointer comes out onto it
         let u = under(at, bars: bars, own: own, tilesBackToFront: s.map { cam.toView($0.layer.frame) })
         if case .tile(let i) = u { return (u, s[i]) }
@@ -608,9 +608,13 @@ extension CanvasView {
                     at: NSPoint(x: seenAt.x, y: mainTop() - seenAt.y), belowWindowWithWindowNumber: 0), n > 0,
                 n != w.windowNumber
             {
-                log(
-                    "panel: window \(n) of \(((CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(max(n, 0))) as? [[String: Any]])?.first?[kCGWindowOwnerName as String] as? String) ?? "?") lies over the page"
-                )
+                DispatchQueue.global(qos: .utility).async {
+                    let who =
+                        ((CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(max(n, 0)))
+                            as? [[String: Any]])?
+                            .first?[kCGWindowOwnerName as String] as? String) ?? "?"
+                    log("panel: window \(n) of \(who) lies over the page")
+                }
                 return goOut(t, p, why: "other window")
             }
         }
@@ -631,7 +635,7 @@ extension CanvasView {
         }
         if e.type == .leftMouseUp, let d = pageDown {
             pageDown = nil
-            if hypot(p.x - d.x, p.y - d.y) < 4 { clickFocus(t) }
+            if hypot(p.x - d.x, p.y - d.y) < 6 { clickFocus(t) }
         }  // a drag selects text, no click
         if e.type == .leftMouseUp {  // you may have dragged the real window by its tab strip: put it back at its place
             if let ax = t.ax {
@@ -717,14 +721,19 @@ extension CanvasView {
         var n = 0
         let l = Timer.scheduledTimer(withTimeInterval: inside == nil ? 0.1 : 1.0 / 30, repeats: true) { [weak self] _ in
             guard let s = self else { return }
-            if s.inside == nil || CACurrentMediaTime() - s.lastTick > 0.05 { s.followHand() }  // else each frame does
-            // a window list asks the window server; mid-flight nothing over the tile can change
-            guard s.inside != nil, s.fly == nil else { return }
             n += 1
-            if !s.popups.contains(where: { $0.layer == 101 }), s.inside?.reach == nil, n % 6 != 0,
+            if s.inside == nil {
+                if s.window?.isOnActiveSpace != false || n % 5 == 0 { s.followHand() }
+                return
+            }
+            if CACurrentMediaTime() - s.lastTick > 0.05 { s.followHand() }  // else each frame does
+            // a window list asks the window server; mid-flight nothing over the tile can change
+            guard s.fly == nil else { return }
+            if !s.popups.contains(where: { $0.layer == 101 }), s.inside?.reach == nil,
                 CACurrentMediaTime() > s.lookSoon, !NSEvent.modifierFlags.contains(.command)
             {
-                return
+                let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: Tile.anyInput) > 1.0
+                if n % (idle ? 30 : 6) != 0 { return }
             }
             s.lookMenus()
         }

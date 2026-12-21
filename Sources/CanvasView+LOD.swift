@@ -11,6 +11,14 @@ extension CanvasView {
     // No stream changes while the view moves: each size or rate change stretches 3 to 6 frames (Instruments: 26
     // to 39 late frames in 15 s with a pass a second mid-motion, 0 without). Only two passes run: one at a
     // flight's start (raises, lowers nothing) and one full pass at rest.
+    /// True iff any eligible tile still needs a stream rate, sharpness, or filter update.
+    func needsStreamWork() -> Bool {
+        tiles.values.contains { t in
+            !Tile.held && t.paused != .shared && (t.want == nil || t.slow || t.lod.res == 0) && t.wanted.fps > 0
+                && (t.wanted != t.lod || t.part != t.shown || t.filterDue)
+        }
+    }
+
     func updateLOD(force: Bool = false) {
         // Rest = no flight, no steering, no tile in the hand. A dragged tile never sets lastMove, and a
         // drop sets it ahead by its spring (dragEnd, settlePiles).
@@ -61,11 +69,19 @@ extension CanvasView {
         // (Switcher.swift): 1 picture a second at each tile's size, so it is sharp on return. In one run, 4
         // tiles kept 513 Mpx a second going while the user typed elsewhere. Not in a modal's first 2 s
         // (openModal asks again then): a short visit's drop and return would be 2 stream changes.
-        if window?.occlusionState.contains(.visible) == false || (modal != nil && CACurrentMediaTime() - modalAt >= 2) {
+        let offSpace = window?.isOnActiveSpace == false
+        if window?.occlusionState.contains(.visible) == false || offSpace
+            || (modal != nil && CACurrentMediaTime() - modalAt >= 2)
+        {
+            if offSpace { endDirect(keep: false) }
             for t in tiles.values where t.lod.res > 0 { t.wanted = LOD(res: t.lod.res, fps: 1) }
             // nobody sees the canvas: every window is covered
             if full { lid(modal != nil ? [] : Set(tiles.values.filter { $0.staged && $0.window != nil }.map(\.id))) }
-            return wake()
+            if needsStreamWork() {
+                streamsCheckDue = true
+                wake()
+            }
+            return
         }
         // During a flight a tile is judged for the view now and for the view at the landing, and gets the
         // better of the two. Otherwise a jump from the map judged the target for the view at the click,
@@ -139,8 +155,10 @@ extension CanvasView {
         }
         // a modal panel's first 2 s: no lids, so the switcher's previews of windows out of view are fresh
         if full { lid(modal != nil ? [] : covered) }
-        streamsCheckDue = true
-        wake()
+        if needsStreamWork() {
+            streamsCheckDue = true
+            wake()
+        }
     }
     /// Yes: Chrome paints every stage window at the stage's rate all the time, also outside the view and while
     /// you work elsewhere. A lid is a plain opaque window of this app over one stage window: macOS tells Chrome

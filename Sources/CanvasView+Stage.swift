@@ -990,6 +990,10 @@ extension CanvasView {
                         self.choose(self.chosen.intersection(alive))
                         var lostFocus = false
                         var pileChange = false
+                        let prevSeeded = self.seeded
+                        let prevZ = self.zOrder
+                        let prevStaged = Set(self.tiles.values.filter(\.staged).map(\.id))
+                        let prevMini = Set(self.tiles.values.filter { $0.paused == .minimized }.map(\.id))
                         let was = Set(self.tiles.keys)
                         for (id, t) in self.tiles where !alive.contains(id) {
                             self.graveyard.append(
@@ -1280,11 +1284,18 @@ extension CanvasView {
                             log("chrome: \(c.localizedName ?? "?") was hidden, the tiles would be blank: unhide")
                             c.unhide()
                         }
-                        self.settled = false
-                        // a full pass now when the view rests, else at the next rest; new
-                        // tiles get their stream at once
-                        self.updateLOD()
-                        self.layoutMap()
+                        let changed =
+                            !prevSeeded || alive != was || pileChange || z != prevZ
+                            || self.tiles.values.contains { $0.lod.res == 0 }
+                            || Set(self.tiles.values.filter(\.staged).map(\.id)) != prevStaged
+                            || Set(self.tiles.values.filter { $0.paused == .minimized }.map(\.id)) != prevMini
+                        if changed || !self.settled {
+                            self.settled = false
+                            // a full pass now when the view rests, else at the next rest; new
+                            // tiles get their stream at once
+                            self.updateLOD()
+                            self.layoutMap()
+                        }
                     }
                 }
             }
@@ -1521,6 +1532,7 @@ extension CanvasView {
     func lookMedia() {
         guard !Tile.quitting else { return }
         let asked = CACurrentMediaTime()
+        if window?.isOnActiveSpace == false, playBar == nil, !mediaAgain, asked - mediaAt < 6.0 { return }
         layoutPlay()
         guard !mediaBusy else {
             mediaAgain = true
@@ -1537,6 +1549,7 @@ extension CanvasView {
             )
         }
         let shown = all.contains { $0.3 }
+        let canvasVisible = window?.occlusionState.contains(.visible) == true && window?.isOnActiveSpace != false
         let sweep =
             asked - sweptAt > 9.5 || !mediaOn
             // Chrome marks the page up to 4 s after its sound
@@ -1617,7 +1630,7 @@ extension CanvasView {
             }.map { ($0.0, $0.1, $0.2, $0.4, $0.5) }
             var old: [Tile] = []
             let pages = ws.compactMap(\.0.songPage)
-            if on.output, !pages.isEmpty {
+            if on.output, canvasVisible, !pages.isEmpty {
                 pages.forEach(stirPage)
                 usleep(25_000)
             }  // a covered page tells what changed only when asked

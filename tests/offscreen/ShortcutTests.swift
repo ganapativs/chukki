@@ -680,6 +680,37 @@ func renderKeys() {
         v.pipLook([])
         ok("PiP removal clears id from miniClosed", !v.miniClosed.contains(pTile.id) && v.pip == nil)
     }
+    // Performance regressions: idle LOD pass must not wake paused link; brisk 4-finger tap registers; snapshot LRU caps at 4.
+    do {
+        for x in t {
+            x.lod = LOD(res: 0.25, fps: 1)
+            x.wanted = x.lod
+            x.shown = x.part
+        }
+        ok("needsStreamWork is false when all tiles match wanted LOD", !v.needsStreamWork())
+        v.streamsCheckDue = false
+        v.idle = 5
+        v.lastMove = 0
+        v.updateLOD(force: true)
+        ok(
+            "updateLOD at rest skips stream wake when no stream work is needed",
+            !v.streamsCheckDue && v.idle == 5)
+        ok("brisk 4-finger tap registers", isTap4(most: 4, moved: 0.066, held: 0.119))
+        ok("4-finger swipe stays rejected", !isTap4(most: 4, moved: 0.11, held: 0.16))
+        let ctx = CGContext(
+            data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let tiny = ctx.makeImage()!
+        v.clearAllTileSnaps()
+        for x in t {
+            x.layer.contents = tiny
+            x.canvasSnap = v.captureTileSnap(x)
+        }
+        ok(
+            "focus snapshot LRU caps at 4 tiles and evicts oldest",
+            v.snapOrder.count == 4 && t[0].canvasSnap == nil && t[1].canvasSnap == nil && t[5].canvasSnap != nil)
+        v.clearAllTileSnaps()
+    }
     ok("nothing of this came on your screen or took your keys", !win.isVisible && !NSApp.isActive)
     d.window = nil
     win.contentView = nil
