@@ -158,6 +158,14 @@ open Chukki.app
 
 [CONTRIBUTING.md](CONTRIBUTING.md) covers how to make a change, and [docs/development.md](docs/development.md) has the test commands.
 
+## Why Chukki?
+
+Chukki means dot in Kannada and Telugu. The name follows the core gesture:
+
+- **Four-finger tap:** how you zoom into a window and back out.
+- **The icon:** four dots, one for each fingertip.
+- **The name:** the dot is in both the icon and the name, so they tell the same story — short, easy to say, and distinct.
+
 ## License
 
 [MIT](LICENSE). Chukki is not affiliated with Google. Chrome is a trademark of Google LLC.
