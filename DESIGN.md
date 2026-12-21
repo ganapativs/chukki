@@ -272,7 +272,7 @@ Two views of one window, always the same two. The size of Chrome's window change
 | In | click on the title or its Near Full mark, a four-finger tap on the window, Command-0, Option-Tab, Control-Option-number, a pinch in | the mark with two arrows on the title, Control-Option-Return, the window's menu |
 | Space | 100%, the title above it, 12 points of canvas around | edge to edge, no title, black behind it |
 | Title | on its strip | 0.2 s at the top edge: a small bar comes out of it, in the middle: Exit focus, the window's name with its menu, close. It goes back 60 points below, at a press in the page, or after 1.4 s |
-| Toolbar and map | on the canvas around it | 0.2 s at the bottom edge: they come out of it, and go 1.4 s after the pointer leaves them |
+| Toolbar and map | on the canvas around it | 0.55 s at the bottom edge (Dock-like hold): they come out of it, and go 1.4 s after the pointer leaves them |
 | Out | scroll on the canvas, Option-Tab, a pinch out, four-finger tap | "Exit focus" on the title or Control-Option-Return (back to near full), a drag of a corner, and every way out of near full |
 | Window size | its own | the screen's; its own comes back on every way out |
 

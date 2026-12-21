@@ -541,6 +541,32 @@ func renderKeys() {
     ok("toolbarDefer holds toolbar down during overshoot grace", v.toolbarDeferred)
     v.cancelToolbarDefer()
     ok("cancelToolbarDefer releases toolbar immediately", !v.toolbarDeferred)
+    // Focus bottom-edge Dock-like dwell delay (0.55 s hold across the entire bottom edge).
+    ok(
+        "bottomEdgeDwell is Dock-like (0.50-0.65 s) and topEdgeDwell stays 0.20 s",
+        CanvasView.edgeDwellDelay(low: true) >= 0.50 && CanvasView.edgeDwellDelay(low: true) <= 0.65
+            && CanvasView.edgeDwellDelay(low: false) == 0.20)
+    v.fly = nil
+    v.focus = t[0]
+    v.full = (t[0].id, t[0].size)
+    v.cam = v.tileView(t[0])
+    v.hideBars()
+    v.dwellAt = 0
+    v.dwell(CGPoint(x: 600, y: 1))
+    let firstDwell = v.dwellAt
+    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    ok("bottom-edge dwell holds bars down past 0.25 s", firstDwell > 0 && !v.barsUp)
+    v.dwell(CGPoint(x: 600, y: 140))
+    ok("leaving bottom edge cancels pending reveal", v.dwellAt == 0)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.40))
+    ok("cancelled bottom-edge dwell never shows bars", !v.barsUp)
+    v.dwell(CGPoint(x: 600, y: 1))
+    v.pressedPage()
+    ok("pressedPage suppresses bottom-edge reveal", v.dwellAt == -1 && !v.barsUp)
+    v.dwell(CGPoint(x: 600, y: 140))
+    v.endFull()
+    v.cam = v.allView()!
+    v.fadeBars()
     UserDefaults.standard.setVolatileDomain(
         ["theme": "Graphite", "toolbarPlace": "Center"], forName: UserDefaults.argumentDomain)
     v.layoutToolbar()

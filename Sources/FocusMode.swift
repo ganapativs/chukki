@@ -12,6 +12,11 @@ func handStep(_ dx: CGFloat, _ dy: CGFloat, jumped: Bool) -> CGPoint {
 }
 
 extension CanvasView {
+    /// macOS Dock-like hold along the bottom edge so brushing Chrome's bottom UI in Focus Mode never pops the bars.
+    static let topEdgeDwell: CFTimeInterval = 0.20
+    static let bottomEdgeDwell: CFTimeInterval = 0.55
+    static func edgeDwellDelay(low: Bool) -> CFTimeInterval { low ? bottomEdgeDwell : topEdgeDwell }
+
     /// The window in focus; the rest of the canvas is not seen.
     func fills(_ t: Tile) -> Bool { full?.id == t.id }
     /// It has your screen's size by now, and the view lies on it: the pointer's way to its edges (edgeOut).
@@ -201,10 +206,10 @@ extension CanvasView {
         return true
     }
 
-    /// The pointer is at the screen's top or bottom edge, or your hand pushes on past it: after 0.2 s there the
-    /// title, or the toolbar and the map, come out of that edge. One rule for both. A push that needed 0.15 s
-    /// with no break and 80 points past the edge worked once in 38 s of focus. A press there ends it until the
-    /// pointer leaves the edge, because you were after a tab.
+    /// The pointer is at the screen's top or bottom edge, or your hand pushes on past it: after 0.20 s at the top
+    /// edge the title comes out, and after 0.55 s (a Dock-like hold) across the bottom edge the toolbar and the map
+    /// come out. A push that needed 0.15 s with no break and 80 points past the edge worked once in 38 s of focus.
+    /// A press there ends it until the pointer leaves the edge, because you were after a tab or control.
     func dwell(_ at: CGPoint) {
         // back to the page, also while another app has the front
         if barsUp, at.y > max(map?.frame.maxY ?? 0, zenPill?.frame.maxY ?? 0) + 60 { hideBars() }
@@ -217,8 +222,7 @@ extension CanvasView {
         guard dwellAt == 0 else { return }
         let now = CACurrentMediaTime()
         dwellAt = now
-        // Guard bottom-left vertical-tabs `+` button in Focus Mode with a 0.50 s deliberate hold instead of 0.20 s.
-        let wait = (low && Settings.shared.string("toolbarPlace") == "Left" && at.x < 88) ? 0.50 : 0.20
+        let wait = Self.edgeDwellDelay(low: low)
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let s = self, s.dwellAt == now, s.immersed, s.modal == nil, NSEvent.pressedMouseButtons == 0,
                 s.window?.isOnActiveSpace == true, NSApp.isActive || s.familyFront, let t = s.focus
