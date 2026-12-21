@@ -12,9 +12,10 @@ func handStep(_ dx: CGFloat, _ dy: CGFloat, jumped: Bool) -> CGPoint {
 }
 
 extension CanvasView {
-    /// macOS Dock-like hold along the bottom edge so brushing Chrome's bottom UI in Focus Mode never pops the bars.
+    /// In Focus Mode the bottom edge belongs exclusively to the macOS Dock and Chrome pages; only the top edge
+    /// reveals the unified Focus Bar after 0.20 s.
     static let topEdgeDwell: CFTimeInterval = 0.20
-    static let bottomEdgeDwell: CFTimeInterval = 0.55
+    static let bottomEdgeDwell: CFTimeInterval = 0
     static func edgeDwellDelay(low: Bool) -> CFTimeInterval { low ? bottomEdgeDwell : topEdgeDwell }
 
     /// The window in focus; the rest of the canvas is not seen.
@@ -129,6 +130,7 @@ extension CanvasView {
     }
     func enterFull(_ t: Tile) {
         endFull()
+        hideNearShade()
         // still on its way out of a page's full screen: resizeWindow refuses it, and its want would stay
         // for good
         guard page?.id != t.id else { return }
@@ -159,6 +161,7 @@ extension CanvasView {
         hideBars()
         hideHead()
         solid(false)
+        updateNearShade()
         if let t = tiles[f.id] {
             if page?.id == f.id {
                 page?.was = f.was
@@ -207,29 +210,24 @@ extension CanvasView {
         return true
     }
 
-    /// The pointer is at the screen's top or bottom edge, or your hand pushes on past it: after 0.20 s at the top
-    /// edge the title comes out, and after 0.55 s (a Dock-like hold) across the bottom edge the toolbar and the map
-    /// come out. A push that needed 0.15 s with no break and 80 points past the edge worked once in 38 s of focus.
-    /// A press there ends it until the pointer leaves the edge, because you were after a tab or control.
+    /// Top edge only: after 0.20 s at the top edge the unified Focus Bar (Exit focus, window menu, compact
+    /// Now Playing when audio plays, `⋯` overflow, Close) slides down. The bottom edge belongs to the macOS Dock
+    /// and Chrome pages so Chukki never pops bottom chrome over your work in Focus Mode.
     func dwell(_ at: CGPoint) {
-        // back to the page, also while another app has the front
-        if barsUp, at.y > max(map?.frame.maxY ?? 0, zenPill?.frame.maxY ?? 0) + 60 { hideBars() }
         if let h = headZone, at.y < h.minY - 60 { hideHead() }
-        let low = at.y <= 3
-        guard immersed, low || at.y >= bounds.maxY - 3, at.x >= bounds.minX - 60, at.x <= bounds.maxX + 60 else {
+        guard immersed, at.y >= bounds.maxY - 3, at.x >= bounds.minX - 60, at.x <= bounds.maxX + 60 else {
             if dwellAt != 0 { dwellAt = 0 }
             return
         }
         guard dwellAt == 0 else { return }
         let now = CACurrentMediaTime()
         dwellAt = now
-        let wait = Self.edgeDwellDelay(low: low)
-        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.topEdgeDwell) { [weak self] in
             guard let s = self, s.dwellAt == now, s.immersed, s.modal == nil, NSEvent.pressedMouseButtons == 0,
                 s.window?.isOnActiveSpace == true, NSApp.isActive || s.familyFront, let t = s.focus
             else { return }
             UserDefaults.standard.set(2, forKey: "focusHints")
-            if low { s.showBars() } else { s.showHead(t) }
+            s.showHead(t)
         }
     }
     /// A press in the page: the bars go, and do not come for this visit to the edge.
@@ -400,23 +398,25 @@ extension CanvasView {
     /// With the title out, the last 4 points at the top: the pointer is the canvas's there, so one more push
     /// goes on to the Mac's menu bar.
     var headRim: CGRect? { headUp ? CGRect(x: 0, y: bounds.maxY - 4, width: bounds.width, height: 4) : nil }
-    /// One small bar in the middle, under the camera: the way out first, with a shape of its own; the window's
-    /// name with its menu; close at the far end. It is no wider than its parts. A bar as wide as the screen lay
-    /// on every tab of the page and had its two marks 870 points from the pointer.
+    /// Unified Top Focus Bar: Exit focus (Press[0]), window name + menu (Press[1]), compact Now Playing toggle
+    /// when audio is present, consolidated `⋯` overflow, and Close.
     private func headView(_ t: Tile) -> NSView {
         let id = t.id
         let out = textLabel(Copy.Tip.exitFocus, Tokens.nameStrip, ink)
         let name = textLabel(baseName(t), Tokens.nameStrip, ink)
         let ow = out.fittingSize.width.rounded(.up)
         let ew = 30 + ow + 12
-        let rest = 4 + ew + 4 + 10 + 4 + 12 + 10 + 4 + 28 + 4  // everything but the name
+        let hasAudio = playBar != nil
+        let audioW: CGFloat = hasAudio ? 32 : 0
+        let moreW: CGFloat = 28
+        let rest = 4 + ew + 4 + 10 + 4 + 12 + 10 + audioW + moreW + 4 + 28 + 4
         let nw = max(min(name.fittingSize.width.rounded(.up), 220, bounds.width - 32 - rest), 0)
         let W = rest + nw
         let (bar, content) = glass(NSSize(width: W, height: 36), radius: Tokens.Radius.toolbar)
         if !solidMaterials {
             content.layer?.backgroundColor =
                 Tokens.solid(light: Settings.shared.theme.light).withAlphaComponent(0.72).cgColor
-        }  // any page lies under it, a white one under white ink too: 6 to 1 at least (worked out, not measured)
+        }  // any page lies under it, a white one under white ink too: 6 to 1 at least
         func button(_ x: CGFloat, _ w: CGFloat, _ tip: String, _ symbol: String?, _ act: @escaping () -> Void) -> Press
         {
             let b = Press(title: "", act)
@@ -452,7 +452,7 @@ extension CanvasView {
         content.addSubview(out)
         _ = button(4, ew, Copy.tip(Copy.Tip.exitFocus, "focus"), nil) { [weak self] in
             if let s = self, let t = s.tiles[id] { s.focusWindow(t) }
-        }  // first of the Press buttons: tests click it (WebTest.swift)
+        }  // Press[0]: tests click it (WebTest.swift)
         let nx = 4 + ew + 4
         name.frame = NSRect(x: nx + 10, y: 10, width: nw, height: 16)
         content.addSubview(name)
@@ -462,10 +462,28 @@ extension CanvasView {
             log("menu: window \(id), its title in focus")
             s.tileMenu(t).withIcons.popUp(
                 positioning: nil, at: CGPoint(x: b.frame.minX + nx, y: b.frame.minY - 2), in: s)
-        }
+        }  // Press[1]: tests click it (WebTest.swift)
         menu.setAccessibilityRole(.menuButton)
-        _ = button(W - 32, 28, Copy.Tip.close, "xmark") { [weak self] in
+        var rx = W - 32
+        _ = button(rx, 28, Copy.Tip.close, "xmark") { [weak self] in
             if let s = self, let t = s.tiles[id] { s.closeWindow(t) }
+        }
+        rx -= moreW + 2
+        _ = button(rx, moreW, Copy.Tip.more, "ellipsis") { [weak self] in
+            guard let s = self, let b = s.focusBar else { return }
+            s.moreMenu(from: b)
+        }
+        if let pb = playBar {
+            rx -= audioW
+            let playingNow = pb.track.on
+            let pbBtn = button(
+                rx, audioW, pb.track.title.isEmpty ? Copy.Tip.nowPlaying : "\(pb.track.title) — \(Copy.Tip.nowPlaying)",
+                playingNow ? "pause.fill" : "play.fill"
+            ) { [weak self] in
+                guard let s = self, let pb = s.playBar else { return }
+                s.press(pb.track, 0)
+            }
+            pbBtn.contentTintColor = playingNow ? Tokens.accent : ink
         }
         // With no camera notch the Mac's menu bar comes down over the canvas's top while the pointer is
         // there: the title lies below it.

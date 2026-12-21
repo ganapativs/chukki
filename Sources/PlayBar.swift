@@ -513,7 +513,8 @@ final class PlayBar: NSView {
             [(track.title, Tokens.pill), (track.by, Tokens.caption)].map {
                 ($0.0 as NSString).size(withAttributes: [.font: Tokens.font($0.1)]).width
             }.max()!.rounded(.up) + 2
-        let room = c.mapFrame(1).minX - bar.frame.maxX - 2 * Shelf.gap - PlayBar.least - 10
+        let leftClear: CGFloat = Settings.shared.string("toolbarPlace") == "Left" ? bar.frame.maxX : bounds.midX + 120
+        let room = bounds.maxX - Shelf.edge - c.rightDockClearance() - leftClear - 2 * Shelf.gap - PlayBar.least - 10
         wordsWant = c.playSmall || room < 48 ? 0 : min(w, 168, room)
         if calm || alphaValue < 0.01 || superview == nil {
             words = wordsWant
@@ -1376,8 +1377,8 @@ extension CanvasView {
     var playSmall: Bool {
         guard centred == nil, chosen.isEmpty else { return true }
         let c = fly?.to ?? cam
-        let at = CGRect(
-            x: mapFrame(0).minX - Shelf.gap - PlayBar.least, y: Shelf.edge, width: PlayBar.least, height: Shelf.rest)
+        let right = bounds.maxX - Shelf.edge - rightDockClearance()
+        let at = CGRect(x: right - PlayBar.least, y: Shelf.edge, width: PlayBar.least, height: Shelf.rest)
         return tiles.values.contains {
             let f = c.toView($0.layer.frame)
             return f.width > bounds.width / 2 && f.intersects(at)

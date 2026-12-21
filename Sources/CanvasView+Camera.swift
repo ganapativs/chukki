@@ -440,10 +440,20 @@ extension CanvasView {
     /// may come as near as 60% of their real size, at 100% at most.
     func allView() -> Camera? { allPlaces.map(allView) }
     func allView(_ r: CGRect) -> Camera {
+        let isTop = Settings.shared.string("toolbarPlace") != "Left"
+        let topClear = isTop ? (topSafeInset() + 34 + 14) : 48
+        let bottomClear = !isTop ? CanvasView.aboveBar + 8 : 48
+        let room = CGRect(
+            x: 48, y: bottomClear, width: max(bounds.width - 96, 120),
+            height: max(bounds.height - topClear - bottomClear, 120))
+        let padded = r.insetBy(dx: -40, dy: -40)
+        let stripRoom = CanvasView.header + 4
+        let maxS = min(1, 0.6 / min(tiles.values.map(\.zoom).max() ?? 1, 1))
         var c = cam
-        c.show(
-            r.insetBy(dx: -80, dy: -80), in: bounds.size,
-            maxScale: min(1, 0.6 / min(tiles.values.map(\.zoom).max() ?? 1, 1)), margin: 1)
+        c.scale = min(maxS, room.width / padded.width, max(room.height - stripRoom, 40) / padded.height)
+        c.offset = CGPoint(
+            x: (room.midX - padded.midX * c.scale).rounded(),
+            y: (room.midY - stripRoom / 2 - padded.midY * c.scale).rounded())
         return c
     }
     func fitAll() { if let c = allView() { glide(to: c) } }
@@ -719,6 +729,7 @@ extension CanvasView {
         let full = fly == nil && steering == nil && drag == nil && immersed && (now >= lastMove || bg.isHidden)
         // not before the window has the screen's size: the theme, not a black rim, shows until then
         solid(full && focus.map { edgeToEdge($0) && $0.sizing == nil } == true)
+        updateNearShade()
         if idle > 3 {
             Tile.lock.lock()
             Tile.asleep = true

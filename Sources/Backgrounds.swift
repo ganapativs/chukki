@@ -832,12 +832,12 @@ extension CanvasView {
         }
         closeMark = mark(th.ink(Tokens.inkSecondary), "xmark", Copy.Strip.closeMark)
         headMarks = [
-            "near": mark(th.ink(Tokens.inkSecondary), "rectangle.center.inset.filled", Copy.Strip.nearMark),
             "focus": mark(th.ink(Tokens.inkSecondary), "arrow.up.left.and.arrow.down.right", Copy.Strip.focusMark),
-            "size": mark(th.ink(Tokens.inkSecondary), "macbook.and.iphone", Copy.Strip.sizeMark),
+            "more": mark(th.ink(Tokens.inkSecondary), "ellipsis", Copy.Tip.tileMore),
             "pin": mark(Tokens.accent, "bolt.fill", Copy.Strip.pinTip),
             "saver": mark(th.ink(Tokens.inkSecondary), "leaf.fill", Copy.Strip.saver),
             "audio": mark(th.ink(Tokens.inkPrimary), "speaker.wave.2.fill", Copy.Strip.audio),
+            "audioPin": mark(Tokens.accent, "speaker.wave.2.fill", Copy.Strip.audioPinTip),
             "recording": mark(.systemRed, "record.circle.fill", Copy.Strip.recording),
         ].compactMapValues { $0 }
         stackMark = Chrome.mark(th.ink(Tokens.inkSecondary), "square.stack", Copy.Strip.stackMark)
@@ -850,12 +850,9 @@ extension CanvasView {
         for t in tiles.values {
             t.label.foregroundColor = th.ink(t === hovered ? Tokens.inkPrimary : Tokens.inkSecondary).cgColor
             t.closer.contents = closeMark
-            t.saver.contents = headMarks["saver"]
-            t.pinMark.contents = headMarks["pin"]
-            t.nearMark.contents = headMarks["near"]
             t.focusMark.contents = headMarks["focus"]
-            t.sizeMark.contents = headMarks["size"]
-            t.sound.contents = headMarks[t.media.rawValue]
+            t.moreMark.contents = headMarks["more"]
+            updateStateMark(t)
             t.shadow.opacity = drag?.tile === t ? shadowLift : shadowRest
             paintCap(t)
             paintBadge(t)
@@ -1097,11 +1094,25 @@ extension CanvasView {
         case "motion":
             applyTheme(animated: false)
             playBar?.hear()
+        case "showMap":
+            if !Settings.shared.bool("showMap") {
+                map?.isHidden = true
+                map?.alphaValue = 0
+            } else {
+                layoutMap()
+                shapeMap()
+                fadeBars()
+            }
+            layoutShelf()
         case "mapOpen": overMap(nil)
+        case "focusBackdrop":
+            updateNearShade()
         case "clock": layoutClock()
         case "toolbarPlace":
             layoutToolbar()
             layoutClock()
+            layoutZen()
+            fadeBars()
             if pickBar != nil { layoutPickBar() }
         case "liveWindows": setLive()
         case "playBar": layoutPlay()

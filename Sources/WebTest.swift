@@ -281,7 +281,7 @@ import ScreenCaptureKit
         /// toast's and the coach line's text, an empty spot, and parts of the test tile (its strip's title,
         /// size, close, centre marks, its bottom-right corner).
         func namedSpot(_ name: String) -> CGPoint? {
-            let tools = ["plus", "all", "arrange", "goto", "lock", "keys", "gear"]
+            let tools = ["plus", "goto", "lock", "zen", "more"]
             let mid = { (v: NSView) in v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: self) }
             if let i = tools.firstIndex(of: name), toolButtons.indices.contains(i) { return mid(toolButtons[i]) }
             switch name {
@@ -293,10 +293,10 @@ import ScreenCaptureKit
             case "lockarrow":
                 return toolbar.flatMap { b in
                     b.descendants.compactMap { $0 as? Press }.first { p in
-                        !toolButtons.contains(p) && p.frame.minX >= toolButtons[4].frame.maxX - 4
-                            && p.frame.maxX <= toolButtons[5].frame.minX + 4
+                        !toolButtons.contains(p) && p.frame.minX >= toolButtons[2].frame.maxX - 4
+                            && p.frame.maxX <= toolButtons[3].frame.minX + 4
                     }
-                }.map(mid)  // Lock.swift: the arrow beside the lock
+                }.map(mid)  // Lock.swift: the chevron beside the lock
             // the title over the page in focus: the way out, its menu, close
             case "leave": return focusBar.flatMap { b in b.descendants.first { $0 is Press } }.map(mid)
             case "barmenu": return focusBar.map { b in b.descendants.filter { $0 is Press }[1] }.map(mid)
@@ -366,9 +366,8 @@ import ScreenCaptureKit
                 switch name {
                 case "title": return CGPoint(x: v.minX + t.label.frame.minX + 12, y: y)
                 case "close": return CGPoint(x: v.maxX - 16, y: y)
-                case "size": return CGPoint(x: v.maxX - 38, y: y)
+                case "more": return CGPoint(x: v.maxX - 38, y: y)
                 case "focus": return CGPoint(x: v.maxX - 60, y: y)
-                case "near": return CGPoint(x: v.maxX - 82, y: y)
                 case "corner":
                     let e: CGFloat = full?.id == t.id ? 10 : 3
                     return CGPoint(x: v.maxX - e, y: v.minY + e)  // in focus it is a corner of the screen

@@ -1949,9 +1949,7 @@ extension CanvasView {
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        t.sound.contents = headMarks[m.rawValue]
-        // out at once: its place in the strip goes with it
-        if m == .quiet { t.sound.isHidden = true } else { t.sound.blend(hidden: false, Tokens.focusRingFade) }
+        updateStateMark(t, animate: m != .quiet)
         layoutLabel(t)
         CATransaction.commit()
     }

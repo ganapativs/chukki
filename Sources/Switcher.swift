@@ -785,6 +785,7 @@ extension CanvasView {
     /// window's height from the top; nil = in the middle.
     func openModal(_ kind: ModalKind, _ panel: NSView, top: CGFloat? = nil) {
         closeModal(animated: false)
+        hideNearShade()
         motion = .rest  // locked: the blur is over still content
         leaveTile()
         endRename(commit: true)
@@ -874,6 +875,7 @@ extension CanvasView {
         CATransaction.setDisableActions(!animated || calm)
         lens.setAffineTransform(.identity)
         CATransaction.commit()
+        updateNearShade()
         NSAccessibility.post(element: self, notification: .layoutChanged)
         settled = false
         // a flight's raise and activation that waited for this panel (tick). A pick's jump replaces it

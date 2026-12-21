@@ -27,7 +27,7 @@ private var lockHome: Camera?
 
 extension CanvasView {
     var lock: Lock { lockNow }
-    var lockButton: Press? { toolButtons.count > 4 ? toolButtons[4] : nil }
+    var lockButton: Press? { toolButtons.count > 2 ? toolButtons[2] : nil }
 
     /// Locked: says so and returns false. A change the lock holds asks here first.
     func free(_ part: Lock) -> Bool {
@@ -82,8 +82,11 @@ extension CanvasView {
         guard let bar = toolbar, let b = lockButton else { return }
         let m = lockItems()
         log("menu: open, \(m.items.count) lines")
-        m.withIcons.popUp(
-            positioning: m.items.last, at: CGPoint(x: bar.frame.minX + b.frame.minX, y: bar.frame.maxY + 34), in: self)
+        let isTop = Settings.shared.string("toolbarPlace") != "Left"
+        let at = CGPoint(
+            x: bar.frame.minX + b.frame.minX,
+            y: isTop ? bar.frame.minY - 4 : bar.frame.maxY + 34)
+        m.withIcons.popUp(positioning: isTop ? nil : m.items.last, at: at, in: self)
     }
     func lockItems() -> NSMenu {
         let m = NSMenu(title: Copy.LockText.menu)
@@ -111,8 +114,10 @@ extension CanvasView {
     @objc func lockPart(_ i: NSMenuItem) { setLock(lock.symmetricDifference(Lock(rawValue: i.tag))) }
     /// The arrow beside the lock, after it on the toolbar.
     func addLockChevron(_ bar: NSView, at x: CGFloat) {
-        let c = Press(frame: NSRect(x: x, y: 4, width: 16, height: 28))
-        c.image = NSImage(systemSymbolName: "chevron.up", accessibilityDescription: Copy.LockText.menu)
+        let c = Press(frame: NSRect(x: x, y: 3, width: 16, height: 28))
+        c.image = NSImage(
+            systemSymbolName: Settings.shared.string("toolbarPlace") == "Left" ? "chevron.up" : "chevron.down",
+            accessibilityDescription: Copy.LockText.menu)
         c.imagePosition = .imageOnly
         c.isBordered = false
         c.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)

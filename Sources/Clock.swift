@@ -198,15 +198,17 @@ extension CanvasView {
             layer!.addSublayer(l)
             timeClock.start(ink: ink)
         }
-        let centered = Settings.shared.string("toolbarPlace") == "Center"
+        let isTop = Settings.shared.string("toolbarPlace") != "Left"
         let at =
-            centered ? CGPoint(x: Shelf.edge, y: Shelf.edge + 8) : CGPoint(x: bar.frame.maxX + 16, y: bar.frame.minY)
+            isTop
+            ? CGPoint(x: Shelf.edge, y: bounds.height - topSafeInset() - 28)
+            : CGPoint(x: bar.frame.maxX + 16, y: bar.frame.minY)
         let end = at.x + l.bounds.width + 24
         if l.position != at { l.position = at }
         var k =
             Settings.shared.bool("clock") && !zenMode && inside == nil && modal == nil && toast == nil
                 && cam.scale < 0.9
-                && end < (centered ? bar.frame.minX : (pickBar?.frame.minX ?? widgets.last?.frame.minX ?? bounds.maxX))
+                && end < (isTop ? bar.frame.minX : (pickBar?.frame.minX ?? widgets.last?.frame.minX ?? bounds.maxX))
             ? clockPart(scale: cam.scale, gap: clockGap(CGRect(origin: at, size: l.bounds.size), cam)) : 0
         // A flight that ends with a window on its place: the clock does not come for the moment it is free
         // on the way (one zoom, one direction).

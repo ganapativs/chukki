@@ -387,7 +387,7 @@ func renderNextGen() {
     // MARK: 8. Toolbar Center PNG + Settings CanvasPane PNG
     let (tbWin, tbView, _) = makeCanvas(theme: "Graphite")
     UserDefaults.standard.setVolatileDomain(
-        ["theme": "Graphite", "toolbarPlace": "Center"], forName: UserDefaults.argumentDomain)
+        ["theme": "Graphite", "toolbarPlace": "Top"], forName: UserDefaults.argumentDomain)
     tbView.layoutToolbar()
     tbView.layoutClock()
     snap(tbView, "\(dir)/nextgen-toolbar-center-dark.png")

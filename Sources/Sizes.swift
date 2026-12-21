@@ -854,7 +854,7 @@ extension CanvasView {
         let s0 = t.layer.bounds.size
         let p0 = t.layer.position
         let strip0 = t.strip.position
-        let sound0 = t.sound.position.x
+        let state0 = t.stateMark.position.x
         let badge0 = t.badge?.position.x
         let opener0 = t.opener?.position
         setSize(t, zoom: zoom, centre: c, moving: true)  // the title only shrinks while the tile springs (critique 7)
@@ -896,17 +896,23 @@ extension CanvasView {
         ride(body, "bounds.size", CGPoint(x: s0.width - t.layer.bounds.width, y: s0.height - t.layer.bounds.height))
         ride([t.strip], "position", CGPoint(x: strip0.x - t.strip.position.x, y: strip0.y - t.strip.position.y))
         // in the strip, at the tile's right end
-        ride([t.sound], "position.x", CGPoint(x: sound0 - t.sound.position.x, y: 0))
+        ride([t.stateMark], "position.x", CGPoint(x: state0 - t.stateMark.position.x, y: 0))
         if let b = t.badge, let b0 = badge0 { ride([b], "position.x", CGPoint(x: b0 - b.position.x, y: 0)) }
         if let o = t.opener, let o0 = opener0 {
             ride([o], "position", CGPoint(x: o0.x - o.position.x, y: o0.y - o.position.y))
         }
     }
-    /// The part of the view clear of the toolbar and the map (critique 5: a window lay under the map by up to
-    /// 68 points), 8 points above them and `air` from the other sides.
+    /// The part of the view clear of the Command Pill (and top-right Minimap when enabled).
     func clearRoom(_ air: CGFloat) -> CGRect {
-        let bottom = ([toolbar, map].compactMap { $0 }.filter { !$0.isHidden }.map(\.frame.maxY).max() ?? 0) + 8
-        return CGRect(x: air, y: bottom, width: bounds.width - 2 * air, height: bounds.height - air - bottom)
+        let isTop = Settings.shared.string("toolbarPlace") != "Left"
+        let topBar = isTop ? (toolbar.map { !$0.isHidden ? bounds.height - $0.frame.minY + 8 : 0 } ?? 0) : 0
+        let topMap =
+            (Settings.shared.bool("showMap")
+                ? map.map { !$0.isHidden ? bounds.height - $0.frame.minY + 8 : 0 } : nil) ?? 0
+        let top = max(air, topBar, topMap)
+        let bottom =
+            !isTop ? (toolbar.map { !$0.isHidden ? $0.frame.maxY + 8 : air } ?? air) : air
+        return CGRect(x: air, y: bottom, width: bounds.width - 2 * air, height: max(bounds.height - top - bottom, 100))
     }
     /// A window's own scale: the one you gave it, also while a stack shows it fitted under its top card or laid
     /// out (Stacks.swift). Kept with the places and by undo.

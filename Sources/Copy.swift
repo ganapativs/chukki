@@ -147,7 +147,7 @@ enum Copy {
         "copyLink": "link", "share": "square.and.arrow.up", "reopen": "arrow.uturn.backward",
         "fit": "rectangle.center.inset.filled", "focus": "arrow.up.left.and.arrow.down.right",
         "exitFocus": "arrow.down.right.and.arrow.up.left", "selectAll": "checkmark.circle", "deselectAll": "circle",
-        "stackPicks": "square.stack",
+        "stackPicks": "square.stack", "more": "ellipsis", "map": "map",
         "playVideo": "playpause", "videoPlay": "play", "videoPause": "pause", "goVideo": "pip.exit",
         "videoSize": "arrow.up.left.and.arrow.down.right", "back": "chevron.left", "forward": "chevron.right",
         "zoomIn": "plus.magnifyingglass", "zoomOut": "minus.magnifyingglass", "grid": "grid",
@@ -173,7 +173,8 @@ enum Copy {
             arrange = "Arrange", goTo = "Go to a window", shortcuts = "Keyboard shortcuts", settings = "Settings",
             close = "Close window", exitFocus = "Exit focus", exitFocusTitle = "Exit Focus", fitAll = "Fit all windows",
             share = "Share", closeSelected = "Close", deselect = "Deselect all",
-            zen = "Zen mode", exitZen = "Show controls"
+            zen = "Zen mode", exitZen = "Show controls", more = "More", tileMore = "Window actions",
+            nowPlaying = "Play or pause"
     }
     static func tip(_ name: String, _ id: String?) -> String { id.map { "\(name)  \(cap(key($0)))" } ?? name }
 
@@ -230,6 +231,7 @@ enum Copy {
             minimized = "Minimized in Chrome. Click to bring it back.",
             saver = "Saving power. New picture every 30 seconds.\nClick the window to make it live.",
             pinTip = "Always Live — click to unpin",
+            audioPinTip = "Playing audio · Always Live",
             stopLive = "Stop Keeping Live",
             needMoreLive = "Keep Live (needs 2+ Live Windows)"
         static func keepLive(_ used: Int, _ cap: Int) -> String { "Keep Live (\(used)/\(cap))" }
@@ -358,7 +360,8 @@ enum Copy {
     enum Pref {
         static let appearance = "Appearance", canvas = "Canvas", music = "Music", shortcuts = "Shortcuts",
             general = "General"  // 5 panes
-        static let playBar = "Show what plays", playNote = "A small bar beside the map, while music or a video plays.",
+        static let playBar = "Show what plays",
+            playNote = "A small bar in the bottom-right corner while music or a video plays.",
             equalizer = "Equalizer",
             eqNote = "Moves with the real sound. Still while animations are off or Low Power Mode is on.",
             eqLook = "In the open card", eqSmall = "In the small bar", eqColours = "Colours",
@@ -386,9 +389,13 @@ enum Copy {
             clickFocusNote =
                 "Off: a click works in the page and the view stays. On: it works in the page too, and the window fills the screen."
         static let mapOpen = "Keep the map open", mapNote = "Off: it is small until you point at it.",
+            showMap = "Show minimap", showMapNote = "Shows the bird's-eye view in the top-right corner.",
+            focusBackdrop = "Focus backdrop",
+            focusBackdropNote = "Softens neighboring windows when a narrow window is zoomed in.",
+            focusBackdrops = ["Soft blur", "Dim", "Canvas"],
             clock = "Clock when you zoom out", toolbarPlace = "Toolbar position",
-            toolbarPlaceNote = "Center keeps bottom-left vertical tabs clear.",
-            toolbarPlaces = ["Left", "Center"],
+            toolbarPlaceNote = "Top Center stays clear of both the macOS Dock and vertical tabs.",
+            toolbarPlaces = ["Top Center", "Bottom Left"],
             browserEngines = "Browser engines",
             browserEnginesNote = "Safari, Firefox and Zen support uses the same canvas and shortcuts.",
             browserEngineLabels = ["Chromium", "+ Safari", "All"],

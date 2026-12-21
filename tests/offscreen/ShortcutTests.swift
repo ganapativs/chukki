@@ -322,7 +322,7 @@ func renderKeys() {
             "the lock arrow's hover is a clean capsule between its neighbours",
             arrow.map {
                 $0.layer?.cornerRadius == $0.bounds.width / 2 && $0.frame.minX >= b.frame.maxX
-                    && $0.frame.maxX <= v.toolButtons[5].frame.minX
+                    && $0.frame.maxX <= v.toolButtons[3].frame.minX
             } ?? false)
         UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
         v.paintInk(Settings.shared.theme)
@@ -352,7 +352,7 @@ func renderKeys() {
     v.cam = v.tileView(t[0])
     v.rename(t[0])
     RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-    let under = [t[0].label, t[0].pill, t[0].dot]
+    let under = [t[0].label]
     ok("renaming: the old title is not behind the field", v.renaming != nil && under.allSatisfy { $0.opacity == 0 })
     v.endRename(commit: false)
     ok("and is back after it", v.renaming == nil && under.allSatisfy { $0.opacity == 1 })
@@ -535,18 +535,16 @@ func renderKeys() {
     } else {
         ok("IOSurface test surface created", false)
     }
-    // Toolbar vertical-tab overshoot defer & Center placement.
-    let barPrev = v.toolbar?.frame.origin ?? .zero
+    // Toolbar vertical-tab overshoot defer & Top/Left placement.
     v.deferToolbarReveal()
     v.fadeBars()
     ok("toolbarDefer holds toolbar down during overshoot grace", v.toolbarDeferred)
     v.cancelToolbarDefer()
     ok("cancelToolbarDefer releases toolbar immediately", !v.toolbarDeferred)
-    // Focus bottom-edge Dock-like dwell delay (0.55 s hold across the entire bottom edge).
+    // Focus Mode bottom edge belongs 100% to the macOS Dock and Chrome pages; only top edge reveals the Focus Bar.
     ok(
-        "bottomEdgeDwell is Dock-like (0.50-0.65 s) and topEdgeDwell stays 0.20 s",
-        CanvasView.edgeDwellDelay(low: true) >= 0.50 && CanvasView.edgeDwellDelay(low: true) <= 0.65
-            && CanvasView.edgeDwellDelay(low: false) == 0.20)
+        "bottomEdgeDwell is disabled (0) and topEdgeDwell stays 0.20 s",
+        CanvasView.edgeDwellDelay(low: true) == 0 && CanvasView.edgeDwellDelay(low: false) == 0.20)
     v.fly = nil
     v.focus = t[0]
     v.full = (t[0].id, t[0].size)
@@ -554,30 +552,79 @@ func renderKeys() {
     v.hideBars()
     v.dwellAt = 0
     v.dwell(CGPoint(x: 600, y: 1))
-    let firstDwell = v.dwellAt
-    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-    ok("bottom-edge dwell holds bars down past 0.25 s", firstDwell > 0 && !v.barsUp)
-    v.dwell(CGPoint(x: 600, y: 140))
-    ok("leaving bottom edge cancels pending reveal", v.dwellAt == 0)
-    RunLoop.main.run(until: Date().addingTimeInterval(0.40))
-    ok("cancelled bottom-edge dwell never shows bars", !v.barsUp)
-    v.dwell(CGPoint(x: 600, y: 1))
+    ok("bottom-edge dwell never triggers bars in Focus Mode", v.dwellAt == 0 && !v.barsUp)
+    v.dwell(CGPoint(x: 600, y: v.bounds.maxY - 1))
+    ok("top-edge dwell arms unified Focus Bar", v.dwellAt > 0)
+    v.dwell(CGPoint(x: 600, y: v.bounds.maxY - 120))
+    ok("leaving top edge cancels pending reveal", v.dwellAt == 0)
+    v.dwell(CGPoint(x: 600, y: v.bounds.maxY - 1))
     v.pressedPage()
-    ok("pressedPage suppresses bottom-edge reveal", v.dwellAt == -1 && !v.barsUp)
+    ok("pressedPage suppresses top-edge reveal", v.dwellAt == -1 && !v.barsUp)
     v.dwell(CGPoint(x: 600, y: 140))
     v.endFull()
     v.cam = v.allView()!
     v.fadeBars()
+    // Command Pill: 5 consolidated icons, Top Center default, legacy Center maps to Top, opt-in Top-Right Minimap.
+    ok("Command Pill has 5 consolidated buttons", v.toolButtons.count == 5)
     UserDefaults.standard.setVolatileDomain(
-        ["theme": "Graphite", "toolbarPlace": "Center"], forName: UserDefaults.argumentDomain)
+        ["theme": "Graphite", "toolbarPlace": "Top"], forName: UserDefaults.argumentDomain)
     v.layoutToolbar()
     ok(
-        "toolbarPlace Center centers bottom toolbar",
-        v.toolbar.map { abs($0.frame.midX - v.bounds.midX) < 2 } ?? false)
+        "toolbarPlace Top centers Command Pill at top edge",
+        v.toolbar.map { abs($0.frame.midX - v.bounds.midX) < 2 && $0.frame.maxY > v.bounds.height - 40 } ?? false)
+    let migSuite = "chukki.migrate"
+    UserDefaults().removePersistentDomain(forName: migSuite)
+    let migS = Settings(UserDefaults(suiteName: migSuite)!)
+    ok("legacy Center maps cleanly to Top", migS.set("toolbarPlace", "Center") && migS.string("toolbarPlace") == "Top")
+    UserDefaults().removePersistentDomain(forName: migSuite)
     UserDefaults.standard.setVolatileDomain(
         ["theme": "Graphite", "toolbarPlace": "Left"], forName: UserDefaults.argumentDomain)
     v.layoutToolbar()
-    ok("toolbarPlace Left restores left toolbar origin", v.toolbar?.frame.origin == barPrev)
+    ok(
+        "toolbarPlace Left places Command Pill at bottom-left",
+        v.toolbar.map { $0.frame.minX == Shelf.edge && $0.frame.minY == Shelf.edge } ?? false)
+    // Opt-in Top-Right Minimap stays hidden by default and expands downward when enabled.
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "showMap": false], forName: UserDefaults.argumentDomain)
+    v.layoutMap()
+    ok("minimap hidden by default (opt-in)", v.map?.isHidden == true)
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "showMap": true], forName: UserDefaults.argumentDomain)
+    v.layoutMap()
+    v.shapeMap()
+    ok(
+        "enabled minimap anchors top-right",
+        v.map.map { !$0.isHidden && $0.frame.maxY > v.bounds.height - 40 && $0.frame.maxX > v.bounds.width - 40 }
+            ?? false)
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "showMap": false], forName: UserDefaults.argumentDomain)
+    // Consolidated tile header: 3 right actions + single priority left stateMark.
+    ok("Chrome.actions trimmed to 74 pt for 3 right icons", Chrome.actions == 74)
+    v.layoutStrip(t[0])
+    let wasPin = v.isPinnedLive(t[0])
+    t[0].media = .audio
+    v.updateStateMark(t[0])
+    ok("stateMark shows audio when playing", !t[0].stateMark.isHidden)
+    t[0].media = .quiet
+    v.updateStateMark(t[0])
+    if !wasPin { ok("stateMark hides when quiet and unpinned", t[0].stateMark.isHidden) }
+    // Near-Full soft blurred backdrop activates only when neighbors intersect viewport.
+    v.fly = nil
+    v.focus = t[0]
+    v.cam = v.tileView(t[0])
+    t[0].size = CGSize(width: 390, height: 780)
+    t[0].layer.bounds = CGRect(origin: .zero, size: t[0].size)
+    t[1].layer.position = CGPoint(x: t[0].layer.position.x + 500, y: t[0].layer.position.y)
+    t[1].layer.isHidden = false
+    v.cam = v.tileView(t[0])
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "focusBackdrop": "Dim"], forName: UserDefaults.argumentDomain)
+    v.updateNearShade()
+    ok("Near-Full backdrop activates when neighbor peeks in", v.nearShaded?.id == t[0].id)
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "focusBackdrop": "Canvas"], forName: UserDefaults.argumentDomain)
+    v.updateNearShade()
+    ok("Near-Full backdrop hides when focusBackdrop is Canvas", v.nearShaded == nil)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
     ok("nothing of this came on your screen or took your keys", !win.isVisible && !NSApp.isActive)
     d.window = nil
@@ -708,10 +755,16 @@ private func renderVisualAudit(in dir: String) {
         if tag == "dark" {
             // Centered toolbar layout (clears bottom-left vertical tabs)
             UserDefaults.standard.setVolatileDomain(
-                ["theme": theme, "toolbarPlace": "Center"], forName: UserDefaults.argumentDomain)
+                ["theme": theme, "toolbarPlace": "Top"], forName: UserDefaults.argumentDomain)
             v.layoutToolbar()
             v.layoutClock()
-            snap(v, "\(dir)/ui-toolbar-center-dark.png")
+            snap(v, "\(dir)/ui-toolbar-top-dark.png")
+            UserDefaults.standard.setVolatileDomain(
+                ["theme": theme, "showMap": true, "toolbarPlace": "Top"], forName: UserDefaults.argumentDomain)
+            v.layoutMap()
+            v.shapeMap()
+            v.fadeBars()
+            snap(v, "\(dir)/ui-map-topright-dark.png")
             UserDefaults.standard.setVolatileDomain(["theme": theme], forName: UserDefaults.argumentDomain)
             v.layoutToolbar()
             v.layoutClock()
@@ -752,6 +805,7 @@ func renderSwitches() {
         "theme": Theme.all.map(\.name), "gridStyle": GridStyle.allCases.map(\.rawValue), "hotKeyMods": Settings.mods,
         "haptics": Settings.feels, "liveWindows": Settings.lives, "saverEvery": Settings.everies,
         "halftoneAt": ["0.250,0.750", "1.000,0.000"], "toolbarPlace": Settings.toolbarPlaces,
+        "focusBackdrop": Settings.focusBackdrops,
         "browserEngines": Settings.browserEngineOptions, "switcherScope": Settings.switcherScopes,
     ].merging(Settings.looks) { $1 }
     // a login item is a lasting change to the Mac

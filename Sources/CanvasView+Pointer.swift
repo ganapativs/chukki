@@ -377,13 +377,14 @@ extension CanvasView {
         }
         let pages = (Array(tiles.values) + loaders).map { c.toView($0.layer.frame) }
         if let b = playBar, b.small != playSmall { b.place() }
+        let isTopBar = Settings.shared.string("toolbarPlace") != "Left"
         if zenMode {
             layoutZen()
             if let pill = zenPill {
                 pill.isHidden = false
                 backBar(pill, over: full || pages.contains { barHidden($0, bar: pill.frame) })
                 let to: CGFloat = (full ? !barsUp : barHidden(tile, bar: pill.frame) && !barsNear) ? 0 : 1
-                if pill.alphaValue != to { slide(pill, in: to == 1, by: -16) }
+                if pill.alphaValue != to { slide(pill, in: to == 1, by: isTopBar ? 12 : -12) }
             }
             for v in [toolbar, map, playBar] as [NSView?] {
                 guard let v, v.layer?.animation(forKey: "zenCollapse") == nil else { continue }
@@ -396,16 +397,22 @@ extension CanvasView {
             playBar?.hear()
             return
         }
+        let showMap = Settings.shared.bool("showMap")
         for v in [toolbar, map, playBar] {
-            // with the last window gone the map goes (layoutMap)
-            guard let v, v !== map || !tiles.isEmpty else { continue }
+            guard let v else { continue }
+            if v === map && (!showMap || tiles.isEmpty) {
+                v.isHidden = true
+                v.alphaValue = 0
+                continue
+            }
             // Any window, not only the one in the middle.
             backBar(v, over: full || pages.contains { barHidden($0, bar: v.frame) })
             let deferred = v === toolbar && toolbarDeferred
             let to: CGFloat =
                 deferred ? 0 : (full ? !barsUp : barHidden(tile, bar: v.frame) && !barsNear) ? 0 : 1
             guard v.alphaValue != to else { continue }
-            slide(v, in: to == 1, by: -16)  // FocusMode.swift
+            let slideBy: CGFloat = (v === map || (v === toolbar && isTopBar)) ? 12 : -12
+            slide(v, in: to == 1, by: slideBy)  // FocusMode.swift
         }
         if inside != nil { overMap(nil) }
         placeMeter()

@@ -21,7 +21,7 @@ final class ZenPillView: NSView {
     private var lockOn = false
 
     override init(frame: NSRect) {
-        let (host, inner) = glass(NSSize(width: 60, height: Shelf.rest), radius: Tokens.Radius.toolbar)
+        let (host, inner) = glass(NSSize(width: 60, height: 30), radius: 15)
         bgHost = host
         content = inner
         super.init(frame: frame)
@@ -154,9 +154,13 @@ final class ZenPillView: NSView {
             system = true
         }
         inner?.wantsLayer = true
-        inner?.layer?.cornerRadius = Tokens.Radius.toolbar
+        inner?.layer?.cornerRadius = 15
         inner?.layer?.backgroundColor = solidMaterials ? Tokens.solid(light: th.light).cgColor : nil
         if let inner { machine(inner, th, system: system) }
+        let isTop = Settings.shared.string("toolbarPlace") != "Left"
+        icon.image = NSImage(
+            systemSymbolName: isTop ? "chevron.down" : "chevron.up", accessibilityDescription: Copy.Tip.exitZen)?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
         if changed { relayout() }
     }
 
@@ -182,7 +186,7 @@ final class ZenPillView: NSView {
         if musicOn { contentW += eqW + gap }
         if lockOn { contentW += gap + lockW }
         let width = max(56, contentW + 28)
-        let h = Shelf.rest
+        let h: CGFloat = 30
         let oldMid = frame.midX
         frame.size = NSSize(width: width, height: h)
         if oldMid > 0 { frame.origin.x = (oldMid - width / 2).rounded() }
@@ -237,7 +241,8 @@ extension CanvasView {
                         let move = CABasicAnimation(keyPath: "transform")
                         let toT = CATransform3DConcat(
                             CATransform3DMakeScale(0.86, 0.86, 1),
-                            CATransform3DMakeTranslation(dx * 0.45, -4, 0))
+                            CATransform3DMakeTranslation(
+                                dx * 0.45, Settings.shared.string("toolbarPlace") == "Left" ? -4 : 6, 0))
                         move.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
                         move.toValue = NSValue(caTransform3D: toT)
                         move.duration = Tokens.panelClose
@@ -298,7 +303,7 @@ extension CanvasView {
                 v.layer?.removeAnimation(forKey: "zenCollapse")
                 let shouldShow: Bool
                 if v === map {
-                    shouldShow = !tiles.isEmpty
+                    shouldShow = Settings.shared.bool("showMap") && !tiles.isEmpty
                 } else if v === playBar {
                     shouldShow = !playing.isEmpty
                 } else {
@@ -336,9 +341,9 @@ extension CanvasView {
     }
 
     private func makeZenPill() -> ZenPillView {
-        let p = ZenPillView(frame: NSRect(x: 0, y: Shelf.edge, width: 60, height: Shelf.rest))
+        let p = ZenPillView(frame: NSRect(x: 0, y: Shelf.edge, width: 60, height: 30))
         p.onExpand = { [weak self] in self?.setZen(false) }
-        p.autoresizingMask = [.minXMargin, .maxXMargin]
+        p.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin]
         addSubview(p)
         p.layer?.zPosition = 5
         zenPillView = p
@@ -348,7 +353,10 @@ extension CanvasView {
     func layoutZen() {
         guard let pill = zenPillView else { return }
         pill.relayout()
-        pill.frame.origin = NSPoint(x: ((bounds.width - pill.frame.width) / 2).rounded(), y: Shelf.edge)
+        let isTop = Settings.shared.string("toolbarPlace") != "Left"
+        let y = isTop ? bounds.height - topSafeInset() - pill.frame.height : Shelf.edge
+        pill.frame.origin = NSPoint(x: ((bounds.width - pill.frame.width) / 2).rounded(), y: y)
+        pill.autoresizingMask = isTop ? [.minXMargin, .maxXMargin, .minYMargin] : [.minXMargin, .maxXMargin]
     }
 
     func paintZen(_ th: Theme) {

@@ -109,7 +109,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 
 ## 4. Tiles
 
-**Name strip** (28 pt on screen): key cap, profile letter, name (custom, else "title · profile", as the switcher writes it), stack badge, sound mark; on hover at the right Near Full (`rectangle.center.inset.filled`; the same as a click on the title), Focus, Window Size and Close (22 pt pitch). With windows of 2 or more profiles on the canvas, the letter (a 16 pt circle, ink 0.14, the letter 10 semibold at ink 0.92: the first letter in the profile's parentheses, else of its name) replaces " · profile"; the switcher row shows it too. While a tile is dragged, a strip it covers fades out (80 ms) and back.
+**Name strip** (28 pt on screen): max 3 left slots — key cap (colour-tinted when set, or an 8×8 dot when unnumbered & coloured), 1 priority status mark (`audioPin` / `audio` / `recording` > `pin` > `saver` leaf), and profile initial (auto-hidden when `W < 280`) + title (custom name replaces page title directly). On hover at the right, up to 3 icons tightly packed at 22 pt pitch: Focus (`arrow.up.left.and.arrow.down.right`, hidden `W < 220`), More (`ellipsis`, hidden `W < 180`), and Close (`xmark`). A shared highlight plate glides (`position.x`, 120 ms ease-out) across hovered buttons on the same strip. While a tile is dragged, a strip it covers fades out (80 ms) and back.
 
 | State | Look |
 | --- | --- |
@@ -149,7 +149,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 - The panel is whole on the first frame (no fade, no scale), and so is the backdrop; the lens does not move. 640 wide, 80 + 44 x rows tall (4 to 7 rows, counted at open), at 28% from the top. Left: field ("Go to a window") and rows (dot, key cap, name, title and profile). Right: live picture of the selected row, 288 wide in the tiles' shape, centred in a 216 pt slot, 0.5 pt edge of the ink at 0.12, no fill (the tile's own surface, no new stream). The dot's column is kept in every row, so key caps line up; the detail drops a title that equals the name; a title's own trailing dots go before the cut. Nothing under the picture repeats the row; no hint line.
 - Empty query: most recent first, so Return goes back. Typing filters by subsequence over name, title, profile. Arrows, a scroll (one row per 12 pt), Return, Escape. More rows than fit: "4 of 14" at the end of the field. VoiceOver reads each new pick.
 - History: ⌃⌥[ back, ⌃⌥] forward. ⌃⌥1 to 9 by number. ⌥Tab as the four-finger tap: the window you point at, else all windows and back.
-- Map at rest: a pill as high as the toolbar (176 x 36): the map at 44 x 20, its frame at half strength, the count, the zoom. After 50 ms of the pointer on it, it grows out of its bottom right corner to 208 x 136; 0.2 s after the pointer leaves, it is a pill again. One spring (`panel.open`) moves the glass and all on it: every part is at each moment as far on its way as the glass, in one commit, and it turns round at any moment. The words do not travel: they fade out at their place in the pill and in at their place in the open map. The zoom stays under the pointer; the video picture above makes room on the same spring. On a window's block: its name in place of the count, the ring on the window itself. Reduce Motion: no way between. Setting `mapOpen` keeps it open.
+- Map at rest (opt-in, `showMap`, default off): anchored **top-right**, growing downward out of its top-right corner from 176 × 36 pt to 208 × 136 pt after 50 ms hover (collapses 0.2 s after leave), keeping its zoom readout fixed on the top row. One spring (`panel.open`) moves the glass and all on it; Reduce Motion jumps directly. Setting `mapOpen` keeps it open. `rightDockClearance()` shifts it left if the macOS Dock sits on the right edge.
 - Map: piles as stacked blocks, tiles in their colour at 0.85; the view's ring is the 1.5 pt accent border only, held inside the map (a view of every window rings the whole map); the zoom readout is a button (click, keyboard or VoiceOver) that fits all; it brightens under the pointer. While the view moves it changes in 10% steps, exact at rest.
 
 ## 7. Settings
@@ -174,7 +174,10 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 | General | Show the canvas in full screen | on | `fullScreen` |
 | General | Haptic feedback: All, Snaps (guides, sizes, limits), Off; a change plays a sample | All | `haptics` |
 | Canvas | A click opens the window in focus | off | `clickFocus` |
+| Canvas | Toolbar position: Top (default), Left (legacy Center migrates to Top) | Top | `toolbarPlace` |
+| Canvas | Show minimap (opt-in top-right map; nests `mapOpen` when enabled) | off | `showMap` |
 | Canvas | Keep the map open | off | `mapOpen` |
+| Canvas | Near-full backdrop: Blur, Dim, Canvas | Blur | `focusBackdrop` |
 | Canvas | Clock when you zoom out | on | `clock` |
 | Canvas | Save battery ("On battery, windows you are not using update at half speed.") | on | `batterySaver` |
 | Canvas | Live windows: 1, 2 or 4 that update at the same time; one hidden display each | 2 | `liveWindows` |
@@ -196,7 +199,9 @@ Shortcuts pane shows the sheet, in a list that scrolls. General also holds About
 
 ## 8. Toolbar and placement
 
-Bottom left, glass capsule, 36 pt: `plus` (menu grows up), `rectangle.3.group`, `wand.and.rays` (click: last layout; right-click: all layouts), `magnifyingglass`, divider, the lock (`lock.open`; locked `lock.fill` on the accent's fill, white, as the key cap: the accent as a symbol on light glass was 1.3 to 3.5:1) with its arrow (`chevron.up` 9 pt: the parts it holds), `keyboard`, `gearshape`. Symbols 14 pt medium, `plus` 15.
+Top-center (default; optional bottom-left via `toolbarPlace`), compact 5-icon glass capsule (196 × 34 pt, radius 17 pt): `plus` (menu grows down when Top, up when Left), `magnifyingglass` (Go to Window), `lock.open`/`lock.fill` with its chevron (`chevron.down` when Top, `chevron.up` when Left), `eye.slash` (Zen Mode), and `ellipsis` (overflow: All Windows, Fit All with count/zoom, Arrange submenu, Scenes, Show Minimap toggle, Shortcuts, Settings). Moving the Command Pill to top-center leaves bottom-center 100% open for the macOS Dock and bottom-left clear for vertical-tab browsers. Zen Mode collapses the chrome into a single top-center capsule (30 pt tall, radius 15 pt, `chevron.down` when Top / `chevron.up` when Left). Clock sits top-left when Top (bottom-left beside the toolbar when Left). PlayBar sits flush bottom-right, honoring `rightDockClearance()` when the Dock is on the right.
+
+**Focus overview & spacing.** `allView(_:)` fits every window plus its 28 pt top header strip below the top-center Command Pill so titles never clip behind it. Near-Full mode (`focusBackdrop`: Blur default / Dim / Canvas) reuses the stack fan's static ≤1024 px Gaussian blur behind narrow windows when another visible tile peeks into the viewport (skipped when a wide window already fills the screen), raising the focused tile above siblings so no neighbor draws unblurred over the shade.
 
 **Lock.** One click locks Pan and Zoom, Window Positions, Window Sizes and Arrange and Stack; again unlocks all. ⌃⌥L and Arrange › Lock Layout do the same. Work inside a window and focus mode never lock. With Pan and Zoom locked the view stays where you locked it: Go To, the map and a four-finger tap reach only the windows in it, and All Windows says the view is locked. A try at a held part: a window dragged by its name gives up to about 33 pt (rubber band) and springs back on snap.release; a corner, a side and the canvas stay; the lock grows to 1.18 and settles (240 ms, ease-out; Reduce Motion: none) and a toast names the part with Unlock, at most once in 2 s. The first lock ever shows one line of help. Hover: a round fill of the ink at 0.10. The hand rests bottom left; the map sits opposite. Web pages put chat buttons and controls in those corners, so while the pointer is in a tile that covers the toolbar or the map, that one fades out and slides 16 points down (Reduce Motion: the fade only; Core Animation, nothing per frame); it stays hidden while the pointer is anywhere in that tile, the bottom corners too, and comes back when the pointer leaves the tile onto the canvas (out in 140 ms, in in 150 ms, ease-out). It never comes out over Chrome's own buttons; once out it stays while the pointer is within 64 points of it, also over the tile. Throw the pointer to a bottom corner: it lands on the canvas air beside the bar. With the pointer in no tile both always show. A faded bar stays in VoiceOver's list. The coach line fades whenever the pointer is in a tile. Tooltips (500 ms) give name and key. Right-click the canvas: New Window Here, Arrange, Go to Window. Window at least 860x600.
 
@@ -270,9 +275,9 @@ Two views of one window, always the same two. The size of Chrome's window change
 | Part | Near full | Focus |
 | --- | --- | --- |
 | In | click on the title or its Near Full mark, a four-finger tap on the window, Command-0, Option-Tab, Control-Option-number, a pinch in | the mark with two arrows on the title, Control-Option-Return, the window's menu |
-| Space | 100%, the title above it, 12 points of canvas around | edge to edge, no title, black behind it |
-| Title | on its strip | 0.2 s at the top edge: a small bar comes out of it, in the middle: Exit focus, the window's name with its menu, close. It goes back 60 points below, at a press in the page, or after 1.4 s |
-| Toolbar and map | on the canvas around it | 0.55 s at the bottom edge (Dock-like hold): they come out of it, and go 1.4 s after the pointer leaves them |
+| Space | 100%, the title above it, 12 points of canvas around; soft blurred backdrop when a neighbor peeks in (`focusBackdrop`) | edge to edge, no title, black behind it |
+| Title | on its strip | 0.2 s at the top edge: unified bar with Exit focus, title menu, compact Now Playing toggle (when music plays), overflow `⋯`, and close. Goes back 60 pt below, on a press in the page, or after 1.4 s |
+| Toolbar and map | on the canvas around it | no bottom-edge reveal (`bottomEdgeDwell = 0`); bottom edge belongs 100% to the macOS Dock |
 | Out | scroll on the canvas, Option-Tab, a pinch out, four-finger tap | "Exit focus" on the title or Control-Option-Return (back to near full), a drag of a corner, and every way out of near full |
 | Window size | its own | the screen's; its own comes back on every way out |
 

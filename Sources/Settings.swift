@@ -7,7 +7,9 @@ import ServiceManagement
 /// Typed settings keys so listeners and callers cannot silently mismatch string names.
 enum SettingKey: String, CaseIterable {
     case theme, gradient, gridStyle, depth, motion, snapGrid, guides, miniVideo, newWindowProfile, fullScreen
-    case hotKeyMods, batterySaver, openAtLogin, updates, haptics, liveWindows, clock, mapOpen, clickFocus, ripple
+    case hotKeyMods, batterySaver, openAtLogin, updates, haptics, liveWindows, clock, showMap, mapOpen, clickFocus,
+        ripple
+    case focusBackdrop
     case halftoneAt, halftoneCell, playBar, equalizer, eqLook, eqSmall, eqColours, saverEvery, toolbarPlace
     case browserEngines, extensionBridge, switcherScope, switcherTabs
     case autoStackMedia, autoStackDomain, autoColorProfile
@@ -25,10 +27,11 @@ final class Settings: ObservableObject {
         // VoiceOver owns Control-Option. register(defaults:) fills only unset keys, so a choice made in
         // Settings stays.
         "batterySaver": true, "openAtLogin": false, "updates": true,
-        "haptics": "Snaps", "liveWindows": "2", "clock": true, "mapOpen": false, "clickFocus": false, "ripple": true,
+        "haptics": "Snaps", "liveWindows": "2", "clock": true, "showMap": false, "mapOpen": false, "clickFocus": false,
+        "focusBackdrop": "Blur", "ripple": true,
         "halftoneAt": "0,0", "halftoneCell": "Small",
         "playBar": true, "equalizer": true, "eqLook": Look.mirror.rawValue, "eqSmall": SmallLook.bars.rawValue,
-        "eqColours": Inks.cover.rawValue, "saverEvery": "30", "toolbarPlace": "Left", "browserEngines": "Chromium",
+        "eqColours": Inks.cover.rawValue, "saverEvery": "30", "toolbarPlace": "Top", "browserEngines": "Chromium",
         "extensionBridge": false, "switcherScope": "All", "switcherTabs": true,
         "autoStackMedia": false, "autoStackDomain": false, "autoColorProfile": false,
             // PlayBar.swift, Equalizer.swift, Saver.swift. halftoneAt: Halftone's light, "x,y" in 0...1 of the
@@ -44,7 +47,8 @@ final class Settings: ObservableObject {
     // (setLive)
     static let lives = ["1", "2", "4"]
     static let everies = ["15", "30", "60"]  // saverEvery: seconds
-    static let toolbarPlaces = ["Left", "Center"]  // toolbarPlace: keeps vertical-tab `+` clear when centered
+    static let toolbarPlaces = ["Top", "Left"]  // Top stays clear of the macOS Dock and vertical tabs
+    static let focusBackdrops = ["Blur", "Dim", "Canvas"]
     static let browserEngineOptions = ["Chromium", "Chromium+Safari", "All"]
     static let switcherScopes = ["All", "Windows", "Tabs"]
     // halftoneCell: points per cell of the dither. Small (1 pt, 2 device pixels) is the default; Large is the 3
@@ -138,10 +142,16 @@ final class Settings: ObservableObject {
                 guard Settings.everies.contains(s) else { return refuse(key, value) }
                 v = s
             case "toolbarPlace":
-                guard let p = Settings.toolbarPlaces.first(where: { $0.lowercased() == s.lowercased() }) else {
+                let mapped = s.lowercased() == "center" ? "Top" : s
+                guard let p = Settings.toolbarPlaces.first(where: { $0.lowercased() == mapped.lowercased() }) else {
                     return refuse(key, value)
                 }
                 v = p
+            case "focusBackdrop":
+                guard let fb = Settings.focusBackdrops.first(where: { $0.lowercased() == s.lowercased() }) else {
+                    return refuse(key, value)
+                }
+                v = fb
             case "browserEngines":
                 guard let e = Settings.browserEngineOptions.first(where: { $0.lowercased() == s.lowercased() }) else {
                     return refuse(key, value)

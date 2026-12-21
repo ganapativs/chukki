@@ -206,14 +206,9 @@ final class Tile: NSObject, SCStreamOutput {
     let strip = CALayer(), keyCap = CALayer(), keyText = CATextLayer(), dot = CALayer(), label = CATextLayer(),
         closer = CALayer(), shadow = CALayer()
     let mono = CALayer(), monoText = CATextLayer()  // The profile's letter after the key cap
-    // pill: your name for the window, always shown first in a coloured pill, then the actual tab name.
-    // nearMark, focusMark, sizeMark: actions on the right, left of the close mark (on hover). sound: Chrome
-    // plays audio (or records) in a tab of the window: always shown.
-    let pill = CALayer(), pillText = CATextLayer(), nearMark = CALayer(), focusMark = CALayer(), sizeMark = CALayer(),
-        sound = CALayer(), saver = CALayer(), pinMark = CALayer()
-    // the name pill's own width in screen points (0: no name), from layoutStrip; layoutLabel cuts it to the
-    // strip at rest
-    var pillWidth: CGFloat = 0
+    // Consolidated header layers: one priority `stateMark` (audio > Always-Live > saver) on the left, and
+    // 3 right-side hover actions (`focusMark`, `moreMark`, `closer`). Saves 6 CALayers per tile.
+    let focusMark = CALayer(), moreMark = CALayer(), stateMark = CALayer()
     // the strip text's own width in screen points (name): the label is never wider, so a short title is not
     // drawn again at each zoom
     var titleW = CGFloat.greatestFiniteMagnitude

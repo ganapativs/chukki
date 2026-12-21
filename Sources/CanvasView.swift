@@ -72,6 +72,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var barPressed = false
     // LRU of tiles holding cached focus/canvas snapshots (capped at 8 to bound RAM).
     var snapOrder: [CGWindowID] = []
+    // Active Near-Full soft blurred backdrop owner and mode (nil when not shown or no neighbor intersects bounds).
+    var nearShaded: (id: CGWindowID, mode: String)?
     // Bottom-left vertical-tabs overshoot grace so bumping Chrome's `+` never flashes Chukki's toolbar over it.
     var toolbarDelay: DispatchWorkItem?, toolbarDeferred = false
     var ticks = 0, worstTick = 0.0, worstNow = 0.0, lastTick = 0.0, cursorSeen = Int32(0), cursorLost = false,

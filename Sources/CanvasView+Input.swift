@@ -359,28 +359,29 @@ extension CanvasView {
     func onCloseMark(_ t: Tile, _ p: CGPoint) -> Bool {
         (cam.toWorld(p).x - t.layer.frame.minX) * cam.scale > t.layer.bounds.width * cam.scale - 28
     }
-    /// Which part of t's strip is at view point p: close, size, focus, near full (the actions, from the right,
-    /// 22 points each), then key, mono, sound, pill (the left group), or title. As the strip lays them out
-    /// (layoutStrip, layoutLabel).
+    /// Which part of t's strip is at view point p: 3 right actions (`close`, `more`, `focus`),
+    /// then 3 left slots (`key`, `state`, `mono`), or `title`.
     func headerPart(_ t: Tile, _ p: CGPoint) -> String {
         let x = (cam.toWorld(p).x - t.layer.frame.minX) * cam.scale
-        let W = t.layer.bounds.width * cam.scale
-        if x > W - 28 { return "close" }
-        if !t.sizeMark.isHidden, x > W - 49 { return "size" }
-        if !t.focusMark.isHidden, x > W - 71 { return "focus" }
-        if !t.nearMark.isHidden, x > W - Chrome.actions { return "near" }
         for (part, l) in [
-            ("key", t.keyCap), ("mono", t.mono), ("pin", t.pinMark), ("saver", t.saver), ("sound", t.sound),
-            ("pill", t.pill),
+            ("close", t.closer), ("more", t.moreMark), ("focus", t.focusMark),
+            ("key", t.keyCap), ("state", t.stateMark), ("mono", t.mono),
         ] where !l.isHidden && x >= l.frame.minX - 2 && x <= l.frame.maxX + 2 { return part }
         return "title"
     }
-    /// Window Size's menu, under its mark: from the strip and from VoiceOver's action (CanvasView+Map.swift).
+    /// Tile overflow menu (`⋯`), anchored under its mark.
+    func popTileMoreMenu(_ t: Tile) {
+        log("menu: window \(t.id), header more")
+        let v = cam.toView(t.layer.frame)
+        tileMenu(t).withIcons.popUp(
+            positioning: nil, at: CGPoint(x: v.minX + t.moreMark.frame.minX, y: v.maxY + 2), in: self)
+    }
+    /// Window Size's menu, anchored near `moreMark`.
     func popSizeMenu(_ t: Tile) {
         log("size: menu of window \(t.id)")
         let v = cam.toView(t.layer.frame)
         sizeMenu(t).withIcons.popUp(
-            positioning: nil, at: CGPoint(x: v.minX + t.sizeMark.frame.minX, y: v.maxY + 2), in: self)
+            positioning: nil, at: CGPoint(x: v.minX + max(t.moreMark.frame.minX, 8), y: v.maxY + 2), in: self)
     }
     override func mouseDragged(with e: NSEvent) {
         if pressOver || openerDown != nil { return }
@@ -547,10 +548,9 @@ extension CanvasView {
         if let t = dragTile, onHeader {
             switch headerPart(t, p) {
             case "close": closeWindow(t)
-            case "size": popSizeMenu(t)
+            case "more": popTileMoreMenu(t)
             case "focus": focusWindow(t)
-            case "near": jump(to: t)  // as a click on the name, but a second one does not rename
-            case "pin": togglePinLive(t)
+            case "state": if isPinnedLive(t) { togglePinLive(t) }
             default:
                 if onBadge(t, p) {
                     fanOut(t)

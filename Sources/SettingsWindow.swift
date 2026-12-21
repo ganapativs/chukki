@@ -343,10 +343,25 @@ struct CanvasPane: View {
                 Toggle(Copy.Pref.guides, isOn: s.on("guides"))
             }
             Section(Copy.Pref.map) {
-                Toggle(isOn: s.on("mapOpen")) {
-                    Text(Copy.Pref.mapOpen)
-                    Text(Copy.Pref.mapNote)
+                Toggle(isOn: s.on("showMap")) {
+                    Text(Copy.Pref.showMap)
+                    Text(Copy.Pref.showMapNote)
                 }
+                if s.bool("showMap") {
+                    Toggle(isOn: s.on("mapOpen")) {
+                        Text(Copy.Pref.mapOpen)
+                        Text(Copy.Pref.mapNote)
+                    }
+                }
+                Picker(selection: s.pick("focusBackdrop")) {
+                    ForEach(Settings.focusBackdrops.indices, id: \.self) {
+                        Text(Copy.Pref.focusBackdrops[$0]).tag(Settings.focusBackdrops[$0])
+                    }
+                } label: {
+                    Text(Copy.Pref.focusBackdrop)
+                    Text(Copy.Pref.focusBackdropNote)
+                }
+                .pickerStyle(.segmented)
                 Toggle(Copy.Pref.clock, isOn: s.on("clock"))
                 Toggle(isOn: s.on("switcherTabs")) {
                     Text(Copy.Pref.switcherTabs)
