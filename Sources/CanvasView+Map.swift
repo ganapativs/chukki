@@ -188,11 +188,19 @@ extension CanvasView {
         log("menu: more, \(m.items.count) lines")
         let target = anchor ?? toolbar
         guard let bar = target else { return }
-        let isTop = anchor != nil || Settings.shared.string("toolbarPlace") != "Left"
-        let at = CGPoint(
-            x: isTop ? bar.frame.maxX - (anchor != nil ? 62 : 28) : bar.frame.minX + toolButtons[6].frame.minX,
-            y: isTop ? bar.frame.minY - 4 : bar.frame.maxY + 4)
-        m.withIcons.popUp(positioning: nil, at: at, in: self)
+        let x = anchor != nil ? bar.frame.maxX - 62 : bar.frame.minX + toolButtons[6].frame.minX
+        popFromBar(m, x: x, bar: bar, down: anchor != nil)
+    }
+    /// Computes menu anchor point and direction so Top bars open cleanly below (`minY - 6`) and Bottom-Left opens above.
+    static func barMenuAnchor(bar: CGRect, x: CGFloat, opensDown: Bool) -> (point: CGPoint, fromLast: Bool) {
+        (CGPoint(x: x, y: opensDown ? bar.minY - 6 : bar.maxY + 34), !opensDown)
+    }
+    /// Shared dropdown presenter for all toolbar & Focus Bar menus so none ever cover their parent pill.
+    func popFromBar(_ m: NSMenu, x: CGFloat, bar: NSView? = nil, down: Bool = false) {
+        guard let target = bar ?? toolbar else { return }
+        let opensDown = down || Settings.shared.string("toolbarPlace") != "Left"
+        let anchor = CanvasView.barMenuAnchor(bar: target.frame, x: x, opensDown: opensDown)
+        m.withIcons.popUp(positioning: anchor.fromLast ? m.items.last : nil, at: anchor.point, in: self)
     }
     @objc func fitAllItem() { fitAll() }
     @objc func toggleShowMapItem() {
@@ -204,9 +212,8 @@ extension CanvasView {
         let m = layoutItems()
         m.items[lastLayout.index].state = .on
         log("menu: open, \(m.items.count) lines")
-        let isTop = Settings.shared.string("toolbarPlace") != "Left"
-        let y = isTop ? bar.frame.minY - 4 : bar.frame.maxY + 34
-        m.withIcons.popUp(positioning: m.items.last, at: CGPoint(x: bar.frame.minX + 8, y: y), in: self)
+        let x = bar.frame.minX + (toolButtons.count > 2 ? toolButtons[2].frame.minX : 8)
+        popFromBar(m, x: x, bar: bar)
     }
     // Clicks on the map and on a state card's text are the canvas's. The buttons and text fields take their
     // own, and so does all of a modal panel and its backdrop.

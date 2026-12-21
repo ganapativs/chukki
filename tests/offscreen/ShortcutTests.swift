@@ -566,6 +566,16 @@ func renderKeys() {
     v.fadeBars()
     // Command Pill: 7 icons (+, All, Magic Fit, Search, Lock, Zen, More), Top Center default, legacy Center maps to Top.
     ok("Command Pill has 7 buttons including All and Magic Fit", v.toolButtons.count == 7)
+    let topBarRect = CGRect(x: 589, y: 850, width: 262, height: 34)
+    let topAnchor = CanvasView.barMenuAnchor(bar: topBarRect, x: 597, opensDown: true)
+    ok(
+        "Top Command Pill dropdown opens cleanly below pill",
+        topAnchor.point == CGPoint(x: 597, y: 844) && !topAnchor.fromLast)
+    let leftBarRect = CGRect(x: 16, y: 16, width: 262, height: 34)
+    let leftAnchor = CanvasView.barMenuAnchor(bar: leftBarRect, x: 24, opensDown: false)
+    ok(
+        "Bottom-Left toolbar dropdown opens cleanly above bar",
+        leftAnchor.point == CGPoint(x: 24, y: 84) && leftAnchor.fromLast)
     UserDefaults.standard.setVolatileDomain(
         ["theme": "Graphite", "toolbarPlace": "Top"], forName: UserDefaults.argumentDomain)
     v.layoutToolbar()

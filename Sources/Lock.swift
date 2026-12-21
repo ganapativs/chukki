@@ -82,11 +82,7 @@ extension CanvasView {
         guard let bar = toolbar, let b = lockButton else { return }
         let m = lockItems()
         log("menu: open, \(m.items.count) lines")
-        let isTop = Settings.shared.string("toolbarPlace") != "Left"
-        let at = CGPoint(
-            x: bar.frame.minX + b.frame.minX,
-            y: isTop ? bar.frame.minY - 4 : bar.frame.maxY + 34)
-        m.withIcons.popUp(positioning: isTop ? nil : m.items.last, at: at, in: self)
+        popFromBar(m, x: bar.frame.minX + b.frame.minX, bar: bar)
     }
     func lockItems() -> NSMenu {
         let m = NSMenu(title: Copy.LockText.menu)

@@ -461,7 +461,7 @@ extension CanvasView {
             guard let s = self, let t = s.tiles[id], let b = s.focusBar else { return }
             log("menu: window \(id), its title in focus")
             s.tileMenu(t).withIcons.popUp(
-                positioning: nil, at: CGPoint(x: b.frame.minX + nx, y: b.frame.minY - 2), in: s)
+                positioning: nil, at: CGPoint(x: b.frame.minX + nx, y: b.frame.minY - 6), in: s)
         }  // Press[1]: tests click it (WebTest.swift)
         menu.setAccessibilityRole(.menuButton)
         var rx = W - 32

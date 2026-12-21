@@ -629,10 +629,8 @@ extension CanvasView {
         slow("new-window menu", t0)
         log("menu: open, \(m.items.count) lines")
         if fromBar, let bar = toolbar {
-            m.withIcons.popUp(
-                positioning: m.items.last, at: CGPoint(x: bar.frame.minX, y: bar.frame.maxY + 34), in: self)
-        }  // it grows up from the button
-        else {
+            popFromBar(m, x: bar.frame.minX + (toolButtons.first?.frame.minX ?? 8), bar: bar)
+        } else {
             m.withIcons.popUp(positioning: nil, at: p, in: self)
         }
         log("menu: closed")
