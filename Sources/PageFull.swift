@@ -25,6 +25,7 @@ extension CanvasView {
             full = (t.id, t.want ?? t.size)
         }
         page = (t.id, t.want ?? t.size, mine)
+        DisplayGate.markChanged()
         t.want = nil
         t.region = d
         log("full screen: window \(t.id) stays, on the whole hidden display \(Int(d.width))x\(Int(d.height))")
@@ -151,6 +152,7 @@ extension CanvasView {
         // you
         let there = focus === t && (fly?.to ?? cam).near(tileView(t))
         page = nil
+        DisplayGate.markChanged()
         t.hold(nil)
         log("full screen: window \(t.id) is out, back to its place")
         if p.mine, fills(t) {
@@ -177,7 +179,9 @@ final class CanvasWindow: NSWindow {
     private var turn = false  // this call is the wait's own (pagesOut), not a new one
     override func toggleFullScreen(_ sender: Any?) {
         guard let v = contentView as? CanvasView, v.pageUp || !turn && v.outs.contains(where: { !$0.quick }) else {
-            toggledAt = CACurrentMediaTime()
+            let now = CACurrentMediaTime()
+            toggledAt = now
+            DisplayGate.markChanged(at: now)
             return super.toggleFullScreen(sender)
         }
         log("full screen: the canvas waits its turn")

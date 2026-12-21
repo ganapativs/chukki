@@ -446,8 +446,8 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                     continue
                 }
             #endif
-            if ExtensionBridge.shared.isConnected {
-                let bTabs = ExtensionBridge.shared.tabs(forWindowID: t.id, title: t.window?.title ?? wt)
+            if BrowserRegistry.shared.isBridgeConnected {
+                let bTabs = BrowserRegistry.shared.bridgeTabs(forWindowID: t.id, title: t.window?.title ?? wt)
                 instantTabs += makeTabItems(bTabs, tile: t, windowName: wt)
             }
         }
@@ -472,7 +472,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         #if HOOKS
             if Switcher.testTabsProvider != nil { return }
         #endif
-        guard !ExtensionBridge.shared.isConnected else { return }
+        guard !BrowserRegistry.shared.isBridgeConnected else { return }
         indexGen += 1
         let gen = indexGen
         let targets = v.ordered.filter { !$0.isWeb && $0.ax != nil && $0.pid != nil }.prefix(24).map {
@@ -712,9 +712,8 @@ final class Switcher: NSObject, NSTextFieldDelegate {
     func closeCurrent() {
         guard let item = currentItem else { return }
         haptic(.press)
-        if let tab = item.browserTab, tab.id.hasPrefix("ext:"), ExtensionBridge.shared.isConnected {
-            let rawID = String(tab.id.dropFirst(4))
-            _ = ExtensionBridge.shared.closeTab(rawID)
+        if let tab = item.browserTab, tab.id.hasPrefix("ext:"), BrowserRegistry.shared.isBridgeConnected {
+            _ = BrowserRegistry.shared.closeBridgeTab(tab)
             tabItems.removeAll { $0.browserTab?.id == tab.id }
             let oldPick = pick
             filter()

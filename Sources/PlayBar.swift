@@ -1217,12 +1217,7 @@ extension CanvasView {
                     }  // the next song at once, not at the next look
                     return
                 }
-                let only =
-                    !self.tiles.values.contains {
-                        $0 !== w && ($0.media == .audio || soundSaid(title: $0.tabTitle ?? "", tabs: []) != nil)
-                        // Any other window that sounds could get it: with ten real sites
-                        // open, a stop for one stopped another.
-                    } && self.playing.allSatisfy { $0.key == t.key || want == false && !$0.on }
+                let only = self.canSendMediaKey(for: w, trackKey: t.key, want: want)
                 // A pause goes to the one that plays
                 log(
                     "play: window \(w.id) has no button \(k)\(only ? ", the Mac's key goes out" : "")")

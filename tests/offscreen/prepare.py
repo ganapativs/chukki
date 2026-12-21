@@ -12,7 +12,7 @@ def swap(path, old, new):
         f.write(text)
 
 
-def swap_all(paths, old, new):
+def swap_all(paths, old, new, min_count=1):
     total = 0
     for path in paths:
         with open(path) as f:
@@ -22,7 +22,7 @@ def swap_all(paths, old, new):
         if count:
             with open(path, "w") as f:
                 f.write(updated)
-    assert total >= 1, (old, total)
+    assert total >= min_count, (old, total, min_count)
 
 
 sources = glob.glob("Sources/*.swift")
@@ -37,8 +37,8 @@ swap(
     rf"\1if {offscreen} {{ layer = CALayer(); return }}\n\g<0>",
 )
 swap("Sources/CanvasView+Tiles.swift", r"func add\(id: CGWindowID, window: SCWindow,", "func add(id: CGWindowID, window: SCWindow?,")
-swap_all(["Sources/StackTests.swift", "Sources/CardTests.swift", "Sources/ShortcutTests.swift", "Sources/NextGenTests.swift"], r"nil2\(\)", "nil")
-swap_all(sources, r"(\bt|\$0|\bu)\.window != nil", r"\1.id > 0")
+swap_all(["Sources/StackTests.swift", "Sources/CardTests.swift", "Sources/ShortcutTests.swift", "Sources/NextGenTests.swift"], r"nil2\(\)", "nil", min_count=4)
+swap_all(sources, r"(\bt|\$0|\bu)\.window != nil", r"\1.id > 0", min_count=5)
 swap("Sources/Stacks.swift", r"private func sayOpener", "func sayOpener")
 # A window that is never shown is on no Space.
 swap("Sources/CanvasView+Input.swift", r"guard window\?\.isOnActiveSpace == true else \{ return \}\n(\s*hotNow = true)", r"\1")
@@ -49,13 +49,13 @@ swap("Sources/main.swift", r"( +)signal\(SIGTRAP\)", r"\1setvbuf(stdout, nil, _I
 # Its own settings, and nothing on the screen: no Dock icon, no window in front, never the active app.
 swap("scripts/build.sh", r"app\.chukki\.mac", "app.chukki.offscreen")
 swap("scripts/build.sh", r"<key>NSHighResolutionCapable</key><true/>", r"\g<0><key>LSUIElement</key><true/>")
-swap_all(sources, r"makeKeyAndOrderFront\(nil\)", "displayIfNeeded()")
-swap_all(sources, r"NSApp\.activate\(ignoringOtherApps: true\)", "()")
+swap_all(sources, r"makeKeyAndOrderFront\(nil\)", "displayIfNeeded()", min_count=2)
+swap_all(sources, r"NSApp\.activate\(ignoringOtherApps: true\)", "()", min_count=5)
 swap("Sources/AppStates.swift", r"\(\)\n\s*window\?\.displayIfNeeded\(\)\n\s*window\?\.makeFirstResponder\(self\)\n", "\n")
 # Glass needs the screen, so it is drawn in its solid look.
 swap("Sources/Tokens.swift", r"accessibilityDisplayShouldReduceTransparency \}", "accessibilityDisplayShouldReduceTransparency || drawSolid }")
 # The same answers on every Mac, GitHub's small virtual screens with Reduce Motion on included.
-swap_all(sources, r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceMotion", "false")
+swap_all(sources, r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceMotion", "false", min_count=1)
 swap(
     "Sources/CanvasView.swift",
     r"(static let tileSize: CGSize = \{\n)(\s+)guard let s = canvasScreen\(\) else \{ return CGSize\(width: 1440, height: 900\) \}\n.*\n",

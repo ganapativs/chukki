@@ -449,6 +449,35 @@ extension CanvasView {
     /// ends as the up would end it. Without this, every hot key was refused until the next press, no full
     /// level-of-detail pass ran and a strip's note retried every 50 ms. Asked at each hot key and once a
     /// second.
+    /// Single cleanup path for any active pointer press (drag, resize, selection box, map, opener, or locked hold).
+    func clearActivePress() {
+        if let ph = markDown {
+            markDown = nil
+            pressMark(ph, false)
+        }
+        if let t = openerDown {
+            openerDown = nil
+            pressOpener(t, false)
+        }
+        if let t = dragTile, onHeader, t.closer.opacity == 0.5 { t.closer.opacity = 1 }
+        pressPlate(false)
+        if box != nil {
+            boxEnd()
+        } else if onMap {
+            onMap = false
+            overMap(nil)
+        } else if resizing != nil {
+            resizeEnd()
+        } else if drag != nil {
+            dragEnd(free: false)
+            savePlaces()
+        }
+        pressOver = true
+        dragged = true
+        dragTile = nil
+        settled = false
+    }
+
     func endLostPress() {
         if NSEvent.pressedMouseButtons & 1 == 0, lockedUp() {
             pressOver = true
@@ -464,25 +493,7 @@ extension CanvasView {
         log(
             "press: no button is down and no mouse-up came: the \(resizing != nil ? "corner drag" : drag != nil ? "tile drag" : "map drag") ends here"
         )
-        if let t = dragTile, onHeader, t.closer.opacity == 0.5 { t.closer.opacity = 1 }
-        pressPlate(false)
-        if box != nil {
-            boxEnd()
-        } else if onMap {
-            onMap = false
-            overMap(nil)
-        } else if resizing != nil {
-            resizeEnd()
-        } else {
-            dragEnd(free: false)
-            savePlaces()
-        }
-        // Drags still in the queue do not count either: the first one moved the view by the whole way since
-        // the press, and it coasted on.
-        pressOver = true
-        dragged = true
-        dragTile = nil
-        settled = false
+        clearActivePress()
         updateLOD()  // a mouse-up still in the queue ends nothing more: not a click on the tile, nor on its close mark
     }
     override func mouseUp(with e: NSEvent) {

@@ -100,13 +100,18 @@ extension CanvasView {
         let expanding = target.width >= old.width
         t.morphHold = MorphHold(
             gen: gen, target: target, snap: snap.image, expanding: expanding, firstSig: nil, at: CACurrentMediaTime())
-        let a = t.layer.frame
+        let a = t.layer.presentation()?.frame ?? t.layer.frame
         let c = t.layer.position
         let n = CGSize(width: (target.width * t.zoom).rounded(), height: (target.height * t.zoom).rounded())
         let b = CGRect(
             x: (c.x - n.width / 2).rounded(), y: (c.y - n.height / 2).rounded(), width: n.width, height: n.height)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        t.layer.removeAnimation(forKey: "morphSize")
+        t.layer.removeAnimation(forKey: "morphIn")
+        t.layer.removeAnimation(forKey: "bounds.size")
+        t.layer.removeAnimation(forKey: "position")
+        t.shadow.removeAnimation(forKey: "morphSize")
         if directTile === t { endDirect(keep: false) }
         t.layer.contents = snap.image
         t.layer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
@@ -141,6 +146,7 @@ extension CanvasView {
         }
     }
     func enterFull(_ t: Tile) {
+        if splitPair != nil { endSplitPair(animated: false) }
         endFull()
         hideNearShade()
         // still on its way out of a page's full screen: resizeWindow refuses it, and its want would stay
@@ -179,11 +185,20 @@ extension CanvasView {
                 page?.was = f.was
                 askPageOut(t)
             } else {
+                // Cancel an in-flight entry morph before reversing so rapid double-taps smoothly morph back.
+                if t.morphHold != nil {
+                    t.morphHold = nil
+                    t.morphGen += 1
+                    t.layer.removeAnimation(forKey: "morphSize")
+                    t.layer.removeAnimation(forKey: "morphIn")
+                    t.shadow.removeAnimation(forKey: "morphSize")
+                }
                 if let snap = captureTileSnap(t) { t.focusSnap = snap }
                 if let snap = t.canvasSnap, snapMatches(snap, target: f.was, tile: t) {
                     startOptimisticMorph(t, target: f.was, snap: snap)
                 }
                 sizeLanded(t, f.was, immediate: true)
+                if pile(t) != nil { layPiles() }
             }
         }
     }

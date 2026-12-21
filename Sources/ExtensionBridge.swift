@@ -3,6 +3,7 @@
 // When off or disconnected, Chukki degrades seamlessly to Accessibility + MediaRemote.
 import AppKit
 import Darwin
+import Security
 
 struct BridgeTabPayload: Codable, Equatable {
     let id: String
@@ -23,7 +24,7 @@ struct BridgeWindowPayload: Codable, Equatable {
 }
 
 enum BridgeInbound: Equatable {
-    case hello(version: String, browser: String)
+    case hello(version: String, browser: String, token: String?)
     case snapshot([BridgeWindowPayload])
     case ack(id: String, ok: Bool, error: String?)
     case invalid(String)
@@ -62,7 +63,10 @@ func parseBridgeInbound(_ data: Data) -> BridgeInbound {
     else { return .invalid("malformed_json") }
     switch type {
     case "hello":
-        return .hello(version: obj["version"] as? String ?? "?", browser: obj["browser"] as? String ?? "chromium")
+        return .hello(
+            version: obj["version"] as? String ?? "?",
+            browser: obj["browser"] as? String ?? "chromium",
+            token: obj["token"] as? String)
     case "ack":
         return .ack(
             id: obj["id"] as? String ?? "",
@@ -106,19 +110,39 @@ final class ExtensionBridge: ObservableObject {
     @Published private(set) var lastStatus = ""
 
     let socketURL: URL
+    let tokenURL: URL
+    private(set) var bridgeToken: String = ""
     private let queue = DispatchQueue(label: "chukki.bridge", qos: .utility)
     private let stateLock = NSLock()
     private var windows: [BridgeWindowPayload] = []
     private var serverFD: Int32 = -1
     private var clientFD: Int32 = -1
+    private var clientAuthenticated = false
+    private var connectedFlag = false  // under stateLock for thread-safe reads off main
     private var acceptSource: DispatchSourceRead?
     private var clientSource: DispatchSourceRead?
     private var readBuffer = Data()
     private var cmdSeq = 0
     var onUpdate: (() -> Void)?
 
-    init(socketURL: URL = ExtensionBridge.defaultSocketURL) {
+    init(socketURL: URL = ExtensionBridge.defaultSocketURL, tokenURL: URL? = nil) {
         self.socketURL = socketURL
+        self.tokenURL = tokenURL ?? socketURL.deletingLastPathComponent().appendingPathComponent("bridge.token")
+    }
+
+    private static func generateToken() -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func constantTimeEqual(_ lhs: String, _ rhs: String) -> Bool {
+        let a = Array(lhs.utf8)
+        let b = Array(rhs.utf8)
+        guard a.count == b.count, !a.isEmpty else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<a.count { diff |= a[i] ^ b[i] }
+        return diff == 0
     }
 
     func wireRegistry() {
@@ -130,6 +154,23 @@ final class ExtensionBridge: ObservableObject {
             let rawID = String(tab.id.dropFirst(4))
             return self.activateTab(rawID)
         }
+        BrowserRegistry.externalAudibleProvider = { [weak self] in
+            self?.audibleTabs() ?? []
+        }
+        BrowserRegistry.externalBridgeConnected = { [weak self] in
+            self?.isConnectedNow ?? false
+        }
+        BrowserRegistry.externalTabCloser = { [weak self] tab in
+            guard let self, tab.id.hasPrefix("ext:") else { return false }
+            let rawID = String(tab.id.dropFirst(4))
+            return self.closeTab(rawID)
+        }
+    }
+
+    var isConnectedNow: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return connectedFlag
     }
 
     func syncWithSetting() {
@@ -174,9 +215,15 @@ final class ExtensionBridge: ObservableObject {
                 return false
             }
             chmod(path, 0o600)  // Owner-only local IPC
+            let token = Self.generateToken()
+            bridgeToken = token
+            try? Data(token.utf8).write(to: tokenURL, options: .atomic)
+            chmod(tokenURL.path, 0o600)
             guard listen(fd, 4) == 0 else {
                 close(fd)
                 unlink(path)
+                unlink(tokenURL.path)
+                bridgeToken = ""
                 publish(running: false, connected: false, count: 0, status: "Could not listen on socket")
                 return false
             }
@@ -203,8 +250,11 @@ final class ExtensionBridge: ObservableObject {
                 serverFD = -1
             }
             unlink(socketURL.path)
+            unlink(tokenURL.path)
+            bridgeToken = ""
             stateLock.lock()
             windows = []
+            connectedFlag = false
             stateLock.unlock()
             publish(running: false, connected: false, count: 0, status: "Off")
         }
@@ -213,15 +263,24 @@ final class ExtensionBridge: ObservableObject {
     private func acceptClient() {
         let fd = accept(serverFD, nil, nil)
         guard fd >= 0 else { return }
+        if clientFD >= 0 && clientAuthenticated {
+            log("bridge: rejecting new connection while authenticated client is active")
+            close(fd)
+            return
+        }
         closeClientLocked()
         _ = fcntl(fd, F_SETFL, O_NONBLOCK)
         clientFD = fd
+        clientAuthenticated = false
+        stateLock.lock()
+        connectedFlag = false
+        stateLock.unlock()
         readBuffer.removeAll(keepingCapacity: true)
         let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         src.setEventHandler { [weak self] in self?.readClient() }
         src.resume()
         clientSource = src
-        publish(running: true, connected: true, count: 0, status: "Connected")
+        publish(running: true, connected: false, count: 0, status: "Authenticating")
     }
 
     private func closeClientLocked() {
@@ -231,6 +290,10 @@ final class ExtensionBridge: ObservableObject {
             close(clientFD)
             clientFD = -1
         }
+        clientAuthenticated = false
+        stateLock.lock()
+        connectedFlag = false
+        stateLock.unlock()
         readBuffer.removeAll(keepingCapacity: true)
     }
 
@@ -270,26 +333,48 @@ final class ExtensionBridge: ObservableObject {
             guard readBuffer.count >= total else { return }
             let payload = Data(readBuffer[readBuffer.startIndex + 4..<readBuffer.startIndex + total])
             readBuffer.removeFirst(total)
-            _ = handleRawFrame(payload)
+            if case .invalid(let reason) = handleRawFrame(payload, requireAuth: true),
+                reason == "bad_token" || reason == "unauthenticated"
+            {
+                closeClientLocked()
+                return
+            }
         }
     }
 
-    /// Public boundary entry point so tests can validate framing, snapshot updates, and hostile inputs directly.
-    @discardableResult func handleRawFrame(_ data: Data) -> BridgeInbound {
+    /// Public boundary entry point so tests can validate framing, auth handshake, snapshot updates, and hostile inputs.
+    @discardableResult func handleRawFrame(_ data: Data, requireAuth: Bool = false) -> BridgeInbound {
         let msg = parseBridgeInbound(data)
         switch msg {
-        case .hello(let version, let browser):
+        case .hello(let version, let browser, let token):
+            if requireAuth {
+                guard let token, Self.constantTimeEqual(token, bridgeToken) else {
+                    log("bridge: rejected hello with invalid token")
+                    return .invalid("bad_token")
+                }
+                clientAuthenticated = true
+            }
             publish(
-                running: true, connected: true, count: connectedTabCount, status: "Connected (\(browser) \(version))")
+                running: serverFD >= 0, connected: true, count: nil, status: "Connected (\(browser) \(version))")
+            stateLock.lock()
+            connectedFlag = true
+            stateLock.unlock()
         case .snapshot(let wins):
+            if requireAuth && !clientAuthenticated {
+                log("bridge: rejected unauthenticated snapshot")
+                return .invalid("unauthenticated")
+            }
             let total = wins.reduce(0) { $0 + $1.tabs.count }
             stateLock.lock()
             windows = wins
+            connectedFlag = true
             stateLock.unlock()
-            publish(running: isRunning || serverFD >= 0, connected: true, count: total, status: "\(total) tabs synced")
+            publish(running: serverFD >= 0, connected: true, count: total, status: "\(total) tabs synced")
             if let cb = onUpdate { DispatchQueue.main.async(execute: cb) }
         case .ack:
-            break
+            if requireAuth && !clientAuthenticated {
+                return .invalid("unauthenticated")
+            }
         case .invalid(let reason):
             log("bridge: rejected inbound frame (\(reason))")
         }
@@ -321,26 +406,34 @@ final class ExtensionBridge: ObservableObject {
         return String(cmdSeq)
     }
 
-    private func publish(running: Bool, connected: Bool, count: Int, status: String) {
+    private func publish(running: Bool, connected: Bool, count: Int?, status: String) {
         DispatchQueue.main.async {
             self.isRunning = running
             self.isConnected = connected
-            self.connectedTabCount = count
+            if let count { self.connectedTabCount = count }
             self.lastStatus = status
         }
     }
 
-    /// Matches bridge tabs to a Chukki tile's window title (best active-tab title match).
+    /// Matches bridge tabs to a Chukki tile by exact window ID or an unambiguous title match. Never guesses the
+    /// focused window, so unmatched or ambiguous tiles cleanly return empty and degrade to AX.
     func tabs(forWindowID windowID: CGWindowID, title: String) -> [BrowserTab] {
         stateLock.lock()
         let snapshot = windows
         stateLock.unlock()
         guard !snapshot.isEmpty else { return [] }
-        let lowTitle = title.lowercased()
-        let matched =
-            snapshot.first { w in
-                !w.title.isEmpty && (lowTitle.contains(w.title.lowercased()) || w.title.lowercased().contains(lowTitle))
-            } ?? snapshot.first { $0.focused }
+        let matched: BridgeWindowPayload?
+        if let exact = snapshot.first(where: { $0.id == Int(windowID) }) {
+            matched = exact
+        } else {
+            let lowTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !lowTitle.isEmpty else { return [] }
+            let byTitle = snapshot.filter { w in
+                let wt = w.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return !wt.isEmpty && (lowTitle == wt || lowTitle.contains(wt) || wt.contains(lowTitle))
+            }
+            matched = byTitle.count == 1 ? byTitle[0] : nil
+        }
         guard let win = matched else { return [] }
         return win.tabs.map { t in
             BrowserTab(
@@ -383,8 +476,18 @@ final class ExtensionBridge: ObservableObject {
     static func installNativeHostManifest(
         at url: URL = nativeHostManifestURL,
         hostScriptPath: String? = nil,
-        allowedOrigins: [String] = ["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"]
+        allowedOrigins: [String]
     ) -> Result<URL, Error> {
+        let placeholder = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"
+        let cleanOrigins = allowedOrigins.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter {
+            !$0.isEmpty && $0.hasPrefix("chrome-extension://") && $0 != placeholder
+        }
+        guard !cleanOrigins.isEmpty else {
+            return .failure(
+                NSError(
+                    domain: "app.chukki.bridge", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "Provide your loaded Chrome extension ID origin."]))
+        }
         let host =
             hostScriptPath
             ?? Bundle.main.resourceURL?.appendingPathComponent("extension/host/chukki-bridge-host.py").path
@@ -394,7 +497,7 @@ final class ExtensionBridge: ObservableObject {
             "description": "Chukki optional native messaging bridge",
             "path": host,
             "type": "stdio",
-            "allowed_origins": allowedOrigins,
+            "allowed_origins": cleanOrigins,
         ]
         do {
             try FileManager.default.createDirectory(

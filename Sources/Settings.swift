@@ -106,6 +106,8 @@ final class Settings: ObservableObject {
     }
     func string(_ k: SettingKey) -> String { string(k.rawValue) }
 
+    @discardableResult func set(_ k: SettingKey, _ value: Any) -> Bool { set(k.rawValue, value) }
+
     /// The one way in for every change: the Settings window and settings.request. A value that does not fit its
     /// key is refused with a log row.
     @discardableResult func set(_ key: String, _ value: Any) -> Bool {
@@ -208,7 +210,9 @@ final class Settings: ObservableObject {
             if key == "theme" { d.set("", forKey: "gridStyle") }  // a new theme comes with its own grid
             if key == "openAtLogin", d === UserDefaults.standard, let on = v as? Bool { login(on) }
         }
-        NotificationCenter.default.post(name: Settings.changed, object: self, userInfo: ["key": key])
+        var info: [AnyHashable: Any] = ["key": key]
+        if let typed = SettingKey(rawValue: key) { info["settingKey"] = typed }
+        NotificationCenter.default.post(name: Settings.changed, object: self, userInfo: info)
         return true
     }
     private func refuse(_ key: String, _ value: Any) -> Bool {

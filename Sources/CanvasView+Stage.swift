@@ -93,8 +93,7 @@ extension CanvasView {
         }
         stages.append(d)
         placeDisplays(Array(zip(stageIDs, stageHomes)))
-        changedAt = CACurrentMediaTime()  // screenChanged then lays out the places, and every tile gets a new stream
-        DisplayGate.markChanged(at: changedAt)
+        DisplayGate.markChanged()  // screenChanged then lays out the places, and every tile gets a new stream
         log("stage: one hidden display more, \(stages.count) of \(liveWanted)")
         later(3)
     }
@@ -213,7 +212,6 @@ extension CanvasView {
         for t in tiles.values.sorted(by: { ($0 === focus ? 0 : 1, $0.id) < ($1 === focus ? 0 : 1, $1.id) })
         where !held.insert(t.slot % new.count).inserted {
             t.slot = freeSlot(not: t)
-            invalidateSlotCache()
             held.insert(t.slot % new.count)
         }
         log(
@@ -221,7 +219,6 @@ extension CanvasView {
         )
         for t in tiles.values where t.staged && page?.id != t.id && was[t.id] != place(t)?.origin {
             t.staged = false
-            invalidateSlotCache()
             stageIt(t)
         }  // a window whose place did not change stays put
         for t in tiles.values where t.staged && page?.id != t.id {
@@ -237,8 +234,7 @@ extension CanvasView {
         if focus?.ax.flatMap(axFull) == true { return pagesOut { _ in self.dropStage() } }
         // it opens: your screen is on its way, 2.6 s of quiet first
         if lidClosed() {
-            changedAt = CACurrentMediaTime()
-            DisplayGate.markChanged(at: changedAt)
+            DisplayGate.markChanged()
         }
         if DisplayGate.isQuiet() {
             dying.removeFirst()
@@ -251,8 +247,7 @@ extension CanvasView {
     /// A display change (wake, a display added): the stage back in its corner, its places laid out again.
     func screenChanged() {
         lookDue = true
-        changedAt = CACurrentMediaTime()
-        DisplayGate.markChanged(at: changedAt)
+        DisplayGate.markChanged()
         guard !Tile.quitting else { return }
         // The stage was dropped (lid closed). Make it again only while a real display is the
         // main one (the stage's vendor is 0x7AB), else the new stage becomes main, is dropped, and the loop
@@ -455,7 +450,6 @@ extension CanvasView {
         guard tiles[t.id] === t else { return }
         guard place(t) == r else { return stageIt(t, tries: tries + 1) }  // the places changed while Chrome answered
         t.staged = true
-        invalidateSlotCache()
         streamsCheckDue = true
         note(t, nil, from: Copy.Strip.fullScreen)
         if held(t) { t.hold(0.4) }
@@ -984,35 +978,22 @@ extension CanvasView {
                                 return false
                             }
                             return w.windowID == asked || self.comingBack[w.windowID] != nil || onStage(w.windowID)
-                                || isBrowserWindow(titles[w.windowID]) || owner[w.windowID].map(shims.contains) == true
+                                || isBrowserWindow(
+                                    titles[w.windowID],
+                                    bundleID: owner[w.windowID].flatMap { pid in
+                                        apps.first { $0.processIdentifier == pid }?.bundleIdentifier
+                                    })
+                                || owner[w.windowID].map(shims.contains) == true
                         }.sorted { $0.windowID < $1.windowID }
                         let alive = Set(wins.map(\.windowID))
                         self.choose(self.chosen.intersection(alive))
-                        var lostFocus = false
+                        let was = Set(self.tiles.keys)
+                        let lostFocus = self.reconcileClosedTiles(alive: alive, was: was)
                         var pileChange = false
                         let prevSeeded = self.seeded
                         let prevZ = self.zOrder
                         let prevStaged = Set(self.tiles.values.filter(\.staged).map(\.id))
                         let prevMini = Set(self.tiles.values.filter { $0.paused == .minimized }.map(\.id))
-                        let was = Set(self.tiles.keys)
-                        for (id, t) in self.tiles where !alive.contains(id) {
-                            self.graveyard.append(
-                                (t.window?.title ?? "", CGPoint(x: t.layer.frame.midX, y: t.layer.frame.midY)))
-                            if self.focus === t {
-                                self.focus = nil
-                                lostFocus = true
-                            }
-                            self.forget(t)
-                            // page titles (mail subjects) go to the log only in test
-                            // runs
-                            log("closed: window \(id)\(hooks ? " \"\(t.window?.title ?? "")\"" : "")")
-                        }
-                        if self.pendingSpot == nil, !alive.isSuperset(of: was),
-                            !self.tiles.values.contains(where: \.closing)
-                        {
-                            self.pollFast = 0
-                        }  // the last one is gone: no 3 s of full looks after it
-                        self.graveyard.removeFirst(max(0, self.graveyard.count - 50))
                         // names the part of a slow refresh (45 and 95 ms at
                         // a close, run.log 112 s)
                         slow("refresh, up to the closed tiles", t0)
@@ -1048,7 +1029,10 @@ extension CanvasView {
                                 if let e = known[w.windowID] {
                                     t.ax = e
                                     self.watchClose(t)
-                                    if let pr = profileIn(titles[w.windowID]) { t.profile = pr }
+                                    let bid = owner[w.windowID].flatMap { pid in
+                                        apps.first { $0.processIdentifier == pid }?.bundleIdentifier
+                                    }
+                                    if let pr = profileIn(titles[w.windowID], bundleID: bid) { t.profile = pr }
                                 }
                                 self.name(t)
                                 if !t.asked, self.inside !== t, CACurrentMediaTime() - t.born < 2,
@@ -1185,7 +1169,10 @@ extension CanvasView {
                                 t.fresh = false
                             }
                             self.launchIDs.remove(String(w.windowID))  // seen: from now on it is a tile like any other
-                            t.profile = profileIn(w.title) ?? (mine ? self.pendingProfile : nil)
+                            let newBid = owner[w.windowID].flatMap { pid in
+                                apps.first { $0.processIdentifier == pid }?.bundleIdentifier
+                            }
+                            t.profile = profileIn(w.title, bundleID: newBid) ?? (mine ? self.pendingProfile : nil)
                             t.incognito = mine ? self.pendingIncognito : w.title?.hasSuffix("(Incognito)") == true
                             t.ownerPid = owner[w.windowID] ?? 0
                             if let p = owner[w.windowID], p != cpid,
@@ -1206,7 +1193,6 @@ extension CanvasView {
                                 }  // tests: do=close <id> may close it later
                             #endif
                             t.slot = self.freeSlot(not: t)
-                            self.invalidateSlotCache()
                             self.name(t)
                             log(
                                 "new: window \(w.windowID) \(mine ? "asked" : "from \(t.appName ?? "Chrome")")\(hooks ? " \"\(w.title ?? "")\"" : "") -> place \(t.slot)"
@@ -1220,85 +1206,90 @@ extension CanvasView {
                         if let d = NSApp.delegate as? AppDelegate, d.hotKeys.isEmpty, self.familyFront {
                             d.onFront?(NSWorkspace.shared.frontmostApplication)
                         }
-                        // Another app's window that opened on the hidden display (macOS
-                        // opens new windows where the active window is): bring it to the
-                        // real screen.
-                        for w in strays where self.tiles[w.windowID] == nil {
-                            guard let pid = w.owningApplication?.processID else { continue }
-                            let id = w.windowID
-                            let who =
-                                "\(w.owningApplication?.applicationName ?? "?") (process \(pid), bundle \(w.owningApplication?.bundleIdentifier ?? "?"))"
-                            // that app answers when it can; this app's main thread does
-                            // not wait for it
-                            axQueue.async {
-                                guard let e = axMap(pid)[id] else { return }
-                                var pos = CGPoint(x: 80, y: 80)
-                                AXUIElementSetAttributeValue(
-                                    e, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &pos)!)
-                                log("rescued window \(id) of \(who) from the hidden display")
-                            }
-                        }
-                        self.lastMaxID = maxID
-                        // The stage has no places for about 3 s; a look before
-                        // that adopts nothing
-                        if !self.places.isEmpty {
-                            if !self.seeded { self.restoreView() }
-                            self.seeded = true
-                        }
-                        // closed windows leave their piles (not before the first look with
-                        // places: nothing is adopted then)
-                        if self.seeded, !self.tiles.isEmpty {
-                            // the last run's windows that macOS has not brought back
-                            // yet keep their place in their pile (row 2 of review
-                            // code-3)
-                            let wait = self.launchWaiting()
-                            let gone = Set(self.piles.joined()).filter {
-                                self.tiles[$0] == nil && !wait.contains(String($0))
-                            }
-                            if !gone.isEmpty {
-                                self.piles = without(self.piles, gone)
-                                pileChange = true
-                            }
-                        }
-                        if pileChange { self.settlePiles() }
-                        self.zOrder = z
-                        self.pausedLooks(mini: mini)
-                        if let i = self.inside, mini.contains(i.id) {
-                            log("in: window \(i.id) was minimized, pointer back on the canvas")
-                            self.leaveTile(why: "minimized")
-                            // command-M in the tile: the pointer was left over the bare
-                            // stage, and the next click went to Finder's desktop
-                        }
-                        // the state card (zero windows, Chrome gone) follows within 1 s:
-                        // report() asks checkState, 2 system calls each, once a second
-                        self.savePlaces()
-                        self.renumber()
-                        // Command-H in a tile hides every Chrome window, also
-                        // those on the stage: every tile goes blank. Only while you look at
-                        // the canvas, and only an app with a tile (an Edge you hid stays
-                        // hidden).
-                        for c in apps
-                        where NSApp.isActive && c.isHidden
-                            && self.tiles.values.contains(where: { $0.pid == c.processIdentifier })
-                        {
-                            log("chrome: \(c.localizedName ?? "?") was hidden, the tiles would be blank: unhide")
-                            c.unhide()
-                        }
-                        let changed =
-                            !prevSeeded || alive != was || pileChange || z != prevZ
-                            || self.tiles.values.contains { $0.lod.res == 0 }
-                            || Set(self.tiles.values.filter(\.staged).map(\.id)) != prevStaged
-                            || Set(self.tiles.values.filter { $0.paused == .minimized }.map(\.id)) != prevMini
-                        if changed || !self.settled {
-                            self.settled = false
-                            // a full pass now when the view rests, else at the next rest; new
-                            // tiles get their stream at once
-                            self.updateLOD()
-                            self.layoutMap()
-                        }
+                        self.rescueStrays(strays)
+                        self.finalizeRefresh(
+                            maxID: maxID, alive: alive, was: was, pileChange: &pileChange, prevSeeded: prevSeeded,
+                            prevZ: prevZ, prevStaged: prevStaged, prevMini: prevMini, z: z, mini: mini, apps: apps)
                     }
                 }
             }
+        }
+    }
+
+    private func reconcileClosedTiles(alive: Set<CGWindowID>, was: Set<CGWindowID>) -> Bool {
+        var lostFocus = false
+        for (id, t) in tiles where !alive.contains(id) {
+            graveyard.append((t.window?.title ?? "", CGPoint(x: t.layer.frame.midX, y: t.layer.frame.midY)))
+            if focus === t {
+                focus = nil
+                lostFocus = true
+            }
+            forget(t)
+            log("closed: window \(id)\(hooks ? " \"\(t.window?.title ?? "")\"" : "")")
+        }
+        if pendingSpot == nil, !alive.isSuperset(of: was), !tiles.values.contains(where: \.closing) {
+            pollFast = 0
+        }
+        graveyard.removeFirst(max(0, graveyard.count - 50))
+        return lostFocus
+    }
+
+    private func rescueStrays(_ strays: [SCWindow]) {
+        for w in strays where tiles[w.windowID] == nil {
+            guard let pid = w.owningApplication?.processID else { continue }
+            let id = w.windowID
+            let who =
+                "\(w.owningApplication?.applicationName ?? "?") (process \(pid), bundle \(w.owningApplication?.bundleIdentifier ?? "?"))"
+            axQueue.async {
+                guard let e = axMap(pid)[id] else { return }
+                var pos = CGPoint(x: 80, y: 80)
+                AXUIElementSetAttributeValue(e, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &pos)!)
+                log("rescued window \(id) of \(who) from the hidden display")
+            }
+        }
+    }
+
+    private func finalizeRefresh(
+        maxID: CGWindowID, alive: Set<CGWindowID>, was: Set<CGWindowID>, pileChange: inout Bool, prevSeeded: Bool,
+        prevZ: [CGWindowID], prevStaged: Set<CGWindowID>, prevMini: Set<CGWindowID>, z: [CGWindowID],
+        mini: Set<CGWindowID>, apps: [NSRunningApplication]
+    ) {
+        lastMaxID = maxID
+        if !places.isEmpty {
+            if !seeded { restoreView() }
+            seeded = true
+        }
+        if seeded, !tiles.isEmpty {
+            let wait = launchWaiting()
+            let gone = Set(piles.joined()).filter { tiles[$0] == nil && !wait.contains(String($0)) }
+            if !gone.isEmpty {
+                piles = without(piles, gone)
+                pileChange = true
+            }
+        }
+        if pileChange { settlePiles() }
+        zOrder = z
+        pausedLooks(mini: mini)
+        if let i = inside, mini.contains(i.id) {
+            log("in: window \(i.id) was minimized, pointer back on the canvas")
+            leaveTile(why: "minimized")
+        }
+        savePlaces()
+        renumber()
+        for c in apps
+        where NSApp.isActive && c.isHidden && tiles.values.contains(where: { $0.pid == c.processIdentifier }) {
+            log("chrome: \(c.localizedName ?? "?") was hidden, the tiles would be blank: unhide")
+            c.unhide()
+        }
+        let changed =
+            !prevSeeded || alive != was || pileChange || z != prevZ
+            || tiles.values.contains { $0.lod.res == 0 }
+            || Set(tiles.values.filter(\.staged).map(\.id)) != prevStaged
+            || Set(tiles.values.filter { $0.paused == .minimized }.map(\.id)) != prevMini
+        if changed || !settled {
+            settled = false
+            updateLOD()
+            layoutMap()
         }
     }
 
@@ -1523,463 +1514,6 @@ extension CanvasView {
                 }
             }  // another song, or a web app that begins beside a page that plays
         }
-    }
-    /// Sound in the strip. Every 2 s: does any Chrome process play or record audio (Core Audio)? Only then the
-    /// tab strips are read, off the main thread, for a tab whose name says it plays or records. Asking every
-    /// tab of every window every 2 s (about 370 round trips) on axQueue made a jump's raise wait. So this has
-    /// its own queue; all windows are asked only when sound starts and every 10 s, and the 2 s looks ask only
-    /// windows showing a mark.
-    func lookMedia() {
-        guard !Tile.quitting else { return }
-        let asked = CACurrentMediaTime()
-        if soundWatch != nil, !mediaOn, !tiles.values.contains(where: { $0.media != .quiet }), !mediaAgain,
-            asked - mediaAt < 15.0
-        {
-            return
-        }
-        if window?.isOnActiveSpace == false, playBar == nil, !mediaAgain, asked - mediaAt < 6.0 { return }
-        layoutPlay()
-        guard !mediaBusy else {
-            mediaAgain = true
-            return
-        }  // a hung Chrome: no pile of looks on mediaQueue, one when this ends
-        let all = tiles.values.filter { $0.window != nil && $0.ax != nil }.map {
-            (
-                $0, $0.ax!, $0.tabStrip ?? ($0.isWeb ? $0.ax : nil),
-                // A web app: its whole window above the page
-                $0.media != .quiet,
-                // Main thread's
-                $0.tabTitle ?? $0.window?.title ?? "",
-                $0.isWeb ? ($0.appName ?? "", $0.profile) : nil as (String, String?)?
-            )
-        }
-        let shown = all.contains { $0.3 }
-        let canvasVisible = window?.occlusionState.contains(.visible) == true && window?.isOnActiveSpace != false
-        let sweep =
-            asked - sweptAt > 9.5 || !mediaOn
-            // Chrome marks the page up to 4 s after its sound
-            || asked - soundOnAt < 5
-            // After a press of the bar's key, all windows at each look (strayKey). Otherwise all
-            // windows at the first look that hears sound, then every 10 s (not every look while no mark
-            // shows: Edge playing music, a silent AudioContext).
-            || asked - (playAsk.values.map(\.at).max() ?? -99) < 12
-        // Zero-AX fast path: when the optional MV3 ExtensionBridge is connected, check audible tabs directly.
-        if ExtensionBridge.shared.isConnected {
-            let audible = ExtensionBridge.shared.audibleTabs()
-            if !audible.isEmpty {
-                for t in tiles.values {
-                    let wt = t.tabTitle ?? t.window?.title ?? ""
-                    let bridgeTabs = ExtensionBridge.shared.tabs(forWindowID: t.id, title: wt)
-                    if let playing = bridgeTabs.first(where: \.audible) {
-                        if t.media == .quiet { t.media = .audio }
-                        t.soundOf = playing.title
-                    }
-                }
-            }
-        }
-        // a call in a browser with no window here is not ours; Chrome's own helper plays for its web apps
-        let ids = Set(all.compactMap { $0.0.app?.bundleIdentifier }).union([chromeID])
-        if sweep { sweptAt = asked }  // by the clock: a sound or a new title asks for a look too
-        mediaBusy = true
-        let marked = tiles.values.contains { $0.media == .recording }
-        mediaQueue.async {
-            let on = chromeAudio(ids)
-            defer {
-                DispatchQueue.main.async {  // after the marks below
-                    self.mediaBusy = false
-                    let known = !all.isEmpty && (!on.input || self.tiles.values.contains { $0.media == .recording })
-                    let was = self.mediaKnown
-                    let late = self.mediaAt < self.lastMove
-                    self.mediaKnown = known
-                    self.mediaAt = asked
-                    // a call in a window that cannot be told: none is covered
-                    if !known, was, self.window?.occlusionState.contains(.visible) == true { self.lid([]) }
-                    if known, !was || late {
-                        self.settled = false
-                        self.wake()
-                    }  // now windows may be covered (mayCover, CanvasView+LOD.swift)
-                    if self.mediaAgain {
-                        self.mediaAgain = false
-                        self.lookMedia()
-                    }
-                }
-            }
-            DispatchQueue.main.async {
-                let was = self.mediaOn
-                self.mediaOn = on.output || on.input
-                if self.mediaOn, !was { self.soundOnAt = asked }
-                // Core Audio asks the audio service: off the main thread (review: a round trip each
-                // 2 s could cost a frame)
-            }
-            if on.output {
-                self.soundFrom = self.soundFrom ?? asked
-                all.forEach { $0.0.songKnown = false }
-            } else {  // no sound: the marks that stand now are old (webSounds)
-                self.soundFrom = nil
-                for a in all where a.5 != nil && !a.0.songKnown {
-                    guard let s = axString(a.1, kAXTitleAttribute) else { continue }
-                    a.0.songKnown = true
-                    a.0.songOld = soundSaid(title: s, tabs: []) == nil ? nil : s
-                    a.0.songNew = a.0.songOld == nil
-                }
-            }
-            guard on.output || on.input || shown else { return }
-            let call = on.input && !marked  // a call began: find its window now, not at the next sweep
-            let ws = all.filter {
-                // A few questions: its window has no tabs
-                sweep || call || $0.3 || $0.5 != nil
-                    // A player was found there
-                    || $0.0.songKeysHeard[1] != nil
-                    // Its title says so
-                    || soundSaid(title: $0.4, tabs: []) != nil
-            }.map { ($0.0, $0.1, $0.2, $0.4, $0.5) }
-            var old: [Tile] = []
-            let pages = ws.compactMap(\.0.songPage)
-            if on.output, canvasVisible, !pages.isEmpty {
-                pages.forEach(stirPage)
-                usleep(25_000)
-            }  // a covered page tells what changed only when asked
-            var found = ws.map {
-                t, ax, strip, title, web -> (Tile, Media, AXUIElement?, String?, Song?, SongSpot?, Bool?) in
-                guard on.output || on.input else { return (t, .quiet, strip, nil, nil, nil, nil) }
-                let title = axString(ax, kAXTitleAttribute) ?? title
-                let s = strip ?? findTabStrip(ax)
-                let names = s.map(tabNames) ?? []
-                // The title of now: Chrome sends no notice when a sound ends, and the kept one said
-                // "Audio playing" for good.
-                let of = soundSaid(title: title, tabs: names)
-                var m = mediaSaid(title: title, tabs: names)
-                let key = m == .recording ? nil : t.songKeysHeard[1]
-                let own = key.flatMap(keyPlays)  // the page's own word goes before the browser's mark
-                if let key, own == nil, axString(key, kAXRoleAttribute) == nil {
-                    t.songName = nil
-                    t.songAt = -99
-                    t.songKeysHeard = [nil, nil, nil]
-                    t.songPage = nil
-                    if web == nil {
-                        t.songBar = nil
-                        t.songSlides = false
-                    }
-                }  // the page made a new button: the player is read again (songOf), or went
-                if own == false, t.keyWas == true { t.stoodAt = asked }
-                if own == true, t.keyWas == false { t.playedAt = asked }
-                if own != nil {
-                    t.keyWas = own
-                    t.keySaid = own
-                }  // lookKeys compares with it: an older word there hid the next change for 2 s
-                let beside = names.contains { n in
-                    soundSaid(title: "", tabs: [n]).map { !$0.isEmpty && !title.contains($0) } == true
-                }  // another tab of it sounds
-                // a window with tabs: its player stands, and another tab may sound. Just stopped:
-                // Chrome's mark stays 2 to 4 s, the button is right
-                let says = web == nil && own == false && m == .audio && (beside || asked - t.stoodAt > 5) ? nil : own
-                if let says {
-                    m = says ? .audio : .quiet
-                    t.songOld = !says && web != nil && t.songName == nil ? title : nil
-                    t.songNew = true  // a page of posts can take the key away again: the mark it leaves is an old one
-                    // Chrome's mark comes up to 2 s after the key changed. Later, muted: it
-                    // plays, and nothing sounds. A page that names no song can have a Pause for
-                    // something else
-                    if web == nil || t.songName == nil, says == true, of == nil, asked - t.playedAt > 4 { m = .quiet }
-                } else if m == .audio, web != nil {  // not read while its old mark says nothing
-                    var moved = false
-                    var stands = false  // its place in the song, until something proved that it plays
-                    if !t.songNew, let sec = t.songBar.flatMap(sliderSpot)?.at {
-                        if t.songAtSec < 0 {
-                            t.songAtSec = sec
-                            t.songSecAt = asked
-                        } else if abs(sec - t.songAtSec) > 0.5 {
-                            moved = true
-                        } else {
-                            stands = asked - t.songSecAt > 2
-                        }
-                    }
-                    // a mark that stood there before this app looked, of a song that does not
-                    // move on
-                    if stands, t.songOld == nil { t.songOld = title }
-                    if webSounds(title: title, old: t.songOld, moved: moved) {
-                        if t.songOld != nil || moved {
-                            t.songNew = true
-                            t.songAtSec = -1
-                        }
-                        t.songOld = nil
-                    } else {
-                        m = .quiet
-                        old.append(t)
-                    }
-                } else if web != nil {
-                    t.songOld = nil
-                    t.songNew = true
-                }
-                if web == nil, m == .audio, t.songKeysHeard[1] == nil, asked - t.songAt > 5,
-                    soundSaid(title: title, tabs: []) != nil, let page = pageIn(ax)
-                {  // the tab in front sounds: its key now, not at your first press
-                    t.songAt = asked
-                    stirPage(page)
-                    usleep(25_000)
-                    let keys = keysIn(page)
-                    if let b = keys[1], openKey(b) {
-                        t.songKeysHeard = keys
-                        t.songPage = pageOf(b)
-                        t.songBar = lineIn(page)
-                        t.songSlides = t.songBar.map(canSlide) ?? false
-                    }
-                }
-                let song = m == .audio ? web.map { self.songOf(t, ax, of ?? title, $0.0, $0.1) } : nil
-                // the first look at a player: its mark may be an old one
-                let told = says ?? (song == nil ? nil : t.songKeysHeard[1].flatMap(keyPlays))
-                if told == false { m = .quiet }
-                let post =
-                    web == nil && m == .audio
-                    // a page of posts in a window with tabs; any other: the tab's title
-                    ? (soundSaid(title: title, tabs: []) == nil ? nil : self.posted(t, ax)) ?? Song() : nil
-                return (
-                    t, m, names.isEmpty ? nil : s, of, song ?? post,
-                    song == nil && !(web == nil && own != nil) ? nil : t.songBar.flatMap(sliderSpot), told
-                )  // no names: the list is gone (tabs moved to the side), found again at the next look
-            }
-            // A browser's tab sounds, and Chrome says that at once: a web app whose mark stood there
-            // before this app looked, and that nothing proved since (a new title, a slider that moved),
-            // has an old one. At the start, YouTube Music's mark took the bar from a page that was
-            // playing.
-            if zip(found, ws).contains(where: { $0.1 == .audio && $1.4 == nil }) {
-                for (i, w) in ws.enumerated() where found[i].1 == .audio && w.4 != nil && !w.0.songNew {
-                    w.0.songOld = axString(w.1, kAXTitleAttribute)
-                    found[i] = (w.0, .quiet, found[i].2, nil, nil, nil, nil)
-                }
-            }
-            // The sound goes on and nothing has had it for 12 s: one with an old mark plays again, read
-            // at the next look. Counted from the last window that had it: Chrome's sound ends some
-            // seconds after a pause.
-            if on.output, found.contains(where: { $0.1 == .audio }) { self.soundFrom = asked }
-            if let from = self.soundFrom, asked - from > 12, !found.contains(where: { $0.1 == .audio }) {
-                old.forEach { $0.songOld = nil }
-            }
-            DispatchQueue.main.async {
-                for (t, m, s, of, song, spot, says) in found where self.tiles[t.id] === t {
-                    t.tabStrip = s
-                    if let song, song != t.song {
-                        let sameTitle = song.title == t.song?.title
-                        // Never replace a known real song with a bare app name (e.g. "YouTube Music").
-                        let appName = (t.appName ?? "").lowercased()
-                        let isBareApp =
-                            !appName.isEmpty
-                            && (song.title.lowercased() == appName
-                                || song.title.lowercased().hasPrefix(appName + " -")
-                                || song.title.lowercased().contains("web player"))
-                        let hasReal =
-                            t.song.map { !$0.title.isEmpty && $0.title.lowercased() != appName } ?? false
-                        if !(isBareApp && hasReal) {
-                            if !sameTitle {
-                                self.songSpots["\(t.id)"] = nil
-                                t.songSince = asked
-                                t.artTries = 0
-                            }
-                            var merged = song
-                            if sameTitle, merged.by.isEmpty, let oldBy = t.song?.by, !oldBy.isEmpty {
-                                merged.by = oldBy
-                            }
-                            if merged.cover == nil, sameTitle { merged.cover = t.song?.cover }
-                            t.song = merged
-                            if t.artOf != merged.title || t.art == nil { self.artLater(t) }
-                        }
-                    } else if song != nil, t.song?.cover != nil, t.artOf != t.song?.title, t.artTries < 6,
-                        asked - t.artAt > 3
-                    {
-                        self.artLater(t)
-                        // The view moved when its picture was due: the app's icon stayed for the whole song
-                    }
-                    if song != nil || !t.isWeb {
-                        t.songKeys = t.songKeysHeard
-                        if t.songKeys[1] != nil { t.deaf = false }
-                        t.songSlider = t.songSlides ? t.songBar : nil
-                    }
-                    if let spot, self.sought[t.id].map({ asked > $0 + 1.5 }) ?? true {
-                        self.songSpots["\(t.id)"] = spot.after(self.songSpots["\(t.id)"])
-                    }
-                    if let of, !of.isEmpty, !t.isWeb { t.soundOf = of }
-                    if t.media != m, let ax = t.ax { self.chromeRetitled(ax) }
-                    if m != .quiet || self.playAsk[t.id] != nil || asked > (self.sought[t.id] ?? -99) + 2 {
-                        self.setMedia(t, m)
-                        // A player that loads the place you sent it to says for a second that it stands
-                    }
-                    if let says, let a = self.playAsk[t.id], says == a.on || asked > a.at + 1 {
-                        self.playAsk[t.id] = nil
-                        // The page has answered
-                    }
-                }
-                self.layoutPlay()
-            }
-        }
-    }
-    /// Twice a second while the bar is there: does a player's own button say something else than before? Then
-    /// all is looked at now. One question a player, so a stop on the page, by the Mac's own controls or a
-    /// headphone's key shows within half a second (it was 2 s, and 4 s in a window with tabs).
-    func lookKeys() {
-        guard !Tile.quitting, !mediaBusy, window?.occlusionState.contains(.visible) != false else { return }
-        let ws = tiles.values.filter { $0.songKeys[1] != nil && ($0.media == .audio || playHeld.contains($0.id)) }
-        guard !ws.isEmpty else { return }
-        mediaQueue.async {
-            let on = ws.compactMap { t in t.songKeysHeard[1].map { (t, $0) } }
-            on.forEach { stirPage($0.0.songPage) }
-            usleep(25_000)
-            var new = false
-            for (t, k) in on {
-                let p = keyPlays(k)
-                if p != t.keySaid {
-                    t.keySaid = p
-                    new = true
-                }
-            }
-            if new { DispatchQueue.main.async { self.lookMedia() } }
-        }
-    }
-    /// On mediaQueue. The player is read again when its words, the window's title or size changed, and once
-    /// more after a new song: Chrome may say the artist a moment after the title. No player found: the title
-    /// alone, and a new look for one after 30 s.
-    func songOf(_ t: Tile, _ ax: AXUIElement, _ title: String, _ app: String, _ profile: String?) -> Song {
-        let now = CACurrentMediaTime()
-        let said = songIn(title, app: app, profile: profile)
-        let size = axFrame(ax)?.size ?? .zero
-        // Keep the last real song read from this player if a transient AX pass returns nothing and the window
-        // title is only the bare app name (e.g. YouTube Music or Spotify Web Player).
-        let kept = shouldKeepKnownSong(known: t.songHeard, fallback: said, app: app) ? t.songHeard : nil
-        if let n = t.songName {
-            if t.songTitle == title, t.songSize == size, t.songSure || now - t.songAt < 1.5, axWords(n) == t.songSaid {
-                return t.songHeard
-            }
-        } else if now - t.songAt < (t.songThin ? 1.5 : t.songBar == nil && t.songBlanks > 10 ? 30 : 3) {
-            return posted(t, ax) ?? (kept ?? (t.songTitle == title ? t.songHeard : said))
-        }  // a slider with no name: a song is there, so soon again
-        // A web app just opened shows no page yet (16 elements, no buttons, and the next look was 30 s
-        // away).
-        let page = pageIn(ax) ?? t.pid.flatMap { wakePage($0, ax) }
-        stirPage(page)
-        usleep(25_000)
-        var p = playerIn(ax)
-        // No song named: a button that says Play is another video's, on a page of posts, and it made the
-        // one that plays quiet (seen on X).
-        if p.keys[1] == nil || p.name == nil && p.keys[1].flatMap(keyPlays) == false, let page { p.keys = keysIn(page) }
-        if p.slider == nil, let page { p.slider = lineIn(page) }
-        // Narrow/mobile players (e.g. YouTube Music in a narrow window) place the slider above the bottom 110 pt
-        // strip, so playerIn missed it and lineIn just found it: search outward around that slider now.
-        if p.name == nil, let s = p.slider, let sr = axFrame(s), let wf = axFrame(ax), sr.width > 100,
-            let around = playerAround(s, sr, wf)
-        {
-            p.song = around.song
-            p.name = around.name
-            p.words = around.song.title
-            p.asked += around.asked
-            for k in 0..<3 where p.keys[k] == nil { p.keys[k] = around.keys[k] }
-        }
-        // For 70 s the page was there with 24 elements in it, no words and no buttons, and it was asked
-        // only every 30 s. The album art and title details were missing and the key went grey.
-        t.songBlanks = p.name == nil ? t.songBlanks + 1 : 0
-        t.songThin = thinPage(p.name, p.slider, p.keys, p.asked)
-        if t.songThin, let pid = t.pid { askOpen(pid) }
-        if let b = p.keys[1] { _ = openKey(b) }  // now, not at your first press
-        t.songPage = pageOf(p.keys[1] ?? p.slider ?? p.name)
-        t.songSure = p.words == t.songSaid
-        t.songAt = now
-        t.songTitle = title
-        t.songSize = size
-        t.songName = p.name
-        t.songBar = p.slider
-        t.songSaid = p.words
-        t.songKeysHeard = p.keys
-        t.songSlides = p.slider.map(canSlide) ?? false
-        t.songHeard =
-            p.name == nil && kept != nil
-            ? kept!
-            : Song(
-                title: p.song.title.isEmpty ? said.title : p.song.title, by: p.song.by.isEmpty ? said.by : p.song.by,
-                cover: p.song.cover)
-        log(
-            "song: window \(t.id), \(p.asked) elements in \(Int((CACurrentMediaTime() - now) * 1000)) ms, player \(p.name != nil), artist \(!t.songHeard.by.isEmpty), cover \(p.song.cover.map { "\(Int($0.width * size.width))x\(Int($0.height * size.height))" } ?? "none"), buttons \(p.keys.filter { $0 != nil }.count), can seek \(t.songSlides), its button says \(p.keys[1].flatMap(keyPlays).map { $0 ? "it plays" : "it stands" } ?? "nothing")"
-        )
-        return p.name == nil ? posted(t, ax) ?? t.songHeard : t.songHeard
-    }
-    /// On mediaQueue: the words of the video that moves in a page with no player of its own.
-    private func posted(_ t: Tile, _ ax: AXUIElement) -> Song? {
-        Tile.lock.lock()
-        let v = t.video.part
-        Tile.lock.unlock()
-        guard v.width < 0.98, let box = boxOf(v, ax), let page = t.songPage ?? pageIn(ax) else { return nil }
-        if t.isWeb, t.songKeysHeard[1] == nil, let k = keyOver(box, page) {
-            t.songKeysHeard = [nil, k, nil]
-            _ = openKey(k)
-        }  // its own word whether it plays: Chrome leaves the mark in a web app's title
-        return postsOn(page, over: box)
-    }
-    /// The window's picture shows the new cover a moment after its words. The tile's own picture is as small as
-    /// the tile is drawn, a cover of 20 pixels, so take one picture of the window at its full size, twice a
-    /// song. A window that waits behind another is not painted: the saver takes its picture next (Saver.swift).
-    func artLater(_ t: Tile) {
-        t.artAt = CACurrentMediaTime()
-        t.artTries += 1
-        if t.paused == .shared {
-            t.peekAt = 0
-            return
-        }
-        for s in [0.3, 1.5] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self, weak t] in
-                guard let self, let t, self.tiles[t.id] === t, t.song?.cover != nil, t.paused == nil, !Tile.held,
-                    let w = t.window
-                else { return }
-                let cfg = SCStreamConfiguration()
-                cfg.width = Int(t.size.width * 2)
-                cfg.height = Int(t.size.height * 2)
-                cfg.showsCursor = false
-                cfg.ignoreShadowsSingleWindow = true
-                SCScreenshotManager.captureImage(
-                    contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: cfg
-                ) { [weak self, weak t] img, _ in if let self, let t, let img { self.takeCover(t, img) } }
-            }
-        }
-    }
-    /// Any thread. img: the whole window.
-    func takeCover(_ t: Tile, _ img: CGImage) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.tiles[t.id] === t, let song = t.song, let r = song.cover else { return }
-            DispatchQueue.global(qos: .userInitiated).async {
-                guard let c = coverOf(img, r) else { return }
-                DispatchQueue.main.async {
-                    guard t.song == song else { return }
-                    t.art = c
-                    t.artOf = song.title
-                    self.playBar?.newPicture(of: t.id)
-                }
-            }
-        }
-    }
-    func setMedia(_ t: Tile, _ m: Media) {
-        guard t.media != m else { return }
-        if t.media == .audio, m == .quiet, !t.deaf, t.songKeys[1] != nil || CACurrentMediaTime() - t.soundAt > 10 {
-            playHeld.insert(t.id)
-        }  // stopped on its page after more than a ping: it stays in the bar, to play again, as in macOS's own controls
-        if playAsk[t.id].map({ $0.on == (m == .audio) && CACurrentMediaTime() - $0.at < 5 }) != true {
-            t.soundAt = CACurrentMediaTime()
-        }  // what you asked for counts from your press, so the line stands where it stood
-        if m == .quiet {
-            t.blackLooks = 0
-            t.deaf = false
-        } else if m == .audio {
-            strayKey(t)
-        }
-        t.media = m
-        if m == .quiet {
-            t.quietAt = CACurrentMediaTime()
-            miniClosed.remove(t.id)
-        }
-        log("media: window \(t.id) \(m)")
-        if m == .recording, lids[t.id] != nil, window?.occlusionState.contains(.visible) == true {
-            lid(Set(lids.keys).subtracting([t.id]))
-        }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        updateStateMark(t, animate: m != .quiet)
-        layoutLabel(t)
-        CATransaction.commit()
     }
     /// A Chrome window was destroyed: its tile keeps its last picture and leaves at once (the reverse of its
     /// reveal); the window list confirms within 0.3 s.

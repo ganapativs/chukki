@@ -301,19 +301,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         onFront = front
         // Settings that act on the app itself; the canvas listens for its own (theme, grid, depth, battery).
         NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] n in
-            guard let self else { return }
-            switch n.userInfo?["key"] as? String {
-            case "fullScreen":
-                if self.window.styleMask.contains(.fullScreen) != Settings.shared.bool("fullScreen") {
+            guard let self, let key = n.userInfo?["settingKey"] as? SettingKey else { return }
+            switch key {
+            case .fullScreen:
+                if self.window.styleMask.contains(.fullScreen) != Settings.shared.bool(.fullScreen) {
                     self.window.toggleFullScreen(nil)
                 }
-            case "extensionBridge":
+            case .extensionBridge:
                 ExtensionBridge.shared.syncWithSetting()
-            case "hotKeyMods":
+            case .hotKeyMods:
                 self.hotKeys.forEach { UnregisterEventHotKey($0) }
                 self.hotKeys = []
                 self.onFront?(NSWorkspace.shared.frontmostApplication)
-                log("hot keys: now \(Settings.shared.string("hotKeyMods"))")
+                log("hot keys: now \(Settings.shared.string(.hotKeyMods))")
                 for top in NSApp.mainMenu?.items ?? [] {
                     for i in top.submenu?.items ?? [] {
                         if let id = i.representedObject as? String, let k = Copy.keys.first(where: { $0.id == id }) {
@@ -321,7 +321,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                         }
                     }
                 }
-            default: break
+            case .theme, .gradient, .gridStyle, .depth, .motion, .snapGrid, .guides, .miniVideo, .newWindowProfile,
+                .batterySaver, .openAtLogin, .updates, .haptics, .liveWindows, .clock, .showMap, .mapOpen, .clickFocus,
+                .ripple, .focusBackdrop, .halftoneAt, .halftoneCell, .playBar, .equalizer, .eqLook, .eqSmall,
+                .eqColours,
+                .saverEvery, .toolbarPlace, .browserEngines, .switcherScope, .switcherTabs, .autoStackMedia,
+                .autoStackDomain, .autoColorProfile:
+                break
             }
         }
         // After Stage Manager goes off, macOS rearranges for some seconds and can put another app or Space
@@ -475,7 +481,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             let after = max(0.3, DisplayGate.remaining())
             DispatchQueue.main.asyncAfter(deadline: .now() + after) {
                 self.fill()
-                c.changedAt = CACurrentMediaTime()
+                DisplayGate.markChanged()
                 c.setLive()
             }
         }
@@ -510,7 +516,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 }
             }, forMode: .common)  // a timer: the main queue may be the one waiting
     }
+    func windowDidEnterFullScreen(_ n: Notification) {
+        DisplayGate.markChanged()
+    }
     func windowDidExitFullScreen(_ n: Notification) {
+        DisplayGate.markChanged()
         if leaving {
             log("quit: out of full screen in \(Int((CACurrentMediaTime() - leftAt) * 1000)) ms")
             let step = quitStep(quitPhase, .fullScreenExited)

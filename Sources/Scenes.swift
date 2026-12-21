@@ -72,20 +72,32 @@ func matchSceneTiles(
         for (li, lt) in live.enumerated() {
             guard let lf = fingerprints[lt.id], sf.incognito == lf.incognito else { continue }
             var score = 0
-            if sf.lastWindowID > 0 && sf.lastWindowID == lf.lastWindowID {
-                score = 100
-            } else if let sa = sf.appName, !sa.isEmpty, sa == lf.appName {
+            var hasIdentity = false
+            if let sa = sf.appName, !sa.isEmpty, sa == lf.appName {
                 score = (sf.profile == lf.profile) ? 85 : 65
+                hasIdentity = true
             } else if let sd = sf.domain, !sd.isEmpty, sd == lf.domain {
                 score = (sf.profile == lf.profile) ? 75 : 55
+                hasIdentity = true
             } else if let sc = sf.customName, !sc.isEmpty, sc == lf.customName {
                 score = 70
+                hasIdentity = true
             } else if !sf.titleTokens.isEmpty && !lf.titleTokens.isEmpty {
                 let sSet = Set(sf.titleTokens)
                 let lSet = Set(lf.titleTokens)
                 let inter = sSet.intersection(lSet).count
                 let union = sSet.union(lSet).count
-                if union > 0 { score = Int((Double(inter) / Double(union)) * 50.0) }
+                if union > 0 {
+                    score = Int((Double(inter) / Double(union)) * 50.0)
+                    hasIdentity = inter > 0
+                }
+            }
+            let savedIsEmpty =
+                (sf.appName ?? "").isEmpty && (sf.domain ?? "").isEmpty && (sf.customName ?? "").isEmpty
+                && sf.titleTokens.isEmpty
+            // A reused CGWindowID after reboot must never beat app/domain/title identity on its own.
+            if sf.lastWindowID > 0 && sf.lastWindowID == lf.lastWindowID && (hasIdentity || savedIsEmpty) {
+                score += 25
             }
             if score >= minScore { candidates.append((score, si, li)) }
         }
@@ -263,9 +275,10 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         super.init()
         rows.onStep = { [unowned self] d in self.move(d) }
 
-        let icon = NSImageView(frame: NSRect(x: 18, y: H - 44, width: 18, height: 18))
+        let icon = NSImageView(frame: NSRect(x: 18, y: H - 44, width: 20, height: 20))
         icon.image = NSImage(systemSymbolName: "rectangle.stack.badge.plus", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
+        icon.imageScaling = .scaleProportionallyDown
         icon.contentTintColor = Tokens.accent
         content.addSubview(icon)
 
@@ -281,7 +294,9 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
                 .font: Tokens.font(Tokens.switcherField), .kern: Tokens.switcherField.tracking,
                 .foregroundColor: ink.withAlphaComponent(Tokens.inkTertiary),
             ])
-        field.frame = NSRect(x: 44, y: H - 50, width: 326, height: 30)
+        // Borderless NSTextField top-aligns its cell, so size to the 20 pt line height to share midY = H - 34.
+        field.usesSingleLineMode = true
+        field.frame = NSRect(x: 44, y: H - 46, width: 326, height: 24)
         content.addSubview(field)
 
         // Unified continuous capsule tray holding 5 circular SF Symbol icon choices with a sliding accent thumb.
@@ -522,9 +537,11 @@ extension CanvasView {
         var out: [CGWindowID: TileFingerprint] = [:]
         for t in tiles.values {
             var dom: String?
-            if ExtensionBridge.shared.isConnected {
+            if BrowserRegistry.shared.isBridgeConnected {
                 let title = t.tabTitle ?? t.window?.title ?? ""
-                dom = ExtensionBridge.shared.tabs(forWindowID: t.id, title: title).first(where: \.active)?.domain
+                dom =
+                    BrowserRegistry.shared.bridgeTabs(forWindowID: t.id, title: title)
+                    .first(where: \.active)?.domain
             }
             out[t.id] = makeFingerprint(for: t, customName: tileNames[String(t.id)], domainHint: dom)
         }

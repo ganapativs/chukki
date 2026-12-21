@@ -473,10 +473,8 @@ final class MiniPlayer: NSView {
         paint(!pausedHere)
         askedAt = CACurrentMediaTime()
         tile.quietAt = askedAt
-        if let c = canvas, let tr = c.playing.first(where: { $0.tile == tile.id }) {
-            c.playPause(tr)
-        } else {
-            mediaKey(16)  // PlayBar.swift fallback
+        if let c = canvas {
+            c.toggleVideoPlayback(for: tile)
         }
         log("mini: \(pausedHere ? "pause" : "play")")
     }

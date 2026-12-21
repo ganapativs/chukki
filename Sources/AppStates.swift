@@ -43,7 +43,7 @@ extension CanvasView {
         guard card != shownCard else { return }
         // the permissions came while it runs
         let starts = shownState == .firstRun && s != .firstRun && s != .reopen && stages.isEmpty && dying.isEmpty
-        if starts, lidHolds(closed: lidClosed(), outside: outsideScreen(), quiet: CACurrentMediaTime() - changedAt) {
+        if starts, lidHolds(closed: lidClosed(), outside: outsideScreen(), quiet: DisplayGate.elapsed()) {
             return
         }  // looked at again in a second
         log("state: \(shownState.rawValue) -> \(s.rawValue)\(forcedState != nil ? " (forced, the look only)" : "")")

@@ -226,13 +226,85 @@ final class Tile: NSObject, SCStreamOutput {
     // Saver.swift: when it last stepped out for a picture, and the part of the full 2x size its picture has
     var peekAt = 0.0, peekRes: CGFloat = 0
     var fullWas: CGSize?  // Loader.swift closeLook: closed in focus, its size before that
-    var song: Song?, songHeard = Song(), songName: AXUIElement?, songBar: AXUIElement?, songOld: String?,
-        // Its mark was looked at since the sound ended
-        songKnown = false,
-        // Its mark came, or was proved, while this app looked
-        songNew = false, songAtSec = -1.0, songSecAt = 0.0,
-        // Song.swift. song: main thread; the others: mediaQueue's
-        songSaid = "", songTitle = "", songAt = -99.0, songSize = CGSize.zero, songSure = false
+    /// Fields owned by `mediaQueue`; forwarding properties keep call sites concise while grouping ownership in one type.
+    struct MediaFields {
+        var songHeard = Song()
+        var songName: AXUIElement?
+        var songBar: AXUIElement?
+        var songOld: String?
+        var songKnown = false
+        var songNew = false
+        var songAtSec = -1.0
+        var songSecAt = 0.0
+        var songSaid = ""
+        var songTitle = ""
+        var songAt = -99.0
+        var songSize = CGSize.zero
+        var songSure = false
+        var songThin = false
+        var songBlanks = 0
+        var keyWas: Bool?
+        var keySaid: Bool?
+        var stoodAt = -99.0
+        var playedAt = -99.0
+        var songKeysHeard: [AXUIElement?] = [nil, nil, nil]
+        var songPage: AXUIElement?
+        var songSlides = false
+    }
+    var mediaFields = MediaFields()
+    var song: Song?
+    var songHeard: Song {
+        get { mediaFields.songHeard }
+        set { mediaFields.songHeard = newValue }
+    }
+    var songName: AXUIElement? {
+        get { mediaFields.songName }
+        set { mediaFields.songName = newValue }
+    }
+    var songBar: AXUIElement? {
+        get { mediaFields.songBar }
+        set { mediaFields.songBar = newValue }
+    }
+    var songOld: String? {
+        get { mediaFields.songOld }
+        set { mediaFields.songOld = newValue }
+    }
+    var songKnown: Bool {
+        get { mediaFields.songKnown }
+        set { mediaFields.songKnown = newValue }
+    }
+    var songNew: Bool {
+        get { mediaFields.songNew }
+        set { mediaFields.songNew = newValue }
+    }
+    var songAtSec: Double {
+        get { mediaFields.songAtSec }
+        set { mediaFields.songAtSec = newValue }
+    }
+    var songSecAt: Double {
+        get { mediaFields.songSecAt }
+        set { mediaFields.songSecAt = newValue }
+    }
+    var songSaid: String {
+        get { mediaFields.songSaid }
+        set { mediaFields.songSaid = newValue }
+    }
+    var songTitle: String {
+        get { mediaFields.songTitle }
+        set { mediaFields.songTitle = newValue }
+    }
+    var songAt: Double {
+        get { mediaFields.songAt }
+        set { mediaFields.songAt = newValue }
+    }
+    var songSize: CGSize {
+        get { mediaFields.songSize }
+        set { mediaFields.songSize = newValue }
+    }
+    var songSure: Bool {
+        get { mediaFields.songSure }
+        set { mediaFields.songSure = newValue }
+    }
     /// A web app: a window with no tabs, its page the app's own.
     var isWeb: Bool {
         #if HOOKS
@@ -240,15 +312,45 @@ final class Tile: NSObject, SCStreamOutput {
         #endif
         return isWebApp(app)
     }
-    // mediaQueue's. songThin: its page showed next to nothing, so it is read again at the next look. keyWas,
-    // stoodAt: what its button said at the last look, and when that became "Play". keySaid: the same for
-    // lookKeys
-    var songThin = false, songBlanks = 0, keyWas: Bool?, keySaid: Bool?, stoodAt = -99.0, playedAt = -99.0
+    var songThin: Bool {
+        get { mediaFields.songThin }
+        set { mediaFields.songThin = newValue }
+    }
+    var songBlanks: Int {
+        get { mediaFields.songBlanks }
+        set { mediaFields.songBlanks = newValue }
+    }
+    var keyWas: Bool? {
+        get { mediaFields.keyWas }
+        set { mediaFields.keyWas = newValue }
+    }
+    var keySaid: Bool? {
+        get { mediaFields.keySaid }
+        set { mediaFields.keySaid = newValue }
+    }
+    var stoodAt: Double {
+        get { mediaFields.stoodAt }
+        set { mediaFields.stoodAt = newValue }
+    }
+    var playedAt: Double {
+        get { mediaFields.playedAt }
+        set { mediaFields.playedAt = newValue }
+    }
     // main thread: when its cover was last asked for, how often for this song. seekNo, under Tile.lock: the
     // newest place you asked for
     var artAt = 0.0, artTries = 0, seekNo = 0
-    // mediaQueue's, as songBar. songPage: the page they lie in (stir)
-    var songKeysHeard: [AXUIElement?] = [nil, nil, nil], songPage: AXUIElement?, songSlides = false
+    var songKeysHeard: [AXUIElement?] {
+        get { mediaFields.songKeysHeard }
+        set { mediaFields.songKeysHeard = newValue }
+    }
+    var songPage: AXUIElement? {
+        get { mediaFields.songPage }
+        set { mediaFields.songPage = newValue }
+    }
+    var songSlides: Bool {
+        get { mediaFields.songSlides }
+        set { mediaFields.songSlides = newValue }
+    }
     var songKeys: [AXUIElement?] = [nil, nil, nil], songSlider: AXUIElement?, art: CGImage?, artOf: String?,
         // main thread: the player's own buttons and slider (nil: it cannot be moved), its cover and the
         // song that is from

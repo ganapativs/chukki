@@ -994,4 +994,57 @@ func renderSwitches() {
     let named = Set(values.keys).union(["gradient", "newWindowProfile"]).union(
         Settings.defaults.filter { $0.value is Bool }.keys)
     ok("every setting is in this test: \(all.subtracting(named).sorted())", all.subtracting(named).isEmpty)
+
+    // Typed SettingKey round-trip + DisplayGate single clock + Scene reused-windowID guard.
+    var typedHeard: [SettingKey] = []
+    let typedToken = NotificationCenter.default.addObserver(forName: Settings.changed, object: s, queue: nil) {
+        if let tk = $0.userInfo?["settingKey"] as? SettingKey { typedHeard.append(tk) }
+    }
+    defer { NotificationCenter.default.removeObserver(typedToken) }
+    ok("typed SettingKey set/bool round-trip", s.set(.showMap, true) && s.bool(.showMap) && typedHeard == [.showMap])
+    s.set(.showMap, false)
+
+    let savedGate = DisplayGate.lastChange
+    DisplayGate.markChanged(at: 100.0)
+    ok(
+        "DisplayGate single clock enforces 2.6 s quiet window",
+        !DisplayGate.isQuiet(at: 102.0) && DisplayGate.isQuiet(at: 102.7)
+            && abs(DisplayGate.remaining(at: 101.6) - 1.0) < 0.01)
+    DisplayGate.lastChange = savedGate
+
+    let dummyA = Tile(id: 101, window: nil2(), size: CGSize(width: 800, height: 600), origin: .zero)
+    let dummyB = Tile(id: 202, window: nil2(), size: CGSize(width: 800, height: 600), origin: .zero)
+    let savedSceneTile = SceneTile(
+        fingerprint: TileFingerprint(
+            lastWindowID: 101, appName: "Music App", profile: nil, domain: "music.example", customName: nil,
+            titleTokens: ["playlist"], incognito: false),
+        x: 0, y: 0, zoom: 1, width: 800, height: 600, colour: nil, customName: nil, pinnedLive: false, stackGroup: nil)
+    let wrongReusedFP = TileFingerprint(
+        lastWindowID: 101, appName: "Notes App", profile: nil, domain: "notes.example", customName: nil,
+        titleTokens: ["journal"], incognito: false)
+    let rightMovedFP = TileFingerprint(
+        lastWindowID: 202, appName: "Music App", profile: nil, domain: "music.example", customName: nil,
+        titleTokens: ["playlist"], incognito: false)
+    let matched = matchSceneTiles(
+        [savedSceneTile], to: [dummyA, dummyB], fingerprints: [101: wrongReusedFP, 202: rightMovedFP])
+    ok(
+        "matchSceneTiles prefers app/domain identity over reused CGWindowID",
+        matched.count == 1 && matched[0].1.id == 202)
+
+    // Rapid mid-morph reversal clears in-flight morphHold and bumps morphGen cleanly.
+    let vMorph = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+    let mt = vMorph.add(id: 901, window: nil2(), size: CGSize(width: 480, height: 700), centre: .zero)
+    let blankImg = CGContext(
+        data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        .makeImage()!
+    mt.morphGen = 3
+    mt.morphHold = MorphHold(
+        gen: 3, target: CGSize(width: 1200, height: 800), snap: blankImg, expanding: true, firstSig: nil,
+        at: CACurrentMediaTime())
+    vMorph.full = (mt.id, CGSize(width: 480, height: 700))
+    vMorph.endFull()
+    ok(
+        "endFull cancels in-flight morphHold and bumps morphGen",
+        mt.morphHold == nil && mt.morphGen == 4 && vMorph.full == nil)
 }

@@ -73,7 +73,8 @@ func renderNextGen() {
     }
     ok("POSIX client connects to ExtensionBridge socket", connected == 0)
     if connected == 0 {
-        let hello = #"{"type":"hello","version":"1.0.0","browser":"chrome"}"#.data(using: .utf8)!
+        let hello = #"{"type":"hello","version":"1.0.0","browser":"chrome","token":"\#(bridge.bridgeToken)"}"#
+            .data(using: .utf8)!
         let snapJSON =
             #"{"type":"snapshot","windows":[{"id":1,"focused":true,"title":"Code Review","tabs":[{"id":"42","index":0,"title":"PR #2","url":"https://github.com/org/repo/pull/2","active":true,"audible":false,"muted":false,"favIconURL":null},{"id":"43","index":1,"title":"Ambient Mix","url":"https://music.youtube.com/watch?v=1","active":false,"audible":true,"muted":false,"favIconURL":null}]}]}"#
             .data(using: .utf8)!
@@ -87,6 +88,9 @@ func renderNextGen() {
         }
         let synced = bridge.tabs(forWindowID: 99, title: "Code Review")
         ok("ExtensionBridge synced 2 tabs over Unix socket", synced.count == 2)
+        ok(
+            "ExtensionBridge returns empty for unmatched window title (no focused fallback)",
+            bridge.tabs(forWindowID: 12345, title: "Completely Different Window").isEmpty)
         ok("ExtensionBridge audibleTabs finds playing tab", bridge.audibleTabs().first?.title == "Ambient Mix")
         ok("ExtensionBridge sends activateTab command back to client", bridge.activateTab("43"))
         var hdr = [UInt8](repeating: 0, count: 4)
@@ -97,8 +101,24 @@ func renderNextGen() {
         let gotBody = outLen > 0 && outLen < 4096 ? read(cfd, &body, Int(outLen)) : 0
         let cmdText = gotBody > 0 ? String(bytes: body.prefix(gotBody), encoding: .utf8) ?? "" : ""
         ok("Client received valid activateTab JSON frame", cmdText.contains("activateTab") && cmdText.contains("43"))
+        // Second unauthenticated connection must not evict the authenticated client.
+        let cfd2 = socket(AF_UNIX, SOCK_STREAM, 0)
+        _ = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(cfd2, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        close(cfd2)
+        ok("ExtensionBridge preserves authenticated client on extra connection", bridge.activateTab("42"))
         close(cfd)
     }
+    let unauthSnap = bridge.handleRawFrame(
+        Data(#"{"type":"snapshot","windows":[]}"#.utf8), requireAuth: true)
+    ok(
+        "ExtensionBridge rejects unauthenticated snapshot when requireAuth is true",
+        {
+            if case .invalid("unauthenticated") = unauthSnap { return true }; return false
+        }())
     let badRes = bridge.handleRawFrame(Data("{not json".utf8))
     let bigRes = bridge.handleRawFrame(Data(repeating: 0x41, count: ExtensionBridge.maxPayloadBytes + 1))
     ok(
@@ -112,11 +132,21 @@ func renderNextGen() {
             if case .invalid = bigRes { return true }; return false
         }())
     let hostManifestURL = tmpDir.appendingPathComponent("app.chukki.bridge.json")
+    let placeholderRes = ExtensionBridge.installNativeHostManifest(
+        at: hostManifestURL, hostScriptPath: "/tmp/chukki-bridge-host.py",
+        allowedOrigins: ["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"])
+    ok(
+        "installNativeHostManifest rejects placeholder extension ID",
+        {
+            if case .failure = placeholderRes { return true }; return false
+        }())
     let manifestResult = ExtensionBridge.installNativeHostManifest(
-        at: hostManifestURL, hostScriptPath: "/tmp/chukki-bridge-host.py")
+        at: hostManifestURL, hostScriptPath: "/tmp/chukki-bridge-host.py",
+        allowedOrigins: ["chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/"])
     ok("installNativeHostManifest writes valid JSON manifest", (try? manifestResult.get()) != nil)
     bridge.stop()
     ok("ExtensionBridge cleans up socket on stop", !FileManager.default.fileExists(atPath: sockURL.path))
+    ok("ExtensionBridge removes token file on stop", !FileManager.default.fileExists(atPath: bridge.tokenURL.path))
 
     // MARK: 3. Canvas setup for Switcher, Scenes, SmartRules, SplitFocus, and Visual Audit
     func mockup(_ i: Int, _ s: CGSize, accent: CGFloat? = nil) -> CGImage {

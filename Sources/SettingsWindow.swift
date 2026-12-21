@@ -365,6 +365,7 @@ struct CanvasPane: View {
     @ObservedObject var rules = SmartRulesStore.shared
     @State private var profiles: [String] = []
     @State private var bridgeNote = ""
+    @State private var bridgeExtID = ""
     @State private var newRulePattern = ""
     @State private var newRuleKind: RuleMatchKind = .domain
     var body: some View {
@@ -449,8 +450,13 @@ struct CanvasPane: View {
                 }
                 if s.bool("extensionBridge") {
                     HStack(spacing: 8) {
+                        TextField("Extension ID", text: $bridgeExtID)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 210)
                         Button(Copy.Pref.extInstall) {
-                            switch ExtensionBridge.installNativeHostManifest() {
+                            let id = bridgeExtID.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let origin = id.isEmpty ? "" : "chrome-extension://\(id)/"
+                            switch ExtensionBridge.installNativeHostManifest(allowedOrigins: [origin]) {
                             case .success: bridgeNote = Copy.Pref.extInstalled
                             case .failure(let err): bridgeNote = err.localizedDescription
                             }

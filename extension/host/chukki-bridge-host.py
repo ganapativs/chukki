@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Native messaging relay between Chrome stdio (uint32-LE length prefix) and Chukki's Unix socket."""
+import json
 import os
 import select
 import socket
@@ -7,6 +8,7 @@ import struct
 import sys
 
 SOCKET_PATH = os.path.expanduser("~/Library/Application Support/Chukki/bridge.sock")
+TOKEN_PATH = os.path.expanduser("~/Library/Application Support/Chukki/bridge.token")
 MAX_BYTES = 2_000_000
 
 
@@ -38,6 +40,27 @@ def write_frame(fd, payload):
         view = view[written:]
 
 
+def read_token():
+    try:
+        with open(TOKEN_PATH, "r", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def attach_token(payload):
+    try:
+        msg = json.loads(payload.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return payload
+    if isinstance(msg, dict) and msg.get("type") == "hello":
+        token = read_token()
+        if token:
+            msg["token"] = token
+            return json.dumps(msg).encode("utf-8")
+    return payload
+
+
 def main():
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.connect(SOCKET_PATH)
@@ -51,7 +74,7 @@ def main():
                 payload = read_frame(in_fd)
                 if payload is None:
                     break
-                write_frame(sfd, payload)
+                write_frame(sfd, attach_token(payload))
             if sfd in readable:
                 payload = read_frame(sfd)
                 if payload is None:
