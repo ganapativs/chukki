@@ -63,7 +63,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
         // DESIGN.md section 8: tooltips after 500 ms, in this app only
         UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 500])
-        if !hooks { Updates.shared.start() }  // a test asks nobody
+        if !hooks {
+            Updates.shared.start()
+            ExtensionBridge.shared.syncWithSetting()
+        }  // a test asks nobody
         let menu = NSMenu()
         let it = Copy.menuItem
         func sub(_ title: String, _ items: [NSMenuItem?]) -> NSMenu {  // nil: a separator
@@ -121,10 +124,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         _ = sub(
             Copy.Menu.view,
             [
-                it("goto", #selector(goTo)), it("back", #selector(historyBack)),
+                it("goto", #selector(goTo)), it("scenes", #selector(showScenes)), it("back", #selector(historyBack)),
                 it("forward", #selector(historyForward)), it("all", #selector(allWindows)), nil,
                 it("zoomIn", #selector(zoomIn)), it("zoomOut", #selector(zoomOut)), it("fit", #selector(fitFocus)),
-                it("focus", #selector(focusThis)), nil,
+                it("focus", #selector(focusThis)), it("splitFocus", #selector(splitFocusItem)),
+                it("swapSplit", #selector(swapSplitItem)), nil,
                 it("grid", #selector(toggleGrid)), it("snap", #selector(toggleSnap)),
                 it("guides", #selector(toggleGuides)), it("zen", #selector(toggleZen)), nil, video,
                 it("meter", #selector(toggleMeter)),
@@ -134,7 +138,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             Copy.Menu.arrange,
             Layout.allCases.map { it("layout.\($0.rawValue)", #selector(arrangeItem(_:))) } + [
                 nil, it("fan", #selector(fanItem)), it("stackPicks", #selector(stackPicks)), it("stackWith", nil),
-                it("unstack", #selector(unstackItem)), nil, it("lock", #selector(lockItem)),
+                it("unstack", #selector(unstackItem)), it("applyRules", #selector(applySmartRulesItem)), nil,
+                it("lock", #selector(lockItem)),
             ])  // Stacks.swift; Lock.swift
         for (i, item) in am.items.enumerated() { item.tag = i }
         let stackWith = NSMenu(title: Copy.Strip.stackWith)
@@ -302,6 +307,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 if self.window.styleMask.contains(.fullScreen) != Settings.shared.bool("fullScreen") {
                     self.window.toggleFullScreen(nil)
                 }
+            case "extensionBridge":
+                ExtensionBridge.shared.syncWithSetting()
             case "hotKeyMods":
                 self.hotKeys.forEach { UnregisterEventHotKey($0) }
                 self.hotKeys = []
@@ -634,11 +641,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             + [kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow].enumerated().map { ($1, both, 21 + $0) }
             // the 5 layouts, in Layout order
             + [kVK_ANSI_G, kVK_ANSI_P, kVK_ANSI_F, kVK_ANSI_T, kVK_ANSI_R].enumerated().map { ($1, both, 30 + $0) }
-            // fan out the pile, and gather it; lock the layout, and unlock it; zen mode
-            + [(kVK_ANSI_S, both, 40), (kVK_ANSI_L, both, 58), (kVK_ANSI_Z, both, 59)]
+            // fan out the pile, and gather it; lock the layout, and unlock it; zen mode; split focus & swap
+            + [
+                (kVK_ANSI_S, both, 40), (kVK_ANSI_D, both, 41), (kVK_ANSI_X, both, 42),
+                (kVK_ANSI_L, both, 58), (kVK_ANSI_Z, both, 59),
+            ]
             + [
                 (kVK_ANSI_LeftBracket, both, 50), (kVK_ANSI_RightBracket, both, 51), (kVK_ANSI_K, both, 52),
-                (kVK_ANSI_Slash, both, 53), (kVK_ANSI_Grave, both, 54), (kVK_ANSI_V, both, 56), (kVK_Return, both, 57),
+                (kVK_ANSI_J, both, 43), (kVK_ANSI_Slash, both, 53), (kVK_ANSI_Grave, both, 54), (kVK_ANSI_V, both, 56),
+                (kVK_Return, both, 57),
             ]  // back, forward, the switcher, the shortcut sheet, the last window, the playing video, focus
             + Self.menuKeys.enumerated().map { ($1.code, both, 60 + $0) }
     }
@@ -669,6 +680,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc func arrangeItem(_ i: NSMenuItem) { canvas?.arrange(Layout.allCases[i.tag]) }
     @objc func lockItem() { canvas?.toggleLock() }
     @objc func toggleZen() { canvas?.toggleZenMode() }
+    @objc func splitFocusItem() { canvas?.focusSplitPair() }
+    @objc func swapSplitItem() { canvas?.swapSplitPair() }
+    @objc func showScenes() { canvas?.openScenes() }
+    @objc func applySmartRulesItem() { canvas?.applySmartRules(interactive: true) }
     @objc func fanItem() {
         if let v = canvas {
             v.leaveTile()

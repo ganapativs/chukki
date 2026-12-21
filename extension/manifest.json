@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Chukki Bridge",
+  "version": "1.0.0",
+  "description": "Optional zero-AX-overhead tab, URL, and audio bridge for Chukki.",
+  "permissions": ["tabs", "nativeMessaging"],
+  "background": {
+    "service_worker": "background.js"
+  }
+}

@@ -26,7 +26,7 @@ def swap_all(paths, old, new):
 
 
 sources = glob.glob("Sources/*.swift")
-tests = "renderStacks(); renderKeys(); renderSwitches(); renderCard(); renderFirstRun(); renderSettings()"
+tests = "renderStacks(); renderKeys(); renderSwitches(); renderCard(); renderFirstRun(); renderSettings(); renderNextGen()"
 offscreen = 'ProcessInfo.processInfo.environment["STACK_OUT"] != nil'
 
 # The self-check runs the tests and ends there. The canvas has no window, no display link and no Chrome.
@@ -37,7 +37,7 @@ swap(
     rf"\1if {offscreen} {{ layer = CALayer(); return }}\n\g<0>",
 )
 swap("Sources/CanvasView+Tiles.swift", r"func add\(id: CGWindowID, window: SCWindow,", "func add(id: CGWindowID, window: SCWindow?,")
-swap_all(["Sources/StackTests.swift", "Sources/CardTests.swift", "Sources/ShortcutTests.swift"], r"nil2\(\)", "nil")
+swap_all(["Sources/StackTests.swift", "Sources/CardTests.swift", "Sources/ShortcutTests.swift", "Sources/NextGenTests.swift"], r"nil2\(\)", "nil")
 swap_all(sources, r"(\bt|\$0|\bu)\.window != nil", r"\1.id > 0")
 swap("Sources/Stacks.swift", r"private func sayOpener", "func sayOpener")
 # A window that is never shown is on no Space.

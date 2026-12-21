@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0
+
+- Tab-scoped Switcher (Control-Option-K): switch between All, Windows, and Tabs (Tab cycles, Command-1 to 3 jump) and jump straight to any individual browser tab
+- Scenes (Control-Option-J): save and restore named layouts, stacks, colours, and Always-Live pins with reboot-resilient window matching, mini-map previews, and Undo
+- Quick Split-View Pair Focus (Control-Option-D, swap Control-Option-X): focus two windows side by side with an interactive center seam that snaps between 50/50, 65/35, and 35/65 with haptics
+- Smart rules and domain auto-stacking: opt-in toggles in `Settings > Canvas` for media, domain, and profile colour rules, custom rules, and `Arrange > Apply Smart Rules`
+- Multi-browser engine support: choose Chromium, Chromium+Safari, or All (adds Firefox and Zen) in `Settings > Canvas > Browser engines`
+- Opt-in local extension bridge: off by default; when enabled in Settings, connects to the bundled browser companion over an owner-only local Unix socket with zero network exposure
+
 ## 1.2.0
 
 - Zen Mode (Control-Option-Z): fold the toolbar, map, and playing bar into one frosted capsule at the bottom center, and click or press the shortcut to expand back

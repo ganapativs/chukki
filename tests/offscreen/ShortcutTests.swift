@@ -7,10 +7,11 @@ import CoreVideo
 import IOSurface
 
 private let letters: [String: Int] = [
-    "a": kVK_ANSI_A, "b": kVK_ANSI_B, "c": kVK_ANSI_C, "e": kVK_ANSI_E, "f": kVK_ANSI_F, "g": kVK_ANSI_G,
-    "k": kVK_ANSI_K, "l": kVK_ANSI_L, "m": kVK_ANSI_M, "n": kVK_ANSI_N, "o": kVK_ANSI_O, "p": kVK_ANSI_P,
-    "r": kVK_ANSI_R, "s": kVK_ANSI_S, "t": kVK_ANSI_T, "u": kVK_ANSI_U, "v": kVK_ANSI_V, "w": kVK_ANSI_W,
-    "y": kVK_ANSI_Y, "z": kVK_ANSI_Z, "[": kVK_ANSI_LeftBracket, "]": kVK_ANSI_RightBracket, "/": kVK_ANSI_Slash,
+    "a": kVK_ANSI_A, "b": kVK_ANSI_B, "c": kVK_ANSI_C, "d": kVK_ANSI_D, "e": kVK_ANSI_E, "f": kVK_ANSI_F,
+    "g": kVK_ANSI_G, "j": kVK_ANSI_J, "k": kVK_ANSI_K, "l": kVK_ANSI_L, "m": kVK_ANSI_M, "n": kVK_ANSI_N,
+    "o": kVK_ANSI_O, "p": kVK_ANSI_P, "r": kVK_ANSI_R, "s": kVK_ANSI_S, "t": kVK_ANSI_T, "u": kVK_ANSI_U,
+    "v": kVK_ANSI_V, "w": kVK_ANSI_W, "x": kVK_ANSI_X, "y": kVK_ANSI_Y, "z": kVK_ANSI_Z, "[": kVK_ANSI_LeftBracket,
+    "]": kVK_ANSI_RightBracket, "/": kVK_ANSI_Slash,
     "`": kVK_ANSI_Grave, "\r": kVK_Return,
 ]
 
@@ -751,6 +752,7 @@ func renderSwitches() {
         "theme": Theme.all.map(\.name), "gridStyle": GridStyle.allCases.map(\.rawValue), "hotKeyMods": Settings.mods,
         "haptics": Settings.feels, "liveWindows": Settings.lives, "saverEvery": Settings.everies,
         "halftoneAt": ["0.250,0.750", "1.000,0.000"], "toolbarPlace": Settings.toolbarPlaces,
+        "browserEngines": Settings.browserEngineOptions, "switcherScope": Settings.switcherScopes,
     ].merging(Settings.looks) { $1 }
     // a login item is a lasting change to the Mac
     for (k, def) in Settings.defaults.sorted(by: { $0.key < $1.key }) where k != "openAtLogin" {

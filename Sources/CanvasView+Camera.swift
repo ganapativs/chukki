@@ -398,6 +398,7 @@ extension CanvasView {
         leaveTile(why: "overview")
         let wasFull = full != nil
         let was = full?.id ?? fullBefore
+        if splitPair != nil { endSplitPair() }
         endFull()
         // Judged by where the view is going, so Option-Tab twice quickly turns the flight back
         // instead of starting it again. Never immediately re-enter focus on the tap that just exited it.

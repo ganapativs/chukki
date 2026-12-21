@@ -1,0 +1,584 @@
+// Workspace / Canvas Snapshots ("Scenes"): save and restore named canvas layouts (positions, zooms, stacks, colours,
+// custom names, Always-Live pins, and camera framing) matched by resilient URL/domain/app/profile/title fingerprints
+// so Scenes survive CGWindowID resets across Mac reboots.
+import AppKit
+
+struct TileFingerprint: Codable, Equatable {
+    let lastWindowID: UInt32
+    let appName: String?
+    let profile: String?
+    let domain: String?
+    let customName: String?
+    let titleTokens: [String]
+    let incognito: Bool
+}
+
+struct SceneTile: Codable, Equatable {
+    let fingerprint: TileFingerprint
+    let x: Double
+    let y: Double
+    let zoom: Double
+    let width: Double
+    let height: Double
+    let colour: String?
+    let customName: String?
+    let pinnedLive: Bool
+    let stackGroup: Int?
+}
+
+struct SavedCamera: Codable, Equatable {
+    let scale: Double
+    let offsetX: Double
+    let offsetY: Double
+}
+
+struct CanvasScene: Codable, Identifiable, Equatable {
+    var id: String
+    var name: String
+    var icon: String
+    var updatedAt: Double
+    var camera: SavedCamera
+    var tiles: [SceneTile]
+}
+
+/// Tokenizes a window title into normalized lowercase alphanumeric words (dropping short stop words) for matching.
+func titleTokens(from title: String) -> [String] {
+    let stop: Set<String> = ["the", "and", "for", "with", "google", "chrome", "tab", "new", "window", "safari", "web"]
+    let raw = title.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    var seen: Set<String> = []
+    var out: [String] = []
+    for tok in raw where tok.count >= 2 && !stop.contains(tok) && seen.insert(tok).inserted {
+        out.append(tok)
+    }
+    return Array(out.prefix(16))
+}
+
+func makeFingerprint(for t: Tile, customName: String?, domainHint: String? = nil) -> TileFingerprint {
+    let rawTitle = t.tabTitle ?? t.window?.title ?? ""
+    let dom = domainHint ?? normalizedDomain(from: rawTitle) ?? t.appName.flatMap(normalizedDomain(from:))
+    return TileFingerprint(
+        lastWindowID: t.id, appName: t.appName, profile: t.profile, domain: dom, customName: customName,
+        titleTokens: titleTokens(from: rawTitle), incognito: t.incognito)
+}
+
+/// Deterministic 1-to-1 best-score matcher between saved Scene fingerprints and currently open tiles.
+/// Survives CGWindowID resets across reboots via app/profile/domain/customName/token-Jaccard scoring.
+func matchSceneTiles(
+    _ saved: [SceneTile], to live: [Tile], fingerprints: [CGWindowID: TileFingerprint], minScore: Int = 35
+) -> [(SceneTile, Tile)] {
+    var candidates: [(score: Int, si: Int, li: Int)] = []
+    for (si, st) in saved.enumerated() {
+        let sf = st.fingerprint
+        for (li, lt) in live.enumerated() {
+            guard let lf = fingerprints[lt.id], sf.incognito == lf.incognito else { continue }
+            var score = 0
+            if sf.lastWindowID > 0 && sf.lastWindowID == lf.lastWindowID {
+                score = 100
+            } else if let sa = sf.appName, !sa.isEmpty, sa == lf.appName {
+                score = (sf.profile == lf.profile) ? 85 : 65
+            } else if let sd = sf.domain, !sd.isEmpty, sd == lf.domain {
+                score = (sf.profile == lf.profile) ? 75 : 55
+            } else if let sc = sf.customName, !sc.isEmpty, sc == lf.customName {
+                score = 70
+            } else if !sf.titleTokens.isEmpty && !lf.titleTokens.isEmpty {
+                let sSet = Set(sf.titleTokens)
+                let lSet = Set(lf.titleTokens)
+                let inter = sSet.intersection(lSet).count
+                let union = sSet.union(lSet).count
+                if union > 0 { score = Int((Double(inter) / Double(union)) * 50.0) }
+            }
+            if score >= minScore { candidates.append((score, si, li)) }
+        }
+    }
+    candidates.sort { a, b in
+        a.score != b.score ? a.score > b.score : a.si != b.si ? a.si < b.si : a.li < b.li
+    }
+    var usedSaved = Set<Int>()
+    var usedLive = Set<CGWindowID>()
+    var matched: [(SceneTile, Tile)] = []
+    for c in candidates {
+        let lt = live[c.li]
+        guard !usedSaved.contains(c.si), !usedLive.contains(lt.id) else { continue }
+        usedSaved.insert(c.si)
+        usedLive.insert(lt.id)
+        matched.append((saved[c.si], lt))
+    }
+    return matched
+}
+
+final class SceneStore {
+    static let shared = SceneStore()
+    static let defaultURL: URL = {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Chukki/scenes.json")
+    }()
+    let url: URL
+    private(set) var scenes: [CanvasScene] = []
+
+    init(url: URL = SceneStore.defaultURL) {
+        self.url = url
+        load()
+    }
+
+    func load() {
+        guard let data = try? Data(contentsOf: url),
+            let decoded = try? JSONDecoder().decode([CanvasScene].self, from: data)
+        else { return }
+        scenes = decoded
+    }
+
+    func save() {
+        do {
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(scenes)
+            try data.write(to: url, options: .atomic)
+        } catch {
+            log("scenes: failed to save (\(error.localizedDescription))")
+        }
+    }
+
+    func upsert(_ scene: CanvasScene) {
+        if let idx = scenes.firstIndex(where: { $0.id == scene.id }) {
+            scenes[idx] = scene
+        } else {
+            scenes.insert(scene, at: 0)
+        }
+        save()
+    }
+
+    func delete(id: String) {
+        scenes.removeAll { $0.id == id }
+        save()
+    }
+}
+
+/// Renders a miniature procedural preview of a saved Scene's actual tile geometry and colours.
+final class SceneMiniMapView: NSView {
+    let scene: CanvasScene
+    let ink: NSColor
+    let selected: Bool
+    init(frame: NSRect, scene: CanvasScene, ink: NSColor, selected: Bool = false) {
+        self.scene = scene
+        self.ink = ink
+        self.selected = selected
+        super.init(frame: frame)
+        wantsLayer = true
+        layer!.cornerRadius = 6
+        layer!.cornerCurve = .continuous
+        layer!.backgroundColor =
+            (selected ? NSColor.white.withAlphaComponent(0.16) : ink.withAlphaComponent(0.06)).cgColor
+        layer!.borderWidth = Tokens.hairline
+        layer!.borderColor = (selected ? NSColor.white.withAlphaComponent(0.28) : ink.withAlphaComponent(0.12)).cgColor
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard !scene.tiles.isEmpty else { return }
+        var minX = CGFloat.greatestFiniteMagnitude, minY = CGFloat.greatestFiniteMagnitude
+        var maxX = -CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
+        for st in scene.tiles {
+            let hw = CGFloat(st.width * st.zoom) / 2
+            let hh = CGFloat(st.height * st.zoom) / 2
+            minX = min(minX, CGFloat(st.x) - hw)
+            maxX = max(maxX, CGFloat(st.x) + hw)
+            minY = min(minY, CGFloat(st.y) - hh)
+            maxY = max(maxY, CGFloat(st.y) + hh)
+        }
+        let spanW = max(1, maxX - minX)
+        let spanH = max(1, maxY - minY)
+        let pad: CGFloat = 5
+        let room = bounds.insetBy(dx: pad, dy: pad)
+        let k = min(room.width / spanW, room.height / spanH)
+        let ox = room.midX - (minX + maxX) / 2 * k
+        let oy = room.midY - (minY + maxY) / 2 * k
+        for st in scene.tiles {
+            let rw = max(4, CGFloat(st.width * st.zoom) * k)
+            let rh = max(3, CGFloat(st.height * st.zoom) * k)
+            let r = NSRect(
+                x: ox + CGFloat(st.x) * k - rw / 2, y: oy + CGFloat(st.y) * k - rh / 2, width: rw, height: rh)
+            let fill: NSColor
+            if selected {
+                fill = NSColor.white.withAlphaComponent(st.pinnedLive ? 0.96 : 0.72)
+            } else if let cname = st.colour, let c = tileColourPalette(cname) {
+                fill = c.withAlphaComponent(0.88)
+            } else {
+                fill = ink.withAlphaComponent(st.pinnedLive ? 0.65 : 0.36)
+            }
+            fill.setFill()
+            NSBezierPath(roundedRect: r, xRadius: 1.5, yRadius: 1.5).fill()
+        }
+    }
+}
+
+private func tileColourPalette(_ name: String) -> NSColor? {
+    let table = Settings.shared.theme.light ? Tokens.paperColours : Tokens.darkColours
+    return table.first { $0.name == name }?.color
+}
+
+/// Spotlight-style glass gallery modal for saving, previewing, updating, and restoring Scenes (`⌃⌥J`).
+final class ScenesPanel: NSObject, NSTextFieldDelegate {
+    static let iconChoices = [
+        "sparkles", "chevron.left.forwardslash.chevron.right", "book", "music.note", "rectangle.3.group",
+    ]
+    unowned let v: CanvasView
+    let store: SceneStore
+    let panel: NSView, field = NSTextField(), rows: SwitcherRows, empty: NSTextField, hintBar: NSTextField
+    private var iconButtons: [NSButton] = []
+    private var selectedIcon = "sparkles"
+    private(set) var pick = 0
+    private var rowHeight: CGFloat = 58
+
+    init(_ v: CanvasView, store: SceneStore = .shared) {
+        self.v = v
+        self.store = store
+        let n = CGFloat(min(max(store.scenes.count, 3), 5))
+        let H = 104 + 58 * n
+        let (p, content) = glass(NSSize(width: 640, height: H), radius: Tokens.Radius.switcher)
+        let ink = v.ink
+        panel = p
+        rows = SwitcherRows(frame: NSRect(x: 12, y: 34, width: 616, height: 58 * n))
+        empty = textLabel(
+            "No scenes saved yet. Name this layout above and press Save.", Tokens.body,
+            ink.withAlphaComponent(Tokens.inkSecondary))
+        empty.alignment = .center
+        hintBar = textLabel(
+            "\u{21A9} Restore   \u{2318}\u{232B} Delete   \u{238B} Dismiss",
+            Tokens.caption, ink.withAlphaComponent(Tokens.inkTertiary))
+        hintBar.alignment = .center
+        super.init()
+        rows.onStep = { [unowned self] d in self.move(d) }
+
+        let icon = NSImageView(frame: NSRect(x: 18, y: H - 44, width: 18, height: 18))
+        icon.image = NSImage(systemSymbolName: "rectangle.stack.badge.plus", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
+        icon.contentTintColor = Tokens.accent
+        content.addSubview(icon)
+
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = Tokens.font(Tokens.switcherField)
+        field.textColor = ink.withAlphaComponent(Tokens.inkPrimary)
+        field.delegate = self
+        field.placeholderAttributedString = NSAttributedString(
+            string: "Save current layout as a Scene\u{2026}",
+            attributes: [
+                .font: Tokens.font(Tokens.switcherField), .kern: Tokens.switcherField.tracking,
+                .foregroundColor: ink.withAlphaComponent(Tokens.inkTertiary),
+            ])
+        field.frame = NSRect(x: 44, y: H - 50, width: 326, height: 30)
+        content.addSubview(field)
+
+        // 5 quick SF Symbol chips for distinguishing Scenes at a glance.
+        var ix: CGFloat = 378
+        for (i, sym) in ScenesPanel.iconChoices.enumerated() {
+            let b = NSButton(frame: NSRect(x: ix, y: H - 48, width: 26, height: 26))
+            b.image = NSImage(systemSymbolName: sym, accessibilityDescription: sym)?
+                .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
+            b.isBordered = false
+            b.wantsLayer = true
+            b.layer!.cornerRadius = 7
+            b.layer!.cornerCurve = .continuous
+            b.tag = i
+            b.target = self
+            b.action = #selector(pickIcon(_:))
+            content.addSubview(b)
+            iconButtons.append(b)
+            ix += 30
+        }
+        paintIconChips()
+
+        let saveBtn = Press(title: "Save") { [weak self] in self?.createFromField() }
+        saveBtn.isBordered = false
+        saveBtn.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        saveBtn.contentTintColor = .white
+        saveBtn.wantsLayer = true
+        saveBtn.ground = Tokens.accent
+        saveBtn.frame = NSRect(x: 544, y: H - 49, width: 78, height: 28)
+        content.addSubview(saveBtn)
+
+        let across = NSBox(frame: NSRect(x: 0, y: H - 64, width: 640, height: 1))
+        across.boxType = .separator
+        content.addSubview(across)
+
+        let bottomLine = NSBox(frame: NSRect(x: 0, y: 28, width: 640, height: 1))
+        bottomLine.boxType = .separator
+        content.addSubview(bottomLine)
+
+        empty.frame = NSRect(x: 40, y: 34 + (58 * n) / 2 - 9, width: 560, height: 18)
+        hintBar.frame = NSRect(x: 16, y: 7, width: 608, height: 16)
+        content.addSubview(rows)
+        content.addSubview(empty)
+        content.addSubview(hintBar)
+        show()
+    }
+
+    @objc private func pickIcon(_ sender: NSButton) {
+        guard ScenesPanel.iconChoices.indices.contains(sender.tag) else { return }
+        haptic(.change)
+        selectedIcon = ScenesPanel.iconChoices[sender.tag]
+        paintIconChips()
+    }
+
+    private func paintIconChips() {
+        let ink = v.ink
+        for (i, b) in iconButtons.enumerated() {
+            let on = ScenesPanel.iconChoices[i] == selectedIcon
+            b.layer?.backgroundColor = (on ? Tokens.accent : ink.withAlphaComponent(0.08)).cgColor
+            b.contentTintColor = on ? .white : ink.withAlphaComponent(Tokens.inkSecondary)
+        }
+    }
+
+    private func createFromField() {
+        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = name.isEmpty ? "Scene \(store.scenes.count + 1)" : name
+        v.saveScene(named: finalName, icon: selectedIcon, store: store)
+        field.stringValue = ""
+        pick = 0
+        show()
+    }
+
+    func move(_ d: Int) {
+        guard !store.scenes.isEmpty else { return }
+        let was = pick
+        pick = min(max(pick + d, 0), store.scenes.count - 1)
+        show()
+        if pick != was { haptic(.pass) }
+    }
+
+    func show() {
+        rows.subviews.forEach { $0.removeFromSuperview() }
+        let list = store.scenes
+        empty.isHidden = !list.isEmpty
+        guard !list.isEmpty else { return }
+        pick = min(max(pick, 0), list.count - 1)
+        let fit = max(1, Int(rows.bounds.height / rowHeight))
+        let start = max(0, min(pick - fit / 2, list.count - fit))
+        let liveTiles = Array(v.tiles.values)
+        let fps = v.currentFingerprints()
+        let ink = v.ink
+
+        for (i, scene) in list.enumerated().dropFirst(start).prefix(fit) {
+            let on = i == pick
+            let fg = on ? NSColor.alternateSelectedControlTextColor : ink
+            let matchedCount = matchSceneTiles(scene.tiles, to: liveTiles, fingerprints: fps).count
+            let stackCount = Set(scene.tiles.compactMap(\.stackGroup)).count
+            let pinCount = scene.tiles.filter(\.pinnedLive).count
+            let metaParts = [
+                "\(matchedCount) of \(scene.tiles.count) open",
+                stackCount > 0 ? "\(stackCount) stack\(stackCount == 1 ? "" : "s")" : "",
+                pinCount > 0 ? "\(pinCount) live" : "",
+            ].filter { !$0.isEmpty }
+
+            let row = SwitcherRow(
+                frame: NSRect(
+                    x: 0, y: rows.bounds.height - CGFloat(i - start + 1) * rowHeight, width: 616, height: rowHeight - 4)
+            )
+            row.wantsLayer = true
+            row.layer!.cornerRadius = 10
+            row.layer!.cornerCurve = .continuous
+            row.layer!.backgroundColor = on ? Tokens.accentFill(v) : ink.withAlphaComponent(0.03).cgColor
+            row.ink = fg
+            row.picked = on
+            row.onClick = { [unowned self] in
+                withExtendedLifetime(self) {
+                    self.pick = i
+                    self.applySelected()
+                }
+            }
+
+            let mini = SceneMiniMapView(
+                frame: NSRect(x: 10, y: 7, width: 68, height: 40), scene: scene, ink: fg, selected: on)
+            row.addSubview(mini)
+
+            let badge = NSImageView(frame: NSRect(x: 90, y: 27, width: 16, height: 16))
+            badge.image = NSImage(systemSymbolName: scene.icon, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
+            badge.contentTintColor = on ? .white : Tokens.accent
+            row.addSubview(badge)
+
+            let title = textLabel(scene.name, (14, .semibold, -0.1), fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary))
+            title.frame = NSRect(x: 112, y: 25, width: 320, height: 19)
+            row.addSubview(title)
+
+            let sub = textLabel(
+                metaParts.joined(separator: " \u{00B7} "), Tokens.caption,
+                fg.withAlphaComponent(on ? 0.85 : Tokens.inkSecondary))
+            sub.frame = NSRect(x: 90, y: 8, width: 360, height: 15)
+            row.addSubview(sub)
+
+            let updateBtn = Press(title: "Update") { [weak self] in
+                guard let self else { return }
+                self.v.saveScene(named: scene.name, icon: scene.icon, id: scene.id, store: self.store)
+                self.show()
+            }
+            updateBtn.isBordered = false
+            updateBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+            updateBtn.contentTintColor = on ? .white : ink.withAlphaComponent(Tokens.inkPrimary)
+            updateBtn.hoverInk = fg
+            updateBtn.wantsLayer = true
+            updateBtn.ground = on ? NSColor.white.withAlphaComponent(0.18) : ink.withAlphaComponent(0.08)
+            updateBtn.frame = NSRect(x: 492, y: 15, width: 60, height: 24)
+            row.addSubview(updateBtn)
+
+            let delBtn = Press(title: "") { [weak self] in
+                guard let self else { return }
+                self.v.deleteScene(id: scene.id, store: self.store)
+                self.show()
+            }
+            delBtn.isBordered = false
+            delBtn.image = NSImage(systemSymbolName: "trash", accessibilityDescription: "Delete Scene")?
+                .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+            delBtn.contentTintColor = fg.withAlphaComponent(on ? 0.92 : Tokens.inkSecondary)
+            delBtn.hoverInk = fg
+            delBtn.wantsLayer = true
+            delBtn.frame = NSRect(x: 564, y: 15, width: 36, height: 24)
+            row.addSubview(delBtn)
+
+            rows.addSubview(row)
+        }
+    }
+
+    private func applySelected() {
+        guard store.scenes.indices.contains(pick) else { return }
+        let scene = store.scenes[pick]
+        let v = self.v
+        v.closeModal()
+        v.applyScene(scene)
+    }
+
+    func control(_ c: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        let mods = NSApp.currentEvent?.modifierFlags.intersection(.deviceIndependentFlagsMask) ?? []
+        if sel == #selector(NSResponder.deleteToBeginningOfLine(_:)), mods.contains(.command) {
+            if store.scenes.indices.contains(pick) {
+                v.deleteScene(id: store.scenes[pick].id, store: store)
+                show()
+            }
+            return true
+        }
+        switch sel {
+        case #selector(NSResponder.moveUp(_:)): move(-1)
+        case #selector(NSResponder.moveDown(_:)): move(1)
+        case #selector(NSResponder.insertNewline(_:)):
+            if !field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                createFromField()
+            } else {
+                withExtendedLifetime(self) { applySelected() }
+            }
+        case #selector(NSResponder.cancelOperation(_:)):
+            v.closeModal()
+        default: return false
+        }
+        return true
+    }
+}
+
+extension CanvasView {
+    func currentFingerprints() -> [CGWindowID: TileFingerprint] {
+        var out: [CGWindowID: TileFingerprint] = [:]
+        for t in tiles.values {
+            var dom: String?
+            if ExtensionBridge.shared.isConnected {
+                let title = t.tabTitle ?? t.window?.title ?? ""
+                dom = ExtensionBridge.shared.tabs(forWindowID: t.id, title: title).first(where: \.active)?.domain
+            }
+            out[t.id] = makeFingerprint(for: t, customName: tileNames[String(t.id)], domainHint: dom)
+        }
+        return out
+    }
+
+    @discardableResult func saveScene(
+        named name: String, icon: String = "sparkles", id: String = UUID().uuidString, store: SceneStore = .shared
+    ) -> CanvasScene {
+        let fps = currentFingerprints()
+        let pileIndex: [CGWindowID: Int] = piles.enumerated().reduce(into: [:]) { acc, entry in
+            for wid in entry.element { acc[wid] = entry.offset }
+        }
+        let savedTiles: [SceneTile] = ordered.compactMap { t in
+            guard let fp = fps[t.id] else { return nil }
+            return SceneTile(
+                fingerprint: fp,
+                x: Double(t.layer.position.x), y: Double(t.layer.position.y),
+                zoom: Double(ownZoom(t)),
+                width: Double(t.size.width), height: Double(t.size.height),
+                colour: tileColours[String(t.id)],
+                customName: tileNames[String(t.id)],
+                pinnedLive: pinnedLive.contains(t.id),
+                stackGroup: pileIndex[t.id])
+        }
+        let scene = CanvasScene(
+            id: id, name: name, icon: icon, updatedAt: Date().timeIntervalSince1970,
+            camera: SavedCamera(scale: Double(cam.scale), offsetX: Double(cam.offset.x), offsetY: Double(cam.offset.y)),
+            tiles: savedTiles)
+        store.upsert(scene)
+        haptic(.snap)
+        showToast("Saved scene \"\(name)\"")
+        log("scenes: saved \(name) (\(savedTiles.count) tiles)")
+        return scene
+    }
+
+    @discardableResult func applyScene(_ scene: CanvasScene) -> Int {
+        let liveTiles = Array(tiles.values)
+        let matches = matchSceneTiles(scene.tiles, to: liveTiles, fingerprints: currentFingerprints())
+        guard !matches.isEmpty else {
+            showToast("No open windows match \"\(scene.name)\"")
+            return 0
+        }
+        if full != nil { endFull() }
+        if fan != nil { gather(follow: false) }
+        let beforePos = centres()
+        let beforeZoom = zooms()
+        var targets: [CGWindowID: (CGPoint, CGFloat)] = [:]
+        var groups: [Int: [CGWindowID]] = [:]
+        let maxPins = max(0, liveWanted - 1)
+        var newPins: [CGWindowID] = []
+
+        for (st, lt) in matches {
+            targets[lt.id] = (CGPoint(x: st.x, y: st.y), CGFloat(st.zoom))
+            if let cname = st.colour {
+                tileColours[String(lt.id)] = cname
+            }
+            if let custom = st.customName, !custom.isEmpty {
+                tileNames[String(lt.id)] = custom
+            }
+            if st.pinnedLive, newPins.count < maxPins, !newPins.contains(lt.id) { newPins.append(lt.id) }
+            if let g = st.stackGroup { groups[g, default: []].append(lt.id) }
+            paintColour(lt)
+            name(lt)
+        }
+        pinnedLive = newPins
+        piles = groups.keys.sorted().compactMap { g in
+            let ids = groups[g] ?? []
+            return ids.count > 1 ? ids : nil
+        }
+        morph(targets)
+        registerUndo("Scene: \(scene.name)", beforePos, zooms: beforeZoom)
+        let camTo = Camera(
+            scale: CGFloat(max(Camera.minScale, min(Camera.maxScale, scene.camera.scale))),
+            offset: CGPoint(x: scene.camera.offsetX, y: scene.camera.offsetY))
+        glide(to: camTo)
+        savePlaces()
+        layoutMap()
+        haptic(.snap)
+        showToast("Restored \"\(scene.name)\" (\(matches.count) of \(scene.tiles.count) windows)")
+        return matches.count
+    }
+
+    func deleteScene(id: String, store: SceneStore = .shared) {
+        store.delete(id: id)
+        haptic(.press)
+    }
+
+    func openScenes(_ store: SceneStore = .shared) {
+        if modal?.kind == .scenes { return closeModal() }
+        let sp = ScenesPanel(self, store: store)
+        openModal(.scenes, sp.panel, top: 0.22)
+        scenesPanel = sp
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+        window?.makeFirstResponder(sp.field)
+        log("scenes: open (\(store.scenes.count) saved)")
+    }
+}

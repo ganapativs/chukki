@@ -323,7 +323,12 @@ struct Swatch: View {
 /// Canvas: how windows behave on it. Snap and guides; the profile and size of a new window; the battery.
 struct CanvasPane: View {
     @ObservedObject var s = Settings.shared
+    @ObservedObject var bridge = ExtensionBridge.shared
+    @ObservedObject var rules = SmartRulesStore.shared
     @State private var profiles: [String] = []
+    @State private var bridgeNote = ""
+    @State private var newRulePattern = ""
+    @State private var newRuleKind: RuleMatchKind = .domain
     var body: some View {
         let chosen = s.string("newWindowProfile")
         Form {
@@ -343,6 +348,16 @@ struct CanvasPane: View {
                     Text(Copy.Pref.mapNote)
                 }
                 Toggle(Copy.Pref.clock, isOn: s.on("clock"))
+                Toggle(isOn: s.on("switcherTabs")) {
+                    Text(Copy.Pref.switcherTabs)
+                    Text(Copy.Pref.switcherTabsNote)
+                }
+                Picker(Copy.Pref.switcherScope, selection: s.pick("switcherScope")) {
+                    ForEach(Settings.switcherScopes.indices, id: \.self) {
+                        Text(Copy.Pref.switcherScopes[$0]).tag(Settings.switcherScopes[$0])
+                    }
+                }
+                .pickerStyle(.segmented)
                 Picker(selection: s.pick("toolbarPlace")) {
                     ForEach(Settings.toolbarPlaces.indices, id: \.self) {
                         Text(Copy.Pref.toolbarPlaces[$0]).tag(Settings.toolbarPlaces[$0])
@@ -362,6 +377,78 @@ struct CanvasPane: View {
                     Text(Copy.Pref.askEachTime).tag("")
                     ForEach(profiles + (chosen.isEmpty || profiles.contains(chosen) ? [] : [chosen]), id: \.self) {
                         Text($0).tag($0)
+                    }
+                }
+                Picker(selection: s.pick("browserEngines")) {
+                    ForEach(Settings.browserEngineOptions.indices, id: \.self) {
+                        Text(Copy.Pref.browserEngineLabels[$0]).tag(Settings.browserEngineOptions[$0])
+                    }
+                } label: {
+                    Text(Copy.Pref.browserEngines)
+                    Text(Copy.Pref.browserEnginesNote)
+                }
+                .pickerStyle(.segmented)
+                Toggle(isOn: s.on("extensionBridge")) {
+                    Text(Copy.Pref.extBridge)
+                    Text(
+                        bridge.lastStatus.isEmpty
+                            ? Copy.Pref.extBridgeNote : "\(bridge.lastStatus) \u{00B7} \(Copy.Pref.extBridgeNote)")
+                }
+                if s.bool("extensionBridge") {
+                    HStack(spacing: 8) {
+                        Button(Copy.Pref.extInstall) {
+                            switch ExtensionBridge.installNativeHostManifest() {
+                            case .success: bridgeNote = Copy.Pref.extInstalled
+                            case .failure(let err): bridgeNote = err.localizedDescription
+                            }
+                        }
+                        Button(Copy.Pref.extReveal) {
+                            let url =
+                                Bundle.main.resourceURL?.appendingPathComponent("extension")
+                                ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath + "/extension")
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                        }
+                        if !bridgeNote.isEmpty {
+                            Text(bridgeNote).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                }
+            }
+            Section(Copy.Pref.smartRules) {
+                Toggle(Copy.Pref.autoStackMedia, isOn: s.on("autoStackMedia"))
+                Toggle(Copy.Pref.autoStackDomain, isOn: s.on("autoStackDomain"))
+                Toggle(Copy.Pref.autoColorProfile, isOn: s.on("autoColorProfile"))
+                ForEach(rules.rules) { rule in
+                    HStack {
+                        Toggle(isOn: Binding(get: { rule.enabled }, set: { _ in rules.toggle(id: rule.id) })) {
+                            Text("\(rule.matchKind.rawValue): \(rule.pattern)")
+                            Text(rule.action.summary).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(action: { rules.remove(id: rule.id) }) {
+                            Image(systemName: "trash").foregroundStyle(.secondary)
+                        }.buttonStyle(.plain)
+                    }
+                }
+                HStack(spacing: 8) {
+                    Picker("", selection: $newRuleKind) {
+                        ForEach(RuleMatchKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.labelsHidden().frame(width: 90)
+                    TextField("", text: $newRulePattern, prompt: Text("github.com"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                    Button("Add") {
+                        let p = newRulePattern.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !p.isEmpty else { return }
+                        rules.add(
+                            SmartRule(
+                                id: UUID().uuidString, name: p, enabled: true, matchKind: newRuleKind, pattern: p,
+                                action: .stackGroup(p)))
+                        newRulePattern = ""
+                        Panes.refit()
+                    }
+                    Button(Copy.Pref.applyRulesNow) {
+                        (NSApp.delegate as? AppDelegate)?.canvas?.applySmartRules(interactive: true)
                     }
                 }
             }

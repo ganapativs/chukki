@@ -169,7 +169,7 @@ extension CanvasView {
         let h = super.hitTest(p)
         if let m = modal, let h, h.isDescendant(of: m.backdrop) || h.isDescendant(of: m.panel) { return h }
         // The mini player's keys, line, rows and right click all get a press, not only its keys.
-        if let h, [mini, playBar, zenPill].contains(where: { $0.map(h.isDescendant) == true }) { return h }
+        if let h, [mini, playBar, zenPill, splitSeam].contains(where: { $0.map(h.isDescendant) == true }) { return h }
         return h is NSButton || h is NSText || (h != nil && h === renaming) ? h : h == nil ? nil : self
     }
     /// The toolbar, the toast or the coach line is at view point p. A click on their padding or text would
@@ -177,7 +177,7 @@ extension CanvasView {
     /// press with them, as the map keeps its own.
     func onBars(_ p: CGPoint) -> Bool {
         headZone?.contains(p) == true
-            || [toolbar, playBar, toast, coach, pickBar, fpsBox, zenPill].contains {
+            || [toolbar, playBar, toast, coach, pickBar, fpsBox, zenPill, splitSeam].contains {
                 $0.map { !$0.isHidden && $0.alphaValue > 0 && $0.frame.contains(p) } ?? false
             }
     }

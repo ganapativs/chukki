@@ -473,6 +473,7 @@ extension CanvasView {
         // asked for it
         if t.fresh {
             t.fresh = false
+            if anySmartRuleEnabled { applySmartRules() }
             let front = NSWorkspace.shared.frontmostApplication
             // BREAK-IT 5: you went to another app while it opened: it joins, the keys stay there
             if front?.processIdentifier != getpid(), !isChromiumApp(front) {
@@ -1294,6 +1295,7 @@ extension CanvasView {
             armLidTrim()
         }
         tiles[t.id] = nil
+        if let sp = splitPair, sp.left == t.id || sp.right == t.id { endSplitPair(animated: false) }
         dropTileSnaps(t.id)
         unpinLive(t.id)
         fitted[t.id] = nil
@@ -1533,6 +1535,20 @@ extension CanvasView {
             // windows at the first look that hears sound, then every 10 s (not every look while no mark
             // shows: Edge playing music, a silent AudioContext).
             || asked - (playAsk.values.map(\.at).max() ?? -99) < 12
+        // Zero-AX fast path: when the optional MV3 ExtensionBridge is connected, check audible tabs directly.
+        if ExtensionBridge.shared.isConnected {
+            let audible = ExtensionBridge.shared.audibleTabs()
+            if !audible.isEmpty {
+                for t in tiles.values {
+                    let wt = t.tabTitle ?? t.window?.title ?? ""
+                    let bridgeTabs = ExtensionBridge.shared.tabs(forWindowID: t.id, title: wt)
+                    if let playing = bridgeTabs.first(where: \.audible) {
+                        if t.media == .quiet { t.media = .audio }
+                        t.soundOf = playing.title
+                    }
+                }
+            }
+        }
         // a call in a browser with no window here is not ours; Chrome's own helper plays for its web apps
         let ids = Set(all.compactMap { $0.0.app?.bundleIdentifier }).union([chromeID])
         if sweep { sweptAt = asked }  // by the clock: a sound or a new title asks for a look too

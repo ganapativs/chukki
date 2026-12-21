@@ -168,12 +168,14 @@ extension CanvasView {
             log("menu: from the bar, \(m.items.count) lines")
             m.withIcons.popUp(positioning: m.items.last, at: CGPoint(x: o.x, y: CanvasView.aboveBar + 22), in: s)
         }
-        let many: [Act] = [
-            ("arrange", Copy.Canvas.arrange, { [weak self] b in if let s = self { up(s.layoutItems(), b) } }),
-            pickedStack.map { t in ("unstack", Copy.Strip.unstack, { [weak self] _ in self?.unstack(t) }) } ?? (
-                "stack", Copy.Strip.stack, { [weak self] _ in self?.stackPicks() }
-            ),
-        ]
+        let many: [Act] =
+            (n == 2 ? [("splitFocus", "Focus Pair", { [weak self] _ in self?.focusSplitPair() })] : [])
+            + [
+                ("arrange", Copy.Canvas.arrange, { [weak self] b in if let s = self { up(s.layoutItems(), b) } }),
+                pickedStack.map { t in ("unstack", Copy.Strip.unstack, { [weak self] _ in self?.unstack(t) }) } ?? (
+                    "stack", Copy.Strip.stack, { [weak self] _ in self?.stackPicks() }
+                ),
+            ]
         let all: [Act] = [
             (
                 "colour", Copy.Strip.colour,

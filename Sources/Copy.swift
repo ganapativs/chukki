@@ -47,10 +47,12 @@ enum Copy {
         k("deselectAll", "Deselect All", "a", .cmd([.command, .shift]), windows),
         k("rename", "Rename Window\u{2026}", "n", .hot, windows), k("colour", "Colour"),
         // View
-        k("goto", "Go to Window\u{2026}", "k", .hot, jump), k("back", "Back", "[", .hot, jump),
+        k("goto", "Go to Window\u{2026}", "k", .hot, jump), k("scenes", "Scenes\u{2026}", "j", .hot, move),
+        k("back", "Back", "[", .hot, jump),
         k("forward", "Forward", "]", .hot, jump), k("all", "All Windows", "\t", .cmd(.option), move),
         k("zoomIn", "Zoom In", "=", .cmd(.command), move), k("zoomOut", "Zoom Out", "-", .cmd(.command), move),
         k("fit", "Fit This Window", "0", .cmd(.command), move), k("focus", "Focus This Window", "\r", .hot, move),
+        k("splitFocus", "Split-View Focus", "d", .hot, move), k("swapSplit", "Swap Split Windows", "x", .hot, move),
         k("zen", "Zen Mode", "z", .hot, move),
         k("grid", "Show Grid", "'", .cmd(.command), move),
         k("snap", "Snap to Grid", "'", .cmd([.command, .shift]), arrange),
@@ -64,7 +66,7 @@ enum Copy {
         k("layout.recent", "By Last Use", "t", .hot, arrange), k("layout.fill", "Fill Screen", "r", .hot, arrange),
         k("lock", "Lock Layout", "l", .hot, arrange), k("fan", "Fan Out Stack", "s", .hot, stacks),
         k("stackPicks", "Stack Selected Windows", "m", .hot, stacks), k("stackWith", Strip.stackWith),
-        k("unstack", "Unstack", "u", .hot, stacks),
+        k("unstack", "Unstack", "u", .hot, stacks), k("applyRules", "Apply Smart Rules"),
         // Window, Help
         k("minimize", "Minimize", "m", .cmd(.command), app), k("zoom", "Zoom"),
         k("moveOut", Strip.moveOut(1), "o", .hot, windows), k("bringBack", Strip.bringBack(1), "b", .hot, windows),
@@ -138,6 +140,7 @@ enum Copy {
         "lock": "lock", "unlock": "lock.open", "lock.view": "hand.draw", "lock.pan": "hand.draw",
         "lock.zoom": "magnifyingglass", "lock.positions": "macwindow",
         "lock.sizes": "arrow.up.left.and.arrow.down.right", "lock.arrange": "wand.and.rays", "eqLook": "waveform",
+        "scenes": "rectangle.stack", "splitFocus": "rectangle.split.2x1", "swapSplit": "arrow.left.arrow.right",
         "pinLive": "bolt.circle.fill", "zen": "eye.slash",
         "eqSmall": "chart.bar", "goto": "magnifyingglass", "all": "rectangle.3.group", "shortcuts": "keyboard",
         "settings": "gearshape", "update": "arrow.down.circle", "meter": "speedometer", "miniVideo": "pip",
@@ -316,7 +319,7 @@ enum Copy {
             newWindow = "New Window"
     }
     enum Switcher {
-        static let placeholder = "Go to a window"
+        static let placeholder = "Search windows or tabs"
         // over 7 windows: the pick's place in the list, as there are more than show
         static func position(_ i: Int, _ n: Int) -> String { "\(i) of \(n)" }
         static func noMatch(_ q: String) -> String { "No window matches \u{201C}\(q)\u{201D}." }
@@ -385,7 +388,23 @@ enum Copy {
         static let mapOpen = "Keep the map open", mapNote = "Off: it is small until you point at it.",
             clock = "Clock when you zoom out", toolbarPlace = "Toolbar position",
             toolbarPlaceNote = "Center keeps bottom-left vertical tabs clear.",
-            toolbarPlaces = ["Left", "Center"]
+            toolbarPlaces = ["Left", "Center"],
+            browserEngines = "Browser engines",
+            browserEnginesNote = "Safari, Firefox and Zen support uses the same canvas and shortcuts.",
+            browserEngineLabels = ["Chromium", "+ Safari", "All"],
+            extBridge = "Browser extension bridge",
+            extBridgeNote = "Optional local socket for instant tab list, URLs and audio with zero Accessibility cost.",
+            extInstall = "Install Native Host", extReveal = "Show Extension Folder",
+            extInstalled = "Native host manifest installed.",
+            switcherTabs = "Include open tabs in Switcher",
+            switcherTabsNote = "Search across browser tabs and jump straight to the matching tab.",
+            switcherScope = "Default Switcher scope",
+            switcherScopes = ["All", "Windows", "Tabs"],
+            smartRules = "Smart rules",
+            autoStackMedia = "Auto-stack music & media",
+            autoStackDomain = "Auto-stack by domain",
+            autoColorProfile = "Auto-colour by profile",
+            applyRulesNow = "Apply Now"
         // in the order of Settings.mods
         static let keysUse = "Shortcut keys use", mods = ["Control-Option", "Control-Option-Command (for VoiceOver)"]
         static let live = "Live windows",

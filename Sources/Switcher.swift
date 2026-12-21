@@ -101,7 +101,7 @@ func switcherFirstPick(rows: Int, query: String, topIsFocus: Bool) -> Int {
     query.isEmpty && topIsFocus && rows > 1 ? 1 : 0
 }
 
-enum ModalKind { case switcher, sheet, firstRun }
+enum ModalKind { case switcher, scenes, sheet, firstRun }
 
 /// The blur under a modal panel, over the whole window: the full-screen material, dimmed (black 0.30, Paper 0.10),
 /// so the panel's glass is not glass on grey glass. A click on it closes the panel; scroll and pinch stop here, so
@@ -198,39 +198,173 @@ func highlightedTitle(
     return out
 }
 
-/// The switcher's panel, 640 wide and as tall as its rows (4 to 7, counted at open): the field and the rows on the
-/// left, the picked window's picture on the right (its tile's own picture: no new stream), plus a subtle shortcut
-/// hint strip below the preview.
+enum SwitcherScope: String, CaseIterable {
+    case all = "All"
+    case windows = "Windows"
+    case tabs = "Tabs"
+
+    func next() -> SwitcherScope {
+        let cases = SwitcherScope.allCases
+        let idx = cases.firstIndex(of: self) ?? 0
+        return cases[(idx + 1) % cases.count]
+    }
+}
+
+/// Discriminated union representing either a canvas window or an individual browser tab inside a window.
+enum SwitcherItem {
+    case window(tile: Tile, name: String, detail: String, text: String, used: Double)
+    case tab(tile: Tile, tab: BrowserTab, windowName: String, detail: String, text: String, used: Double)
+
+    var tile: Tile {
+        switch self {
+        case .window(let t, _, _, _, _), .tab(let t, _, _, _, _, _): t
+        }
+    }
+    var name: String {
+        switch self {
+        case .window(_, let n, _, _, _): n
+        case .tab(_, let tab, _, _, _, _): tab.title
+        }
+    }
+    var detail: String {
+        switch self {
+        case .window(_, _, let d, _, _), .tab(_, _, _, let d, _, _): d
+        }
+    }
+    var searchText: String {
+        switch self {
+        case .window(_, _, _, let s, _), .tab(_, _, _, _, let s, _): s
+        }
+    }
+    var used: Double {
+        switch self {
+        case .window(_, _, _, _, let u), .tab(_, _, _, _, _, let u): u
+        }
+    }
+    var browserTab: BrowserTab? {
+        if case .tab(_, let tab, _, _, _, _) = self { return tab }
+        return nil
+    }
+}
+
+/// Compact segmented scope capsule (`All` · `Windows` · `Tabs`) inside the Switcher header with a crisp animated
+/// active pill. Click any segment directly, or press Tab / ⌘1–⌘3 from the search field.
+final class ScopePillView: NSView {
+    var onSelect: ((SwitcherScope) -> Void)?
+    private let thumb = CALayer()
+    private var buttons: [NSButton] = []
+    private var current: SwitcherScope = .all
+    private var ink: NSColor = .white
+
+    init(frame: NSRect, ink: NSColor, initial: SwitcherScope) {
+        self.ink = ink
+        self.current = initial
+        super.init(frame: frame)
+        wantsLayer = true
+        layer!.cornerRadius = frame.height / 2
+        layer!.cornerCurve = .continuous
+        layer!.backgroundColor = ink.withAlphaComponent(0.08).cgColor
+        layer!.borderWidth = Tokens.hairline
+        layer!.borderColor = ink.withAlphaComponent(0.12).cgColor
+
+        thumb.cornerRadius = (frame.height - 4) / 2
+        thumb.cornerCurve = .continuous
+        thumb.backgroundColor = Tokens.accent.withAlphaComponent(0.92).cgColor
+        layer!.addSublayer(thumb)
+
+        let segW = (frame.width - 4) / CGFloat(SwitcherScope.allCases.count)
+        for (i, scope) in SwitcherScope.allCases.enumerated() {
+            let b = NSButton(frame: NSRect(x: 2 + CGFloat(i) * segW, y: 2, width: segW, height: frame.height - 4))
+            b.title = scope.rawValue
+            b.isBordered = false
+            b.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+            b.tag = i
+            b.target = self
+            b.action = #selector(picked(_:))
+            b.setAccessibilityLabel("Filter: \(scope.rawValue)")
+            addSubview(b)
+            buttons.append(b)
+        }
+        update(initial, animated: false)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func picked(_ sender: NSButton) {
+        let cases = SwitcherScope.allCases
+        guard cases.indices.contains(sender.tag) else { return }
+        haptic(.change)
+        onSelect?(cases[sender.tag])
+    }
+
+    func update(_ scope: SwitcherScope, animated: Bool = true) {
+        current = scope
+        let idx = SwitcherScope.allCases.firstIndex(of: scope) ?? 0
+        let segW = (bounds.width - 4) / CGFloat(SwitcherScope.allCases.count)
+        let target = CGRect(x: 2 + CGFloat(idx) * segW, y: 2, width: segW, height: bounds.height - 4)
+        CATransaction.begin()
+        CATransaction.setDisableActions(!animated || calm)
+        CATransaction.setAnimationDuration(0.16)
+        CATransaction.setAnimationTimingFunction(easeOut)
+        thumb.frame = target
+        CATransaction.commit()
+        for (i, b) in buttons.enumerated() {
+            let active = i == idx
+            let fg = active ? NSColor.white : ink.withAlphaComponent(0.78)
+            b.attributedTitle = NSAttributedString(
+                string: SwitcherScope.allCases[i].rawValue,
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: 11, weight: active ? .semibold : .medium), .foregroundColor: fg,
+                ])
+        }
+    }
+}
+
+/// The switcher's panel, 660 wide and as tall as its rows (4 to 7, counted at open): the field, segmented scope pill
+/// (`All` · `Windows` · `Tabs`), and rows on the left; the picked window's live picture and tab context on the right.
 final class Switcher: NSObject, NSTextFieldDelegate {
+    #if HOOKS
+        static var testTabsProvider: ((Tile) -> [BrowserTab])?
+    #endif
     unowned let v: CanvasView
     let panel: NSView, field = NSTextField(), rows: SwitcherRows, preview = CALayer(), previewWrap = CALayer()
-    let empty: NSTextField, position: NSTextField, hintBar: NSTextField
-    // Pre-computed per-tile search index built once at open so keystrokes and arrows never rebuild strings.
-    var indexed: [(tile: Tile, name: String, detail: String, text: String)] = []
+    let empty: NSTextField, position: NSTextField, hintBar: NSTextField, previewCaption: NSTextField
+    let scopePill: ScopePillView
+    // Pre-computed search indexes built once at open; AX tab rows merge asynchronously without clearing query.
+    var windowItems: [SwitcherItem] = []
+    var tabItems: [SwitcherItem] = []
     var byID: [CGWindowID: (name: String, detail: String)] = [:]
-    // the family app that had the keys (Chrome, X): Escape gives them back
-    var shown: [Tile] = [], pick = 0, wasApp: NSRunningApplication?
-    var current: Tile? { shown.indices.contains(pick) ? shown[pick] : nil }
+    var scope: SwitcherScope
+    var shownItems: [SwitcherItem] = []
+    /// Backwards-compatible window list for tests and callers inspecting matched parent tiles.
+    var shown: [Tile] { shownItems.map(\.tile) }
+    var pick = 0, wasApp: NSRunningApplication?
+    private var indexGen = 0
+    var currentItem: SwitcherItem? { shownItems.indices.contains(pick) ? shownItems[pick] : nil }
+    var current: Tile? { currentItem?.tile }
 
     init(_ v: CanvasView) {
         self.v = v
+        self.scope = SwitcherScope(rawValue: Settings.shared.string("switcherScope")) ?? .all
         let n = CGFloat(min(max(v.ordered.count, 4), 7))
-        let H = 80 + 44 * n  // 24 above the field, 30 field, 18 to the rows, 8 below them
-        let (p, content) = glass(NSSize(width: 640, height: H), radius: Tokens.Radius.switcher)
+        let H = 108 + 44 * n  // top search field + scope pill row + rows + footer padding
+        let (p, content) = glass(NSSize(width: 660, height: H), radius: Tokens.Radius.switcher)
         let ink = v.ink
         panel = p
-        rows = SwitcherRows(frame: NSRect(x: 8, y: 8, width: 304, height: 44 * n))
+        rows = SwitcherRows(frame: NSRect(x: 8, y: 8, width: 324, height: 44 * n))
         empty = textLabel("", Tokens.body, ink.withAlphaComponent(Tokens.inkSecondary))
         position = textLabel("", Tokens.caption, ink.withAlphaComponent(Tokens.inkTertiary))
         position.alignment = .right
+        previewCaption = textLabel("", Tokens.caption, ink.withAlphaComponent(Tokens.inkSecondary))
+        previewCaption.alignment = .center
         hintBar = textLabel(
-            "\u{21A9} Open   \u{21E7}\u{21A9} Focus   \u{2318}\u{232B} Close   \u{238B} Dismiss",
+            "\u{21A9} Open \u{00B7} \u{21E7}\u{21A9} Focus \u{00B7} Tab Scope \u{00B7} \u{2318}\u{232B} Close",
             Tokens.caption, ink.withAlphaComponent(Tokens.inkTertiary))
         hintBar.alignment = .center
+        scopePill = ScopePillView(frame: NSRect(x: 16, y: H - 88, width: 196, height: 24), ink: ink, initial: scope)
         super.init()
+        scopePill.onSelect = { [unowned self] next in self.setScope(next) }
         rows.onStep = { [unowned self] d in self.move(d) }
-        // Crisp leading search glyph anchors the command palette visually.
-        let searchIcon = NSImageView(frame: NSRect(x: 18, y: H - 48, width: 18, height: 18))
+        let searchIcon = NSImageView(frame: NSRect(x: 18, y: H - 46, width: 18, height: 18))
         searchIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
         searchIcon.contentTintColor = ink.withAlphaComponent(Tokens.inkTertiary)
@@ -248,17 +382,16 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                 .foregroundColor: ink.withAlphaComponent(Tokens.inkTertiary),
             ])
         field.setAccessibilityLabel(Copy.Switcher.placeholder)
-        field.frame = NSRect(x: 42, y: H - 54, width: 202, height: 30)
-        position.frame = NSRect(x: 244, y: H - 47, width: 60, height: 16)
-        let across = NSBox(frame: NSRect(x: 0, y: H - 68, width: 320, height: 1))
-        let down = NSBox(frame: NSRect(x: 320, y: 0, width: 1, height: H))
+        field.frame = NSRect(x: 42, y: H - 52, width: 222, height: 30)
+        position.frame = NSRect(x: 220, y: H - 84, width: 104, height: 16)
+        let across = NSBox(frame: NSRect(x: 0, y: H - 96, width: 340, height: 1))
+        let down = NSBox(frame: NSRect(x: 340, y: 0, width: 1, height: H))
         across.boxType = .separator
         down.boxType = .separator
-        // The preview in the tiles' own shape (288 wide), centred in its slot with soft ambient elevation.
-        let slotH = max(140, H - 56)
-        let ph = min((288 * CanvasView.tileSize.height / CanvasView.tileSize.width).rounded(), min(216, slotH))
-        let py = 36 + ((H - 52 - ph) / 2).rounded()
-        previewWrap.frame = CGRect(x: 336, y: py, width: 288, height: ph)
+        let slotH = max(140, H - 82)
+        let ph = min((288 * CanvasView.tileSize.height / CanvasView.tileSize.width).rounded(), min(210, slotH))
+        let py = 58 + ((H - 74 - ph) / 2).rounded()
+        previewWrap.frame = CGRect(x: 356, y: py, width: 288, height: ph)
         previewWrap.cornerRadius = Tokens.Radius.tile
         previewWrap.cornerCurve = .continuous
         if !solidMaterials {
@@ -277,28 +410,107 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         preview.actions = ["contents": NSNull()]
         previewWrap.addSublayer(preview)
         content.layer!.addSublayer(previewWrap)
-        hintBar.frame = NSRect(x: 326, y: 12, width: 308, height: 16)
-        empty.frame = NSRect(x: 20, y: H - 98, width: 284, height: 18)
-        for s in [searchIcon, field, position, across, down, rows, empty, hintBar] as [NSView] { content.addSubview(s) }
+        previewCaption.frame = NSRect(x: 352, y: 34, width: 296, height: 16)
+        hintBar.frame = NSRect(x: 346, y: 12, width: 308, height: 16)
+        empty.frame = NSRect(x: 20, y: H - 126, width: 300, height: 18)
+        for s in [searchIcon, field, scopePill, position, across, down, rows, empty, previewCaption, hintBar]
+            as [NSView]
+        {
+            content.addSubview(s)
+        }
         rebuildIndex()
+        loadTabsIfEnabled()
+    }
+
+    func setScope(_ next: SwitcherScope) {
+        guard scope != next else { return }
+        scope = next
+        scopePill.update(next, animated: true)
+        filter()
     }
 
     func rebuildIndex() {
         let all = v.ordered
-        indexed = all.map { t in
+        windowItems = all.map { t in
             let l = lines(t)
-            return (t, l.name, l.detail, l.text)
+            return .window(tile: t, name: l.name, detail: l.detail, text: l.text, used: t.used)
         }
-        byID = Dictionary(uniqueKeysWithValues: indexed.map { ($0.tile.id, ($0.name, $0.detail)) })
+        byID = Dictionary(uniqueKeysWithValues: windowItems.map { ($0.tile.id, ($0.name, $0.detail)) })
+        // Populate any instant bridge/hook tabs synchronously on frame 0.
+        var instantTabs: [SwitcherItem] = []
+        for t in all {
+            let wt = byID[t.id]?.name ?? ""
+            #if HOOKS
+                if let hooked = Switcher.testTabsProvider?(t) {
+                    instantTabs += makeTabItems(hooked, tile: t, windowName: wt)
+                    continue
+                }
+            #endif
+            if ExtensionBridge.shared.isConnected {
+                let bTabs = ExtensionBridge.shared.tabs(forWindowID: t.id, title: t.window?.title ?? wt)
+                instantTabs += makeTabItems(bTabs, tile: t, windowName: wt)
+            }
+        }
+        if !instantTabs.isEmpty { tabItems = instantTabs }
     }
 
-    /// A tile's two lines: your name for it, else its page title (without its own trailing dots: the cut adds
-    /// one ellipsis); then the title (when your name took its place and differs from it), the profile, and
-    /// "Playing audio" when the strip shows its sound mark (typing "audio" lists them).
+    private func makeTabItems(_ tabs: [BrowserTab], tile t: Tile, windowName: String) -> [SwitcherItem] {
+        tabs.map { tab in
+            let dom = tab.domain.isEmpty ? "" : tab.domain
+            let parts = ["Tab", dom, "in \(windowName)"].filter { !$0.isEmpty }
+            let detail = parts.joined(separator: " \u{00B7} ")
+            let text = "\(tab.title) \(dom) \(windowName) \(tab.audible ? "audio playing" : "")"
+            return .tab(
+                tile: t, tab: tab, windowName: windowName, detail: detail, text: text,
+                used: t.used - (tab.active ? 0 : 0.01))
+        }
+    }
+
+    /// Lazily reads open browser tab strips on `axQueue` when enabled and the MV3 ExtensionBridge is off.
+    func loadTabsIfEnabled() {
+        guard Settings.shared.bool("switcherTabs") else { return }
+        #if HOOKS
+            if Switcher.testTabsProvider != nil { return }
+        #endif
+        guard !ExtensionBridge.shared.isConnected else { return }
+        indexGen += 1
+        let gen = indexGen
+        let targets = v.ordered.filter { !$0.isWeb && $0.ax != nil && $0.pid != nil }.prefix(24).map {
+            (
+                tile: $0, id: $0.id, title: $0.window?.title ?? "", winName: byID[$0.id]?.name ?? "", ax: $0.ax,
+                pid: $0.pid!, bundle: $0.app?.bundleIdentifier
+            )
+        }
+        guard !targets.isEmpty else { return }
+        axQueue.async { [weak self] in
+            var collected: [SwitcherItem] = []
+            for entry in targets {
+                let tabs = BrowserRegistry.shared.tabs(
+                    for: entry.id, windowTitle: entry.title, ax: entry.ax, pid: entry.pid, bundleID: entry.bundle)
+                for tab in tabs {
+                    let dom = tab.domain.isEmpty ? "" : tab.domain
+                    let parts = ["Tab", dom, "in \(entry.winName)"].filter { !$0.isEmpty }
+                    let detail = parts.joined(separator: " \u{00B7} ")
+                    let text = "\(tab.title) \(dom) \(entry.winName) \(tab.audible ? "audio playing" : "")"
+                    collected.append(
+                        .tab(
+                            tile: entry.tile, tab: tab, windowName: entry.winName, detail: detail, text: text,
+                            used: entry.tile.used - (tab.active ? 0 : 0.01)))
+                }
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.indexGen == gen, self.v.switcher === self else { return }
+                self.tabItems = collected
+                self.filter()
+            }
+        }
+    }
+
+    /// A tile's two lines: your name for it, else its page title (without its own trailing dots); then profile + audio.
     func lines(_ t: Tile) -> (name: String, detail: String, text: String) {
         let title = t.window?.title ?? ""
         let own = v.tileNames[String(t.id)]
-        let who = t.incognito ? Copy.Strip.incognito : t.profile ?? t.appName ?? ""  // typing "X" finds X
+        let who = t.incognito ? Copy.Strip.incognito : t.profile ?? t.appName ?? ""
         let sound = t.media.says
         let n = own ?? (title.isEmpty ? Copy.Strip.fallback(t.number) : withoutDots(title))
         return (
@@ -307,61 +519,67 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                 separator: " \u{00B7} "), "\(n) \(title) \(who) \(sound)"
         )
     }
-    private func cachedLines(_ t: Tile) -> (name: String, detail: String) {
-        if let hit = byID[t.id] { return hit }
-        let x = lines(t)
-        return (x.name, x.detail)
+
+    private func candidateItems() -> [SwitcherItem] {
+        switch scope {
+        case .all: windowItems + tabItems
+        case .windows: windowItems
+        case .tabs: tabItems
+        }
     }
+
     func filter() {
         let q = field.stringValue
-        shown = switcherOrder(indexed.map { (text: $0.text, used: $0.tile.used) }, q).map { indexed[$0].tile }
-        pick = switcherFirstPick(rows: shown.count, query: q, topIsFocus: shown.first.map { $0 === v.focus } ?? false)
+        let pool = candidateItems()
+        let order = switcherOrder(pool.map { (text: $0.searchText, used: $0.used) }, q)
+        shownItems = order.map { pool[$0] }
+        let topIsFocus =
+            shownItems.first.map {
+                if case .window(let t, _, _, _, _) = $0 { return t === v.focus }
+                return false
+            } ?? false
+        pick = switcherFirstPick(rows: shownItems.count, query: q, topIsFocus: topIsFocus)
         show()
         let said =
-            current.map {
-                let l = cachedLines($0)
-                return [l.name, l.detail].filter { !$0.isEmpty }.joined(separator: ", ")
-            } ?? empty.stringValue  // VoiceOver hears the row Return takes, or that nothing matches.
+            currentItem.map { [$0.name, $0.detail].filter { !$0.isEmpty }.joined(separator: ", ") }
+            ?? empty.stringValue
         if !said.isEmpty {
             NSAccessibility.post(
                 element: panel, notification: .announcementRequested,
                 userInfo: [.announcement: said, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         }
     }
-    /// Arrows or a scroll: the next row. VoiceOver reads the new pick out (the field keeps the keyboard, so
-    /// nothing else would say it).
+
     func move(_ d: Int) {
-        guard !shown.isEmpty else { return }
+        guard !shownItems.isEmpty else { return }
         let was = pick
-        pick = min(max(pick + d, 0), shown.count - 1)
+        pick = min(max(pick + d, 0), shownItems.count - 1)
         show()
         if pick != was { haptic(.pass) }
-        if let t = current {
-            let l = cachedLines(t)
+        if let item = currentItem {
             NSAccessibility.post(
                 element: panel, notification: .announcementRequested,
                 userInfo: [
-                    .announcement: [l.name, l.detail].filter { !$0.isEmpty }.joined(separator: ", "),
+                    .announcement: [item.name, item.detail].filter { !$0.isEmpty }.joined(separator: ", "),
                     .priority: NSAccessibilityPriorityLevel.high.rawValue,
                 ])
         }
     }
-    /// At rest only (the camera is locked): the rows around the pick (as many as the panel holds), the picture
-    /// of the pick, and "4 of 14" when more rows wait.
+
     func show() {
         rows.subviews.forEach { $0.removeFromSuperview() }
         let fit = Int(rows.bounds.height / 44)
-        let start = max(0, min(pick - fit / 2, shown.count - fit))
+        let start = max(0, min(pick - fit / 2, shownItems.count - fit))
         let ink = v.ink
         let q = field.stringValue
         let bodyFont = Tokens.font(Tokens.body)
         let matchFont = NSFont.systemFont(ofSize: Tokens.body.size, weight: .semibold)
-        for (n, t) in shown.enumerated().dropFirst(start).prefix(fit) {
+        for (n, item) in shownItems.enumerated().dropFirst(start).prefix(fit) {
             let on = n == pick
+            let t = item.tile
             let fg = on ? NSColor.alternateSelectedControlTextColor : ink
-            let l = cachedLines(t)
             let r = SwitcherRow(
-                frame: NSRect(x: 0, y: rows.bounds.height - CGFloat(n - start + 1) * 44, width: 304, height: 44))
+                frame: NSRect(x: 0, y: rows.bounds.height - CGFloat(n - start + 1) * 44, width: 324, height: 44))
             r.wantsLayer = true
             r.layer!.cornerRadius = Tokens.Radius.button
             r.layer!.cornerCurve = .continuous
@@ -375,93 +593,172 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                 }
             }
             var x: CGFloat = 12
-            if let c = v.colour(t) {
-                let d = CALayer()
-                d.frame = CGRect(x: x, y: 18, width: 8, height: 8)
-                d.cornerRadius = 4
-                d.backgroundColor = c.cgColor
-                r.layer!.addSublayer(d)
+            switch item {
+            case .window:
+                if let c = v.colour(t) {
+                    let d = CALayer()
+                    d.frame = CGRect(x: x, y: 18, width: 8, height: 8)
+                    d.cornerRadius = 4
+                    d.backgroundColor = c.cgColor
+                    r.layer!.addSublayer(d)
+                }
+                x += 14
+                if t.number >= 1, t.number <= 9 {
+                    let cap = textLabel(
+                        Copy.jumpCap(t.number), Tokens.keyCap, fg.withAlphaComponent(on ? 1 : Tokens.inkSecondary))
+                    cap.alignment = .center
+                    cap.wantsLayer = true
+                    cap.layer!.cornerRadius = Tokens.Radius.keyCap
+                    cap.layer!.backgroundColor = fg.withAlphaComponent(on ? 0.22 : Tokens.keyCapFill).cgColor
+                    let w = cap.intrinsicContentSize.width.rounded(.up) + 10
+                    cap.frame = NSRect(x: x, y: 13, width: w, height: 18)
+                    r.addSubview(cap)
+                    x += w + 8
+                }
+                if let m = v.letter(t) {
+                    let o = textLabel(m, Tokens.monoLetter, fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary))
+                    o.alignment = .center
+                    o.wantsLayer = true
+                    o.layer!.cornerRadius = 8
+                    o.layer!.backgroundColor = fg.withAlphaComponent(on ? 0.22 : Tokens.monogram).cgColor
+                    o.frame = NSRect(x: x, y: 14, width: 16, height: 16)
+                    r.addSubview(o)
+                    x += 22
+                }
+                if scope == .all {
+                    let badge = NSImageView(frame: NSRect(x: 298, y: 15, width: 14, height: 14))
+                    badge.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: "Window")?
+                        .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
+                    badge.contentTintColor = fg.withAlphaComponent(on ? 0.72 : Tokens.inkTertiary)
+                    r.addSubview(badge)
+                }
+            case .tab(_, let tab, _, _, _, _):
+                let pill = NSImageView(frame: NSRect(x: x, y: 11, width: 22, height: 22))
+                pill.wantsLayer = true
+                pill.layer!.cornerRadius = 6
+                pill.layer!.cornerCurve = .continuous
+                let tint = tab.audible && !on ? Tokens.accent : fg
+                pill.layer!.backgroundColor =
+                    on
+                    ? NSColor.white.withAlphaComponent(0.20).cgColor
+                    : (tab.audible ? Tokens.accent.withAlphaComponent(0.16) : ink.withAlphaComponent(0.08)).cgColor
+                pill.image = NSImage(
+                    systemSymbolName: tab.audible ? "speaker.wave.2.fill" : "globe",
+                    accessibilityDescription: "Tab")?
+                    .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
+                pill.imageAlignment = .alignCenter
+                pill.contentTintColor = tint.withAlphaComponent(on || tab.audible ? 1 : Tokens.inkSecondary)
+                r.addSubview(pill)
+                x += 30
             }
-            x += 14  // the dot's column always: every key cap at one x
-            if t.number >= 1, t.number <= 9 {
-                let cap = textLabel(
-                    Copy.jumpCap(t.number), Tokens.keyCap, fg.withAlphaComponent(on ? 1 : Tokens.inkSecondary))
-                cap.alignment = .center
-                cap.wantsLayer = true
-                cap.layer!.cornerRadius = Tokens.Radius.keyCap
-                cap.layer!.backgroundColor = fg.withAlphaComponent(on ? 0.22 : Tokens.keyCapFill).cgColor
-                let w = cap.intrinsicContentSize.width.rounded(.up) + 10
-                cap.frame = NSRect(x: x, y: 13, width: w, height: 18)
-                r.addSubview(cap)
-                x += w + 8
-            }
-            if let m = v.letter(t) {  // The profile's letter, as in the strip
-                let o = textLabel(m, Tokens.monoLetter, fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary))
-                o.alignment = .center
-                o.wantsLayer = true
-                o.layer!.cornerRadius = 8
-                o.layer!.backgroundColor = fg.withAlphaComponent(on ? 0.22 : Tokens.monogram).cgColor
-                o.frame = NSRect(x: x, y: 14, width: 16, height: 16)
-                r.addSubview(o)
-                x += 22
-            }
-            let a = textLabel(l.name, Tokens.body, fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary))
+            let rightEdge: CGFloat = (scope == .all && item.browserTab == nil) ? 292 : 312
+            let a = textLabel(item.name, Tokens.body, fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary))
             if !q.isEmpty {
                 a.attributedStringValue = highlightedTitle(
-                    l.name, query: q, base: fg.withAlphaComponent(on ? 0.85 : Tokens.inkSecondary),
+                    item.name, query: q, base: fg.withAlphaComponent(on ? 0.85 : Tokens.inkSecondary),
                     match: fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary), font: bodyFont, boldFont: matchFont)
             }
-            let b = textLabel(l.detail, Tokens.caption, fg.withAlphaComponent(on ? 0.8 : Tokens.inkSecondary))
-            a.frame = NSRect(x: x, y: l.detail.isEmpty ? 13 : 21, width: 292 - x, height: 17)
-            b.frame = NSRect(x: x, y: 5, width: 292 - x, height: 15)
+            let b = textLabel(item.detail, Tokens.caption, fg.withAlphaComponent(on ? 0.8 : Tokens.inkSecondary))
+            a.frame = NSRect(x: x, y: item.detail.isEmpty ? 13 : 21, width: max(20, rightEdge - x), height: 17)
+            b.frame = NSRect(x: x, y: 5, width: max(20, rightEdge - x), height: 15)
             r.addSubview(a)
             r.addSubview(b)
             r.setAccessibilityElement(true)
             r.setAccessibilityRole(.button)
             r.setAccessibilitySelected(on)
-            r.setAccessibilityLabel([l.name, l.detail].filter { !$0.isEmpty }.joined(separator: ", "))
+            r.setAccessibilityLabel([item.name, item.detail].filter { !$0.isEmpty }.joined(separator: ", "))
             rows.addSubview(r)
         }
         empty.stringValue =
-            !shown.isEmpty
-            ? "" : field.stringValue.isEmpty ? Copy.State.emptyTitle : Copy.Switcher.noMatch(field.stringValue)
-        position.stringValue = shown.count > fit ? Copy.Switcher.position(pick + 1, shown.count) : ""
-        previewWrap.isHidden = current == nil
-        preview.isHidden = current == nil
+            !shownItems.isEmpty
+            ? ""
+            : scope == .tabs && tabItems.isEmpty
+                ? "No open browser tabs indexed yet"
+                : field.stringValue.isEmpty ? Copy.State.emptyTitle : Copy.Switcher.noMatch(field.stringValue)
+        position.stringValue = shownItems.count > fit ? Copy.Switcher.position(pick + 1, shownItems.count) : ""
+        previewWrap.isHidden = currentItem == nil
+        preview.isHidden = currentItem == nil
         preview.contents = current?.layer.contents
-        // a grown picture: its window's part
         preview.contentsRect = current?.layer.contentsRect ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+        if case .tab(_, let tab, let winName, _, _, _) = currentItem {
+            let cap = tab.domain.isEmpty ? "in \(winName)" : "\(tab.domain) \u{2014} in \(winName)"
+            previewCaption.stringValue = cap
+            previewCaption.isHidden = false
+        } else {
+            previewCaption.stringValue = ""
+            previewCaption.isHidden = true
+        }
     }
-    /// Return or a click: the panel closes, the view flies to the window and it gets the keyboard.
-    /// Shift-Return jumps straight into Focus mode.
+
     func go(focusMode: Bool = false) {
-        guard let t = current else { return }
+        guard let item = currentItem else { return }
+        let t = item.tile
+        let tab = item.browserTab
         let v = self.v
         log(
-            "switcher: go to window \(t.id)\(focusMode ? " (focus)" : ""), row \(pick + 1) of \(shown.count), query of \(field.stringValue.count) letters"
-        )  // the text of a query is not kept on disk
-        v.closeModal()  // this switcher goes with it: nothing below reads self
+            "switcher: go to \(tab == nil ? "window" : "tab in window") \(t.id)\(focusMode ? " (focus)" : ""), scope \(scope.rawValue), row \(pick + 1) of \(shownItems.count)"
+        )
+        v.closeModal()
         if focusMode { v.focusWindow(t) } else { v.jump(to: t) }
+        if let tab, let pid = t.pid {
+            let ax = t.ax
+            let bundle = t.app?.bundleIdentifier
+            axQueue.async {
+                _ = BrowserRegistry.shared.activateTab(tab, ax: ax, pid: pid, bundleID: bundle)
+            }
+        }
     }
+
     func closeCurrent() {
-        guard let t = current else { return }
+        guard let item = currentItem else { return }
         haptic(.press)
-        indexed.removeAll { $0.tile.id == t.id }
+        if let tab = item.browserTab, tab.id.hasPrefix("ext:"), ExtensionBridge.shared.isConnected {
+            let rawID = String(tab.id.dropFirst(4))
+            _ = ExtensionBridge.shared.closeTab(rawID)
+            tabItems.removeAll { $0.browserTab?.id == tab.id }
+            let oldPick = pick
+            filter()
+            if !shownItems.isEmpty {
+                pick = min(oldPick, shownItems.count - 1)
+                show()
+            }
+            return
+        }
+        let t = item.tile
+        windowItems.removeAll { $0.tile.id == t.id }
+        tabItems.removeAll { $0.tile.id == t.id }
         byID[t.id] = nil
         v.closeWindow(t)
         let oldPick = pick
         filter()
-        if !shown.isEmpty {
-            pick = min(oldPick, shown.count - 1)
+        if !shownItems.isEmpty {
+            pick = min(oldPick, shownItems.count - 1)
             show()
         }
     }
+
     func controlTextDidChange(_ n: Notification) { filter() }
     func control(_ c: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
         let mods = NSApp.currentEvent?.modifierFlags.intersection(.deviceIndependentFlagsMask) ?? []
         if sel == #selector(NSResponder.deleteToBeginningOfLine(_:)), mods.contains(.command) {
             closeCurrent()
             return true
+        }
+        if sel == #selector(NSResponder.insertTab(_:)) {
+            setScope(scope.next())
+            return true
+        }
+        if mods.contains(.command), let chars = NSApp.currentEvent?.charactersIgnoringModifiers {
+            if chars == "1" {
+                setScope(.all)
+                return true
+            } else if chars == "2" {
+                setScope(.windows)
+                return true
+            } else if chars == "3" {
+                setScope(.tabs)
+                return true
+            }
         }
         switch sel {
         case #selector(NSResponder.moveUp(_:)): move(-1)
@@ -473,7 +770,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             let back = wasApp
             v.closeModal()
             log("switcher: closed with Escape")
-            back?.activate()  // the keyboard goes back where it was
+            back?.activate()
         default: return false
         }
         return true
@@ -554,6 +851,7 @@ extension CanvasView {
         guard let m = modal else { return }
         modal = nil
         switcher = nil
+        scenesPanel = nil
         if m.kind == .firstRun {
             firstRunClosed = shownState == .firstRun
             firstRunAsked = false

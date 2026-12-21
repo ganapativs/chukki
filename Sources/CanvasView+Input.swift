@@ -39,11 +39,13 @@ extension CanvasView {
             log("menu: Escape to Chrome before the jump, a menu was open")
         }
         if let m = modal {  // a hot key closes the modal panel; the one that opened it only closes it
-            let again = (id == 52 && m.kind == .switcher) || (id == 53 && m.kind == .sheet)
+            let again =
+                (id == 52 && m.kind == .switcher) || (id == 53 && m.kind == .sheet) || (id == 43 && m.kind == .scenes)
             closeModal()
             if again { return }
         }
         if id == 52 { return openSwitcher() }
+        if id == 43 { return openScenes() }
         if id == 53 { return openShortcuts() }
         if id == 40 {
             if fan != nil { gather() } else if let t = keyPile() { fanOut(t) }
@@ -51,6 +53,8 @@ extension CanvasView {
             // control-option-S: fan out the pile you point at, else the one with the keyboard (or
             // nearest the middle), again: gather
         }
+        if id == 41 { return focusSplitPair() }
+        if id == 42 { return swapSplitPair() }
         if id == 1 { return goPointed() }
         if id == 57 {
             if let t = pointed() ?? focus ?? ordered.max(by: { $0.used < $1.used }) {

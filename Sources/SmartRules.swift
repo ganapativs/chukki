@@ -1,0 +1,252 @@
+// Domain-Auto-Stacking & Smart Rules: zero-friction built-in toggles (Auto-stack Media/Music, Auto-stack by Domain,
+// Auto-color by Profile) plus customizable JSON rules evaluated deterministically through a pure planner.
+import AppKit
+
+enum RuleMatchKind: String, Codable, CaseIterable {
+    case domain = "Domain"
+    case app = "App"
+    case profile = "Profile"
+    case titleContains = "Title"
+}
+
+enum RuleAction: Codable, Equatable {
+    case stackGroup(String)
+    case colour(String)
+    case pinLive
+
+    var summary: String {
+        switch self {
+        case .stackGroup(let g): "Stack \"\(g)\""
+        case .colour(let c): "Colour \(c)"
+        case .pinLive: "Keep Live"
+        }
+    }
+}
+
+struct SmartRule: Codable, Identifiable, Equatable {
+    var id: String
+    var name: String
+    var enabled: Bool
+    var matchKind: RuleMatchKind
+    var pattern: String
+    var action: RuleAction
+}
+
+struct SmartRulePlan: Equatable {
+    var stackGroups: [[CGWindowID]]
+    var colours: [CGWindowID: String]
+    var pins: [CGWindowID]
+    var isEmpty: Bool { stackGroups.isEmpty && colours.isEmpty && pins.isEmpty }
+}
+
+final class SmartRulesStore: ObservableObject {
+    static let shared = SmartRulesStore()
+    static let defaultURL: URL = {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Chukki/rules.json")
+    }()
+    let url: URL
+    @Published private(set) var rules: [SmartRule] = []
+
+    init(url: URL = SmartRulesStore.defaultURL) {
+        self.url = url
+        load()
+    }
+
+    func load() {
+        guard let data = try? Data(contentsOf: url),
+            let decoded = try? JSONDecoder().decode([SmartRule].self, from: data)
+        else { return }
+        rules = decoded
+    }
+
+    func save() {
+        do {
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(rules)
+            try data.write(to: url, options: .atomic)
+        } catch {
+            log("rules: failed to save (\(error.localizedDescription))")
+        }
+    }
+
+    func add(_ rule: SmartRule) {
+        rules.append(rule)
+        save()
+    }
+
+    func toggle(id: String) {
+        guard let idx = rules.firstIndex(where: { $0.id == id }) else { return }
+        rules[idx].enabled.toggle()
+        save()
+    }
+
+    func remove(id: String) {
+        rules.removeAll { $0.id == id }
+        save()
+    }
+}
+
+private let mediaDomains: Set<String> = [
+    "music.youtube.com", "open.spotify.com", "music.apple.com", "soundcloud.com", "tidal.com",
+]
+private let mediaAppNames: [String] = ["youtube music", "spotify", "apple music", "soundcloud", "tidal"]
+private let profilePalette = ["Blue", "Green", "Purple", "Orange", "Mint", "Pink", "Yellow", "Red"]
+
+/// Deterministic rule planner: pure function taking current tile fingerprints and returning stack groups,
+/// colour assignments, and Always-Live pin additions respecting `liveCap` (`liveWanted - 1`).
+func planSmartRules(
+    tiles: [Tile],
+    fingerprints: [CGWindowID: TileFingerprint],
+    existingColours: [CGWindowID: String],
+    existingPins: [CGWindowID],
+    liveCap: Int,
+    rules: [SmartRule],
+    autoStackMedia: Bool,
+    autoStackDomain: Bool,
+    autoColorProfile: Bool
+) -> SmartRulePlan {
+    var groups: [String: [CGWindowID]] = [:]
+    var groupOrder: [String] = []
+    var colours: [CGWindowID: String] = [:]
+    var pins: [CGWindowID] = []
+    var pinSet = Set(existingPins)
+
+    func appendToGroup(_ key: String, id: CGWindowID) {
+        if groups[key] == nil { groupOrder.append(key) }
+        if groups[key]?.contains(id) != true { groups[key, default: []].append(id) }
+    }
+
+    // Stable profile -> palette mapping so each profile gets the same accent colour every run.
+    let allProfiles = Array(Set(tiles.compactMap { fingerprints[$0.id]?.profile }.filter { !$0.isEmpty })).sorted()
+    var profileColourMap: [String: String] = [:]
+    for (idx, prof) in allProfiles.enumerated() {
+        profileColourMap[prof] = profilePalette[idx % profilePalette.count]
+    }
+
+    for t in tiles {
+        guard let fp = fingerprints[t.id] else { continue }
+        let dom = fp.domain?.lowercased() ?? ""
+        let app = fp.appName?.lowercased() ?? ""
+        let prof = fp.profile ?? ""
+        let titleLow = (t.tabTitle ?? t.window?.title ?? "").lowercased()
+
+        if autoStackMedia {
+            let isMedia =
+                mediaDomains.contains(dom) || mediaAppNames.contains { app.contains($0) || titleLow.contains($0) }
+            if isMedia { appendToGroup("__builtin_media__", id: t.id) }
+        }
+        if autoStackDomain, !dom.isEmpty {
+            appendToGroup("__builtin_domain__:\(dom)", id: t.id)
+        }
+        if autoColorProfile, !prof.isEmpty, existingColours[t.id] == nil, let assigned = profileColourMap[prof] {
+            colours[t.id] = assigned
+        }
+        for rule in rules where rule.enabled {
+            let needle = rule.pattern.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !needle.isEmpty else { continue }
+            let hit: Bool
+            switch rule.matchKind {
+            case .domain: hit = !dom.isEmpty && (dom == needle || dom.hasSuffix("." + needle))
+            case .app: hit = !app.isEmpty && app.contains(needle)
+            case .profile: hit = !prof.isEmpty && prof.lowercased().contains(needle)
+            case .titleContains: hit = titleLow.contains(needle)
+            }
+            guard hit else { continue }
+            switch rule.action {
+            case .stackGroup(let g):
+                let gKey = "custom:\(g.lowercased())"
+                appendToGroup(gKey, id: t.id)
+            case .colour(let c):
+                if existingColours[t.id] != c { colours[t.id] = c }
+            case .pinLive:
+                if !pinSet.contains(t.id), pinSet.count < liveCap {
+                    pinSet.insert(t.id)
+                    pins.append(t.id)
+                }
+            }
+        }
+    }
+
+    let stacks = groupOrder.compactMap { key -> [CGWindowID]? in
+        guard let ids = groups[key], ids.count >= 2 else { return nil }
+        return ids
+    }
+    return SmartRulePlan(stackGroups: stacks, colours: colours, pins: pins)
+}
+
+extension CanvasView {
+    var anySmartRuleEnabled: Bool {
+        Settings.shared.bool(.autoStackMedia) || Settings.shared.bool(.autoStackDomain)
+            || Settings.shared.bool(.autoColorProfile) || SmartRulesStore.shared.rules.contains(where: \.enabled)
+    }
+
+    @discardableResult func applySmartRules(
+        store: SmartRulesStore = .shared, interactive: Bool = false
+    ) -> SmartRulePlan {
+        let empty = SmartRulePlan(stackGroups: [], colours: [:], pins: [])
+        guard drag == nil, fan == nil, full == nil, splitPair == nil else { return empty }
+        if lock.contains(.arrange) {
+            if interactive { lockedTry(.arrange) }
+            return empty
+        }
+        let s = Settings.shared
+        let liveTiles = ordered.filter { $0.staged }
+        let existingColours: [CGWindowID: String] = liveTiles.reduce(into: [:]) { acc, t in
+            if let c = tileColours[String(t.id)] { acc[t.id] = c }
+        }
+        let plan = planSmartRules(
+            tiles: liveTiles,
+            fingerprints: currentFingerprints(),
+            existingColours: existingColours,
+            existingPins: pinnedLive,
+            liveCap: max(0, liveWanted - 1),
+            rules: store.rules,
+            autoStackMedia: s.bool(.autoStackMedia),
+            autoStackDomain: s.bool(.autoStackDomain),
+            autoColorProfile: s.bool(.autoColorProfile))
+        guard !plan.isEmpty else {
+            if interactive { showToast("No smart rule changes to apply") }
+            return plan
+        }
+        let beforePos = centres()
+        let beforeZoom = zooms()
+        for (id, cname) in plan.colours {
+            tileColours[String(id)] = cname
+            if let t = tiles[id] { paintColour(t) }
+        }
+        for id in plan.pins where !pinnedLive.contains(id) {
+            pinnedLive.append(id)
+            if let t = tiles[id] { name(t) }
+        }
+        if !plan.stackGroups.isEmpty {
+            var nextPiles = piles
+            for group in plan.stackGroups {
+                let gSet = Set(group)
+                nextPiles = nextPiles.map { $0.filter { !gSet.contains($0) } }.filter { $0.count > 1 }
+                nextPiles.append(group)
+            }
+            piles = nextPiles
+            settlePiles()
+        }
+        if interactive || !plan.stackGroups.isEmpty {
+            registerUndo("Smart Rules", beforePos, zooms: beforeZoom)
+        }
+        savePlaces()
+        layoutMap()
+        if interactive {
+            let summary = [
+                plan.stackGroups.isEmpty ? "" : "\(plan.stackGroups.count) stack(s)",
+                plan.colours.isEmpty ? "" : "\(plan.colours.count) colour(s)",
+                plan.pins.isEmpty ? "" : "\(plan.pins.count) live pin(s)",
+            ].filter { !$0.isEmpty }.joined(separator: ", ")
+            haptic(.snap)
+            showToast("Applied smart rules: \(summary)")
+        }
+        log(
+            "rules: applied \(plan.stackGroups.count) stack(s), \(plan.colours.count) colour(s), \(plan.pins.count) pin(s)"
+        )
+        return plan
+    }
+}

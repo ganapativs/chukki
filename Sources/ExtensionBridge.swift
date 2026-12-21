@@ -1,0 +1,409 @@
+// Opt-in local Unix domain socket bridge for the companion MV3 Chrome extension (`extension/`).
+// Zero network exposure, owner-only socket (0600), strict 2 MB payload bound, typed inbound/outbound protocol.
+// When off or disconnected, Chukki degrades seamlessly to Accessibility + MediaRemote.
+import AppKit
+import Darwin
+
+struct BridgeTabPayload: Codable, Equatable {
+    let id: String
+    let index: Int
+    let title: String
+    let url: String
+    let active: Bool
+    let audible: Bool
+    let muted: Bool
+    let favIconURL: String?
+}
+
+struct BridgeWindowPayload: Codable, Equatable {
+    let id: Int
+    let focused: Bool
+    let title: String
+    let tabs: [BridgeTabPayload]
+}
+
+enum BridgeInbound: Equatable {
+    case hello(version: String, browser: String)
+    case snapshot([BridgeWindowPayload])
+    case ack(id: String, ok: Bool, error: String?)
+    case invalid(String)
+}
+
+enum BridgeOutbound: Equatable {
+    case ping(id: String)
+    case activateTab(id: String, tabId: String)
+    case closeTab(id: String, tabId: String)
+    case toggleMute(id: String, tabId: String)
+    case newTab(id: String, url: String?, windowId: Int?)
+
+    func jsonData() -> Data? {
+        var obj: [String: Any]
+        switch self {
+        case .ping(let id): obj = ["type": "ping", "id": id]
+        case .activateTab(let id, let tabId): obj = ["type": "activateTab", "id": id, "tabId": tabId]
+        case .closeTab(let id, let tabId): obj = ["type": "closeTab", "id": id, "tabId": tabId]
+        case .toggleMute(let id, let tabId): obj = ["type": "toggleMute", "id": id, "tabId": tabId]
+        case .newTab(let id, let url, let windowId):
+            obj = ["type": "newTab", "id": id]
+            if let url { obj["url"] = url }
+            if let windowId { obj["windowId"] = windowId }
+        }
+        return try? JSONSerialization.data(withJSONObject: obj)
+    }
+}
+
+/// Parses one raw JSON payload at the trust boundary into a typed `BridgeInbound` value.
+func parseBridgeInbound(_ data: Data) -> BridgeInbound {
+    guard !data.isEmpty, data.count <= ExtensionBridge.maxPayloadBytes else {
+        return .invalid("payload_size")
+    }
+    guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let type = obj["type"] as? String
+    else { return .invalid("malformed_json") }
+    switch type {
+    case "hello":
+        return .hello(version: obj["version"] as? String ?? "?", browser: obj["browser"] as? String ?? "chromium")
+    case "ack":
+        return .ack(
+            id: obj["id"] as? String ?? "",
+            ok: obj["ok"] as? Bool ?? false,
+            error: obj["error"] as? String)
+    case "snapshot":
+        struct Envelope: Codable { let windows: [BridgeWindowPayload] }
+        guard let env = try? JSONDecoder().decode(Envelope.self, from: data) else {
+            return .invalid("bad_snapshot")
+        }
+        return .snapshot(env.windows)
+    default:
+        return .invalid("unknown_type")
+    }
+}
+
+/// Encodes a length-prefixed (uint32-LE) native-messaging frame.
+func encodeBridgeFrame(_ payload: Data) -> Data {
+    var len = UInt32(payload.count).littleEndian
+    var out = Data(bytes: &len, count: 4)
+    out.append(payload)
+    return out
+}
+
+final class ExtensionBridge: ObservableObject {
+    static let shared = ExtensionBridge()
+    static let maxPayloadBytes = 2_000_000
+    static let defaultSocketURL: URL = {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Chukki", isDirectory: true)
+        return dir.appendingPathComponent("bridge.sock")
+    }()
+    static let nativeHostManifestURL: URL = {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Google/Chrome/NativeMessagingHosts/app.chukki.bridge.json")
+    }()
+
+    @Published private(set) var isRunning = false
+    @Published private(set) var isConnected = false
+    @Published private(set) var connectedTabCount = 0
+    @Published private(set) var lastStatus = ""
+
+    let socketURL: URL
+    private let queue = DispatchQueue(label: "chukki.bridge", qos: .utility)
+    private let stateLock = NSLock()
+    private var windows: [BridgeWindowPayload] = []
+    private var serverFD: Int32 = -1
+    private var clientFD: Int32 = -1
+    private var acceptSource: DispatchSourceRead?
+    private var clientSource: DispatchSourceRead?
+    private var readBuffer = Data()
+    private var cmdSeq = 0
+    var onUpdate: (() -> Void)?
+
+    init(socketURL: URL = ExtensionBridge.defaultSocketURL) {
+        self.socketURL = socketURL
+    }
+
+    func wireRegistry() {
+        BrowserRegistry.externalTabsProvider = { [weak self] windowID, title in
+            self?.tabs(forWindowID: windowID, title: title) ?? []
+        }
+        BrowserRegistry.externalTabActivator = { [weak self] tab in
+            guard let self, tab.id.hasPrefix("ext:") else { return false }
+            let rawID = String(tab.id.dropFirst(4))
+            return self.activateTab(rawID)
+        }
+    }
+
+    func syncWithSetting() {
+        if Settings.shared.bool(.extensionBridge) {
+            start()
+        } else {
+            stop()
+        }
+    }
+
+    @discardableResult func start() -> Bool {
+        queue.sync {
+            if serverFD >= 0 { return true }
+            let dir = socketURL.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let path = socketURL.path
+            unlink(path)
+            var addr = sockaddr_un()
+            addr.sun_family = sa_family_t(AF_UNIX)
+            let utf8 = path.utf8CString
+            guard utf8.count <= MemoryLayout.size(ofValue: addr.sun_path) else {
+                publish(running: false, connected: false, count: 0, status: "Socket path too long")
+                return false
+            }
+            let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+            guard fd >= 0 else {
+                publish(running: false, connected: false, count: 0, status: "Could not create socket")
+                return false
+            }
+            _ = withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+                ptr.withMemoryRebound(to: CChar.self, capacity: utf8.count) { dst in
+                    utf8.withUnsafeBufferPointer { src in memcpy(dst, src.baseAddress, utf8.count) }
+                }
+            }
+            let len = socklen_t(MemoryLayout<sockaddr_un>.size)
+            let bound = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, len) }
+            }
+            guard bound == 0 else {
+                close(fd)
+                publish(running: false, connected: false, count: 0, status: "Could not bind socket")
+                return false
+            }
+            chmod(path, 0o600)  // Owner-only local IPC
+            guard listen(fd, 4) == 0 else {
+                close(fd)
+                unlink(path)
+                publish(running: false, connected: false, count: 0, status: "Could not listen on socket")
+                return false
+            }
+            _ = fcntl(fd, F_SETFL, O_NONBLOCK)
+            serverFD = fd
+            let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+            src.setEventHandler { [weak self] in self?.acceptClient() }
+            src.resume()
+            acceptSource = src
+            wireRegistry()
+            publish(running: true, connected: false, count: 0, status: "Waiting for extension")
+            log("bridge: listening on \(path)")
+            return true
+        }
+    }
+
+    func stop() {
+        queue.sync {
+            closeClientLocked()
+            acceptSource?.cancel()
+            acceptSource = nil
+            if serverFD >= 0 {
+                close(serverFD)
+                serverFD = -1
+            }
+            unlink(socketURL.path)
+            stateLock.lock()
+            windows = []
+            stateLock.unlock()
+            publish(running: false, connected: false, count: 0, status: "Off")
+        }
+    }
+
+    private func acceptClient() {
+        let fd = accept(serverFD, nil, nil)
+        guard fd >= 0 else { return }
+        closeClientLocked()
+        _ = fcntl(fd, F_SETFL, O_NONBLOCK)
+        clientFD = fd
+        readBuffer.removeAll(keepingCapacity: true)
+        let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        src.setEventHandler { [weak self] in self?.readClient() }
+        src.resume()
+        clientSource = src
+        publish(running: true, connected: true, count: 0, status: "Connected")
+    }
+
+    private func closeClientLocked() {
+        clientSource?.cancel()
+        clientSource = nil
+        if clientFD >= 0 {
+            close(clientFD)
+            clientFD = -1
+        }
+        readBuffer.removeAll(keepingCapacity: true)
+    }
+
+    private func readClient() {
+        var chunk = [UInt8](repeating: 0, count: 16_384)
+        while clientFD >= 0 {
+            let n = read(clientFD, &chunk, chunk.count)
+            if n > 0 {
+                readBuffer.append(contentsOf: chunk[0..<n])
+                drainBuffer()
+            } else if n == 0 {
+                closeClientLocked()
+                stateLock.lock()
+                windows = []
+                stateLock.unlock()
+                publish(running: serverFD >= 0, connected: false, count: 0, status: "Waiting for extension")
+                break
+            } else {
+                if errno != EAGAIN && errno != EWOULDBLOCK {
+                    closeClientLocked()
+                    publish(running: serverFD >= 0, connected: false, count: 0, status: "Disconnected")
+                }
+                break
+            }
+        }
+    }
+
+    private func drainBuffer() {
+        while readBuffer.count >= 4 {
+            let size = readBuffer.prefix(4).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).littleEndian }
+            if size == 0 || size > UInt32(ExtensionBridge.maxPayloadBytes) {
+                log("bridge: dropping client for invalid frame size \(size)")
+                closeClientLocked()
+                return
+            }
+            let total = 4 + Int(size)
+            guard readBuffer.count >= total else { return }
+            let payload = Data(readBuffer[readBuffer.startIndex + 4..<readBuffer.startIndex + total])
+            readBuffer.removeFirst(total)
+            _ = handleRawFrame(payload)
+        }
+    }
+
+    /// Public boundary entry point so tests can validate framing, snapshot updates, and hostile inputs directly.
+    @discardableResult func handleRawFrame(_ data: Data) -> BridgeInbound {
+        let msg = parseBridgeInbound(data)
+        switch msg {
+        case .hello(let version, let browser):
+            publish(
+                running: true, connected: true, count: connectedTabCount, status: "Connected (\(browser) \(version))")
+        case .snapshot(let wins):
+            let total = wins.reduce(0) { $0 + $1.tabs.count }
+            stateLock.lock()
+            windows = wins
+            stateLock.unlock()
+            publish(running: isRunning || serverFD >= 0, connected: true, count: total, status: "\(total) tabs synced")
+            if let cb = onUpdate { DispatchQueue.main.async(execute: cb) }
+        case .ack:
+            break
+        case .invalid(let reason):
+            log("bridge: rejected inbound frame (\(reason))")
+        }
+        return msg
+    }
+
+    private func send(_ cmd: BridgeOutbound) -> Bool {
+        guard let data = cmd.jsonData() else { return false }
+        return queue.sync {
+            guard clientFD >= 0 else { return false }
+            let frame = encodeBridgeFrame(data)
+            return frame.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return false }
+                var written = 0
+                while written < frame.count {
+                    let n = write(clientFD, base.advanced(by: written), frame.count - written)
+                    if n <= 0 { return false }
+                    written += n
+                }
+                return true
+            }
+        }
+    }
+
+    private func nextID() -> String {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        cmdSeq += 1
+        return String(cmdSeq)
+    }
+
+    private func publish(running: Bool, connected: Bool, count: Int, status: String) {
+        DispatchQueue.main.async {
+            self.isRunning = running
+            self.isConnected = connected
+            self.connectedTabCount = count
+            self.lastStatus = status
+        }
+    }
+
+    /// Matches bridge tabs to a Chukki tile's window title (best active-tab title match).
+    func tabs(forWindowID windowID: CGWindowID, title: String) -> [BrowserTab] {
+        stateLock.lock()
+        let snapshot = windows
+        stateLock.unlock()
+        guard !snapshot.isEmpty else { return [] }
+        let lowTitle = title.lowercased()
+        let matched =
+            snapshot.first { w in
+                !w.title.isEmpty && (lowTitle.contains(w.title.lowercased()) || w.title.lowercased().contains(lowTitle))
+            } ?? snapshot.first { $0.focused }
+        guard let win = matched else { return [] }
+        return win.tabs.map { t in
+            BrowserTab(
+                id: "ext:\(t.id)", windowID: windowID, index: t.index, title: t.title, url: t.url,
+                active: t.active, audible: t.audible, muted: t.muted, favIconURL: t.favIconURL)
+        }
+    }
+
+    /// Returns all currently audible tabs reported by the extension (zero AX tree walks).
+    func audibleTabs() -> [BrowserTab] {
+        stateLock.lock()
+        let snapshot = windows
+        stateLock.unlock()
+        return snapshot.flatMap { w in
+            w.tabs.filter(\.audible).map { t in
+                BrowserTab(
+                    id: "ext:\(t.id)", windowID: CGWindowID(max(0, w.id)), index: t.index, title: t.title, url: t.url,
+                    active: t.active, audible: true, muted: t.muted, favIconURL: t.favIconURL)
+            }
+        }
+    }
+
+    func allTabsSnapshot() -> [BridgeWindowPayload] {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return windows
+    }
+
+    @discardableResult func activateTab(_ tabID: String) -> Bool {
+        send(.activateTab(id: nextID(), tabId: tabID))
+    }
+    @discardableResult func toggleMute(_ tabID: String) -> Bool {
+        send(.toggleMute(id: nextID(), tabId: tabID))
+    }
+    @discardableResult func closeTab(_ tabID: String) -> Bool {
+        send(.closeTab(id: nextID(), tabId: tabID))
+    }
+
+    /// Writes the Chromium native messaging host manifest pointing to `extension/host/chukki-bridge-host.py`.
+    static func installNativeHostManifest(
+        at url: URL = nativeHostManifestURL,
+        hostScriptPath: String? = nil,
+        allowedOrigins: [String] = ["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"]
+    ) -> Result<URL, Error> {
+        let host =
+            hostScriptPath
+            ?? Bundle.main.resourceURL?.appendingPathComponent("extension/host/chukki-bridge-host.py").path
+            ?? FileManager.default.currentDirectoryPath + "/extension/host/chukki-bridge-host.py"
+        let manifest: [String: Any] = [
+            "name": "app.chukki.bridge",
+            "description": "Chukki optional native messaging bridge",
+            "path": host,
+            "type": "stdio",
+            "allowed_origins": allowedOrigins,
+        ]
+        do {
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: url, options: .atomic)
+            return .success(url)
+        } catch {
+            return .failure(error)
+        }
+    }
+}
