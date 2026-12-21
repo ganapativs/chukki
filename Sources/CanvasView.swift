@@ -890,7 +890,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     let lens = CALayer()
     // modalAt: when it opened (updateLOD)
     var modal: (kind: ModalKind, backdrop: Backdrop, panel: NSView)?, modalAt = 0.0, switcher: Switcher?,
-        scenesPanel: ScenesPanel?
+        scenesPanel: ScenesPanel?, splitPair: SplitPair?, splitSeam: SplitSeamView?
     var history = History(), historyMove = false, coach: NSView?, toolButtons: [Press] = []
     // the Arrange button's click
     var lastLayout = Layout(rawValue: UserDefaults.standard.string(forKey: "lastLayout") ?? "") ?? .grid

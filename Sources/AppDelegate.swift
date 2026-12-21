@@ -127,7 +127,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 it("goto", #selector(goTo)), it("scenes", #selector(showScenes)), it("back", #selector(historyBack)),
                 it("forward", #selector(historyForward)), it("all", #selector(allWindows)), nil,
                 it("zoomIn", #selector(zoomIn)), it("zoomOut", #selector(zoomOut)), it("fit", #selector(fitFocus)),
-                it("focus", #selector(focusThis)), nil,
+                it("focus", #selector(focusThis)), it("splitFocus", #selector(splitFocusItem)),
+                it("swapSplit", #selector(swapSplitItem)), nil,
                 it("grid", #selector(toggleGrid)), it("snap", #selector(toggleSnap)),
                 it("guides", #selector(toggleGuides)), it("zen", #selector(toggleZen)), nil, video,
                 it("meter", #selector(toggleMeter)),
@@ -640,8 +641,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             + [kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow].enumerated().map { ($1, both, 21 + $0) }
             // the 5 layouts, in Layout order
             + [kVK_ANSI_G, kVK_ANSI_P, kVK_ANSI_F, kVK_ANSI_T, kVK_ANSI_R].enumerated().map { ($1, both, 30 + $0) }
-            // fan out the pile, and gather it; lock the layout, and unlock it; zen mode
-            + [(kVK_ANSI_S, both, 40), (kVK_ANSI_L, both, 58), (kVK_ANSI_Z, both, 59)]
+            // fan out the pile, and gather it; lock the layout, and unlock it; zen mode; split focus & swap
+            + [
+                (kVK_ANSI_S, both, 40), (kVK_ANSI_D, both, 41), (kVK_ANSI_X, both, 42),
+                (kVK_ANSI_L, both, 58), (kVK_ANSI_Z, both, 59),
+            ]
             + [
                 (kVK_ANSI_LeftBracket, both, 50), (kVK_ANSI_RightBracket, both, 51), (kVK_ANSI_K, both, 52),
                 (kVK_ANSI_J, both, 43), (kVK_ANSI_Slash, both, 53), (kVK_ANSI_Grave, both, 54), (kVK_ANSI_V, both, 56),
@@ -676,6 +680,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc func arrangeItem(_ i: NSMenuItem) { canvas?.arrange(Layout.allCases[i.tag]) }
     @objc func lockItem() { canvas?.toggleLock() }
     @objc func toggleZen() { canvas?.toggleZenMode() }
+    @objc func splitFocusItem() { canvas?.focusSplitPair() }
+    @objc func swapSplitItem() { canvas?.swapSplitPair() }
     @objc func showScenes() { canvas?.openScenes() }
     @objc func applySmartRulesItem() { canvas?.applySmartRules(interactive: true) }
     @objc func fanItem() {

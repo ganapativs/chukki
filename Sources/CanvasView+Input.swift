@@ -53,6 +53,8 @@ extension CanvasView {
             // control-option-S: fan out the pile you point at, else the one with the keyboard (or
             // nearest the middle), again: gather
         }
+        if id == 41 { return focusSplitPair() }
+        if id == 42 { return swapSplitPair() }
         if id == 1 { return goPointed() }
         if id == 57 {
             if let t = pointed() ?? focus ?? ordered.max(by: { $0.used < $1.used }) {

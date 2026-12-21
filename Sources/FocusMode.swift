@@ -36,6 +36,7 @@ extension CanvasView {
             endFull()
             return jump(to: t)
         }
+        if splitPair != nil { endSplitPair(animated: false) }
         guard t.staged, t.window != nil, !places.isEmpty else { return showToast(Copy.Toast.stillOpening) }
         enterFull(t)
         jump(to: t)
@@ -287,7 +288,10 @@ extension CanvasView {
         bg.isHidden = on
         layer?.backgroundColor = on ? .black : nil
         for t in tiles.values {
-            let other = on && t !== focus
+            let kept =
+                t === focus
+                || splitPair.map { t.id == $0.left || t.id == $0.right } == true
+            let other = on && !kept
             if other {
                 t.layer.isHidden = true
                 t.shadow.isHidden = true
@@ -299,7 +303,7 @@ extension CanvasView {
                 t.strip.isHidden = under
             }
             t.layer.backgroundColor =
-                on && t === focus ? .black : Tokens.placeholder(light: Settings.shared.theme.light).cgColor
+                on && kept ? .black : Tokens.placeholder(light: Settings.shared.theme.light).cgColor
         }
         layoutRing()
     }

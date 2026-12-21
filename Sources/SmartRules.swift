@@ -186,7 +186,7 @@ extension CanvasView {
         store: SmartRulesStore = .shared, interactive: Bool = false
     ) -> SmartRulePlan {
         let empty = SmartRulePlan(stackGroups: [], colours: [:], pins: [])
-        guard drag == nil, fan == nil, full == nil else { return empty }
+        guard drag == nil, fan == nil, full == nil, splitPair == nil else { return empty }
         if lock.contains(.arrange) {
             if interactive { lockedTry(.arrange) }
             return empty

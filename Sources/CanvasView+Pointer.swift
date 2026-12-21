@@ -424,7 +424,7 @@ extension CanvasView {
             // a toast with no button gives a window under it all but its cross
             : toast?.descendants.last { $0 is Press }.map { $0.convert($0.bounds, to: self).insetBy(dx: -4, dy: -4) }
         let bars =
-            [toolbar, map, playBar, zenPill, toastActs ? toast : nil].compactMap {
+            [toolbar, map, playBar, zenPill, splitSeam, toastActs ? toast : nil].compactMap {
                 $0.flatMap { !$0.isHidden && $0.alphaValue > 0.01 ? $0.frame : nil }
             } + [headZone, headRim, cross].compactMap { $0 }
         let own =
