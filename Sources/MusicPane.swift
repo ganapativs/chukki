@@ -5,8 +5,8 @@ import SwiftUI
 struct MusicPane: View {
     @ObservedObject var s = Settings.shared
     var body: some View {
-        let on = s.bool("playBar") && s.bool("equalizer")
-        let inks = s.string("eqColours")
+        let on = s.bool(.playBar) && s.bool(.equalizer)
+        let inks = s.string(.eqColours)
         let theme = s.theme.name
         Form {
             Section {
@@ -17,7 +17,7 @@ struct MusicPane: View {
                 Toggle(isOn: s.on("equalizer")) {
                     Text(Copy.Pref.equalizer)
                     Text(Copy.Pref.eqNote)
-                }.disabled(!s.bool("playBar"))
+                }.disabled(!s.bool(.playBar))
                 Picker(Copy.Pref.eqColours, selection: s.pick("eqColours")) {
                     ForEach(Inks.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
                 }.pickerStyle(.segmented).disabled(!on)
@@ -26,9 +26,9 @@ struct MusicPane: View {
                 HStack(spacing: 10) {
                     ForEach(SmallLook.allCases, id: \.rawValue) { l in
                         LookCard(
-                            name: l.rawValue, picked: s.string("eqSmall") == l.rawValue, height: 52, look: nil,
+                            name: l.rawValue, picked: s.string(.eqSmall) == l.rawValue, height: 52, look: nil,
                             small: l, key: inks + theme
-                        ) { s.set("eqSmall", l.rawValue) }
+                        ) { s.set(.eqSmall, l.rawValue) }
                     }
                 }.padding(.vertical, 2)
             }.disabled(!on).opacity(on ? 1 : 0.4)
@@ -36,9 +36,9 @@ struct MusicPane: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 2), spacing: 8) {
                     ForEach(Look.allCases, id: \.rawValue) { l in
                         LookCard(
-                            name: l.rawValue, picked: s.string("eqLook") == l.rawValue, height: 46, look: l, small: nil,
+                            name: l.rawValue, picked: s.string(.eqLook) == l.rawValue, height: 46, look: l, small: nil,
                             key: inks + theme
-                        ) { s.set("eqLook", l.rawValue) }
+                        ) { s.set(.eqLook, l.rawValue) }
                     }
                 }.padding(.vertical, 2)
             }.disabled(!on).opacity(on ? 1 : 0.4)

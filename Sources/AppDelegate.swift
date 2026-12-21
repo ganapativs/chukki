@@ -301,19 +301,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         onFront = front
         // Settings that act on the app itself; the canvas listens for its own (theme, grid, depth, battery).
         NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] n in
-            guard let self else { return }
-            switch n.userInfo?["key"] as? String {
-            case "fullScreen":
-                if self.window.styleMask.contains(.fullScreen) != Settings.shared.bool("fullScreen") {
+            guard let self, let key = n.userInfo?["settingKey"] as? SettingKey else { return }
+            switch key {
+            case .fullScreen:
+                // A full-screen change waits for DisplayGate like every other display change (the 2.6 s rule).
+                // The setting is read again when the wait ends, so two quick flips make at most one change.
+                DispatchQueue.main.asyncAfter(deadline: .now() + DisplayGate.remaining()) { [weak self] in
+                    guard let self, !self.leaving,
+                        self.window.styleMask.contains(.fullScreen) != Settings.shared.bool(.fullScreen)
+                    else { return }
                     self.window.toggleFullScreen(nil)
                 }
-            case "extensionBridge":
+            case .extensionBridge:
                 ExtensionBridge.shared.syncWithSetting()
-            case "hotKeyMods":
+            case .hotKeyMods:
                 self.hotKeys.forEach { UnregisterEventHotKey($0) }
                 self.hotKeys = []
                 self.onFront?(NSWorkspace.shared.frontmostApplication)
-                log("hot keys: now \(Settings.shared.string("hotKeyMods"))")
+                log("hot keys: now \(Settings.shared.string(.hotKeyMods))")
                 for top in NSApp.mainMenu?.items ?? [] {
                     for i in top.submenu?.items ?? [] {
                         if let id = i.representedObject as? String, let k = Copy.keys.first(where: { $0.id == id }) {
@@ -321,7 +326,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                         }
                     }
                 }
-            default: break
+            case .theme, .gradient, .gridStyle, .depth, .motion, .snapGrid, .guides, .miniVideo, .newWindowProfile,
+                .batterySaver, .openAtLogin, .updates, .haptics, .liveWindows, .clock, .showMap, .mapOpen, .clickFocus,
+                .ripple, .focusBackdrop, .halftoneAt, .halftoneCell, .playBar, .equalizer, .eqLook, .eqSmall,
+                .eqColours,
+                .saverEvery, .toolbarPlace, .browserEngines, .switcherScope, .switcherTabs, .autoStackMedia,
+                .autoStackDomain, .autoColorProfile:
+                break
             }
         }
         // After Stage Manager goes off, macOS rearranges for some seconds and can put another app or Space
@@ -475,7 +486,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             let after = max(0.3, DisplayGate.remaining())
             DispatchQueue.main.asyncAfter(deadline: .now() + after) {
                 self.fill()
-                c.changedAt = CACurrentMediaTime()
+                DisplayGate.markChanged()
                 c.setLive()
             }
         }
@@ -484,7 +495,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     /// opens beside the card then.
     func fill() {
         guard granted, !gone, !leaving, !args.contains("--windowed"), NSScreen.screensHaveSeparateSpaces,
-            Settings.shared.bool("fullScreen"), !window.styleMask.contains(.fullScreen)
+            Settings.shared.bool(.fullScreen), !window.styleMask.contains(.fullScreen)
         else { return }
         if let s = canvasScreen(), window.screen != s {
             log(
@@ -510,7 +521,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 }
             }, forMode: .common)  // a timer: the main queue may be the one waiting
     }
+    // A full-screen change counts from its start as well as its end: a display change during the animation
+    // overlaps it.
+    func windowWillEnterFullScreen(_ n: Notification) { DisplayGate.markChanged() }
+    func windowWillExitFullScreen(_ n: Notification) { DisplayGate.markChanged() }
+    func windowDidEnterFullScreen(_ n: Notification) {
+        DisplayGate.markChanged()
+    }
     func windowDidExitFullScreen(_ n: Notification) {
+        DisplayGate.markChanged()
         if leaving {
             log("quit: out of full screen in \(Int((CACurrentMediaTime() - leftAt) * 1000)) ms")
             let step = quitStep(quitPhase, .fullScreenExited)
@@ -699,14 +718,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc func undo(_ s: Any?) { window.undoManager?.undo() }
     @objc func redo(_ s: Any?) { window.undoManager?.redo() }
     // Off, or the theme's own grid
-    @objc func toggleGrid() { Settings.shared.set("gridStyle", Settings.shared.gridStyle == .off ? "" : "Off") }
-    @objc func toggleSnap() { Settings.shared.set("snapGrid", !Settings.shared.bool("snapGrid")) }
+    @objc func toggleGrid() { Settings.shared.set(.gridStyle, Settings.shared.gridStyle == .off ? "" : "Off") }
+    @objc func toggleSnap() { Settings.shared.set(.snapGrid, !Settings.shared.bool(.snapGrid)) }
     @objc func toggleMini() {
-        Settings.shared.set("miniVideo", !Settings.shared.bool("miniVideo"))
+        if let p = canvas?.pip, canvas?.miniClosed.contains(p.id) == true {
+            canvas?.miniClosed.remove(p.id)
+            canvas?.settled = false
+            canvas?.wake()
+            return
+        }
+        let next = !Settings.shared.bool(.miniVideo)
+        Settings.shared.set(.miniVideo, next)
+        if next { canvas?.miniClosed.removeAll() }
         canvas?.settled = false
     }
     @objc func toggleMeter() { canvas?.toggleMeter() }
-    @objc func toggleGuides() { Settings.shared.set("guides", !Settings.shared.bool("guides")) }
+    @objc func toggleGuides() { Settings.shared.set(.guides, !Settings.shared.bool(.guides)) }
     func validateMenuItem(_ i: NSMenuItem) -> Bool {
         let s = Settings.shared
         let u = window?.undoManager
@@ -741,10 +768,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case #selector(historyBack): return canvas?.canGo(-1) == true
         case #selector(historyForward): return canvas?.canGo(1) == true
         case #selector(toggleGrid): i.state = s.gridStyle != .off ? .on : .off
-        case #selector(toggleSnap): i.state = s.bool("snapGrid") ? .on : .off
+        case #selector(toggleSnap): i.state = s.bool(.snapGrid) ? .on : .off
         case #selector(toggleMeter): i.state = canvas?.fpsBox != nil ? .on : .off
-        case #selector(toggleMini): i.state = s.bool("miniVideo") ? .on : .off
-        case #selector(toggleGuides): i.state = s.bool("guides") ? .on : .off
+        case #selector(toggleMini): i.state = s.bool(.miniVideo) ? .on : .off
+        case #selector(toggleGuides): i.state = s.bool(.guides) ? .on : .off
         case #selector(fanItem): return canvas.map { $0.fan != nil || $0.keyPile() != nil } ?? false
         case #selector(unstackItem): return canvas?.keyPile() != nil
         default: break

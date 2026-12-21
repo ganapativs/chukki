@@ -20,7 +20,7 @@ if [ -n "$HOOKS" ]; then compile "$APP/Contents/MacOS/Chukki" -O -wmo -assert-co
   CHECK=$(mktemp -d)
   trap 'rm -rf "$CHECK"' EXIT # the same source, unoptimised, only to run the self-check
   ARCHS=$(uname -m) compile "$CHECK/Chukki" -Onone -D HOOKS &
-  compile "$APP/Contents/MacOS/Chukki" -O -wmo
+  compile "$APP/Contents/MacOS/Chukki" -Osize -wmo -Xlinker -dead_strip
   wait $!
 fi
 # The build you run must hold no hook code (#if HOOKS in WebTest.swift and E2E.swift; this proves it). A string of
@@ -55,7 +55,12 @@ cat >"$APP/Contents/Info.plist" <<'EOF'
 </dict></plist>
 EOF
 V=$(cat VERSION)
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $V" -c "Add :CFBundleVersion string $V" "$APP/Contents/Info.plist"
+if [ -z "$BUILD_ID" ] && git rev-parse --short HEAD >/dev/null 2>&1; then
+  BUILD_ID=$(git rev-parse --short HEAD)
+  git diff --quiet --ignore-submodules HEAD 2>/dev/null || BUILD_ID="$BUILD_ID-dirty"
+fi
+B=${BUILD_ID:-$V}
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $V" -c "Add :CFBundleVersion string $B" "$APP/Contents/Info.plist"
 # Sign with the Apple Development certificate when one exists: macOS then keeps the 2 permission grants across
 # rebuilds.
 # Without one the signature is ad hoc and every rebuild resets the grants.

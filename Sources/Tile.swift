@@ -54,6 +54,7 @@ final class Tile: NSObject, SCStreamOutput {
     static var onStreamSlotFreed: (() -> Void)?  // main thread: wakes deferred tiles when a live stream ends
     var stripDirty = false  // viewport-culled zoom skipped this tile's strip; reconciled on pan-in or rest
     var closed = false  // under Tile.lock: the window is gone, no stream may start for it
+    var idleThrottled = false, offSpaceSlow = false  // idleThrottled under Tile.lock; offSpaceSlow main thread
     static let lock = NSLock()  // guards pending, pixels and every tile's frames
     static var pending: [CGWindowID: Any] = [:]  // newest picture per tile, shown on the next display tick
     static var pixels = 0, reconfigs = 0  // since the last report
@@ -206,14 +207,9 @@ final class Tile: NSObject, SCStreamOutput {
     let strip = CALayer(), keyCap = CALayer(), keyText = CATextLayer(), dot = CALayer(), label = CATextLayer(),
         closer = CALayer(), shadow = CALayer()
     let mono = CALayer(), monoText = CATextLayer()  // The profile's letter after the key cap
-    // pill: your name for the window, always shown first in a coloured pill, then the actual tab name.
-    // nearMark, focusMark, sizeMark: actions on the right, left of the close mark (on hover). sound: Chrome
-    // plays audio (or records) in a tab of the window: always shown.
-    let pill = CALayer(), pillText = CATextLayer(), nearMark = CALayer(), focusMark = CALayer(), sizeMark = CALayer(),
-        sound = CALayer(), saver = CALayer(), pinMark = CALayer()
-    // the name pill's own width in screen points (0: no name), from layoutStrip; layoutLabel cuts it to the
-    // strip at rest
-    var pillWidth: CGFloat = 0
+    // Consolidated header layers: one priority `stateMark` (audio > Always-Live > saver) on the left, and
+    // 3 right-side hover actions (`focusMark`, `moreMark`, `closer`). Saves 6 CALayers per tile.
+    let focusMark = CALayer(), moreMark = CALayer(), stateMark = CALayer()
     // the strip text's own width in screen points (name): the label is never wider, so a short title is not
     // drawn again at each zoom
     var titleW = CGFloat.greatestFiniteMagnitude
@@ -230,13 +226,92 @@ final class Tile: NSObject, SCStreamOutput {
     // Saver.swift: when it last stepped out for a picture, and the part of the full 2x size its picture has
     var peekAt = 0.0, peekRes: CGFloat = 0
     var fullWas: CGSize?  // Loader.swift closeLook: closed in focus, its size before that
-    var song: Song?, songHeard = Song(), songName: AXUIElement?, songBar: AXUIElement?, songOld: String?,
+    /// Fields owned by `mediaQueue`; forwarding properties keep call sites concise while grouping ownership in one type.
+    struct MediaFields {
+        var songHeard = Song()
+        var songName: AXUIElement?
+        var songBar: AXUIElement?
+        var songOld: String?
         // Its mark was looked at since the sound ended
-        songKnown = false,
+        var songKnown = false
         // Its mark came, or was proved, while this app looked
-        songNew = false, songAtSec = -1.0, songSecAt = 0.0,
+        var songNew = false
+        var songAtSec = -1.0
+        var songSecAt = 0.0
         // Song.swift. song: main thread; the others: mediaQueue's
-        songSaid = "", songTitle = "", songAt = -99.0, songSize = CGSize.zero, songSure = false
+        var songSaid = ""
+        var songTitle = ""
+        var songAt = -99.0
+        var songSize = CGSize.zero
+        var songSure = false
+        // mediaQueue's. songThin: its page showed next to nothing, so it is read again at the next look. keyWas,
+        // stoodAt: what its button said at the last look, and when that became "Play". keySaid: the same for
+        // lookKeys
+        var songThin = false
+        var songBlanks = 0
+        var keyWas: Bool?
+        var keySaid: Bool?
+        var stoodAt = -99.0
+        var playedAt = -99.0
+        // mediaQueue's, as songBar. songPage: the page they lie in (stir)
+        var songKeysHeard: [AXUIElement?] = [nil, nil, nil]
+        var songPage: AXUIElement?
+        var songSlides = false
+    }
+    var mediaFields = MediaFields()
+    var song: Song?
+    var songHeard: Song {
+        get { mediaFields.songHeard }
+        set { mediaFields.songHeard = newValue }
+    }
+    var songName: AXUIElement? {
+        get { mediaFields.songName }
+        set { mediaFields.songName = newValue }
+    }
+    var songBar: AXUIElement? {
+        get { mediaFields.songBar }
+        set { mediaFields.songBar = newValue }
+    }
+    var songOld: String? {
+        get { mediaFields.songOld }
+        set { mediaFields.songOld = newValue }
+    }
+    var songKnown: Bool {
+        get { mediaFields.songKnown }
+        set { mediaFields.songKnown = newValue }
+    }
+    var songNew: Bool {
+        get { mediaFields.songNew }
+        set { mediaFields.songNew = newValue }
+    }
+    var songAtSec: Double {
+        get { mediaFields.songAtSec }
+        set { mediaFields.songAtSec = newValue }
+    }
+    var songSecAt: Double {
+        get { mediaFields.songSecAt }
+        set { mediaFields.songSecAt = newValue }
+    }
+    var songSaid: String {
+        get { mediaFields.songSaid }
+        set { mediaFields.songSaid = newValue }
+    }
+    var songTitle: String {
+        get { mediaFields.songTitle }
+        set { mediaFields.songTitle = newValue }
+    }
+    var songAt: Double {
+        get { mediaFields.songAt }
+        set { mediaFields.songAt = newValue }
+    }
+    var songSize: CGSize {
+        get { mediaFields.songSize }
+        set { mediaFields.songSize = newValue }
+    }
+    var songSure: Bool {
+        get { mediaFields.songSure }
+        set { mediaFields.songSure = newValue }
+    }
     /// A web app: a window with no tabs, its page the app's own.
     var isWeb: Bool {
         #if HOOKS
@@ -244,15 +319,45 @@ final class Tile: NSObject, SCStreamOutput {
         #endif
         return isWebApp(app)
     }
-    // mediaQueue's. songThin: its page showed next to nothing, so it is read again at the next look. keyWas,
-    // stoodAt: what its button said at the last look, and when that became "Play". keySaid: the same for
-    // lookKeys
-    var songThin = false, songBlanks = 0, keyWas: Bool?, keySaid: Bool?, stoodAt = -99.0, playedAt = -99.0
+    var songThin: Bool {
+        get { mediaFields.songThin }
+        set { mediaFields.songThin = newValue }
+    }
+    var songBlanks: Int {
+        get { mediaFields.songBlanks }
+        set { mediaFields.songBlanks = newValue }
+    }
+    var keyWas: Bool? {
+        get { mediaFields.keyWas }
+        set { mediaFields.keyWas = newValue }
+    }
+    var keySaid: Bool? {
+        get { mediaFields.keySaid }
+        set { mediaFields.keySaid = newValue }
+    }
+    var stoodAt: Double {
+        get { mediaFields.stoodAt }
+        set { mediaFields.stoodAt = newValue }
+    }
+    var playedAt: Double {
+        get { mediaFields.playedAt }
+        set { mediaFields.playedAt = newValue }
+    }
     // main thread: when its cover was last asked for, how often for this song. seekNo, under Tile.lock: the
     // newest place you asked for
     var artAt = 0.0, artTries = 0, seekNo = 0
-    // mediaQueue's, as songBar. songPage: the page they lie in (stir)
-    var songKeysHeard: [AXUIElement?] = [nil, nil, nil], songPage: AXUIElement?, songSlides = false
+    var songKeysHeard: [AXUIElement?] {
+        get { mediaFields.songKeysHeard }
+        set { mediaFields.songKeysHeard = newValue }
+    }
+    var songPage: AXUIElement? {
+        get { mediaFields.songPage }
+        set { mediaFields.songPage = newValue }
+    }
+    var songSlides: Bool {
+        get { mediaFields.songSlides }
+        set { mediaFields.songSlides = newValue }
+    }
     var songKeys: [AXUIElement?] = [nil, nil, nil], songSlider: AXUIElement?, art: CGImage?, artOf: String?,
         // main thread: the player's own buttons and slider (nil: it cannot be moved), its cover and the
         // song that is from
@@ -386,16 +491,19 @@ final class Tile: NSObject, SCStreamOutput {
         }  // tests/screen.sh H5
         // A part of the stage at the stage's rate: half a stage frame. At exactly one frame the stream
         // refused frames that came a little early (measured: gate 1/120 sent 97 to 111 of 120, 1/240 116 to
-        // 120). The window's own surface: windowGate.
-        cfg.minimumFrameInterval = CMTime(
-            value: 1, timescale: CMTimeScale(part == nil && l.fps >= stageHz ? Tile.windowGate : Tile.gate(l.fps)))
+        // 120). The window's own surface: windowGate. Off-space deep sleep drops 1 fps streams to 0.2 fps.
+        cfg.minimumFrameInterval =
+            offSpaceSlow && l.fps == 1
+            ? CMTime(value: 5, timescale: 1)
+            : CMTime(
+                value: 1, timescale: CMTimeScale(part == nil && l.fps >= stageHz ? Tile.windowGate : Tile.gate(l.fps)))
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
         // the canvas draws the pointer itself, one picture behind your hand: a pointer inside the capture
         // is about 3 behind
         cfg.showsCursor = false
-        // 8 at the stage's rate: 2 wait in the paced queue, 2 in the Presenter, 1 is the layer's contents;
-        // the smallest pool of pictures per stream: memory per tile, not smoothness
-        cfg.queueDepth = l.fps >= stageHz ? 8 : 3
+        // 5 at the stage's rate: holds 2 paced + 2 presenter + 1 on screen while trimming Retina IOSurface RAM;
+        // 2 at lower rates is enough for the newest-frame slot.
+        cfg.queueDepth = l.fps >= stageHz ? 5 : 2
         cfg.ignoreShadowsSingleWindow = true
         cfg.scalesToFit = true
         if let part, let o = on?.at { cfg.sourceRect = part.offsetBy(dx: -o.x, dy: -o.y) }
@@ -439,17 +547,20 @@ final class Tile: NSObject, SCStreamOutput {
                     exceptingWindows: others.filter { $0.owningApplication?.processID == app!.processID })
                 : SCContentFilter(display: stage!, excludingWindows: others)
         }
+        // Focused tile at stage rate deliberately bypasses the 16-stream cap so interaction stays 120 fps.
         let bypassCap = l.fps >= stageHz
         Tile.setup.async {
             Tile.lock.lock()
             let cur = self.stream
             let gone = self.closed || Tile.quitting
             let lost = self.lost
+            self.idleThrottled = false
             // Atomic check-and-reserve on the serial setup queue eliminates TOCTOU races when many tiles
             // request streams in the same tick.
             let overCap = !bypassCap && cur == nil && Tile.activeStreams >= Tile.maxLiveStreams
             Tile.lock.unlock()
             guard !gone else { return }
+            self.lastCfg = cfg
             if overCap {
                 log("stream: window \(self.id) deferred atomically, \(Tile.maxLiveStreams) live streams active")
                 DispatchQueue.main.async { self.lod = LOD(res: 0, fps: 0) }
@@ -672,15 +783,40 @@ final class Tile: NSObject, SCStreamOutput {
             let all = r.map { Tile.whole($0.size, CVPixelBufferGetWidth(pb), CVPixelBufferGetHeight(pb)) } ?? false
             phase = (phase + 27) % 64
             if quiet > stageHz / 2 { moved = [] }
-            let rest =
-                quick && (quiet > stageHz / 2 || !moved.isEmpty)
-                && CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput) > 0.5
+            let now = CACurrentMediaTime()
+            if now - inputCheckAt > 0.05 {
+                inputCheckAt = now
+                inputIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput)
+            }
+            let rest = quick && (quiet > stageHz / 2 || !moved.isEmpty) && inputIdle > 0.5
+            // A page completely static for >1 s with no user input skips 3 of 4 IOSurface row scans; any mouse
+            // move, click, scroll, or key resets inputIdle within 50 ms.
+            if old == nil && all && quick && quiet > stageHz && inputIdle > 0.5 {
+                if !watched,
+                    Tile.mayThrottleIdle(
+                        fast: quick, quiet: quiet, stageHz: stageHz, inputIdle: inputIdle, media: media)
+                {
+                    throttleIdle(true)
+                }
+                staticSkip += 1
+                if (staticSkip & 3) != 0 {
+                    Tile.lock.lock()
+                    idle += 1
+                    stretch += 1
+                    Tile.lock.unlock()
+                    return
+                }
+            } else {
+                staticSkip = 0
+                if inputIdle <= 0.5 { throttleIdle(false) }
+            }
             let row =
                 old == nil && all
                 ? Tile.change(
                     surface, onShow, phase, every: Tile.step(CVPixelBufferGetHeight(pb), rest: rest),
                     near: rest ? moved : []) : 0
             let still = row == nil
+            if !still { throttleIdle(false) }
             if let row, row > 0 {
                 moved.removeAll { abs($0 - row) < 64 }
                 moved = moved.suffix(3) + [row]
@@ -711,6 +847,75 @@ final class Tile: NSObject, SCStreamOutput {
         if mine, cur { look(surface) }
     }
     private var head = HeadWatch()  // capture queue
+    private var inputCheckAt = 0.0, inputIdle = 0.0, staticSkip = 0  // capture queue
+    private var lastCfg: SCStreamConfiguration?  // setup queue
+
+    /// True when a focused 120 Hz stream has been static long enough with no user input or media to downshift to 4 Hz.
+    static func mayThrottleIdle(fast: Bool, quiet: Int, stageHz: Int, inputIdle: Double, media: Media) -> Bool {
+        fast && media == .quiet && quiet > stageHz * 2 && inputIdle > 1.8
+    }
+
+    /// Downshifts an existing 1 fps off-space stream to 0.2 fps in place (no new SCStream).
+    func applyOffSpaceRate() {
+        Tile.lock.lock()
+        guard let cur = stream, !closed, !Tile.quitting else {
+            Tile.lock.unlock()
+            return
+        }
+        Tile.lock.unlock()
+        Tile.setup.async {
+            guard let base = self.lastCfg else { return }
+            cur.updateConfiguration(Tile.copyStreamCfg(base, interval: CMTime(value: 5, timescale: 1))) { err in
+                if let err { log("off-space throttle error \(self.id): \(err.localizedDescription)") }
+            }
+        }
+    }
+
+    /// Downshifts a static 120 Hz stream to 4 Hz in place (no new SCStream) or restores full 120 Hz immediately on input.
+    func throttleIdle(_ on: Bool) {
+        Tile.lock.lock()
+        guard let cur = stream, !closed, !Tile.quitting else {
+            Tile.lock.unlock()
+            return
+        }
+        if on {
+            guard fast, media == .quiet, !idleThrottled else {
+                Tile.lock.unlock()
+                return
+            }
+            idleThrottled = true
+        } else {
+            guard idleThrottled else {
+                Tile.lock.unlock()
+                return
+            }
+            idleThrottled = false
+        }
+        Tile.lock.unlock()
+        Tile.setup.async {
+            guard let base = self.lastCfg else { return }
+            let cfg = on ? Tile.copyStreamCfg(base, interval: CMTime(value: 1, timescale: 4)) : base
+            cur.updateConfiguration(cfg) { err in
+                if let err { log("throttle error \(self.id): \(err.localizedDescription)") }
+            }
+        }
+    }
+
+    private static func copyStreamCfg(_ base: SCStreamConfiguration, interval: CMTime) -> SCStreamConfiguration {
+        let c = SCStreamConfiguration()
+        c.width = base.width
+        c.height = base.height
+        c.preservesAspectRatio = base.preservesAspectRatio
+        c.ignoreShadowsDisplay = base.ignoreShadowsDisplay
+        c.ignoreShadowsSingleWindow = base.ignoreShadowsSingleWindow
+        c.scalesToFit = base.scalesToFit
+        c.showsCursor = base.showsCursor
+        c.pixelFormat = base.pixelFormat
+        c.queueDepth = base.queueDepth
+        if base.sourceRect != .zero { c.sourceRect = base.sourceRect }
+        c.minimumFrameInterval = interval
+        return c
+    }
     /// VideoPart.swift: 8 looks a second, on the capture queue, only while the window plays sound.
     private func look(_ s: IOSurface) {
         let now = CACurrentMediaTime()
@@ -761,8 +966,12 @@ final class Tile: NSObject, SCStreamOutput {
         let g = "\(c) \(k) \(w)"
         if g != partFor {
             partFor = g
-            part0 = Tile.windowPart(
-                id, pid: window?.owningApplication?.processID, window: w, content: c, scale: k, factor: f)
+            if abs(w.width * k - c.width) <= 4, abs(w.height * k - c.height) <= 4 {
+                part0 = CGRect(x: c.minX * f, y: c.minY * f, width: c.width * f, height: c.height * f)
+            } else {
+                part0 = Tile.windowPart(
+                    id, pid: window?.owningApplication?.processID, window: w, content: c, scale: k, factor: f)
+            }
             log(
                 "frame: window \(id) holds its small windows, drawn at \(Int(k * 1000)) per mille: \(part0.map { "its part \($0)" } ?? "its part not found, the whole picture shows")"
             )
@@ -771,6 +980,8 @@ final class Tile: NSObject, SCStreamOutput {
             IOSurfaceSetValue(s, Tile.partKey, [r.minX, r.minY, r.width, r.height] as CFArray)
         } else {
             IOSurfaceRemoveValue(s, Tile.partKey)
+            // Drop severely shrunken uncropped union frames so a tiny PiP never flashes inside a huge hidden screen.
+            if k < 0.75 { return false }
         }
         // The address bar's list drew the window 1.5% smaller, and stretched back it was soft until the
         // stage's picture took over (0.2 to 1 s), so the page turned blurry and sharp again on click. Under
@@ -799,8 +1010,7 @@ final class Tile: NSObject, SCStreamOutput {
         _ id: CGWindowID, pid: pid_t?, window w: CGRect, content c: CGRect, scale k: Double, factor f: Double
     ) -> CGRect? {
         guard let pid,
-            let list = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .optionIncludingWindow], id)
-                as? [[String: Any]]
+            let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]]
         else { return nil }
         let u = list.reduce(w) { u, x in
             guard (x[kCGWindowOwnerPID as String] as? pid_t) == pid,
@@ -822,7 +1032,7 @@ final class Tile: NSObject, SCStreamOutput {
     // moved: the rows where the last changes were found, 4 at most. capture queue: the picture shown now (its
     // buffer too, so the stream does not draw into it); quiet: still frames in a row
     private var onShow: IOSurface?, onShowBuffer: CVPixelBuffer?, phase = 0, quiet = 0, moved: [Int] = []
-    private static let anyInput = CGEventType(rawValue: ~0)!  // kCGAnyInputEventType
+    static let anyInput = CGEventType(rawValue: ~0)!  // kCGAnyInputEventType
     /// All of a w x h picture changed, says the system. By area: a picture keeps the window's shape, so at 5 of
     /// the 7 sizes (LOD.steps) that part can be half a pixel narrower than the picture. Compared exactly, a
     /// window you had left sent 120 "new" pictures a second of its still page to the overview (the app at 24%

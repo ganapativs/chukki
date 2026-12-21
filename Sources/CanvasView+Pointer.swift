@@ -147,6 +147,7 @@ extension CanvasView {
         // before focusOn: its pass gives this tile its full rate, at once at rest, at 95% of a flight
         // (tick)
         hold = holdStep(hold, .enter(t))
+        t.throttleIdle(false)
         focusOn(t)
         let target = spot(t, u, v, in: r)
         wake()
@@ -237,7 +238,6 @@ extension CanvasView {
             NSApp.isActive || familyFront
         else { return false }
         let at = convert(w.convertPoint(fromScreen: NSPoint(x: p.x, y: mainTop() - p.y)), from: nil)
-        let s = screenRect(t)
         // Past the tile's bottom edge the toolbar came back; the toolbar lies over the tile, so the move
         // onto it went back in and the toolbar faded away again. Over a bar you stay on the canvas.
         // not under another tile, Settings, the toolbar or the map (under())
@@ -250,7 +250,7 @@ extension CanvasView {
                 == w.windowNumber
         else { return false }
         log("back in: window \(t.id), no click outside it since the pointer left it")
-        goIn(t, u: (p.x - s.minX) / s.width, v: (p.y - s.minY) / s.height, click: false, fly: false)
+        goIn(t, u: (p.x - f.minX) / f.width, v: (p.y - f.minY) / f.height, click: false, fly: false)
         return inside === t
     }
     // The pointer left the window on the stage, not by your ask (its edge, a finger touch, a system key, a
@@ -377,13 +377,14 @@ extension CanvasView {
         }
         let pages = (Array(tiles.values) + loaders).map { c.toView($0.layer.frame) }
         if let b = playBar, b.small != playSmall { b.place() }
+        let isTopBar = Settings.shared.string(.toolbarPlace) != "Left"
         if zenMode {
             layoutZen()
             if let pill = zenPill {
                 pill.isHidden = false
                 backBar(pill, over: full || pages.contains { barHidden($0, bar: pill.frame) })
                 let to: CGFloat = (full ? !barsUp : barHidden(tile, bar: pill.frame) && !barsNear) ? 0 : 1
-                if pill.alphaValue != to { slide(pill, in: to == 1, by: -16) }
+                if pill.alphaValue != to { slide(pill, in: to == 1, by: isTopBar ? 12 : -12) }
             }
             for v in [toolbar, map, playBar] as [NSView?] {
                 guard let v, v.layer?.animation(forKey: "zenCollapse") == nil else { continue }
@@ -396,16 +397,22 @@ extension CanvasView {
             playBar?.hear()
             return
         }
+        let showMap = Settings.shared.bool(.showMap)
         for v in [toolbar, map, playBar] {
-            // with the last window gone the map goes (layoutMap)
-            guard let v, v !== map || !tiles.isEmpty else { continue }
+            guard let v else { continue }
+            if v === map && (!showMap || tiles.isEmpty) {
+                v.isHidden = true
+                v.alphaValue = 0
+                continue
+            }
             // Any window, not only the one in the middle.
             backBar(v, over: full || pages.contains { barHidden($0, bar: v.frame) })
             let deferred = v === toolbar && toolbarDeferred
             let to: CGFloat =
                 deferred ? 0 : (full ? !barsUp : barHidden(tile, bar: v.frame) && !barsNear) ? 0 : 1
             guard v.alphaValue != to else { continue }
-            slide(v, in: to == 1, by: -16)  // FocusMode.swift
+            let slideBy: CGFloat = (v === map || (v === toolbar && isTopBar)) ? 12 : -12
+            slide(v, in: to == 1, by: slideBy)  // FocusMode.swift
         }
         if inside != nil { overMap(nil) }
         placeMeter()
@@ -424,14 +431,19 @@ extension CanvasView {
             // a toast with no button gives a window under it all but its cross
             : toast?.descendants.last { $0 is Press }.map { $0.convert($0.bounds, to: self).insetBy(dx: -4, dy: -4) }
         let bars =
-            [toolbar, map, playBar, zenPill, splitSeam, toastActs ? toast : nil].compactMap {
+            [toolbar, map, playBar, zenPill, toastActs ? toast : nil].compactMap {
                 $0.flatMap { !$0.isHidden && $0.alphaValue > 0.01 ? $0.frame : nil }
-            } + [headZone, headRim, cross].compactMap { $0 }
-        let own =
+            }
+            + [
+                headZone, headRim, cross,
+                splitSeam.flatMap { !$0.isHidden && $0.alphaValue > 0.01 ? $0.activeHitRect(in: self) : nil },
+            ].compactMap { $0 }
+        let own: [CGRect] =
             (window.map { w in
-                NSApp.windows.filter {
-                    $0 !== w && $0.isVisible && $0.styleMask.contains(.titled) && $0.orderedIndex < w.orderedIndex
-                }.map { convert(w.convertFromScreen($0.frame), from: nil) }
+                let titled = NSApp.windows.filter { $0 !== w && $0.isVisible && $0.styleMask.contains(.titled) }
+                guard !titled.isEmpty else { return [] }
+                let idx = w.orderedIndex
+                return titled.filter { $0.orderedIndex < idx }.map { convert(w.convertFromScreen($0.frame), from: nil) }
             } ?? []) + (mini.map { [$0.frame] } ?? [])  // the mini player over a tile: the pointer comes out onto it
         let u = under(at, bars: bars, own: own, tilesBackToFront: s.map { cam.toView($0.layer.frame) })
         if case .tile(let i) = u { return (u, s[i]) }
@@ -441,6 +453,7 @@ extension CanvasView {
     /// mine: the event is for a window of this app (the local monitor); else it went to another app (the global one).
     func pointer(_ e: NSEvent, mine: Bool = false) {
         if pipBusy { return }  // Pip.swift: the pointer is in the small window for a click and comes back by itself
+        focus?.throttleIdle(false)
         let t0 = CACurrentMediaTime()
         defer { slow("pointer", t0) }
         let jumped = lastWarp > 0  // no move since the last jump
@@ -464,6 +477,29 @@ extension CanvasView {
         } else if let d = inside.flatMap(stageRect), p.x >= d.minX, p.y >= d.minY {
             p = CGPoint(x: min(p.x, d.maxX - 1), y: min(p.y, d.maxY - 1))
         }  // past its outer edges lies no display: a hand that pushes there is at the edge
+        // Live pointer inside a floating browser PiP (Google Meet): map 1:1 to canvas cursor and let macOS
+        // deliver native hover, CSS tooltips, popups, clicks, right-clicks, and scrolling directly to Chrome.
+        if pipInside, let m = mini, m.tile === pip, let pf = pipStageFrame, stageBounds.contains(p),
+            window?.isOnActiveSpace == true, NSApp.isActive || familyFront
+        {
+            let vf = m.pipPictureFrame(in: self)
+            let k = vf.width / max(pf.width, 1)
+            let at = hand?.seen ?? CGPoint(x: vf.minX + (p.x - pf.minX) * k, y: vf.maxY - (p.y - pf.minY) * k)
+            if hand == nil { cursor.position = at }
+            m.setPipBar(at.y >= vf.maxY - 36)
+            if let w = window {
+                let q = w.convertPoint(toScreen: convert(at, to: nil))
+                seenAt = CGPoint(x: q.x, y: mainTop() - q.y)
+            }
+            if NSEvent.pressedMouseButtons == 0,
+                !vf.insetBy(dx: 5, dy: 5).contains(at) || e.modifierFlags.contains(.option),
+                !holdsPointer(popups, p, place: pf)
+            {
+                leavePip(to: seenAt)
+            }
+            return
+        }
+        if pipInside { leavePip() }
         // "In a tile" means on the stage: a display change or a wake can move the stage away from under the
         // pointer.
         guard let t = inside, tiles[t.id] === t, let r = place(t), stageBounds.contains(p) else {
@@ -574,9 +610,13 @@ extension CanvasView {
                     at: NSPoint(x: seenAt.x, y: mainTop() - seenAt.y), belowWindowWithWindowNumber: 0), n > 0,
                 n != w.windowNumber
             {
-                log(
-                    "panel: window \(n) of \(((CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(max(n, 0))) as? [[String: Any]])?.first?[kCGWindowOwnerName as String] as? String) ?? "?") lies over the page"
-                )
+                DispatchQueue.global(qos: .utility).async {
+                    let who =
+                        ((CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(max(n, 0)))
+                            as? [[String: Any]])?
+                            .first?[kCGWindowOwnerName as String] as? String) ?? "?"
+                    log("panel: window \(n) of \(who) lies over the page")
+                }
                 return goOut(t, p, why: "other window")
             }
         }
@@ -597,7 +637,7 @@ extension CanvasView {
         }
         if e.type == .leftMouseUp, let d = pageDown {
             pageDown = nil
-            if hypot(p.x - d.x, p.y - d.y) < 4 { clickFocus(t) }
+            if hypot(p.x - d.x, p.y - d.y) < 6 { clickFocus(t) }
         }  // a drag selects text, no click
         if e.type == .leftMouseUp {  // you may have dragged the real window by its tab strip: put it back at its place
             if let ax = t.ax {
@@ -681,20 +721,25 @@ extension CanvasView {
     }
     func startLooks() -> Timer {
         var n = 0
-        let l = Timer.scheduledTimer(withTimeInterval: inside == nil ? 0.1 : 1.0 / 30, repeats: true) { [weak self] _ in
+        let l = Timer.scheduledTimer(withTimeInterval: inside == nil ? 0.5 : 1.0 / 30, repeats: true) { [weak self] _ in
             guard let s = self else { return }
-            if s.inside == nil || CACurrentMediaTime() - s.lastTick > 0.05 { s.followHand() }  // else each frame does
-            // a window list asks the window server; mid-flight nothing over the tile can change
-            guard s.inside != nil, s.fly == nil else { return }
             n += 1
-            if !s.popups.contains(where: { $0.layer == 101 }), s.inside?.reach == nil, n % 6 != 0,
+            if s.inside == nil {
+                if s.window?.isOnActiveSpace != false || n % 4 == 0 { s.followHand() }
+                return
+            }
+            if hand == nil || CACurrentMediaTime() - s.lastTick > 0.05 { s.followHand() }  // else each frame does
+            // a window list asks the window server; mid-flight nothing over the tile can change
+            guard s.fly == nil else { return }
+            if !s.popups.contains(where: { $0.layer == 101 }), s.inside?.reach == nil,
                 CACurrentMediaTime() > s.lookSoon, !NSEvent.modifierFlags.contains(.command)
             {
-                return
+                let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: Tile.anyInput) > 1.0
+                if n % (idle ? 30 : 6) != 0 { return }
             }
             s.lookMenus()
         }
-        l.tolerance = inside == nil ? 0.02 : 0.005
+        l.tolerance = inside == nil ? 0.1 : 0.005
         RunLoop.main.add(l, forMode: .common)
         return l
     }

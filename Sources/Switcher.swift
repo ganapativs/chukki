@@ -269,7 +269,7 @@ final class ScopePillView: NSView {
 
         thumb.cornerRadius = (frame.height - 4) / 2
         thumb.cornerCurve = .continuous
-        thumb.backgroundColor = Tokens.accent.withAlphaComponent(0.92).cgColor
+        thumb.backgroundColor = Tokens.accent.cgColor
         layer!.addSublayer(thumb)
 
         let segW = (frame.width - 4) / CGFloat(SwitcherScope.allCases.count)
@@ -344,7 +344,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
 
     init(_ v: CanvasView) {
         self.v = v
-        self.scope = SwitcherScope(rawValue: Settings.shared.string("switcherScope")) ?? .all
+        self.scope = SwitcherScope(rawValue: Settings.shared.string(.switcherScope)) ?? .all
         let n = CGFloat(min(max(v.ordered.count, 4), 7))
         let H = 108 + 44 * n  // top search field + scope pill row + rows + footer padding
         let (p, content) = glass(NSSize(width: 660, height: H), radius: Tokens.Radius.switcher)
@@ -446,8 +446,8 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                     continue
                 }
             #endif
-            if ExtensionBridge.shared.isConnected {
-                let bTabs = ExtensionBridge.shared.tabs(forWindowID: t.id, title: t.window?.title ?? wt)
+            if BrowserRegistry.shared.isBridgeConnected {
+                let bTabs = BrowserRegistry.shared.bridgeTabs(forWindowID: t.id, title: t.window?.title ?? wt)
                 instantTabs += makeTabItems(bTabs, tile: t, windowName: wt)
             }
         }
@@ -468,11 +468,11 @@ final class Switcher: NSObject, NSTextFieldDelegate {
 
     /// Lazily reads open browser tab strips on `axQueue` when enabled and the MV3 ExtensionBridge is off.
     func loadTabsIfEnabled() {
-        guard Settings.shared.bool("switcherTabs") else { return }
+        guard Settings.shared.bool(.switcherTabs) else { return }
         #if HOOKS
             if Switcher.testTabsProvider != nil { return }
         #endif
-        guard !ExtensionBridge.shared.isConnected else { return }
+        guard !BrowserRegistry.shared.isBridgeConnected else { return }
         indexGen += 1
         let gen = indexGen
         let targets = v.ordered.filter { !$0.isWeb && $0.ax != nil && $0.pid != nil }.prefix(24).map {
@@ -712,9 +712,8 @@ final class Switcher: NSObject, NSTextFieldDelegate {
     func closeCurrent() {
         guard let item = currentItem else { return }
         haptic(.press)
-        if let tab = item.browserTab, tab.id.hasPrefix("ext:"), ExtensionBridge.shared.isConnected {
-            let rawID = String(tab.id.dropFirst(4))
-            _ = ExtensionBridge.shared.closeTab(rawID)
+        if let tab = item.browserTab, tab.id.hasPrefix("ext:"), BrowserRegistry.shared.isBridgeConnected {
+            _ = BrowserRegistry.shared.closeBridgeTab(tab)
             tabItems.removeAll { $0.browserTab?.id == tab.id }
             let oldPick = pick
             filter()
@@ -785,6 +784,8 @@ extension CanvasView {
     /// window's height from the top; nil = in the middle.
     func openModal(_ kind: ModalKind, _ panel: NSView, top: CGFloat? = nil) {
         closeModal(animated: false)
+        leavePip()
+        hideNearShade()
         motion = .rest  // locked: the blur is over still content
         leaveTile()
         endRename(commit: true)
@@ -874,6 +875,7 @@ extension CanvasView {
         CATransaction.setDisableActions(!animated || calm)
         lens.setAffineTransform(.identity)
         CATransaction.commit()
+        updateNearShade()
         NSAccessibility.post(element: self, notification: .layoutChanged)
         settled = false
         // a flight's raise and activation that waited for this panel (tick). A pick's jump replaces it

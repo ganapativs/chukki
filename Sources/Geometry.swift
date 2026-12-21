@@ -392,7 +392,7 @@ let easeOut = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)  // fast fi
 let cubicOut = CAMediaTimingFunction(controlPoints: 0.33, 1, 0.68, 1)
 // Settings > Appearance > Animations is off, or the Mac's own Reduce motion is on: nothing flies, grows or fades
 // (Tokens.time)
-var calm: Bool { !Settings.shared.bool("motion") || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+var calm: Bool { !Settings.shared.bool(.motion) || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
 /// Level of detail: how much of the full 2x picture a tile captures, and how often.
 /// This keeps capture cost tied to screen size, not to the number of tiles.

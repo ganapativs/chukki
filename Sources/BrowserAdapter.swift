@@ -58,7 +58,6 @@ protocol BrowserAdapter {
     func performFileAction(_ item: FileItem, pid: pid_t) -> Bool
     func tabs(for windowID: CGWindowID, windowTitle: String, ax: AXUIElement?, pid: pid_t) -> [BrowserTab]
     func activateTab(_ tab: BrowserTab, ax: AXUIElement?, pid: pid_t) -> Bool
-    func currentURL(for windowID: CGWindowID, ax: AXUIElement?) -> String?
     func tabElements(in window: AXUIElement) -> [AXUIElement]
 }
 
@@ -91,11 +90,6 @@ extension BrowserAdapter {
             }
         }
         return out
-    }
-    func currentURL(for windowID: CGWindowID, ax: AXUIElement?) -> String? {
-        guard let ax, let field = addressField(ax) else { return nil }
-        let raw = axString(field, kAXValueAttribute)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return raw.isEmpty ? nil : raw
     }
     func tabs(for windowID: CGWindowID, windowTitle: String, ax: AXUIElement?, pid: pid_t) -> [BrowserTab] {
         axTabs(for: windowID, ax: ax)
@@ -249,9 +243,23 @@ final class BrowserRegistry {
     /// Optional fast-path hooks wired by ExtensionBridge when enabled and connected.
     static var externalTabsProvider: ((CGWindowID, String) -> [BrowserTab])?
     static var externalTabActivator: ((BrowserTab) -> Bool)?
+    static var externalAudibleProvider: (() -> [BrowserTab])?
+    static var externalBridgeConnected: (() -> Bool)?
+    static var externalTabCloser: ((BrowserTab) -> Bool)?
+
+    var isBridgeConnected: Bool { BrowserRegistry.externalBridgeConnected?() ?? false }
+    func bridgeTabs(forWindowID windowID: CGWindowID, title: String) -> [BrowserTab] {
+        BrowserRegistry.externalTabsProvider?(windowID, title) ?? []
+    }
+    func audibleBridgeTabs() -> [BrowserTab] {
+        BrowserRegistry.externalAudibleProvider?() ?? []
+    }
+    func closeBridgeTab(_ tab: BrowserTab) -> Bool {
+        BrowserRegistry.externalTabCloser?(tab) ?? false
+    }
 
     var enabledEngines: Set<BrowserEngine> {
-        switch Settings.shared.string("browserEngines") {
+        switch Settings.shared.string(.browserEngines) {
         case "Chromium+Safari": [.chromium, .webkit]
         case "All": Set(BrowserEngine.allCases)
         default: [.chromium]
@@ -269,9 +277,6 @@ final class BrowserRegistry {
     }
     func adapter(for app: NSRunningApplication?) -> BrowserAdapter? {
         adapter(for: app?.bundleIdentifier, executable: app?.executableURL?.lastPathComponent)
-    }
-    func adapter(forEngine engine: BrowserEngine) -> BrowserAdapter? {
-        BrowserRegistry.allAdapters.first { $0.engine == engine }
     }
     func isSupported(bundleID: String?, executable: String?) -> Bool {
         adapter(for: bundleID, executable: executable) != nil

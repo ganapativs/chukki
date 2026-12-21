@@ -136,9 +136,9 @@ extension CanvasView {
         }
         let old = pickBar
         let n = chosen.count
-        let left = toolbar?.frame.maxX ?? 0
-        // the playing bar is at its smallest then
-        let right = mapFrame(1).minX - (playBar == nil ? 0 : PlayBar.least + Shelf.gap)
+        let left: CGFloat = Settings.shared.string(.toolbarPlace) == "Left" ? (toolbar?.frame.maxX ?? 0) : Shelf.edge
+        // The map sits top-right now; reserve bottom-right PlayBar and any right-side Dock.
+        let right = bounds.maxX - Shelf.edge - rightDockClearance() - (playBar == nil ? 0 : PlayBar.least + Shelf.gap)
         let room = right - left - 32
         let isMulti = n > 1
         let isUnstack = pickedStack != nil
@@ -255,12 +255,12 @@ extension CanvasView {
         done.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
         done.setFrameOrigin(NSPoint(x: x, y: 4))
         content.addSubview(done)
-        let centered = Settings.shared.string("toolbarPlace") == "Center"
+        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
         let px =
-            centered
+            isTop
             ? ((bounds.width - r.width) / 2).rounded()
             : max(min(((bounds.width - r.width) / 2).rounded(), right - 8 - r.width), left + 8)
-        let py: CGFloat = centered ? CanvasView.aboveBar : 16
+        let py: CGFloat = 16
         panel.setFrameOrigin(NSPoint(x: px, y: py))
         panel.autoresizingMask = [.minXMargin, .maxXMargin]
         panel.setAccessibilityElement(true)

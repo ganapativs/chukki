@@ -31,10 +31,9 @@ extension CanvasView {
             return
         }
         t.stripDirty = false
-        // At rest: the left group again when the sound mark or the letter came or went (setMedia).
+        // At rest: rebuild the left group if the priority state icon or profile mark changed.
         if !moving,
-            t.sound.isHidden != (t.sound.position.x < 0) || t.saver.isHidden != (t.saver.position.x < 0)
-                || t.pinMark.isHidden != (t.pinMark.position.x < 0)
+            t.stateMark.isHidden != (t.stateMark.position.x < 0)
                 || t.mono.isHidden != ((t.monoText.string as? String ?? "").isEmpty && t.appIcon == nil)
         {
             layoutStrip(t)
@@ -48,26 +47,24 @@ extension CanvasView {
             t.layer.borderWidth = t.edgeWidth / s
         }
         let b = t.badge.map { $0.isHidden ? 0 : $0.bounds.width + 6 } ?? 0
-        let room = Chrome.actions + b  // a pile's badge sits left of the actions (Stacks.swift)
-        // Critique 3: at rest the pill is cut to the room left of the actions; under 36 points the colour
-        // dot stands for it. Mid-motion it waits, as the title's width does.
-        if !moving, t.pillWidth > 0 {
-            let pw = min(t.pillWidth, max(W - t.pill.frame.minX - room - 8, 0))
-            let fits = pw >= 36
-            if t.pill.isHidden == fits {
-                t.pill.blend(hidden: !fits)
-                t.dot.blend(hidden: fits)
-            }
-            if fits {
-                if t.pill.bounds.width != pw {
-                    t.pill.frame.size.width = pw
-                    t.pillText.frame.size.width = pw - 12
+        let showMore = W >= 180
+        let showFocus = W >= 220
+        let actionsW: CGFloat = 30 + (showMore ? 22 : 0) + (showFocus ? 22 : 0)
+        let room = actionsW + b  // a pile's badge sits left of the actions (Stacks.swift)
+        // Auto-hide the profile initial on narrow tiles (< 280 pt) so the title stays readable.
+        if !moving, !(t.monoText.string as? String ?? "").isEmpty || t.appIcon != nil {
+            let showMono = W >= 280
+            if t.mono.isHidden == showMono {
+                t.mono.isHidden = !showMono
+                var lx: CGFloat =
+                    t.stateMark.isHidden
+                    ? (t.keyCap.isHidden ? (t.dot.isHidden ? 8 : t.dot.frame.maxX + 6) : t.keyCap.frame.maxX + 6)
+                    : t.stateMark.frame.maxX + 5
+                if showMono {
+                    t.mono.frame.origin.x = lx
+                    lx += 22
                 }
-                t.label.position.x = t.pill.frame.maxX + 8
-            } else {
-                t.dot.backgroundColor = t.pill.backgroundColor
-                t.dot.frame = CGRect(x: t.pill.frame.minX, y: 12, width: 8, height: 8)
-                t.label.position.x = t.dot.frame.maxX + 6
+                t.label.position.x = lx
             }
         }
         let w = min(max(W - t.label.position.x - room - 4, 0), t.titleW)
@@ -91,17 +88,22 @@ extension CanvasView {
                 t.strip.add(a, forKey: "lod")
             }  // The W < 140 rule fades in over 120 ms; a drag (Guides) and a close keep their own fades.
         }
-        t.closer.position.x = W - 24
-        t.sizeMark.position.x = W - 47
-        t.focusMark.position.x = W - 69
-        t.nearMark.position.x = W - 91  // centres at W - 16, W - 38, W - 60, W - 82: an even 22 point pitch
-        let small = W < 260  // a narrow strip: the close mark only
-        for m in [t.sizeMark, t.focusMark, t.nearMark] { m.blend(hidden: small) }
-        // Dock the stack count capsule cleanly right after the visible title text (clamped clear of actions) so it
-        // never floats awkwardly in empty space on narrow tiles.
+        var rx = W - 24
+        t.closer.position.x = rx
+        if showMore {
+            rx -= 22
+            t.moreMark.position.x = rx
+        }
+        if showFocus {
+            rx -= 22
+            t.focusMark.position.x = rx
+        }
+        t.moreMark.blend(hidden: !showMore)
+        t.focusMark.blend(hidden: !showFocus)
+        // Dock the stack count capsule cleanly right after the visible title text (clamped clear of actions).
         if b > 0, let badge = t.badge {
             let bw = badge.bounds.width
-            let rightEdge = W - (small ? 30 : Chrome.actions) - 4
+            let rightEdge = W - (W < 180 ? 30 : W < 220 ? 52 : Chrome.actions) - 4
             let titleEnd = t.label.position.x + min(w, t.titleW) + 8
             let bx = max(t.label.position.x + 4, min(titleEnd, rightEdge - bw))
             badge.position.x = bx + bw / 2
@@ -126,20 +128,18 @@ extension CanvasView {
     /// it, CanvasView+Map.swift).
     func name(_ t: Tile) {
         let m = letter(t) ?? ""
-        let s = t.note ?? title(t, profile: m.isEmpty)  // your name is the pill (layoutStrip), the title follows it
-        if t.label.string as? String != s {  // a set redraws the text, also when it is the same text
+        // Custom name replaces the page title directly — no redundant second pill.
+        let s = t.note ?? tileNames[String(t.id)] ?? title(t, profile: m.isEmpty)
+        if t.label.string as? String != s {
             t.label.string = s
-            // The label as wide as its text (+2 for rounding): a 1680 point tile at 100% held a 1500
-            // point label (about 380 KB of text picture, estimated), and every zoom step drew it again
             let w = (s as NSString).size(withAttributes: [.font: Tokens.font(Tokens.nameStrip)]).width.rounded(.up) + 2
             if w != t.titleW {
                 t.titleW = w
                 t.label.bounds.size.width = 0
                 layoutLabel(t)
-            }  // 0: a new text always gets its exact width; the 4 point rule kept "Loading." cut by 3 points
+            }
         }
-        if (t.pillText.string as? String) != tileNames[String(t.id)] { layoutStrip(t) }
-        // the digit only; the whole key is the cap's tooltip (Copy.Strip.keyTip)
+        paintCap(t)
         let key = t.number >= 1 && t.number <= 9 ? "\(t.number)" : ""
         if t.keyText.string as? String ?? "" != key || t.monoText.string as? String ?? "" != m {
             t.keyText.string = key
@@ -176,7 +176,7 @@ extension CanvasView {
         // picture (sized)
         let m = t.layer.position
         let v = cam.toView(CGRect(x: m.x - w / 2, y: m.y - h / 2, width: w, height: h))
-        let x = t.label.position.x - (t.pill.isHidden ? 0 : t.pill.bounds.width + 8)
+        let x = t.label.position.x
         // Critique 15: the small control at its own height, 19, centred on the strip's parts (y 16); the
         // live title, not the window list's.
         let f = NSTextField(
@@ -198,7 +198,7 @@ extension CanvasView {
         addSubview(f)
         renaming = f
         // the field lets light through: the title showed behind your letters
-        [t.label, t.pill, t.dot].forEach { $0.opacity = 0 }
+        t.label.opacity = 0
         NSAnimationContext.runAnimationGroup {
             $0.duration = Tokens.hoverIn
             $0.timingFunction = easeOut
@@ -227,7 +227,7 @@ extension CanvasView {
         f.isEnabled = false
         sink(f, Tokens.hoverIn, to: 0)
         if let t = tiles[CGWindowID(f.tag)] {
-            [t.label, t.pill, t.dot].forEach { $0.opacity = 1 }
+            t.label.opacity = 1
             if tileNames[String(f.tag)] != was { layoutStrip(t, animated: true) }
             name(t)
         }  // The title slides, the pill fades in
@@ -472,7 +472,6 @@ extension CanvasView {
             sized(t)  // the caller's commit (showPictures): frame and picture on the same frame of your screen
         }
         guard let s = surface as? IOSurface, let g = t.grown(s.width, s.height) else {
-            if let m = mini, m.tile === t { m.picture.contents = surface }  // MiniPlayer.swift
             // Tile.markPart: the window's part of a picture that holds its small windows too, in pixels
             // with y down; a layer's unit space has y up
             let s = surface as? IOSurface
@@ -489,6 +488,13 @@ extension CanvasView {
                             width: $0.width / CGFloat(s.width), height: $0.height / CGFloat(s.height))
                     }
                 } ?? whole
+            if let m = mini, m.tile === t {
+                let r = miniPart(t)
+                m.picture.contents = surface
+                m.picture.contentsRect = CGRect(
+                    x: rect.minX + r.minX * rect.width, y: rect.minY + (1 - r.maxY) * rect.height,
+                    width: r.width * rect.width, height: r.height * rect.height)
+            }  // MiniPlayer.swift: compose partKey with video crop so popups never bleed in
             if let s,
                 direct(
                     t, s, crop: cut.map { $0.integral } ?? CGRect(x: 0, y: 0, width: s.width, height: s.height),
@@ -644,8 +650,7 @@ extension CanvasView {
     private func setPinBadge(_ t: Tile, _ on: Bool) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        t.pinMark.contents = headMarks["pin"]
-        if on { t.pinMark.blend(hidden: false, Tokens.focusRingFade) } else { t.pinMark.isHidden = true }
+        updateStateMark(t, animate: on)
         layoutLabel(t)
         CATransaction.commit()
     }

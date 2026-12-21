@@ -176,6 +176,7 @@ extension CanvasView {
         c.post(tap: .cghidEventTap)
     }
     override func scrollWheel(with e: NSEvent) {
+        focus?.throttleIdle(false)
         // The coast of an earlier fling must not end a jump's flight; the keys already went to
         // that tile
         if fly != nil, !e.momentumPhase.isEmpty { return }
@@ -359,28 +360,29 @@ extension CanvasView {
     func onCloseMark(_ t: Tile, _ p: CGPoint) -> Bool {
         (cam.toWorld(p).x - t.layer.frame.minX) * cam.scale > t.layer.bounds.width * cam.scale - 28
     }
-    /// Which part of t's strip is at view point p: close, size, focus, near full (the actions, from the right,
-    /// 22 points each), then key, mono, sound, pill (the left group), or title. As the strip lays them out
-    /// (layoutStrip, layoutLabel).
+    /// Which part of t's strip is at view point p: 3 right actions (`close`, `more`, `focus`),
+    /// then 3 left slots (`key`, `state`, `mono`), or `title`.
     func headerPart(_ t: Tile, _ p: CGPoint) -> String {
         let x = (cam.toWorld(p).x - t.layer.frame.minX) * cam.scale
-        let W = t.layer.bounds.width * cam.scale
-        if x > W - 28 { return "close" }
-        if !t.sizeMark.isHidden, x > W - 49 { return "size" }
-        if !t.focusMark.isHidden, x > W - 71 { return "focus" }
-        if !t.nearMark.isHidden, x > W - Chrome.actions { return "near" }
         for (part, l) in [
-            ("key", t.keyCap), ("mono", t.mono), ("pin", t.pinMark), ("saver", t.saver), ("sound", t.sound),
-            ("pill", t.pill),
+            ("close", t.closer), ("more", t.moreMark), ("focus", t.focusMark),
+            ("key", t.keyCap), ("state", t.stateMark), ("mono", t.mono),
         ] where !l.isHidden && x >= l.frame.minX - 2 && x <= l.frame.maxX + 2 { return part }
         return "title"
     }
-    /// Window Size's menu, under its mark: from the strip and from VoiceOver's action (CanvasView+Map.swift).
+    /// Tile overflow menu (`⋯`), anchored under its mark.
+    func popTileMoreMenu(_ t: Tile) {
+        log("menu: window \(t.id), header more")
+        let v = cam.toView(t.layer.frame)
+        tileMenu(t).withIcons.popUp(
+            positioning: nil, at: CGPoint(x: v.minX + t.moreMark.frame.minX, y: v.maxY + 2), in: self)
+    }
+    /// Window Size's menu, anchored near `moreMark`.
     func popSizeMenu(_ t: Tile) {
         log("size: menu of window \(t.id)")
         let v = cam.toView(t.layer.frame)
         sizeMenu(t).withIcons.popUp(
-            positioning: nil, at: CGPoint(x: v.minX + t.sizeMark.frame.minX, y: v.maxY + 2), in: self)
+            positioning: nil, at: CGPoint(x: v.minX + max(t.moreMark.frame.minX, 8), y: v.maxY + 2), in: self)
     }
     override func mouseDragged(with e: NSEvent) {
         if pressOver || openerDown != nil { return }
@@ -447,6 +449,37 @@ extension CanvasView {
     /// ends as the up would end it. Without this, every hot key was refused until the next press, no full
     /// level-of-detail pass ran and a strip's note retried every 50 ms. Asked at each hot key and once a
     /// second.
+    /// Single cleanup path for any active pointer press (drag, resize, selection box, map, opener, or locked hold).
+    func clearActivePress() {
+        if let ph = markDown {
+            markDown = nil
+            pressMark(ph, false)
+        }
+        if let t = openerDown {
+            openerDown = nil
+            pressOpener(t, false)
+        }
+        if let t = dragTile, onHeader, t.closer.opacity == 0.5 { t.closer.opacity = 1 }
+        pressPlate(false)
+        if box != nil {
+            boxEnd()
+        } else if onMap {
+            onMap = false
+            overMap(nil)
+        } else if resizing != nil {
+            resizeEnd()
+        } else if drag != nil {
+            dragEnd(free: false)
+            savePlaces()
+        }
+        // Drags still in the queue do not count either: the first one moved the view by the whole way since
+        // the press, and it coasted on.
+        pressOver = true
+        dragged = true
+        dragTile = nil
+        settled = false
+    }
+
     func endLostPress() {
         if NSEvent.pressedMouseButtons & 1 == 0, lockedUp() {
             pressOver = true
@@ -462,25 +495,7 @@ extension CanvasView {
         log(
             "press: no button is down and no mouse-up came: the \(resizing != nil ? "corner drag" : drag != nil ? "tile drag" : "map drag") ends here"
         )
-        if let t = dragTile, onHeader, t.closer.opacity == 0.5 { t.closer.opacity = 1 }
-        pressPlate(false)
-        if box != nil {
-            boxEnd()
-        } else if onMap {
-            onMap = false
-            overMap(nil)
-        } else if resizing != nil {
-            resizeEnd()
-        } else {
-            dragEnd(free: false)
-            savePlaces()
-        }
-        // Drags still in the queue do not count either: the first one moved the view by the whole way since
-        // the press, and it coasted on.
-        pressOver = true
-        dragged = true
-        dragTile = nil
-        settled = false
+        clearActivePress()
         updateLOD()  // a mouse-up still in the queue ends nothing more: not a click on the tile, nor on its close mark
     }
     override func mouseUp(with e: NSEvent) {
@@ -547,10 +562,9 @@ extension CanvasView {
         if let t = dragTile, onHeader {
             switch headerPart(t, p) {
             case "close": closeWindow(t)
-            case "size": popSizeMenu(t)
+            case "more": popTileMoreMenu(t)
             case "focus": focusWindow(t)
-            case "near": jump(to: t)  // as a click on the name, but a second one does not rename
-            case "pin": togglePinLive(t)
+            case "state": if isPinnedLive(t) { togglePinLive(t) }
             default:
                 if onBadge(t, p) {
                     fanOut(t)
@@ -587,6 +601,7 @@ extension CanvasView {
         goPointed()
     }
     override func keyDown(with e: NSEvent) {
+        focus?.throttleIdle(false)
         if modal != nil {
             if Int(e.keyCode) == kVK_Escape {
                 closeModal()
@@ -616,7 +631,7 @@ extension CanvasView {
     func askNewWindow(at p: CGPoint, fromBar: Bool = false) {
         menuSpot = cam.toWorld(p)
         // Settings > Windows: one profile for every new window, so no menu
-        let fixed = Settings.shared.string("newWindowProfile")
+        let fixed = Settings.shared.string(.newWindowProfile)
         if !fixed.isEmpty {
             log("menu: none, new windows open with profile \(fixed)")
             return openWindow(profile: fixed, incognito: false, at: menuSpot)
@@ -629,10 +644,8 @@ extension CanvasView {
         slow("new-window menu", t0)
         log("menu: open, \(m.items.count) lines")
         if fromBar, let bar = toolbar {
-            m.withIcons.popUp(
-                positioning: m.items.last, at: CGPoint(x: bar.frame.minX, y: bar.frame.maxY + 34), in: self)
-        }  // it grows up from the button
-        else {
+            popFromBar(m, x: bar.frame.minX + (toolButtons.first?.frame.minX ?? 8), bar: bar)
+        } else {
             m.withIcons.popUp(positioning: nil, at: p, in: self)
         }
         log("menu: closed")

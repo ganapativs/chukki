@@ -221,8 +221,8 @@ func axWindowID(_ e: AXUIElement) -> CGWindowID? {
 /// A browser window of Chrome (any profile, incognito too): its title ends in "Google Chrome" or "Google Chrome –
 /// <profile>". Chrome's own process only: a web app runs as its own process, and refresh takes all of its windows
 /// (isChromium).
-func isBrowserWindow(_ title: String?) -> Bool {
-    BrowserRegistry.shared.isBrowserWindow(title: title, bundleID: chromeID)
+func isBrowserWindow(_ title: String?, bundleID: String? = chromeID) -> Bool {
+    BrowserRegistry.shared.isBrowserWindow(title: title, bundleID: bundleID)
 }
 /// Chrome's windows on your other desktops and in full screen, which the Accessibility list (current desktop only)
 /// lacks. The AltTab way: an element from a remote token (process, 0, "coco", element number), numbers tried in
@@ -347,8 +347,8 @@ func chromeMenu(_ pid: pid_t, _ name: String) -> [AXUIElement] {  // items in or
 /// Chrome's profiles, asked from Chrome itself: the profile lines of its Profiles menu. current = the profile of
 /// Chrome's active window. macOS refuses other apps any read of Chrome's data folder (errno 1, measured), so no
 /// file is read.
-func chromeProfiles(_ pid: pid_t) -> [(item: AXUIElement, name: String, current: Bool)] {
-    ChromiumAdapter().profiles(pid: pid)
+func chromeProfiles(_ pid: pid_t, bundleID: String? = chromeID) -> [(item: AXUIElement, name: String, current: Bool)] {
+    (BrowserRegistry.shared.adapter(for: bundleID) ?? ChromiumAdapter()).profiles(pid: pid)
 }
 /// Chrome's File menu starts with: New tab, New window, New Incognito window, Re-open closed. The order is fixed;
 /// the words change with the language.
@@ -382,8 +382,8 @@ func bringFront(
 func chromeFocused(_ pid: pid_t) -> CGWindowID? { chromeFocusedElement(pid).flatMap(axWindowID) }
 /// Chrome ends a window's title with "Google Chrome – <profile>" when it has more than one profile. This is the
 /// truth: the tick in the Profiles menu is stale while Chrome is not the active app.
-func profileIn(_ title: String?) -> String? {
-    BrowserRegistry.shared.profileName(from: title, bundleID: chromeID)
+func profileIn(_ title: String?, bundleID: String? = chromeID) -> String? {
+    BrowserRegistry.shared.profileName(from: title, bundleID: bundleID)
 }
 /// Is a new Chrome window the one you asked for, not one of your own (a page's pop-up, Command-N)? With more than
 /// one profile: it has a title, an incognito ask wants an incognito window, a normal ask one of the asked profile

@@ -352,7 +352,7 @@ func renderKeys() {
     v.cam = v.tileView(t[0])
     v.rename(t[0])
     RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-    let under = [t[0].label, t[0].pill, t[0].dot]
+    let under = [t[0].label]
     ok("renaming: the old title is not behind the field", v.renaming != nil && under.allSatisfy { $0.opacity == 0 })
     v.endRename(commit: false)
     ok("and is back after it", v.renaming == nil && under.allSatisfy { $0.opacity == 1 })
@@ -535,18 +535,16 @@ func renderKeys() {
     } else {
         ok("IOSurface test surface created", false)
     }
-    // Toolbar vertical-tab overshoot defer & Center placement.
-    let barPrev = v.toolbar?.frame.origin ?? .zero
+    // Toolbar vertical-tab overshoot defer & Top/Left placement.
     v.deferToolbarReveal()
     v.fadeBars()
     ok("toolbarDefer holds toolbar down during overshoot grace", v.toolbarDeferred)
     v.cancelToolbarDefer()
     ok("cancelToolbarDefer releases toolbar immediately", !v.toolbarDeferred)
-    // Focus bottom-edge Dock-like dwell delay (0.55 s hold across the entire bottom edge).
+    // Focus Mode bottom edge belongs 100% to the macOS Dock and Chrome pages; only top edge reveals the Focus Bar.
     ok(
-        "bottomEdgeDwell is Dock-like (0.50-0.65 s) and topEdgeDwell stays 0.20 s",
-        CanvasView.edgeDwellDelay(low: true) >= 0.50 && CanvasView.edgeDwellDelay(low: true) <= 0.65
-            && CanvasView.edgeDwellDelay(low: false) == 0.20)
+        "bottomEdgeDwell is disabled (0) and topEdgeDwell stays 0.20 s",
+        CanvasView.edgeDwellDelay(low: true) == 0 && CanvasView.edgeDwellDelay(low: false) == 0.20)
     v.fly = nil
     v.focus = t[0]
     v.full = (t[0].id, t[0].size)
@@ -554,31 +552,246 @@ func renderKeys() {
     v.hideBars()
     v.dwellAt = 0
     v.dwell(CGPoint(x: 600, y: 1))
-    let firstDwell = v.dwellAt
-    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-    ok("bottom-edge dwell holds bars down past 0.25 s", firstDwell > 0 && !v.barsUp)
-    v.dwell(CGPoint(x: 600, y: 140))
-    ok("leaving bottom edge cancels pending reveal", v.dwellAt == 0)
-    RunLoop.main.run(until: Date().addingTimeInterval(0.40))
-    ok("cancelled bottom-edge dwell never shows bars", !v.barsUp)
-    v.dwell(CGPoint(x: 600, y: 1))
+    ok("bottom-edge dwell never triggers bars in Focus Mode", v.dwellAt == 0 && !v.barsUp)
+    v.dwell(CGPoint(x: 600, y: v.bounds.maxY - 1))
+    ok("top-edge dwell arms unified Focus Bar", v.dwellAt > 0)
+    v.dwell(CGPoint(x: 600, y: v.bounds.maxY - 120))
+    ok("leaving top edge cancels pending reveal", v.dwellAt == 0)
+    v.dwell(CGPoint(x: 600, y: v.bounds.maxY - 1))
     v.pressedPage()
-    ok("pressedPage suppresses bottom-edge reveal", v.dwellAt == -1 && !v.barsUp)
+    ok("pressedPage suppresses top-edge reveal", v.dwellAt == -1 && !v.barsUp)
     v.dwell(CGPoint(x: 600, y: 140))
     v.endFull()
     v.cam = v.allView()!
     v.fadeBars()
+    // Command Pill: 7 icons (+, All, Magic Fit, Search, Lock, Zen, More), Top Center default, legacy Center maps to Top.
+    ok("Command Pill has 7 buttons including All and Magic Fit", v.toolButtons.count == 7)
+    let topBarRect = CGRect(x: 589, y: 850, width: 262, height: 34)
+    let topAnchor = CanvasView.barMenuAnchor(bar: topBarRect, x: 597, opensDown: true)
+    ok(
+        "Top Command Pill dropdown opens cleanly below pill",
+        topAnchor.point == CGPoint(x: 597, y: 844) && !topAnchor.fromLast)
+    let leftBarRect = CGRect(x: 16, y: 16, width: 262, height: 34)
+    let leftAnchor = CanvasView.barMenuAnchor(bar: leftBarRect, x: 24, opensDown: false)
+    ok(
+        "Bottom-Left toolbar dropdown opens cleanly above bar",
+        leftAnchor.point == CGPoint(x: 24, y: 84) && leftAnchor.fromLast)
     UserDefaults.standard.setVolatileDomain(
-        ["theme": "Graphite", "toolbarPlace": "Center"], forName: UserDefaults.argumentDomain)
+        ["theme": "Graphite", "toolbarPlace": "Top"], forName: UserDefaults.argumentDomain)
     v.layoutToolbar()
     ok(
-        "toolbarPlace Center centers bottom toolbar",
-        v.toolbar.map { abs($0.frame.midX - v.bounds.midX) < 2 } ?? false)
+        "toolbarPlace Top centers Command Pill at top edge",
+        v.toolbar.map { abs($0.frame.midX - v.bounds.midX) < 2 && $0.frame.maxY > v.bounds.height - 40 } ?? false)
+    let migSuite = "chukki.migrate"
+    UserDefaults().removePersistentDomain(forName: migSuite)
+    let migS = Settings(UserDefaults(suiteName: migSuite)!)
+    ok("legacy Center maps cleanly to Top", migS.set("toolbarPlace", "Center") && migS.string("toolbarPlace") == "Top")
+    UserDefaults().removePersistentDomain(forName: migSuite)
     UserDefaults.standard.setVolatileDomain(
         ["theme": "Graphite", "toolbarPlace": "Left"], forName: UserDefaults.argumentDomain)
     v.layoutToolbar()
-    ok("toolbarPlace Left restores left toolbar origin", v.toolbar?.frame.origin == barPrev)
+    ok(
+        "toolbarPlace Left places Command Pill at bottom-left",
+        v.toolbar.map { $0.frame.minX == Shelf.edge && $0.frame.minY == Shelf.edge } ?? false)
+    // Opt-in Top-Right Minimap stays hidden by default and expands downward when enabled.
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "showMap": false], forName: UserDefaults.argumentDomain)
+    v.layoutMap()
+    ok("minimap hidden by default (opt-in)", v.map?.isHidden == true)
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "showMap": true], forName: UserDefaults.argumentDomain)
+    v.layoutMap()
+    v.shapeMap()
+    ok(
+        "enabled minimap anchors top-right",
+        v.map.map { !$0.isHidden && $0.frame.maxY > v.bounds.height - 40 && $0.frame.maxX > v.bounds.width - 40 }
+            ?? false)
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "showMap": false], forName: UserDefaults.argumentDomain)
+    // Consolidated tile header: 3 right actions + single priority left stateMark.
+    ok("Chrome.actions trimmed to 74 pt for 3 right icons", Chrome.actions == 74)
+    v.layoutStrip(t[0])
+    let wasPin = v.isPinnedLive(t[0])
+    t[0].media = .audio
+    v.updateStateMark(t[0])
+    ok("stateMark shows audio when playing", !t[0].stateMark.isHidden)
+    t[0].media = .quiet
+    v.updateStateMark(t[0])
+    if !wasPin { ok("stateMark hides when quiet and unpinned", t[0].stateMark.isHidden) }
+    // Near-Full soft blurred backdrop activates only when neighbors intersect viewport.
+    v.fly = nil
+    v.focus = t[0]
+    v.cam = v.tileView(t[0])
+    t[0].size = CGSize(width: 390, height: 780)
+    t[0].layer.bounds = CGRect(origin: .zero, size: t[0].size)
+    t[1].layer.position = CGPoint(x: t[0].layer.position.x + 500, y: t[0].layer.position.y)
+    t[1].layer.isHidden = false
+    v.cam = v.tileView(t[0])
+    // Near-Full backdrop activates immediately during flight into a narrow tile and clears on flight back to overview.
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "focusBackdrop": "Dim"], forName: UserDefaults.argumentDomain)
+    v.nearShaded = nil
+    v.cam = v.allView()!
+    v.glide(to: v.tileView(t[0]))
+    ok("Near-Full backdrop activates during flight start", v.nearShaded?.id == t[0].id)
+    v.glide(to: v.allView()!)
+    ok("Near-Full backdrop clears when flying back to overview", v.nearShaded == nil)
+    v.fly = nil
+    v.cam = v.tileView(t[0])
+    v.updateNearShade()
+    ok("Near-Full backdrop activates when neighbor peeks in", v.nearShaded?.id == t[0].id)
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "focusBackdrop": "Canvas"], forName: UserDefaults.argumentDomain)
+    v.updateNearShade()
+    ok("Near-Full backdrop hides when focusBackdrop is Canvas", v.nearShaded == nil)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+    // PiP Hide Video, floating header above video rect, transparent strip hitTest, and active pointer motion.
+    do {
+        let pTile = Tile(id: 9991, window: nil2(), size: CGSize(width: 320, height: 420), origin: .zero)
+        v.pip = pTile
+        v.pipStageFrame = CGRect(x: 4000, y: 4000, width: 320, height: 420)
+        v.updateMini()
+        let m = v.mini
+        ok("PiP mini player created when not closed", m != nil && m?.tile === pTile)
+        if let m {
+            m.layoutSubtreeIfNeeded()
+            ok(
+                "PiP floating header sits above video rect with no overlap",
+                m.pipBar.frame.minY >= m.picture.frame.maxY && m.picture.frame.height > 0)
+            let emptyTop = CGPoint(x: m.frame.minX + 6, y: m.frame.maxY - 6)
+            ok("PiP transparent header strip passes clicks through outside pill", m.hitTest(emptyTop) == nil)
+            m.setPipBar(true)
+            let onGrip = CGPoint(x: m.frame.minX + m.pipBar.frame.minX + 18, y: m.frame.minY + m.pipBar.frame.midY)
+            ok("PiP drag handle catches pointer for dragging when shown", m.hitTest(onGrip) === m)
+            let onMore = CGPoint(x: m.frame.minX + m.pipBar.frame.minX + 53, y: m.frame.minY + m.pipBar.frame.midY)
+            ok("PiP size button catches pointer as Press when shown", m.hitTest(onMore) is Press)
+            v.pipInside = true
+            v.handStill = 0
+            v.inAt = CACurrentMediaTime()
+            ok(
+                "PiP live pointer keeps display link active",
+                v.hasActiveMotion(now: CACurrentMediaTime(), budget: 1, most: 1, keys: false, pacing: false))
+            v.pipInside = false
+            m.close()
+        }
+        ok("PiP close records id in miniClosed and ends mini player", v.miniClosed.contains(pTile.id) && v.mini == nil)
+        v.updateMini()
+        ok("PiP stays hidden after updateMini while id is in miniClosed", v.mini == nil)
+        v.pipLook([])
+        ok("PiP removal clears id from miniClosed", !v.miniClosed.contains(pTile.id) && v.pip == nil)
+    }
+    // Performance regressions: idle LOD pass must not wake paused link; brisk 4-finger tap registers; snapshot LRU caps at 4.
+    do {
+        for x in t {
+            x.lod = LOD(res: 0.25, fps: 1)
+            x.wanted = x.lod
+            x.shown = x.part
+        }
+        ok("needsStreamWork is false when all tiles match wanted LOD", !v.needsStreamWork())
+        v.streamsCheckDue = false
+        v.idle = 5
+        v.lastMove = 0
+        v.updateLOD(force: true)
+        ok(
+            "updateLOD at rest skips stream wake when no stream work is needed",
+            !v.streamsCheckDue && v.idle == 5)
+        ok("brisk 4-finger tap registers", isTap4(most: 4, moved: 0.066, held: 0.119))
+        ok("4-finger swipe stays rejected", !isTap4(most: 4, moved: 0.11, held: 0.16))
+        let ctx = CGContext(
+            data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let tiny = ctx.makeImage()!
+        v.clearAllTileSnaps()
+        for x in t {
+            x.layer.contents = tiny
+            x.canvasSnap = v.captureTileSnap(x)
+        }
+        ok(
+            "focus snapshot LRU caps at 4 tiles and evicts oldest",
+            v.snapOrder.count == 4 && t[0].canvasSnap == nil && t[1].canvasSnap == nil && t[5].canvasSnap != nil)
+        v.clearAllTileSnaps()
+        // Energy telemetry math, idle 120 Hz->4 Hz downshift guard, and overview hover rate cap.
+        let e0 = EnergySnapshot(
+            time: 10, userTimeNs: 1_000_000_000, systemTimeNs: 500_000_000, billedSystemTimeNs: 200_000_000,
+            pkgIdleWakeups: 100, interruptWakeups: 40, physFootprintBytes: 50 * 1_048_576,
+            logicalWritesBytes: 10 * 1024)
+        let e1 = EnergySnapshot(
+            time: 12, userTimeNs: 1_200_000_000, systemTimeNs: 600_000_000, billedSystemTimeNs: 300_000_000,
+            pkgIdleWakeups: 120, interruptWakeups: 50, physFootprintBytes: 64 * 1_048_576,
+            logicalWritesBytes: 26 * 1024)
+        let ed = EnergyTracker.delta(prev: e0, cur: e1, dt: 2.0)
+        ok(
+            "EnergyTracker.delta computes exact cpu, sys, wakeups, mem, disk",
+            abs(ed.cpuPct - 15.0) < 0.01 && abs(ed.sysPct - 5.0) < 0.01 && abs(ed.wakeupsPerSec - 10.0) < 0.01
+                && abs(ed.interruptsPerSec - 5.0) < 0.01 && ed.memMB == 64 && abs(ed.diskKBPerSec - 8.0) < 0.01)
+        let procSnap = EnergyTracker.readProcess()
+        ok("EnergyTracker.readProcess returns positive footprint", (procSnap?.physFootprintBytes ?? 0) > 0)
+        let sysPow = EnergyTracker.readSystemPower()
+        ok("EnergyTracker.readSystemPower returns thermal state", !sysPow.thermal.isEmpty)
+        let eline = EnergyTracker.formatLine(ed, power: sysPow, streams: 2, mpx: 12, linkOn: false)
+        ok(
+            "EnergyTracker.formatLine emits expected telemetry fields",
+            eline.hasPrefix("energy: cpu=") && eline.contains("wkups=10/s") && eline.contains("link=off")
+                && eline.contains("batt="))
+        ok(
+            "Tile.mayThrottleIdle allows static quiet 120 Hz tile",
+            Tile.mayThrottleIdle(fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .quiet))
+        ok(
+            "Tile.mayThrottleIdle blocks audio, recording, active input, or non-fast tile",
+            !Tile.mayThrottleIdle(fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .audio)
+                && !Tile.mayThrottleIdle(
+                    fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .recording)
+                && !Tile.mayThrottleIdle(
+                    fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 0.4, media: .quiet)
+                && !Tile.mayThrottleIdle(
+                    fast: false, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .quiet)
+        )
+        v.cam.scale = 0.3
+        t[0].lod = LOD(res: 0.5, fps: 10)
+        let wOverview = v.warmth(t[0])
+        ok(
+            "warmth caps overview hover rate to <= 30 fps while keeping sharp res",
+            wOverview.map { $0.fps <= 30 && $0.res >= 0.5 } ?? false)
+        // Regression: glide() and Magic Fit -> full-screen focus always wake the 120 Hz link even with no stream work.
+        for x in t {
+            x.lod = LOD(res: 0.5, fps: 1)
+            x.wanted = x.lod
+            x.shown = x.part
+        }
+        v.fly = nil
+        v.cam = v.allView()!
+        v.idle = 5
+        v.glide(to: v.tileView(t[0]))
+        ok("glide wakes display link even when no stream work is needed", v.fly != nil && v.idle == 0)
+        // Full user sequence: full-screen -> overview -> Magic Fit -> idle -> full-screen again.
+        v.focusWindow(t[0])
+        if let f = v.fly {
+            v.cam = f.to
+            v.fly = nil
+        }
+        v.performOverview()
+        if let f = v.fly {
+            v.cam = f.to
+            v.fly = nil
+        }
+        v.fillScreen()
+        if let f = v.fly {
+            v.cam = f.to
+            v.fly = nil
+        }
+        for x in t {
+            x.lod = LOD(res: 0.5, fps: 1)
+            x.wanted = x.lod
+            x.shown = x.part
+        }
+        v.idle = 5
+        v.focusWindow(t[0])
+        ok(
+            "full-screen focus morphs and wakes link after overview and Magic Fit",
+            v.fly != nil && v.idle == 0 && v.full?.id == t[0].id)
+        v.endFull()
+        v.fly = nil
+    }
     ok("nothing of this came on your screen or took your keys", !win.isVisible && !NSApp.isActive)
     d.window = nil
     win.contentView = nil
@@ -708,10 +921,16 @@ private func renderVisualAudit(in dir: String) {
         if tag == "dark" {
             // Centered toolbar layout (clears bottom-left vertical tabs)
             UserDefaults.standard.setVolatileDomain(
-                ["theme": theme, "toolbarPlace": "Center"], forName: UserDefaults.argumentDomain)
+                ["theme": theme, "toolbarPlace": "Top"], forName: UserDefaults.argumentDomain)
             v.layoutToolbar()
             v.layoutClock()
-            snap(v, "\(dir)/ui-toolbar-center-dark.png")
+            snap(v, "\(dir)/ui-toolbar-top-dark.png")
+            UserDefaults.standard.setVolatileDomain(
+                ["theme": theme, "showMap": true, "toolbarPlace": "Top"], forName: UserDefaults.argumentDomain)
+            v.layoutMap()
+            v.shapeMap()
+            v.fadeBars()
+            snap(v, "\(dir)/ui-map-topright-dark.png")
             UserDefaults.standard.setVolatileDomain(["theme": theme], forName: UserDefaults.argumentDomain)
             v.layoutToolbar()
             v.layoutClock()
@@ -752,6 +971,7 @@ func renderSwitches() {
         "theme": Theme.all.map(\.name), "gridStyle": GridStyle.allCases.map(\.rawValue), "hotKeyMods": Settings.mods,
         "haptics": Settings.feels, "liveWindows": Settings.lives, "saverEvery": Settings.everies,
         "halftoneAt": ["0.250,0.750", "1.000,0.000"], "toolbarPlace": Settings.toolbarPlaces,
+        "focusBackdrop": Settings.focusBackdrops,
         "browserEngines": Settings.browserEngineOptions, "switcherScope": Settings.switcherScopes,
     ].merging(Settings.looks) { $1 }
     // a login item is a lasting change to the Mac
@@ -774,4 +994,89 @@ func renderSwitches() {
     let named = Set(values.keys).union(["gradient", "newWindowProfile"]).union(
         Settings.defaults.filter { $0.value is Bool }.keys)
     ok("every setting is in this test: \(all.subtracting(named).sorted())", all.subtracting(named).isEmpty)
+
+    // Typed SettingKey round-trip + DisplayGate single clock + Scene reused-windowID guard.
+    var typedHeard: [SettingKey] = []
+    let typedToken = NotificationCenter.default.addObserver(forName: Settings.changed, object: s, queue: nil) {
+        if let tk = $0.userInfo?["settingKey"] as? SettingKey { typedHeard.append(tk) }
+    }
+    defer { NotificationCenter.default.removeObserver(typedToken) }
+    ok("typed SettingKey set/bool round-trip", s.set(.showMap, true) && s.bool(.showMap) && typedHeard == [.showMap])
+    s.set(.showMap, false)
+
+    let savedGate = DisplayGate.lastChange
+    DisplayGate.markChanged(at: 100.0)
+    ok(
+        "DisplayGate single clock enforces 2.6 s quiet window",
+        !DisplayGate.isQuiet(at: 102.0) && DisplayGate.isQuiet(at: 102.7)
+            && abs(DisplayGate.remaining(at: 101.6) - 1.0) < 0.01)
+    DisplayGate.lastChange = savedGate
+
+    let dummyA = Tile(id: 101, window: nil2(), size: CGSize(width: 800, height: 600), origin: .zero)
+    let dummyB = Tile(id: 202, window: nil2(), size: CGSize(width: 800, height: 600), origin: .zero)
+    let savedSceneTile = SceneTile(
+        fingerprint: TileFingerprint(
+            lastWindowID: 101, appName: "Music App", profile: nil, domain: "music.example", customName: nil,
+            titleTokens: ["playlist"], incognito: false),
+        x: 0, y: 0, zoom: 1, width: 800, height: 600, colour: nil, customName: nil, pinnedLive: false, stackGroup: nil)
+    let wrongReusedFP = TileFingerprint(
+        lastWindowID: 101, appName: "Notes App", profile: nil, domain: "notes.example", customName: nil,
+        titleTokens: ["journal"], incognito: false)
+    let rightMovedFP = TileFingerprint(
+        lastWindowID: 202, appName: "Music App", profile: nil, domain: "music.example", customName: nil,
+        titleTokens: ["playlist"], incognito: false)
+    let matched = matchSceneTiles(
+        [savedSceneTile], to: [dummyA, dummyB], fingerprints: [101: wrongReusedFP, 202: rightMovedFP])
+    ok(
+        "matchSceneTiles prefers app/domain identity over reused CGWindowID",
+        matched.count == 1 && matched[0].1.id == 202)
+
+    // Rapid mid-morph reversal clears in-flight morphHold and bumps morphGen cleanly.
+    let vMorph = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+    let mt = vMorph.add(id: 901, window: nil2(), size: CGSize(width: 480, height: 700), centre: .zero)
+    let blankImg = CGContext(
+        data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        .makeImage()!
+    mt.morphGen = 3
+    mt.morphHold = MorphHold(
+        gen: 3, target: CGSize(width: 1200, height: 800), snap: blankImg, expanding: true, firstSig: nil,
+        at: CACurrentMediaTime())
+    vMorph.full = (mt.id, CGSize(width: 480, height: 700))
+    vMorph.endFull()
+    ok(
+        "endFull cancels in-flight morphHold and bumps morphGen",
+        mt.morphHold == nil && mt.morphGen == 4 && vMorph.full == nil)
+
+    // Tileless track media key guard: never emit system media key when another track plays.
+    let tileless = Track(title: "Album", by: "Artist", app: "com.example.music", tile: nil, on: true)
+    let otherPlaying = Track(title: "Video", by: "", app: "com.google.Chrome", tile: 42, on: true)
+    let otherPaused = Track(title: "Video", by: "", app: "com.google.Chrome", tile: 42, on: false)
+    ok(
+        "canSendTilelessMediaKey blocks media key when another track plays",
+        !vMorph.canSendTilelessMediaKey(trackKey: tileless.key, playing: [tileless, otherPlaying])
+            && vMorph.canSendTilelessMediaKey(trackKey: tileless.key, playing: [tileless, otherPaused]))
+
+    // Lid-close / wake guard: never drop a virtual main display unless lid is open, a real display is active,
+    // and the 12 s wake window has elapsed.
+    ok(
+        "mayDropMainStage blocks dropping last display behind closed lid, without real display, or during wake",
+        !mayDropMainStage(lidClosed: true, hasReal: true, sinceWake: 100)
+            && !mayDropMainStage(lidClosed: false, hasReal: false, sinceWake: 100)
+            && !mayDropMainStage(lidClosed: false, hasReal: true, sinceWake: 5)
+            && mayDropMainStage(lidClosed: false, hasReal: true, sinceWake: 12))
+
+    // Halftone Retina baking + smooth filtering to prevent moire flicker during macOS Space swipes.
+    let baked = Backgrounds.backdrop(.named("Halftone"), size: CGSize(width: 100, height: 60), cell: 1, scale: 2)
+    ok("Halftone backdrop bakes crisp 2x native pixel blocks", baked?.width == 200 && baked?.height == 120)
+    UserDefaults.standard.setVolatileDomain(["theme": "Halftone"], forName: UserDefaults.argumentDomain)
+    let backing = vMorph.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+    vMorph.picKey =
+        "Halftone  \(Int(vMorph.bounds.width))x\(Int(vMorph.bounds.height)) 1.0 @\(Int(backing))x 0.0,0.0"
+    vMorph.picture = baked
+    vMorph.applyTheme(animated: false)
+    ok(
+        "Halftone layer uses linear/trilinear filtering for Space swipes",
+        vMorph.backdrop.magnificationFilter == .linear && vMorph.backdrop.minificationFilter == .trilinear)
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
 }

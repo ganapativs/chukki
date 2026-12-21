@@ -7,11 +7,18 @@ import AppKit
 enum Shelf { static let edge: CGFloat = 16, gap: CGFloat = 8, rest: CGFloat = 36 }
 
 extension CanvasView {
-    /// From the corner to the left. A new widget: one more in this list.
-    var widgets: [NSView] { [map, playBar].compactMap { $0 }.filter { !$0.isHidden } }
-    /// One that grows moves those at its left along, in the same frame.
+    /// Clearance from the right screen edge when macOS Dock sits on the right side (0 otherwise).
+    func rightDockClearance() -> CGFloat {
+        guard let screen = window?.screen else { return 0 }
+        return max(0, screen.frame.maxX - screen.visibleFrame.maxX)
+    }
+    /// Top padding for top-anchored pills (stays cleanly below edge; Focus Mode uses menu-bar clearance separately).
+    func topSafeInset() -> CGFloat { Shelf.edge }
+    /// Bottom-right widget shelf: PlayBar owns bottom-right exclusively; Minimap is opt-in at Top-Right.
+    var widgets: [NSView] { [playBar].compactMap { $0 }.filter { !$0.isHidden } }
+    /// Places PlayBar flush in the bottom-right corner, well clear of the centered macOS Dock.
     func layoutShelf() {
-        var x = bounds.maxX - Shelf.edge
+        var x = bounds.maxX - Shelf.edge - rightDockClearance()
         for v in widgets {
             x -= v.frame.width
             let at = CGPoint(x: x, y: Shelf.edge)
@@ -19,12 +26,10 @@ extension CanvasView {
             x -= Shelf.gap
         }
         let c = timeClock.layer
-        if c.opacity > 0, c.frame.maxX + 24 > x { layoutClock() }  // a small window: it gives way
+        if c.opacity > 0, Settings.shared.string(.toolbarPlace) == "Left", c.frame.maxX + 24 > x { layoutClock() }
     }
-    /// How high the shelf is with what is open now, for what stands over it.
+    /// How high the bottom-right shelf is with what is open now, for what stands over it.
     var shelfTop: CGFloat {
-        max(
-            mapFrame(mapWant).maxY,
-            playBar?.want == 1 ? Shelf.edge + PlayBar.parts(1, 0, rows: playBar!.rowsHigh).glass.height : 0)
+        playBar?.want == 1 ? Shelf.edge + PlayBar.parts(1, 0, rows: playBar!.rowsHigh).glass.height : 0
     }
 }

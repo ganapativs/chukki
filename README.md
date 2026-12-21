@@ -83,9 +83,9 @@ Drag one window onto another to stack them. Open a stack and it lays its windows
 - **Split lock controls (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>L</kbd>):** lock pan, zoom, and arrange independently. Lock the canvas at your preferred scale and still use a four-finger tap to jump into any window.
 - **Zero-flicker Focus Mode:** transitions directly between mobile/tablet and desktop sizes without flashing the wrong layout. Holding at the bottom edge uses a `0.55 s` Dock-like delay so brushing Chrome's bottom UI never pops the bars, and `Settings > Canvas > Toolbar position` can center the toolbar clear of vertical tabs.
 
-![Zen Mode collapsing all bottom chrome into a single centered pill over four live sites](assets/screenshots/zen.png)
+![Zen Mode folding the chrome away over six live sites](assets/screenshots/zen.png)
 
-![Centered toolbar, docked stack count badge, Always-Live pin, and Spotlight Switcher](assets/screenshots/controls.png)
+![The canvas with the centered toolbar and a docked stack of three windows](assets/screenshots/controls.png)
 
 ## Workspaces, tabs, and split focus
 

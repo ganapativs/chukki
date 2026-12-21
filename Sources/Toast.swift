@@ -183,7 +183,7 @@ private var feel: Feel?
 /// One action, one feel: a button that opens a row that moves the view asks three times in one pass of the run
 /// loop, and the heaviest plays. Never per frame, never from a timer, never for what you did not cause.
 func haptic(_ f: Feel) {
-    guard f.plays(Settings.shared.string("haptics")) else { return }
+    guard f.plays(Settings.shared.string(.haptics)) else { return }
     #if HOOKS
         felt.append(f)
     #endif
@@ -238,9 +238,17 @@ final class Press: NSButton {
     var ground: NSColor? {
         didSet {
             wantsLayer = true
+            layer!.cornerCurve = .continuous
             layer!.cornerRadius = min(bounds.width, bounds.height) / 2
             layer!.removeAnimation(forKey: "hover")
             layer!.backgroundColor = ground?.cgColor
+        }
+    }
+    override func layout() {
+        super.layout()
+        if ground != nil {
+            layer?.cornerCurve = .continuous
+            layer?.cornerRadius = min(bounds.width, bounds.height) / 2
         }
     }
     convenience init(title: String, _ act: @escaping () -> Void) {
@@ -431,10 +439,11 @@ extension CanvasView {
                 if text == Copy.Toast.stageManager { self?.stageManagerSeen = true }
                 self?.hideToast()
             })
-        let centered = Settings.shared.string("toolbarPlace") == "Center"
-        let tx: CGFloat = centered ? max(16, ((bounds.width - p.frame.width) / 2).rounded()) : 16
-        p.setFrameOrigin(
-            NSPoint(x: tx, y: CanvasView.aboveBar + (coach.map { $0.isHidden ? 0 : $0.frame.height + 8 } ?? 0)))
+        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
+        let tx: CGFloat = 16
+        let ty: CGFloat =
+            (isTop ? 16 : CanvasView.aboveBar) + (coach.map { $0.isHidden ? 0 : $0.frame.height + 8 } ?? 0)
+        p.setFrameOrigin(NSPoint(x: tx, y: ty))
         addSubview(p)
         rise(p)
         toast = p

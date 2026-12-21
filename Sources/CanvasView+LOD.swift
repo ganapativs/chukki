@@ -11,6 +11,14 @@ extension CanvasView {
     // No stream changes while the view moves: each size or rate change stretches 3 to 6 frames (Instruments: 26
     // to 39 late frames in 15 s with a pass a second mid-motion, 0 without). Only two passes run: one at a
     // flight's start (raises, lowers nothing) and one full pass at rest.
+    /// True iff any eligible tile still needs a stream rate, sharpness, or filter update.
+    func needsStreamWork() -> Bool {
+        tiles.values.contains { t in
+            !Tile.held && t.paused != .shared && (t.want == nil || t.slow || t.lod.res == 0) && t.wanted.fps > 0
+                && (t.wanted != t.lod || t.part != t.shown || t.filterDue)
+        }
+    }
+
     func updateLOD(force: Bool = false) {
         // Rest = no flight, no steering, no tile in the hand. A dragged tile never sets lastMove, and a
         // drop sets it ahead by its spring (dragEnd, settlePiles).
@@ -61,12 +69,39 @@ extension CanvasView {
         // (Switcher.swift): 1 picture a second at each tile's size, so it is sharp on return. In one run, 4
         // tiles kept 513 Mpx a second going while the user typed elsewhere. Not in a modal's first 2 s
         // (openModal asks again then): a short visit's drop and return would be 2 stream changes.
-        if window?.occlusionState.contains(.visible) == false || (modal != nil && CACurrentMediaTime() - modalAt >= 2) {
+        let offSpace = window?.isOnActiveSpace == false
+        if window?.occlusionState.contains(.visible) == false || offSpace
+            || (modal != nil && CACurrentMediaTime() - modalAt >= 2)
+        {
+            if offSpace { endDirect(keep: false) }
             for t in tiles.values where t.lod.res > 0 { t.wanted = LOD(res: t.lod.res, fps: 1) }
             // nobody sees the canvas: every window is covered
             if full { lid(modal != nil ? [] : Set(tiles.values.filter { $0.staged && $0.window != nil }.map(\.id))) }
-            return wake()
+            if modal == nil, deepSleepGen != hideGen {
+                deepSleepGen = hideGen
+                let gen = hideGen
+                DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+                    guard let self, self.hideGen == gen,
+                        self.window?.occlusionState.contains(.visible) == false
+                            || self.window?.isOnActiveSpace == false
+                    else { return }
+                    var changed = false
+                    for t in self.tiles.values where !t.offSpaceSlow && t.lod.fps == 1 && t.lod.res > 0 {
+                        t.offSpaceSlow = true
+                        t.applyOffSpaceRate()
+                        changed = true
+                    }
+                    if changed { log("energy: off-space deep sleep 0.2 fps") }
+                }
+            }
+            if needsStreamWork() {
+                streamsCheckDue = true
+                wake()
+            }
+            return
         }
+        deepSleepGen = -1
+        for t in tiles.values where t.offSpaceSlow { t.offSpaceSlow = false }
         // During a flight a tile is judged for the view now and for the view at the landing, and gets the
         // better of the two. Otherwise a jump from the map judged the target for the view at the click,
         // where it was off screen, and it stayed at 1/8 size. At 95% (fly.near) only the landing's view
@@ -76,7 +111,7 @@ extension CanvasView {
         let around = bounds.insetBy(dx: -bounds.width, dy: -bounds.height)
         // Battery saver: on battery, every tile but the one with the keyboard at half its rate. The power
         // source is asked once per pass at rest, never per frame.
-        let saver = full && Settings.shared.bool("batterySaver") && onBattery()
+        let saver = full && Settings.shared.bool(.batterySaver) && onBattery()
         if full, modal == nil { updateMini() }  // not over an open panel
         var covered = Set<CGWindowID>()
         for t in tiles.values {
@@ -139,8 +174,9 @@ extension CanvasView {
         }
         // a modal panel's first 2 s: no lids, so the switcher's previews of windows out of view are fresh
         if full { lid(modal != nil ? [] : covered) }
-        streamsCheckDue = true
-        wake()
+        let streamWork = needsStreamWork()
+        if streamWork { streamsCheckDue = true }
+        if streamWork || fly != nil || steering != nil { wake() }
     }
     /// Yes: Chrome paints every stage window at the stage's rate all the time, also outside the view and while
     /// you work elsewhere. A lid is a plain opaque window of this app over one stage window: macOS tells Chrome
@@ -232,7 +268,9 @@ extension CanvasView {
         guard cam.scale < 0.5, inside == nil || inside === t, modal == nil, t.window != nil, t.lod.res > 0 else {
             return nil
         }
-        return LOD(res: LOD.pick(zoom: tileView(t).scale * t.zoom, visible: 1).res, fps: stageHz)
+        return LOD(
+            res: LOD.pick(zoom: tileView(t).scale * t.zoom, visible: 1).res,
+            fps: inside === t ? stageHz : min(30, stageHz))
     }
     /// Tiles ride a spring now (a drop, a pile): the full pass waits until it settles, through lastMove, and
     /// the 0.1 s timer runs it then (row 5 of review code-3).

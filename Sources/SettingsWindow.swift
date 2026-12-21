@@ -20,8 +20,7 @@ enum SettingsWindow {
         ]
         for (title, icon, pane) in panes {
             let h = NSHostingController(
-                rootView: pane.formStyle(.grouped).scrollDisabled(true).frame(width: 580).fixedSize(
-                    horizontal: false, vertical: true))
+                rootView: SettingsScrollWrap(content: pane.formStyle(.grouped)))
             h.title = title
             let item = NSTabViewItem(viewController: h)
             item.label = title
@@ -69,8 +68,45 @@ enum SettingsWindow {
             window!.setFrameOrigin(
                 NSPoint(x: (v.midX - f.width / 2).rounded(), y: (v.minY + (v.height - f.height) * 2 / 3).rounded()))
         }
+        (window!.contentViewController as? Panes)?.fit(animate: false)
         NSApp.activate(ignoringOtherApps: true)
         window!.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// Measures a Settings pane's natural height and wraps it in a vertical ScrollView clamped to the screen's
+/// visible height so short panes fit tightly with zero scrollbars and tall panes never overflow off-screen.
+private struct SettingsHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+private struct SettingsScrollWrap<Content: View>: View {
+    let content: Content
+    @State private var measured: CGFloat = 320
+    var maxPaneHeight: CGFloat {
+        let vis =
+            (SettingsWindow.window?.screen ?? (NSApp.delegate as? AppDelegate)?.window?.screen ?? NSScreen.screens.first)?
+            .visibleFrame.height ?? 800
+        return min(620, max(320, vis - 130))
+    }
+    var body: some View {
+        let clamped = measured > 0 ? min(measured, maxPaneHeight) : min(480, maxPaneHeight)
+        ScrollView(.vertical, showsIndicators: measured > maxPaneHeight + 2) {
+            content
+                .fixedSize(horizontal: false, vertical: true)
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(key: SettingsHeightKey.self, value: geo.size.height)
+                    })
+        }
+        .frame(width: 580, height: clamped)
+        .onPreferenceChange(SettingsHeightKey.self) { h in
+            if h > 0, abs(h - measured) > 1 {
+                measured = h
+                Panes.refit()
+            }
+        }
     }
 }
 
@@ -88,11 +124,13 @@ final class Panes: NSTabViewController {
     }
     func fit(animate: Bool) {
         guard let w = view.window, let v = tabViewItems[selectedTabViewItemIndex].viewController?.view else { return }
-        let f = w.frameRect(forContentRect: NSRect(origin: .zero, size: v.fittingSize))
-        // the Shortcuts pane is tall: the window goes up rather than off the screen
-        let low = w.screen?.visibleFrame.minY ?? 0
+        let vis = w.screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 860)
+        var f = w.frameRect(forContentRect: NSRect(origin: .zero, size: v.fittingSize))
+        f.size.height = min(f.height, max(280, vis.height - 48))
+        let y = min(max(w.frame.maxY - f.height, vis.minY + 12), vis.maxY - f.height - 12)
+        let x = min(max(w.frame.minX, vis.minX + 12), max(vis.minX + 12, vis.maxX - f.width - 12))
         w.setFrame(
-            NSRect(x: w.frame.minX, y: max(w.frame.maxY - f.height, low + 8), width: f.width, height: f.height),
+            NSRect(x: x, y: y, width: f.width, height: f.height),
             display: true, animate: animate && w.isVisible)
     }
 }
@@ -133,7 +171,7 @@ struct AppearancePane: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(156), spacing: 14), count: 3), spacing: 16) {
                     ForEach(Theme.all, id: \.name) { t in
                         Swatch(theme: t, picture: pictures[t.name], selected: t.name == th.name) {
-                            s.set("theme", t.name)
+                            s.set(.theme, t.name)
                         }
                     }
                 }
@@ -154,7 +192,7 @@ struct AppearancePane: View {
                                 Copy.Pref.angle)
                             // always there: the wells stay where they are when you pick
                             // a first colour
-                            Button(Copy.Pref.reset) { s.set("gradient", Gradient.dusk.text) }.disabled(g == .dusk)
+                            Button(Copy.Pref.reset) { s.set(.gradient, Gradient.dusk.text) }.disabled(g == .dusk)
                             Text("\(Int(g.angle))\u{00B0}").monospacedDigit().foregroundStyle(.secondary).frame(
                                 width: 34, alignment: .trailing)
                         }
@@ -178,7 +216,7 @@ struct AppearancePane: View {
                     }
                     .pickerStyle(.segmented)
                 }
-                Picker(selection: Binding(get: { s.gridStyle.rawValue }, set: { s.set("gridStyle", $0) })) {
+                Picker(selection: Binding(get: { s.gridStyle.rawValue }, set: { s.set(.gridStyle, $0) })) {
                     ForEach(GridStyle.allCases, id: \.self) { Text($0.rawValue).tag($0.rawValue) }
                 } label: {
                     Text(Copy.Pref.grid)
@@ -206,10 +244,10 @@ struct AppearancePane: View {
             }
         }
         .onAppear { render(nil) }
-        .onChange(of: s.string("gradient")) { _, _ in render("Dusk") }
+        .onChange(of: s.string(.gradient)) { _, _ in render("Dusk") }
         .onChange(of: s.string(Settings.tintKey(th))) { _, _ in render(s.theme.name) }
-        .onChange(of: s.string("halftoneCell")) { _, _ in render("Halftone") }
-        .onChange(of: s.string("gridStyle")) { _, _ in render(s.theme.name) }
+        .onChange(of: s.string(.halftoneCell)) { _, _ in render("Halftone") }
+        .onChange(of: s.string(.gridStyle)) { _, _ in render(s.theme.name) }
         .onChange(of: th.name) { old, _ in
             render(old)
             Panes.refit()
@@ -222,7 +260,7 @@ struct AppearancePane: View {
             set: {
                 var g = s.gradient
                 g.colors[i] = NSColor($0)
-                s.set("gradient", g.text)
+                s.set(.gradient, g.text)
             })
     }
     func well(_ t: Theme, _ i: Int) -> Binding<Color> {
@@ -244,7 +282,7 @@ struct AppearancePane: View {
             set: {
                 var g = s.gradient
                 g.angle = CGFloat($0)
-                s.set("gradient", g.text)
+                s.set(.gradient, g.text)
             })
     }
     /// Each theme's real background in small, drawn off the main thread (Glass reads the desktop picture).
@@ -257,7 +295,7 @@ struct AppearancePane: View {
         let s = Settings.shared
         let g = s.gradient
         let cell = s.halftoneCell
-        let stored = s.string("gridStyle")
+        let stored = s.string(.gridStyle)
         let current = s.theme.name
         let size = Swatch.size
         let themes = themes.map(s.wear)
@@ -327,10 +365,11 @@ struct CanvasPane: View {
     @ObservedObject var rules = SmartRulesStore.shared
     @State private var profiles: [String] = []
     @State private var bridgeNote = ""
+    @State private var bridgeExtID = ""
     @State private var newRulePattern = ""
     @State private var newRuleKind: RuleMatchKind = .domain
     var body: some View {
-        let chosen = s.string("newWindowProfile")
+        let chosen = s.string(.newWindowProfile)
         Form {
             Section(Copy.Pref.clicks) {
                 Toggle(isOn: s.on("clickFocus")) {
@@ -343,10 +382,25 @@ struct CanvasPane: View {
                 Toggle(Copy.Pref.guides, isOn: s.on("guides"))
             }
             Section(Copy.Pref.map) {
-                Toggle(isOn: s.on("mapOpen")) {
-                    Text(Copy.Pref.mapOpen)
-                    Text(Copy.Pref.mapNote)
+                Toggle(isOn: s.on("showMap")) {
+                    Text(Copy.Pref.showMap)
+                    Text(Copy.Pref.showMapNote)
                 }
+                if s.bool(.showMap) {
+                    Toggle(isOn: s.on("mapOpen")) {
+                        Text(Copy.Pref.mapOpen)
+                        Text(Copy.Pref.mapNote)
+                    }
+                }
+                Picker(selection: s.pick("focusBackdrop")) {
+                    ForEach(Settings.focusBackdrops.indices, id: \.self) {
+                        Text(Copy.Pref.focusBackdrops[$0]).tag(Settings.focusBackdrops[$0])
+                    }
+                } label: {
+                    Text(Copy.Pref.focusBackdrop)
+                    Text(Copy.Pref.focusBackdropNote)
+                }
+                .pickerStyle(.segmented)
                 Toggle(Copy.Pref.clock, isOn: s.on("clock"))
                 Toggle(isOn: s.on("switcherTabs")) {
                     Text(Copy.Pref.switcherTabs)
@@ -394,10 +448,15 @@ struct CanvasPane: View {
                         bridge.lastStatus.isEmpty
                             ? Copy.Pref.extBridgeNote : "\(bridge.lastStatus) \u{00B7} \(Copy.Pref.extBridgeNote)")
                 }
-                if s.bool("extensionBridge") {
+                if s.bool(.extensionBridge) {
                     HStack(spacing: 8) {
+                        TextField("Extension ID", text: $bridgeExtID)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 210)
                         Button(Copy.Pref.extInstall) {
-                            switch ExtensionBridge.installNativeHostManifest() {
+                            let id = bridgeExtID.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let origin = id.isEmpty ? "" : "chrome-extension://\(id)/"
+                            switch ExtensionBridge.installNativeHostManifest(allowedOrigins: [origin]) {
                             case .success: bridgeNote = Copy.Pref.extInstalled
                             case .failure(let err): bridgeNote = err.localizedDescription
                             }
@@ -515,9 +574,9 @@ struct GeneralPane: View {
             Section {
                 Picker(
                     selection: Binding(
-                        get: { s.string("haptics") },
+                        get: { s.string(.haptics) },
                         set: {
-                            s.set("haptics", $0)
+                            s.set(.haptics, $0)
                             haptic($0 == "All" ? .land : .snap)
                         })
                 ) {  // your finger is still on the trackpad: it feels the choice
@@ -558,7 +617,7 @@ struct UpdateRow: View {
             default: Button(Copy.Update.check) { Task { await u.check() } }
             }
         } label: {
-            Text("\(Copy.Pref.version) \(Copy.Pref.versionNumber)")
+            Text("\(Copy.Pref.version) \(Copy.Pref.versionDisplay)")
             switch u.state {
             case .newest: Text(Copy.Update.newest)
             case .noAnswer: Text(Copy.Update.noAnswer)

@@ -29,7 +29,7 @@ import Security
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.canvas?.showToast(Copy.Update.done(now)) }
         }
         let look = { @MainActor [self] in
-            guard Settings.shared.bool("updates"), d.double(forKey: "updatesAt") + 86400 < Date().timeIntervalSince1970
+            guard Settings.shared.bool(.updates), d.double(forKey: "updatesAt") + 86400 < Date().timeIntervalSince1970
             else { return }
             await check()
             guard case .found(let v) = state else { return }

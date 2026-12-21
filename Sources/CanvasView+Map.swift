@@ -15,12 +15,12 @@ final class AXItem: NSAccessibilityElement {
 
 extension CanvasView {
     func makeMap() {
-        mapWant = Settings.shared.bool("mapOpen") ? 1 : 0
+        mapWant = Settings.shared.bool(.mapOpen) ? 1 : 0
         mapPart = mapWant
         mapDue = mapWant == 1
         // Toast.swift: the system's own glass
         let (panel, content) = glass(mapFrame(1).size, radius: Tokens.Radius.map)
-        panel.autoresizingMask = [.minXMargin, .maxYMargin]
+        panel.autoresizingMask = [.minXMargin, .minYMargin]
         content.autoresizingMask = [.width, .height]
         // The count in the key cap's face, the zoom in the caption's: both tabular, so a live number does not jitter.
         for (l, align, f) in [
@@ -67,11 +67,10 @@ extension CanvasView {
         addSubview(panel)
         map = panel
         shapeMap()
-        // DESIGN.md section 8: plus (its menu grows up), all windows, arrange (click: the last layout;
-        // right-click: all of them), go to a window, divider, the lock and its arrow (Lock.swift), keyboard
-        // shortcuts, Settings. System icons; the tooltip (500 ms) gives the name and the key, VoiceOver the
-        // name. A press scales the button to 0.94 and back (Press, Toast.swift).
-        let (tools, bar) = glass(NSSize(width: 308, height: 36), radius: Tokens.Radius.toolbar)
+        // Consolidated 7-icon Command Pill (262 x 34 pt, radius 17 pt):
+        // [ + ] [ All ] [ Magic Fit ] [ Search ] | [ Lock ▾ ] [ Zen ] [ ⋯ ]
+        // Overflow `⋯` holds Fit All, Arrange submenu, Scenes, Show Minimap, Shortcuts, Settings.
+        let (tools, bar) = glass(NSSize(width: 262, height: 34), radius: 17)
         tools.frame.origin = NSPoint(x: 16, y: 16)
         let items: [(String, String, () -> Void)] = [
             (
@@ -91,17 +90,13 @@ extension CanvasView {
                 }
             ),
             ("magnifyingglass", Copy.Tip.goTo, { [weak self] in self?.openSwitcher() }),
-            ("lock.open", Copy.Tip.lock, { [weak self] in self?.toggleLock() }),  // Lock.swift; its arrow follows it
-            ("keyboard", Copy.Tip.shortcuts, { [weak self] in self?.openShortcuts() }),
-            ("gearshape", Copy.Tip.settings, { SettingsWindow.show() }),
+            ("lock.open", Copy.Tip.lock, { [weak self] in self?.toggleLock() }),  // Lock.swift; its chevron follows it
             ("eye.slash", Copy.Tip.zen, { [weak self] in self?.toggleZenMode() }),
+            ("ellipsis", Copy.Tip.more, { [weak self] in self?.moreMenu() }),
         ]
+        let xs: [CGFloat] = [8, 40, 72, 104, 145, 194, 226]
         toolButtons = items.enumerated().map { i, item in
-            let b = Press(
-                frame: NSRect(
-                    // the lock and the last two sit apart, after the divider; the lock's arrow
-                    // (16) before the last two
-                    x: 10 + CGFloat(i) * 34 + (i >= 4 ? 10 : 0) + (i >= 5 ? 12 : 0), y: 4, width: 28, height: 28))
+            let b = Press(frame: NSRect(x: xs[i], y: 3, width: 28, height: 28))
             b.image = NSImage(systemSymbolName: item.0, accessibilityDescription: item.1)
             b.imagePosition = .imageOnly
             b.isBordered = false
@@ -117,8 +112,9 @@ extension CanvasView {
             return b
         }
         toolButtons[2].right = { [weak self] _ in self?.layoutMenu() }
+        toolButtons[6].right = { [weak self] _ in self?.moreMenu() }
         addLockChevron(bar, at: toolButtons[4].frame.maxX + 1)
-        let divider = NSBox(frame: NSRect(x: 148, y: 10, width: 1, height: 16))
+        let divider = NSBox(frame: NSRect(x: 138, y: 9, width: 1, height: 16))
         divider.boxType = .separator
         bar.addSubview(divider)
         addSubview(tools)
@@ -130,37 +126,94 @@ extension CanvasView {
         setAccessibilityRole(.group)
         setAccessibilityLabel(Copy.Canvas.label)
     }
-    /// Places the bottom toolbar at bottom-left (`Left`) or bottom-center (`Center`) so vertical-tab browsers
-    /// can keep Chrome's bottom-left `+` button completely clear.
+    /// Places the Command Pill at top-center (`Top`, default) so the macOS Dock and vertical tabs stay 100% clear,
+    /// or at bottom-left (`Left`) if chosen in Settings.
     func layoutToolbar() {
         guard let tools = toolbar else { return }
-        let centered = Settings.shared.string("toolbarPlace") == "Center"
-        let x: CGFloat = centered ? ((bounds.width - tools.frame.width) / 2).rounded() : Shelf.edge
-        let at = NSPoint(x: max(Shelf.edge, x), y: Shelf.edge)
+        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
+        let x: CGFloat = isTop ? ((bounds.width - tools.frame.width) / 2).rounded() : Shelf.edge
+        let y: CGFloat = isTop ? bounds.height - topSafeInset() - tools.frame.height : Shelf.edge
+        let at = NSPoint(x: max(Shelf.edge, x), y: max(Shelf.edge, y))
         if tools.frame.origin != at { tools.setFrameOrigin(at) }
-        tools.autoresizingMask = centered ? [.minXMargin, .maxXMargin] : []
+        tools.autoresizingMask = isTop ? [.minXMargin, .maxXMargin, .minYMargin] : []
+        if let chev = tools.descendants.compactMap({ $0 as? Press }).first(where: {
+            !toolButtons.contains($0) && $0.frame.width <= 18
+        }) {
+            chev.image = NSImage(
+                systemSymbolName: isTop ? "chevron.down" : "chevron.up", accessibilityDescription: Copy.LockText.menu)
+        }
     }
     /// Name and key, from the table in Copy.swift. Again when the hot-key modifiers or the last layout change.
     func toolTips() {
-        let keys = [
-            "newWindow", "all", "layout.\(lastLayout.rawValue)", "goto", "lock", "shortcuts", "settings", "zen",
-        ]
+        let keys: [String?] = ["newWindow", "all", "layout.\(lastLayout.rawValue)", "goto", "lock", "zen", nil]
         let names = [
-            Copy.Tip.newWindow, Copy.Tip.all, Copy.Tip.arrange, Copy.Tip.goTo, Copy.Tip.lock, Copy.Tip.shortcuts,
-            Copy.Tip.settings, Copy.Tip.zen,
+            Copy.Tip.newWindow, Copy.Tip.all, Copy.Tip.arrange, Copy.Tip.goTo, Copy.Tip.lock, Copy.Tip.zen,
+            Copy.Tip.more,
         ]
         for (b, (n, k)) in zip(toolButtons, zip(names, keys)) { b.toolTip = Copy.tip(n, k) }
         paintLock()
     }
-    /// Right-click on the Arrange button: the layouts, growing up from the toolbar like the plus menu.
+    /// Consolidated overflow menu (`⋯` on the Command Pill and unified Top Focus Bar).
+    func moreMenu(from anchor: NSView? = nil) {
+        let m = NSMenu(title: Copy.Tip.more)
+        let count = tiles.values.filter { $0.window != nil }.count
+        let pct = Int((cam.scale * 100).rounded())
+        let fit = m.addItem(
+            withTitle: "\(Copy.Tip.fitAll)  (\(Copy.Map.count(count)) \u{00B7} \(pct)%)",
+            action: #selector(fitAllItem), keyEquivalent: "")
+        fit.target = self
+        fit.image = Copy.icon("fit")
+        m.addItem(.separator())
+        let arrange = m.addItem(withTitle: Copy.Tip.arrange, action: nil, keyEquivalent: "")
+        arrange.image = Copy.icon("arrange")
+        let sub = layoutItems()
+        sub.items[lastLayout.index].state = .on
+        arrange.submenu = sub
+        let scenes = Copy.menuItem("scenes", #selector(AppDelegate.showScenes))
+        scenes.target = NSApp.delegate
+        m.addItem(scenes)
+        m.addItem(.separator())
+        let mapToggle = m.addItem(
+            withTitle: Copy.Pref.showMap, action: #selector(toggleShowMapItem), keyEquivalent: "")
+        mapToggle.target = self
+        mapToggle.state = Settings.shared.bool(.showMap) ? .on : .off
+        mapToggle.image = Copy.icon("map")
+        m.addItem(.separator())
+        let keys = Copy.menuItem("shortcuts", #selector(AppDelegate.showShortcuts))
+        keys.target = NSApp.delegate
+        m.addItem(keys)
+        let prefs = Copy.menuItem("settings", #selector(AppDelegate.openSettings))
+        prefs.target = NSApp.delegate
+        m.addItem(prefs)
+        log("menu: more, \(m.items.count) lines")
+        let target = anchor ?? toolbar
+        guard let bar = target else { return }
+        let x = anchor != nil ? bar.frame.maxX - 62 : bar.frame.minX + toolButtons[6].frame.minX
+        popFromBar(m, x: x, bar: bar, down: anchor != nil)
+    }
+    /// Computes menu anchor point and direction so Top bars open cleanly below (`minY - 6`) and Bottom-Left opens above.
+    static func barMenuAnchor(bar: CGRect, x: CGFloat, opensDown: Bool) -> (point: CGPoint, fromLast: Bool) {
+        (CGPoint(x: x, y: opensDown ? bar.minY - 6 : bar.maxY + 34), !opensDown)
+    }
+    /// Shared dropdown presenter for all toolbar & Focus Bar menus so none ever cover their parent pill.
+    func popFromBar(_ m: NSMenu, x: CGFloat, bar: NSView? = nil, down: Bool = false) {
+        guard let target = bar ?? toolbar else { return }
+        let opensDown = down || Settings.shared.string(.toolbarPlace) != "Left"
+        let anchor = CanvasView.barMenuAnchor(bar: target.frame, x: x, opensDown: opensDown)
+        m.withIcons.popUp(positioning: anchor.fromLast ? m.items.last : nil, at: anchor.point, in: self)
+    }
+    @objc func fitAllItem() { fitAll() }
+    @objc func toggleShowMapItem() {
+        Settings.shared.set(.showMap, !Settings.shared.bool(.showMap))
+    }
+    /// Right-click on the Arrange button or menu fallback: the layouts.
     func layoutMenu() {
         guard let bar = toolbar else { return }
         let m = layoutItems()
         m.items[lastLayout.index].state = .on
-        log("menu: open, \(m.items.count) lines")  // Same as the plus menu.
-        m.withIcons.popUp(
-            positioning: m.items.last,
-            at: CGPoint(x: bar.frame.minX + toolButtons[2].frame.minX, y: bar.frame.maxY + 34), in: self)
+        log("menu: open, \(m.items.count) lines")
+        let x = bar.frame.minX + (toolButtons.count > 2 ? toolButtons[2].frame.minX : 8)
+        popFromBar(m, x: x, bar: bar)
     }
     // Clicks on the map and on a state card's text are the canvas's. The buttons and text fields take their
     // own, and so does all of a modal panel and its backdrop.
@@ -177,29 +230,32 @@ extension CanvasView {
     /// press with them, as the map keeps its own.
     func onBars(_ p: CGPoint) -> Bool {
         headZone?.contains(p) == true
-            || [toolbar, playBar, toast, coach, pickBar, fpsBox, zenPill, splitSeam].contains {
+            || splitSeam.map { !$0.isHidden && $0.alphaValue > 0 && $0.activeHitRect(in: self).contains(p) } == true
+            || [toolbar, playBar, toast, coach, pickBar, fpsBox, zenPill].contains {
                 $0.map { !$0.isHidden && $0.alphaValue > 0 && $0.frame.contains(p) } ?? false
             }
     }
 
-    /// The map's place when it is open by `o`: at 0 a pill as high as the toolbar, at 1 the whole map. It grows
-    /// out of its bottom right corner.
+    /// The map's place when open by `o`: anchored Top-Right, growing downward so PlayBar owns Bottom-Right
+    /// free of the macOS Dock.
     func mapFrame(_ o: CGFloat) -> CGRect {
         let w = 176 + 32 * o
-        return CGRect(x: bounds.maxX - 16 - w, y: 16, width: w, height: 36 + 100 * o)
+        let h = 36 + 100 * o
+        let right = Shelf.edge + rightDockClearance()
+        return CGRect(x: bounds.maxX - right - w, y: bounds.maxY - topSafeInset() - h, width: w, height: h)
     }
     var mapRadius: CGFloat { Tokens.Radius.toolbar + (Tokens.Radius.map - Tokens.Radius.toolbar) * mapPart }
-    /// Every part is a straight line in `o`, so at any moment each is as far on its way as the glass, and text
-    /// and glass move in sync. The words do not travel across the glass, where the small map would run over
-    /// them: they go at their place in the pill and come at their place in the open map. The zoom keeps its
-    /// place, so its button never runs away from the pointer.
+    /// Parts move linearly in `o`, pinned to the top row so the zoom button stays fixed under the pointer
+    /// as the minimap expands downward.
     static func mapParts(_ o: CGFloat) -> (picture: CGRect, title: CGRect, says: CGFloat, zoom: CGRect) {
         let w = 176 + 32 * o
+        let h = 36 + 100 * o
         let pill = o < 0.5
+        let topY = h - 25
         return (
-            CGRect(x: 10 + 4 * o, y: 8 + 30 * o, width: 44 + 136 * o, height: 20 + 64 * o),
-            CGRect(x: pill ? 62 + 32 * o : 14, y: 11, width: pill ? 68 : 132, height: 14),
-            max(0, pill ? 1 - o / 0.15 : (o - 0.57) / 0.43), CGRect(x: w - 52 - 2 * o, y: 11, width: 40, height: 14)
+            CGRect(x: 10 + 4 * o, y: 8 + 4 * o, width: 44 + 136 * o, height: 20 + 64 * o),
+            CGRect(x: pill ? 62 + 32 * o : 14, y: topY, width: pill ? 68 : 132, height: 14),
+            max(0, pill ? 1 - o / 0.15 : (o - 0.57) / 0.43), CGRect(x: w - 52 - 2 * o, y: topY, width: 40, height: 14)
         )
     }
     /// The glass and all that is on it, in one commit: no layer eases on its own (the words and the ring ran
@@ -230,7 +286,7 @@ extension CanvasView {
         mapTitle.frame = p.title
         mapTitle.opacity = Float(p.says)
         mapZoom.frame = p.zoom
-        mapFit.frame = CGRect(x: p.zoom.minX - 4, y: 4, width: 52, height: 28)
+        mapFit.frame = CGRect(x: p.zoom.minX - 4, y: p.zoom.minY - 7, width: 52, height: 28)
         mapRing.borderWidth = 1 + 0.5 * o
         // open: the focus ring's weight; at rest nothing in the pill asks for your eye
         mapRing.opacity = Float(0.5 + 0.5 * o)
@@ -244,7 +300,7 @@ extension CanvasView {
             p.flatMap { p in
                 map.map { !$0.isHidden && $0.alphaValue > 0.5 && $0.frame.insetBy(dx: -4, dy: -4).contains(p) }
             } ?? false
-        let want = on || onMap || Settings.shared.bool("mapOpen")
+        let want = on || onMap || Settings.shared.bool(.mapOpen)
         let t =
             on && mapPart > 0.5
             ? p.flatMap(mapPoint(at:)).flatMap { w in
@@ -299,6 +355,11 @@ extension CanvasView {
     /// blocks, the count and the exact zoom follow at rest (updateLOD's pass).
     func layoutMap(ringOnly: Bool = false) {
         guard let map else { return }
+        if !Settings.shared.bool(.showMap) {
+            map.isHidden = true
+            map.alphaValue = 0
+            return
+        }
         let morph = mapPart != mapWant  // on its way open or closed: whoever asks, nothing eases on its own
         if ringOnly {
             guard !map.isHidden, mapK > 0 else { return }

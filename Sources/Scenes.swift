@@ -72,20 +72,32 @@ func matchSceneTiles(
         for (li, lt) in live.enumerated() {
             guard let lf = fingerprints[lt.id], sf.incognito == lf.incognito else { continue }
             var score = 0
-            if sf.lastWindowID > 0 && sf.lastWindowID == lf.lastWindowID {
-                score = 100
-            } else if let sa = sf.appName, !sa.isEmpty, sa == lf.appName {
+            var hasIdentity = false
+            if let sa = sf.appName, !sa.isEmpty, sa == lf.appName {
                 score = (sf.profile == lf.profile) ? 85 : 65
+                hasIdentity = true
             } else if let sd = sf.domain, !sd.isEmpty, sd == lf.domain {
                 score = (sf.profile == lf.profile) ? 75 : 55
+                hasIdentity = true
             } else if let sc = sf.customName, !sc.isEmpty, sc == lf.customName {
                 score = 70
+                hasIdentity = true
             } else if !sf.titleTokens.isEmpty && !lf.titleTokens.isEmpty {
                 let sSet = Set(sf.titleTokens)
                 let lSet = Set(lf.titleTokens)
                 let inter = sSet.intersection(lSet).count
                 let union = sSet.union(lSet).count
-                if union > 0 { score = Int((Double(inter) / Double(union)) * 50.0) }
+                if union > 0 {
+                    score = Int((Double(inter) / Double(union)) * 50.0)
+                    hasIdentity = inter > 0
+                }
+            }
+            let savedIsEmpty =
+                (sf.appName ?? "").isEmpty && (sf.domain ?? "").isEmpty && (sf.customName ?? "").isEmpty
+                && sf.titleTokens.isEmpty
+            // A reused CGWindowID after reboot must never beat app/domain/title identity on its own.
+            if sf.lastWindowID > 0 && sf.lastWindowID == lf.lastWindowID && (hasIdentity || savedIsEmpty) {
+                score += 25
             }
             if score >= minScore { candidates.append((score, si, li)) }
         }
@@ -224,8 +236,9 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
     ]
     unowned let v: CanvasView
     let store: SceneStore
-    let panel: NSView, field = NSTextField(), rows: SwitcherRows, empty: NSTextField, hintBar: NSTextField
-    private var iconButtons: [NSButton] = []
+    let panel: NSView, field = NSTextField(), rows: SwitcherRows, empty: NSView, hintBar: NSTextField
+    private let iconThumb = CALayer()
+    private var iconButtons: [Press] = []
     private var selectedIcon = "sparkles"
     private(set) var pick = 0
     private var rowHeight: CGFloat = 58
@@ -239,10 +252,22 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         let ink = v.ink
         panel = p
         rows = SwitcherRows(frame: NSRect(x: 12, y: 34, width: 616, height: 58 * n))
-        empty = textLabel(
-            "No scenes saved yet. Name this layout above and press Save.", Tokens.body,
-            ink.withAlphaComponent(Tokens.inkSecondary))
-        empty.alignment = .center
+        let emptyWrap = NSView(frame: NSRect(x: 40, y: 34, width: 560, height: 58 * n))
+        let emptyIcon = NSImageView(frame: NSRect(x: (560 - 28) / 2, y: (58 * n) / 2 + 12, width: 28, height: 28))
+        emptyIcon.image = NSImage(systemSymbolName: "rectangle.stack", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 22, weight: .light))
+        emptyIcon.contentTintColor = ink.withAlphaComponent(0.32)
+        let emptyTitle = textLabel(
+            "No scenes saved yet", (14, .semibold, -0.1), ink.withAlphaComponent(Tokens.inkPrimary), align: .center)
+        emptyTitle.frame = NSRect(x: 0, y: (58 * n) / 2 - 12, width: 560, height: 19)
+        let emptySub = textLabel(
+            "Name your layout above and press Save.", Tokens.caption,
+            ink.withAlphaComponent(Tokens.inkSecondary), align: .center)
+        emptySub.frame = NSRect(x: 0, y: (58 * n) / 2 - 30, width: 560, height: 15)
+        emptyWrap.addSubview(emptyIcon)
+        emptyWrap.addSubview(emptyTitle)
+        emptyWrap.addSubview(emptySub)
+        empty = emptyWrap
         hintBar = textLabel(
             "\u{21A9} Restore   \u{2318}\u{232B} Delete   \u{238B} Dismiss",
             Tokens.caption, ink.withAlphaComponent(Tokens.inkTertiary))
@@ -250,9 +275,10 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         super.init()
         rows.onStep = { [unowned self] d in self.move(d) }
 
-        let icon = NSImageView(frame: NSRect(x: 18, y: H - 44, width: 18, height: 18))
+        let icon = NSImageView(frame: NSRect(x: 18, y: H - 44, width: 20, height: 20))
         icon.image = NSImage(systemSymbolName: "rectangle.stack.badge.plus", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
+        icon.imageScaling = .scaleProportionallyDown
         icon.contentTintColor = Tokens.accent
         content.addSubview(icon)
 
@@ -268,35 +294,59 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
                 .font: Tokens.font(Tokens.switcherField), .kern: Tokens.switcherField.tracking,
                 .foregroundColor: ink.withAlphaComponent(Tokens.inkTertiary),
             ])
-        field.frame = NSRect(x: 44, y: H - 50, width: 326, height: 30)
+        // Borderless NSTextField top-aligns its cell, so size to the 20 pt line height to share midY = H - 34.
+        field.usesSingleLineMode = true
+        field.frame = NSRect(x: 44, y: H - 46, width: 326, height: 24)
         content.addSubview(field)
 
-        // 5 quick SF Symbol chips for distinguishing Scenes at a glance.
-        var ix: CGFloat = 378
+        // Unified continuous capsule tray holding 5 circular SF Symbol icon choices with a sliding accent thumb.
+        let iconTray = NSView(frame: NSRect(x: 388, y: H - 48, width: 144, height: 28))
+        iconTray.wantsLayer = true
+        iconTray.layer!.cornerRadius = 14
+        iconTray.layer!.cornerCurve = .continuous
+        iconTray.layer!.backgroundColor = ink.withAlphaComponent(0.07).cgColor
+        iconTray.layer!.borderWidth = Tokens.hairline
+        iconTray.layer!.borderColor = ink.withAlphaComponent(0.12).cgColor
+        iconThumb.frame = CGRect(x: 2, y: 2, width: 24, height: 24)
+        iconThumb.cornerRadius = 12
+        iconThumb.cornerCurve = .continuous
+        iconThumb.backgroundColor = Tokens.accentFill(v)
+        iconTray.layer!.addSublayer(iconThumb)
+        var ix: CGFloat = 2
         for (i, sym) in ScenesPanel.iconChoices.enumerated() {
-            let b = NSButton(frame: NSRect(x: ix, y: H - 48, width: 26, height: 26))
+            let b = Press(title: "") { [weak self] in
+                guard let self else { return }
+                haptic(.change)
+                self.selectedIcon = ScenesPanel.iconChoices[i]
+                self.paintIconChips(animated: true)
+            }
+            b.frame = NSRect(x: ix, y: 2, width: 24, height: 24)
             b.image = NSImage(systemSymbolName: sym, accessibilityDescription: sym)?
-                .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
+                .withSymbolConfiguration(.init(pointSize: 11.5, weight: .semibold))
             b.isBordered = false
+            b.imagePosition = .imageOnly
+            b.press = true
+            b.hoverInk = ink
             b.wantsLayer = true
-            b.layer!.cornerRadius = 7
-            b.layer!.cornerCurve = .continuous
-            b.tag = i
-            b.target = self
-            b.action = #selector(pickIcon(_:))
-            content.addSubview(b)
+            iconTray.addSubview(b)
             iconButtons.append(b)
-            ix += 30
+            ix += 29
         }
-        paintIconChips()
+        content.addSubview(iconTray)
+        paintIconChips(animated: false)
 
         let saveBtn = Press(title: "Save") { [weak self] in self?.createFromField() }
+        saveBtn.frame = NSRect(x: 544, y: H - 48, width: 78, height: 28)
         saveBtn.isBordered = false
         saveBtn.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
         saveBtn.contentTintColor = .white
+        saveBtn.attributedTitle = NSAttributedString(
+            string: "Save",
+            attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.white])
+        saveBtn.press = true
+        saveBtn.hoverInk = .white
         saveBtn.wantsLayer = true
         saveBtn.ground = Tokens.accent
-        saveBtn.frame = NSRect(x: 544, y: H - 49, width: 78, height: 28)
         content.addSubview(saveBtn)
 
         let across = NSBox(frame: NSRect(x: 0, y: H - 64, width: 640, height: 1))
@@ -307,7 +357,6 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         bottomLine.boxType = .separator
         content.addSubview(bottomLine)
 
-        empty.frame = NSRect(x: 40, y: 34 + (58 * n) / 2 - 9, width: 560, height: 18)
         hintBar.frame = NSRect(x: 16, y: 7, width: 608, height: 16)
         content.addSubview(rows)
         content.addSubview(empty)
@@ -315,19 +364,19 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         show()
     }
 
-    @objc private func pickIcon(_ sender: NSButton) {
-        guard ScenesPanel.iconChoices.indices.contains(sender.tag) else { return }
-        haptic(.change)
-        selectedIcon = ScenesPanel.iconChoices[sender.tag]
-        paintIconChips()
-    }
-
-    private func paintIconChips() {
+    private func paintIconChips(animated: Bool = true) {
         let ink = v.ink
+        let idx = ScenesPanel.iconChoices.firstIndex(of: selectedIcon) ?? 0
+        CATransaction.begin()
+        CATransaction.setDisableActions(!animated || calm)
+        CATransaction.setAnimationDuration(0.16)
+        CATransaction.setAnimationTimingFunction(easeOut)
+        iconThumb.frame = CGRect(x: 2 + CGFloat(idx) * 29, y: 2, width: 24, height: 24)
+        CATransaction.commit()
         for (i, b) in iconButtons.enumerated() {
-            let on = ScenesPanel.iconChoices[i] == selectedIcon
-            b.layer?.backgroundColor = (on ? Tokens.accent : ink.withAlphaComponent(0.08)).cgColor
+            let on = i == idx
             b.contentTintColor = on ? .white : ink.withAlphaComponent(Tokens.inkSecondary)
+            b.hoverInk = on ? nil : ink
         }
     }
 
@@ -414,13 +463,19 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
                 self.v.saveScene(named: scene.name, icon: scene.icon, id: scene.id, store: self.store)
                 self.show()
             }
+            updateBtn.frame = NSRect(x: 492, y: 15, width: 62, height: 24)
             updateBtn.isBordered = false
             updateBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-            updateBtn.contentTintColor = on ? .white : ink.withAlphaComponent(Tokens.inkPrimary)
+            updateBtn.attributedTitle = NSAttributedString(
+                string: "Update",
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+                    .foregroundColor: on ? NSColor.white : ink.withAlphaComponent(Tokens.inkPrimary),
+                ])
+            updateBtn.press = true
             updateBtn.hoverInk = fg
             updateBtn.wantsLayer = true
             updateBtn.ground = on ? NSColor.white.withAlphaComponent(0.18) : ink.withAlphaComponent(0.08)
-            updateBtn.frame = NSRect(x: 492, y: 15, width: 60, height: 24)
             row.addSubview(updateBtn)
 
             let delBtn = Press(title: "") { [weak self] in
@@ -428,13 +483,15 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
                 self.v.deleteScene(id: scene.id, store: self.store)
                 self.show()
             }
+            delBtn.frame = NSRect(x: 568, y: 15, width: 24, height: 24)
             delBtn.isBordered = false
+            delBtn.imagePosition = .imageOnly
             delBtn.image = NSImage(systemSymbolName: "trash", accessibilityDescription: "Delete Scene")?
                 .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
             delBtn.contentTintColor = fg.withAlphaComponent(on ? 0.92 : Tokens.inkSecondary)
-            delBtn.hoverInk = fg
+            delBtn.press = true
+            delBtn.hoverInk = on ? .white : .systemRed
             delBtn.wantsLayer = true
-            delBtn.frame = NSRect(x: 564, y: 15, width: 36, height: 24)
             row.addSubview(delBtn)
 
             rows.addSubview(row)
@@ -480,9 +537,11 @@ extension CanvasView {
         var out: [CGWindowID: TileFingerprint] = [:]
         for t in tiles.values {
             var dom: String?
-            if ExtensionBridge.shared.isConnected {
+            if BrowserRegistry.shared.isBridgeConnected {
                 let title = t.tabTitle ?? t.window?.title ?? ""
-                dom = ExtensionBridge.shared.tabs(forWindowID: t.id, title: title).first(where: \.active)?.domain
+                dom =
+                    BrowserRegistry.shared.bridgeTabs(forWindowID: t.id, title: title)
+                    .first(where: \.active)?.domain
             }
             out[t.id] = makeFingerprint(for: t, customName: tileNames[String(t.id)], domainHint: dom)
         }

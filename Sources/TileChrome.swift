@@ -37,8 +37,8 @@ enum Chrome {
     }
     // the focus ring and the pick ring
     static let ringActions = still("position", "bounds", "borderWidth", "cornerRadius", "borderColor")
-    // the strip's right end: Fit, Focus, Window Size and Close, 22 points each and 10 of air
-    static let actions: CGFloat = 98
+    // the strip's right end: Focus, More (`⋯`) and Close, 22 points each and 8 of air
+    static let actions: CGFloat = 74
     static let mapBlock: CGFloat = 0.38  // a window's block on the map, of the ink, when it has no colour
     /// The close mark (`xmark`) in the theme's ink: one picture for every strip, made again only on a theme change.
     /// 11 points medium: the one size and weight of the strip's marks (close, Fit, Window Size, sound), taste-apple 6.
@@ -135,34 +135,18 @@ extension CanvasView {
         t.mono.cornerRadius = 8
         t.mono.isHidden = true
         t.mono.addSublayer(t.monoText)
-        t.pill.cornerRadius = 9
-        t.pill.cornerCurve = .continuous
-        t.pill.isHidden = true
-        t.pill.addSublayer(t.pillText)  // 9 on 18: a capsule
-        t.pillText.font = Tokens.font(Tokens.keyCap)
-        t.pillText.fontSize = Tokens.keyCap.size
-        t.pillText.alignmentMode = .center
-        t.pillText.contentsScale = 2
-        t.pillText.truncationMode = .end
-        for m in [t.nearMark, t.focusMark, t.sizeMark, t.sound, t.saver, t.pinMark] {
+        for m in [t.focusMark, t.moreMark, t.stateMark] {
             m.anchorPoint = .zero
             m.bounds = CGRect(x: 0, y: 0, width: 18, height: 16)
             m.position.y = 8
             m.contentsGravity = .center
             m.contentsScale = 2
         }
-        t.saver.bounds.size.width = 16
-        t.saver.isHidden = true
-        t.saver.contents = headMarks["saver"]
-        t.pinMark.bounds.size.width = 16
-        t.pinMark.isHidden = true
-        t.pinMark.contents = headMarks["pin"]
-        t.sound.bounds.size.width = 16  // an indicator on the left (taste-apple 8): 16 points and 6 of air
-        t.nearMark.contents = headMarks["near"]
+        t.stateMark.bounds.size.width = 16
+        t.stateMark.isHidden = true
         t.focusMark.contents = headMarks["focus"]
-        t.sizeMark.contents = headMarks["size"]
-        for m in [t.nearMark, t.focusMark, t.sizeMark] { m.opacity = 0 }
-        t.sound.isHidden = true
+        t.moreMark.contents = headMarks["more"]
+        for m in [t.focusMark, t.moreMark] { m.opacity = 0 }
         t.monoText.font = Tokens.font(Tokens.monoLetter)
         t.monoText.fontSize = Tokens.monoLetter.size
         t.monoText.alignmentMode = .center
@@ -174,82 +158,89 @@ extension CanvasView {
         // (layoutLabel).
         clip.addSublayer(t.label)
         for l in [
-            t.keyCap, t.keyText, t.mono, t.monoText, t.dot, t.pill, t.pillText, clip, t.label, t.pinMark, t.saver,
-            t.sound, t.nearMark, t.focusMark, t.sizeMark, t.closer,
+            t.keyCap, t.keyText, t.mono, t.monoText, t.dot, clip, t.label, t.stateMark,
+            t.focusMark, t.moreMark, t.closer,
         ] {
             l.actions = still
-            if l !== t.keyText, l !== t.monoText, l !== t.pillText, l !== t.label { t.strip.addSublayer(l) }
+            if l !== t.keyText, l !== t.monoText, l !== t.label { t.strip.addSublayer(l) }
         }
         t.keyCap.actions?["backgroundColor"] = nil  // the cap's colour eases with the focus (focusRingFade)
         world.addSublayer(t.strip)
         paintCap(t)
         paintColour(t)
+        updateStateMark(t)
     }
 
-    /// The strip's parts left to right, in screen points: key cap (the digit), profile letter, saver leaf,
-    /// sound mark, your name in a pill of the tile's colour, the page's title. Indicators left, actions right:
-    /// on hover Fit, Window Size and Close (layoutLabel). Laid out on a change of key, letter, sound, name or
-    /// colour only. Chips: key cap 18 high, letter a 16 point circle, pill an 18 point capsule; all centred on
-    /// y 16. animated: a change of name or colour you made: the title slides to its new place and the pill
-    /// fades in, 160 ms. Reduce Motion: the fade only.
+    /// Single priority left-side status indicator: audio/recording > Always-Live pin > power-saver leaf.
+    func updateStateMark(_ t: Tile, animate: Bool = false) {
+        let pinned = isPinnedLive(t)
+        let key: String?
+        if t.media == .recording {
+            key = "recording"
+        } else if t.media == .audio {
+            key = pinned ? "audioPin" : "audio"
+        } else if pinned {
+            key = "pin"
+        } else if t.paused == .shared {
+            key = "saver"
+        } else {
+            key = nil
+        }
+        let wasHidden = t.stateMark.isHidden
+        if let key {
+            t.stateMark.contents = headMarks[key]
+            if animate && wasHidden {
+                t.stateMark.blend(hidden: false, Tokens.focusRingFade)
+            } else {
+                t.stateMark.isHidden = false
+            }
+        } else {
+            t.stateMark.isHidden = true
+        }
+        if wasHidden != t.stateMark.isHidden { layoutStrip(t) }
+    }
+
+    /// Consolidated strip layout (max 3 left slots, 3 right hover icons):
+    /// Left: [keyCap (colour-tinted) or dot] [single priority stateMark] [profile initial] [title].
+    /// Custom names replace the page title directly so the strip never shows duplicate text.
     func layoutStrip(_ t: Tile, animated: Bool = false) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let x0 = t.label.position.x
         var x: CGFloat = 8
         let key = t.keyText.string as? String ?? ""
+        let c = colour(t)
         t.keyCap.blend(hidden: key.isEmpty)
         if !key.isEmpty {
             let w = max(
                 ((key as NSString).size(withAttributes: [.font: Tokens.font(Tokens.keyCap)]).width + 10).rounded(.up),
                 18)  // one digit: a square
             t.keyCap.frame = CGRect(x: x, y: 7, width: w, height: 18)
-            // -0.5: text draws from the top; this puts its middle on the cap's
             t.keyText.frame = CGRect(x: 0, y: -0.5, width: w, height: 16)
+            t.dot.blend(hidden: true)
             x += w + 6
+        } else if let c {
+            t.dot.backgroundColor = c.cgColor
+            t.dot.frame = CGRect(x: x, y: 12, width: 8, height: 8)
+            t.dot.blend(hidden: false)
+            x += 14
+        } else {
+            t.dot.blend(hidden: true)
         }
+        t.stateMark.position.x = t.stateMark.isHidden ? -100 : x
+        if !t.stateMark.isHidden { x += 21 }
         let m = t.monoText.string as? String ?? ""
-        // Indicators always show. A web app or another browser shows its icon in the letter's place.
         t.mono.blend(hidden: m.isEmpty && t.appIcon == nil)
         if !t.mono.isHidden {
             t.mono.frame = CGRect(x: x, y: 8, width: 16, height: 16)
             t.monoText.frame = CGRect(x: 0, y: -2, width: 16, height: 16)
             x += 22
-        }  // -2: as the key cap's text, for 10 points
-        t.pinMark.position.x = t.pinMark.isHidden ? -100 : x
-        if !t.pinMark.isHidden { x += 20 }  // Always-Live bolt badge
-        t.saver.position.x = t.saver.isHidden ? -100 : x
-        if !t.saver.isHidden { x += 22 }  // the leaf: it saves power (Saver.swift)
-        t.sound.position.x = t.sound.isHidden ? -100 : x  // -100: laid out without it (layoutLabel looks)
-        if !t.sound.isHidden { x += 22 }
-        let c = colour(t)
-        let named = tileNames[String(t.id)]
-        t.pill.blend(hidden: named == nil)
-        t.dot.blend(hidden: true)  // it stands for a pill with no room (layoutLabel)
-        let w =
-            named.map {
-                min(
-                    (($0 as NSString).size(withAttributes: [.font: Tokens.font(Tokens.keyCap)]).width + 16).rounded(
-                        .up), 220)
-            } ?? 0
-        t.pillWidth = w
-        if let named {
-            // Critique 4: the text by WCAG contrast, not a guess from gamma values. No colour: the key
-            // cap's accent fill and its own text colour.
-            t.pill.backgroundColor = c?.cgColor ?? Tokens.accentFill(self)
-            t.pillText.foregroundColor = c.map { Chrome.onColour($0).cgColor } ?? Tokens.onAccent(self)
-            t.pillText.string = named
-            t.pill.frame = CGRect(x: x, y: 7, width: w, height: 18)
-            t.pillText.frame = CGRect(x: 6, y: -0.5, width: w - 12, height: 16)  // -0.5: as the key cap's
-            x += w + 8
-        } else {
-            t.pillText.string = nil
         }
         t.label.position.x = x
-        layoutLabel(t)  // cuts the pill to the strip
-        if animated, t.strip.opacity > 0 {
+        layoutLabel(t)
+        if animated, t.strip.opacity > 0, !calm {
             let dx = x0 - t.label.position.x
-            if dx != 0, !calm {
+            if dx != 0 {
                 let a = CABasicAnimation(keyPath: "position.x")
                 a.isAdditive = true
                 a.fromValue = dx
@@ -257,14 +248,6 @@ extension CanvasView {
                 a.duration = Tokens.stripChange
                 a.timingFunction = easeOut
                 t.label.add(a, forKey: "slide")
-            }
-            if !t.pill.isHidden {
-                let f = CABasicAnimation(keyPath: "opacity")
-                f.fromValue = 0
-                f.toValue = 1
-                f.duration = Tokens.stripChange
-                f.timingFunction = easeOut
-                t.pill.add(f, forKey: "in")
             }
         }
         CATransaction.commit()
@@ -372,17 +355,15 @@ extension CanvasView {
         CATransaction.setAnimationTimingFunction(easeOut)
         let on = focus === t
         let c = colour(t)
+        let named = tileNames[String(t.id)] != nil
         t.label.ink(
-            ink.withAlphaComponent(on || hovered === t ? Tokens.inkPrimary : Tokens.inkSecondary).cgColor,
-            Tokens.focusRingFade)  // The key window's title is primary, as in macOS; it eases with the cap (120 ms).
+            ink.withAlphaComponent(on || hovered === t || named ? Tokens.inkPrimary : Tokens.inkSecondary).cgColor,
+            Tokens.focusRingFade)
         t.keyCap.backgroundColor =
-            on
-            ? c?.cgColor ?? Tokens.accentFill(self)
-            : (c?.withAlphaComponent(Tokens.capTint) ?? ink.withAlphaComponent(Tokens.keyCapFill)).cgColor
+            c?.cgColor ?? (on ? Tokens.accentFill(self) : ink.withAlphaComponent(Tokens.keyCapFill).cgColor)
         t.keyText.ink(
-            on
-                ? c.map { Chrome.onColour($0).cgColor } ?? Tokens.onAccent(self)
-                : ink.withAlphaComponent(c == nil ? Tokens.inkSecondary : Tokens.inkPrimary).cgColor,
+            c.map { Chrome.onColour($0).cgColor }
+                ?? (on ? Tokens.onAccent(self) : ink.withAlphaComponent(Tokens.inkSecondary).cgColor),
             Tokens.focusRingFade)
         t.mono.backgroundColor = t.appIcon == nil ? ink.withAlphaComponent(Tokens.monogram).cgColor : nil
         t.monoText.ink(ink.withAlphaComponent(Tokens.inkPrimary).cgColor, Tokens.focusRingFade)
@@ -466,15 +447,16 @@ extension CanvasView {
         let tip = t.flatMap { t -> String? in
             switch part ?? "" {
             case "close": return Copy.Tip.close
-            case "near": return Copy.Strip.nearMark
             case "focus": return Copy.Strip.focusMark
-            case "size": return Copy.Strip.sizeMark
-            case "pin": return Copy.Strip.pinTip
-            case "saver": return Copy.Strip.saver
-            case "sound": return t.media.says
+            case "more": return Copy.Tip.tileMore
+            case "state":
+                let pinned = isPinnedLive(t)
+                if t.media == .recording { return Copy.Strip.recording }
+                if t.media == .audio { return pinned ? Copy.Strip.audioPinTip : Copy.Strip.audio }
+                if pinned { return Copy.Strip.pinTip }
+                if t.paused == .shared { return Copy.Strip.saver }
+                return nil
             case "key": return Copy.Strip.keyTip(t.number)
-            // the whole name: the pill can cut it
-            case "pill": return Copy.Strip.pillTip(tileNames[String(t.id)] ?? "")
             case "mono": return t.profile
             default:
                 return [tileNames[String(t.id)], t.tabTitle ?? t.window?.title].compactMap { $0 }.joined(
@@ -527,7 +509,7 @@ extension CanvasView {
                 ink.withAlphaComponent(on || focus === u ? Tokens.inkPrimary : Tokens.inkSecondary).cgColor,
                 on ? Tokens.hoverIn : Tokens.hoverOut)
             // The centre mark hides too, like the other responsive buttons.
-            for m in [u.closer, u.sizeMark, u.focusMark, u.nearMark] { m.opacity = on ? 1 : 0 }
+            for m in [u.closer, u.moreMark, u.focusMark] { m.opacity = on ? 1 : 0 }
             CATransaction.commit()
         }
     }
@@ -581,9 +563,8 @@ extension CanvasView {
         if let t {
             switch part {
             case "close": m = t.closer
-            case "size": m = t.sizeMark
+            case "more": m = t.moreMark
             case "focus": m = t.focusMark
-            case "near": m = t.nearMark
             default: break
             }
         }
@@ -592,8 +573,19 @@ extension CanvasView {
         CATransaction.setAnimationTimingFunction(easeOut)
         if let t, let m {
             let at = CGPoint(x: m.frame.midX, y: m.frame.midY)
+            let sameStrip = pl.superlayer === t.strip && pl.opacity > 0.05
             if pl.superlayer !== t.strip { t.strip.insertSublayer(pl, at: 0) }
-            if pl.position != at { pl.position = at }  // from one action to the next: it moves, as a toolbar's does
+            if pl.position != at {
+                if sameStrip && !calm {
+                    let glide = CABasicAnimation(keyPath: "position.x")
+                    glide.fromValue = pl.presentation()?.position.x ?? pl.position.x
+                    glide.toValue = at.x
+                    glide.duration = Tokens.hoverOut
+                    glide.timingFunction = easeOut
+                    pl.add(glide, forKey: "glide")
+                }
+                pl.position = at
+            }
             pl.backgroundColor = ink.withAlphaComponent(Tokens.keyCapFill).cgColor
             CATransaction.setAnimationDuration(Tokens.hoverIn)
             if pl.opacity != 1 { pl.opacity = 1 }
@@ -729,7 +721,7 @@ extension CanvasView {
         here.representedObject = NSValue(point: p)
         // The profiles go one level in. Picking New Window Here used to close this menu and pop a second
         // one at the same spot, a blink.
-        if Settings.shared.string("newWindowProfile").isEmpty {
+        if Settings.shared.string(.newWindowProfile).isEmpty {
             menuSpot = cam.toWorld(p)
             here.submenu = newWindowMenu()
         }  // an item with a submenu sends no action

@@ -5,7 +5,7 @@
 import AppKit
 import ScreenCaptureKit
 
-var saverEvery: Double { Double(Settings.shared.string("saverEvery")) ?? 30 }
+var saverEvery: Double { Double(Settings.shared.string(.saverEvery)) ?? 30 }
 
 /// How sharp a waiting window's picture is, as a part of its full 2x size. Full (~28 MB each) while few wait
 /// (<= 8), view-driven up to 24, and strictly memory-budgeted (~64 MB total offscreen footprint, floor 0.08)
@@ -34,9 +34,8 @@ func peekSpot(_ size: CGSize, place: CGRect, stage: CGRect, out: CGFloat = 24) -
 extension CanvasView {
     /// The leaf in the strip: on while the window saves power.
     func setSaver(_ t: Tile, _ on: Bool) {
-        guard t.saver.isHidden == on else { return }
-        // its last picture is new, but only as large as the view was then: a small one is taken again at
-        // once (peekSaver)
+        let wasOn = !t.stateMark.isHidden && t.media == .quiet && !isPinnedLive(t)
+        guard wasOn != on else { return }
         if on {
             t.peekAt = CACurrentMediaTime()
             let c = t.layer.contents
@@ -46,7 +45,7 @@ extension CanvasView {
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if on { t.saver.blend(hidden: false, Tokens.focusRingFade) } else { t.saver.isHidden = true }
+        updateStateMark(t, animate: on)
         layoutLabel(t)
         CATransaction.commit()
     }
@@ -56,7 +55,7 @@ extension CanvasView {
         guard peeking == nil, inside == nil, window?.occlusionState.contains(.visible) == true, fly == nil,
             steering == nil, drag == nil, resizing == nil, modal == nil, !Tile.held, page == nil,
             !popups.contains(where: { $0.layer == 101 }), NSEvent.pressedMouseButtons == 0,
-            !(Settings.shared.bool("batterySaver") && onBattery())
+            !(Settings.shared.bool(.batterySaver) && onBattery())
         else { return }
         let now = CACurrentMediaTime()
         let waiting = tiles.values.filter { $0.paused == .shared }

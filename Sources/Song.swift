@@ -1104,10 +1104,12 @@ final class SoundWatch {
     @available(macOS 14.2, *) private func look() {
         let now = Set(audioProcesses())
         for id in now.subtracting(heard) {
-            var a = AudioObjectPropertyAddress(
-                mSelector: kAudioProcessPropertyIsRunningOutput, mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain)
-            AudioObjectAddPropertyListenerBlock(id, &a, queue) { [weak self] _, _ in self?.say() }
+            for sel in [kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyIsRunningInput] {
+                var a = AudioObjectPropertyAddress(
+                    mSelector: sel, mScope: kAudioObjectPropertyScopeGlobal,
+                    mElement: kAudioObjectPropertyElementMain)
+                AudioObjectAddPropertyListenerBlock(id, &a, queue) { [weak self] _, _ in self?.say() }
+            }
         }
         heard = now
     }

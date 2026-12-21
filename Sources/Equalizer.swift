@@ -463,7 +463,7 @@ func lookPaths(
 final class Equalizer: NSObject {
     // lamp: from one to the next, 3 lit; age: from one ridge to the next, in seconds
     static let width: CGFloat = 229, height: CGFloat = 36, pitch: CGFloat = 7, lamp: CGFloat = 4, age: CGFloat = 0.1
-    static var isOn: Bool { Settings.shared.bool("equalizer") }
+    static var isOn: Bool { Settings.shared.bool(.equalizer) }
     // rail: the thin line of a song that does not sound now
     let card = CALayer(), mini = CALayer(), hole = CALayer(), rail = CALayer()
     private let ears = Ears(), spectrum = Spectrum(), disc: CALayer, inkColour: NSColor
@@ -518,9 +518,9 @@ final class Equalizer: NSObject {
     }
     private func dress() {
         dress(
-            Look(rawValue: Settings.shared.string("eqLook")) ?? .mirror,
-            SmallLook(rawValue: Settings.shared.string("eqSmall")) ?? .bars,
-            Inks(rawValue: Settings.shared.string("eqColours")) ?? .classic)
+            Look(rawValue: Settings.shared.string(.eqLook)) ?? .mirror,
+            SmallLook(rawValue: Settings.shared.string(.eqSmall)) ?? .bars,
+            Inks(rawValue: Settings.shared.string(.eqColours)) ?? .classic)
     }
     /// Builds the layers of these looks; at the start and when a setting changed.
     func dress(_ l: Look, _ s: SmallLook, _ inks: Inks) {
@@ -628,7 +628,7 @@ final class Equalizer: NSObject {
         let c = picture.map { coverColours($0, light: Settings.shared.theme.light) } ?? []
         guard c != cover else { return }
         cover = c
-        if Settings.shared.string("eqColours") == Inks.cover.rawValue { restyle() }
+        if Settings.shared.string(.eqColours) == Inks.cover.rawValue { restyle() }
     }
     /// The song's line in the card's place r. live: 1 the equalizer, 0 the thin line; between them the one is
     /// pressed flat into the other.
@@ -918,7 +918,7 @@ final class Equalizer: NSObject {
     }
     func sample(_ l: Look, _ s: SmallLook, _ c: [NSColor]) {
         cover = c
-        dress(l, s, Inks(rawValue: Settings.shared.string("eqColours")) ?? .classic)
+        dress(l, s, Inks(rawValue: Settings.shared.string(.eqColours)) ?? .classic)
     }
     func play(_ on: Bool) {
         if !on { pose() }

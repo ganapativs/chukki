@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.0
+
+- Lid-close and wake stability: stops capture streams on sleep and never drops the hidden displays until the lid is open, a real hardware display is online, and the wake window has passed, preventing blank screens and WindowServer hangs
+- Halftone theme Space swipes: pre-bakes Halftone cells at native Retina resolution with smooth linear/trilinear filtering so swiping between desktops stays crisp with no moire flicker
+- Top-center command pill and unified chrome: promotes All Windows and Magic Fit to the top pill with dropdowns anchored below it, streamlines tile strips, adds the unified Focus Bar, and refines Near-Full backdrop blur
+- Smoother Focus Mode morphs and Scenes polish: always wakes the display link for camera flights, cancels competing animations on rapid reversals, fixes Scenes header icon and text alignment, and keeps Halftone, Settings, and Split-View crisp
+- Picture-in-Picture fixes: restores Hide Video behavior, keeps the live mouse pointer visible inside PiP, adds a floating drag pill, and prevents Space bounces when switching tabs during a call
+- Lower energy and smaller app: adaptive idle downshift, zero-wakeup pointer rest, throttled off-space polling, resource/energy logging, and a smaller signed app and DMG
+- Display safety, bridge hardening, and architecture cleanup: gates the Settings full-screen toggle on the 2.6 s display quiet rule, removes unrelated Chrome window ID matching in the optional extension bridge, adds token-authenticated handshakes, guards tileless media keys, switches Settings listeners and call sites to typed `SettingKey`, and extracts media and settings dispatch modules
+- Build ID and docs: stamps the short git commit hash as `CFBundleVersion` in Settings > General, refreshes README and site screenshots/tour, lists Kannada first, and explains the Chukki name
+
 ## 1.3.0
 
 - Tab-scoped Switcher (Control-Option-K): switch between All, Windows, and Tabs (Tab cycles, Command-1 to 3 jump) and jump straight to any individual browser tab

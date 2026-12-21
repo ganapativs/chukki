@@ -37,7 +37,9 @@ enum Backgrounds {
     /// stretched blur), Halftone 1 pixel per `cell` points (nearest filter), Glass a quarter (a blur). nil:
     /// Glass without a readable desktop picture. shoot: the screen whose wallpaper Glass takes (nil = the
     /// last). at: Halftone's light (halftoneAt). cell: 1, 2 or 3 points (halftoneCell).
-    static func backdrop(_ th: Theme, size: CGSize, shoot: CGRect? = nil, at: CGPoint = .zero, cell: CGFloat = 1)
+    static func backdrop(
+        _ th: Theme, size: CGSize, shoot: CGRect? = nil, at: CGPoint = .zero, cell: CGFloat = 1, scale: CGFloat = 1
+    )
         -> CGImage?
     {
         if let t = th.texture { return tile(t.kind, t.color) }
@@ -45,8 +47,20 @@ enum Backgrounds {
         case .mesh(let blobs, let a):
             return mesh(CGSize(width: size.width / 4, height: size.height / 4), th.base, blobs, a)
         case .halftone(let lit):
-            return halftone(
-                CGSize(width: size.width / cell, height: size.height / cell), at: at, base: th.base, lit: lit)
+            let cols = max(8, Int((size.width / cell).rounded(.up)))
+            let rows = max(8, Int((size.height / cell).rounded(.up)))
+            guard let raw = halftone(CGSize(width: cols, height: rows), at: at, base: th.base, lit: lit) else {
+                return nil
+            }
+            guard scale > 1 else { return raw }
+            // Bake exact integer-pixel blocks once off the main thread so Space swipes filter smoothly with
+            // zero nearest-neighbor moire flicker while staying razor-sharp at 1:1 rest.
+            let pw = max(8, Int((size.width * scale).rounded()))
+            let ph = max(8, Int((size.height * scale).rounded()))
+            guard let c = context(pw, ph) else { return raw }
+            c.interpolationQuality = .none
+            c.draw(raw, in: CGRect(x: 0, y: 0, width: pw, height: ph))
+            return c.makeImage() ?? raw
         case .glass: return glass(CGSize(width: size.width / 4, height: size.height / 4), shoot: shoot)
         default: return nil
         }
@@ -431,6 +445,7 @@ extension CanvasView {
         let tint = s.string(Settings.tintKey(chosen))  // tint: your own colours for this theme
         // Reduce Transparency: Glass falls back to Graphite
         var th = chosen.name == "Glass" && solidMaterials ? Theme.named("Graphite") : chosen
+        let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         if th.bitmap {
             let at = th.name == "Halftone" ? s.halftoneAt : .zero
             let cell = s.halftoneCell
@@ -439,7 +454,7 @@ extension CanvasView {
                 th.texture != nil
                 ? "\(th.name) \(tint)"
                 : "\(th.name) \(tint) \(Int(size.width))x\(Int(size.height))"
-                    + (th.name == "Halftone" ? " \(cell) \(at.x),\(at.y)" : "")  // a tile does not depend on the size
+                    + (th.name == "Halftone" ? " \(cell) @\(Int(backing))x \(at.x),\(at.y)" : "")
             guard picKey == key else {
                 guard picWanted != key, size.width > 0, size.height > 0 else { return }
                 picWanted = key
@@ -455,7 +470,8 @@ extension CanvasView {
                     // a newer one is asked for: a drag in a colour well never queues up
                     guard Backgrounds.tileLock.withLock({ Backgrounds.wanted == key }) else { return }
                     let t0 = CACurrentMediaTime()
-                    let img = Backgrounds.backdrop(t, size: size, shoot: shoot, at: at, cell: cell)
+                    let img = Backgrounds.backdrop(
+                        t, size: size, shoot: shoot, at: at, cell: cell, scale: t.name == "Halftone" ? backing : 1)
                     let ms = Int((CACurrentMediaTime() - t0) * 1000)
                     let why = Backgrounds.why
                     DispatchQueue.main.async {
@@ -475,7 +491,7 @@ extension CanvasView {
             if picture == nil { th = Theme.named("Graphite") }  // Glass without a readable desktop picture
         }
         let style = s.gridStyle
-        let look = "\(th.name) \(style) \(s.string("gradient")) \(tint) \(picKey ?? "")"
+        let look = "\(th.name) \(style) \(s.string(.gradient)) \(tint) \(picKey ?? "")"
         endRipple()  // its rings are cut from the look that goes
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -498,7 +514,9 @@ extension CanvasView {
             let f = CALayer()
             f.frame = backdrop.frame
             f.contents = picture
-            f.magnificationFilter = .nearest
+            f.contentsScale = backing
+            f.magnificationFilter = .linear
+            f.minificationFilter = .trilinear
             let b = f.bounds
             let p = CGPoint(x: s.halftoneAt.x * b.width, y: (1 - s.halftoneAt.y) * b.height)
             let r =
@@ -539,7 +557,7 @@ extension CanvasView {
         layer!.backgroundColor = th.base.cgColor
         glow.isHidden = false
         glow.locations = nil
-        vignette.isHidden = !s.bool("depth") || calm
+        vignette.isHidden = !s.bool(.depth) || calm
         var wide = false
         switch th.backdrop {
         // the lamp, and a wider, dimmer one for the zoomed-out view (layoutDepth): radii 1.8 times, 60% of
@@ -569,8 +587,11 @@ extension CanvasView {
         // a spread puts its picture there at its end (endSpread)
         if spreads.isEmpty { backdrop.contents = th.bitmap && th.texture == nil ? picture : nil }
         putTexture(th)
-        // Halftone's cells stay square and sharp
-        backdrop.magnificationFilter = th.name == "Halftone" ? .nearest : .linear
+        // Pre-baked at native backing scale so linear/trilinear avoids nearest-neighbor moire flicker during
+        // macOS Space swipes while keeping cells razor sharp at 1:1 rest.
+        backdrop.contentsScale = th.name == "Halftone" ? backing : 1
+        backdrop.magnificationFilter = .linear
+        backdrop.minificationFilter = th.name == "Halftone" ? .trilinear : .linear
         dim.isHidden = th.name != "Glass"
         // Black at 0.45 turns Paper's corners grey, like dirt on the page. Paper gets a weak warm tint
         // instead: the edge of a sheet under a lamp.
@@ -723,7 +744,7 @@ extension CanvasView {
     func moveLight(to p: CGPoint) {
         guard Settings.shared.theme.name == "Halftone", bounds.width > 0, bounds.height > 0 else { return }
         // from the top left, as the picture's rows run
-        Settings.shared.set("halftoneAt", "\(p.x / bounds.width),\(1 - p.y / bounds.height)")
+        Settings.shared.set(.halftoneAt, "\(p.x / bounds.width),\(1 - p.y / bounds.height)")
     }
     /// A spread's end: its picture goes on the backdrop, and its layer and all below it go, in one transaction,
     /// so no frame shows neither. No f: every spread ends now.
@@ -746,7 +767,7 @@ extension CanvasView {
         let k = window?.backingScaleFactor ?? 2
         // whole device pixels: the rings lie on the still grid's pixels
         let p = CGPoint(x: (p.x * k).rounded() / k, y: (p.y * k).rounded() / k)
-        guard Settings.shared.bool("ripple"), !calm, !gridRows.isHidden, let cell = gridPictures[gridStep],
+        guard Settings.shared.bool(.ripple), !calm, !gridRows.isHidden, let cell = gridPictures[gridStep],
             let c = Backgrounds.context(Int(2 * R.radius * k), Int(2 * R.radius * k))
         else { return }
         c.scaleBy(x: k, y: k)
@@ -832,12 +853,12 @@ extension CanvasView {
         }
         closeMark = mark(th.ink(Tokens.inkSecondary), "xmark", Copy.Strip.closeMark)
         headMarks = [
-            "near": mark(th.ink(Tokens.inkSecondary), "rectangle.center.inset.filled", Copy.Strip.nearMark),
             "focus": mark(th.ink(Tokens.inkSecondary), "arrow.up.left.and.arrow.down.right", Copy.Strip.focusMark),
-            "size": mark(th.ink(Tokens.inkSecondary), "macbook.and.iphone", Copy.Strip.sizeMark),
+            "more": mark(th.ink(Tokens.inkSecondary), "ellipsis", Copy.Tip.tileMore),
             "pin": mark(Tokens.accent, "bolt.fill", Copy.Strip.pinTip),
             "saver": mark(th.ink(Tokens.inkSecondary), "leaf.fill", Copy.Strip.saver),
             "audio": mark(th.ink(Tokens.inkPrimary), "speaker.wave.2.fill", Copy.Strip.audio),
+            "audioPin": mark(Tokens.accent, "speaker.wave.2.fill", Copy.Strip.audioPinTip),
             "recording": mark(.systemRed, "record.circle.fill", Copy.Strip.recording),
         ].compactMapValues { $0 }
         stackMark = Chrome.mark(th.ink(Tokens.inkSecondary), "square.stack", Copy.Strip.stackMark)
@@ -850,12 +871,9 @@ extension CanvasView {
         for t in tiles.values {
             t.label.foregroundColor = th.ink(t === hovered ? Tokens.inkPrimary : Tokens.inkSecondary).cgColor
             t.closer.contents = closeMark
-            t.saver.contents = headMarks["saver"]
-            t.pinMark.contents = headMarks["pin"]
-            t.nearMark.contents = headMarks["near"]
             t.focusMark.contents = headMarks["focus"]
-            t.sizeMark.contents = headMarks["size"]
-            t.sound.contents = headMarks[t.media.rawValue]
+            t.moreMark.contents = headMarks["more"]
+            updateStateMark(t)
             t.shadow.opacity = drag?.tile === t ? shadowLift : shadowRest
             paintCap(t)
             paintBadge(t)
@@ -893,6 +911,7 @@ extension CanvasView {
         }
         paintLock()  // closed, it stands on the accent's fill in its own ink
         paintZen(th)
+        mini?.paintPipBar(th)
         // The selection bar, the coach line and the state card are made again in the new ink.
         if let b = playBar {
             playBar = nil
@@ -988,7 +1007,7 @@ extension CanvasView {
     /// not dim. A jump while dimmed lifts only its new target (animations start from depthNow, so no flash to
     /// 1).
     func depthDip(except t: Tile) {
-        guard Settings.shared.bool("depth"), !calm, fly?.long == true || dipped else { return }
+        guard Settings.shared.bool(.depth), !calm, fly?.long == true || dipped else { return }
         let F = Tokens.Flight.self
         for o in tiles.values {
             for l in [o.layer, o.strip] { depth(l, to: o === t ? 0 : -F.dim, o === t ? F.dimOut : F.dimIn) }
@@ -1044,12 +1063,18 @@ extension CanvasView {
         layoutGrid()  // the grid's counts follow the window's size
         // a few layers, so also while you drag the edge
         if Settings.shared.theme.texture != nil { putTexture(Settings.shared.theme) }
-        // a bitmap background is made again for the new size, once
-        if !inLiveResize, Settings.shared.theme.bitmap { applyTheme(animated: false) }
+        // a bitmap background is made again for the new size, once (skip while asleep or lid-closed)
+        if !inLiveResize, Settings.shared.theme.bitmap, !systemAsleep, !lidClosed(),
+            !stageIDs.contains(CGMainDisplayID())
+        {
+            applyTheme(animated: false)
+        }
     }
     override func viewDidEndLiveResize() {
         super.viewDidEndLiveResize()
-        if Settings.shared.theme.bitmap { applyTheme(animated: false) }
+        if Settings.shared.theme.bitmap, !systemAsleep, !lidClosed(), !stageIDs.contains(CGMainDisplayID()) {
+            applyTheme(animated: false)
+        }
     }
 
     /// Glass after a Space change: a new picture of that Space's wallpaper, at rest (no picture while the view
@@ -1063,57 +1088,5 @@ extension CanvasView {
         picKey = nil
         picWanted = nil
         applyTheme()
-    }
-    func settingChanged(_ key: String) {
-        let s = Settings.shared
-        switch key {
-        // a picture that failed (Glass) is tried again when you pick a theme. The pour starts at the
-        // pointer: on the swatch, when you clicked one
-        case "theme":
-            if picture == nil {
-                picKey = nil
-                picWanted = nil
-            }
-            // the stage's floor shows in a focused tile's clear corners (a part of the stage)
-            floors.forEach { $0.backgroundColor = Tokens.placeholder(light: s.theme.light) }
-            // The tile's own colour shows in a window picture's clear corners.
-            for t in tiles.values { t.layer.backgroundColor = Tokens.placeholder(light: s.theme.light).cgColor }
-            if s.theme.name == "Glass" {
-                wallStale = true
-                picKey = nil
-                picWanted = nil
-            }  // a pick of Glass takes the wallpaper again
-            if SettingsWindow.window?.isKeyWindow == true, let w = window {
-                let p = convert(w.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
-                pourAt = CGPoint(x: min(max(p.x, 0), bounds.width), y: min(max(p.y, 0), bounds.height))
-            }
-            hideBars()
-            hideHead()
-            applyTheme()  // focus's title is drawn in the old theme's ink
-        case "gridStyle", "depth", "halftoneAt", "halftoneCell": applyTheme()
-        case _ where key == "gradient" || key.hasPrefix(Settings.tints):
-            paintShade()
-            applyTheme(animated: false)  // a colour well sends every step of a drag: no crossfade per step
-        case "motion":
-            applyTheme(animated: false)
-            playBar?.hear()
-        case "mapOpen": overMap(nil)
-        case "clock": layoutClock()
-        case "toolbarPlace":
-            layoutToolbar()
-            layoutClock()
-            if pickBar != nil { layoutPickBar() }
-        case "liveWindows": setLive()
-        case "playBar": layoutPlay()
-        case "equalizer", "eqLook", "eqSmall", "eqColours":
-            playBar?.restyle()
-            if pickBar != nil { layoutPickBar() }  // it stands beside the bar
-        case "batterySaver": settled = false  // the next pass at rest asks the battery again
-        case "hotKeyMods":
-            toolTips()
-            if coach != nil { showCoach() }
-            switcher?.filter()  // every key cap shows the new modifiers
-        default: break
-        }
     }
 }

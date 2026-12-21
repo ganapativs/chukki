@@ -709,8 +709,19 @@ extension CanvasView {
                 (world.sublayers?.firstIndex(of: $0) ?? 0) < (world.sublayers?.firstIndex(of: $1) ?? 0)
             })
         else { return }
+        nearShaded = nil
         let solid = solidMaterials || highContrast
         let mid = f.home.toWorld(CGPoint(x: bounds.midX, y: bounds.midY))
+        placeShade(below: low, mid: mid)
+        guard !solid else { return }
+        let pile = f.pile
+        let shots = stacked.filter { !fanned($0.id) }.compactMap { t in
+            t.layer.contents.map { (picture: $0, part: t.layer.contentsRect, at: t.layer.frame) }
+        }
+        renderHaze(shots: shots, scale: f.home.scale) { self.fan?.pile == pile }
+    }
+    /// Shared backdrop placement for both Stack Fan and Near-Full narrow-window focus.
+    private func placeShade(below target: CALayer, mid: CGPoint, alpha: CGFloat? = nil, reveal: Bool = true) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if shade.sublayers == nil {
@@ -721,24 +732,31 @@ extension CanvasView {
             shade.addSublayer(haze)
             shade.addSublayer(tint)
         }
-        paintShade()
-        world.insertSublayer(shade, below: low)
+        if let alpha {
+            tint.backgroundColor = Settings.shared.theme.shade.withAlphaComponent(alpha).cgColor
+        } else {
+            paintShade()
+        }
+        world.insertSublayer(shade, below: target)
         tint.bounds = CGRect(x: 0, y: 0, width: 1e6, height: 1e6)
-        tint.position = mid  // past every edge at any zoom; one colour, no picture
+        tint.position = mid
         haze.contents = nil
         haze.isHidden = true
         CATransaction.commit()
-        shade.blend(hidden: false, Tokens.fanDimIn)
-        guard !solid else { return }
-        let shots = stacked.filter { !fanned($0.id) }.compactMap { t in
-            t.layer.contents.map { (picture: $0, part: t.layer.contentsRect, at: t.layer.frame) }
-        }
-        let scale = f.home.scale
-        let pile = f.pile
+        if reveal { shade.blend(hidden: false, Tokens.fanDimIn) }
+    }
+    /// Renders one static <= 1024 px Gaussian-blurred snapshot of `shots` off the main thread.
+    private func renderHaze(
+        shots: [(picture: Any, part: CGRect, at: CGRect)], scale: CGFloat, revealShade: Bool = false,
+        valid: @escaping () -> Bool
+    ) {
         guard
             let box = shots.map(\.at).reduce(nil as CGRect?, { $0?.union($1) ?? $1 })?.insetBy(
                 dx: -60 / scale, dy: -60 / scale)
-        else { return }
+        else {
+            if revealShade, valid() { shade.blend(hidden: false, Tokens.fanDimIn) }
+            return
+        }
         DispatchQueue.global(qos: .userInitiated).async {
             let k = min(scale / 4, 1024 / max(box.width, box.height))
             let px = CGRect(x: 0, y: 0, width: (box.width * k).rounded(.up), height: (box.height * k).rounded(.up))
@@ -757,30 +775,106 @@ extension CanvasView {
             let soft = Backgrounds.ci.createCGImage(
                 all.applyingGaussianBlur(sigma: Double(Tokens.shadeBlur / scale * k)), from: px)
             DispatchQueue.main.async {
-                // closed, or another one open by now
-                guard let soft, self.fan?.pile == pile, self.haze.contents == nil else { return }
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                self.haze.frame = box
-                self.haze.contents = soft
-                CATransaction.commit()
-                self.haze.blend(hidden: false, Tokens.fanDimIn)
+                guard valid(), self.haze.contents == nil else { return }
+                if let soft {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    self.haze.frame = box
+                    self.haze.contents = soft
+                    if revealShade { self.haze.isHidden = false }
+                    CATransaction.commit()
+                    if revealShade {
+                        self.shade.blend(hidden: false, Tokens.fanDimIn)
+                    } else {
+                        self.haze.blend(hidden: false, Tokens.fanDimIn)
+                    }
+                } else if revealShade {
+                    self.shade.blend(hidden: false, Tokens.fanDimIn)
+                }
             }
         }
     }
-    func paintShade() {
-        tint.backgroundColor =
-            Settings.shared.theme.shade.withAlphaComponent(solidMaterials || highContrast ? 1 : Tokens.shade).cgColor
+    private func nearShadeAlpha(blur: Bool) -> CGFloat {
+        (solidMaterials || highContrast || !blur) ? (blur ? 0.88 : 0.72) : 0.55
     }
-    /// It goes with the cards, from what you see now; its picture is let go when it is gone.
+    func paintShade() {
+        let alpha: CGFloat
+        if let n = nearShaded, fan == nil {
+            alpha = nearShadeAlpha(blur: n.mode == "Blur")
+        } else {
+            alpha = solidMaterials || highContrast ? 1 : Tokens.shade
+        }
+        tint.backgroundColor = Settings.shared.theme.shade.withAlphaComponent(alpha).cgColor
+    }
+    /// It goes with the cards or Near-Full, from what you see now; its picture is let go when it is gone.
     func hideShade() {
         shade.blend(hidden: true, Tokens.fanDimOut)
         DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.fanDimOut + 0.1) {
-            if self.fan == nil {
+            if self.fan == nil && self.nearShaded == nil {
                 self.shade.removeFromSuperlayer()
                 self.haze.contents = nil
             }
         }
+    }
+    /// True when at least one visible tile other than `t` peeks into the viewport at `view` (so blur work is
+    /// skipped when a wide window already fills the screen).
+    func hasVisibleNeighbor(beside t: Tile, in view: Camera? = nil) -> Bool {
+        let v = view ?? cam
+        return tiles.values.contains { o in
+            o !== t && !o.closing && !o.layer.isHidden && !isUnder(o)
+                && v.toView(o.layer.frame).intersects(bounds)
+        }
+    }
+    /// Target tile and camera for Near-Full backdrop — activates immediately at flight start so the shade eases in
+    /// alongside the camera instead of popping after landing.
+    private func nearBackdropTarget() -> (tile: Tile, view: Camera)? {
+        if let f = fly {
+            guard let t = tiles.values.first(where: { !$0.closing && f.to.near(tileView($0)) }),
+                hasVisibleNeighbor(beside: t, in: f.to)
+            else { return nil }
+            return (t, f.to)
+        }
+        guard steering == nil, drag == nil, let t = centred, hasVisibleNeighbor(beside: t) else { return nil }
+        return (t, cam)
+    }
+    /// Updates the soft blurred Near-Full backdrop when a narrow window is zoomed in (or flying in) with neighbors visible.
+    func updateNearShade() {
+        let mode = Settings.shared.string(.focusBackdrop)
+        guard mode != "Canvas", fan == nil, full == nil, splitPair == nil, modal == nil,
+            let target = nearBackdropTarget()
+        else {
+            if nearShaded != nil { hideNearShade() }
+            return
+        }
+        guard nearShaded?.id != target.tile.id || nearShaded?.mode != mode else { return }
+        showNearShade(for: target.tile, blur: mode == "Blur", at: target.view)
+    }
+    func showNearShade(for t: Tile, blur: Bool, at view: Camera? = nil) {
+        let id = t.id
+        let v = view ?? cam
+        nearShaded = (id, blur ? "Blur" : "Dim")
+        // Ensure the centred tile sits above every sibling so no neighbor draws unblurred over the shade.
+        raise(t)
+        let solid = solidMaterials || highContrast || !blur
+        let mid = v.toWorld(CGPoint(x: bounds.midX, y: bounds.midY))
+        // For Blur, keep shade hidden until the static <=1024px haze renders so tint + blur fade in together
+        // as one smooth ease-out (with a 60 ms fallback if rendering takes longer).
+        placeShade(below: t.shadow, mid: mid, alpha: nearShadeAlpha(blur: blur), reveal: solid)
+        guard !solid else { return }
+        let shots = stacked.filter { $0 !== t && !isUnder($0) }.compactMap { o in
+            o.layer.contents.map { (picture: $0, part: o.layer.contentsRect, at: o.layer.frame) }
+        }
+        renderHaze(shots: shots, scale: v.scale, revealShade: true) { self.nearShaded?.id == id && self.fan == nil }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            if self.nearShaded?.id == id && self.fan == nil && self.shade.isHidden {
+                self.shade.blend(hidden: false, Tokens.fanDimIn)
+            }
+        }
+    }
+    func hideNearShade() {
+        guard nearShaded != nil else { return }
+        nearShaded = nil
+        hideShade()
     }
     /// The pointer on a stack's badge in t's strip (p: a view point): the badge's part of the strip, left of
     /// the close mark.
