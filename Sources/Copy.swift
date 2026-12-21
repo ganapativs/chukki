@@ -385,7 +385,10 @@ enum Copy {
         static let mapOpen = "Keep the map open", mapNote = "Off: it is small until you point at it.",
             clock = "Clock when you zoom out", toolbarPlace = "Toolbar position",
             toolbarPlaceNote = "Center keeps bottom-left vertical tabs clear.",
-            toolbarPlaces = ["Left", "Center"]
+            toolbarPlaces = ["Left", "Center"],
+            browserEngines = "Browser engines",
+            browserEnginesNote = "Safari, Firefox and Zen support uses the same canvas and shortcuts.",
+            browserEngineLabels = ["Chromium", "+ Safari", "All"]
         // in the order of Settings.mods
         static let keysUse = "Shortcut keys use", mods = ["Control-Option", "Control-Option-Command (for VoiceOver)"]
         static let live = "Live windows",

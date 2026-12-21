@@ -751,6 +751,7 @@ func renderSwitches() {
         "theme": Theme.all.map(\.name), "gridStyle": GridStyle.allCases.map(\.rawValue), "hotKeyMods": Settings.mods,
         "haptics": Settings.feels, "liveWindows": Settings.lives, "saverEvery": Settings.everies,
         "halftoneAt": ["0.250,0.750", "1.000,0.000"], "toolbarPlace": Settings.toolbarPlaces,
+        "browserEngines": Settings.browserEngineOptions,
     ].merging(Settings.looks) { $1 }
     // a login item is a lasting change to the Mac
     for (k, def) in Settings.defaults.sorted(by: { $0.key < $1.key }) where k != "openAtLogin" {

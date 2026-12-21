@@ -6,23 +6,16 @@ let chromeID = "com.google.Chrome"
 /// Chromium-family browsers. A web app of one runs as its own process, with the id "<browser id>.app.<app id>" and
 /// the executable app_mode_loader (for Chrome: com.google.Chrome.app.lodlkdfmihgonocnmddehnfgiljnadcf, measured).
 /// Its windows belong to that process, not to Chrome.
-let browserIDs: Set<String> = [
-    "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary",
-    "org.chromium.Chromium",
-    "com.microsoft.edgemac", "com.microsoft.edgemac.Beta", "com.microsoft.edgemac.Dev", "com.microsoft.edgemac.Canary",
-    "com.brave.Browser", "com.brave.Browser.beta",
-    "com.brave.Browser.nightly", "company.thebrowser.Browser", "com.vivaldi.Vivaldi", "com.operasoftware.Opera",
-    "com.operasoftware.OperaGX",
-]
-/// The one rule for "its windows can be tiles": a browser of the set, a web app of one, or any web app by its
-/// executable.
+let browserIDs: Set<String> = ChromiumAdapter().bundleIDs
+/// The one rule for "its windows can be tiles": any enabled BrowserAdapter (Chromium default, plus Safari/Gecko
+/// when enabled in Settings), or any Chromium web app by its executable.
 func isChromium(_ bundleID: String?, exe: String?) -> Bool {
-    bundleID.map(browserIDs.contains) == true || isWebApp(bundleID, exe: exe)
+    BrowserRegistry.shared.isSupported(bundleID: bundleID, executable: exe)
 }
 /// A web app's own process (X): every window it has is the app, so every one is a tile. A full browser's are not
 /// all yours to take (DevTools, sign-in pop-ups).
 func isWebApp(_ bundleID: String?, exe: String?) -> Bool {
-    exe == "app_mode_loader" || bundleID.map { b in browserIDs.contains { b.hasPrefix($0 + ".app.") } } == true
+    BrowserRegistry.shared.isWebApp(bundleID: bundleID, executable: exe)
 }
 /// Another app's window over point p of window id (screen points), from the windows above it: its owner's name, or
 /// nil. The window's own app (its menus), this app, and the system's own layers (the cursor, the menu bar) do not
@@ -62,7 +55,9 @@ func chromiumApps() -> [URL] {
     .flatMap { (try? fm.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? [] }
     .filter { Bundle(url: $0)?.object(forInfoDictionaryKey: "CrAppModeShortcutID") != nil }
     let browsers = Set(
-        browserIDs.subtracting([chromeID]).compactMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
+        BrowserRegistry.shared.enabledBundleIDs.subtracting([chromeID]).compactMap {
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0)
+        }
     )
     return shims.sorted { $0.lastPathComponent < $1.lastPathComponent }
         + browsers.sorted { $0.lastPathComponent < $1.lastPathComponent }
@@ -226,7 +221,9 @@ func axWindowID(_ e: AXUIElement) -> CGWindowID? {
 /// A browser window of Chrome (any profile, incognito too): its title ends in "Google Chrome" or "Google Chrome –
 /// <profile>". Chrome's own process only: a web app runs as its own process, and refresh takes all of its windows
 /// (isChromium).
-func isBrowserWindow(_ title: String?) -> Bool { title?.contains(" - Google Chrome") == true }
+func isBrowserWindow(_ title: String?) -> Bool {
+    BrowserRegistry.shared.isBrowserWindow(title: title, bundleID: chromeID)
+}
 /// Chrome's windows on your other desktops and in full screen, which the Accessibility list (current desktop only)
 /// lacks. The AltTab way: an element from a remote token (process, 0, "coco", element number), numbers tried in
 /// order. Private, no entitlement. Found elements are kept; a scan runs only for windows not found yet, at most
@@ -351,8 +348,7 @@ func chromeMenu(_ pid: pid_t, _ name: String) -> [AXUIElement] {  // items in or
 /// Chrome's active window. macOS refuses other apps any read of Chrome's data folder (errno 1, measured), so no
 /// file is read.
 func chromeProfiles(_ pid: pid_t) -> [(item: AXUIElement, name: String, current: Bool)] {
-    chromeMenu(pid, "Profiles").filter { axString($0, kAXIdentifierAttribute) == "switchToProfileFromMenu:" }
-        .map { ($0, axString($0, kAXTitleAttribute) ?? "", !(axString($0, "AXMenuItemMarkChar") ?? "").isEmpty) }
+    ChromiumAdapter().profiles(pid: pid)
 }
 /// Chrome's File menu starts with: New tab, New window, New Incognito window, Re-open closed. The order is fixed;
 /// the words change with the language.
@@ -387,8 +383,7 @@ func chromeFocused(_ pid: pid_t) -> CGWindowID? { chromeFocusedElement(pid).flat
 /// Chrome ends a window's title with "Google Chrome – <profile>" when it has more than one profile. This is the
 /// truth: the tick in the Profiles menu is stale while Chrome is not the active app.
 func profileIn(_ title: String?) -> String? {
-    guard let title, let r = title.range(of: "Google Chrome – ", options: .backwards) else { return nil }
-    return String(title[r.upperBound...])
+    BrowserRegistry.shared.profileName(from: title, bundleID: chromeID)
 }
 /// Is a new Chrome window the one you asked for, not one of your own (a page's pop-up, Command-N)? With more than
 /// one profile: it has a title, an incognito ask wants an incognito window, a normal ask one of the asked profile
@@ -404,8 +399,7 @@ func isAskedWindow(_ title: String?, profile: String?, incognito: Bool, profiles
     return profile.map { profileIn(title) == $0 } ?? !title.hasSuffix("(Incognito)")
 }
 @discardableResult func chromeFile(_ pid: pid_t, _ i: FileItem) -> Bool {
-    let m = chromeMenu(pid, "File")
-    return m.count > i.rawValue && AXUIElementPerformAction(m[i.rawValue], kAXPressAction as CFString) == .success
+    ChromiumAdapter().performFileAction(i, pid: pid)
 }
 /// A browser window of Chrome newer than `id`, as "number WxH". Chrome's own small windows are not one (measured:
 /// the toolbar strip of a full-screen window is 1728x124, bubbles are 448x144 and 1298x178). One of these once made

@@ -364,6 +364,15 @@ struct CanvasPane: View {
                         Text($0).tag($0)
                     }
                 }
+                Picker(selection: s.pick("browserEngines")) {
+                    ForEach(Settings.browserEngineOptions.indices, id: \.self) {
+                        Text(Copy.Pref.browserEngineLabels[$0]).tag(Settings.browserEngineOptions[$0])
+                    }
+                } label: {
+                    Text(Copy.Pref.browserEngines)
+                    Text(Copy.Pref.browserEnginesNote)
+                }
+                .pickerStyle(.segmented)
             }
             Section(Copy.Pref.performance) {
                 Picker(selection: s.pick("liveWindows")) {
