@@ -890,6 +890,7 @@ extension CanvasView {
         }
         paintLock()  // closed, it stands on the accent's fill in its own ink
         paintZen(th)
+        mini?.paintPipBar(th)
         // The selection bar, the coach line and the state card are made again in the new ink.
         if let b = playBar {
             playBar = nil

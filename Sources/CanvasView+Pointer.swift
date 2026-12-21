@@ -480,17 +480,17 @@ extension CanvasView {
         if pipInside, let m = mini, m.tile === pip, let pf = pipStageFrame, stageBounds.contains(p),
             window?.isOnActiveSpace == true, NSApp.isActive || familyFront
         {
-            let mf = m.frame
-            let k = mf.width / max(pf.width, 1)
-            let at = CGPoint(x: mf.minX + (p.x - pf.minX) * k, y: mf.maxY - (p.y - pf.minY) * k)
-            arrow.position = at
+            let vf = m.pipPictureFrame(in: self)
+            let k = vf.width / max(pf.width, 1)
+            let at = hand?.seen ?? CGPoint(x: vf.minX + (p.x - pf.minX) * k, y: vf.maxY - (p.y - pf.minY) * k)
+            if hand == nil { cursor.position = at }
+            m.setPipBar(at.y >= vf.maxY - 36)
             if let w = window {
                 let q = w.convertPoint(toScreen: convert(at, to: nil))
                 seenAt = CGPoint(x: q.x, y: mainTop() - q.y)
             }
             if NSEvent.pressedMouseButtons == 0,
-                !mf.insetBy(dx: 5, dy: 5).contains(at) || m.pipHeaderRect(in: self).contains(at)
-                    || e.modifierFlags.contains(.option),
+                !vf.insetBy(dx: 5, dy: 5).contains(at) || e.modifierFlags.contains(.option),
                 !holdsPointer(popups, p, place: pf)
             {
                 leavePip(to: seenAt)

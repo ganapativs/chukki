@@ -610,6 +610,7 @@ extension CanvasView {
             // byHand)
             if NSEvent.modifierFlags.contains(.control) { fingersAt = CACurrentMediaTime() }
             if inside != nil, let p = CGEvent(source: nil)?.location { goOut(t, p, why: "system key") }
+            if pipInside { leavePip() }
             // With Chrome active its window makes the stage the active display (log: "menu bar on
             // stage") and the system draws the switcher there, unseen. This app becomes the active one,
             // so a command-tab back lands on the canvas.
@@ -622,38 +623,7 @@ extension CanvasView {
         }  // ponytail: polled per tick (8 ms), so the first press may already be on the stage
         keysSent = keysHit
         if let t = inside, tiles[t.id] === t, let r = place(t) {
-            let seed = cursorSeed?()
-            // One read of the shape costs 4 to 5 ms of the 8.3 ms a frame has. With the seed: only when
-            // the shape changed (and once a second, in case the seed lies). Without: 10 times a second.
-            if !cursorReading, edgePast == 0,
-                arrow.contents == nil
-                    || (fly == nil && (seed.map { $0 != cursorSeen || ticks % 120 == 0 } ?? (ticks % 12 == 0)))
-            {  // not during a flight; the seed catches up after it
-                cursorSeen = seed ?? 0
-                cursorReading = true
-                // One read costs 4 to 13.5 ms (measured), so it runs off the main thread and the
-                // frame does not wait. The new shape shows one frame later.
-                DispatchQueue.global(qos: .userInteractive).async {
-                    let c0 = CACurrentMediaTime()
-                    let seen = NSCursor.currentSystem
-                    let c = seen ?? .arrow
-                    let size = c.image.size
-                    let img = c.image.layerContents(forContentsScale: 2)
-                    let anchor = CGPoint(x: c.hotSpot.x / max(size.width, 1), y: 1 - c.hotSpot.y / max(size.height, 1))
-                    let ms = (CACurrentMediaTime() - c0) * 1000
-                    DispatchQueue.main.async {
-                        self.cursorReading = false
-                        self.arrow.contents = img
-                        self.arrow.bounds.size = size
-                        self.arrow.anchorPoint = anchor  // its actions are off (init)
-                        if seen == nil, !self.cursorLost {
-                            self.cursorLost = true
-                            log("pointer: macOS gives no pointer shape, the arrow stands for all")
-                        }  // Apple says a later macOS will always do so
-                        if ms > 4 { log(String(format: "slow: cursor shape %.1f ms, off the main thread", ms)) }
-                    }
-                }
-            }
+            refreshCursorShape()
             let at = drawnPointer(t, r)
             if at != handAt {
                 handStill = 0
@@ -662,6 +632,25 @@ extension CanvasView {
                 handStill += 1
             }
             if let h = hand { h.aim(handMap(t, r)) } else { cursor.position = at }  // Hand.swift draws it
+            cursor.isHidden = false
+        } else if pipInside, let m = mini, m.tile === pip, let pf = pipStageFrame, pf.width > 10, pf.height > 10 {
+            refreshCursorShape()
+            let vf = m.pipPictureFrame(in: self)
+            let k = vf.width / max(pf.width, 1)
+            let p = CGEvent(source: nil)?.location ?? CGPoint(x: pf.midX, y: pf.midY)
+            let at = hand?.seen ?? CGPoint(x: vf.minX + (p.x - pf.minX) * k, y: vf.maxY - (p.y - pf.minY) * k)
+            if at != handAt {
+                handStill = 0
+                handAt = at
+            } else {
+                handStill += 1
+            }
+            let stage = stageBounds.at(CGPoint(x: pf.midX, y: pf.midY)) ?? pf
+            if let h = hand {
+                h.aim(HandMap(r: pf, v: vf, b: bounds, k: k, whole: false, stage: stage))
+            } else {
+                cursor.position = at
+            }
             cursor.isHidden = false
         } else {
             hand?.aim(nil)
@@ -765,10 +754,46 @@ extension CanvasView {
         }
     }
 
+    /// Fetches the active macOS cursor bitmap off the main thread when its seed changes or none is loaded yet.
+    func refreshCursorShape() {
+        let seed = cursorSeed?()
+        // One read of the shape costs 4 to 5 ms of the 8.3 ms a frame has. With the seed: only when
+        // the shape changed (and once a second, in case the seed lies). Without: 10 times a second.
+        guard !cursorReading, edgePast == 0,
+            arrow.contents == nil
+                || (fly == nil && (seed.map { $0 != cursorSeen || ticks % 120 == 0 } ?? (ticks % 12 == 0)))
+        else { return }  // not during a flight; the seed catches up after it
+        cursorSeen = seed ?? 0
+        cursorReading = true
+        // One read costs 4 to 13.5 ms (measured), so it runs off the main thread and the
+        // frame does not wait. The new shape shows one frame later.
+        DispatchQueue.global(qos: .userInteractive).async {
+            let c0 = CACurrentMediaTime()
+            let seen = NSCursor.currentSystem
+            let c = seen ?? .arrow
+            let size = c.image.size
+            let img = c.image.layerContents(forContentsScale: 2)
+            let anchor = CGPoint(x: c.hotSpot.x / max(size.width, 1), y: 1 - c.hotSpot.y / max(size.height, 1))
+            let ms = (CACurrentMediaTime() - c0) * 1000
+            DispatchQueue.main.async {
+                self.cursorReading = false
+                self.arrow.contents = img
+                self.arrow.bounds.size = size
+                self.arrow.anchorPoint = anchor  // its actions are off (init)
+                if seen == nil, !self.cursorLost {
+                    self.cursorLost = true
+                    log("pointer: macOS gives no pointer shape, the arrow stands for all")
+                }  // Apple says a later macOS will always do so
+                if ms > 4 { log(String(format: "slow: cursor shape %.1f ms, off the main thread", ms)) }
+            }
+        }
+    }
+
     /// Single predicate owning whether any feature needs the 120 Hz display link to keep ticking.
     func hasActiveMotion(now: Double, budget: Int, most: Int, keys: Bool, pacing: Bool) -> Bool {
         fly != nil || steering != nil || budget < most || keys || pacing || mini?.held == true || mapPart != mapWant
-            || playBar?.moving == true || lastMove > now || (inside != nil && (handStill < 4 || now - inAt < 1))
+            || playBar?.moving == true || lastMove > now
+            || ((inside != nil || pipInside) && (handStill < 4 || now - inAt < 1))
     }
 
     func report() {

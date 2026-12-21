@@ -354,7 +354,7 @@ enum Copy {
     }
     enum Mini {
         static let close = "Hide Video", share = "Share", go = "Go to Window", play = "Play", pause = "Pause",
-            size = "Size", small = "Small", medium = "Medium", large = "Large"
+            size = "Size", small = "Small", medium = "Medium", large = "Large", move = "Drag to move"
         static func label(_ title: String) -> String { "Playing video: \(title)" }
     }
     enum Pref {

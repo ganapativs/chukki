@@ -645,6 +645,41 @@ func renderKeys() {
     v.updateNearShade()
     ok("Near-Full backdrop hides when focusBackdrop is Canvas", v.nearShaded == nil)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+    // PiP Hide Video, floating header above video rect, transparent strip hitTest, and active pointer motion.
+    do {
+        let pTile = Tile(id: 9991, window: nil2(), size: CGSize(width: 320, height: 420), origin: .zero)
+        v.pip = pTile
+        v.pipStageFrame = CGRect(x: 4000, y: 4000, width: 320, height: 420)
+        v.updateMini()
+        let m = v.mini
+        ok("PiP mini player created when not closed", m != nil && m?.tile === pTile)
+        if let m {
+            m.layoutSubtreeIfNeeded()
+            ok(
+                "PiP floating header sits above video rect with no overlap",
+                m.pipBar.frame.minY >= m.picture.frame.maxY && m.picture.frame.height > 0)
+            let emptyTop = CGPoint(x: m.frame.minX + 6, y: m.frame.maxY - 6)
+            ok("PiP transparent header strip passes clicks through outside pill", m.hitTest(emptyTop) == nil)
+            m.setPipBar(true)
+            let onGrip = CGPoint(x: m.frame.minX + m.pipBar.frame.minX + 18, y: m.frame.minY + m.pipBar.frame.midY)
+            ok("PiP drag handle catches pointer for dragging when shown", m.hitTest(onGrip) === m)
+            let onMore = CGPoint(x: m.frame.minX + m.pipBar.frame.minX + 53, y: m.frame.minY + m.pipBar.frame.midY)
+            ok("PiP size button catches pointer as Press when shown", m.hitTest(onMore) is Press)
+            v.pipInside = true
+            v.handStill = 0
+            v.inAt = CACurrentMediaTime()
+            ok(
+                "PiP live pointer keeps display link active",
+                v.hasActiveMotion(now: CACurrentMediaTime(), budget: 1, most: 1, keys: false, pacing: false))
+            v.pipInside = false
+            m.close()
+        }
+        ok("PiP close records id in miniClosed and ends mini player", v.miniClosed.contains(pTile.id) && v.mini == nil)
+        v.updateMini()
+        ok("PiP stays hidden after updateMini while id is in miniClosed", v.mini == nil)
+        v.pipLook([])
+        ok("PiP removal clears id from miniClosed", !v.miniClosed.contains(pTile.id) && v.pip == nil)
+    }
     ok("nothing of this came on your screen or took your keys", !win.isVisible && !NSApp.isActive)
     d.window = nil
     win.contentView = nil

@@ -702,7 +702,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc func toggleGrid() { Settings.shared.set("gridStyle", Settings.shared.gridStyle == .off ? "" : "Off") }
     @objc func toggleSnap() { Settings.shared.set("snapGrid", !Settings.shared.bool("snapGrid")) }
     @objc func toggleMini() {
-        Settings.shared.set("miniVideo", !Settings.shared.bool("miniVideo"))
+        if let p = canvas?.pip, canvas?.miniClosed.contains(p.id) == true {
+            canvas?.miniClosed.remove(p.id)
+            canvas?.settled = false
+            canvas?.wake()
+            return
+        }
+        let next = !Settings.shared.bool("miniVideo")
+        Settings.shared.set("miniVideo", next)
+        if next { canvas?.miniClosed.removeAll() }
         canvas?.settled = false
     }
     @objc func toggleMeter() { canvas?.toggleMeter() }

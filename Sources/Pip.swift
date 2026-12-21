@@ -35,6 +35,7 @@ extension CanvasView {
         if let p = pip, !found.contains(where: { $0.w.windowID == p.id }) {
             leavePip()
             p.stop()
+            miniClosed.remove(p.id)
             pip = nil
             pipAt = nil
             pipStageFrame = nil
@@ -92,17 +93,21 @@ extension CanvasView {
         else { return }
         pipStageFrame = pf
         if inside != nil { leaveTile(why: "own window") }
-        let mf = m.frame
-        let u = min(max((viewPoint.x - mf.minX) / max(mf.width, 1), 0.01), 0.99)
-        let v = min(max(1 - (viewPoint.y - mf.minY) / max(mf.height, 1), 0.01), 0.99)
+        let vf = m.pipPictureFrame(in: self)
+        guard vf.width > 10, vf.height > 10 else { return }
+        let u = min(max((viewPoint.x - vf.minX) / vf.width, 0.01), 0.99)
+        let v = min(max(1 - (viewPoint.y - vf.minY) / vf.height, 0.01), 0.99)
         let target = CGPoint(x: pf.minX + u * pf.width, y: pf.minY + v * pf.height)
         let stage = stageBounds.at(CGPoint(x: pf.midX, y: pf.midY)) ?? pf
         pipInside = true
+        inAt = CACurrentMediaTime()
+        handStill = 0
         wake()
         arrow.position = viewPoint
         cursor.isHidden = false
+        if arrow.contents == nil { refreshCursorShape() }
         warp(target)
-        hand?.aim(HandMap(r: pf, v: mf, b: bounds, k: mf.width / pf.width, whole: false, stage: stage))
+        hand?.aim(HandMap(r: pf, v: vf, b: bounds, k: vf.width / pf.width, whole: false, stage: stage))
         if let w = window {
             let q = w.convertPoint(toScreen: convert(viewPoint, to: nil))
             seenAt = CGPoint(x: q.x, y: mainTop() - q.y)
