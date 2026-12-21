@@ -157,16 +157,19 @@ final class SceneStore {
 final class SceneMiniMapView: NSView {
     let scene: CanvasScene
     let ink: NSColor
-    init(frame: NSRect, scene: CanvasScene, ink: NSColor) {
+    let selected: Bool
+    init(frame: NSRect, scene: CanvasScene, ink: NSColor, selected: Bool = false) {
         self.scene = scene
         self.ink = ink
+        self.selected = selected
         super.init(frame: frame)
         wantsLayer = true
         layer!.cornerRadius = 6
         layer!.cornerCurve = .continuous
-        layer!.backgroundColor = ink.withAlphaComponent(0.06).cgColor
+        layer!.backgroundColor =
+            (selected ? NSColor.white.withAlphaComponent(0.16) : ink.withAlphaComponent(0.06)).cgColor
         layer!.borderWidth = Tokens.hairline
-        layer!.borderColor = ink.withAlphaComponent(0.12).cgColor
+        layer!.borderColor = (selected ? NSColor.white.withAlphaComponent(0.28) : ink.withAlphaComponent(0.12)).cgColor
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -196,8 +199,10 @@ final class SceneMiniMapView: NSView {
             let r = NSRect(
                 x: ox + CGFloat(st.x) * k - rw / 2, y: oy + CGFloat(st.y) * k - rh / 2, width: rw, height: rh)
             let fill: NSColor
-            if let cname = st.colour, let c = tileColourPalette(cname) {
-                fill = c.withAlphaComponent(0.85)
+            if selected {
+                fill = NSColor.white.withAlphaComponent(st.pinnedLive ? 0.96 : 0.72)
+            } else if let cname = st.colour, let c = tileColourPalette(cname) {
+                fill = c.withAlphaComponent(0.88)
             } else {
                 fill = ink.withAlphaComponent(st.pinnedLive ? 0.65 : 0.36)
             }
@@ -384,7 +389,8 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
                 }
             }
 
-            let mini = SceneMiniMapView(frame: NSRect(x: 10, y: 7, width: 68, height: 40), scene: scene, ink: fg)
+            let mini = SceneMiniMapView(
+                frame: NSRect(x: 10, y: 7, width: 68, height: 40), scene: scene, ink: fg, selected: on)
             row.addSubview(mini)
 
             let badge = NSImageView(frame: NSRect(x: 90, y: 27, width: 16, height: 16))
@@ -409,10 +415,11 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
                 self.show()
             }
             updateBtn.isBordered = false
-            updateBtn.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-            updateBtn.contentTintColor = fg.withAlphaComponent(on ? 0.92 : Tokens.inkSecondary)
+            updateBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+            updateBtn.contentTintColor = on ? .white : ink.withAlphaComponent(Tokens.inkPrimary)
             updateBtn.hoverInk = fg
             updateBtn.wantsLayer = true
+            updateBtn.ground = on ? NSColor.white.withAlphaComponent(0.18) : ink.withAlphaComponent(0.08)
             updateBtn.frame = NSRect(x: 492, y: 15, width: 60, height: 24)
             row.addSubview(updateBtn)
 

@@ -369,7 +369,7 @@ extension CanvasView {
         let c = fly?.to ?? cam
         // judged by the landing: the bars go as the flight starts
         let tile = inside.map { c.toView(spillOf === $0 ? $0.layer.frame.union(spill.frame) : $0.layer.frame) }
-        let full = immersed
+        let full = immersed || splitPair != nil
         if !full {
             hideBars()
             hideHead()

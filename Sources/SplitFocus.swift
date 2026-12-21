@@ -239,6 +239,7 @@ extension CanvasView {
         }
         if full != nil { endFull() }
         if fan != nil { gather(follow: false) }
+        if !chosen.isEmpty { choose([]) }
         leaveTile()
         let savedCam = fly?.to ?? cam
         let pair = SplitPair(
@@ -251,6 +252,7 @@ extension CanvasView {
         raise(b)
         layoutSplitPair(pair, animated: true)
         solid(true)
+        fadeBars()
         haptic(.snap)
         log("split: enter \(a.id) | \(b.id) ratio=\(ratio.label)")
     }
@@ -302,6 +304,7 @@ extension CanvasView {
             apply()
         }
         layoutMap()
+        fadeBars()
         log("split: exit")
     }
 

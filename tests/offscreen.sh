@@ -9,7 +9,7 @@ OUT=${1:-$D/out}
 /bin/mkdir -p $OUT
 trap '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "${D:A}/Chukki.app" 2>/dev/null; defaults delete app.chukki.offscreen 2>/dev/null; /bin/rm -rf "$D"' EXIT
 /bin/cp -R $W/Sources $W/assets $W/scripts $W/VERSION $D/
-/bin/cp $W/tests/offscreen/StackTests.swift $W/tests/offscreen/CardTests.swift $W/tests/offscreen/FirstRunTests.swift $W/tests/offscreen/ShortcutTests.swift $D/Sources/
+/bin/cp $W/tests/offscreen/StackTests.swift $W/tests/offscreen/CardTests.swift $W/tests/offscreen/FirstRunTests.swift $W/tests/offscreen/ShortcutTests.swift $W/tests/offscreen/NextGenTests.swift $D/Sources/
 cd $D
 python3 $W/tests/offscreen/prepare.py || exit 2
 HOOKS=1 sh scripts/build.sh >build.log 2>&1 || {

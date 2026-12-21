@@ -434,7 +434,9 @@ struct CanvasPane: View {
                     Picker("", selection: $newRuleKind) {
                         ForEach(RuleMatchKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }.labelsHidden().frame(width: 90)
-                    TextField("github.com", text: $newRulePattern).textFieldStyle(.roundedBorder)
+                    TextField("", text: $newRulePattern, prompt: Text("github.com"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
                     Button("Add") {
                         let p = newRulePattern.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !p.isEmpty else { return }

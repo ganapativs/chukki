@@ -319,7 +319,7 @@ enum Copy {
             newWindow = "New Window"
     }
     enum Switcher {
-        static let placeholder = "Go to a window"
+        static let placeholder = "Search windows or tabs"
         // over 7 windows: the pick's place in the list, as there are more than show
         static func position(_ i: Int, _ n: Int) -> String { "\(i) of \(n)" }
         static func noMatch(_ q: String) -> String { "No window matches \u{201C}\(q)\u{201D}." }

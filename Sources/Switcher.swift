@@ -309,7 +309,7 @@ final class ScopePillView: NSView {
         CATransaction.commit()
         for (i, b) in buttons.enumerated() {
             let active = i == idx
-            let fg = active ? NSColor.white : ink.withAlphaComponent(Tokens.inkSecondary)
+            let fg = active ? NSColor.white : ink.withAlphaComponent(0.78)
             b.attributedTitle = NSAttributedString(
                 string: SwitcherScope.allCases[i].rawValue,
                 attributes: [
@@ -357,7 +357,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         previewCaption = textLabel("", Tokens.caption, ink.withAlphaComponent(Tokens.inkSecondary))
         previewCaption.alignment = .center
         hintBar = textLabel(
-            "\u{21A9} Open  \u{21E7}\u{21A9} Focus  Tab Scope  \u{2318}\u{232B} Close  \u{238B} Dismiss",
+            "\u{21A9} Open \u{00B7} \u{21E7}\u{21A9} Focus \u{00B7} Tab Scope \u{00B7} \u{2318}\u{232B} Close",
             Tokens.caption, ink.withAlphaComponent(Tokens.inkTertiary))
         hintBar.alignment = .center
         scopePill = ScopePillView(frame: NSRect(x: 16, y: H - 88, width: 196, height: 24), ink: ink, initial: scope)
@@ -388,9 +388,9 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         let down = NSBox(frame: NSRect(x: 340, y: 0, width: 1, height: H))
         across.boxType = .separator
         down.boxType = .separator
-        let slotH = max(140, H - 72)
-        let ph = min((288 * CanvasView.tileSize.height / CanvasView.tileSize.width).rounded(), min(216, slotH))
-        let py = 48 + ((H - 64 - ph) / 2).rounded()
+        let slotH = max(140, H - 82)
+        let ph = min((288 * CanvasView.tileSize.height / CanvasView.tileSize.width).rounded(), min(210, slotH))
+        let py = 58 + ((H - 74 - ph) / 2).rounded()
         previewWrap.frame = CGRect(x: 356, y: py, width: 288, height: ph)
         previewWrap.cornerRadius = Tokens.Radius.tile
         previewWrap.cornerCurve = .continuous
@@ -410,8 +410,8 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         preview.actions = ["contents": NSNull()]
         previewWrap.addSublayer(preview)
         content.layer!.addSublayer(previewWrap)
-        previewCaption.frame = NSRect(x: 352, y: 30, width: 296, height: 16)
-        hintBar.frame = NSRect(x: 346, y: 10, width: 308, height: 16)
+        previewCaption.frame = NSRect(x: 352, y: 34, width: 296, height: 16)
+        hintBar.frame = NSRect(x: 346, y: 12, width: 308, height: 16)
         empty.frame = NSRect(x: 20, y: H - 126, width: 300, height: 18)
         for s in [searchIcon, field, scopePill, position, across, down, rows, empty, previewCaption, hintBar]
             as [NSView]
