@@ -123,11 +123,22 @@ extension CanvasView {
         bar.addSubview(divider)
         addSubview(tools)
         toolbar = tools
+        layoutToolbar()
         toolTips()
         hearMusic()  // PlayBar.swift
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel(Copy.Canvas.label)
+    }
+    /// Places the bottom toolbar at bottom-left (`Left`) or bottom-center (`Center`) so vertical-tab browsers
+    /// can keep Chrome's bottom-left `+` button completely clear.
+    func layoutToolbar() {
+        guard let tools = toolbar else { return }
+        let centered = Settings.shared.string("toolbarPlace") == "Center"
+        let x: CGFloat = centered ? ((bounds.width - tools.frame.width) / 2).rounded() : Shelf.edge
+        let at = NSPoint(x: max(Shelf.edge, x), y: Shelf.edge)
+        if tools.frame.origin != at { tools.setFrameOrigin(at) }
+        tools.autoresizingMask = centered ? [.minXMargin, .maxXMargin] : []
     }
     /// Name and key, from the table in Copy.swift. Again when the hot-key modifiers or the last layout change.
     func toolTips() {

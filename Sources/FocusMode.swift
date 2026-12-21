@@ -46,6 +46,81 @@ extension CanvasView {
         focusWindow(t)
         return true
     }
+    func captureTileSnap(_ t: Tile) -> TileSnap? {
+        guard t.sizing == nil, t.morphHold == nil else { return nil }
+        let src: Any? = directTile === t ? directLast?.0 : t.layer.contents
+        let rect = directTile === t ? directLast?.1 ?? CGRect(x: 0, y: 0, width: 1, height: 1) : t.layer.contentsRect
+        guard let img = snapshotSurface(src, contentsRect: rect) else { return nil }
+        let snap = TileSnap(
+            image: img, size: t.size, title: t.tabTitle ?? "", appName: t.appName, at: CACurrentMediaTime())
+        snapOrder.removeAll { $0 == t.id }
+        snapOrder.append(t.id)
+        while snapOrder.count > 8 {
+            let old = snapOrder.removeFirst()
+            tiles[old]?.canvasSnap = nil
+            tiles[old]?.focusSnap = nil
+        }
+        return snap
+    }
+    func dropTileSnaps(_ id: CGWindowID) {
+        snapOrder.removeAll { $0 == id }
+        tiles[id]?.canvasSnap = nil
+        tiles[id]?.focusSnap = nil
+        tiles[id]?.morphHold = nil
+    }
+    func clearAllTileSnaps() {
+        for id in snapOrder {
+            tiles[id]?.canvasSnap = nil
+            tiles[id]?.focusSnap = nil
+        }
+        snapOrder.removeAll()
+    }
+    private func snapMatches(_ snap: TileSnap, target: CGSize, tile t: Tile) -> Bool {
+        guard abs(snap.size.width - target.width) < 6, abs(snap.size.height - target.height) < 6,
+            CACurrentMediaTime() - snap.at < 600
+        else { return false }
+        if let app = t.appName, snap.appName == app { return true }
+        return !snap.title.isEmpty && snap.title == (t.tabTitle ?? "")
+    }
+    private func startOptimisticMorph(_ t: Tile, target: CGSize, snap: TileSnap) {
+        let old = t.size
+        let isLarge =
+            max(target.width / max(old.width, 1), old.width / max(target.width, 1)) > 1.25
+            || max(target.height / max(old.height, 1), old.height / max(target.height, 1)) > 1.25
+        guard isLarge else { return }
+        t.morphGen += 1
+        let gen = t.morphGen
+        let expanding = target.width >= old.width
+        t.morphHold = MorphHold(
+            gen: gen, target: target, snap: snap.image, expanding: expanding, firstSig: nil, at: CACurrentMediaTime())
+        let a = t.layer.frame
+        let c = t.layer.position
+        let n = CGSize(width: (target.width * t.zoom).rounded(), height: (target.height * t.zoom).rounded())
+        let b = CGRect(
+            x: (c.x - n.width / 2).rounded(), y: (c.y - n.height / 2).rounded(), width: n.width, height: n.height)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if directTile === t { endDirect(keep: false) }
+        t.layer.contents = snap.image
+        t.layer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        frameTile(t, b, moving: true)
+        CATransaction.commit()
+        if !calm, a.width > 1, a.height > 1 {
+            let fadeIn = CABasicAnimation(keyPath: "opacity")
+            fadeIn.fromValue = 0.25
+            fadeIn.toValue = 1
+            fadeIn.duration = 0.16
+            fadeIn.timingFunction = easeOut
+            t.layer.add(fadeIn, forKey: "morphIn")
+        }
+        // Liveness ceiling: release the optimistic hold if Chrome never sends a matching resize.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+            guard let self, self.tiles[t.id] === t, t.morphHold?.gen == gen else { return }
+            t.morphHold = nil
+            t.sizing = nil
+            self.setSize(t, centre: t.layer.position)
+        }
+    }
     func enterFull(_ t: Tile) {
         endFull()
         // still on its way out of a page's full screen: resizeWindow refuses it, and its want would stay
@@ -57,14 +132,16 @@ extension CanvasView {
         if fan != nil { gather(follow: false) }
         if let f = fitted.removeValue(forKey: t.id) { setSize(t, zoom: f.own, centre: t.layer.position) }
         raise(t)
+        if let snap = captureTileSnap(t) { t.canvasSnap = snap }
+        let target = CGSize(
+            width: min(bounds.width, CanvasView.tileSize.width),
+            height: min(bounds.height, CanvasView.tileSize.height))
+        if let snap = t.focusSnap, snapMatches(snap, target: target, tile: t) {
+            startOptimisticMorph(t, target: target, snap: snap)
+        }
         full = (t.id, t.want ?? t.size)
         log("focus: window \(t.id) fills the screen, its own size \(Int(t.size.width))x\(Int(t.size.height))")
-        sizeLanded(
-            t,
-            CGSize(
-                width: min(bounds.width, CanvasView.tileSize.width),
-                height: min(bounds.height, CanvasView.tileSize.height)),
-            immediate: true)
+        sizeLanded(t, target, immediate: true)
     }
     /// Focus is over, whatever ended it: the window gets its own size back immediately so it morphs with the
     /// exit flight instead of snapping after landing.
@@ -81,6 +158,10 @@ extension CanvasView {
                 page?.was = f.was
                 askPageOut(t)
             } else {
+                if let snap = captureTileSnap(t) { t.focusSnap = snap }
+                if let snap = t.canvasSnap, snapMatches(snap, target: f.was, tile: t) {
+                    startOptimisticMorph(t, target: f.was, snap: snap)
+                }
                 sizeLanded(t, f.was, immediate: true)
             }
         }
@@ -136,7 +217,9 @@ extension CanvasView {
         guard dwellAt == 0 else { return }
         let now = CACurrentMediaTime()
         dwellAt = now
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+        // Guard bottom-left vertical-tabs `+` button in Focus Mode with a 0.50 s deliberate hold instead of 0.20 s.
+        let wait = (low && Settings.shared.string("toolbarPlace") == "Left" && at.x < 88) ? 0.50 : 0.20
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let s = self, s.dwellAt == now, s.immersed, s.modal == nil, NSEvent.pressedMouseButtons == 0,
                 s.window?.isOnActiveSpace == true, NSApp.isActive || s.familyFront, let t = s.focus
             else { return }

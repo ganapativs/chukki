@@ -1033,6 +1033,7 @@ extension CanvasView {
         super.setFrameSize(s)
         settled = false  // the pass at rest sizes the mini player to the new view
         playBar?.place()
+        layoutToolbar()
         if pickBar != nil { layoutPickBar() }  // words or symbols, by the room there is
         lens.bounds = bounds
         // its middle is the window's: the 0.985 of a modal shrinks toward it
@@ -1098,6 +1099,10 @@ extension CanvasView {
             playBar?.hear()
         case "mapOpen": overMap(nil)
         case "clock": layoutClock()
+        case "toolbarPlace":
+            layoutToolbar()
+            layoutClock()
+            if pickBar != nil { layoutPickBar() }
         case "liveWindows": setLive()
         case "playBar": layoutPlay()
         case "equalizer", "eqLook", "eqSmall", "eqColours":

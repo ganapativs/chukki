@@ -1294,6 +1294,7 @@ extension CanvasView {
             armLidTrim()
         }
         tiles[t.id] = nil
+        dropTileSnaps(t.id)
         unpinLive(t.id)
         fitted[t.id] = nil
         closeWatched.remove(t.id)

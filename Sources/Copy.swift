@@ -383,7 +383,9 @@ enum Copy {
             clickFocusNote =
                 "Off: a click works in the page and the view stays. On: it works in the page too, and the window fills the screen."
         static let mapOpen = "Keep the map open", mapNote = "Off: it is small until you point at it.",
-            clock = "Clock when you zoom out"
+            clock = "Clock when you zoom out", toolbarPlace = "Toolbar position",
+            toolbarPlaceNote = "Center keeps bottom-left vertical tabs clear.",
+            toolbarPlaces = ["Left", "Center"]
         // in the order of Settings.mods
         static let keysUse = "Shortcut keys use", mods = ["Control-Option", "Control-Option-Command (for VoiceOver)"]
         static let live = "Live windows",

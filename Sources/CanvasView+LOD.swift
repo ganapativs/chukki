@@ -210,6 +210,7 @@ extension CanvasView {
         for t in tiles.values where t.paused == .shared && !t.layer.frame.intersects(vis) {
             compactSharedPicture(t, forceLow: true)
         }
+        clearAllTileSnaps()
         malloc_zone_pressure_relief(nil, 0)
     }
     func armLidTrim() {

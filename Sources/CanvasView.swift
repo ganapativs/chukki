@@ -70,6 +70,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     }
     // True when mouseDown began on PlayBar/mini/toolbar so shrinking bars never fire clickOutside.
     var barPressed = false
+    // LRU of tiles holding cached focus/canvas snapshots (capped at 8 to bound RAM).
+    var snapOrder: [CGWindowID] = []
+    // Bottom-left vertical-tabs overshoot grace so bumping Chrome's `+` never flashes Chukki's toolbar over it.
+    var toolbarDelay: DispatchWorkItem?, toolbarDeferred = false
     var ticks = 0, worstTick = 0.0, worstNow = 0.0, lastTick = 0.0, cursorSeen = Int32(0), cursorLost = false,
         cursorReading = false
     // per second: ms from the stage frame (its displayTime) to the screen frame that shows it
@@ -228,6 +232,15 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             // link left a frozen arrow on the tile after a 3-finger swipe, a launcher key or a
             // screenshot.
             if old !== inside {
+                if let t = inside {
+                    cancelToolbarDefer()
+                    _ = t
+                } else if let o = old, let bar = toolbar, Settings.shared.string("toolbarPlace") == "Left",
+                    (fly?.to ?? cam).toView(o.layer.frame).intersects(bar.frame)
+                {
+                    let pt = viewPoint(seenAt)
+                    if pt.x < 96, pt.y < 72 { deferToolbarReveal() }
+                }
                 barsNear = inside != nil && (old == nil || barsNear) && nearBars(viewPoint(seenAt))
                 settled = false
                 wake()

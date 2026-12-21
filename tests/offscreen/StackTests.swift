@@ -189,7 +189,7 @@ func renderStacks() {
                     id: id, window: nil2(), size: s, centre: CGPoint(x: CGFloat(i) * 1900, y: 0), appearing: false)
                 t.layer.contents = page(i, s)
                 t.staged = true
-                t.sizing = (CACurrentMediaTime(), page(i, s))
+                t.sizing = (CACurrentMediaTime(), page(i, s), s, nil)
                 ids.append(id)
                 refs.append(Ref(tile: t, layer: t.layer))
                 v.fitted[id] = (1, 1)
@@ -292,7 +292,7 @@ func renderStacks() {
                 let t = v.add(
                     id: id, window: nil2(), size: s, centre: CGPoint(x: CGFloat(i) * 1900, y: 0), appearing: false)
                 t.layer.contents = page(i, s)
-                t.sizing = (0, page(i, s))
+                t.sizing = (0, page(i, s), s, nil)
                 t.staged = true
                 set(v, t)
                 refs.append((name, Ref(tile: t)))

@@ -25,6 +25,25 @@ enum Media: String {
     }
 }
 
+/// Cached crisp snapshot of a tile at a known layout size (canvas or Focus) for zero-flicker optimistic morphs.
+struct TileSnap {
+    let image: CGImage
+    let size: CGSize
+    let title: String
+    let appName: String?
+    let at: Double
+}
+
+/// Active optimistic morph holding a target-size snapshot until Blink commits the real reflowed frame.
+struct MorphHold {
+    let gen: Int
+    let target: CGSize
+    let snap: CGImage?
+    let expanding: Bool
+    var firstSig: [UInt8]?
+    let at: Double
+}
+
 final class Tile: NSObject, SCStreamOutput {
     static let queue = DispatchQueue(label: "chukki.capture")
     // streams are made, changed and stopped here, in order
@@ -147,7 +166,8 @@ final class Tile: NSObject, SCStreamOutput {
     /// Main thread. px: the picture size in pixels the stream was last set to. sizing: Chrome answered a new
     /// window size at `at`; until a picture of that size comes (or 300 ms), the tile keeps its old frame and
     /// its last picture, and `last` holds the newest picture of the old size (CanvasView.show).
-    var px = (w: 0, h: 0), sizing: (at: Double, last: Any?)?
+    var px = (w: 0, h: 0), sizing: (at: Double, last: Any?, oldSize: CGSize, firstSig: [UInt8]?)?
+    var canvasSnap: TileSnap?, focusSnap: TileSnap?, morphHold: MorphHold?, morphGen = 0
 
     // the probe's alive=, for the leak test: every tile made and not yet freed. Main thread makes them, the
     // last owner frees them: under Tile.lock

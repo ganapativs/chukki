@@ -3,6 +3,8 @@
 // tests/offscreen.sh builds and runs it; it is never part of the app.
 import AppKit
 import Carbon.HIToolbox
+import CoreVideo
+import IOSurface
 
 private let letters: [String: Int] = [
     "a": kVK_ANSI_A, "b": kVK_ANSI_B, "c": kVK_ANSI_C, "e": kVK_ANSI_E, "f": kVK_ANSI_F, "g": kVK_ANSI_G,
@@ -473,6 +475,82 @@ func renderKeys() {
     if let dir = ProcessInfo.processInfo.environment["STACK_OUT"] {
         renderVisualAudit(in: dir)
     }
+    // Phase 0: IOSurface gutter-frame rejection, shrink reflow detection, and optimistic morph.
+    func makeTestSurface(width: Int, height: Int, rightColor: (UInt8, UInt8, UInt8), leftColor: (UInt8, UInt8, UInt8))
+        -> IOSurface?
+    {
+        let props: [IOSurfacePropertyKey: Any] = [
+            .width: width, .height: height, .bytesPerElement: 4, .bytesPerRow: width * 4,
+            .allocSize: width * height * 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+        ]
+        guard let s = IOSurface(properties: props) else { return nil }
+        IOSurfaceLock(s, [], nil)
+        let ptr = IOSurfaceGetBaseAddress(s).assumingMemoryBound(to: UInt8.self)
+        let bpr = IOSurfaceGetBytesPerRow(s)
+        for y in 0..<height {
+            let row = ptr + y * bpr
+            for x in 0..<width {
+                let c = x < width / 3 ? leftColor : rightColor
+                let off = x * 4
+                row[off] = c.2
+                row[off + 1] = c.1
+                row[off + 2] = c.0
+                row[off + 3] = 255
+            }
+        }
+        IOSurfaceUnlock(s, [], nil)
+        return s
+    }
+    if let gutter = makeTestSurface(width: 1200, height: 800, rightColor: (10, 10, 10), leftColor: (120, 60, 200)),
+        let reflowed = makeTestSurface(width: 1200, height: 800, rightColor: (20, 180, 90), leftColor: (200, 140, 20))
+    {
+        ok(
+            "isGutterFrame rejects uniform right-side void when expanding",
+            isGutterFrame(gutter, oldSize: CGSize(width: 400, height: 800), newSize: CGSize(width: 1200, height: 800)))
+        // Paint textured right half to simulate committed desktop layout.
+        IOSurfaceLock(reflowed, [], nil)
+        let ptr = IOSurfaceGetBaseAddress(reflowed).assumingMemoryBound(to: UInt8.self)
+        let bpr = IOSurfaceGetBytesPerRow(reflowed)
+        for y in 0..<800 {
+            let row = ptr + y * bpr
+            for x in 400..<1200 {
+                let off = x * 4
+                row[off] = UInt8((x + y) % 250)
+                row[off + 1] = UInt8((x * 2) % 250)
+                row[off + 2] = UInt8((y * 3) % 250)
+                row[off + 3] = 255
+            }
+        }
+        IOSurfaceUnlock(reflowed, [], nil)
+        ok(
+            "isGutterFrame accepts committed textured desktop frame",
+            !isGutterFrame(
+                reflowed, oldSize: CGSize(width: 400, height: 800), newSize: CGSize(width: 1200, height: 800)))
+        let s1 = surfaceSignature(gutter)
+        let s2 = surfaceSignature(reflowed)
+        ok("surfaceSignature detects shrink reflow commit", signatureDelta(s1, s2) > 12)
+        ok("surfaceSignature rejects identical pre-reflow frame", signatureDelta(s1, s1) == 0)
+        ok("snapshotSurface creates bounded CGImage from IOSurface", snapshotSurface(reflowed, maxDim: 640) != nil)
+    } else {
+        ok("IOSurface test surface created", false)
+    }
+    // Toolbar vertical-tab overshoot defer & Center placement.
+    let barPrev = v.toolbar?.frame.origin ?? .zero
+    v.deferToolbarReveal()
+    v.fadeBars()
+    ok("toolbarDefer holds toolbar down during overshoot grace", v.toolbarDeferred)
+    v.cancelToolbarDefer()
+    ok("cancelToolbarDefer releases toolbar immediately", !v.toolbarDeferred)
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "toolbarPlace": "Center"], forName: UserDefaults.argumentDomain)
+    v.layoutToolbar()
+    ok(
+        "toolbarPlace Center centers bottom toolbar",
+        v.toolbar.map { abs($0.frame.midX - v.bounds.midX) < 2 } ?? false)
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "toolbarPlace": "Left"], forName: UserDefaults.argumentDomain)
+    v.layoutToolbar()
+    ok("toolbarPlace Left restores left toolbar origin", v.toolbar?.frame.origin == barPrev)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
     ok("nothing of this came on your screen or took your keys", !win.isVisible && !NSApp.isActive)
     d.window = nil
@@ -601,6 +679,16 @@ private func renderVisualAudit(in dir: String) {
         v.setZen(false, animated: false)
 
         if tag == "dark" {
+            // Centered toolbar layout (clears bottom-left vertical tabs)
+            UserDefaults.standard.setVolatileDomain(
+                ["theme": theme, "toolbarPlace": "Center"], forName: UserDefaults.argumentDomain)
+            v.layoutToolbar()
+            v.layoutClock()
+            snap(v, "\(dir)/ui-toolbar-center-dark.png")
+            UserDefaults.standard.setVolatileDomain(["theme": theme], forName: UserDefaults.argumentDomain)
+            v.layoutToolbar()
+            v.layoutClock()
+
             // Multi-select PickBar
             v.choose([tiles[0].id, tiles[2].id])
             snap(v, "\(dir)/ui-pickbar-dark.png")
@@ -636,7 +724,7 @@ func renderSwitches() {
     let values: [String: [String]] = [
         "theme": Theme.all.map(\.name), "gridStyle": GridStyle.allCases.map(\.rawValue), "hotKeyMods": Settings.mods,
         "haptics": Settings.feels, "liveWindows": Settings.lives, "saverEvery": Settings.everies,
-        "halftoneAt": ["0.250,0.750", "1.000,0.000"],
+        "halftoneAt": ["0.250,0.750", "1.000,0.000"], "toolbarPlace": Settings.toolbarPlaces,
     ].merging(Settings.looks) { $1 }
     // a login item is a lasting change to the Mac
     for (k, def) in Settings.defaults.sorted(by: { $0.key < $1.key }) where k != "openAtLogin" {

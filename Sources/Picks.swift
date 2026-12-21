@@ -253,8 +253,13 @@ extension CanvasView {
         done.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
         done.setFrameOrigin(NSPoint(x: x, y: 4))
         content.addSubview(done)
-        panel.setFrameOrigin(
-            NSPoint(x: max(min(((bounds.width - r.width) / 2).rounded(), right - 8 - r.width), left + 8), y: 16))
+        let centered = Settings.shared.string("toolbarPlace") == "Center"
+        let px =
+            centered
+            ? ((bounds.width - r.width) / 2).rounded()
+            : max(min(((bounds.width - r.width) / 2).rounded(), right - 8 - r.width), left + 8)
+        let py: CGFloat = centered ? CanvasView.aboveBar : 16
+        panel.setFrameOrigin(NSPoint(x: px, y: py))
         panel.autoresizingMask = [.minXMargin, .maxXMargin]
         panel.setAccessibilityElement(true)
         panel.setAccessibilityRole(.group)

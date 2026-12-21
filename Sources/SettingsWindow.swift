@@ -343,6 +343,15 @@ struct CanvasPane: View {
                     Text(Copy.Pref.mapNote)
                 }
                 Toggle(Copy.Pref.clock, isOn: s.on("clock"))
+                Picker(selection: s.pick("toolbarPlace")) {
+                    ForEach(Settings.toolbarPlaces.indices, id: \.self) {
+                        Text(Copy.Pref.toolbarPlaces[$0]).tag(Settings.toolbarPlaces[$0])
+                    }
+                } label: {
+                    Text(Copy.Pref.toolbarPlace)
+                    Text(Copy.Pref.toolbarPlaceNote)
+                }
+                .pickerStyle(.segmented)
                 Toggle(isOn: s.on("miniVideo")) {
                     Text(Copy.Pref.video)
                     Text(Copy.Pref.videoNote)

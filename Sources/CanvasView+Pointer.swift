@@ -345,6 +345,26 @@ extension CanvasView {
     func viewPoint(_ p: CGPoint) -> CGPoint {
         window.map { convert($0.convertPoint(fromScreen: NSPoint(x: p.x, y: mainTop() - p.y)), from: nil) } ?? p
     }
+    func deferToolbarReveal() {
+        toolbarDelay?.cancel()
+        toolbarDeferred = true
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.toolbarDeferred = false
+            self.toolbarDelay = nil
+            self.fadeBars()
+        }
+        toolbarDelay = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26, execute: item)
+    }
+    func cancelToolbarDefer() {
+        toolbarDelay?.cancel()
+        toolbarDelay = nil
+        if toolbarDeferred {
+            toolbarDeferred = false
+            fadeBars()
+        }
+    }
     func fadeBars() {
         let c = fly?.to ?? cam
         // judged by the landing: the bars go as the flight starts
@@ -381,7 +401,9 @@ extension CanvasView {
             guard let v, v !== map || !tiles.isEmpty else { continue }
             // Any window, not only the one in the middle.
             backBar(v, over: full || pages.contains { barHidden($0, bar: v.frame) })
-            let to: CGFloat = (full ? !barsUp : barHidden(tile, bar: v.frame) && !barsNear) ? 0 : 1
+            let deferred = v === toolbar && toolbarDeferred
+            let to: CGFloat =
+                deferred ? 0 : (full ? !barsUp : barHidden(tile, bar: v.frame) && !barsNear) ? 0 : 1
             guard v.alphaValue != to else { continue }
             slide(v, in: to == 1, by: -16)  // FocusMode.swift
         }
@@ -479,6 +501,9 @@ extension CanvasView {
                 }
             } else if e.type == .mouseMoved, let a = away, !backIn(a, p), immersed, let w = window {
                 dwell(convert(w.convertPoint(fromScreen: NSPoint(x: p.x, y: mainTop() - p.y)), from: nil))
+            } else if e.type == .mouseMoved, toolbarDeferred {
+                let pt = viewPoint(p)
+                if pt.x >= 96 || pt.y >= 72 { cancelToolbarDefer() }
             } else if e.type == .flagsChanged, focus != nil,
                 !e.modifierFlags.intersection([.command, .control]).isEmpty, familyFront
             {

@@ -94,7 +94,8 @@ extension CanvasView {
     /// starts at the second picture within 50 ms and ends after 3 s with fewer than 10 pictures each (report).
     /// Its 2 drawables are 27 MB each, and a still page needs none.
     func direct(_ t: Tile, _ s: IOSurface, crop: CGRect, rect: CGRect) -> Bool {
-        guard t === focus, lastMove <= CACurrentMediaTime(), t.sizing == nil, t.paused == nil, !t.closing,
+        guard t === focus, lastMove <= CACurrentMediaTime(), t.sizing == nil, t.morphHold == nil, t.paused == nil,
+            !t.closing,
             t.lod.fps >= stageHz, crop.width > 0, crop.height > 0
         else {
             if directTile === t { endDirect(keep: false) }

@@ -439,13 +439,36 @@ extension CanvasView {
     /// place. A grown one that comes late, after the menus closed: on the tile only.
     func show(_ t: Tile, _ surface: Any) {
         let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
-        // a new window size (takeSize): the old size's pictures wait, the first of the new size comes with
-        // the new frame
-        if t.sizing != nil, let s = surface as? IOSurface {
+        // Hold the optimistic target-size snapshot crisp until Chrome starts sending the resized layout.
+        if t.morphHold != nil, t.sizing == nil { return }
+        // a new window size (takeSize): the old size's pictures wait, the first real reflowed picture comes with
+        // the new frame (rejecting Chrome's pre-reflow gutter frame on expand and cropped-desktop frame on shrink).
+        if var w = t.sizing, let s = surface as? IOSurface {
             guard pictureFits(s.width, s.height, t.px) else {
                 t.sizing?.last = surface
                 return
             }
+            let expanding = t.size.width > w.oldSize.width * 1.25 || t.size.height > w.oldSize.height * 1.25
+            let shrinking = t.size.width < w.oldSize.width * 0.80 || t.size.height < w.oldSize.height * 0.80
+            if expanding, isGutterFrame(s, oldSize: w.oldSize, newSize: t.size) {
+                t.sizing?.last = surface
+                return
+            }
+            if shrinking {
+                let sig = surfaceSignature(s)
+                if let first = w.firstSig {
+                    if signatureDelta(first, sig) <= 12 {
+                        t.sizing?.last = surface
+                        return
+                    }
+                } else {
+                    w.firstSig = sig
+                    w.last = surface
+                    t.sizing = w
+                    return
+                }
+            }
+            t.morphHold = nil
             sized(t)  // the caller's commit (showPictures): frame and picture on the same frame of your screen
         }
         guard let s = surface as? IOSurface, let g = t.grown(s.width, s.height) else {
