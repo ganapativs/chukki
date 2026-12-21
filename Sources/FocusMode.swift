@@ -113,10 +113,22 @@ extension CanvasView {
         frameTile(t, b, moving: true)
         CATransaction.commit()
         if !calm, a.width > 1, a.height > 1 {
+            let sizeAnim = CABasicAnimation(keyPath: "bounds.size")
+            sizeAnim.fromValue = NSValue(size: a.size)
+            sizeAnim.toValue = NSValue(size: b.size)
+            sizeAnim.duration = 0.22
+            sizeAnim.timingFunction = easeOut
+            t.layer.add(sizeAnim, forKey: "morphSize")
+            let sAnim = CABasicAnimation(keyPath: "bounds.size")
+            sAnim.fromValue = NSValue(size: a.insetBy(dx: -Chrome.margin, dy: -Chrome.margin).size)
+            sAnim.toValue = NSValue(size: b.insetBy(dx: -Chrome.margin, dy: -Chrome.margin).size)
+            sAnim.duration = 0.22
+            sAnim.timingFunction = easeOut
+            t.shadow.add(sAnim, forKey: "morphSize")
             let fadeIn = CABasicAnimation(keyPath: "opacity")
-            fadeIn.fromValue = 0.25
+            fadeIn.fromValue = 0.6
             fadeIn.toValue = 1
-            fadeIn.duration = 0.16
+            fadeIn.duration = 0.12
             fadeIn.timingFunction = easeOut
             t.layer.add(fadeIn, forKey: "morphIn")
         }

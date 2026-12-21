@@ -752,6 +752,45 @@ func renderKeys() {
         ok(
             "warmth caps overview hover rate to <= 30 fps while keeping sharp res",
             wOverview.map { $0.fps <= 30 && $0.res >= 0.5 } ?? false)
+        // Regression: glide() and Magic Fit -> full-screen focus always wake the 120 Hz link even with no stream work.
+        for x in t {
+            x.lod = LOD(res: 0.5, fps: 1)
+            x.wanted = x.lod
+            x.shown = x.part
+        }
+        v.fly = nil
+        v.cam = v.allView()!
+        v.idle = 5
+        v.glide(to: v.tileView(t[0]))
+        ok("glide wakes display link even when no stream work is needed", v.fly != nil && v.idle == 0)
+        // Full user sequence: full-screen -> overview -> Magic Fit -> idle -> full-screen again.
+        v.focusWindow(t[0])
+        if let f = v.fly {
+            v.cam = f.to
+            v.fly = nil
+        }
+        v.performOverview()
+        if let f = v.fly {
+            v.cam = f.to
+            v.fly = nil
+        }
+        v.fillScreen()
+        if let f = v.fly {
+            v.cam = f.to
+            v.fly = nil
+        }
+        for x in t {
+            x.lod = LOD(res: 0.5, fps: 1)
+            x.wanted = x.lod
+            x.shown = x.part
+        }
+        v.idle = 5
+        v.focusWindow(t[0])
+        ok(
+            "full-screen focus morphs and wakes link after overview and Magic Fit",
+            v.fly != nil && v.idle == 0 && v.full?.id == t[0].id)
+        v.endFull()
+        v.fly = nil
     }
     ok("nothing of this came on your screen or took your keys", !win.isVisible && !NSApp.isActive)
     d.window = nil

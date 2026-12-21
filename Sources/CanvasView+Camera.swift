@@ -70,6 +70,7 @@ extension CanvasView {
         fly = Fly(
             from: cam, around: around, to: c, view: bounds.size, at: t0, about: about, response: response, coast: coast)
         fly?.fresh = !moving
+        wake()  // always start the 120 Hz link for a flight, even when no stream needs changing
         flightLog = nil  // focusOn names the window it flies into
         fadeBars()  // the toolbar and the map go or come with the flight, not after it
         updateNearShade()  // start Near-Full backdrop fade immediately with the flight instead of popping at landing

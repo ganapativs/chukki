@@ -174,10 +174,9 @@ extension CanvasView {
         }
         // a modal panel's first 2 s: no lids, so the switcher's previews of windows out of view are fresh
         if full { lid(modal != nil ? [] : covered) }
-        if needsStreamWork() {
-            streamsCheckDue = true
-            wake()
-        }
+        let streamWork = needsStreamWork()
+        if streamWork { streamsCheckDue = true }
+        if streamWork || fly != nil || steering != nil { wake() }
     }
     /// Yes: Chrome paints every stage window at the stage's rate all the time, also outside the view and while
     /// you work elsewhere. A lid is a plain opaque window of this app over one stage window: macOS tells Chrome
