@@ -61,7 +61,10 @@ The other keys worth learning first:
 | Keys | What they do |
 | --- | --- |
 | <kbd>Option</kbd> <kbd>Tab</kbd> | Show all windows, or go into the one under the pointer |
-| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>K</kbd> | Find a window in the Spotlight switcher |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>K</kbd> | Search windows and tabs (`All`, `Windows`, or `Tabs`) |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>J</kbd> | Open Scenes to save and restore canvas snapshots |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>D</kbd> | Split-View Pair Focus on two selected windows |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>X</kbd> | Swap the left and right split-view windows |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>1</kbd> to <kbd>9</kbd> | Jump to a window |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>G</kbd> | Arrange everything in a grid |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>L</kbd> | Lock pan, zoom, or arrange independently |
@@ -84,6 +87,21 @@ Drag one window onto another to stack them. Open a stack and it lays its windows
 
 ![Centered toolbar, docked stack count badge, Always-Live pin, and Spotlight Switcher](assets/screenshots/controls.png)
 
+## Workspaces, tabs, and split focus
+
+- **Tab-scoped switcher (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>K</kbd>):** filter between `All`, `Windows`, and `Tabs` (`Tab` cycles, `⌘1`–`⌘3` jump) with distinct rows and lazy Accessibility tab indexing so you jump straight into the exact tab.
+- **Scenes (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>J</kbd>):** save and restore named layouts, stacks, colours, and Always-Live pins in `scenes.json`. Reboot-resilient fingerprint matching survives `CGWindowID` resets across browser restarts, with inline Save/Update/Delete and Undo.
+- **Quick Split-View Pair Focus (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>D</kbd>, swap <kbd>Control</kbd> <kbd>Option</kbd> <kbd>X</kbd>):** focus two windows side by side with an interactive 6 pt center seam that snaps between `50/50`, `65/35`, and `35/65` with haptic feedback.
+- **Smart rules & domain auto-stacking:** opt-in `Settings > Canvas` toggles (`autoStackMedia`, `autoStackDomain`, `autoColorProfile`, all off by default), custom rules in `rules.json`, and `Arrange > Apply Smart Rules`.
+- **Browser engine abstraction:** `Settings > Canvas > Browser engines` selects `Chromium` (default), `Chromium+Safari`, or `All` (adds Firefox / Zen).
+- **Opt-in local extension bridge:** off by default (`extensionBridge`). Connects to the bundled MV3 companion ([extension/README.md](extension/README.md)) over an owner-only POSIX Unix socket (`0600`, zero network exposure).
+
+![Tab-scoped Spotlight switcher searching both windows and individual tabs](assets/screenshots/switcher-tabs.png)
+
+![Scenes modal with saved workspace snapshots and procedural mini-maps](assets/screenshots/scenes.png)
+
+![Quick Split-View Pair Focus placing two live windows side by side with an interactive center seam](assets/screenshots/split-focus.png)
+
 Some other things it does:
 
 - Arranges windows by grid, Chrome profile, last use, or around the one you are in.
@@ -102,7 +120,7 @@ Some other things it does:
 3. When you go into a tile, your pointer moves to the same spot in the real window. Hover, clicks, scrolling and typing are then handled by Chrome itself.
 4. When you quit, the windows go back to where they were.
 
-There is no extension and no change to Chrome, and Chukki never reads Chrome's files. The hidden display uses a private macOS interface (`CGVirtualDisplay`), because there is no public one. [How it works](docs/how-it-works.md) has the details.
+By default there is no extension and no change to Chrome, and Chukki never reads Chrome's files. An optional local-only native messaging bridge ([extension/README.md](extension/README.md)) uses an owner-only Unix socket (`0600`) when turned on in Settings. The hidden display uses a private macOS interface (`CGVirtualDisplay`), because there is no public one. [How it works](docs/how-it-works.md) has the details.
 
 ## Performance
 
@@ -120,7 +138,7 @@ The extra memory is the cost of the hidden display. It belongs to macOS's Window
 
 ## Limitations
 
-- Only Google Chrome works, and only with English menus.
+- Chromium is the primary, fully tested engine (with English menus). Safari and Firefox/Zen adapters can be enabled in `Settings > Canvas > Browser engines`, though their Accessibility behavior varies by browser version.
 - Protected video, such as Netflix, shows black in a tile. Move the window out to watch it.
 - Stage Manager is off while Chukki runs. It comes back when you quit.
 - About one fast zoom in four drops a frame.
