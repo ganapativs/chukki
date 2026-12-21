@@ -388,7 +388,11 @@ enum Copy {
             toolbarPlaces = ["Left", "Center"],
             browserEngines = "Browser engines",
             browserEnginesNote = "Safari, Firefox and Zen support uses the same canvas and shortcuts.",
-            browserEngineLabels = ["Chromium", "+ Safari", "All"]
+            browserEngineLabels = ["Chromium", "+ Safari", "All"],
+            extBridge = "Browser extension bridge",
+            extBridgeNote = "Optional local socket for instant tab list, URLs and audio with zero Accessibility cost.",
+            extInstall = "Install Native Host", extReveal = "Show Extension Folder",
+            extInstalled = "Native host manifest installed."
         // in the order of Settings.mods
         static let keysUse = "Shortcut keys use", mods = ["Control-Option", "Control-Option-Command (for VoiceOver)"]
         static let live = "Live windows",

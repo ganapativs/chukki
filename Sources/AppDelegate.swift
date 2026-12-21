@@ -63,7 +63,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
         // DESIGN.md section 8: tooltips after 500 ms, in this app only
         UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 500])
-        if !hooks { Updates.shared.start() }  // a test asks nobody
+        if !hooks {
+            Updates.shared.start()
+            ExtensionBridge.shared.syncWithSetting()
+        }  // a test asks nobody
         let menu = NSMenu()
         let it = Copy.menuItem
         func sub(_ title: String, _ items: [NSMenuItem?]) -> NSMenu {  // nil: a separator
@@ -302,6 +305,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 if self.window.styleMask.contains(.fullScreen) != Settings.shared.bool("fullScreen") {
                     self.window.toggleFullScreen(nil)
                 }
+            case "extensionBridge":
+                ExtensionBridge.shared.syncWithSetting()
             case "hotKeyMods":
                 self.hotKeys.forEach { UnregisterEventHotKey($0) }
                 self.hotKeys = []

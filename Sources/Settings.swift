@@ -9,7 +9,7 @@ enum SettingKey: String, CaseIterable {
     case theme, gradient, gridStyle, depth, motion, snapGrid, guides, miniVideo, newWindowProfile, fullScreen
     case hotKeyMods, batterySaver, openAtLogin, updates, haptics, liveWindows, clock, mapOpen, clickFocus, ripple
     case halftoneAt, halftoneCell, playBar, equalizer, eqLook, eqSmall, eqColours, saverEvery, toolbarPlace
-    case browserEngines
+    case browserEngines, extensionBridge
 }
 
 final class Settings: ObservableObject {
@@ -28,6 +28,7 @@ final class Settings: ObservableObject {
         "halftoneAt": "0,0", "halftoneCell": "Small",
         "playBar": true, "equalizer": true, "eqLook": Look.mirror.rawValue, "eqSmall": SmallLook.bars.rawValue,
         "eqColours": Inks.cover.rawValue, "saverEvery": "30", "toolbarPlace": "Left", "browserEngines": "Chromium",
+        "extensionBridge": false,
             // PlayBar.swift, Equalizer.swift, Saver.swift. halftoneAt: Halftone's light, "x,y" in 0...1 of the
             // view from its top left (no control: a click sets it)
     ]

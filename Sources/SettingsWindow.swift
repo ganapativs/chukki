@@ -323,7 +323,9 @@ struct Swatch: View {
 /// Canvas: how windows behave on it. Snap and guides; the profile and size of a new window; the battery.
 struct CanvasPane: View {
     @ObservedObject var s = Settings.shared
+    @ObservedObject var bridge = ExtensionBridge.shared
     @State private var profiles: [String] = []
+    @State private var bridgeNote = ""
     var body: some View {
         let chosen = s.string("newWindowProfile")
         Form {
@@ -373,6 +375,31 @@ struct CanvasPane: View {
                     Text(Copy.Pref.browserEnginesNote)
                 }
                 .pickerStyle(.segmented)
+                Toggle(isOn: s.on("extensionBridge")) {
+                    Text(Copy.Pref.extBridge)
+                    Text(
+                        bridge.lastStatus.isEmpty
+                            ? Copy.Pref.extBridgeNote : "\(bridge.lastStatus) \u{00B7} \(Copy.Pref.extBridgeNote)")
+                }
+                if s.bool("extensionBridge") {
+                    HStack(spacing: 8) {
+                        Button(Copy.Pref.extInstall) {
+                            switch ExtensionBridge.installNativeHostManifest() {
+                            case .success: bridgeNote = Copy.Pref.extInstalled
+                            case .failure(let err): bridgeNote = err.localizedDescription
+                            }
+                        }
+                        Button(Copy.Pref.extReveal) {
+                            let url =
+                                Bundle.main.resourceURL?.appendingPathComponent("extension")
+                                ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath + "/extension")
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                        }
+                        if !bridgeNote.isEmpty {
+                            Text(bridgeNote).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                }
             }
             Section(Copy.Pref.performance) {
                 Picker(selection: s.pick("liveWindows")) {
