@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0
+
+- Zen Mode (Control-Option-Z): fold the toolbar, map, and playing bar into one frosted capsule at the bottom center, and click or press the shortcut to expand back
+- Always-Live windows: pin up to `liveWindows - 1` windows from the title bar so key videos or dashboards stay live while you work elsewhere
+- Split lock controls (Control-Option-L): lock pan, zoom, and arrange independently while keeping four-finger tap-to-focus active
+- Smoother Focus Mode and Dock-like bottom edge: direct transitions between narrow and full-screen sizes without flashing the wrong layout, a 0.55 s Dock-like hold along the bottom edge so bars stay out of Chrome's bottom UI, and an optional centered bottom toolbar (`Settings > Canvas > Toolbar position`) for vertical tabs
+- Music bar and stack stability: keeps album art and song titles across players, preserves scroll focus on track changes, unifies MiniPlayer pause, fixes narrow 2-card stacks and stacked Focus exit, and docks the stack count badge
+- 120 fps scaling and UI polish: viewport-culled canvas built for hundreds of windows, Spotlight-style switcher, Snaps default haptics, instant menus, and refreshed README and website screenshots
+
 ## 1.1.3
 
 - Swiping between desktops stays smooth: Chukki now waits briefly before covering or slowing hidden windows, and stops its display clock right away when out of sight
