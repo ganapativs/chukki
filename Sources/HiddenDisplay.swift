@@ -79,6 +79,18 @@ func outsideScreen() -> Bool {
     CGGetActiveDisplayList(16, &ids, &n)
     return ids.prefix(Int(n)).contains { CGDisplayIsBuiltin($0) == 0 }
 }
+/// True when at least one non-virtual hardware display (vendor != 0x7AB) is currently active.
+func hasRealDisplay(not stages: [CGDirectDisplayID]) -> Bool {
+    var n: UInt32 = 0
+    var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+    CGGetActiveDisplayList(16, &ids, &n)
+    return ids.prefix(Int(n)).contains { !stages.contains($0) && CGDisplayVendorNumber($0) != 0x7AB }
+}
+/// Only allow dropping a stage that became the main display when the lid is open, at least one real
+/// hardware display is already online, and the Mac is not in the 12 s wake window while panels re-attach.
+func mayDropMainStage(lidClosed: Bool, hasReal: Bool, sinceWake: Double) -> Bool {
+    !lidClosed && hasReal && sinceWake >= 12.0
+}
 /// A display's origin and its size in pixels: what a stream of it depends on.
 func stageShape(_ id: CGDirectDisplayID) -> CGRect {
     CGRect(

@@ -108,8 +108,11 @@ extension CanvasView {
         guard !stages.isEmpty, !Tile.quitting else { return }
         let id = CGMainDisplayID()
         let ids = stageIDs
-        // the real screen went away (lid closed): do not leave the Mac with only a display nobody can see
+        // the real screen went away (lid closed or waking): do not leave the Mac with only a display nobody can see
         if ids.contains(id) {
+            // Stop every active capture stream immediately so zero SCStreams target a headless virtual main display.
+            tiles.values.forEach { $0.rest() }
+            pip?.rest()
             // Not at once: a stage removed 0.1 s after the lid closed, inside macOS's own display
             // change, left the window server waiting for itself for ever (hard restart). Wait 3 s, at
             // rest; with the lid open again by then it stays.
@@ -127,12 +130,26 @@ extension CanvasView {
                 }  // a lid that opens right now: your screen is on its way, one more look
                 return
             }
-            // Lid closed: the stage stays, and macOS alone decides about sleep. Both freezes seen came
-            // right after this display was removed, and behind a closed lid nobody misses a screen.
-            // When the lid opens, screenChanged puts it back in its corner.
-            guard !lidClosed() else { return log("stage: the lid is closed, it stays until the lid opens") }
+            // Never destroy the hidden displays behind a closed lid, while no real hardware display is online,
+            // or during the 12 s wake window while macOS re-attaches the built-in panel (doing so left zero
+            // displays and hung WindowServer on lid open).
+            let hasReal = hasRealDisplay(not: ids)
+            let sinceWake = CACurrentMediaTime() - wokeAt
+            guard mayDropMainStage(lidClosed: lidClosed(), hasReal: hasReal, sinceWake: sinceWake) else {
+                return log(
+                    "stage: keeping hidden display until real display returns (lid=\(lidClosed()), real=\(hasReal), sinceWake=\(String(format: "%.1f", sinceWake))s)"
+                )
+            }
             // a page in full screen on it: out first, however long that takes
             guard !pageUp else { return pagesOut { _ in self.layoutStage(settled: true) } }
+            // Re-check after any async pagesOut wait so a lid-close or wake overlap cannot remove the last display.
+            guard
+                mayDropMainStage(
+                    lidClosed: lidClosed(), hasReal: hasRealDisplay(not: ids), sinceWake: CACurrentMediaTime() - wokeAt),
+                DisplayGate.isQuiet()
+            else {
+                return log("stage: display state changed during pagesOut wait, keeping hidden display")
+            }
             log("stage: still the main display, removing it")
             // the main one last: no other hidden one becomes main in the middle of its end
             dying = stages.filter { $0.displayID != id } + stages.filter { $0.displayID == id }
@@ -271,6 +288,13 @@ extension CanvasView {
         // alone behind a closed lid it is moved nowhere: no move to count
         stageMoves = home || stageIDs.contains(CGMainDisplayID()) ? 0 : stageMoves + 1
         layoutStage(move: !home && stageMoves <= 3)
+        if !systemAsleep, !lidClosed(), hasRealDisplay(not: stageIDs), !stageIDs.contains(CGMainDisplayID()),
+            tiles.values.contains(where: { $0.shown == nil && $0.paused == nil && $0.lod.res > 0 })
+        {
+            settled = false
+            streamsCheckDue = true
+            wake()
+        }
     }
 
     /// After any change of the stage display every stream gave 0 pictures with no error, because the old
@@ -278,8 +302,9 @@ extension CanvasView {
     /// the new one's first). stageGen goes up: an older refresh or restream never puts its older SCDisplay
     /// back, and a second call replaces the first.
     func restreamStage(again: Bool = true) {
-        guard !Tile.quitting else { return }
+        guard !Tile.quitting, !systemAsleep, !lidClosed() else { return }
         let ids = stageIDs
+        guard !ids.contains(CGMainDisplayID()), hasRealDisplay(not: ids) else { return }
         stageGen += 1
         stageShapeSeen = ids.map(stageShape)
         let gen0 = stageGen
@@ -682,7 +707,8 @@ extension CanvasView {
         resumeTile()  // the screenshot case: no app comes to the front when it ends
         // no first look before both permissions: the saved places come first (begin), and the ask comes
         // with its button on the first-run card
-        guard seeded || granted, !denied, !refreshing else { return }
+        guard seeded || granted, !denied, !refreshing, !systemAsleep else { return }
+        if stages.isEmpty, !hasRealDisplay(not: []) { return }
         refreshing = true
         refreshN += 1
         lookDue = false

@@ -242,6 +242,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // The stage: a display you cannot see. The real Chrome windows live there, each at its own place, never
     // covered, so they keep painting.
     var windClock: Timer?  // the hidden displays end behind a quit (Quit.swift)
+    var systemAsleep = false, wokeAt = -99.0
     var growing = false  // setLive waits to make one more hidden display
     var dying: [CGVirtualDisplay] = []  // hidden displays on their way out (dropStage)
     // one of each per live window, in the same order. floors: each covers its display's desktop (layoutStage)
@@ -709,11 +710,32 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         // so once, with what helps. A wake starts the count again.
         var silentAt: [Double] = []
         var told = false
+        // Sleep handler: stop the display link and every SCStream before macOS tears down hardware displays
+        // so zero streams run against a virtual main display while the Mac sleeps.
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) {
+                [weak self] n in
+                guard let self else { return }
+                self.systemAsleep = true
+                DisplayGate.markChanged()
+                self.link?.isPaused = true
+                Tile.lock.lock()
+                Tile.asleep = true
+                Tile.lock.unlock()
+                self.tiles.values.forEach { $0.rest() }
+                self.pip?.rest()
+                log("sleep: \(n.name.rawValue), rested \(self.tiles.count) stream(s)")
+            }
+        }
         // No observer of wake or unlock existed, so Stale tiles waited for a click. 1 s after either, each
         // gets a new stream, and again at 4 s: after a sleep a tile is Stale only 3 s after its stream
         // stopped, so the 1 s pass found none.
         let wakeUp: (Notification) -> Void = { [weak self] n in
-            guard let self, !self.wakePending else { return }  // an unlock sends up to 4 of these: one pass (review)
+            guard let self else { return }
+            self.systemAsleep = false
+            self.wokeAt = CACurrentMediaTime()
+            DisplayGate.markChanged()
+            guard !self.wakePending else { return }  // an unlock sends up to 4 of these: one pass (review)
             self.wakePending = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 self.wakePending = false
@@ -721,6 +743,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 silentAt = []
                 for d in [0.0, 3.0] {
                     DispatchQueue.main.asyncAfter(deadline: .now() + d) {
+                        guard !self.systemAsleep, !lidClosed(), hasRealDisplay(not: self.stageIDs),
+                            !self.stageIDs.contains(CGMainDisplayID())
+                        else {
+                            return log(
+                                "wake: \(n.name.rawValue), deferred until a real display is back (lid=\(lidClosed()))")
+                        }
                         let stale = self.tiles.values.filter { $0.paused == .stale }
                         log("wake: \(n.name.rawValue), new streams for \(stale.count) stale windows")
                         stale.forEach {
@@ -897,9 +925,13 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         ) { [weak self] _ in
             guard let s = self else { return }
             // This comes for many changes that leave the stage as it was (25 in one group); new streams
-            // only when the stage itself changed.
+            // only when the stage itself changed and a real hardware display is online.
             s.screenChanged()
-            if !s.stages.isEmpty, s.stageIDs.map(stageShape) != s.stageShapeSeen { s.restreamStage() }
+            if !s.stages.isEmpty, !s.systemAsleep, !lidClosed(), !s.stageIDs.contains(CGMainDisplayID()),
+                hasRealDisplay(not: s.stageIDs), s.stageIDs.map(stageShape) != s.stageShapeSeen
+            {
+                s.restreamStage()
+            }
             offerRate()
         }
         // a drop from another app onto a tile (draggingEntered)

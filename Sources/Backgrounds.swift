@@ -37,7 +37,9 @@ enum Backgrounds {
     /// stretched blur), Halftone 1 pixel per `cell` points (nearest filter), Glass a quarter (a blur). nil:
     /// Glass without a readable desktop picture. shoot: the screen whose wallpaper Glass takes (nil = the
     /// last). at: Halftone's light (halftoneAt). cell: 1, 2 or 3 points (halftoneCell).
-    static func backdrop(_ th: Theme, size: CGSize, shoot: CGRect? = nil, at: CGPoint = .zero, cell: CGFloat = 1)
+    static func backdrop(
+        _ th: Theme, size: CGSize, shoot: CGRect? = nil, at: CGPoint = .zero, cell: CGFloat = 1, scale: CGFloat = 1
+    )
         -> CGImage?
     {
         if let t = th.texture { return tile(t.kind, t.color) }
@@ -45,8 +47,20 @@ enum Backgrounds {
         case .mesh(let blobs, let a):
             return mesh(CGSize(width: size.width / 4, height: size.height / 4), th.base, blobs, a)
         case .halftone(let lit):
-            return halftone(
-                CGSize(width: size.width / cell, height: size.height / cell), at: at, base: th.base, lit: lit)
+            let cols = max(8, Int((size.width / cell).rounded(.up)))
+            let rows = max(8, Int((size.height / cell).rounded(.up)))
+            guard let raw = halftone(CGSize(width: cols, height: rows), at: at, base: th.base, lit: lit) else {
+                return nil
+            }
+            guard scale > 1 else { return raw }
+            // Bake exact integer-pixel blocks once off the main thread so Space swipes filter smoothly with
+            // zero nearest-neighbor moire flicker while staying razor-sharp at 1:1 rest.
+            let pw = max(8, Int((size.width * scale).rounded()))
+            let ph = max(8, Int((size.height * scale).rounded()))
+            guard let c = context(pw, ph) else { return raw }
+            c.interpolationQuality = .none
+            c.draw(raw, in: CGRect(x: 0, y: 0, width: pw, height: ph))
+            return c.makeImage() ?? raw
         case .glass: return glass(CGSize(width: size.width / 4, height: size.height / 4), shoot: shoot)
         default: return nil
         }
@@ -431,6 +445,7 @@ extension CanvasView {
         let tint = s.string(Settings.tintKey(chosen))  // tint: your own colours for this theme
         // Reduce Transparency: Glass falls back to Graphite
         var th = chosen.name == "Glass" && solidMaterials ? Theme.named("Graphite") : chosen
+        let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         if th.bitmap {
             let at = th.name == "Halftone" ? s.halftoneAt : .zero
             let cell = s.halftoneCell
@@ -439,7 +454,7 @@ extension CanvasView {
                 th.texture != nil
                 ? "\(th.name) \(tint)"
                 : "\(th.name) \(tint) \(Int(size.width))x\(Int(size.height))"
-                    + (th.name == "Halftone" ? " \(cell) \(at.x),\(at.y)" : "")  // a tile does not depend on the size
+                    + (th.name == "Halftone" ? " \(cell) @\(Int(backing))x \(at.x),\(at.y)" : "")
             guard picKey == key else {
                 guard picWanted != key, size.width > 0, size.height > 0 else { return }
                 picWanted = key
@@ -455,7 +470,8 @@ extension CanvasView {
                     // a newer one is asked for: a drag in a colour well never queues up
                     guard Backgrounds.tileLock.withLock({ Backgrounds.wanted == key }) else { return }
                     let t0 = CACurrentMediaTime()
-                    let img = Backgrounds.backdrop(t, size: size, shoot: shoot, at: at, cell: cell)
+                    let img = Backgrounds.backdrop(
+                        t, size: size, shoot: shoot, at: at, cell: cell, scale: t.name == "Halftone" ? backing : 1)
                     let ms = Int((CACurrentMediaTime() - t0) * 1000)
                     let why = Backgrounds.why
                     DispatchQueue.main.async {
@@ -498,7 +514,9 @@ extension CanvasView {
             let f = CALayer()
             f.frame = backdrop.frame
             f.contents = picture
-            f.magnificationFilter = .nearest
+            f.contentsScale = backing
+            f.magnificationFilter = .linear
+            f.minificationFilter = .trilinear
             let b = f.bounds
             let p = CGPoint(x: s.halftoneAt.x * b.width, y: (1 - s.halftoneAt.y) * b.height)
             let r =
@@ -569,8 +587,11 @@ extension CanvasView {
         // a spread puts its picture there at its end (endSpread)
         if spreads.isEmpty { backdrop.contents = th.bitmap && th.texture == nil ? picture : nil }
         putTexture(th)
-        // Halftone's cells stay square and sharp
-        backdrop.magnificationFilter = th.name == "Halftone" ? .nearest : .linear
+        // Pre-baked at native backing scale so linear/trilinear avoids nearest-neighbor moire flicker during
+        // macOS Space swipes while keeping cells razor sharp at 1:1 rest.
+        backdrop.contentsScale = th.name == "Halftone" ? backing : 1
+        backdrop.magnificationFilter = .linear
+        backdrop.minificationFilter = th.name == "Halftone" ? .trilinear : .linear
         dim.isHidden = th.name != "Glass"
         // Black at 0.45 turns Paper's corners grey, like dirt on the page. Paper gets a weak warm tint
         // instead: the edge of a sheet under a lamp.
@@ -1042,12 +1063,18 @@ extension CanvasView {
         layoutGrid()  // the grid's counts follow the window's size
         // a few layers, so also while you drag the edge
         if Settings.shared.theme.texture != nil { putTexture(Settings.shared.theme) }
-        // a bitmap background is made again for the new size, once
-        if !inLiveResize, Settings.shared.theme.bitmap { applyTheme(animated: false) }
+        // a bitmap background is made again for the new size, once (skip while asleep or lid-closed)
+        if !inLiveResize, Settings.shared.theme.bitmap, !systemAsleep, !lidClosed(),
+            !stageIDs.contains(CGMainDisplayID())
+        {
+            applyTheme(animated: false)
+        }
     }
     override func viewDidEndLiveResize() {
         super.viewDidEndLiveResize()
-        if Settings.shared.theme.bitmap { applyTheme(animated: false) }
+        if Settings.shared.theme.bitmap, !systemAsleep, !lidClosed(), !stageIDs.contains(CGMainDisplayID()) {
+            applyTheme(animated: false)
+        }
     }
 
     /// Glass after a Space change: a new picture of that Space's wallpaper, at rest (no picture while the view

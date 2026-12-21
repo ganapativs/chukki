@@ -1056,4 +1056,27 @@ func renderSwitches() {
         "canSendTilelessMediaKey blocks media key when another track plays",
         !vMorph.canSendTilelessMediaKey(trackKey: tileless.key, playing: [tileless, otherPlaying])
             && vMorph.canSendTilelessMediaKey(trackKey: tileless.key, playing: [tileless, otherPaused]))
+
+    // Lid-close / wake guard: never drop a virtual main display unless lid is open, a real display is active,
+    // and the 12 s wake window has elapsed.
+    ok(
+        "mayDropMainStage blocks dropping last display behind closed lid, without real display, or during wake",
+        !mayDropMainStage(lidClosed: true, hasReal: true, sinceWake: 100)
+            && !mayDropMainStage(lidClosed: false, hasReal: false, sinceWake: 100)
+            && !mayDropMainStage(lidClosed: false, hasReal: true, sinceWake: 5)
+            && mayDropMainStage(lidClosed: false, hasReal: true, sinceWake: 12))
+
+    // Halftone Retina baking + smooth filtering to prevent moire flicker during macOS Space swipes.
+    let baked = Backgrounds.backdrop(.named("Halftone"), size: CGSize(width: 100, height: 60), cell: 1, scale: 2)
+    ok("Halftone backdrop bakes crisp 2x native pixel blocks", baked?.width == 200 && baked?.height == 120)
+    UserDefaults.standard.setVolatileDomain(["theme": "Halftone"], forName: UserDefaults.argumentDomain)
+    let backing = vMorph.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+    vMorph.picKey =
+        "Halftone  \(Int(vMorph.bounds.width))x\(Int(vMorph.bounds.height)) 1.0 @\(Int(backing))x 0.0,0.0"
+    vMorph.picture = baked
+    vMorph.applyTheme(animated: false)
+    ok(
+        "Halftone layer uses linear/trilinear filtering for Space swipes",
+        vMorph.backdrop.magnificationFilter == .linear && vMorph.backdrop.minificationFilter == .trilinear)
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
 }
