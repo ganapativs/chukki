@@ -137,7 +137,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             Copy.Menu.arrange,
             Layout.allCases.map { it("layout.\($0.rawValue)", #selector(arrangeItem(_:))) } + [
                 nil, it("fan", #selector(fanItem)), it("stackPicks", #selector(stackPicks)), it("stackWith", nil),
-                it("unstack", #selector(unstackItem)), nil, it("lock", #selector(lockItem)),
+                it("unstack", #selector(unstackItem)), it("applyRules", #selector(applySmartRulesItem)), nil,
+                it("lock", #selector(lockItem)),
             ])  // Stacks.swift; Lock.swift
         for (i, item) in am.items.enumerated() { item.tag = i }
         let stackWith = NSMenu(title: Copy.Strip.stackWith)
@@ -676,6 +677,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc func lockItem() { canvas?.toggleLock() }
     @objc func toggleZen() { canvas?.toggleZenMode() }
     @objc func showScenes() { canvas?.openScenes() }
+    @objc func applySmartRulesItem() { canvas?.applySmartRules(interactive: true) }
     @objc func fanItem() {
         if let v = canvas {
             v.leaveTile()

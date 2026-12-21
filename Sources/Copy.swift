@@ -65,7 +65,7 @@ enum Copy {
         k("layout.recent", "By Last Use", "t", .hot, arrange), k("layout.fill", "Fill Screen", "r", .hot, arrange),
         k("lock", "Lock Layout", "l", .hot, arrange), k("fan", "Fan Out Stack", "s", .hot, stacks),
         k("stackPicks", "Stack Selected Windows", "m", .hot, stacks), k("stackWith", Strip.stackWith),
-        k("unstack", "Unstack", "u", .hot, stacks),
+        k("unstack", "Unstack", "u", .hot, stacks), k("applyRules", "Apply Smart Rules"),
         // Window, Help
         k("minimize", "Minimize", "m", .cmd(.command), app), k("zoom", "Zoom"),
         k("moveOut", Strip.moveOut(1), "o", .hot, windows), k("bringBack", Strip.bringBack(1), "b", .hot, windows),
@@ -398,7 +398,12 @@ enum Copy {
             switcherTabs = "Include open tabs in Switcher",
             switcherTabsNote = "Search across browser tabs and jump straight to the matching tab.",
             switcherScope = "Default Switcher scope",
-            switcherScopes = ["All", "Windows", "Tabs"]
+            switcherScopes = ["All", "Windows", "Tabs"],
+            smartRules = "Smart rules",
+            autoStackMedia = "Auto-stack music & media",
+            autoStackDomain = "Auto-stack by domain",
+            autoColorProfile = "Auto-colour by profile",
+            applyRulesNow = "Apply Now"
         // in the order of Settings.mods
         static let keysUse = "Shortcut keys use", mods = ["Control-Option", "Control-Option-Command (for VoiceOver)"]
         static let live = "Live windows",

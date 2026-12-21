@@ -473,6 +473,7 @@ extension CanvasView {
         // asked for it
         if t.fresh {
             t.fresh = false
+            if anySmartRuleEnabled { applySmartRules() }
             let front = NSWorkspace.shared.frontmostApplication
             // BREAK-IT 5: you went to another app while it opened: it joins, the keys stay there
             if front?.processIdentifier != getpid(), !isChromiumApp(front) {

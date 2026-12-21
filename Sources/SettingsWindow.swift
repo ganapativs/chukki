@@ -324,8 +324,11 @@ struct Swatch: View {
 struct CanvasPane: View {
     @ObservedObject var s = Settings.shared
     @ObservedObject var bridge = ExtensionBridge.shared
+    @ObservedObject var rules = SmartRulesStore.shared
     @State private var profiles: [String] = []
     @State private var bridgeNote = ""
+    @State private var newRulePattern = ""
+    @State private var newRuleKind: RuleMatchKind = .domain
     var body: some View {
         let chosen = s.string("newWindowProfile")
         Form {
@@ -408,6 +411,42 @@ struct CanvasPane: View {
                         if !bridgeNote.isEmpty {
                             Text(bridgeNote).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
+                    }
+                }
+            }
+            Section(Copy.Pref.smartRules) {
+                Toggle(Copy.Pref.autoStackMedia, isOn: s.on("autoStackMedia"))
+                Toggle(Copy.Pref.autoStackDomain, isOn: s.on("autoStackDomain"))
+                Toggle(Copy.Pref.autoColorProfile, isOn: s.on("autoColorProfile"))
+                ForEach(rules.rules) { rule in
+                    HStack {
+                        Toggle(isOn: Binding(get: { rule.enabled }, set: { _ in rules.toggle(id: rule.id) })) {
+                            Text("\(rule.matchKind.rawValue): \(rule.pattern)")
+                            Text(rule.action.summary).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(action: { rules.remove(id: rule.id) }) {
+                            Image(systemName: "trash").foregroundStyle(.secondary)
+                        }.buttonStyle(.plain)
+                    }
+                }
+                HStack(spacing: 8) {
+                    Picker("", selection: $newRuleKind) {
+                        ForEach(RuleMatchKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.labelsHidden().frame(width: 90)
+                    TextField("github.com", text: $newRulePattern).textFieldStyle(.roundedBorder)
+                    Button("Add") {
+                        let p = newRulePattern.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !p.isEmpty else { return }
+                        rules.add(
+                            SmartRule(
+                                id: UUID().uuidString, name: p, enabled: true, matchKind: newRuleKind, pattern: p,
+                                action: .stackGroup(p)))
+                        newRulePattern = ""
+                        Panes.refit()
+                    }
+                    Button(Copy.Pref.applyRulesNow) {
+                        (NSApp.delegate as? AppDelegate)?.canvas?.applySmartRules(interactive: true)
                     }
                 }
             }
