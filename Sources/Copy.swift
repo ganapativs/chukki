@@ -392,7 +392,11 @@ enum Copy {
             extBridge = "Browser extension bridge",
             extBridgeNote = "Optional local socket for instant tab list, URLs and audio with zero Accessibility cost.",
             extInstall = "Install Native Host", extReveal = "Show Extension Folder",
-            extInstalled = "Native host manifest installed."
+            extInstalled = "Native host manifest installed.",
+            switcherTabs = "Include open tabs in Switcher",
+            switcherTabsNote = "Search across browser tabs and jump straight to the matching tab.",
+            switcherScope = "Default Switcher scope",
+            switcherScopes = ["All", "Windows", "Tabs"]
         // in the order of Settings.mods
         static let keysUse = "Shortcut keys use", mods = ["Control-Option", "Control-Option-Command (for VoiceOver)"]
         static let live = "Live windows",

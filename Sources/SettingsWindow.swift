@@ -345,6 +345,16 @@ struct CanvasPane: View {
                     Text(Copy.Pref.mapNote)
                 }
                 Toggle(Copy.Pref.clock, isOn: s.on("clock"))
+                Toggle(isOn: s.on("switcherTabs")) {
+                    Text(Copy.Pref.switcherTabs)
+                    Text(Copy.Pref.switcherTabsNote)
+                }
+                Picker(Copy.Pref.switcherScope, selection: s.pick("switcherScope")) {
+                    ForEach(Settings.switcherScopes.indices, id: \.self) {
+                        Text(Copy.Pref.switcherScopes[$0]).tag(Settings.switcherScopes[$0])
+                    }
+                }
+                .pickerStyle(.segmented)
                 Picker(selection: s.pick("toolbarPlace")) {
                     ForEach(Settings.toolbarPlaces.indices, id: \.self) {
                         Text(Copy.Pref.toolbarPlaces[$0]).tag(Settings.toolbarPlaces[$0])

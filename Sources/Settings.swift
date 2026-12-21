@@ -9,7 +9,7 @@ enum SettingKey: String, CaseIterable {
     case theme, gradient, gridStyle, depth, motion, snapGrid, guides, miniVideo, newWindowProfile, fullScreen
     case hotKeyMods, batterySaver, openAtLogin, updates, haptics, liveWindows, clock, mapOpen, clickFocus, ripple
     case halftoneAt, halftoneCell, playBar, equalizer, eqLook, eqSmall, eqColours, saverEvery, toolbarPlace
-    case browserEngines, extensionBridge
+    case browserEngines, extensionBridge, switcherScope, switcherTabs
 }
 
 final class Settings: ObservableObject {
@@ -28,7 +28,7 @@ final class Settings: ObservableObject {
         "halftoneAt": "0,0", "halftoneCell": "Small",
         "playBar": true, "equalizer": true, "eqLook": Look.mirror.rawValue, "eqSmall": SmallLook.bars.rawValue,
         "eqColours": Inks.cover.rawValue, "saverEvery": "30", "toolbarPlace": "Left", "browserEngines": "Chromium",
-        "extensionBridge": false,
+        "extensionBridge": false, "switcherScope": "All", "switcherTabs": true,
             // PlayBar.swift, Equalizer.swift, Saver.swift. halftoneAt: Halftone's light, "x,y" in 0...1 of the
             // view from its top left (no control: a click sets it)
     ]
@@ -44,6 +44,7 @@ final class Settings: ObservableObject {
     static let everies = ["15", "30", "60"]  // saverEvery: seconds
     static let toolbarPlaces = ["Left", "Center"]  // toolbarPlace: keeps vertical-tab `+` clear when centered
     static let browserEngineOptions = ["Chromium", "Chromium+Safari", "All"]
+    static let switcherScopes = ["All", "Windows", "Tabs"]
     // halftoneCell: points per cell of the dither. Small (1 pt, 2 device pixels) is the default; Large is the 3
     // points it had before the setting
     static let cells = ["Small": CGFloat(1), "Medium": 2, "Large": 3]
@@ -144,6 +145,11 @@ final class Settings: ObservableObject {
                     return refuse(key, value)
                 }
                 v = e
+            case "switcherScope":
+                guard let sc = Settings.switcherScopes.first(where: { $0.lowercased() == s.lowercased() }) else {
+                    return refuse(key, value)
+                }
+                v = sc
             case "eqLook", "eqSmall", "eqColours", "halftoneCell":
                 guard let l = Settings.looks[key]?.first(where: { $0.lowercased() == s.lowercased() }) else {
                     return refuse(key, value)
