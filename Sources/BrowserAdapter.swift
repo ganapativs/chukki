@@ -259,7 +259,7 @@ final class BrowserRegistry {
     }
 
     var enabledEngines: Set<BrowserEngine> {
-        switch Settings.shared.string("browserEngines") {
+        switch Settings.shared.string(.browserEngines) {
         case "Chromium+Safari": [.chromium, .webkit]
         case "All": Set(BrowserEngine.allCases)
         default: [.chromium]

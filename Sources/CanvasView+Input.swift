@@ -472,6 +472,8 @@ extension CanvasView {
             dragEnd(free: false)
             savePlaces()
         }
+        // Drags still in the queue do not count either: the first one moved the view by the whole way since
+        // the press, and it coasted on.
         pressOver = true
         dragged = true
         dragTile = nil
@@ -629,7 +631,7 @@ extension CanvasView {
     func askNewWindow(at p: CGPoint, fromBar: Bool = false) {
         menuSpot = cam.toWorld(p)
         // Settings > Windows: one profile for every new window, so no menu
-        let fixed = Settings.shared.string("newWindowProfile")
+        let fixed = Settings.shared.string(.newWindowProfile)
         if !fixed.isEmpty {
             log("menu: none, new windows open with profile \(fixed)")
             return openWindow(profile: fixed, incognito: false, at: menuSpot)

@@ -522,7 +522,7 @@ extension CanvasView {
     }
     private func pickMini() -> Tile? {
         if let pip, !miniClosed.contains(pip.id) { return pip }
-        guard Settings.shared.bool("miniVideo"), pipsOut.isEmpty else { return nil }
+        guard Settings.shared.bool(.miniVideo), pipsOut.isEmpty else { return nil }
         let now = CACurrentMediaTime()
         // A pause leaves the picture for 10 s (Chrome takes the sound mark off the tab); a pause by its own
         // button, until you close it. Never show a recording call tab as an uncropped full-window mini player.

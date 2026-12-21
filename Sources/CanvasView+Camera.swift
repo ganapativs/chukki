@@ -397,7 +397,7 @@ extension CanvasView {
     func goPointed() {
         guard let t = pointed() else { return overview() }
         log("go: to window \(t.id), under the pointer")
-        let wantFull = fullBefore != nil || Settings.shared.bool("clickFocus")
+        let wantFull = fullBefore != nil || Settings.shared.bool(.clickFocus)
         leaveTile(why: "overview")
         if wantFull { focusWindow(t) } else { jump(to: t) }
     }
@@ -463,7 +463,7 @@ extension CanvasView {
     /// may come as near as 60% of their real size, at 100% at most.
     func allView() -> Camera? { allPlaces.map(allView) }
     func allView(_ r: CGRect) -> Camera {
-        let isTop = Settings.shared.string("toolbarPlace") != "Left"
+        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
         let topClear = isTop ? (topSafeInset() + 34 + 14) : 48
         let bottomClear = !isTop ? CanvasView.aboveBar + 8 : 48
         let room = CGRect(
@@ -564,6 +564,8 @@ extension CanvasView {
     }
 
     private func stepStreams(now: Double, most: Int) -> Int {
+        // changing 100 tiles in one frame costs a late frame; 6 per frame does not, at rest. While a flight
+        // settles the view still moves: one
         var budget = most
         guard streamsCheckDue else { return budget }
         let flying = fly.map { !$0.near } ?? false
@@ -601,18 +603,28 @@ extension CanvasView {
     }
 
     private func stepPointerOverlay() -> (keysIn: Tile?, mods: Bool) {
+        // Your pointer in a tile, drawn at the same point of the picture from the pointer's current
+        // position (one picture behind your hand). Keys also go to a tile with the pointer parked on the
+        // canvas, because Chrome is the active app and its menu bar is on the stage. Modifiers are checked
+        // first: the app asks only while Command or Control is down.
         let mods = !NSEvent.modifierFlags.intersection([.command, .control]).isEmpty
         let keysIn =
             inside
             ?? (mods && focus != nil && !NSApp.isActive && familyFront && window?.isOnActiveSpace == true ? focus : nil)
+        // One action per press: activate is not immediate, so for a few ticks the keys still count through
+        // focus. Cleared when the keys go up.
         let keysHit = keysIn != nil && systemKeysDown()
         if keysHit, !keysSent, let t = keysIn {
             log(
                 "keys: command-tab, command-space or control-arrow in window \(t.id), pointer \(inside == nil ? "on the canvas" : "in it"), menu bar on \(barOn(stageIDs))"
             )
+            // control-arrow is a swipe by key: the canvas does not come back after it (AppDelegate, byHand)
             if NSEvent.modifierFlags.contains(.control) { fingersAt = CACurrentMediaTime() }
             if inside != nil, let p = CGEvent(source: nil)?.location { goOut(t, p, why: "system key") }
             if pipInside { leavePip() }
+            // With Chrome active its window makes the stage the active display (log: "menu bar on stage") and
+            // the system draws the switcher there, unseen. This app becomes the active one, so a command-tab
+            // back lands on the canvas.
             NSApp.activate(ignoringOtherApps: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                 log(
@@ -663,6 +675,8 @@ extension CanvasView {
     }
 
     private func stepCamera(now: Double, shown: Double) {
+        // 95% of the way (the depth lift's point): the landing's sizes and rates are asked for, and set
+        // from the next tick, where a late frame moves the view 1/9 as far as at the peak.
         if fly?.fresh == true {
             fly?.fresh = false
             fly?.t0 = shown - frameDur
@@ -696,6 +710,8 @@ extension CanvasView {
             let into = steering == nil ? flightLog.flatMap { l in away.flatMap { $0.id == l.id ? $0 : nil } } : nil
             let c = flightClick
             flightClick = nil
+            // Landed on the window that is yours, with the pointer over it: it goes in where it is.
+            // This runs after the frame's commit, because the way in held the landing's frame for up to 41 ms.
             defer {
                 if let t = into {
                     DispatchQueue.main.async {
@@ -717,24 +733,34 @@ extension CanvasView {
                 afterFlight = nil
                 a()
                 focusTip()
+                // focusOn's raise and activation wait for the landing: at 99% of the way they cost
+                // 3 to 6 late frames. A panel opened mid-flight keeps it until it closes (closeModal wakes).
             }
         }
+        // 95% of the way, or a hand took the view over: the others come back
         if dipped, fly.map({ $0.progress(at: shown) > Tokens.Flight.liftAt }) ?? true { depthLift() }
     }
 
     private func stepIdle(now: Double, budget: Int, most: Int, keysIn: Tile?, mods: Bool) {
+        // Nothing moved for 4 ticks: stop ticking. 120 wake-ups a second become 0 until a move, your hand
+        // or a stream change wakes it. Pictures do not wake it (showPictures). Before this, at rest with 4
+        // tiles at 30% zoom, ticks/s was 120, because a page that redraws every frame sent a picture every
+        // tick and each one kept the link awake.
         let keys = keysIn != nil && mods
         Tile.lock.lock()
         let pacing = !Tile.paced.isEmpty || CACurrentMediaTime() - Tile.pacedAt < 0.05
         Tile.lock.unlock()
         let active = hasActiveMotion(now: now, budget: budget, most: most, keys: keys, pacing: pacing)
         idle = active ? 0 : idle + 1
+        // lastMove is ahead while the window still grows into your screen (sized)
         let full = fly == nil && steering == nil && drag == nil && immersed && (now >= lastMove || bg.isHidden)
+        // not before the window has the screen's size: the theme, not a black rim, shows until then
         solid(full && focus.map { edgeToEdge($0) && $0.sizing == nil } == true)
         updateNearShade()
         if idle > 3 {
             Tile.lock.lock()
             Tile.asleep = true
+            // a picture that came in this instant is shown by the hop
             let left = !Tile.pending.isEmpty && !Tile.hopping
             if left { Tile.hopping = true }
             Tile.lock.unlock()

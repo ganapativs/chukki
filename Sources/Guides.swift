@@ -161,7 +161,7 @@ extension CanvasView {
         g.free.y += d.y / s
         let skip = [t] + g.mates.map(\.0)
         let others =
-            !Settings.shared.bool("guides")
+            !Settings.shared.bool(.guides)
             ? []
             : tiles.values.filter { u in
                 !skip.contains { $0 === u } && !u.closing && cam.toView(u.layer.frame).intersects(near)
@@ -259,7 +259,7 @@ extension CanvasView {
             return layoutMap()
         }
         var o = CGPoint(x: p0.x - size.width / 2, y: p0.y - size.height / 2)
-        if !off, g.held.x == nil, g.held.y == nil, Settings.shared.bool("snapGrid") {
+        if !off, g.held.x == nil, g.held.y == nil, Settings.shared.bool(.snapGrid) {
             let tl = gridSnap(CGPoint(x: o.x, y: o.y + size.height), scale: cam.scale)
             if hypot(tl.x - o.x, tl.y - size.height - o.y) * cam.scale > 0.5 { haptic(.snap) }
             o = CGPoint(x: tl.x, y: tl.y - size.height)

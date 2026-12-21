@@ -263,6 +263,9 @@ final class ExtensionBridge: ObservableObject {
     private func acceptClient() {
         let fd = accept(serverFD, nil, nil)
         guard fd >= 0 else { return }
+        // The token keeps out clients that cannot read Application Support. A process of the same user can read
+        // it, and that user is trusted with the bridge like the rest of their account. One authenticated client
+        // holds the socket until it closes; Chrome's host exits with the extension, so that frees it.
         if clientFD >= 0 && clientAuthenticated {
             log("bridge: rejecting new connection while authenticated client is active")
             close(fd)
@@ -415,26 +418,22 @@ final class ExtensionBridge: ObservableObject {
         }
     }
 
-    /// Matches bridge tabs to a Chukki tile by exact window ID or an unambiguous title match. Never guesses the
-    /// focused window, so unmatched or ambiguous tiles cleanly return empty and degrade to AX.
+    /// Matches bridge tabs to a Chukki tile by an unambiguous title match. Chrome's window ids (chrome.windows) and
+    /// the Mac's CGWindowIDs are unrelated numbers, so the title is the only link. An empty or shared title matches
+    /// nothing, and the caller falls back to AX.
     func tabs(forWindowID windowID: CGWindowID, title: String) -> [BrowserTab] {
         stateLock.lock()
         let snapshot = windows
         stateLock.unlock()
         guard !snapshot.isEmpty else { return [] }
-        let matched: BridgeWindowPayload?
-        if let exact = snapshot.first(where: { $0.id == Int(windowID) }) {
-            matched = exact
-        } else {
-            let lowTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard !lowTitle.isEmpty else { return [] }
-            let byTitle = snapshot.filter { w in
-                let wt = w.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                return !wt.isEmpty && (lowTitle == wt || lowTitle.contains(wt) || wt.contains(lowTitle))
-            }
-            matched = byTitle.count == 1 ? byTitle[0] : nil
+        let lowTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lowTitle.isEmpty else { return [] }
+        let byTitle = snapshot.filter { w in
+            let wt = w.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return !wt.isEmpty && (lowTitle == wt || lowTitle.contains(wt) || wt.contains(lowTitle))
         }
-        guard let win = matched else { return [] }
+        guard byTitle.count == 1 else { return [] }
+        let win = byTitle[0]
         return win.tabs.map { t in
             BrowserTab(
                 id: "ext:\(t.id)", windowID: windowID, index: t.index, title: t.title, url: t.url,

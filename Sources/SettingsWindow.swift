@@ -171,7 +171,7 @@ struct AppearancePane: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(156), spacing: 14), count: 3), spacing: 16) {
                     ForEach(Theme.all, id: \.name) { t in
                         Swatch(theme: t, picture: pictures[t.name], selected: t.name == th.name) {
-                            s.set("theme", t.name)
+                            s.set(.theme, t.name)
                         }
                     }
                 }
@@ -192,7 +192,7 @@ struct AppearancePane: View {
                                 Copy.Pref.angle)
                             // always there: the wells stay where they are when you pick
                             // a first colour
-                            Button(Copy.Pref.reset) { s.set("gradient", Gradient.dusk.text) }.disabled(g == .dusk)
+                            Button(Copy.Pref.reset) { s.set(.gradient, Gradient.dusk.text) }.disabled(g == .dusk)
                             Text("\(Int(g.angle))\u{00B0}").monospacedDigit().foregroundStyle(.secondary).frame(
                                 width: 34, alignment: .trailing)
                         }
@@ -216,7 +216,7 @@ struct AppearancePane: View {
                     }
                     .pickerStyle(.segmented)
                 }
-                Picker(selection: Binding(get: { s.gridStyle.rawValue }, set: { s.set("gridStyle", $0) })) {
+                Picker(selection: Binding(get: { s.gridStyle.rawValue }, set: { s.set(.gridStyle, $0) })) {
                     ForEach(GridStyle.allCases, id: \.self) { Text($0.rawValue).tag($0.rawValue) }
                 } label: {
                     Text(Copy.Pref.grid)
@@ -244,10 +244,10 @@ struct AppearancePane: View {
             }
         }
         .onAppear { render(nil) }
-        .onChange(of: s.string("gradient")) { _, _ in render("Dusk") }
+        .onChange(of: s.string(.gradient)) { _, _ in render("Dusk") }
         .onChange(of: s.string(Settings.tintKey(th))) { _, _ in render(s.theme.name) }
-        .onChange(of: s.string("halftoneCell")) { _, _ in render("Halftone") }
-        .onChange(of: s.string("gridStyle")) { _, _ in render(s.theme.name) }
+        .onChange(of: s.string(.halftoneCell)) { _, _ in render("Halftone") }
+        .onChange(of: s.string(.gridStyle)) { _, _ in render(s.theme.name) }
         .onChange(of: th.name) { old, _ in
             render(old)
             Panes.refit()
@@ -260,7 +260,7 @@ struct AppearancePane: View {
             set: {
                 var g = s.gradient
                 g.colors[i] = NSColor($0)
-                s.set("gradient", g.text)
+                s.set(.gradient, g.text)
             })
     }
     func well(_ t: Theme, _ i: Int) -> Binding<Color> {
@@ -282,7 +282,7 @@ struct AppearancePane: View {
             set: {
                 var g = s.gradient
                 g.angle = CGFloat($0)
-                s.set("gradient", g.text)
+                s.set(.gradient, g.text)
             })
     }
     /// Each theme's real background in small, drawn off the main thread (Glass reads the desktop picture).
@@ -295,7 +295,7 @@ struct AppearancePane: View {
         let s = Settings.shared
         let g = s.gradient
         let cell = s.halftoneCell
-        let stored = s.string("gridStyle")
+        let stored = s.string(.gridStyle)
         let current = s.theme.name
         let size = Swatch.size
         let themes = themes.map(s.wear)
@@ -369,7 +369,7 @@ struct CanvasPane: View {
     @State private var newRulePattern = ""
     @State private var newRuleKind: RuleMatchKind = .domain
     var body: some View {
-        let chosen = s.string("newWindowProfile")
+        let chosen = s.string(.newWindowProfile)
         Form {
             Section(Copy.Pref.clicks) {
                 Toggle(isOn: s.on("clickFocus")) {
@@ -386,7 +386,7 @@ struct CanvasPane: View {
                     Text(Copy.Pref.showMap)
                     Text(Copy.Pref.showMapNote)
                 }
-                if s.bool("showMap") {
+                if s.bool(.showMap) {
                     Toggle(isOn: s.on("mapOpen")) {
                         Text(Copy.Pref.mapOpen)
                         Text(Copy.Pref.mapNote)
@@ -448,7 +448,7 @@ struct CanvasPane: View {
                         bridge.lastStatus.isEmpty
                             ? Copy.Pref.extBridgeNote : "\(bridge.lastStatus) \u{00B7} \(Copy.Pref.extBridgeNote)")
                 }
-                if s.bool("extensionBridge") {
+                if s.bool(.extensionBridge) {
                     HStack(spacing: 8) {
                         TextField("Extension ID", text: $bridgeExtID)
                             .textFieldStyle(.roundedBorder)
@@ -574,9 +574,9 @@ struct GeneralPane: View {
             Section {
                 Picker(
                     selection: Binding(
-                        get: { s.string("haptics") },
+                        get: { s.string(.haptics) },
                         set: {
-                            s.set("haptics", $0)
+                            s.set(.haptics, $0)
                             haptic($0 == "All" ? .land : .snap)
                         })
                 ) {  // your finger is still on the trackpad: it feels the choice

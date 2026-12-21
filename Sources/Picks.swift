@@ -136,7 +136,7 @@ extension CanvasView {
         }
         let old = pickBar
         let n = chosen.count
-        let left: CGFloat = Settings.shared.string("toolbarPlace") == "Left" ? (toolbar?.frame.maxX ?? 0) : Shelf.edge
+        let left: CGFloat = Settings.shared.string(.toolbarPlace) == "Left" ? (toolbar?.frame.maxX ?? 0) : Shelf.edge
         // The map sits top-right now; reserve bottom-right PlayBar and any right-side Dock.
         let right = bounds.maxX - Shelf.edge - rightDockClearance() - (playBar == nil ? 0 : PlayBar.least + Shelf.gap)
         let room = right - left - 32
@@ -255,7 +255,7 @@ extension CanvasView {
         done.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
         done.setFrameOrigin(NSPoint(x: x, y: 4))
         content.addSubview(done)
-        let isTop = Settings.shared.string("toolbarPlace") != "Left"
+        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
         let px =
             isTop
             ? ((bounds.width - r.width) / 2).rounded()

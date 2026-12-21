@@ -111,7 +111,7 @@ extension CanvasView {
         let around = bounds.insetBy(dx: -bounds.width, dy: -bounds.height)
         // Battery saver: on battery, every tile but the one with the keyboard at half its rate. The power
         // source is asked once per pass at rest, never per frame.
-        let saver = full && Settings.shared.bool("batterySaver") && onBattery()
+        let saver = full && Settings.shared.bool(.batterySaver) && onBattery()
         if full, modal == nil { updateMini() }  // not over an open panel
         var covered = Set<CGWindowID>()
         for t in tiles.values {

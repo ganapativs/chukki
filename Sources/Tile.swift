@@ -232,21 +232,28 @@ final class Tile: NSObject, SCStreamOutput {
         var songName: AXUIElement?
         var songBar: AXUIElement?
         var songOld: String?
+        // Its mark was looked at since the sound ended
         var songKnown = false
+        // Its mark came, or was proved, while this app looked
         var songNew = false
         var songAtSec = -1.0
         var songSecAt = 0.0
+        // Song.swift. song: main thread; the others: mediaQueue's
         var songSaid = ""
         var songTitle = ""
         var songAt = -99.0
         var songSize = CGSize.zero
         var songSure = false
+        // mediaQueue's. songThin: its page showed next to nothing, so it is read again at the next look. keyWas,
+        // stoodAt: what its button said at the last look, and when that became "Play". keySaid: the same for
+        // lookKeys
         var songThin = false
         var songBlanks = 0
         var keyWas: Bool?
         var keySaid: Bool?
         var stoodAt = -99.0
         var playedAt = -99.0
+        // mediaQueue's, as songBar. songPage: the page they lie in (stir)
         var songKeysHeard: [AXUIElement?] = [nil, nil, nil]
         var songPage: AXUIElement?
         var songSlides = false
@@ -540,6 +547,7 @@ final class Tile: NSObject, SCStreamOutput {
                     exceptingWindows: others.filter { $0.owningApplication?.processID == app!.processID })
                 : SCContentFilter(display: stage!, excludingWindows: others)
         }
+        // Focused tile at stage rate deliberately bypasses the 16-stream cap so interaction stays 120 fps.
         let bypassCap = l.fps >= stageHz
         Tile.setup.async {
             Tile.lock.lock()

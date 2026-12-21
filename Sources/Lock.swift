@@ -112,7 +112,7 @@ extension CanvasView {
     func addLockChevron(_ bar: NSView, at x: CGFloat) {
         let c = Press(frame: NSRect(x: x, y: 3, width: 16, height: 28))
         c.image = NSImage(
-            systemSymbolName: Settings.shared.string("toolbarPlace") == "Left" ? "chevron.up" : "chevron.down",
+            systemSymbolName: Settings.shared.string(.toolbarPlace) == "Left" ? "chevron.up" : "chevron.down",
             accessibilityDescription: Copy.LockText.menu)
         c.imagePosition = .imageOnly
         c.isBordered = false

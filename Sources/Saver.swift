@@ -5,7 +5,7 @@
 import AppKit
 import ScreenCaptureKit
 
-var saverEvery: Double { Double(Settings.shared.string("saverEvery")) ?? 30 }
+var saverEvery: Double { Double(Settings.shared.string(.saverEvery)) ?? 30 }
 
 /// How sharp a waiting window's picture is, as a part of its full 2x size. Full (~28 MB each) while few wait
 /// (<= 8), view-driven up to 24, and strictly memory-budgeted (~64 MB total offscreen footprint, floor 0.08)
@@ -55,7 +55,7 @@ extension CanvasView {
         guard peeking == nil, inside == nil, window?.occlusionState.contains(.visible) == true, fly == nil,
             steering == nil, drag == nil, resizing == nil, modal == nil, !Tile.held, page == nil,
             !popups.contains(where: { $0.layer == 101 }), NSEvent.pressedMouseButtons == 0,
-            !(Settings.shared.bool("batterySaver") && onBattery())
+            !(Settings.shared.bool(.batterySaver) && onBattery())
         else { return }
         let now = CACurrentMediaTime()
         let waiting = tiles.values.filter { $0.paused == .shared }

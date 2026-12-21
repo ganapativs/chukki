@@ -839,7 +839,7 @@ extension CanvasView {
     }
     /// Updates the soft blurred Near-Full backdrop when a narrow window is zoomed in (or flying in) with neighbors visible.
     func updateNearShade() {
-        let mode = Settings.shared.string("focusBackdrop")
+        let mode = Settings.shared.string(.focusBackdrop)
         guard mode != "Canvas", fan == nil, full == nil, splitPair == nil, modal == nil,
             let target = nearBackdropTarget()
         else {

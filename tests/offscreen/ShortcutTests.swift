@@ -1047,4 +1047,13 @@ func renderSwitches() {
     ok(
         "endFull cancels in-flight morphHold and bumps morphGen",
         mt.morphHold == nil && mt.morphGen == 4 && vMorph.full == nil)
+
+    // Tileless track media key guard: never emit system media key when another track plays.
+    let tileless = Track(title: "Album", by: "Artist", app: "com.example.music", tile: nil, on: true)
+    let otherPlaying = Track(title: "Video", by: "", app: "com.google.Chrome", tile: 42, on: true)
+    let otherPaused = Track(title: "Video", by: "", app: "com.google.Chrome", tile: 42, on: false)
+    ok(
+        "canSendTilelessMediaKey blocks media key when another track plays",
+        !vMorph.canSendTilelessMediaKey(trackKey: tileless.key, playing: [tileless, otherPlaying])
+            && vMorph.canSendTilelessMediaKey(trackKey: tileless.key, playing: [tileless, otherPaused]))
 }

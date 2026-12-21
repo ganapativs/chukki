@@ -91,6 +91,9 @@ func renderNextGen() {
         ok(
             "ExtensionBridge returns empty for unmatched window title (no focused fallback)",
             bridge.tabs(forWindowID: 12345, title: "Completely Different Window").isEmpty)
+        ok(
+            "ExtensionBridge never matches by Chrome window id: id 1 with another title gives no tabs",
+            bridge.tabs(forWindowID: 1, title: "Completely Different Window").isEmpty)
         ok("ExtensionBridge audibleTabs finds playing tab", bridge.audibleTabs().first?.title == "Ambient Mix")
         ok("ExtensionBridge sends activateTab command back to client", bridge.activateTab("43"))
         var hdr = [UInt8](repeating: 0, count: 4)

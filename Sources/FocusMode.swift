@@ -45,7 +45,7 @@ extension CanvasView {
     /// Settings > Canvas > "A click opens the window in focus" (off by default). The page has had the click by
     /// now. false: nothing to do, the caller goes on as usual.
     @discardableResult func clickFocus(_ t: Tile) -> Bool {
-        guard Settings.shared.bool("clickFocus"), t.staged, t.window != nil, !places.isEmpty, !fills(t), page == nil,
+        guard Settings.shared.bool(.clickFocus), t.staged, t.window != nil, !places.isEmpty, !fills(t), page == nil,
             modal == nil, tiles[t.id] === t, inLockedView(t)
         else { return false }
         log("focus: by a click on window \(t.id)")

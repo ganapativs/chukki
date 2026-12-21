@@ -162,11 +162,11 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         get { mediaState.soundOnAt }
         set { mediaState.soundOnAt = newValue }
     }
-    var soundFrom: Double? {
+    var soundFrom: Double? {  // mediaQueue's, the same
         get { mediaState.soundFrom }
         set { mediaState.soundFrom = newValue }
     }
-    var songSpots: [String: SongSpot] {
+    var songSpots: [String: SongSpot] {  // Window or app: where its song is
         get { mediaState.songSpots }
         set { mediaState.songSpots = newValue }
     }
@@ -319,7 +319,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 if let t = inside {
                     cancelToolbarDefer()
                     _ = t
-                } else if let o = old, let bar = toolbar, Settings.shared.string("toolbarPlace") == "Left",
+                } else if let o = old, let bar = toolbar, Settings.shared.string(.toolbarPlace) == "Left",
                     (fly?.to ?? cam).toView(o.layer.frame).intersects(bar.frame)
                 {
                     let pt = viewPoint(seenAt)

@@ -377,7 +377,7 @@ extension CanvasView {
         }
         let pages = (Array(tiles.values) + loaders).map { c.toView($0.layer.frame) }
         if let b = playBar, b.small != playSmall { b.place() }
-        let isTopBar = Settings.shared.string("toolbarPlace") != "Left"
+        let isTopBar = Settings.shared.string(.toolbarPlace) != "Left"
         if zenMode {
             layoutZen()
             if let pill = zenPill {
@@ -397,7 +397,7 @@ extension CanvasView {
             playBar?.hear()
             return
         }
-        let showMap = Settings.shared.bool("showMap")
+        let showMap = Settings.shared.bool(.showMap)
         for v in [toolbar, map, playBar] {
             guard let v else { continue }
             if v === map && (!showMap || tiles.isEmpty) {

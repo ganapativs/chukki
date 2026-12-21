@@ -15,7 +15,7 @@ final class AXItem: NSAccessibilityElement {
 
 extension CanvasView {
     func makeMap() {
-        mapWant = Settings.shared.bool("mapOpen") ? 1 : 0
+        mapWant = Settings.shared.bool(.mapOpen) ? 1 : 0
         mapPart = mapWant
         mapDue = mapWant == 1
         // Toast.swift: the system's own glass
@@ -130,7 +130,7 @@ extension CanvasView {
     /// or at bottom-left (`Left`) if chosen in Settings.
     func layoutToolbar() {
         guard let tools = toolbar else { return }
-        let isTop = Settings.shared.string("toolbarPlace") != "Left"
+        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
         let x: CGFloat = isTop ? ((bounds.width - tools.frame.width) / 2).rounded() : Shelf.edge
         let y: CGFloat = isTop ? bounds.height - topSafeInset() - tools.frame.height : Shelf.edge
         let at = NSPoint(x: max(Shelf.edge, x), y: max(Shelf.edge, y))
@@ -176,7 +176,7 @@ extension CanvasView {
         let mapToggle = m.addItem(
             withTitle: Copy.Pref.showMap, action: #selector(toggleShowMapItem), keyEquivalent: "")
         mapToggle.target = self
-        mapToggle.state = Settings.shared.bool("showMap") ? .on : .off
+        mapToggle.state = Settings.shared.bool(.showMap) ? .on : .off
         mapToggle.image = Copy.icon("map")
         m.addItem(.separator())
         let keys = Copy.menuItem("shortcuts", #selector(AppDelegate.showShortcuts))
@@ -198,13 +198,13 @@ extension CanvasView {
     /// Shared dropdown presenter for all toolbar & Focus Bar menus so none ever cover their parent pill.
     func popFromBar(_ m: NSMenu, x: CGFloat, bar: NSView? = nil, down: Bool = false) {
         guard let target = bar ?? toolbar else { return }
-        let opensDown = down || Settings.shared.string("toolbarPlace") != "Left"
+        let opensDown = down || Settings.shared.string(.toolbarPlace) != "Left"
         let anchor = CanvasView.barMenuAnchor(bar: target.frame, x: x, opensDown: opensDown)
         m.withIcons.popUp(positioning: anchor.fromLast ? m.items.last : nil, at: anchor.point, in: self)
     }
     @objc func fitAllItem() { fitAll() }
     @objc func toggleShowMapItem() {
-        Settings.shared.set("showMap", !Settings.shared.bool("showMap"))
+        Settings.shared.set(.showMap, !Settings.shared.bool(.showMap))
     }
     /// Right-click on the Arrange button or menu fallback: the layouts.
     func layoutMenu() {
@@ -300,7 +300,7 @@ extension CanvasView {
             p.flatMap { p in
                 map.map { !$0.isHidden && $0.alphaValue > 0.5 && $0.frame.insetBy(dx: -4, dy: -4).contains(p) }
             } ?? false
-        let want = on || onMap || Settings.shared.bool("mapOpen")
+        let want = on || onMap || Settings.shared.bool(.mapOpen)
         let t =
             on && mapPart > 0.5
             ? p.flatMap(mapPoint(at:)).flatMap { w in
@@ -355,7 +355,7 @@ extension CanvasView {
     /// blocks, the count and the exact zoom follow at rest (updateLOD's pass).
     func layoutMap(ringOnly: Bool = false) {
         guard let map else { return }
-        if !Settings.shared.bool("showMap") {
+        if !Settings.shared.bool(.showMap) {
             map.isHidden = true
             map.alphaValue = 0
             return

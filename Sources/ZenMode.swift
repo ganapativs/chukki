@@ -157,7 +157,7 @@ final class ZenPillView: NSView {
         inner?.layer?.cornerRadius = 15
         inner?.layer?.backgroundColor = solidMaterials ? Tokens.solid(light: th.light).cgColor : nil
         if let inner { machine(inner, th, system: system) }
-        let isTop = Settings.shared.string("toolbarPlace") != "Left"
+        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
         icon.image = NSImage(
             systemSymbolName: isTop ? "chevron.down" : "chevron.up", accessibilityDescription: Copy.Tip.exitZen)?
             .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
@@ -242,7 +242,7 @@ extension CanvasView {
                         let toT = CATransform3DConcat(
                             CATransform3DMakeScale(0.86, 0.86, 1),
                             CATransform3DMakeTranslation(
-                                dx * 0.45, Settings.shared.string("toolbarPlace") == "Left" ? -4 : 6, 0))
+                                dx * 0.45, Settings.shared.string(.toolbarPlace) == "Left" ? -4 : 6, 0))
                         move.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
                         move.toValue = NSValue(caTransform3D: toT)
                         move.duration = Tokens.panelClose
@@ -303,7 +303,7 @@ extension CanvasView {
                 v.layer?.removeAnimation(forKey: "zenCollapse")
                 let shouldShow: Bool
                 if v === map {
-                    shouldShow = Settings.shared.bool("showMap") && !tiles.isEmpty
+                    shouldShow = Settings.shared.bool(.showMap) && !tiles.isEmpty
                 } else if v === playBar {
                     shouldShow = !playing.isEmpty
                 } else {
@@ -353,7 +353,7 @@ extension CanvasView {
     func layoutZen() {
         guard let pill = zenPillView else { return }
         pill.relayout()
-        let isTop = Settings.shared.string("toolbarPlace") != "Left"
+        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
         let y = isTop ? bounds.height - topSafeInset() - pill.frame.height : Shelf.edge
         pill.frame.origin = NSPoint(x: ((bounds.width - pill.frame.width) / 2).rounded(), y: y)
         pill.autoresizingMask = isTop ? [.minXMargin, .maxXMargin, .minYMargin] : [.minXMargin, .maxXMargin]

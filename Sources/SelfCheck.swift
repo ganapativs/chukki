@@ -406,14 +406,14 @@
         UserDefaults().removePersistentDomain(forName: suite)
         let st = Settings(UserDefaults(suiteName: suite)!)
         assert(
-            st.bool("ripple") && st.halftoneAt == .zero && st.apply(line: "halftoneAt=2,-1")
-                && st.string("halftoneAt") == "1.000,0.000" && !st.apply(line: "halftoneAt=a,b")
-                && st.halftoneAt == CGPoint(x: 1, y: 0) && st.apply(line: "ripple=false") && !st.bool("ripple"),
+            st.bool(.ripple) && st.halftoneAt == .zero && st.apply(line: "halftoneAt=2,-1")
+                && st.string(.halftoneAt) == "1.000,0.000" && !st.apply(line: "halftoneAt=a,b")
+                && st.halftoneAt == CGPoint(x: 1, y: 0) && st.apply(line: "ripple=false") && !st.bool(.ripple),
             "ripple and halftoneAt go through settings.request; garbage is refused")
         assert(
-            st.theme.name == "Graphite" && st.gridStyle == .dots && st.bool("depth") && st.bool("snapGrid")
-                && st.bool("guides") && st.bool("fullScreen") && st.bool("batterySaver")
-                && !st.bool("openAtLogin") && st.string("newWindowProfile").isEmpty
+            st.theme.name == "Graphite" && st.gridStyle == .dots && st.bool(.depth) && st.bool(.snapGrid)
+                && st.bool(.guides) && st.bool(.fullScreen) && st.bool(.batterySaver)
+                && !st.bool(.openAtLogin) && st.string(.newWindowProfile).isEmpty
                 && st.withCommand == NSWorkspace.shared.isVoiceOverEnabled && st.gradient == .dusk,
             "the defaults of section 7")
         assert(
@@ -425,15 +425,15 @@
         assert(
             !st.apply(line: "gridStyle=stripes") && !st.apply(line: "theme=Neon") && !st.apply(line: "depth=maybe")
                 && !st.apply(line: "colour=red") && !st.apply(line: "theme")
-                && st.theme.name == "Paper" && st.bool("depth"), "a wrong key or value is refused and changes nothing")
+                && st.theme.name == "Paper" && st.bool(.depth), "a wrong key or value is refused and changes nothing")
         assert(
-            st.apply(line: "depth=off") && !st.bool("depth") && st.apply(line: "hotKeyMods=control-option-command")
+            st.apply(line: "depth=off") && !st.bool(.depth) && st.apply(line: "hotKeyMods=control-option-command")
                 && st.withCommand && st.apply(line: "newWindowProfile=Work")
-                && Settings(UserDefaults(suiteName: suite)!).string("newWindowProfile") == "Work",
+                && Settings(UserDefaults(suiteName: suite)!).string(.newWindowProfile) == "Work",
             "switches and choices round trip through UserDefaults")
         assert(
-            st.string("haptics") == "Snaps" && st.apply(line: "haptics=all") && st.string("haptics") == "All"
-                && !st.apply(line: "haptics=loud") && st.bool("clock") && !st.bool("mapOpen") && !st.bool("clickFocus")
+            st.string(.haptics) == "Snaps" && st.apply(line: "haptics=all") && st.string(.haptics) == "All"
+                && !st.apply(line: "haptics=loud") && st.bool(.clock) && !st.bool(.mapOpen) && !st.bool(.clickFocus)
                 && Copy.Pref.feels.count == Settings.feels.count, "haptics has 3 steps; the map rests as a pill")
         assert(
             Settings.loginShown(.enabled) == (true, "") && Settings.loginShown(.notRegistered) == (false, "")
@@ -441,8 +441,8 @@
                 && Settings.loginShown(.requiresApproval) == (true, Copy.Pref.loginApproval),
             "the login switch shows what macOS says")
         assert(
-            !st.apply(line: "openAtLogin=true") && !st.bool("openAtLogin") && st.set("openAtLogin", true)
-                && st.bool("openAtLogin"),
+            !st.apply(line: "openAtLogin=true") && !st.bool(.openAtLogin) && st.set(.openAtLogin, true)
+                && st.bool(.openAtLogin),
             "a request line cannot set a login item; the Settings window (set) still can (row 7)")
         assert(
             st.apply(line: "gradient=#112233,#445566,#778899,90") && st.gradient.text == "#112233,#445566,#778899,90"
@@ -460,14 +460,15 @@
         // Themes that went still load: Drafting as Blueprint, Aurora as Dusk, in any case, from a saved
         // value and from a request. Every survivor loads as itself.
         let old = UserDefaults(suiteName: suite)!
+        // Dynamic UserDefaults test value for legacy theme migration (not a SettingKey).
         old.set("Drafting", forKey: "theme")
         assert(
             Settings(old).theme.name == "Blueprint" && Theme.named("AURORA").name == "Dusk" && Theme.find("nope") == nil
                 && Theme.all.allSatisfy { Theme.named($0.name.uppercased()).name == $0.name }
                 && Theme.renamed.values.allSatisfy { v in Theme.all.contains { $0.name == v } }
                 && Theme.all.allSatisfy { !Theme.renamed.keys.contains($0.name.lowercased()) }
-                && st.apply(line: "theme=drafting") && st.string("theme") == "Blueprint"
-                && st.apply(line: "theme=aurora") && st.string("theme") == "Dusk",
+                && st.apply(line: "theme=drafting") && st.string(.theme) == "Blueprint"
+                && st.apply(line: "theme=aurora") && st.string(.theme) == "Dusk",
             "a removed theme id loads as its closest survivor")
         // Halftone's cell: Small (1 point) by default, Medium 2, Large 3 as before the setting; a wrong
         // word is refused, a stored wrong word reads as Small.
@@ -475,6 +476,7 @@
             st.halftoneCell == 1 && st.apply(line: "halftoneCell=large") && st.halftoneCell == 3
                 && st.apply(line: "halftoneCell=Medium") && st.halftoneCell == 2 && !st.apply(line: "halftoneCell=huge")
                 && st.halftoneCell == 2, "halftoneCell: small, medium, large")
+        // Dynamic UserDefaults test value for invalid cell size fallback (not a SettingKey).
         old.set("huge", forKey: "halftoneCell")
         assert(Settings(old).halftoneCell == 1, "a stored cell that is not a size reads as Small")
         if let a = Backgrounds.halftone(CGSize(width: 90, height: 60)),
@@ -1635,9 +1637,10 @@
         defer { UserDefaults().removePersistentDomain(forName: testSuite) }
         if let ud = UserDefaults(suiteName: testSuite) {
             let st = Settings(ud)
+            // Plain-text keys are intentional here: testing boundary rejection of unknown keys.
             assert(!st.set("nonexistentKey", 42), "Settings rejects unknown keys")
-            assert(!st.set("theme", String(repeating: "x", count: 10_000)), "Settings rejects oversized theme")
-            assert(!st.set("halftoneAt", "NaN,Inf"), "Settings rejects non-finite coordinates")
+            assert(!st.set(.theme, String(repeating: "x", count: 10_000)), "Settings rejects oversized theme")
+            assert(!st.set(.halftoneAt, "NaN,Inf"), "Settings rejects non-finite coordinates")
             assert(!st.set("gridSize", Double.nan) && !st.set("gridSize", Double.infinity), "Settings rejects NaN/Inf")
         }
 

@@ -66,7 +66,7 @@ final class PlayBar: NSView {
     private let wash = CAGradientLayer(), times = [CATextLayer(), CATextLayer()]
     static var least: CGFloat { barsIn ? 88 : 72 }  // the cover, the bars if they are there, and the key
     // the other small looks take no place of their own
-    static var barsIn: Bool { Equalizer.isOn && Settings.shared.string("eqSmall") == SmallLook.bars.rawValue }
+    static var barsIn: Bool { Equalizer.isOn && Settings.shared.string(.eqSmall) == SmallLook.bars.rawValue }
     private(set) var eq: Equalizer!
     var small: Bool { wordsWant == 0 }
     var moving: Bool {
@@ -513,7 +513,7 @@ final class PlayBar: NSView {
             [(track.title, Tokens.pill), (track.by, Tokens.caption)].map {
                 ($0.0 as NSString).size(withAttributes: [.font: Tokens.font($0.1)]).width
             }.max()!.rounded(.up) + 2
-        let leftClear: CGFloat = Settings.shared.string("toolbarPlace") == "Left" ? bar.frame.maxX : bounds.midX + 120
+        let leftClear: CGFloat = Settings.shared.string(.toolbarPlace) == "Left" ? bar.frame.maxX : bounds.midX + 120
         let room = bounds.maxX - Shelf.edge - c.rightDockClearance() - leftClear - 2 * Shelf.gap - PlayBar.least - 10
         wordsWant = c.playSmall || room < 48 ? 0 : min(w, 168, room)
         if calm || alphaValue < 0.01 || superview == nil {
@@ -1091,7 +1091,7 @@ extension CanvasView {
         if let k = playPicked, !all.contains(where: { $0.key == k }) { playPicked = nil }
         // the one you opened stays the bar's, till it stops and another plays
         let picked = all.first { $0.key == playPicked && ($0.on || !all.contains(where: \.on)) }
-        let t = Settings.shared.bool("playBar") ? open ?? picked ?? trackNow(all, CACurrentMediaTime()) : nil
+        let t = Settings.shared.bool(.playBar) ? open ?? picked ?? trackNow(all, CACurrentMediaTime()) : nil
         defer {
             playBar?.others(all)
             playBar?.hear()
@@ -1159,11 +1159,25 @@ extension CanvasView {
     }
     // one press after the other
     private static let playerKeys = DispatchQueue(label: "player keys", qos: .userInitiated)
+    /// A tileless track (e.g. an app or window AX cannot read) may only emit the system media key when no other
+    /// track is currently playing, because macOS routes the media key to whichever player played last.
+    func canSendTilelessMediaKey(trackKey: String, playing: [Track]) -> Bool {
+        playing.allSatisfy { $0.key == trackKey || !$0.on }
+    }
     /// k: 0 the track before, 1 play or pause, 2 the next. want: what 1 is for; a page that is there already
     /// gets no press.
     func press(_ t: Track, _ k: Int, want: Bool? = nil) {
         let key = { mediaKey([18, 16, 17][k]) }
-        guard let w = t.tile.flatMap({ tiles[$0] }), let ax = w.ax else { return key() }
+        guard let w = t.tile.flatMap({ tiles[$0] }), let ax = w.ax else {
+            // No page to press (an app such as Music, or a window AX cannot read): macOS sends the media key to the
+            // player that played last, so the key goes only when no other track plays.
+            if canSendTilelessMediaKey(trackKey: t.key, playing: playing) {
+                key()
+            } else {
+                log("press: media key held back, another track plays")
+            }
+            return
+        }
         let known = w.songKeys
         let web = w.isWeb
         let sounds = web || soundsInFront(w)
@@ -1217,6 +1231,8 @@ extension CanvasView {
                     }  // the next song at once, not at the next look
                     return
                 }
+                // Any other window that sounds could get it: with ten real sites open, a stop for one stopped
+                // another.
                 let only = self.canSendMediaKey(for: w, trackKey: t.key, want: want)
                 // A pause goes to the one that plays
                 log(

@@ -16,12 +16,16 @@ extension CanvasView {
     func settingChanged(_ key: SettingKey) {
         let s = Settings.shared
         switch key {
+        // a picture that failed (Glass) is tried again when you pick a theme. The pour starts at the
+        // pointer: on the swatch, when you clicked one
         case .theme:
             if picture == nil {
                 picKey = nil
                 picWanted = nil
             }
+            // the stage's floor shows in a focused tile's clear corners (a part of the stage)
             floors.forEach { $0.backgroundColor = Tokens.placeholder(light: s.theme.light) }
+            // The tile's own colour shows in a window picture's clear corners.
             for t in tiles.values { t.layer.backgroundColor = Tokens.placeholder(light: s.theme.light).cgColor }
             if s.theme.name == "Glass" {
                 wallStale = true

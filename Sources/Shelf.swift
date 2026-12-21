@@ -26,7 +26,7 @@ extension CanvasView {
             x -= Shelf.gap
         }
         let c = timeClock.layer
-        if c.opacity > 0, Settings.shared.string("toolbarPlace") == "Left", c.frame.maxX + 24 > x { layoutClock() }
+        if c.opacity > 0, Settings.shared.string(.toolbarPlace) == "Left", c.frame.maxX + 24 > x { layoutClock() }
     }
     /// How high the bottom-right shelf is with what is open now, for what stands over it.
     var shelfTop: CGFloat {

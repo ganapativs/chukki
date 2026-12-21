@@ -344,7 +344,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
 
     init(_ v: CanvasView) {
         self.v = v
-        self.scope = SwitcherScope(rawValue: Settings.shared.string("switcherScope")) ?? .all
+        self.scope = SwitcherScope(rawValue: Settings.shared.string(.switcherScope)) ?? .all
         let n = CGFloat(min(max(v.ordered.count, 4), 7))
         let H = 108 + 44 * n  // top search field + scope pill row + rows + footer padding
         let (p, content) = glass(NSSize(width: 660, height: H), radius: Tokens.Radius.switcher)
@@ -468,7 +468,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
 
     /// Lazily reads open browser tab strips on `axQueue` when enabled and the MV3 ExtensionBridge is off.
     func loadTabsIfEnabled() {
-        guard Settings.shared.bool("switcherTabs") else { return }
+        guard Settings.shared.bool(.switcherTabs) else { return }
         #if HOOKS
             if Switcher.testTabsProvider != nil { return }
         #endif

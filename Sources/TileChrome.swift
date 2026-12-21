@@ -721,7 +721,7 @@ extension CanvasView {
         here.representedObject = NSValue(point: p)
         // The profiles go one level in. Picking New Window Here used to close this menu and pop a second
         // one at the same spot, a blink.
-        if Settings.shared.string("newWindowProfile").isEmpty {
+        if Settings.shared.string(.newWindowProfile).isEmpty {
             menuSpot = cam.toWorld(p)
             here.submenu = newWindowMenu()
         }  // an item with a submenu sends no action

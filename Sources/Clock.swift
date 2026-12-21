@@ -198,7 +198,7 @@ extension CanvasView {
             layer!.addSublayer(l)
             timeClock.start(ink: ink)
         }
-        let isTop = Settings.shared.string("toolbarPlace") != "Left"
+        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
         let at =
             isTop
             ? CGPoint(x: Shelf.edge, y: bounds.height - topSafeInset() - 28)
@@ -206,7 +206,7 @@ extension CanvasView {
         let end = at.x + l.bounds.width + 24
         if l.position != at { l.position = at }
         var k =
-            Settings.shared.bool("clock") && !zenMode && inside == nil && modal == nil && toast == nil
+            Settings.shared.bool(.clock) && !zenMode && inside == nil && modal == nil && toast == nil
                 && cam.scale < 0.9
                 && end < (isTop ? bar.frame.minX : (pickBar?.frame.minX ?? widgets.last?.frame.minX ?? bounds.maxX))
             ? clockPart(scale: cam.scale, gap: clockGap(CGRect(origin: at, size: l.bounds.size), cam)) : 0

@@ -904,10 +904,10 @@ extension CanvasView {
     }
     /// The part of the view clear of the Command Pill (and top-right Minimap when enabled).
     func clearRoom(_ air: CGFloat) -> CGRect {
-        let isTop = Settings.shared.string("toolbarPlace") != "Left"
+        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
         let topBar = isTop ? (toolbar.map { !$0.isHidden ? bounds.height - $0.frame.minY + 8 : 0 } ?? 0) : 0
         let topMap =
-            (Settings.shared.bool("showMap")
+            (Settings.shared.bool(.showMap)
                 ? map.map { !$0.isHidden ? bounds.height - $0.frame.minY + 8 : 0 } : nil) ?? 0
         let top = max(air, topBar, topMap)
         let bottom =

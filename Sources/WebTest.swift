@@ -1431,7 +1431,7 @@ import ScreenCaptureKit
                     : CGPoint(x: bounds.midX, y: bounds.midY)
                 poke(at: at)
                 log(
-                    "do: ripple at \(f.count == 2 ? "\(Int(at.x)),\(Int(at.y)) of the view" : "the middle"), \(s.bool("ripple") && !calm && s.theme.name != "Halftone" ? "\(Tokens.Ripple.rings) rings of the mesh" : "none (ripple off or Reduce Motion)")\(s.theme.name == "Halftone" ? ", Halftone light at \(s.string("halftoneAt"))" : "")"
+                    "do: ripple at \(f.count == 2 ? "\(Int(at.x)),\(Int(at.y)) of the view" : "the middle"), \(s.bool(.ripple) && !calm && s.theme.name != "Halftone" ? "\(Tokens.Ripple.rings) rings of the mesh" : "none (ripple off or Reduce Motion)")\(s.theme.name == "Halftone" ? ", Halftone light at \(s.string(.halftoneAt))" : "")"
                 )
             case "peek":  // The peek of a stack on, and off 2 s later
                 guard let t, let top = pile(t)?.first, fan == nil, drag == nil, !calm else {

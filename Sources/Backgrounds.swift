@@ -475,7 +475,7 @@ extension CanvasView {
             if picture == nil { th = Theme.named("Graphite") }  // Glass without a readable desktop picture
         }
         let style = s.gridStyle
-        let look = "\(th.name) \(style) \(s.string("gradient")) \(tint) \(picKey ?? "")"
+        let look = "\(th.name) \(style) \(s.string(.gradient)) \(tint) \(picKey ?? "")"
         endRipple()  // its rings are cut from the look that goes
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -539,7 +539,7 @@ extension CanvasView {
         layer!.backgroundColor = th.base.cgColor
         glow.isHidden = false
         glow.locations = nil
-        vignette.isHidden = !s.bool("depth") || calm
+        vignette.isHidden = !s.bool(.depth) || calm
         var wide = false
         switch th.backdrop {
         // the lamp, and a wider, dimmer one for the zoomed-out view (layoutDepth): radii 1.8 times, 60% of
@@ -723,7 +723,7 @@ extension CanvasView {
     func moveLight(to p: CGPoint) {
         guard Settings.shared.theme.name == "Halftone", bounds.width > 0, bounds.height > 0 else { return }
         // from the top left, as the picture's rows run
-        Settings.shared.set("halftoneAt", "\(p.x / bounds.width),\(1 - p.y / bounds.height)")
+        Settings.shared.set(.halftoneAt, "\(p.x / bounds.width),\(1 - p.y / bounds.height)")
     }
     /// A spread's end: its picture goes on the backdrop, and its layer and all below it go, in one transaction,
     /// so no frame shows neither. No f: every spread ends now.
@@ -746,7 +746,7 @@ extension CanvasView {
         let k = window?.backingScaleFactor ?? 2
         // whole device pixels: the rings lie on the still grid's pixels
         let p = CGPoint(x: (p.x * k).rounded() / k, y: (p.y * k).rounded() / k)
-        guard Settings.shared.bool("ripple"), !calm, !gridRows.isHidden, let cell = gridPictures[gridStep],
+        guard Settings.shared.bool(.ripple), !calm, !gridRows.isHidden, let cell = gridPictures[gridStep],
             let c = Backgrounds.context(Int(2 * R.radius * k), Int(2 * R.radius * k))
         else { return }
         c.scaleBy(x: k, y: k)
@@ -986,7 +986,7 @@ extension CanvasView {
     /// not dim. A jump while dimmed lifts only its new target (animations start from depthNow, so no flash to
     /// 1).
     func depthDip(except t: Tile) {
-        guard Settings.shared.bool("depth"), !calm, fly?.long == true || dipped else { return }
+        guard Settings.shared.bool(.depth), !calm, fly?.long == true || dipped else { return }
         let F = Tokens.Flight.self
         for o in tiles.values {
             for l in [o.layer, o.strip] { depth(l, to: o === t ? 0 : -F.dim, o === t ? F.dimOut : F.dimIn) }

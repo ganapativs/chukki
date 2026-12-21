@@ -65,7 +65,7 @@ extension CanvasView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.layoutStage(move: true) }
     }
 
-    var liveWanted: Int { Int(Settings.shared.string("liveWindows")) ?? 2 }
+    var liveWanted: Int { Int(Settings.shared.string(.liveWindows)) ?? 2 }
     /// Live windows changed in Settings: it takes effect now. Fewer: the windows move together at once. The
     /// displays past the count stay, empty, until you quit (endStage): no display ends while you work, because
     /// an end inside another change stopped the window server. More: the spare ones first, then one new display
@@ -180,7 +180,7 @@ extension CanvasView {
         guard screens.count == ids.count else { return }
         // A plain window of this app lies over the stage's desktop under every normal window, so a Chrome
         // window that moves, resizes or has not arrived shows the placeholder's colour. No capture change,
-        // no system setting. A theme change paints it again (Backgrounds.swift settingChanged).
+        // no system setting. A theme change paints it again (SettingsDispatch.swift).
         while floors.count < ids.count {
             let w = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
             w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
@@ -1225,6 +1225,7 @@ extension CanvasView {
                 lostFocus = true
             }
             forget(t)
+            // page titles (mail subjects) go to the log only in test runs
             log("closed: window \(id)\(hooks ? " \"\(t.window?.title ?? "")\"" : "")")
         }
         if pendingSpot == nil, !alive.isSuperset(of: was), !tiles.values.contains(where: \.closing) {
@@ -1235,11 +1236,14 @@ extension CanvasView {
     }
 
     private func rescueStrays(_ strays: [SCWindow]) {
+        // Another app's window that opened on the hidden display (macOS opens new windows where the active window
+        // is): bring it to the real screen.
         for w in strays where tiles[w.windowID] == nil {
             guard let pid = w.owningApplication?.processID else { continue }
             let id = w.windowID
             let who =
                 "\(w.owningApplication?.applicationName ?? "?") (process \(pid), bundle \(w.owningApplication?.bundleIdentifier ?? "?"))"
+            // that app answers when it can; this app's main thread does not wait for it
             axQueue.async {
                 guard let e = axMap(pid)[id] else { return }
                 var pos = CGPoint(x: 80, y: 80)
@@ -1255,11 +1259,15 @@ extension CanvasView {
         mini: Set<CGWindowID>, apps: [NSRunningApplication]
     ) {
         lastMaxID = maxID
+        // The stage has no places for about 3 s; a look before that adopts nothing
         if !places.isEmpty {
             if !seeded { restoreView() }
             seeded = true
         }
+        // closed windows leave their piles (not before the first look with places: nothing is adopted then)
         if seeded, !tiles.isEmpty {
+            // the last run's windows that macOS has not brought back yet keep their place in their pile
+            // (row 2 of review code-3)
             let wait = launchWaiting()
             let gone = Set(piles.joined()).filter { tiles[$0] == nil && !wait.contains(String($0)) }
             if !gone.isEmpty {
@@ -1273,9 +1281,15 @@ extension CanvasView {
         if let i = inside, mini.contains(i.id) {
             log("in: window \(i.id) was minimized, pointer back on the canvas")
             leaveTile(why: "minimized")
+            // command-M in the tile: the pointer was left over the bare stage, and the next click went to
+            // Finder's desktop
         }
+        // the state card (zero windows, Chrome gone) follows within 1 s: report() asks checkState, 2 system
+        // calls each, once a second
         savePlaces()
         renumber()
+        // Command-H in a tile hides every Chrome window, also those on the stage: every tile goes blank. Only
+        // while you look at the canvas, and only an app with a tile (an Edge you hid stays hidden).
         for c in apps
         where NSApp.isActive && c.isHidden && tiles.values.contains(where: { $0.pid == c.processIdentifier }) {
             log("chrome: \(c.localizedName ?? "?") was hidden, the tiles would be blank: unhide")
@@ -1288,6 +1302,7 @@ extension CanvasView {
             || Set(tiles.values.filter { $0.paused == .minimized }.map(\.id)) != prevMini
         if changed || !settled {
             settled = false
+            // a full pass now when the view rests, else at the next rest; new tiles get their stream at once
             updateLOD()
             layoutMap()
         }
