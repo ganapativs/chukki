@@ -19,7 +19,9 @@
   <img src="assets/screenshots/tour.gif" width="960" alt="Going into a window with a four-finger tap, then moving, resizing and stacking windows on the canvas">
 </p>
 
-Chukki is a Mac app for people who keep a lot of Chrome windows open. It lays them out on a canvas you can pan and zoom. Every window stays live, and you can click, type and scroll in any of them right there. These are your own Chrome windows, with your profiles, logins and extensions.
+Chukki is a Mac app for people who keep a lot of Chrome windows open. It lays them out on a canvas you can pan and zoom. Every window stays live, and you can click, type and scroll in any of them right there.
+
+**Uses your existing Chrome.** Chukki works directly with the Google Chrome you already have installed and open. It doesn't bundle a separate Chromium browser or ask you to set anything up again. Your profiles, logins, bookmarks, cookies, and extensions stay right where they are.
 
 ## Install
 
