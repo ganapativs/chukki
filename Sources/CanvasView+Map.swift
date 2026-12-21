@@ -67,10 +67,10 @@ extension CanvasView {
         addSubview(panel)
         map = panel
         shapeMap()
-        // Consolidated 5-icon Command Pill (196 x 34 pt, radius 17 pt):
-        // [ + ] [ Search ] [ Lock ▾ ] | [ Zen ] [ ⋯ ]
-        // Overflow `⋯` holds All Windows, Fit All, Arrange, Scenes, Show Minimap, Shortcuts, Settings.
-        let (tools, bar) = glass(NSSize(width: 196, height: 34), radius: 17)
+        // Consolidated 7-icon Command Pill (262 x 34 pt, radius 17 pt):
+        // [ + ] [ All ] [ Magic Fit ] [ Search ] | [ Lock ▾ ] [ Zen ] [ ⋯ ]
+        // Overflow `⋯` holds Fit All, Arrange submenu, Scenes, Show Minimap, Shortcuts, Settings.
+        let (tools, bar) = glass(NSSize(width: 262, height: 34), radius: 17)
         tools.frame.origin = NSPoint(x: 16, y: 16)
         let items: [(String, String, () -> Void)] = [
             (
@@ -79,12 +79,22 @@ extension CanvasView {
                     if let s = self { s.askNewWindow(at: CGPoint(x: s.bounds.midX, y: s.bounds.midY), fromBar: true) }
                 }
             ),
+            ("rectangle.3.group", Copy.Tip.all, { [weak self] in self?.overview() }),
+            (
+                "wand.and.rays", Copy.Tip.arrange,
+                { [weak self] in
+                    if let s = self {
+                        s.leaveTile()
+                        s.arrange(s.lastLayout)
+                    }
+                }
+            ),
             ("magnifyingglass", Copy.Tip.goTo, { [weak self] in self?.openSwitcher() }),
             ("lock.open", Copy.Tip.lock, { [weak self] in self?.toggleLock() }),  // Lock.swift; its chevron follows it
             ("eye.slash", Copy.Tip.zen, { [weak self] in self?.toggleZenMode() }),
             ("ellipsis", Copy.Tip.more, { [weak self] in self?.moreMenu() }),
         ]
-        let xs: [CGFloat] = [8, 40, 72, 128, 160]
+        let xs: [CGFloat] = [8, 40, 72, 104, 145, 194, 226]
         toolButtons = items.enumerated().map { i, item in
             let b = Press(frame: NSRect(x: xs[i], y: 3, width: 28, height: 28))
             b.image = NSImage(systemSymbolName: item.0, accessibilityDescription: item.1)
@@ -101,9 +111,10 @@ extension CanvasView {
             bar.addSubview(b)
             return b
         }
-        toolButtons[4].right = { [weak self] _ in self?.moreMenu() }
-        addLockChevron(bar, at: toolButtons[2].frame.maxX + 1)
-        let divider = NSBox(frame: NSRect(x: 121, y: 9, width: 1, height: 16))
+        toolButtons[2].right = { [weak self] _ in self?.layoutMenu() }
+        toolButtons[6].right = { [weak self] _ in self?.moreMenu() }
+        addLockChevron(bar, at: toolButtons[4].frame.maxX + 1)
+        let divider = NSBox(frame: NSRect(x: 138, y: 9, width: 1, height: 16))
         divider.boxType = .separator
         bar.addSubview(divider)
         addSubview(tools)
@@ -134,17 +145,17 @@ extension CanvasView {
     }
     /// Name and key, from the table in Copy.swift. Again when the hot-key modifiers or the last layout change.
     func toolTips() {
-        let keys: [String?] = ["newWindow", "goto", "lock", "zen", nil]
-        let names = [Copy.Tip.newWindow, Copy.Tip.goTo, Copy.Tip.lock, Copy.Tip.zen, Copy.Tip.more]
+        let keys: [String?] = ["newWindow", "all", "layout.\(lastLayout.rawValue)", "goto", "lock", "zen", nil]
+        let names = [
+            Copy.Tip.newWindow, Copy.Tip.all, Copy.Tip.arrange, Copy.Tip.goTo, Copy.Tip.lock, Copy.Tip.zen,
+            Copy.Tip.more,
+        ]
         for (b, (n, k)) in zip(toolButtons, zip(names, keys)) { b.toolTip = Copy.tip(n, k) }
         paintLock()
     }
     /// Consolidated overflow menu (`⋯` on the Command Pill and unified Top Focus Bar).
     func moreMenu(from anchor: NSView? = nil) {
         let m = NSMenu(title: Copy.Tip.more)
-        let all = Copy.menuItem("all", #selector(AppDelegate.allWindows))
-        all.target = NSApp.delegate
-        m.addItem(all)
         let count = tiles.values.filter { $0.window != nil }.count
         let pct = Int((cam.scale * 100).rounded())
         let fit = m.addItem(
@@ -154,7 +165,7 @@ extension CanvasView {
         fit.image = Copy.icon("fit")
         m.addItem(.separator())
         let arrange = m.addItem(withTitle: Copy.Tip.arrange, action: nil, keyEquivalent: "")
-        arrange.image = Copy.icon("layout.\(lastLayout.rawValue)")
+        arrange.image = Copy.icon("arrange")
         let sub = layoutItems()
         sub.items[lastLayout.index].state = .on
         arrange.submenu = sub
@@ -179,7 +190,7 @@ extension CanvasView {
         guard let bar = target else { return }
         let isTop = anchor != nil || Settings.shared.string("toolbarPlace") != "Left"
         let at = CGPoint(
-            x: isTop ? bar.frame.maxX - (anchor != nil ? 62 : 28) : bar.frame.minX + toolButtons[4].frame.minX,
+            x: isTop ? bar.frame.maxX - (anchor != nil ? 62 : 28) : bar.frame.minX + toolButtons[6].frame.minX,
             y: isTop ? bar.frame.minY - 4 : bar.frame.maxY + 4)
         m.withIcons.popUp(positioning: nil, at: at, in: self)
     }
@@ -212,7 +223,8 @@ extension CanvasView {
     /// press with them, as the map keeps its own.
     func onBars(_ p: CGPoint) -> Bool {
         headZone?.contains(p) == true
-            || [toolbar, playBar, toast, coach, pickBar, fpsBox, zenPill, splitSeam].contains {
+            || splitSeam.map { !$0.isHidden && $0.alphaValue > 0 && $0.activeHitRect(in: self).contains(p) } == true
+            || [toolbar, playBar, toast, coach, pickBar, fpsBox, zenPill].contains {
                 $0.map { !$0.isHidden && $0.alphaValue > 0 && $0.frame.contains(p) } ?? false
             }
     }

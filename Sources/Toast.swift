@@ -238,9 +238,17 @@ final class Press: NSButton {
     var ground: NSColor? {
         didSet {
             wantsLayer = true
+            layer!.cornerCurve = .continuous
             layer!.cornerRadius = min(bounds.width, bounds.height) / 2
             layer!.removeAnimation(forKey: "hover")
             layer!.backgroundColor = ground?.cgColor
+        }
+    }
+    override func layout() {
+        super.layout()
+        if ground != nil {
+            layer?.cornerCurve = .continuous
+            layer?.cornerRadius = min(bounds.width, bounds.height) / 2
         }
     }
     convenience init(title: String, _ act: @escaping () -> Void) {

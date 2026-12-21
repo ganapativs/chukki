@@ -51,6 +51,7 @@ extension CanvasView {
         flightClick = nil  // goIn sets it after this
         guard c != cam else {
             fly = nil
+            updateNearShade()
             return
         }
         if calm || bounds.isEmpty {
@@ -62,13 +63,16 @@ extension CanvasView {
                 lens.add(f, forKey: "cut")
             }
             cam = c
-            return apply()
+            apply()
+            updateNearShade()
+            return
         }
         fly = Fly(
             from: cam, around: around, to: c, view: bounds.size, at: t0, about: about, response: response, coast: coast)
         fly?.fresh = !moving
         flightLog = nil  // focusOn names the window it flies into
         fadeBars()  // the toolbar and the map go or come with the flight, not after it
+        updateNearShade()  // start Near-Full backdrop fade immediately with the flight instead of popping at landing
         // the pictures for the place you land on are asked for now, so they are sharp when you arrive
         updateLOD(force: true)
     }
@@ -130,8 +134,26 @@ extension CanvasView {
         CATransaction.setDisableActions(true)
         for (id, surface) in fresh {
             if id == pip?.id {
+                let s = surface as? IOSurface
+                let cut = s.flatMap {
+                    (IOSurfaceCopyValue($0, Tile.partKey) as? [CGFloat]).flatMap {
+                        $0.count == 4 ? CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) : nil
+                    }
+                }
+                let rect =
+                    s.flatMap { s in
+                        cut.map {
+                            CGRect(
+                                x: $0.minX / CGFloat(s.width), y: 1 - $0.maxY / CGFloat(s.height),
+                                width: $0.width / CGFloat(s.width), height: $0.height / CGFloat(s.height))
+                        }
+                    } ?? CGRect(x: 0, y: 0, width: 1, height: 1)
                 pip?.layer.contents = surface
-                if mini?.tile === pip { mini?.picture.contents = surface }
+                if pip?.layer.contentsRect != rect { pip?.layer.contentsRect = rect }
+                if mini?.tile === pip {
+                    mini?.picture.contents = surface
+                    if mini?.picture.contentsRect != rect { mini?.picture.contentsRect = rect }
+                }
                 continue
             }
             guard let t = tiles[id] else { continue }

@@ -472,7 +472,6 @@ extension CanvasView {
             sized(t)  // the caller's commit (showPictures): frame and picture on the same frame of your screen
         }
         guard let s = surface as? IOSurface, let g = t.grown(s.width, s.height) else {
-            if let m = mini, m.tile === t { m.picture.contents = surface }  // MiniPlayer.swift
             // Tile.markPart: the window's part of a picture that holds its small windows too, in pixels
             // with y down; a layer's unit space has y up
             let s = surface as? IOSurface
@@ -489,6 +488,13 @@ extension CanvasView {
                             width: $0.width / CGFloat(s.width), height: $0.height / CGFloat(s.height))
                     }
                 } ?? whole
+            if let m = mini, m.tile === t {
+                let r = miniPart(t)
+                m.picture.contents = surface
+                m.picture.contentsRect = CGRect(
+                    x: rect.minX + r.minX * rect.width, y: rect.minY + (1 - r.maxY) * rect.height,
+                    width: r.width * rect.width, height: r.height * rect.height)
+            }  // MiniPlayer.swift: compose partKey with video crop so popups never bleed in
             if let s,
                 direct(
                     t, s, crop: cut.map { $0.integral } ?? CGRect(x: 0, y: 0, width: s.width, height: s.height),

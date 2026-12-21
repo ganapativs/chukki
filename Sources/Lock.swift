@@ -27,7 +27,7 @@ private var lockHome: Camera?
 
 extension CanvasView {
     var lock: Lock { lockNow }
-    var lockButton: Press? { toolButtons.count > 2 ? toolButtons[2] : nil }
+    var lockButton: Press? { toolButtons.count > 4 ? toolButtons[4] : nil }
 
     /// Locked: says so and returns false. A change the lock holds asks here first.
     func free(_ part: Lock) -> Bool {

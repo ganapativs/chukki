@@ -24,32 +24,43 @@ private func pipTop(_ p: CGPoint) -> CGWindowID? {
     }?[kCGWindowNumber as String] as? CGWindowID
 }
 
+func pipWindowFrame(_ id: CGWindowID) -> CGRect? {
+    (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first.flatMap(wsFrame)
+}
+
 extension CanvasView {
     /// Each look at the windows (refresh), main thread: the small windows that show nowhere while you look at
     /// the canvas.
     func pipLook(_ found: [(w: SCWindow, e: AXUIElement)]) {
         if let p = pip, !found.contains(where: { $0.w.windowID == p.id }) {
+            leavePip()
             p.stop()
             pip = nil
             pipAt = nil
+            pipStageFrame = nil
             settled = false
             wake()
             log("pip: window \(p.id) is gone from the canvas")
         }
         guard let f = found.max(by: { $0.w.windowID < $1.w.windowID }), !places.isEmpty else { return }
         if let p = pip, p.id == f.w.windowID {
+            p.window = f.w
+            pipStageFrame = f.w.frame
             if p.size != f.w.frame.size {
                 p.size = f.w.frame.size
+                p.setLOD(LOD(res: miniLOD(p).res, fps: 30), fresh: true)
                 settled = false
                 wake()
             }
             return
         }
+        leavePip()
         pip?.stop()
         let t = Tile(id: f.w.windowID, window: f.w, size: f.w.frame.size, origin: .zero)
         t.ax = f.e
         pip = t
         pipAt = nil
+        pipStageFrame = f.w.frame
         parkPip()
         if let pid = f.w.owningApplication?.processID, let o = watchers[pid] {
             let me = Unmanaged.passUnretained(self).toOpaque()
@@ -65,10 +76,67 @@ extension CanvasView {
             let p = pipSpot(t.size, places: places, busy: (inside ?? focus).map { $0.slot % places.count }), p != pipAt
         else { return }
         pipAt = p
+        pipStageFrame = CGRect(origin: p, size: t.size)
         // their pictures leave it out (Tile.others)
         for x in tiles.values where places[x.slot % places.count].contains(p) { x.newcomer = true }
         streamsCheckDue = true
         axQueue.async { axSet(e, at: p) }
+    }
+    /// Hands the live macOS cursor to the real floating PiP window on the hidden display for native 120 fps
+    /// hover, CSS tooltips, popups, clicks, and scrolling.
+    func enterPip(at viewPoint: CGPoint, in m: MiniPlayer) {
+        guard let t = pip, modal == nil, !m.held, !pipBusy, !pipInside,
+            !NSEvent.modifierFlags.contains(.option),
+            let pf = pipWindowFrame(t.id) ?? pipStageFrame, pf.width > 10, pf.height > 10,
+            stageBounds.contains(CGPoint(x: pf.midX, y: pf.midY))
+        else { return }
+        pipStageFrame = pf
+        if inside != nil { leaveTile(why: "own window") }
+        let mf = m.frame
+        let u = min(max((viewPoint.x - mf.minX) / max(mf.width, 1), 0.01), 0.99)
+        let v = min(max(1 - (viewPoint.y - mf.minY) / max(mf.height, 1), 0.01), 0.99)
+        let target = CGPoint(x: pf.minX + u * pf.width, y: pf.minY + v * pf.height)
+        let stage = stageBounds.at(CGPoint(x: pf.midX, y: pf.midY)) ?? pf
+        pipInside = true
+        wake()
+        arrow.position = viewPoint
+        cursor.isHidden = false
+        warp(target)
+        hand?.aim(HandMap(r: pf, v: mf, b: bounds, k: mf.width / pf.width, whole: false, stage: stage))
+        if let w = window {
+            let q = w.convertPoint(toScreen: convert(viewPoint, to: nil))
+            seenAt = CGPoint(x: q.x, y: mainTop() - q.y)
+        }
+    }
+    /// Returns the live cursor cleanly from the hidden-display PiP window back to the canvas without jumping.
+    func leavePip(to screenPt: CGPoint? = nil) {
+        guard pipInside else { return }
+        pipInside = false
+        hand?.aim(nil)
+        cursor.isHidden = true
+        if let back = screenPt {
+            warp(back)
+            seenAt = back
+        } else {
+            warp(seenAt)
+        }
+    }
+    func pipSizeMenu(_ m: MiniPlayer) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for (n, w) in zip([Copy.Mini.small, Copy.Mini.medium, Copy.Mini.large], [280, 400, 560]) {
+            let i = NSMenuItem(title: n, action: #selector(miniSizeItem(_:)), keyEquivalent: "")
+            i.target = self
+            i.tag = w
+            i.state = abs(miniWide - CGFloat(w)) < 1 ? .on : .off
+            menu.addItem(i)
+        }
+        menu.addItem(.separator())
+        let hide = NSMenuItem(title: Copy.Mini.close, action: #selector(closeVideo), keyEquivalent: "")
+        hide.target = self
+        hide.image = Copy.icon("closeWindow")
+        menu.addItem(hide)
+        return menu
     }
     /// A click at (u, v) of its picture, v from the top: the pointer goes to that point of the real window,
     /// clicks, and is back at once.

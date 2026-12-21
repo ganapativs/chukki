@@ -756,8 +756,12 @@ final class Tile: NSObject, SCStreamOutput {
         let g = "\(c) \(k) \(w)"
         if g != partFor {
             partFor = g
-            part0 = Tile.windowPart(
-                id, pid: window?.owningApplication?.processID, window: w, content: c, scale: k, factor: f)
+            if abs(w.width * k - c.width) <= 4, abs(w.height * k - c.height) <= 4 {
+                part0 = CGRect(x: c.minX * f, y: c.minY * f, width: c.width * f, height: c.height * f)
+            } else {
+                part0 = Tile.windowPart(
+                    id, pid: window?.owningApplication?.processID, window: w, content: c, scale: k, factor: f)
+            }
             log(
                 "frame: window \(id) holds its small windows, drawn at \(Int(k * 1000)) per mille: \(part0.map { "its part \($0)" } ?? "its part not found, the whole picture shows")"
             )
@@ -766,6 +770,8 @@ final class Tile: NSObject, SCStreamOutput {
             IOSurfaceSetValue(s, Tile.partKey, [r.minX, r.minY, r.width, r.height] as CFArray)
         } else {
             IOSurfaceRemoveValue(s, Tile.partKey)
+            // Drop severely shrunken uncropped union frames so a tiny PiP never flashes inside a huge hidden screen.
+            if k < 0.75 { return false }
         }
         // The address bar's list drew the window 1.5% smaller, and stretched back it was soft until the
         // stage's picture took over (0.2 to 1 s), so the page turned blurry and sharp again on click. Under
@@ -794,8 +800,7 @@ final class Tile: NSObject, SCStreamOutput {
         _ id: CGWindowID, pid: pid_t?, window w: CGRect, content c: CGRect, scale k: Double, factor f: Double
     ) -> CGRect? {
         guard let pid,
-            let list = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .optionIncludingWindow], id)
-                as? [[String: Any]]
+            let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]]
         else { return nil }
         let u = list.reduce(w) { u, x in
             guard (x[kCGWindowOwnerPID as String] as? pid_t) == pid,

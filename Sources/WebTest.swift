@@ -281,7 +281,7 @@ import ScreenCaptureKit
         /// toast's and the coach line's text, an empty spot, and parts of the test tile (its strip's title,
         /// size, close, centre marks, its bottom-right corner).
         func namedSpot(_ name: String) -> CGPoint? {
-            let tools = ["plus", "goto", "lock", "zen", "more"]
+            let tools = ["plus", "all", "arrange", "goto", "lock", "zen", "more"]
             let mid = { (v: NSView) in v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: self) }
             if let i = tools.firstIndex(of: name), toolButtons.indices.contains(i) { return mid(toolButtons[i]) }
             switch name {
@@ -293,8 +293,8 @@ import ScreenCaptureKit
             case "lockarrow":
                 return toolbar.flatMap { b in
                     b.descendants.compactMap { $0 as? Press }.first { p in
-                        !toolButtons.contains(p) && p.frame.minX >= toolButtons[2].frame.maxX - 4
-                            && p.frame.maxX <= toolButtons[3].frame.minX + 4
+                        !toolButtons.contains(p) && p.frame.minX >= toolButtons[4].frame.maxX - 4
+                            && p.frame.maxX <= toolButtons[5].frame.minX + 4
                     }
                 }.map(mid)  // Lock.swift: the chevron beside the lock
             // the title over the page in focus: the way out, its menu, close

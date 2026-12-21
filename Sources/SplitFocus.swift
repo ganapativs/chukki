@@ -37,15 +37,17 @@ struct SplitPair: Equatable {
 /// click-to-cycle ratio and horizontal drag-to-snap between `35/65`, `50/50`, and `65/35`.
 final class SplitSeamView: NSView {
     static let seamWidth: CGFloat = 6
+    static let viewWidth: CGFloat = 136
     var onRatioChange: ((SplitRatio) -> Void)?
     var onSwap: (() -> Void)?
     var onExit: (() -> Void)?
 
+    private let bar = CALayer()
     private let grip = CALayer()
     private let pill = NSView()
-    private let ratioBtn = NSButton()
-    private let swapBtn = NSButton()
-    private let exitBtn = NSButton()
+    private let ratioBtn = Press()
+    private let swapBtn = Press()
+    private let exitBtn = Press()
     private var hovering = false
     private var dragging = false
     private var dragStartX: CGFloat = 0
@@ -55,43 +57,64 @@ final class SplitSeamView: NSView {
         super.init(frame: frame)
         wantsLayer = true
         layer!.zPosition = 5
-        layer!.backgroundColor = NSColor(white: 0.04, alpha: 0.92).cgColor
+        let light = Settings.shared.theme.light
+        let ink = Settings.shared.theme.ink
+        bar.backgroundColor = (light ? NSColor(white: 0.92, alpha: 0.85) : NSColor(white: 0.04, alpha: 0.92)).cgColor
+        layer!.addSublayer(bar)
 
         grip.cornerRadius = 1.5
-        grip.backgroundColor = NSColor(white: 1, alpha: 0.36).cgColor
-        grip.frame = CGRect(x: 1.5, y: (frame.height - 44) / 2, width: 3, height: 44)
+        grip.backgroundColor = ink.withAlphaComponent(0.36).cgColor
         layer!.addSublayer(grip)
 
         pill.wantsLayer = true
-        pill.layer!.cornerRadius = 14
+        pill.layer!.cornerRadius = 15
         pill.layer!.cornerCurve = .continuous
-        pill.layer!.backgroundColor = NSColor(white: 0.12, alpha: 0.94).cgColor
+        pill.layer!.backgroundColor =
+            (light ? NSColor(white: 0.98, alpha: 0.94) : NSColor(white: 0.13, alpha: 0.94)).cgColor
         pill.layer!.borderWidth = Tokens.hairline
-        pill.layer!.borderColor = NSColor(white: 1, alpha: 0.16).cgColor
+        pill.layer!.borderColor = ink.withAlphaComponent(light ? 0.14 : 0.18).cgColor
+        pill.layer!.shadowColor = NSColor.black.cgColor
+        pill.layer!.shadowOpacity = light ? 0.16 : 0.42
+        pill.layer!.shadowRadius = 10
+        pill.layer!.shadowOffset = CGSize(width: 0, height: -2)
         pill.alphaValue = 0
         pill.isHidden = true
 
         ratioBtn.isBordered = false
-        ratioBtn.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
-        ratioBtn.contentTintColor = .white
-        ratioBtn.target = self
-        ratioBtn.action = #selector(cycleTapped)
+        ratioBtn.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        ratioBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
+        ratioBtn.press = true
+        ratioBtn.hoverInk = ink
+        ratioBtn.wantsLayer = true
+        ratioBtn.target = ratioBtn
+        ratioBtn.action = #selector(Press.fire)
+        ratioBtn.act = { [weak self] in self?.cycleTapped() }
         pill.addSubview(ratioBtn)
 
         swapBtn.isBordered = false
+        swapBtn.imagePosition = .imageOnly
         swapBtn.image = NSImage(systemSymbolName: "arrow.left.arrow.right", accessibilityDescription: "Swap pair")?
-            .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
-        swapBtn.contentTintColor = .white
-        swapBtn.target = self
-        swapBtn.action = #selector(swapTapped)
+            .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
+        swapBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
+        swapBtn.press = true
+        swapBtn.hoverInk = ink
+        swapBtn.wantsLayer = true
+        swapBtn.target = swapBtn
+        swapBtn.action = #selector(Press.fire)
+        swapBtn.act = { [weak self] in self?.swapTapped() }
         pill.addSubview(swapBtn)
 
         exitBtn.isBordered = false
+        exitBtn.imagePosition = .imageOnly
         exitBtn.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Exit Split Focus")?
-            .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
-        exitBtn.contentTintColor = NSColor(white: 1, alpha: 0.8)
-        exitBtn.target = self
-        exitBtn.action = #selector(exitTapped)
+            .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
+        exitBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
+        exitBtn.press = true
+        exitBtn.hoverInk = ink
+        exitBtn.wantsLayer = true
+        exitBtn.target = exitBtn
+        exitBtn.action = #selector(Press.fire)
+        exitBtn.act = { [weak self] in self?.exitTapped() }
         pill.addSubview(exitBtn)
 
         addSubview(pill)
@@ -107,16 +130,23 @@ final class SplitSeamView: NSView {
         if !pill.isHidden, pill.alphaValue > 0.1, pill.frame.contains(local) {
             return pill.hitTest(local)
         }
-        return bounds.insetBy(dx: -8, dy: 0).contains(local) ? self : nil
+        let strip = NSRect(x: bounds.midX - 11, y: 0, width: 22, height: bounds.height)
+        return strip.contains(local) ? self : nil
+    }
+    /// Active hit zone in `superview` coordinates so transparent side wings never steal tile clicks.
+    func activeHitRect(in view: NSView) -> CGRect {
+        let strip = NSRect(x: bounds.midX - 11, y: 0, width: 22, height: bounds.height)
+        let r = (!pill.isHidden && pill.alphaValue > 0.1) ? strip.union(pill.frame) : strip
+        return convert(r, to: view)
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if trackingAreas.isEmpty {
+            let strip = NSRect(x: bounds.midX - 14, y: 0, width: 28, height: bounds.height)
             addTrackingArea(
                 NSTrackingArea(
-                    rect: bounds.insetBy(dx: -10, dy: 0),
-                    options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+                    rect: strip, options: [.mouseEnteredAndExited, .activeAlways], owner: self))
         }
     }
 
@@ -176,25 +206,32 @@ final class SplitSeamView: NSView {
         ratioBtn.attributedTitle = NSAttributedString(
             string: r.label,
             attributes: [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold), .foregroundColor: NSColor.white,
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold),
+                .foregroundColor: Settings.shared.theme.ink.withAlphaComponent(Tokens.inkPrimary),
             ])
         relayout()
     }
 
+    override func layout() {
+        super.layout()
+        relayout()
+    }
     func relayout() {
-        grip.frame = CGRect(x: 1.5, y: (bounds.height - 44) / 2, width: 3, height: 44)
+        let sw = SplitSeamView.seamWidth
+        bar.frame = CGRect(x: bounds.midX - sw / 2, y: 0, width: sw, height: bounds.height)
+        grip.frame = CGRect(x: bounds.midX - 1.5, y: (bounds.height - 44) / 2, width: 3, height: 44)
         let pw: CGFloat = 122
-        let ph: CGFloat = 28
+        let ph: CGFloat = 30
         pill.frame = NSRect(x: (bounds.width - pw) / 2, y: bounds.midY - ph / 2, width: pw, height: ph)
-        ratioBtn.frame = NSRect(x: 8, y: 2, width: 58, height: 24)
-        swapBtn.frame = NSRect(x: 68, y: 2, width: 24, height: 24)
-        exitBtn.frame = NSRect(x: 94, y: 2, width: 22, height: 24)
+        ratioBtn.frame = NSRect(x: 6, y: 3, width: 60, height: 24)
+        swapBtn.frame = NSRect(x: 68, y: 3, width: 24, height: 24)
+        exitBtn.frame = NSRect(x: 94, y: 3, width: 24, height: 24)
     }
 
     private func updateChrome() {
         let show = hovering || dragging
         if show { pill.isHidden = false }
-        grip.backgroundColor = NSColor(white: 1, alpha: show ? 0.72 : 0.36).cgColor
+        grip.backgroundColor = Settings.shared.theme.ink.withAlphaComponent(show ? 0.72 : 0.36).cgColor
         NSAnimationContext.runAnimationGroup({
             $0.duration = show ? Tokens.hoverIn : Tokens.hoverOut
             $0.timingFunction = easeOut
@@ -347,10 +384,11 @@ extension CanvasView {
         fly = nil
         apply()
 
+        let seamX = leftW - (SplitSeamView.viewWidth - gap) / 2
         let seam =
             splitSeam
             ?? {
-                let s = SplitSeamView(frame: NSRect(x: leftW, y: 0, width: gap, height: totalH))
+                let s = SplitSeamView(frame: NSRect(x: seamX, y: 0, width: SplitSeamView.viewWidth, height: totalH))
                 s.onRatioChange = { [weak self] r in self?.setSplitRatio(r) }
                 s.onSwap = { [weak self] in self?.swapSplitPair() }
                 s.onExit = { [weak self] in self?.endSplitPair() }
@@ -358,7 +396,7 @@ extension CanvasView {
                 splitSeam = s
                 return s
             }()
-        seam.frame = NSRect(x: leftW, y: 0, width: gap, height: totalH)
+        seam.frame = NSRect(x: seamX, y: 0, width: SplitSeamView.viewWidth, height: totalH)
         seam.setRatio(pair.ratio)
         seam.isHidden = false
         layoutRing()

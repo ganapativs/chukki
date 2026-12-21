@@ -431,9 +431,13 @@ extension CanvasView {
             // a toast with no button gives a window under it all but its cross
             : toast?.descendants.last { $0 is Press }.map { $0.convert($0.bounds, to: self).insetBy(dx: -4, dy: -4) }
         let bars =
-            [toolbar, map, playBar, zenPill, splitSeam, toastActs ? toast : nil].compactMap {
+            [toolbar, map, playBar, zenPill, toastActs ? toast : nil].compactMap {
                 $0.flatMap { !$0.isHidden && $0.alphaValue > 0.01 ? $0.frame : nil }
-            } + [headZone, headRim, cross].compactMap { $0 }
+            }
+            + [
+                headZone, headRim, cross,
+                splitSeam.flatMap { !$0.isHidden && $0.alphaValue > 0.01 ? $0.activeHitRect(in: self) : nil },
+            ].compactMap { $0 }
         let own =
             (window.map { w in
                 NSApp.windows.filter {
@@ -471,6 +475,29 @@ extension CanvasView {
         } else if let d = inside.flatMap(stageRect), p.x >= d.minX, p.y >= d.minY {
             p = CGPoint(x: min(p.x, d.maxX - 1), y: min(p.y, d.maxY - 1))
         }  // past its outer edges lies no display: a hand that pushes there is at the edge
+        // Live pointer inside a floating browser PiP (Google Meet): map 1:1 to canvas cursor and let macOS
+        // deliver native hover, CSS tooltips, popups, clicks, right-clicks, and scrolling directly to Chrome.
+        if pipInside, let m = mini, m.tile === pip, let pf = pipStageFrame, stageBounds.contains(p),
+            window?.isOnActiveSpace == true, NSApp.isActive || familyFront
+        {
+            let mf = m.frame
+            let k = mf.width / max(pf.width, 1)
+            let at = CGPoint(x: mf.minX + (p.x - pf.minX) * k, y: mf.maxY - (p.y - pf.minY) * k)
+            arrow.position = at
+            if let w = window {
+                let q = w.convertPoint(toScreen: convert(at, to: nil))
+                seenAt = CGPoint(x: q.x, y: mainTop() - q.y)
+            }
+            if NSEvent.pressedMouseButtons == 0,
+                !mf.insetBy(dx: 5, dy: 5).contains(at) || m.pipHeaderRect(in: self).contains(at)
+                    || e.modifierFlags.contains(.option),
+                !holdsPointer(popups, p, place: pf)
+            {
+                leavePip(to: seenAt)
+            }
+            return
+        }
+        if pipInside { leavePip() }
         // "In a tile" means on the stage: a display change or a wake can move the stage away from under the
         // pointer.
         guard let t = inside, tiles[t.id] === t, let r = place(t), stageBounds.contains(p) else {

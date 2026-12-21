@@ -269,7 +269,7 @@ final class ScopePillView: NSView {
 
         thumb.cornerRadius = (frame.height - 4) / 2
         thumb.cornerCurve = .continuous
-        thumb.backgroundColor = Tokens.accent.withAlphaComponent(0.92).cgColor
+        thumb.backgroundColor = Tokens.accent.cgColor
         layer!.addSublayer(thumb)
 
         let segW = (frame.width - 4) / CGFloat(SwitcherScope.allCases.count)
@@ -785,6 +785,7 @@ extension CanvasView {
     /// window's height from the top; nil = in the middle.
     func openModal(_ kind: ModalKind, _ panel: NSView, top: CGFloat? = nil) {
         closeModal(animated: false)
+        leavePip()
         hideNearShade()
         motion = .rest  // locked: the blur is over still content
         leaveTile()

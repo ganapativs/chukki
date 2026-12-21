@@ -709,6 +709,7 @@ extension CanvasView {
         let gen0 = stageGen
         let yourScreen = canvasScreen().map { flipY($0.visibleFrame) }
         let seen = window?.occlusionState.contains(.visible) == true
+        let inFullScreen = window?.styleMask.contains(.fullScreen) == true
         let returning = comingBack  // read here: main thread
         // Off the main thread: it stalled it 15 to 70 ms (measured).
         DispatchQueue.global(qos: .userInitiated).async {
@@ -804,6 +805,15 @@ extension CanvasView {
                         if let e = ax[w.windowID], isPip(e) { pips.append((w, e)) }
                     }
                     for w in content?.windows ?? [] where small(w) && stageNow.contains(w.frame.origin) {
+                        // While Chukki is visible in full-screen, moving a floating PiP onto your desktop Space
+                        // makes macOS leave the canvas for it (Google Meet tab switches). Keep it on the canvas.
+                        if seen && inFullScreen {
+                            _ = pipFirst(w.windowID)
+                            if let e = ax[w.windowID] ?? axMap(w.owningApplication!.processID)[w.windowID], isPip(e) {
+                                pips.append((w, e))
+                            }
+                            continue
+                        }
                         guard pipFirst(w.windowID) || !seen else {
                             if let e = ax[w.windowID], isPip(e) { pips.append((w, e)) }
                             continue
@@ -1990,8 +2000,34 @@ extension CanvasView {
         // asked profile (isAskedWindow). Every other new Chrome browser window joins by the next refresh
         // (isBrowserWindow).
         var pid: pid_t = 0  // local, no question to the app
-        guard pendingSpot != nil, pendingTaken == nil, !places.isEmpty, AXUIElementGetPid(e, &pid) == .success,
-            pid == pendingPid
+        guard AXUIElementGetPid(e, &pid) == .success, !places.isEmpty else { return }
+        // Catch a floating browser PiP born onto your real desktop Space while Chukki is visible in full-screen
+        // (Google Meet switching away from its call tab), and park it on a hidden display before macOS swipes Spaces.
+        if pendingSpot == nil, window?.styleMask.contains(.fullScreen) == true,
+            window?.occlusionState.contains(.visible) == true
+        {
+            let stageNow = stageBounds
+            let placesNow = places
+            let busy = (inside ?? focus).map { $0.slot % placesNow.count }
+            axQueue.async {
+                guard let id = axWindowID(e),
+                    let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first,
+                    let layer = info[kCGWindowLayer as String] as? Int, (1...100).contains(layer),
+                    let f = wsFrame(info), f.width >= 160, f.height >= 90, !stageNow.contains(f.origin),
+                    let spot = pipSpot(f.size, places: placesNow, busy: busy)
+                else { return }
+                let isPipWin =
+                    axString(e, kAXSubroleAttribute) == kAXStandardWindowSubrole as String
+                    || axString(e, kAXTitleAttribute)?.localizedCaseInsensitiveContains("picture in picture") == true
+                guard isPipWin else { return }
+                _ = pipFirst(id)
+                axSet(e, at: spot)
+                log("pip: caught new floating window \(id) off-stage, parked on hidden display to prevent Space switch")
+                DispatchQueue.main.async { self.lookDue = true }
+            }
+            return
+        }
+        guard pendingSpot != nil, pendingTaken == nil, pid == pendingPid
         else { return }  // a web app's launch can bring Chrome's own windows back: not the asked one
         // only then the title decides, and a window can be born with none: wait for it here, up to 0.3 s,
         // so it still leaves your screen at once

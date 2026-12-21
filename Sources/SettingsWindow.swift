@@ -20,8 +20,7 @@ enum SettingsWindow {
         ]
         for (title, icon, pane) in panes {
             let h = NSHostingController(
-                rootView: pane.formStyle(.grouped).scrollDisabled(true).frame(width: 580).fixedSize(
-                    horizontal: false, vertical: true))
+                rootView: SettingsScrollWrap(content: pane.formStyle(.grouped)))
             h.title = title
             let item = NSTabViewItem(viewController: h)
             item.label = title
@@ -69,8 +68,45 @@ enum SettingsWindow {
             window!.setFrameOrigin(
                 NSPoint(x: (v.midX - f.width / 2).rounded(), y: (v.minY + (v.height - f.height) * 2 / 3).rounded()))
         }
+        (window!.contentViewController as? Panes)?.fit(animate: false)
         NSApp.activate(ignoringOtherApps: true)
         window!.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// Measures a Settings pane's natural height and wraps it in a vertical ScrollView clamped to the screen's
+/// visible height so short panes fit tightly with zero scrollbars and tall panes never overflow off-screen.
+private struct SettingsHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+private struct SettingsScrollWrap<Content: View>: View {
+    let content: Content
+    @State private var measured: CGFloat = 320
+    var maxPaneHeight: CGFloat {
+        let vis =
+            (SettingsWindow.window?.screen ?? (NSApp.delegate as? AppDelegate)?.window?.screen ?? NSScreen.screens.first)?
+            .visibleFrame.height ?? 800
+        return min(620, max(320, vis - 130))
+    }
+    var body: some View {
+        let clamped = measured > 0 ? min(measured, maxPaneHeight) : min(480, maxPaneHeight)
+        ScrollView(.vertical, showsIndicators: measured > maxPaneHeight + 2) {
+            content
+                .fixedSize(horizontal: false, vertical: true)
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(key: SettingsHeightKey.self, value: geo.size.height)
+                    })
+        }
+        .frame(width: 580, height: clamped)
+        .onPreferenceChange(SettingsHeightKey.self) { h in
+            if h > 0, abs(h - measured) > 1 {
+                measured = h
+                Panes.refit()
+            }
+        }
     }
 }
 
@@ -88,11 +124,13 @@ final class Panes: NSTabViewController {
     }
     func fit(animate: Bool) {
         guard let w = view.window, let v = tabViewItems[selectedTabViewItemIndex].viewController?.view else { return }
-        let f = w.frameRect(forContentRect: NSRect(origin: .zero, size: v.fittingSize))
-        // the Shortcuts pane is tall: the window goes up rather than off the screen
-        let low = w.screen?.visibleFrame.minY ?? 0
+        let vis = w.screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 860)
+        var f = w.frameRect(forContentRect: NSRect(origin: .zero, size: v.fittingSize))
+        f.size.height = min(f.height, max(280, vis.height - 48))
+        let y = min(max(w.frame.maxY - f.height, vis.minY + 12), vis.maxY - f.height - 12)
+        let x = min(max(w.frame.minX, vis.minX + 12), max(vis.minX + 12, vis.maxX - f.width - 12))
         w.setFrame(
-            NSRect(x: w.frame.minX, y: max(w.frame.maxY - f.height, low + 8), width: f.width, height: f.height),
+            NSRect(x: x, y: y, width: f.width, height: f.height),
             display: true, animate: animate && w.isVisible)
     }
 }

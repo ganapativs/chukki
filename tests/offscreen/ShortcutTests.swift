@@ -322,7 +322,7 @@ func renderKeys() {
             "the lock arrow's hover is a clean capsule between its neighbours",
             arrow.map {
                 $0.layer?.cornerRadius == $0.bounds.width / 2 && $0.frame.minX >= b.frame.maxX
-                    && $0.frame.maxX <= v.toolButtons[3].frame.minX
+                    && $0.frame.maxX <= v.toolButtons[5].frame.minX
             } ?? false)
         UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
         v.paintInk(Settings.shared.theme)
@@ -564,8 +564,8 @@ func renderKeys() {
     v.endFull()
     v.cam = v.allView()!
     v.fadeBars()
-    // Command Pill: 5 consolidated icons, Top Center default, legacy Center maps to Top, opt-in Top-Right Minimap.
-    ok("Command Pill has 5 consolidated buttons", v.toolButtons.count == 5)
+    // Command Pill: 7 icons (+, All, Magic Fit, Search, Lock, Zen, More), Top Center default, legacy Center maps to Top.
+    ok("Command Pill has 7 buttons including All and Magic Fit", v.toolButtons.count == 7)
     UserDefaults.standard.setVolatileDomain(
         ["theme": "Graphite", "toolbarPlace": "Top"], forName: UserDefaults.argumentDomain)
     v.layoutToolbar()
@@ -617,8 +617,17 @@ func renderKeys() {
     t[1].layer.position = CGPoint(x: t[0].layer.position.x + 500, y: t[0].layer.position.y)
     t[1].layer.isHidden = false
     v.cam = v.tileView(t[0])
+    // Near-Full backdrop activates immediately during flight into a narrow tile and clears on flight back to overview.
     UserDefaults.standard.setVolatileDomain(
         ["theme": "Graphite", "focusBackdrop": "Dim"], forName: UserDefaults.argumentDomain)
+    v.nearShaded = nil
+    v.cam = v.allView()!
+    v.glide(to: v.tileView(t[0]))
+    ok("Near-Full backdrop activates during flight start", v.nearShaded?.id == t[0].id)
+    v.glide(to: v.allView()!)
+    ok("Near-Full backdrop clears when flying back to overview", v.nearShaded == nil)
+    v.fly = nil
+    v.cam = v.tileView(t[0])
     v.updateNearShade()
     ok("Near-Full backdrop activates when neighbor peeks in", v.nearShaded?.id == t[0].id)
     UserDefaults.standard.setVolatileDomain(

@@ -403,9 +403,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         }
     }
     var peeking: CGWindowID?  // Saver.swift: this window stands out of its place for a picture
-    // Pip.swift: the small window drawn on the canvas (not in tiles), where it waits, a click is on its way
-    // into it
-    var pip: Tile?, pipAt: CGPoint?, pipBusy = false
+    // Pip.swift: the small window drawn on the canvas (not in tiles), where it waits, whether a click or live
+    // pointer is inside it, and its fresh stage frame.
+    var pip: Tile?, pipAt: CGPoint?, pipBusy = false, pipInside = false, pipStageFrame: CGRect?
     // floating windows moved to your screen, and where they were on the stage (pipsHome)
     var pipsOut: [CGWindowID: (e: AXUIElement, home: CGPoint)] = [:]
     var stageMoves = 0  // Moves of the stage to the corner since it was last there; macOS may refuse it

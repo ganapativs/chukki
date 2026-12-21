@@ -5,9 +5,10 @@
 import AppKit
 
 final class MiniPlayer: NSView {
-    let tile: Tile, picture = CALayer(), controls = NSView()
+    let tile: Tile, picture = CALayer(), controls = NSView(), pipBar = NSView()
     private(set) var closer: Press!, player: Press!
     private weak var canvas: CanvasView?
+    private var pipBarShown = false, pipMore: Press?
     private var drawn = 0, lateOnes = 0, since = 0.0  // frames of this drag, for its row
     var letGoAt = 0.0  // when a drag of it ended (endPress)
     private var grab: (at: CGPoint, frame: CGRect, x: CGFloat, y: CGFloat)?, dragged = false,
@@ -47,8 +48,56 @@ final class MiniPlayer: NSView {
         _ = knob("pip.exit", Copy.Mini.go, 28) { [weak self] in self?.go() }
         controls.isHidden = t === c.pip  // a page's small window has its own
         player = knob("pause.fill", Copy.Mini.pause, 44) { [weak self] in self?.playPause() }
-        addTrackingArea(
-            NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        if t === c.pip {
+            pipBar.wantsLayer = true
+            pipBar.layer!.cornerRadius = 11
+            pipBar.layer!.cornerCurve = .continuous
+            pipBar.layer!.backgroundColor =
+                NSColor(white: 0.08, alpha: solidMaterials || highContrast ? 0.92 : 0.72)
+                .cgColor
+            pipBar.layer!.borderWidth = Tokens.hairline
+            pipBar.layer!.borderColor = NSColor(white: 1, alpha: 0.22).cgColor
+            pipBar.alphaValue = 0
+            let grip = NSImageView(frame: NSRect(x: 8, y: 4, width: 16, height: 14))
+            grip.image = NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: "Move")?
+                .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
+            grip.contentTintColor = NSColor(white: 1, alpha: 0.72)
+            pipBar.addSubview(grip)
+            let more = Press(title: "") { [weak self] in
+                guard let self, let c = self.canvas else { return }
+                let m = c.pipSizeMenu(self)
+                m.withIcons.popUp(
+                    positioning: nil, at: NSPoint(x: 0, y: -4), in: self.pipMore ?? self.pipBar)
+            }
+            more.frame = NSRect(x: 34, y: 1, width: 22, height: 20)
+            more.isBordered = false
+            more.imagePosition = .imageOnly
+            more.contentTintColor = NSColor(white: 1, alpha: 0.9)
+            more.hoverInk = .white
+            more.press = true
+            more.wantsLayer = true
+            more.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
+            more.dress("ellipsis", Copy.Mini.size)
+            pipBar.addSubview(more)
+            pipMore = more
+            let hide = Press(title: "") { [weak self] in self?.close() }
+            hide.frame = NSRect(x: 58, y: 1, width: 22, height: 20)
+            hide.isBordered = false
+            hide.imagePosition = .imageOnly
+            hide.contentTintColor = NSColor(white: 1, alpha: 0.9)
+            hide.hoverInk = .white
+            hide.press = true
+            hide.wantsLayer = true
+            hide.symbolConfiguration = .init(pointSize: 10, weight: .semibold)
+            hide.dress("xmark", Copy.Mini.close)
+            pipBar.addSubview(hide)
+            addSubview(pipBar)
+        }
+        let opts: NSTrackingArea.Options =
+            t === c.pip
+            ? [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect]
+            : [.mouseEnteredAndExited, .activeAlways, .inVisibleRect]
+        addTrackingArea(NSTrackingArea(rect: .zero, options: opts, owner: self))
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel(Copy.Mini.label(c.title(t)))  // its buttons are elements of their own inside
@@ -101,6 +150,9 @@ final class MiniPlayer: NSView {
         p[2].setFrameOrigin(NSPoint(x: bounds.width - 36, y: top))
         p[1].setFrameOrigin(NSPoint(x: bounds.width - 70, y: top))
         p[3].setFrameOrigin(NSPoint(x: ((bounds.width - 44) / 2).rounded(), y: ((bounds.height - 44) / 2).rounded()))
+        if pipBar.superview === self {
+            pipBar.frame = NSRect(x: ((bounds.width - 86) / 2).rounded(), y: bounds.height - 26, width: 86, height: 22)
+        }
         layer!.shadowPath = CGPath(roundedRect: bounds, cornerWidth: r, cornerHeight: r, transform: nil)
         CATransaction.commit()
         if !held { window?.invalidateCursorRects(for: self) }
@@ -126,8 +178,49 @@ final class MiniPlayer: NSView {
         let h = super.hitTest(p)
         return h == nil || h is Press ? h : self
     }  // a plain view over it would keep the first press for itself while Chrome is in front
-    override func mouseEntered(with e: NSEvent) { mark(1) }
-    override func mouseExited(with e: NSEvent) { mark(0) }
+    override func mouseEntered(with e: NSEvent) {
+        if tile === canvas?.pip {
+            handlePipMove(e)
+        } else {
+            mark(1)
+        }
+    }
+    override func mouseMoved(with e: NSEvent) {
+        if tile === canvas?.pip { handlePipMove(e) }
+    }
+    override func mouseExited(with e: NSEvent) {
+        if tile === canvas?.pip {
+            setPipBar(false)
+        } else {
+            mark(0)
+        }
+    }
+    /// Hover pill region in parent (`CanvasView`) coordinates.
+    func pipHeaderRect(in view: NSView) -> CGRect {
+        guard pipBar.superview === self else { return .null }
+        return pipBar.convert(pipBar.bounds, to: view).insetBy(dx: -4, dy: -4)
+    }
+    private func setPipBar(_ show: Bool) {
+        guard pipBar.superview === self, show != pipBarShown else { return }
+        pipBarShown = show
+        NSAnimationContext.runAnimationGroup {
+            $0.duration = show ? Tokens.hoverIn : Tokens.hoverOut
+            $0.timingFunction = easeOut
+            pipBar.animator().alphaValue = show ? 1 : 0
+        }
+    }
+    private func handlePipMove(_ e: NSEvent) {
+        guard let c = canvas, !held else { return }
+        let local = convert(e.locationInWindow, from: nil)
+        let edge = MiniPlayer.edge - 2
+        let nearTop = local.y >= bounds.height - 30
+        let onEdge = local.x < edge || local.x > bounds.width - edge || local.y < edge
+        let inBar = pipBar.frame.insetBy(dx: -4, dy: -4).contains(local)
+        setPipBar(nearTop || onEdge || inBar)
+        if !inBar && !onEdge && !e.modifierFlags.contains(.option), let sv = superview {
+            c.enterPip(at: convert(local, to: sv), in: self)
+        }
+    }
     private func mark(_ a: CGFloat) {
         NSAnimationContext.runAnimationGroup {
             $0.duration = a == 1 ? Tokens.hoverIn : Tokens.hoverOut
@@ -147,11 +240,11 @@ final class MiniPlayer: NSView {
         }
     }
     override func rightMouseDown(with e: NSEvent) {
-        if tile !== canvas?.pip, let m = canvas?.miniMenu(self) {
-            log("menu: mini")
-            NSMenu.popUpContextMenu(m.withIcons, with: e, for: self)
-            letGoAt = CACurrentMediaTime()
-        }
+        guard let c = canvas else { return }
+        let m = tile === c.pip ? c.pipSizeMenu(self) : c.miniMenu(self)
+        log("menu: mini")
+        NSMenu.popUpContextMenu(m.withIcons, with: e, for: self)
+        letGoAt = CACurrentMediaTime()
     }
     override func mouseDown(with e: NSEvent) {
         // caught on its way: from where you see it
@@ -162,13 +255,15 @@ final class MiniPlayer: NSView {
         }
         let p = convert(e.locationInWindow, from: nil)
         let k = MiniPlayer.edge
+        let onPipGrip = tile === canvas?.pip && pipBar.superview === self && pipBar.frame.contains(p)
         grab = (
-            e.locationInWindow, frame, p.x < k ? -1 : p.x > bounds.width - k ? 1 : 0,
-            p.y < k ? -1 : p.y > bounds.height - k ? 1 : 0
+            e.locationInWindow, frame,
+            onPipGrip ? 0 : (p.x < k ? -1 : p.x > bounds.width - k ? 1 : 0),
+            onPipGrip ? 0 : (p.y < k ? -1 : p.y > bounds.height - k ? 1 : 0)
         )
         dragged = false
         trail = [(e.timestamp, e.locationInWindow)]
-        alphaValue = 0.85  // it answers the press
+        if tile !== canvas?.pip { alphaValue = 0.85 }  // keep real PiP crisp without a dim blink on clicks
     }
     override func mouseDragged(with e: NSEvent) {
         guard let g = grab, let c = canvas else { return }
@@ -363,12 +458,13 @@ extension CanvasView {
     }
     private func pickMini() -> Tile? {
         if let pip { return pip }
-        guard Settings.shared.bool("miniVideo") else { return nil }
+        guard Settings.shared.bool("miniVideo"), pipsOut.isEmpty else { return nil }
         let now = CACurrentMediaTime()
         // A pause leaves the picture for 10 s (Chrome takes the sound mark off the tab); a pause by its own
-        // button, until you close it.
+        // button, until you close it. Never show a recording call tab as an uncropped full-window mini player.
         let can = tiles.values.filter { t in
             t.videoAt > 0 && (t.media == .audio || t === mini?.tile && (mini!.pausedHere || now - t.quietAt < 10))
+                && (t.media != .recording || !t.videoPart.isNull)
                 && !miniClosed.contains(t.id) && t.window != nil && t.staged && !t.closing && t.paused == nil
                 && inView(t) < 0.35
         }
@@ -376,7 +472,7 @@ extension CanvasView {
     }
     /// The video's part of the window (units, y down), or all of it when its edges were not found or what they
     /// hold is small, very wide or very tall.
-    private func miniPart(_ t: Tile) -> CGRect {
+    func miniPart(_ t: Tile) -> CGRect {
         let r = t.videoPart
         let w = r.width * t.size.width
         let h = r.height * t.size.height
@@ -456,6 +552,7 @@ extension CanvasView {
     }
     func endMini() {
         guard let m = mini else { return }
+        leavePip()
         mini = nil
         log("mini: gone")
         sink(m, Tokens.panelClose) { m.picture.contents = nil }
