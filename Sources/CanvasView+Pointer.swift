@@ -338,12 +338,32 @@ extension CanvasView {
     /// while it is within 64 points of one. Shown 24 points away, the toolbar would lie over Chrome's new-tab
     /// button.
     func nearBars(_ at: CGPoint) -> Bool {
-        [toolbar, map, playBar].contains {
+        [toolbar, map, playBar, zenPill].contains {
             $0.map { !$0.isHidden && $0.frame.insetBy(dx: -64, dy: -64).contains(at) } ?? false
         }
     }
     func viewPoint(_ p: CGPoint) -> CGPoint {
         window.map { convert($0.convertPoint(fromScreen: NSPoint(x: p.x, y: mainTop() - p.y)), from: nil) } ?? p
+    }
+    func deferToolbarReveal() {
+        toolbarDelay?.cancel()
+        toolbarDeferred = true
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.toolbarDeferred = false
+            self.toolbarDelay = nil
+            self.fadeBars()
+        }
+        toolbarDelay = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26, execute: item)
+    }
+    func cancelToolbarDefer() {
+        toolbarDelay?.cancel()
+        toolbarDelay = nil
+        if toolbarDeferred {
+            toolbarDeferred = false
+            fadeBars()
+        }
     }
     func fadeBars() {
         let c = fly?.to ?? cam
@@ -357,12 +377,33 @@ extension CanvasView {
         }
         let pages = (Array(tiles.values) + loaders).map { c.toView($0.layer.frame) }
         if let b = playBar, b.small != playSmall { b.place() }
+        if zenMode {
+            layoutZen()
+            if let pill = zenPill {
+                pill.isHidden = false
+                backBar(pill, over: full || pages.contains { barHidden($0, bar: pill.frame) })
+                let to: CGFloat = (full ? !barsUp : barHidden(tile, bar: pill.frame) && !barsNear) ? 0 : 1
+                if pill.alphaValue != to { slide(pill, in: to == 1, by: -16) }
+            }
+            for v in [toolbar, map, playBar] as [NSView?] {
+                guard let v, v.layer?.animation(forKey: "zenCollapse") == nil else { continue }
+                v.isHidden = true
+                v.alphaValue = 0
+            }
+            layoutClock()
+            placeMeter()
+            mini?.makeRoom()
+            playBar?.hear()
+            return
+        }
         for v in [toolbar, map, playBar] {
             // with the last window gone the map goes (layoutMap)
             guard let v, v !== map || !tiles.isEmpty else { continue }
             // Any window, not only the one in the middle.
             backBar(v, over: full || pages.contains { barHidden($0, bar: v.frame) })
-            let to: CGFloat = (full ? !barsUp : barHidden(tile, bar: v.frame) && !barsNear) ? 0 : 1
+            let deferred = v === toolbar && toolbarDeferred
+            let to: CGFloat =
+                deferred ? 0 : (full ? !barsUp : barHidden(tile, bar: v.frame) && !barsNear) ? 0 : 1
             guard v.alphaValue != to else { continue }
             slide(v, in: to == 1, by: -16)  // FocusMode.swift
         }
@@ -383,8 +424,8 @@ extension CanvasView {
             // a toast with no button gives a window under it all but its cross
             : toast?.descendants.last { $0 is Press }.map { $0.convert($0.bounds, to: self).insetBy(dx: -4, dy: -4) }
         let bars =
-            [toolbar, map, playBar, toastActs ? toast : nil].compactMap {
-                $0.flatMap { !$0.isHidden && $0.alphaValue > 0 ? $0.frame : nil }
+            [toolbar, map, playBar, zenPill, toastActs ? toast : nil].compactMap {
+                $0.flatMap { !$0.isHidden && $0.alphaValue > 0.01 ? $0.frame : nil }
             } + [headZone, headRim, cross].compactMap { $0 }
         let own =
             (window.map { w in
@@ -446,15 +487,23 @@ extension CanvasView {
                 )
                 warp(to)
                 seenAt = to
-            } else if mine, e.type == .leftMouseUp || e.type == .rightMouseDown, !onMap,
-                !onBars(convert(e.locationInWindow, from: nil)),
-                mini?.frame.contains(convert(e.locationInWindow, from: nil)) != true
-            {
-                hold = holdStep(hold, .clickOutside)
-                // a click on the canvas outside the window: it is no longer yours, and no 2 s look
-                // takes you back. Not a click in another app or on another desktop
+            } else if mine, e.type == .leftMouseDown {
+                let pt = convert(e.locationInWindow, from: nil)
+                barPressed = onBars(pt) || mini?.frame.contains(pt) == true
+            } else if mine, e.type == .leftMouseUp || e.type == .rightMouseDown {
+                let wasBar = barPressed
+                if e.type == .leftMouseUp { barPressed = false }
+                let pt = convert(e.locationInWindow, from: nil)
+                if !onMap, !wasBar, !onBars(pt), mini?.frame.contains(pt) != true {
+                    hold = holdStep(hold, .clickOutside)
+                    // a click on the canvas outside the window: it is no longer yours, and no 2 s look
+                    // takes you back. Not a click in another app, on another desktop, or on the PlayBar
+                }
             } else if e.type == .mouseMoved, let a = away, !backIn(a, p), immersed, let w = window {
                 dwell(convert(w.convertPoint(fromScreen: NSPoint(x: p.x, y: mainTop() - p.y)), from: nil))
+            } else if e.type == .mouseMoved, toolbarDeferred {
+                let pt = viewPoint(p)
+                if pt.x >= 96 || pt.y >= 72 { cancelToolbarDefer() }
             } else if e.type == .flagsChanged, focus != nil,
                 !e.modifierFlags.intersection([.command, .control]).isEmpty, familyFront
             {
@@ -512,7 +561,11 @@ extension CanvasView {
                 fadeBars()
             }  // over the window they only go: out comes from the canvas
             let u = underPointer(at, tiles: false).0
-            if u == .own || u == .bar { return goOut(t, p, why: u == .own ? "own window" : "bar") }
+            // Only leave the tile for a bar when the user actually moved onto it; a PlayBar appearing or growing
+            // under a stationary scrolling pointer must never break tile scroll focus.
+            if u == .own || (u == .bar && abs(e.deltaX) + abs(e.deltaY) > 0.5) {
+                return goOut(t, p, why: u == .own ? "own window" : "bar")
+            }
             dwell(at)  // Before the panel: out on another app's window the bars go too.
             // Another app's panel over the page (a clipboard shelf, a dictation bar, a notification):
             // the pointer you see is on it, so the real one goes there too.

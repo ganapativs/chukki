@@ -83,10 +83,11 @@ extension CanvasView {
     // MARK: the box of a drag over empty canvas: what it touches is selected.
     func boxBegin(_ p: CGPoint, adds: Bool, flips: Bool) {
         let l = CALayer()
-        l.borderWidth = 1
-        l.borderColor = Tokens.accent.cgColor
-        l.backgroundColor = Tokens.accent.withAlphaComponent(0.12).cgColor
-        l.cornerRadius = 3
+        l.borderWidth = 1.25
+        l.borderColor = Tokens.accent.withAlphaComponent(0.9).cgColor
+        l.backgroundColor = Tokens.accent.withAlphaComponent(0.10).cgColor
+        l.cornerRadius = 6
+        l.cornerCurve = .continuous
         l.actions = Chrome.still("position", "bounds")
         layer!.addSublayer(l)
         box = (l, cam.toWorld(p), adds ? chosen : [], flips)
@@ -101,7 +102,15 @@ extension CanvasView {
             tiles.values.filter { !isUnder($0) && cam.toView($0.layer.frame).intersects(r) }.flatMap {
                 pile($0) ?? [$0]
             }.map(\.id))
-        choose(b.flips ? b.was.symmetricDifference(hit) : b.was.union(hit))
+        let next = b.flips ? b.was.symmetricDifference(hit) : b.was.union(hit)
+        if next.count != chosen.count {
+            let now = CACurrentMediaTime()
+            if now - pickHapticAt >= 0.04 {
+                pickHapticAt = now
+                haptic(.pass)
+            }
+        }
+        choose(next)
     }
     func boxEnd() {
         guard let b = box else { return }
@@ -120,6 +129,7 @@ extension CanvasView {
         guard !chosen.isEmpty else {
             if let b = pickBar {
                 pickBar = nil
+                pickBarState = nil
                 sink(b, Tokens.panelClose)
             }
             return
@@ -129,6 +139,28 @@ extension CanvasView {
         let left = toolbar?.frame.maxX ?? 0
         // the playing bar is at its smallest then
         let right = mapFrame(1).minX - (playBar == nil ? 0 : PlayBar.least + Shelf.gap)
+        let room = right - left - 32
+        let isMulti = n > 1
+        let isUnstack = pickedStack != nil
+        let sig =
+            "\(isMulti)-\(isUnstack)-\(Int((room / 40).rounded()))-\(Settings.shared.theme.name)-\(solidMaterials)"
+        // Zero-churn fast path: when marquee-selecting across many tiles, update the count in-place instead of
+        // tearing down and recreating the NSGlassEffectView on every tile entered.
+        if let bar = old, let state = pickBarState, state.sig == sig {
+            let text = Copy.Strip.selected(n)
+            if state.label.stringValue != text {
+                let oldW = state.label.frame.width
+                state.label.stringValue = text
+                let newW = state.label.fittingSize.width.rounded(.up)
+                if abs(newW - oldW) <= 1 {
+                    bar.setAccessibilityLabel(text)
+                    state.close.setAccessibilityLabel(Copy.Strip.close(n))
+                    return
+                }
+            } else {
+                return
+            }
+        }
         typealias Act = (icon: String, title: String, act: (Press) -> Void)
         let up = { [weak self] (m: NSMenu, b: Press) in  // it grows up from its button, as the toolbar's menus do
             guard let s = self else { return }
@@ -157,7 +189,6 @@ extension CanvasView {
             ("closeWindow", Copy.Tip.closeSelected, { [weak self] _ in if let s = self { s.closeAll(s.picks) } }),
         ]
         let acts = (n > 1 ? many : []) + all
-        let room = right - left - 32
         let label = textLabel(Copy.Strip.selected(n), Tokens.pill, ink.withAlphaComponent(Tokens.inkPrimary))
         let lw = label.fittingSize.width.rounded(.up)
         func make(_ icon: NSImage?, _ name: String, words: Bool, _ act: @escaping (Press) -> Void) -> Press {
@@ -222,13 +253,19 @@ extension CanvasView {
         done.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
         done.setFrameOrigin(NSPoint(x: x, y: 4))
         content.addSubview(done)
-        panel.setFrameOrigin(
-            NSPoint(x: max(min(((bounds.width - r.width) / 2).rounded(), right - 8 - r.width), left + 8), y: 16))
+        let centered = Settings.shared.string("toolbarPlace") == "Center"
+        let px =
+            centered
+            ? ((bounds.width - r.width) / 2).rounded()
+            : max(min(((bounds.width - r.width) / 2).rounded(), right - 8 - r.width), left + 8)
+        let py: CGFloat = centered ? CanvasView.aboveBar : 16
+        panel.setFrameOrigin(NSPoint(x: px, y: py))
         panel.autoresizingMask = [.minXMargin, .maxXMargin]
         panel.setAccessibilityElement(true)
         panel.setAccessibilityRole(.group)
         panel.setAccessibilityLabel(Copy.Strip.selected(n))
         pickBar = panel
+        pickBarState = r.buttons.last.map { (sig, label, $0) }
         if let old {
             addSubview(panel, positioned: .below, relativeTo: old)
             sink(old, Tokens.hoverOut, to: 0)

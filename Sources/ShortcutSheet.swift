@@ -48,8 +48,11 @@ private struct ShortcutRow: View {
                     .monospacedDigit()
                     .padding(.horizontal, 6).frame(minHeight: 18)
                     .background(
-                        RoundedRectangle(cornerRadius: Tokens.Radius.keyCap, style: .continuous).fill(
-                            Color.primary.opacity(Tokens.keyCapFill))
+                        RoundedRectangle(cornerRadius: Tokens.Radius.keyCap, style: .continuous)
+                            .fill(Color.primary.opacity(Tokens.keyCapFill))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Tokens.Radius.keyCap, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5))
                     )
                     .fixedSize()
             }

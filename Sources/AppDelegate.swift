@@ -6,12 +6,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     var window: CanvasWindow!
     var again = false  // Reopen or Restart was pressed: a new copy starts after this one, unless the quit is given up
     var e2e = false, switchedStageManager = false
-    // gone: off your screen, the hidden displays still end (vanish). over: they ended. macWaits: the Mac ends
-    // the session. openedAgain: opened again while it was leaving
-    var gone = false, over = false, macWaits = false, openedAgain = false
-    // who asked the app to quit, for the "quit:" log row; leaving: out of full screen before the quit, asked at
-    // leftAt
-    var quitBy = "", leaving = false, pageWait = false, pageLater = false, leftAt = 0.0, quitAt = 0.0
+    var quitPhase: QuitPhase = .active
+    var gone: Bool { quitPhase.isGone }
+    var leaving: Bool { quitPhase.isLeaving }
+    // who asked the app to quit, for the "quit:" log row; leftAt: when full screen exit started
+    var quitBy = "", leftAt = 0.0, quitAt = 0.0
     // keysTold: the toast of keys another app has, once per launch
     var hotKeys: [EventHotKeyRef] = [], keysTold = false
     var onFront: ((NSRunningApplication?) -> Void)?  // takes or gives back the jump keys for the app now in front
@@ -127,7 +126,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 it("zoomIn", #selector(zoomIn)), it("zoomOut", #selector(zoomOut)), it("fit", #selector(fitFocus)),
                 it("focus", #selector(focusThis)), nil,
                 it("grid", #selector(toggleGrid)), it("snap", #selector(toggleSnap)),
-                it("guides", #selector(toggleGuides)), nil, video, it("meter", #selector(toggleMeter)),
+                it("guides", #selector(toggleGuides)), it("zen", #selector(toggleZen)), nil, video,
+                it("meter", #selector(toggleMeter)),
                 it("fullScreen", #selector(NSWindow.toggleFullScreen(_:))),
             ])
         let am = sub(
@@ -192,7 +192,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // window. With "Displays have separate Spaces" off, a full-screen Space would leave the stage's
         // windows on the desktop Space, out of capture's sight, so the canvas starts as a window then.
         log("start: displays have separate Spaces \(oneSpace ? "off: the canvas is a window" : "on")")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.fill() }
+        // Wait for DisplayGate's 2.6 s quiet window if hidden displays were just created at launch so full-screen
+        // entry never overlaps a CGVirtualDisplay reconfiguration.
+        let fillDelay = max(0.3, DisplayGate.remaining())
+        DispatchQueue.main.asyncAfter(deadline: .now() + fillDelay) { self.fill() }
         // The jump keys are taken only while this app or Chrome is the front app; in every other app the
         // keys are theirs.
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
@@ -351,85 +354,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                         ? "the key \($0.charactersIgnoringModifiers ?? "?") with modifiers \($0.modifierFlags.intersection(.deviceIndependentFlagsMask).rawValue)"
                         : "event type \($0.type.rawValue)"
                 } ?? "unknown"
-        if over { return .terminateNow }
+        if quitPhase.isOver { return .terminateNow }
         // The Mac's own ask at a restart, a shutdown or a log out: it waits for this app, and a "cancel"
         // stops it. For every other ask this app goes by itself (windDown).
         let macEnds =
             ae?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) != nil
             || NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.loginwindow"
         log("quit: asked by \(why)\(macEnds ? ", the Mac ends the session" : "")")
-        // on its way already; endStage waits for what is left
-        if gone { return macEnds ? .terminateNow : .terminateCancel }
-        if quitAt == 0 { quitAt = CACurrentMediaTime() }
-        openedAgain = false
-        if macEnds { macWaits = true }
-        // Asked again on the canvas's own way out: the same answer ends both. Before, the app ended at once
-        // and the hidden display went in the middle of it.
-        if leaving { return macWaits ? .terminateLater : .terminateCancel }
-        if pageWait {
-            if macEnds { pageLater = true }
-            return pageLater ? .terminateLater : .terminateCancel
-        }  // the first ask still waits for Chrome, and quits when it is out
-        // A page in full screen (YouTube's f, then Command-Q): Chrome's window goes out first, then the
-        // canvas, then the hidden display. The canvas and a Chrome window changing full screen in the same
-        // second once stopped the window server and made macOS close the login session. Nothing of this app
-        // has ended yet, so a Chrome that stays in it leaves a working canvas and a toast.
-        if let c = canvas, c.pageUp {
-            // A key or SIGTERM can come from a block of the main queue, where "later" would hold up the
-            // queue this wait needs.
-            pageWait = true
-            pageLater = macEnds
-            quitBy = why
-            log("quit: waits for a page's full screen")
-            c.pagesOut { ok in
-                self.pageWait = false
-                if self.pageLater {
-                    if !ok {
-                        NSApp.reply(toApplicationShouldTerminate: false)
-                    } else if self.leave() == .terminateNow {
-                        NSApp.reply(toApplicationShouldTerminate: true)
-                    }
+        if !gone, quitAt == 0 { quitAt = CACurrentMediaTime() }
+        let pageUp = canvas?.pageUp == true
+        let fullScreen = window.styleMask.contains(.fullScreen)
+        let step = quitStep(quitPhase, .askQuit(macEnds: macEnds, pageUp: pageUp, fullScreen: fullScreen))
+        quitPhase = step.phase
+        if !pageUp, !gone, step.actions.isEmpty, step.reply == .now { canvas?.letGo() }
+        runQuit(step.actions, why: why)
+        switch step.reply {
+        case .now: return .terminateNow
+        case .later: return .terminateLater
+        case .cancel, .none: return .terminateCancel
+        }
+    }
+    private func runQuit(_ actions: [QuitAction], why: String = "") {
+        for act in actions {
+            switch act {
+            case .waitPages:
+                guard let c = canvas else { continue }
+                quitBy = why
+                log("quit: waits for a page's full screen")
+                c.pagesOut { ok in
+                    let step = quitStep(
+                        self.quitPhase,
+                        .pageOutFinished(ok: ok, fullScreen: self.window.styleMask.contains(.fullScreen))
+                    )
+                    self.quitPhase = step.phase
+                    self.runQuit(step.actions)
                 }
-                if ok {
-                    if !self.pageLater { RunLoop.main.perform(inModes: [.common]) { NSApp.terminate(nil) } }
-                }  // as onTerm: not from a block of the main queue
-                else {
-                    self.quitBy = ""
-                    self.quitAt = 0
-                    self.again = false
-                    self.macWaits = false
-                    log("quit: given up, Chrome is still in full screen")
-                    c.showToast(Copy.Toast.pageStays)
+            case .leaveFullScreen:
+                canvas?.letGo()
+                canvas?.homeFirst()
+                leftAt = CACurrentMediaTime()
+                window.toggleFullScreen(nil)
+                leaveTimeout()
+            case .vanish:
+                canvas?.letGo()
+                vanish()
+            case .replyTerminate(let ok):
+                if ok { canvas?.letGo() }
+                NSApp.reply(toApplicationShouldTerminate: ok)
+            case .requit:
+                RunLoop.main.perform(inModes: [.common]) { NSApp.terminate(nil) }
+            case .abortPageStays:
+                quitBy = ""
+                quitAt = 0
+                again = false
+                log("quit: given up, Chrome is still in full screen")
+                canvas?.showToast(Copy.Toast.pageStays)
+            case .startWindDown:
+                canvas?.windDown {
+                    let step = quitStep(self.quitPhase, .windDownDone)
+                    self.quitPhase = step.phase
+                    self.runQuit(step.actions)
                 }
+            case .revive:
+                revive()
+            case .finishTerminate:
+                NSApp.terminate(nil)
             }
-            return pageLater ? .terminateLater : .terminateCancel
         }
-        return leave()
     }
-    /// The canvas's own way out of full screen, then the end.
-    private func leave() -> NSApplication.TerminateReply {
-        canvas?.letGo()
-        // A quit in full screen left its Space empty on the screen until the next launch. Out of full
-        // screen first (about 0.7 s), then quit; at most 1.5 s. The next launch goes full screen again (the
-        // setting, above).
-        guard window.styleMask.contains(.fullScreen) else {
-            if macWaits { return .terminateNow }
-            vanish()
-            return .terminateCancel
-        }
-        leaving = true
-        canvas?.homeFirst()
-        leftAt = CACurrentMediaTime()
-        window.toggleFullScreen(nil)
-        leaveTimeout()
-        return macWaits ? .terminateLater : .terminateCancel
-    }
-    private func left() { if macWaits { NSApp.reply(toApplicationShouldTerminate: true) } else { vanish() } }
     /// Gone for you at once: no window, no Dock icon, no key taken, Chrome's windows home. The hidden displays
     /// end behind it, 2.6 s apart (Quit.swift), then the process. The process sleeps through those 8 s, and
     /// macOS takes a click on the icon to the copy that still runs.
     private func vanish() {
-        gone = true
         NSApp.windows.forEach { $0.orderOut(nil) }
         canvas?.clearStage()
         NSApp.setActivationPolicy(.accessory)
@@ -437,15 +433,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         canvas?.quitHeld()
         log("quit: off your screen \(Int((CACurrentMediaTime() - quitAt) * 1000)) ms after the ask")
         canvas?.takeHome { [weak self] in
-            guard let self, self.gone else { return }
-            if self.openedAgain { return self.revive() }
-            self.canvas?.windDown {
-                self.over = true
-                NSApp.terminate(nil)
-            }
+            guard let self else { return }
+            let step = quitStep(self.quitPhase, .takeHomeDone)
+            self.quitPhase = step.phase
+            self.runQuit(step.actions)
         }
         if canvas == nil {
-            over = true
+            quitPhase = .terminating
             DispatchQueue.main.async { NSApp.terminate(nil) }
         }
     }
@@ -453,11 +447,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     /// are still on their way home (takeHome): right after.
     private func revive() {
         guard let c = canvas else { return }
-        let quiet = max(0, 2.6 - (CACurrentMediaTime() - c.changedAt))
+        let quiet = DisplayGate.remaining()
         // a display just ended: no other change of the screen beside it
         let waited = c.stages.count < c.liveWanted ? quiet : 0
-        gone = false
-        openedAgain = false
+        quitPhase = .active
         quitBy = ""
         quitAt = 0
         NSApp.setActivationPolicy(.regular)
@@ -468,11 +461,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         onFront?(NSRunningApplication.current)
         let has = c.comeBack()
         log("open: back before the end, \(c.stages.count) of \(c.liveWanted) hidden displays still here")
-        // as at a launch: the displays first, then full screen
+        // as at a launch: the displays first, then full screen (respecting DisplayGate's 2.6 s quiet window)
         DispatchQueue.main.asyncAfter(deadline: .now() + waited) {
             guard !self.gone, !self.leaving else { return }
             if !has, c.stages.isEmpty { c.makeStage() }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            let after = max(0.3, DisplayGate.remaining())
+            DispatchQueue.main.asyncAfter(deadline: .now() + after) {
                 self.fill()
                 c.changedAt = CACurrentMediaTime()
                 c.setLive()
@@ -502,17 +496,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                         // the canvas still waits for a page's full screen (CanvasWindow):
                         // the app must not end in the middle of it
                     }
-                    self.leaving = false
                     log("quit: full screen exit timed out at 1.5 s")
-                    self.left()
+                    let step = quitStep(self.quitPhase, .fullScreenExited)
+                    self.quitPhase = step.phase
+                    self.runQuit(step.actions)
                 }
             }, forMode: .common)  // a timer: the main queue may be the one waiting
     }
     func windowDidExitFullScreen(_ n: Notification) {
         if leaving {
-            leaving = false
             log("quit: out of full screen in \(Int((CACurrentMediaTime() - leftAt) * 1000)) ms")
-            left()
+            let step = quitStep(quitPhase, .fullScreenExited)
+            quitPhase = step.phase
+            runQuit(step.actions)
         }
     }
     /// Stage Manager goes off and comes back when the app ends: at launch, and from the toast when you turned
@@ -525,14 +521,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     func applicationWillTerminate(_ n: Notification) {
         defer { logQueue.sync {} }  // the quit rows reach run.log before the process ends
         canvas?.windClock?.invalidate()
-        if !over {
+        if !quitPhase.isOver {
             canvas?.letGo()
             window.orderOut(nil)
             CATransaction.flush()
             canvas?.takeHome()
             canvas?.endStage()
         }  // the Mac shuts down, and waits. Quit.swift. Off your screen first: the windows go back behind it
-        if again || openedAgain { startAgain() }  // AppStates.swift
+        if again || quitPhase.openedAgain { startAgain() }  // AppStates.swift
         defer { log("quit: gone \(Int((CACurrentMediaTime() - quitAt) * 1000)) ms after the ask") }
         guard UserDefaults.standard.bool(forKey: "stageManagerWasOn") else { return }
         stageManager(on: true)
@@ -638,8 +634,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             + [kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow].enumerated().map { ($1, both, 21 + $0) }
             // the 5 layouts, in Layout order
             + [kVK_ANSI_G, kVK_ANSI_P, kVK_ANSI_F, kVK_ANSI_T, kVK_ANSI_R].enumerated().map { ($1, both, 30 + $0) }
-            // fan out the pile, and gather it; lock the layout, and unlock it
-            + [(kVK_ANSI_S, both, 40), (kVK_ANSI_L, both, 58)]
+            // fan out the pile, and gather it; lock the layout, and unlock it; zen mode
+            + [(kVK_ANSI_S, both, 40), (kVK_ANSI_L, both, 58), (kVK_ANSI_Z, both, 59)]
             + [
                 (kVK_ANSI_LeftBracket, both, 50), (kVK_ANSI_RightBracket, both, 51), (kVK_ANSI_K, both, 52),
                 (kVK_ANSI_Slash, both, 53), (kVK_ANSI_Grave, both, 54), (kVK_ANSI_V, both, 56), (kVK_Return, both, 57),
@@ -672,6 +668,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc func playVideo() { canvas?.playPauseVideo() }
     @objc func arrangeItem(_ i: NSMenuItem) { canvas?.arrange(Layout.allCases[i.tag]) }
     @objc func lockItem() { canvas?.toggleLock() }
+    @objc func toggleZen() { canvas?.toggleZenMode() }
     @objc func fanItem() {
         if let v = canvas {
             v.leaveTile()
@@ -805,8 +802,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         return false
     }
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if leaving || gone, !macWaits, !again {
-            if leaving || canvas?.windClock == nil { openedAgain = true } else { revive() }
+        if leaving || gone, !quitPhase.macWaits, !again {
+            let step = quitStep(quitPhase, .reopen(windingDown: canvas?.windClock != nil, restarting: again))
+            quitPhase = step.phase
+            runQuit(step.actions)
             return false
         }
         if !window.isVisible {

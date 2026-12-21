@@ -4,6 +4,13 @@ import AppKit
 import IOKit.ps
 import ServiceManagement
 
+/// Typed settings keys so listeners and callers cannot silently mismatch string names.
+enum SettingKey: String, CaseIterable {
+    case theme, gradient, gridStyle, depth, motion, snapGrid, guides, miniVideo, newWindowProfile, fullScreen
+    case hotKeyMods, batterySaver, openAtLogin, updates, haptics, liveWindows, clock, mapOpen, clickFocus, ripple
+    case halftoneAt, halftoneCell, playBar, equalizer, eqLook, eqSmall, eqColours, saverEvery, toolbarPlace
+}
+
 final class Settings: ObservableObject {
     static let changed = Notification.Name("chukki.settingsChanged")  // userInfo["key"]: which one
     static let shared = Settings(.standard)
@@ -16,10 +23,10 @@ final class Settings: ObservableObject {
         // VoiceOver owns Control-Option. register(defaults:) fills only unset keys, so a choice made in
         // Settings stays.
         "batterySaver": true, "openAtLogin": false, "updates": true,
-        "haptics": "All", "liveWindows": "2", "clock": true, "mapOpen": false, "clickFocus": false, "ripple": true,
+        "haptics": "Snaps", "liveWindows": "2", "clock": true, "mapOpen": false, "clickFocus": false, "ripple": true,
         "halftoneAt": "0,0", "halftoneCell": "Small",
         "playBar": true, "equalizer": true, "eqLook": Look.mirror.rawValue, "eqSmall": SmallLook.bars.rawValue,
-        "eqColours": Inks.cover.rawValue, "saverEvery": "30",
+        "eqColours": Inks.cover.rawValue, "saverEvery": "30", "toolbarPlace": "Left",
             // PlayBar.swift, Equalizer.swift, Saver.swift. halftoneAt: Halftone's light, "x,y" in 0...1 of the
             // view from its top left (no control: a click sets it)
     ]
@@ -33,6 +40,7 @@ final class Settings: ObservableObject {
     // (setLive)
     static let lives = ["1", "2", "4"]
     static let everies = ["15", "30", "60"]  // saverEvery: seconds
+    static let toolbarPlaces = ["Left", "Center"]  // toolbarPlace: keeps vertical-tab `+` clear when centered
     // halftoneCell: points per cell of the dither. Small (1 pt, 2 device pixels) is the default; Large is the 3
     // points it had before the setting
     static let cells = ["Small": CGFloat(1), "Medium": 2, "Large": 3]
@@ -79,12 +87,14 @@ final class Settings: ObservableObject {
     }
     var withCommand: Bool { string("hotKeyMods") == Settings.mods[1] }  // VoiceOver owns control-option
     func bool(_ k: String) -> Bool { d.bool(forKey: k) }
+    func bool(_ k: SettingKey) -> Bool { bool(k.rawValue) }
     func string(_ k: String) -> String {
         let s = d.string(forKey: k) ?? ""
         guard let all = Settings.looks[k], !all.contains(s) else { return s }
         // a look that went with an update (Wave, Strings, Bubbles): the standard one
         return Settings.defaults[k] as? String ?? ""
     }
+    func string(_ k: SettingKey) -> String { string(k.rawValue) }
 
     /// The one way in for every change: the Settings window and settings.request. A value that does not fit its
     /// key is refused with a log row.
@@ -121,6 +131,11 @@ final class Settings: ObservableObject {
             case "saverEvery":
                 guard Settings.everies.contains(s) else { return refuse(key, value) }
                 v = s
+            case "toolbarPlace":
+                guard let p = Settings.toolbarPlaces.first(where: { $0.lowercased() == s.lowercased() }) else {
+                    return refuse(key, value)
+                }
+                v = p
             case "eqLook", "eqSmall", "eqColours", "halftoneCell":
                 guard let l = Settings.looks[key]?.first(where: { $0.lowercased() == s.lowercased() }) else {
                     return refuse(key, value)

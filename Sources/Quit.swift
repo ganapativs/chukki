@@ -7,6 +7,113 @@
 // the left (1769 points measured).
 import AppKit
 
+/// Explicit quit lifecycle (replaces 7 overlapping booleans on AppDelegate: 128 representable states -> 7 valid).
+/// Every non-terminal state has a guaranteed exit: pagesOut callback, full-screen exit or 1.5 s timeout, takeHome
+/// completion, windDown completion, or reopen revival.
+enum QuitPhase: Equatable {
+    case active
+    case waitingPage(macWaits: Bool)
+    case leavingFullScreen(macWaits: Bool, openedAgain: Bool)
+    case vanished(openedAgain: Bool)
+    case terminating
+
+    var isGone: Bool {
+        if case .vanished = self { return true }
+        return false
+    }
+    var isLeaving: Bool {
+        if case .leavingFullScreen = self { return true }
+        return false
+    }
+    var isOver: Bool { self == .terminating }
+    var macWaits: Bool {
+        switch self {
+        case .waitingPage(let m), .leavingFullScreen(let m, _): return m
+        case .active, .vanished, .terminating: return false
+        }
+    }
+    var openedAgain: Bool {
+        switch self {
+        case .leavingFullScreen(_, let r), .vanished(let r): return r
+        case .active, .waitingPage, .terminating: return false
+        }
+    }
+}
+
+enum QuitEvent: Equatable {
+    case askQuit(macEnds: Bool, pageUp: Bool, fullScreen: Bool)
+    case pageOutFinished(ok: Bool, fullScreen: Bool)
+    case fullScreenExited
+    case reopen(windingDown: Bool, restarting: Bool)
+    case takeHomeDone
+    case windDownDone
+}
+
+enum QuitReply: Equatable { case none, now, later, cancel }
+
+enum QuitAction: Equatable {
+    case waitPages, leaveFullScreen, vanish, replyTerminate(Bool), requit, abortPageStays, startWindDown, revive,
+        finishTerminate
+}
+
+/// Pure, exhaustive transition function for the app's quit lifecycle.
+func quitStep(_ phase: QuitPhase, _ event: QuitEvent) -> (phase: QuitPhase, reply: QuitReply, actions: [QuitAction]) {
+    switch (phase, event) {
+    case (.terminating, .askQuit): return (.terminating, .now, [])
+    case (.terminating, _): return (.terminating, .none, [])
+
+    case (.active, .askQuit(let macEnds, let pageUp, let fullScreen)):
+        if pageUp { return (.waitingPage(macWaits: macEnds), macEnds ? .later : .cancel, [.waitPages]) }
+        if fullScreen {
+            return (
+                .leavingFullScreen(macWaits: macEnds, openedAgain: false), macEnds ? .later : .cancel,
+                [.leaveFullScreen]
+            )
+        }
+        return macEnds ? (.active, .now, []) : (.vanished(openedAgain: false), .cancel, [.vanish])
+
+    case (.waitingPage(let m), .askQuit(let macEnds, _, _)):
+        let next = m || macEnds
+        return (.waitingPage(macWaits: next), next ? .later : .cancel, [])
+
+    case (.waitingPage(let m), .pageOutFinished(let ok, let fullScreen)):
+        if !ok { return (.active, .none, m ? [.replyTerminate(false), .abortPageStays] : [.abortPageStays]) }
+        if m {
+            return fullScreen
+                ? (.leavingFullScreen(macWaits: true, openedAgain: false), .none, [.leaveFullScreen])
+                : (.active, .none, [.replyTerminate(true)])
+        }
+        return (.active, .none, [.requit])
+
+    case (.leavingFullScreen(let m, _), .askQuit(let macEnds, _, _)):
+        let next = m || macEnds
+        return (.leavingFullScreen(macWaits: next, openedAgain: false), next ? .later : .cancel, [])
+
+    case (.leavingFullScreen(let m, let reopen), .fullScreenExited):
+        return m ? (.active, .none, [.replyTerminate(true)]) : (.vanished(openedAgain: reopen), .none, [.vanish])
+
+    case (.leavingFullScreen(let m, _), .reopen(_, let restarting)):
+        guard !m, !restarting else { return (phase, .none, []) }
+        return (.leavingFullScreen(macWaits: false, openedAgain: true), .none, [])
+
+    case (.vanished, .askQuit(let macEnds, _, _)):
+        return (phase, macEnds ? .now : .cancel, [])
+
+    case (.vanished, .reopen(let windingDown, let restarting)):
+        guard !restarting else { return (phase, .none, []) }
+        return windingDown ? (.active, .none, [.revive]) : (.vanished(openedAgain: true), .none, [])
+
+    case (.vanished(let reopen), .takeHomeDone):
+        return reopen ? (.active, .none, [.revive]) : (.vanished(openedAgain: false), .none, [.startWindDown])
+
+    case (.vanished, .windDownDone):
+        return (.terminating, .none, [.finishTerminate])
+
+    case (.active, _), (.waitingPage, _), (.leavingFullScreen, _), (.vanished, _):
+        return (phase, .none, [])
+    }
+}
+
 /// Window number -> x, y, width, height (from the top left of your main screen), minimized, process. Also kept in
 /// the settings, so after a crash the next quit still knows them. The process: macOS gives the numbers again after
 /// a restart, and another window must not get them.
@@ -100,6 +207,7 @@ extension CanvasView {
                 $0.stream = nil
                 $0.retiring = nil
             }
+            Tile.activeStreams = 0
             Tile.lock.unlock()
             count = all.count
             all.forEach(Tile.end)
@@ -172,6 +280,7 @@ extension CanvasView {
             }
         }
         changedAt = CACurrentMediaTime()
+        DisplayGate.markChanged(at: changedAt)
         log("quit: one hidden display removed, \(stages.count + dying.count) to go")
     }
     /// The very last step, the canvas off your screen and Chrome's windows home: the hidden displays end one at
@@ -185,22 +294,27 @@ extension CanvasView {
         guard !stages.isEmpty || !dying.isEmpty else { return }
         clearStage()
         while !stages.isEmpty || !dying.isEmpty {
-            Thread.sleep(forTimeInterval: 2.6)
+            Thread.sleep(forTimeInterval: DisplayGate.quietSeconds)
             endOne()
         }
-        Thread.sleep(forTimeInterval: 2.6)
+        Thread.sleep(forTimeInterval: DisplayGate.quietSeconds)
     }
     /// The same while the app still runs, unseen, so that it can come back at any moment. over: the last one
     /// ended 2.6 s ago, or the app came back.
     func windDown(_ over: @escaping () -> Void) {
-        changedAt = max(changedAt, CACurrentMediaTime())
+        let now = CACurrentMediaTime()
+        changedAt = max(changedAt, now)
+        DisplayGate.markChanged(at: changedAt)
         windClock = Timer(timeInterval: 0.2, repeats: true) { [weak self] c in
             guard let self else { return c.invalidate() }
             if lidClosed() {
                 self.changedAt = CACurrentMediaTime()
+                DisplayGate.markChanged(at: self.changedAt)
                 return
             }  // none ends behind a closed lid, nor in the first moments after it opened (dropStage)
-            guard CACurrentMediaTime() - self.changedAt > 2.6 else { return }
+            guard DisplayGate.isQuiet() && CACurrentMediaTime() - self.changedAt > DisplayGate.quietSeconds else {
+                return
+            }
             guard !self.stages.isEmpty || !self.dying.isEmpty else {
                 c.invalidate()
                 self.windClock = nil

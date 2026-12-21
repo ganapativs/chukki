@@ -61,9 +61,11 @@ The other keys worth learning first:
 | Keys | What they do |
 | --- | --- |
 | <kbd>Option</kbd> <kbd>Tab</kbd> | Show all windows, or go into the one under the pointer |
-| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>K</kbd> | Find a window by name |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>K</kbd> | Find a window in the Spotlight switcher |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>1</kbd> to <kbd>9</kbd> | Jump to a window |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>G</kbd> | Arrange everything in a grid |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>L</kbd> | Lock pan, zoom, or arrange independently |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>Z</kbd> | Zen Mode: collapse the bottom chrome into one pill |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>Return</kbd> | Focus: one window, edge to edge |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>/</kbd> | Show [every shortcut](assets/screenshots/shortcuts.png) |
 
@@ -71,12 +73,24 @@ Drag one window onto another to stack them. Open a stack and it lays its windows
 
 ![An open stack with three windows](assets/screenshots/stack.png)
 
+## Built for deep work
+
+- **Zen Mode (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>Z</kbd>):** folds the toolbar, map, and playing bar into one quiet capsule at the bottom center. Click it to bring everything back.
+- **Always-Live windows:** pin up to `liveWindows - 1` windows from the title bar so a video or dashboard never pauses when you work elsewhere.
+- **Split lock controls (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>L</kbd>):** lock pan, zoom, and arrange independently. Lock the canvas at your preferred scale and still use a four-finger tap to jump into any window.
+- **Zero-flicker Focus Mode:** transitions directly between mobile/tablet and desktop sizes without flashing the wrong layout. Holding at the bottom edge uses a `0.55 s` Dock-like delay so brushing Chrome's bottom UI never pops the bars, and `Settings > Canvas > Toolbar position` can center the toolbar clear of vertical tabs.
+
+![Zen Mode collapsing all bottom chrome into a single centered pill over four live sites](assets/screenshots/zen.png)
+
+![Centered toolbar, docked stack count badge, Always-Live pin, and Spotlight Switcher](assets/screenshots/controls.png)
+
 Some other things it does:
 
 - Arranges windows by grid, Chrome profile, last use, or around the one you are in.
-- Shows what is playing, with play, next and seek, and an equalizer in [eight looks](assets/screenshots/equalizer.png).
+- Shows what is playing with MediaRemote metadata recovery, play, next, and seek, without stealing scroll focus on track changes, plus an equalizer in [eight looks](assets/screenshots/equalizer.png).
 - Keeps a playing video in the corner when you move away from it.
 - Moves a window out to your desktop, and back in.
+- Defaults haptic feedback to Snaps only, and culls off-screen work for smooth 120 fps scaling with 100+ windows.
 - Comes with 12 themes, light and dark.
 
 ![The 12 themes](assets/screenshots/themes.png)

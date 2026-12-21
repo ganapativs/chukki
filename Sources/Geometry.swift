@@ -199,6 +199,49 @@ enum Motion {
     case steered(Steering)
     case flying(Fly)
 }
+
+/// Mutually exclusive pointer-press state on the canvas (replaces 7 overlapping booleans/optionals).
+/// Impossible combinations (e.g. pressing a bar while dragging a tile or pressing an opener) cannot be represented.
+enum PressMode<W> {
+    case idle
+    case bar
+    case map
+    case opener(W)
+    case mark(W)
+    case tile(W, header: Bool)
+    case aborted
+
+    var isBar: Bool {
+        if case .bar = self { return true }
+        return false
+    }
+    var isMapOrBar: Bool {
+        switch self {
+        case .bar, .map: return true
+        default: return false
+        }
+    }
+    var isAborted: Bool {
+        if case .aborted = self { return true }
+        return false
+    }
+    var opener: W? {
+        if case .opener(let w) = self { return w }
+        return nil
+    }
+    var mark: W? {
+        if case .mark(let w) = self { return w }
+        return nil
+    }
+    var tile: W? {
+        if case .tile(let w, _) = self { return w }
+        return nil
+    }
+    var onHeader: Bool {
+        if case .tile(_, let h) = self { return h }
+        return false
+    }
+}
 /// A camera move you did not make by hand (fit all, fly to a tile, a coast, a zoom that springs back).
 /// Tokens.Flight is its recipe. Three parts each on a damped spring (damping z) x(t) = x1 + (d0 cos(s t) + (v0 + f
 /// d0) / s sin(s t)) e^(-f t), d0 = x0 - x1, f = z w, s = w sqrt(1 - z^2): from rest it passes the goal by 0.007%
@@ -212,8 +255,9 @@ enum Motion {
 struct Fly {
     // fresh: from rest, not on the screen yet. Its clock starts with its first frame (tick)
     var t0: Double, fresh = false
-    let to: Camera, w: CGFloat, fade: CGFloat, sway: CGFloat, mid: CGPoint, focal: CGPoint, arc: CGFloat, long: Bool,
-        x1: [CGFloat], d0: [CGFloat], k: [CGFloat], coasting: Bool
+    let to: Camera, w: CGFloat, fade: CGFloat, sway: CGFloat, mid: CGPoint, focal: CGPoint, arc: CGFloat, long: Bool
+    // Scalar 3-tuples instead of [CGFloat] arrays: zero heap allocations per 120 Hz flight frame.
+    let x1: (CGFloat, CGFloat, CGFloat), d0: (CGFloat, CGFloat, CGFloat), k: (CGFloat, CGFloat, CGFloat), coasting: Bool
     // 95% of the way: the landing's pictures were asked for, and the streams may change now (tick,
     // streamMayChange)
     var near = false
@@ -241,20 +285,26 @@ struct Fly {
                 max(F.response + F.perDoubling * log2(max(D, 0.6 * W * zoom) / (F.arcFrom * W)), F.response),
                 F.responseMax)
         let w = coast ?? 2 * .pi / r
-        let comps = { (c: Camera) -> [CGFloat] in
+        let comps = { (c: Camera) -> (CGFloat, CGFloat, CGFloat) in
             let p =
                 arc != 0
                 ? c.toWorld(mid) : CGPoint(x: focal.x * c.scale + c.offset.x, y: focal.y * c.scale + c.offset.y)
-            return [p.x, p.y, log(c.scale)]
+            return (p.x, p.y, log(c.scale))
         }
         let x0 = comps(from)
         let x1 = comps(to)
-        let d0 = zip(x0, x1).map { $0 - $1 }
-        let v =
-            coast != nil
-            ? d0.map { -w * $0 }
-            // the speed now, from the view h before and after
-            : around.map { a in zip(comps(a.1), comps(a.0)).map { ($0 - $1) / CGFloat(2 * h) } } ?? [0, 0, 0]
+        let d0 = (x0.0 - x1.0, x0.1 - x1.1, x0.2 - x1.2)
+        let v: (CGFloat, CGFloat, CGFloat)
+        if coast != nil {
+            v = (-w * d0.0, -w * d0.1, -w * d0.2)
+        } else if let a = around {
+            let c1 = comps(a.1)
+            let c0 = comps(a.0)
+            let inv = 1 / CGFloat(2 * h)
+            v = ((c1.0 - c0.0) * inv, (c1.1 - c0.1) * inv, (c1.2 - c0.2) * inv)
+        } else {
+            v = (0, 0, 0)
+        }
         self.t0 = t0
         self.to = to
         self.w = w
@@ -268,7 +318,9 @@ struct Fly {
         self.sway = sway
         self.x1 = x1
         self.d0 = d0
-        k = zip(v, d0).map { sway == 0 ? 0 : ($0 + fade * $1) / sway }
+        self.k =
+            sway == 0
+            ? (0, 0, 0) : ((v.0 + fade * d0.0) / sway, (v.1 + fade * d0.1) / sway, (v.2 + fade * d0.2) / sway)
         coasting = coast != nil
     }
     /// The camera at time `now`. nil = arrived: every part within 0.5 point (0.0005 of ln zoom), and its speed
@@ -278,18 +330,28 @@ struct Fly {
         let e = exp(-fade * t)
         let c0 = cos(sway * t)
         let s0 = sin(sway * t)
-        let tol: [CGFloat] = arc != 0 ? [0.5 / to.scale, 0.5 / to.scale, 0.0005] : [0.5, 0.5, 0.0005]
-        let off = (0..<3).map { (d0[$0] * c0 + k[$0] * s0) * e }
-        let speed = (0..<3).map { (k[$0] * c0 - d0[$0] * s0) * sway * e - fade * off[$0] }
-        if (0..<3).allSatisfy({ hypot(off[$0], speed[$0] / w) < tol[$0] }) { return nil }
-        let x = (0..<3).map { x1[$0] + off[$0] }
+        let posTol: CGFloat = arc != 0 ? 0.5 / to.scale : 0.5
+        let o0 = (d0.0 * c0 + k.0 * s0) * e
+        let o1 = (d0.1 * c0 + k.1 * s0) * e
+        let o2 = (d0.2 * c0 + k.2 * s0) * e
+        let swE = sway * e
+        let v0 = (k.0 * c0 - d0.0 * s0) * swE - fade * o0
+        let v1 = (k.1 * c0 - d0.1 * s0) * swE - fade * o1
+        let v2 = (k.2 * c0 - d0.2 * s0) * swE - fade * o2
+        let invW = 1 / w
+        if hypot(o0, v0 * invW) < posTol && hypot(o1, v1 * invW) < posTol && hypot(o2, v2 * invW) < 0.0005 {
+            return nil
+        }
+        let p0 = x1.0 + o0
+        let p1 = x1.1 + o1
+        let p2 = x1.2 + o2
         var c = to
         if arc != 0 {
-            c.scale = exp(x[2] + arc * sin(.pi * progress(at: now)))
-            c.offset = CGPoint(x: mid.x - x[0] * c.scale, y: mid.y - x[1] * c.scale)
+            c.scale = exp(p2 + arc * sin(.pi * progress(at: now)))
+            c.offset = CGPoint(x: mid.x - p0 * c.scale, y: mid.y - p1 * c.scale)
         } else {
-            c.scale = exp(x[2])
-            c.offset = CGPoint(x: x[0] - focal.x * c.scale, y: x[1] - focal.y * c.scale)
+            c.scale = exp(p2)
+            c.offset = CGPoint(x: p0 - focal.x * c.scale, y: p1 - focal.y * c.scale)
         }
         return c
     }
@@ -359,21 +421,70 @@ struct LOD: Equatable {
 
 /// The spot nearest to `c` where a new tile of `size` overlaps none of `centres`, 40 points of air between. When
 /// taken, it goes right, left, above or below a tile, in line with it and at arrange()'s pitch: the free one
-/// nearest to `c`. The spot right of the rightmost tile is always free.
+/// nearest to `c`. Spatial-hashed in O(N) instead of O(N^2) so placing windows among 500+ tiles stays sub-millisecond.
 func freeSpot(near c: CGPoint, among centres: [CGPoint], size: CGSize) -> CGPoint {
-    let free = { (p: CGPoint) in
-        !centres.contains { abs($0.x - p.x) < size.width + 40 && abs($0.y - p.y) < size.height + 40 }
+    guard !centres.isEmpty else { return c }
+    let limX = max(size.width + 40, 1)
+    let limY = max(size.height + 40, 1)
+    if centres.count <= 16 {
+        let free = { (p: CGPoint) in
+            !centres.contains { abs($0.x - p.x) < limX && abs($0.y - p.y) < limY }
+        }
+        if free(c) { return c }
+        let px = size.width + 120
+        let py = size.height + CanvasView.header + 120
+        var best = c
+        var bestD = CGFloat.infinity
+        for o in centres {
+            for cand in [
+                CGPoint(x: o.x + px, y: o.y), CGPoint(x: o.x - px, y: o.y),
+                CGPoint(x: o.x, y: o.y - py), CGPoint(x: o.x, y: o.y + py),
+            ] where free(cand) {
+                let d = hypot(cand.x - c.x, cand.y - c.y)
+                if d < bestD {
+                    bestD = d
+                    best = cand
+                }
+            }
+        }
+        return bestD.isFinite ? best : c
     }
-    if free(c) { return c }
+    struct Cell: Hashable { let x: Int, y: Int }
+    func key(_ p: CGPoint) -> Cell { Cell(x: Int(floor(p.x / limX)), y: Int(floor(p.y / limY))) }
+    var grid: [Cell: [CGPoint]] = Dictionary(minimumCapacity: centres.count)
+    for o in centres { grid[key(o), default: []].append(o) }
+    func isFree(_ p: CGPoint) -> Bool {
+        let k = key(p)
+        for dx in -1...1 {
+            for dy in -1...1 {
+                if let list = grid[Cell(x: k.x + dx, y: k.y + dy)] {
+                    for o in list where abs(o.x - p.x) < limX && abs(o.y - p.y) < limY { return false }
+                }
+            }
+        }
+        return true
+    }
+    if isFree(c) { return c }
     let px = size.width + 120
     let py = size.height + CanvasView.header + 120
-    return centres.flatMap {
-        [
-            CGPoint(x: $0.x + px, y: $0.y), CGPoint(x: $0.x - px, y: $0.y), CGPoint(x: $0.x, y: $0.y - py),
-            CGPoint(x: $0.x, y: $0.y + py),
-        ]
+    var best = c
+    var bestD2 = CGFloat.infinity
+    for o in centres {
+        let cands = (
+            CGPoint(x: o.x + px, y: o.y), CGPoint(x: o.x - px, y: o.y),
+            CGPoint(x: o.x, y: o.y - py), CGPoint(x: o.x, y: o.y + py)
+        )
+        for cand in [cands.0, cands.1, cands.2, cands.3] {
+            let dx = cand.x - c.x
+            let dy = cand.y - c.y
+            let d2 = dx * dx + dy * dy
+            if d2 < bestD2, isFree(cand) {
+                bestD2 = d2
+                best = cand
+            }
+        }
     }
-    .filter(free).min { hypot($0.x - c.x, $0.y - c.y) < hypot($1.x - c.x, $1.y - c.y) } ?? c
+    return bestD2.isFinite ? best : c
 }
 
 /// A window closes: does the view now look at empty canvas? It took half the view or more, and no other window has
@@ -435,11 +546,14 @@ func holdsPointer(_ l: [(frame: CGRect, layer: Int)], _ p: CGPoint, place r: CGR
 func outerCorner(_ displays: [CGRect]) -> CGPoint? {
     displays.max { $0.maxX + $0.maxY < $1.maxX + $1.maxY }.map { CGPoint(x: $0.maxX, y: $0.maxY) }
 }
-/// The place (0 to places - 1) that the fewest of these slots fall on. A slot counts at slot % places, as place()
-/// reads it: after the stage is made again with fewer places, slots past the end still count where their windows
-/// are.
+/// The place (0 to places - 1) that the fewest of these slots fall on in O(slots + places).
 func fewest(_ slots: [Int], places n: Int) -> Int {
-    (0..<n).min { a, b in slots.filter { $0 % n == a }.count < slots.filter { $0 % n == b }.count } ?? 0
+    guard n > 0 else { return 0 }
+    var counts = [Int](repeating: 0, count: n)
+    for s in slots { counts[((s % n) + n) % n] += 1 }
+    var best = 0
+    for i in 1..<n where counts[i] < counts[best] { best = i }
+    return best
 }
 /// The hidden displays: one for each live window.
 struct Area {

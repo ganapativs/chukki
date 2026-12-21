@@ -21,13 +21,59 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     static let workSize = CGSize(
         width: tileSize.width - 2 * margin, height: tileSize.height - header - titleAir - margin)
     let world = CALayer(), timeClock = Clock()  // Clock.swift
-    var tiles: [CGWindowID: Tile] = [:]
+    var tiles: [CGWindowID: Tile] = [:] { didSet { invalidateTileCaches() } }
+    // O(1) caches invalidated automatically on tiles/piles/z-order/places mutations so 100-500 windows stay 120fps.
+    var orderedCache: [Tile]?
+    var zOrderCache: [Tile]?
+    var tilePidsCache: Set<pid_t>?
+    var stagedSlotCounts: [Int: Int]?
+    var pileLookup: [CGWindowID: (pile: Int, depth: Int)] = [:]
+    var streamsCheckDue = true
+    var hasDirtyStrips = false
+
+    func invalidateTileCaches() {
+        orderedCache = nil
+        zOrderCache = nil
+        tilePidsCache = nil
+        stagedSlotCounts = nil
+        streamsCheckDue = true
+    }
+    func invalidateZOrder() { zOrderCache = nil }
+    func invalidateSlotCache() { stagedSlotCounts = nil }
+    func rebuildPileLookup() {
+        var map: [CGWindowID: (pile: Int, depth: Int)] = Dictionary(minimumCapacity: piles.count * 3)
+        for (pi, p) in piles.enumerated() {
+            for (d, id) in p.enumerated() { map[id] = (pi, d) }
+        }
+        pileLookup = map
+    }
     var cam = Camera()
     // the view you went into a window from: all windows goes back to it (glide, allWindows). nil: the view is
     // no window's now
     var lookout: Camera?
-    var dragged = false, dragTile: Tile?, downAt = CGPoint.zero, lastDrag = CGPoint.zero, lastPull = CGPoint.zero,
-        onHeader = false
+    /// Mutually exclusive pointer-press state (replaces overlapping onBar/onMap/pressOver/openerDown/markDown/dragTile/onHeader).
+    var pressMode: PressMode<Tile> = .idle
+    var dragged = false, downAt = CGPoint.zero, lastDrag = CGPoint.zero, lastPull = CGPoint.zero
+    var dragTile: Tile? {
+        get { pressMode.tile }
+        set {
+            if let t = newValue {
+                pressMode = .tile(t, header: onHeader)
+            } else if case .tile = pressMode {
+                pressMode = .idle
+            }
+        }
+    }
+    var onHeader: Bool {
+        get { pressMode.onHeader }
+        set { if case .tile(let t, _) = pressMode { pressMode = .tile(t, header: newValue) } }
+    }
+    // True when mouseDown began on PlayBar/mini/toolbar so shrinking bars never fire clickOutside.
+    var barPressed = false
+    // LRU of tiles holding cached focus/canvas snapshots (capped at 8 to bound RAM).
+    var snapOrder: [CGWindowID] = []
+    // Bottom-left vertical-tabs overshoot grace so bumping Chrome's `+` never flashes Chukki's toolbar over it.
+    var toolbarDelay: DispatchWorkItem?, toolbarDeferred = false
     var ticks = 0, worstTick = 0.0, worstNow = 0.0, lastTick = 0.0, cursorSeen = Int32(0), cursorLost = false,
         cursorReading = false
     // per second: ms from the stage frame (its displayTime) to the screen frame that shows it
@@ -118,7 +164,11 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var growing = false  // setLive waits to make one more hidden display
     var dying: [CGVirtualDisplay] = []  // hidden displays on their way out (dropStage)
     // one of each per live window, in the same order. floors: each covers its display's desktop (layoutStage)
-    var stages: [CGVirtualDisplay] = [], stageBounds = Area(), places: [CGRect] = [], floors: [NSWindow] = []
+    // Always-Live pinned window IDs (FIFO order). Always capped at max(0, liveWanted - 1) so the last live slot
+    // can never be exhausted.
+    var pinnedLive: [CGWindowID] = []
+    var stages: [CGVirtualDisplay] = [], stageBounds = Area(), floors: [NSWindow] = []
+    var places: [CGRect] = [] { didSet { invalidateSlotCache() } }
     var stageIDs: [CGDirectDisplayID] { stages.map(\.displayID) }
     var lids: [CGWindowID: NSWindow] = [:], lidPool: [NSWindow] = [], lidTrim = false,
         // CanvasView+LOD.swift, lid: this app's covers over Chrome windows nobody sees
@@ -136,7 +186,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // did not ask for (goOut, another app), cleared by a click outside it, the overview or a jump. A move or a
     // scroll over it goes back in (backIn). hold.spot: a moment out you did not ask for (leaveForAWhile).
     var away: Tile? { hold.away }
-    var hookAfter = CGWindowID.max  // tests: window numbers above this were made by do=open (CanvasView+Camera.swift)
+    #if HOOKS
+        // tests: window numbers above this were made by do=open (CanvasView+Camera.swift)
+        var hookAfter = CGWindowID.max
+    #endif
     // when you were taken out of a window with your button down: another app came to the front, or the Space
     // changed, either can be first (dropped)
     var dragLeft = 0.0
@@ -179,6 +232,15 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             // link left a frozen arrow on the tile after a 3-finger swipe, a launcher key or a
             // screenshot.
             if old !== inside {
+                if let t = inside {
+                    cancelToolbarDefer()
+                    _ = t
+                } else if let o = old, let bar = toolbar, Settings.shared.string("toolbarPlace") == "Left",
+                    (fly?.to ?? cam).toView(o.layer.frame).intersects(bar.frame)
+                {
+                    let pt = viewPoint(seenAt)
+                    if pt.x < 96, pt.y < 72 { deferToolbarReveal() }
+                }
                 barsNear = inside != nil && (old == nil || barsNear) && nearBars(viewPoint(seenAt))
                 settled = false
                 wake()
@@ -214,7 +276,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // flies to that window. Click or drag elsewhere: the view goes there.
     var soundWatch: SoundWatch?  // Song.swift
     var keyClock: Timer?  // lookKeys, while the playing bar is there
-    var toolbar: NSView?, playBar: PlayBar?, appTracks: [String: Track] = [:],
+    var toolbar: NSView?, playBar: PlayBar?, zenPillView: ZenPillView?, zenActive = false,
+        appTracks: [String: Track] = [:],
         playAsk: [CGWindowID: (on: Bool, at: Double, key: Bool)] = [:], playHeld = Set<CGWindowID>(),
         // PlayBar.swift. playAsk: what you asked of a page; key: with the Mac's media key. playHeld: pages
         // you paused. sought: when you moved its song, and an answer read before that is old
@@ -225,11 +288,32 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var map: NSView?, mapBox = NSView(), mapFit: Press!, mapBlocks: [CGWindowID: CALayer] = [:]
     let mapRing = CALayer(), mapTitle = CATextLayer(), mapZoom = CATextLayer()
     // how far the map is open (0 the pill, 1 all of it), its speed, where it goes; mapDue: what the pointer
-    // asked for last. mapOff: tests only, the most a part was behind the glass
-    var mapPart: CGFloat = 0, mapSpeed: CGFloat = 0, mapWant: CGFloat = 0, mapDue = false, mapOff: CGFloat = 0
+    // asked for last.
+    var mapPart: CGFloat = 0, mapSpeed: CGFloat = 0, mapWant: CGFloat = 0, mapDue = false
+    #if HOOKS
+        var mapOff: CGFloat = 0  // tests only, the most a part was behind the glass
+    #endif
     weak var mapTile: Tile?  // the window whose block the pointer is on
-    // onBar: the press began on the toolbar, toast or coach line (no map steer)
-    var mapK: CGFloat = 1, mapO = CGPoint.zero, onMap = false, pressOver = false, onBar = false
+    // onBar / onMap / pressOver: views into the mutually-exclusive pressMode state machine
+    var mapK: CGFloat = 1, mapO = CGPoint.zero
+    var onBar: Bool {
+        get { pressMode.isBar }
+        set { if newValue { pressMode = .bar } else if pressMode.isBar { pressMode = .idle } }
+    }
+    var onMap: Bool {
+        get { pressMode.isMapOrBar }
+        set {
+            if newValue {
+                if !pressMode.isBar { pressMode = .map }
+            } else if pressMode.isMapOrBar {
+                pressMode = .idle
+            }
+        }
+    }
+    var pressOver: Bool {
+        get { pressMode.isAborted }
+        set { if newValue { pressMode = .aborted } else if pressMode.isAborted { pressMode = .idle } }
+    }
     var realClicks = 0
     var barsNear = false, barsUp = false, headUp = false, barsAt = 0.0, dwellAt = 0.0, pageDown: CGPoint?,
         // FocusMode.swift. focusBar: also while it goes back into the edge
@@ -275,10 +359,13 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // followFrame's next move back; a screenshot tool's window, and Command-Shift-3/4/5 down, at the last look
     // (lookMenus)
     var homeAt = 0.0, capWas = false, keysWas = false
-    var rawL: CGFloat?, held = false, bandAt = CGPoint.zero, filming = false, canvasScroll = false,
+    var rawL: CGFloat?, held = false, bandAt = CGPoint.zero, canvasScroll = false,
         // canvasScroll: the scroll gesture now going began on the canvas. scrollWaits: it began while the
         // view flew to your window
         scrollWaits = false
+    #if HOOKS
+        var filming = false  // film.request
+    #endif
     // The zoom limit was felt in this gesture. lockPull, lockPinch: how far this scroll and this pinch went while
     // the view is locked.
     var limitFelt = false, lockPull: CGFloat = 0, lockPinch: CGFloat = 0
@@ -301,8 +388,18 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var outs: [(quick: Bool, done: (Bool) -> Void)] = [], outAt = 0.0, changedAt = 0.0
     // one more at each new stage and display change (restreamStage), so an older SCDisplay is never put back
     var stageGen = 0
-    var movedOut: [CGWindowID: AXUIElement] = [:], comingBack: [CGWindowID: AXUIElement] = [:], outHover: Tile?,
-        markDown: Tile?  // MoveOut.swift: windows that are yours on the desktop, never tiles; those on their way back
+    var movedOut: [CGWindowID: AXUIElement] = [:], comingBack: [CGWindowID: AXUIElement] = [:], outHover: Tile?
+    // MoveOut.swift: windows that are yours on the desktop, never tiles; those on their way back
+    var markDown: Tile? {
+        get { pressMode.mark }
+        set {
+            if let t = newValue {
+                pressMode = .mark(t)
+            } else if case .mark = pressMode {
+                pressMode = .idle
+            }
+        }
+    }
     var peeking: CGWindowID?  // Saver.swift: this window stands out of its place for a picture
     // Pip.swift: the small window drawn on the canvas (not in tiles), where it waits, a click is on its way
     // into it
@@ -338,7 +435,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // a click in a window while the view still flew: sent at the landing (goIn)
     var flightClick: (t: Tile, u: CGFloat, v: CGFloat, at: Double)?
     func ownsTile(_ a: NSRunningApplication?) -> Bool {
-        a.map { a in tiles.values.contains { $0.pid == a.processIdentifier } } ?? false
+        guard let pid = a?.processIdentifier else { return false }
+        if let pids = tilePidsCache { return pids.contains(pid) }
+        var pids: Set<pid_t> = []
+        for t in tiles.values { if let p = t.pid { pids.insert(p) } }
+        tilePidsCache = pids
+        return pids.contains(pid)
     }
     /// Command-Q is held (SystemHooks.swift holdQuitKey) while it would quit a tile's app (the pointer in a
     /// tile, or the keys in one with the pointer parked on the canvas) or, mid-flight, this app. Only with the
@@ -479,6 +581,13 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         NotificationCenter.default.addObserver(
             forName: NSColor.systemColorsDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.paintInk(Settings.shared.theme) }  // another accent colour: the lock, the key cap
+        Tile.onSlotStateChange = { [weak self] in self?.invalidateSlotCache() }
+        Tile.onStreamSlotFreed = { [weak self] in
+            guard let self else { return }
+            self.streamsCheckDue = true
+            self.wake()
+        }
+        rebuildPileLookup()
         applyTheme(animated: false)
         makeMap()
         paintInk(Settings.shared.theme)  // the map and the toolbar exist now
@@ -742,6 +851,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         // launch.
     {
         didSet {
+            rebuildPileLookup()
             if piles != oldValue { UserDefaults.standard.set(piles.map { $0.map { Int($0) } }, forKey: "stacks") }
         }
     }
@@ -752,11 +862,22 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // a window a stack shows at another scale than its own: your scale, and the one it was shown at (ownZoom)
     var fitted: [CGWindowID: (own: CGFloat, fit: CGFloat)] = [:]
     let shade = CALayer(), haze = CALayer(), tint = CALayer()  // behind an open stack (Stacks.swift, showShade)
-    var openerOn: Tile?, openerDown: Tile?  // the stack whose handle is under the pointer; the one you press
+    var openerOn: Tile?
+    var openerDown: Tile? {  // the stack whose handle is under the pointer; the one you press
+        get { pressMode.opener }
+        set {
+            if let t = newValue {
+                pressMode = .opener(t)
+            } else if case .opener = pressMode {
+                pressMode = .idle
+            }
+        }
+    }
     // halo: around the window under your pointer (TileChrome.swift, pointed)
     let pickRing = CALayer(), halo = CALayer()
     weak var haloed: Tile?
     var chosen: Set<CGWindowID> = [], pickBar: NSView?,
+        pickBarState: (sig: String, label: NSTextField, close: Press)?, pickHapticAt: Double = 0,
         // the selection (Picks.swift); box: a drag over empty canvas, from: in the world
         box: (layer: CALayer, from: CGPoint, was: Set<CGWindowID>, flips: Bool)?
     var loaders: [Tile] = [], asking: Tile?, lastAsk: (profile: String?, incognito: Bool, spot: CGPoint, app: URL?)?,

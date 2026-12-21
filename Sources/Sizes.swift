@@ -4,6 +4,8 @@
 // resize. Fill Screen fills the available space; where that is not possible it places the windows properly without
 // resizing them.
 import AppKit
+import CoreVideo
+import IOSurface
 
 /// The size presets of the strip's Window Size menu, in points. Each is cut to the stage's place (CanvasView.tileSize).
 let sizePresets: [(name: String, size: CGSize)] = [
@@ -97,6 +99,136 @@ func fillPlan(_ sizes: [CGSize], in room: CGSize, gap: CGFloat, header: CGFloat,
 
 /// A picture of `w` x `h` pixels is of the stream's size `px`: 2 pixels of give (Tile.grown uses it too).
 func pictureFits(_ w: Int, _ h: Int, _ px: (w: Int, h: Int)) -> Bool { abs(w - px.w) <= 2 && abs(h - px.h) <= 2 }
+
+/// Captures a bounded crisp CGImage snapshot from an IOSurface or CGImage for optimistic Focus morphs.
+func snapshotSurface(
+    _ surface: Any?, contentsRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1), maxDim: CGFloat = 1280
+)
+    -> CGImage?
+{
+    let rawImage: CGImage?
+    if let s = surface as? IOSurface {
+        let w = s.width
+        let h = s.height
+        guard w > 0, h > 0, s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241 else {
+            return nil
+        }
+        guard IOSurfaceLock(s, .readOnly, nil) == kIOReturnSuccess else { return nil }
+        defer { IOSurfaceUnlock(s, .readOnly, nil) }
+        let base = IOSurfaceGetBaseAddress(s)
+        let bpr = IOSurfaceGetBytesPerRow(s)
+        guard
+            let src = CGContext(
+                data: base, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+        else { return nil }
+        rawImage = src.makeImage()
+    } else {
+        rawImage = asCGImage(surface)
+    }
+    guard let img = rawImage else { return nil }
+    let iw = CGFloat(img.width)
+    let ih = CGFloat(img.height)
+    let crop = CGRect(
+        x: (contentsRect.minX * iw).rounded(),
+        y: ((1 - contentsRect.maxY) * ih).rounded(),
+        width: max(1, (contentsRect.width * iw).rounded()),
+        height: max(1, (contentsRect.height * ih).rounded())
+    ).intersection(CGRect(x: 0, y: 0, width: iw, height: ih))
+    guard !crop.isNull, let cropped = crop.width < iw - 1 || crop.height < ih - 1 ? img.cropping(to: crop) : img else {
+        return nil
+    }
+    let scale = min(1, maxDim / CGFloat(max(cropped.width, cropped.height)))
+    let dw = max(1, Int((CGFloat(cropped.width) * scale).rounded()))
+    let dh = max(1, Int((CGFloat(cropped.height) * scale).rounded()))
+    guard
+        let dst = CGContext(
+            data: nil, width: dw, height: dh, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { return cropped }
+    dst.interpolationQuality = CGInterpolationQuality.medium
+    dst.draw(cropped, in: CGRect(x: 0, y: 0, width: dw, height: dh))
+    return dst.makeImage() ?? cropped
+}
+
+/// Detects Chrome's pre-reflow gutter frame when expanding a narrow mobile/tablet window into desktop/Focus size:
+/// the newly exposed right-hand region is a flat uniform void until Blink commits the wider layout.
+func isGutterFrame(_ s: IOSurface, oldSize: CGSize, newSize: CGSize) -> Bool {
+    guard newSize.width > oldSize.width * 1.25 || newSize.height > oldSize.height * 1.25 else { return false }
+    let w = s.width
+    let h = s.height
+    guard w > 32, h > 32, newSize.width > 1, newSize.height > 1 else { return false }
+    guard IOSurfaceLock(s, .readOnly, nil) == kIOReturnSuccess else { return false }
+    defer { IOSurfaceUnlock(s, .readOnly, nil) }
+    let ptr = IOSurfaceGetBaseAddress(s).assumingMemoryBound(to: UInt8.self)
+    let bpr = IOSurfaceGetBytesPerRow(s)
+    let sx = Double(w) / Double(newSize.width)
+    let sy = Double(h) / Double(newSize.height)
+    let wide = newSize.width > oldSize.width * 1.25
+    let x0 = wide ? min(max(0, Int((oldSize.width + 24) * sx)), w - 2) : Int(Double(w) * 0.15)
+    let x1 = wide ? min(max(x0 + 1, Int((newSize.width - 24) * sx)), w - 1) : Int(Double(w) * 0.85)
+    let y0 = wide ? min(max(0, Int(120 * sy)), h - 2) : min(max(0, Int((oldSize.height + 24) * sy)), h - 2)
+    let y1 =
+        wide
+        ? min(max(y0 + 1, Int((newSize.height - 60) * sy)), h - 1)
+        : min(max(y0 + 1, Int((newSize.height - 24) * sy)), h - 1)
+    guard x1 > x0, y1 > y0 else { return false }
+    var minB: UInt8 = 255, maxB: UInt8 = 0
+    var minG: UInt8 = 255, maxG: UInt8 = 0
+    var minR: UInt8 = 255, maxR: UInt8 = 0
+    for gy in 0..<4 {
+        let py = y0 + (y1 - y0) * gy / 3
+        let row = ptr + py * bpr
+        for gx in 0..<4 {
+            let px = x0 + (x1 - x0) * gx / 3
+            let off = px * 4
+            let b = row[off]
+            let g = row[off + 1]
+            let r = row[off + 2]
+            if b < minB { minB = b }
+            if b > maxB { maxB = b }
+            if g < minG { minG = g }
+            if g > maxG { maxG = g }
+            if r < minR { minR = r }
+            if r > maxR { maxR = r }
+        }
+    }
+    return Int(maxR - minR) <= 3 && Int(maxG - minG) <= 3 && Int(maxB - minB) <= 3
+}
+
+/// Samples a compact 16-point RGB fingerprint across the window body to detect Blink's post-shrink reflow commit.
+func surfaceSignature(_ s: IOSurface) -> [UInt8] {
+    let w = s.width
+    let h = s.height
+    guard w > 16, h > 16 else { return [] }
+    guard IOSurfaceLock(s, .readOnly, nil) == kIOReturnSuccess else { return [] }
+    defer { IOSurfaceUnlock(s, .readOnly, nil) }
+    let ptr = IOSurfaceGetBaseAddress(s).assumingMemoryBound(to: UInt8.self)
+    let bpr = IOSurfaceGetBytesPerRow(s)
+    var sig: [UInt8] = []
+    sig.reserveCapacity(48)
+    for gy in 0..<4 {
+        let py = Int(Double(h) * (0.15 + 0.70 * Double(gy) / 3.0))
+        let row = ptr + min(max(0, py), h - 1) * bpr
+        for gx in 0..<4 {
+            let px = Int(Double(w) * (0.15 + 0.70 * Double(gx) / 3.0))
+            let off = min(max(0, px), w - 1) * 4
+            sig.append(row[off + 2])
+            sig.append(row[off + 1])
+            sig.append(row[off])
+        }
+    }
+    return sig
+}
+
+/// Mean per-channel RGB delta between two surface signatures.
+func signatureDelta(_ a: [UInt8], _ b: [UInt8]) -> Int {
+    guard a.count == b.count, !a.isEmpty else { return 255 }
+    var total = 0
+    for i in a.indices { total += abs(Int(a[i]) - Int(b[i])) }
+    return total / a.count
+}
 
 extension CanvasView {
     /// The tile's model frame from its size and zoom, around `centre` (its own centre if nil). Inside the
@@ -250,23 +382,30 @@ extension CanvasView {
             ? stageRect(t)?.size ?? t.size : full?.id == t.id ? CanvasView.tileSize : CanvasView.workSize
         // 64: a 0 size from Accessibility gave Int(inf) in a stream size, a trap (BREAK-IT 15)
         let s = CGSize(width: min(max(got.width, 64), cap.width), height: min(max(got.height, 64), cap.height))
-        guard s != t.size else {
+        let old = t.size
+        guard s != old else {
             t.sizePin = nil
             return
         }
+        let isLargeReflow =
+            max(s.width / max(old.width, 1), old.width / max(s.width, 1)) > 1.25
+            || max(s.height / max(old.height, 1), old.height / max(s.height, 1)) > 1.25
         let at = CACurrentMediaTime()
-        t.sizing = (at, nil)
+        t.sizing = (at, nil, old, t.morphHold?.firstSig)
         // a part of the stage: the new size's part, before the stream changes below
         if let r = t.region { t.region = CGRect(origin: r.origin, size: s) }
         // into focus: the sharper picture and the new size in one change of the stream, not two 10 to 60 ms
         // apart (tick waits while the size is asked)
         if t.lod.res > 0, t.wanted.fps > 0 { t.lod = t.wanted }
         t.size = s  // the stream changes size now (Tile.size)
-        // The first picture of the new size came after 28 to 53 ms (8 of 8).
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+        // Large mobile <-> desktop reflows get a 0.34 s liveness ceiling so Blink finishes laying out instead of
+        // flashing Chrome's pre-reflow gutter frame.
+        let wait = isLargeReflow ? 0.34 : 0.15
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self, let w = t.sizing, w.at == at, self.tiles[t.id] === t else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
+            t.morphHold = nil
             self.sized(t, late: true)
             if let p = w.last { self.show(t, p) }
             CATransaction.commit()
@@ -280,6 +419,8 @@ extension CanvasView {
         let seen = focus === t && fly == nil && steering == nil && cam.near(tileView(t))
         let at = inside === t ? CGEvent(source: nil).flatMap { onCanvas(t, $0.location) } : nil
         let a = t.layer.frame
+        let oldPicture = t.layer.contents
+        let oldRect = t.layer.contentsRect
         let n = t.shown2
         let c = t.sizePin.map { p in
             p.dx == 0 && p.dy == 0
@@ -291,12 +432,12 @@ extension CanvasView {
         t.sizePin = nil
         // a side's drag: its other side stays where it was, whatever size Chrome gave
         setSize(t, centre: c ?? t.layer.position)
-        grow(t, from: a)
+        grow(t, from: a, oldPicture: oldPicture, oldRect: oldRect)
         if let at, let q = onStage(t, at) {
             warp(q)
             seenAt = at
         }  // the window grew or shrank about its middle: the pointer you see stays where it is
-        if seen { glide(to: tileView(t)) }  // Chrome gave another size than asked
+        if seen, !cam.near(tileView(t)) { glide(to: tileView(t)) }  // Chrome gave another size than asked
         log(
             "size: window \(t.id) shown at \(Int(t.size.width))x\(Int(t.size.height)) after \(Int((CACurrentMediaTime() - w.at) * 1000)) ms\(late ? ", no picture of that size came" : "")"
         )
@@ -304,14 +445,61 @@ extension CanvasView {
         layoutMap()
     }
 
-    /// Into focus and out of it the window's size changes by 12 to 44 points: it grows there, on panel.open's
-    /// spring, where it snapped. A bigger change is another page layout: a stretched picture of it looked worse
-    /// than the snap (takeSize).
-    private func grow(_ t: Tile, from a: CGRect) {
+    /// Into focus and out of it: small changes (<10%) spring-scale smoothly; large aspect-ratio layout morphs
+    /// (e.g. narrow mobile/tablet ↔ full screen) cross-dissolve a ghost of the previous picture while the new
+    /// layout fades in, eliminating stretched-pixel flicker completely.
+    private func grow(_ t: Tile, from a: CGRect, oldPicture: Any?, oldRect: CGRect) {
         let b = t.layer.frame
         let kx = a.width / max(b.width, 1)
         let ky = a.height / max(b.height, 1)
-        guard !calm, t.tilt == 0, kx != 1 || ky != 1, abs(kx - 1) < 0.1, abs(ky - 1) < 0.1 else { return }
+        guard !calm, t.tilt == 0, kx != 1 || ky != 1 else { return }
+        if abs(kx - 1) >= 0.1 || abs(ky - 1) >= 0.1 {
+            if let oldPicture, a.width > 1, a.height > 1 {
+                let expanding = b.width >= a.width
+                let ghost = CALayer()
+                ghost.frame = a
+                ghost.contents = oldPicture
+                ghost.contentsRect = oldRect
+                ghost.contentsGravity = .resize
+                ghost.cornerRadius = t.layer.cornerRadius
+                ghost.cornerCurve = .continuous
+                ghost.masksToBounds = true
+                ghost.zPosition = t.layer.zPosition + 0.5
+                world.insertSublayer(ghost, above: t.layer)
+                CATransaction.begin()
+                CATransaction.setAnimationDuration(0.18)
+                CATransaction.setAnimationTimingFunction(easeOut)
+                CATransaction.setCompletionBlock { ghost.removeFromSuperlayer() }
+                let fadeOut = CABasicAnimation(keyPath: "opacity")
+                fadeOut.fromValue = 1
+                fadeOut.toValue = 0
+                let scaleOut = CABasicAnimation(keyPath: "transform.scale")
+                scaleOut.fromValue = 1
+                scaleOut.toValue = expanding ? 1.06 : 0.95
+                for anim in [fadeOut, scaleOut] {
+                    anim.duration = 0.18
+                    anim.timingFunction = easeOut
+                    anim.fillMode = .forwards
+                    anim.isRemovedOnCompletion = false
+                }
+                ghost.add(fadeOut, forKey: "morphOut")
+                ghost.add(scaleOut, forKey: "morphScaleOut")
+                let fadeIn = CABasicAnimation(keyPath: "opacity")
+                fadeIn.fromValue = 0
+                fadeIn.toValue = 1
+                let scaleIn = CABasicAnimation(keyPath: "transform.scale")
+                scaleIn.fromValue = expanding ? 0.97 : 1.03
+                scaleIn.toValue = 1
+                for anim in [fadeIn, scaleIn] {
+                    anim.duration = 0.18
+                    anim.timingFunction = easeOut
+                }
+                t.layer.add(fadeIn, forKey: "morphIn")
+                t.layer.add(scaleIn, forKey: "morphScaleIn")
+                CATransaction.commit()
+            }
+            return
+        }
         for (key, from) in [("transform.scale.x", kx), ("transform.scale.y", ky)] {
             let s = Tokens.spring(key, Tokens.panelOpen)
             s.fromValue = from

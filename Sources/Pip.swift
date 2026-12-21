@@ -67,6 +67,7 @@ extension CanvasView {
         pipAt = p
         // their pictures leave it out (Tile.others)
         for x in tiles.values where places[x.slot % places.count].contains(p) { x.newcomer = true }
+        streamsCheckDue = true
         axQueue.async { axSet(e, at: p) }
     }
     /// A click at (u, v) of its picture, v from the top: the pointer goes to that point of the real window,

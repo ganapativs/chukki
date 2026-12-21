@@ -4,8 +4,10 @@ import AppKit
 /// The address as a link: Chrome's field leaves https:// out. nil: an empty tab, or words you are typing.
 func pageLink(_ s: String?) -> URL? {
     guard let s = s?.trimmingCharacters(in: .whitespaces), !s.isEmpty, !s.contains(" ") else { return nil }
-    if let u = URL(string: s), let k = u.scheme, s.hasPrefix(k + "://") || ["about", "data", "mailto"].contains(k) {
-        return ["http", "https", "file", "chrome", "chrome-extension"].contains(k) ? u : nil
+    if let u = URL(string: s), let k = u.scheme,
+        s.hasPrefix(k + "://") || ["about", "data", "mailto", "javascript", "vbscript"].contains(k.lowercased())
+    {
+        return ["http", "https", "file", "chrome", "chrome-extension"].contains(k.lowercased()) ? u : nil
     }
     guard let host = s.split(separator: "/").first, host.contains(".") || host.hasPrefix("localhost") else {
         return nil
@@ -38,6 +40,7 @@ extension CanvasView {
         links(ts) { us in
             linkBoard.clearContents()
             linkBoard.setString(us.map(\.absoluteString).joined(separator: "\n"), forType: .string)
+            haptic(.press)
             self.showToast(Copy.Toast.copied(us.count))
         }
     }

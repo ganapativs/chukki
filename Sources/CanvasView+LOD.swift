@@ -35,6 +35,7 @@ extension CanvasView {
             CATransaction.setDisableActions(true)
             for t in tiles.values where t.window != nil { layoutLabel(t) }
             for t in loaders { layoutLabel(t) }
+            hasDirtyStrips = false
             layoutRing()
             CATransaction.commit()
         }  // not at 95% of a flight: that pass only raises streams, the labels wait for rest
@@ -138,6 +139,7 @@ extension CanvasView {
         }
         // a modal panel's first 2 s: no lids, so the switcher's previews of windows out of view are fresh
         if full { lid(modal != nil ? [] : covered) }
+        streamsCheckDue = true
         wake()
     }
     /// Yes: Chrome paints every stage window at the stage's rate all the time, also outside the view and while
@@ -204,6 +206,11 @@ extension CanvasView {
         Backgrounds.ci.clearCaches()
         Backgrounds.queue.async { Backgrounds.wall = nil }
         SettingsWindow.release()
+        let vis = viewWorld
+        for t in tiles.values where t.paused == .shared && !t.layer.frame.intersects(vis) {
+            compactSharedPicture(t, forceLow: true)
+        }
+        clearAllTileSnaps()
         malloc_zone_pressure_relief(nil, 0)
     }
     func armLidTrim() {

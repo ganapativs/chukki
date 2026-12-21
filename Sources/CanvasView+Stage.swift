@@ -83,9 +83,10 @@ extension CanvasView {
         }
         // a page in full screen fills its own display: no window changes places under it
         guard !pageUp else { return later(0.5) }
+        trimPinnedLive()
         layoutStage()
         guard stages.count < liveWanted else { return }
-        guard dying.isEmpty, !lidClosed(), CACurrentMediaTime() - changedAt > 2.6 else { return later(0.5) }
+        guard dying.isEmpty, !lidClosed(), DisplayGate.isQuiet() else { return later(0.5) }
         let s = CGDisplayBounds(stages[0].displayID).size
         guard let d = makeHiddenDisplay(Int(s.width), Int(s.height), stages.count) else {
             return log("stage: no more hidden displays, \(stages.count) of \(liveWanted) live windows")
@@ -93,6 +94,7 @@ extension CanvasView {
         stages.append(d)
         placeDisplays(Array(zip(stageIDs, stageHomes)))
         changedAt = CACurrentMediaTime()  // screenChanged then lays out the places, and every tile gets a new stream
+        DisplayGate.markChanged(at: changedAt)
         log("stage: one hidden display more, \(stages.count) of \(liveWanted)")
         later(3)
     }
@@ -211,6 +213,7 @@ extension CanvasView {
         for t in tiles.values.sorted(by: { ($0 === focus ? 0 : 1, $0.id) < ($1 === focus ? 0 : 1, $1.id) })
         where !held.insert(t.slot % new.count).inserted {
             t.slot = freeSlot(not: t)
+            invalidateSlotCache()
             held.insert(t.slot % new.count)
         }
         log(
@@ -218,6 +221,7 @@ extension CanvasView {
         )
         for t in tiles.values where t.staged && page?.id != t.id && was[t.id] != place(t)?.origin {
             t.staged = false
+            invalidateSlotCache()
             stageIt(t)
         }  // a window whose place did not change stays put
         for t in tiles.values where t.staged && page?.id != t.id {
@@ -231,10 +235,14 @@ extension CanvasView {
         guard !Tile.quitting, !dying.isEmpty else { return }  // a quit ends them itself
         // f between two of them: that page out first
         if focus?.ax.flatMap(axFull) == true { return pagesOut { _ in self.dropStage() } }
-        // it opens: your screen is on its way, 2.5 s of quiet first
-        if lidClosed() { changedAt = CACurrentMediaTime() }
-        if CACurrentMediaTime() - changedAt > 2.5 {
+        // it opens: your screen is on its way, 2.6 s of quiet first
+        if lidClosed() {
+            changedAt = CACurrentMediaTime()
+            DisplayGate.markChanged(at: changedAt)
+        }
+        if DisplayGate.isQuiet() {
             dying.removeFirst()
+            DisplayGate.markChanged()
             log("stage: one hidden display removed, \(dying.count) to go")
         }
         if !dying.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.dropStage() } }
@@ -244,15 +252,16 @@ extension CanvasView {
     func screenChanged() {
         lookDue = true
         changedAt = CACurrentMediaTime()
+        DisplayGate.markChanged(at: changedAt)
         guard !Tile.quitting else { return }
         // The stage was dropped (lid closed). Make it again only while a real display is the
         // main one (the stage's vendor is 0x7AB), else the new stage becomes main, is dropped, and the loop
         // repeats.
         guard !stages.isEmpty else {
             if dying.isEmpty, !NSScreen.screens.isEmpty, CGDisplayVendorNumber(CGMainDisplayID()) != 0x7AB {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {
-                    if !Tile.quitting, self.stages.isEmpty, self.dying.isEmpty,
-                        CACurrentMediaTime() - self.changedAt > 2.5, CGDisplayVendorNumber(CGMainDisplayID()) != 0x7AB
+                DispatchQueue.main.asyncAfter(deadline: .now() + DisplayGate.quietSeconds) {
+                    if !Tile.quitting, self.stages.isEmpty, self.dying.isEmpty, DisplayGate.isQuiet(),
+                        CGDisplayVendorNumber(CGMainDisplayID()) != 0x7AB
                     {
                         self.makeStage()
                     }
@@ -354,6 +363,7 @@ extension CanvasView {
         }
         if tries == 0 {
             for u in tiles.values where u !== t && samePlace(u, t) { u.newcomer = true }
+            streamsCheckDue = true
             wake()
         }  // its window comes to their place: their pictures leave it out
         // The first looks 40 ms apart, then every 0.1 s to the end of the first second, so a window that
@@ -425,12 +435,28 @@ extension CanvasView {
     }
     /// More windows than places share a place, and a picture of that part shows only the front
     /// window. Only the tile with the keyboard keeps the part; the others show their window alone.
-    func sharesPlace(_ t: Tile) -> Bool { tiles.values.contains { $0 !== t && $0.staged && samePlace($0, t) } }
+    /// O(1) via cached stagedSlotCounts (eliminates O(N^2) inside updateLOD and pausedLooks).
+    func sharesPlace(_ t: Tile) -> Bool {
+        guard !places.isEmpty else { return false }
+        let n = places.count
+        let slot = t.slot % n
+        if let counts = stagedSlotCounts {
+            let c = counts[slot] ?? 0
+            return t.staged ? c > 1 : c > 0
+        }
+        var counts: [Int: Int] = Dictionary(minimumCapacity: n)
+        for u in tiles.values where u.staged { counts[u.slot % n, default: 0] += 1 }
+        stagedSlotCounts = counts
+        let c = counts[slot] ?? 0
+        return t.staged ? c > 1 : c > 0
+    }
     /// The window is at its place: the end of a stage look, on the main thread.
     func reached(_ t: Tile, _ r: CGRect, _ tries: Int) {
         guard tiles[t.id] === t else { return }
         guard place(t) == r else { return stageIt(t, tries: tries + 1) }  // the places changed while Chrome answered
         t.staged = true
+        invalidateSlotCache()
+        streamsCheckDue = true
         note(t, nil, from: Copy.Strip.fullScreen)
         if held(t) { t.hold(0.4) }
         // From here its picture is a part of the hidden display, for every tile. Window-alone streams sent
@@ -524,7 +550,19 @@ extension CanvasView {
         guard tiles[t.id] === t else { return }
         // a staged tile has its ax (reached() runs after t.ax is set), so no AX look-up here on the
         // main thread
-        guard t.staged, let r = place(t), let ax = t.ax, let app = t.app else { return }
+        guard t.staged, let ax = t.ax, let app = t.app else { return }
+        // If focusing an unpinned tile that shares a stage slot with an Always-Live pinned tile, move this tile
+        // to an unpinned slot so focusing it never pauses the pinned window.
+        if !isPinnedLive(t), !places.isEmpty,
+            pinnedLive.contains(where: { id in tiles[id].map { samePlace($0, t) } ?? false })
+        {
+            let nextSlot = freeSlot(not: t)
+            if nextSlot != t.slot % places.count {
+                t.slot = nextSlot
+                if let dest = place(t) { move(ax, to: dest) {} }
+            }
+        }
+        guard let r = place(t) else { return }
         // a shared place has no region
         if let old = focus, old !== t { old.region = sharesPlace(old) ? nil : place(old) }
         if peeking == t.id { peekEnd(t, ax) }  // Saver.swift
@@ -1144,13 +1182,16 @@ extension CanvasView {
                                 t.mono.backgroundColor = nil
                                 self.layoutStrip(t)
                             }
-                            if mine, hooks, self.hookAfter != .max {
-                                UserDefaults.standard.set(
-                                    Array(
-                                        ((UserDefaults.standard.array(forKey: "hookWindows") as? [Int]) ?? []).suffix(
-                                            19)) + [Int(w.windowID)], forKey: "hookWindows")
-                            }  // tests: do=close <id> may close it later
+                            #if HOOKS
+                                if mine, hooks, self.hookAfter != .max {
+                                    UserDefaults.standard.set(
+                                        Array(
+                                            ((UserDefaults.standard.array(forKey: "hookWindows") as? [Int]) ?? [])
+                                                .suffix(19)) + [Int(w.windowID)], forKey: "hookWindows")
+                                }  // tests: do=close <id> may close it later
+                            #endif
                             t.slot = self.freeSlot(not: t)
+                            self.invalidateSlotCache()
                             self.name(t)
                             log(
                                 "new: window \(w.windowID) \(mine ? "asked" : "from \(t.appName ?? "Chrome")")\(hooks ? " \"\(w.title ?? "")\"" : "") -> place \(t.slot)"
@@ -1253,6 +1294,8 @@ extension CanvasView {
             armLidTrim()
         }
         tiles[t.id] = nil
+        dropTileSnaps(t.id)
+        unpinLive(t.id)
         fitted[t.id] = nil
         closeWatched.remove(t.id)
         miniClosed.remove(t.id)
@@ -1672,13 +1715,30 @@ extension CanvasView {
                 for (t, m, s, of, song, spot, says) in found where self.tiles[t.id] === t {
                     t.tabStrip = s
                     if let song, song != t.song {
-                        if song.title != t.song?.title {
-                            self.songSpots["\(t.id)"] = nil
-                            t.songSince = asked
-                            t.artTries = 0
+                        let sameTitle = song.title == t.song?.title
+                        // Never replace a known real song with a bare app name (e.g. "YouTube Music").
+                        let appName = (t.appName ?? "").lowercased()
+                        let isBareApp =
+                            !appName.isEmpty
+                            && (song.title.lowercased() == appName
+                                || song.title.lowercased().hasPrefix(appName + " -")
+                                || song.title.lowercased().contains("web player"))
+                        let hasReal =
+                            t.song.map { !$0.title.isEmpty && $0.title.lowercased() != appName } ?? false
+                        if !(isBareApp && hasReal) {
+                            if !sameTitle {
+                                self.songSpots["\(t.id)"] = nil
+                                t.songSince = asked
+                                t.artTries = 0
+                            }
+                            var merged = song
+                            if sameTitle, merged.by.isEmpty, let oldBy = t.song?.by, !oldBy.isEmpty {
+                                merged.by = oldBy
+                            }
+                            if merged.cover == nil, sameTitle { merged.cover = t.song?.cover }
+                            t.song = merged
+                            if t.artOf != merged.title || t.art == nil { self.artLater(t) }
                         }
-                        t.song = song
-                        self.artLater(t)
                     } else if song != nil, t.song?.cover != nil, t.artOf != t.song?.title, t.artTries < 6,
                         asked - t.artAt > 3
                     {
@@ -1737,14 +1797,15 @@ extension CanvasView {
         let now = CACurrentMediaTime()
         let said = songIn(title, app: app, profile: profile)
         let size = axFrame(ax)?.size ?? .zero
-        // what the page said of this song before it fell silent
-        let kept = said.title == t.songHeard.title && t.songHeard.cover != nil ? t.songHeard : nil
+        // Keep the last real song read from this player if a transient AX pass returns nothing and the window
+        // title is only the bare app name (e.g. YouTube Music or Spotify Web Player).
+        let kept = shouldKeepKnownSong(known: t.songHeard, fallback: said, app: app) ? t.songHeard : nil
         if let n = t.songName {
             if t.songTitle == title, t.songSize == size, t.songSure || now - t.songAt < 1.5, axWords(n) == t.songSaid {
                 return t.songHeard
             }
         } else if now - t.songAt < (t.songThin ? 1.5 : t.songBar == nil && t.songBlanks > 10 ? 30 : 3) {
-            return posted(t, ax) ?? (t.songTitle == title ? t.songHeard : said)
+            return posted(t, ax) ?? (kept ?? (t.songTitle == title ? t.songHeard : said))
         }  // a slider with no name: a song is there, so soon again
         // A web app just opened shows no page yet (16 elements, no buttons, and the next look was 30 s
         // away).
@@ -1756,6 +1817,17 @@ extension CanvasView {
         // one that plays quiet (seen on X).
         if p.keys[1] == nil || p.name == nil && p.keys[1].flatMap(keyPlays) == false, let page { p.keys = keysIn(page) }
         if p.slider == nil, let page { p.slider = lineIn(page) }
+        // Narrow/mobile players (e.g. YouTube Music in a narrow window) place the slider above the bottom 110 pt
+        // strip, so playerIn missed it and lineIn just found it: search outward around that slider now.
+        if p.name == nil, let s = p.slider, let sr = axFrame(s), let wf = axFrame(ax), sr.width > 100,
+            let around = playerAround(s, sr, wf)
+        {
+            p.song = around.song
+            p.name = around.name
+            p.words = around.song.title
+            p.asked += around.asked
+            for k in 0..<3 where p.keys[k] == nil { p.keys[k] = around.keys[k] }
+        }
         // For 70 s the page was there with 24 elements in it, no words and no buttons, and it was asked
         // only every 30 s. The album art and title details were missing and the key went grey.
         t.songBlanks = p.name == nil ? t.songBlanks + 1 : 0

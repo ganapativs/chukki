@@ -59,20 +59,30 @@ a{color:inherit}
 #home .foot p{font-size:clamp(17px,1.45vw,23px);line-height:1.4;max-width:29em}
 
 #tap{background:linear-gradient(172deg,var(--rasp),var(--rasp-deep));color:#fff;display:flex;flex-direction:column;justify-content:flex-end;padding:clamp(28px,4.6vw,84px);position:relative;overflow:hidden}
-#tap p{color:#ffe3ec;font-size:clamp(17px,1.45vw,23px);line-height:1.4;max-width:26em;margin-top:clamp(18px,2vw,32px)}
+#tap p{color:#fff;font-size:clamp(17px,1.45vw,23px);line-height:1.45;max-width:26em;margin-top:clamp(18px,2vw,32px)}
 .fingers{position:absolute;right:6%;top:7%;width:min(50%,76vh);aspect-ratio:1.55}
 .fingers i{position:absolute;width:23%;aspect-ratio:1;border-radius:50%;background:var(--mint)}
 .fingers i::after{content:"";position:absolute;inset:0;border-radius:50%;border:2px solid var(--mint);opacity:0}
 .fingers i:nth-child(1){left:0;top:27%;width:24%}.fingers i:nth-child(2){left:27.5%;top:0;width:26%}.fingers i:nth-child(3){left:56%;top:8%;width:23%}.fingers i:nth-child(4){left:81%;top:47%;width:18%}
 #quiet{background:var(--blush);color:var(--blush-ink);display:flex;flex-direction:column;justify-content:center;padding:clamp(28px,4.6vw,84px) clamp(28px,11vw,200px)}
 #quiet p{color:inherit;margin-top:clamp(18px,2vw,32px);font-size:clamp(17px,1.45vw,23px);line-height:1.4;max-width:25em}
+#craft{background:var(--page);color:var(--ink);display:flex;flex-direction:column;justify-content:center;gap:clamp(14px,2.2vw,28px);padding:clamp(24px,4vw,64px) clamp(24px,4.6vw,76px)}
+#craft .head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px 28px}
+#craft .head p{font-size:clamp(14px,1.15vw,19px);max-width:30em}
+#craft .pair{display:grid;grid-template-columns:1fr 1fr;gap:clamp(12px,1.8vw,24px);min-height:0}
+#craft .shotcard{margin:0;background:transparent;box-shadow:none;display:flex;flex-direction:column;gap:8px}
+#craft .shotcard img{width:100%;height:auto;aspect-ratio:16/10;object-fit:cover;display:block;border-radius:10px;border:1px solid var(--line)}
+#craft .shotcard figcaption{padding:2px 2px 0;font-size:clamp(11.5px,.92vw,13.5px);color:var(--soft);display:flex;justify-content:space-between;gap:12px;line-height:1.45}
+#craft .specs{display:grid;grid-template-columns:repeat(4,1fr);gap:clamp(12px,1.6vw,24px);padding-top:14px;border-top:1px solid var(--line)}
+#craft .specs div strong{display:block;font-size:clamp(12px,.95vw,15px);font-weight:600;color:var(--ink);letter-spacing:-.015em;line-height:1.35}
+#craft .specs div span{display:block;font-size:clamp(11.5px,.88vw,13px);color:var(--soft);line-height:1.5;margin-top:4px}
 
 .pic{overflow:hidden;background:var(--bar)}
 .pic img{width:100%;height:auto}
 .bar{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;height:40px;padding:0 16px;color:var(--soft);font-size:15px;line-height:1}
 .bar::before{content:"";width:56px;height:12px;opacity:.35;background:radial-gradient(circle at 6px 6px,currentColor 5.5px,transparent 6px) 0 0/22px 12px}
-.copy{display:flex;align-items:center;gap:4px;max-width:440px;height:44px;padding:0 4px 0 16px;border-radius:22px;background:rgb(127 110 125/.12);font:500 12.5px/1 ui-monospace,"SF Mono",Menlo,monospace;letter-spacing:0}
-.copy code{font:inherit;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--soft)}
+.copy{display:flex;align-items:center;gap:8px;max-width:460px;min-height:48px;padding:6px 6px 6px 18px;border-radius:24px;background:rgb(127 110 125/.12);font:500 12.5px/1.45 ui-monospace,"SF Mono",Menlo,monospace;letter-spacing:0}
+.copy code{font:inherit;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);padding:4px 0}
 .copy button{font:600 13px/1 -apple-system,system-ui,sans-serif;color:var(--ink);background:var(--page);border:0;border-radius:18px;height:36px;min-width:74px;cursor:pointer;transition:transform .16s var(--out)}
 .copy button:active{transform:scale(.96)}
 #endtext>*+*{margin-top:22px}
@@ -89,7 +99,7 @@ html:not(.fly) .cap p{margin-top:14px;max-width:34em;font-size:19px}
 html:not(.fly) #pics{max-width:1180px;margin:0 auto;padding:0 24px clamp(60px,9vw,130px);columns:2;column-gap:20px}
 html:not(.fly) .pic{break-inside:avoid;margin-bottom:20px;border-radius:12px;box-shadow:var(--shadow)}
 html:not(.fly) .bar{height:30px;font-size:13px}
-html:not(.fly) #tap{min-height:100svh}html:not(.fly) #quiet{min-height:82svh}html:not(.fly) #stack .cap{margin-top:-60px}
+html:not(.fly) #tap{min-height:100svh}html:not(.fly) #craft{max-width:1180px;margin:0 auto;border-radius:20px;box-shadow:var(--shadow)}html:not(.fly) #quiet{min-height:82svh}html:not(.fly) #stack .cap{margin-top:-60px}
 html:not(.fly) .reel{border-radius:14px;box-shadow:var(--shadow);margin-bottom:34px;width:100%;height:auto}
 html:not(.fly) #end{display:flex;flex-wrap:wrap;align-items:center;gap:60px 90px}
 html:not(.fly) #icon{display:none}
@@ -147,6 +157,8 @@ html:not(.fly) #endtext{flex:1 1 300px;min-width:0;max-width:460px}
   .fingers{width:82%;right:9%;top:13%}
   .fly .cap p,.fly #endtext p{font-size:16px}
   .fly #endtext>*+*{margin-top:15px}
+  #craft .pair{grid-template-columns:1fr}
+  #craft .specs{grid-template-columns:1fr 1fr}
   html:not(.fly) #pics{columns:1}
 }
 </style>
@@ -205,6 +217,29 @@ html:not(.fly) #endtext{flex:1 1 300px;min-width:0;max-width:460px}
     <p>This one's a trip to Hampi. Open it when you need something, and drag the rest wherever you like.</p>
   </div></section>
 
+  <section id="craft" class="tile page">
+    <div class="head">
+      <h2>Built for deep work.</h2>
+      <p>Quiet chrome when you want focus, zero-flicker reflow, and live controls that stay out of your way.</p>
+    </div>
+    <div class="pair">
+      <figure class="shotcard">
+        <img src="assets/zen-1280.webp" srcset="assets/zen-1280.webp 1280w, assets/zen.webp 2560w" sizes="(max-width:700px) 88vw, 44vw" width="1280" height="800" decoding="async" alt="Zen Mode collapsing bottom chrome into a single frosted capsule over Sarmaya, Ultraviolette, Ek Type, and Monterey Bay Aquarium">
+        <figcaption><span>Zen Mode</span><span>⌃⌥Z</span></figcaption>
+      </figure>
+      <figure class="shotcard">
+        <img src="assets/controls-1280.webp" srcset="assets/controls-1280.webp 1280w, assets/controls.webp 2560w" sizes="(max-width:700px) 88vw, 44vw" width="1280" height="800" decoding="async" alt="Centered toolbar, docked stack count badge, Always-Live pin, and Spotlight Switcher over Hampi, Paper Boat, Playdate, and Gumroad">
+        <figcaption><span>Controls &amp; Spotlight Switcher</span><span>⌃⌥K</span></figcaption>
+      </figure>
+    </div>
+    <div class="specs">
+      <div><strong>Zen Mode</strong><span>Folds toolbar, map, and music bar into one centered pill.</span></div>
+      <div><strong>Always-Live Pins</strong><span>Keep key videos or dashboards live while others rest.</span></div>
+      <div><strong>Split Lock</strong><span>Lock pan, zoom, and arrange while keeping tap-to-focus.</span></div>
+      <div><strong>Dock-like Edge Delay</strong><span>0.55 s bottom hold in Focus Mode plus optional Center toolbar.</span></div>
+    </div>
+  </section>
+
   <section id="quiet" class="tile page">
     <h2 class="big">It has no idea<br>who you are.</h2>
     <p>There's no telemetry and no account to make. If you'd rather check than trust a web page, the source is on GitHub.</p>
@@ -235,19 +270,19 @@ if(root.classList.contains('fly'))fly()
 
 function fly(){
   const stage=$('#stage'), world=$('#world'), map=$('#map'), reel=$('#reel'), back=$('#backdrop'), icon=$('#icon'), endtext=$('#endtext')
-  const LAST=6, clamp=(v,a,b)=>Math.min(b,Math.max(a,v)), mix=(a,b,t)=>a+(b-a)*t
+  const LAST=7, clamp=(v,a,b)=>Math.min(b,Math.max(a,v)), mix=(a,b,t)=>a+(b-a)*t
   const ease=t=>t*t*(3-2*t)
 
   /* Where each thing lies, in pixels of the overview on a 1440 x 900 (or 390 x 844) screen:
      centre x, centre y, width. O is how far out the overview is: the home window is 1/O of the screen there. */
   const WIDE={ref:[1440,900],O:3.4,lean:1.2,tiles:{home:[0,0],sarmaya:[-566,-322,272],ektype:[-290,-338,244],tap:[-52,-296,208],ultra:[216,-318,300],monterey:[538,-300,314],
       hampi:[-580,-118,250],hampiwiki:[-338,-92,190],hampimap:[-590,72,222],earth:[-352,86,196],paperboat:[-566,292,270],gumroad:[-318,312,188],
-      reel:[490,20,416],playdate:[382,262,236],quiet:[602,254,186]},
-    all:158, capw:435, film:2.05, stack:{at:[-470,0],zoom:2.6,w:186,fan:[[-146,14,-8],[0,0,0],[146,14,8]],pile:[[-5,4,-5],[0,0,2],[5,-3,-1]],cap:114,left:-212,up:40},
+      reel:[490,20,416],playdate:[382,262,236],craft:[-48,366,196],quiet:[602,254,186]},
+    all:158, capw:490, film:2.05, stack:{at:[-470,0],zoom:2.6,w:186,fan:[[-146,14,-8],[0,0,0],[146,14,8]],pile:[[-5,4,-5],[0,0,2],[5,-3,-1]],cap:114,left:-212,up:40},
     icon:{fit:.35,size:()=>Math.min(W*.42,H*.74),at:[-.225,0],text:[.235,0]}, map:[1840,1000]}
   const TALL={ref:[390,844],O:2.9,lean:1.1,tiles:{home:[0,-16],paperboat:[20,-386,92],tap:[20,-262,78],sarmaya:[-113,-366,156],ultra:[-113,-252,156],hampi:[-131,-148,118],hampimap:[-131,-58,112],
-      hampiwiki:[-131,40,112],ektype:[-131,127,112],monterey:[133,-378,118],earth:[133,-279,100],playdate:[131,-179,118],gumroad:[131,-91,118],reel:[131,-5,118],quiet:[131,104,56]},
-    all:184, left:-176, capw:300, film:3.07, stack:{at:[-131,0],zoom:1.9,w:152,fan:[[-10,-74,-7],[6,-8,3],[-6,62,-3]],pile:[[-4,4,-6],[0,0,3],[4,-3,-2]],cap:140,left:-82,up:58},
+      hampiwiki:[-131,40,112],ektype:[-131,127,112],monterey:[133,-378,118],earth:[133,-279,100],playdate:[131,-179,118],gumroad:[131,-91,118],reel:[131,-5,118],craft:[0,368,44],quiet:[131,104,56]},
+    all:178, left:-176, capw:345, film:3.07, stack:{at:[-131,0],zoom:1.9,w:152,fan:[[-10,-74,-7],[6,-8,3],[-6,62,-3]],pile:[[-4,4,-6],[0,0,3],[4,-3,-2]],cap:140,left:-82,up:58},
     icon:{fit:.54,size:()=>Math.min(W*.78,H*.4),at:[0,-.265],text:[0,.215]}, map:[560,860]}
   // Every window has the shape its page was photographed in (plus the bar), so nothing is cut off.
   const SIZE={earth:[900,900],gumroad:[1280,840],hampimap:[1000,840],hampiwiki:[1120,840],monterey:[1280,840],sarmaya:[1280,840],ultra:[1280,840],ektype:[1280,840],playdate:[1280,840],hampi:[1280,840],paperboat:[1280,780],reel:[1062,666]}
@@ -289,7 +324,7 @@ function fly(){
     const icx=ic.at[0]*W, icy=ic.at[1]*H, [ox,oy]=unrot(icx+(L==TALL?200:222)*q,icy+92*q)
     const home=tiles.home
     stops=[{x:home.x,y:home.y,w:L.lean},{x:home.x,y:home.y,w:L.O},fill('tap'),
-      {x:f.x,y:f.y+(L==TALL?22:34)*u,w:fw},{x:sx,y:sy+S.up*u,w:sw},
+      {x:f.x,y:f.y+(L==TALL?22:34)*u,w:fw},{x:sx,y:sy+S.up*u,w:sw},fill('craft'),
       {x:tiles.quiet.x,y:tiles.quiet.y,w:tiles.quiet.s*1.13},{x:-ox,y:-oy,w:we,r:TILT}].map(s=>[s.x,s.y,s.w,s.r||0])
     over=[]; const put=(el,x,y,s,r,anchor)=>over.push({el,x,y,s,r,anchor})
     put($('#all'),L==WIDE?-W/2:L.left*ux,L.all*u+(L==WIDE?(H-900*k)/2:0),L.O,0,'0,0')
@@ -318,7 +353,7 @@ function fly(){
     t=clamp(t,0,LAST); const i=Math.min(LAST-1,Math.floor(t)), a=stops[i], b=stops[i+1], e=ease(t-i)
     let w=Math.exp(mix(Math.log(a[2]),Math.log(b[2]),e))
     const g=Math.abs(b[2]/a[2]-1)>.25?(w-a[2])/(b[2]-a[2]):e
-    if(i>1&&i<5)w*=1+4*e*(1-e)*(.62*L.O/Math.sqrt(a[2]*b[2])-1+.35) // out and in again
+    if(i>1&&i<6)w*=1+4*e*(1-e)*(.62*L.O/Math.sqrt(a[2]*b[2])-1+.35) // out and in again
     return [mix(a[0],b[0],g),mix(a[1],b[1],g),w,mix(a[3],b[3],e)]
   }
 
@@ -349,7 +384,7 @@ function fly(){
     mark(); draw()
     if(busy)raf=requestAnimationFrame(frame); else {
       raf=0;stage.classList.remove('moving')
-      if(stop>0&&stop<6)reel.play().catch(()=>{}); else reel.pause()
+      if(stop>0&&stop<LAST)reel.play().catch(()=>{}); else reel.pause()
     }
   }
   function wake(){if(!raf){stage.classList.add('moving');last=performance.now();raf=requestAnimationFrame(frame)}}
@@ -387,15 +422,15 @@ function fly(){
     const n=Math.round(tau), s=n+(freeTile||'')+(free?'f':'')
     if(s==state)return; state=s; stop=n
     const on=(el,v)=>$(el).classList.toggle('on',!!v)
-    on('#all',n==1&&!freeTile); on('#tap',n==2); on('#filmcap',n==3); on('#stackcap',n==4&&!free); on('#endtext',n==6)
+    on('#all',n==1&&!freeTile); on('#tap',n==2); on('#filmcap',n==3); on('#stackcap',n==4&&!free); on('#craft',n==5); on('#endtext',n==7)
     on('#map',L==WIDE&&(n==1||n==3||n==4))
     if(n==6)reel.pause() // out of sight soon, and each new picture of it costs time in the longest zoom
     world.classList.toggle('alone',n==3&&!free)
     world.classList.toggle('dim',n==4&&!free)
     for(const id in tiles)tiles[id].el.classList.toggle('here',id==current())
   }
-  const PAGES={home:0,tap:2,reel:3,quiet:5}
-  const current=()=>freeTile||(free?null:['home',,'tap','reel',,'quiet'][Math.round(t)])
+  const PAGES={home:0,tap:2,reel:3,craft:5,quiet:6}
+  const current=()=>freeTile||(free?null:['home',,'tap','reel',,'craft','quiet'][Math.round(t)])
 
   // Fly to a stop of the path. The scroll position goes along, so the next scroll starts here.
   function go(n){

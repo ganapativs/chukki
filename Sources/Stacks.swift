@@ -103,18 +103,23 @@ func misplaced(_ p: CGPoint, _ z: CGFloat, _ at: CGPoint, _ want: CGFloat, _ sca
 }
 
 extension CanvasView {
-    /// The cards of t's pile that are on the canvas, top first. nil: t is in no pile.
+    /// The cards of t's pile that are on the canvas, top first (O(pileSize) via pileLookup). nil: t is in no pile.
     func pile(_ t: Tile) -> [Tile]? {
-        guard let p = piles.first(where: { $0.contains(t.id) }) else { return nil }
-        let c = p.compactMap { tiles[$0] }
+        if pileLookup.isEmpty, !piles.isEmpty { rebuildPileLookup() }
+        guard let info = pileLookup[t.id], info.pile < piles.count else { return nil }
+        let c = piles[info.pile].compactMap { tiles[$0] }
         return c.count > 1 ? c : nil
     }
     func fanned(_ id: CGWindowID) -> Bool { fan?.pile.contains(id) == true }
-    /// A card under the top one of a pile at rest: its strip hidden, 1 picture a second, a click or a jump
-    /// means the pile.
+    /// A card under the top one of a pile at rest: O(1) lookup via pileLookup.
     func isUnder(_ t: Tile) -> Bool {
-        guard let c = pile(t), c[0] !== t else { return false }
-        return !fanned(t.id)
+        if pileLookup.isEmpty, !piles.isEmpty { rebuildPileLookup() }
+        guard let info = pileLookup[t.id], info.depth > 0, info.pile < piles.count else { return false }
+        if fanned(t.id) { return false }
+        // Confirm at least one live card sits above it in the pile
+        let p = piles[info.pile]
+        for i in 0..<info.depth where tiles[p[i]] != nil { return true }
+        return false
     }
     /// Every under card at rest with its top card and depth (the map draws them as stacked blocks).
     func pileDepths() -> [CGWindowID: (top: Tile, depth: Int)] {
@@ -163,6 +168,7 @@ extension CanvasView {
         world.insertSublayer(c.strip, below: t.shadow)
         world.insertSublayer(c.layer, below: c.strip)
         world.insertSublayer(c.shadow, below: c.layer)
+        invalidateZOrder()
     }
 
     /// Where the cards of a pile lie (top first) with its top card where it is now.
@@ -311,9 +317,10 @@ extension CanvasView {
         let b =
             t.badge
             ?? {
-                let b = capsule(t, CGRect(x: 4, y: 2, width: 12, height: 12), Tokens.badge, Tokens.Radius.keyCap)
+                let b = capsule(t, CGRect(x: 5, y: 2, width: 12, height: 12), Tokens.badge, 8)
                 t.badge = b
                 b.position.y = 16
+                b.borderWidth = 0.5
                 b.sublayers?.first?.contentsGravity = .resizeAspect  // on the strip's parts' line (taste-apple 9)
                 paintBadge(t)
                 return b
@@ -324,16 +331,17 @@ extension CanvasView {
             let w = ((s as NSString).size(withAttributes: [.font: Tokens.font(Tokens.badge)]).width).rounded(.up)
             text.string = s
             // -2: text draws from the top; this puts its middle on the badge's
-            text.frame = CGRect(x: 19, y: -2, width: w + 2, height: 16)
-            b.bounds = CGRect(x: 0, y: 0, width: 19 + w + 5, height: 16)
+            text.frame = CGRect(x: 20, y: -2, width: w + 2, height: 16)
+            b.bounds = CGRect(x: 0, y: 0, width: 20 + w + 6, height: 16)
         }
         b.blend(hidden: false)
     }
     func paintBadge(_ t: Tile) {
         guard let b = t.badge else { return }
         b.backgroundColor = ink.withAlphaComponent(Tokens.keyCapFill).cgColor
+        b.borderColor = ink.withAlphaComponent(highContrast ? 0.35 : 0.14).cgColor
         b.sublayers?.first?.contents = stackMark
-        (b.sublayers?.last as? CATextLayer)?.foregroundColor = ink.withAlphaComponent(Tokens.inkSecondary).cgColor
+        (b.sublayers?.last as? CATextLayer)?.foregroundColor = ink.withAlphaComponent(Tokens.inkPrimary).cgColor
     }
 
     // MARK: the handle.
@@ -779,8 +787,7 @@ extension CanvasView {
     func onBadge(_ t: Tile, _ p: CGPoint) -> Bool {
         guard let b = t.badge, !b.isHidden, !onCloseMark(t, p) else { return false }
         let x = (cam.toWorld(p).x - t.layer.frame.minX) * cam.scale
-        let end = t.layer.bounds.width * cam.scale - Chrome.actions  // the sound mark is on the left (taste-apple 8)
-        return x > end - b.bounds.width - 4 && x <= end
+        return x >= b.frame.minX - 4 && x <= b.frame.maxX + 4
     }
     /// Stack peek: the pointer rests 250 ms on a stack's badge (t), and the cards under the top slide 10 screen
     /// points a step further along their rest offsets and turn 1.5 times their rest angle (spring 0.3 s,

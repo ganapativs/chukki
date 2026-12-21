@@ -34,9 +34,10 @@ extension CanvasView {
         if !cam.toView(t.layer.frame).intersects(bounds)
             || (Array(tiles.values) + loaders).filter({ $0.layer.mask != nil }).count >= Tokens.blockRuns
         {
-            let f = o.copy() as! CABasicAnimation
-            f.duration = Tokens.calmFade
-            t.layer.add(f, forKey: "appear")
+            if let f = o.copy() as? CABasicAnimation {
+                f.duration = Tokens.calmFade
+                t.layer.add(f, forKey: "appear")
+            }
             return
         }
         blocks(t, reveal: true)
@@ -133,8 +134,7 @@ extension CanvasView {
         // blocks would start from a whole picture, a pop.
         let picture = !calm && t.layer.mask == nil
         for l in (picture ? [t.shadow, t.strip] : [t.layer, t.shadow, t.strip]) + extra {
-            let f = o.copy() as! CABasicAnimation
-            let a = g.copy() as! CAAnimationGroup
+            guard let f = o.copy() as? CABasicAnimation, let a = g.copy() as? CAAnimationGroup else { continue }
             // during the fade in: from where it is, no pop
             f.fromValue = l.animation(forKey: "appear") == nil ? 1 : l.presentation()?.opacity ?? 1
             // the strip is scaled 1/zoom: an absolute transform.scale would jump it to 1
@@ -145,7 +145,10 @@ extension CanvasView {
         if picture { blocks(t, reveal: false, delay: delay) }
         CATransaction.commit()
     }
-    func dropLayers(_ t: Tile) { for l in [t.shadow, t.layer, t.strip] { l.removeFromSuperlayer() } }
+    func dropLayers(_ t: Tile) {
+        for l in [t.shadow, t.layer, t.strip] { l.removeFromSuperlayer() }
+        invalidateZOrder()
+    }
 
     /// The strip's text changes at rest only (frame rule: no text layout while the view moves or a tile is
     /// dragged). It waits 50 ms at a time. `from`: change it only if it still says that, so a late wait never
@@ -541,6 +544,7 @@ extension CanvasView {
         if kind == .shared {
             t.rest()
         } else if was == .shared {
+            streamsCheckDue = true
             t.setLOD(t.wanted.res > 0 ? t.wanted : t.lod, fresh: true)
         }
         // a new window that never sent a picture: the paused look, not the skeleton under it
@@ -574,7 +578,10 @@ extension CanvasView {
         // the main thread).
         var front: [Int: CGWindowID] = [:]
         if !places.isEmpty, tiles.count > places.count {
-            if let f = focus, f.staged { front[f.slot % places.count] = f.id }
+            for id in pinnedLive {
+                if let t = tiles[id], t.staged { front[t.slot % places.count] = id }
+            }
+            if let f = focus, f.staged, front[f.slot % places.count] == nil { front[f.slot % places.count] = f.id }
             for n in zOrder {
                 if let t = tiles[n], t.staged, front[t.slot % places.count] == nil { front[t.slot % places.count] = n }
             }

@@ -265,7 +265,9 @@ final class PlayBar: NSView {
         let next = part == 0 ? keys : order.filter(keys.contains) + keys.filter { !order.contains($0) }
         if next != order || now.map(\.key) != rows.map(\.track.key) {
             let old = rows
-            rows = now.map { t in old.first { $0.track.key == t.key } ?? PlayRow(t, canvas!) }
+            if let c = canvas {
+                rows = now.map { t in old.first { $0.track.key == t.key } ?? PlayRow(t, c) }
+            }
             order = next
             old.filter { !rows.contains($0) }.forEach { $0.removeFromSuperview() }
             rows.filter { $0.superview == nil }.forEach { content.addSubview($0) }
@@ -935,6 +937,59 @@ extension CanvasView {
                 self?.layoutPlay()
             }
         }
+        if !hooks {
+            NowPlayingBridge.shared.start { [weak self] snap in self?.applyNowPlaying(snap) }
+        }
+    }
+    /// Instant MediaRemote Now Playing update: keeps album art, title, artist and seek spot crisp at 0 ms lag
+    /// across YouTube Music, Spotify and any Chromium PWA/tab even when narrow, covered or paused.
+    func applyNowPlaying(_ snap: NowPlayingSnapshot) {
+        guard !Tile.quitting else { return }
+        let matched: Tile? =
+            tiles.values.first { t in
+                guard !t.closing, t.window != nil else { return false }
+                if let b = snap.bundleID, !b.isEmpty, t.app?.bundleIdentifier == b { return true }
+                return false
+            }
+            ?? tiles.values.filter { t in
+                !t.closing && t.window != nil && snap.pid > 0 && t.pid == snap.pid
+            }.sorted { a, b in
+                let aAudio = a.media == .audio ? 1 : 0
+                let bAudio = b.media == .audio ? 1 : 0
+                if aAudio != bAudio { return aAudio > bAudio }
+                let aMatch = (a.tabTitle ?? a.window?.title ?? "").localizedCaseInsensitiveContains(snap.title) ? 1 : 0
+                let bMatch = (b.tabTitle ?? b.window?.title ?? "").localizedCaseInsensitiveContains(snap.title) ? 1 : 0
+                return aMatch != bMatch ? aMatch > bMatch : a.soundAt > b.soundAt
+            }.first
+        guard let t = matched else { return }
+        let newSong = Song(title: snap.title, by: snap.artist, cover: t.song?.cover)
+        let titleChanged = t.song?.title != snap.title
+        if titleChanged || t.song?.by != snap.artist {
+            t.song = newSong
+            mediaQueue.async {
+                t.songHeard = newSong
+            }
+        }
+        if let art = snap.art {
+            t.art = art
+            t.artOf = snap.title
+            playBar?.newPicture(of: t.id)
+        } else if titleChanged, t.song?.cover != nil {
+            artLater(t)
+        }
+        if snap.duration > 1 {
+            let spot = SongSpot(at: snap.elapsed, of: snap.duration, read: snap.receivedAt)
+            if sought[t.id].map({ snap.receivedAt > $0 + 1.5 }) ?? true {
+                songSpots["\(t.id)"] = titleChanged ? spot : spot.after(songSpots["\(t.id)"])
+            }
+        }
+        if snap.isPlaying {
+            setMedia(t, .audio)
+        } else if t.media == .audio {
+            playHeld.insert(t.id)
+            setMedia(t, .quiet)
+        }
+        layoutPlay()
     }
     @objc private func heardMusic(_ n: Notification) {
         let app = n.name.rawValue.hasPrefix("com.apple") ? "com.apple.Music" : "com.spotify.client"
@@ -1039,6 +1094,7 @@ extension CanvasView {
         defer {
             playBar?.others(all)
             playBar?.hear()
+            syncZenStatus()
         }
         guard t != playBar?.track || (t == nil) != (playBar == nil) else { return }
         guard let t else {
@@ -1060,7 +1116,14 @@ extension CanvasView {
         layoutShelf()
         log("play: \(t.tile.map { "window \($0)" } ?? t.app)")
         addSubview(b, positioned: .above, relativeTo: toolbar)
-        if toolbar?.alphaValue == 1 { rise(b) } else { b.alphaValue = 0 }
+        if zenMode {
+            b.alphaValue = 0
+            b.isHidden = true
+        } else if toolbar?.alphaValue == 1 {
+            rise(b)
+        } else {
+            b.alphaValue = 0
+        }
         fadeBars()
         if pickBar != nil { layoutPickBar() }  // its room ends at this one
     }
@@ -1286,7 +1349,7 @@ private func playKey(_ ink: NSColor, _ size: CGFloat, _ act: @escaping () -> Voi
 /// What a window's layer shows: a live window's picture, or the still one of a window that waits.
 func ciPicture(_ at: Any) -> CIImage? {
     if let s = at as? IOSurface { return CIImage(ioSurface: s as IOSurfaceRef) }
-    return CFGetTypeID(at as CFTypeRef) == CGImage.typeID ? CIImage(cgImage: at as! CGImage) : nil
+    return asCGImage(at).map { CIImage(cgImage: $0) }
 }
 /// A frame of a critically damped spring (Tokens.panelOpen) from where x is, with the speed it has. done: how near
 /// is there.
@@ -1324,7 +1387,7 @@ extension CanvasView {
     /// title does over a page in focus.
     func backBar(_ v: NSView, over: Bool) {
         guard !solidMaterials else { return }
-        var c = (v as? PlayBar)?.subviews.first ?? v
+        var c = (v as? PlayBar)?.subviews.first ?? (v as? ZenPillView)?.subviews.first ?? v
         if #available(macOS 26.0, *), let g = c as? NSGlassEffectView {
             c = g.contentView ?? c
         } else {

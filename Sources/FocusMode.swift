@@ -12,6 +12,11 @@ func handStep(_ dx: CGFloat, _ dy: CGFloat, jumped: Bool) -> CGPoint {
 }
 
 extension CanvasView {
+    /// macOS Dock-like hold along the bottom edge so brushing Chrome's bottom UI in Focus Mode never pops the bars.
+    static let topEdgeDwell: CFTimeInterval = 0.20
+    static let bottomEdgeDwell: CFTimeInterval = 0.55
+    static func edgeDwellDelay(low: Bool) -> CFTimeInterval { low ? bottomEdgeDwell : topEdgeDwell }
+
     /// The window in focus; the rest of the canvas is not seen.
     func fills(_ t: Tile) -> Bool { full?.id == t.id }
     /// It has your screen's size by now, and the view lies on it: the pointer's way to its edges (edgeOut).
@@ -46,20 +51,105 @@ extension CanvasView {
         focusWindow(t)
         return true
     }
+    func captureTileSnap(_ t: Tile) -> TileSnap? {
+        guard t.sizing == nil, t.morphHold == nil else { return nil }
+        let src: Any? = directTile === t ? directLast?.0 : t.layer.contents
+        let rect = directTile === t ? directLast?.1 ?? CGRect(x: 0, y: 0, width: 1, height: 1) : t.layer.contentsRect
+        guard let img = snapshotSurface(src, contentsRect: rect) else { return nil }
+        let snap = TileSnap(
+            image: img, size: t.size, title: t.tabTitle ?? "", appName: t.appName, at: CACurrentMediaTime())
+        snapOrder.removeAll { $0 == t.id }
+        snapOrder.append(t.id)
+        while snapOrder.count > 8 {
+            let old = snapOrder.removeFirst()
+            tiles[old]?.canvasSnap = nil
+            tiles[old]?.focusSnap = nil
+        }
+        return snap
+    }
+    func dropTileSnaps(_ id: CGWindowID) {
+        snapOrder.removeAll { $0 == id }
+        tiles[id]?.canvasSnap = nil
+        tiles[id]?.focusSnap = nil
+        tiles[id]?.morphHold = nil
+    }
+    func clearAllTileSnaps() {
+        for id in snapOrder {
+            tiles[id]?.canvasSnap = nil
+            tiles[id]?.focusSnap = nil
+        }
+        snapOrder.removeAll()
+    }
+    private func snapMatches(_ snap: TileSnap, target: CGSize, tile t: Tile) -> Bool {
+        guard abs(snap.size.width - target.width) < 6, abs(snap.size.height - target.height) < 6,
+            CACurrentMediaTime() - snap.at < 600
+        else { return false }
+        if let app = t.appName, snap.appName == app { return true }
+        return !snap.title.isEmpty && snap.title == (t.tabTitle ?? "")
+    }
+    private func startOptimisticMorph(_ t: Tile, target: CGSize, snap: TileSnap) {
+        let old = t.size
+        let isLarge =
+            max(target.width / max(old.width, 1), old.width / max(target.width, 1)) > 1.25
+            || max(target.height / max(old.height, 1), old.height / max(target.height, 1)) > 1.25
+        guard isLarge else { return }
+        t.morphGen += 1
+        let gen = t.morphGen
+        let expanding = target.width >= old.width
+        t.morphHold = MorphHold(
+            gen: gen, target: target, snap: snap.image, expanding: expanding, firstSig: nil, at: CACurrentMediaTime())
+        let a = t.layer.frame
+        let c = t.layer.position
+        let n = CGSize(width: (target.width * t.zoom).rounded(), height: (target.height * t.zoom).rounded())
+        let b = CGRect(
+            x: (c.x - n.width / 2).rounded(), y: (c.y - n.height / 2).rounded(), width: n.width, height: n.height)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if directTile === t { endDirect(keep: false) }
+        t.layer.contents = snap.image
+        t.layer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        frameTile(t, b, moving: true)
+        CATransaction.commit()
+        if !calm, a.width > 1, a.height > 1 {
+            let fadeIn = CABasicAnimation(keyPath: "opacity")
+            fadeIn.fromValue = 0.25
+            fadeIn.toValue = 1
+            fadeIn.duration = 0.16
+            fadeIn.timingFunction = easeOut
+            t.layer.add(fadeIn, forKey: "morphIn")
+        }
+        // Liveness ceiling: release the optimistic hold if Chrome never sends a matching resize.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+            guard let self, self.tiles[t.id] === t, t.morphHold?.gen == gen else { return }
+            t.morphHold = nil
+            t.sizing = nil
+            self.setSize(t, centre: t.layer.position)
+        }
+    }
     func enterFull(_ t: Tile) {
         endFull()
         // still on its way out of a page's full screen: resizeWindow refuses it, and its want would stay
         // for good
         guard page?.id != t.id else { return }
+        // A stacked window entering full screen must come to top, leave any open fan, and restore its own zoom
+        // first so siblings never overlap the full-screen window and 4-finger tap exits cleanly.
+        if isUnder(t) { bringTop(t) }
+        if fan != nil { gather(follow: false) }
+        if let f = fitted.removeValue(forKey: t.id) { setSize(t, zoom: f.own, centre: t.layer.position) }
+        raise(t)
+        if let snap = captureTileSnap(t) { t.canvasSnap = snap }
+        let target = CGSize(
+            width: min(bounds.width, CanvasView.tileSize.width),
+            height: min(bounds.height, CanvasView.tileSize.height))
+        if let snap = t.focusSnap, snapMatches(snap, target: target, tile: t) {
+            startOptimisticMorph(t, target: target, snap: snap)
+        }
         full = (t.id, t.want ?? t.size)
         log("focus: window \(t.id) fills the screen, its own size \(Int(t.size.width))x\(Int(t.size.height))")
-        sizeLanded(
-            t,
-            CGSize(
-                width: min(bounds.width, CanvasView.tileSize.width),
-                height: min(bounds.height, CanvasView.tileSize.height)))
+        sizeLanded(t, target, immediate: true)
     }
-    /// Focus is over, whatever ended it: the window gets its own size back.
+    /// Focus is over, whatever ended it: the window gets its own size back immediately so it morphs with the
+    /// exit flight instead of snapping after landing.
     func endFull() {
         guard let f = full else { return }
         full = nil
@@ -67,12 +157,17 @@ extension CanvasView {
         log("focus: over for window \(f.id)")
         hideBars()
         hideHead()
+        solid(false)
         if let t = tiles[f.id] {
             if page?.id == f.id {
                 page?.was = f.was
                 askPageOut(t)
             } else {
-                sizeLanded(t, f.was)
+                if let snap = captureTileSnap(t) { t.focusSnap = snap }
+                if let snap = t.canvasSnap, snapMatches(snap, target: f.was, tile: t) {
+                    startOptimisticMorph(t, target: f.was, snap: snap)
+                }
+                sizeLanded(t, f.was, immediate: true)
             }
         }
     }
@@ -81,15 +176,15 @@ extension CanvasView {
         full.flatMap { $0.id == t.id ? $0.was : nil } ?? page.flatMap { $0.id == t.id ? $0.was : nil }
             ?? (resizing?.tile === t ? shrunk : nil) ?? t.want ?? t.size
     }
-    /// Chrome gets the order in the last 5% of the flight, as every change of a stream (tick): it has its new
-    /// size about when the view lands. Earlier it cost late frames.
-    func sizeLanded(_ t: Tile, _ s: CGSize) {
+    /// Resizes Chrome for focus entry/exit. When `immediate` is true, starts on axQueue right away so Chrome
+    /// delivers its new aspect-ratio frame during the flight rather than causing a double-jump after landing.
+    func sizeLanded(_ t: Tile, _ s: CGSize, immediate: Bool = false) {
         guard abs(t.size.width - s.width) > 2 || abs(t.size.height - s.height) > 2 || t.want != nil else { return }
         t.want = s
         func go() {
             guard t.want == s, tiles[t.id] === t else { return }
             let later = places.isEmpty || t.ax == nil  // no hidden display for now (lid closed)
-            if later || fly.map({ !$0.near }) ?? false {
+            if later || (!immediate && (fly.map({ !$0.near }) ?? false)) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + (later ? 0.5 : 0.03), execute: go)
             } else {
                 resizeWindow(t, to: s)
@@ -111,13 +206,13 @@ extension CanvasView {
         return true
     }
 
-    /// The pointer is at the screen's top or bottom edge, or your hand pushes on past it: after 0.2 s there the
-    /// title, or the toolbar and the map, come out of that edge. One rule for both. A push that needed 0.15 s
-    /// with no break and 80 points past the edge worked once in 38 s of focus. A press there ends it until the
-    /// pointer leaves the edge, because you were after a tab.
+    /// The pointer is at the screen's top or bottom edge, or your hand pushes on past it: after 0.20 s at the top
+    /// edge the title comes out, and after 0.55 s (a Dock-like hold) across the bottom edge the toolbar and the map
+    /// come out. A push that needed 0.15 s with no break and 80 points past the edge worked once in 38 s of focus.
+    /// A press there ends it until the pointer leaves the edge, because you were after a tab or control.
     func dwell(_ at: CGPoint) {
         // back to the page, also while another app has the front
-        if barsUp, at.y > (map?.frame.maxY ?? 0) + 60 { hideBars() }
+        if barsUp, at.y > max(map?.frame.maxY ?? 0, zenPill?.frame.maxY ?? 0) + 60 { hideBars() }
         if let h = headZone, at.y < h.minY - 60 { hideHead() }
         let low = at.y <= 3
         guard immersed, low || at.y >= bounds.maxY - 3, at.x >= bounds.minX - 60, at.x <= bounds.maxX + 60 else {
@@ -127,7 +222,8 @@ extension CanvasView {
         guard dwellAt == 0 else { return }
         let now = CACurrentMediaTime()
         dwellAt = now
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+        let wait = Self.edgeDwellDelay(low: low)
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let s = self, s.dwellAt == now, s.immersed, s.modal == nil, NSEvent.pressedMouseButtons == 0,
                 s.window?.isOnActiveSpace == true, NSApp.isActive || s.familyFront, let t = s.focus
             else { return }
@@ -191,6 +287,17 @@ extension CanvasView {
         bg.isHidden = on
         layer?.backgroundColor = on ? .black : nil
         for t in tiles.values {
+            let other = on && t !== focus
+            if other {
+                t.layer.isHidden = true
+                t.shadow.isHidden = true
+                t.strip.isHidden = true
+            } else if !on, !t.closing {
+                let under = isUnder(t)
+                t.layer.isHidden = under && (pile(t)?.firstIndex(of: t) ?? 0) > 3
+                t.shadow.isHidden = t.layer.isHidden
+                t.strip.isHidden = under
+            }
             t.layer.backgroundColor =
                 on && t === focus ? .black : Tokens.placeholder(light: Settings.shared.theme.light).cgColor
         }

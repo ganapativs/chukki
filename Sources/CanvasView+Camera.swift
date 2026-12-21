@@ -206,7 +206,7 @@ extension CanvasView {
     }
 
     func zoom(by f: CGFloat) {
-        guard free(.view) else { return }  // Lock.swift: the menu's Zoom In and Zoom Out
+        guard free(.zoom) else { return }  // Lock.swift: the menu's Zoom In and Zoom Out
         var c = fly?.to ?? steering?.to ?? cam
         c.zoom(about: CGPoint(x: bounds.midX, y: bounds.midY), by: f)
         glide(to: c)
@@ -244,16 +244,32 @@ extension CanvasView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         // Strips and rings are in the world layer, so a pan moves them with it. Only a change of zoom lays
-        // them out again, which saves about 10 writes per tile per frame on a pan. A tile that moves on its
-        // own lays out its own strip. Mid-motion no text draws (the label's clip cuts it), so there is no
-        // per-frame budget.
+        // them out again, viewport-culled so offscreen tiles pay zero Core Animation commits at 120 fps.
+        let vis = viewWorld.insetBy(dx: -200 / max(cam.scale, 0.01), dy: -200 / max(cam.scale, 0.01))
         if cam.scale != stripScale {
             stripScale = cam.scale
-            for t in tiles.values where t.window != nil { layoutLabel(t, moving: true) }
+            for t in tiles.values where t.window != nil {
+                if t.layer.frame.intersects(vis) {
+                    layoutLabel(t, moving: true)
+                } else {
+                    t.stripDirty = true
+                    hasDirtyStrips = true
+                }
+            }
             for t in loaders { layoutLabel(t, moving: true) }  // placeholders wear the same strip
             layoutHover()
             // the focus ring: 1.5 points on the screen at any zoom (2.5 with Increase Contrast)
             layoutRing(moving: flying)
+        } else if hasDirtyStrips {
+            var remaining = false
+            for t in tiles.values where t.stripDirty && t.window != nil {
+                if t.layer.frame.intersects(vis) {
+                    layoutLabel(t, moving: true)
+                } else {
+                    remaining = true
+                }
+            }
+            hasDirtyStrips = remaining
         }
         world.position = cam.offset
         Camera.maxScale = max(1, 1 / (focus?.zoom ?? 1))
@@ -300,13 +316,14 @@ extension CanvasView {
         // a window that closed while the switcher showed its row: no flight to where it was (row 10 of
         // review code-3)
         guard tiles[t.id] === t else { return }
-        guard inLockedView(t) else { return lockedTry(.view) }  // Lock.swift: only the windows in the locked view
+        // Lock.swift: pan lock keeps jumps within the locked view.
+        guard inLockedView(t) else { return lockedTry(.pan) }
         // focus is a mode: it stays while you go from window to window, and ends when you leave it
         if full != nil, full?.id != t.id { enterFull(t) }
         fullBefore = nil
         if felt { haptic(.change) }
         if isUnder(t) { bringTop(t) }
-        glide(to: full == nil ? viewHome ?? tileView(t) : tileView(t))
+        glide(to: tileView(t))
         if fly != nil { depthDip(except: t) }
         focusOn(t)  // depthDip: long flights only
         coachStep("coachJumped")
@@ -357,28 +374,34 @@ extension CanvasView {
     func goPointed() {
         guard let t = pointed() else { return overview() }
         log("go: to window \(t.id), under the pointer")
-        let full = fullBefore != nil
+        let wantFull = fullBefore != nil || Settings.shared.bool("clickFocus")
         leaveTile(why: "overview")
-        if full { focusWindow(t) } else { jump(to: t) }
+        if wantFull { focusWindow(t) } else { jump(to: t) }
     }
     /// All your windows at once. Again: back to the window you worked in.
     func overview() {
-        guard window?.isVisible == true, window?.isOnActiveSpace == true, let all = fanView() ?? allWindows() else {
+        guard window?.isVisible == true, window?.isOnActiveSpace == true else { return }
+        performOverview()
+    }
+    /// Pure overview transition (separated from window visibility check so offscreen tests can exercise it).
+    func performOverview() {
+        guard let all = fanView() ?? viewHome ?? allWindows() else {
             return
-        }  // an open stack: all of its cards
-        // Lock.swift: no view of all windows while the view is locked
-        guard viewHome == nil else { return lockedTry(.view) }
+        }  // an open stack, or the locked overview camera when Pan/Zoom is locked, else all windows
+        let now = fly?.to ?? cam
+        // Already resting on the locked overview with nothing pointed at: pulse the lock softly.
+        if let home = viewHome, full == nil, now.near(home) { return lockedTry(lock.contains(.pan) ? .pan : .zoom) }
         haptic(.change)
         hover(nil)
         // focus ends at the overview: no hover goes back into the window you crossed out of, no resume
         // takes you back (at 60% zoom backIn still went in)
         leaveTile(why: "overview")
+        let wasFull = full != nil
         let was = full?.id ?? fullBefore
         endFull()
         // Judged by where the view is going, so Option-Tab twice quickly turns the flight back
-        // instead of starting it again.
-        let now = fly?.to ?? cam
-        if fan == nil ? now.near(all) : abs(now.scale - all.scale) < 0.02,
+        // instead of starting it again. Never immediately re-enter focus on the tap that just exited it.
+        if !wasFull, now.near(all),
             let t = fan.flatMap({ f in focus.flatMap { fanned($0.id) ? $0 : nil } ?? tiles[f.pile[f.pick]] }) ?? focus
                 ?? tiles.values.max(by: { $0.used < $1.used })
         {
@@ -502,34 +525,38 @@ extension CanvasView {
         // changing 100 tiles in one frame costs a late frame; 6 per frame does not, at rest. While a flight
         // settles the view still moves: one
         var budget = most
-        // The way back to the window's own surface waits until the view rests (LOD.swift:5): leaving a tile
-        // in a flight's first frame made a 16 to 17 frame stretch. A slow pan leaves steering nil, so this
-        // tick swaps at rest (LOD.swift:15). A grow for a menu is never held. A switch flight makes no size
-        // or rate change while the view moves (streamMayChange). A flight's own changes wait for its last
-        // 5% (fly.near), a hand's for the rest; a tile with no stream yet goes at once.
-        let flying = fly.map { !$0.near } ?? false
-        let moving = drag != nil || steering != nil || flying
-        let still = drag == nil && fly == nil && steering == nil && now - lastMove > 0.15
-        // Going from the window alone to its part of the stage is a new stream, so it does not happen while
-        // the view flies. Going back happens only at rest, and for a window that left its place (a new
-        // size, a nudge) only after a second: it is back at its place before that, and two new streams were
-        // made for nothing.
-        let swap = { (t: Tile) in
-            t.part == t.shown
-                ? t.filterDue : t.part != nil ? t.shown != nil || !moving : still && (t.staged || now - t.offAt > 1)
-        }
-        for visibleFirst in [true, false] {
-            for t in tiles.values
-            where budget > 0 && !Tile.held && t.paused != .shared && (t.want == nil || t.slow || t.lod.res == 0)
-                && t.wanted.fps > 0 && (streamMayChange(t.wanted, t.lod, moving: moving) || swap(t))
-                && (t.wanted.fps > 1) == visibleFirst
-            {
-                if flying, t.lod.res > 0, t.wanted != t.lod {
-                    log("rule: stream change while the view flies, window \(t.id)")
-                }
-                t.setLOD(t.wanted)
-                budget -= 1
+        if streamsCheckDue {
+            let flying = fly.map { !$0.near } ?? false
+            let moving = drag != nil || steering != nil || flying
+            let still = drag == nil && fly == nil && steering == nil && now - lastMove > 0.15
+            let swap = { (t: Tile) in
+                t.part == t.shown
+                    ? t.filterDue
+                    : t.part != nil ? t.shown != nil || !moving : still && (t.staged || now - t.offAt > 1)
             }
+            var pendingMore = false
+            for visibleFirst in [true, false] {
+                for t in tiles.values
+                where !Tile.held && t.paused != .shared && (t.want == nil || t.slow || t.lod.res == 0)
+                    && t.wanted.fps > 0 && (t.wanted != t.lod || swap(t))
+                    && (t.wanted.fps > 1) == visibleFirst
+                {
+                    guard streamMayChange(t.wanted, t.lod, moving: moving) || swap(t) else {
+                        pendingMore = true
+                        continue
+                    }
+                    guard budget > 0 else {
+                        pendingMore = true
+                        break
+                    }
+                    if flying, t.lod.res > 0, t.wanted != t.lod {
+                        log("rule: stream change while the view flies, window \(t.id)")
+                    }
+                    t.setLOD(t.wanted)
+                    budget -= 1
+                }
+            }
+            if !pendingMore, budget == most { streamsCheckDue = false }
         }
         // Your pointer in a tile, drawn at the same point of the picture from the pointer's current
         // position (one picture behind your hand). Keys also go to a tile with the pointer parked on the
@@ -653,7 +680,7 @@ extension CanvasView {
                 if let t = into {
                     DispatchQueue.main.async {
                         if self.away === t, let p = CGEvent(source: nil)?.location, self.backIn(t, p), let c, c.t === t,
-                            CACurrentMediaTime() - c.at < 1
+                            CACurrentMediaTime() - c.at < 1.5
                         {
                             self.sendClick(t, u: c.u, v: c.v)
                         }
@@ -685,12 +712,8 @@ extension CanvasView {
         Tile.lock.lock()
         let pacing = !Tile.paced.isEmpty || CACurrentMediaTime() - Tile.pacedAt < 0.05
         Tile.lock.unlock()  // the paced tile: until 50 ms after its last picture
-        idle =
-            fly != nil || steering != nil || budget < most || keys || pacing || mini?.held == true || mapPart != mapWant
-                || playBar?.moving == true || lastMove > now || (inside != nil && (handStill < 4 || now - inAt < 1))
-            // runs while: a flight, a hand's steering, stream changes still waiting, Command or Control
-            // in a tile, the paced tile
-            ? 0 : idle + 1
+        let active = hasActiveMotion(now: now, budget: budget, most: most, keys: keys, pacing: pacing)
+        idle = active ? 0 : idle + 1
         // lastMove is ahead while the window still grows into your screen (sized)
         let full = fly == nil && steering == nil && drag == nil && immersed && (now >= lastMove || bg.isHidden)
         // not before the window has the screen's size: the theme, not a black rim, shows until then
@@ -706,6 +729,12 @@ extension CanvasView {
             lastTick = 0  // tick pauses the link after Tokens.linkHold
             if left { DispatchQueue.main.async { self.showPictures() } }
         }
+    }
+
+    /// Single predicate owning whether any feature needs the 120 Hz display link to keep ticking.
+    func hasActiveMotion(now: Double, budget: Int, most: Int, keys: Bool, pacing: Bool) -> Bool {
+        fly != nil || steering != nil || budget < most || keys || pacing || mini?.held == true || mapPart != mapWant
+            || playBar?.moving == true || lastMove > now || (inside != nil && (handStill < 4 || now - inAt < 1))
     }
 
     func report() {

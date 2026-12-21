@@ -13,9 +13,28 @@ extension CanvasView {
         let s = cam.scale
         // the strip's width on the screen. Bounds, not frame: a lifted tile's 1.5% must not redraw its name
         let W = t.layer.bounds.width * s
+        let show: Float = W < 140 || t.closing || drag?.hid.contains(t.id) == true ? 0 : 1
+        // Mid-motion fast path: when the strip is invisible (W < 140), hide it and skip all 8 child sublayer writes.
+        if moving, show == 0 {
+            if t.strip.opacity != 0 {
+                t.strip.opacity = 0
+                if drag == nil, !t.closing {
+                    let a = CABasicAnimation(keyPath: "opacity")
+                    a.fromValue = 1
+                    a.duration = Tokens.calmFade
+                    a.timingFunction = easeOut
+                    t.strip.add(a, forKey: "lod")
+                }
+            }
+            t.stripDirty = true
+            hasDirtyStrips = true
+            return
+        }
+        t.stripDirty = false
         // At rest: the left group again when the sound mark or the letter came or went (setMedia).
         if !moving,
             t.sound.isHidden != (t.sound.position.x < 0) || t.saver.isHidden != (t.saver.position.x < 0)
+                || t.pinMark.isHidden != (t.pinMark.position.x < 0)
                 || t.mono.isHidden != ((t.monoText.string as? String ?? "").isEmpty && t.appIcon == nil)
         {
             layoutStrip(t)
@@ -62,7 +81,6 @@ extension CanvasView {
             width: t.label.position.x + (moving ? w : t.label.bounds.width), height: CanvasView.header)
         // always there, also at full size: it carries the jump key and the close mark. Not while it closes
         // (Loader.swift)
-        let show: Float = W < 140 || t.closing || drag?.hid.contains(t.id) == true ? 0 : 1
         if t.strip.opacity != show {
             t.strip.opacity = show
             if moving, drag == nil, !t.closing {
@@ -79,7 +97,15 @@ extension CanvasView {
         t.nearMark.position.x = W - 91  // centres at W - 16, W - 38, W - 60, W - 82: an even 22 point pitch
         let small = W < 260  // a narrow strip: the close mark only
         for m in [t.sizeMark, t.focusMark, t.nearMark] { m.blend(hidden: small) }
-        if b > 0 { t.badge!.position.x = W - Chrome.actions - t.badge!.bounds.width / 2 }
+        // Dock the stack count capsule cleanly right after the visible title text (clamped clear of actions) so it
+        // never floats awkwardly in empty space on narrow tiles.
+        if b > 0, let badge = t.badge {
+            let bw = badge.bounds.width
+            let rightEdge = W - (small ? 30 : Chrome.actions) - 4
+            let titleEnd = t.label.position.x + min(w, t.titleW) + 8
+            let bx = max(t.label.position.x + 4, min(titleEnd, rightEdge - bw))
+            badge.position.x = bx + bw / 2
+        }
         if let o = t.opener {
             let v = cam.toView(f)
             o.position = CGPoint(x: W / 2, y: openerY(v, o.bounds.width) - v.maxY)
@@ -214,34 +240,43 @@ extension CanvasView {
         endRename(commit: false)
         return true
     }
-    /// The workbench's windows in the order of their jump keys: oldest window first.
-    var ordered: [Tile] { tiles.values.filter { $0.window != nil }.sorted { $0.id < $1.id } }
+    /// The workbench's windows in the order of their jump keys: oldest window first (O(1) cached).
+    var ordered: [Tile] {
+        if let c = orderedCache { return c }
+        let c = tiles.values.filter { $0.window != nil }.sorted { $0.id < $1.id }
+        orderedCache = c
+        return c
+    }
     func renumber() {
         for (i, t) in ordered.enumerated() where t.number != i + 1 {
             t.number = i + 1
             name(t)
         }
     }
-    /// The tile whose name strip is at this point of the view.
+    /// The tile whose name strip is at this point of the view (zero-allocation reverse z-order scan).
     func headerTile(at p: CGPoint) -> Tile? {
         let h = CanvasView.header / cam.scale
-        let s = reachable.filter { $0.window != nil && $0.strip.opacity > 0 && !$0.strip.isHidden }
-        return frontmost(
-            cam.toWorld(p),
-            s.map {
-                let f = $0.layer.frame
-                return CGRect(x: f.minX, y: f.maxY, width: f.width, height: h)
-            }
-        ).map { s[$0] }
-    }
-    /// The tiles from back to front, as they lie in the world. Tiles that close or hide deep in a pile are left
-    /// out: a click goes through them. It uses a table of layers because a scan of all tiles per sublayer was
-    /// 3N x N compares, up to 3 times per pointer move (about 45,000 at 100 tiles).
-    var stacked: [Tile] {
-        let by = Dictionary(uniqueKeysWithValues: tiles.values.map { (ObjectIdentifier($0.layer), $0) })
-        return (world.sublayers ?? []).compactMap { by[ObjectIdentifier($0)] }.filter {
-            $0.layer.opacity > 0 && !$0.layer.isHidden
+        let wp = cam.toWorld(p)
+        for t in zOrdered.reversed()
+        where t.window != nil && t.layer.opacity > 0 && !t.layer.isHidden
+            && t.strip.opacity > 0 && !t.strip.isHidden && (fan == nil || fanned(t.id))
+        {
+            let f = t.layer.frame
+            if wp.x >= f.minX && wp.x <= f.maxX && wp.y >= f.maxY && wp.y <= f.maxY + h { return t }
         }
+        return nil
+    }
+    /// Back-to-front tile order cached across pointer moves and hit tests; rebuilt only on z-order or tile mutations.
+    var zOrdered: [Tile] {
+        if let c = zOrderCache { return c }
+        let by = Dictionary(uniqueKeysWithValues: tiles.values.map { (ObjectIdentifier($0.layer), $0) })
+        let c = (world.sublayers ?? []).compactMap { by[ObjectIdentifier($0)] }
+        zOrderCache = c
+        return c
+    }
+    /// The visible tiles from back to front, as they lie in the world.
+    var stacked: [Tile] {
+        zOrdered.filter { $0.layer.opacity > 0 && !$0.layer.isHidden }
     }
     /// Those your pointer can be on: behind an open stack you see none of the others.
     var reachable: [Tile] { fan == nil ? stacked : stacked.filter { fanned($0.id) } }
@@ -275,8 +310,10 @@ extension CanvasView {
             }
             log("close: window \(id), Chrome's close button")
             var b: CFTypeRef?
-            if AXUIElementCopyAttributeValue(ax, kAXCloseButtonAttribute as CFString, &b) == .success {
-                AXUIElementPerformAction(b as! AXUIElement, kAXPressAction as CFString)
+            if AXUIElementCopyAttributeValue(ax, kAXCloseButtonAttribute as CFString, &b) == .success,
+                let button = asAXElement(b)
+            {
+                AXUIElementPerformAction(button, kAXPressAction as CFString)
             }
         }
         pollFast = max(pollFast, CACurrentMediaTime() + 3)  // the tile goes within 0.3 s, not at the next 2 s look
@@ -374,6 +411,7 @@ extension CanvasView {
     func setReach(_ t: Tile, _ g: CGRect?) {
         t.reach = g
         reachAt = CACurrentMediaTime()
+        streamsCheckDue = true
         // Without this, going to a submenu and selecting it made the tile flicker: it showed its picture
         // from before the menu once the spill went (a still page sends no picture after the stream changes
         // back). Now the tile takes the window's part of every grown picture (show), so it is never older
@@ -401,13 +439,36 @@ extension CanvasView {
     /// place. A grown one that comes late, after the menus closed: on the tile only.
     func show(_ t: Tile, _ surface: Any) {
         let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
-        // a new window size (takeSize): the old size's pictures wait, the first of the new size comes with
-        // the new frame
-        if t.sizing != nil, let s = surface as? IOSurface {
+        // Hold the optimistic target-size snapshot crisp until Chrome starts sending the resized layout.
+        if t.morphHold != nil, t.sizing == nil { return }
+        // a new window size (takeSize): the old size's pictures wait, the first real reflowed picture comes with
+        // the new frame (rejecting Chrome's pre-reflow gutter frame on expand and cropped-desktop frame on shrink).
+        if var w = t.sizing, let s = surface as? IOSurface {
             guard pictureFits(s.width, s.height, t.px) else {
                 t.sizing?.last = surface
                 return
             }
+            let expanding = t.size.width > w.oldSize.width * 1.25 || t.size.height > w.oldSize.height * 1.25
+            let shrinking = t.size.width < w.oldSize.width * 0.80 || t.size.height < w.oldSize.height * 0.80
+            if expanding, isGutterFrame(s, oldSize: w.oldSize, newSize: t.size) {
+                t.sizing?.last = surface
+                return
+            }
+            if shrinking {
+                let sig = surfaceSignature(s)
+                if let first = w.firstSig {
+                    if signatureDelta(first, sig) <= 12 {
+                        t.sizing?.last = surface
+                        return
+                    }
+                } else {
+                    w.firstSig = sig
+                    w.last = surface
+                    t.sizing = w
+                    return
+                }
+            }
+            t.morphHold = nil
             sized(t)  // the caller's commit (showPictures): frame and picture on the same frame of your screen
         }
         guard let s = surface as? IOSurface, let g = t.grown(s.width, s.height) else {
@@ -493,10 +554,118 @@ extension CanvasView {
 
     var allTiles: CGRect? { tiles.values.map(\.layer.frame).reduce(nil as CGRect?) { $0?.union($1) ?? $1 } }
 
-    /// The place with the fewest windows. ponytail: more windows than places share a place, and only the front
-    /// one of a place is live.
+    /// The maximum number of windows that can be pinned Always Live: strictly `liveWanted - 1` so the last live
+    /// display slot can never be exhausted when working on any other window.
+    var maxPinnedLive: Int { max(0, liveWanted - 1) }
+
+    func isPinnedLive(_ t: Tile) -> Bool { pinnedLive.contains(t.id) }
+
+    func canPinLive(_ t: Tile) -> Bool {
+        guard !isPinnedLive(t), maxPinnedLive > 0 else { return false }
+        let livePinned = pinnedLive.filter { tiles[$0] != nil }.count
+        return livePinned < maxPinnedLive
+    }
+
+    func togglePinLive(_ t: Tile) {
+        if isPinnedLive(t) {
+            unpinLive(t.id)
+            haptic(.press)
+            return
+        }
+        pinnedLive.removeAll { tiles[$0] == nil }
+        guard pinnedLive.count < maxPinnedLive else {
+            haptic(.limit)
+            return
+        }
+        pinnedLive.append(t.id)
+        haptic(.change)
+        setPinBadge(t, true)
+        rebalancePinnedSlots()
+        if t.paused == .shared { wakeUp(t) }
+        pausedLooks()
+        log("live: pinned window \(t.id) (\(pinnedLive.count)/\(maxPinnedLive))")
+    }
+
+    func unpinLive(_ id: CGWindowID) {
+        guard let i = pinnedLive.firstIndex(of: id) else { return }
+        pinnedLive.remove(at: i)
+        if let t = tiles[id] { setPinBadge(t, false) }
+        pausedLooks()
+        log("live: unpinned window \(id) (\(pinnedLive.count)/\(maxPinnedLive))")
+    }
+
+    /// Trims excess Always-Live pins cleanly (FIFO) when the user lowers Live Windows in Settings or closes tiles.
+    func trimPinnedLive() {
+        pinnedLive.removeAll { tiles[$0] == nil }
+        let cap = maxPinnedLive
+        while pinnedLive.count > cap {
+            let removed = pinnedLive.removeFirst()
+            if let t = tiles[removed] { setPinBadge(t, false) }
+        }
+        rebalancePinnedSlots()
+        pausedLooks()
+    }
+
+    /// Ensures every pinned Always-Live tile owns a distinct dedicated stage slot and moves any colliding unpinned
+    /// tiles onto the remaining unpinned slot(s).
+    func rebalancePinnedSlots() {
+        guard !places.isEmpty else { return }
+        let count = places.count
+        var reserved: Set<Int> = []
+        for id in pinnedLive {
+            guard let t = tiles[id] else { continue }
+            var s = t.slot % count
+            if reserved.contains(s), let open = (0..<count).first(where: { !reserved.contains($0) }) {
+                s = open
+                t.slot = s
+                if t.staged, page?.id != t.id {
+                    t.staged = false
+                    stageIt(t)
+                }
+            }
+            reserved.insert(s)
+        }
+        guard reserved.count < count else { return }
+        let unpinnedSlots = (0..<count).filter { !reserved.contains($0) }
+        for t in tiles.values where !pinnedLive.contains(t.id) && reserved.contains(t.slot % count) {
+            let counts = unpinnedSlots.map { slot in
+                (slot, tiles.values.filter { $0 !== t && $0.slot % count == slot }.count)
+            }
+            if let best = counts.min(by: { $0.1 < $1.1 })?.0 {
+                t.slot = best
+                if t.staged, page?.id != t.id {
+                    t.staged = false
+                    stageIt(t)
+                }
+            }
+        }
+    }
+
+    private func setPinBadge(_ t: Tile, _ on: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        t.pinMark.contents = headMarks["pin"]
+        if on { t.pinMark.blend(hidden: false, Tokens.focusRingFade) } else { t.pinMark.isHidden = true }
+        layoutLabel(t)
+        CATransaction.commit()
+    }
+
+    /// Chooses the least crowded slot, skipping slots reserved by Always-Live pinned windows whenever unpinned
+    /// slots exist (guaranteed by maxPinnedLive == max(0, liveWanted - 1)).
     func freeSlot(not t: Tile? = nil) -> Int {
-        fewest(tiles.values.filter { $0 !== t }.map(\.slot), places: places.count)
+        guard !places.isEmpty else { return 0 }
+        let count = places.count
+        let reserved = Set(
+            pinnedLive.compactMap { id -> Int? in
+                guard let pt = tiles[id], pt !== t else { return nil }
+                return pt.slot % count
+            })
+        if !reserved.isEmpty, reserved.count < count, t.map({ !isPinnedLive($0) }) ?? true {
+            var counts = Array(repeating: 0, count: count)
+            for u in tiles.values where u !== t { counts[u.slot % count] += 1 }
+            return (0..<count).filter { !reserved.contains($0) }.min { counts[$0] < counts[$1] } ?? 0
+        }
+        return fewest(tiles.values.filter { $0 !== t }.map(\.slot), places: count)
     }
 
 }

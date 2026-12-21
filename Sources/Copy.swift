@@ -51,6 +51,7 @@ enum Copy {
         k("forward", "Forward", "]", .hot, jump), k("all", "All Windows", "\t", .cmd(.option), move),
         k("zoomIn", "Zoom In", "=", .cmd(.command), move), k("zoomOut", "Zoom Out", "-", .cmd(.command), move),
         k("fit", "Fit This Window", "0", .cmd(.command), move), k("focus", "Focus This Window", "\r", .hot, move),
+        k("zen", "Zen Mode", "z", .hot, move),
         k("grid", "Show Grid", "'", .cmd(.command), move),
         k("snap", "Snap to Grid", "'", .cmd([.command, .shift]), arrange),
         k("guides", "Alignment Guides", ";", .cmd(.command), arrange),
@@ -134,8 +135,10 @@ enum Copy {
         "size": "macbook.and.iphone", "colour": "paintpalette",
         "arrange": "wand.and.rays", "stack": "square.stack", "stackWith": "square.stack",
         "unstack": "square.3.layers.3d.down.right.slash", "fan": "rectangle.on.rectangle.angled",
-        "lock": "lock", "unlock": "lock.open", "lock.view": "hand.draw", "lock.positions": "macwindow",
+        "lock": "lock", "unlock": "lock.open", "lock.view": "hand.draw", "lock.pan": "hand.draw",
+        "lock.zoom": "magnifyingglass", "lock.positions": "macwindow",
         "lock.sizes": "arrow.up.left.and.arrow.down.right", "lock.arrange": "wand.and.rays", "eqLook": "waveform",
+        "pinLive": "bolt.circle.fill", "zen": "eye.slash",
         "eqSmall": "chart.bar", "goto": "magnifyingglass", "all": "rectangle.3.group", "shortcuts": "keyboard",
         "settings": "gearshape", "update": "arrow.down.circle", "meter": "speedometer", "miniVideo": "pip",
         "copyLink": "link", "share": "square.and.arrow.up", "reopen": "arrow.uturn.backward",
@@ -166,7 +169,8 @@ enum Copy {
         static let lock = "Lock layout", unlock = "Unlock layout", newWindow = "New window", all = "All windows",
             arrange = "Arrange", goTo = "Go to a window", shortcuts = "Keyboard shortcuts", settings = "Settings",
             close = "Close window", exitFocus = "Exit focus", exitFocusTitle = "Exit Focus", fitAll = "Fit all windows",
-            share = "Share", closeSelected = "Close", deselect = "Deselect all"
+            share = "Share", closeSelected = "Close", deselect = "Deselect all",
+            zen = "Zen mode", exitZen = "Show controls"
     }
     static func tip(_ name: String, _ id: String?) -> String { id.map { "\(name)  \(cap(key($0)))" } ?? name }
 
@@ -221,25 +225,32 @@ enum Copy {
         static let fullScreen = "Full screen in Chrome. Leave full screen there to see it here."
         static let paused = "Not updating. Click to make it live.",
             minimized = "Minimized in Chrome. Click to bring it back.",
-            saver = "Saving power. New picture every 30 seconds.\nClick the window to make it live."
+            saver = "Saving power. New picture every 30 seconds.\nClick the window to make it live.",
+            pinTip = "Always Live — click to unpin",
+            stopLive = "Stop Keeping Live",
+            needMoreLive = "Keep Live (needs 2+ Live Windows)"
+        static func keepLive(_ used: Int, _ cap: Int) -> String { "Keep Live (\(used)/\(cap))" }
     }
     /// Toasts: above the toolbar, 6 s (10 s with a button), newest wins (DESIGN.md section 9). What happened,
     /// then what to do. The layout lock (Lock.swift): its menu's lines, the toast when a part holds, and the
     /// one line of help the first lock shows.
     enum LockText {
         static let menu = "Lock", lockAll = "Lock All", unlockAll = "Unlock All", unlock = "Unlock"
-        static let firstTime = "Layout locked. Pages still scroll and click; the lock's arrow picks what stays."
+        static let firstTime =
+            "Layout locked. Pages still scroll and click, and tapping still focuses windows; the lock's arrow picks what stays."
         static func name(_ p: Lock) -> String {
-            p == .view
-                ? "Pan and Zoom"
-                : p == .positions ? "Window Positions" : p == .sizes ? "Window Sizes" : "Arrange and Stack"
+            if p == .pan { return "Pan" }
+            if p == .zoom { return "Zoom" }
+            if p == .view { return "Pan and Zoom" }
+            return p == .positions ? "Window Positions" : p == .sizes ? "Window Sizes" : "Arrange and Stack"
         }
         static func held(_ p: Lock) -> String {
-            p == .view
-                ? "Pan and zoom are locked."
-                : p == .positions
-                    ? "Window positions are locked."
-                    : p == .sizes ? "Window sizes are locked." : "Arrange and stack are locked."
+            if p == .pan { return "Pan is locked." }
+            if p == .zoom { return "Zoom is locked." }
+            if p == .view { return "Pan and zoom are locked." }
+            return p == .positions
+                ? "Window positions are locked."
+                : p == .sizes ? "Window sizes are locked." : "Arrange and stack are locked."
         }
     }
     enum Toast {
@@ -372,7 +383,9 @@ enum Copy {
             clickFocusNote =
                 "Off: a click works in the page and the view stays. On: it works in the page too, and the window fills the screen."
         static let mapOpen = "Keep the map open", mapNote = "Off: it is small until you point at it.",
-            clock = "Clock when you zoom out"
+            clock = "Clock when you zoom out", toolbarPlace = "Toolbar position",
+            toolbarPlaceNote = "Center keeps bottom-left vertical tabs clear.",
+            toolbarPlaces = ["Left", "Center"]
         // in the order of Settings.mods
         static let keysUse = "Shortcut keys use", mods = ["Control-Option", "Control-Option-Command (for VoiceOver)"]
         static let live = "Live windows",

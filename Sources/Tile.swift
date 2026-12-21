@@ -25,10 +25,34 @@ enum Media: String {
     }
 }
 
+/// Cached crisp snapshot of a tile at a known layout size (canvas or Focus) for zero-flicker optimistic morphs.
+struct TileSnap {
+    let image: CGImage
+    let size: CGSize
+    let title: String
+    let appName: String?
+    let at: Double
+}
+
+/// Active optimistic morph holding a target-size snapshot until Blink commits the real reflowed frame.
+struct MorphHold {
+    let gen: Int
+    let target: CGSize
+    let snap: CGImage?
+    let expanding: Bool
+    var firstSig: [UInt8]?
+    let at: Double
+}
+
 final class Tile: NSObject, SCStreamOutput {
     static let queue = DispatchQueue(label: "chukki.capture")
     // streams are made, changed and stopped here, in order
     static let setup = DispatchQueue(label: "chukki.streams", qos: .userInitiated)
+    // Hard cap well below macOS replayd's ~25-stream cliff so 100s of Chrome windows never break system capture.
+    static let maxLiveStreams = 16
+    static var activeStreams = 0  // under Tile.lock: streams currently running across all tiles
+    static var onStreamSlotFreed: (() -> Void)?  // main thread: wakes deferred tiles when a live stream ends
+    var stripDirty = false  // viewport-culled zoom skipped this tile's strip; reconciled on pan-in or rest
     var closed = false  // under Tile.lock: the window is gone, no stream may start for it
     static let lock = NSLock()  // guards pending, pixels and every tile's frames
     static var pending: [CGWindowID: Any] = [:]  // newest picture per tile, shown on the next display tick
@@ -70,8 +94,15 @@ final class Tile: NSObject, SCStreamOutput {
     // a drag of a side (Sizes.swift sideBy): the size it asks and its outline; sizePin: the side that stays
     // when the next size lands (sized)
     var sideAsk: (size: CGSize, frame: CGRect)?, sizePin: (a: CGPoint, dx: CGFloat, dy: CGFloat)?
-    var slot = 0  // its place on the hidden display
-    var staged = false { didSet { if !staged { offAt = CACurrentMediaTime() } } }  // whether the window has reached it
+    /// Fires whenever any tile's `slot` or `staged` changes so CanvasView's slot cache can never go stale.
+    static var onSlotStateChange: (() -> Void)?
+    var slot = 0 { didSet { if slot != oldValue { Tile.onSlotStateChange?() } } }  // its place on the hidden display
+    var staged = false {
+        didSet {
+            if !staged { offAt = CACurrentMediaTime() }
+            if staged != oldValue { Tile.onSlotStateChange?() }
+        }
+    }  // whether the window has reached it
     // under Tile.lock: in a part of the stage of this size in pixels, a point just inside each corner of the
     // window (parts of 1)
     var edges: (w: Int, h: Int, at: [CGPoint])?
@@ -135,7 +166,8 @@ final class Tile: NSObject, SCStreamOutput {
     /// Main thread. px: the picture size in pixels the stream was last set to. sizing: Chrome answered a new
     /// window size at `at`; until a picture of that size comes (or 300 ms), the tile keeps its old frame and
     /// its last picture, and `last` holds the newest picture of the old size (CanvasView.show).
-    var px = (w: 0, h: 0), sizing: (at: Double, last: Any?)?
+    var px = (w: 0, h: 0), sizing: (at: Double, last: Any?, oldSize: CGSize, firstSig: [UInt8]?)?
+    var canvasSnap: TileSnap?, focusSnap: TileSnap?, morphHold: MorphHold?, morphGen = 0
 
     // the probe's alive=, for the leak test: every tile made and not yet freed. Main thread makes them, the
     // last owner frees them: under Tile.lock
@@ -178,7 +210,7 @@ final class Tile: NSObject, SCStreamOutput {
     // nearMark, focusMark, sizeMark: actions on the right, left of the close mark (on hover). sound: Chrome
     // plays audio (or records) in a tab of the window: always shown.
     let pill = CALayer(), pillText = CATextLayer(), nearMark = CALayer(), focusMark = CALayer(), sizeMark = CALayer(),
-        sound = CALayer(), saver = CALayer()
+        sound = CALayer(), saver = CALayer(), pinMark = CALayer()
     // the name pill's own width in screen points (0: no name), from layoutStrip; layoutLabel cuts it to the
     // strip at rest
     var pillWidth: CGFloat = 0
@@ -303,6 +335,17 @@ final class Tile: NSObject, SCStreamOutput {
         // review: no app, no grow (the whole stage would show the floor)
         let grown = part != nil && reach != nil && window?.owningApplication != nil
         guard fresh || l != lod || part != shown || size != streamSize || filterDue else { return }
+        // Enforce the replayd-safe live stream cap before mutating lod/shown so deferred tiles retry cleanly
+        // once a slot opens. The focused 120 Hz tile always bypasses the cap so active input never stalls.
+        if l.fps < stageHz {
+            Tile.lock.lock()
+            let overCap = self.stream == nil && Tile.activeStreams >= Tile.maxLiveStreams
+            Tile.lock.unlock()
+            if overCap {
+                log("stream: window \(id) deferred, \(Tile.maxLiveStreams) live streams active")
+                return
+            }
+        }
         lod = l
         lodAt = CACurrentMediaTime()
         streamSize = size
@@ -396,13 +439,22 @@ final class Tile: NSObject, SCStreamOutput {
                     exceptingWindows: others.filter { $0.owningApplication?.processID == app!.processID })
                 : SCContentFilter(display: stage!, excludingWindows: others)
         }
+        let bypassCap = l.fps >= stageHz
         Tile.setup.async {
             Tile.lock.lock()
             let cur = self.stream
             let gone = self.closed || Tile.quitting
             let lost = self.lost
+            // Atomic check-and-reserve on the serial setup queue eliminates TOCTOU races when many tiles
+            // request streams in the same tick.
+            let overCap = !bypassCap && cur == nil && Tile.activeStreams >= Tile.maxLiveStreams
             Tile.lock.unlock()
             guard !gone else { return }
+            if overCap {
+                log("stream: window \(self.id) deferred atomically, \(Tile.maxLiveStreams) live streams active")
+                DispatchQueue.main.async { self.lod = LOD(res: 0, fps: 0) }
+                return
+            }
             // the filter first (same size), then the size: no picture of a part cut to the wrong place
             if let cur, same {
                 let size = { (then: @escaping () -> Void) in
@@ -444,22 +496,25 @@ final class Tile: NSObject, SCStreamOutput {
             let up = DispatchSemaphore(value: 0)
             Tile.lock.lock()
             self.lost = false
+            let stale = self.retiring
+            self.retiring = self.stream
+            if self.stream == nil { Tile.activeStreams += 1 }
+            self.stream = s
+            self.heard = nil  // review: an id of a freed stream could be reused by the next one
             Tile.lock.unlock()
             s.startCapture { err in
                 if let err {
                     log("capture error \(self.id): \(err.localizedDescription)")
                     Tile.lock.lock()
                     self.lost = true
+                    if self.stream === s {
+                        self.stream = nil
+                        Tile.activeStreams = max(0, Tile.activeStreams - 1)
+                    }
                     Tile.lock.unlock()
                 }
                 up.signal()
             }
-            Tile.lock.lock()
-            let stale = self.retiring
-            self.retiring = self.stream
-            self.stream = s
-            self.heard = nil  // review: an id of a freed stream could be reused by the next one
-            Tile.lock.unlock()
             Tile.end(stale)
             // A rate change sent while the start was still running was lost with no error (asked 120,
             // got 20 a second for 17 s). So the next change on this queue waits for the start (28 to 64
@@ -858,9 +913,14 @@ final class Tile: NSObject, SCStreamOutput {
         }  // the next stream's first picture is new, also of a page that stood still
         Tile.setup.async {
             Tile.lock.lock()
+            let had = self.stream != nil
             let both = [self.stream, self.retiring]
             self.stream = nil
             self.retiring = nil
+            if had {
+                Tile.activeStreams = max(0, Tile.activeStreams - 1)
+                DispatchQueue.main.async { Tile.onStreamSlotFreed?() }
+            }
             Tile.lock.unlock()
             both.forEach(Tile.end)
         }

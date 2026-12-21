@@ -60,6 +60,7 @@ extension CanvasView {
             return
         }  // control-option-Return: the window you point at, else the one with the keyboard, fills the screen, and back
         if id == 58 { return toggleLock() }  // control-option-L: Lock.swift
+        if id == 59 { return toggleZenMode() }  // control-option-Z: ZenMode.swift
         if id >= 60, id - 60 < AppDelegate.menuKeys.count {  // as its menu item: grey there, it does nothing here
             let act = AppDelegate.menuKeys[id - 60].act
             guard
@@ -141,8 +142,11 @@ extension CanvasView {
     }
 
     func tile(at viewPoint: CGPoint) -> Tile? {
-        let s = reachable
-        return frontmost(cam.toWorld(viewPoint), s.map(\.layer.frame)).map { s[$0] }
+        let wp = cam.toWorld(viewPoint)
+        for t in zOrdered.reversed() where t.layer.opacity > 0 && !t.layer.isHidden && (fan == nil || fanned(t.id)) {
+            if t.layer.frame.contains(wp) { return t }
+        }
+        return nil
     }
 
     /// p is over the window or its title strip, on your screen.
@@ -203,16 +207,18 @@ extension CanvasView {
             if e.phase == .ended || e.phase == .cancelled { held = false }
             return
         }
-        if lock.contains(.view) {
+        let zoomScroll = e.modifierFlags.contains(.command)
+        let lockedPart: Lock = zoomScroll ? .zoom : .pan
+        if lock.contains(lockedPart) {
             canvasScroll = false
             if starts { lockPull = 0 }
             // Two fingers that only rest (mayBegin) or drift are no try: 24 points, once a gesture. A wheel's notch is
             let d = e.momentumPhase.isEmpty ? hypot(e.scrollingDeltaX, e.scrollingDeltaY) : 0
             let was = lockPull
             lockPull += d
-            if e.phase.isEmpty ? d > 0 : was < 24 && lockPull >= 24 { lockedTry(.view) }
+            if e.phase.isEmpty ? d > 0 : was < 24 && lockPull >= 24 { lockedTry(lockedPart) }
             return
-        }  // Lock.swift: no pan, no zoom
+        }  // Lock.swift: independent pan and zoom locks
         if starts {
             held = true
             rawL = nil
@@ -241,11 +247,11 @@ extension CanvasView {
     }
     override func magnify(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
-        if lock.contains(.view) {
+        if lock.contains(.zoom) {
             if e.phase == .began { lockPinch = 0 }
             let was = lockPinch
             lockPinch += abs(e.magnification)
-            if was < 0.05, lockPinch >= 0.05 { lockedTry(.view) }
+            if was < 0.05, lockPinch >= 0.05 { lockedTry(.zoom) }
             return
         }
         if e.phase == .began {
@@ -268,8 +274,8 @@ extension CanvasView {
         // frames of the zoom the click starts
         idle = -36
         retryAccess()
+        pressMode = .idle
         dragged = false
-        pressOver = false
         downAt = e.locationInWindow
         lastDrag = downAt
         lastPull = downAt
@@ -325,11 +331,12 @@ extension CanvasView {
             dragTile = nil
             return
         }
-        dragTile = underPointer(convert(downAt, from: nil)).1
-        onHeader = false  // under(): not a tile under Settings or a bar
-        if dragTile == nil, let t = headerTile(at: convert(downAt, from: nil)) {
-            dragTile = t
-            onHeader = true
+        if let t = underPointer(convert(downAt, from: nil)).1 {
+            pressMode = .tile(t, header: false)
+        } else if let t = headerTile(at: convert(downAt, from: nil)) {
+            pressMode = .tile(t, header: true)
+        } else {
+            pressMode = .idle
         }  // the name strip: drag it to move the tile, click it to go there, click its mark to close
         if let t = dragTile, isUnder(t) { dragTile = pile(t)?.first }  // the edge of a hidden card means its pile
         if let t = dragTile, onHeader, t.closer.opacity == 1, onCloseMark(t, convert(downAt, from: nil)) {
@@ -359,7 +366,8 @@ extension CanvasView {
         if !t.focusMark.isHidden, x > W - 71 { return "focus" }
         if !t.nearMark.isHidden, x > W - Chrome.actions { return "near" }
         for (part, l) in [
-            ("key", t.keyCap), ("mono", t.mono), ("saver", t.saver), ("sound", t.sound), ("pill", t.pill),
+            ("key", t.keyCap), ("mono", t.mono), ("pin", t.pinMark), ("saver", t.saver), ("sound", t.sound),
+            ("pill", t.pill),
         ] where !l.isHidden && x >= l.frame.minX - 2 && x <= l.frame.maxX + 2 { return part }
         return "title"
     }
@@ -383,7 +391,7 @@ extension CanvasView {
         // locked it says so (lockedDrag)
         let adds = !e.modifierFlags.isDisjoint(with: [.shift, .command])
         if !dragged, dragTile == nil, !onMap, resizing == nil,
-            adds || !lock.contains(.view) && !e.modifierFlags.contains(.option)
+            adds || !lock.contains(.pan) && !e.modifierFlags.contains(.option)
         {
             dragged = true
             boxBegin(convert(downAt, from: nil), adds: adds, flips: e.modifierFlags.contains(.command))
@@ -538,6 +546,7 @@ extension CanvasView {
             case "size": popSizeMenu(t)
             case "focus": focusWindow(t)
             case "near": jump(to: t)  // as a click on the name, but a second one does not rename
+            case "pin": togglePinLive(t)
             default:
                 if onBadge(t, p) {
                     fanOut(t)

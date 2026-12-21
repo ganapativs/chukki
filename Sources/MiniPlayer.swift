@@ -219,7 +219,12 @@ final class MiniPlayer: NSView {
         alphaValue = 1
         guard dragged, let c = canvas else {
             let p = convert(e.locationInWindow, from: nil)
-            return tile === canvas?.pip ? canvas!.pipClick(p.x / bounds.width, 1 - p.y / bounds.height) : go()
+            if let c = canvas, tile === c.pip {
+                c.pipClick(p.x / bounds.width, 1 - p.y / bounds.height)
+            } else {
+                go()
+            }
+            return
         }
         letGoAt = CACurrentMediaTime()  // endPress
         if g.x == 0, g.y == 0 {  // where you see it is where it is
@@ -300,14 +305,18 @@ final class MiniPlayer: NSView {
         c.settled = false
         log("mini: closed")
     }
-    /// The Mac's own Play key: it goes to what played last, and macOS finds the page for it. ponytail: when
-    /// another app started to play after the video, the key is that app's.
+    /// Routes through the same page-button play/pause path as PlayBar so pausing a video never toggles another app's
+    /// music, falling back to the Mac's media key only when no track button exists.
     func playPause() {
         pausedHere = player.toolTip == Copy.Mini.pause
         paint(!pausedHere)
         askedAt = CACurrentMediaTime()
         tile.quietAt = askedAt
-        mediaKey(16)  // PlayBar.swift
+        if let c = canvas, let tr = c.playing.first(where: { $0.tile == tile.id }) {
+            c.playPause(tr)
+        } else {
+            mediaKey(16)  // PlayBar.swift fallback
+        }
         log("mini: \(pausedHere ? "pause" : "play")")
     }
 }

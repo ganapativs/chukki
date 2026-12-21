@@ -1,14 +1,16 @@
 import AppKit
 
-/// The layout lock. The toolbar's lock (design A): a click locks the 4 parts, again unlocks them; its arrow lists
-/// the parts one by one. Work inside a window (clicks, typing, its page's scroll) and focus mode never lock. Pan
-/// and Zoom locked keeps the view itself: Go To, the map and a four-finger tap reach only the windows in it
-/// (viewHome).
+/// The layout lock. The toolbar's lock: a click locks all 5 parts (Pan, Zoom, Window Positions, Window Sizes,
+/// Arrange and Stack), again unlocks them; its arrow lists each part independently. Even with Pan and/or Zoom
+/// locked at a chosen scale, explicit focus jumps (four-finger tap, clicking a tile/strip, Switcher, number keys)
+/// still zoom into the window and return cleanly to the locked overview scale when exiting.
 struct Lock: OptionSet {
     let rawValue: Int
-    static let view = Lock(rawValue: 1), positions = Lock(rawValue: 2), sizes = Lock(rawValue: 4),
-        arrange = Lock(rawValue: 8)
-    static let all: Lock = [.view, .positions, .sizes, .arrange], parts: [Lock] = [.view, .positions, .sizes, .arrange]
+    static let pan = Lock(rawValue: 1), positions = Lock(rawValue: 2), sizes = Lock(rawValue: 4),
+        arrange = Lock(rawValue: 8), zoom = Lock(rawValue: 16)
+    static let view: Lock = [.pan, .zoom]
+    static let all: Lock = [.pan, .zoom, .positions, .sizes, .arrange]
+    static let parts: [Lock] = [.pan, .zoom, .positions, .sizes, .arrange]
 }
 
 // One canvas per app: its lock and the press it holds live here, beside the extension that uses them.
@@ -35,8 +37,12 @@ extension CanvasView {
     }
     func setLock(_ l: Lock) {
         let was = lockNow
-        // the view you lock is the one you keep
-        if l.contains(.view), !was.contains(.view) || lockHome == nil { lockHome = fly?.to ?? steering?.to ?? cam }
+        // Capture the locked canvas scale & framing when Pan or Zoom first locks so exiting a focused tile returns
+        // straight back to this exact view.
+        if !l.isDisjoint(with: .view), was.isDisjoint(with: .view) || lockHome == nil {
+            lockHome = fly?.to ?? steering?.to ?? cam
+        }
+        if l.isDisjoint(with: .view) { lockHome = nil }
         lockNow = l
         haptic(.change)
         #if !HOOKS
@@ -45,6 +51,7 @@ extension CanvasView {
         let names = Lock.parts.filter { l.contains($0) }.map { Copy.LockText.name($0) }.joined(separator: ", ")
         log("lock: \(names.isEmpty ? "nothing" : names)")
         paintLock()
+        syncZenStatus()
         if was.isEmpty, !l.isEmpty, !UserDefaults.standard.bool(forKey: "lockTold") {
             UserDefaults.standard.set(true, forKey: "lockTold")
             showToast(Copy.LockText.firstTime)
@@ -86,8 +93,11 @@ extension CanvasView {
             i.tag = p.rawValue
             i.state = lock.contains(p) ? .on : .off
             i.image = Copy.icon(
-                p == .view
-                    ? "lock.view" : p == .positions ? "lock.positions" : p == .sizes ? "lock.sizes" : "lock.arrange")
+                p == .pan
+                    ? "lock.pan"
+                    : p == .zoom
+                        ? "lock.zoom"
+                        : p == .positions ? "lock.positions" : p == .sizes ? "lock.sizes" : "lock.arrange")
         }
         m.addItem(.separator())
         let all = m.addItem(
@@ -139,23 +149,22 @@ extension CanvasView {
         showToast(Copy.LockText.held(part), action: Copy.LockText.unlock) { [weak self] in self?.setLock([]) }
     }
 
-    /// Pan and Zoom locked: the view you locked, so you deal only with the windows in the locked area, not the
-    /// whole canvas after a four-finger tap. Locked in an earlier launch: the view the app opened with.
+    /// Pan or Zoom locked: the locked overview camera you return to after exiting a focused window.
     var viewHome: Camera? {
-        guard lock.contains(.view) else { return nil }
+        guard !lock.isDisjoint(with: .view) else { return nil }
         if lockHome == nil { lockHome = cam }
         return lockHome
     }
-    /// The window lies in the locked view (some of it shows there). No lock: every window does.
+    /// The window lies in the locked view (some of it shows there). No pan lock: every window does.
     func inLockedView(_ t: Tile) -> Bool {
-        guard let h = viewHome else { return true }
+        guard lock.contains(.pan), let h = viewHome else { return true }
         return CGRect(
             origin: h.toWorld(.zero), size: CGSize(width: bounds.width / h.scale, height: bounds.height / h.scale)
         ).intersects(t.layer.frame)
     }
-    /// glide: a view other than the locked one is refused, except in focus mode. Quiet: the hand's tries (jump,
-    /// overview, the map) say so themselves.
-    func viewHeld(_ c: Camera) -> Bool { viewHome.map { full == nil && c != $0 } ?? false }
+    /// glide: explicit jumps/focus flights are always allowed even when manual pan/zoom is locked; manual
+    /// scroll/pinch/zoom-step checks enforce `.pan` and `.zoom` directly at their input handlers.
+    func viewHeld(_ c: Camera) -> Bool { false }
 
     /// mouseDragged, before a drag moves anything: a locked part keeps the press. The window you drag by its
     /// name gives a little (a rubber band, at most about 33 points) and springs back when you let go; a corner,
@@ -165,7 +174,7 @@ extension CanvasView {
             give(g, p)
             return true
         }
-        let part: Lock = resizing != nil ? .sizes : dragTile != nil ? .positions : .view
+        let part: Lock = resizing != nil ? .sizes : dragTile != nil ? .positions : .pan
         guard lock.contains(part) else { return false }
         let t = part == .positions ? dragTile : nil
         resizing = nil

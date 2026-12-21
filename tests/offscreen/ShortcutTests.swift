@@ -3,13 +3,15 @@
 // tests/offscreen.sh builds and runs it; it is never part of the app.
 import AppKit
 import Carbon.HIToolbox
+import CoreVideo
+import IOSurface
 
 private let letters: [String: Int] = [
     "a": kVK_ANSI_A, "b": kVK_ANSI_B, "c": kVK_ANSI_C, "e": kVK_ANSI_E, "f": kVK_ANSI_F, "g": kVK_ANSI_G,
     "k": kVK_ANSI_K, "l": kVK_ANSI_L, "m": kVK_ANSI_M, "n": kVK_ANSI_N, "o": kVK_ANSI_O, "p": kVK_ANSI_P,
     "r": kVK_ANSI_R, "s": kVK_ANSI_S, "t": kVK_ANSI_T, "u": kVK_ANSI_U, "v": kVK_ANSI_V, "w": kVK_ANSI_W,
-    "y": kVK_ANSI_Y, "[": kVK_ANSI_LeftBracket, "]": kVK_ANSI_RightBracket, "/": kVK_ANSI_Slash, "`": kVK_ANSI_Grave,
-    "\r": kVK_Return,
+    "y": kVK_ANSI_Y, "z": kVK_ANSI_Z, "[": kVK_ANSI_LeftBracket, "]": kVK_ANSI_RightBracket, "/": kVK_ANSI_Slash,
+    "`": kVK_ANSI_Grave, "\r": kVK_Return,
 ]
 
 func renderKeys() {
@@ -371,9 +373,361 @@ func renderKeys() {
             "\(name) menu: every line has an icon: \(l.filter { $0.image == nil }.map(\.title))",
             l.allSatisfy { $0.image != nil })
     }
+    // Regression guards for 2-card narrow+wide fan hover/4-finger tap, stacked Focus exit, Always-Live pin,
+    // split Lock (Pan vs Zoom + tap-to-focus), and Zen Mode center pill.
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "liveWindows": "4"], forName: UserDefaults.argumentDomain)
+    v.places = (0..<4).map { CGRect(x: 4000 + CGFloat($0) * 1800, y: 4000, width: 1728, height: 1117) }
+    let wide = v.add(
+        id: 701, window: nil2(), size: CGSize(width: 1400, height: 900), centre: CGPoint(x: 9000, y: 0),
+        appearing: false)
+    let narrow = v.add(
+        id: 702, window: nil2(), size: CGSize(width: 460, height: 900), centre: CGPoint(x: 11000, y: 0),
+        appearing: false)
+    wide.staged = true
+    narrow.staged = true
+    v.name(wide)
+    v.name(narrow)
+    v.piles = [[701, 702]]
+    v.settlePiles()
+    v.fanOut(wide)
+    land()
+    let nMid = CGPoint(x: v.cam.toView(narrow.layer.frame).midX, y: v.cam.toView(narrow.layer.frame).midY)
+    v.hover(at: nMid)
+    ok("2-card narrow+wide fan: narrow card is hoverable and pointable", v.hovered === narrow && v.pointed() === narrow)
+    v.focusWindow(narrow)
+    let enteredFocus = v.full?.id == narrow.id && v.fan == nil && v.fly?.to == v.tileView(narrow)
+    land()
+    ok("stacked narrow card enters focus cleanly with fan closed", enteredFocus)
+    v.performOverview()
+    ok("4-finger tap exits stacked focus instead of trapping", v.full == nil)
+    v.piles = []
+    v.settlePiles()
+    // Always-Live pin cap: liveWindows=4 -> max 3 pinned, last live slot never exhausted.
+    v.togglePinLive(t[0])
+    v.togglePinLive(t[1])
+    v.togglePinLive(wide)
+    ok("Always-Live pins up to liveWanted - 1 (3 of 4)", v.pinnedLive.count == 3 && !v.canPinLive(narrow))
+    v.togglePinLive(narrow)
+    ok("4th pin refused so last live slot is never exhausted", !v.isPinnedLive(narrow) && v.pinnedLive.count == 3)
+    v.unpinLive(wide.id)
+    v.unpinLive(t[1].id)
+    v.unpinLive(t[0].id)
+    ok("unpinning frees live slots cleanly", v.pinnedLive.isEmpty)
+    // Split Lock: Pan-only lock allows Command-scroll zoom; tap-to-focus still jumps into tiles when locked.
+    rest()
+    v.setLock([.pan])
+    let lockedHome = v.viewHome
+    _ = roll(-60, 40)
+    ok("Pan-only lock blocks manual pan", still())
+    _ = roll(0, 40, .maskCommand)
+    ok("Pan-only lock still allows Command-scroll zoom", v.steering != nil)
+    v.setLock([.pan, .zoom])
+    v.jump(to: t[0])
+    ok("locked Pan+Zoom still lets explicit jump focus a tile", v.fly?.to == v.tileView(t[0]))
+    land()
+    v.performOverview()
+    ok("overview returns cleanly to locked viewHome", v.fly?.to == lockedHome)
+    v.setLock([])
+    // Zen Mode: converges bottom bars into center capsule, stays clickable over tiles and in Focus Mode, and restores cleanly.
+    v.setZen(true, animated: false)
+    let pill = v.zenPill
+    ok(
+        "Zen Mode hides bottom bars and shows center pill",
+        v.zenMode && pill?.isHidden == false && pill?.alphaValue == 1 && v.toolbar?.isHidden == true)
+    if let pill {
+        let mid = CGPoint(x: pill.frame.midX, y: pill.frame.midY)
+        ok("Zen pill accepts first mouse click", pill.acceptsFirstMouse(for: nil))
+        ok("Zen pill hitTest routes directly to pill", v.hitTest(mid) === pill)
+        ok("Zen pill zPosition sits above canvas tiles", (pill.layer?.zPosition ?? 0) >= 5)
+        ok("Zen pill is detected by nearBars", v.nearBars(CGPoint(x: mid.x, y: pill.frame.maxY + 20)))
+        // Even with a full-screen Focus tile directly behind the pill, showing bars makes it clickable (.bar).
+        v.fly = nil
+        v.focus = t[0]
+        v.full = (t[0].id, t[0].size)
+        v.cam = v.tileView(t[0])
+        v.fadeBars()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        ok(
+            "Zen pill hides during Focus until bottom edge dwell",
+            v.immersed && pill.alphaValue < 0.01 && !pill.isHidden)
+        v.showBars()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        ok(
+            "Zen pill appears on bottom-edge dwell in Focus and beats tile in underPointer",
+            pill.alphaValue > 0.99 && v.underPointer(mid).0 == .bar)
+        v.endFull()
+        v.cam = v.allView()!
+        v.fadeBars()
+        // Direct click on the Zen pill expands bottom bars back.
+        let down = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: mid, modifierFlags: [], timestamp: 0, windowNumber: win.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        let up = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: mid, modifierFlags: [], timestamp: 0.05, windowNumber: win.windowNumber,
+            context: nil, eventNumber: 2, clickCount: 1, pressure: 0)!
+        pill.mouseDown(with: down)
+        pill.mouseUp(with: up)
+        ok("clicking Zen pill exits Zen Mode", !v.zenMode && v.toolbar?.isHidden == false)
+    } else {
+        ok("Zen pill created", false)
+    }
+    if let dir = ProcessInfo.processInfo.environment["STACK_OUT"] {
+        renderVisualAudit(in: dir)
+    }
+    // Phase 0: IOSurface gutter-frame rejection, shrink reflow detection, and optimistic morph.
+    func makeTestSurface(width: Int, height: Int, rightColor: (UInt8, UInt8, UInt8), leftColor: (UInt8, UInt8, UInt8))
+        -> IOSurface?
+    {
+        let props: [IOSurfacePropertyKey: Any] = [
+            .width: width, .height: height, .bytesPerElement: 4, .bytesPerRow: width * 4,
+            .allocSize: width * height * 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+        ]
+        guard let s = IOSurface(properties: props) else { return nil }
+        IOSurfaceLock(s, [], nil)
+        let ptr = IOSurfaceGetBaseAddress(s).assumingMemoryBound(to: UInt8.self)
+        let bpr = IOSurfaceGetBytesPerRow(s)
+        for y in 0..<height {
+            let row = ptr + y * bpr
+            for x in 0..<width {
+                let c = x < width / 3 ? leftColor : rightColor
+                let off = x * 4
+                row[off] = c.2
+                row[off + 1] = c.1
+                row[off + 2] = c.0
+                row[off + 3] = 255
+            }
+        }
+        IOSurfaceUnlock(s, [], nil)
+        return s
+    }
+    if let gutter = makeTestSurface(width: 1200, height: 800, rightColor: (10, 10, 10), leftColor: (120, 60, 200)),
+        let reflowed = makeTestSurface(width: 1200, height: 800, rightColor: (20, 180, 90), leftColor: (200, 140, 20))
+    {
+        ok(
+            "isGutterFrame rejects uniform right-side void when expanding",
+            isGutterFrame(gutter, oldSize: CGSize(width: 400, height: 800), newSize: CGSize(width: 1200, height: 800)))
+        // Paint textured right half to simulate committed desktop layout.
+        IOSurfaceLock(reflowed, [], nil)
+        let ptr = IOSurfaceGetBaseAddress(reflowed).assumingMemoryBound(to: UInt8.self)
+        let bpr = IOSurfaceGetBytesPerRow(reflowed)
+        for y in 0..<800 {
+            let row = ptr + y * bpr
+            for x in 400..<1200 {
+                let off = x * 4
+                row[off] = UInt8((x + y) % 250)
+                row[off + 1] = UInt8((x * 2) % 250)
+                row[off + 2] = UInt8((y * 3) % 250)
+                row[off + 3] = 255
+            }
+        }
+        IOSurfaceUnlock(reflowed, [], nil)
+        ok(
+            "isGutterFrame accepts committed textured desktop frame",
+            !isGutterFrame(
+                reflowed, oldSize: CGSize(width: 400, height: 800), newSize: CGSize(width: 1200, height: 800)))
+        let s1 = surfaceSignature(gutter)
+        let s2 = surfaceSignature(reflowed)
+        ok("surfaceSignature detects shrink reflow commit", signatureDelta(s1, s2) > 12)
+        ok("surfaceSignature rejects identical pre-reflow frame", signatureDelta(s1, s1) == 0)
+        ok("snapshotSurface creates bounded CGImage from IOSurface", snapshotSurface(reflowed, maxDim: 640) != nil)
+    } else {
+        ok("IOSurface test surface created", false)
+    }
+    // Toolbar vertical-tab overshoot defer & Center placement.
+    let barPrev = v.toolbar?.frame.origin ?? .zero
+    v.deferToolbarReveal()
+    v.fadeBars()
+    ok("toolbarDefer holds toolbar down during overshoot grace", v.toolbarDeferred)
+    v.cancelToolbarDefer()
+    ok("cancelToolbarDefer releases toolbar immediately", !v.toolbarDeferred)
+    // Focus bottom-edge Dock-like dwell delay (0.55 s hold across the entire bottom edge).
+    ok(
+        "bottomEdgeDwell is Dock-like (0.50-0.65 s) and topEdgeDwell stays 0.20 s",
+        CanvasView.edgeDwellDelay(low: true) >= 0.50 && CanvasView.edgeDwellDelay(low: true) <= 0.65
+            && CanvasView.edgeDwellDelay(low: false) == 0.20)
+    v.fly = nil
+    v.focus = t[0]
+    v.full = (t[0].id, t[0].size)
+    v.cam = v.tileView(t[0])
+    v.hideBars()
+    v.dwellAt = 0
+    v.dwell(CGPoint(x: 600, y: 1))
+    let firstDwell = v.dwellAt
+    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    ok("bottom-edge dwell holds bars down past 0.25 s", firstDwell > 0 && !v.barsUp)
+    v.dwell(CGPoint(x: 600, y: 140))
+    ok("leaving bottom edge cancels pending reveal", v.dwellAt == 0)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.40))
+    ok("cancelled bottom-edge dwell never shows bars", !v.barsUp)
+    v.dwell(CGPoint(x: 600, y: 1))
+    v.pressedPage()
+    ok("pressedPage suppresses bottom-edge reveal", v.dwellAt == -1 && !v.barsUp)
+    v.dwell(CGPoint(x: 600, y: 140))
+    v.endFull()
+    v.cam = v.allView()!
+    v.fadeBars()
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "toolbarPlace": "Center"], forName: UserDefaults.argumentDomain)
+    v.layoutToolbar()
+    ok(
+        "toolbarPlace Center centers bottom toolbar",
+        v.toolbar.map { abs($0.frame.midX - v.bounds.midX) < 2 } ?? false)
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "toolbarPlace": "Left"], forName: UserDefaults.argumentDomain)
+    v.layoutToolbar()
+    ok("toolbarPlace Left restores left toolbar origin", v.toolbar?.frame.origin == barPrev)
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
     ok("nothing of this came on your screen or took your keys", !win.isVisible && !NSApp.isActive)
     d.window = nil
     win.contentView = nil
+}
+
+/// Renders high-resolution off-screen snapshots of the full UI (toolbar, docked stack badges, Always-Live pin,
+/// narrow mobile tile, Zen Mode capsule in idle and active states, Spotlight Switcher, and PickBar) in Dark and
+/// Light themes so every visual detail can be verified directly.
+private func renderVisualAudit(in dir: String) {
+    func mockup(_ i: Int, _ s: CGSize) -> CGImage {
+        let w = Int(s.width)
+        let h = Int(s.height)
+        let c = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let dark = i % 2 == 0
+        let hue = CGFloat((i * 41 + 12) % 100) / 100
+        c.setFillColor(NSColor(white: dark ? 0.08 : 0.97, alpha: 1).cgColor)
+        c.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        c.setFillColor(NSColor(hue: hue, saturation: 0.45, brightness: dark ? 0.25 : 0.85, alpha: 1).cgColor)
+        c.fill(CGRect(x: 0, y: h - 56, width: w, height: 56))
+        c.setFillColor(NSColor(hue: hue, saturation: 0.65, brightness: 0.7, alpha: 1).cgColor)
+        c.fill(CGRect(x: 36, y: h - 56 - h / 3, width: w - 72, height: h / 3 - 28))
+        return c.makeImage()!
+    }
+    func snap(_ v: CanvasView, _ path: String) {
+        let th = Settings.shared.theme
+        v.layoutSubtreeIfNeeded()
+        v.world.transform = CATransform3DMakeScale(v.cam.scale, v.cam.scale, 1)
+        v.world.position = v.cam.offset
+        CATransaction.flush()
+        let k: CGFloat = 2
+        let w = Int(v.bounds.width * k)
+        let h = Int(v.bounds.height * k)
+        let c = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        c.scaleBy(x: k, y: k)
+        c.setFillColor(th.base.cgColor)
+        c.fill(v.bounds)
+        // Composite the CoreAnimation canvas world (tiles, shadows, headers, docked stack badge, live pin).
+        let host = CALayer()
+        host.frame = v.bounds
+        v.world.removeFromSuperlayer()
+        host.addSublayer(v.world)
+        host.render(in: c)
+        v.world.removeFromSuperlayer()
+        v.lens.addSublayer(v.world)
+        // Composite visible AppKit chrome subviews (toolbar, map, Zen pill, PickBar, Switcher modal).
+        for sub in v.subviews
+        where !sub.isHidden && sub.alphaValue > 0.01 && sub.bounds.width > 0 && sub.bounds.height > 0 {
+            guard
+                let rep = NSBitmapImageRep(
+                    bitmapDataPlanes: nil, pixelsWide: Int(sub.bounds.width * k),
+                    pixelsHigh: Int(sub.bounds.height * k), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                    isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+            else { continue }
+            rep.size = sub.bounds.size
+            sub.cacheDisplay(in: sub.bounds, to: rep)
+            if let img = rep.cgImage {
+                c.saveGState()
+                c.setAlpha(sub.alphaValue)
+                c.draw(img, in: sub.frame)
+                c.restoreGState()
+            }
+        }
+        try? NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])?.write(
+            to: URL(fileURLWithPath: path))
+    }
+    let wasSolid = drawSolid
+    drawSolid = true
+    defer { drawSolid = wasSolid }
+    for (tag, theme) in [("dark", "Graphite"), ("light", "Paper")] {
+        UserDefaults.standard.setVolatileDomain(["theme": theme], forName: UserDefaults.argumentDomain)
+        let win = CanvasWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 1440, height: 900), styleMask: .borderless, backing: .buffered,
+            defer: false)
+        win.isReleasedWhenClosed = false
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        win.contentView = v
+        v.makeMap()
+        v.paintInk(Settings.shared.theme)
+        let specs: [(CGSize, CGPoint, String)] = [
+            (CGSize(width: 1280, height: 800), CGPoint(x: 0, y: 0), "Docs"),
+            (CGSize(width: 1280, height: 800), CGPoint(x: 0, y: 0), "Notes"),
+            (CGSize(width: 1120, height: 760), CGPoint(x: 1380, y: 0), "Code"),
+            (CGSize(width: 390, height: 780), CGPoint(x: 2220, y: 0), "Player"),
+        ]
+        var tiles: [Tile] = []
+        for (i, sp) in specs.enumerated() {
+            let t = v.add(id: CGWindowID(100 + i), window: nil2(), size: sp.0, centre: sp.1, appearing: false)
+            t.tabTitle = sp.2
+            t.number = i + 1
+            t.keyText.string = "\(i + 1)"
+            t.layer.contents = mockup(i, sp.0)
+            t.layer.backgroundColor = nil
+            t.staged = true
+            tiles.append(t)
+        }
+        v.stack([tiles[1]], onto: tiles[0])
+        v.togglePinLive(tiles[2])
+        v.cam = v.allView()!
+        v.apply()
+        v.focus = tiles[2]
+        v.hover(tiles[2])
+        for t in tiles {
+            v.name(t)
+            v.layoutLabel(t)
+        }
+        v.layoutMap()
+        v.layoutShelf()
+        v.fadeBars()
+        snap(v, "\(dir)/ui-canvas-\(tag).png")
+
+        // Zen Mode idle capsule
+        v.setZen(true, animated: false)
+        snap(v, "\(dir)/ui-zen-idle-\(tag).png")
+
+        // Zen Mode capsule with active music indicator + lock indicator
+        v.setLock([.pan, .zoom])
+        v.zenPill?.update(music: true, locked: true, theme: Settings.shared.theme)
+        v.layoutZen()
+        snap(v, "\(dir)/ui-zen-active-\(tag).png")
+        v.setLock([])
+        v.setZen(false, animated: false)
+
+        if tag == "dark" {
+            // Centered toolbar layout (clears bottom-left vertical tabs)
+            UserDefaults.standard.setVolatileDomain(
+                ["theme": theme, "toolbarPlace": "Center"], forName: UserDefaults.argumentDomain)
+            v.layoutToolbar()
+            v.layoutClock()
+            snap(v, "\(dir)/ui-toolbar-center-dark.png")
+            UserDefaults.standard.setVolatileDomain(["theme": theme], forName: UserDefaults.argumentDomain)
+            v.layoutToolbar()
+            v.layoutClock()
+
+            // Multi-select PickBar
+            v.choose([tiles[0].id, tiles[2].id])
+            snap(v, "\(dir)/ui-pickbar-dark.png")
+            v.choose([])
+            RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        }
+        // Spotlight Switcher modal in both themes
+        v.openSwitcher()
+        snap(v, "\(dir)/ui-switcher-\(tag).png")
+        v.closeModal(animated: false)
+        win.contentView = nil
+    }
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
 }
 
 /// Settings: every key keeps a good value, refuses a bad one, tells the canvas once, and its default is one of its
@@ -396,7 +750,7 @@ func renderSwitches() {
     let values: [String: [String]] = [
         "theme": Theme.all.map(\.name), "gridStyle": GridStyle.allCases.map(\.rawValue), "hotKeyMods": Settings.mods,
         "haptics": Settings.feels, "liveWindows": Settings.lives, "saverEvery": Settings.everies,
-        "halftoneAt": ["0.250,0.750", "1.000,0.000"],
+        "halftoneAt": ["0.250,0.750", "1.000,0.000"], "toolbarPlace": Settings.toolbarPlaces,
     ].merging(Settings.looks) { $1 }
     // a login item is a lasting change to the Mac
     for (k, def) in Settings.defaults.sorted(by: { $0.key < $1.key }) where k != "openAtLogin" {

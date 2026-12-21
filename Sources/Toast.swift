@@ -431,8 +431,10 @@ extension CanvasView {
                 if text == Copy.Toast.stageManager { self?.stageManagerSeen = true }
                 self?.hideToast()
             })
+        let centered = Settings.shared.string("toolbarPlace") == "Center"
+        let tx: CGFloat = centered ? max(16, ((bounds.width - p.frame.width) / 2).rounded()) : 16
         p.setFrameOrigin(
-            NSPoint(x: 16, y: CanvasView.aboveBar + (coach.map { $0.isHidden ? 0 : $0.frame.height + 8 } ?? 0)))
+            NSPoint(x: tx, y: CanvasView.aboveBar + (coach.map { $0.isHidden ? 0 : $0.frame.height + 8 } ?? 0)))
         addSubview(p)
         rise(p)
         toast = p

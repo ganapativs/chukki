@@ -51,9 +51,13 @@ enum Chrome {
         return NSImage(systemSymbolName: symbol, accessibilityDescription: what)?.withSymbolConfiguration(cfg)?
             .layerContents(forContentsScale: 2)
     }
+    /// Cached colour dot swatches so right-clicking a tile never redraws 9 NSImages.
+    private static var swatchCache: [String: NSImage] = [:]
     /// The dot of a colour in a menu; None is an empty ring.
-    static func swatch(_ c: NSColor?) -> NSImage {
-        NSImage(size: NSSize(width: 12, height: 12), flipped: false) { r in
+    static func swatch(_ c: NSColor?, key: String? = nil) -> NSImage {
+        let k = key ?? (c == nil ? "None" : c!.description)
+        if let hit = swatchCache[k] { return hit }
+        let img = NSImage(size: NSSize(width: 12, height: 12), flipped: false) { r in
             let p = NSBezierPath(ovalIn: r.insetBy(dx: 1.5, dy: 1.5))
             if let c {
                 c.setFill()
@@ -65,6 +69,8 @@ enum Chrome {
             }
             return true
         }
+        swatchCache[k] = img
+        return img
     }
     /// The text on a name pill of colour c: black or white, whichever has the larger WCAG contrast (all 8
     /// colours get black, 5.9 to 7.4:1).
@@ -98,6 +104,7 @@ extension CanvasView {
         t.shadow.opacity = shadowRest
         world.addSublayer(t.shadow)
         world.addSublayer(t.layer)
+        invalidateZOrder()
         guard t.window != nil || t.id == 0 else { return }  // a real window, or a placeholder (Loader.swift)
         t.strip.anchorPoint = .zero
         t.strip.actions = still
@@ -137,7 +144,7 @@ extension CanvasView {
         t.pillText.alignmentMode = .center
         t.pillText.contentsScale = 2
         t.pillText.truncationMode = .end
-        for m in [t.nearMark, t.focusMark, t.sizeMark, t.sound, t.saver] {
+        for m in [t.nearMark, t.focusMark, t.sizeMark, t.sound, t.saver, t.pinMark] {
             m.anchorPoint = .zero
             m.bounds = CGRect(x: 0, y: 0, width: 18, height: 16)
             m.position.y = 8
@@ -147,6 +154,9 @@ extension CanvasView {
         t.saver.bounds.size.width = 16
         t.saver.isHidden = true
         t.saver.contents = headMarks["saver"]
+        t.pinMark.bounds.size.width = 16
+        t.pinMark.isHidden = true
+        t.pinMark.contents = headMarks["pin"]
         t.sound.bounds.size.width = 16  // an indicator on the left (taste-apple 8): 16 points and 6 of air
         t.nearMark.contents = headMarks["near"]
         t.focusMark.contents = headMarks["focus"]
@@ -164,8 +174,8 @@ extension CanvasView {
         // (layoutLabel).
         clip.addSublayer(t.label)
         for l in [
-            t.keyCap, t.keyText, t.mono, t.monoText, t.dot, t.pill, t.pillText, clip, t.label, t.saver, t.sound,
-            t.nearMark, t.focusMark, t.sizeMark, t.closer,
+            t.keyCap, t.keyText, t.mono, t.monoText, t.dot, t.pill, t.pillText, clip, t.label, t.pinMark, t.saver,
+            t.sound, t.nearMark, t.focusMark, t.sizeMark, t.closer,
         ] {
             l.actions = still
             if l !== t.keyText, l !== t.monoText, l !== t.pillText, l !== t.label { t.strip.addSublayer(l) }
@@ -206,6 +216,8 @@ extension CanvasView {
             t.monoText.frame = CGRect(x: 0, y: -2, width: 16, height: 16)
             x += 22
         }  // -2: as the key cap's text, for 10 points
+        t.pinMark.position.x = t.pinMark.isHidden ? -100 : x
+        if !t.pinMark.isHidden { x += 20 }  // Always-Live bolt badge
         t.saver.position.x = t.saver.isHidden ? -100 : x
         if !t.saver.isHidden { x += 22 }  // the leaf: it saves power (Saver.swift)
         t.sound.position.x = t.sound.isHidden ? -100 : x  // -100: laid out without it (layoutLabel looks)
@@ -273,6 +285,7 @@ extension CanvasView {
         }
         if let f = focus, ring.superlayer != nil { world.insertSublayer(ring, above: f.layer) }
         if let p = picked, pickRing.superlayer != nil { world.insertSublayer(pickRing, above: p.layer) }
+        invalidateZOrder()
     }
 
     // MARK: focus ring: 1
@@ -323,6 +336,12 @@ extension CanvasView {
             if !moving || abs(r.borderWidth * s / w - 1) > 0.1 {
                 r.borderWidth = w / s
                 r.cornerRadius = Chrome.radius * t.zoom + out
+                if r === ring {
+                    let glow = !solidMaterials && !highContrast && !Settings.shared.theme.light
+                    r.shadowOpacity = glow ? 0.30 : 0
+                    r.shadowRadius = glow ? 8 / s : 0
+                    r.shadowOffset = .zero
+                }
             }
         }
         // In the window at about 100%, in focus or not: no line around it at all, its key cap keeps the colour.
@@ -340,7 +359,11 @@ extension CanvasView {
             }
         }
     }
-    func paintRing(_ d: Double = 0) { ring.tint((focus.flatMap(colour) ?? Tokens.accent).cgColor, d) }
+    func paintRing(_ d: Double = 0) {
+        let col = (focus.flatMap(colour) ?? Tokens.accent).cgColor
+        ring.tint(col, d)
+        ring.shadowColor = col
+    }
     /// The key cap: the window's colour, or the accent fill, with its text colour for the tile with the
     /// keyboard; else a tint of the colour, or the ink's faint fill.
     func paintCap(_ t: Tile) {
@@ -446,6 +469,7 @@ extension CanvasView {
             case "near": return Copy.Strip.nearMark
             case "focus": return Copy.Strip.focusMark
             case "size": return Copy.Strip.sizeMark
+            case "pin": return Copy.Strip.pinTip
             case "saver": return Copy.Strip.saver
             case "sound": return t.media.says
             case "key": return Copy.Strip.keyTip(t.number)
@@ -469,13 +493,14 @@ extension CanvasView {
         showOpeners(CGPoint(x: -1e4, y: -1e4))
     }
     func hover(at p: CGPoint) {
+        let view = fly?.to ?? steering?.to ?? cam
         hover(
             headerTile(at: p) ?? mapTile
                 ?? (inside == nil
-                    ? underPointer(p).1.flatMap { $0.window != nil && cam.scale < tileView($0).scale * 0.97 ? $0 : nil }
+                    ? underPointer(p).1.flatMap { $0.window != nil && !view.near(tileView($0)) ? $0 : nil }
                     : nil))
-        // a window smaller than near full, as pointed(): at any zoom of the view (Magic Fit leaves it at
-        // 100% with small windows); under(): no hover through a bar
+        // Any window not already centered at its near-full view can be hovered and tapped — including narrow
+        // mobile/tablet windows in a 2-card fan whose height already sits at 100% scale.
     }
     func hover(_ to: Tile?) {
         // the edge of a card under a stack's top means the stack, as a click there does
@@ -513,7 +538,7 @@ extension CanvasView {
         guard drag == nil, resizing == nil, modal == nil, let t = inside ?? hovered, t.window != nil, !t.closing,
             tiles[t.id] === t
         else { return nil }
-        return (fly?.to ?? steering?.to ?? cam).scale < tileView(t).scale * 0.97 ? t : nil
+        return !(fly?.to ?? steering?.to ?? cam).near(tileView(t)) ? t : nil
     }
     /// What a key that names no window acts on: the one with the ring, else the one with the keyboard. A menu
     /// picked with the mouse: the keyboard's, for the pointer is on the menu.
@@ -609,8 +634,12 @@ extension CanvasView {
         let m = NSMenu()
         let n = targets(t).count
         m.autoenablesItems = false
-        func item(_ title: String, _ icon: String, _ a: Selector? = nil, _ sub: NSMenu? = nil) {
-            let i = m.addItem(withTitle: title, action: a, keyEquivalent: "")
+        func item(
+            _ title: String, _ icon: String, _ a: Selector? = nil, _ sub: NSMenu? = nil, keyId: String? = nil
+        ) {
+            let k = keyId.map(Copy.key)
+            let i = m.addItem(withTitle: title, action: a, keyEquivalent: k?.key ?? "")
+            if let k { i.keyEquivalentModifierMask = Copy.mask(k) }
             i.image = Copy.icon(icon)
             i.target = self
             i.tag = Int(t.id)
@@ -622,21 +651,30 @@ extension CanvasView {
             m.addItem(.sectionHeader(title: Copy.Strip.selected(n)))
             item(Copy.Canvas.arrange, "arrange", nil, layoutItems())
             if pickedStack != nil {
-                item(Copy.Strip.unstack, "unstack", #selector(unstackItem(_:)))
+                item(Copy.Strip.unstack, "unstack", #selector(unstackItem(_:)), keyId: "unstack")
             } else {
-                item(Copy.Strip.stack, "stack", #selector(stackPicks))
+                item(Copy.Strip.stack, "stack", #selector(stackPicks), keyId: "stackPicks")
             }
             item(Copy.Strip.colour, "colour", nil, colours)
         } else {
             if fills(t) {
-                item(Copy.Tip.exitFocusTitle, "exitFocus", #selector(focusItem(_:)))
+                item(Copy.Tip.exitFocusTitle, "exitFocus", #selector(focusItem(_:)), keyId: "focus")
             } else {
-                item(Copy.key("fit").title, "fit", #selector(fitItem(_:)))
-                item(Copy.key("focus").title, "focus", #selector(focusItem(_:)))
+                item(Copy.key("fit").title, "fit", #selector(fitItem(_:)), keyId: "fit")
+                item(Copy.key("focus").title, "focus", #selector(focusItem(_:)), keyId: "focus")
             }
-            item(Copy.Strip.rename, "rename", #selector(renameItem(_:)))
+            item(Copy.Strip.rename, "rename", #selector(renameItem(_:)), keyId: "rename")
             item(Copy.Strip.sizes, "size", nil, sizeMenu(t))
             item(Copy.Strip.colour, "colour", nil, colours)
+            let pinned = isPinnedLive(t)
+            let cap = maxPinnedLive
+            let pinTitle =
+                pinned
+                ? Copy.Strip.stopLive
+                : cap == 0 ? Copy.Strip.needMoreLive : Copy.Strip.keepLive(pinnedLive.count, cap)
+            item(pinTitle, "pinLive", #selector(pinLiveItem(_:)))
+            m.items.last?.isEnabled = pinned || canPinLive(t)
+            m.items.last?.state = pinned ? .on : .off
             m.addItem(.separator())
             // Stack With: every other tile by name (this tile's whole pile goes on top of that one's);
             // Unstack: only for a tile in a pile.
@@ -644,29 +682,43 @@ extension CanvasView {
             stackItems(for: t).forEach(ss.addItem)
             item(Copy.Strip.stackWith, "stackWith", nil, ss)
             m.items.last?.isEnabled = !ss.items.isEmpty
-            if pile(t) != nil { item(Copy.Strip.unstack, "unstack", #selector(unstackItem(_:))) }
+            if pile(t) != nil { item(Copy.Strip.unstack, "unstack", #selector(unstackItem(_:)), keyId: "unstack") }
         }
         m.addItem(.separator())
-        item(Copy.Strip.copyLink(n), "copyLink", #selector(copyLinkItem(_:)))  // Links.swift
-        item(Copy.Strip.share, "share", #selector(shareItem(_:)))
+        item(Copy.Strip.copyLink(n), "copyLink", #selector(copyLinkItem(_:)), keyId: "copyLink")  // Links.swift
+        item(Copy.Strip.share, "share", #selector(shareItem(_:)), keyId: "share")
         m.addItem(.separator())
-        item(Copy.Strip.moveOut(n), "moveOut", #selector(moveOutItem(_:)))  // MoveOut.swift
-        item(Copy.Strip.close(n), "closeWindow", #selector(closeItem(_:)))
+        item(Copy.Strip.moveOut(n), "moveOut", #selector(moveOutItem(_:)), keyId: "moveOut")  // MoveOut.swift
+        item(Copy.Strip.close(n), "closeWindow", #selector(closeItem(_:)), keyId: n == 1 ? "closeWindow" : nil)
         return m
     }
-    /// Stack With: every other window by name (t's whole stack goes on top of that one's). The strip's menu and
-    /// Arrange > Stack With (the window with the keyboard).
+    /// Stack With: recent windows first, with a "More Windows" overflow submenu past 12 items so right-clicking
+    /// stays sub-millisecond even with 500 open Chrome windows.
     func stackItems(for t: Tile) -> [NSMenuItem] {
-        let mine = pile(t) ?? [t]
-        return ordered.filter { o in !mine.contains { $0 === o } }.map { o in
+        let mine = Set((pile(t) ?? [t]).map(\.id))
+        let others = ordered.filter { !mine.contains($0.id) }.sorted { a, b in
+            a.used != b.used ? a.used > b.used : a.id < b.id
+        }
+        func row(_ o: Tile) -> NSMenuItem {
             let i = NSMenuItem(
                 title: baseName(o).isEmpty ? Copy.Strip.fallback(o.number) : String(baseName(o).prefix(70)),
                 action: #selector(stackWithItem(_:)), keyEquivalent: "")
             i.target = self
             i.tag = Int(t.id)
             i.representedObject = o.id
+            if let col = colour(o) { i.image = Chrome.swatch(col, key: tileColours[String(o.id)]) }
             return i
         }
+        if others.count <= 14 { return others.map(row) }
+        var out = others.prefix(12).map(row)
+        let rest = others.dropFirst(12)
+        let more = NSMenuItem(title: "More Windows (\(rest.count))\u{2026}", action: nil, keyEquivalent: "")
+        let sub = NSMenu(title: more.title)
+        for o in rest.prefix(60) { sub.addItem(row(o)) }
+        more.submenu = sub
+        out.append(.separator())
+        out.append(more)
+        return out
     }
     func canvasMenu(_ e: NSEvent, _ p: CGPoint) {
         endRename(commit: true)
@@ -739,7 +791,7 @@ extension CanvasView {
             i.target = self
             i.tag = Int(t.id)
             i.representedObject = c.name
-            i.image = Chrome.swatch(c.color)
+            i.image = Chrome.swatch(c.color, key: c.name)
             i.state = c.name == now ? .on : .off
             return c.color == nil ? [.separator(), i] : [i]
         }
@@ -757,6 +809,7 @@ extension CanvasView {
         }
     }
     @objc func unstackItem(_ i: NSMenuItem) { if let t = tiles[CGWindowID(i.tag)] { unstack(t) } }
+    @objc func pinLiveItem(_ i: NSMenuItem) { if let t = tiles[CGWindowID(i.tag)] { togglePinLive(t) } }
     @objc func colourItem(_ i: NSMenuItem) {
         if let t = tiles[CGWindowID(i.tag)], let n = i.representedObject as? String {
             targets(t).forEach { setColour($0, n) }

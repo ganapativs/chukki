@@ -3,11 +3,16 @@
 import AppKit
 import ScreenCaptureKit
 
-// do=full keep: stageIt does not order a window out of full screen, like a Chrome that keeps it there (the strip's
-// word).
-var keepFull = false
-// the test window while it stands on your real screen for a native measure: the stage does not take it back
-var nativeTestID = CGWindowID(0)
+#if HOOKS
+    // do=full keep: stageIt does not order a window out of full screen, like a Chrome that keeps it there (the strip's
+    // word).
+    var keepFull = false
+    // the test window while it stands on your real screen for a native measure: the stage does not take it back
+    var nativeTestID = CGWindowID(0)
+#else
+    let keepFull = false
+    let nativeTestID: CGWindowID = 0
+#endif
 
 #if HOOKS  // the build you run holds none of this (build.sh checks its strings)
     extension CanvasView {
