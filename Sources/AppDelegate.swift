@@ -124,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         _ = sub(
             Copy.Menu.view,
             [
-                it("goto", #selector(goTo)), it("back", #selector(historyBack)),
+                it("goto", #selector(goTo)), it("scenes", #selector(showScenes)), it("back", #selector(historyBack)),
                 it("forward", #selector(historyForward)), it("all", #selector(allWindows)), nil,
                 it("zoomIn", #selector(zoomIn)), it("zoomOut", #selector(zoomOut)), it("fit", #selector(fitFocus)),
                 it("focus", #selector(focusThis)), nil,
@@ -643,7 +643,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             + [(kVK_ANSI_S, both, 40), (kVK_ANSI_L, both, 58), (kVK_ANSI_Z, both, 59)]
             + [
                 (kVK_ANSI_LeftBracket, both, 50), (kVK_ANSI_RightBracket, both, 51), (kVK_ANSI_K, both, 52),
-                (kVK_ANSI_Slash, both, 53), (kVK_ANSI_Grave, both, 54), (kVK_ANSI_V, both, 56), (kVK_Return, both, 57),
+                (kVK_ANSI_J, both, 43), (kVK_ANSI_Slash, both, 53), (kVK_ANSI_Grave, both, 54), (kVK_ANSI_V, both, 56),
+                (kVK_Return, both, 57),
             ]  // back, forward, the switcher, the shortcut sheet, the last window, the playing video, focus
             + Self.menuKeys.enumerated().map { ($1.code, both, 60 + $0) }
     }
@@ -674,6 +675,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc func arrangeItem(_ i: NSMenuItem) { canvas?.arrange(Layout.allCases[i.tag]) }
     @objc func lockItem() { canvas?.toggleLock() }
     @objc func toggleZen() { canvas?.toggleZenMode() }
+    @objc func showScenes() { canvas?.openScenes() }
     @objc func fanItem() {
         if let v = canvas {
             v.leaveTile()

@@ -101,7 +101,7 @@ func switcherFirstPick(rows: Int, query: String, topIsFocus: Bool) -> Int {
     query.isEmpty && topIsFocus && rows > 1 ? 1 : 0
 }
 
-enum ModalKind { case switcher, sheet, firstRun }
+enum ModalKind { case switcher, scenes, sheet, firstRun }
 
 /// The blur under a modal panel, over the whole window: the full-screen material, dimmed (black 0.30, Paper 0.10),
 /// so the panel's glass is not glass on grey glass. A click on it closes the panel; scroll and pinch stop here, so
@@ -851,6 +851,7 @@ extension CanvasView {
         guard let m = modal else { return }
         modal = nil
         switcher = nil
+        scenesPanel = nil
         if m.kind == .firstRun {
             firstRunClosed = shownState == .firstRun
             firstRunAsked = false

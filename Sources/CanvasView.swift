@@ -889,7 +889,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // in; historyMove: a step through it is no new entry.
     let lens = CALayer()
     // modalAt: when it opened (updateLOD)
-    var modal: (kind: ModalKind, backdrop: Backdrop, panel: NSView)?, modalAt = 0.0, switcher: Switcher?
+    var modal: (kind: ModalKind, backdrop: Backdrop, panel: NSView)?, modalAt = 0.0, switcher: Switcher?,
+        scenesPanel: ScenesPanel?
     var history = History(), historyMove = false, coach: NSView?, toolButtons: [Press] = []
     // the Arrange button's click
     var lastLayout = Layout(rawValue: UserDefaults.standard.string(forKey: "lastLayout") ?? "") ?? .grid

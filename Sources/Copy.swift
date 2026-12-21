@@ -47,7 +47,8 @@ enum Copy {
         k("deselectAll", "Deselect All", "a", .cmd([.command, .shift]), windows),
         k("rename", "Rename Window\u{2026}", "n", .hot, windows), k("colour", "Colour"),
         // View
-        k("goto", "Go to Window\u{2026}", "k", .hot, jump), k("back", "Back", "[", .hot, jump),
+        k("goto", "Go to Window\u{2026}", "k", .hot, jump), k("scenes", "Scenes\u{2026}", "j", .hot, move),
+        k("back", "Back", "[", .hot, jump),
         k("forward", "Forward", "]", .hot, jump), k("all", "All Windows", "\t", .cmd(.option), move),
         k("zoomIn", "Zoom In", "=", .cmd(.command), move), k("zoomOut", "Zoom Out", "-", .cmd(.command), move),
         k("fit", "Fit This Window", "0", .cmd(.command), move), k("focus", "Focus This Window", "\r", .hot, move),
@@ -138,6 +139,7 @@ enum Copy {
         "lock": "lock", "unlock": "lock.open", "lock.view": "hand.draw", "lock.pan": "hand.draw",
         "lock.zoom": "magnifyingglass", "lock.positions": "macwindow",
         "lock.sizes": "arrow.up.left.and.arrow.down.right", "lock.arrange": "wand.and.rays", "eqLook": "waveform",
+        "scenes": "rectangle.stack",
         "pinLive": "bolt.circle.fill", "zen": "eye.slash",
         "eqSmall": "chart.bar", "goto": "magnifyingglass", "all": "rectangle.3.group", "shortcuts": "keyboard",
         "settings": "gearshape", "update": "arrow.down.circle", "meter": "speedometer", "miniVideo": "pip",
