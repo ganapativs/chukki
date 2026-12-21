@@ -710,6 +710,48 @@ func renderKeys() {
             "focus snapshot LRU caps at 4 tiles and evicts oldest",
             v.snapOrder.count == 4 && t[0].canvasSnap == nil && t[1].canvasSnap == nil && t[5].canvasSnap != nil)
         v.clearAllTileSnaps()
+        // Energy telemetry math, idle 120 Hz->4 Hz downshift guard, and overview hover rate cap.
+        let e0 = EnergySnapshot(
+            time: 10, userTimeNs: 1_000_000_000, systemTimeNs: 500_000_000, billedSystemTimeNs: 200_000_000,
+            pkgIdleWakeups: 100, interruptWakeups: 40, physFootprintBytes: 50 * 1_048_576,
+            logicalWritesBytes: 10 * 1024)
+        let e1 = EnergySnapshot(
+            time: 12, userTimeNs: 1_200_000_000, systemTimeNs: 600_000_000, billedSystemTimeNs: 300_000_000,
+            pkgIdleWakeups: 120, interruptWakeups: 50, physFootprintBytes: 64 * 1_048_576,
+            logicalWritesBytes: 26 * 1024)
+        let ed = EnergyTracker.delta(prev: e0, cur: e1, dt: 2.0)
+        ok(
+            "EnergyTracker.delta computes exact cpu, sys, wakeups, mem, disk",
+            abs(ed.cpuPct - 15.0) < 0.01 && abs(ed.sysPct - 5.0) < 0.01 && abs(ed.wakeupsPerSec - 10.0) < 0.01
+                && abs(ed.interruptsPerSec - 5.0) < 0.01 && ed.memMB == 64 && abs(ed.diskKBPerSec - 8.0) < 0.01)
+        let procSnap = EnergyTracker.readProcess()
+        ok("EnergyTracker.readProcess returns positive footprint", (procSnap?.physFootprintBytes ?? 0) > 0)
+        let sysPow = EnergyTracker.readSystemPower()
+        ok("EnergyTracker.readSystemPower returns thermal state", !sysPow.thermal.isEmpty)
+        let eline = EnergyTracker.formatLine(ed, power: sysPow, streams: 2, mpx: 12, linkOn: false)
+        ok(
+            "EnergyTracker.formatLine emits expected telemetry fields",
+            eline.hasPrefix("energy: cpu=") && eline.contains("wkups=10/s") && eline.contains("link=off")
+                && eline.contains("batt="))
+        ok(
+            "Tile.mayThrottleIdle allows static quiet 120 Hz tile",
+            Tile.mayThrottleIdle(fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .quiet))
+        ok(
+            "Tile.mayThrottleIdle blocks audio, recording, active input, or non-fast tile",
+            !Tile.mayThrottleIdle(fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .audio)
+                && !Tile.mayThrottleIdle(
+                    fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .recording)
+                && !Tile.mayThrottleIdle(
+                    fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 0.4, media: .quiet)
+                && !Tile.mayThrottleIdle(
+                    fast: false, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .quiet)
+        )
+        v.cam.scale = 0.3
+        t[0].lod = LOD(res: 0.5, fps: 10)
+        let wOverview = v.warmth(t[0])
+        ok(
+            "warmth caps overview hover rate to <= 30 fps while keeping sharp res",
+            wOverview.map { $0.fps <= 30 && $0.res >= 0.5 } ?? false)
     }
     ok("nothing of this came on your screen or took your keys", !win.isVisible && !NSApp.isActive)
     d.window = nil

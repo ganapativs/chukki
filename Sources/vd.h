@@ -1,6 +1,7 @@
 // CGVirtualDisplay: CoreGraphics classes that make an extra display with no hardware. Private, not in the SDK headers.
 // Open-source apps that use the same classes: DeskPad, BetterDisplay. No SIP change, no entitlement.
 #import <Cocoa/Cocoa.h>
+#import <libproc.h>
 
 @class CGVirtualDisplay;
 

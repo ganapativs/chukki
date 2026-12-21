@@ -17,6 +17,7 @@ func handsOff(since t: Double) -> Bool {
 }
 var fingersAt = 0.0  // main thread: the last time 3 or more fingers moved on a trackpad (a swipe between desktops)
 var onFingers: ((Int32) -> Void)?
+var onAnyTouch: (() -> Void)?
 var fingers: Int32 = 0
 var touchDevices: [AnyObject] = []  // ponytail: turn three-finger drag on and it leaves the tile too
 /// A tap of four fingers = "all my windows"; works where the pointer is in a window, where a pinch is Chrome's page
@@ -95,6 +96,7 @@ func watchFingers() {
                 tapMoved = 0
                 tapAt = [:]
                 swipeSent = false
+                if let cb = onAnyTouch { DispatchQueue.main.async(execute: cb) }
             }
             tapMost = max(tapMost, n)
             // One touch is 96 bytes: its number at byte 16, its position at 32 and 36 (0...1). The

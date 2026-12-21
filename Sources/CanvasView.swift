@@ -356,6 +356,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     let awake = CALayer()  // stir()
     // restAt: when the view came to rest (tick's hold)
     var link: CADisplayLink?, idle = 0, restAt = 0.0, lastCPU = clock(), hideGen = 0
+    var energy = EnergyTracker(), energyLogAt = 0.0, offSpaceReport = 0, deepSleepGen = -1
     // RawL = the raw ln zoom your hand asked for in this pinch or Command-scroll (the rubber band
     // shows band(rawL)); held = fingers on the trackpad; bandAt = where the zoom was pinched, for its spring
     // back. filming: film.request.
@@ -506,7 +507,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         // it follows your hand, it never eases
         cursor.actions = Chrome.still("position", "contents", "bounds", "hidden", "anchorPoint")
         layer!.addSublayer(cursor)
-        hand = Hand(self) { [weak self] in self?.wake() }
+        hand = Hand(self) { [weak self] in
+            self?.focus?.throttleIdle(false)
+            self?.wake()
+        }
         if let h = hand {
             h.layer.contentsScale = 2
             h.layer.actions = cursor.actions
@@ -727,6 +731,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             // as Option-Tab. In another app the tap is that app's, and under VoiceOver it is
             // VoiceOver's (Option-Tab does the same)
         }
+        onAnyTouch = { [weak self] in self?.focus?.throttleIdle(false) }
         watchFingers()
         // A Space change by a key that systemKeysDown does not poll (Control-1 to 9, Mission Control, a
         // Dock click): the pointer leaves the tile, only when the canvas left the screen. A video's own

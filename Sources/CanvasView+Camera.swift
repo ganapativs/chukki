@@ -868,23 +868,43 @@ extension CanvasView {
         // MB a day for a canvas left open). So: while the link ticks or a tile sends pictures, with hooks,
         // and every 30 s at rest for the memory.
         let busy = ticks > 0 || (f.last ?? 0) > 0 || hooks || Int(Date().timeIntervalSince(started)) % 30 == 0
+        let ed = energy.sample()
+        let linkOn = link?.isPaused == false
+        let nowSec = CACurrentMediaTime()
+        Tile.lock.lock()
+        let streamCount = Tile.activeStreams
+        Tile.lock.unlock()
         Tile.reconfigs = 0
         ticks = 0
         worstTick = 0
         let cpu = clock()
         // ponytail: a 1 s timer can step over the 30th second now and then; a row skipped at rest loses nothing
         if busy {
-            log(
-                line
-                    + " | mem=\(footprintMB())MB cpu=\(Int(Double(cpu - lastCPU) / Double(CLOCKS_PER_SEC) * 100))% of one core"
-            )
+            let cpuStr =
+                ed.map { String(format: "%.1f%%", $0.cpuPct) }
+                ?? "\(Int(Double(cpu - lastCPU) / Double(CLOCKS_PER_SEC) * 100))%"
+            let wkupStr = ed.map { String(format: " wkups=%.0f/s", $0.wakeupsPerSec) } ?? ""
+            let mem = ed?.memMB ?? footprintMB()
+            log(line + " | mem=\(mem)MB cpu=\(cpuStr)\(wkupStr)")
         }  // this app only; capture work inside the system is not in it
+        if let ed {
+            let hot = ed.cpuPct >= 10 || mpx > 5 || ed.wakeupsPerSec >= 30
+            if nowSec - energyLogAt >= (hot ? 10 : 30) {
+                energyLogAt = nowSec
+                let sp = EnergyTracker.readSystemPower()
+                log(EnergyTracker.formatLine(ed, power: sp, streams: streamCount, mpx: Int(mpx), linkOn: linkOn))
+            }
+        }
         // the numbers go to run.log only. Messages are toasts (Toast.swift); help is the coach line and the
         // shortcut sheet
         lastCPU = cpu
         endLostPress()  // CanvasView+Input.swift: a drag with no button down
         heldLooks()  // Loader.swift: Stop sharing, a window with no stream
-        checkState()  // AppStates.swift: once a second
-        watchStageManager()  // SystemHooks.swift
+        let offSpaceIdle = window?.isOnActiveSpace == false && !linkOn && (f.last ?? 0) == 0 && !hooks
+        offSpaceReport += 1
+        if !offSpaceIdle || offSpaceReport % 5 == 0 {
+            checkState()  // AppStates.swift: once a second on-screen, every 5 s idle off-space
+            watchStageManager()  // SystemHooks.swift
+        }
     }
 }

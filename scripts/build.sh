@@ -20,7 +20,7 @@ if [ -n "$HOOKS" ]; then compile "$APP/Contents/MacOS/Chukki" -O -wmo -assert-co
   CHECK=$(mktemp -d)
   trap 'rm -rf "$CHECK"' EXIT # the same source, unoptimised, only to run the self-check
   ARCHS=$(uname -m) compile "$CHECK/Chukki" -Onone -D HOOKS &
-  compile "$APP/Contents/MacOS/Chukki" -O -wmo
+  compile "$APP/Contents/MacOS/Chukki" -Osize -wmo -Xlinker -dead_strip
   wait $!
 fi
 # The build you run must hold no hook code (#if HOOKS in WebTest.swift and E2E.swift; this proves it). A string of

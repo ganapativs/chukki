@@ -54,6 +54,7 @@ final class Tile: NSObject, SCStreamOutput {
     static var onStreamSlotFreed: (() -> Void)?  // main thread: wakes deferred tiles when a live stream ends
     var stripDirty = false  // viewport-culled zoom skipped this tile's strip; reconciled on pan-in or rest
     var closed = false  // under Tile.lock: the window is gone, no stream may start for it
+    var idleThrottled = false, offSpaceSlow = false  // idleThrottled under Tile.lock; offSpaceSlow main thread
     static let lock = NSLock()  // guards pending, pixels and every tile's frames
     static var pending: [CGWindowID: Any] = [:]  // newest picture per tile, shown on the next display tick
     static var pixels = 0, reconfigs = 0  // since the last report
@@ -381,9 +382,12 @@ final class Tile: NSObject, SCStreamOutput {
         }  // tests/screen.sh H5
         // A part of the stage at the stage's rate: half a stage frame. At exactly one frame the stream
         // refused frames that came a little early (measured: gate 1/120 sent 97 to 111 of 120, 1/240 116 to
-        // 120). The window's own surface: windowGate.
-        cfg.minimumFrameInterval = CMTime(
-            value: 1, timescale: CMTimeScale(part == nil && l.fps >= stageHz ? Tile.windowGate : Tile.gate(l.fps)))
+        // 120). The window's own surface: windowGate. Off-space deep sleep drops 1 fps streams to 0.2 fps.
+        cfg.minimumFrameInterval =
+            offSpaceSlow && l.fps == 1
+            ? CMTime(value: 5, timescale: 1)
+            : CMTime(
+                value: 1, timescale: CMTimeScale(part == nil && l.fps >= stageHz ? Tile.windowGate : Tile.gate(l.fps)))
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
         // the canvas draws the pointer itself, one picture behind your hand: a pointer inside the capture
         // is about 3 behind
@@ -440,11 +444,13 @@ final class Tile: NSObject, SCStreamOutput {
             let cur = self.stream
             let gone = self.closed || Tile.quitting
             let lost = self.lost
+            self.idleThrottled = false
             // Atomic check-and-reserve on the serial setup queue eliminates TOCTOU races when many tiles
             // request streams in the same tick.
             let overCap = !bypassCap && cur == nil && Tile.activeStreams >= Tile.maxLiveStreams
             Tile.lock.unlock()
             guard !gone else { return }
+            self.lastCfg = cfg
             if overCap {
                 log("stream: window \(self.id) deferred atomically, \(Tile.maxLiveStreams) live streams active")
                 DispatchQueue.main.async { self.lod = LOD(res: 0, fps: 0) }
@@ -676,6 +682,12 @@ final class Tile: NSObject, SCStreamOutput {
             // A page completely static for >1 s with no user input skips 3 of 4 IOSurface row scans; any mouse
             // move, click, scroll, or key resets inputIdle within 50 ms.
             if old == nil && all && quick && quiet > stageHz && inputIdle > 0.5 {
+                if !watched,
+                    Tile.mayThrottleIdle(
+                        fast: quick, quiet: quiet, stageHz: stageHz, inputIdle: inputIdle, media: media)
+                {
+                    throttleIdle(true)
+                }
                 staticSkip += 1
                 if (staticSkip & 3) != 0 {
                     Tile.lock.lock()
@@ -686,6 +698,7 @@ final class Tile: NSObject, SCStreamOutput {
                 }
             } else {
                 staticSkip = 0
+                if inputIdle <= 0.5 { throttleIdle(false) }
             }
             let row =
                 old == nil && all
@@ -693,6 +706,7 @@ final class Tile: NSObject, SCStreamOutput {
                     surface, onShow, phase, every: Tile.step(CVPixelBufferGetHeight(pb), rest: rest),
                     near: rest ? moved : []) : 0
             let still = row == nil
+            if !still { throttleIdle(false) }
             if let row, row > 0 {
                 moved.removeAll { abs($0 - row) < 64 }
                 moved = moved.suffix(3) + [row]
@@ -724,6 +738,74 @@ final class Tile: NSObject, SCStreamOutput {
     }
     private var head = HeadWatch()  // capture queue
     private var inputCheckAt = 0.0, inputIdle = 0.0, staticSkip = 0  // capture queue
+    private var lastCfg: SCStreamConfiguration?  // setup queue
+
+    /// True when a focused 120 Hz stream has been static long enough with no user input or media to downshift to 4 Hz.
+    static func mayThrottleIdle(fast: Bool, quiet: Int, stageHz: Int, inputIdle: Double, media: Media) -> Bool {
+        fast && media == .quiet && quiet > stageHz * 2 && inputIdle > 1.8
+    }
+
+    /// Downshifts an existing 1 fps off-space stream to 0.2 fps in place (no new SCStream).
+    func applyOffSpaceRate() {
+        Tile.lock.lock()
+        guard let cur = stream, !closed, !Tile.quitting else {
+            Tile.lock.unlock()
+            return
+        }
+        Tile.lock.unlock()
+        Tile.setup.async {
+            guard let base = self.lastCfg else { return }
+            cur.updateConfiguration(Tile.copyStreamCfg(base, interval: CMTime(value: 5, timescale: 1))) { err in
+                if let err { log("off-space throttle error \(self.id): \(err.localizedDescription)") }
+            }
+        }
+    }
+
+    /// Downshifts a static 120 Hz stream to 4 Hz in place (no new SCStream) or restores full 120 Hz immediately on input.
+    func throttleIdle(_ on: Bool) {
+        Tile.lock.lock()
+        guard let cur = stream, !closed, !Tile.quitting else {
+            Tile.lock.unlock()
+            return
+        }
+        if on {
+            guard fast, media == .quiet, !idleThrottled else {
+                Tile.lock.unlock()
+                return
+            }
+            idleThrottled = true
+        } else {
+            guard idleThrottled else {
+                Tile.lock.unlock()
+                return
+            }
+            idleThrottled = false
+        }
+        Tile.lock.unlock()
+        Tile.setup.async {
+            guard let base = self.lastCfg else { return }
+            let cfg = on ? Tile.copyStreamCfg(base, interval: CMTime(value: 1, timescale: 4)) : base
+            cur.updateConfiguration(cfg) { err in
+                if let err { log("throttle error \(self.id): \(err.localizedDescription)") }
+            }
+        }
+    }
+
+    private static func copyStreamCfg(_ base: SCStreamConfiguration, interval: CMTime) -> SCStreamConfiguration {
+        let c = SCStreamConfiguration()
+        c.width = base.width
+        c.height = base.height
+        c.preservesAspectRatio = base.preservesAspectRatio
+        c.ignoreShadowsDisplay = base.ignoreShadowsDisplay
+        c.ignoreShadowsSingleWindow = base.ignoreShadowsSingleWindow
+        c.scalesToFit = base.scalesToFit
+        c.showsCursor = base.showsCursor
+        c.pixelFormat = base.pixelFormat
+        c.queueDepth = base.queueDepth
+        if base.sourceRect != .zero { c.sourceRect = base.sourceRect }
+        c.minimumFrameInterval = interval
+        return c
+    }
     /// VideoPart.swift: 8 looks a second, on the capture queue, only while the window plays sound.
     private func look(_ s: IOSurface) {
         let now = CACurrentMediaTime()

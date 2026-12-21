@@ -1532,6 +1532,11 @@ extension CanvasView {
     func lookMedia() {
         guard !Tile.quitting else { return }
         let asked = CACurrentMediaTime()
+        if soundWatch != nil, !mediaOn, !tiles.values.contains(where: { $0.media != .quiet }), !mediaAgain,
+            asked - mediaAt < 15.0
+        {
+            return
+        }
         if window?.isOnActiveSpace == false, playBar == nil, !mediaAgain, asked - mediaAt < 6.0 { return }
         layoutPlay()
         guard !mediaBusy else {

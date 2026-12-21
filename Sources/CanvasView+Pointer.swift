@@ -147,6 +147,7 @@ extension CanvasView {
         // before focusOn: its pass gives this tile its full rate, at once at rest, at 95% of a flight
         // (tick)
         hold = holdStep(hold, .enter(t))
+        t.throttleIdle(false)
         focusOn(t)
         let target = spot(t, u, v, in: r)
         wake()
@@ -452,6 +453,7 @@ extension CanvasView {
     /// mine: the event is for a window of this app (the local monitor); else it went to another app (the global one).
     func pointer(_ e: NSEvent, mine: Bool = false) {
         if pipBusy { return }  // Pip.swift: the pointer is in the small window for a click and comes back by itself
+        focus?.throttleIdle(false)
         let t0 = CACurrentMediaTime()
         defer { slow("pointer", t0) }
         let jumped = lastWarp > 0  // no move since the last jump
@@ -719,14 +721,14 @@ extension CanvasView {
     }
     func startLooks() -> Timer {
         var n = 0
-        let l = Timer.scheduledTimer(withTimeInterval: inside == nil ? 0.1 : 1.0 / 30, repeats: true) { [weak self] _ in
+        let l = Timer.scheduledTimer(withTimeInterval: inside == nil ? 0.5 : 1.0 / 30, repeats: true) { [weak self] _ in
             guard let s = self else { return }
             n += 1
             if s.inside == nil {
-                if s.window?.isOnActiveSpace != false || n % 5 == 0 { s.followHand() }
+                if s.window?.isOnActiveSpace != false || n % 4 == 0 { s.followHand() }
                 return
             }
-            if CACurrentMediaTime() - s.lastTick > 0.05 { s.followHand() }  // else each frame does
+            if hand == nil || CACurrentMediaTime() - s.lastTick > 0.05 { s.followHand() }  // else each frame does
             // a window list asks the window server; mid-flight nothing over the tile can change
             guard s.fly == nil else { return }
             if !s.popups.contains(where: { $0.layer == 101 }), s.inside?.reach == nil,
@@ -737,7 +739,7 @@ extension CanvasView {
             }
             s.lookMenus()
         }
-        l.tolerance = inside == nil ? 0.02 : 0.005
+        l.tolerance = inside == nil ? 0.1 : 0.005
         RunLoop.main.add(l, forMode: .common)
         return l
     }

@@ -94,8 +94,9 @@ struct Pace {
 final class Hand: NSObject {
     let layer = CALayer(), host = CALayerHost()
     private let context: CAContext, lock = NSLock(), moved: () -> Void
-    // map, pace, quiet, moves: under lock; link, rest, was, still: this thread's
+    // map, pace, quiet, moves: under lock; link, rest, restTap, was, still: this thread's
     private var map: HandMap?, loop: CFRunLoop?, link: CADisplayLink!, rest: Timer!
+    private var restTap: CFMachPort?, restingNow = false
     // quiet: until then nothing is added (a click this app makes); sentAt: the last addition; taken: macOS was
     // seen to take one; misses: those it did not, before that
     private var pace: Pace?, quiet = 0.0, moves = HIDMoves(), sentAt = 0.0, taken = false, misses = 0
@@ -116,10 +117,35 @@ final class Hand: NSObject {
         link = view.displayLink(target: self, selector: #selector(beat(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 120, maximum: 120, preferred: 120)
         link.isPaused = true
-        rest = Timer(fire: .distantFuture, interval: 1.0 / 120, repeats: true) { [weak self] _ in self?.look() }
+        rest = Timer(fire: .distantFuture, interval: 1.0 / 20, repeats: true) { [weak self] _ in self?.look() }
+        rest.tolerance = 0.01
         let t = Thread { [self] in
             link.add(to: .current, forMode: .common)
             RunLoop.current.add(rest, forMode: .common)
+            // Passive listen-only tap wakes Hand on the very first mouse/scroll event with 0 idle wakeups/s.
+            let mask: CGEventMask =
+                (1 << CGEventType.mouseMoved.rawValue) | (1 << CGEventType.leftMouseDragged.rawValue)
+                | (1 << CGEventType.rightMouseDragged.rawValue) | (1 << CGEventType.otherMouseDragged.rawValue)
+                | (1 << CGEventType.scrollWheel.rawValue)
+            let me = Unmanaged.passUnretained(self).toOpaque()
+            if let tap = CGEvent.tapCreate(
+                tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly, eventsOfInterest: mask,
+                callback: { _, type, event, refcon in
+                    guard let refcon else { return Unmanaged.passUnretained(event) }
+                    let h = Unmanaged<Hand>.fromOpaque(refcon).takeUnretainedValue()
+                    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                        if h.restingNow, let port = h.restTap { CGEvent.tapEnable(tap: port, enable: true) }
+                    } else {
+                        h.wakeFromTap()
+                    }
+                    return Unmanaged.passUnretained(event)
+                }, userInfo: me)
+            {
+                restTap = tap
+                let src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+                CFRunLoopAddSource(CFRunLoopGetCurrent(), src, .commonModes)
+                CGEvent.tapEnable(tap: tap, enable: false)
+            }
             lock.lock()
             loop = CFRunLoopGetCurrent()
             let due = map != nil
@@ -180,11 +206,27 @@ final class Hand: NSObject {
         { usleep(100) }  // until it is there
         if shown { pace = nil } else { pace?.due = p }
     }
+    private func wakeFromTap() {
+        guard restingNow else { return }
+        lock.lock()
+        let on = map != nil
+        lock.unlock()
+        guard on else { return run(false) }
+        run(true)
+        DispatchQueue.main.async(execute: moved)
+    }
     private func run(_ on: Bool, resting: Bool = false) {
         still = 0
         was = .zero
+        restingNow = resting
         link.isPaused = !on
-        rest.fireDate = resting ? Date() : .distantFuture
+        if resting, let tap = restTap {
+            rest.fireDate = .distantFuture
+            CGEvent.tapEnable(tap: tap, enable: true)
+        } else {
+            if let tap = restTap { CGEvent.tapEnable(tap: tap, enable: false) }
+            rest.fireDate = resting ? Date() : .distantFuture
+        }
     }
     @objc private func beat(_ link: CADisplayLink) {
         // as the main thread's frames (CanvasView.tick); only this thread sleeps

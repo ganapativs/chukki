@@ -77,12 +77,31 @@ extension CanvasView {
             for t in tiles.values where t.lod.res > 0 { t.wanted = LOD(res: t.lod.res, fps: 1) }
             // nobody sees the canvas: every window is covered
             if full { lid(modal != nil ? [] : Set(tiles.values.filter { $0.staged && $0.window != nil }.map(\.id))) }
+            if modal == nil, deepSleepGen != hideGen {
+                deepSleepGen = hideGen
+                let gen = hideGen
+                DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+                    guard let self, self.hideGen == gen,
+                        self.window?.occlusionState.contains(.visible) == false
+                            || self.window?.isOnActiveSpace == false
+                    else { return }
+                    var changed = false
+                    for t in self.tiles.values where !t.offSpaceSlow && t.lod.fps == 1 && t.lod.res > 0 {
+                        t.offSpaceSlow = true
+                        t.applyOffSpaceRate()
+                        changed = true
+                    }
+                    if changed { log("energy: off-space deep sleep 0.2 fps") }
+                }
+            }
             if needsStreamWork() {
                 streamsCheckDue = true
                 wake()
             }
             return
         }
+        deepSleepGen = -1
+        for t in tiles.values where t.offSpaceSlow { t.offSpaceSlow = false }
         // During a flight a tile is judged for the view now and for the view at the landing, and gets the
         // better of the two. Otherwise a jump from the map judged the target for the view at the click,
         // where it was off screen, and it stayed at 1/8 size. At 95% (fly.near) only the landing's view
@@ -250,7 +269,9 @@ extension CanvasView {
         guard cam.scale < 0.5, inside == nil || inside === t, modal == nil, t.window != nil, t.lod.res > 0 else {
             return nil
         }
-        return LOD(res: LOD.pick(zoom: tileView(t).scale * t.zoom, visible: 1).res, fps: stageHz)
+        return LOD(
+            res: LOD.pick(zoom: tileView(t).scale * t.zoom, visible: 1).res,
+            fps: inside === t ? stageHz : min(30, stageHz))
     }
     /// Tiles ride a spring now (a drop, a pile): the full pass waits until it settles, through lastMove, and
     /// the 0.1 s timer runs it then (row 5 of review code-3).
