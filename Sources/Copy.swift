@@ -425,6 +425,14 @@ enum Copy {
         static var versionNumber: String {
             Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Development build"
         }
+        static var buildID: String? {
+            guard let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String, !b.isEmpty, b != versionNumber
+            else { return nil }
+            return b
+        }
+        static var versionDisplay: String {
+            buildID.map { "\(versionNumber) (\($0))" } ?? versionNumber
+        }
     }
 }
 

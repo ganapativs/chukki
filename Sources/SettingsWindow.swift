@@ -611,7 +611,7 @@ struct UpdateRow: View {
             default: Button(Copy.Update.check) { Task { await u.check() } }
             }
         } label: {
-            Text("\(Copy.Pref.version) \(Copy.Pref.versionNumber)")
+            Text("\(Copy.Pref.version) \(Copy.Pref.versionDisplay)")
             switch u.state {
             case .newest: Text(Copy.Update.newest)
             case .noAnswer: Text(Copy.Update.noAnswer)

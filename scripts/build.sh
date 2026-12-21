@@ -55,7 +55,12 @@ cat >"$APP/Contents/Info.plist" <<'EOF'
 </dict></plist>
 EOF
 V=$(cat VERSION)
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $V" -c "Add :CFBundleVersion string $V" "$APP/Contents/Info.plist"
+if [ -z "$BUILD_ID" ] && git rev-parse --short HEAD >/dev/null 2>&1; then
+  BUILD_ID=$(git rev-parse --short HEAD)
+  git diff --quiet --ignore-submodules HEAD 2>/dev/null || BUILD_ID="$BUILD_ID-dirty"
+fi
+B=${BUILD_ID:-$V}
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $V" -c "Add :CFBundleVersion string $B" "$APP/Contents/Info.plist"
 # Sign with the Apple Development certificate when one exists: macOS then keeps the 2 permission grants across
 # rebuilds.
 # Without one the signature is ad hoc and every rebuild resets the grants.
