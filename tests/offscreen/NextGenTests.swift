@@ -114,6 +114,11 @@ func renderNextGen() {
         close(cfd2)
         ok("ExtensionBridge preserves authenticated client on extra connection", bridge.activateTab("42"))
         close(cfd)
+        let disconnectDeadline = Date().addingTimeInterval(2.0)
+        while bridge.isConnectedNow && Date() < disconnectDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        ok("ExtensionBridge clears connected state on disconnect", !bridge.isConnectedNow)
     }
     let unauthSnap = bridge.handleRawFrame(
         Data(#"{"type":"snapshot","windows":[]}"#.utf8), requireAuth: true)

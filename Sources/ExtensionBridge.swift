@@ -117,7 +117,7 @@ final class ExtensionBridge: ObservableObject {
     private var windows: [BridgeWindowPayload] = []
     private var serverFD: Int32 = -1
     private var clientFD: Int32 = -1
-    private var clientAuthenticated = false
+    private var clientAuthenticated = false  // under stateLock alongside connectedFlag
     private var connectedFlag = false  // under stateLock for thread-safe reads off main
     private var acceptSource: DispatchSourceRead?
     private var clientSource: DispatchSourceRead?
@@ -171,6 +171,12 @@ final class ExtensionBridge: ObservableObject {
         stateLock.lock()
         defer { stateLock.unlock() }
         return connectedFlag
+    }
+
+    private var isAuthenticatedNow: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return clientAuthenticated
     }
 
     func syncWithSetting() {
@@ -266,7 +272,7 @@ final class ExtensionBridge: ObservableObject {
         // The token keeps out clients that cannot read Application Support. A process of the same user can read
         // it, and that user is trusted with the bridge like the rest of their account. One authenticated client
         // holds the socket until it closes; Chrome's host exits with the extension, so that frees it.
-        if clientFD >= 0 && clientAuthenticated {
+        if clientFD >= 0 && isAuthenticatedNow {
             log("bridge: rejecting new connection while authenticated client is active")
             close(fd)
             return
@@ -274,8 +280,8 @@ final class ExtensionBridge: ObservableObject {
         closeClientLocked()
         _ = fcntl(fd, F_SETFL, O_NONBLOCK)
         clientFD = fd
-        clientAuthenticated = false
         stateLock.lock()
+        clientAuthenticated = false
         connectedFlag = false
         stateLock.unlock()
         readBuffer.removeAll(keepingCapacity: true)
@@ -293,8 +299,8 @@ final class ExtensionBridge: ObservableObject {
             close(clientFD)
             clientFD = -1
         }
-        clientAuthenticated = false
         stateLock.lock()
+        clientAuthenticated = false
         connectedFlag = false
         stateLock.unlock()
         readBuffer.removeAll(keepingCapacity: true)
@@ -355,15 +361,15 @@ final class ExtensionBridge: ObservableObject {
                     log("bridge: rejected hello with invalid token")
                     return .invalid("bad_token")
                 }
-                clientAuthenticated = true
             }
-            publish(
-                running: serverFD >= 0, connected: true, count: nil, status: "Connected (\(browser) \(version))")
             stateLock.lock()
+            if requireAuth { clientAuthenticated = true }
             connectedFlag = true
             stateLock.unlock()
+            publish(
+                running: serverFD >= 0, connected: true, count: nil, status: "Connected (\(browser) \(version))")
         case .snapshot(let wins):
-            if requireAuth && !clientAuthenticated {
+            if requireAuth && !isAuthenticatedNow {
                 log("bridge: rejected unauthenticated snapshot")
                 return .invalid("unauthenticated")
             }
@@ -375,7 +381,7 @@ final class ExtensionBridge: ObservableObject {
             publish(running: serverFD >= 0, connected: true, count: total, status: "\(total) tabs synced")
             if let cb = onUpdate { DispatchQueue.main.async(execute: cb) }
         case .ack:
-            if requireAuth && !clientAuthenticated {
+            if requireAuth && !isAuthenticatedNow {
                 return .invalid("unauthenticated")
             }
         case .invalid(let reason):
