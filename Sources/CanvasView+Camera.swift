@@ -118,6 +118,7 @@ extension CanvasView {
     /// The display link sleeps when nothing moves (tick, idle). A camera move, the pointer in a tile or a
     /// level-of-detail change wakes it; a picture does not.
     func wake() {
+        guard !systemAsleep else { return }
         idle = 0
         Tile.lock.lock()
         Tile.asleep = false
@@ -558,7 +559,10 @@ extension CanvasView {
             y: (room.midY - stripRoom / 2 - padded.midY * c.scale).rounded())
         return c
     }
-    func fitAll() { if let c = allView() { glide(to: c) } }
+    func fitAll() {
+        guard free(.view) else { return }
+        if let c = allView() { glide(to: c) }
+    }
 
     @objc func tick(_ link: CADisplayLink) {
         // Fires 4 ms into the frame, not at its start. The window server collects the changes of all apps
@@ -652,7 +656,7 @@ extension CanvasView {
         // Keep SCStream reconfigurations completely frozen during active flights so replayd/WindowServer never stall
         // mid-animation; only start a first stream for a blank tile that has no picture at all yet.
         var budget = most
-        guard streamsCheckDue else { return budget }
+        guard !systemAsleep, streamsCheckDue else { return budget }
         if fly != nil {
             for t in tiles.values
             where !Tile.held && t.paused != .shared && t.lod.res == 0 && t.layer.contents == nil && t.wanted.fps > 0
@@ -667,11 +671,12 @@ extension CanvasView {
         let moving = drag != nil || steering != nil
         let restStill = !moving && now - lastMove > 0.15
         let swap = { (t: Tile) in
-            t.part == t.shown
-                ? t.filterDue
-                : t.part != nil
-                    ? t.shown != nil || !moving
-                    : (restStill || (!moving && t === self.focus)) && (t.staged || now - t.offAt > 1)
+            t.sizeDeferred
+                || (t.part == t.shown
+                    ? t.filterDue
+                    : t.part != nil
+                        ? t.shown != nil || !moving
+                        : (restStill || (!moving && t === self.focus)) && (t.staged || now - t.offAt > 1))
         }
         var pendingMore = false
         for visibleFirst in [true, false] {
@@ -741,7 +746,7 @@ extension CanvasView {
         } else if pipInside, let m = mini, m.tile === pip, let pf = pipStageFrame, pf.width > 10, pf.height > 10 {
             refreshCursorShape()
             let vf = m.pipPictureFrame(in: self)
-            let k = vf.width / max(pf.width, 1)
+            let k = max(vf.width / max(pf.width, 1), 0.01)
             let p = CGEvent(source: nil)?.location ?? CGPoint(x: pf.midX, y: pf.midY)
             let at = hand?.seen ?? CGPoint(x: vf.minX + (p.x - pf.minX) * k, y: vf.maxY - (p.y - pf.minY) * k)
             if at != handAt {
@@ -848,9 +853,11 @@ extension CanvasView {
         let active = hasActiveMotion(now: now, budget: budget, most: most, keys: keys, pacing: pacing)
         idle = active ? 0 : idle + 1
         // lastMove is ahead while the window still grows into your screen (sized)
-        let full = fly == nil && steering == nil && drag == nil && immersed && (now >= lastMove || bg.isHidden)
+        let full =
+            fly == nil && steering == nil && drag == nil && (immersed || splitPair != nil)
+            && (now >= lastMove || bg.isHidden)
         // not before the window has the screen's size: the theme, not a black rim, shows until then
-        solid(full && focus.map { edgeToEdge($0) && $0.sizing == nil } == true)
+        solid(splitPair != nil || (full && focus.map { edgeToEdge($0) && $0.sizing == nil } == true))
         if fly == nil && steering == nil { updateNearShade() }
         if idle > 3 {
             Tile.lock.lock()

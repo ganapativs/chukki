@@ -53,21 +53,42 @@ final class SmartRulesStore: ObservableObject {
         load()
     }
 
+    private var backupURL: URL { url.appendingPathExtension("bak") }
+
     func load() {
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        let fm = FileManager.default
+        if fm.fileExists(atPath: url.path) {
+            do {
+                let data = try Data(contentsOf: url)
+                rules = try JSONDecoder().decode([SmartRule].self, from: data)
+                return
+            } catch {
+                log("rules: failed to load primary (\(error.localizedDescription))")
+            }
+        }
+        guard fm.fileExists(atPath: backupURL.path) else { return }
         do {
-            let data = try Data(contentsOf: url)
+            let data = try Data(contentsOf: backupURL)
             rules = try JSONDecoder().decode([SmartRule].self, from: data)
+            log("rules: recovered from backup")
         } catch {
-            log("rules: failed to load (\(error.localizedDescription))")
+            log("rules: failed to load backup (\(error.localizedDescription))")
         }
     }
 
     func save() {
         do {
-            try FileManager.default.createDirectory(
+            let fm = FileManager.default
+            try fm.createDirectory(
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(rules)
+            if fm.fileExists(atPath: url.path),
+                let existing = try? Data(contentsOf: url),
+                (try? JSONDecoder().decode([SmartRule].self, from: existing)) != nil
+            {
+                try? fm.removeItem(at: backupURL)
+                try? fm.copyItem(at: url, to: backupURL)
+            }
             try data.write(to: url, options: .atomic)
         } catch {
             log("rules: failed to save (\(error.localizedDescription))")
@@ -121,11 +142,20 @@ func planSmartRules(
         if groups[key]?.contains(id) != true { groups[key, default: []].append(id) }
     }
 
-    // Stable profile -> palette mapping so each profile gets the same accent colour every run.
-    let allProfiles = Array(Set(tiles.compactMap { fingerprints[$0.id]?.profile }.filter { !$0.isEmpty })).sorted()
+    // Deterministic FNV-1a profile -> palette mapping so adding/removing profiles never shifts existing colours.
+    func profileColour(_ profile: String) -> String {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in profile.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        return profilePalette[Int(hash % UInt64(profilePalette.count))]
+    }
     var profileColourMap: [String: String] = [:]
-    for (idx, prof) in allProfiles.enumerated() {
-        profileColourMap[prof] = profilePalette[idx % profilePalette.count]
+    for t in tiles {
+        if let prof = fingerprints[t.id]?.profile, !prof.isEmpty, profileColourMap[prof] == nil {
+            profileColourMap[prof] = profileColour(prof)
+        }
     }
 
     for t in tiles {
@@ -215,26 +245,71 @@ extension CanvasView {
         }
         let beforePos = centres()
         let beforeZoom = zooms()
+        let beforePiles = piles
+        let beforeColours = tileColours
+        let beforePins = pinnedLive
+        var nextColours = tileColours
         for (id, cname) in plan.colours {
-            tileColours[String(id)] = cname
-            if let t = tiles[id] { paintColour(t) }
+            nextColours[String(id)] = cname
         }
-        for id in plan.pins where !pinnedLive.contains(id) {
-            pinnedLive.append(id)
-            if let t = tiles[id] { name(t) }
+        var nextPins = pinnedLive
+        for id in plan.pins where !nextPins.contains(id) {
+            nextPins.append(id)
         }
+        var nextPiles = piles
         if !plan.stackGroups.isEmpty {
-            var nextPiles = piles
+            var claimed: Set<CGWindowID> = []
             for group in plan.stackGroups {
-                let gSet = Set(group)
+                let unique = group.filter { claimed.insert($0).inserted }
+                guard unique.count > 1 else { continue }
+                let gSet = Set(unique)
                 nextPiles = nextPiles.map { $0.filter { !gSet.contains($0) } }.filter { $0.count > 1 }
-                nextPiles.append(group)
+                nextPiles.append(unique)
             }
+        }
+        let changedColours = nextColours != beforeColours
+        let changedPins = nextPins != beforePins
+        let changedPiles = nextPiles != beforePiles
+        guard changedColours || changedPins || changedPiles else {
+            if interactive { showToast("No smart rule changes to apply") }
+            return plan
+        }
+        if changedColours {
+            tileColours = nextColours
+            UserDefaults.standard.set(tileColours, forKey: "colours")
+            for (id, _) in plan.colours {
+                if let t = tiles[id] { paintColour(t) }
+            }
+        }
+        if changedPins {
+            pinnedLive = nextPins
+            for id in plan.pins {
+                if let t = tiles[id] {
+                    name(t)
+                    updateStateMark(t)
+                }
+            }
+        }
+        if changedPiles {
             piles = nextPiles
             settlePiles()
         }
-        if interactive || !plan.stackGroups.isEmpty {
-            registerUndo("Smart Rules", beforePos, zooms: beforeZoom)
+        undoStep("Smart Rules") {
+            $0.registerUndo(withTarget: self) { v in
+                v.piles = beforePiles
+                v.tileColours = beforeColours
+                UserDefaults.standard.set(v.tileColours, forKey: "colours")
+                v.pinnedLive = beforePins
+                for t in v.tiles.values {
+                    v.paintColour(t)
+                    v.name(t)
+                    v.updateStateMark(t)
+                }
+                v.putBack(beforePos, "Smart Rules", zooms: beforeZoom)
+                v.settlePiles()
+                v.savePlaces()
+                v.layoutMap()
+            }
         }
         savePlaces()
         layoutMap()

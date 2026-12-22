@@ -243,7 +243,8 @@ extension CanvasView {
             pill.update(music: playing.contains(where: \.on), locked: !lock.isEmpty, theme: Settings.shared.theme)
             layoutZen()
             pill.isHidden = false
-            let showNow = !immersed || barsUp
+            let hideChrome = immersed || splitPair != nil
+            let showNow = !hideChrome || barsUp
             if animated, !calm {
                 for v in bottomViews where !v.isHidden && v.alphaValue > 0.01 {
                     let dx = centerX - v.frame.midX
@@ -288,15 +289,18 @@ extension CanvasView {
                 } else {
                     pill.alphaValue = 0
                 }
+                if !showNow { pill.stopPulse() }
             } else {
                 for v in bottomViews {
                     v.layer?.removeAnimation(forKey: "zenCollapse")
                     v.layer?.removeAnimation(forKey: "zenExpand")
+                    v.layer?.removeAnimation(forKey: "edge")
                     v.layer?.transform = CATransform3DIdentity
                     v.alphaValue = 0
                     v.isHidden = true
                 }
                 pill.alphaValue = showNow ? 1 : 0
+                if !showNow { pill.stopPulse() }
             }
             fadeBars()
         } else {
@@ -322,6 +326,7 @@ extension CanvasView {
                 let fromNow = v.layer?.presentation()?.transform
                 let wasCollapsing = v.layer?.animation(forKey: "zenCollapse") != nil
                 v.layer?.removeAnimation(forKey: "zenCollapse")
+                v.layer?.removeAnimation(forKey: "edge")
                 v.layer?.transform = CATransform3DIdentity
                 let shouldShow: Bool
                 if v === map {
@@ -331,7 +336,8 @@ extension CanvasView {
                 }
                 guard shouldShow else { continue }
                 v.isHidden = false
-                if !immersed || barsUp {
+                let hideChrome = immersed || splitPair != nil
+                if !hideChrome || barsUp {
                     if animated, !calm, let l = v.layer {
                         let dx = centerX - v.frame.midX
                         let expand = Tokens.spring("transform", Tokens.panelOpen)

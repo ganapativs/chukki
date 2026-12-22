@@ -378,24 +378,33 @@ extension CanvasView {
             return CATransaction.commit()
         }
         let real = tiles.values.filter { $0.window != nil }
-        if map.isHidden, !real.isEmpty, !zenMode {
-            map.isHidden = false
-            layoutShelf()
-            rise(map)
-        }
-        guard let box = allTiles, !real.isEmpty else {
-            if !map.isHidden, map.alphaValue == 1 {
+        let shouldShow = !real.isEmpty && !zenMode && !immersed && splitPair == nil
+        guard let box = allTiles, shouldShow else {
+            if !map.isHidden, map.alphaValue > 0.01 {
+                mapFadeGenState &+= 1
+                let gen = mapFadeGenState
                 NSAnimationContext.runAnimationGroup({
                     $0.duration = Tokens.panelClose
                     map.animator().alphaValue = 0
                 }) { [weak self] in
-                    if self?.allTiles == nil {
-                        map.isHidden = true
-                        self?.layoutShelf()
+                    guard let self, self.mapFadeGenState == gen else { return }
+                    let nowEmpty = self.tiles.values.filter { $0.window != nil }.isEmpty
+                    if nowEmpty || self.allTiles == nil || self.zenMode || self.immersed || self.splitPair != nil {
+                        self.map?.isHidden = true
+                        self.layoutShelf()
                     }
                 }
+            } else if !map.isHidden, map.alphaValue <= 0.01 {
+                map.isHidden = true
+                layoutShelf()
             }
             return
+        }
+        if map.isHidden || map.alphaValue < 0.99 {
+            mapFadeGenState &+= 1
+            map.isHidden = false
+            layoutShelf()
+            rise(map)
         }
         let area = mapBox.bounds
         // a single window does not fill the whole map

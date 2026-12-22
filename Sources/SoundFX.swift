@@ -1,6 +1,7 @@
 // Procedural zero-bloat UI foley engine: synthesizes ultra-short (12 to 85 ms) tactile acoustic buffers in memory off
 // the main thread so Chukki carries 0 KB of bundled audio files, triggers in under 2 ms, respects volume and system
 // mute, and pauses CoreAudio automatically at rest for zero idle wakeups.
+import AppKit
 import AVFoundation
 import AudioToolbox
 import Foundation
@@ -62,8 +63,15 @@ enum SoundFX {
             guard let buf = buffers[feel], ensureEngineRunning(), !players.isEmpty else { return }
             let node = players[voiceIndex % players.count]
             voiceIndex = (voiceIndex + 1) % players.count
+            // Re-verify running engine and valid output format immediately before AVAudioPlayerNode playback.
+            guard let eng = engine, eng.isRunning, node.engine === eng,
+                eng.outputNode.outputFormat(forBus: 0).channelCount > 0,
+                eng.outputNode.outputFormat(forBus: 0).sampleRate > 0,
+                eng.mainMixerNode.outputFormat(forBus: 0).channelCount > 0
+            else { return }
             node.volume = clamped
             if !node.isPlaying { node.play() }
+            guard eng.isRunning, node.engine === eng else { return }
             node.scheduleBuffer(buf, at: nil, options: .interrupts, completionHandler: nil)
             armIdlePause()
         }
@@ -132,6 +140,13 @@ enum SoundFX {
                 forName: .AVAudioEngineConfigurationChange, object: nil, queue: nil
             ) { _ in
                 queue.async { teardownEngine() }
+            }
+            for sleepName in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+                NSWorkspace.shared.notificationCenter.addObserver(
+                    forName: sleepName, object: nil, queue: nil
+                ) { _ in
+                    queue.async { teardownEngine() }
+                }
             }
         }
         if let eng = engine {

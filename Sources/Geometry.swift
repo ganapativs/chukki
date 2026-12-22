@@ -385,6 +385,8 @@ func unband(_ y: CGFloat) -> CGFloat {
     let d = Tokens.Flight.band
     let k = Tokens.Flight.bandGive
     let hard = { (o: CGFloat) in o * d / (k * max(d - o, 1e-6)) }
+    if y >= hi + d { return hi }
+    if y <= lo - d { return lo }
     return y > hi ? hi + hard(min(y - hi, d * 0.999)) : y < lo ? lo - hard(min(lo - y, d * 0.999)) : y
 }
 /// See CanvasView+LOD.swift:5. A stream's size or rate changes only while the view rests (or in the last 5% of a

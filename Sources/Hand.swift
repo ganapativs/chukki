@@ -181,6 +181,27 @@ final class Hand: NSObject {
         t.qualityOfService = .userInteractive
         t.start()
     }
+    /// Tears down the display link, idle timer, passive event tap, and dedicated run loop so multiple canvases never leak.
+    func stop() {
+        lock.lock()
+        let l = loop
+        loop = nil
+        map = nil
+        lock.unlock()
+        guard let l else { return }
+        CFRunLoopPerformBlock(l, CFRunLoopMode.commonModes.rawValue) { [weak self] in
+            guard let self else { return }
+            self.link.invalidate()
+            self.rest.invalidate()
+            if let tap = self.restTap {
+                CGEvent.tapEnable(tap: tap, enable: false)
+                CFMachPortInvalidate(tap)
+                self.restTap = nil
+            }
+            CFRunLoopStop(l)
+        }
+        CFRunLoopWakeUp(l)
+    }
     /// Which window has the pointer, each frame and at each way in; nil: none, or the real pointer is about to
     /// jump (warp).
     func aim(_ m: HandMap?) {

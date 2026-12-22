@@ -101,7 +101,7 @@ func switcherFirstPick(rows: Int, query: String, topIsFocus: Bool) -> Int {
     query.isEmpty && topIsFocus && rows > 1 ? 1 : 0
 }
 
-enum ModalKind { case switcher, scenes, sheet, issue, firstRun }
+enum ModalKind { case switcher, scenes, sheet, tour, issue, firstRun }
 
 /// The blur under a modal panel, over the whole window: the full-screen material, dimmed (black 0.30, Paper 0.10),
 /// so the panel's glass is not glass on grey glass. A click on it closes the panel; scroll and pinch stop here, so
@@ -131,7 +131,10 @@ final class Backdrop: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
     // the blur inside takes no clicks of its own
-    override func hitTest(_ p: NSPoint) -> NSView? { frame.contains(p) ? self : nil }
+    override func hitTest(_ p: NSPoint) -> NSView? {
+        guard onClick != nil, alphaValue >= 0.05 else { return nil }
+        return frame.contains(p) ? self : nil
+    }
     // AppKit hands a press that no view of the panel takes to the view behind it, this one, and SwiftUI hands on
     // every press, those on its buttons too: only one beside the panel closes it
     private func press(_ e: NSEvent) {
@@ -575,16 +578,33 @@ final class Switcher: NSObject, NSTextFieldDelegate {
     }
 
     func filter() {
+        let prevID: String? = currentItem.map { item in
+            switch item {
+            case .window(let t, _, _, _, _): return "w:\(t.id)"
+            case .tab(let t, let tab, _, _, _, _): return "t:\(t.id):\(tab.id)"
+            }
+        }
         let q = field.stringValue
         let pool = candidateItems()
         let order = switcherOrder(pool.map { (text: $0.searchText, used: $0.used) }, q)
         shownItems = order.map { pool[$0] }
-        let topIsFocus =
-            shownItems.first.map {
-                if case .window(let t, _, _, _, _) = $0 { return t === v.focus }
-                return false
-            } ?? false
-        pick = switcherFirstPick(rows: shownItems.count, query: q, topIsFocus: topIsFocus)
+        if let prevID,
+            let kept = shownItems.firstIndex(where: { item in
+                switch item {
+                case .window(let t, _, _, _, _): return "w:\(t.id)" == prevID
+                case .tab(let t, let tab, _, _, _, _): return "t:\(t.id):\(tab.id)" == prevID
+                }
+            })
+        {
+            pick = kept
+        } else {
+            let topIsFocus =
+                shownItems.first.map {
+                    if case .window(let t, _, _, _, _) = $0 { return t === v.focus }
+                    return false
+                } ?? false
+            pick = switcherFirstPick(rows: shownItems.count, query: q, topIsFocus: topIsFocus)
+        }
         show()
         let said =
             currentItem.map { [$0.name, $0.detail].filter { !$0.isEmpty }.joined(separator: ", ") }
@@ -623,7 +643,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         for (n, item) in shownItems.enumerated().dropFirst(start).prefix(fit) {
             let on = n == pick
             let t = item.tile
-            let fg = on ? NSColor.alternateSelectedControlTextColor : ink
+            let fg: NSColor = on ? (NSColor(cgColor: Tokens.onAccent(v)) ?? .alternateSelectedControlTextColor) : ink
             let r = SwitcherRow(
                 frame: NSRect(x: 0, y: rows.bounds.height - CGFloat(n - start + 1) * 44, width: 324, height: 44))
             r.wantsLayer = true
@@ -725,8 +745,10 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         position.stringValue = shownItems.count > fit ? Copy.Switcher.position(pick + 1, shownItems.count) : ""
         previewWrap.isHidden = currentItem == nil
         preview.isHidden = currentItem == nil
-        preview.contents = current?.layer.contents
-        preview.contentsRect = current?.layer.contentsRect ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+        preview.contents = (v.directTile === current ? v.directLast?.0 : nil) ?? current?.layer.contents
+        preview.contentsRect =
+            (v.directTile === current ? v.directLast?.1 : nil) ?? current?.layer.contentsRect
+            ?? CGRect(x: 0, y: 0, width: 1, height: 1)
         if case .tab(_, let tab, let winName, _, _, _) = currentItem {
             let cap = tab.domain.isEmpty ? "in \(winName)" : "\(tab.domain) \u{00B7} in \(winName)"
             previewCaption.stringValue = cap
@@ -840,6 +862,8 @@ extension CanvasView {
         leavePip()
         hideNearShade()
         motion = .rest  // locked: the blur is over still content
+        held = false
+        rawL = nil
         leaveTile()
         endRename(commit: true)
         peekAt(nil)

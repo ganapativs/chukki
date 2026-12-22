@@ -485,7 +485,9 @@ extension CanvasView {
             b.contentTintColor = NSColor(cgColor: Tokens.onAccent(self))
             b.hoverInk = ink
             if enter { b.keyEquivalent = "\r" }  // Return: Try Again
-            b.live = { [weak self] in self?.modal == nil }
+            b.live = { [weak self] in
+                self?.modal == nil && self?.fan == nil && self?.newWindowPopover == nil
+            }
             b.press = true
             b.wantsLayer = true  // Try Again answers the press like the toolbar's buttons
             return b
@@ -566,16 +568,17 @@ extension CanvasView {
             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
         log("toast: \(text)")
         // The pointer resting on the toast keeps it (Try Again is 10 s to reach, and a hand on the button
-        // must not lose it): look again each second.
-        scheduleToastExpire(p, delay: action == nil ? 6 : 10)
+        // must not lose it): look again each second. Sticky applies per toast (e.g. Stage Manager).
+        let isSticky = text == Copy.Toast.stageManager
+        scheduleToastExpire(p, delay: action == nil ? 6 : 10, sticky: isSticky)
     }
-    private func scheduleToastExpire(_ p: NSView, delay: TimeInterval) {
+    private func scheduleToastExpire(_ p: NSView, delay: TimeInterval, sticky: Bool = false) {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak p] in
             guard let self, let p, self.toast === p else { return }
-            if self.stageManagerCame
+            if (sticky && self.stageManagerCame)
                 || p.frame.contains(self.convert(self.window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil))
             {
-                self.scheduleToastExpire(p, delay: 1)
+                self.scheduleToastExpire(p, delay: 1, sticky: sticky)
             } else {
                 self.hideToast()
             }
@@ -643,7 +646,8 @@ extension CanvasView {
         let from = coach?.alphaValue ?? 0
         coach?.removeFromSuperview()  // made again (a new ink, new keys): it goes on from what you see
         let p = pill(Copy.coach())
-        p.setFrameOrigin(NSPoint(x: 16, y: CanvasView.aboveBar))
+        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
+        p.setFrameOrigin(NSPoint(x: 16, y: isTop ? 16 : CanvasView.aboveBar))
         p.alphaValue = from
         p.isHidden = shownState != .ok  // a state card says what to do first
         addSubview(p, positioned: .below, relativeTo: toolbar)  // under a modal's blur too

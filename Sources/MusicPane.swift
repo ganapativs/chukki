@@ -64,19 +64,22 @@ struct LookCard: View {
             pick()
         }) {
             VStack(spacing: 4) {
-                LookPicture(look: look, small: small, key: key, plays: over && !calm)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: height)
-                    .background(Color(nsColor: Tokens.solid(light: Settings.shared.theme.light)))
-                    .clipShape(shape)
-                    .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: Tokens.hairline))
-                    .padding(3)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Tokens.Radius.swatch + 3, style: .continuous).strokeBorder(
-                            focused && NSApp.isFullKeyboardAccessEnabled
-                                ? Color.primary.opacity(0.75)
-                                : picked ? Color.accentColor : Color.primary.opacity(over ? 0.25 : 0),
-                            lineWidth: 2))
+                LookPicture(
+                    look: look, small: small, key: key,
+                    plays: over && !calm && !ProcessInfo.processInfo.isLowPowerModeEnabled
+                )
+                .frame(maxWidth: .infinity)
+                .frame(height: height)
+                .background(Color(nsColor: Tokens.solid(light: Settings.shared.theme.light)))
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: Tokens.hairline))
+                .padding(3)
+                .overlay(
+                    RoundedRectangle(cornerRadius: Tokens.Radius.swatch + 3, style: .continuous).strokeBorder(
+                        focused && NSApp.isFullKeyboardAccessEnabled
+                            ? Color.primary.opacity(0.75)
+                            : picked ? Color.accentColor : Color.primary.opacity(over ? 0.25 : 0),
+                        lineWidth: 2))
                 Text(name)
                     .font(.system(size: Tokens.caption.size, weight: .medium))
                     .foregroundStyle(picked ? .primary : .secondary)
@@ -88,8 +91,12 @@ struct LookCard: View {
         .focused($focused)
         .onHover { o in withAnimation(.easeOut(duration: o ? Tokens.hoverIn : Tokens.hoverOut)) { over = o } }
         // the window is kept, and no exit comes on close, resign-key, or app switch
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in over = false }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in over = false }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            if (note.object as? NSWindow) === SettingsWindow.window { over = false }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            if (note.object as? NSWindow) === SettingsWindow.window { over = false }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             over = false
         }

@@ -624,6 +624,7 @@ extension CanvasView {
     }
 
     @discardableResult func applyScene(_ scene: CanvasScene) -> Int {
+        guard free(.positions), free(.sizes), free(.arrange), free(.view) else { return 0 }
         let liveTiles = Array(tiles.values)
         let matches = matchSceneTiles(scene.tiles, to: liveTiles, fingerprints: currentFingerprints())
         guard !matches.isEmpty else {
@@ -635,10 +636,16 @@ extension CanvasView {
         if fan != nil { gather(follow: false) }
         let beforePos = centres()
         let beforeZoom = zooms()
+        let beforePiles = piles
+        let beforeColours = tileColours
+        let beforeNames = tileNames
+        let beforePins = pinnedLive
+        let beforeCam = fly?.to ?? cam
         var targets: [CGWindowID: (CGPoint, CGFloat)] = [:]
         var groups: [Int: [CGWindowID]] = [:]
+        let matchedIDs = Set(matches.map { $0.1.id })
         let maxPins = max(0, liveWanted - 1)
-        var newPins: [CGWindowID] = []
+        var newPins = pinnedLive.filter { !matchedIDs.contains($0) }
 
         for (st, lt) in matches {
             guard st.x.isFinite, st.y.isFinite, st.zoom.isFinite else { continue }
@@ -654,14 +661,42 @@ extension CanvasView {
             paintColour(lt)
             name(lt)
         }
+        let changedPinIDs = Set(beforePins).symmetricDifference(newPins)
         pinnedLive = newPins
-        piles = groups.keys.sorted().compactMap { g in
+        for id in changedPinIDs {
+            if let t = tiles[id] { updateStateMark(t) }
+        }
+        var keptPiles = piles.map { $0.filter { !matchedIDs.contains($0) } }.filter { $0.count > 1 }
+        let scenePiles = groups.keys.sorted().compactMap { g -> [CGWindowID]? in
             let ids = groups[g] ?? []
             return ids.count > 1 ? ids : nil
         }
+        keptPiles.append(contentsOf: scenePiles)
+        piles = keptPiles
+        UserDefaults.standard.set(tileColours, forKey: "colours")
+        UserDefaults.standard.set(tileNames, forKey: "names")
         morph(targets)
         settlePiles(Tokens.arrange)
-        registerUndo("Scene: \(scene.name)", beforePos, zooms: beforeZoom)
+        undoStep("Scene: \(scene.name)") {
+            $0.registerUndo(withTarget: self) { v in
+                v.piles = beforePiles
+                v.tileColours = beforeColours
+                v.tileNames = beforeNames
+                UserDefaults.standard.set(v.tileColours, forKey: "colours")
+                UserDefaults.standard.set(v.tileNames, forKey: "names")
+                v.pinnedLive = beforePins
+                for t in v.tiles.values {
+                    v.paintColour(t)
+                    v.name(t)
+                    v.updateStateMark(t)
+                }
+                v.putBack(beforePos, "Scene: \(scene.name)", zooms: beforeZoom)
+                v.settlePiles(Tokens.arrange)
+                v.glide(to: beforeCam)
+                v.savePlaces()
+                v.layoutMap()
+            }
+        }
         let safeScale =
             scene.camera.scale.isFinite
             ? max(Camera.minScale, min(Camera.maxScale, CGFloat(scene.camera.scale))) : cam.scale

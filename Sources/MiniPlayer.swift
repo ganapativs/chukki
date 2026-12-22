@@ -274,7 +274,8 @@ final class MiniPlayer: NSView {
         let edge = MiniPlayer.edge - 2
         let nearTop = local.y >= pic.maxY - 36
         let onEdge =
-            pic.contains(local) && (local.x < edge || local.x > pic.maxX - edge || local.y < edge)
+            pic.contains(local)
+            && (local.x < edge || local.x > pic.maxX - edge || local.y < edge || local.y > pic.maxY - edge)
         let inBar = pipBar.frame.insetBy(dx: -4, dy: -4).contains(local)
         setPipBar(nearTop || onEdge || inBar)
         if pic.contains(local), !inBar, !onEdge, !e.modifierFlags.contains(.option), let sv = superview {
@@ -641,15 +642,21 @@ extension CanvasView {
         let full = immersed
         let none = full && !barsUp
         let box: CGFloat = full && right && fpsBox != nil ? 40 : 0
+        let barBottom =
+            playBar.map { !$0.isHidden && $0.alphaValue > 0.01 ? $0.frame.maxY + 12 : 16 } ?? 16
         let low =
-            (right ? (map.map { $0.isHidden || none ? 16 : shelfTop + 12 } ?? 16) : none ? 16 : CanvasView.aboveBar)
+            (right ? (none ? 16 : max(barBottom, map.map { !$0.isHidden ? shelfTop + 12 : 16 } ?? 16))
+                : none ? 16 : CanvasView.aboveBar)
             + box
+        let rightClear = rightDockClearance()
         let top: CGFloat =
             // the title bar's buttons
             right && fpsBox != nil && !full ? 52 : window?.styleMask.contains(.fullScreen) == true ? 16 : 40
         m.autoresizingMask = [right ? .minXMargin : .maxXMargin, up ? .minYMargin : .maxYMargin]
         return CGRect(
-            origin: CGPoint(x: right ? bounds.width - s.width - 16 : 16, y: up ? bounds.height - s.height - top : low),
+            origin: CGPoint(
+                x: right ? bounds.width - s.width - 16 - rightClear : 16,
+                y: up ? bounds.height - s.height - top : low),
             size: s)
     }
     /// The rate and the sharpness its tile needs.

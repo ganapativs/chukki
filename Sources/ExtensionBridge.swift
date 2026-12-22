@@ -130,9 +130,14 @@ final class ExtensionBridge: ObservableObject {
         self.tokenURL = tokenURL ?? socketURL.deletingLastPathComponent().appendingPathComponent("bridge.token")
     }
 
+    deinit { stop() }
+
     private static func generateToken() -> String {
         var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) != errSecSuccess {
+            var rng = SystemRandomNumberGenerator()
+            for i in bytes.indices { bytes[i] = UInt8.random(in: 0...255, using: &rng) }
+        }
         return bytes.map { String(format: "%02x", $0) }.joined()
     }
 
@@ -252,6 +257,7 @@ final class ExtensionBridge: ObservableObject {
             serverFD = fd
             let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
             src.setEventHandler { [weak self] in self?.acceptClient() }
+            src.setCancelHandler { close(fd) }
             src.resume()
             acceptSource = src
             wireRegistry()
@@ -264,11 +270,14 @@ final class ExtensionBridge: ObservableObject {
     func stop() {
         queue.sync {
             closeClientLocked()
-            acceptSource?.cancel()
+            let oldAccept = acceptSource
             acceptSource = nil
-            if serverFD >= 0 {
-                close(serverFD)
-                serverFD = -1
+            let oldServerFD = serverFD
+            serverFD = -1
+            if let oldAccept {
+                oldAccept.cancel()
+            } else if oldServerFD >= 0 {
+                close(oldServerFD)
             }
             unlink(socketURL.path)
             unlink(tokenURL.path)
@@ -301,26 +310,34 @@ final class ExtensionBridge: ObservableObject {
         clientAuthenticated = false
         connectedFlag = false
         stateLock.unlock()
-        readBuffer.removeAll(keepingCapacity: true)
+        readBuffer.removeAll(keepingCapacity: false)
         let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         src.setEventHandler { [weak self] in self?.readClient() }
+        src.setCancelHandler { close(fd) }
         src.resume()
         clientSource = src
         publish(running: true, connected: false, count: 0, status: "Authenticating")
     }
 
-    private func closeClientLocked() {
-        clientSource?.cancel()
+    private func closeClientLocked(publishStatus: String? = nil) {
+        let oldSource = clientSource
         clientSource = nil
-        if clientFD >= 0 {
-            close(clientFD)
-            clientFD = -1
+        let oldFD = clientFD
+        clientFD = -1
+        if let oldSource {
+            oldSource.cancel()
+        } else if oldFD >= 0 {
+            close(oldFD)
         }
         stateLock.lock()
         clientAuthenticated = false
         connectedFlag = false
+        windows = []
         stateLock.unlock()
-        readBuffer.removeAll(keepingCapacity: true)
+        readBuffer.removeAll(keepingCapacity: false)
+        if let publishStatus {
+            publish(running: serverFD >= 0, connected: false, count: 0, status: publishStatus)
+        }
     }
 
     private func readClient() {
@@ -331,17 +348,12 @@ final class ExtensionBridge: ObservableObject {
                 readBuffer.append(contentsOf: chunk[0..<n])
                 drainBuffer()
             } else if n == 0 {
-                closeClientLocked()
-                stateLock.lock()
-                windows = []
-                stateLock.unlock()
-                publish(running: serverFD >= 0, connected: false, count: 0, status: "Waiting for extension")
+                closeClientLocked(publishStatus: "Waiting for extension")
                 break
             } else {
                 if errno == EINTR { continue }
                 if errno != EAGAIN && errno != EWOULDBLOCK {
-                    closeClientLocked()
-                    publish(running: serverFD >= 0, connected: false, count: 0, status: "Disconnected")
+                    closeClientLocked(publishStatus: "Disconnected")
                 }
                 break
             }
@@ -353,7 +365,7 @@ final class ExtensionBridge: ObservableObject {
             let size = readBuffer.prefix(4).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).littleEndian }
             if size == 0 || size > UInt32(ExtensionBridge.maxPayloadBytes) {
                 log("bridge: dropping client for invalid frame size \(size)")
-                closeClientLocked()
+                closeClientLocked(publishStatus: "Disconnected")
                 return
             }
             let total = 4 + Int(size)
@@ -363,7 +375,7 @@ final class ExtensionBridge: ObservableObject {
             if case .invalid(let reason) = handleRawFrame(payload, requireAuth: true),
                 reason == "bad_token" || reason == "unauthenticated"
             {
-                closeClientLocked()
+                closeClientLocked(publishStatus: "Disconnected")
                 return
             }
         }
@@ -411,9 +423,9 @@ final class ExtensionBridge: ObservableObject {
     private func send(_ cmd: BridgeOutbound) -> Bool {
         guard let data = cmd.jsonData() else { return false }
         return queue.sync {
-            guard clientFD >= 0 else { return false }
+            guard clientFD >= 0, isAuthenticatedNow else { return false }
             let frame = encodeBridgeFrame(data)
-            return frame.withUnsafeBytes { raw in
+            let ok = frame.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return false }
                 var written = 0
                 var retries = 0
@@ -433,6 +445,8 @@ final class ExtensionBridge: ObservableObject {
                 }
                 return true
             }
+            if !ok { closeClientLocked(publishStatus: "Disconnected") }
+            return ok
         }
     }
 
@@ -484,7 +498,7 @@ final class ExtensionBridge: ObservableObject {
         return snapshot.flatMap { w in
             w.tabs.filter(\.audible).map { t in
                 BrowserTab(
-                    id: "ext:\(t.id)", windowID: CGWindowID(max(0, w.id)), index: t.index, title: t.title, url: t.url,
+                    id: "ext:\(t.id)", windowID: CGWindowID(clamping: max(0, w.id)), index: t.index, title: t.title, url: t.url,
                     active: t.active, audible: true, muted: t.muted, favIconURL: t.favIconURL)
             }
         }

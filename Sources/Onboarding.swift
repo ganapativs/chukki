@@ -161,7 +161,9 @@ final class OnboardingHostView: NSView {
         case kVK_Escape where !model.query.isEmpty: model.query = ""
         case kVK_Space where !model.query.isEmpty: model.query += " "
         default:
-            guard let c = e.characters, !c.isEmpty, c.allSatisfy(\.isLetter), model.query.count < 24 else {
+            guard let c = e.characters, !c.isEmpty,
+                c.allSatisfy({ $0.isLetter || $0.isNumber }), model.query.count < 24
+            else {
                 return false
             }
             model.query += c
@@ -171,6 +173,10 @@ final class OnboardingHostView: NSView {
 
     override func keyDown(with e: NSEvent) {
         if searchKey(e) { return }
+        guard e.modifierFlags.intersection([.command, .control, .option]).isEmpty else {
+            super.keyDown(with: e)
+            return
+        }
         switch Int(e.keyCode) {
         case kVK_Escape:
             model.skip()
@@ -220,7 +226,7 @@ extension CanvasView {
         host.addSubview(swiftUIView)
         content.addSubview(host)
 
-        openModal(.sheet, panel)
+        openModal(.tour, panel)
         tour = model
         modal?.backdrop.onClick = { [weak self] in
             Settings.shared.set(.introSeen, true)
@@ -555,7 +561,8 @@ private struct FourDotsStageView: View {
                     Spacer()
                     Text(limitWarning ? Copy.Pref.browsersKeepOne : "Smart default: all installed browsers ready")
                         .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(limitWarning ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                        .foregroundStyle(
+                            limitWarning ? AnyShapeStyle(Color(nsColor: .systemOrange).opacity(0.95)) : AnyShapeStyle(.secondary))
                 }
 
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -980,6 +987,14 @@ private struct StackSplitSnapStageView: View {
                                     }
                                 : nil
                         )
+                        .onChange(of: formation) { _, _ in
+                            dragOffset = .zero
+                            snappedGuide = false
+                        }
+                        .onDisappear {
+                            dragOffset = .zero
+                            snappedGuide = false
+                        }
                         .onTapGesture {
                             if formation == .stacked {
                                 haptic(.change)
@@ -1297,6 +1312,7 @@ private struct TabsAndMusicStageView: View {
                                     top: abs(to.height) > 30 ? to.height < 0 : pipCorner == 0 || pipCorner == 3)
                             }
                     )
+                    .onDisappear { pipDrag = .zero }
                     .onTapGesture { nextCorner() }
                     .accessibilityElement(children: .ignore)
                     .accessibilityAddTraits(.isButton)

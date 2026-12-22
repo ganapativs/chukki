@@ -73,6 +73,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     weak var lastActiveInside: Tile?
     weak var lastActiveHovered: Tile?
     var focusBarTileID: CGWindowID = 0
+    var headGenState: UInt64 = 0
+    var mapFadeGenState: UInt64 = 0
     private var ownedTimers: [Timer] = []
     private var ownedMonitors: [Any] = []
     private var ownedNCObservers: [NSObjectProtocol] = []
@@ -734,7 +736,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             ) { [weak self] _ in self?.paintInk(Settings.shared.theme) })
         Tile.onSlotStateChange = { [weak self] in self?.invalidateSlotCache() }
         Tile.onStreamSlotFreed = { [weak self] in
-            guard let self else { return }
+            guard let self, !self.systemAsleep else { return }
             self.streamsCheckDue = true
             self.wake()
         }
@@ -765,6 +767,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     Tile.lock.unlock()
                     self.tiles.values.forEach { $0.rest() }
                     self.pip?.rest()
+                    self.playBar?.eq.end()
                     log("sleep: \(n.name.rawValue), rested \(self.tiles.count) stream(s)")
                 })
         }
@@ -790,12 +793,25 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                             return log(
                                 "wake: \(n.name.rawValue), deferred until a real display is back (lid=\(lidClosed()))")
                         }
-                        let stale = self.tiles.values.filter { $0.paused == .stale }
-                        log("wake: \(n.name.rawValue), new streams for \(stale.count) stale windows")
-                        stale.forEach {
-                            $0.restreams = 0
-                            if $0.lod.res > 0, $0.lod.fps > 0 { $0.setLOD($0.lod, fresh: true) }
+                        let toWake = self.tiles.values.filter {
+                            $0.paused == .stale || $0.shown == nil || $0.lod.res == 0
                         }
+                        log("wake: \(n.name.rawValue), new streams for \(toWake.count) stale/rested windows")
+                        toWake.forEach {
+                            $0.restreams = 0
+                            let target = $0.lod.res > 0 && $0.lod.fps > 0 ? $0.lod : $0.wanted
+                            if target.res > 0, target.fps > 0 { $0.setLOD(target, fresh: true) }
+                        }
+                        if let p = self.pip, p.shown == nil || p.lod.res == 0,
+                            !self.miniClosed.contains(p.id), self.mini?.tile === p
+                        {
+                            p.restreams = 0
+                            let target = p.lod.res > 0 && p.lod.fps > 0 ? p.lod : LOD(res: self.miniLOD(p).res, fps: min(stageHz, 60))
+                            if target.res > 0, target.fps > 0 { p.setLOD(target, fresh: true) }
+                        }
+                        self.updateLOD(force: true)
+                        self.streamsCheckDue = true
+                        self.wake()
                     }
                 }
             }
@@ -1012,19 +1028,39 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         link?.invalidate()
         if frameTimerMade { frameTimer.cancel() }
         pressure?.cancel()
+        hand?.stop()
         ownedMonitors.forEach { NSEvent.removeMonitor($0) }
         ownedNCObservers.forEach { NotificationCenter.default.removeObserver($0) }
         ownedWSObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         ownedDistObservers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
+        if let o = mediaState.terminateObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(o)
+        }
+        if mediaState.musicHeard {
+            DistributedNotificationCenter.default().removeObserver(self)
+            NowPlayingBridge.shared.stop()
+        }
+        for observer in watchers.values {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+        }
     }
     func updateBackingScale() {
         let scale = max(window?.backingScaleFactor ?? 2, 1)
         cursor.contentsScale = scale
         hand?.setBackingScale(scale)
+        timeClock.setBackingScale(scale)
         mapTitle.contentsScale = scale
         mapZoom.contentsScale = scale
         for l in guideLabels { l.contentsScale = scale }
         for t in tiles.values {
+            t.keyText.contentsScale = scale
+            t.label.contentsScale = scale
+            t.closer.contentsScale = scale
+            t.focusMark.contentsScale = scale
+            t.moreMark.contentsScale = scale
+            t.stateMark.contentsScale = scale
+            t.browserMark.contentsScale = scale
+            t.monoText.contentsScale = scale
             t.badge?.contentsScale = scale
             t.badge?.sublayers?.forEach { $0.contentsScale = scale }
             t.opener?.contentsScale = scale

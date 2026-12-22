@@ -135,8 +135,13 @@ extension CanvasView {
         let now = CACurrentMediaTime()
         guard s.draggingSource == nil, inside == nil, modal == nil, newWindowPopover == nil,
             bounds.insetBy(dx: 8, dy: 8).contains(p),
-            let t = underPointer(p).1, t.staged, t.paused == nil
+            let rawT = underPointer(p).1
         else {
+            dropAt = nil
+            return []
+        }
+        let t = isUnder(rawT) ? (pile(rawT)?.first ?? rawT) : rawT
+        guard t.staged, t.paused == nil else {
             dropAt = nil
             return []
         }
@@ -185,6 +190,10 @@ extension CanvasView {
         c.post(tap: .cghidEventTap)
     }
     override func scrollWheel(with e: NSEvent) {
+        if e.phase == .ended || e.phase == .cancelled {
+            held = false
+            rawL = nil
+        }
         guard modal == nil else { return }
         // The coast of an earlier fling must not end a jump's flight; the keys already went to
         // that tile
@@ -267,6 +276,10 @@ extension CanvasView {
         }  // else when the steering (or the coast after it) ends: tick
     }
     override func magnify(with e: NSEvent) {
+        if e.phase == .ended || e.phase == .cancelled {
+            held = false
+            rawL = nil
+        }
         guard modal == nil else { return }
         let p = convert(e.locationInWindow, from: nil)
         if let pop = newWindowPopover {
@@ -392,7 +405,10 @@ extension CanvasView {
         for (part, l) in [
             ("close", t.closer), ("more", t.moreMark), ("focus", t.focusMark),
             ("key", t.keyCap), ("state", t.stateMark), ("icon", t.browserMark), ("mono", t.mono),
-        ] where !l.isHidden && x >= l.frame.minX - 2 && x <= l.frame.maxX + 2 { return part }
+        ] where !l.isHidden && l.opacity > 0.05 && x >= l.frame.minX - 2 && x <= l.frame.maxX + 2 {
+            if part == "state", !isPinnedLive(t) { continue }
+            return part
+        }
         return "title"
     }
     /// Tile overflow menu (`⋯`), anchored under its mark.
@@ -733,7 +749,9 @@ extension CanvasView {
         guard let pop = newWindowPopover else { return }
         newWindowPopover = nil
         pop.dismiss(animated: animated) { [weak self] in
-            if self?.modal == nil, self?.newWindowPopover == nil { self?.window?.makeFirstResponder(self) }
+            if self?.modal == nil, self?.newWindowPopover == nil, self?.renaming == nil {
+                self?.window?.makeFirstResponder(self)
+            }
         }
     }
     /// Context-menu version grouped by every installed enabled browser, plus Web Apps. menuSpot must be set.

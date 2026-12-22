@@ -81,7 +81,7 @@ func spotSaid(_ u: [AnyHashable: Any], new: Bool) -> SongSpot? {
 
 struct Song: Equatable { var title = "", by = "", cover: CGRect? }  // cover: of the window, 0 to 1, y down
 
-/// Preserves a real song (e.g. "Shiva") when a transient AX walk returns no player name and the window title is
+/// Preserves a real song title when a transient AX walk returns no player name and the window title is
 /// only the bare app name (e.g. "YouTube Music" or "Spotify - Web Player...").
 func shouldKeepKnownSong(known: Song, fallback: Song, app: String) -> Bool {
     guard !known.title.isEmpty else { return false }
@@ -130,12 +130,14 @@ final class NowPlayingBridge {
     private var onUpdate: ((NowPlayingSnapshot) -> Void)?
 
     private typealias RegFn = @convention(c) (DispatchQueue) -> Void
+    private typealias UnregFn = @convention(c) () -> Void
     private typealias InfoFn = @convention(c) (DispatchQueue, @escaping ([String: Any]) -> Void) -> Void
     private typealias ClientFn = @convention(c) (DispatchQueue, @escaping (AnyObject?) -> Void) -> Void
     private typealias PidFn = @convention(c) (AnyObject) -> Int32
     private typealias BundleFn = @convention(c) (AnyObject) -> CFString?
 
     private var regFn: RegFn?
+    private var unregFn: UnregFn?
     private var infoFn: InfoFn?
     private var clientFn: ClientFn?
     private var pidFn: PidFn?
@@ -147,6 +149,9 @@ final class NowPlayingBridge {
         }
         if let s = dlsym(h, "MRMediaRemoteRegisterForNowPlayingNotifications") {
             regFn = unsafeBitCast(s, to: RegFn.self)
+        }
+        if let s = dlsym(h, "MRMediaRemoteUnregisterForNowPlayingNotifications") {
+            unregFn = unsafeBitCast(s, to: UnregFn.self)
         }
         if let s = dlsym(h, "MRMediaRemoteGetNowPlayingInfo") { infoFn = unsafeBitCast(s, to: InfoFn.self) }
         if let s = dlsym(h, "MRMediaRemoteGetNowPlayingClient") { clientFn = unsafeBitCast(s, to: ClientFn.self) }
@@ -177,6 +182,7 @@ final class NowPlayingBridge {
         let nc = NotificationCenter.default
         for token in observers { nc.removeObserver(token) }
         observers.removeAll()
+        if started { unregFn?() }
         onUpdate = nil
         started = false
         queue.async { [weak self] in
@@ -216,7 +222,13 @@ final class NowPlayingBridge {
             let bundle = (self.bundleFn?(client) as String?)
             infoFn(self.queue) { [weak self] info in
                 guard let self, self.fetchGen == gen else { return }
-                guard let title = info["kMRMediaRemoteNowPlayingInfoTitle"] as? String, !title.isEmpty else { return }
+                guard let title = info["kMRMediaRemoteNowPlayingInfoTitle"] as? String, !title.isEmpty else {
+                    let cleared = NowPlayingSnapshot(
+                        pid: pid, bundleID: bundle, title: "", artist: "", duration: 0, elapsed: 0, rate: 0,
+                        isPlaying: false, artHash: 0, art: nil, receivedAt: CACurrentMediaTime())
+                    DispatchQueue.main.async { [weak self] in self?.onUpdate?(cleared) }
+                    return
+                }
                 let artist = (info["kMRMediaRemoteNowPlayingInfoArtist"] as? String) ?? ""
                 let rawDuration = (info["kMRMediaRemoteNowPlayingInfoDuration"] as? NSNumber)?.doubleValue ?? 0
                 let rawElapsed = (info["kMRMediaRemoteNowPlayingInfoElapsedTime"] as? NSNumber)?.doubleValue ?? 0
@@ -795,7 +807,7 @@ func playerAround(_ slider: AXUIElement, _ r: CGRect, _ f: CGRect) -> (
             let a = r.width * 0.9
             let g = CGRect(x: r.midX - a / 2, y: w.r.minY - 26 - a, width: a, height: a)
             return g.minY > f.minY + 40 ? g : nil
-        }()  // ponytail: its place in the page of 2026-12 where the page does not tell it; coverBox finds the edges
+        }()  // ponytail: its place in the page where the page does not tell it; coverBox finds the edges
     log(
         "song: a player that fills its page, \(i) elements, \(lines.count) lines, cover \(cover != nil ? "told by the page" : c != nil ? "by its usual place" : "not found"), keys \(keys.map { $0 == nil ? "-" : "+" }.joined())"
     )
@@ -1331,7 +1343,22 @@ final class SoundWatch {
                 }
             }
         }
+        let relevantPIDs: Set<pid_t> = {
+            let tracked = Set(NativeMusicBridge.supportedApps).union(BrowserRegistry.shared.enabledBundleIDs)
+            return Set(
+                NSWorkspace.shared.runningApplications.compactMap { app -> pid_t? in
+                    guard let bid = app.bundleIdentifier,
+                        tracked.contains(where: { bid == $0 || bid.hasPrefix($0 + ".") })
+                    else { return nil }
+                    return app.processIdentifier
+                })
+        }()
         for id in now where listeners[id] == nil {
+            if let entry = readAudioProcessEntry(id), !relevantPIDs.isEmpty,
+                !relevantPIDs.contains(entry.pid), !relevantPIDs.contains(entry.hostPID)
+            {
+                continue
+            }
             var outAddr = AudioObjectPropertyAddress(
                 mSelector: kAudioProcessPropertyIsRunningOutput, mScope: kAudioObjectPropertyScopeGlobal,
                 mElement: kAudioObjectPropertyElementMain)
@@ -1438,6 +1465,7 @@ final class NativeMusicBridge {
     private var latestTitleByApp: [String: String] = [:]
     private var externalGen: [String: UInt64] = [:]
     private var artGen: [String: UInt64] = [:]
+    private var probingApps: Set<String> = []
 
     /// Advances both metadata and artwork generations whenever a faster source (DistributedNotification or MediaRemote)
     /// delivers a track update, so slower in-flight AX or screenshot probes drop stale results.
@@ -1499,12 +1527,25 @@ final class NativeMusicBridge {
         guard !missing.isEmpty else { return }
         queue.async { [weak self] in
             guard let self else { return }
+            Tile.lock.lock()
+            let blocked = Tile.held || Tile.quitting || Tile.asleep
+            Tile.lock.unlock()
+            guard !blocked else { return }
             let running = NSWorkspace.shared.runningApplications.filter {
                 guard let id = $0.bundleIdentifier else { return false }
                 return missing.contains(id) && !$0.isTerminated
             }
             for app in running {
                 guard let bid = app.bundleIdentifier else { continue }
+                self.cacheLock.lock()
+                let alreadyProbing = !self.probingApps.insert(bid).inserted
+                self.cacheLock.unlock()
+                if alreadyProbing { continue }
+                defer {
+                    self.cacheLock.lock()
+                    self.probingApps.remove(bid)
+                    self.cacheLock.unlock()
+                }
                 let pid = app.processIdentifier
                 let startGen = self.currentExternalGen(for: bid)
                 guard let parsed = self.inspectNativePlayerAX(pid: pid, bundleID: bid, audioOutputting: true) else {
@@ -1781,10 +1822,11 @@ final class NativeMusicBridge {
                         && (targetWinID == nil || $0.windowID == targetWinID)
                         && $0.frame.width > 120 && $0.frame.height > 60
                 })
-                    ?? content?.windows.first(where: {
-                        $0.owningApplication?.processID == pid && $0.windowLayer == 0
-                            && $0.frame.width > 120 && $0.frame.height > 60
-                    })
+                    ?? (targetWinID == nil
+                        ? content?.windows.first(where: {
+                            $0.owningApplication?.processID == pid && $0.windowLayer == 0
+                                && $0.frame.width > 120 && $0.frame.height > 60
+                        }) : nil)
             else {
                 done(nil)
                 return
@@ -1831,8 +1873,8 @@ func webSounds(title: String, old: String?, moved: Bool) -> Bool { title != old 
             "a web app's window title"
         )
         assert(
-            songIn("YouTube Music - Atma Rama | YouTube Music", app: "YouTube Music") == Song(title: "Atma Rama")
-                && songIn("Atma Rama | YouTube Music", app: "YouTube Music") == Song(title: "Atma Rama"),
+            songIn("YouTube Music - Sample Track | YouTube Music", app: "YouTube Music") == Song(title: "Sample Track")
+                && songIn("Sample Track | YouTube Music", app: "YouTube Music") == Song(title: "Sample Track"),
             "the app's name at the end too")
         assert(
             spotOf("1:24/3:45", 225_000, 0) == SongSpot(at: 84, of: 225, read: 0)
@@ -1855,12 +1897,12 @@ func webSounds(title: String, old: String?, moved: Bool) -> Bool { title != old 
         let title = CGRect(x: 32, y: 535, width: 118, height: 30)
         let art = CGRect(x: 50, y: 110, width: 398, height: 398)
         let large = [
-            (r: title, s: "Gulabi Sadi"), (r: CGRect(x: 32, y: 573, width: 120, height: 22), s: "Sanju Rathod"),
-            (r: CGRect(x: 152, y: 573, width: 60, height: 22), s: "& G - SPXRK"),
+            (r: title, s: "Night Drive"), (r: CGRect(x: 32, y: 573, width: 120, height: 22), s: "Alex Rivera"),
+            (r: CGRect(x: 152, y: 573, width: 60, height: 22), s: "& Studio Band"),
             (r: CGRect(x: 32, y: 634, width: 24, height: 16), s: "0:07"),
         ]
         assert(
-            songLines(large, gap: 40).map { $0.at == 0 && $0.by == "Sanju Rathod & G - SPXRK" } == true
+            songLines(large, gap: 40).map { $0.at == 0 && $0.by == "Alex Rivera & Studio Band" } == true
                 && coverOver(
                     title, rail, page,
                     [(page, false), (art, false), (CGRect(x: 60, y: 120, width: 30, height: 30), true)])

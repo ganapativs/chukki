@@ -82,7 +82,6 @@ enum Copy {
         // smartMagnify: on a window, fit it; on the canvas, all windows
         g("g.smart", "Smart Zoom", "Two-finger double-tap", "hand.tap", move),
         g("g.name", "Go to a Window", "Click name", "cursorarrow.click", jump),
-        g("g.push", "Toolbar in Focus", "Bottom edge", "dock.arrow.up.rectangle", windows),
         g("g.top", "Title in Focus", "Top edge", "menubar.arrow.up.rectangle", windows),
         g("g.click", "Work in a Window", "Click window", "cursorarrow.click", windows),
         g("g.canvas", "New Window Here", "Double-click", "cursorarrow.click.2", windows),
@@ -203,12 +202,9 @@ enum Copy {
         // the menu item's key, as the toolbar's tooltips show theirs
         static var focusMark: String { Copy.tip("Focus this window", "focus") }
         // a tooltip names the control; the menu lists the sizes
-        static let sizeMark = "Window size", audio = "Playing audio", recording = "Using the camera or microphone"
+        static let audio = "Playing audio", recording = "Using the camera or microphone"
         static let renameTip = "Double-click to rename", sizes = "Window Size", resetScale = "Reset Scale",
             custom = "Custom\u{2026}"
-        /// The pill's tooltip: the whole name (the pill can cut it), then how to rename. The key cap's: the
-        /// window and its whole key, as the cap shows the digit only.
-        static func pillTip(_ name: String) -> String { "\(name)\n\(renameTip)" }
         static func keyTip(_ n: Int) -> String { "Go to window \(n)  \(Copy.jumpCap(n))" }
         // Window Size (Sizes.swift): the presets, the Custom… alert and its toast. × as the menu shows the sizes.
         static let desktop = "Desktop", laptop = "Laptop", tablet = "Tablet", mobile = "Mobile", resize = "Resize",
@@ -385,9 +381,8 @@ enum Copy {
             eqNote = "Moves with live audio. Pauses when animations are off or Low Power Mode is active.",
             eqLook = "Expanded card visualizer", eqSmall = "Compact bar visualizer", eqColours = "Colours",
             musicSettings = "Music Settings\u{2026}"
-        static let reset = "Reset", gridNone = "Void has no grid.",
-            rippleNone = "Turn on the Dots or Lines grid to see ripples.",
-            rippleLight = "In Halftone, clicking moves the light source."
+        static let reset = "Reset",
+            rippleNone = "Turn on the Dots or Lines grid to see ripples."
         static let worldTuning = "Palette and spatial depth", customize = "Customize",
             surfaceMotion = "Grid and motion", motionSection = "Motion",
             variant = "World variant", meshVariant = "Variant", shuffle = "Shuffle", parallax = "3D parallax",
@@ -425,7 +420,7 @@ enum Copy {
             }
             return nil
         }
-        static let snapping = "Snapping", workspaceLayout = "Layout and controls", map = "Toolbar, minimap, and video",
+        static let workspaceLayout = "Layout and controls",
             newWindows = "Switcher and new windows", performance = "Performance and memory"
         static let theme = "World", cell = "Cell size", gradient = "Gradient", angle = "Angle", grid = "Grid",
             depth = "Depth vignette", ripple = "Ripple on click", motion = "Animations",
@@ -449,11 +444,11 @@ enum Copy {
             soundVolume = "Sound volume",
             testFeedback = "Audition feel",
             feels = ["All", "Snaps", "Off"]  // in the order of Settings.feels
-        static let clicks = "Clicks", clickFocus = "Click inside a window to focus it",
+        static let clickFocus = "Click inside a window to focus it",
             clickFocusNote = "Zooms a window to fit your screen whenever you click inside its page."
         static let mapOpen = "Keep minimap expanded",
             mapNote = "Stays open instead of expanding only on hover.",
-            showMap = "Show minimap", showMapNote = "Shows a bird's-eye map in the top-right corner.",
+            showMap = "Show minimap",
             focusBackdrop = "Focus backdrop",
             focusBackdropNote = "Dims or blurs neighboring windows behind a narrow window.",
             focusBackdrops = ["Soft blur", "Dim", "Canvas"],

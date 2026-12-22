@@ -62,7 +62,7 @@ final class PlayBar: NSView {
     /// up: 1 while it plays: the cover at its full size, the small bars in their place. live: 1 the equalizer,
     /// 0 the thin line.
     private var up: CGFloat = 1, upSpeed: CGFloat = 0, live: CGFloat = 0, liveWant: CGFloat = 0, liveSpeed: CGFloat = 0,
-        clock: Timer?
+        clock: Timer?, powerObserver: NSObjectProtocol?
     private let wash = CAGradientLayer(), times = [CATextLayer(), CATextLayer()]
     static var least: CGFloat { barsIn ? 88 : 72 }  // the cover, the bars if they are there, and the key
     // the other small looks take no place of their own
@@ -219,6 +219,11 @@ final class PlayBar: NSView {
                         return true
                     }
                 })
+        powerObserver = NotificationCenter.default.addObserver(
+            forName: NSNotification.Name.NSProcessInfoPowerStateDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.hear()
+        }
         show(t)
     }
     required init?(coder: NSCoder) { nil }
@@ -230,6 +235,10 @@ final class PlayBar: NSView {
         hoverWork = nil
         clock?.invalidate()
         clock = nil
+        if let powerObserver {
+            NotificationCenter.default.removeObserver(powerObserver)
+            self.powerObserver = nil
+        }
         eq?.end()
     }
 
@@ -336,6 +345,8 @@ final class PlayBar: NSView {
         picture()
         dressKey()
         setAccessibilityLabel(Copy.Play.label(track.title, track.by))
+        // Another song, or switched player: refresh equalizer state immediately.
+        eq.tell()
         changed()
         place()
         hear()
@@ -386,14 +397,27 @@ final class PlayBar: NSView {
     /// when the bars come or go.
     func hear() {
         let sound = Equalizer.isOn && !Tile.held && !calm && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        let visible =
+            !isHidden && alphaValue > 0 && superview != nil && canvas?.playBar === self
+            && window?.occlusionState.contains(.visible) == true
         let moves = sound && track.on
         let heard = part > 0 || want > 0 ? rows.map(\.track).filter(\.on) : []
-        let on =
-            (moves || sound && !heard.isEmpty) && alphaValue > 0 && superview != nil && canvas?.playBar === self
-            && window?.occlusionState.contains(.visible) == true
+        let on = (moves || sound && !heard.isEmpty) && visible
+        if !visible {
+            hoverWork?.cancel()
+            hoverWork = nil
+            clock?.invalidate()
+            clock = nil
+            if want != 0 || due {
+                due = false
+                want = 0
+                eWant = 1
+                over = false
+            }
+        }
         liveWant = moves && !eq.quiet ? 1 : 0
         if live != liveWant || up != upWant {
-            if calm || alphaValue < 0.01 || superview == nil {
+            if calm || !visible {
                 live = liveWant
                 up = upWant
                 shape()
@@ -402,6 +426,10 @@ final class PlayBar: NSView {
             }
         }
         tellTime()
+        if !sound || !visible {
+            eq.end()
+            return
+        }
         let apps = ((track.on ? [track] : []) + (track.on ? [] : heard)).map { t in
             t.tile == nil ? t.app : t.tile.flatMap { canvas?.tiles[$0]?.app?.bundleIdentifier } ?? chromeID
         }  // ponytail: while this one plays the rows' bars move with it, also those of another program
@@ -887,7 +915,7 @@ final class PlayRow: NSView {
         back.frame = CGRect(x: 8, y: 4, width: to.width - 16, height: it.high - 8)
         keys[0].frame = it.keys[1]
         keys[1].frame = it.keys[2]
-        let size = ((13 + 7 * e) * 2).rounded() / 2
+        let size: CGFloat = e >= 0.5 ? 20 : 13
         if size != glyph {
             glyph = size
             keys[0].symbolConfiguration = .init(pointSize: size, weight: .semibold)
@@ -1076,8 +1104,24 @@ extension CanvasView {
     /// across YouTube Music, Spotify, Music, Safari, Safari TP, Firefox, Brave, Edge, Dia, and any Chromium PWA/tab.
     func applyNowPlaying(_ snap: NowPlayingSnapshot) {
         guard !Tile.quitting else { return }
+        // Cleared MediaRemote snapshot (title disappeared): drop stale browser Now Playing pin.
+        if snap.title.isEmpty {
+            if let oldID = nowPlayingTileID, let oldTile = tiles[oldID], oldTile.media == .audio {
+                nowPlayingOn = false
+                nowPlayingTileID = nil
+                setMedia(oldTile, .quiet)
+                layoutPlay()
+            } else if nowPlayingOn || nowPlayingTileID != nil {
+                nowPlayingOn = false
+                nowPlayingTileID = nil
+                layoutPlay()
+            }
+            return
+        }
         // Route native macOS Music and Spotify snapshots strictly to their own appTracks slots without touching tiles.
         if let bid = snap.bundleID, NativeMusicBridge.supportedApps.contains(bid) {
+            nowPlayingOn = false
+            nowPlayingTileID = nil
             NativeMusicBridge.shared.noteExternalUpdate(for: bid)
             let was = appTracks[bid]
             let titleChanged = was?.title != snap.title
@@ -1152,7 +1196,6 @@ extension CanvasView {
         if snap.isPlaying {
             setMedia(t, .audio)
         } else if t.media == .audio {
-            playHeld.insert(t.id)
             setMedia(t, .quiet)
         }
         layoutPlay()
@@ -1405,6 +1448,22 @@ extension CanvasView {
         // the browser's own mark is on the tab in front, not a guess from the sound alone
         let sure = web || soundSaid(title: w.tabTitle ?? w.window?.title ?? "", tabs: []) != nil
         let part = w.videoPart
+        // Multi-tab browsers (web == false) must never touch AXWebArea, DOM search predicates, or askOpen/wakePage.
+        if !web {
+            let only = canSendMediaKey(for: w, trackKey: t.key, want: want, last: last)
+            log(
+                "play: window \(w.id) multi-tab browser\(only ? ", the Mac's key goes out" : ", media key held back")"
+            )
+            if only {
+                playAsk[w.id]?.key = true
+                key()
+            } else if k == 1 {
+                w.deaf = true
+                playAsk[w.id] = nil
+                layoutPlay()
+            }
+            return
+        }
         CanvasView.playerKeys.async { [weak self, weak w] in
             var keys = known
             var b = keys[k]
@@ -1503,7 +1562,9 @@ extension CanvasView {
         CanvasView.seeks.async { [weak self, weak w] in
             var ok = moveSlider(bar, to: Double(f), while: still)
             var new: AXUIElement?
-            if !ok, still(), let ax, let b = playerIn(ax).slider ?? pageIn(ax).flatMap(lineIn), !CFEqual(b, bar) {
+            if !ok, w?.isWeb == true, still(), let ax, let b = playerIn(ax).slider ?? pageIn(ax).flatMap(lineIn),
+                !CFEqual(b, bar)
+            {
                 new = b
                 ok = moveSlider(b, to: Double(f), while: still)
             }  // the page made a new slider, with a new song or a new size
@@ -1580,9 +1641,9 @@ extension CanvasView {
         guard !mediaState.videoCutPending.contains(wid),
             let surf = (directTile === w ? directLast?.0 : nil) ?? (w.layer.contents as? IOSurface)
         else {
-            return (w.art, w.art == nil)
+            return w.art.map { ($0, false) } ?? appPicture(t)
         }
-        let contentsRect = w.layer.contentsRect
+        let contentsRect = directTile === w ? (directLast?.1 ?? w.layer.contentsRect) : w.layer.contentsRect
         let outPx = CGFloat(retinaCoverPixels)
         let cutGen = (mediaState.videoCutGen[wid] ?? 0) &+ 1
         mediaState.videoCutGen[wid] = cutGen

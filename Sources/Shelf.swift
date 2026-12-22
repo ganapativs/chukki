@@ -9,8 +9,14 @@ enum Shelf { static let edge: CGFloat = 16, gap: CGFloat = 8, rest: CGFloat = 36
 extension CanvasView {
     /// Clearance from the right screen edge when macOS Dock sits on the right side (0 otherwise).
     func rightDockClearance() -> CGFloat {
-        guard let screen = window?.screen else { return 0 }
-        return max(0, screen.frame.maxX - screen.visibleFrame.maxX)
+        guard let screen = window?.screen, let win = window else { return 0 }
+        let overlap = max(0, win.frame.maxX - screen.visibleFrame.maxX)
+        return overlap
+    }
+    /// Clearance from the left screen edge when macOS Dock sits on the left side (0 otherwise).
+    func leftDockClearance() -> CGFloat {
+        guard let screen = window?.screen, let win = window else { return 0 }
+        return max(0, screen.visibleFrame.minX - win.frame.minX)
     }
     /// Top padding for top-anchored pills (stays cleanly below edge; Focus Mode uses menu-bar clearance separately).
     func topSafeInset() -> CGFloat { Shelf.edge }
@@ -26,7 +32,7 @@ extension CanvasView {
             x -= Shelf.gap
         }
         let c = timeClock.layer
-        if c.opacity > 0, Settings.shared.string(.toolbarPlace) == "Left", c.frame.maxX + 24 > x { layoutClock() }
+        if Settings.shared.string(.toolbarPlace) == "Left", c.frame.maxX + 24 > x || c.opacity > 0 { layoutClock() }
     }
     /// How high the bottom-right shelf is with what is open now, for what stands over it.
     var shelfTop: CGFloat {

@@ -87,8 +87,8 @@ final class Ears: NSObject, SCStreamOutput, SCStreamDelegate {
     private var apps: Set<String> = [], notBefore = 0.0  // main thread
 
     func start(_ ids: Set<String>) {
-        // held: you stopped the sharing in the menu bar
-        guard ids != apps, !Tile.held, CACurrentMediaTime() >= notBefore else { return }
+        // held: you stopped the sharing in the menu bar; asleep: Mac is entering sleep
+        guard ids != apps, !Tile.held, !Tile.asleep, CACurrentMediaTime() >= notBefore else { return }
         stop()
         apps = ids
         Tile.lock.lock()
@@ -706,7 +706,6 @@ final class Equalizer: NSObject {
             if part != was { draw() }
         }  // another song, or none moves
         guard on != goes else { return }
-        goes = on
         log("eq: \(on ? "on" : "off")")
         if on {
             if link == nil {
@@ -715,7 +714,9 @@ final class Equalizer: NSObject {
                 link?.preferredFrameRateRange = CAFrameRateRange(minimum: 120, maximum: 120, preferred: 120)
                 link?.add(to: .main, forMode: .common)
             }
+            goes = link != nil
         } else {
+            goes = false
             stopWork?.cancel()
             let item = DispatchWorkItem { [weak self] in
                 guard let s = self, !s.goes else { return }

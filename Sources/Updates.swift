@@ -86,7 +86,17 @@ import Security
         return u.host == "github.com" && t.wholeMatch(of: #/v\d+\.\d+\.\d+/#) != nil ? String(t.dropFirst()) : nil
     }
     nonisolated static func newer(_ a: String, than b: String) -> Bool {
-        a.compare(b, options: .numeric) == .orderedDescending
+        guard a != "Development build", b != "Development build" else { return false }
+        let pa = a.split(separator: ".").map { Int($0) }
+        let pb = b.split(separator: ".").map { Int($0) }
+        guard !pa.isEmpty, !pb.isEmpty, pa.allSatisfy({ $0 != nil }), pb.allSatisfy({ $0 != nil }) else { return false }
+        let count = max(pa.count, pb.count)
+        for i in 0..<count {
+            let va = i < pa.count ? (pa[i] ?? 0) : 0
+            let vb = i < pb.count ? (pb[i] ?? 0) : 0
+            if va != vb { return va > vb }
+        }
+        return false
     }
     /// This release, unpacked and checked.
     nonisolated static func fetch(_ v: String, _ net: URLSession) async throws -> URL {
@@ -141,11 +151,11 @@ import Security
             done
             sleep 3
             if ditto "$3" "$2.old"; then
-              if ditto "$2" "$3" && codesign --verify --strict "$3"; then
+              if rm -rf "$3/Contents" && ditto "$2/Contents" "$3/Contents" && codesign --verify --strict "$3"; then
                 rm -rf "$2.old" "$4"
                 open "$3"
               else
-                ditto "$2.old" "$3"
+                rm -rf "$3/Contents" && ditto "$2.old/Contents" "$3/Contents"
                 rm -rf "$2.old" "$4"
                 open "$3"
               fi

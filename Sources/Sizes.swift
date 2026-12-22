@@ -436,7 +436,9 @@ extension CanvasView {
         a.window.initialFirstResponder = f
         a.window.preventsApplicationTerminationWhenModal = false  // Command-Q works while it asks
         guard a.runModal() == .alertFirstButtonReturn else { return }
-        let n = f.stringValue.split { !$0.isNumber }.compactMap { Double($0) }  // any separator: x, × or a space
+        guard tiles[t.id] === t else { return }
+        let n = f.stringValue.split { $0 == "x" || $0 == "X" || $0 == "\u{00D7}" || $0 == "," || $0.isWhitespace }
+            .compactMap { Double($0) }  // any separator: x, ×, comma or space (supports decimals)
         guard n.count == 2, n[0] >= 200, n[1] >= 200 else {
             return showToast(Copy.Strip.badSize, action: Copy.Toast.tryAgain) { [weak self] in self?.customSizeItem(i) }
         }
@@ -669,6 +671,10 @@ extension CanvasView {
     /// 0); on an edge its guide shows, a new edge gives a tap. Command held: no pull (Guides.swift).
     func resizeBy(_ p: CGPoint) {
         guard let r = resizing, tiles[r.tile.id] === r.tile else {
+            if let old = resizing?.tile {
+                sizeOutline(nil, old)
+                sideDragOrigin.removeValue(forKey: old.id)
+            }
             resizing = nil
             shrunk = nil
             return
@@ -760,6 +766,15 @@ extension CanvasView {
     }
     func resizeEnd() {
         guard let r = resizing else { return }
+        guard tiles[r.tile.id] === r.tile else {
+            sizeOutline(nil, r.tile)
+            sideDragOrigin.removeValue(forKey: r.tile.id)
+            resizing = nil
+            shrunk = nil
+            resizeEdge = nil
+            showGuides([])
+            return
+        }
         if r.dx == 0 || r.dy == 0 {  // a side: the real window takes the outline's size, its other side in place
             let orig = sideDragOrigin.removeValue(forKey: r.tile.id) ?? (r.tile.size, r.tile.layer.position)
             resizing = nil
@@ -947,9 +962,10 @@ extension CanvasView {
         // the cards under a top ride the same spring at the same time
         layPiles(Tokens.arrange, step: pileOffset(1), after: morph(to))
         registerUndo("Arrange", before, zooms: z)
-        log(
-            "arrange: fill screen, \(o.count) windows, \(plan.reduce(0) { $0 + Int($1.width * $1.height) } * 100 / Int(room.width * room.height))% of the screen"
-        )
+            let roomArea = Int(max(room.width * room.height, 1))
+            log(
+                "arrange: fill screen, \(o.count) windows, \(plan.reduce(0) { $0 + Int($1.width * $1.height) } * 100 / roomArea)% of the screen"
+            )
         if lastLayout != .fill {
             lastLayout = .fill
             UserDefaults.standard.set(Layout.fill.rawValue, forKey: "lastLayout")

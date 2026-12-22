@@ -113,14 +113,15 @@ extension CanvasView {
         t.keyText.font = Tokens.font(Tokens.keyCap)
         t.keyText.fontSize = Tokens.keyCap.size
         t.keyText.alignmentMode = .center
-        t.keyText.contentsScale = 2
+        let scale = max(window?.backingScaleFactor ?? 2, 1)
+        t.keyText.contentsScale = scale
         t.keyCap.addSublayer(t.keyText)
         t.dot.cornerRadius = 4
         // The strip's parts sit on y 16, 2 points over the strip's middle: 7 points of air to the tile, 3.5
         // clear of the focus ring (taste-apple 9).
         t.label.font = Tokens.font(Tokens.nameStrip)
         t.label.fontSize = Tokens.nameStrip.size
-        t.label.contentsScale = 2
+        t.label.contentsScale = scale
         t.label.truncationMode = .end
         t.label.anchorPoint = .zero
         t.label.bounds = CGRect(x: 0, y: 0, width: 260, height: 16)
@@ -129,7 +130,7 @@ extension CanvasView {
         t.closer.bounds = CGRect(x: 0, y: 0, width: 16, height: 16)
         t.closer.position.y = 8
         t.closer.contentsGravity = .center
-        t.closer.contentsScale = 2
+        t.closer.contentsScale = scale
         t.closer.contents = closeMark
         t.closer.opacity = 0
         t.mono.cornerRadius = 8
@@ -140,7 +141,7 @@ extension CanvasView {
             m.bounds = CGRect(x: 0, y: 0, width: 18, height: 16)
             m.position.y = 8
             m.contentsGravity = .center
-            m.contentsScale = 2
+            m.contentsScale = scale
         }
         t.stateMark.bounds.size.width = 16
         t.stateMark.isHidden = true
@@ -149,7 +150,7 @@ extension CanvasView {
         t.browserMark.position.y = 8
         t.browserMark.contentsGravity = .resizeAspect
         t.browserMark.minificationFilter = .trilinear
-        t.browserMark.contentsScale = 2
+        t.browserMark.contentsScale = scale
         t.browserMark.isHidden = true
         t.focusMark.contents = headMarks["focus"]
         t.moreMark.contents = headMarks["more"]
@@ -157,7 +158,7 @@ extension CanvasView {
         t.monoText.font = Tokens.font(Tokens.monoLetter)
         t.monoText.fontSize = Tokens.monoLetter.size
         t.monoText.alignmentMode = .center
-        t.monoText.contentsScale = 2
+        t.monoText.contentsScale = scale
         let clip = CALayer()
         clip.anchorPoint = .zero
         clip.masksToBounds = true
@@ -450,6 +451,11 @@ extension CanvasView {
         }
     }
     override func mouseMoved(with e: NSEvent) {
+        guard modal == nil, newWindowPopover == nil else {
+            cornerCursor(nil)
+            if toolTip != nil { toolTip = nil }
+            return
+        }
         let p = convert(e.locationInWindow, from: nil)
         let t = headerTile(at: p)
         let part = t.map { headerPart($0, p) }
@@ -504,7 +510,7 @@ extension CanvasView {
                 ?? (inside == nil
                     ? underPointer(p).1.flatMap { $0.window != nil && !view.near(tileView($0)) ? $0 : nil }
                     : nil))
-        // Any window not already centered at its near-full view can be hovered and tapped — including narrow
+        // Any window not already centered at its near-full view can be hovered and tapped, including narrow
         // mobile/tablet windows in a 2-card fan whose height already sits at 100% scale.
     }
     func hover(_ to: Tile?) {
@@ -528,8 +534,9 @@ extension CanvasView {
             CATransaction.begin()
             CATransaction.setAnimationDuration(on ? Tokens.hoverIn : Tokens.hoverOut)
             CATransaction.setAnimationTimingFunction(easeOut)
+            let named = tileNames[String(u.id)] != nil
             u.label.ink(
-                ink.withAlphaComponent(on || focus === u ? Tokens.inkPrimary : Tokens.inkSecondary).cgColor,
+                ink.withAlphaComponent(on || focus === u || named ? Tokens.inkPrimary : Tokens.inkSecondary).cgColor,
                 on ? Tokens.hoverIn : Tokens.hoverOut)
             // The centre mark hides too, like the other responsive buttons.
             for m in [u.closer, u.moreMark, u.focusMark] { m.opacity = on ? 1 : 0 }

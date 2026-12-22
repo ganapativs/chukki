@@ -138,9 +138,11 @@ extension CanvasView {
             let sizeChanged = p.size != f.w.frame.size
             if sizeChanged || p.part != p.shown {
                 p.size = f.w.frame.size
-                p.setLOD(LOD(res: miniLOD(p).res, fps: min(stageHz, 60)), fresh: sizeChanged)
-                settled = false
-                wake()
+                if !miniClosed.contains(p.id), mini?.tile === p {
+                    p.setLOD(LOD(res: miniLOD(p).res, fps: min(stageHz, 60)), fresh: sizeChanged)
+                    settled = false
+                    wake()
+                }
             }
             if pipInside { syncPipHand() }
             return
@@ -207,7 +209,9 @@ extension CanvasView {
                     let onStage = isPipOnStage(landed, stage: self.stageBounds)
                     t.region = onStage ? landed : nil
                     t.staged = onStage
-                    t.setLOD(LOD(res: self.miniLOD(t).res, fps: min(stageHz, 60)), fresh: true)
+                    if !self.miniClosed.contains(t.id), self.mini?.tile === t {
+                        t.setLOD(LOD(res: self.miniLOD(t).res, fps: min(stageHz, 60)), fresh: true)
+                    }
                     self.settled = false
                     self.wake()
                 }
@@ -366,6 +370,7 @@ extension CanvasView {
     func leavePip(to screenPt: CGPoint? = nil) {
         guard pipInside else { return }
         pipInside = false
+        mini?.setPipBar(false)
         hand?.aim(nil)
         cursor.isHidden = true
         if let back = screenPt {

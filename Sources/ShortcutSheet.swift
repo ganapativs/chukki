@@ -82,21 +82,22 @@ extension CanvasView {
         if modal?.kind == .sheet { return closeModal() }
         // 840: each of the 3 columns gets 242 points, room for the longest row ("New Incognito Window" and
         // its cap) without a cut. Height: the list's own.
+        let sheetW = min(840, max(360, bounds.width - 48))
         let list = NSHostingView(
             rootView: VStack(alignment: .leading, spacing: 20) {
                 Text(Copy.Sheet.title).font(Font(Tokens.font(Tokens.sheetTitle))).tracking(Tokens.sheetTitle.tracking)
-                ShortcutList(columns: 3)
-            }.padding(28).frame(width: 840, alignment: .topLeading))
+                ShortcutList(columns: sheetW >= 720 ? 3 : 2)
+            }.padding(28).frame(width: sheetW, alignment: .topLeading))
         let fitH = list.fittingSize.height.rounded(.up)
         let maxH = max(280, bounds.height - 48)
         let sheetH = min(fitH, maxH)
-        let (panel, content) = glass(NSSize(width: 840, height: sheetH), radius: Tokens.Radius.sheet)
+        let (panel, content) = glass(NSSize(width: sheetW, height: sheetH), radius: Tokens.Radius.sheet)
         if fitH > maxH {
             let scroll = NSScrollView(frame: content.bounds)
             scroll.hasVerticalScroller = true
             scroll.drawsBackground = false
             scroll.autoresizingMask = [.width, .height]
-            list.frame = NSRect(x: 0, y: 0, width: 840, height: fitH)
+            list.frame = NSRect(x: 0, y: 0, width: sheetW, height: fitH)
             scroll.documentView = list
             content.addSubview(scroll)
         } else {

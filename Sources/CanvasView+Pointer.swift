@@ -543,7 +543,16 @@ extension CanvasView {
                 pill.isHidden = false
                 backBar(pill, over: full || pages.contains { barHidden($0, bar: pill.frame) })
                 let to: CGFloat = (full ? !barsUp : barHidden(tile, bar: pill.frame) && !barsNear) ? 0 : 1
-                if pill.alphaValue != to { slide(pill, in: to == 1, by: isTopBar ? 12 : -12) }
+                if pill.alphaValue != to {
+                    if to == 0 { pill.stopPulse() }
+                    slide(pill, in: to == 1, by: isTopBar ? 12 : -12) {
+                        if to == 1, !calm, !ProcessInfo.processInfo.isLowPowerModeEnabled {
+                            pill.update(
+                                music: self.playing.contains(where: \.on),
+                                locked: !self.lock.isEmpty, theme: Settings.shared.theme)
+                        }
+                    }
+                }
             }
             for v in [toolbar, map, playBar] as [NSView?] {
                 guard let v, v.layer?.animation(forKey: "zenCollapse") == nil else { continue }
@@ -578,7 +587,9 @@ extension CanvasView {
                 deferred ? 0 : (full ? !barsUp : barHidden(tile, bar: v.frame) && !barsNear) ? 0 : 1
             guard v.alphaValue != to else { continue }
             let slideBy: CGFloat = (v === map || (v === toolbar && isTopBar)) ? 12 : -12
-            slide(v, in: to == 1, by: slideBy)  // FocusMode.swift
+            slide(v, in: to == 1, by: slideBy) { [weak self] in
+                if v === self?.playBar { self?.playBar?.hear() }
+            }  // FocusMode.swift
         }
         if inside != nil { overMap(nil) }
         placeMeter()
@@ -654,7 +665,7 @@ extension CanvasView {
     }
 
     /// mine: the event is for a window of this app (the local monitor); else it went to another app (the global one).
-    func pointer(_ e: NSEvent, mine: Bool = false) {
+    func pointer(_ e: NSEvent, mine: Bool = false, delta: CGPoint? = nil) {
         if pipBusy { return }  // Pip.swift: the pointer is in the small window for a click and comes back by itself
         syncPointerActive()
         let t0 = CACurrentMediaTime()
@@ -717,7 +728,7 @@ extension CanvasView {
                     NSScreen.screens.map { flipY($0.frame) }.first {
                         $0.contains(seenAt) && !stageBounds.contains(seenAt)
                     } ?? CGDisplayBounds(CGMainDisplayID())
-                let d = handStep(e.deltaX, e.deltaY, jumped: jumped)
+                let d = handStep(delta?.x ?? e.deltaX, delta?.y ?? e.deltaY, jumped: jumped)
                 let to = CGPoint(
                     x: min(max(seenAt.x + d.x, b.minX + 1), b.maxX - 2),
                     y: min(max(seenAt.y + d.y, b.minY + 1), b.maxY - 2))
@@ -823,7 +834,8 @@ extension CanvasView {
             let u = underPointer(at, tiles: false).0
             // Only leave the tile for a bar when the user actually moved onto it; a PlayBar appearing or growing
             // under a stationary scrolling pointer must never break tile scroll focus.
-            if u == .own || (u == .bar && abs(e.deltaX) + abs(e.deltaY) > 0.5) {
+            let movedDist = delta.map { hypot($0.x, $0.y) } ?? (abs(e.deltaX) + abs(e.deltaY))
+            if u == .own || (u == .bar && movedDist > 0.5) {
                 return goOut(t, p, why: u == .own ? "own window" : "bar")
             }
             dwell(at)  // Before the panel: out on another app's window the bars go too.
@@ -929,7 +941,9 @@ extension CanvasView {
     /// where it only finds a pointer lost on the hidden display).
     func followHand() {
         guard let p = CGEvent(source: nil)?.location, p != handWas else { return }
+        let prev = handWas
         handWas = p
+        let moveDelta = prev == .zero ? nil : CGPoint(x: p.x - prev.x, y: p.y - prev.y)
         guard inside != nil || stageBounds.contains(p) else {
             seenAt = p
             return
@@ -940,7 +954,7 @@ extension CanvasView {
             modifierFlags: NSEvent.modifierFlags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
             context: nil, eventNumber: 0, clickCount: 0, pressure: 0)
         {
-            pointer(e)
+            pointer(e, delta: moveDelta)
         }
     }
     func startLooks() -> Timer {

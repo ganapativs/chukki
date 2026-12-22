@@ -118,11 +118,13 @@ private struct SettingsHeightKey: PreferenceKey {
 private struct SettingsScrollWrap<Content: View>: View {
     let content: Content
     @State private var measured: CGFloat = 340
+    @State private var screenToken = 0
     var maxPaneHeight: CGFloat {
+        _ = screenToken
         let vis =
             (SettingsWindow.window?.screen ?? (NSApp.delegate as? AppDelegate)?.window?.screen ?? NSScreen.screens.first)?
             .visibleFrame.height ?? 820
-        return min(660, max(340, vis - 120))
+        return min(660, max(220, vis - 140))
     }
     var body: some View {
         let clamped = measured > 0 ? min(measured, maxPaneHeight) : min(500, maxPaneHeight)
@@ -135,6 +137,17 @@ private struct SettingsScrollWrap<Content: View>: View {
                     })
         }
         .frame(width: 684, height: clamped)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) {
+            _ in
+            screenToken &+= 1
+            Panes.refit()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeScreenNotification)) { note in
+            if (note.object as? NSWindow) === SettingsWindow.window {
+                screenToken &+= 1
+                Panes.refit()
+            }
+        }
         .onPreferenceChange(SettingsHeightKey.self) { h in
             if h > 0, abs(h - measured) > 1 {
                 measured = h
@@ -195,6 +208,7 @@ struct AppearancePane: View {
     /// Drawn 2x swatches kept across pane visits and released on window close or memory pressure.
     static var cache: [String: NSImage] = [:]
     static var lastCacheKey = ""
+    private static var nextDrawGen = 0
     private static var drawGenByTheme: [String: Int] = [:]
     private static var inFlightDraws: Set<String> = []
     @State private var pictures: [String: NSImage] = AppearancePane.cache
@@ -445,11 +459,13 @@ struct AppearancePane: View {
                         }
                     }
                     if th.supportsParallax {
+                        let depthOff = !s.bool(.depth)
+                        let disabled = calm || depthOff
                         LabeledContent {
                             HStack(spacing: 8) {
                                 Slider(
                                     value: Binding(
-                                        get: { calm ? 0 : parallaxVal },
+                                        get: { disabled ? 0 : parallaxVal },
                                         set: { next in
                                             let stepped = Int(next.rounded())
                                             if stepped % 25 == 0, stepped != lastParallaxSnap {
@@ -463,16 +479,20 @@ struct AppearancePane: View {
                                     step: 5
                                 )
                                 .frame(width: 170)
-                                Text("\(calm ? 0 : Int(parallaxVal))%")
+                                Text("\(disabled ? 0 : Int(parallaxVal))%")
                                     .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                                     .foregroundStyle(.secondary)
                                     .frame(width: 38, alignment: .trailing)
                             }
                         } label: {
                             Text(Copy.Pref.parallax)
-                            if calm { Text(Copy.Pref.parallaxCalm) }
+                            if calm {
+                                Text(Copy.Pref.parallaxCalm)
+                            } else if depthOff {
+                                Text("Turn on Depth vignette to enable 3D parallax.")
+                            }
                         }
-                        .disabled(calm)
+                        .disabled(disabled)
                     }
                     if th.supportsLightAngle {
                         LabeledContent(Copy.Pref.lightAngle) {
@@ -564,7 +584,13 @@ struct AppearancePane: View {
         .onChange(of: s.string(Settings.tintKey(th))) { _, _ in render(s.theme.name) }
         .onChange(of: s.string(.halftoneCell)) { _, _ in render("Halftone") }
         .onChange(of: s.string(.gridStyle)) { _, _ in render(s.theme.name) }
-        .onChange(of: s.string(.bgVariant)) { _, _ in render(nil) }
+        .onChange(of: s.string(.bgVariant)) { _, _ in
+            let targets = Theme.all.filter(\.supportsVariants)
+            if !targets.isEmpty {
+                AppearancePane.lastCacheKey = ""
+                AppearancePane.draw(targets) { pictures.merge($0) { $1 } }
+            }
+        }
         .onChange(of: s.string(.bgLightAngle)) { _, _ in render(s.theme.name) }
         .onChange(of: th.name) { old, _ in
             render(old)
@@ -675,7 +701,7 @@ struct AppearancePane: View {
     }
 
     private func activeCustomNotice(showingCustomTab: Bool, atCustomCap: Bool) -> (text: String, isWarning: Bool)? {
-        if let customNotice { return customNotice }
+        if let customNotice, showingCustomTab || categoryFilter == nil { return customNotice }
         if isImporting { return (Copy.Pref.customImporting, false) }
         if showingCustomTab && atCustomCap { return (Copy.Pref.customLimitReached, false) }
         return nil
@@ -713,10 +739,12 @@ struct AppearancePane: View {
         let fileType = UTType.fileURL.identifier
         let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(fileType) }
         guard !matching.isEmpty else { return false }
+        isImporting = true
+        customNotice = nil
         let group = DispatchGroup()
         let urlLock = NSLock()
-        var urls: [URL] = []
-        for provider in matching {
+        var indexed: [URL?] = Array(repeating: nil, count: matching.count)
+        for (idx, provider) in matching.enumerated() {
             group.enter()
             provider.loadItem(forTypeIdentifier: fileType, options: nil) { item, _ in
                 defer { group.leave() }
@@ -731,12 +759,20 @@ struct AppearancePane: View {
                     resolved = nil
                 }
                 if let resolved, resolved.isFileURL {
-                    urlLock.withLock { urls.append(resolved) }
+                    urlLock.withLock { indexed[idx] = resolved }
                 }
             }
         }
         group.notify(queue: .main) {
-            if !urls.isEmpty { importImages(from: urls) }
+            isImporting = false
+            let urls = indexed.compactMap { $0 }
+            if urls.isEmpty {
+                haptic(.limit)
+                customNotice = ("No supported image files found in the drop.", true)
+                Panes.refit()
+            } else {
+                importImages(from: urls)
+            }
         }
         return true
     }
@@ -908,7 +944,7 @@ struct AppearancePane: View {
         if only == nil, AppearancePane.lastCacheKey == key,
             allThemes.allSatisfy({ AppearancePane.cache[$0.name] != nil })
         {
-            if pictures.count != AppearancePane.cache.count { pictures = AppearancePane.cache }
+            pictures = AppearancePane.cache
             return
         }
         if only == nil {
@@ -931,7 +967,8 @@ struct AppearancePane: View {
         let scale: CGFloat = 2
         var expected: [String: Int] = [:]
         for t in themes {
-            let next = (drawGenByTheme[t.name] ?? 0) + 1
+            nextDrawGen &+= 1
+            let next = nextDrawGen
             drawGenByTheme[t.name] = next
             inFlightDraws.insert(t.name)
             expected[t.name] = next
@@ -1362,27 +1399,33 @@ struct CanvasPane: View {
                                 ? Copy.Pref.extBridgeNote : "\(bridge.lastStatus) \u{00B7} \(Copy.Pref.extBridgeNote)")
                     }
                     if s.bool(.extensionBridge) {
-                        HStack(spacing: 8) {
-                            TextField("Extension ID", text: $bridgeExtID)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 210)
-                                .accessibilityLabel("Chrome extension ID")
-                            Button(Copy.Pref.extInstall) {
-                                let id = bridgeExtID.trimmingCharacters(in: .whitespacesAndNewlines)
-                                let origin = id.isEmpty ? "" : "chrome-extension://\(id)/"
-                                switch ExtensionBridge.installNativeHostManifest(allowedOrigins: [origin]) {
-                                case .success: bridgeNote = Copy.Pref.extInstalled
-                                case .failure(let err): bridgeNote = err.localizedDescription
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                TextField("Extension ID", text: $bridgeExtID)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(width: 210)
+                                    .accessibilityLabel("Chrome extension ID")
+                                Button(Copy.Pref.extInstall) {
+                                    var id = bridgeExtID.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if id.lowercased().hasPrefix("chrome-extension://") {
+                                        id = String(id.dropFirst("chrome-extension://".count))
+                                    }
+                                    id = id.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                                    let origin = id.isEmpty ? "" : "chrome-extension://\(id)/"
+                                    switch ExtensionBridge.installNativeHostManifest(allowedOrigins: [origin]) {
+                                    case .success: bridgeNote = Copy.Pref.extInstalled
+                                    case .failure(let err): bridgeNote = err.localizedDescription
+                                    }
+                                }
+                                Button(Copy.Pref.extReveal) {
+                                    let url =
+                                        Bundle.main.resourceURL?.appendingPathComponent("extension")
+                                        ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath + "/extension")
+                                    NSWorkspace.shared.activateFileViewerSelecting([url])
                                 }
                             }
-                            Button(Copy.Pref.extReveal) {
-                                let url =
-                                    Bundle.main.resourceURL?.appendingPathComponent("extension")
-                                    ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath + "/extension")
-                                NSWorkspace.shared.activateFileViewerSelecting([url])
-                            }
                             if !bridgeNote.isEmpty {
-                                Text(bridgeNote).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                Text(bridgeNote).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                             }
                         }
                     }
@@ -1667,10 +1710,17 @@ private struct BrowserToggleCard: View {
         .onHover { over in
             withAnimation(.easeOut(duration: over ? Tokens.hoverIn : Tokens.hoverOut)) { hovering = over }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            if (note.object as? NSWindow) === SettingsWindow.window { hovering = false }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            hovering = false
+        }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(browser.fullName), \(isOn ? "enabled" : "disabled")")
         .accessibilityValue(isOn ? "On" : "Off")
         .accessibilityAddTraits(.isButton)
+        .accessibilityAction { action() }
     }
 }
 

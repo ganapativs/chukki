@@ -48,7 +48,7 @@ func pileCard(_ depth: Int, _ s: CGSize, under top: CGSize, step: CGFloat, snug:
     offset: CGPoint, fit: CGFloat, degrees: CGFloat
 ) {
     let r = pileRest(depth, step: step * snug)
-    let k = min(1, top.width / s.width, top.height / s.height)
+    let k = min(1, top.width / max(s.width, 1), top.height / max(s.height, 1))
     return (
         CGPoint(x: r.offset.x + (top.width - s.width * k) / 2, y: r.offset.y - (top.height - s.height * k) / 2), k,
         r.degrees * snug
@@ -75,7 +75,9 @@ func pileSnug(_ top: CGRect, reach: CGSize, others: [CGRect]) -> CGFloat {
         x: top.minX, y: top.minY - reach.height - gap, width: top.width + reach.width + gap,
         height: top.height + reach.height + gap)
     return others.filter { $0.intersects(all) && !$0.intersects(top) }.reduce(1) {
-        min($0, max(0.2, ($1.minX - top.maxX - gap) / reach.width, (top.minY - $1.maxY - gap) / reach.height))
+        let rx = reach.width > 0.001 ? ($1.minX - top.maxX - gap) / reach.width : 1
+        let ry = reach.height > 0.001 ? (top.minY - $1.maxY - gap) / reach.height : 1
+        return min($0, max(0.2, rx, ry))
     }
 }
 /// An open stack's places in the view (y up), by the same plan as Fill Screen.
@@ -87,7 +89,7 @@ func fanPlan(_ sizes: [CGSize], in room: CGRect) -> [CGRect]? {
 /// The view an open stack is laid out for: the one you have. It zooms only so far that every card's scale stays in
 /// `scales`.
 func fanHome(_ c: Camera, _ plan: [CGRect], _ sizes: [CGSize], view: CGSize) -> Camera {
-    let k = zip(plan, sizes).map { $0.width / $1.width }
+    let k = zip(plan, sizes).compactMap { p, s in s.width > 0 ? p.width / s.width : nil }
     guard let lo = k.min(), let hi = k.max() else { return c }
     let s = max(min(c.scale, lo / scales.lowerBound), hi / scales.upperBound)
     var h = c
@@ -116,7 +118,7 @@ extension CanvasView {
     func isUnder(_ t: Tile) -> Bool {
         if pileLookup.isEmpty, !piles.isEmpty { rebuildPileLookup() }
         guard let info = pileLookup[t.id], info.depth > 0, info.pile < piles.count else { return false }
-        if fanned(t.id) { return false }
+        if fanned(t.id) || splitPair.map({ t.id == $0.left || t.id == $0.right }) == true { return false }
         // Confirm at least one live card sits above it in the pile
         let p = piles[info.pile]
         for i in 0..<info.depth where tiles[p[i]] != nil { return true }
@@ -415,10 +417,10 @@ extension CanvasView {
     }
     /// The stack whose handle is at view point p.
     func opener(at p: CGPoint) -> Tile? {
-        fan != nil
+        fan != nil || splitPair != nil || full != nil
             ? nil
             : piles.lazy.compactMap { $0.lazy.compactMap { self.tiles[$0] }.first }.first { t in
-                t.opener?.isHidden == false && t.strip.opacity > 0
+                !t.strip.isHidden && t.opener?.isHidden == false && t.strip.opacity > 0
                     && self.openerRect(t)?.insetBy(dx: -4, dy: -4).contains(p) == true && self.underPointer(p).0 != .bar
                     && self.tile(at: p).map { f in self.pile(t)?.contains { $0 === f } == true } ?? true
             }
@@ -435,7 +437,8 @@ extension CanvasView {
                 let used =
                     inside === t || v.contains(p) && !r.insetBy(dx: -24, dy: -24).contains(p) && tile(at: p) === t
                 t.opener?.blend(
-                    hidden: fan != nil || used || v.width < 64 || cam.scale > tileView(t).scale * 0.9 || target === t,
+                    hidden: fan != nil || splitPair != nil || full != nil || t.strip.isHidden || used
+                        || v.width < 64 || cam.scale > tileView(t).scale * 0.9 || target === t,
                     used ? Tokens.hoverIn : Tokens.hoverOut)
             }
         }
@@ -779,6 +782,7 @@ extension CanvasView {
                 let c = CGRect(
                     x: s.part.minX * e.width, y: s.part.minY * e.height, width: s.part.width * e.width,
                     height: s.part.height * e.height)
+                guard c.width > 0.001, c.height > 0.001 else { return under }
                 let m = CGAffineTransform(translationX: -c.minX, y: -c.minY).concatenating(
                     CGAffineTransform(scaleX: s.at.width * k / c.width, y: s.at.height * k / c.height)
                 ).concatenating(
@@ -841,7 +845,7 @@ extension CanvasView {
                 && v.toView(o.layer.frame).intersects(bounds)
         }
     }
-    /// Target tile and camera for Near-Full backdrop — activates immediately at flight start so the shade eases in
+    /// Target tile and camera for Near-Full backdrop: activates immediately at flight start so the shade eases in
     /// alongside the camera instead of popping after landing.
     private func nearBackdropTarget() -> (tile: Tile, view: Camera)? {
         if let f = fly {
@@ -1010,27 +1014,32 @@ extension CanvasView {
     /// leaves the pile and lifts, the rest closes at the pile's place. In the middle of the drag: positions,
     /// transforms and hidden only (layPiles). The text follows at the release.
     func tearOff(_ t: Tile, anchor a: CGPoint) {
+        guard free(.arrange) else { return }
         let rest = (fan.map { $0.pile.compactMap { tiles[$0] } } ?? pile(t) ?? []).filter { $0 !== t }
         fan = nil
         showPick(nil)
         piles = without(piles, [t.id])
         lift(t, true)
         CATransaction.begin()
+        defer {
+            CATransaction.commit()
+            layPiles()
+            haptic(.change)
+            log("stack: window \(t.id) torn off its pile, \(rest.count) left at \(Int(a.x)),\(Int(a.y))")
+        }
         CATransaction.setDisableActions(true)
         if fitted[t.id] != nil, let g = drag, let w = window {  // it takes its own size about the point you hold it by
             let h = cam.toWorld(convert(w.mouseLocationOutsideOfEventStream, from: nil))
             let was = t.layer.bounds.size
             let n = ownSize(t)
-            guard was.width > 0, was.height > 0 else { return }
-            let free = CGPoint(
-                x: h.x - (h.x - g.free.x) * n.width / was.width, y: h.y - (h.y - g.free.y) * n.height / was.height)
-            drag?.free = free
-            rideHome(t, to: CGPoint(x: free.x + n.width / 2, y: free.y + n.height / 2), Tokens.pileGather)
+            if was.width > 0, was.height > 0 {
+                let free = CGPoint(
+                    x: h.x - (h.x - g.free.x) * n.width / was.width,
+                    y: h.y - (h.y - g.free.y) * n.height / was.height)
+                drag?.free = free
+                rideHome(t, to: CGPoint(x: free.x + n.width / 2, y: free.y + n.height / 2), Tokens.pileGather)
+            }
         }
         if let top = rest.first { rideHome(top, to: a, Tokens.pileGather) }
-        CATransaction.commit()
-        layPiles()
-        haptic(.change)
-        log("stack: window \(t.id) torn off its pile, \(rest.count) left at \(Int(a.x)),\(Int(a.y))")
     }
 }

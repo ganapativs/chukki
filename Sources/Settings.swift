@@ -360,7 +360,8 @@ final class Settings: ObservableObject {
             loginError = on && s.status == .requiresApproval ? Copy.Pref.loginApproval : ""
         } catch {
             loginError = error.localizedDescription
-            if on { d.set(false, forKey: "openAtLogin") }
+            objectWillChange.send()
+            d.set(!on, forKey: "openAtLogin")
             log("settings: open at login \(on ? "on" : "off") refused: \(error.localizedDescription)")
         }
     }

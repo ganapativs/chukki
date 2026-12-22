@@ -199,12 +199,35 @@ extension CanvasView {
             fadeIn.timingFunction = easeOut
             t.layer.add(fadeIn, forKey: "morphIn")
         }
-        // Liveness ceiling: release the optimistic hold if Chrome never sends a matching resize.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
-            guard let self, self.tiles[t.id] === t, t.morphHold?.gen == gen else { return }
-            t.morphHold = nil
-            t.sizing = nil
-            self.setSize(t, centre: t.layer.position)
+        // Liveness ceiling: wait past flight + deferred AX + reflow before releasing the optimistic hold,
+        // and never discard a pending `t.sizing` frame without committing it via `sized(t, late: true)`.
+        func checkHold() {
+            guard self.tiles[t.id] === t, t.morphHold?.gen == gen else { return }
+            if self.fly != nil || self.steering != nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                    guard let self, self.tiles[t.id] === t, t.morphHold?.gen == gen else { return }
+                    self.releaseMorphHold(t, gen: gen)
+                }
+                return
+            }
+            self.releaseMorphHold(t, gen: gen)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard self != nil else { return }
+            checkHold()
+        }
+    }
+    private func releaseMorphHold(_ t: Tile, gen: Int) {
+        guard tiles[t.id] === t, t.morphHold?.gen == gen else { return }
+        t.morphHold = nil
+        if let w = t.sizing {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            sized(t, late: true)
+            if let p = w.last { show(t, p) }
+            CATransaction.commit()
+        } else {
+            setSize(t, size: t.want ?? t.size, centre: t.layer.position)
         }
     }
     func enterFull(_ t: Tile) {
@@ -268,7 +291,11 @@ extension CanvasView {
     }
     /// The size to keep for the next start: not the screen's, when the window is in focus or was until a moment ago.
     func sizeKept(_ t: Tile) -> CGSize {
-        full.flatMap { $0.id == t.id ? $0.was : nil } ?? page.flatMap { $0.id == t.id ? $0.was : nil }
+        if let sp = splitPair {
+            if sp.left == t.id { return sp.leftWas }
+            if sp.right == t.id { return sp.rightWas }
+        }
+        return full.flatMap { $0.id == t.id ? $0.was : nil } ?? page.flatMap { $0.id == t.id ? $0.was : nil }
             ?? (resizing?.tile === t ? shrunk : nil) ?? t.want ?? t.size
     }
     /// Resizes Chrome for focus entry/exit. When `immediate` is false, defers until any active flight or
@@ -378,8 +405,7 @@ extension CanvasView {
         layer?.backgroundColor = on ? .black : nil
         for t in tiles.values {
             let kept =
-                t === focus
-                || splitPair.map { t.id == $0.left || t.id == $0.right } == true
+                splitPair.map { t.id == $0.left || t.id == $0.right } ?? (t === focus)
             let other = on && !kept
             if other {
                 t.layer.isHidden = true
@@ -437,6 +463,7 @@ extension CanvasView {
             focusBar = bar
         }
         headUp = true
+        headGenState &+= 1
         log("title: over the page")
         slide(bar, in: true, by: bounds.maxY - bar.frame.minY)
         linger()
@@ -444,9 +471,11 @@ extension CanvasView {
     func hideHead() {
         guard headUp, let b = focusBar else { return }
         headUp = false
+        headGenState &+= 1
+        let gen = headGenState
         log("title: gone")
         slide(b, in: false, by: bounds.maxY - b.frame.minY) { [weak self] in
-            if self?.headUp == false, self?.focusBar === b {
+            if self?.headGenState == gen, self?.headUp == false, self?.focusBar === b {
                 b.layer?.removeAnimation(forKey: "edge")
                 b.removeFromSuperview()
                 self?.focusBar = nil
@@ -585,13 +614,20 @@ extension CanvasView {
         }
         if let pb = playBar {
             rx -= audioW
-            let playingNow = pb.track.on
-            let pbBtn = button(
-                rx, audioW, pb.track.title.isEmpty ? Copy.Tip.nowPlaying : "\(pb.track.title) — \(Copy.Tip.nowPlaying)",
+            var playingNow = pb.track.on
+            var pbBtn: Press!
+            pbBtn = button(
+                rx, audioW, pb.track.title.isEmpty ? Copy.Tip.nowPlaying : "\(pb.track.title) - \(Copy.Tip.nowPlaying)",
                 playingNow ? "pause.fill" : "play.fill"
             ) { [weak self] in
                 guard let s = self, let pb = s.playBar else { return }
                 s.playPause(pb.track)
+                playingNow.toggle()
+                pbBtn.image = NSImage(
+                    systemSymbolName: playingNow ? "pause.fill" : "play.fill",
+                    accessibilityDescription: Copy.Tip.nowPlaying)?
+                    .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
+                pbBtn.contentTintColor = playingNow ? Tokens.accent : s.ink
             }
             pbBtn.contentTintColor = playingNow ? Tokens.accent : ink
         }

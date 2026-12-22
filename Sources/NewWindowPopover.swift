@@ -213,6 +213,10 @@ private final class LauncherHitView: NSView {
         onHoverChange?(true)
     }
     override func mouseExited(with e: NSEvent) {
+        if let l = layer {
+            l.removeAnimation(forKey: "press")
+            l.opacity = 1
+        }
         CATransaction.begin()
         CATransaction.setAnimationDuration(Tokens.hoverOut)
         layer?.backgroundColor = restingFill
@@ -446,7 +450,15 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         l.add(scale, forKey: "scaleIn")
     }
 
+    private var dismissing = false
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !dismissing else { return nil }
+        return super.hitTest(point)
+    }
+
     func dismiss(animated: Bool = true, done: @escaping () -> Void = {}) {
+        dismissing = true
         onPick = nil
         onDismiss = nil
         guard animated, !calm, let l = layer else {

@@ -209,7 +209,13 @@ private func capPrevLogSize(_ url: URL) {
         // Read only the trailing window instead of mapping an unbounded log file into RAM.
         try h.seek(toOffset: size - maxLogBytes)
         guard let tail = try h.readToEnd() else { return }
-        try tail.write(to: url, options: .atomic)
+        let tmp = url.appendingPathExtension("tmp")
+        try? FileManager.default.removeItem(at: tmp)
+        guard
+            FileManager.default.createFile(
+                atPath: tmp.path, contents: tail, attributes: [.posixPermissions: 0o600])
+        else { return }
+        _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     } catch {
         // Full disk or I/O error: drop oversized backup so total disk footprint stays bounded.
@@ -311,7 +317,9 @@ struct LogCoalescer {
     mutating func flush() -> String? {
         guard count > 1, let body = lastBody else { return nil }
         let line = "\(lastPrefix)\(body) (x\(count))\n"
-        count = 1
+        lastBody = nil
+        lastPrefix = ""
+        count = 0
         return line
     }
 }
@@ -349,10 +357,27 @@ private func writeRawLog(_ line: String) {
     logHandle = nil
     if logBytes + UInt64(data.count) > maxLogBytes, logBytes > 0 {
         let prev = outDir.appendingPathComponent("run-prev.log")
-        try? FileManager.default.removeItem(at: prev)
-        try? FileManager.default.moveItem(at: logURL, to: prev)
-        capPrevLogSize(prev)
-        logBytes = 0
+        let fm = FileManager.default
+        try? fm.removeItem(at: prev)
+        do {
+            try fm.moveItem(at: logURL, to: prev)
+            capPrevLogSize(prev)
+            logBytes = 0
+        } catch {
+            // If rotation fails, truncate or remove logURL so run.log never grows past maxLogBytes.
+            if let th = try? FileHandle(forWritingTo: logURL) {
+                try? th.truncate(atOffset: 0)
+                try? th.close()
+                logBytes = 0
+            } else {
+                try? fm.removeItem(at: logURL)
+                logBytes = 0
+            }
+            if fm.fileExists(atPath: logURL.path) {
+                logWriteBackoffUntil = now + 5.0
+                return
+            }
+        }
     }
     if !FileManager.default.fileExists(atPath: logURL.path) {
         guard

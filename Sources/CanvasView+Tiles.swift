@@ -117,7 +117,7 @@ extension CanvasView {
     /// it, CanvasView+Map.swift).
     func name(_ t: Tile) {
         let m = letter(t) ?? ""
-        // Custom name replaces the page title directly — no redundant second pill.
+        // Custom name replaces the page title directly: no redundant second pill.
         let s = t.note ?? tileNames[String(t.id)] ?? title(t, profile: m.isEmpty)
         if t.label.string as? String != s {
             t.label.string = s
