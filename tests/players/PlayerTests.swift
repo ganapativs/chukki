@@ -302,6 +302,7 @@ func runPlayers() {
     // A page of posts: the first has a stopped video with a Play button, the one that sounds has no button.
     js("tab", "a.pause()")
     _ = until(6) { says("tab", false) }
+    _ = get("show")
     // both pages at once, so each wait serves the two
     let posts = ["app", "window"]
     for n in posts { js(n, "location='/?posts'") }
