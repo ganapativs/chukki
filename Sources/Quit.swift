@@ -250,7 +250,9 @@ extension CanvasView {
         // pictures, until replayd was restarted. Starts that still wait in the queue see quitting.
         Tile.setup.async {
             Tile.lock.lock()
-            let all = ts.flatMap { [$0.stream, $0.retiring] }.compactMap { $0 }
+            let all = ts.flatMap { t in
+                [t.stream, t.retiring].compactMap { s in s.map { ($0, t) } }
+            }
             ts.forEach {
                 $0.stream = nil
                 $0.retiring = nil
@@ -258,7 +260,7 @@ extension CanvasView {
             Tile.activeStreams = 0
             Tile.lock.unlock()
             count = all.count
-            all.forEach(Tile.end)
+            for (s, t) in all { Tile.end(s, output: t) }
         }
         DispatchQueue.global(qos: .userInitiated).async { closeKeys() }  // Song.swift
         // each order waits for Chrome, about 65 ms: all at the same time
@@ -369,6 +371,18 @@ extension CanvasView {
                 self.windClock = nil
                 return over()
             }
+            let nextID: CGDirectDisplayID? =
+                self.dying.first?.displayID
+                ?? self.stages[self.stages.lastIndex { $0.displayID != CGMainDisplayID() } ?? 0].displayID
+            if nextID == CGMainDisplayID() {
+                let allowed = mayDropMainStage(
+                    lidClosed: lidClosed(), hasReal: hasRealDisplay(not: self.hiddenIDs),
+                    sinceWake: CACurrentMediaTime() - self.wokeAt)
+                if !allowed {
+                    DisplayGate.markChanged()
+                    return
+                }
+            }
             self.endOne()
         }
         windClock = clock
@@ -391,10 +405,19 @@ extension CanvasView {
             t.staged = false
             t.region = nil
         }
-        layoutStage()
-        tiles.values.forEach { stageIt($0) }
-        lookMedia()
-        wake()
+        let resumeStage = { [weak self] in
+            guard let self, !Tile.quitting else { return }
+            self.layoutStage()
+            self.tiles.values.forEach { self.stageIt($0) }
+            self.lookMedia()
+            self.wake()
+            if !self.stages.isEmpty { self.restreamStage() }
+        }
+        if DisplayGate.isQuiet() {
+            resumeStage()
+        } else {
+            DisplayGate.whenQuiet(resumeStage)
+        }
         // some were on their way out when the quit began, and dropStage stopped for it
         if !dying.isEmpty {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
@@ -403,7 +426,6 @@ extension CanvasView {
             }
         }
         guard !stages.isEmpty else { return false }  // each window waits for its place (stageIt)
-        restreamStage()
         return true
     }
 }

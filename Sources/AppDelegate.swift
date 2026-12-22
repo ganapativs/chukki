@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private var launchStageGen = 0
     private var backGen = 0
     private var leaveTimer: Timer?
+    private var leaveRetries = 0
     var window: CanvasWindow!
     var again = false  // Reopen or Restart was pressed: a new copy starts after this one, unless the quit is given up
     var e2e = false, switchedStageManager = false
@@ -536,9 +537,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     /// are still on their way home (takeHome): right after.
     private func revive() {
         guard let c = canvas else { return }
-        let quiet = DisplayGate.remaining()
-        // a display just ended: no other change of the screen beside it
-        let waited = c.stages.count < c.liveWanted ? quiet : 0
+        leaveTimer?.invalidate()
+        leaveTimer = nil
+        leaveRetries = 0
+        let needStageWait = c.stages.count < c.liveWanted
         quitPhase = .active
         quitBy = ""
         quitAt = 0
@@ -554,16 +556,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let has = c.comeBack()
         log("open: back before the end, \(c.stages.count) of \(c.liveWanted) hidden displays still here")
         // as at a launch: the displays first, then full screen (respecting DisplayGate's 2.6 s quiet window)
-        DispatchQueue.main.asyncAfter(deadline: .now() + waited) { [weak self, weak c] in
+        let resume = { [weak self, weak c] in
             guard let self, let c, !self.gone, !self.leaving else { return }
             // one still on its way out: screenChanged makes the stage after it
             if !has, c.stages.isEmpty, c.dying.isEmpty { c.makeStage() }
-            let after = max(0.3, DisplayGate.remaining())
-            DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self, weak c] in
+            DisplayGate.whenQuiet { [weak self, weak c] in
                 guard let self, let c, !self.gone, !self.leaving else { return }
                 self.fill()
                 c.setLive()
             }
+        }
+        if needStageWait && !DisplayGate.isQuiet() {
+            DisplayGate.whenQuiet(resume)
+        } else {
+            resume()
         }
     }
     /// Does a start go full screen? Not before the permissions (granted): System Settings opens beside the card
@@ -590,11 +596,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             guard let self else { return }
             self.leaveTimer = nil
             if self.leaving {
-                if self.canvas?.outs.isEmpty == false || CACurrentMediaTime() - self.window.toggledAt < 1.4 {
+                let waitingForPages =
+                    self.canvas?.outs.isEmpty == false || CACurrentMediaTime() - self.window.toggledAt < 1.4
+                if waitingForPages, self.leaveRetries < 5 {
+                    self.leaveRetries += 1
                     return self.leaveTimeout()
-                    // the canvas still waits for a page's full screen (CanvasWindow):
-                    // the app must not end in the middle of it
+                    // Bounded retries so a browser page that never exits full screen cannot hang quit forever.
                 }
+                self.leaveRetries = 0
                 log("quit: full screen exit timed out at 1.5 s")
                 let step = quitStep(self.quitPhase, .fullScreenExited)
                 self.quitPhase = step.phase
@@ -617,7 +626,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             guard let self, self.launchStageGen == gen else { return }
             self.fill()
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+        let fallbackDelay = DisplayGate.remaining() + 1.0
+        DispatchQueue.main.asyncAfter(deadline: .now() + fallbackDelay) { [weak self] in
             guard let self, self.launchStageGen == gen, self.launchStagePending,
                 !self.window.styleMask.contains(.fullScreen)
             else { return }
@@ -685,7 +695,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     // A full-screen change counts from its start as well as its end: a display change during the animation
     // overlaps it.
-    func windowWillEnterFullScreen(_ n: Notification) { DisplayGate.markChanged() }
+    func windowWillEnterFullScreen(_ n: Notification) {
+        DisplayGate.markChanged()
+        // Cancel the fallback timer so didEnterFullScreen/didFailToEnterFullScreen owns launching the stage.
+        launchStageGen += 1
+    }
     func windowWillExitFullScreen(_ n: Notification) { DisplayGate.markChanged() }
     func windowDidEnterFullScreen(_ n: Notification) {
         DisplayGate.markChanged()
@@ -701,6 +715,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
     func windowDidExitFullScreen(_ n: Notification) {
         DisplayGate.markChanged()
+        leaveTimer?.invalidate()
+        leaveTimer = nil
+        leaveRetries = 0
         if !leaving { window.alphaValue = 1 }
         if leaving {
             log("quit: out of full screen in \(Int((CACurrentMediaTime() - leftAt) * 1000)) ms")

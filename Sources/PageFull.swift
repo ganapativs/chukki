@@ -200,12 +200,15 @@ class CanvasWindow: NSWindow {
         log("full screen: the canvas waits its turn")
         v.pagesOut { [weak self, weak v] ok in
             guard let self, let v else { return }
-            if ok || (NSApp.delegate as? AppDelegate)?.leaving == true {
+            let leaving = (NSApp.delegate as? AppDelegate)?.leaving == true
+            if ok {
                 self.turn = true
                 self.toggleFullScreen(sender)
                 self.turn = false
-            }  // a quit asks again until Chrome is out: an end with both in full screen is two changes at once
-            else {
+            } else if leaving {
+                // Avoid re-entering pagesOut in an infinite loop when a page refuses to exit full screen on quit.
+                self.toggleNow(sender)
+            } else {
                 v.showToast(Copy.Toast.pageStays)
             }
         }

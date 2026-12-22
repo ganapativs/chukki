@@ -5,8 +5,10 @@ const HOST_NAME = "app.chukki.bridge";
 let port = null;
 let pushTimer = null;
 let retryTimer = null;
+let lastConnectAttempt = 0;
 
 function schedulePush() {
+  if (!port) connect();
   if (pushTimer) clearTimeout(pushTimer);
   pushTimer = setTimeout(() => {
     pushTimer = null;
@@ -40,7 +42,10 @@ function parseWebURL(raw) {
 
 async function sendSnapshot() {
   const activePort = port;
-  if (!activePort) return;
+  if (!activePort) {
+    connect();
+    return;
+  }
   try {
     const wins = await chrome.windows.getAll({ populate: true, windowTypes: ["normal", "popup", "app"] });
     // Guard against disconnect or reconnect completing while windows.getAll was in flight.
@@ -147,6 +152,9 @@ async function handleCommand(msg) {
 
 function connect() {
   if (port) return;
+  const now = Date.now();
+  if (now - lastConnectAttempt < 1000) return;
+  lastConnectAttempt = now;
   if (retryTimer) {
     clearTimeout(retryTimer);
     retryTimer = null;

@@ -165,6 +165,31 @@ enum Backgrounds {
         }
     }
 
+    static func cachedPlanes(
+        for th: Theme,
+        size: CGSize,
+        variant: Int? = nil,
+        lightAngle: CGFloat? = nil,
+        scale: CGFloat = 1
+    ) -> [ParallaxPlane]? {
+        guard case .world(var recipe) = th.backdrop, recipe.kind == .citadel else { return nil }
+        let reqW = max(24, size.width * max(scale, 1))
+        let reqH = max(24, size.height * max(scale, 1))
+        let maxSide: CGFloat = 6144
+        let down = max(reqW, reqH) > maxSide ? maxSide / max(reqW, reqH) : 1
+        let pw = max(24, Int((reqW * down).rounded()))
+        let ph = max(16, Int((reqH * down).rounded()))
+        let v = min(max(variant ?? th.variant, 0), 7)
+        if let lightAngle, lightAngle.isFinite {
+            let rem = lightAngle.truncatingRemainder(dividingBy: 360)
+            recipe.lightAngle = rem < 0 ? rem + 360 : rem
+        }
+        let key =
+            "\(recipe.kind.rawValue)|v\(v)|a\(Int(recipe.lightAngle.rounded()))|"
+            + "\(hexText(th.base)),\(hexText(recipe.tone)),\(hexText(recipe.accent))|\(pw)x\(ph)"
+        return cachedPlanes(for: key, swatch: false)
+    }
+
     private static func storePlanes(_ planes: [ParallaxPlane], for key: String, swatch: Bool) {
         let cost = planes.reduce(0) { $0 + imageCost($1.image) }
         installMemoryPressureMonitorIfNeeded()
@@ -594,7 +619,12 @@ enum Backgrounds {
             parallaxLock.withLock { spring.lastTick = CACurrentMediaTime() }
             let link = view.displayLink(target: springDriver, selector: #selector(SpringDriver.step(_:)))
             link.add(to: .main, forMode: .common)
-            springLink = link
+            let replaced = parallaxLock.withLock { () -> CADisplayLink? in
+                let old = springLink
+                springLink = link
+                return old
+            }
+            replaced?.invalidate()
         }
     }
 
@@ -607,8 +637,12 @@ enum Backgrounds {
     }
 
     private static func stopSpringLink() {
-        springLink?.invalidate()
-        springLink = nil
+        let old = parallaxLock.withLock { () -> CADisplayLink? in
+            let current = springLink
+            springLink = nil
+            return current
+        }
+        old?.invalidate()
     }
 
     private final class SpringDriver: NSObject {
@@ -715,7 +749,7 @@ enum Backgrounds {
             let img =
                 swatch
                 ? (CustomWallStore.thumbnailImage(id: id)
-                    ?? CustomWallStore.fullImage(id: id, maxSize: size, scale: scale))
+                    ?? CustomWallStore.fullImage(id: id, maxSize: size, scale: scale, cacheAsActive: false))
                 : CustomWallStore.fullImage(id: id, maxSize: size, scale: scale)
             guard let img else { return [] }
             return [ParallaxPlane(image: img, depth: 0, opacity: 1)]
@@ -791,9 +825,18 @@ enum Backgrounds {
             if raw.width < pw || raw.height < ph, let gpu = MetalWorldRenderer.shared {
                 let targetScale = max(
                     CGFloat(pw) / CGFloat(max(raw.width, 1)), CGFloat(ph) / CGFloat(max(raw.height, 1)))
-                let upW = min(3840, max(raw.width, Int((CGFloat(raw.width) * targetScale).rounded())))
-                let upH = min(2160, max(raw.height, Int((CGFloat(raw.height) * targetScale).rounded())))
-                plate = gpu.upscalePlateOnce(raw, outW: upW, outH: upH, label: kind.assetID) ?? raw
+                // Apply one uniform scale capped at 3840x2160 so aspect ratio stays intact and neither axis shrinks.
+                let cappedScale = min(
+                    targetScale,
+                    3840.0 / CGFloat(max(raw.width, 1)),
+                    2160.0 / CGFloat(max(raw.height, 1)))
+                if cappedScale > 1.0 {
+                    let upW = max(raw.width, Int((CGFloat(raw.width) * cappedScale).rounded()))
+                    let upH = max(raw.height, Int((CGFloat(raw.height) * cappedScale).rounded()))
+                    plate = gpu.upscalePlateOnce(raw, outW: upW, outH: upH, label: kind.assetID) ?? raw
+                } else {
+                    plate = raw
+                }
             } else {
                 plate = raw
             }
@@ -989,7 +1032,7 @@ enum Backgrounds {
             }
         } else if case .custom(let id) = th.backdrop {
             if let pic = CustomWallStore.thumbnailImage(id: id)
-                ?? CustomWallStore.fullImage(id: id, maxSize: size, scale: scale)
+                ?? CustomWallStore.fullImage(id: id, maxSize: size, scale: scale, cacheAsActive: false)
             {
                 let fitted = aspectFillCrop(pic, width: pw, height: ph) ?? pic
                 c.interpolationQuality = .high
@@ -1553,7 +1596,7 @@ enum Backgrounds {
         func upscalePlateOnce(_ cg: CGImage, outW: Int, outH: Int, label: String) -> CGImage? {
             let srcW = cg.width
             let srcH = cg.height
-            guard srcW > 0, srcH > 0, outW > srcW || outH > srcH,
+            guard srcW > 0, srcH > 0, outW >= srcW, outH >= srcH, outW > srcW || outH > srcH,
                 MTLFXSpatialScalerDescriptor.supportsDevice(device)
             else { return nil }
             return autoreleasepool {
@@ -1601,14 +1644,13 @@ enum Backgrounds {
                 scaler.inputContentWidth = srcW
                 scaler.inputContentHeight = srcH
                 scaler.encode(commandBuffer: cb)
-                if let blit = cb.makeBlitCommandEncoder() {
-                    blit.copy(
-                        from: outTex, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
-                        sourceSize: MTLSize(width: outW, height: outH, depth: 1),
-                        to: stageTex, destinationSlice: 0, destinationLevel: 0,
-                        destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
-                    blit.endEncoding()
-                }
+                guard let blit = cb.makeBlitCommandEncoder() else { return nil }
+                blit.copy(
+                    from: outTex, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                    sourceSize: MTLSize(width: outW, height: outH, depth: 1),
+                    to: stageTex, destinationSlice: 0, destinationLevel: 0,
+                    destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+                blit.endEncoding()
                 cb.commit()
                 cb.waitUntilCompleted()
                 guard cb.status == .completed else {
@@ -1750,7 +1792,7 @@ enum Backgrounds {
                         _ = tex.setPurgeableState(.empty)
                         return ctx.makeImage()
                     })
-                else { continue }
+                else { return [] }
 
                 out.append(
                     ParallaxPlane(
@@ -1826,15 +1868,22 @@ enum CustomWallStore {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(entries) {
-            if fm.fileExists(atPath: idx.path), let prev = try? Data(contentsOf: idx) {
+            if fm.fileExists(atPath: idx.path),
+                let prev = try? Data(contentsOf: idx),
+                (try? JSONDecoder().decode([CustomWallEntry].self, from: prev)) != nil
+            {
                 try? prev.write(to: bak, options: .atomic)
             } else {
                 try? data.write(to: bak, options: .atomic)
             }
-            try? data.write(to: idx, options: .atomic)
+            do {
+                try data.write(to: idx, options: .atomic)
+                cachedDir = dir
+                cachedEntries = entries
+            } catch {
+                log("custom-walls: failed to write index: \(error.localizedDescription)")
+            }
         }
-        cachedDir = dir
-        cachedEntries = entries
     }
 
     static func invalidateCache() {
@@ -2080,17 +2129,17 @@ enum CustomWallStore {
     }
 
     /// Loads a custom wallpaper aspect-fill center-cropped at native display pixels (never upscaling past the source
-    /// image's own cropped sharpness), strictly cached in `Backgrounds`'s single-world slot.
-    static func fullImage(id: String, maxSize: CGSize, scale: CGFloat) -> CGImage? {
+    /// image's own cropped sharpness). When `cacheAsActive` is true, caches in `Backgrounds`'s single-world slot.
+    static func fullImage(id: String, maxSize: CGSize, scale: CGFloat, cacheAsActive: Bool = true) -> CGImage? {
         guard isValidID(id), maxSize.width > 0, maxSize.height > 0 else { return nil }
         let reqW = max(24, Int((maxSize.width * max(scale, 1)).rounded()))
         let reqH = max(16, Int((maxSize.height * max(scale, 1)).rounded()))
         let key = "custom|\(id)|\(reqW)x\(reqH)"
-        if let hit = Backgrounds.cachedCustomImage(for: key) { return hit }
+        if cacheAsActive, let hit = Backgrounds.cachedCustomImage(for: key) { return hit }
 
         let dir = directoryURL()
         let pURL = plateURL(in: dir, id: id)
-        Backgrounds.evictActiveWorldForBake()
+        if cacheAsActive { Backgrounds.evictActiveWorldForBake() }
         let img: CGImage? = autoreleasepool {
             guard let src = CGImageSourceCreateWithURL(pURL as CFURL, nil),
                 let raw = CGImageSourceCreateImageAtIndex(src, 0, nil),
@@ -2104,7 +2153,7 @@ enum CustomWallStore {
             let outH = max(16, min(reqH, cropH))
             return Backgrounds.aspectFillCrop(raw, width: outW, height: outH)
         }
-        if let img { Backgrounds.storeCustomImage(img, for: key) }
+        if cacheAsActive, let img { Backgrounds.storeCustomImage(img, for: key) }
         return img
     }
 }
@@ -2567,7 +2616,28 @@ extension CanvasView {
                     + (th.name == "Halftone" ? " \(cell) @\(Int(backing))x \(at.x),\(at.y)" : " @\(Int(backing))x")
             }
 
-            guard picKey == key else {
+            var needsKeyMatchBake = false
+            if picKey == key, th.multiPlane {
+                if picWanted != key {
+                    picWanted = key
+                    Backgrounds.tileLock.withLock { Backgrounds.wanted = key }
+                }
+                if worldPlanesReady?.key != key || (worldPlanesReady?.planes.isEmpty ?? true) {
+                    let bleed = Backgrounds.parallaxBleed(for: bounds)
+                    let envSize = CGSize(width: size.width + bleed * 2, height: size.height + bleed * 2)
+                    if let cached = Backgrounds.cachedPlanes(
+                        for: th, size: envSize, variant: variant, lightAngle: lightAngle, scale: backing),
+                        !cached.isEmpty
+                    {
+                        worldPlanesReady = (key, cached)
+                    } else {
+                        needsKeyMatchBake = true
+                        picKey = nil
+                        picWanted = nil
+                    }
+                }
+            }
+            guard !needsKeyMatchBake, picKey == key else {
                 guard picWanted != key, size.width > 0, size.height > 0 else { return }
                 picWanted = key
                 let screen = window?.screen ?? NSScreen.main
@@ -2720,6 +2790,18 @@ extension CanvasView {
         if wideGlow.isHidden { glow.opacity = 1 }
         backdrop.isHidden = !th.bitmap || th.texture != nil
 
+        if th.multiPlane {
+            if worldPlanesReady?.key != picKey || (worldPlanesReady?.planes.isEmpty ?? true) {
+                let bleed = Backgrounds.parallaxBleed(for: bounds)
+                let envSize = CGSize(width: bounds.width + bleed * 2, height: bounds.height + bleed * 2)
+                if let cached = Backgrounds.cachedPlanes(
+                    for: th, size: envSize, variant: variant, lightAngle: lightAngle, scale: backing),
+                    !cached.isEmpty, let picKey
+                {
+                    worldPlanesReady = (picKey, cached)
+                }
+            }
+        }
         if th.multiPlane, let ready = worldPlanesReady, ready.key == picKey, !ready.planes.isEmpty {
             Backgrounds.attachParallaxPlanes(
                 ready.planes, in: backdrop, bounds: bounds, backingScale: backing,

@@ -225,9 +225,10 @@ func axTabTitleFallback(_ el: AXUIElement) -> String {
     while !q.isEmpty, seen < 20 {
         let (cur, depth) = q.removeFirst()
         seen += 1
+        var role = ""
         if depth > 0 {
             let v = axValues(cur, [kAXRoleAttribute, kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute])
-            let role = v[0] as? String ?? ""
+            role = v[0] as? String ?? ""
             if role == kAXButtonRole {
                 let bText = ((v[1] as? String) ?? (v[3] as? String) ?? "").lowercased()
                 if bText.contains("close") || bText.contains("mute") { continue }
@@ -239,7 +240,7 @@ func axTabTitleFallback(_ el: AXUIElement) -> String {
                 if !candidate.isEmpty { return candidate }
             }
         }
-        if depth < 3 {
+        if depth < 3, role != "AXWebArea" {
             for k in axKids(cur) { q.append((k, depth + 1)) }
         }
     }

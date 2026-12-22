@@ -275,7 +275,10 @@ final class NativeMeter: NSObject, SCStreamOutput {
                 let ok = !Tile.quitting && mine == self.run
                 if ok { self.stream = s }
                 Tile.lock.unlock()
-                guard ok else { return }
+                guard ok else {
+                    Tile.end(s, output: self)
+                    return
+                }
                 let up = DispatchSemaphore(value: 0)
                 s.startCapture { e in
                     if let e {
@@ -283,6 +286,7 @@ final class NativeMeter: NSObject, SCStreamOutput {
                         Tile.lock.lock()
                         if self.stream === s { self.stream = nil }
                         Tile.lock.unlock()
+                        Tile.end(s, output: self)
                     }
                     up.signal()
                 }
@@ -327,7 +331,7 @@ final class NativeMeter: NSObject, SCStreamOutput {
         let s = stream
         stream = nil
         Tile.lock.unlock()
-        if let s { Tile.setup.async { Tile.end(s) } }
+        if let s { Tile.setup.async { Tile.end(s, output: self) } }
     }
 
     func stream(_ s: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {

@@ -662,16 +662,25 @@ extension CanvasView {
             Tile.held = false
             for s in tiles.values where s.paused == .stale {
                 s.restreams = 0
-                if s.lod.res > 0, s.lod.fps > 0 { s.setLOD(s.lod, fresh: true) }
+                let target = (s.lod.res > 0 && s.lod.fps > 0) ? s.lod : s.wanted
+                if target.res > 0, target.fps > 0 { s.setLOD(target, fresh: true) }
                 if lids[s.id] != nil { setPaused(s, nil) }
             }
-            pip.map { if $0.lod.res > 0, $0.lod.fps > 0 { $0.setLOD($0.lod, fresh: true) } }
+            if let p = pip {
+                let target = (p.lod.res > 0 && p.lod.fps > 0) ? p.lod : p.wanted
+                if target.res > 0, target.fps > 0 { p.setLOD(target, fresh: true) }
+            }
             // res 0: a window that came while capture was stopped (heldLooks), updateLOD gives it its
             // first stream. Under a lid (out of the view) a tile shows no picture by design, so none
             // would end its Stale look
             updateLOD(force: true)
         case .stale:
-            if t.lod.res > 0, t.lod.fps > 0 { t.setLOD(t.lod, fresh: true) }
+            let target = (t.lod.res > 0 && t.lod.fps > 0) ? t.lod : t.wanted
+            if target.res > 0, target.fps > 0 {
+                t.setLOD(target, fresh: true)
+            } else {
+                updateLOD(force: true)
+            }
         case .minimized:
             t.staged = false
             stageIt(t)
@@ -706,8 +715,12 @@ extension CanvasView {
     func restreamStale(_ t: Tile, after s: Double) {
         DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self, weak t] in
             guard let self, let t, !Tile.quitting, self.tiles[t.id] === t, t.paused == .stale else { return }
-            guard t.lod.res > 0, t.lod.fps > 0 else { return }
-            t.setLOD(t.lod, fresh: true)
+            let target = (t.lod.res > 0 && t.lod.fps > 0) ? t.lod : t.wanted
+            if target.res > 0, target.fps > 0 {
+                t.setLOD(target, fresh: true)
+            } else {
+                self.updateLOD(force: true)
+            }
             log("paused: window \(t.id), one more stream")
             if t.restreams < 30 {
                 t.restreams += 1

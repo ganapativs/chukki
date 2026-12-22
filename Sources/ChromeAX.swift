@@ -739,11 +739,21 @@ func isExcludedPopupWindow(title: String?, documentURL: String?, size: CGSize, i
         ]
         if alwaysExcludedTitles.contains(lowTitle) { return true }
         let alwaysExcludedSubstrings = [
-            "devtools -", "developer tools -", "web inspector", "1password", "bitwarden", "lastpass",
-            "dashlane", "metamask", "phantom wallet", "rabby wallet", "extension:",
-            "passkey", "security key",
+            "devtools -", "developer tools -", "web inspector", "extension:",
         ]
         if alwaysExcludedSubstrings.contains(where: { lowTitle.contains($0) }) { return true }
+        let isExtensionURL =
+            lowURL.hasPrefix("chrome-extension://") || lowURL.hasPrefix("moz-extension://")
+            || lowURL.hasPrefix("safari-web-extension://")
+        // Scope password-manager, wallet, and passkey title matches to compact or extension windows so full-size
+        // regular tabs that mention those words still adopt normally.
+        if size.width < 960 || size.height < 760 || isExtensionURL {
+            let compactExcludedSubstrings = [
+                "1password", "bitwarden", "lastpass", "dashlane", "metamask", "phantom wallet", "rabby wallet",
+                "passkey", "security key",
+            ]
+            if compactExcludedSubstrings.contains(where: { lowTitle.contains($0) }) { return true }
+        }
         // Compact OAuth / SSO popups stay on the user's screen so login flows remain immediately interactive.
         if size.width < 920 && size.height < 820 {
             let compactAuthMarkers = [

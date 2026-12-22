@@ -52,6 +52,7 @@ final class Tile: NSObject, SCStreamOutput {
     static let maxLiveStreams = 16
     static var activeStreams = 0  // under Tile.lock: streams currently running across all tiles
     static var onStreamSlotFreed: (() -> Void)?  // main thread: wakes deferred tiles when a live stream ends
+    static var isSystemAsleep: (() -> Bool)?  // main thread: blocks stream churn while entering sleep
     /// Main thread: true while a camera flight or gesture is active so `size.didSet` defers stream reconfigs
     /// to landing + 1 frame instead of stalling mid-flight.
     static var inMotion: (() -> Bool)?
@@ -443,8 +444,9 @@ final class Tile: NSObject, SCStreamOutput {
     /// Stop sharing in the menu bar stops Chukki until a click on a tile (Loader.swift wakeUp); before, a new
     /// stream came within 1 s.
     static let ending = DispatchGroup()  // the stops under way: a quit waits for them
-    static func end(_ s: SCStream?) {
+    static func end(_ s: SCStream?, output: SCStreamOutput? = nil) {
         guard let s else { return }
+        if let output { try? s.removeStreamOutput(output, type: .screen) }
         ending.enter()
         s.stopCapture { _ in ending.leave() }
     }
@@ -456,8 +458,10 @@ final class Tile: NSObject, SCStreamOutput {
     /// fresh = make a new stream also when the old one could be changed (its pictures stayed at the old size).
     func setLOD(_ l: LOD, fresh: Bool = false) {
         // closing: its window may be gone already; a tile that comes back gets its level at the next frame.
-        // Never start or reconfigure a stream with zero rate/resolution (minimumFrameInterval 1/0 runs uncapped).
-        guard !Tile.held, !closing, paused != .shared, l.fps > 0, l.res > 0 else { return }
+        // Never start or reconfigure a stream while asleep, or with zero rate/resolution (1/0 runs uncapped).
+        guard !Tile.held, !(Tile.isSystemAsleep?() ?? false), !closing, paused != .shared, l.fps > 0, l.res > 0 else {
+            return
+        }
         // lod stays as it was: updateLOD at the click (or the end of Shared) gives each tile its level
         let part = part
         let on = part.flatMap(Tile.stage(at:))
@@ -638,7 +642,15 @@ final class Tile: NSObject, SCStreamOutput {
             // gone, and 22 new streams for such windows failed to start. macOS's capture service keeps
             // 9 pipes for each until it restarts; at about 25 no app can capture. Every caller comes
             // through here.
-            if lost, !onScreen(self.id) { return log("stream: window \(self.id) is on no screen, no new stream") }
+            if lost, !onScreen(self.id) {
+                log("stream: window \(self.id) is on no screen, no new stream")
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.lodGen == gen else { return }
+                    self.lod = LOD(res: 0, fps: 0)
+                    self.shown = nil
+                }
+                return
+            }
             // First stream, or the tile got or lost the keyboard (window alone <-> part of the stage):
             // a new stream. The old stream keeps the tile's picture alive until the new one has its
             // first picture, so the tile never freezes.
@@ -661,8 +673,11 @@ final class Tile: NSObject, SCStreamOutput {
                 if let err {
                     log("capture error \(self.id): \(err.localizedDescription)")
                     var freed = false
+                    var rollback = false
+                    var goneNow = false
                     Tile.lock.lock()
                     self.lost = true
+                    goneNow = self.closed || Tile.quitting
                     if self.stream === s {
                         if let prev = self.retiring {
                             self.stream = prev
@@ -671,14 +686,26 @@ final class Tile: NSObject, SCStreamOutput {
                             self.stream = nil
                             Tile.activeStreams = max(0, Tile.activeStreams - 1)
                             freed = true
+                            rollback = true
                         }
                     }
                     Tile.lock.unlock()
-                    if freed { DispatchQueue.main.async { Tile.onStreamSlotFreed?() } }
+                    // Detach output and release failed stream resources so replayd queues do not leak.
+                    Tile.end(s, output: self)
+                    if rollback || freed {
+                        DispatchQueue.main.async { [weak self = self] in
+                            if let self, rollback, self.lodGen == gen {
+                                self.lod = LOD(res: 0, fps: 0)
+                                self.shown = nil
+                            }
+                            if let self, rollback, !goneNow { Tile.stopped?(self) }
+                            if freed, !(Tile.isSystemAsleep?() ?? false) { Tile.onStreamSlotFreed?() }
+                        }
+                    }
                 }
                 up.signal()
             }
-            Tile.end(stale)
+            Tile.end(stale, output: self)
             // A rate change sent while the start was still running was lost with no error (asked 120,
             // got 20 a second for 17 s). So the next change on this queue waits for the start (28 to 64
             // ms, measured). Never the main thread: this is Tile.setup.
@@ -813,7 +840,7 @@ final class Tile: NSObject, SCStreamOutput {
         // Chrome's window is blank until it paints again. In the second after a lid comes off, a picture of
         // one flat colour is that blank window, so the tile keeps the last picture (a page has a tab strip
         // and toolbar: never one colour).
-        Tile.end(old)
+        Tile.end(old, output: self)
         // gap: the window is on its way into the Dock, hidden or closing: its last whole picture stays
         if mine, justOpen && flat(surface) || cur && Tile.gap(surface, sides) { return }
         // macOS 27.4 marks every stage frame of every window complete and all of it dirty (a still page
@@ -823,7 +850,7 @@ final class Tile: NSObject, SCStreamOutput {
         // row, 0.16 ms at every 64th (measured at 3456x2168; smaller pictures look closer, see step). So
         // every 64th once the page was still for half a second and no key, click, scroll or pointer move
         // came for half a second; your next input brings every 8th back before the page can answer it.
-        if headWatch, mine, cur, fast, let a {
+        if headWatch, mine, cur, quick, let a {
             head.look(
                 unsafeBitCast(surface, to: IOSurface.self), "window \(id) from macOS",
                 place:
@@ -1295,6 +1322,7 @@ final class Tile: NSObject, SCStreamOutput {
     /// streams. setPaused gives it a new one when it is live again.
     func rest() {
         shown = nil
+        lod = LOD(res: 0, fps: 0)
         Tile.lock.lock()
         Tile.pending[id] = nil
         Tile.paced[id] = nil
@@ -1310,12 +1338,13 @@ final class Tile: NSObject, SCStreamOutput {
             self.retiring = nil
             if had {
                 Tile.activeStreams = max(0, Tile.activeStreams - 1)
-                DispatchQueue.main.async { Tile.onStreamSlotFreed?() }
+                DispatchQueue.main.async {
+                    if !(Tile.isSystemAsleep?() ?? false) { Tile.onStreamSlotFreed?() }
+                }
             }
             Tile.lock.unlock()
             for s in both {
-                if let s { try? s.removeStreamOutput(self, type: .screen) }
-                Tile.end(s)
+                Tile.end(s, output: self)
             }
         }
     }
@@ -1370,15 +1399,16 @@ extension Tile: SCStreamDelegate {
             retiring = nil
         }
         Tile.lock.unlock()
+        try? s.removeStreamOutput(self, type: .screen)
         // A retiring stream stopping with noCaptureSource during a stage/filter transition is expected; do not log or
         // trigger Stale on the replacement stream.
         if wasRetiring && !wasCurrent { return }
         log("capture stopped \(id): \(e.localizedDescription) (\(code))")
         // A stop with no source was a closed window (28 of 28 seen). A new stream for it can only fail to
         // start, and replayd keeps a failed start's 3 queues (9 pipes) until it restarts: 22 failed starts
-        // left 192 pipes, then err=24 and no capture for any app. Clearing `stream` and `shown` ensures a
-        // live window that lost its stage display recovers cleanly with a fresh stream instead of trying to
-        // reconfigure a dead SCStream.
+        // left 192 pipes, then err=24 and no capture for any app. Clearing `stream`, `shown`, and `lod` ensures a
+        // live window (including window-alone pre-stage tiles) recovers cleanly with a fresh stream instead of
+        // trying to reconfigure a dead SCStream or skipping restart because `part == shown`.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             if user, !Tile.held {
@@ -1386,12 +1416,17 @@ extension Tile: SCStreamDelegate {
                 log("capture: stopped from the menu bar, no new stream until a click on a tile")
                 Tile.hold?()
             }
+            let prevLOD = self.lod
+            let asleep = Tile.isSystemAsleep?() ?? false
             if wasCurrent {
                 self.shown = nil
-                Tile.onStreamSlotFreed?()
+                self.lod = LOD(res: 0, fps: 0)
+                if !asleep { Tile.onStreamSlotFreed?() }
             }
-            if wasCurrent, !gone, !noSource, self.lod.fps > 0, self.lod.res > 0, CACurrentMediaTime() - self.lodAt > 1 {
-                self.setLOD(self.lod, fresh: true)
+            if wasCurrent, !gone, !asleep, !noSource, prevLOD.fps > 0, prevLOD.res > 0,
+                CACurrentMediaTime() - self.lodAt > 1
+            {
+                self.setLOD(prevLOD, fresh: true)
             }
             if wasCurrent, !gone { Tile.stopped?(self) }  // no picture 3 s after this: the Stale look (Loader.swift)
         }
