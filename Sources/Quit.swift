@@ -237,6 +237,8 @@ extension CanvasView {
         savePlaces()
         savePlacesIfChanged(force: true)
         playBar?.eq.end()
+        soundWatch?.stop()
+        NowPlayingBridge.shared.stop()
         NativeMeter.shared.stop()  // before quitting: its stop goes on Tile.setup, in front of the block below
         Tile.lock.lock()
         Tile.quitting = true

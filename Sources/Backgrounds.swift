@@ -3294,6 +3294,7 @@ extension CanvasView {
     }
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
+        updateBackingScale()
         gridPictures = [:]
         lastGridScale = 0
         gridP = -1

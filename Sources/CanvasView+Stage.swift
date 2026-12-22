@@ -2150,6 +2150,7 @@ extension CanvasView {
             pip = nil
             pipAt = nil
             pipStageFrame = nil
+            mediaState.pipProbeGen &+= 1
             settled = false
             wake()
             log("pip: window \(p.id) closed, browser said so")
