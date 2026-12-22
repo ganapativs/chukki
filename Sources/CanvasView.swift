@@ -617,7 +617,6 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         cursor.actions = Chrome.still("position", "contents", "bounds", "hidden", "anchorPoint")
         layer!.addSublayer(cursor)
         hand = Hand(self) { [weak self] in
-            self?.focus?.throttleIdle(false)
             self?.wake()
         }
         if let h = hand {
@@ -870,7 +869,6 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             // as Option-Tab. In another app the tap is that app's, and under VoiceOver it is
             // VoiceOver's (Option-Tab does the same)
         }
-        onAnyTouch = { [weak self] in self?.focus?.throttleIdle(false) }
         watchFingers()
         // A Space change by a key that systemKeysDown does not poll (Control-1 to 9, Mission Control, a
         // Dock click): the pointer leaves the tile, only when the canvas left the screen. A video's own
@@ -1055,6 +1053,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var modal: (kind: ModalKind, backdrop: Backdrop, panel: NSView)?, modalAt = 0.0, switcher: Switcher?,
         scenesPanel: ScenesPanel?, newWindowPopover: NewWindowPopoverView?
     weak var tour: OnboardingModel?  // open: the four-finger tap and the hot keys are its own (Onboarding.swift)
+    var issueSession: IssueReportSession?  // deleted automatically when the Report Issue sheet closes
     /// Tracks a Safari/browser tile whose Touch ID or password unlock prompt (coreautha/SecurityAgent) took focus,
     /// so Chukki stays out of the way during unlock and smoothly returns to the tile once authenticated.
     var authReturn: (tile: Tile, at: Double)?

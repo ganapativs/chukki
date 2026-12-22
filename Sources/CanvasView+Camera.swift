@@ -108,11 +108,18 @@ extension CanvasView {
         var idx = Tile.paced.startIndex
         while idx != Tile.paced.endIndex {
             let id = Tile.paced.keys[idx]
-            Self.onesSwap[id] = Tile.paced.values[idx].removeFirst()
-            if Tile.paced.values[idx].isEmpty {
-                Self.emptyPacedIDs.append(id)
+            if tick {
+                Self.onesSwap[id] = Tile.paced.values[idx].removeFirst()
+                if Tile.paced.values[idx].isEmpty {
+                    Self.emptyPacedIDs.append(id)
+                } else {
+                    more = true
+                }
             } else {
-                more = true
+                // Waking from sleep (for example on a keystroke while the mouse is still): show the newest frame at
+                // once instead of sitting behind an older pre-wake entry.
+                Self.onesSwap[id] = Tile.paced.values[idx].removeLast()
+                Self.emptyPacedIDs.append(id)
             }
             Tile.paced.formIndex(after: &idx)
         }
@@ -604,9 +611,20 @@ extension CanvasView {
             Self.landingLODDue = false
             updateLOD(force: true)
         }
-        // Keep active flights 100% pure GPU layer position/transform/opacity with zero SCStream reconfigurations.
+        // During a flight, allow ONLY the focused target tile to raise its stream sharpness at t = 0 ms off-main
+        // so zooming in never finishes blurry while neighbor streams stay frozen until landing.
         var budget = most
-        guard streamsCheckDue, fly == nil else { return budget }
+        guard streamsCheckDue else { return budget }
+        if fly != nil {
+            if let f = focus, tiles[f.id] === f, !Tile.held, f.paused != .shared,
+                f.want == nil || f.slow || f.lod.res == 0,
+                f.wanted.fps > 0, f.lod.res == 0 || f.wanted.res > f.lod.res
+            {
+                f.setLOD(LOD(res: f.wanted.res, fps: max(f.lod.fps, min(30, f.wanted.fps))))
+                budget -= 1
+            }
+            return budget
+        }
         let moving = drag != nil || steering != nil
         let still = drag == nil && steering == nil && now - lastMove > 0.15
         let swap = { (t: Tile) in

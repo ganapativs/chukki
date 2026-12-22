@@ -54,7 +54,7 @@ final class Tile: NSObject, SCStreamOutput {
     static var onStreamSlotFreed: (() -> Void)?  // main thread: wakes deferred tiles when a live stream ends
     var stripDirty = false  // viewport-culled zoom skipped this tile's strip; reconciled on pan-in or rest
     var closed = false  // under Tile.lock: the window is gone, no stream may start for it
-    var idleThrottled = false, offSpaceSlow = false  // idleThrottled under Tile.lock; offSpaceSlow main thread
+    var offSpaceSlow = false  // main thread
     var pointerActive = false  // under Tile.lock: true while pointer is inside or hovering this tile
     static let lock = NSLock()  // guards pending, pixels and every tile's frames
     static var pending: [CGWindowID: Any] = [:]  // newest picture per tile, shown on the next display tick
@@ -508,9 +508,9 @@ final class Tile: NSObject, SCStreamOutput {
         // the canvas draws the pointer itself, one picture behind your hand: a pointer inside the capture
         // is about 3 behind
         cfg.showsCursor = false
-        // 3 at the stage's rate: holds paced + presenter + newest frame while cutting Retina IOSurface pool RAM;
+        // 5 at the stage's rate: restores headroom for 120 Hz bursts without replayd backpressure drops;
         // 2 at lower rates is enough for the newest-frame slot.
-        cfg.queueDepth = l.fps >= stageHz ? 3 : 2
+        cfg.queueDepth = l.fps >= stageHz ? 5 : 2
         cfg.ignoreShadowsSingleWindow = true
         cfg.scalesToFit = true
         if let part, let o = on?.at { cfg.sourceRect = part.offsetBy(dx: -o.x, dy: -o.y) }
@@ -571,7 +571,6 @@ final class Tile: NSObject, SCStreamOutput {
             let cur = self.stream
             let gone = self.closed || Tile.quitting
             let lost = self.lost
-            self.idleThrottled = false
             // Atomic check-and-reserve on the serial setup queue eliminates TOCTOU races when many tiles
             // request streams in the same tick.
             let overCap = !bypassCap && cur == nil && Tile.activeStreams >= Tile.maxLiveStreams
@@ -802,24 +801,19 @@ final class Tile: NSObject, SCStreamOutput {
             phase = (phase + 27) % 64
             if quiet > stageHz / 2 { moved = [] }
             let now = CACurrentMediaTime()
-            if now - inputCheckAt > 0.05 {
+            if now - inputCheckAt > 0.008 {
                 inputCheckAt = now
                 inputIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput)
+                keyIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
             }
-            let rest = quick && !ptrOver && (quiet > stageHz / 2 || !moved.isEmpty) && inputIdle > 0.5
-            // A page completely static for >1 s with no user input skips 3 of 4 IOSurface row scans when the
-            // pointer is outside the tile (or after 20 s total system idle); while the pointer is inside or
-            // hovering the tile, compact row-digest filtering runs at full 120 Hz (< 0.15% CPU, 0 layer commits).
-            if old == nil && all && quick && quiet > stageHz && (ptrOver ? inputIdle >= 20.0 : inputIdle > 0.5) {
-                if !watched,
-                    Tile.mayThrottleIdle(
-                        fast: quick, quiet: quiet, stageHz: stageHz, inputIdle: inputIdle, media: media,
-                        pointerActive: ptrOver)
-                {
-                    throttleIdle(true)
-                }
-                staticSkip += 1
-                if (staticSkip & 3) != 0 {
+            // Never downshift live 120 Hz streams to 4 Hz (reconfiguring SCStream stalls replayd and drops frames),
+            // and never skip frames during typing or pointer interaction. When deeply idle with no input for > 2 s,
+            // scan every 2nd frame across all 64 bands (<= 8.3 ms slip) so incoming messages always appear promptly.
+            let recentlyActive = ptrOver || inputIdle <= 2.0 || keyIdle <= 2.0
+            let deepIdle = old == nil && all && quick && !recentlyActive && quiet > stageHz * 2
+            if deepIdle {
+                staticSkip &+= 1
+                if (staticSkip & 1) != 0 {
                     Tile.lock.lock()
                     idle += 1
                     stretch += 1
@@ -828,13 +822,9 @@ final class Tile: NSObject, SCStreamOutput {
                 }
             } else {
                 staticSkip = 0
-                if ptrOver || inputIdle <= 0.5 { throttleIdle(false) }
             }
-            let row =
-                old == nil && all
-                ? digestChange(surface, phase: phase, rest: rest, near: rest ? moved : []) : 0
+            let row = old == nil && all ? digestChange(surface, phase: phase, rest: false, near: []) : 0
             let still = row == nil
-            if !still { throttleIdle(false) }
             if let row, row > 0 {
                 moved.removeAll { abs($0 - row) < 64 }
                 moved = moved.suffix(3) + [row]
@@ -862,28 +852,24 @@ final class Tile: NSObject, SCStreamOutput {
         if mine, cur { look(surface) }
     }
     private var head = HeadWatch()  // capture queue
-    private var inputCheckAt = 0.0, inputIdle = 0.0, staticSkip = 0  // capture queue
+    private var inputCheckAt = 0.0, inputIdle = 0.0, keyIdle = 0.0, staticSkip = 0  // capture queue
     private var lastCfg: SCStreamConfiguration?  // setup queue
 
-    /// True when a focused 120 Hz stream has been static long enough with no user input or media to downshift to 4 Hz.
-    /// Never downshifts while the pointer is inside or hovering the tile unless total system input idle >= 20 s.
+    /// Live 120 Hz streams are never reconfigured down to 4 Hz (reconfiguring SCStream stalls replayd); kept as a
+    /// false-returning predicate for compatibility with existing checks.
     static func mayThrottleIdle(
         fast: Bool, quiet: Int, stageHz: Int, inputIdle: Double, media: Media, pointerActive: Bool = false
     ) -> Bool {
-        guard fast, media == .quiet, quiet > stageHz * 2 else { return false }
-        return pointerActive ? inputIdle >= 20.0 : inputIdle > 1.8
+        false
     }
 
-    /// Updates whether the user's pointer is currently inside or hovering this tile, restoring 120 Hz immediately on entry.
+    /// Updates whether the user's pointer is currently inside or hovering this tile and clears deep-idle skipping.
     func setPointerActive(_ on: Bool) {
         Tile.lock.lock()
         let changed = pointerActive != on
         pointerActive = on
-        let wasThrottled = idleThrottled
         Tile.lock.unlock()
-        if on, wasThrottled {
-            throttleIdle(false)
-        } else if changed, on {
+        if changed, on {
             Tile.queue.async { self.staticSkip = 0 }
         }
     }
@@ -900,36 +886,6 @@ final class Tile: NSObject, SCStreamOutput {
             guard let base = self.lastCfg else { return }
             cur.updateConfiguration(Tile.copyStreamCfg(base, interval: CMTime(value: 5, timescale: 1))) { err in
                 if let err { log("off-space throttle error \(self.id): \(err.localizedDescription)") }
-            }
-        }
-    }
-
-    /// Downshifts a static 120 Hz stream to 4 Hz in place (no new SCStream) or restores full 120 Hz immediately on input.
-    func throttleIdle(_ on: Bool) {
-        Tile.lock.lock()
-        guard let cur = stream, !closed, !Tile.quitting else {
-            Tile.lock.unlock()
-            return
-        }
-        if on {
-            guard fast, media == .quiet, !idleThrottled else {
-                Tile.lock.unlock()
-                return
-            }
-            idleThrottled = true
-        } else {
-            guard idleThrottled else {
-                Tile.lock.unlock()
-                return
-            }
-            idleThrottled = false
-        }
-        Tile.lock.unlock()
-        Tile.setup.async {
-            guard let base = self.lastCfg else { return }
-            let cfg = on ? Tile.copyStreamCfg(base, interval: CMTime(value: 1, timescale: 4)) : base
-            cur.updateConfiguration(cfg) { err in
-                if let err { log("throttle error \(self.id): \(err.localizedDescription)") }
             }
         }
     }
@@ -1062,16 +1018,18 @@ final class Tile: NSObject, SCStreamOutput {
             x: (c.minX + (w.minX - u.minX) * k) * f, y: (c.minY + (w.minY - u.minY) * k) * f, width: w.width * k * f,
             height: w.height * k * f)
     }
-    // Compact 64-entry FNV-1a sampled row digest (512 bytes/tile instead of pinning a ~30 MB Retina IOSurface).
-    // Mutated exclusively on Tile.queue with zero per-frame heap allocations.
+    // Compact 64-entry band digest (512 bytes/tile, zero IOSurface retention, zero per-frame heap allocations).
+    // Mutated exclusively on Tile.queue.
     private var rowDigests = [UInt64](repeating: 0, count: 64)
     private var digestValid = false
     private var digestShape = (w: 0, h: 0, bpr: 0)
+    private var lastChangedBand = 32
     private var phase = 0, quiet = 0, moved: [Int] = []
     static let anyInput = CGEventType(rawValue: ~0)!  // kCGAnyInputEventType
 
-    /// Zero-allocation 64-band FNV-1a row digest comparison on `Tile.queue`. Returns the first changed row, 0 on
-    /// first frame or geometry change, or nil when the sampled pixels are identical.
+    /// Zero-allocation 64-band full-point-density digest on `Tile.queue`. Samples every 1 pt vertically and every
+    /// 2 px pair horizontally across each band using 4 independent accumulators so no typed glyph or caret (>= 1 pt)
+    /// can hide in a blind gap. Always refreshes all 64 bands to keep `rowDigests` exact.
     private func digestChange(_ s: IOSurface, phase: Int, rest: Bool, near: [Int]) -> Int? {
         let w = s.width
         let h = s.height
@@ -1080,73 +1038,96 @@ final class Tile: NSObject, SCStreamOutput {
         s.lock(options: .readOnly, seed: nil)
         defer { s.unlock(options: .readOnly, seed: nil) }
         let base = UnsafeRawPointer(s.baseAddress)
-        let words = w / 2
+        let aligned = (Int(bitPattern: base) & 7) == 0 && (bpr & 7) == 0
+        let words = w >> 1
         let hasTail = (w & 1) != 0
-        // Cap horizontal samples to ~64 8-byte words per band (<= 4,096 reads/frame across 64 bands, < 0.03 ms)
-        // so an active hovered 120 Hz Retina tile stays well below 0.3% CPU while catching changes quickly.
-        let xStep = max(1, words / 64)
+        let yStep = h > 1400 ? 4 : 2
+        let tailOffset = words &<< 3
+        let prime: UInt64 = 0x0000_0100_0000_01b3
+
+        @inline(__always)
         func computeBand(_ band: Int) -> (hash: UInt64, mid: Int) {
-            let y0 = band * h / 64
-            let row = base + y0 * bpr
-            var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-            var i = 0
-            while i < words {
-                // Unaligned loads avoid alignment traps when bytesPerRow or baseAddress is not 8-byte aligned.
-                hash ^= row.loadUnaligned(fromByteOffset: i * 8, as: UInt64.self)
-                hash &*= 0x0000_0100_0000_01b3
-                i &+= xStep
+            let y0 = (band &* h) / 64
+            let y1 = max(y0 &+ 1, ((band &+ 1) &* h) / 64)
+            var a0: UInt64 = 0xcbf2_9ce4_8422_2325
+            var a1: UInt64 = 0x9e37_79b9_7f4a_7c15
+            var a2: UInt64 = 0xbf58_476d_1ce4_e5b9
+            var a3: UInt64 = 0x94d0_49bb_1331_11eb
+            var y = y0
+            while y < y1 {
+                let row = base.advanced(by: y &* bpr)
+                var i = 0
+                if aligned {
+                    // Read every 8-byte pixel pair across the full row every 2 pt vertically so even a 1-pt (2 px)
+                    // caret has zero blind columns, mixing once per row to run at memory bandwidth.
+                    let u64 = row.assumingMemoryBound(to: UInt64.self)
+                    while i &+ 8 <= words {
+                        a0 ^= u64[i]
+                        a1 &+= u64[i &+ 1]
+                        a2 ^= u64[i &+ 2]
+                        a3 &+= u64[i &+ 3]
+                        a0 &+= u64[i &+ 4]
+                        a1 ^= u64[i &+ 5]
+                        a2 &+= u64[i &+ 6]
+                        a3 ^= u64[i &+ 7]
+                        i &+= 8
+                    }
+                    while i < words {
+                        a0 ^= u64[i]
+                        i &+= 1
+                    }
+                } else {
+                    while i &+ 8 <= words {
+                        a0 ^= row.loadUnaligned(fromByteOffset: i &<< 3, as: UInt64.self)
+                        a1 &+= row.loadUnaligned(fromByteOffset: (i &+ 1) &<< 3, as: UInt64.self)
+                        a2 ^= row.loadUnaligned(fromByteOffset: (i &+ 2) &<< 3, as: UInt64.self)
+                        a3 &+= row.loadUnaligned(fromByteOffset: (i &+ 3) &<< 3, as: UInt64.self)
+                        a0 &+= row.loadUnaligned(fromByteOffset: (i &+ 4) &<< 3, as: UInt64.self)
+                        a1 ^= row.loadUnaligned(fromByteOffset: (i &+ 5) &<< 3, as: UInt64.self)
+                        a2 &+= row.loadUnaligned(fromByteOffset: (i &+ 6) &<< 3, as: UInt64.self)
+                        a3 ^= row.loadUnaligned(fromByteOffset: (i &+ 7) &<< 3, as: UInt64.self)
+                        i &+= 8
+                    }
+                    while i < words {
+                        a0 ^= row.loadUnaligned(fromByteOffset: i &<< 3, as: UInt64.self)
+                        i &+= 1
+                    }
+                }
+                if hasTail {
+                    a0 ^= UInt64(row.loadUnaligned(fromByteOffset: tailOffset, as: UInt32.self))
+                }
+                // Mix once per row so identical content swapped between rows or columns never cancels out.
+                a0 = (a0 ^ (a1 &>> 1)) &* prime
+                a1 = (a1 &+ a2) &* 0x9e37_79b9_7f4a_7c15
+                a2 = (a2 ^ (a3 &<< 1)) &* prime
+                a3 = (a3 &+ a0) &* 0xbf58_476d_1ce4_e5b9
+                y &+= yStep
             }
-            if hasTail {
-                let tail = row.loadUnaligned(fromByteOffset: words * 8, as: UInt32.self)
-                hash ^= UInt64(tail)
-                hash &*= 0x0000_0100_0000_01b3
-            }
-            return (hash, y0)
+            let mixed = a0 ^ a1 ^ a2 ^ a3
+            return (mixed, y0)
         }
+
         if !digestValid || digestShape.w != w || digestShape.h != h || digestShape.bpr != bpr {
             for b in 0..<64 { rowDigests[b] = computeBand(b).hash }
             digestShape = (w, h, bpr)
             digestValid = true
             return 0
         }
-        if rest {
-            var checked: UInt64 = 0
-            var firstDiff: Int?
-            func checkBand(_ b: Int) {
-                let bit = UInt64(1) << UInt64(b)
-                guard (checked & bit) == 0 else { return }
-                checked |= bit
-                let res = computeBand(b)
-                if res.hash != rowDigests[b] {
-                    rowDigests[b] = res.hash
-                    if firstDiff == nil { firstDiff = max(1, res.mid) }
-                }
-            }
-            for r in near {
-                let center = min(63, max(0, r * 64 / h))
-                let lo = max(0, center - 1)
-                let hi = min(63, center + 1)
-                for b in lo...hi { checkBand(b) }
-            }
-            for k in 0..<12 { checkBand((phase + k * 27) & 63) }
-            guard let diff = firstDiff else { return nil }
-            // Refresh any bands skipped during the rest probe so rowDigests stays exact for the presented frame.
-            if checked != ~UInt64(0) {
-                for b in 0..<64 where (checked & (UInt64(1) << UInt64(b))) == 0 {
-                    rowDigests[b] = computeBand(b).hash
-                }
-            }
-            return diff
-        }
         var firstDiff: Int?
+        var firstBand = lastChangedBand
+        let start = lastChangedBand & 63
         for i in 0..<64 {
-            let b = (32 + i) & 63
+            let b = (start &+ i) & 63
             let res = computeBand(b)
             if res.hash != rowDigests[b] {
                 rowDigests[b] = res.hash
-                if firstDiff == nil { firstDiff = max(1, res.mid) }
+                if firstDiff == nil {
+                    firstDiff = max(1, res.mid)
+                    firstBand = b
+                }
             }
         }
+        if firstDiff != nil { lastChangedBand = firstBand }
         return firstDiff
     }
     #if HOOKS

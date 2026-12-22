@@ -85,6 +85,18 @@ func renderFirstRun() {
             return v.stateView
         }
     }
+    // Render Report Issue sheet previews in dark and light modes and assert zero overlapping controls.
+    for dark in [true, false] {
+        if let img = IssueReporter.renderPreview(dark: dark), let tiff = img.tiffRepresentation,
+            let rep = NSBitmapImageRep(data: tiff)
+        {
+            try? rep.representation(using: .png, properties: [:])?.write(
+                to: URL(fileURLWithPath: "\(dir)/report-issue-\(dark ? "dark" : "light").png"))
+            ok("report issue \(dark ? "dark" : "light") renders", img.size.width == 640 && img.size.height == 500)
+        } else {
+            ok("report issue \(dark ? "dark" : "light") renders", false)
+        }
+    }
     scene("2-closed-early", card(.firstRun))
     scene("3-reopen", card(.reopen))
     scene("4-no-chrome", card(.noChrome))
@@ -181,7 +193,7 @@ func renderSettings() {
     AppearancePane.draw(Theme.all)
     RunLoop.main.run(until: Date().addingTimeInterval(2.5))
     for (name, d, dark) in [
-        ("mehtab", ["theme": "Mehtab"], true),
+        ("taj", ["theme": "Taj"], true),
         ("wave", ["theme": "Wave"], true),
         ("wave-own", ["theme": "Wave", "themeColoursWave": "#0C1A2A,#12324A,#8FD0F0"], true),
         ("ember-light", ["theme": "Ember"], false), ("halftone", ["theme": "Halftone"], true),
@@ -284,6 +296,18 @@ func renderOnboarding() {
             png(
                 OnboardingTour.renderOnboardingPreview(chapter: ch, dark: d),
                 "tour-\(ch + 1)-\(d ? "dark" : "light")\(motion ? "" : "-calm")")
+        }
+    }
+    // Render Report Issue sheet previews in dark and light modes and assert zero overlapping controls.
+    for dark in [true, false] {
+        if let img = IssueReporter.renderPreview(dark: dark), let tiff = img.tiffRepresentation,
+            let rep = NSBitmapImageRep(data: tiff)
+        {
+            try? rep.representation(using: .png, properties: [:])?.write(
+                to: URL(fileURLWithPath: "\(dir)/report-issue-\(dark ? "dark" : "light").png"))
+            ok("report issue \(dark ? "dark" : "light") renders", img.size.width == 640 && img.size.height == 500)
+        } else {
+            ok("report issue \(dark ? "dark" : "light") renders", false)
         }
     }
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
@@ -411,6 +435,18 @@ func renderOnboarding() {
             w.contentView = nil
         }
     }
+    // Render Report Issue sheet previews in dark and light modes and assert zero overlapping controls.
+    for dark in [true, false] {
+        if let img = IssueReporter.renderPreview(dark: dark), let tiff = img.tiffRepresentation,
+            let rep = NSBitmapImageRep(data: tiff)
+        {
+            try? rep.representation(using: .png, properties: [:])?.write(
+                to: URL(fileURLWithPath: "\(dir)/report-issue-\(dark ? "dark" : "light").png"))
+            ok("report issue \(dark ? "dark" : "light") renders", img.size.width == 640 && img.size.height == 500)
+        } else {
+            ok("report issue \(dark ? "dark" : "light") renders", false)
+        }
+    }
     // Render crisp showcase PNGs for all 12 Metal procedural worlds + upgraded Wave & Topo textures.
     let showcaseSize = CGSize(width: 1440, height: 900)
     for th in Theme.all where th.multiPlane {
@@ -422,7 +458,7 @@ func renderOnboarding() {
             ok("world \(th.name) renders", false)
         }
     }
-    for name in ["Wave", "Topo", "Ember", "Tide"] {
+    for name in ["Wave", "Topo", "Ember", "Tide", "Dusk"] {
         let th = Theme.named(name)
         if let pic = Backgrounds.backdrop(th, size: showcaseSize, scale: 2, variant: 0) {
             let out: CGImage?

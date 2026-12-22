@@ -864,6 +864,10 @@ extension CanvasView {
         modal = nil
         switcher = nil
         scenesPanel = nil
+        if let active = issueSession {
+            issueSession = nil
+            active.cleanup()
+        }
         if m.kind == .firstRun {
             firstRunClosed = shownState == .firstRun
             firstRunAsked = false

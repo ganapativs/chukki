@@ -27,6 +27,28 @@ func appState(_ f: AppFacts) -> AppState {
 }
 
 private var autoTourShownThisRun = false
+private let stateCacheLock = NSLock()
+private var cachedScreenOK = false
+private var cachedAccessOK = false
+private var cachedInstalledOK = false
+private var stateCacheAt = -99.0
+private var stateCacheRefreshing = false
+
+func shouldUseCachedAppState(shownState: AppState, isFirstRunModal: Bool, forced: Bool, warm: Bool) -> Bool {
+    warm && !forced && !isFirstRunModal && shownState != .firstRun && shownState != .notInstalled
+}
+
+#if HOOKS
+    func seedAppStateCacheForTest(screen: Bool, access: Bool, installed: Bool) {
+        stateCacheLock.lock()
+        cachedScreenOK = screen
+        cachedAccessOK = access
+        cachedInstalledOK = installed
+        stateCacheAt = CACurrentMediaTime()
+        stateCacheRefreshing = false
+        stateCacheLock.unlock()
+    }
+#endif
 
 extension CanvasView {
     /// True when the interactive first-run story tour should open automatically after permissions are granted.
@@ -48,13 +70,63 @@ extension CanvasView {
     }
 
     /// Once a second: the card of the state, or none. do=state forces a look (forcedState); the real state then waits.
+    /// After permissions and browser install are confirmed, TCC and LaunchServices checks refresh asynchronously
+    /// every 5 s so the 1 s `report()` path stays under 1 ms on the main thread.
     func checkState() {
         let running = chrome != nil || BrowserRegistry.shared.anyEnabledBrowserRunning
         if running { chromeLate = false }
+        let isFirstRunModal = modal?.kind == .firstRun
+        let forced = forcedState != nil
+        let screen: Bool
+        let access: Bool
+        let installed: Bool
+        let now = CACurrentMediaTime()
+        stateCacheLock.lock()
+        let warm = cachedScreenOK && cachedAccessOK && cachedInstalledOK
+        let stale = now - stateCacheAt >= 5.0
+        if !shouldUseCachedAppState(
+            shownState: shownState, isFirstRunModal: isFirstRunModal, forced: forced, warm: warm)
+        {
+            stateCacheLock.unlock()
+            screen = CGPreflightScreenCaptureAccess()
+            access = AXIsProcessTrusted()
+            installed =
+                running || NSWorkspace.shared.urlForApplication(withBundleIdentifier: chromeID) != nil
+                || BrowserRegistry.shared.anyEnabledBrowserInstalled
+            stateCacheLock.lock()
+            cachedScreenOK = screen
+            cachedAccessOK = access
+            cachedInstalledOK = installed
+            stateCacheAt = now
+            stateCacheLock.unlock()
+        } else {
+            screen = cachedScreenOK
+            access = cachedAccessOK
+            installed = running || cachedInstalledOK
+            let startRefresh = stale && !stateCacheRefreshing
+            if startRefresh { stateCacheRefreshing = true }
+            stateCacheLock.unlock()
+            if startRefresh {
+                let enabledIDs = BrowserRegistry.shared.enabledBundleIDs
+                DispatchQueue.global(qos: .utility).async {
+                    let sOK = CGPreflightScreenCaptureAccess()
+                    let aOK = AXIsProcessTrusted()
+                    let iOK =
+                        NSWorkspace.shared.urlForApplication(withBundleIdentifier: chromeID) != nil
+                        || enabledIDs.contains { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
+                    stateCacheLock.lock()
+                    cachedScreenOK = sOK
+                    cachedAccessOK = aOK
+                    cachedInstalledOK = iOK
+                    stateCacheAt = CACurrentMediaTime()
+                    stateCacheRefreshing = false
+                    stateCacheLock.unlock()
+                }
+            }
+        }
         let f = AppFacts(
-            screen: CGPreflightScreenCaptureAccess(), access: AXIsProcessTrusted(), screenAtLaunch: screenAtLaunch,
-            installed: running || NSWorkspace.shared.urlForApplication(withBundleIdentifier: chromeID) != nil
-                || BrowserRegistry.shared.anyEnabledBrowserInstalled,
+            screen: screen, access: access, screenAtLaunch: screenAtLaunch,
+            installed: installed,
             running: running,
             stageOK: !stageFailed, tiles: seeded ? tiles.count + loaders.count : 1)
         let s = forcedState ?? appState(f)

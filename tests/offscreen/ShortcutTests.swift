@@ -734,11 +734,12 @@ func renderKeys() {
             eline.hasPrefix("energy: cpu=") && eline.contains("wkups=10/s") && eline.contains("link=off")
                 && eline.contains("batt="))
         ok(
-            "Tile.mayThrottleIdle allows static quiet 120 Hz tile",
-            Tile.mayThrottleIdle(fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .quiet))
-        ok(
-            "Tile.mayThrottleIdle blocks audio, recording, active input, or non-fast tile",
-            !Tile.mayThrottleIdle(fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .audio)
+            "Tile.mayThrottleIdle never downshifts live 120 Hz streams to 4 Hz",
+            !Tile.mayThrottleIdle(fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .quiet)
+                && !Tile.mayThrottleIdle(
+                    fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 30.0, media: .quiet)
+                && !Tile.mayThrottleIdle(
+                    fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .audio)
                 && !Tile.mayThrottleIdle(
                     fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .recording)
                 && !Tile.mayThrottleIdle(

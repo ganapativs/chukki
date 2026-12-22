@@ -853,7 +853,33 @@ func renderNextGen() {
                 for: "com.microsoft.edgemac",
                 candidates: [(1, "com.microsoft.edgemac", false, true)]) == nil
             && CanvasView.singleWindowAudioFallback(
+                for: "com.google.Chrome",
+                candidates: [
+                    (1, "com.google.Chrome", false, false),
+                    (2, "com.google.Chrome.app.music", true, true),
+                ]) == nil
+            && CanvasView.singleWindowAudioFallback(
                 for: "com.apple.Safari", candidates: [(1, "com.apple.Safari", false, false)]) == nil
+    )
+    ok(
+        "short non-player audio blip does not pin a quiet tile in playHeld",
+        {
+            let c = CanvasView(frame: CGRect(x: 0, y: 0, width: 1200, height: 800))
+            let t = Tile(id: 99_406, window: nil, size: CGSize(width: 800, height: 600), origin: .zero)
+            t.frontAudio = true
+            c.tiles[t.id] = t
+            c.setMedia(t, .audio)
+            c.setMedia(t, .quiet)
+            let held = c.playHeld.contains(t.id)
+            c.tiles[t.id] = nil
+            return !held
+        }()
+    )
+    ok(
+        "LOD.pickCrisp keeps 0.5x Retina crispness from 20% overview scale",
+        LOD.pickCrisp(zoom: 0.20, visible: 1).res >= 0.5
+            && LOD.pickCrisp(zoom: 0.35, visible: 1).res >= 0.5
+            && LOD.pickCrisp(zoom: 0.68, visible: 1).res == 1.0
     )
     let chromiumAdapter = ChromiumAdapter()
     ok(

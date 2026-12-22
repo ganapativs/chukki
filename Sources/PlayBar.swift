@@ -535,6 +535,7 @@ final class PlayBar: NSView {
         shape()
     }
     private var glyph: CGFloat = 0
+    private var lastPanelSize = CGSize.zero
     private func shape() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -613,7 +614,9 @@ final class PlayBar: NSView {
             foot += r.frame.height
         }
         for l in [name, by] { l.opacity = Float(p.says * (o < 0.5 && moving ? min(1, words / max(wordsWant, 48)) : 1)) }
-        let size = ((13 + 7 * o * e) * 2).rounded() / 2
+        // Quantize the play/pause symbol to two sizes (13 pt pill, 20 pt card) so 120 Hz spring frames never
+        // re-rasterize 15 intermediate SF Symbols on the main thread.
+        let size: CGFloat = (o * e) < 0.5 ? 13 : 20
         if size != glyph {
             glyph = size
             keys[1].symbolConfiguration = .init(pointSize: size, weight: .semibold)
@@ -625,12 +628,17 @@ final class PlayBar: NSView {
                 b.isHidden = b.alphaValue == 0 || deaf
             }
         }  // a hidden key takes no press
-        panel.layoutSubtreeIfNeeded()
-        removeAllToolTips()
-        if part == 1, e == 0 || e == 1 {
-            tips = [Copy.Mini.go as NSString, track.title as NSString]
-            addToolTip(a, owner: tips[0], userData: nil)
-            addToolTip(name.frame, owner: tips[1], userData: nil)
+        if panel.frame.size != lastPanelSize {
+            lastPanelSize = panel.frame.size
+            panel.layoutSubtreeIfNeeded()
+        }
+        if !moving {
+            removeAllToolTips()
+            if part == 1, e == 0 || e == 1 {
+                tips = [Copy.Mini.go as NSString, track.title as NSString]
+                addToolTip(a, owner: tips[0], userData: nil)
+                addToolTip(name.frame, owner: tips[1], userData: nil)
+            }
         }
     }
     func step(_ dt: CGFloat) {

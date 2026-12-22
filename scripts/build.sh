@@ -7,6 +7,7 @@ APP=Chukki.app
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # made from assets/icon/Chukki.icon (docs/development.md)
 cp assets/icon/Assets.car assets/icon/Chukki.icns "$APP/Contents/Resources/"
+rm -rf "$APP/Contents/Resources/worlds" && cp -R assets/worlds "$APP/Contents/Resources/worlds"
 # Optimised. Unoptimised, a walk through the system's window list cost 8 to 81 ms per refresh.
 # HOOKS=1: the test copy, with the test hooks (Support.swift), the self-check and its assert()s. Without: the build
 # you run, with none of them.

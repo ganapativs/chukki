@@ -25,10 +25,10 @@ enum ThemeCategory: String, CaseIterable, Equatable {
     }
 }
 
-/// Each procedural world has its own multi-plane geometric algorithm in Backgrounds.swift.
+/// Each studio world renders from either a bundled MetalFX-upscaled 4K cinema plate or an analytical 4K 3D shader.
 enum WorldKind: String, CaseIterable, Equatable {
     case thar
-    case mehtab
+    case taj
     case khadi
     case kolar
     case kintsugi
@@ -39,6 +39,8 @@ enum WorldKind: String, CaseIterable, Equatable {
     case caustic
     case matcha
     case limestone
+
+    var assetID: String { rawValue.lowercased() }
 }
 
 /// Parameters of a handcrafted multi-plane procedural world. `toneAlpha` and `accentAlpha` cap the maximum surface
@@ -400,10 +402,10 @@ struct Theme {
                     toneAlpha: 0.85, accentAlpha: 0.14, lightAngle: 288, parallaxStrength: 1.0)),
             ink: hex(0xF5EFE6), gridColor: hex(0xF5EFE6), minor: 0.09, major: 0.18, grid: .off, edge: 0.10),
         Theme(
-            name: "Mehtab", category: .spatial3D, base: hex(0x070C14),
+            name: "Taj", category: .spatial3D, base: hex(0x070C14),
             backdrop: .world(
                 WorldRecipe(
-                    kind: .mehtab, tone: hex(0x132133), accent: hex(0xD18347),
+                    kind: .taj, tone: hex(0x132133), accent: hex(0xD18347),
                     toneAlpha: 0.85, accentAlpha: 0.14, lightAngle: 74, parallaxStrength: 0.92)),
             ink: hex(0xEAF0F6), gridColor: hex(0xEAF0F6), minor: 0.09, major: 0.18, grid: .off, edge: 0.10),
         Theme(
@@ -482,8 +484,8 @@ struct Theme {
     /// Saved theme ids that went, and the survivor each one loads as (lower case).
     static let renamed = [
         "drafting": "Blueprint", "aurora": "Dusk",
-        "yamuna": "Mehtab", "gridline": "Horizon",
-        "monolith": "Citadel", "prism": "Caustic",
+        "yamuna": "Taj", "mehtab": "Taj", "taj mahal": "Taj",
+        "gridline": "Horizon", "monolith": "Citadel", "prism": "Caustic",
     ]
     /// A theme by name in any case; a removed one by its survivor. nil: no such theme.
     static func find(_ s: String?) -> Theme? {

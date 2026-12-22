@@ -3,6 +3,7 @@
 // and its own size back when focus ends. At the top edge its title comes out, with the way out of focus; at the
 // bottom edge the toolbar and the map.
 import AppKit
+import ScreenCaptureKit
 
 /// What your hand did in an event, for a pointer this app has to put back itself. The first event after a jump
 /// carries the jump's own distance, thousands of points when the two displays are between: that is not your hand,
@@ -13,6 +14,42 @@ func handStep(_ dx: CGFloat, _ dy: CGFloat, jumped: Bool) -> CGPoint {
 
 extension CanvasView {
     private static var snapInFlight = Set<UInt64>()
+    private static var prewarmInFlight = Set<CGWindowID>()
+
+    /// Fires a one-shot 2x Retina screenshot on focus/jump when a tile's current texture is below 0.75x so the
+    /// zoom-in flight snaps razor-sharp in ~15 ms while SCStream finishes reconfiguring off-main.
+    func prewarmTilePicture(_ t: Tile) {
+        guard !hooks || ProcessInfo.processInfo.arguments.contains("--e2e"),
+            !Tile.held, t.paused != .minimized, let w = t.window
+        else { return }
+        let curW = (t.layer.contents as? IOSurface)?.width ?? asCGImage(t.layer.contents)?.width ?? 0
+        guard curW < Int(t.size.width * 1.5), Self.prewarmInFlight.insert(t.id).inserted else { return }
+        let cfg = SCStreamConfiguration()
+        cfg.width = max(64, Int((t.size.width * 2).rounded()))
+        cfg.height = max(64, Int((t.size.height * 2).rounded()))
+        cfg.preservesAspectRatio = false
+        cfg.scalesToFit = true
+        cfg.showsCursor = false
+        cfg.ignoreShadowsSingleWindow = true
+        cfg.ignoreShadowsDisplay = true
+        let id = t.id
+        SCScreenshotManager.captureImage(
+            contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: cfg
+        ) { [weak self, weak t] img, _ in
+            DispatchQueue.main.async {
+                Self.prewarmInFlight.remove(id)
+                guard let self, let t, let img, self.tiles[id] === t, t.sizing == nil, t.morphHold == nil else {
+                    return
+                }
+                let nowW = (t.layer.contents as? IOSurface)?.width ?? asCGImage(t.layer.contents)?.width ?? 0
+                guard nowW < img.width else { return }
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                self.show(t, img)
+                CATransaction.commit()
+            }
+        }
+    }
 
     /// In Focus Mode the bottom edge belongs exclusively to the macOS Dock and Chrome pages; only the top edge
     /// reveals the unified Focus Bar after 0.20 s.

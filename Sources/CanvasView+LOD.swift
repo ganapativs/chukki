@@ -8,12 +8,12 @@ import AppKit
 func mayCover(_ media: Media, known: Bool) -> Bool { known && media != .recording }
 
 extension LOD {
-    /// Tightened resolution steps for live canvas tiles: tiles >= 35% on-screen scale step immediately to
-    /// 0.5x-1.0x Retina crispness so browser text and sidebars never look blurry in 2-up or 4-up layouts.
+    /// Tightened resolution steps for live canvas tiles: tiles >= 20% on-screen scale keep at least 0.5x Retina
+    /// textures so medium-small overview tiles and zoom-in flights start crisp instead of stretching 0.25x buffers.
     static func crispRes(zoom: CGFloat) -> CGFloat {
         if zoom >= 0.68 { return 1.0 }
         if zoom >= 0.50 { return 0.75 }
-        if zoom >= 0.35 { return 0.5 }
+        if zoom >= 0.20 { return 0.5 }
         return steps.first { $0 >= zoom } ?? 1.0
     }
     static func pickCrisp(zoom: CGFloat, visible: CGFloat, near: Bool = false) -> LOD {
@@ -101,7 +101,9 @@ extension CanvasView {
             if drag == nil, resizing == nil, fan == nil, peeked == nil, !piles.isEmpty, pilesOff { layPiles() }
             if fan != nil, drag == nil, resizing == nil, inside == nil, nearCard == nil { refan() }
             showOpeners()
-            if modal == nil, let f = focus, f.window != nil {
+            if modal == nil, let f = focus, f.window != nil,
+                CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput) > 2.0
+            {
                 scheduleTileSnap(f, forFocus: fills(f), minAge: 15)
             }
         }
@@ -379,7 +381,8 @@ extension CanvasView {
     /// stream change at the way in or out. ponytail: every tile the pointer crosses under 50% is warmed, at
     /// rest; add a dwell if a sweep over many tiles shows hitches.
     func warmth(_ t: Tile) -> LOD? {
-        guard cam.scale < 0.5, inside == nil || inside === t, modal == nil, t.window != nil, t.lod.res > 0 else {
+        guard cam.scale * t.zoom < 0.68, inside == nil || inside === t, modal == nil, t.window != nil, t.lod.res > 0
+        else {
             return nil
         }
         return LOD(

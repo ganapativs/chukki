@@ -6,7 +6,9 @@
 // zero oblique tilt blur, 0% idle CPU).
 import AppKit
 import CoreImage
+import ImageIO
 import Metal
+import MetalFX
 import QuartzCore
 import ScreenCaptureKit
 
@@ -74,7 +76,7 @@ enum Backgrounds {
         cacheLock.withLock { activeWorld == nil ? 0 : 1 }
     }
 
-    /// Drops the cached full-screen world, swatch planes, texture tiles, dither tile, and Core Image pools.
+    /// Drops the cached full-screen world, swatch planes, active MetalFX plate, texture tiles, dither tile, and Core Image pools.
     static func clearCache() {
         cacheLock.withLock {
             activeWorld = nil
@@ -83,13 +85,15 @@ enum Backgrounds {
             swatchBytes = 0
             ditherTileCache = nil
         }
+        MetalWorldRenderer.shared?.clearActivePlate()
         tileLock.withLock { tiles.removeAll() }
         ci.clearCaches()
     }
 
-    /// Drops only the full-screen canvas world once switching to a non-world theme completes.
+    /// Drops only the full-screen canvas world and active plate once switching to a non-world theme completes.
     static func clearActiveWorld() {
         cacheLock.withLock { activeWorld = nil }
+        MetalWorldRenderer.shared?.clearActivePlate()
     }
 
     static func installMemoryPressureMonitorIfNeeded() {
@@ -523,6 +527,10 @@ enum Backgrounds {
         }
     }
 
+    static func stopParallaxSpring() {
+        stopSpringLink()
+    }
+
     private static func stopSpringLink() {
         springLink?.invalidate()
         springLink = nil
@@ -554,9 +562,12 @@ enum Backgrounds {
 
             if isCalm || intensity <= 0.0005 {
                 stopSpringLink()
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
                 applyParallax(
                     cameraOffset: targetCam, scale: targetScale, pointer: targetPtr,
                     intensity: 0, calm: true, snapToPixels: true)
+                CATransaction.commit()
                 return
             }
 
@@ -587,6 +598,8 @@ enum Backgrounds {
                 }
             }
 
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             applyParallax(
                 cameraOffset: settled ? targetCam : CGPoint(x: cx, y: cy),
                 scale: settled ? targetScale : ns,
@@ -594,6 +607,7 @@ enum Backgrounds {
                 intensity: intensity,
                 calm: false,
                 snapToPixels: settled)
+            CATransaction.commit()
 
             if settled { stopSpringLink() }
         }
@@ -659,10 +673,15 @@ enum Backgrounds {
         switch th.backdrop {
         case .mesh(let blobs, let a):
             let positioned = v == 0 ? blobs : blobs.enumerated().map { $1.shifted(variant: v, index: $0) }
-            let divisor: CGFloat = scale >= 2 ? 2 : 4
+            if scale >= 2 {
+                // Full 1:1 native physical Retina resolution (capped at 4096) with IGN micro-dither for zero upscaling blur.
+                let rw = max(8, min(4096, size.width * scale))
+                let rh = max(8, min(4096, size.height * scale))
+                return mesh(CGSize(width: rw, height: rh), th.base, positioned, a, addGrain: true)
+            }
             return mesh(
-                CGSize(width: size.width / divisor, height: size.height / divisor), th.base, positioned, a,
-                addGrain: scale < 2)
+                CGSize(width: size.width / 4, height: size.height / 4), th.base, positioned, a,
+                addGrain: true)
         case .halftone(let lit):
             let cols = max(8, Int((size.width / cell).rounded(.up)))
             let rows = max(8, Int((size.height / cell).rounded(.up)))
@@ -801,7 +820,7 @@ enum Backgrounds {
             }
         }
 
-        // Preview tile scaled cleanly inside the swatch frame (never covers the focal landmark on Mehtab/Thar/etc.).
+        // Preview tile scaled cleanly inside the swatch frame (never covers the focal landmark on Taj/Thar/etc.).
         let tile = CGRect(
             x: (size.width * 0.48).rounded(), y: (size.height * 0.20).rounded(),
             width: (size.width * 0.42).rounded(), height: (size.height * 0.39).rounded())
@@ -1122,7 +1141,7 @@ enum Backgrounds {
                 StratumSpec(depth: -0.35, opacity: 1.0, yMin: 0.0, yMax: 0.62, inverseParallax: false),
                 StratumSpec(depth: 0.42, opacity: 1.0, yMin: 0.0, yMax: 0.38, inverseParallax: false),
             ]
-        case .mehtab:
+        case .taj:
             return [
                 StratumSpec(depth: -1.0, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false),
                 StratumSpec(depth: -0.32, opacity: 1.0, yMin: 0.0, yMax: 0.80, inverseParallax: false),
@@ -1183,9 +1202,13 @@ enum Backgrounds {
         var fullSize: SIMD2<Float>
         var lightDir: SIMD2<Float>
         var yRange: SIMD2<Float>
+        var plateSize: SIMD2<Float>
         var baseColor: SIMD4<Float>
         var toneColor: SIMD4<Float>
         var accentColor: SIMD4<Float>
+        var defaultBase: SIMD4<Float>
+        var defaultTone: SIMD4<Float>
+        var defaultAccent: SIMD4<Float>
         var toneAlpha: Float
         var accentAlpha: Float
         var variant: UInt32
@@ -1193,7 +1216,21 @@ enum Backgrounds {
         var isLight: UInt32
         var aaSamples: UInt32
         var seed: UInt32
-        var pad: UInt32
+        var worldIdx: UInt32
+    }
+
+    private static func worldIndex(for kind: WorldKind) -> UInt32 {
+        UInt32(WorldKind.allCases.firstIndex(of: kind) ?? 0)
+    }
+
+    private static func defaultPalette(for kind: WorldKind) -> (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) {
+        if let th = Theme.all.first(where: {
+            if case .world(let r) = $0.backdrop { return r.kind == kind }
+            return false
+        }), case .world(let rec) = th.backdrop {
+            return (srgbVec(th.base), srgbVec(rec.tone), srgbVec(rec.accent))
+        }
+        return (SIMD4(0, 0, 0, 1), SIMD4(0, 0, 0, 1), SIMD4(1, 1, 1, 1))
     }
 
     private static func srgbVec(_ c: NSColor) -> SIMD4<Float> {
@@ -1291,7 +1328,8 @@ enum Backgrounds {
         private let queue: MTLCommandQueue
         private let lock = NSLock()
         private var library: MTLLibrary?
-        private var pipelines: [WorldKind: MTLComputePipelineState] = [:]
+        private var pipelines: [String: MTLComputePipelineState] = [:]
+        private var activePlate: (kind: WorldKind, tex: MTLTexture)?
         private var failed = false
 
         private init(device: MTLDevice, queue: MTLCommandQueue) {
@@ -1299,27 +1337,121 @@ enum Backgrounds {
             self.queue = queue
         }
 
-        private func pipeline(for kind: WorldKind) -> MTLComputePipelineState? {
+        func clearActivePlate() {
+            lock.lock()
+            activePlate?.tex.setPurgeableState(.empty)
+            activePlate = nil
+            lock.unlock()
+        }
+
+        private func locatePlateURL(for kind: WorldKind) -> URL? {
+            if let u = Bundle.main.url(forResource: kind.assetID, withExtension: "heic", subdirectory: "worlds") {
+                return u
+            }
+            let fm = FileManager.default
+            for path in [
+                "Chukki.app/Contents/Resources/worlds/\(kind.assetID).heic",
+                "assets/worlds/\(kind.assetID).heic",
+            ] {
+                let u = URL(fileURLWithPath: path)
+                if fm.fileExists(atPath: u.path) { return u }
+            }
+            return nil
+        }
+
+        /// Loads the bundled HEIC master plate (only for the 10 plate-backed worlds; Citadel and Kintsugi stay
+        /// analytical 3D Metal shaders) and upscales it once on GPU via Apple MetalFX Spatial Scaler to 3840x2160.
+        private func plateTexture4K(for kind: WorldKind) -> MTLTexture? {
+            if kind == .citadel || kind == .kintsugi { return nil }
+            lock.lock()
+            if let cached = activePlate, cached.kind == kind {
+                lock.unlock()
+                return cached.tex
+            }
+            lock.unlock()
+
+            guard let url = locatePlateURL(for: kind),
+                let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+                let cg = CGImageSourceCreateImageAtIndex(src, 0, nil)
+            else { return nil }
+
+            let srcW = cg.width
+            let srcH = cg.height
+            guard let ctx = context(srcW, srcH), let dst = ctx.data else { return nil }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: srcW, height: srcH))
+
+            let inDesc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .rgba8Unorm, width: srcW, height: srcH, mipmapped: false)
+            inDesc.usage = [.shaderRead]
+            inDesc.storageMode = .shared
+            guard let inTex = device.makeTexture(descriptor: inDesc) else { return nil }
+            inTex.replace(
+                region: MTLRegionMake2D(0, 0, srcW, srcH), mipmapLevel: 0,
+                withBytes: dst, bytesPerRow: ctx.bytesPerRow)
+
+            var finalTex: MTLTexture = inTex
+            let outW = 3840
+            let outH = 2160
+            if (srcW < outW || srcH < outH), MTLFXSpatialScalerDescriptor.supportsDevice(device) {
+                let fxDesc = MTLFXSpatialScalerDescriptor()
+                fxDesc.inputWidth = srcW
+                fxDesc.inputHeight = srcH
+                fxDesc.outputWidth = outW
+                fxDesc.outputHeight = outH
+                fxDesc.colorTextureFormat = .rgba8Unorm
+                fxDesc.outputTextureFormat = .rgba8Unorm
+                fxDesc.colorProcessingMode = .perceptual
+                let outDesc = MTLTextureDescriptor.texture2DDescriptor(
+                    pixelFormat: .rgba8Unorm, width: outW, height: outH, mipmapped: false)
+                outDesc.usage = [.shaderRead, .renderTarget]
+                outDesc.storageMode = .private
+                if let scaler = fxDesc.makeSpatialScaler(device: device),
+                    let outTex = device.makeTexture(descriptor: outDesc),
+                    let cb = queue.makeCommandBuffer()
+                {
+                    scaler.colorTexture = inTex
+                    scaler.outputTexture = outTex
+                    scaler.inputContentWidth = srcW
+                    scaler.inputContentHeight = srcH
+                    scaler.encode(commandBuffer: cb)
+                    cb.commit()
+                    cb.waitUntilCompleted()
+                    inTex.setPurgeableState(.empty)
+                    finalTex = outTex
+                    log("worlds: MetalFX upscaled \(kind.assetID) \(srcW)x\(srcH) -> \(outW)x\(outH)")
+                }
+            }
+
+            lock.lock()
+            activePlate?.tex.setPurgeableState(.empty)
+            activePlate = (kind, finalTex)
+            lock.unlock()
+            return finalTex
+        }
+
+        private func pipeline(named name: String) -> MTLComputePipelineState? {
             lock.lock()
             defer { lock.unlock() }
             if failed { return nil }
-            if let cached = pipelines[kind] { return cached }
+            if let cached = pipelines[name] { return cached }
             if library == nil {
                 do {
                     let t0 = CACurrentMediaTime()
                     let opts = MTLCompileOptions()
                     opts.fastMathEnabled = true
                     library = try device.makeLibrary(source: worldShaderSource, options: opts)
-                    log("worlds: compiled 12 Metal 4K shaders in \(Int((CACurrentMediaTime() - t0) * 1000)) ms")
+                    log(
+                        "worlds: compiled hybrid MetalFX + 4K shader library in \(Int((CACurrentMediaTime() - t0) * 1000)) ms"
+                    )
                 } catch {
                     log("worlds: Metal compile failed: \(error.localizedDescription)")
                     failed = true
                     return nil
                 }
             }
-            guard let fn = library?.makeFunction(name: "world_\(kind.rawValue)") else { return nil }
+            guard let fn = library?.makeFunction(name: name) else { return nil }
             guard let pso = try? device.makeComputePipelineState(function: fn) else { return nil }
-            pipelines[kind] = pso
+            pipelines[name] = pso
             return pso
         }
 
@@ -1339,7 +1471,12 @@ enum Backgrounds {
             aaSamples: UInt32,
             seed: UInt32
         ) -> [ParallaxPlane] {
-            guard let pso = pipeline(for: kind) else { return [] }
+            let plate = plateTexture4K(for: kind)
+            let kernelName = plate != nil ? "world_cinema_plate" : "world_\(kind.rawValue)"
+            guard let pso = pipeline(named: kernelName) else { return [] }
+            let (defBase, defTone, defAccent) = Backgrounds.defaultPalette(for: kind)
+            let pSize = plate.map { SIMD2<Float>(Float($0.width), Float($0.height)) } ?? SIMD2<Float>(1, 1)
+            let wIdx = Backgrounds.worldIndex(for: kind)
             let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
             var out: [ParallaxPlane] = []
             out.reserveCapacity(specs.count)
@@ -1361,9 +1498,13 @@ enum Backgrounds {
                             fullSize: SIMD2<Float>(Float(width), Float(height)),
                             lightDir: lightDir,
                             yRange: SIMD2<Float>(Float(sp.yMin), Float(sp.yMax)),
+                            plateSize: pSize,
                             baseColor: baseColor,
                             toneColor: toneColor,
                             accentColor: accentColor,
+                            defaultBase: defBase,
+                            defaultTone: defTone,
+                            defaultAccent: defAccent,
                             toneAlpha: toneAlpha,
                             accentAlpha: accentAlpha,
                             variant: variant,
@@ -1371,10 +1512,11 @@ enum Backgrounds {
                             isLight: isLight ? 1 : 0,
                             aaSamples: aaSamples,
                             seed: seed,
-                            pad: 0)
+                            worldIdx: wIdx)
 
                         enc.setComputePipelineState(pso)
                         enc.setTexture(tex, index: 0)
+                        if let plate { enc.setTexture(plate, index: 1) }
                         enc.setBytes(&u, length: MemoryLayout<WorldUniforms>.stride, index: 0)
                         let tgW = min(16, pso.threadExecutionWidth)
                         let tgH = max(1, min(16, pso.maxTotalThreadsPerThreadgroup / tgW))
@@ -1424,9 +1566,13 @@ private let worldShaderSource = #"""
         float2 fullSize;
         float2 lightDir;
         float2 yRange;
+        float2 plateSize;
         float4 baseColor;
         float4 toneColor;
         float4 accentColor;
+        float4 defaultBase;
+        float4 defaultTone;
+        float4 defaultAccent;
         float toneAlpha;
         float accentAlpha;
         uint variant;
@@ -1434,7 +1580,7 @@ private let worldShaderSource = #"""
         uint isLight;
         uint aaSamples;
         uint seed;
-        uint pad;
+        uint worldIdx;
     };
 
     // --- Shared Math, Noise, SDF, Color & Dither Primitives ---
@@ -2009,7 +2155,7 @@ private let worldShaderSource = #"""
         return float4(col, alpha);
     }
 
-    kernel void world_mehtab(
+    kernel void world_taj(
         texture2d<float, access::write> out [[texture(0)]],
         constant WorldUniforms &u [[buffer(0)]],
         uint2 gid [[thread_position_in_grid]])
@@ -3003,6 +3149,230 @@ private let worldShaderSource = #"""
         float beam = exp(-pow(dot(p, normalize(float2(-u.lightDir.y, u.lightDir.x))) * 2.2f, 2.0f)) * 0.12f;
         writePixel(out, gid, ivory, beam, u.seed ^ 97u, 0.0015f);
     }
+
+    // =========================================================================
+    // HYBRID 4K CINEMA PLATE KERNEL (MetalFX 3840x2160 + Bicubic Catmull-Rom + FidelityFX CAS)
+    // =========================================================================
+
+    inline float4 catmullWeights(float f) {
+        float f2 = f * f;
+        float f3 = f2 * f;
+        return float4(
+            -0.5f * f + f2 - 0.5f * f3,
+            1.0f - 2.5f * f2 + 1.5f * f3,
+            0.5f * f + 2.0f * f2 - 1.5f * f3,
+            -0.5f * f2 + 0.5f * f3);
+    }
+
+    inline float3 samplePlateBicubic(texture2d<float, access::sample> tex, float2 uv, float2 size) {
+        constexpr sampler near(coord::pixel, address::clamp_to_edge, filter::nearest);
+        float2 coord = clamp(uv, 0.0f, 1.0f) * size - 0.5f;
+        float2 base = floor(coord);
+        float2 f = coord - base;
+        float4 wx = catmullWeights(f.x);
+        float4 wy = catmullWeights(f.y);
+        float3 acc = float3(0.0f);
+        for (int j = -1; j <= 2; ++j) {
+            float y = base.y + float(j) + 0.5f;
+            float3 row = float3(0.0f);
+            for (int i = -1; i <= 2; ++i) {
+                float x = base.x + float(i) + 0.5f;
+                row += tex.sample(near, float2(x, y)).rgb * wx[i + 1];
+            }
+            acc += row * wy[j + 1];
+        }
+        return sat3(acc);
+    }
+
+    inline float2 mapPlateUV(float2 uv, float2 fullSize, float2 plateSize, uint variant) {
+        float fullAspect = fullSize.x / max(fullSize.y, 1.0f);
+        float plateAspect = plateSize.x / max(plateSize.y, 1.0f);
+        float2 scale = float2(1.0f);
+        if (fullAspect > plateAspect) {
+            scale.y = plateAspect / fullAspect;
+        } else {
+            scale.x = fullAspect / plateAspect;
+        }
+        // Subtle 6% overscan window gives 8 deterministic framings with zero edge clipping.
+        scale *= 0.94f;
+        float2 p = (uv - 0.5f) * scale + 0.5f;
+        float panX = (float(variant & 3u) - 1.5f) * 0.016f;
+        float panY = (float((variant >> 1u) & 3u) - 1.5f) * 0.014f;
+        p += float2(panX, panY);
+        if ((variant & 1u) != 0u) p.x = 1.0f - p.x;
+        // Metal textures have y = 0 at top; uv.y = 1 is top.
+        return clamp(float2(p.x, 1.0f - p.y), 0.0f, 1.0f);
+    }
+
+    inline float3 samplePlateCAS(texture2d<float, access::sample> tex, float2 puv, float2 size, float sharpness) {
+        float3 c = samplePlateBicubic(tex, puv, size);
+        float2 step = 1.0f / max(size, float2(1.0f));
+        constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);
+        float3 n = tex.sample(lin, puv + float2(0.0f, -step.y)).rgb;
+        float3 s = tex.sample(lin, puv + float2(0.0f, step.y)).rgb;
+        float3 w = tex.sample(lin, puv + float2(-step.x, 0.0f)).rgb;
+        float3 e = tex.sample(lin, puv + float2(step.x, 0.0f)).rgb;
+        float3 mn = min(min(min(n, s), min(w, e)), c);
+        float3 mx = max(max(max(n, s), max(w, e)), c);
+        float3 amp = sat3(min(mn, 2.0f - mx) / max(mx, float3(1e-4f)));
+        float3 wt = -sqrt(amp) * mix(0.125f, 0.20f, sat(sharpness));
+        float3 out = (c + (n + s + w + e) * wt) / max(1.0f + 4.0f * wt, float3(1e-4f));
+        return sat3(out);
+    }
+
+    kernel void world_cinema_plate(
+        texture2d<float, access::write> out [[texture(0)]],
+        texture2d<float, access::sample> plate [[texture(1)]],
+        constant WorldUniforms &u [[buffer(0)]],
+        uint2 gid [[thread_position_in_grid]])
+    {
+        uint2 outSize = uint2(out.get_width(), out.get_height());
+        if (gid.x >= outSize.x || gid.y >= outSize.y) return;
+
+        float2 uv = getUV(gid, outSize, u.fullSize, u.yRange, float2(0.0f));
+        float aspect = u.fullSize.x / max(u.fullSize.y, 1.0f);
+        float2 puv = mapPlateUV(uv, u.fullSize, u.plateSize, u.variant);
+        float vf = float(u.variant);
+        float pxW = 1.0f / max(u.fullSize.y, 1.0f);
+
+        constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);
+        float3 plateSample = plate.sample(lin, puv).rgb;
+        float plateLum = dot(plateSample, float3(0.2126f, 0.7152f, 0.0722f));
+
+        if (u.stratum == 0u) {
+            float3 col = samplePlateCAS(plate, puv, u.plateSize, 0.48f);
+
+            // Subtle deterministic color mood shift for variants 0..7 without distorting plate realism.
+            float mood = (float(u.variant) / 7.0f - 0.5f) * 0.06f;
+            col = sat3(col * float3(1.0f + mood, 1.0f + mood * 0.25f, 1.0f - mood));
+
+            // Normal-estimated directional relighting driven by live Light angle slider.
+            float2 step = 2.0f / max(u.plateSize, float2(1.0f));
+            float lx = dot(plate.sample(lin, puv + float2(step.x, 0.0f)).rgb - plate.sample(lin, puv - float2(step.x, 0.0f)).rgb,
+                           float3(0.2126f, 0.7152f, 0.0722f));
+            float ly = dot(plate.sample(lin, puv - float2(0.0f, step.y)).rgb - plate.sample(lin, puv + float2(0.0f, step.y)).rgb,
+                           float3(0.2126f, 0.7152f, 0.0722f));
+            float3 N = normalize(float3(-lx * 3.8f, -ly * 3.8f, 1.0f));
+            float3 L = normalize(float3(u.lightDir.x, u.lightDir.y, 0.85f));
+            float relight = clamp(dot(N, L) - 0.65f, -0.18f, 0.20f);
+            float keyWash = dot(uv - 0.5f, u.lightDir) * (u.isLight != 0u ? 0.055f : 0.095f);
+            col = sat3(col * (1.0f + relight * (u.isLight != 0u ? 0.22f : 0.42f) + keyWash));
+
+            // Apply luminance-preserving split-toning only when user customizes colours away from defaults.
+            float delta = length(u.baseColor.rgb - u.defaultBase.rgb)
+                + length(u.toneColor.rgb - u.defaultTone.rgb)
+                + length(u.accentColor.rgb - u.defaultAccent.rgb);
+            if (delta > 0.018f) {
+                float lum = dot(col, float3(0.2126f, 0.7152f, 0.0722f));
+                float3 customGrade = mix(u.baseColor.rgb, u.toneColor.rgb, smoothstep(0.0f, 0.65f, lum));
+                customGrade = mix(customGrade, u.accentColor.rgb, smoothstep(0.55f, 1.0f, lum) * 0.65f);
+                float strength = sat(delta * 0.45f) * 0.42f;
+                col = sat3(mix(col, customGrade * (0.45f + 0.95f * lum), strength));
+            }
+
+            // Very light anti-banding IGN micro-dither (preserves natural plate texture).
+            writePixel(out, gid, col, 1.0f, u.seed, 0.0022f);
+            return;
+        }
+
+        // Translucent 1:1 Retina atmospheric and specular strata (zero opaque subject ghosting!).
+        // worldIdx: 0=thar, 1=taj, 2=khadi, 3=kolar, 4=kintsugi, 5=borealis, 6=horizon, 7=spiti, 8=citadel, 9=caustic, 10=matcha, 11=limestone
+        if (u.stratum == 1u) {
+            float3 col = float3(0.0f);
+            float alpha = 0.0f;
+            if (u.worldIdx == 0u || u.worldIdx == 1u || u.worldIdx == 7u) {
+                // Thar / Taj / Spiti: gossamer drifting atmospheric mist or dusk haze near horizon.
+                float bandY = u.worldIdx == 1u ? 0.22f : (u.worldIdx == 0u ? 0.34f : 0.26f);
+                float mist = exp(-pow((uv.y - bandY) * 6.5f, 2.0f))
+                    * smoothstep(0.32f, 0.85f, fbm(float2(uv.x * aspect * 2.2f + vf * 1.9f, uv.y * 5.0f), 4));
+                col = mix(u.toneColor.rgb, u.accentColor.rgb, 0.34f);
+                alpha = mist * 0.14f;
+            } else if (u.worldIdx == 5u) {
+                // Borealis: subtle translucent upper emerald-cyan geomagnetic veil.
+                float veil = exp(-pow((uv.y - 0.56f) * 4.2f, 2.0f))
+                    * smoothstep(0.38f, 0.88f, fbm(float2(uv.x * aspect * 5.5f + vf, uv.y * 1.2f), 4));
+                col = mix(u.accentColor.rgb, float3(0.36f, 0.72f, 0.92f), 0.35f);
+                alpha = veil * 0.10f;
+            } else if (u.worldIdx == 6u) {
+                // Horizon: razor horizon datum hairline and celestial arc.
+                float hy = 0.50f;
+                float datum = exp(-abs(uv.y - hy) / max(pxW * 0.9f, 1e-4f));
+                float r = length(float2((uv.x - 0.5f) * aspect, uv.y - hy));
+                float arc = exp(-abs(r - 0.32f) / max(pxW * 0.9f, 1e-4f)) * step(hy, uv.y);
+                col = u.accentColor.rgb;
+                alpha = sat(datum * 0.18f + arc * 0.06f);
+            } else if (u.worldIdx == 3u || u.worldIdx == 2u) {
+                // Kolar / Khadi: soft raking studio key sheen aligned with Light angle.
+                float2 lp = float2(0.5f + 0.42f * u.lightDir.x, 0.5f + 0.42f * u.lightDir.y);
+                float sheen = exp(-dot(uv - lp, uv - lp) * 2.2f);
+                col = u.accentColor.rgb * 0.75f;
+                alpha = sheen * (u.worldIdx == 3u ? 0.07f : 0.08f);
+            } else if (u.worldIdx == 9u) {
+                // Caustic: soft secondary optical shimmer drifting with pointer parallax.
+                float wisp = exp(-pow(uv.y - 0.5f + sin(uv.x * 4.2f + vf) * 0.14f, 2.0f) * 32.0f);
+                col = mix(float3(0.28f, 0.68f, 0.96f), u.accentColor.rgb, uv.x);
+                alpha = wisp * 0.08f;
+            } else {
+                // Matcha / Limestone: quiet diagonal morning shoji / museum skylight wash.
+                float diag = dot(uv - 0.5f, -u.lightDir);
+                col = u.toneColor.rgb;
+                alpha = smoothstep(-0.35f, 0.65f, diag) * 0.08f;
+            }
+            writePixel(out, gid, col, alpha, u.seed ^ 41u, 0.0015f);
+            return;
+        }
+
+        // Stratum 2 (near foreground micro-glints, pinpoint stars, fiducials, vignette).
+        float3 col = float3(0.0f);
+        float alpha = 0.0f;
+        if (u.worldIdx == 1u || u.worldIdx == 5u || u.worldIdx == 7u) {
+            // Subtle crisp 1:1 Retina pinpoint stars strictly in dark sky regions.
+            float skyGate = smoothstep(0.18f, 0.04f, plateLum) * smoothstep(0.32f, 0.68f, uv.y);
+            float3 st = starField(uv, aspect, vf + 13.0f, 38.0f, skyGate * 0.42f);
+            col = st;
+            alpha = sat(max(st.r, max(st.g, st.b)) * 1.4f);
+        } else if (u.worldIdx == 0u) {
+            // Thar: clean twilight edge vignette (real dune plate carries natural sand grain without synthetic dots).
+            float vig = smoothstep(0.36f, 0.90f, length((uv - 0.5f) * float2(1.10f, 1.0f)));
+            col = u.baseColor.rgb * 0.45f;
+            alpha = vig * 0.18f;
+        } else if (u.worldIdx == 3u) {
+            // Kolar (inverseParallax): 24K micro-crystalline glints strictly on bright gold ore veins!
+            float goldMask = smoothstep(0.08f, 0.22f, plateSample.r - plateSample.b) * smoothstep(0.18f, 0.45f, plateLum);
+            float micro = pow(sat(vnoise(float2(uv.x * aspect * 110.0f + vf * 5.0f, uv.y * 110.0f))), 11.0f);
+            col = mix(u.accentColor.rgb, float3(1.0f, 0.96f, 0.82f), 0.60f);
+            alpha = sat(goldMask * micro * 0.78f);
+        } else if (u.worldIdx == 2u) {
+            // Khadi: subtle gallery vignette framing the macro indigo weave.
+            float vig = smoothstep(0.32f, 0.86f, length((uv - 0.5f) * float2(1.15f, 1.0f)));
+            col = u.baseColor.rgb * 0.4f;
+            alpha = vig * 0.22f;
+        } else if (u.worldIdx == 6u) {
+            // Horizon: razor 1:1 Retina survey fiducial crosshairs in foreground margin.
+            float tick = 0.008f;
+            for (int ix = 1; ix <= 4; ++ix) {
+                float px = float(ix) * 0.20f;
+                float py = 0.12f;
+                float2 dp = float2((uv.x - px) * aspect, uv.y - py);
+                float hBar = aaMask(max(abs(dp.y) - pxW * 0.55f, abs(dp.x) - tick), pxW * 0.5f);
+                float vBar = aaMask(max(abs(dp.x) - pxW * 0.55f, abs(dp.y) - tick), pxW * 0.5f);
+                alpha = max(alpha, max(hBar, vBar) * 0.30f);
+            }
+            col = u.accentColor.rgb;
+        } else if (u.worldIdx == 9u) {
+            // Caustic (inverseParallax): delicate prism sparkle on bright caustic intersections.
+            float bright = smoothstep(0.28f, 0.72f, plateLum);
+            float gl = pow(sat(vnoise(float2(uv.x * aspect * 95.0f + vf, uv.y * 95.0f))), 10.0f);
+            col = mix(float3(0.85f, 0.94f, 1.0f), u.accentColor.rgb, 0.35f);
+            alpha = bright * gl * 0.48f;
+        } else {
+            // Matcha / Limestone: subtle diagonal edge daylight feather.
+            float vig = smoothstep(0.38f, 0.88f, length(uv - 0.5f));
+            col = u.toneColor.rgb;
+            alpha = vig * 0.06f;
+        }
+        writePixel(out, gid, col, alpha, u.seed ^ 97u, 0.0012f);
+    }
     """#
 
 // MARK: - CanvasView Background, Grid, Dither & Pour Integration
@@ -3092,6 +3462,8 @@ extension CanvasView {
                 matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
             ) { [weak self] event in
                 if let self, !calm, self.inside == nil, self.modal == nil,
+                    !self.bg.isHidden, !self.immersed, self.fly == nil, self.steering == nil,
+                    self.drag == nil, self.resizing == nil,
                     self.window?.isVisible == true, event.window === self.window,
                     self.backdrop.sublayers?.isEmpty == false,
                     Backgrounds.cachedDepthEnabled
@@ -3788,14 +4160,14 @@ extension CanvasView {
         let expectedNames = [
             "Graphite", "Blueprint", "Dusk", "Ember", "Tide", "Dawn",
             "Topo", "Wave", "Halftone", "Glass", "Void", "Paper",
-            "Thar", "Mehtab", "Khadi", "Kolar", "Kintsugi", "Borealis",
+            "Thar", "Taj", "Khadi", "Kolar", "Kintsugi", "Borealis",
             "Horizon", "Spiti", "Citadel", "Caustic", "Matcha", "Limestone",
         ]
         assert(Theme.all.map(\.name) == expectedNames, "all 24 worlds present in canonical order")
         for (legacy, modern) in [
             ("drafting", "Blueprint"), ("aurora", "Dusk"),
-            ("yamuna", "Mehtab"), ("gridline", "Horizon"),
-            ("monolith", "Citadel"), ("prism", "Caustic"),
+            ("yamuna", "Taj"), ("mehtab", "Taj"), ("taj mahal", "Taj"),
+            ("gridline", "Horizon"), ("monolith", "Citadel"), ("prism", "Caustic"),
         ] {
             assert(Theme.find(legacy)?.name == modern, "legacy id \(legacy) resolves to \(modern)")
         }
@@ -3826,10 +4198,10 @@ extension CanvasView {
         Backgrounds.clearCache()
         assert(Backgrounds.cachedBytes == 0, "clearCache empties all world and swatch caches")
 
-        let hiRes = Backgrounds.planes(.named("Mehtab"), size: CGSize(width: 1728, height: 1117), variant: 0, scale: 2)
+        let hiRes = Backgrounds.planes(.named("Taj"), size: CGSize(width: 1728, height: 1117), variant: 0, scale: 2)
         assert(
             hiRes.count == 3 && hiRes[0].image.width >= 3456 && hiRes[0].image.height >= 2234,
-            "Mehtab renders native 4K Retina planes without 1360px cap (got \(hiRes.first.map { "\($0.image.width)x\($0.image.height)" } ?? "nil"))"
+            "Taj renders native 4K Retina planes without 1360px cap (got \(hiRes.first.map { "\($0.image.width)x\($0.image.height)" } ?? "nil"))"
         )
         assert(Backgrounds.cachedWorldCount == 1, "active full-screen cache holds exactly 1 world")
         _ = Backgrounds.planes(.named("Thar"), size: CGSize(width: 1728, height: 1117), variant: 0, scale: 2)

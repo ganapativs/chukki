@@ -160,7 +160,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             ])
         wm.delegate = self  // the workbench's windows are listed here, each with its jump key
         let help = sub(
-            Copy.Menu.help, [it("shortcuts", #selector(showShortcuts)), it("tour", #selector(showTour))])
+            Copy.Menu.help,
+            [
+                it("shortcuts", #selector(showShortcuts)), it("tour", #selector(showTour)), nil,
+                it("reportIssue", #selector(reportIssue)),
+            ])
         // Command-?, the sheet's first key: kept, unlisted, while this app is in front
         let old = NSMenuItem(title: Copy.Sheet.title, action: #selector(showShortcuts), keyEquivalent: "?")
         old.isHidden = true
@@ -674,6 +678,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         if stageGuard == nil { stageGuard = guardStageManager() }
     }
     func applicationWillTerminate(_ n: Notification) {
+        IssueReportSession.cleanupAllTempDirs(forceAll: true)
         defer { flushLog() }  // coalesced repeats + quit rows reach run.log before the process ends
         canvas?.windClock?.invalidate()
         if !quitPhase.isOver {
@@ -739,6 +744,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc func showTour() {
         back()
         canvas?.openOnboarding()
+    }
+    @objc func reportIssue() {
+        back()
+        canvas?.openIssueReporter()
     }
     /// Settings > General > Check Permissions: the first-run card again, over the canvas.
     /// Settings > General shows the answer, and the button that updates.

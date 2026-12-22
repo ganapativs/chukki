@@ -605,7 +605,12 @@ extension CanvasView {
         // canvas. Only the result comes back here.
         let known = t.ax
         let id = t.id
+        let isWeb = t.isWeb
+        let isChromiumBrowser =
+            !isWeb
+            && (t.app?.bundleIdentifier).flatMap { BrowserRegistry.shared.anyAdapter(for: $0)?.engine } == .chromium
         axQueue.async {
+            if isChromiumBrowser { ensureBrowserAXClean(pid, isWeb: false) }
             guard let ax = axWindow(id, pid: pid, known: known) else { return again() }
             // before reached() below: focusOn needs it
             DispatchQueue.main.async { if self.tiles[id] === t { t.ax = ax } }
@@ -846,8 +851,9 @@ extension CanvasView {
         for u in tiles.values where u !== t && samePlace(u, t) { u.region = nil }
         raise(t)  // the tile you work in lies on top of the others
         fadeBars()
+        pausedLooks()  // clear `.shared` on the newly raised tile BEFORE LOD evaluates stream work
         updateLOD(force: true)
-        pausedLooks()  // Loader.swift: the window raised at its place is live, the ones behind it there are paused
+        prewarmTilePicture(t)
     }
 
     /// The keyboard may still go to t: you have not gone to another window, app or Space since, and no panel or

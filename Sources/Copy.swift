@@ -72,6 +72,7 @@ enum Copy {
         // the hot key: it works also in a tile, where Command-? is Chrome's Help
         k("shortcuts", "Keyboard Shortcuts", "/", .hot, app),
         k("tour", "Interactive Tour\u{2026}"),
+        k("reportIssue", "Report Issue\u{2026}"),
         // Sheet only: keys with no menu item of their own, and the gestures
         k("number", "Window 1 to 9", "1\u{2013}9", .hot, jump), k("nearest", "Nearest Window", "Arrows", .hot, jump),
         k("last", "Last Window", "`", .hot, jump),
@@ -156,6 +157,7 @@ enum Copy {
         "layout.recent": "clock", "layout.fill": "inset.filled.rectangle",
         "size.0": "desktopcomputer", "size.1": "laptopcomputer", "size.2": "ipad", "size.3": "iphone",
         "size.custom": "slider.horizontal.3", "size.reset": "arrow.counterclockwise",
+        "reportIssue": "ladybug",
     ]
     static func icon(_ id: String) -> NSImage? {
         icons[id].flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
@@ -469,6 +471,27 @@ enum Copy {
         static var versionDisplay: String {
             buildID.map { "\(versionNumber) (\($0))" } ?? versionNumber
         }
+    }
+    enum Issue {
+        static let title = "Report an Issue"
+        static let buttonTitle = "Report Issue\u{2026}"
+        static let subtitle =
+            "Collects logs, display topology, and system stats. Temporary files are deleted when this sheet closes."
+        static let notePlaceholder = "What happened or steps to reproduce (optional)"
+        static let redactLabel = "Redact titles, paths, and URLs"
+        static let copySummary = "Copy Summary"
+        static let copied = "Copied"
+        static let saveZip = "Save ZIP\u{2026}"
+        static let saved = "Saved"
+        static let share = "Share\u{2026}"
+        static let github = "Open GitHub Issue"
+        static let preparing = "Preparing diagnostic bundle\u{2026}"
+        static let savePanelTitle = "Save Chukki Diagnostics"
+        static let close = "Close"
+        static let pillLogs = "Logs"
+        static let pillSystem = "System & Displays"
+        static let pillLayout = "Layout & Scenes"
+        static let pillCrashes = "Crash Reports"
     }
 }
 

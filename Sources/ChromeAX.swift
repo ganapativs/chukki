@@ -328,17 +328,29 @@ func chromeAudioState(_ ours: Set<String>) -> BrowserAudioSnapshot {
         let hostBid = entry.hostBundleID
         if entry.output {
             snap.output = true
-            if let rawBid, !rawBid.isEmpty { snap.outputBundles.insert(rawBid) }
-            if m.hostMatches, let hostBid, !hostBid.isEmpty { snap.outputBundles.insert(hostBid) }
-            if entry.pid > 1 { snap.outputPIDs.insert(entry.pid) }
-            if m.hostMatches, entry.hostPID > 1 { snap.outputPIDs.insert(entry.hostPID) }
+            // When a shared or browser helper already resolves to a specific host app (for example a web app shim
+            // playing through Chrome Helper), record only the host so the main browser stays unflagged.
+            if m.hostMatches, let hostBid, !hostBid.isEmpty, hostBid != rawBid {
+                snap.outputBundles.insert(hostBid)
+                if entry.hostPID > 1 { snap.outputPIDs.insert(entry.hostPID) }
+            } else {
+                if let rawBid, !rawBid.isEmpty { snap.outputBundles.insert(rawBid) }
+                if m.hostMatches, let hostBid, !hostBid.isEmpty { snap.outputBundles.insert(hostBid) }
+                if entry.pid > 1 { snap.outputPIDs.insert(entry.pid) }
+                if m.hostMatches, entry.hostPID > 1 { snap.outputPIDs.insert(entry.hostPID) }
+            }
         }
         if entry.input {
             snap.input = true
-            if let rawBid, !rawBid.isEmpty { snap.inputBundles.insert(rawBid) }
-            if m.hostMatches, let hostBid, !hostBid.isEmpty { snap.inputBundles.insert(hostBid) }
-            if entry.pid > 1 { snap.inputPIDs.insert(entry.pid) }
-            if m.hostMatches, entry.hostPID > 1 { snap.inputPIDs.insert(entry.hostPID) }
+            if m.hostMatches, let hostBid, !hostBid.isEmpty, hostBid != rawBid {
+                snap.inputBundles.insert(hostBid)
+                if entry.hostPID > 1 { snap.inputPIDs.insert(entry.hostPID) }
+            } else {
+                if let rawBid, !rawBid.isEmpty { snap.inputBundles.insert(rawBid) }
+                if m.hostMatches, let hostBid, !hostBid.isEmpty { snap.inputBundles.insert(hostBid) }
+                if entry.pid > 1 { snap.inputPIDs.insert(entry.pid) }
+                if m.hostMatches, entry.hostPID > 1 { snap.inputPIDs.insert(entry.hostPID) }
+            }
         }
     }
     return snap

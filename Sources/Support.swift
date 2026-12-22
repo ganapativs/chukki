@@ -11,23 +11,20 @@ import AppKit
     let hooks = hooksOn(CommandLine.arguments)
 
     func perfEngineSelfCheck() {
-        // 1. Pointer-active 120 Hz stream protection: never throttle to 4 Hz while pointer is inside/hovered (< 20 s).
+        // 1. Live 120 Hz streams never downshift to 4 Hz (avoids replayd reconfiguration stalls).
         assert(
             !Tile.mayThrottleIdle(
                 fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .quiet,
                 pointerActive: true)
                 && !Tile.mayThrottleIdle(
-                    fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 19.9, media: .quiet,
+                    fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 30.0, media: .quiet,
                     pointerActive: true)
-                && Tile.mayThrottleIdle(
-                    fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 20.0, media: .quiet,
-                    pointerActive: true)
-                && Tile.mayThrottleIdle(
+                && !Tile.mayThrottleIdle(
                     fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .quiet,
                     pointerActive: false),
-            "pointerActive blocks 4 Hz idle downshift until >= 20 s total system idle")
+            "live 120 Hz streams never downshift to 4 Hz")
 
-        // 2. Zero-allocation 64-band FNV-1a row digest detects single-pixel changes without retaining IOSurfaces.
+        // 2. Zero-allocation 64-band full-point-density digest detects single-pixel & 1-pt caret changes without blind spots.
         if let surf = IOSurface(properties: [
             .width: 64, .height: 128, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
         ]) {
@@ -58,13 +55,86 @@ import AppKit
             oddSurf.unlock(options: [], seed: nil)
             assert(tile.testDigestChange(oddSurf) != nil, "odd-width tail pixel change is detected")
         }
-
-        // 3. Crisp LOD steps >= 35% and immediate .shared compaction bounds.
+        // Full-Retina 3456x2234 Slack caret (2x12 px) zero-blind-spot regression check + scan-time budget.
+        if let retina = IOSurface(properties: [
+            .width: 3456, .height: 2234, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+        ]) {
+            retina.lock(options: [], seed: nil)
+            memset(retina.baseAddress, 0x20, retina.allocationSize)
+            retina.unlock(options: [], seed: nil)
+            let tile = Tile(id: 88_886, window: nil, size: CGSize(width: 1728, height: 1117), origin: .zero)
+            assert(tile.testDigestChange(retina) == 0, "retina surface initializes digest")
+            let bpr = retina.bytesPerRow
+            let t0 = CACurrentMediaTime()
+            var detected = 0
+            for k in 0..<64 {
+                // Adversarial mid-gap coordinates (including 13, 17 that missed the old 35x54 px sparse grid).
+                let x = (k == 0 ? 13 : (13 + k * 53) % (3456 - 4)) & ~1
+                let y = (k == 0 ? 17 : (17 + k * 34) % (2234 - 14))
+                retina.lock(options: [], seed: nil)
+                for dy in 0..<12 {
+                    let row = retina.baseAddress.advanced(by: (y + dy) * bpr)
+                    row.storeBytes(of: 0xFF, toByteOffset: x * 4, as: UInt8.self)
+                    row.storeBytes(of: 0xFF, toByteOffset: (x + 1) * 4, as: UInt8.self)
+                }
+                retina.unlock(options: [], seed: nil)
+                if tile.testDigestChange(retina, phase: k * 27, rest: (k & 1) == 1) != nil {
+                    detected += 1
+                }
+            }
+            let avgMs = (CACurrentMediaTime() - t0) * 1000.0 / 64.0
+            assert(detected == 64, "retina 2x12 px caret detection must be 64/64 (got \(detected))")
+            assert(avgMs < 5.0, String(format: "retina full-point digest avg %.2f ms exceeded 5 ms", avgMs))
+            print(String(format: "perf: retina 3456x2234 digest 64/64 caught, avg %.2f ms", avgMs))
+        }
+        // Browser AX isolation: a Chromium PWA must never match its host browser or trigger quiet-window AX probes.
+        let reg = BrowserRegistry.shared
         assert(
-            LOD.pickCrisp(zoom: 0.35, visible: 1).res >= 0.5
+            reg.marksAudioInTitle(for: "com.google.Chrome")
+                && reg.marksAudioInTitle(for: "com.brave.Browser")
+                && reg.marksAudioInTitle(for: "com.microsoft.edgemac")
+                && !reg.marksAudioInTitle(for: "company.thebrowser.dia")
+                && !reg.marksAudioInTitle(for: "com.apple.Safari")
+                && !reg.marksAudioInTitle(for: "org.mozilla.firefox"),
+            "marksAudioInTitle isolates Chromium title markers from Safari/Firefox/Dia")
+        assert(
+            !reg.matchesAudioOutput(
+                tileBundleID: "com.google.Chrome",
+                outputBundles: ["com.google.Chrome.app.lodlkdfmihgonocnmddehnfgiljnadcf"])
+                && !reg.matchesAudioOutput(
+                    tileBundleID: "com.google.Chrome.app.lodlkdfmihgonocnmddehnfgiljnadcf",
+                    outputBundles: ["com.google.Chrome"])
+                && reg.matchesAudioOutput(
+                    tileBundleID: "com.google.Chrome",
+                    outputBundles: ["com.google.Chrome.helper"])
+                && reg.matchesAudioOutput(
+                    tileBundleID: "com.apple.Safari",
+                    outputBundles: ["com.apple.WebKit.GPU"]),
+            "matchesAudioOutput isolates Chromium PWAs from host browser while keeping engine helpers matched")
+        // Hot-path latency: steady-state cached checkState stays well below 2 ms (no main-thread TCC/LS XPC).
+        assert(
+            shouldUseCachedAppState(shownState: .ok, isFirstRunModal: false, forced: false, warm: true)
+                && !shouldUseCachedAppState(shownState: .firstRun, isFirstRunModal: false, forced: false, warm: true)
+                && !shouldUseCachedAppState(shownState: .ok, isFirstRunModal: true, forced: false, warm: true),
+            "shouldUseCachedAppState bypasses sync TCC only after permissions and install are confirmed")
+        let cv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
+        seedAppStateCacheForTest(screen: true, access: true, installed: true)
+        cv.shownState = .ok
+        cv.checkState()
+        let cs0 = CACurrentMediaTime()
+        cv.checkState()
+        let csMs = (CACurrentMediaTime() - cs0) * 1000.0
+        seedAppStateCacheForTest(screen: false, access: false, installed: false)
+        assert(csMs < 2.0, String(format: "steady-state checkState %.2f ms exceeded 2 ms", csMs))
+        print(String(format: "perf: steady-state checkState %.3f ms", csMs))
+
+        // 3. Crisp LOD steps >= 20% and immediate .shared compaction bounds.
+        assert(
+            LOD.pickCrisp(zoom: 0.20, visible: 1).res >= 0.5
+                && LOD.pickCrisp(zoom: 0.35, visible: 1).res >= 0.5
                 && LOD.pickCrisp(zoom: 0.50, visible: 1).res >= 0.75
                 && LOD.pickCrisp(zoom: 0.68, visible: 1).res == 1.0,
-            "LOD.pickCrisp delivers 0.5x-1.0x Retina crispness from 35% scale up")
+            "LOD.pickCrisp delivers 0.5x-1.0x Retina crispness from 20% scale up")
         assert(
             saverRes(waiting: 1, wanted: 0.125, compact: true) == 0.25
                 && saverRes(waiting: 1, wanted: 1.0, compact: true) == 0.5,

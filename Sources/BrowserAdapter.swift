@@ -69,6 +69,7 @@ protocol BrowserAdapter {
     func privateLabel(for bundleID: String?) -> String
     func isPrivateWindow(title: String?) -> Bool
     func marksPrivateInTitle(for bundleID: String?) -> Bool
+    var marksAudioInTitle: Bool { get }
     func cleanTitle(_ raw: String) -> String
     func coldStartArguments(incognito: Bool, bundleID: String) -> [String]
     func profileName(from title: String?) -> String?
@@ -95,6 +96,7 @@ extension BrowserAdapter {
             options: [.regularExpression, .caseInsensitive]) != nil
     }
     func marksPrivateInTitle(for bundleID: String?) -> Bool { true }
+    var marksAudioInTitle: Bool { false }
     func cleanTitle(_ raw: String) -> String { raw }
     func coldStartArguments(incognito: Bool, bundleID: String) -> [String] { [] }
     func profiles(pid: pid_t) -> [(item: AXUIElement, name: String, current: Bool)] { [] }
@@ -721,6 +723,7 @@ struct ChromiumAdapter: BrowserAdapter {
         // Dia and Arc omit "Incognito" from their AX window titles.
         bundleID != "company.thebrowser.dia" && bundleID != "company.thebrowser.Browser"
     }
+    var marksAudioInTitle: Bool { true }
     func cleanTitle(_ raw: String) -> String {
         stripSuffixes(
             raw,
@@ -1096,11 +1099,20 @@ final class BrowserRegistry {
         }
         return out
     }
-    /// True when any actively outputting Core Audio bundle ID belongs to this tile's browser or its engine helpers.
+    /// True when any actively outputting Core Audio bundle ID belongs to this exact tile's browser or its helpers.
+    /// Never matches a web-app shim (`<host>.app.<id>`) against its host browser or vice versa.
     func matchesAudioOutput(tileBundleID: String?, outputBundles: Set<String>) -> Bool {
         guard let tileBundleID, !tileBundleID.isEmpty, !outputBundles.isEmpty else { return false }
-        let prefixes = audioBundlePrefixes(for: [tileBundleID])
-        return outputBundles.contains { active in prefixes.contains { active.hasPrefix($0) } }
+        let helperPrefixes = anyAdapter(for: tileBundleID)?.audioBundlePrefixes ?? []
+        return outputBundles.contains { active in
+            if active == tileBundleID { return true }
+            if active.hasPrefix(tileBundleID + "."), !active.hasPrefix(tileBundleID + ".app.") { return true }
+            return helperPrefixes.contains { active.hasPrefix($0) }
+        }
+    }
+    func marksAudioInTitle(for bundleID: String?) -> Bool {
+        guard let bundleID else { return false }
+        return anyAdapter(for: bundleID)?.marksAudioInTitle ?? false
     }
     /// Wakes a browser's Accessibility tree off-main when its toolbar/page is still asleep.
     func wakeBrowserAX(bundleID: String?, pid: pid_t) {

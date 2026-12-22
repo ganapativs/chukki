@@ -80,6 +80,9 @@ extension CanvasView {
             let p = peekSpot(t.size, place: r, stage: s)
         else { return }
         let k = res(t)
+        // Capture full 2x Retina when reading album art for an audio/player web app so covers stay razor crisp,
+        // then immediately re-compact the waiting tile's retained canvas layer back to `k`.
+        let captureK: CGFloat = (t.media == .audio || t.song?.cover != nil) ? 1.0 : k
         t.peekAt = now
         t.peekRes = k
         peeking = t.id  // set before it is taken: one that fails is tried again after 30 s, not at each look
@@ -91,8 +94,8 @@ extension CanvasView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
             guard self.tiles[t.id] === t, t.paused == .shared else { return self.peekEnd(t, ax) }
             let cfg = SCStreamConfiguration()
-            cfg.width = Int(t.size.width * 2 * k)
-            cfg.height = Int(t.size.height * 2 * k)
+            cfg.width = Int(t.size.width * 2 * captureK)
+            cfg.height = Int(t.size.height * 2 * captureK)
             cfg.showsCursor = false
             cfg.ignoreShadowsSingleWindow = true
             SCScreenshotManager.captureImage(
@@ -101,11 +104,12 @@ extension CanvasView {
                 DispatchQueue.main.async {
                     self.peekEnd(t, ax)
                     guard let img, self.tiles[t.id] === t, t.paused == .shared else { return }
+                    self.takeCover(t, img)
                     CATransaction.begin()
                     CATransaction.setDisableActions(true)
                     self.show(t, img)
                     CATransaction.commit()
-                    self.takeCover(t, img)
+                    if captureK > k { self.compactSharedPicture(t) }
                     if hooks { log("saver: window \(t.id) has a new picture, \(img.width)x\(img.height)") }
                 }
             }

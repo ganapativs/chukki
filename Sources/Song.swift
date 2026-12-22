@@ -428,6 +428,18 @@ private func askOpenLocked(_ pid: pid_t) -> Bool {
     }
     return true
 }
+private var cleanedBrowserPIDs: Set<pid_t> = []
+/// Clears any stale AXEnhancedUserInterface flag once per non-web Chromium browser PID so macOS window animations
+/// and full-page Blink accessibility never linger across multi-tab browser windows.
+func ensureBrowserAXClean(_ pid: pid_t, isWeb: Bool) {
+    guard !isWeb, pid > 1 else { return }
+    openLock.lock()
+    let shouldClean = opened[pid] == nil && cleanedBrowserPIDs.insert(pid).inserted
+    openLock.unlock()
+    guard shouldClean else { return }
+    AXUIElementSetAttributeValue(
+        AXUIElementCreateApplication(pid), "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
+}
 func closeKeys() {
     openLock.lock()
     defer { openLock.unlock() }
@@ -436,6 +448,7 @@ func closeKeys() {
             AXUIElementCreateApplication(p), "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
     }
     opened = [:]
+    cleanedBrowserPIDs = []
 }
 /// One press on a player's key. want: what play or pause is for; a page that is there already gets no press. Waits
 /// until the page says so: two quick presses read the same old word, and the second did nothing. nil: the key is
@@ -1916,6 +1929,30 @@ func webSounds(title: String, old: String?, moved: Bool) -> Bool { title != old 
         assert(
             instantPIDAudioWindow(for: 660, freshOnset: false, candidates: multiPlayer) == 202,
             "multi-window PID surfaces window with active player/video")
+        // Regression: a focused silent Chrome tab is never guessed on fresh onset, and an audible web-app shim
+        // blocks its host browser from stealing audio attribution.
+        let multiFocusedSilent = [
+            PIDWindowAudioCandidate(
+                id: 301, pid: 770, isMinimized: false, isAudio: false, isActiveOrFocused: true,
+                hasActivePlayerOrVideo: false, bundleID: "com.google.Chrome", isWeb: false),
+            PIDWindowAudioCandidate(
+                id: 302, pid: 770, isMinimized: false, isAudio: false, isActiveOrFocused: false,
+                hasActivePlayerOrVideo: false, bundleID: "com.google.Chrome", isWeb: false),
+        ]
+        assert(
+            instantPIDAudioWindow(for: 770, freshOnset: true, candidates: multiFocusedSilent) == nil,
+            "multi-window PID never guesses a focused silent tab on fresh onset")
+        let soleHostWithAudibleWebApp = [
+            PIDWindowAudioCandidate(
+                id: 401, pid: 880, isMinimized: false, isAudio: false, isActiveOrFocused: true,
+                hasActivePlayerOrVideo: false, bundleID: "com.google.Chrome", isWeb: false),
+            PIDWindowAudioCandidate(
+                id: 402, pid: 881, isMinimized: false, isAudio: true, isActiveOrFocused: false,
+                hasActivePlayerOrVideo: false, bundleID: "com.google.Chrome.app.music", isWeb: true),
+        ]
+        assert(
+            instantPIDAudioWindow(for: 880, freshOnset: true, candidates: soleHostWithAudibleWebApp) == nil,
+            "audible web-app shim blocks instantPIDAudioWindow from attributing sound to its host browser")
 
         // Locale-independent menu matching across all 7 browsers (shortcut + AXIdentifier + title fallback).
         let localizedFileMenu = [

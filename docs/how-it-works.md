@@ -29,8 +29,8 @@ Breaking one of these costs frames or stability, so measure before you change th
 
 - Don't change a capture stream while the view moves. Each change stretches 3 to 6 frames, so `fly.near` waits until landing +1 frame.
 - While the view moves, only set the position, transform and opacity of layers that already exist. `Backgrounds.applyParallax` updates pre-baked plane matrices only, and `bgParallax` changes route straight to `layoutDepth()` without re-baking bitmaps.
-- Keep `Tile` frame comparison on the 64-band FNV-1a row digest (512 bytes per tile) instead of retaining a second `IOSurface`, and downsample `.shared` snapshots immediately when a tile leaves live slots.
-- Don't throttle an active or hovered tile to 4 Hz while the pointer is inside it until 20 s of system idle.
+- Keep `Tile` frame comparison on the 64-band full-point-density digest (512 bytes per tile) instead of retaining a second `IOSurface`, and downsample `.shared` snapshots immediately when a tile leaves live slots.
+- Don't throttle live visible 120 Hz streams to 4 Hz or walk `AXWebArea` / call `askOpen` on quiet multi-tab Chromium windows.
 - Cap `lidPool` to `max(1, places.count)` at rest and retire spare virtual displays safely 3 s apart via `DisplayGate`.
 - The display link sleeps at rest. Anything that `tick` moves must call `wake()` when it starts.
 - Don't call another process from the main thread on every pass.

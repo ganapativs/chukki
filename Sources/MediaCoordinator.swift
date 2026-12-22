@@ -29,26 +29,37 @@ struct PIDWindowAudioCandidate {
     let isAudio: Bool
     let isActiveOrFocused: Bool
     let hasActivePlayerOrVideo: Bool
+    var bundleID: String? = nil
+    var isWeb: Bool = false
 }
 
 /// Identifies the window to surface immediately (< 200 ms) when CoreAudio confirms `pid` started outputting audio
 /// before any browser tab title has updated:
+/// - Never spills audio onto a host browser's silent windows when a web-app shim of the same browser family
+///   already reports audio or an active player/video.
 /// - 1 visible/unminimized window of `pid`: surface immediately across all 7 browsers & PWAs.
-/// - 2+ windows of `pid`: surface the window with an active frontmost video/player, or on a fresh PID onset the sole
-///   active/focused window. Never guesses among multiple idle windows.
+/// - 2+ windows of `pid`: surface only a unique window with an active player/video (never guesses a focused
+///   non-media tab).
 func instantPIDAudioWindow(
     for pid: pid_t, freshOnset: Bool, candidates: [PIDWindowAudioCandidate]
 ) -> CGWindowID? {
+    _ = freshOnset
     guard pid > 1 else { return nil }
     let same = candidates.filter { $0.pid == pid && !$0.isMinimized }
     guard !same.isEmpty, !same.contains(where: \.isAudio) else { return nil }
+    let targetHosts = Set(
+        same.compactMap { $0.bundleID.map { BrowserRegistry.shared.hostBrowser(of: $0) ?? $0 } })
+    if !targetHosts.isEmpty {
+        let siblingWebActive = candidates.contains { c in
+            guard c.isWeb, c.isAudio || c.hasActivePlayerOrVideo, let bid = c.bundleID else { return false }
+            let host = BrowserRegistry.shared.hostBrowser(of: bid) ?? bid
+            return targetHosts.contains(host)
+        }
+        if siblingWebActive { return nil }
+    }
     if same.count == 1 { return same[0].id }
     let withPlayer = same.filter(\.hasActivePlayerOrVideo)
     if withPlayer.count == 1 { return withPlayer[0].id }
-    if freshOnset {
-        let active = same.filter(\.isActiveOrFocused)
-        if active.count == 1 { return active[0].id }
-    }
     return nil
 }
 
@@ -77,7 +88,8 @@ extension CanvasView {
     }
 
     /// When Core Audio confirms a browser is outputting sound and AX exposes no audio label on any of its windows,
-    /// identifies the sole open window of that browser (never guessing when 2+ windows exist).
+    /// identifies the sole open window of that browser (never guessing when 2+ windows exist or when an audible
+    /// web-app shim of the same browser family already accounts for the sound).
     static func singleWindowAudioFallback(
         for bundleID: String,
         candidates: [(id: CGWindowID, bundleID: String?, isWeb: Bool, isAudio: Bool)]
@@ -89,6 +101,13 @@ extension CanvasView {
             engine(bundleID) != .gecko
                 || !candidates.contains(where: { $0.bundleID != bundleID && engine($0.bundleID) == .gecko })
         else { return nil }
+        let targetHost = BrowserRegistry.shared.hostBrowser(of: bundleID) ?? bundleID
+        let familyAlreadyAudible = candidates.contains { c in
+            guard c.isAudio, let bid = c.bundleID else { return false }
+            let host = BrowserRegistry.shared.hostBrowser(of: bid) ?? bid
+            return host == targetHost
+        }
+        guard !familyAlreadyAudible else { return nil }
         let same = candidates.filter { !$0.isWeb && $0.bundleID == bundleID }
         guard same.count == 1, !same[0].isAudio else { return nil }
         return same[0].id
@@ -284,11 +303,16 @@ extension CanvasView {
                         owner?.applyResolvedNativeArt(app: resolvedApp, title: resolvedTitle, image: img)
                     })
             }
-            // Reconcile Dia/Arc pre-existing Private windows via AX window/chrome markers off-main.
+            // Reconcile Dia/Arc pre-existing Private windows once per window via cached AX markers off-main.
             var diaPrivateFound: [CGWindowID] = []
             for a in all where a.6.map(DiaAdapter.ownsBundle) == true && !a.10 {
-                if DiaAdapter.inspectPrivateWindow(a.1, title: a.4) {
-                    diaPrivateFound.append(a.0.id)
+                if let cached = DiaAdapter.cachedPrivate(windowID: a.0.id) {
+                    if cached { diaPrivateFound.append(a.0.id) }
+                } else {
+                    DiaAdapter.recordWindowAX(id: a.0.id, element: a.1)
+                    if DiaAdapter.cachedPrivate(windowID: a.0.id) == true {
+                        diaPrivateFound.append(a.0.id)
+                    }
                 }
             }
             DispatchQueue.main.async {
@@ -322,13 +346,16 @@ extension CanvasView {
             guard on.output || on.input || shown else { return }
             let call = on.input && !marked  // a call began: find its window now, not at the next sweep
             let ws = all.filter {
-                // A few questions: its window has no tabs
-                sweep || call || $0.3 || $0.5 != nil
-                    || on.outputPIDs.contains($0.7) || on.inputPIDs.contains($0.7)
-                    // A player was found there
-                    || $0.0.songKeysHeard[1] != nil
-                    // Its title says so
+                // Always inspect active media tiles, web apps, players with known keys, or titles carrying audio text.
+                // Quiet multi-tab browser windows are only touched when CoreAudio reports their own PID/bundle.
+                let audioMatch =
+                    on.outputPIDs.contains($0.7) || on.inputPIDs.contains($0.7)
+                    || BrowserRegistry.shared.matchesAudioOutput(tileBundleID: $0.6, outputBundles: on.outputBundles)
+                    || BrowserRegistry.shared.matchesAudioOutput(tileBundleID: $0.6, outputBundles: on.inputBundles)
+                return $0.3 || $0.5 != nil || $0.0.songKeysHeard[1] != nil
                     || soundSaid(title: $0.4, tabs: []) != nil
+                    || audioMatch
+                    || (call && on.inputPIDs.contains($0.7))
             }.map { ($0.0, $0.1, $0.2, $0.4, $0.5, $0.6, $0.7, $0.9) }
             var old: [Tile] = []
             let pages = ws.compactMap(\.0.songPage)
@@ -337,7 +364,7 @@ extension CanvasView {
                 usleep(25_000)
             }  // a covered page tells what changed only when asked
             var found = ws.map {
-                t, ax, strip, title, web, bundleID, pid, isFocused
+                t, ax, strip, title, web, bundleID, pid, _
                     -> (Tile, Media, AXUIElement?, String?, Song?, SongSpot?, Bool?, Bool) in
                 guard on.output || on.input else { return (t, .quiet, strip, nil, nil, nil, nil, false) }
                 let title = axString(ax, kAXTitleAttribute) ?? title
@@ -359,23 +386,23 @@ extension CanvasView {
                         m = .recording
                     }
                 }
-                // Browsers like Safari, Safari TP, and Firefox omit "Audio playing" from window titles and expose
-                // a toolbar/tab mute button instead; inspect non-web chrome only when Core Audio hears that browser.
+                // Browsers like Safari, Safari TP, Dia, and Firefox omit "Audio playing" from window titles and expose
+                // a toolbar/tab mute button instead; inspect non-web chrome ONLY for those browsers when Core Audio
+                // hears that browser, and NEVER walk AXWebArea or call askOpen on a quiet multi-tab browser window
+                // (doing so latches Chromium's full accessibility tree and freezes typing across every tab).
                 if m == .quiet, on.output, web == nil,
+                    !BrowserRegistry.shared.marksAudioInTitle(for: bundleID),
                     on.outputPIDs.contains(pid)
                         || BrowserRegistry.shared.matchesAudioOutput(
                             tileBundleID: bundleID, outputBundles: on.outputBundles)
                 {
                     var ca = chromeWindowAudio(ax, title: title)
-                    if !ca.audible, sweep || asked - soundOnAtSnapshot < 6 || isFocused {
-                        var page = pageIn(ax)
-                        if page == nil, pid > 0 {
-                            BrowserRegistry.shared.wakeBrowserAX(bundleID: bundleID, pid: pid)
-                            usleep(45_000)
-                            ca = chromeWindowAudio(ax, title: title)
-                            page = pageIn(ax)
-                        }
-                        if !ca.audible, let page, keysIn(page)[1].flatMap(keyPlays) == true { ca = (true, true, nil) }
+                    if !ca.audible, pid > 0,
+                        bundleID.flatMap({ BrowserRegistry.shared.anyAdapter(for: $0)?.engine }) == .gecko,
+                        wakeGeckoAX(pid: pid)
+                    {
+                        usleep(45_000)
+                        ca = chromeWindowAudio(ax, title: title)
                     }
                     if ca.audible {
                         m = .audio
@@ -485,31 +512,17 @@ extension CanvasView {
             // outputting audio (including Safari via responsible WebKit.GPU PID and Firefox via plugin-container PID)
             // before any tab title updates, surface its sole visible window or active video/player window at once.
             if on.output {
-                var focusedByPID: [pid_t: CGWindowID?] = [:]
                 let pidCandidates = all.map { a -> PIDWindowAudioCandidate in
                     let live = found.first(where: { $0.0 === a.0 })
                     Tile.lock.lock()
                     let movingVideo = a.0.video.rounds > 0
                     Tile.lock.unlock()
-                    let activePlayer =
-                        movingVideo || a.11 || (live?.6 == true)
-                    let focusedWin: CGWindowID?
-                    if a.7 > 1 {
-                        if let cached = focusedByPID[a.7] {
-                            focusedWin = cached
-                        } else {
-                            let queried = chromeFocused(a.7)
-                            focusedByPID[a.7] = queried
-                            focusedWin = queried
-                        }
-                    } else {
-                        focusedWin = nil
-                    }
-                    let browserFocused = a.9 || focusedWin == a.0.id
+                    let activePlayer = movingVideo || a.11 || (live?.6 == true)
                     return PIDWindowAudioCandidate(
                         id: a.0.id, pid: a.7, isMinimized: a.8,
                         isAudio: live.map { $0.1 == .audio || $0.1 == .recording } ?? false,
-                        isActiveOrFocused: browserFocused, hasActivePlayerOrVideo: activePlayer)
+                        isActiveOrFocused: a.9, hasActivePlayerOrVideo: activePlayer,
+                        bundleID: a.6, isWeb: a.5 != nil)
                 }
                 let recentUserInput =
                     CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput) < 1.2
@@ -528,9 +541,11 @@ extension CanvasView {
                     let resolvedSong =
                         found[idx].4
                         ?? (webInfo.map { self.songOf(found[idx].0, ws[idx].1, clean, $0.0, $0.1) } ?? Song())
+                    // CoreAudio output does not prove the front tab has an audio marker: keep inFront false so a
+                    // transient blip never pins a silent window in PlayBar for 5 minutes.
                     found[idx] = (
                         found[idx].0, .audio, found[idx].2, clean, resolvedSong,
-                        found[idx].5 ?? found[idx].0.songBar.flatMap(sliderSpot), found[idx].6, true
+                        found[idx].5 ?? found[idx].0.songBar.flatMap(sliderSpot), found[idx].6, false
                     )
                 }
                 // Bundle-level fallback when CoreAudio reports bundle ID without PID match.
@@ -551,7 +566,7 @@ extension CanvasView {
                     let clean = BrowserRegistry.shared.cleanTitle(rawTitle, bundleID: bid)
                     found[idx] = (
                         found[idx].0, .audio, found[idx].2, clean, found[idx].4 ?? Song(), found[idx].5, found[idx].6,
-                        true
+                        false
                     )
                 }
             }
@@ -741,11 +756,12 @@ extension CanvasView {
         t.artTries += 1
         if t.paused == .shared {
             t.peekAt = 0
+            DispatchQueue.main.async { [weak self] in self?.peekSaver() }
             return
         }
         // Immediate frame-0 cover cut off-main on Backgrounds.queue so main thread never stalls or races `Backgrounds.ci`.
         if t.art == nil, let contents = t.layer.contents {
-            let minW = t.size.width
+            let minW = t.size.width * 1.5
             let surf = contents as? IOSurface
             surf?.incrementUseCount()
             Backgrounds.queue.async { [weak self, weak t] in
@@ -876,9 +892,10 @@ extension CanvasView {
 
     func setMedia(_ t: Tile, _ m: Media) {
         guard t.media != m else { return }
-        if t.media == .audio, m == .quiet, !t.deaf,
-            t.songKeys[1] != nil || t.frontAudio || playAsk[t.id] != nil || CACurrentMediaTime() - t.soundAt > 10
-        {
+        let heldEligible =
+            t.songKeys[1] != nil || playAsk[t.id] != nil || nowPlayingTileID == t.id || t.videoAt > 0
+            || (t.frontAudio && CACurrentMediaTime() - t.soundAt >= 3.0)
+        if t.media == .audio, m == .quiet, !t.deaf, heldEligible {
             playHeld.insert(t.id)
         }
         if playAsk[t.id].map({ $0.on == (m == .audio) && CACurrentMediaTime() - $0.at < 5 }) != true {
@@ -894,7 +911,6 @@ extension CanvasView {
             Tile.lock.lock()
             t.watched = true
             Tile.lock.unlock()
-            t.throttleIdle(false)
             strayKey(t)
         }
         t.media = m

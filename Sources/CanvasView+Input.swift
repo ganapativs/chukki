@@ -179,7 +179,6 @@ extension CanvasView {
         c.post(tap: .cghidEventTap)
     }
     override func scrollWheel(with e: NSEvent) {
-        focus?.throttleIdle(false)
         // The coast of an earlier fling must not end a jump's flight; the keys already went to
         // that tile
         if fly != nil, !e.momentumPhase.isEmpty { return }
@@ -622,7 +621,6 @@ extension CanvasView {
         goPointed()
     }
     override func keyDown(with e: NSEvent) {
-        focus?.throttleIdle(false)
         if newWindowPopover != nil {
             if Int(e.keyCode) == kVK_Escape { closeNewWindowPopover(animated: true) }
             return

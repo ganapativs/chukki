@@ -691,6 +691,7 @@
         switcherCheck()
         appStatesCheck()
         copyCheck()
+        IssueReporter.selfCheck()
         uxSoundSelfCheck()
         perfEngineSelfCheck()
         holdCheck()  // Switcher.swift, AppStates.swift, Copy.swift, Onboarding.swift, Geometry.swift

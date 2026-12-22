@@ -261,7 +261,7 @@ extension CanvasView {
         // (tick)
         hold = holdStep(hold, .enter(t))
         syncPointerActive()
-        t.throttleIdle(false)
+        Backgrounds.stopParallaxSpring()
         focusOn(t)
         let target = spot(t, u, v, in: r)
         wake()
@@ -598,7 +598,6 @@ extension CanvasView {
     func pointer(_ e: NSEvent, mine: Bool = false) {
         if pipBusy { return }  // Pip.swift: the pointer is in the small window for a click and comes back by itself
         syncPointerActive()
-        focus?.throttleIdle(false)
         let t0 = CACurrentMediaTime()
         defer { slow("pointer", t0) }
         let jumped = lastWarp > 0  // no move since the last jump

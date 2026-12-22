@@ -1171,6 +1171,13 @@ struct GeneralPane: View {
                         haptic(.press)
                         (NSApp.delegate as? AppDelegate)?.checkPermissions()
                     }
+                    Button {
+                        haptic(.press)
+                        SettingsWindow.window?.close()
+                        (NSApp.delegate as? AppDelegate)?.reportIssue()
+                    } label: {
+                        Label(Copy.Issue.buttonTitle, systemImage: "ladybug")
+                    }
                     Spacer()
                 }
             }
