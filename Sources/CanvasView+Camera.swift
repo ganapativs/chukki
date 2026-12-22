@@ -4,6 +4,11 @@ import AppKit
 func linkHolds(visible: Bool, idleFor: Double) -> Bool { visible && idleFor <= Tokens.linkHold }
 
 extension CanvasView {
+    private static var pendingSwap: [CGWindowID: Any] = [:]
+    private static var onesSwap: [CGWindowID: (Any, UInt64)] = [:]
+    private static var emptyPacedIDs: [CGWindowID] = []
+    private static var landingLODDue = false
+
     func steer(_ stamp: Double, _ change: (inout Camera) -> Void) {
         guard modal == nil else { return }  // a modal panel shows: the camera is locked under the blur
         var to = steering?.to ?? cam
@@ -70,12 +75,11 @@ extension CanvasView {
         fly = Fly(
             from: cam, around: around, to: c, view: bounds.size, at: t0, about: about, response: response, coast: coast)
         fly?.fresh = !moving
+        Self.landingLODDue = false
         wake()  // always start the 120 Hz link for a flight, even when no stream needs changing
         flightLog = nil  // focusOn names the window it flies into
         fadeBars()  // the toolbar and the map go or come with the flight, not after it
         updateNearShade()  // start Near-Full backdrop fade immediately with the flight instead of popping at landing
-        // the pictures for the place you land on are asked for now, so they are sharp when you arrive
-        updateLOD(force: true)
     }
     /// The view the running flight or steering gives at time t: for the speed a new flight starts with.
     func viewMoving(at t: Double) -> Camera? {
@@ -94,29 +98,38 @@ extension CanvasView {
         link?.isPaused = false
     }
     /// New pictures of the tiles, all in one commit: per tick while the link runs, and by one hop to the main
-    /// thread when it sleeps (Tile.present).
+    /// thread when it sleeps (Tile.present). Reuses double-buffered static dictionaries with zero per-tick heap allocations.
     func showPictures(tick: Bool = false) {
         Tile.lock.lock()
-        var fresh = Tile.pending
-        Tile.pending = [:]
-        // not removeAll(keepingCapacity:): its storage is shared with fresh, so that made a new table every
-        // tick
+        swap(&Tile.pending, &Self.pendingSwap)
         Tile.hopping = false
-        var ones: [CGWindowID: (Any, UInt64)] = [:]
+        Self.emptyPacedIDs.removeAll(keepingCapacity: true)
         var more = false  // one paced picture per fast tile per frame of your screen
-        for id in Array(Tile.paced.keys) {
-            var q = Tile.paced[id]!
-            ones[id] = q.removeFirst()
-            Tile.paced[id] = q.isEmpty ? nil : q
-            more = more || !q.isEmpty
+        var idx = Tile.paced.startIndex
+        while idx != Tile.paced.endIndex {
+            let id = Tile.paced.keys[idx]
+            Self.onesSwap[id] = Tile.paced.values[idx].removeFirst()
+            if Tile.paced.values[idx].isEmpty {
+                Self.emptyPacedIDs.append(id)
+            } else {
+                more = true
+            }
+            Tile.paced.formIndex(after: &idx)
+        }
+        for id in Self.emptyPacedIDs {
+            Tile.paced.removeValue(forKey: id)
         }
         Tile.lock.unlock()
+        defer {
+            Self.pendingSwap.removeAll(keepingCapacity: true)
+            Self.onesSwap.removeAll(keepingCapacity: true)
+        }
         // a pending picture is newer (setLOD empties the queue when the rate changes)
-        for (id, (s, _)) in ones where fresh[id] == nil { fresh[id] = s }
+        for (id, (s, _)) in Self.onesSwap where Self.pendingSwap[id] == nil { Self.pendingSwap[id] = s }
         // the report's screen and lag counters: tests and the frame-rate box only, not every frame of a
         // normal run
         if hooks || fpsBox != nil, tick, let f = focus, f.lod.fps >= stageHz {
-            let one = ones[f.id]
+            let one = Self.onesSwap[f.id]
             pacedTicks += 1
             if one == nil { pacedRepeats += 1 }
             if let (_, at) = one, at > 0 {  // lag: from the stage frame to the frame of your screen that shows it
@@ -129,11 +142,11 @@ extension CanvasView {
             }
         }
         // a paced picture came while the link slept: from now on one per frame of your screen
-        if !tick, !ones.isEmpty || more { wake() }
-        guard !fresh.isEmpty else { return }
+        if !tick, !Self.onesSwap.isEmpty || more { wake() }
+        guard !Self.pendingSwap.isEmpty else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for (id, surface) in fresh {
+        for (id, surface) in Self.pendingSwap {
             if id == pip?.id {
                 let s = surface as? IOSurface
                 let cut = s.flatMap {
@@ -161,7 +174,7 @@ extension CanvasView {
             if t.unveil || t.paused == .stale { firstPicture(t) }
             show(t, surface)
         }  // Loader.swift: once per tile
-        if let s = switcher, let t = s.current, fresh[t.id] != nil {
+        if let s = switcher, let t = s.current, Self.pendingSwap[t.id] != nil {
             if t === directTile { keepDirect() }
             s.preview.contents = t.layer.contents
             s.preview.contentsRect = t.layer.contentsRect
@@ -243,16 +256,38 @@ extension CanvasView {
         // the view moves: a window within half a screen of it, or of the flight's end, is painted again, so
         // a tile that comes into view is live. The others stay covered:
         if !lids.isEmpty {
-            // These came off at the start of each zoom and went on again at its landing, and Chrome
-            // painted all of them in the zoom's first frames. In a measured run, 11 of 50 zooms had a
-            // late frame, most in the first 60 ms.
+            // Check in place with zero heap allocations on steady frames; only allocate a reduced lid set when
+            // at least one covered tile actually enters the near viewport or was clamped onto the main screen.
             let near = bounds.insetBy(dx: -bounds.width / 2, dy: -bounds.height / 2)
-            let views = [cam] + (fly.map { [$0.to] } ?? [])
-            lid(
-                Set(
-                    lids.keys.filter { id in
-                        tiles[id].map { t in !views.contains { $0.toView(t.layer.frame).intersects(near) } } ?? false
-                    }))
+            let flyTo = fly?.to
+            let mainFrame = window?.screen?.frame ?? NSScreen.main?.frame ?? .zero
+            var anyUncover = false
+            for (id, w) in lids {
+                if CanvasView.lidOverlapsMain(w.frame, mainFrame: mainFrame) {
+                    anyUncover = true
+                    break
+                }
+                guard let t = tiles[id] else {
+                    anyUncover = true
+                    break
+                }
+                let f = t.layer.frame
+                if cam.toView(f).intersects(near) || (flyTo?.toView(f).intersects(near) ?? false) {
+                    anyUncover = true
+                    break
+                }
+            }
+            if anyUncover {
+                var keep = Set<CGWindowID>(minimumCapacity: lids.count)
+                for id in lids.keys {
+                    guard let t = tiles[id] else { continue }
+                    let f = t.layer.frame
+                    if !cam.toView(f).intersects(near) && !(flyTo?.toView(f).intersects(near) ?? false) {
+                        keep.insert(id)
+                    }
+                }
+                lid(keep)
+            }
         }
         // its rings are fixed to the window and the mesh is not. One compare a frame
         if rippleHost != nil, cam != rippleCam { endRipple() }
@@ -564,13 +599,16 @@ extension CanvasView {
     }
 
     private func stepStreams(now: Double, most: Int) -> Int {
-        // changing 100 tiles in one frame costs a late frame; 6 per frame does not, at rest. While a flight
-        // settles the view still moves: one
+        // Landing frame +1: trigger full LOD and stream reconciliation one frame after the flight commits its landing.
+        if fly == nil, Self.landingLODDue {
+            Self.landingLODDue = false
+            updateLOD(force: true)
+        }
+        // Keep active flights 100% pure GPU layer position/transform/opacity with zero SCStream reconfigurations.
         var budget = most
-        guard streamsCheckDue else { return budget }
-        let flying = fly.map { !$0.near } ?? false
-        let moving = drag != nil || steering != nil || flying
-        let still = drag == nil && fly == nil && steering == nil && now - lastMove > 0.15
+        guard streamsCheckDue, fly == nil else { return budget }
+        let moving = drag != nil || steering != nil
+        let still = drag == nil && steering == nil && now - lastMove > 0.15
         let swap = { (t: Tile) in
             t.part == t.shown
                 ? t.filterDue
@@ -590,9 +628,6 @@ extension CanvasView {
                 guard budget > 0 else {
                     pendingMore = true
                     break
-                }
-                if flying, t.lod.res > 0, t.wanted != t.lod {
-                    log("rule: stream change while the view flies, window \(t.id)")
                 }
                 t.setLOD(t.wanted)
                 budget -= 1
@@ -675,8 +710,8 @@ extension CanvasView {
     }
 
     private func stepCamera(now: Double, shown: Double) {
-        // 95% of the way (the depth lift's point): the landing's sizes and rates are asked for, and set
-        // from the next tick, where a late frame moves the view 1/9 as far as at the peak.
+        // Mark 95% progress for depth lift and click-in-tail handling without reconfiguring SCStreams mid-flight;
+        // full LOD reconciliation runs cleanly on landing frame +1.
         if fly?.fresh == true {
             fly?.fresh = false
             fly?.t0 = shown - frameDur
@@ -684,7 +719,6 @@ extension CanvasView {
         if let f = fly, !f.near, f.progress(at: shown) > Tokens.Flight.liftAt {
             fly?.near = true
             flightThere = now
-            updateLOD(force: true)
         }
         if let f = fly {
             if let c = f.camera(at: shown) {
@@ -693,6 +727,7 @@ extension CanvasView {
             } else {
                 cam = f.to
                 apply()
+                Self.landingLODDue = true
             }
         } else if let s = steering {
             let u = min(max((shown - s.t0) / s.dur, 0), 1)
@@ -807,8 +842,8 @@ extension CanvasView {
 
     /// Single predicate owning whether any feature needs the 120 Hz display link to keep ticking.
     func hasActiveMotion(now: Double, budget: Int, most: Int, keys: Bool, pacing: Bool) -> Bool {
-        fly != nil || steering != nil || budget < most || keys || pacing || mini?.held == true || mapPart != mapWant
-            || playBar?.moving == true || lastMove > now
+        fly != nil || steering != nil || Self.landingLODDue || budget < most || keys || pacing || mini?.held == true
+            || mapPart != mapWant || playBar?.moving == true || lastMove > now
             || ((inside != nil || pipInside) && (handStill < 4 || now - inAt < 1))
     }
 

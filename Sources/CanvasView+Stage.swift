@@ -17,13 +17,166 @@ func pipKeep(_ alive: Set<CGWindowID>) {
     pipLock.unlock()
 }
 
+struct SavedLayoutSnapshot: Codable, Equatable {
+    var places: [String: [Double]]
+    var titles: [String: String]
+    var names: [String: String]
+    var colours: [String: String]
+    var stacks: [[UInt32]]
+    var view: [Double]?
+}
+
+private let layoutSnapshotQueue = DispatchQueue(label: "chukki.layout.snapshot", qos: .utility)
+
 extension CanvasView {
+    private static var watchedAXWindows = Set<CGWindowID>()
+    private static var lastPlacesDigest: [ObjectIdentifier: UInt64] = [:]
+    private static var recoveredLayouts = Set<ObjectIdentifier>()
+    private static var retireStageWaits: [ObjectIdentifier: Int] = [:]
+
+    static let defaultLayoutSnapshotURL: URL = {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Chukki/layout.json")
+    }()
+
+    static func saveLayoutSnapshot(_ snap: SavedLayoutSnapshot, to url: URL) {
+        let bak = url.appendingPathExtension("bak")
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if let existing = try? Data(contentsOf: url),
+                (try? JSONDecoder().decode(SavedLayoutSnapshot.self, from: existing)) != nil
+            {
+                try? existing.write(to: bak, options: .atomic)
+            }
+            let encoded = try JSONEncoder().encode(snap)
+            try encoded.write(to: url, options: .atomic)
+            if !fm.fileExists(atPath: bak.path) {
+                try? encoded.write(to: bak, options: .atomic)
+            }
+        } catch {
+            log("layout: failed to write snapshot (\(error.localizedDescription))")
+        }
+    }
+
+    static func loadLayoutSnapshot(from url: URL) -> SavedLayoutSnapshot? {
+        if let data = try? Data(contentsOf: url),
+            let snap = try? JSONDecoder().decode(SavedLayoutSnapshot.self, from: data)
+        {
+            return snap
+        }
+        let bak = url.appendingPathExtension("bak")
+        guard let bakData = try? Data(contentsOf: bak),
+            let recovered = try? JSONDecoder().decode(SavedLayoutSnapshot.self, from: bakData)
+        else { return nil }
+        log("layout: recovered saved layout snapshot from .bak fallback")
+        try? bakData.write(to: url, options: .atomic)
+        return recovered
+    }
+
+    func recoverSavedLayoutIfNeeded() {
+        let key = ObjectIdentifier(self)
+        guard Self.recoveredLayouts.insert(key).inserted else { return }
+        guard !hooks, !CommandLine.arguments.contains("--selfcheck"),
+            ProcessInfo.processInfo.environment["STACK_OUT"] == nil
+        else { return }
+        guard savedPlaces.isEmpty, let snap = Self.loadLayoutSnapshot(from: Self.defaultLayoutSnapshotURL),
+            !snap.places.isEmpty
+        else { return }
+        savedPlaces = snap.places
+        UserDefaults.standard.set(snap.places, forKey: "places")
+        if tileTitles.isEmpty, !snap.titles.isEmpty {
+            tileTitles = snap.titles
+            UserDefaults.standard.set(snap.titles, forKey: "titles")
+        }
+        if tileNames.isEmpty, !snap.names.isEmpty {
+            tileNames = snap.names
+            UserDefaults.standard.set(snap.names, forKey: "names")
+        }
+        if tileColours.isEmpty, !snap.colours.isEmpty {
+            tileColours = snap.colours
+            UserDefaults.standard.set(snap.colours, forKey: "colours")
+        }
+        if piles.isEmpty, !snap.stacks.isEmpty {
+            piles = snap.stacks.map { $0.map { CGWindowID($0) } }.filter { $0.count > 1 }
+        }
+        if UserDefaults.standard.array(forKey: "view") == nil, let v = snap.view, v.count == 3 {
+            UserDefaults.standard.set(v, forKey: "view")
+        }
+        log("layout: restored \(snap.places.count) window place(s) from snapshot")
+    }
+
+    private func placesLayoutDigest() -> UInt64 {
+        var h: UInt64 = 0xcbf2_9ce4_8422_2325
+        func mix(_ v: UInt64) {
+            h ^= v
+            h &*= 0x0000_0100_0000_01b3
+        }
+        let at = centres()
+        for t in ordered {
+            mix(UInt64(t.id))
+            let c = at[t.id] ?? .zero
+            mix(UInt64(bitPattern: Int64((c.x * 2).rounded())))
+            mix(UInt64(bitPattern: Int64((c.y * 2).rounded())))
+            mix(UInt64(bitPattern: Int64(t.used)))
+            mix(UInt64(bitPattern: Int64((ownZoom(t) * 1000).rounded())))
+            let sk = sizeKept(t)
+            mix(UInt64(bitPattern: Int64(sk.width.rounded())))
+            mix(UInt64(bitPattern: Int64(sk.height.rounded())))
+            if !t.incognito {
+                for b in (t.tabTitle ?? t.window?.title ?? "").utf8 { mix(UInt64(b)) }
+            }
+        }
+        for k in launchIDs.sorted() {
+            for b in k.utf8 { mix(UInt64(b)) }
+        }
+        for id in movedOut.keys.sorted() { mix(UInt64(id) &+ 0x9e37) }
+        for id in comingBack.keys.sorted() { mix(UInt64(id) &+ 0x7f4a) }
+        mix(UInt64(tileNames.count))
+        mix(UInt64(tileColours.count))
+        for p in piles {
+            mix(0xff01)
+            for id in p { mix(UInt64(id)) }
+        }
+        return h
+    }
+
+    /// Hashes layout state before calling `savePlaces()` so background refreshes skip Dictionary allocations and
+    /// `UserDefaults` plist writes when nothing changed, and mirrors updates atomically to `layout.json` (+ `.bak`).
+    func savePlacesIfChanged(force: Bool = false) {
+        guard seeded, !Tile.quitting || force else { return }
+        let key = ObjectIdentifier(self)
+        let digest = placesLayoutDigest()
+        if !force, Self.lastPlacesDigest[key] == digest { return }
+        Self.lastPlacesDigest[key] = digest
+        if !Tile.quitting { savePlaces() }
+        guard !hooks, !CommandLine.arguments.contains("--selfcheck"),
+            ProcessInfo.processInfo.environment["STACK_OUT"] == nil
+        else { return }
+        let snap = SavedLayoutSnapshot(
+            places: savedPlaces,
+            titles: tileTitles,
+            names: tileNames,
+            colours: tileColours,
+            stacks: piles.map { $0.map { UInt32($0) } },
+            view: !tiles.isEmpty ? [Double(cam.scale), Double(cam.offset.x), Double(cam.offset.y)] : nil)
+        let url = Self.defaultLayoutSnapshotURL
+        layoutSnapshotQueue.async {
+            Self.saveLayoutSnapshot(snap, to: url)
+        }
+    }
+
     // MARK: the stage
 
     /// Hidden display failed (DESIGN.md section 9): one more try after 2 s, then the card that says so
     /// (AppStates.swift).
     func makeStage(retry: Bool = false) {
+        recoverSavedLayoutIfNeeded()
         guard granted else { return log("stage: none before the two permissions") }
+        if AppDelegate.deferStageForFullScreenLaunch {
+            return log("stage: deferred until full-screen launch completes and DisplayGate is quiet")
+        }
+        guard stages.isEmpty else { return }
         // One hidden display per live window: a page's full screen (YouTube's f) then has a display of its
         // own with your screen's shape, beside the other window's. One display for all was a strip,
         // 3576x1205 points. The corner of each is its window's corner, so Chrome flips its menus at the
@@ -66,12 +219,11 @@ extension CanvasView {
     }
 
     var liveWanted: Int { Int(Settings.shared.string(.liveWindows)) ?? 2 }
-    /// Live windows changed in Settings: it takes effect now. Fewer: the windows move together at once. The
-    /// displays past the count stay, empty, until you quit (endStage): no display ends while you work, because
-    /// an end inside another change stopped the window server. More: the spare ones first, then one new display
-    /// at a time, each after 2.6 s with no display change, never under a page's full screen or behind a closed
-    /// lid. ponytail: a spare display keeps its about 240 MB of WindowServer until you quit; end it here
-    /// (dropStage) if that ever matters more than the risk.
+    /// Live windows changed in Settings: it takes effect now. Fewer: the windows relocate onto the remaining
+    /// active places first, and spare virtual displays move into `dying` to retire 3.0 s apart via `dropStage()`
+    /// once `DisplayGate.isQuiet()` and `mayDropMainStage` hold (reclaiming ~250-400 MB WindowServer RAM each).
+    /// More: one new display at a time, each after 2.6 s with no display change, never under a page's full screen
+    /// or behind a closed lid.
     func setLive() {
         guard !stages.isEmpty, !growing, !Tile.quitting else { return }  // no stage: makeStage reads the setting
         let later = { (s: Double) in
@@ -85,16 +237,46 @@ extension CanvasView {
         guard !pageUp else { return later(0.5) }
         trimPinnedLive()
         layoutStage()
-        guard stages.count < liveWanted else { return }
+        let want = max(1, liveWanted)
+        let meKey = ObjectIdentifier(self)
+        if stages.count > want {
+            let ids = stageIDs
+            guard !systemAsleep, !ids.contains(CGMainDisplayID()),
+                mayDropMainStage(
+                    lidClosed: lidClosed(), hasReal: hasRealDisplay(not: ids),
+                    sinceWake: CACurrentMediaTime() - wokeAt),
+                DisplayGate.isQuiet()
+            else { return later(0.5) }
+            let relocating = tiles.values.contains { !$0.staged && $0.window != nil && $0.paused != .minimized }
+            let waited = Self.retireStageWaits[meKey] ?? 0
+            if relocating, waited < 4 {
+                Self.retireStageWaits[meKey] = waited + 1
+                return later(0.5)
+            }
+            Self.retireStageWaits[meKey] = nil
+            while floors.count > want { floors.removeLast().close() }
+            let spare = Array(stages[want...])
+            stages.removeSubrange(want...)
+            whereStages()
+            let keepIDs = Set(stageIDs)
+            Tile.stages.removeAll { !keepIDs.contains($0.displayID) }
+            let startDrop = dying.isEmpty
+            dying.append(contentsOf: spare)
+            log("stage: retiring \(spare.count) spare hidden display(s), \(stages.count) active")
+            if startDrop { dropStage() }
+            return
+        }
+        Self.retireStageWaits[meKey] = nil
+        guard stages.count < want else { return }
         guard dying.isEmpty, !lidClosed(), DisplayGate.isQuiet() else { return later(0.5) }
         let s = CGDisplayBounds(stages[0].displayID).size
         guard let d = makeHiddenDisplay(Int(s.width), Int(s.height), stages.count) else {
-            return log("stage: no more hidden displays, \(stages.count) of \(liveWanted) live windows")
+            return log("stage: no more hidden displays, \(stages.count) of \(want) live windows")
         }
         stages.append(d)
         placeDisplays(Array(zip(stageIDs, stageHomes)))
         DisplayGate.markChanged()  // screenChanged then lays out the places, and every tile gets a new stream
-        log("stage: one hidden display more, \(stages.count) of \(liveWanted)")
+        log("stage: one hidden display more, \(stages.count) of \(want)")
         later(3)
     }
 
@@ -248,17 +430,19 @@ extension CanvasView {
     }
 
     /// The hidden displays end one at a time, 3 s apart: each end is a display change, and one inside another
-    /// stopped the window server. Never behind a closed lid.
+    /// stopped the window server. Strictly requires `DisplayGate.isQuiet()` and `mayDropMainStage`.
     func dropStage() {
         guard !Tile.quitting, !dying.isEmpty else { return }  // a quit ends them itself
         // f between two of them: that page out first
         if focus?.ax.flatMap(axFull) == true { return pagesOut { _ in self.dropStage() } }
-        // it opens: your screen is on its way, 2.6 s of quiet first
-        if lidClosed() {
+        let allHidden = stageIDs + dying.map(\.displayID)
+        let allowed = mayDropMainStage(
+            lidClosed: lidClosed(), hasReal: hasRealDisplay(not: allHidden),
+            sinceWake: CACurrentMediaTime() - wokeAt)
+        if !allowed {
             DisplayGate.markChanged()
-        }
-        if DisplayGate.isQuiet() {
-            dying.removeFirst()
+        } else if DisplayGate.isQuiet() {
+            autoreleasepool { _ = dying.removeFirst() }
             DisplayGate.markChanged()
             log("stage: one hidden display removed, \(dying.count) to go")
         }
@@ -1337,7 +1521,7 @@ extension CanvasView {
         }
         // the state card (zero windows, Chrome gone) follows within 1 s: report() asks checkState, 2 system
         // calls each, once a second
-        savePlaces()
+        savePlacesIfChanged()
         renumber()
         // Command-H in a tile hides every Chrome window, also those on the stage: every tile goes blank. Only
         // while you look at the canvas, and only an app with a tile (an Edge you hid stays hidden).
@@ -1367,10 +1551,10 @@ extension CanvasView {
         }  // the focus it brought goes with it
         t.stop()
         if let w = lids.removeValue(forKey: t.id) {
-            w.alphaValue = 0
-            lidPool.append(w)
             t.setLidded(false)
-            armLidTrim()
+            if !lids.values.contains(where: { $0 === w }) {
+                recycleLidWindow(w)
+            }
         }
         tiles[t.id] = nil
         if let sp = splitPair, sp.left == t.id || sp.right == t.id { endSplitPair(animated: false) }
@@ -1378,6 +1562,7 @@ extension CanvasView {
         unpinLive(t.id)
         fitted[t.id] = nil
         closeWatched.remove(t.id)
+        Self.watchedAXWindows.remove(t.id)
         miniClosed.remove(t.id)
         hold = holdStep(hold, .gone(t))  // not yours any more, and its last picture (about 27.6 MB) is let go
         // the metal layer's 2 drawables (54 MB) and its hold on the tile go now, not at the next report
@@ -1468,7 +1653,9 @@ extension CanvasView {
                 self.lookDue = true
                 // their notices went with it: the next observer asks again, or their close, title
                 // and size came up to 10 s late for life
-                self.closeWatched.subtract(self.tiles.values.filter { $0.pid == pid }.map(\.id))
+                let affected = self.tiles.values.filter { $0.pid == pid }.map(\.id)
+                self.closeWatched.subtract(affected)
+                Self.watchedAXWindows.subtract(affected)
                 log("watch: process \(pid) did not answer, watched again at the next look")
             }
         }
@@ -1483,25 +1670,36 @@ extension CanvasView {
         for (p, o) in watchers where !pids.contains(p) {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .commonModes)
             watchers[p] = nil
+            let goneIDs = tiles.values.filter { $0.pid == p }.map(\.id)
+            closeWatched.subtract(goneIDs)
+            Self.watchedAXWindows.subtract(goneIDs)
             log("watch: process \(p) quit, its observer removed")
         }
     }
-    /// Chrome says the instant a window is destroyed; the 2 s list was late. Asked once per tile.
+    /// Chrome says the instant a window is destroyed; the 2 s list was late. Tracked in `watchedAXWindows` so
+    /// `AXObserverAddNotification` runs at most once per tile ID instead of repeating on every refresh.
     func watchClose(_ t: Tile) {
-        guard let pid = t.pid, let o = watchers[pid], let e = t.ax, closeWatched.insert(t.id).inserted else { return }
+        guard let pid = t.pid, let o = watchers[pid], let e = t.ax,
+            !Self.watchedAXWindows.contains(t.id), closeWatched.insert(t.id).inserted
+        else { return }
+        Self.watchedAXWindows.insert(t.id)
         let id = t.id
         let me = Unmanaged.passUnretained(self).toOpaque()
         // Each ask is a round trip to Chrome: at launch, with Chrome busy moving its windows, they held the
         // main thread for 787 to 931 ms.
         axQueue.async {
-            let ok = [.success, .notificationAlreadyRegistered].contains(
-                // already: a window you moved out and brought back
-                AXObserverAddNotification(o, e, kAXUIElementDestroyedNotification as CFString, me))
+            let res = AXObserverAddNotification(o, e, kAXUIElementDestroyedNotification as CFString, me)
+            let transientFailure = [.cannotComplete, .apiDisabled, .invalidUIElement].contains(res)
             for n in [
                 kAXTitleChangedNotification, kAXResizedNotification, kAXMovedNotification,
                 kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification,
             ] { AXObserverAddNotification(o, e, n as CFString, me) }
-            if !ok { DispatchQueue.main.async { self.closeWatched.remove(id) } }  // asked again at the next refresh
+            if transientFailure {
+                DispatchQueue.main.async {
+                    self.closeWatched.remove(id)
+                    Self.watchedAXWindows.remove(id)
+                }
+            }
         }
     }
     /// A page asked for full screen (YouTube's f): Chrome resizes the window into a Space of its own. The tile
