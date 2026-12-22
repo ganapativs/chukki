@@ -80,6 +80,7 @@ final class Settings: ObservableObject {
     // theme is read from main and background queues: guard worn cache against concurrent mutation
     private let wornLock = NSLock()
     private var worn = (key: "", theme: Theme.all[0])
+    private var removingCustomID: String?
 
     var theme: Theme {
         let t = Theme.named(d.string(forKey: "theme"))
@@ -304,6 +305,10 @@ final class Settings: ObservableObject {
         let removedIndex = before.firstIndex { $0.id == id }
         let key = "custom:\(id)"
         let wasActive = string(.theme) == key
+        // Suppress re-entrant `reconcileDeletedCustomTheme` during `CustomWallStore.changed` so deleting an active
+        // custom image transitions straight to its neighbor without briefly flashing Graphite.
+        removingCustomID = id
+        defer { removingCustomID = nil }
         guard CustomWallStore.remove(id: id) else { return false }
         if wasActive {
             let remaining = CustomWallStore.list()
@@ -321,6 +326,7 @@ final class Settings: ObservableObject {
     /// If the stored theme references a deleted custom image, persists the Graphite fallback and notifies listeners.
     func reconcileDeletedCustomTheme() {
         let raw = string(.theme)
+        if let removing = removingCustomID, raw == "custom:\(removing)" { return }
         guard raw.hasPrefix("custom:"), Theme.find(raw) == nil else { return }
         set(.theme, Theme.all[0].name)
     }

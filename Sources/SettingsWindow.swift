@@ -196,6 +196,7 @@ struct AppearancePane: View {
     static var cache: [String: NSImage] = [:]
     static var lastCacheKey = ""
     private static var drawGenByTheme: [String: Int] = [:]
+    private static var inFlightDraws: Set<String> = []
     @State private var pictures: [String: NSImage] = AppearancePane.cache
     @State private var categoryFilter: ThemeCategory? = nil
     @State private var customEntries: [CustomWallEntry] = CustomWallStore.list()
@@ -550,11 +551,11 @@ struct AppearancePane: View {
             }
         }
         .onAppear {
-            syncCustomWalls(animated: false)
+            syncCustomWalls(animated: false, drawMissing: false)
             render(nil)
         }
         .onReceive(NotificationCenter.default.publisher(for: CustomWallStore.changed)) { _ in
-            syncCustomWalls(animated: true)
+            syncCustomWalls(animated: true, drawMissing: true)
         }
         .onChange(of: isDropTargeted) { old, targeted in
             if !old && targeted { haptic(.pass) }
@@ -708,6 +709,7 @@ struct AppearancePane: View {
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        guard !isImporting else { return false }
         let fileType = UTType.fileURL.identifier
         let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(fileType) }
         guard !matching.isEmpty else { return false }
@@ -740,7 +742,7 @@ struct AppearancePane: View {
     }
 
     private func importImages(from urls: [URL]) {
-        guard !urls.isEmpty else { return }
+        guard !isImporting, !urls.isEmpty else { return }
         if !CustomWallStore.canAddMore() {
             haptic(.limit)
             customNotice = (Copy.Pref.customLimitReached, true)
@@ -752,13 +754,19 @@ struct AppearancePane: View {
         CustomWallStore.add(urls: urls) { added, skippedLimit, failed in
             isImporting = false
             let latest = CustomWallStore.list()
-            withAnimation(reflowSpring) {
-                customEntries = latest
+            if customEntries != latest {
+                withAnimation(reflowSpring) {
+                    customEntries = latest
+                }
             }
             if let first = added.first {
                 haptic(skippedLimit > 0 || failed > 0 ? .limit : .land)
-                let newThemes = added.map(Theme.customTheme)
-                AppearancePane.draw(newThemes) { made in pictures.merge(made) { $1 } }
+                let missing = added.map(Theme.customTheme).filter {
+                    AppearancePane.cache[$0.name] == nil && !AppearancePane.isDrawing($0.name)
+                }
+                if !missing.isEmpty {
+                    AppearancePane.draw(missing) { made in pictures.merge(made) { $1 } }
+                }
                 if categoryFilter != nil && categoryFilter != .custom {
                     categoryFilter = .custom
                 }
@@ -778,6 +786,7 @@ struct AppearancePane: View {
     private func removeCustomImage(id: String) {
         haptic(.change)
         let key = "custom:\(id)"
+        AppearancePane.cancelDraw(for: key)
         AppearancePane.cache.removeValue(forKey: key)
         pictures.removeValue(forKey: key)
         _ = s.removeCustomTheme(id: id)
@@ -791,24 +800,31 @@ struct AppearancePane: View {
         Panes.refit()
     }
 
-    private func syncCustomWalls(animated: Bool) {
+    private func syncCustomWalls(animated: Bool, drawMissing: Bool = true) {
         let latest = CustomWallStore.list()
         let liveKeys = Set(latest.map { "custom:\($0.id)" })
         for k in AppearancePane.cache.keys where k.hasPrefix("custom:") && !liveKeys.contains(k) {
+            AppearancePane.cancelDraw(for: k)
             AppearancePane.cache.removeValue(forKey: k)
         }
         for k in pictures.keys where k.hasPrefix("custom:") && !liveKeys.contains(k) {
+            AppearancePane.cancelDraw(for: k)
             pictures.removeValue(forKey: k)
         }
+        AppearancePane.cancelStaleCustomDraws(keeping: liveKeys)
         if customEntries != latest {
             withAnimation(animated ? reflowSpring : nil) {
                 customEntries = latest
             }
         }
         s.reconcileDeletedCustomTheme()
-        let missing = latest.map(Theme.customTheme).filter { AppearancePane.cache[$0.name] == nil }
-        if !missing.isEmpty {
-            AppearancePane.draw(missing) { made in pictures.merge(made) { $1 } }
+        if drawMissing {
+            let missing = latest.map(Theme.customTheme).filter {
+                AppearancePane.cache[$0.name] == nil && !AppearancePane.isDrawing($0.name)
+            }
+            if !missing.isEmpty {
+                AppearancePane.draw(missing) { made in pictures.merge(made) { $1 } }
+            }
         }
         if animated { Panes.refit() }
     }
@@ -867,6 +883,20 @@ struct AppearancePane: View {
     }
     static func clearDrawGenerations() {
         drawGenByTheme.removeAll()
+        inFlightDraws.removeAll()
+    }
+    static func cancelDraw(for key: String) {
+        drawGenByTheme.removeValue(forKey: key)
+        inFlightDraws.remove(key)
+    }
+    static func cancelStaleCustomDraws(keeping liveKeys: Set<String>) {
+        for key in drawGenByTheme.keys where key.hasPrefix("custom:") && !liveKeys.contains(key) {
+            drawGenByTheme.removeValue(forKey: key)
+            inFlightDraws.remove(key)
+        }
+    }
+    static func isDrawing(_ key: String) -> Bool {
+        inFlightDraws.contains(key)
     }
     /// Each theme's real background in small, drawn off the main thread (Glass reads the desktop picture; custom
     /// images decode their pre-baked 304x202 thumbnails without ever loading 4K plates on Settings open).
@@ -903,6 +933,7 @@ struct AppearancePane: View {
         for t in themes {
             let next = (drawGenByTheme[t.name] ?? 0) + 1
             drawGenByTheme[t.name] = next
+            inFlightDraws.insert(t.name)
             expected[t.name] = next
         }
         Backgrounds.queue.async {
@@ -914,6 +945,9 @@ struct AppearancePane: View {
                 }
             }
             DispatchQueue.main.async {
+                for (name, gen) in expected where drawGenByTheme[name] == gen {
+                    inFlightDraws.remove(name)
+                }
                 let fresh = made.filter { name, _ in
                     guard let gen = expected[name] else { return false }
                     return drawGenByTheme[name] == gen
@@ -1044,7 +1078,9 @@ private struct AddImageSwatch: View {
         .buttonStyle(SwatchButtonStyle())
         .disabled(isImporting)
         .focusEffectDisabled()
-        .onHover { o in withAnimation(.easeOut(duration: o ? Tokens.hoverIn : Tokens.hoverOut)) { over = o } }
+        .onHover { o in
+            withAnimation(calm ? nil : .easeOut(duration: o ? Tokens.hoverIn : Tokens.hoverOut)) { over = o }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in over = false }
         .focused($focused)
         .help(atLimit ? Copy.Pref.customLimitReached : Copy.Pref.dropImagesHint)
@@ -1140,6 +1176,7 @@ struct Swatch: View {
                     .focusEffectDisabled()
                     .focused($removeFocused)
                     .opacity(showRemove ? 1 : 0)
+                    .allowsHitTesting(showRemove)
                     .scaleEffect(showRemove || calm ? 1.0 : 0.92)
                     .animation(calm ? nil : .easeOut(duration: showRemove ? 0.14 : 0.10), value: showRemove)
                     .padding(.top, 6)
@@ -1156,7 +1193,9 @@ struct Swatch: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
-        .onHover { o in withAnimation(.easeOut(duration: o ? Tokens.hoverIn : Tokens.hoverOut)) { over = o } }
+        .onHover { o in
+            withAnimation(calm ? nil : .easeOut(duration: o ? Tokens.hoverIn : Tokens.hoverOut)) { over = o }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
             over = false
             removeOver = false
