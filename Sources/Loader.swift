@@ -545,11 +545,20 @@ extension CanvasView {
         let was = t.paused
         t.paused = kind
         if kind == .shared {
-            t.rest()
+            if fly != nil || steering != nil {
+                landed { [weak self, weak t] in
+                    guard let self, let t, self.tiles[t.id] === t, t.paused == .shared else { return }
+                    t.rest()
+                }
+            } else {
+                t.rest()
+            }
         } else if was == .shared {
             streamsCheckDue = true
             let next = t.wanted.res > 0 && t.wanted.fps > 0 ? t.wanted : t.lod
-            if next.res > 0, next.fps > 0 { t.setLOD(next, fresh: true) }
+            if next.res > 0, next.fps > 0, (fly == nil && steering == nil) || t.layer.contents == nil {
+                t.setLOD(next, fresh: true)
+            }
         }
         // a new window that never sent a picture: the paused look, not the skeleton under it
         if kind != nil { dropFace(t) }

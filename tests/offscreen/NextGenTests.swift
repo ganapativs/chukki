@@ -943,6 +943,45 @@ func renderNextGen() {
         }
         BrowserRegistry.shared.enableAllInstalledBrowsers()
     }
+    // Unaligned full-bleed Retina world stride check (1874x1230 @ 2x = 3748x2460 px, real MacBook Pro + parallax bleed).
+    Backgrounds.clearCache()
+    let realSize = CGSize(width: 1874, height: 1230)
+    for name in ["Kolar", "Taj", "Citadel"] {
+        let planes = Backgrounds.planes(.named(name), size: realSize, variant: 0, lightAngle: 0, scale: 2)
+        ok(
+            "\(name) 3748x2460 Retina world uses aligned row stride > 3748*4 (got \(planes.first?.image.bytesPerRow ?? 0))",
+            planes.count == 3 && planes[0].image.width == 3748 && planes[0].image.height == 2460
+                && planes[0].image.bytesPerRow > 3748 * 4 && planes[0].image.bytesPerRow % 32 == 0)
+        if name == "Citadel", planes.count == 3 {
+            let aligned = Backgrounds.planes(
+                .named("Citadel"), size: CGSize(width: 1880, height: 1230), variant: 0, lightAngle: 0, scale: 2)
+            if aligned.count == 3, let uData = planes[1].image.dataProvider?.data as Data?,
+                let aData = aligned[1].image.dataProvider?.data as Data?
+            {
+                let uBPR = planes[1].image.bytesPerRow
+                let aBPR = aligned[1].image.bytesPerRow
+                var maxMeanDiff = 0.0
+                for row in [800, 1400, 2100] {
+                    var sum = 0.0
+                    var count = 0
+                    for x in stride(from: 40, to: 3700, by: 16) {
+                        let ax = x * 3760 / 3748
+                        let uOff = row * uBPR + x * 4
+                        let aOff = row * aBPR + ax * 4
+                        sum += abs(Double(uData[uOff]) - Double(aData[aOff]))
+                        sum += abs(Double(uData[uOff + 1]) - Double(aData[aOff + 1]))
+                        sum += abs(Double(uData[uOff + 2]) - Double(aData[aOff + 2]))
+                        count += 3
+                    }
+                    maxMeanDiff = max(maxMeanDiff, sum / Double(max(count, 1)))
+                }
+                ok(
+                    "Citadel 3748x2460 matches 3760x2460 without diagonal stride shear (maxMeanDiff=\(Int(maxMeanDiff)))",
+                    maxMeanDiff < 12.0)
+            }
+        }
+    }
+    Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
 }

@@ -72,6 +72,8 @@ extension CanvasView {
             updateNearShade()
             return
         }
+        // Stop any independent pointer-parallax display link so it never commits competing transactions mid-flight.
+        Backgrounds.stopParallaxSpring()
         fly = Fly(
             from: cam, around: around, to: c, view: bounds.size, at: t0, about: about, response: response, coast: coast)
         fly?.fresh = !moving
@@ -80,6 +82,7 @@ extension CanvasView {
         flightLog = nil  // focusOn names the window it flies into
         fadeBars()  // the toolbar and the map go or come with the flight, not after it
         updateNearShade()  // start Near-Full backdrop fade immediately with the flight instead of popping at landing
+        updateLOD(force: true)
     }
     /// The view the running flight or steering gives at time t: for the speed a new flight starts with.
     func viewMoving(at t: Double) -> Camera? {
@@ -557,7 +560,8 @@ extension CanvasView {
     /// about 120 ms in (11 of 30 zooms, against 1 of 28 with the point).
     func stir() {
         if awake.superlayer == nil {
-            awake.frame = CGRect(x: 300, y: 300, width: 1, height: 1)
+            awake.frame = CGRect(x: 2, y: 2, width: 1, height: 1)
+            awake.zPosition = 9999
             awake.backgroundColor = .black
             awake.actions = Chrome.still("opacity")
             layer?.addSublayer(awake)
@@ -605,22 +609,23 @@ extension CanvasView {
         stepIdle(now: now, budget: budget, most: most, keysIn: keysIn, mods: mods)
     }
 
-    private func stepStreams(now: Double, most: Int) -> Int {
+    func stepStreams(now: Double, most: Int) -> Int {
         // Landing frame +1: trigger full LOD and stream reconciliation one frame after the flight commits its landing.
         if fly == nil, Self.landingLODDue {
             Self.landingLODDue = false
             updateLOD(force: true)
         }
-        // During a flight, allow ONLY the focused target tile to raise its stream sharpness at t = 0 ms off-main
-        // so zooming in never finishes blurry while neighbor streams stay frozen until landing.
+        // Keep SCStream reconfigurations completely frozen during active flights so replayd/WindowServer never stall
+        // mid-animation; only start a first stream for a blank tile that has no picture at all yet.
         var budget = most
         guard streamsCheckDue else { return budget }
         if fly != nil {
-            if let f = focus, tiles[f.id] === f, !Tile.held, f.paused != .shared,
-                f.want == nil || f.slow || f.lod.res == 0,
-                f.wanted.fps > 0, f.lod.res == 0 || f.wanted.res > f.lod.res
+            for t in tiles.values
+            where !Tile.held && t.paused != .shared && t.lod.res == 0 && t.layer.contents == nil && t.wanted.fps > 0
+                && t.wanted.res > 0
             {
-                f.setLOD(LOD(res: f.wanted.res, fps: max(f.lod.fps, min(30, f.wanted.fps))))
+                guard budget > 0 else { break }
+                t.setLOD(t.wanted)
                 budget -= 1
             }
             return budget
@@ -809,7 +814,7 @@ extension CanvasView {
         let full = fly == nil && steering == nil && drag == nil && immersed && (now >= lastMove || bg.isHidden)
         // not before the window has the screen's size: the theme, not a black rim, shows until then
         solid(full && focus.map { edgeToEdge($0) && $0.sizing == nil } == true)
-        updateNearShade()
+        if fly == nil && steering == nil { updateNearShade() }
         if idle > 3 {
             Tile.lock.lock()
             Tile.asleep = true

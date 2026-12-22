@@ -853,7 +853,6 @@ extension CanvasView {
         fadeBars()
         pausedLooks()  // clear `.shared` on the newly raised tile BEFORE LOD evaluates stream work
         updateLOD(force: true)
-        prewarmTilePicture(t)
     }
 
     /// The keyboard may still go to t: you have not gone to another window, app or Space since, and no panel or

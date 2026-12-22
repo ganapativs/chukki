@@ -527,6 +527,10 @@ enum Backgrounds {
         }
     }
 
+    static var isParallaxSpringRunning: Bool {
+        parallaxLock.withLock { springLink != nil }
+    }
+
     static func stopParallaxSpring() {
         stopSpringLink()
     }
@@ -1360,20 +1364,38 @@ enum Backgrounds {
         }
 
         /// Loads the bundled HEIC master plate (only for the 10 plate-backed worlds; Citadel and Kintsugi stay
-        /// analytical 3D Metal shaders) and upscales it once on GPU via Apple MetalFX Spatial Scaler to 3840x2160.
-        private func plateTexture4K(for kind: WorldKind) -> MTLTexture? {
+        /// analytical 3D Metal shaders). Swatches decode a bounded 640 px thumbnail without MetalFX upscaling or
+        /// touching `activePlate`; full-screen renders upscale once on GPU via Apple MetalFX Spatial Scaler to
+        /// 3840x2160.
+        private func plateTexture(for kind: WorldKind, swatch: Bool) -> (tex: MTLTexture, temporary: Bool)? {
             if kind == .citadel || kind == .kintsugi { return nil }
-            lock.lock()
-            if let cached = activePlate, cached.kind == kind {
+            if !swatch {
+                lock.lock()
+                if let cached = activePlate, cached.kind == kind {
+                    lock.unlock()
+                    return (cached.tex, false)
+                }
                 lock.unlock()
-                return cached.tex
             }
-            lock.unlock()
 
             guard let url = locatePlateURL(for: kind),
-                let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-                let cg = CGImageSourceCreateImageAtIndex(src, 0, nil)
+                let src = CGImageSourceCreateWithURL(url as CFURL, nil)
             else { return nil }
+
+            let cg: CGImage?
+            if swatch {
+                let opts: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 640,
+                ]
+                cg =
+                    CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+                    ?? CGImageSourceCreateImageAtIndex(src, 0, nil)
+            } else {
+                cg = CGImageSourceCreateImageAtIndex(src, 0, nil)
+            }
+            guard let cg else { return nil }
 
             let srcW = cg.width
             let srcH = cg.height
@@ -1388,6 +1410,10 @@ enum Backgrounds {
             inTex.replace(
                 region: MTLRegionMake2D(0, 0, srcW, srcH), mipmapLevel: 0,
                 withBytes: dst, bytesPerRow: ctx.bytesPerRow)
+
+            if swatch {
+                return (inTex, true)
+            }
 
             var finalTex: MTLTexture = inTex
             let outW = 3840
@@ -1426,7 +1452,7 @@ enum Backgrounds {
             activePlate?.tex.setPurgeableState(.empty)
             activePlate = (kind, finalTex)
             lock.unlock()
-            return finalTex
+            return (finalTex, false)
         }
 
         private func pipeline(named name: String) -> MTLComputePipelineState? {
@@ -1471,13 +1497,25 @@ enum Backgrounds {
             aaSamples: UInt32,
             seed: UInt32
         ) -> [ParallaxPlane] {
-            let plate = plateTexture4K(for: kind)
+            let swatch = Backgrounds.isSwatchSize(width, height)
+            let plateEntry = plateTexture(for: kind, swatch: swatch)
+            let plate = plateEntry?.tex
+            defer {
+                if plateEntry?.temporary == true {
+                    plateEntry?.tex.setPurgeableState(.empty)
+                } else if plate != nil, !swatch {
+                    let settingsOpen =
+                        Thread.isMainThread
+                        ? (SettingsWindow.window?.isVisible == true)
+                        : DispatchQueue.main.sync { SettingsWindow.window?.isVisible == true }
+                    if !settingsOpen { clearActivePlate() }
+                }
+            }
             let kernelName = plate != nil ? "world_cinema_plate" : "world_\(kind.rawValue)"
             guard let pso = pipeline(named: kernelName) else { return [] }
             let (defBase, defTone, defAccent) = Backgrounds.defaultPalette(for: kind)
             let pSize = plate.map { SIMD2<Float>(Float($0.width), Float($0.height)) } ?? SIMD2<Float>(1, 1)
             let wIdx = Backgrounds.worldIndex(for: kind)
-            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
             var out: [ParallaxPlane] = []
             out.reserveCapacity(specs.count)
 
@@ -1527,18 +1565,16 @@ enum Backgrounds {
                         cb.commit()
                         cb.waitUntilCompleted()
 
-                        let bpr = width * 4
-                        let byteCount = bpr * sh
                         guard let ctx = context(width, sh), let dst = ctx.data else {
                             tex.setPurgeableState(.empty)
                             return nil
                         }
+                        // Use ctx.bytesPerRow (64-byte aligned by CoreGraphics), not width * 4, so unaligned Retina
+                        // widths like 3748 px never shear diagonally across rows.
                         tex.getBytes(
-                            dst, bytesPerRow: bpr,
+                            dst, bytesPerRow: ctx.bytesPerRow,
                             from: MTLRegionMake2D(0, 0, width, sh), mipmapLevel: 0)
                         tex.setPurgeableState(.empty)
-                        _ = byteCount
-                        _ = colorSpace
                         return ctx.makeImage()
                     })
                 else { continue }
@@ -4203,6 +4239,36 @@ extension CanvasView {
             hiRes.count == 3 && hiRes[0].image.width >= 3456 && hiRes[0].image.height >= 2234,
             "Taj renders native 4K Retina planes without 1360px cap (got \(hiRes.first.map { "\($0.image.width)x\($0.image.height)" } ?? "nil"))"
         )
+        // Unaligned row-stride regression (937 * 4 = 3748 vs CGContext 64-byte aligned 3776).
+        let unalignedCitadel = Backgrounds.planes(
+            .named("Citadel"), size: CGSize(width: 937, height: 600), variant: 0, lightAngle: 0, scale: 1)
+        let alignedCitadel = Backgrounds.planes(
+            .named("Citadel"), size: CGSize(width: 944, height: 600), variant: 0, lightAngle: 0, scale: 1)
+        assert(
+            unalignedCitadel.count == 3 && unalignedCitadel[1].image.width == 937
+                && unalignedCitadel[1].image.bytesPerRow > 937 * 4,
+            "Citadel 937 px wide tests non-64-byte-aligned row stride")
+        if let uImg = unalignedCitadel[1].image.dataProvider?.data as Data?,
+            let aImg = alignedCitadel[1].image.dataProvider?.data as Data?
+        {
+            let uBPR = unalignedCitadel[1].image.bytesPerRow
+            let aBPR = alignedCitadel[1].image.bytesPerRow
+            for row in [240, 420, 540] {
+                var diffSum = 0.0
+                var samples = 0
+                for x in stride(from: 20, to: 917, by: 8) {
+                    let ax = x * 944 / 937
+                    let uOff = row * uBPR + x * 4
+                    let aOff = row * aBPR + ax * 4
+                    diffSum += abs(Double(uImg[uOff]) - Double(aImg[aOff]))
+                    diffSum += abs(Double(uImg[uOff + 1]) - Double(aImg[aOff + 1]))
+                    diffSum += abs(Double(uImg[uOff + 2]) - Double(aImg[aOff + 2]))
+                    samples += 3
+                }
+                let meanDiff = diffSum / Double(max(samples, 1))
+                assert(meanDiff < 12.0, "Citadel 937 px row \(row) sheared vs 944 px (meanDiff=\(meanDiff))")
+            }
+        }
         assert(Backgrounds.cachedWorldCount == 1, "active full-screen cache holds exactly 1 world")
         _ = Backgrounds.planes(.named("Thar"), size: CGSize(width: 1728, height: 1117), variant: 0, scale: 2)
         assert(

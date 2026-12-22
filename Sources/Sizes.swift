@@ -307,21 +307,30 @@ extension CanvasView {
                 if !supersededAfterFrame { axResizeInFlight.remove(id) }
                 axResizeLock.unlock()
                 if supersededAfterFrame { continue }
-                DispatchQueue.main.async {
-                    guard let self, let t, self.tiles[id] === t, self.page?.id != id else { return }
-                    if next.liveSide {
-                        guard self.resizing?.tile === t else { return }
+                DispatchQueue.main.async { [weak self, weak t] in
+                    func applyFinishedResize() {
+                        guard let self, let t, self.tiles[id] === t, self.page?.id != id else { return }
+                        if next.liveSide {
+                            guard self.resizing?.tile === t else { return }
+                            self.takeSize(t, got)
+                            self.wake()
+                            return
+                        }
+                        if self.fly.map({ !$0.near }) == true,
+                            self.window?.occlusionState.contains(.visible) == true
+                        {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.016, execute: applyFinishedResize)
+                            return
+                        }
+                        guard t.want == nil || t.want == next.want else { return }
+                        log("size: window \(id) is \(Int(got.width))x\(Int(got.height))")
+                        t.want = nil
                         self.takeSize(t, got)
                         self.wake()
-                        return
+                        t.staged = false
+                        self.stageIt(t)  // puts it at its place and gives every tile there its part of the stage
                     }
-                    guard t.want == nil || t.want == next.want else { return }
-                    log("size: window \(id) is \(Int(got.width))x\(Int(got.height))")
-                    t.want = nil
-                    self.takeSize(t, got)
-                    self.wake()
-                    t.staged = false
-                    self.stageIt(t)  // puts it at its place and gives every tile there its part of the stage
+                    applyFinishedResize()
                 }
                 return
             }

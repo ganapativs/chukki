@@ -1122,4 +1122,37 @@ func renderSwitches() {
         "Halftone layer uses linear/trilinear filtering for Space swipes",
         vMorph.backdrop.magnificationFilter == .linear && vMorph.backdrop.minificationFilter == .trilinear)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+
+    // Mid-flight smoothness regression: zooming into a tile that already has a picture performs zero SCStream
+    // reconfigurations, stops any parallax spring link, and defers GPU neighbor haze until landing.
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "focusBackdrop": "Blur"], forName: UserDefaults.argumentDomain)
+    let vFlight = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+    let fA = vFlight.add(id: 951, window: nil2(), size: CGSize(width: 420, height: 700), centre: .zero)
+    let fB = vFlight.add(
+        id: 952, window: nil2(), size: CGSize(width: 420, height: 700), centre: CGPoint(x: 500, y: 0))
+    fA.layer.contents = blankImg
+    fB.layer.contents = blankImg
+    fA.lod = LOD(res: 0.25, fps: 10)
+    fA.wanted = LOD(res: 1.0, fps: 120)
+    fB.lod = LOD(res: 0.25, fps: 10)
+    fB.wanted = LOD(res: 0.5, fps: 20)
+    vFlight.focus = fA
+    vFlight.cam = vFlight.allView()!
+    vFlight.haze.contents = nil
+    vFlight.glide(to: vFlight.tileView(fA))
+    vFlight.streamsCheckDue = true
+    Tile.reconfigs = 0
+    _ = vFlight.stepStreams(now: CACurrentMediaTime(), most: 6)
+    ok("glide stops independent parallax spring display link", !Backgrounds.isParallaxSpringRunning)
+    ok(
+        "flight defers Near-Full blur haze upload until landing while revealing shade immediately",
+        vFlight.nearShaded?.id == fA.id && vFlight.haze.contents == nil)
+    ok("stepStreams performs zero SCStream reconfigs mid-flight when tile has a picture", Tile.reconfigs == 0)
+    vFlight.fly = nil
+    fA.wanted = LOD(res: 1.0, fps: 120)
+    vFlight.streamsCheckDue = true
+    _ = vFlight.stepStreams(now: CACurrentMediaTime(), most: 6)
+    ok("stepStreams reconciles stream after landing (fly == nil)", Tile.reconfigs >= 1)
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
 }

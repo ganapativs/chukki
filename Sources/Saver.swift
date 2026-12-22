@@ -123,10 +123,14 @@ extension CanvasView {
         guard forceLow || waiting >= 1 || t.paused == .shared, let c = t.layer.contents else { return }
         let isSurface = c is IOSurface
         let srcW = (c as? IOSurface)?.width ?? asCGImage(c)?.width ?? 0
-        let res =
+        let baseRes =
             forceLow
             ? CGFloat(0.125)
             : saverRes(waiting: max(waiting, 1), wanted: t.wanted.res, compact: true)
+        let res =
+            !forceLow && waiting <= 2 && (t === focus || t.id == fullBefore)
+            ? max(0.75, baseRes)
+            : baseRes
         let targetW = max(96, Int((t.size.width * 2 * res).rounded()))
         let targetH = max(64, Int((t.size.height * 2 * res).rounded()))
         guard isSurface || srcW > targetW + targetW / 3 else { return }
@@ -134,7 +138,7 @@ extension CanvasView {
         let id = t.id
         let surf = c as? IOSurface
         surf?.incrementUseCount()
-        Backgrounds.queue.async { [weak self, weak t] in
+        let work = { [weak self, weak t] in
             let maxDim = CGFloat(max(targetW, targetH))
             let img = snapshotSurface(c, contentsRect: crop, maxDim: maxDim)
             surf?.decrementUseCount()
@@ -148,6 +152,11 @@ extension CanvasView {
                 t.peekRes = res
                 CATransaction.commit()
             }
+        }
+        if fly != nil || steering != nil {
+            Backgrounds.queue.asyncAfter(deadline: .now() + 0.28, execute: work)
+        } else {
+            Backgrounds.queue.async(execute: work)
         }
     }
     /// Back to its place, also when you clicked it meanwhile. Not a window that left the canvas.

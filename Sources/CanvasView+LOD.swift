@@ -93,8 +93,11 @@ extension CanvasView {
         if full, fly == nil, steering == nil {
             layoutMap()
             layoutClock()  // the exact zoom readout and ring and edge widths: mid-motion they move in steps
-            // the view moved under a still pointer: what is there now
-            if hovered != nil, let w = window { hover(at: convert(w.mouseLocationOutsideOfEventStream, from: nil)) }
+            // the view moved under a still pointer: re-evaluate hover so overview-to-tile taps stay responsive
+            if let w = window, hovered != nil || (inside == nil && modal == nil && (NSApp.isActive || familyFront)) {
+                let pt = convert(w.mouseLocationOutsideOfEventStream, from: nil)
+                if hovered != nil || bounds.contains(pt) { hover(at: pt) }
+            }
             fadeBars()  // the view moved under a pointer in a tile: does the tile cover the bars now
             // the stacks follow the zoom, their top card's size and the windows beside them
             // (Stacks.swift), at rest only
@@ -199,6 +202,9 @@ extension CanvasView {
             // 0.125 while you were in a window made 5 streams grow again at each zoom out (2 of 9 zooms
             // late, against 0 of 9 without the drop).
             if part == 0 { best.res = max(best.res, min(t.lod.res, 0.25)) }
+            if tiles.count <= 6, (t === focus || t.id == fullBefore), part > 0 {
+                best.res = max(best.res, 0.75)
+            }
             if full || t.lod.res == 0 {
                 t.wanted = best
             }  // at rest, and a tile with no stream yet

@@ -132,7 +132,7 @@ enum Tokens {
     /// a bare test app, a layer moved in 450 ms bursts 1.5 s apart: 6 of 40 bursts late with the link paused
     /// between, 1 of 40 with it running. Zoom outs: 9 of 29 late with the link paused before, 2 of 30 with it
     /// held.
-    static let linkHold = 3.0
+    static let linkHold = 4.5
     // blocks: a window comes in and goes as square blocks in a diagonal wave (Loader.swift, blocks). In: 0.18 s
     // sweep + 0.12 s per block. Out: 0.12 + 0.08. A block is blockSize screen points at any zoom, a tile has at
     // most blockMost blocks; more than blockRuns reveals at once, or a tile off the screen, fade in (calmFade).
