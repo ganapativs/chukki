@@ -25,6 +25,8 @@ running && {
 }
 /bin/mkdir -p ~/Library/Logs/Chukki
 defaults export app.chukki.mac ~/Library/Logs/Chukki/prefs-before-install.plist 2>/dev/null
-/usr/bin/ditto "$D/Chukki.app" "$A" && codesign --verify --deep --strict "$A" && print "installed $(git -C "$W" rev-parse --short HEAD) in $A" || exit 1
+# Replace Contents inside the existing .app so macOS keeps the bundle inode and stale removed resources never fail signing.
+/bin/mkdir -p "$A"
+/bin/rm -rf "$A/Contents" && /usr/bin/ditto "$D/Chukki.app/Contents" "$A/Contents" && codesign --verify --deep --strict "$A" && print "installed $(git -C "$W" rev-parse --short HEAD) in $A" || exit 1
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "${D:A}/Chukki.app" >/dev/null 2>&1
 true
