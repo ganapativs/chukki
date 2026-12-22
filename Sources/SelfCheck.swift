@@ -1978,5 +1978,32 @@
             m1.matches && !m1.hostMatches && !m2.matches && m3.matches && m3.hostMatches,
             "audioEntryMatchesOurs accepts browser-branded helpers under launchers while rejecting non-browser WebKit hosts"
         )
+        // ExtensionBridge framing, auth, and ambiguous-title guards
+        let helloPayload = Data(#"{"type":"hello","version":"1.0.0","browser":"chromium"}"#.utf8)
+        let framed = encodeBridgeFrame(helloPayload)
+        let framedLen = framed.prefix(4).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).littleEndian }
+        assert(
+            framedLen == UInt32(helloPayload.count) && framed.dropFirst(4) == helloPayload,
+            "encodeBridgeFrame round-trip")
+        assert(
+            parseBridgeInbound(Data()) == .invalid("payload_size")
+                && parseBridgeInbound(Data(repeating: 0x61, count: ExtensionBridge.maxPayloadBytes + 1))
+                    == .invalid("payload_size")
+                && parseBridgeInbound(Data("{bad".utf8)) == .invalid("malformed_json")
+                && parseBridgeInbound(Data(#"{"type":"bogus"}"#.utf8)) == .invalid("unknown_type"),
+            "parseBridgeInbound rejects empty, oversized, malformed, and unknown frames"
+        )
+        let tmpBridge = ExtensionBridge(
+            socketURL: URL(fileURLWithPath: "/tmp/cb-sc-\(getpid()).sock"))
+        tmpBridge.handleRawFrame(
+            Data(
+                #"{"type":"snapshot","windows":[{"id":1,"focused":true,"title":"Shared","tabs":[{"id":"1","index":0,"title":"A","url":"https://example.com","active":true,"audible":false,"muted":false,"favIconURL":null}]},{"id":2,"focused":false,"title":"Shared","tabs":[{"id":"2","index":0,"title":"B","url":"https://example.org","active":true,"audible":false,"muted":false,"favIconURL":null}]}]}"#
+                    .utf8),
+            requireAuth: false)
+        assert(
+            tmpBridge.tabs(forWindowID: 1, title: "").isEmpty
+                && tmpBridge.tabs(forWindowID: 1, title: "Shared").isEmpty,
+            "ExtensionBridge refuses empty or ambiguous duplicate window titles"
+        )
     }
 #endif

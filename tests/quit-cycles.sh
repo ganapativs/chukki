@@ -1,14 +1,19 @@
 #!/bin/zsh
 # quit-cycles.sh <n> <HOOKS Chukki.app>: 7 Chrome windows of its own, then n starts and quits of the windowed test
 # copy; windows must come home, streams must stop, the window server must stay
+(($# >= 2)) && [[ -d "$2" ]] || {
+  print "usage: tests/quit-cycles.sh <n> <HOOKS Chukki.app>"; exit 2
+}
 A=$2
 S=$(mktemp -d)
+trap '/bin/rm -rf "$S"' EXIT
 B=$A/Contents/MacOS/Chukki
 L=${A:h}/run.log
 idle() { ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1e9); exit}'; }
 wins() { swift -e 'import CoreGraphics
 for w in (CGWindowListCopyWindowInfo([.optionAll], 0) as? [[String: Any]]) ?? [] where (w["kCGWindowOwnerName"] as? String) == "Google Chrome" && (w["kCGWindowLayer"] as? Int) == 0 {
-  let b = w["kCGWindowBounds"] as! [String: CGFloat]; if b["Width"]! > 300, b["Height"]! > 200, (w["kCGWindowAlpha"] as? Double ?? 1) > 0 { print(w["kCGWindowNumber"]!, Int(b["X"]!), Int(b["Y"]!), Int(b["Width"]!), Int(b["Height"]!)) } }' | sort -n; }
+  guard let b = w["kCGWindowBounds"] as? [String: CGFloat], let x = b["X"], let y = b["Y"], let wd = b["Width"], let ht = b["Height"], let num = w["kCGWindowNumber"] as? Int else { continue }
+  if wd > 300, ht > 200, (w["kCGWindowAlpha"] as? Double ?? 1) > 0 { print(num, Int(x), Int(y), Int(wd), Int(ht)) } }' | sort -n; }
 pgrep -x Chukki >/dev/null && {
   print "a Chukki runs"; exit 2
 }

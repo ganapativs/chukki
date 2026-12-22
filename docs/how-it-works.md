@@ -7,7 +7,7 @@
 3. ScreenCaptureKit delivers a live picture of each window. The canvas shows it as a tile.
 4. When the pointer enters a tile, the real pointer jumps to the same point of the real window. Chrome handles everything from there. Chukki draws a pointer of its own on the canvas so that you see where you are.
 
-Chukki doesn't patch Chrome, use an extension, tap events or read Chrome's data folder. It turns Stage Manager off at launch, because Stage Manager takes windows off the hidden display, and turns it on again at quit.
+Chukki doesn't patch Chrome, require an extension (an optional companion bridge lives in `extension/`), tap events or read Chrome's data folder. It turns Stage Manager off at launch, because Stage Manager takes windows off the hidden display, and turns it on again at quit.
 
 ## Source map
 

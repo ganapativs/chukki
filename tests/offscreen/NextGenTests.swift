@@ -50,10 +50,11 @@ func renderNextGen() {
     try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: tmpDir) }
     // Short /tmp path keeps AF_UNIX sockaddr_un.sun_path well under macOS's 104-byte limit.
-    let shortSockPath = "/tmp/cb-\(Int.random(in: 10000...99999)).sock"
+    let shortSockPath = "/tmp/cb-\(getpid())-\(UInt32.random(in: 0...UInt32.max)).sock"
     let sockURL = URL(fileURLWithPath: shortSockPath)
     defer { try? FileManager.default.removeItem(at: sockURL) }
     let bridge = ExtensionBridge(socketURL: sockURL)
+    defer { bridge.stop() }
     ok("ExtensionBridge binds Unix socket with 0600 permissions", bridge.start())
     let attrs = try? FileManager.default.attributesOfItem(atPath: sockURL.path)
     let perms = (attrs?[.posixPermissions] as? NSNumber)?.intValue ?? 0
@@ -99,13 +100,24 @@ func renderNextGen() {
             bridge.tabs(forWindowID: 1, title: "Completely Different Window").isEmpty)
         ok("ExtensionBridge audibleTabs finds playing tab", bridge.audibleTabs().first?.title == "Ambient Mix")
         ok("ExtensionBridge sends activateTab command back to client", bridge.activateTab("43"))
-        var hdr = [UInt8](repeating: 0, count: 4)
-        let gotHdr = read(cfd, &hdr, 4)
+        func readExact(_ fd: Int32, count: Int) -> [UInt8]? {
+            var out = [UInt8](repeating: 0, count: count)
+            var got = 0
+            while got < count {
+                let n = out.withUnsafeMutableBytes { raw in
+                    read(fd, raw.baseAddress!.advanced(by: got), count - got)
+                }
+                if n <= 0 { return nil }
+                got += n
+            }
+            return out
+        }
         var outLen: UInt32 = 0
-        if gotHdr == 4 { outLen = Data(hdr).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).littleEndian } }
-        var body = [UInt8](repeating: 0, count: Int(min(outLen, 4096)))
-        let gotBody = outLen > 0 && outLen < 4096 ? read(cfd, &body, Int(outLen)) : 0
-        let cmdText = gotBody > 0 ? String(bytes: body.prefix(gotBody), encoding: .utf8) ?? "" : ""
+        if let hdr = readExact(cfd, count: 4) {
+            outLen = Data(hdr).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).littleEndian }
+        }
+        let body = outLen > 0 && outLen < 4096 ? readExact(cfd, count: Int(outLen)) : nil
+        let cmdText = body.flatMap { String(bytes: $0, encoding: .utf8) } ?? ""
         ok("Client received valid activateTab JSON frame", cmdText.contains("activateTab") && cmdText.contains("43"))
         // Second unauthenticated connection must not evict the authenticated client.
         let cfd2 = socket(AF_UNIX, SOCK_STREAM, 0)

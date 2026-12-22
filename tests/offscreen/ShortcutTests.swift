@@ -946,6 +946,19 @@ private func renderVisualAudit(in dir: String) {
         v.openSwitcher()
         snap(v, "\(dir)/ui-switcher-\(tag).png")
         v.closeModal(animated: false)
+
+        // Close-up 1:1 Tile chrome strip (focus ring, browser mark, monogram, badge, hover buttons)
+        let stripTile = tiles[2]
+        v.cam = Camera(
+            scale: 1.0, offset: CGPoint(x: 40 - stripTile.layer.frame.minX, y: 40 - stripTile.layer.frame.minY))
+        v.apply()
+        v.focus = stripTile
+        v.hover(stripTile)
+        v.name(stripTile)
+        v.layoutStrip(stripTile)
+        v.layoutLabel(stripTile)
+        v.layoutRing()
+        snap(v, "\(dir)/ui-tile-chrome-\(tag).png")
         win.contentView = nil
     }
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)

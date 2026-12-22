@@ -35,16 +35,31 @@ import ScreenCaptureKit
             // a view point as a screen point; the meter has a thread of its own: on the main one it
             // measured its own waits
             let stage = stageBounds
-            Thread.detachNewThread {
+            final class SeenBox {
+                let lock = NSLock()
+                var point: CGPoint?
+            }
+            let seenBox = SeenBox()
+            let sampleSeen: () -> Void = {
+                let s = hand?.seen
+                seenBox.lock.lock()
+                seenBox.point = s
+                seenBox.lock.unlock()
+            }
+            DispatchQueue.main.async(execute: sampleSeen)
+            Thread.detachNewThread { [weak self] in
                 var was: CGPoint?
                 var at = t0
                 var gaps: [(ms: Int, at: Int, inside: Bool)] = []
                 var far = 0.0
                 var farIn = false
                 while CACurrentMediaTime() - t0 < secs {
-                    Thread.sleep(forTimeInterval: 0.001)
+                    Thread.sleep(forTimeInterval: 0.004)
+                    DispatchQueue.main.async(execute: sampleSeen)
                     let now = CACurrentMediaTime()
-                    let seen = hand?.seen
+                    seenBox.lock.lock()
+                    let seen = seenBox.point
+                    seenBox.lock.unlock()
                     let real = CGEvent(source: nil)?.location ?? .zero
                     guard
                         let p = seen.map({ CGPoint(x: o.x + $0.x, y: o.y - $0.y) })
@@ -63,6 +78,7 @@ import ScreenCaptureKit
                     }
                     was = p
                     at = now
+                    if self == nil { break }
                 }
                 let w = gaps.max { $0.ms < $1.ms }
                 log(
@@ -195,8 +211,11 @@ import ScreenCaptureKit
         /// second, so a scroll never reaches a window of yours.
         func testScroll(dx: Int, dy: Int, seconds: Double) {
             guard let t = testTile else { return log("do: scroll refused: no test window") }
+            guard seconds > 0, seconds <= 10 else {
+                return log("do: scroll refused: seconds must be in (0, 10]")
+            }
             let id = t.id
-            let total = Int(seconds * 120)
+            let total = max(1, Int(seconds * 120))
             let under = {
                 topWindow(at: CGEvent(source: nil)?.location ?? .zero)?[kCGWindowNumber as String] as? CGWindowID
             }  // the top window at the pointer
@@ -232,8 +251,9 @@ import ScreenCaptureKit
                 n += 1
                 if n > total {
                     timer.cancel()
+                    let span = max(last - first, 0.001)
                     log(
-                        "do: scroll sent \(n) events, \(Int((Double(n - 1) / (last - first)).rounded())) a second, longest gap \(Int(gap * 1000)) ms"
+                        "do: scroll sent \(n) events, \(Int((Double(n - 1) / span).rounded())) a second, longest gap \(Int(gap * 1000)) ms"
                     )
                 }
             }
@@ -319,7 +339,8 @@ import ScreenCaptureKit
                 }.map(mid)  // Lock.swift: the chevron beside the lock
             // the title over the page in focus: the way out, its menu, close
             case "leave": return focusBar.flatMap { b in b.descendants.first { $0 is Press } }.map(mid)
-            case "barmenu": return focusBar.map { b in b.descendants.filter { $0 is Press }[1] }.map(mid)
+            case "barmenu":
+                return focusBar.flatMap { b in b.descendants.filter { $0 is Press }.dropFirst().first }.map(mid)
             case "readout": return map.flatMap { m in m.descendants.first { $0 is Press } }.map(mid)
             case "mapblock":
                 return testTile.flatMap { mapBlocks[$0.id] }.map {
@@ -330,11 +351,13 @@ import ScreenCaptureKit
             case "arrangepicks", "stackpicks", "sharepicks", "closepicks", "donepicks":
                 return pickBar.flatMap { b in
                     let a = b.descendants.compactMap { $0 as? Press }
-                    let i = [
-                        "arrangepicks": 0, "stackpicks": 1, "sharepicks": a.count - 3, "closepicks": a.count - 2,
-                        "donepicks": a.count - 1,
-                    ][name]!
-                    return i < 2 && a.count < 6 ? nil : a[i]
+                    guard
+                        let i = [
+                            "arrangepicks": 0, "stackpicks": 1, "sharepicks": a.count - 3, "closepicks": a.count - 2,
+                            "donepicks": a.count - 1,
+                        ][name], a.indices.contains(i), !(i < 2 && a.count < 6)
+                    else { return nil }
+                    return a[i]
                 }.map(mid)
             case "out":
                 return loaders.first { $0.expect > hookAfter && movedOut[$0.expect] != nil }.map {
@@ -343,10 +366,14 @@ import ScreenCaptureKit
                 }  // the mark of a test window moved out
             // its cover
             case "play", "playcover": return playBar.map { CGPoint(x: $0.frame.minX + 18, y: $0.frame.minY + 18) }
-            case "playkey", "playnext": return playBar.map { mid($0.keys[name == "playkey" ? 1 : 2]) }
+            case "playkey", "playnext":
+                let idx = name == "playkey" ? 1 : 2
+                return playBar.flatMap { $0.keys.indices.contains(idx) ? $0.keys[idx] : nil }.map(mid)
             case "row", "rowkey", "rownext":
-                return playBar?.rows.first.map { r in
-                    name == "row" ? r.convert(CGPoint(x: 100, y: 22), to: self) : mid(r.keys[name == "rowkey" ? 0 : 1])
+                return playBar?.rows.first.flatMap { r in
+                    if name == "row" { return r.convert(CGPoint(x: 100, y: 22), to: self) }
+                    let idx = name == "rowkey" ? 0 : 1
+                    return r.keys.indices.contains(idx) ? mid(r.keys[idx]) : nil
                 }  // the first of the others that play
             case "songat20", "songat70":
                 return playBar.map { b in
@@ -735,11 +762,11 @@ import ScreenCaptureKit
         func testPan(_ a: [String]) {
             let n = a.prefix(3).compactMap { Double($0) }
             let flags = Set(a.dropFirst(3))
-            guard n.count == 3, flags.isSubset(of: ["cmd", "mid", "line"]) else {
-                return log("do: pan refused: pan <dx> <dy> <seconds> [cmd] [mid] [line]")
+            guard n.count == 3, n[2] > 0, n[2] <= 10, flags.isSubset(of: ["cmd", "mid", "line"]) else {
+                return log("do: pan refused: pan <dx> <dy> <seconds (0..10]> [cmd] [mid] [line]")
             }
             let me = CGWindowID(window?.windowNumber ?? 0)
-            let total = Int(n[2] * 120)
+            let total = max(1, Int(n[2] * 120))
             let line = flags.contains("line")
             let under = {
                 topWindow(at: CGEvent(source: nil)?.location ?? .zero)?[kCGWindowNumber as String] as? CGWindowID
@@ -1271,7 +1298,8 @@ import ScreenCaptureKit
             // do=shot <name>: your main screen as shots/<name>.png beside the app, through this app's
             // screen permission
             case "shot":
-                let name = rest.isEmpty ? "shot" : rest.filter { $0.isLetter || $0.isNumber || $0 == "-" }
+                let cleaned = rest.filter { $0.isLetter || $0.isNumber || $0 == "-" }
+                let name = cleaned.isEmpty ? "shot" : cleaned
                 SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { c, _ in
                     guard let d = c?.displays.first(where: { $0.displayID == CGMainDisplayID() }) else {
                         return log("do: shot: no main display")
@@ -1703,7 +1731,7 @@ import ScreenCaptureKit
                         if busy > 0, CACurrentMediaTime() - t0 < length + 1 {
                             return q.asyncAfter(deadline: .now() + 0.02, execute: finish)
                         }
-                        let ms = (CACurrentMediaTime() - t0) * 1000
+                        let ms = max((CACurrentMediaTime() - t0) * 1000, 1)
                         log(
                             String(
                                 format: "film: %d pictures in %.0f ms, %.1f a second (asked 60)", written, ms,
