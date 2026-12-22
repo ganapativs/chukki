@@ -34,15 +34,19 @@ extension CanvasView {
     }
     /// Every 50 ms until the window fills the display, at most 3 s: the tile takes that size and the new pictures.
     private func pageLook(_ t: Tile, _ n: Int = 0) {
-        guard page?.id == t.id, tiles[t.id] === t, let ax = t.ax, let to = stageRect(t) else { return }
+        guard !Tile.quitting, page?.id == t.id, tiles[t.id] === t, let ax = t.ax, let to = stageRect(t) else { return }
         let at = CACurrentMediaTime()
-        axQueue.async {
+        axQueue.async { [weak self, weak t] in
             let there = axFrame(ax).map { near($0, to) } ?? false
             DispatchQueue.main.async {
                 // you left it meanwhile: askPageOut has it
-                guard self.page?.id == t.id, self.tiles[t.id] === t, self.fills(t) else { return }
+                guard let self, let t, !Tile.quitting, self.page?.id == t.id, self.tiles[t.id] === t, self.fills(t)
+                else { return }
                 guard there || n >= 60 else {
-                    return DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.pageLook(t, n + 1) }
+                    return DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak t] in
+                        guard let self, let t else { return }
+                        self.pageLook(t, n + 1)
+                    }
                 }
                 log(
                     "full screen: window \(t.id) \(there ? "fills the hidden display" : "did NOT fill it") after \(n) looks, \(Int((CACurrentMediaTime() - at) * 1000)) ms for the last"
@@ -60,8 +64,8 @@ extension CanvasView {
     func askPageOut(_ t: Tile) {
         log("full screen: window \(t.id) asked out, focus is over")
         t.hold(nil)
-        pagesOut(quick: true) { ok in
-            guard self.page?.id == t.id else { return }
+        pagesOut(quick: true) { [weak self, weak t] ok in
+            guard let self, let t, self.page?.id == t.id else { return }
             // Chrome keeps it there: its live picture, not a frozen one. The window list asks again
             // (refresh)
             if ok { self.pageEnd(t) } else { t.hold(0) }
@@ -101,7 +105,8 @@ extension CanvasView {
             let more = !outs.isEmpty  // before the calls: one of them may ask again
             now.forEach { $0.done(ok) }
             if more {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    guard self != nil else { return }
                     t0 = CACurrentMediaTime()
                     look(0)
                 }
@@ -109,13 +114,14 @@ extension CanvasView {
         }
         func look(_ n: Int) {
             let ax = tiles.values.filter { held($0) || page?.id == $0.id || focus === $0 }.compactMap(\.ax)
-            axQueue.async {
+            axQueue.async { [weak self] in
                 let said = ax.map(axFull)
                 let left = zip(ax, said).filter { $1 != false }.map(\.0)
                 if n % 5 == 0 {
                     left.forEach { AXUIElementSetAttributeValue($0, "AXFullScreen" as CFString, kCFBooleanFalse) }
                 }
                 DispatchQueue.main.async {
+                    guard let self else { return }
                     let s = CACurrentMediaTime() - t0
                     if left.isEmpty {
                         log("full screen: every page is out after \(Int(s * 1000)) ms")
@@ -140,8 +146,13 @@ extension CanvasView {
     /// An older answer (the window list) or a lost one ended it just after it began.
     func pageCheck(_ t: Tile) {
         guard let ax = t.ax else { return }
-        axQueue.async {
-            if axFull(ax) == false { DispatchQueue.main.async { if self.tiles[t.id] === t { self.pageEnd(t) } } }
+        axQueue.async { [weak self, weak t] in
+            if axFull(ax) == false {
+                DispatchQueue.main.async {
+                    guard let self, let t, !Tile.quitting, self.tiles[t.id] === t else { return }
+                    self.pageEnd(t)
+                }
+            }
         }
     }
     /// Chrome's window is out of full screen (Escape, f, the page's button, askPageOut): back to its place, its
@@ -187,7 +198,8 @@ class CanvasWindow: NSWindow {
             return toggleNow(sender)
         }
         log("full screen: the canvas waits its turn")
-        v.pagesOut { ok in
+        v.pagesOut { [weak self, weak v] ok in
+            guard let self, let v else { return }
             if ok || (NSApp.delegate as? AppDelegate)?.leaving == true {
                 self.turn = true
                 self.toggleFullScreen(sender)

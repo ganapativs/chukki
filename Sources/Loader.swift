@@ -53,9 +53,10 @@ extension CanvasView {
     /// blocks hold still that long first (failLoader: after its shake).
     func blocks(_ t: Tile, reveal: Bool, delay: Double = 0) {
         let b = t.layer.bounds
+        guard b.width > 0, b.height > 0, cam.scale > 0 else { return }
         let c = max(Tokens.blockSize / cam.scale, (b.width * b.height / Tokens.blockMost).squareRoot())
-        let cols = Int((b.width / c).rounded(.up))
-        let rows = Int((b.height / c).rounded(.up))
+        let cols = max(1, Int((b.width / c).rounded(.up)))
+        let rows = max(1, Int((b.height / c).rounded(.up)))
         let (sweep, each) = reveal ? Tokens.blockIn : Tokens.blockOut
         let step = sweep / Double(cols + rows)
         let cell = CALayer()
@@ -94,12 +95,13 @@ extension CanvasView {
         mask.addSublayer(across)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        CATransaction.setCompletionBlock {
+        CATransaction.setCompletionBlock { [weak t] in
+            guard let t else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             if t.layer.mask === mask {
                 t.layer.mask = nil
-                if !reveal { t.layer.opacity = 0 }
+                if !reveal, t.closing { t.layer.opacity = 0 }
             }
             CATransaction.commit()
         }  // no implicit fade: the picture would pop back, then fade
@@ -157,14 +159,20 @@ extension CanvasView {
         if let from, t.note != from { return }
         if fly != nil || steering != nil || drag != nil {
             let now = t.note
-            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.note(t, s, from: now) }
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak t] in
+                guard let self, let t, !Tile.quitting else { return }
+                self.note(t, s, from: now)
+            }
         }
         t.note = s
         name(t)
     }
     /// After s seconds, while t is still a placeholder.
     func whileWaiting(_ s: Double, _ t: Tile, _ f: @escaping () -> Void) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + s) { if self.loaders.contains(where: { $0 === t }) { f() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self, weak t] in
+            guard let self, let t, !Tile.quitting, self.loaders.contains(where: { $0 === t }) else { return }
+            f()
+        }
     }
 
     /// A placeholder tile at c, `strip` in its name strip, coming in with tile.appear. Its face is made once,
@@ -303,7 +311,10 @@ extension CanvasView {
         if let from, t.says?.string as? String != from { return }
         if fly != nil || steering != nil || drag != nil {
             let now = t.says?.string as? String
-            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.say(t, s, from: now) }
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak t] in
+                guard let self, let t, !Tile.quitting else { return }
+                self.say(t, s, from: now)
+            }
         }
         t.says?.string = s
     }
@@ -386,7 +397,8 @@ extension CanvasView {
     func viewBack(_ t: Tile, after s: Double) {
         guard let a = askedFrom, a.tile === t else { return }
         askedFrom = nil
-        DispatchQueue.main.asyncAfter(deadline: .now() + s) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self] in
+            guard let self, !Tile.quitting else { return }
             if self.fly == nil, self.steering == nil, self.modal == nil, self.cam.near(a.to) {
                 self.glide(to: a.from)
                 log("open: no window came, the view goes back to where you asked from")
@@ -455,15 +467,16 @@ extension CanvasView {
                 face.setAffineTransform(CGAffineTransform(scaleX: p[3], y: p[3]))
                 setSize(t, size: CGSize(width: min(p[4], cap.width), height: min(p[5], cap.height)), zoom: p[3])
             }
-            whileWaiting(8, t) {
+            whileWaiting(8, t) { [weak self, weak t] in
+                guard let self, let t else { return }
                 if self.chrome != nil {
                     self.note(t, Copy.Strip.notFound)
                     self.say(t, Copy.Strip.notFound)
                 }  // no Chrome yet: the state card says so, the window is not gone
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                    guard self.loaders.contains(where: { $0 === t }) else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, weak t] in
+                    guard let self, let t, !Tile.quitting, self.loaders.contains(where: { $0 === t }) else { return }
                     self.loaders.removeAll { $0 === t }
-                    self.vanish(t) { self.dropLayers(t) }
+                    self.vanish(t) { [weak self] in self?.dropLayers(t) }
                     log("launch: window \(id) not found, its placeholder went")
                 }
             }
@@ -482,6 +495,10 @@ extension CanvasView {
     func closeLook(_ t: Tile, pressed: Bool = true) {
         guard !t.closing else { return }
         t.closing = true
+        // Always release the pointer and direct presenter immediately when the active tile closes
+        // (including tab merge-back or Cmd-W when sibling tiles remain visible) so neither can strand.
+        if inside === t { leaveTile(why: "closed") }
+        if directTile === t { endDirect(keep: false) }
         if hovered === t { hover(nil) }
         vanish(t, extra: focus === t ? [ring] : [])
         if pressed { closeCheck(t) }
@@ -491,7 +508,6 @@ extension CanvasView {
             leavesBlank(v.toView(t.layer.frame), others: rest.map { v.toView($0.layer.frame) }, view: bounds),
             let all = fanView() ?? allWindows()
         {
-            if inside === t { leaveTile(why: "closed") }
             log("close: window \(t.id) filled the view, to all windows")
             if let f = full, f.id == t.id {
                 t.fullWas = f.was
@@ -512,8 +528,8 @@ extension CanvasView {
     /// Chrome takes a window off the screen and drops it seconds later; 31 of those tiles came back and the
     /// view flew to each. A window that asks is on the screen; one on no screen is asked for up to 12 s.
     func closeCheck(_ t: Tile, look: Int = 1) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            guard self.tiles[t.id] === t, t.closing else { return }  // the window went: refresh took the tile away
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self, weak t] in
+            guard let self, let t, !Tile.quitting, self.tiles[t.id] === t, t.closing else { return }
             if liveFrame(t.id) == nil { return self.refresh() }  // gone: the window list takes the tile away
             // a tile still here at 3 s comes back: a "Leave site?" must not sit unseen on the stage
             if look < (onScreen(t.id) ? 2 : 8) { return self.closeCheck(t, look: look + 1) }
@@ -521,7 +537,11 @@ extension CanvasView {
             t.setLidded(false)  // chromeClosedWindow froze its picture: it comes back live
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            for l in [t.layer, t.shadow, t.strip, self.ring] { l.opacity = 1 }
+            t.layer.mask = nil
+            for l in [t.layer, t.shadow, t.strip, self.ring] {
+                l.removeAnimation(forKey: "close")
+                l.opacity = 1
+            }
             t.strip.isHidden = self.isUnder(t)
             CATransaction.commit()
             self.appear(t)
@@ -532,7 +552,10 @@ extension CanvasView {
             }
             let why = Copy.Strip.closeAsked
             self.note(t, why)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { self.note(t, nil, from: why) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self, weak t] in
+                guard let self, let t, !Tile.quitting else { return }
+                self.note(t, nil, from: why)
+            }
             log("close: window \(t.id) is still there after \(look * 3 / 2) s, Chrome asks first: the tile is back")
         }
     }
@@ -662,7 +685,8 @@ extension CanvasView {
     /// then a click restarts it.
     func watchStale(_ t: Tile) {
         let at = CACurrentMediaTime()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak t] in
+            guard let self, let t, !Tile.quitting else { return }
             Tile.lock.lock()
             let seen = t.lastPicture
             Tile.lock.unlock()
@@ -680,8 +704,8 @@ extension CanvasView {
     /// until clicked, one click per tile. Now one more comes every 10 s while it is Stale, and at once on wake
     /// and unlock (CanvasView init). A picture ends the Stale look (setPaused nil) and the loop.
     func restreamStale(_ t: Tile, after s: Double) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + s) {
-            guard self.tiles[t.id] === t, t.paused == .stale else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self, weak t] in
+            guard let self, let t, !Tile.quitting, self.tiles[t.id] === t, t.paused == .stale else { return }
             guard t.lod.res > 0, t.lod.fps > 0 else { return }
             t.setLOD(t.lod, fresh: true)
             log("paused: window \(t.id), one more stream")

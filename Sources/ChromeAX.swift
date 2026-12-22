@@ -131,7 +131,8 @@ func findTabStrips(_ w: AXUIElement) -> [AXUIElement] {
         if role != "AXWebArea", role != "AXMenuBar", role != "AXMenu" { q += axKids(e) }
     }
     guard strips.count > 1 else { return strips }
-    return strips.sorted { a, b in !axKids(a).isEmpty && axKids(b).isEmpty }
+    let tagged = strips.map { ($0, !axKids($0).isEmpty) }
+    return tagged.filter(\.1).map(\.0) + tagged.filter { !$0.1 }.map(\.0)
 }
 
 /// The primary tab list of a browser window: prefers a populated AXTabGroup when an empty collapsed bar also exists.
@@ -432,18 +433,22 @@ func isBrowserWindow(_ title: String?, bundleID: String? = chromeID) -> Bool {
 private var otherDesktops: [CGWindowID: AXUIElement] = [:]
 private var otherScanAt = 0.0
 private var otherMissed: [CGWindowID: (at: Double, n: Int)] = [:]
+private var otherScanning = false
 private let otherLock = NSLock()
 /// Seconds before a window missed n scans in a row is looked for again.
 func missWait(_ n: Int) -> Double { 60 * Double(1 << min(max(n - 1, 0), 5)) }
 /// wanted: per process (Chrome, a web app, another browser), its windows to find. One call per refresh: the cache
 /// and the 10 s gate are shared, so a call per process would drop the first one's windows and never scan the
-/// second.
+/// second. Releases `otherLock` during cross-process AX IPC so readers never stall behind a 5000-token scan.
 func otherDesktopWindows(_ wanted: [pid_t: Set<CGWindowID>]) -> [CGWindowID: AXUIElement] {
-    otherLock.lock()
-    defer { otherLock.unlock() }
     let want = Set(wanted.values.joined())
-    otherDesktops = otherDesktops.filter { want.contains($0.key) }
     let now = CACurrentMediaTime()
+    Tile.lock.lock()
+    let rest = Tile.asleep
+    Tile.lock.unlock()
+
+    otherLock.lock()
+    otherDesktops = otherDesktops.filter { want.contains($0.key) }
     // A miss holds 60 s also when one window list left the window out; otherwise it came back as new and was
     // scanned again every 10 s. Not longer: a window that came to this desktop is found by axMap and leaves
     // want, and if it goes to another desktop again it is looked for within 60 s, not after its old wait of up
@@ -451,16 +456,21 @@ func otherDesktopWindows(_ wanted: [pid_t: Set<CGWindowID>]) -> [CGWindowID: AXU
     otherMissed = otherMissed.filter { want.contains($0.key) || now - $0.value.at < 60 }
     // A window missed before is looked for again while the view rests, or a minute later (a playing video never
     // lets it rest). 5,000 questions to Chrome in 0.2 s fell into a zoom and made 11 of its frames late.
-    Tile.lock.lock()
-    let rest = Tile.asleep
-    Tile.lock.unlock()
     let due = want.subtracting(otherDesktops.keys).filter { m in
         otherMissed[m].map { now - $0.at >= missWait($0.n) + (rest ? 0 : 60) } ?? true
     }
-    guard !due.isEmpty, CACurrentMediaTime() - otherScanAt > 10 else { return otherDesktops }
-    otherScanAt = CACurrentMediaTime()
+    guard !due.isEmpty, !otherScanning, now - otherScanAt > 10 else {
+        let snapshot = otherDesktops
+        otherLock.unlock()
+        return snapshot
+    }
+    otherScanAt = now
+    otherScanning = true
+    otherLock.unlock()
+
     let t0 = CACurrentMediaTime()
     var tried = 0
+    var found: [CGWindowID: AXUIElement] = [:]
     var notFound: [CGWindowID] = []
     for (pid, ids) in wanted {  // one scan per process with a window to find
         var missing = due.intersection(ids)
@@ -478,18 +488,26 @@ func otherDesktopWindows(_ wanted: [pid_t: Set<CGWindowID>]) -> [CGWindowID: AXU
                 axString(e, kAXRoleAttribute) == kAXWindowRole as String,
                 let id = axWindowID(e), missing.contains(id)
             else { continue }
-            otherDesktops[id] = e
+            found[id] = e
             if isDiaLike { DiaAdapter.recordWindowAX(id: id, element: e) }
             missing.remove(id)
-            otherMissed[id] = nil
         }
-        for id in missing { otherMissed[id] = (CACurrentMediaTime(), (otherMissed[id]?.n ?? 0) + 1) }
         notFound += missing
     }
+    let finishedAt = CACurrentMediaTime()
+    otherLock.lock()
+    for (id, e) in found {
+        otherDesktops[id] = e
+        otherMissed[id] = nil
+    }
+    for id in notFound { otherMissed[id] = (finishedAt, (otherMissed[id]?.n ?? 0) + 1) }
+    otherScanning = false
+    let snapshot = otherDesktops
+    otherLock.unlock()
     log(
-        "chrome: \(otherDesktops.count) window(s) on other desktops found in \(tried) tries, \(Int((CACurrentMediaTime() - t0) * 1000)) ms\(notFound.isEmpty ? "" : ", not found: \(notFound.sorted())")"
+        "chrome: \(snapshot.count) window(s) on other desktops found in \(tried) tries, \(Int((finishedAt - t0) * 1000)) ms\(notFound.isEmpty ? "" : ", not found: \(notFound.sorted())")"
     )
-    return otherDesktops
+    return snapshot
 }
 /// Read-only lookup into the shared other-desktop AX cache without mutating it or tripping the 10 s global scan gate.
 func cachedOtherDesktopWindow(_ id: CGWindowID) -> AXUIElement? {
@@ -622,19 +640,31 @@ func chromeFocusedElement(_ pid: pid_t) -> AXUIElement? {  // the window Chrome 
 /// The app takes the front. `activate()` alone is dropped when another app is in front (macOS 14 cooperative
 /// activation), while the Accessibility front flag is not. window: raised once more after that. An app that comes
 /// to the front gives the keyboard to the window it had before, so a raise sent first was lost, and every click on
-/// a tile waited about 300 ms for the second one.
+/// a tile waited about 300 ms for the second one. Never calls `DispatchQueue.main.sync` from `focusQueue` so main
+/// and `focusQueue` can never deadlock.
 func bringFront(
     _ app: NSRunningApplication, window: AXUIElement? = nil, if still: @escaping () -> Bool = { true },
     then: @escaping () -> Void = {}
 ) {  // then: on the main thread, when all of it is done or was not allowed
+    if Thread.isMainThread, !still() {
+        then()
+        return
+    }
     app.activate()
     let pid = app.processIdentifier
     focusQueue.async {
-        defer { DispatchQueue.main.async(execute: then) }
-        guard DispatchQueue.main.sync(execute: still) else { return }  // the main thread never waits for focusQueue
-        AXUIElementSetAttributeValue(
-            AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-        if let window { AXUIElementPerformAction(window, kAXRaiseAction as CFString) }
+        DispatchQueue.main.async {
+            guard still() else {
+                then()
+                return
+            }
+            focusQueue.async {
+                AXUIElementSetAttributeValue(
+                    AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                if let window { AXUIElementPerformAction(window, kAXRaiseAction as CFString) }
+                DispatchQueue.main.async(execute: then)
+            }
+        }
     }
 }
 func chromeFocused(_ pid: pid_t) -> CGWindowID? { chromeFocusedElement(pid).flatMap(axWindowID) }
@@ -669,6 +699,87 @@ func isAskedWindow(
 /// A browser window of Chrome newer than `id`, as "number WxH". Chrome's own small windows are not one (measured:
 /// the toolbar strip of a full-screen window is 1728x124, bubbles are 448x144 and 1298x178). One of these once made
 /// a test wait 40 s for a window that never came.
+/// True when a newly created browser window is an OAuth/SSO/Passkey/extension/DevTools/dialog/small-bubble popup
+/// that must remain visible and interactive on the user's screen instead of being auto-staged onto a hidden display.
+func isExcludedPopupWindow(title: String?, documentURL: String?, size: CGSize, isWebApp: Bool) -> Bool {
+    let minW: CGFloat = isWebApp ? 360 : 520
+    let minH: CGFloat = isWebApp ? 300 : 420
+    if size.width < minW || size.height < minH { return true }
+    let lowTitle = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let lowURL = (documentURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if !lowURL.isEmpty {
+        if lowURL.hasPrefix("chrome-extension://") || lowURL.hasPrefix("moz-extension://")
+            || lowURL.hasPrefix("safari-web-extension://") || lowURL.hasPrefix("devtools://")
+            || lowURL.hasPrefix("chrome://print")
+        {
+            return true
+        }
+        let popupSized = size.width < 920 && size.height < 820
+        if popupSized {
+            let authHosts = [
+                "accounts.google.com", "appleid.apple.com", "login.microsoftonline.com", "login.live.com",
+                "auth0.com", "okta.com", "id.apple.com",
+            ]
+            if authHosts.contains(where: { lowURL.contains($0) }) { return true }
+            let authPaths = ["/oauth", "/authorize", "/saml", "/sso/", "/signin", "/v2/signin"]
+            if authPaths.contains(where: { lowURL.contains($0) }) { return true }
+        }
+    }
+    if !lowTitle.isEmpty {
+        let alwaysExcludedPrefixes = [
+            "devtools", "developer tools", "web inspector", "task manager", "print", "page setup",
+            "about ", "browser console",
+        ]
+        if alwaysExcludedPrefixes.contains(where: { lowTitle.hasPrefix($0) && !lowTitle.contains(" - ") }) {
+            return true
+        }
+        let alwaysExcludedTitles: Set<String> = [
+            "open", "save", "save as", "print", "page setup", "downloads", "library", "certificate viewer",
+            "passkey", "touch id",
+        ]
+        if alwaysExcludedTitles.contains(lowTitle) { return true }
+        let alwaysExcludedSubstrings = [
+            "devtools -", "developer tools -", "web inspector", "1password", "bitwarden", "lastpass",
+            "dashlane", "metamask", "phantom wallet", "rabby wallet", "extension:",
+            "passkey", "security key",
+        ]
+        if alwaysExcludedSubstrings.contains(where: { lowTitle.contains($0) }) { return true }
+        // Compact OAuth / SSO popups stay on the user's screen so login flows remain immediately interactive.
+        if size.width < 920 && size.height < 820 {
+            let compactAuthMarkers = [
+                "oauth", "sso", "authorize ", "authenticate", "single sign-on",
+                "sign in - google accounts", "sign in with google", "sign in with apple",
+                "sign in to your account", "choose an account",
+            ]
+            if compactAuthMarkers.contains(where: { lowTitle.contains($0) }) { return true }
+        }
+    }
+    return false
+}
+
+/// Pure classifier deciding whether a newly created window (`kAXWindowCreatedNotification`) on an enabled browser
+/// should be auto-staged directly into Chukki when `pendingSpot == nil`.
+func shouldAutoAdoptNewBrowserWindow(
+    role: String?, subrole: String?, isModal: Bool, isFullScreen: Bool, layer: Int, size: CGSize,
+    title: String?, documentURL: String?, bundleID: String?, isWebApp: Bool
+) -> Bool {
+    guard role == kAXWindowRole as String,
+        subrole == kAXStandardWindowSubrole as String,
+        !isModal, !isFullScreen, layer == 0,
+        !isPipTitle(title),
+        !isExcludedPopupWindow(title: title, documentURL: documentURL, size: size, isWebApp: isWebApp)
+    else { return false }
+    if isWebApp { return true }
+    guard let title, !title.isEmpty else { return false }
+    return isBrowserWindow(title, bundleID: bundleID)
+}
+
+/// Pure heuristic detecting whether a new window created on `createdPID` is a tab tear-off from the active tile.
+func isLikelyTabTearOff(createdPID: pid_t, activeTilePID: pid_t?, leftMouseDown: Bool, dragLeftAgo: Double) -> Bool {
+    guard createdPID > 0, let activeTilePID, activeTilePID == createdPID else { return false }
+    return leftMouseDown || (dragLeftAgo >= 0 && dragLeftAgo < 0.6)
+}
+
 func newChromeWindow(after id: CGWindowID, pid: pid_t) -> String? {
     for w in (CGWindowListCopyWindowInfo([.optionAll], 0) as? [[String: Any]]) ?? [] {
         guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0,

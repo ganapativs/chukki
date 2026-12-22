@@ -41,11 +41,13 @@ let args = CommandLine.arguments
             for w in axWindows(pid)
             where axString(w, kAXTitleAttribute)?.hasPrefix("fps=") == true || axWindowID(w).map(ids.contains) == true {
                 var b: CFTypeRef?
-                guard AXUIElementCopyAttributeValue(w, kAXCloseButtonAttribute as CFString, &b) == .success else {
+                guard AXUIElementCopyAttributeValue(w, kAXCloseButtonAttribute as CFString, &b) == .success,
+                    let button = asAXElement(b)
+                else {
                     continue
                 }
                 log(
-                    "sweep: closed test window \(axWindowID(w) ?? 0): \(AXUIElementPerformAction(b as! AXUIElement, kAXPressAction as CFString) == .success)"
+                    "sweep: closed test window \(axWindowID(w) ?? 0): \(AXUIElementPerformAction(button, kAXPressAction as CFString) == .success)"
                 )
             }
             sleep(1)
@@ -60,11 +62,9 @@ let args = CommandLine.arguments
         let pid = NSRunningApplication.runningApplications(withBundleIdentifier: chromeID).first?.processIdentifier
     {  // --frame <window number> <x> <y> <width> <height>: a test gives its own test window a place and a size
         let n = args[(i + 1)...].compactMap { Double($0) }
-        if let w = axWindows(pid).first(where: { axWindowID($0).map(Double.init) == n[0] }) {
-            var p = CGPoint(x: n[1], y: n[2])
-            var z = CGSize(width: n[3], height: n[4])
-            AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &p)!)
-            AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &z)!)
+        if n.count >= 5, let w = axWindows(pid).first(where: { axWindowID($0).map(Double.init) == n[0] }) {
+            axSet(w, at: CGPoint(x: n[1], y: n[2]))
+            axSet(w, size: CGSize(width: n[3], height: n[4]))
         }
         exit(0)
     }

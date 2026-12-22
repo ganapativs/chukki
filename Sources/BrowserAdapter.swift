@@ -564,6 +564,15 @@ struct DiaAdapter: BrowserAdapter {
         let now = CACurrentMediaTime()
         cacheLock.lock()
         privateByWindowID[id] = (title, priv, now)
+        if privateByWindowID.count > 128 {
+            privateByWindowID = privateByWindowID.filter { now - $0.value.at < 3600 }
+        }
+        cacheLock.unlock()
+    }
+
+    static func prune(keeping alive: Set<CGWindowID>) {
+        cacheLock.lock()
+        privateByWindowID = privateByWindowID.filter { alive.contains($0.key) }
         cacheLock.unlock()
     }
 
@@ -898,25 +907,26 @@ struct SafariAdapter: BrowserAdapter {
 private let geckoWakeLock = NSLock()
 private var geckoWokenPIDs: Set<pid_t> = []
 
-/// Requests Gecko's Accessibility tree (`AXManualAccessibility`) once per PID so Firefox exposes its toolbar, tab
-/// strip, address field, and web page without triggering window-move animations. Returns true on first wake.
+/// Requests Gecko's Accessibility tree (`AXManualAccessibility`) once per PID when explicitly needed.
+/// Never called during quiet/focused multi-tab browsing or passive tab indexing.
 @discardableResult func wakeGeckoAX(pid: pid_t) -> Bool {
+    guard pid > 1 else { return false }
     geckoWakeLock.lock()
     geckoWokenPIDs = geckoWokenPIDs.filter { kill($0, 0) == 0 }
-    if geckoWokenPIDs.contains(pid) {
+    if !geckoWokenPIDs.insert(pid).inserted {
         geckoWakeLock.unlock()
         return false
     }
     geckoWakeLock.unlock()
     let err = AXUIElementSetAttributeValue(
         AXUIElementCreateApplication(pid), "AXManualAccessibility" as CFString, kCFBooleanTrue)
-    if err == .success {
+    if err != .success {
         geckoWakeLock.lock()
-        geckoWokenPIDs.insert(pid)
+        geckoWokenPIDs.remove(pid)
         geckoWakeLock.unlock()
-        return true
+        return false
     }
-    return false
+    return true
 }
 
 struct FirefoxAdapter: BrowserAdapter {
@@ -983,14 +993,11 @@ struct FirefoxAdapter: BrowserAdapter {
         return out
     }
     func tabs(for windowID: CGWindowID, windowTitle: String, ax: AXUIElement?, pid: pid_t) -> [BrowserTab] {
-        if wakeGeckoAX(pid: pid) {
-            usleep(45_000)
-        }
-        return axTabs(for: windowID, windowTitle: windowTitle, ax: ax)
+        // Never write AXManualAccessibility on quiet/focused multi-tab Gecko processes; read exposed AX tabs directly.
+        axTabs(for: windowID, windowTitle: windowTitle, ax: ax)
     }
     func activateTab(_ tab: BrowserTab, ax: AXUIElement?, pid: pid_t) -> Bool {
-        _ = wakeGeckoAX(pid: pid)
-        return axActivateTab(tab, ax: ax)
+        axActivateTab(tab, ax: ax)
     }
     func performFileAction(_ item: FileItem, pid: pid_t) -> Bool {
         // Gecko drops AXPress on New Window / New Private Window while inactive, and has no File item that reopens a
@@ -1033,7 +1040,7 @@ final class BrowserRegistry {
     static let shared = BrowserRegistry()
     static let allAdapters: [BrowserAdapter] = [DiaAdapter(), ChromiumAdapter(), SafariAdapter(), FirefoxAdapter()]
     /// Explicit Chromium adapter fallback (never DiaAdapter even though DiaAdapter precedes it in `allAdapters`).
-    static let chromiumAdapter: BrowserAdapter = allAdapters.first(where: { $0.id == "chromium" })!
+    static let chromiumAdapter: BrowserAdapter = ChromiumAdapter()
     /// Curated display order for the `+` launcher and context menus.
     static let curatedOrder: [(bundleID: String, shortName: String, fullName: String)] = [
         ("com.google.Chrome", "Chrome", "Google Chrome"),
@@ -1128,9 +1135,9 @@ final class BrowserRegistry {
         guard let bundleID else { return false }
         return anyAdapter(for: bundleID)?.marksAudioInTitle ?? false
     }
-    /// Wakes a browser's Accessibility tree off-main when its toolbar/page is still asleep.
+    /// Wakes a browser's Accessibility tree off-main only in explicit test hook flows (never on quiet user browsers).
     func wakeBrowserAX(bundleID: String?, pid: pid_t) {
-        guard let eng = bundleID.flatMap({ anyAdapter(for: $0)?.engine }) else { return }
+        guard hooks, let eng = bundleID.flatMap({ anyAdapter(for: $0)?.engine }) else { return }
         switch eng {
         case .gecko: wakeGeckoAX(pid: pid)
         case .chromium: _ = askOpen(pid)
