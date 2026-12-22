@@ -9,3 +9,6 @@ film/
 .DS_Store
 .claude/
 dist/
+# on this Mac only: the signing key, and launch media made once
+/signing-private/
+/promo/

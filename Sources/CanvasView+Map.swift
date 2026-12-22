@@ -182,6 +182,9 @@ extension CanvasView {
         let keys = Copy.menuItem("shortcuts", #selector(AppDelegate.showShortcuts))
         keys.target = NSApp.delegate
         m.addItem(keys)
+        let issue = Copy.menuItem("reportIssue", #selector(AppDelegate.reportIssue))
+        issue.target = NSApp.delegate
+        m.addItem(issue)
         let prefs = Copy.menuItem("settings", #selector(AppDelegate.openSettings))
         prefs.target = NSApp.delegate
         m.addItem(prefs)

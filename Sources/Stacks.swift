@@ -712,7 +712,7 @@ extension CanvasView {
         nearShaded = nil
         let solid = solidMaterials || highContrast
         let mid = f.home.toWorld(CGPoint(x: bounds.midX, y: bounds.midY))
-        placeShade(below: low, mid: mid)
+        placeShade(below: low, mid: mid, scale: f.home.scale)
         guard !solid else { return }
         let pile = f.pile
         let shots = stacked.filter { !fanned($0.id) }.compactMap { t in
@@ -721,7 +721,9 @@ extension CanvasView {
         renderHaze(shots: shots, scale: f.home.scale) { self.fan?.pile == pile }
     }
     /// Shared backdrop placement for both Stack Fan and Near-Full narrow-window focus.
-    private func placeShade(below target: CALayer, mid: CGPoint, alpha: CGFloat? = nil, reveal: Bool = true) {
+    private func placeShade(
+        below target: CALayer, mid: CGPoint, scale: CGFloat = 1, alpha: CGFloat? = nil, reveal: Bool = true
+    ) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if shade.sublayers == nil {
@@ -737,15 +739,18 @@ extension CanvasView {
         } else {
             paintShade()
         }
+        let s = max(min(scale, cam.scale), 0.05)
+        let tintW = max(bounds.width / s * 4, 4096)
+        let tintH = max(bounds.height / s * 4, 4096)
         world.insertSublayer(shade, below: target)
-        tint.bounds = CGRect(x: 0, y: 0, width: 1e6, height: 1e6)
+        tint.bounds = CGRect(x: 0, y: 0, width: tintW, height: tintH)
         tint.position = mid
         haze.contents = nil
         haze.isHidden = true
         CATransaction.commit()
         if reveal { shade.blend(hidden: false, Tokens.fanDimIn) }
     }
-    /// Renders one static <= 1024 px Gaussian-blurred snapshot of `shots` off the main thread.
+    /// Renders one static <= 320 px Gaussian-blurred snapshot of `shots` off the main thread.
     private func renderHaze(
         shots: [(picture: Any, part: CGRect, at: CGRect)], scale: CGFloat, revealShade: Bool = false,
         valid: @escaping () -> Bool
@@ -758,7 +763,7 @@ extension CanvasView {
             return
         }
         DispatchQueue.global(qos: .userInitiated).async {
-            let k = min(scale / 4, 1024 / max(box.width, box.height))
+            let k = min(scale / 6, 320 / max(box.width, box.height))
             let px = CGRect(x: 0, y: 0, width: (box.width * k).rounded(.up), height: (box.height * k).rounded(.up))
             let all = shots.reduce(CIImage.empty()) { under, s in
                 guard let i = ciPicture(s.picture) else { return under }
@@ -857,18 +862,28 @@ extension CanvasView {
         raise(t)
         let solid = solidMaterials || highContrast || !blur
         let mid = v.toWorld(CGPoint(x: bounds.midX, y: bounds.midY))
-        // For Blur, keep shade hidden until the static <=1024px haze renders so tint + blur fade in together
-        // as one smooth ease-out (with a 60 ms fallback if rendering takes longer).
-        placeShade(below: t.shadow, mid: mid, alpha: nearShadeAlpha(blur: blur), reveal: solid)
+        // Reveal the lightweight tinted shade immediately with the flight; defer Core Image neighbor blur until
+        // after landing so no GPU blur or competing top-level commit stalls the 120 Hz camera flight.
+        placeShade(below: t.shadow, mid: mid, scale: v.scale, alpha: nearShadeAlpha(blur: blur), reveal: true)
         guard !solid else { return }
-        let shots = stacked.filter { $0 !== t && !isUnder($0) }.compactMap { o in
-            o.layer.contents.map { (picture: $0, part: o.layer.contentsRect, at: o.layer.frame) }
-        }
-        renderHaze(shots: shots, scale: v.scale, revealShade: true) { self.nearShaded?.id == id && self.fan == nil }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-            if self.nearShaded?.id == id && self.fan == nil && self.shade.isHidden {
-                self.shade.blend(hidden: false, Tokens.fanDimIn)
+        let enqueueHaze = { [weak self, weak t] in
+            guard let self, let t, self.nearShaded?.id == id, self.nearShaded?.mode == "Blur", self.fan == nil else {
+                return
             }
+            let viewBox = self.bounds.insetBy(dx: -80, dy: -80)
+            let shots = self.stacked.filter { o in
+                o !== t && !self.isUnder(o) && v.toView(o.layer.frame).intersects(viewBox)
+            }.compactMap { o in
+                o.layer.contents.map { (picture: $0, part: o.layer.contentsRect, at: o.layer.frame) }
+            }
+            self.renderHaze(shots: shots, scale: v.scale, revealShade: false) {
+                self.nearShaded?.id == id && self.nearShaded?.mode == "Blur" && self.fan == nil
+            }
+        }
+        if fly != nil || steering != nil {
+            landed { enqueueHaze() }
+        } else {
+            enqueueHaze()
         }
     }
     func hideNearShade() {

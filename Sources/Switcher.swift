@@ -101,13 +101,14 @@ func switcherFirstPick(rows: Int, query: String, topIsFocus: Bool) -> Int {
     query.isEmpty && topIsFocus && rows > 1 ? 1 : 0
 }
 
-enum ModalKind { case switcher, scenes, sheet, firstRun }
+enum ModalKind { case switcher, scenes, sheet, issue, firstRun }
 
 /// The blur under a modal panel, over the whole window: the full-screen material, dimmed (black 0.30, Paper 0.10),
 /// so the panel's glass is not glass on grey glass. A click on it closes the panel; scroll and pinch stop here, so
 /// the camera stays still under the blur. Reduce Transparency: a solid scrim (black 0.35).
 final class Backdrop: NSView {
     var onClick: (() -> Void)?
+    weak var panel: NSView?
     init(frame: NSRect, solid: Bool, light: Bool) {
         super.init(frame: frame)
         wantsLayer = true
@@ -131,8 +132,14 @@ final class Backdrop: NSView {
     required init?(coder: NSCoder) { fatalError() }
     // the blur inside takes no clicks of its own
     override func hitTest(_ p: NSPoint) -> NSView? { frame.contains(p) ? self : nil }
-    override func mouseDown(with e: NSEvent) { onClick?() }
-    override func rightMouseDown(with e: NSEvent) { onClick?() }
+    // AppKit hands a press that no view of the panel takes to the view behind it, this one, and SwiftUI hands on
+    // every press, those on its buttons too: only one beside the panel closes it
+    private func press(_ e: NSEvent) {
+        if let panel, panel.frame.contains(panel.superview?.convert(e.locationInWindow, from: nil) ?? .zero) { return }
+        onClick?()
+    }
+    override func mouseDown(with e: NSEvent) { press(e) }
+    override func rightMouseDown(with e: NSEvent) { press(e) }
     override func scrollWheel(with e: NSEvent) {}
     override func magnify(with e: NSEvent) {}
     override func smartMagnify(with e: NSEvent) {}
@@ -269,7 +276,7 @@ final class ScopePillView: NSView {
 
         thumb.cornerRadius = (frame.height - 4) / 2
         thumb.cornerCurve = .continuous
-        thumb.backgroundColor = Tokens.accent.cgColor
+        thumb.backgroundColor = Tokens.accentFill(self)
         layer!.addSublayer(thumb)
 
         let segW = (frame.width - 4) / CGFloat(SwitcherScope.allCases.count)
@@ -289,6 +296,12 @@ final class ScopePillView: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        thumb.backgroundColor = Tokens.accentFill(self)
+        update(current, animated: false)
+    }
+
     @objc private func picked(_ sender: NSButton) {
         let cases = SwitcherScope.allCases
         guard cases.indices.contains(sender.tag) else { return }
@@ -307,15 +320,40 @@ final class ScopePillView: NSView {
         CATransaction.setAnimationTimingFunction(easeOut)
         thumb.frame = target
         CATransaction.commit()
+        let onAccent = NSColor(cgColor: Tokens.onAccent(self)) ?? .white
         for (i, b) in buttons.enumerated() {
             let active = i == idx
-            let fg = active ? NSColor.white : ink.withAlphaComponent(0.78)
+            let fg = active ? onAccent : ink.withAlphaComponent(0.78)
+            b.contentTintColor = fg
             b.attributedTitle = NSAttributedString(
                 string: SwitcherScope.allCases[i].rawValue,
                 attributes: [
                     .font: NSFont.systemFont(ofSize: 11, weight: active ? .semibold : .medium), .foregroundColor: fg,
                 ])
         }
+    }
+}
+
+private final class SwitcherField: NSTextField {
+    var onScopeShortcut: ((SwitcherScope) -> Void)?
+    override func performKeyEquivalent(with e: NSEvent) -> Bool {
+        if e.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+            let chars = e.charactersIgnoringModifiers
+        {
+            switch chars {
+            case "1":
+                onScopeShortcut?(.all)
+                return true
+            case "2":
+                onScopeShortcut?(.windows)
+                return true
+            case "3":
+                onScopeShortcut?(.tabs)
+                return true
+            default: break
+            }
+        }
+        return super.performKeyEquivalent(with: e)
     }
 }
 
@@ -326,7 +364,8 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         static var testTabsProvider: ((Tile) -> [BrowserTab])?
     #endif
     unowned let v: CanvasView
-    let panel: NSView, field = NSTextField(), rows: SwitcherRows, preview = CALayer(), previewWrap = CALayer()
+    let panel: NSView, field: NSTextField = SwitcherField(), rows: SwitcherRows, preview = CALayer(),
+        previewWrap = CALayer()
     let empty: NSTextField, position: NSTextField, hintBar: NSTextField, previewCaption: NSTextField
     let scopePill: ScopePillView
     // Pre-computed search indexes built once at open; AX tab rows merge asynchronously without clearing query.
@@ -375,6 +414,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             placeholder: Copy.Switcher.placeholder, placeholderColor: ink.withAlphaComponent(Tokens.inkTertiary),
             tracking: Tokens.switcherField.tracking)
         field.delegate = self
+        (field as? SwitcherField)?.onScopeShortcut = { [weak self] s in self?.setScope(s) }
         field.setAccessibilityLabel(Copy.Switcher.placeholder)
         field.frame = NSRect(x: 42, y: H - 54, width: 284, height: 44)
         position.frame = NSRect(x: 220, y: H - 84, width: 104, height: 16)
@@ -494,7 +534,8 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.indexGen == gen, self.v.switcher === self else { return }
-                self.tabItems = collected
+                let alive = Set(self.windowItems.map(\.tile.id))
+                self.tabItems = collected.filter { alive.contains($0.tile.id) }
                 self.filter()
             }
         }
@@ -675,7 +716,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         preview.contents = current?.layer.contents
         preview.contentsRect = current?.layer.contentsRect ?? CGRect(x: 0, y: 0, width: 1, height: 1)
         if case .tab(_, let tab, let winName, _, _, _) = currentItem {
-            let cap = tab.domain.isEmpty ? "in \(winName)" : "\(tab.domain) \u{2014} in \(winName)"
+            let cap = tab.domain.isEmpty ? "in \(winName)" : "\(tab.domain) \u{00B7} in \(winName)"
             previewCaption.stringValue = cap
             previewCaption.isHidden = false
         } else {
@@ -706,14 +747,19 @@ final class Switcher: NSObject, NSTextFieldDelegate {
     func closeCurrent() {
         guard let item = currentItem else { return }
         haptic(.press)
-        if let tab = item.browserTab, tab.id.hasPrefix("ext:"), BrowserRegistry.shared.isBridgeConnected {
-            _ = BrowserRegistry.shared.closeBridgeTab(tab)
-            tabItems.removeAll { $0.browserTab?.id == tab.id }
-            let oldPick = pick
-            filter()
-            if !shownItems.isEmpty {
-                pick = min(oldPick, shownItems.count - 1)
-                show()
+        if let tab = item.browserTab {
+            if tab.id.hasPrefix("ext:"), BrowserRegistry.shared.isBridgeConnected {
+                _ = BrowserRegistry.shared.closeBridgeTab(tab)
+                tabItems.removeAll { $0.browserTab?.id == tab.id }
+                let oldPick = pick
+                filter()
+                if !shownItems.isEmpty {
+                    pick = min(oldPick, shownItems.count - 1)
+                    show()
+                }
+            } else {
+                // AX-discovered tabs have no safe close handle: never fall through and close the whole parent window.
+                haptic(.limit)
             }
             return
         }
@@ -786,6 +832,7 @@ extension CanvasView {
         endRename(commit: true)
         peekAt(nil)
         let b = Backdrop(frame: bounds, solid: solidMaterials, light: Settings.shared.theme.light)
+        b.panel = panel
         b.onClick = { [weak self] in
             self?.closeModal()
             log("modal: closed by a click outside")
@@ -848,6 +895,11 @@ extension CanvasView {
         modal = nil
         switcher = nil
         scenesPanel = nil
+        tour = nil
+        if let active = issueSession {
+            issueSession = nil
+            active.cleanup()
+        }
         if m.kind == .firstRun {
             firstRunClosed = shownState == .firstRun
             firstRunAsked = false

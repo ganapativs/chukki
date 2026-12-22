@@ -7,10 +7,17 @@ import ScreenCaptureKit
 
 var saverEvery: Double { Double(Settings.shared.string(.saverEvery)) ?? 30 }
 
-/// How sharp a waiting window's picture is, as a part of its full 2x size. Full (~28 MB each) while few wait
-/// (<= 8), view-driven up to 24, and strictly memory-budgeted (~64 MB total offscreen footprint, floor 0.08)
-/// past 24 so 100s of Chrome windows keep flat, low RAM.
-func saverRes(waiting: Int, wanted: CGFloat) -> CGFloat {
+/// How sharp a waiting window's picture is, as a part of its full 2x size. When `compact` is true (live `.shared`
+/// memory compaction and background saver snapshots), ANY waiting tile (`waiting >= 1`) immediately targets a bounded
+/// view-sized resolution `min(0.5, max(wanted, 0.25))` (and tightens further past 24 tiles) so retained 28.6 MB
+/// IOSurfaces are released back to WindowServer right away.
+func saverRes(waiting: Int, wanted: CGFloat, compact: Bool = false) -> CGFloat {
+    if compact {
+        let viewBounded = min(0.5, max(wanted, 0.25))
+        guard waiting > 24 else { return viewBounded }
+        let budget = CGFloat(max(0.08, min(0.5, (64.0 / (Double(waiting) * 28.6)).squareRoot())))
+        return min(viewBounded, budget)
+    }
     if waiting <= 8 { return 1 }
     if waiting <= 24 { return max(wanted, 0.25) }
     let budget = CGFloat(max(0.08, min(0.5, (64.0 / (Double(waiting) * 28.6)).squareRoot())))
@@ -59,7 +66,7 @@ extension CanvasView {
         else { return }
         let now = CACurrentMediaTime()
         let waiting = tiles.values.filter { $0.paused == .shared }
-        func res(_ t: Tile) -> CGFloat { saverRes(waiting: waiting.count, wanted: t.wanted.res) }
+        func res(_ t: Tile) -> CGFloat { saverRes(waiting: max(waiting.count, 1), wanted: t.wanted.res, compact: true) }
         func soft(_ t: Tile) -> Bool { t.peekRes < res(t) * 0.95 }
         func seen(_ t: Tile) -> Bool { cam.toView(t.layer.frame).intersects(bounds) }
         guard
@@ -73,6 +80,9 @@ extension CanvasView {
             let p = peekSpot(t.size, place: r, stage: s)
         else { return }
         let k = res(t)
+        // Capture full 2x Retina when reading album art for an audio/player web app so covers stay razor crisp,
+        // then immediately re-compact the waiting tile's retained canvas layer back to `k`.
+        let captureK: CGFloat = (t.media == .audio || t.song?.cover != nil) ? 1.0 : k
         t.peekAt = now
         t.peekRes = k
         peeking = t.id  // set before it is taken: one that fails is tried again after 30 s, not at each look
@@ -84,8 +94,8 @@ extension CanvasView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
             guard self.tiles[t.id] === t, t.paused == .shared else { return self.peekEnd(t, ax) }
             let cfg = SCStreamConfiguration()
-            cfg.width = Int(t.size.width * 2 * k)
-            cfg.height = Int(t.size.height * 2 * k)
+            cfg.width = Int(t.size.width * 2 * captureK)
+            cfg.height = Int(t.size.height * 2 * captureK)
             cfg.showsCursor = false
             cfg.ignoreShadowsSingleWindow = true
             SCScreenshotManager.captureImage(
@@ -94,46 +104,45 @@ extension CanvasView {
                 DispatchQueue.main.async {
                     self.peekEnd(t, ax)
                     guard let img, self.tiles[t.id] === t, t.paused == .shared else { return }
+                    self.takeCover(t, img, fromStageRegion: t.part != nil)
                     CATransaction.begin()
                     CATransaction.setDisableActions(true)
                     self.show(t, img)
                     CATransaction.commit()
-                    self.takeCover(t, img)
+                    if captureK > k { self.compactSharedPicture(t) }
                     if hooks { log("saver: window \(t.id) has a new picture, \(img.width)x\(img.height)") }
                 }
             }
         }
     }
-    /// When many windows wait (> 8), a tile transitioning to `.shared` may still retain a full-res ~28 MB
-    /// IOSurface from when it was live. Asynchronously downsample it to a compact CGImage matching its saver
-    /// budget and release the IOSurface back to macOS.
+    /// Any tile entering `.shared` (`waiting >= 1`) immediately downsamples its retained ~28.6 MB IOSurface to a
+    /// view-sized CGImage (`min(0.5, max(wanted, 0.25))`) on `Backgrounds.queue` and releases the IOSurface back to
+    /// WindowServer.
     func compactSharedPicture(_ t: Tile, forceLow: Bool = false) {
         let waiting = tiles.values.reduce(0) { $0 + ($1.paused == .shared ? 1 : 0) }
-        guard forceLow || waiting > 8, let c = t.layer.contents else { return }
+        guard forceLow || waiting >= 1 || t.paused == .shared, let c = t.layer.contents else { return }
+        let isSurface = c is IOSurface
         let srcW = (c as? IOSurface)?.width ?? asCGImage(c)?.width ?? 0
-        let res = forceLow ? CGFloat(0.125) : saverRes(waiting: waiting, wanted: t.wanted.res)
+        let baseRes =
+            forceLow
+            ? CGFloat(0.125)
+            : saverRes(waiting: max(waiting, 1), wanted: t.wanted.res, compact: true)
+        let res =
+            !forceLow && waiting <= 2 && (t === focus || t.id == fullBefore)
+            ? max(0.75, baseRes)
+            : baseRes
         let targetW = max(96, Int((t.size.width * 2 * res).rounded()))
         let targetH = max(64, Int((t.size.height * 2 * res).rounded()))
-        guard srcW > targetW + targetW / 3 else { return }
+        guard isSurface || srcW > targetW + targetW / 3 else { return }
         let crop = t.layer.contentsRect
         let id = t.id
-        Backgrounds.queue.async { [weak self, weak t] in
-            guard let ci = ciPicture(c) else { return }
-            let ext = ci.extent
-            let srcRect = CGRect(
-                x: ext.minX + crop.minX * ext.width, y: ext.minY + crop.minY * ext.height,
-                width: crop.width * ext.width, height: crop.height * ext.height)
-            guard srcRect.width > 1, srcRect.height > 1 else { return }
-            let cropped = ci.cropped(to: srcRect)
-            let sx = CGFloat(targetW) / srcRect.width
-            let sy = CGFloat(targetH) / srcRect.height
-            let scaled = cropped.transformed(
-                by: CGAffineTransform(translationX: -srcRect.minX, y: -srcRect.minY)
-                    .concatenating(CGAffineTransform(scaleX: sx, y: sy)))
-            guard
-                let img = Backgrounds.ci.createCGImage(
-                    scaled, from: CGRect(x: 0, y: 0, width: targetW, height: targetH))
-            else { return }
+        let surf = c as? IOSurface
+        surf?.incrementUseCount()
+        let work = { [weak self, weak t] in
+            let maxDim = CGFloat(max(targetW, targetH))
+            let img = snapshotSurface(c, contentsRect: crop, maxDim: maxDim)
+            surf?.decrementUseCount()
+            guard let img else { return }
             DispatchQueue.main.async {
                 guard let self, let t, self.tiles[id] === t, t.paused == .shared else { return }
                 CATransaction.begin()
@@ -143,6 +152,11 @@ extension CanvasView {
                 t.peekRes = res
                 CATransaction.commit()
             }
+        }
+        if fly != nil || steering != nil {
+            Backgrounds.queue.asyncAfter(deadline: .now() + 0.28, execute: work)
+        } else {
+            Backgrounds.queue.async(execute: work)
         }
     }
     /// Back to its place, also when you clicked it meanwhile. Not a window that left the canvas.

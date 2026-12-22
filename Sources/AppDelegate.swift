@@ -3,6 +3,9 @@ import AppKit
 import Carbon.HIToolbox
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation, NSWindowDelegate {
+    static var deferStageForFullScreenLaunch = false
+    private static let fastFullScreenDuration: TimeInterval = 0.14
+    private var launchStagePending = false
     var window: CanvasWindow!
     var again = false  // Reopen or Restart was pressed: a new copy starts after this one, unless the quit is given up
     var e2e = false, switchedStageManager = false
@@ -156,7 +159,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 it("bringBack", #selector(bringBack(_:))), nil,
             ])
         wm.delegate = self  // the workbench's windows are listed here, each with its jump key
-        let help = sub(Copy.Menu.help, [it("shortcuts", #selector(showShortcuts))])
+        let help = sub(
+            Copy.Menu.help,
+            [
+                it("shortcuts", #selector(showShortcuts)), it("tour", #selector(showTour)), nil,
+                it("reportIssue", #selector(reportIssue)),
+            ])
         // Command-?, the sheet's first key: kept, unlisted, while this app is in front
         let old = NSMenuItem(title: Copy.Sheet.title, action: #selector(showShortcuts), keyEquivalent: "?")
         old.isHidden = true
@@ -167,7 +175,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // A standard window with close, minimise and full-screen buttons, and the system's own full screen
         // (green button, control-command-F, View menu). A borderless window above everything on every Space
         // hid the title-bar buttons and had to hide itself for other apps, so it was dropped.
-        let frame = (canvasScreen() ?? NSScreen.main!).visibleFrame  // the screen the tile size is read from
+        let oneSpace = !NSScreen.screensHaveSeparateSpaces
+        let willFillAtLaunch =
+            fillsAtStart && !args.contains("--selfcheck") && ProcessInfo.processInfo.environment["STACK_OUT"] == nil
+        Self.deferStageForFullScreenLaunch = willFillAtLaunch
+        let targetScreen = canvasScreen() ?? NSScreen.main!
+        let frame = willFillAtLaunch ? targetScreen.frame : targetScreen.visibleFrame
         window = CanvasWindow(
             contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
@@ -184,7 +197,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // Stage Manager shows one app's windows at a time. Turning it off keeps the canvas on screen while
         // Chrome is the active app (measured). With one Space for all displays no way into full screen
         // (menu, Settings, green button, launch) is offered.
-        let oneSpace = !NSScreen.screensHaveSeparateSpaces
         window.collectionBehavior = [.canJoinAllApplications, oneSpace ? .fullScreenNone : .fullScreenPrimary]
         window.isReleasedWhenClosed = false
         window.delegate = self  // a close that you did not ask for (windowShouldClose) never quits the app
@@ -197,10 +209,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // window. With "Displays have separate Spaces" off, a full-screen Space would leave the stage's
         // windows on the desktop Space, out of capture's sight, so the canvas starts as a window then.
         log("start: displays have separate Spaces \(oneSpace ? "off: the canvas is a window" : "on")")
-        // Wait for DisplayGate's 2.6 s quiet window if hidden displays were just created at launch so full-screen
-        // entry never overlaps a CGVirtualDisplay reconfiguration.
-        let fillDelay = max(0.3, DisplayGate.remaining())
-        DispatchQueue.main.asyncAfter(deadline: .now() + fillDelay) { self.fill() }
+        if willFillAtLaunch {
+            startStage()
+        } else {
+            let fillDelay = max(0.3, DisplayGate.remaining())
+            DispatchQueue.main.asyncAfter(deadline: .now() + fillDelay) { self.fill() }
+        }
         // The jump keys are taken only while this app or Chrome is the front app; in every other app the
         // keys are theirs.
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
@@ -337,7 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             case .fullScreen:
                 // A full-screen change waits for DisplayGate like every other display change (the 2.6 s rule).
                 // The setting is read again when the wait ends, so two quick flips make at most one change.
-                DispatchQueue.main.asyncAfter(deadline: .now() + DisplayGate.remaining()) { [weak self] in
+                DisplayGate.whenQuiet { [weak self] in
                     guard let self, !self.leaving,
                         self.window.styleMask.contains(.fullScreen) != Settings.shared.bool(.fullScreen)
                     else { return }
@@ -350,20 +364,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 self.hotKeys = []
                 self.onFront?(NSWorkspace.shared.frontmostApplication)
                 log("hot keys: now \(Settings.shared.string(.hotKeyMods))")
-                for top in NSApp.mainMenu?.items ?? [] {
-                    for i in top.submenu?.items ?? [] {
+                func updateMenuKeys(_ items: [NSMenuItem]) {
+                    for i in items {
                         if let id = i.representedObject as? String, let k = Copy.keys.first(where: { $0.id == id }) {
                             i.keyEquivalentModifierMask = Copy.mask(k)
                         }
+                        if let sub = i.submenu { updateMenuKeys(sub.items) }
                     }
                 }
+                updateMenuKeys(NSApp.mainMenu?.items ?? [])
             case .theme, .gradient, .gridStyle, .depth, .motion, .snapGrid, .guides, .miniVideo, .newWindowProfile,
                 .batterySaver, .openAtLogin, .updates, .haptics, .liveWindows, .clock, .showMap, .mapOpen, .clickFocus,
                 .ripple, .focusBackdrop, .halftoneAt, .halftoneCell, .playBar, .equalizer, .eqLook, .eqSmall,
                 .eqColours,
                 .saverEvery, .toolbarPlace, .browserEngines, .disabledBrowsers, .switcherScope, .switcherTabs,
                 .autoStackMedia,
-                .autoStackDomain, .autoColorProfile:
+                .autoStackDomain, .autoColorProfile,
+                .introSeen, .soundFX, .soundVolume, .bgParallax, .bgVariant, .bgLightAngle, .autoRescueDRM:
                 break
             }
         }
@@ -504,7 +521,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         quitBy = ""
         quitAt = 0
         NSApp.setActivationPolicy(.regular)
-        window.setFrame((canvasScreen() ?? NSScreen.main!).visibleFrame, display: true)
+        window.alphaValue = 1
+        if let fallback = canvasScreen() ?? NSScreen.main ?? NSScreen.screens.first {
+            window.setFrame(fallback.visibleFrame, display: true)
+        }
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(c)
         NSApp.activate(ignoringOtherApps: true)
@@ -514,21 +534,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // as at a launch: the displays first, then full screen (respecting DisplayGate's 2.6 s quiet window)
         DispatchQueue.main.asyncAfter(deadline: .now() + waited) {
             guard !self.gone, !self.leaving else { return }
-            if !has, c.stages.isEmpty { c.makeStage() }
+            // one still on its way out: screenChanged makes the stage after it
+            if !has, c.stages.isEmpty, c.dying.isEmpty { c.makeStage() }
             let after = max(0.3, DisplayGate.remaining())
             DispatchQueue.main.asyncAfter(deadline: .now() + after) {
                 self.fill()
-                DisplayGate.markChanged()
                 c.setLive()
             }
         }
     }
-    /// The canvas goes full screen, if it starts so. Not before the permissions (granted): System Settings
-    /// opens beside the card then.
-    func fill() {
-        guard granted, !gone, !leaving, !args.contains("--windowed"), NSScreen.screensHaveSeparateSpaces,
-            Settings.shared.bool(.fullScreen), !window.styleMask.contains(.fullScreen)
-        else { return }
+    /// Does a start go full screen? Not before the permissions (granted): System Settings opens beside the card
+    /// then.
+    private var fillsAtStart: Bool {
+        granted && NSScreen.screensHaveSeparateSpaces && !args.contains("--windowed")
+            && Settings.shared.bool(.fullScreen)
+    }
+    /// The canvas goes full screen, if it starts so, and never within 2.6 s of another display change.
+    func fill() { DisplayGate.whenQuiet { [weak self] in self?.fillNow() } }
+    private func fillNow() {
+        guard fillsAtStart, !gone, !leaving, !window.styleMask.contains(.fullScreen) else { return }
         if let s = canvasScreen(), window.screen != s {
             log(
                 "launch: canvas window was on \(window.screen?.localizedName ?? "no screen"), back to \(s.localizedName)"
@@ -553,15 +577,97 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 }
             }, forMode: .common)  // a timer: the main queue may be the one waiting
     }
+    /// A launch, or the permissions came while the app runs. Enter full screen immediately via custom 0.14 s
+    /// animation (< 0.2 s usable), then build virtual displays after DisplayGate's 2.6 s quiet window so display and
+    /// Space transitions never overlap.
+    func startStage() {
+        launchStagePending = true
+        guard fillsAtStart, !window.styleMask.contains(.fullScreen) else { return scheduleDeferredLaunchStage() }
+        Self.deferStageForFullScreenLaunch = true
+        DispatchQueue.main.async { self.fill() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            guard let self, self.launchStagePending, !self.window.styleMask.contains(.fullScreen) else { return }
+            Self.deferStageForFullScreenLaunch = false
+            self.scheduleDeferredLaunchStage()
+        }
+    }
+    private func scheduleDeferredLaunchStage() {
+        guard launchStagePending else { return }
+        Self.deferStageForFullScreenLaunch = false
+        guard !gone, !leaving, let c = canvas else {
+            launchStagePending = false
+            return
+        }
+        guard c.stages.isEmpty else {
+            launchStagePending = false
+            return
+        }
+        guard DisplayGate.isQuiet() else {
+            return DisplayGate.whenQuiet { [weak self] in self?.scheduleDeferredLaunchStage() }
+        }
+        launchStagePending = false
+        c.makeStage()
+    }
+
+    // Custom fast full-screen enter/exit animations keep launch usable in < 0.2 s and quit snappy in 0.14 s.
+    func customWindowsToEnterFullScreen(for window: NSWindow) -> [NSWindow]? {
+        window === self.window ? [window] : nil
+    }
+    func customWindowsToEnterFullScreen(for window: NSWindow, on screen: NSScreen) -> [NSWindow]? {
+        window === self.window ? [window] : nil
+    }
+    func window(_ window: NSWindow, startCustomAnimationToEnterFullScreenWithDuration duration: TimeInterval) {
+        guard let screen = window.screen ?? canvasScreen() ?? NSScreen.main ?? NSScreen.screens.first else { return }
+        self.window(window, startCustomAnimationToEnterFullScreenOn: screen, withDuration: duration)
+    }
+    func window(
+        _ window: NSWindow, startCustomAnimationToEnterFullScreenOn screen: NSScreen,
+        withDuration duration: TimeInterval
+    ) {
+        let target = screen.frame
+        let fast = min(duration, calm ? 0.05 : Self.fastFullScreenDuration)
+        window.alphaValue = 1
+        NSAnimationContext.runAnimationGroup {
+            $0.duration = fast
+            $0.timingFunction = easeOut
+            window.animator().setFrame(target, display: true)
+        }
+    }
+    func customWindowsToExitFullScreen(for window: NSWindow) -> [NSWindow]? {
+        window === self.window ? [window] : nil
+    }
+    func window(_ window: NSWindow, startCustomAnimationToExitFullScreenWithDuration duration: TimeInterval) {
+        let target =
+            (window.screen ?? canvasScreen() ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? window.frame
+        let fast = min(duration, calm ? 0.05 : Self.fastFullScreenDuration)
+        let fadingOut = leaving
+        NSAnimationContext.runAnimationGroup {
+            $0.duration = fast
+            $0.timingFunction = easeOut
+            window.animator().setFrame(target, display: true)
+            if fadingOut { window.animator().alphaValue = 0 }
+        }
+    }
+
     // A full-screen change counts from its start as well as its end: a display change during the animation
     // overlaps it.
     func windowWillEnterFullScreen(_ n: Notification) { DisplayGate.markChanged() }
     func windowWillExitFullScreen(_ n: Notification) { DisplayGate.markChanged() }
     func windowDidEnterFullScreen(_ n: Notification) {
         DisplayGate.markChanged()
+        if launchStagePending {
+            scheduleDeferredLaunchStage()
+        }
+    }
+    func windowDidFailToEnterFullScreen(_ w: NSWindow) {
+        DisplayGate.markChanged()
+        if launchStagePending {
+            scheduleDeferredLaunchStage()
+        }
     }
     func windowDidExitFullScreen(_ n: Notification) {
         DisplayGate.markChanged()
+        if !leaving { window.alphaValue = 1 }
         if leaving {
             log("quit: out of full screen in \(Int((CACurrentMediaTime() - leftAt) * 1000)) ms")
             let step = quitStep(quitPhase, .fullScreenExited)
@@ -577,7 +683,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         if stageGuard == nil { stageGuard = guardStageManager() }
     }
     func applicationWillTerminate(_ n: Notification) {
-        defer { logQueue.sync {} }  // the quit rows reach run.log before the process ends
+        IssueReportSession.cleanupAllTempDirs(forceAll: true)
+        defer { flushLog() }  // coalesced repeats + quit rows reach run.log before the process ends
         canvas?.windClock?.invalidate()
         if !quitPhase.isOver {
             canvas?.letGo()
@@ -639,6 +746,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc func historyBack() { canvas?.goHistory(-1) }
     @objc func historyForward() { canvas?.goHistory(1) }
     @objc func showShortcuts() { canvas?.openShortcuts() }
+    @objc func showTour() {
+        back()
+        canvas?.openOnboarding()
+    }
+    @objc func reportIssue() {
+        back()
+        canvas?.openIssueReporter()
+    }
     /// Settings > General > Check Permissions: the first-run card again, over the canvas.
     /// Settings > General shows the answer, and the button that updates.
     @objc func checkForUpdates() {
@@ -651,8 +766,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
     @objc func newIncognito() {
         if let c = canvas {
+            let fallbackBrowser = BrowserRegistry.shared.installedBrowsers().first?.bundleID ?? chromeID
             c.openWindow(
-                browserID: BrowserRegistry.shared.hostBrowser(of: c.focus?.app?.bundleIdentifier) ?? chromeID,
+                browserID: BrowserRegistry.shared.hostBrowser(of: c.focus?.app?.bundleIdentifier) ?? fallbackBrowser,
                 profile: c.focus?.profile, incognito: true,
                 at: c.cam.toWorld(CGPoint(x: c.bounds.midX, y: c.bounds.midY)))
         }
@@ -885,6 +1001,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
         if !window.isVisible {
             log("canvas window shown again from the Dock")
+            window.alphaValue = 1
             window.makeKeyAndOrderFront(nil)
         }
         return true

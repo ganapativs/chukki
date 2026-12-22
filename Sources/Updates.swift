@@ -103,6 +103,8 @@ import Security
         return app
     }
     enum Refused: Error { case noFile, signature, version, place }
+    /// Cached signature status for the running bundle so SwiftUI bodies avoid spawning codesign verification repeatedly.
+    nonisolated static let isCurrentBundleSigned: Bool = signed(Bundle.main.bundleURL)
     /// Whole, and signed with Chukki's certificate.
     nonisolated static func signed(_ app: URL) -> Bool {
         var code: SecStaticCode?

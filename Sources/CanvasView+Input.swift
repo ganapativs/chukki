@@ -38,6 +38,8 @@ extension CanvasView {
             }
             log("menu: Escape to Chrome before the jump, a menu was open")
         }
+        // the interactive tour's own small desk answers the key, and your windows stay where they are
+        if modal != nil, let tour { return tour.input.send(.key(id)) }
         if let m = modal {  // a hot key closes the modal panel; the one that opened it only closes it
             let again =
                 (id == 52 && m.kind == .switcher) || (id == 53 && m.kind == .sheet) || (id == 43 && m.kind == .scenes)
@@ -177,7 +179,6 @@ extension CanvasView {
         c.post(tap: .cghidEventTap)
     }
     override func scrollWheel(with e: NSEvent) {
-        focus?.throttleIdle(false)
         // The coast of an earlier fling must not end a jump's flight; the keys already went to
         // that tile
         if fly != nil, !e.momentumPhase.isEmpty { return }
@@ -620,7 +621,6 @@ extension CanvasView {
         goPointed()
     }
     override func keyDown(with e: NSEvent) {
-        focus?.throttleIdle(false)
         if newWindowPopover != nil {
             if Int(e.keyCode) == kVK_Escape { closeNewWindowPopover(animated: true) }
             return
@@ -723,7 +723,7 @@ extension CanvasView {
         guard let pop = newWindowPopover else { return }
         newWindowPopover = nil
         pop.dismiss(animated: animated) { [weak self] in
-            if self?.modal == nil { self?.window?.makeFirstResponder(self) }
+            if self?.modal == nil, self?.newWindowPopover == nil { self?.window?.makeFirstResponder(self) }
         }
     }
     /// Context-menu version grouped by every installed enabled browser, plus Web Apps. menuSpot must be set.

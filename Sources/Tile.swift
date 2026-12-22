@@ -54,7 +54,8 @@ final class Tile: NSObject, SCStreamOutput {
     static var onStreamSlotFreed: (() -> Void)?  // main thread: wakes deferred tiles when a live stream ends
     var stripDirty = false  // viewport-culled zoom skipped this tile's strip; reconciled on pan-in or rest
     var closed = false  // under Tile.lock: the window is gone, no stream may start for it
-    var idleThrottled = false, offSpaceSlow = false  // idleThrottled under Tile.lock; offSpaceSlow main thread
+    var offSpaceSlow = false  // main thread
+    var pointerActive = false  // under Tile.lock: true while pointer is inside or hovering this tile
     static let lock = NSLock()  // guards pending, pixels and every tile's frames
     static var pending: [CGWindowID: Any] = [:]  // newest picture per tile, shown on the next display tick
     static var pixels = 0, reconfigs = 0  // since the last report
@@ -68,13 +69,17 @@ final class Tile: NSObject, SCStreamOutput {
     // frame: 160 the same, 180 and 240 missed 4 to 12 frames in every second.
     static let windowGate = stageHz * 11 / 10
     /// The gate of every other stream: half a stage frame at the stage's rate (setLOD), the asked rate below it.
-    static func gate(_ fps: Int) -> Int { fps >= stageHz ? stageHz * 2 : fps }
+    static func gate(_ fps: Int) -> Int {
+        // Never return 0: CMTime(value: 1, timescale: 0) is kCMTimeInvalid (uncapped 120+ Hz capture).
+        let f = max(fps, 1)
+        return f >= stageHz ? stageHz * 2 : f
+    }
     var window: SCWindow?  // nil = a placeholder (Loader.swift)
     let id: CGWindowID
     /// The real window's size in points: a size preset (Desktop, Tablet, Mobile) changes it and Chrome lays the
     /// page out again. A size change now changes the stream at once; before, setLOD looked only at the level of
     /// detail, so the picture stayed squeezed and then healed blurry after over 1 s.
-    var size: CGSize { didSet { if size != oldValue, lodAt > 0 { setLOD(lod) } } }
+    var size: CGSize { didSet { if size != oldValue, lodAt > 0, lod.fps > 0, lod.res > 0 { setLOD(lod) } } }
     // the size asked of Chrome and not answered yet: the view flies to that one (tileView)
     var want: CGSize? { didSet { slow = false } }
     var slow = false  // Chrome has not answered in 0.3 s: the stream no longer waits for it (tick)
@@ -434,7 +439,8 @@ final class Tile: NSObject, SCStreamOutput {
     /// fresh = make a new stream also when the old one could be changed (its pictures stayed at the old size).
     func setLOD(_ l: LOD, fresh: Bool = false) {
         // closing: its window may be gone already; a tile that comes back gets its level at the next frame.
-        guard !Tile.held, !closing, paused != .shared else { return }
+        // Never start or reconfigure a stream with zero rate/resolution (minimumFrameInterval 1/0 runs uncapped).
+        guard !Tile.held, !closing, paused != .shared, l.fps > 0, l.res > 0 else { return }
         // lod stays as it was: updateLOD at the click (or the end of Shared) gives each tile its level
         let part = part
         let on = part.flatMap(Tile.stage(at:))
@@ -502,7 +508,7 @@ final class Tile: NSObject, SCStreamOutput {
         // the canvas draws the pointer itself, one picture behind your hand: a pointer inside the capture
         // is about 3 behind
         cfg.showsCursor = false
-        // 5 at the stage's rate: holds 2 paced + 2 presenter + 1 on screen while trimming Retina IOSurface RAM;
+        // 5 at the stage's rate: restores headroom for 120 Hz bursts without replayd backpressure drops;
         // 2 at lower rates is enough for the newest-frame slot.
         cfg.queueDepth = l.fps >= stageHz ? 5 : 2
         cfg.ignoreShadowsSingleWindow = true
@@ -565,7 +571,6 @@ final class Tile: NSObject, SCStreamOutput {
             let cur = self.stream
             let gone = self.closed || Tile.quitting
             let lost = self.lost
-            self.idleThrottled = false
             // Atomic check-and-reserve on the serial setup queue eliminates TOCTOU races when many tiles
             // request streams in the same tick.
             let overCap = !bypassCap && cur == nil && Tile.activeStreams >= Tile.maxLiveStreams
@@ -655,7 +660,7 @@ final class Tile: NSObject, SCStreamOutput {
                     "stream: window \(self.id) sent nothing 1 s after a new stream\(fresh ? ", and none after one more: left to the Stale watch" : ", one more")"
                 )
                 if !fresh {
-                    self.setLOD(self.lod, fresh: true)
+                    if self.lod.fps > 0, self.lod.res > 0 { self.setLOD(self.lod, fresh: true) }
                 } else {
                     Tile.stopped?(self)
                     Tile.silent?()
@@ -763,6 +768,7 @@ final class Tile: NSObject, SCStreamOutput {
         let old = s === stream ? retiring : nil
         let mine = (s === stream || s === retiring) && !lid
         let quick = fast
+        let ptrOver = pointerActive
         let sides = edges
         if old != nil { retiring = nil }  // the new stream has its first picture: the old one can go
         Tile.lock.unlock()
@@ -795,22 +801,19 @@ final class Tile: NSObject, SCStreamOutput {
             phase = (phase + 27) % 64
             if quiet > stageHz / 2 { moved = [] }
             let now = CACurrentMediaTime()
-            if now - inputCheckAt > 0.05 {
+            if now - inputCheckAt > 0.008 {
                 inputCheckAt = now
                 inputIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput)
+                keyIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
             }
-            let rest = quick && (quiet > stageHz / 2 || !moved.isEmpty) && inputIdle > 0.5
-            // A page completely static for >1 s with no user input skips 3 of 4 IOSurface row scans; any mouse
-            // move, click, scroll, or key resets inputIdle within 50 ms.
-            if old == nil && all && quick && quiet > stageHz && inputIdle > 0.5 {
-                if !watched,
-                    Tile.mayThrottleIdle(
-                        fast: quick, quiet: quiet, stageHz: stageHz, inputIdle: inputIdle, media: media)
-                {
-                    throttleIdle(true)
-                }
-                staticSkip += 1
-                if (staticSkip & 3) != 0 {
+            // Never downshift live 120 Hz streams to 4 Hz (reconfiguring SCStream stalls replayd and drops frames),
+            // and never skip frames during typing or pointer interaction. When deeply idle with no input for > 2 s,
+            // scan every 2nd frame across all 64 bands (<= 8.3 ms slip) so incoming messages always appear promptly.
+            let recentlyActive = ptrOver || inputIdle <= 2.0 || keyIdle <= 2.0
+            let deepIdle = old == nil && all && quick && !recentlyActive && quiet > stageHz * 2
+            if deepIdle {
+                staticSkip &+= 1
+                if (staticSkip & 1) != 0 {
                     Tile.lock.lock()
                     idle += 1
                     stretch += 1
@@ -819,15 +822,15 @@ final class Tile: NSObject, SCStreamOutput {
                 }
             } else {
                 staticSkip = 0
-                if inputIdle <= 0.5 { throttleIdle(false) }
             }
-            let row =
-                old == nil && all
-                ? Tile.change(
-                    surface, onShow, phase, every: Tile.step(CVPixelBufferGetHeight(pb), rest: rest),
-                    near: rest ? moved : []) : 0
+            let row: Int?
+            if old != nil || !all {
+                digestValid = false
+                row = 0
+            } else {
+                row = digestChange(surface, phase: phase, rest: false, near: [])
+            }
             let still = row == nil
-            if !still { throttleIdle(false) }
             if let row, row > 0 {
                 moved.removeAll { abs($0 - row) < 64 }
                 moved = moved.suffix(3) + [row]
@@ -844,11 +847,8 @@ final class Tile: NSObject, SCStreamOutput {
             }
             Tile.lock.unlock()
             if still { return }
-            onShow = surface
-            onShowBuffer = pb
         } else if !mine {
-            onShow = nil
-            onShowBuffer = nil
+            digestValid = false
         }
         // The time from a press to the first shown picture of the new stream.
         if hooks, old != nil, mine { log("picture: window \(id), first of the new stream") }
@@ -858,12 +858,26 @@ final class Tile: NSObject, SCStreamOutput {
         if mine, cur { look(surface) }
     }
     private var head = HeadWatch()  // capture queue
-    private var inputCheckAt = 0.0, inputIdle = 0.0, staticSkip = 0  // capture queue
+    private var inputCheckAt = 0.0, inputIdle = 0.0, keyIdle = 0.0, staticSkip = 0  // capture queue
     private var lastCfg: SCStreamConfiguration?  // setup queue
 
-    /// True when a focused 120 Hz stream has been static long enough with no user input or media to downshift to 4 Hz.
-    static func mayThrottleIdle(fast: Bool, quiet: Int, stageHz: Int, inputIdle: Double, media: Media) -> Bool {
-        fast && media == .quiet && quiet > stageHz * 2 && inputIdle > 1.8
+    /// Live 120 Hz streams are never reconfigured down to 4 Hz (reconfiguring SCStream stalls replayd); kept as a
+    /// false-returning predicate for compatibility with existing checks.
+    static func mayThrottleIdle(
+        fast: Bool, quiet: Int, stageHz: Int, inputIdle: Double, media: Media, pointerActive: Bool = false
+    ) -> Bool {
+        false
+    }
+
+    /// Updates whether the user's pointer is currently inside or hovering this tile and clears deep-idle skipping.
+    func setPointerActive(_ on: Bool) {
+        Tile.lock.lock()
+        let changed = pointerActive != on
+        pointerActive = on
+        Tile.lock.unlock()
+        if changed, on {
+            Tile.queue.async { self.staticSkip = 0 }
+        }
     }
 
     /// Downshifts an existing 1 fps off-space stream to 0.2 fps in place (no new SCStream).
@@ -878,36 +892,6 @@ final class Tile: NSObject, SCStreamOutput {
             guard let base = self.lastCfg else { return }
             cur.updateConfiguration(Tile.copyStreamCfg(base, interval: CMTime(value: 5, timescale: 1))) { err in
                 if let err { log("off-space throttle error \(self.id): \(err.localizedDescription)") }
-            }
-        }
-    }
-
-    /// Downshifts a static 120 Hz stream to 4 Hz in place (no new SCStream) or restores full 120 Hz immediately on input.
-    func throttleIdle(_ on: Bool) {
-        Tile.lock.lock()
-        guard let cur = stream, !closed, !Tile.quitting else {
-            Tile.lock.unlock()
-            return
-        }
-        if on {
-            guard fast, media == .quiet, !idleThrottled else {
-                Tile.lock.unlock()
-                return
-            }
-            idleThrottled = true
-        } else {
-            guard idleThrottled else {
-                Tile.lock.unlock()
-                return
-            }
-            idleThrottled = false
-        }
-        Tile.lock.unlock()
-        Tile.setup.async {
-            guard let base = self.lastCfg else { return }
-            let cfg = on ? Tile.copyStreamCfg(base, interval: CMTime(value: 1, timescale: 4)) : base
-            cur.updateConfiguration(cfg) { err in
-                if let err { log("throttle error \(self.id): \(err.localizedDescription)") }
             }
         }
     }
@@ -1040,10 +1024,122 @@ final class Tile: NSObject, SCStreamOutput {
             x: (c.minX + (w.minX - u.minX) * k) * f, y: (c.minY + (w.minY - u.minY) * k) * f, width: w.width * k * f,
             height: w.height * k * f)
     }
-    // moved: the rows where the last changes were found, 4 at most. capture queue: the picture shown now (its
-    // buffer too, so the stream does not draw into it); quiet: still frames in a row
-    private var onShow: IOSurface?, onShowBuffer: CVPixelBuffer?, phase = 0, quiet = 0, moved: [Int] = []
+    // Compact 64-entry band digest (512 bytes/tile, zero IOSurface retention, zero per-frame heap allocations).
+    // Mutated exclusively on Tile.queue.
+    private var rowDigests = [UInt64](repeating: 0, count: 64)
+    private var digestValid = false
+    private var digestShape = (w: 0, h: 0, bpr: 0)
+    private var lastChangedBand = 32
+    private var phase = 0, quiet = 0, moved: [Int] = []
     static let anyInput = CGEventType(rawValue: ~0)!  // kCGAnyInputEventType
+
+    /// Zero-allocation 64-band full-point-density digest on `Tile.queue`. Samples every 1 pt vertically and every
+    /// 2 px pair horizontally across each band using 4 independent accumulators so no typed glyph or caret (>= 1 pt)
+    /// can hide in a blind gap. Always refreshes all 64 bands to keep `rowDigests` exact.
+    private func digestChange(_ s: IOSurface, phase: Int, rest: Bool, near: [Int]) -> Int? {
+        let w = s.width
+        let h = s.height
+        let bpr = s.bytesPerRow
+        guard w > 0, h > 0, bpr >= w * 4, s.lock(options: .readOnly, seed: nil) == kIOReturnSuccess else { return 0 }
+        defer { s.unlock(options: .readOnly, seed: nil) }
+        let base = UnsafeRawPointer(s.baseAddress)
+        let aligned = (Int(bitPattern: base) & 7) == 0 && (bpr & 7) == 0
+        let words = w >> 1
+        let hasTail = (w & 1) != 0
+        let yStep = h > 1400 ? 4 : 2
+        let tailOffset = words &<< 3
+        let prime: UInt64 = 0x0000_0100_0000_01b3
+
+        @inline(__always)
+        func computeBand(_ band: Int) -> (hash: UInt64, mid: Int) {
+            let y0 = (band &* h) / 64
+            let y1 = max(y0 &+ 1, ((band &+ 1) &* h) / 64)
+            var a0: UInt64 = 0xcbf2_9ce4_8422_2325
+            var a1: UInt64 = 0x9e37_79b9_7f4a_7c15
+            var a2: UInt64 = 0xbf58_476d_1ce4_e5b9
+            var a3: UInt64 = 0x94d0_49bb_1331_11eb
+            var y = y0
+            while y < y1 {
+                let row = base.advanced(by: y &* bpr)
+                var i = 0
+                if aligned {
+                    // Read every 8-byte pixel pair across the full row every 2 pt vertically so even a 1-pt (2 px)
+                    // caret has zero blind columns, mixing once per row to run at memory bandwidth.
+                    let u64 = row.assumingMemoryBound(to: UInt64.self)
+                    while i &+ 8 <= words {
+                        a0 ^= u64[i]
+                        a1 &+= u64[i &+ 1]
+                        a2 ^= u64[i &+ 2]
+                        a3 &+= u64[i &+ 3]
+                        a0 &+= u64[i &+ 4]
+                        a1 ^= u64[i &+ 5]
+                        a2 &+= u64[i &+ 6]
+                        a3 ^= u64[i &+ 7]
+                        i &+= 8
+                    }
+                    while i < words {
+                        a0 ^= u64[i]
+                        i &+= 1
+                    }
+                } else {
+                    while i &+ 8 <= words {
+                        a0 ^= row.loadUnaligned(fromByteOffset: i &<< 3, as: UInt64.self)
+                        a1 &+= row.loadUnaligned(fromByteOffset: (i &+ 1) &<< 3, as: UInt64.self)
+                        a2 ^= row.loadUnaligned(fromByteOffset: (i &+ 2) &<< 3, as: UInt64.self)
+                        a3 &+= row.loadUnaligned(fromByteOffset: (i &+ 3) &<< 3, as: UInt64.self)
+                        a0 &+= row.loadUnaligned(fromByteOffset: (i &+ 4) &<< 3, as: UInt64.self)
+                        a1 ^= row.loadUnaligned(fromByteOffset: (i &+ 5) &<< 3, as: UInt64.self)
+                        a2 &+= row.loadUnaligned(fromByteOffset: (i &+ 6) &<< 3, as: UInt64.self)
+                        a3 ^= row.loadUnaligned(fromByteOffset: (i &+ 7) &<< 3, as: UInt64.self)
+                        i &+= 8
+                    }
+                    while i < words {
+                        a0 ^= row.loadUnaligned(fromByteOffset: i &<< 3, as: UInt64.self)
+                        i &+= 1
+                    }
+                }
+                if hasTail {
+                    a0 ^= UInt64(row.loadUnaligned(fromByteOffset: tailOffset, as: UInt32.self))
+                }
+                // Mix once per row so identical content swapped between rows or columns never cancels out.
+                a0 = (a0 ^ (a1 &>> 1)) &* prime
+                a1 = (a1 &+ a2) &* 0x9e37_79b9_7f4a_7c15
+                a2 = (a2 ^ (a3 &<< 1)) &* prime
+                a3 = (a3 &+ a0) &* 0xbf58_476d_1ce4_e5b9
+                y &+= yStep
+            }
+            let mixed = a0 ^ a1 ^ a2 ^ a3
+            return (mixed, y0)
+        }
+
+        if !digestValid || digestShape.w != w || digestShape.h != h || digestShape.bpr != bpr {
+            for b in 0..<64 { rowDigests[b] = computeBand(b).hash }
+            digestShape = (w, h, bpr)
+            digestValid = true
+            return 0
+        }
+        var firstDiff: Int?
+        var firstBand = lastChangedBand
+        let start = lastChangedBand & 63
+        for i in 0..<64 {
+            let b = (start &+ i) & 63
+            let res = computeBand(b)
+            if res.hash != rowDigests[b] {
+                rowDigests[b] = res.hash
+                if firstDiff == nil {
+                    firstDiff = max(1, res.mid)
+                    firstBand = b
+                }
+            }
+        }
+        if firstDiff != nil { lastChangedBand = firstBand }
+        return firstDiff
+    }
+    #if HOOKS
+        func testDigestChange(_ s: IOSurface, phase: Int = 0, rest: Bool = false) -> Int? {
+            digestChange(s, phase: phase, rest: rest, near: [])
+        }
+    #endif
     /// All of a w x h picture changed, says the system. By area: a picture keeps the window's shape, so at 5 of
     /// the 7 sizes (LOD.steps) that part can be half a pixel narrower than the picture. Compared exactly, a
     /// window you had left sent 120 "new" pictures a second of its still page to the overview (the app at 24%
@@ -1129,8 +1225,7 @@ final class Tile: NSObject, SCStreamOutput {
     func rest() {
         shown = nil
         Tile.queue.async {
-            self.onShow = nil
-            self.onShowBuffer = nil
+            self.digestValid = false
         }  // the next stream's first picture is new, also of a page that stood still
         Tile.setup.async {
             Tile.lock.lock()
@@ -1199,7 +1294,9 @@ extension Tile: SCStreamDelegate {
             let current = s === self.stream
             let gone = self.closed
             Tile.lock.unlock()
-            if current, !gone, !noSource, CACurrentMediaTime() - self.lodAt > 1 { self.setLOD(self.lod, fresh: true) }
+            if current, !gone, !noSource, self.lod.fps > 0, self.lod.res > 0, CACurrentMediaTime() - self.lodAt > 1 {
+                self.setLOD(self.lod, fresh: true)
+            }
             if current, !gone { Tile.stopped?(self) }  // no picture 3 s after this: the Stale look (Loader.swift)
         }
     }

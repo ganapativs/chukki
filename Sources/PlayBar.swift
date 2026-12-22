@@ -362,6 +362,16 @@ final class PlayBar: NSView {
         }
         rows.first { $0.track.tile == id }?.picture()
     }
+    func newAppPicture(of app: String) {
+        if track.tile == nil, track.app == app {
+            let f = CATransition()
+            f.duration = Tokens.panelClose
+            f.timingFunction = easeOut
+            art.add(f, forKey: "new")
+            picture()
+        }
+        rows.first { $0.track.tile == nil && $0.track.app == app }?.picture()
+    }
     /// The bars move only where you can see them and only while it plays. Called at each look (layoutPlay) and
     /// when the bars come or go.
     func hear() {
@@ -513,8 +523,8 @@ final class PlayBar: NSView {
             [(track.title, Tokens.pill), (track.by, Tokens.caption)].map {
                 ($0.0 as NSString).size(withAttributes: [.font: Tokens.font($0.1)]).width
             }.max()!.rounded(.up) + 2
-        let leftClear: CGFloat = Settings.shared.string(.toolbarPlace) == "Left" ? bar.frame.maxX : bounds.midX + 120
-        let room = bounds.maxX - Shelf.edge - c.rightDockClearance() - leftClear - 2 * Shelf.gap - PlayBar.least - 10
+        let leftClear: CGFloat = Settings.shared.string(.toolbarPlace) == "Left" ? bar.frame.maxX : c.bounds.midX + 120
+        let room = c.bounds.maxX - Shelf.edge - c.rightDockClearance() - leftClear - 2 * Shelf.gap - PlayBar.least - 10
         wordsWant = c.playSmall || room < 48 ? 0 : min(w, 168, room)
         if calm || alphaValue < 0.01 || superview == nil {
             words = wordsWant
@@ -525,6 +535,7 @@ final class PlayBar: NSView {
         shape()
     }
     private var glyph: CGFloat = 0
+    private var lastPanelSize = CGSize.zero
     private func shape() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -603,7 +614,9 @@ final class PlayBar: NSView {
             foot += r.frame.height
         }
         for l in [name, by] { l.opacity = Float(p.says * (o < 0.5 && moving ? min(1, words / max(wordsWant, 48)) : 1)) }
-        let size = ((13 + 7 * o * e) * 2).rounded() / 2
+        // Quantize the play/pause symbol to two sizes (13 pt pill, 20 pt card) so 120 Hz spring frames never
+        // re-rasterize 15 intermediate SF Symbols on the main thread.
+        let size: CGFloat = (o * e) < 0.5 ? 13 : 20
         if size != glyph {
             glyph = size
             keys[1].symbolConfiguration = .init(pointSize: size, weight: .semibold)
@@ -615,12 +628,17 @@ final class PlayBar: NSView {
                 b.isHidden = b.alphaValue == 0 || deaf
             }
         }  // a hidden key takes no press
-        panel.layoutSubtreeIfNeeded()
-        removeAllToolTips()
-        if part == 1, e == 0 || e == 1 {
-            tips = [Copy.Mini.go as NSString, track.title as NSString]
-            addToolTip(a, owner: tips[0], userData: nil)
-            addToolTip(name.frame, owner: tips[1], userData: nil)
+        if panel.frame.size != lastPanelSize {
+            lastPanelSize = panel.frame.size
+            panel.layoutSubtreeIfNeeded()
+        }
+        if !moving {
+            removeAllToolTips()
+            if part == 1, e == 0 || e == 1 {
+                tips = [Copy.Mini.go as NSString, track.title as NSString]
+                addToolTip(a, owner: tips[0], userData: nil)
+                addToolTip(name.frame, owner: tips[1], userData: nil)
+            }
         }
     }
     func step(_ dt: CGFloat) {
@@ -976,20 +994,90 @@ extension CanvasView {
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main
         ) { [weak self] n in  // one that crashed says no "Stopped"
-            if let id = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier,
-                self?.appTracks.removeValue(forKey: id) != nil
-            {
+            guard let id = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
+            else { return }
+            self?.mediaState.appArt.removeValue(forKey: id)
+            if self?.appTracks.removeValue(forKey: id) != nil {
                 self?.layoutPlay()
             }
         }
         if !hooks || ProcessInfo.processInfo.arguments.contains("--nowplaying") {
             NowPlayingBridge.shared.start { [weak self] snap in self?.applyNowPlaying(snap) }
+            NativeMusicBridge.shared.queryInitialState(
+                { [weak self] update in
+                    self?.applyNativeMusicUpdate(update, resolveArt: false)
+                },
+                onArt: { [weak self] resolvedApp, resolvedTitle, img in
+                    self?.applyResolvedNativeArt(app: resolvedApp, title: resolvedTitle, image: img)
+                })
         }
     }
+
+    func applyNativeMusicUpdate(_ update: NativeMusicUpdate, resolveArt: Bool = true) {
+        guard !Tile.quitting else { return }
+        let app = update.app
+        let was = appTracks[app]
+        // Never clobber an already-known newer notification or real song title with a stale or bare app-name fallback.
+        if let was, was.on, !update.isPlaying { return }
+        let appFallback = app == "com.apple.Music" ? "Music" : "Spotify"
+        if update.title == appFallback, let was, !was.title.isEmpty, was.title != appFallback { return }
+        let now = CACurrentMediaTime()
+        if let spot = update.spot {
+            songSpots[app] = was?.title == update.title ? spot.after(songSpots[app]) : spot
+        }
+        appTracks[app] = Track(
+            title: update.title,
+            by: update.artist.isEmpty ? (app == "com.apple.Music" ? "Music" : "Spotify") : update.artist,
+            app: app, on: update.isPlaying,
+            at: was?.on == update.isPlaying && was != nil ? was!.at : now)
+        if let art = update.art {
+            mediaState.appArt[app] = (update.title, art)
+            playBar?.newAppPicture(of: app)
+        } else if resolveArt, mediaState.appArt[app]?.title != update.title {
+            NativeMusicBridge.shared.resolveArtwork(
+                app: app, title: update.title, artist: update.artist, userInfo: [:]
+            ) { [weak self] resolvedApp, resolvedTitle, img in
+                self?.applyResolvedNativeArt(app: resolvedApp, title: resolvedTitle, image: img)
+            }
+        }
+        layoutPlay()
+    }
+
+    func applyResolvedNativeArt(app: String, title: String, image: CGImage) {
+        guard !Tile.quitting, appTracks[app]?.title == title else { return }
+        mediaState.appArt[app] = (title, image)
+        playBar?.newAppPicture(of: app)
+    }
+
     /// Instant MediaRemote Now Playing update: keeps album art, title, artist and seek spot crisp at 0 ms lag
-    /// across YouTube Music, Spotify, Safari, Safari TP, Firefox, Brave, Edge, Dia, and any Chromium PWA/tab.
+    /// across YouTube Music, Spotify, Music, Safari, Safari TP, Firefox, Brave, Edge, Dia, and any Chromium PWA/tab.
     func applyNowPlaying(_ snap: NowPlayingSnapshot) {
         guard !Tile.quitting else { return }
+        // Route native macOS Music and Spotify snapshots strictly to their own appTracks slots without touching tiles.
+        if let bid = snap.bundleID, NativeMusicBridge.supportedApps.contains(bid) {
+            let was = appTracks[bid]
+            let titleChanged = was?.title != snap.title
+            if snap.duration > 1 {
+                let spot = SongSpot(at: snap.elapsed, of: snap.duration, read: snap.receivedAt)
+                songSpots[bid] = titleChanged ? spot : spot.after(songSpots[bid])
+            }
+            let by = snap.artist.isEmpty ? (bid == "com.apple.Music" ? "Music" : "Spotify") : snap.artist
+            appTracks[bid] = Track(
+                title: snap.title, by: by, app: bid, on: snap.isPlaying,
+                at: was?.on == snap.isPlaying && was != nil ? was!.at : snap.receivedAt)
+            if let art = snap.art, let sq = NativeMusicBridge.squareCover(from: art) {
+                mediaState.appArt[bid] = (snap.title, sq)
+                playBar?.newAppPicture(of: bid)
+            } else if titleChanged || mediaState.appArt[bid]?.title != snap.title {
+                NativeMusicBridge.shared.resolveArtwork(
+                    app: bid, title: snap.title, artist: snap.artist, userInfo: [:]
+                ) { [weak self] resolvedApp, resolvedTitle, img in
+                    self?.applyResolvedNativeArt(app: resolvedApp, title: resolvedTitle, image: img)
+                }
+            }
+            layoutPlay()
+            return
+        }
         let candidates = tiles.values.compactMap {
             t -> (
                 id: CGWindowID, bundleID: String?, pid: pid_t, title: String, isAudio: Bool, soundAt: Double,
@@ -1012,13 +1100,18 @@ extension CanvasView {
         let newSong = Song(title: snap.title, by: snap.artist, cover: t.song?.cover)
         let titleChanged = t.song?.title != snap.title
         if titleChanged || t.song?.by != snap.artist {
+            if titleChanged {
+                t.songSince = snap.receivedAt
+                t.artTries = 0
+                songSpots["\(t.id)"] = nil
+            }
             t.song = newSong
             mediaQueue.async {
                 t.songHeard = newSong
             }
         }
-        if let art = snap.art {
-            t.art = art
+        if let art = snap.art, let sq = NativeMusicBridge.squareCover(from: art) ?? Optional(art) {
+            t.art = sq
             t.artOf = snap.title
             playBar?.newPicture(of: t.id)
         } else if titleChanged, t.song?.cover != nil {
@@ -1040,18 +1133,31 @@ extension CanvasView {
     }
     @objc private func heardMusic(_ n: Notification) {
         let app = n.name.rawValue.hasPrefix("com.apple") ? "com.apple.Music" : "com.spotify.client"
-        appTracks[app] = trackSaid(n.userInfo ?? [:]).map { s in
-            let was = appTracks[app]
-            if let spot = spotSaid(n.userInfo ?? [:], new: was != nil && was!.title != s.title) {
-                songSpots[app] = spot
-            } else if was?.title != s.title {
-                songSpots[app] = nil
-            } else if let was, !was.on, s.on {
-                resumed(app, was.at)
+        let info = n.userInfo ?? [:]
+        let was = appTracks[app]
+        guard let s = trackSaid(info) else {
+            appTracks[app] = nil
+            mediaState.appArt[app] = nil
+            layoutPlay()
+            return
+        }
+        if let spot = spotSaid(info, new: was != nil && was!.title != s.title) {
+            songSpots[app] = spot
+        } else if was?.title != s.title {
+            songSpots[app] = nil
+        } else if let was, !was.on, s.on {
+            resumed(app, was.at)
+        }
+        let artist = s.by.isEmpty ? (app == "com.apple.Music" ? "Music" : "Spotify") : s.by
+        appTracks[app] = Track(
+            title: s.title, by: artist, app: app,
+            on: s.on, at: was?.on == s.on && was != nil ? was!.at : CACurrentMediaTime())
+        if mediaState.appArt[app]?.title != s.title {
+            NativeMusicBridge.shared.resolveArtwork(
+                app: app, title: s.title, artist: s.by, userInfo: info
+            ) { [weak self] resolvedApp, resolvedTitle, img in
+                self?.applyResolvedNativeArt(app: resolvedApp, title: resolvedTitle, image: img)
             }
-            return Track(
-                title: s.title, by: s.by.isEmpty ? (app == "com.apple.Music" ? "Music" : "Spotify") : s.by, app: app,
-                on: s.on, at: was?.on == s.on ? was!.at : CACurrentMediaTime())
         }
         layoutPlay()
     }
@@ -1156,7 +1262,15 @@ extension CanvasView {
             if pickBar != nil { layoutPickBar() }
             return
         }
-        if let b = playBar { return b.show(t) }
+        if let b = playBar {
+            if !zenMode && b.isHidden {
+                b.isHidden = false
+                b.layer?.removeAnimation(forKey: "zenCollapse")
+                layoutShelf()
+                fadeBars()
+            }
+            return b.show(t)
+        }
         keyClock?.invalidate()
         keyClock = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.lookKeys() }
         keyClock?.tolerance = 0.1
@@ -1192,15 +1306,25 @@ extension CanvasView {
     /// Whether a key here does something for t alone: a web app has its own buttons (playerIn); for the rest
     /// there is the Mac's media key, which goes to the one that began or stopped last.
     func reaches(_ t: Track) -> Bool {
-        !t.deaf
-            && (t.tile.flatMap { tiles[$0] }?.isWeb == true
-                || t.tile.flatMap { tiles[$0] }.map { $0.songKeys[1] != nil || soundsInFront($0) } == true
-                || playing.max { $0.at < $1.at }?.key == t.key)
+        if t.deaf { return false }
+        guard let w = t.tile.flatMap({ tiles[$0] }) else {
+            return canSendTilelessMediaKey(trackKey: t.key, playing: playing)
+        }
+        return w.isWeb || w.songKeys[1] != nil || soundsInFront(w)
+            || playing.max { $0.at < $1.at }?.key == t.key
     }
     /// With two players on, each is independent: stopping Spotify must not start YouTube Music. A player plays
     /// only on its own action.
     func playPause(_ t: Track) {
-        let web = t.tile.flatMap { tiles[$0] }?.isWeb == true
+        let w = t.tile.flatMap { tiles[$0] }
+        if w == nil || w?.ax == nil {
+            if !canSendTilelessMediaKey(trackKey: t.key, playing: playing) {
+                log("play: media key held back for \(t.tile.map { "window \($0)" } ?? t.app), another track plays")
+                haptic(.limit)
+                return
+            }
+        }
+        let web = w?.isWeb == true
         log("play: \(t.on ? "pause" : "play") asked of \(t.tile.map { "window \($0)" } ?? t.app)")
         let last = playing.max { $0.at < $1.at }?.key == t.key  // before askPlay, which makes it the newest
         askPlay(t, !t.on, key: !web)
@@ -1380,28 +1504,101 @@ extension CanvasView {
         var r = CGRect(x: 0, y: 0, width: 128, height: 128)
         return (i?.cgImage(forProposedRect: &r, context: nil, hints: nil), true)
     }
-    /// A web app's cover (takeCover), the last one for the 3 s a new song needs to show; a video's own picture;
-    /// else the app's icon. A copy: the picture on the tile is Chrome's and goes back to it.
+    /// A web app's or native player's cover (160x160 2x Retina), the last cover for up to 3 s during track fade-in,
+    /// a video's live frame mapped accurately through `contentsRect`, else the app's icon.
     func playPicture(_ t: Track) -> (image: CGImage?, icon: Bool) {
+        if t.tile == nil {
+            if let entry = mediaState.appArt[t.app], entry.title == t.title {
+                return (entry.image, false)
+            }
+            return appPicture(t)
+        }
         guard let w = t.tile.flatMap({ tiles[$0] }) else { return appPicture(t) }
-        if let a = w.art, w.song?.cover != nil, w.artOf == w.song?.title || CACurrentMediaTime() - w.songSince < 3 {
+        if let a = w.art, w.song?.cover != nil || w.id == nowPlayingTileID,
+            w.artOf == w.song?.title || CACurrentMediaTime() - w.songSince < 3
+        {
             return (a, false)
         }
         let v = w.videoPart
-        let whole = w.layer.contentsRect == CGRect(x: 0, y: 0, width: 1, height: 1)
-        guard w.song?.cover == nil, w.videoAt > 0, w.blackLooks == 0, !v.isNull, whole, let at = w.layer.contents else {
+        guard w.song?.cover == nil, w.videoAt > 0, w.blackLooks == 0, !v.isNull else {
             return appPicture(t)
         }
-        guard let i = ciPicture(at) else { return appPicture(t) }
-        let b = i.extent
-        let r = CGRect(
-            x: v.minX * b.width, y: (1 - v.maxY) * b.height, width: v.width * b.width, height: v.height * b.height)
-        let k = 136 / max(min(r.width, r.height), 1)  // y up
-        return Backgrounds.ci.createCGImage(
-            i.transformed(by: .init(scaleX: k, y: k)),
-            from: CGRect(x: r.midX * k - 68, y: r.midY * k - 68, width: 136, height: 136)
-        ).map { ($0, false) } ?? appPicture(t)
+        let cacheKey = "\(t.title)|\(v.minX.rounded())"
+        if let cached = w.art, w.artOf == cacheKey {
+            return (cached, false)
+        }
+        guard !mediaState.videoCutPending.contains(w.id),
+            let surf = (directTile === w ? directLast?.0 : nil) ?? (w.layer.contents as? IOSurface)
+        else {
+            return (w.art, w.art == nil)
+        }
+        let contentsRect = w.layer.contentsRect
+        let outPx = CGFloat(retinaCoverPixels)
+        let title = t.title
+        mediaState.videoCutPending.insert(w.id)
+        surf.incrementUseCount()
+        Backgrounds.queue.async { [weak self, weak w] in
+            defer { surf.decrementUseCount() }
+            let cut: CGImage? = {
+                guard let i = ciPicture(surf),
+                    let square = mapVideoPartToContentsRect(v, contentsRect: contentsRect, extent: i.extent)
+                else { return nil }
+                let xform = videoCoverTransform(for: square, outPx: outPx)
+                return Backgrounds.ci.createCGImage(
+                    i.cropped(to: square).transformed(by: xform),
+                    from: CGRect(x: 0, y: 0, width: outPx, height: outPx))
+            }()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.mediaState.videoCutPending.remove(w?.id ?? 0)
+                guard let w, self.tiles[w.id] === w, let cut, w.song?.cover == nil else { return }
+                w.art = cut
+                w.artOf = "\(title)|\(v.minX.rounded())"
+                self.playBar?.newPicture(of: w.id)
+            }
+        }
+        if let prev = w.art { return (prev, false) }
+        return appPicture(t)
     }
+}
+
+/// Translates `square` to the origin before scaling to `outPx x outPx` so CoreImage places the cropped region at `(0, 0)`.
+func videoCoverTransform(for square: CGRect, outPx: CGFloat) -> CGAffineTransform {
+    let scale = outPx / max(square.width, 1)
+    return CGAffineTransform(translationX: -square.minX, y: -square.minY)
+        .concatenating(CGAffineTransform(scaleX: scale, y: scale))
+}
+
+/// Maps a window-normalized `videoPart` (0...1, y down) through `CALayer.contentsRect` (0...1, y up) into CoreImage
+/// `extent` coordinates (y up), returning an unclipped centered square crop even when a status bubble or menu crops
+/// `contentsRect`.
+func mapVideoPartToContentsRect(_ videoPart: CGRect, contentsRect: CGRect, extent: CGRect) -> CGRect? {
+    guard !videoPart.isNull, videoPart.width > 0.02, videoPart.height > 0.02,
+        extent.width >= 16, extent.height >= 16
+    else { return nil }
+    let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+    let cr = {
+        let hit = contentsRect.intersection(unit)
+        return hit.isNull || hit.width < 0.05 || hit.height < 0.05 ? unit : hit
+    }()
+    let winRect = CGRect(
+        x: extent.minX + cr.minX * extent.width,
+        y: extent.minY + cr.minY * extent.height,
+        width: cr.width * extent.width,
+        height: cr.height * extent.height
+    ).intersection(extent)
+    guard winRect.width >= 16, winRect.height >= 16 else { return nil }
+    let mapped = CGRect(
+        x: winRect.minX + videoPart.minX * winRect.width,
+        y: winRect.minY + (1 - videoPart.maxY) * winRect.height,
+        width: videoPart.width * winRect.width,
+        height: videoPart.height * winRect.height
+    ).intersection(winRect)
+    guard !mapped.isNull, mapped.width >= 8, mapped.height >= 8 else { return nil }
+    let side = min(mapped.width, mapped.height, winRect.width, winRect.height)
+    let cx = min(max(winRect.minX, mapped.midX - side / 2), winRect.maxX - side)
+    let cy = min(max(winRect.minY, mapped.midY - side / 2), winRect.maxY - side)
+    return CGRect(x: cx, y: cy, width: side, height: side)
 }
 
 /// A key of the card or of a row in it.

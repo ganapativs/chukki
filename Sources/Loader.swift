@@ -545,10 +545,23 @@ extension CanvasView {
         let was = t.paused
         t.paused = kind
         if kind == .shared {
-            t.rest()
+            if fly != nil || steering != nil {
+                landed { [weak self, weak t] in
+                    guard let self, let t, self.tiles[t.id] === t, t.paused == .shared else { return }
+                    t.rest()
+                }
+            } else {
+                t.rest()
+            }
         } else if was == .shared {
             streamsCheckDue = true
-            t.setLOD(t.wanted.res > 0 ? t.wanted : t.lod, fresh: true)
+            let next = t.wanted.res > 0 && t.wanted.fps > 0 ? t.wanted : t.lod
+            if next.res > 0, next.fps > 0, (fly == nil && steering == nil) || t.layer.contents == nil {
+                t.setLOD(next, fresh: true)
+            } else {
+                // Flight/steering deferred restart: clear stale lod so landing reconciliation starts a live stream.
+                t.lod = LOD(res: 0, fps: 0)
+            }
         }
         // a new window that never sent a picture: the paused look, not the skeleton under it
         if kind != nil { dropFace(t) }
@@ -626,15 +639,16 @@ extension CanvasView {
             Tile.held = false
             for s in tiles.values where s.paused == .stale {
                 s.restreams = 0
-                if s.lod.res > 0 { s.setLOD(s.lod, fresh: true) }
+                if s.lod.res > 0, s.lod.fps > 0 { s.setLOD(s.lod, fresh: true) }
                 if lids[s.id] != nil { setPaused(s, nil) }
             }
-            pip.map { $0.setLOD($0.lod, fresh: true) }
+            pip.map { if $0.lod.res > 0, $0.lod.fps > 0 { $0.setLOD($0.lod, fresh: true) } }
             // res 0: a window that came while capture was stopped (heldLooks), updateLOD gives it its
             // first stream. Under a lid (out of the view) a tile shows no picture by design, so none
             // would end its Stale look
             updateLOD(force: true)
-        case .stale: t.setLOD(t.lod, fresh: true)
+        case .stale:
+            if t.lod.res > 0, t.lod.fps > 0 { t.setLOD(t.lod, fresh: true) }
         case .minimized:
             t.staged = false
             stageIt(t)
@@ -668,6 +682,7 @@ extension CanvasView {
     func restreamStale(_ t: Tile, after s: Double) {
         DispatchQueue.main.asyncAfter(deadline: .now() + s) {
             guard self.tiles[t.id] === t, t.paused == .stale else { return }
+            guard t.lod.res > 0, t.lod.fps > 0 else { return }
             t.setLOD(t.lod, fresh: true)
             log("paused: window \(t.id), one more stream")
             if t.restreams < 30 {

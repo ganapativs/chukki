@@ -176,25 +176,53 @@ enum Feel: Int {
     }
     static func one(_ a: Feel?, _ b: Feel) -> Feel { a.map { $0.rawValue > b.rawValue ? $0 : b } ?? b }
 }
-private var feel: Feel?
+private var hapticFeel: Feel?
+private var soundFeel: Feel?
+private var feedbackQueued = false
+private var lastHapticAt = -1.0
+private var lastSoundAt = -1.0
 #if HOOKS
     var felt: [Feel] = []  // tests: what was asked for
 #endif
-/// One action, one feel: a button that opens a row that moves the view asks three times in one pass of the run
-/// loop, and the heaviest plays. Never per frame, never from a timer, never for what you did not cause.
+/// Minimum 45 ms cadence check so rapid drags or scrubs never buzz-spam the trackpad or machine-gun foley.
+func shouldEmitFeedback(now: Double, lastAt: Double) -> Bool {
+    lastAt < 0 || now - lastAt >= Tokens.hapticCadence
+}
+
+/// One action, one feel per channel: coalesces haptics and sound separately on the same run-loop turn so differing
+/// Haptics and Sound FX modes never drop each other's cues, gated independently to at least 45 ms between emissions.
 func haptic(_ f: Feel) {
-    guard f.plays(Settings.shared.string(.haptics)) else { return }
+    let wantHaptic = f.plays(Settings.shared.string(.haptics))
+    let wantSound = f.plays(Settings.shared.string(.soundFX))
     #if HOOKS
-        felt.append(f)
+        if wantHaptic { felt.append(f) }
     #endif
-    let first = feel == nil
-    feel = Feel.one(feel, f)
-    guard first else { return }
+    guard wantHaptic || wantSound else { return }
+    if wantHaptic { hapticFeel = Feel.one(hapticFeel, f) }
+    if wantSound { soundFeel = Feel.one(soundFeel, f) }
+    guard !feedbackQueued else { return }
+    feedbackQueued = true
     DispatchQueue.main.async {
+        feedbackQueued = false
+        let chosenHaptic = hapticFeel
+        let chosenSound = soundFeel
+        hapticFeel = nil
+        soundFeel = nil
+        guard chosenHaptic != nil || chosenSound != nil else { return }
+        let now = CACurrentMediaTime()
+        if let s = chosenSound, s.plays(Settings.shared.string(.soundFX)),
+            shouldEmitFeedback(now: now, lastAt: lastSoundAt)
+        {
+            lastSoundAt = now
+            SoundFX.play(s)
+        }
+        guard let chosen = chosenHaptic, chosen.plays(Settings.shared.string(.haptics)),
+            shouldEmitFeedback(now: now, lastAt: lastHapticAt)
+        else { return }
+        lastHapticAt = now
         let me = NSHapticFeedbackManager.defaultPerformer
-        let beats = feel?.beats ?? []
-        if let feel { log("feel: \(feel)") }  // a haptic you did not expect: the row says which one it was
-        feel = nil
+        let beats = chosen.beats
+        log("feel: \(chosen)")  // a haptic you did not expect: the row says which one it was
         for (i, b) in beats.enumerated() {
             if i == 0 {
                 me.perform(b, performanceTime: .now)
@@ -202,6 +230,26 @@ func haptic(_ f: Feel) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.07 * Double(i)) {
                     me.perform(b, performanceTime: .now)
                 }
+            }
+        }
+    }
+}
+
+/// Explicit feel preview for interactive test pads in Settings > General and the onboarding tour: fires both
+/// trackpad haptics (unless Haptics is Off) and SoundFX.preview (unless Sound Effects is Off) on the same frame.
+func previewFeedback(_ f: Feel) {
+    let now = CACurrentMediaTime()
+    lastHapticAt = now
+    lastSoundAt = now
+    SoundFX.preview(f)
+    guard Settings.shared.string(.haptics) != "Off" else { return }
+    let me = NSHapticFeedbackManager.defaultPerformer
+    for (i, b) in f.beats.enumerated() {
+        if i == 0 {
+            me.perform(b, performanceTime: .now)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.07 * Double(i)) {
+                me.perform(b, performanceTime: .now)
             }
         }
     }

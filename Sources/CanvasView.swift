@@ -163,10 +163,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         get { mediaState.soundOnAt }
         set { mediaState.soundOnAt = newValue }
     }
-    var soundFrom: Double? {  // mediaQueue's, the same
-        get { mediaState.soundFrom }
-        set { mediaState.soundFrom = newValue }
-    }
+    /// mediaQueue-only timestamp so background audio probes never race `mediaState` on main.
+    var soundFrom: Double? = nil
     var songSpots: [String: SongSpot] {  // Window or app: where its song is
         get { mediaState.songSpots }
         set { mediaState.songSpots = newValue }
@@ -256,6 +254,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var stages: [CGVirtualDisplay] = [], stageBounds = Area(), floors: [NSWindow] = []
     var places: [CGRect] = [] { didSet { invalidateSlotCache() } }
     var stageIDs: [CGDirectDisplayID] { stages.map(\.displayID) }
+    /// Every hidden display that is on, those on their way out too: none of them is a screen of yours.
+    var hiddenIDs: [CGDirectDisplayID] { stageIDs + dying.map(\.displayID) }
     var lids: [CGWindowID: NSWindow] = [:], lidPool: [NSWindow] = [], lidTrim = false,
         // CanvasView+LOD.swift, lid: this app's covers over Chrome windows nobody sees
         pressure: DispatchSourceMemoryPressure?
@@ -615,7 +615,6 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         cursor.actions = Chrome.still("position", "contents", "bounds", "hidden", "anchorPoint")
         layer!.addSublayer(cursor)
         hand = Hand(self) { [weak self] in
-            self?.focus?.throttleIdle(false)
             self?.wake()
         }
         if let h = hand {
@@ -642,10 +641,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.lookMedia() }.tolerance = 0.4
         soundWatch = SoundWatch { [weak self] in
             self?.lookMedia(force: true)
-            for s in [0.4, 1] {
-                DispatchQueue.main.asyncAfter(deadline: .now() + s) { self?.lookMedia(force: true) }
-            }
-        }  // again: Chrome marks the page a moment after its sound begins
+        }  // armMediaOnsetBursts owns follow-up probes after sound begins
         // The stage's rate is fixed for the run (HiddenDisplay.swift:12). If a 120 Hz screen comes later (a
         // lid opened after a 60 Hz launch), offer a restart once, and only where it can be seen (an undock
         // wakes to the lock screen). Asked at launch, on a screen change and when the canvas comes into
@@ -758,7 +754,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         log("wake: \(n.name.rawValue), new streams for \(stale.count) stale windows")
                         stale.forEach {
                             $0.restreams = 0
-                            $0.setLOD($0.lod, fresh: true)
+                            if $0.lod.res > 0, $0.lod.fps > 0 { $0.setLOD($0.lod, fresh: true) }
                         }
                     }
                 }
@@ -791,7 +787,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         Tile.others = { [weak self] t in
             (self?.tiles.values.compactMap { $0 === t ? nil : $0.window } ?? []) + [self?.pip?.window].compactMap { $0 }
         }
-        // Loader.swift: the saved tiles as placeholders at once, filled in as the windows are found
+        // Loader.swift: restore any backed-up layout before loading saved placeholders.
+        recoverSavedLayoutIfNeeded()
         if granted { showSaved() }
         makeStage()
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -862,12 +859,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         "tap: not for the canvas, front app \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none")"
                     )
                 }
+                if s.modal != nil, let tour = s.tour { return tour.input.send(.tap4) }
                 s.goPointed()
             }
             // as Option-Tab. In another app the tap is that app's, and under VoiceOver it is
             // VoiceOver's (Option-Tab does the same)
         }
-        onAnyTouch = { [weak self] in self?.focus?.throttleIdle(false) }
         watchFingers()
         // A Space change by a key that systemKeysDown does not poll (Control-1 to 9, Mission Control, a
         // Dock click): the pointer leaves the tile, only when the canvas left the screen. A video's own
@@ -1051,6 +1048,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // modalAt: when it opened (updateLOD)
     var modal: (kind: ModalKind, backdrop: Backdrop, panel: NSView)?, modalAt = 0.0, switcher: Switcher?,
         scenesPanel: ScenesPanel?, newWindowPopover: NewWindowPopoverView?
+    weak var tour: OnboardingModel?  // open: the four-finger tap and the hot keys are its own (Onboarding.swift)
+    var issueSession: IssueReportSession?  // deleted automatically when the Report Issue sheet closes
     /// Tracks a Safari/browser tile whose Touch ID or password unlock prompt (coreautha/SecurityAgent) took focus,
     /// so Chukki stays out of the way during unlock and smoothly returns to the tile once authenticated.
     var authReturn: (tile: Tile, at: Double)?

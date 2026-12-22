@@ -65,6 +65,18 @@ enum DisplayGate {
     static func elapsed(at now: Double = CACurrentMediaTime()) -> Double { now - lastChange }
     static func remaining(at now: Double = CACurrentMediaTime()) -> Double { max(0, quietSeconds - elapsed(at: now)) }
     static func isQuiet(at now: Double = CACurrentMediaTime()) -> Bool { elapsed(at: now) > quietSeconds }
+    /// Makes one display or full-screen change: now if it is quiet, else as soon as it is. Looked at again after
+    /// each wait, because another change can come during it.
+    static func whenQuiet(_ change: @escaping () -> Void) {
+        if isQuiet() { return change() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + remaining() + 0.05) { whenQuiet(change) }
+    }
+}
+/// The order in which hidden displays end: those already on their way, then the others, the main one last, so no
+/// other hidden one becomes main in the middle of its end. Every one stays in the list: one that falls out of it
+/// ends at once, beside the others.
+func endOrder<D>(_ dying: [D], then stages: [D], isMain: (D) -> Bool) -> [D] {
+    dying + stages.filter { !isMain($0) } + stages.filter(isMain)
 }
 
 /// The permissions came while the app runs: does the first hidden display wait? Behind a closed lid with no other

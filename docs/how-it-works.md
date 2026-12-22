@@ -15,24 +15,28 @@ Chukki doesn't patch Chrome, use an extension, tap events or read Chrome's data 
 | --- | --- |
 | Launch, menus, hot keys, quit | `main`, `AppDelegate`, `Support`, `SystemHooks`, `Quit` |
 | Canvas, camera, input | `CanvasView` and its `+` files, `Geometry`, `Hand` |
-| Live pictures, hidden display, Chrome | `Tile`, `Presenter`, `HiddenDisplay`, `ChromeAX`, `Saver` |
-| Look and words | `Tokens`, `Themes`, `Backgrounds`, `TileChrome`, `Copy` |
-| Arranging | `Guides`, `Layouts`, `Stacks`, `Sizes`, `Picks`, `Lock` |
-| Getting around | `Switcher`, `FocusMode`, `PageFull`, `MoveOut`, `Links` |
-| Music and video | `PlayBar`, `Song`, `Equalizer`, `MusicPane`, `MiniPlayer`, `VideoPart`, `Pip` |
-| Other interface | `Shelf`, `Clock`, `Settings`, `SettingsWindow`, `ShortcutSheet`, `Loader`, `AppStates`, `Toast` |
+| Live pictures, hidden display, browsers | `Tile`, `Presenter`, `HiddenDisplay`, `ChromeAX`, `BrowserAdapter`, `Saver` |
+| Look, worlds, copy, sound | `Tokens`, `Themes`, `Backgrounds`, `TileChrome`, `Copy`, `SoundFX` |
+| Arranging | `Guides`, `Layouts`, `Stacks`, `Sizes`, `Picks`, `Lock`, `SmartRules` |
+| Getting around | `Switcher`, `FocusMode`, `SplitFocus`, `ZenMode`, `PageFull`, `MoveOut`, `Links`, `Scenes` |
+| Music and video | `PlayBar`, `Song`, `MediaCoordinator`, `Equalizer`, `MusicPane`, `MiniPlayer`, `VideoPart`, `Pip` |
+| Other interface | `Shelf`, `Clock`, `Settings`, `SettingsDispatch`, `SettingsWindow`, `ShortcutSheet`, `Onboarding`, `NewWindowPopover`, `Loader`, `AppStates`, `Toast` |
 | Checks | `SelfCheck`, and `WebTest`, `E2E` and `Meter` in test builds |
 
 ## Rules that came from measurements
 
 Breaking one of these costs frames or stability, so measure before you change them.
 
-- Don't change a capture stream while the view moves. Each change stretches 3 to 6 frames.
-- While the view moves, only set the position, transform and opacity of layers that already exist.
+- Don't change a capture stream while the view moves. Each change stretches 3 to 6 frames, so `fly.near` waits until landing +1 frame.
+- While the view moves, only set the position, transform and opacity of layers that already exist. `Backgrounds.applyParallax` updates pre-baked plane matrices only, and `bgParallax` changes route straight to `layoutDepth()` without re-baking bitmaps.
+- Keep `Tile` frame comparison on the 64-band full-point-density digest (512 bytes per tile) instead of retaining a second `IOSurface`, and downsample `.shared` snapshots immediately when a tile leaves live slots.
+- Don't throttle live visible 120 Hz streams to 4 Hz or walk `AXWebArea` / call `askOpen` on quiet multi-tab Chromium windows.
+- Cap `lidPool` to `max(1, places.count)` at rest and retire spare virtual displays safely 3 s apart via `DisplayGate`.
 - The display link sleeps at rest. Anything that `tick` moves must call `wake()` when it starts.
 - Don't call another process from the main thread on every pass.
 - ScreenCaptureKit doesn't retain `backgroundColor`. Use `CGColor.clear`, never a temporary colour.
 - Remove the hidden display rarely and at rest. See [Hidden displays can freeze the Mac](development.md#hidden-displays-can-freeze-the-mac).
+- `SettingsDispatch.swift` is the single owner for canvas setting notifications; `AppDelegate.swift` handles app-level keys (`fullScreen`, `hotKeyMods`, `extensionBridge`).
 
 ## Pressing a player's buttons
 
@@ -50,7 +54,7 @@ Capture, hot keys, share, undo, settings, glass, haptics, VoiceOver and opening 
 
 | Feature | Reason |
 | --- | --- |
-| What plays, stop and play | macOS 15.4 closed the system's list of players to other apps. The public `NowPlaying` framework only publishes an app's own media. |
+| What plays, stop and play | macOS 15.4 closed the system's list of players to other apps. Chukki pairs CoreAudio per-process audio output detection with Accessibility controls. |
 | Hidden display | `CGVirtualDisplay` is private. |
 | The pointer over a tile | Its speed and shape aren't available. `NSCursor.currentSystem` is deprecated; if macOS stops answering, the log says so once. |
 | Window numbers and the four-finger tap | Both need private calls. |

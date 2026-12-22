@@ -734,11 +734,12 @@ func renderKeys() {
             eline.hasPrefix("energy: cpu=") && eline.contains("wkups=10/s") && eline.contains("link=off")
                 && eline.contains("batt="))
         ok(
-            "Tile.mayThrottleIdle allows static quiet 120 Hz tile",
-            Tile.mayThrottleIdle(fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .quiet))
-        ok(
-            "Tile.mayThrottleIdle blocks audio, recording, active input, or non-fast tile",
-            !Tile.mayThrottleIdle(fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .audio)
+            "Tile.mayThrottleIdle never downshifts live 120 Hz streams to 4 Hz",
+            !Tile.mayThrottleIdle(fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .quiet)
+                && !Tile.mayThrottleIdle(
+                    fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 30.0, media: .quiet)
+                && !Tile.mayThrottleIdle(
+                    fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .audio)
                 && !Tile.mayThrottleIdle(
                     fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .recording)
                 && !Tile.mayThrottleIdle(
@@ -973,6 +974,8 @@ func renderSwitches() {
         "halftoneAt": ["0.250,0.750", "1.000,0.000"], "toolbarPlace": Settings.toolbarPlaces,
         "focusBackdrop": Settings.focusBackdrops,
         "browserEngines": Settings.browserEngineOptions, "switcherScope": Settings.switcherScopes,
+        "soundVolume": (0...100).map(String.init), "bgParallax": (0...100).map(String.init),
+        "bgVariant": (0...7).map(String.init), "bgLightAngle": [""] + (0...360).map(String.init),
     ].merging(Settings.looks) { $1 }
     // a login item is a lasting change to the Mac
     for (k, def) in Settings.defaults.sorted(by: { $0.key < $1.key }) where k != "openAtLogin" {
@@ -1015,6 +1018,41 @@ func renderSwitches() {
         "DisplayGate single clock enforces 2.6 s quiet window",
         !DisplayGate.isQuiet(at: 102.0) && DisplayGate.isQuiet(at: 102.7)
             && abs(DisplayGate.remaining(at: 101.6) - 1.0) < 0.01)
+    // full screen after the permissions, and from Settings: a second change during the wait starts the wait again
+    var changes = 0
+    DisplayGate.lastChange = CACurrentMediaTime() - DisplayGate.quietSeconds + 0.1
+    DisplayGate.whenQuiet { changes += 1 }
+    let atOnce = changes
+    DisplayGate.lastChange = CACurrentMediaTime() - DisplayGate.quietSeconds + 0.5
+    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+    let during = changes
+    RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+    let after = changes
+    DisplayGate.whenQuiet { changes += 1 }
+    ok(
+        "DisplayGate.whenQuiet waits again after a change in its wait, runs once, and at once when quiet",
+        atOnce == 0 && during == 0 && after == 1 && changes == 2)
+    // the green button and Control-Command-F: counted, never really in full screen
+    final class CountingWindow: CanvasWindow {
+        var toggles = 0
+        override func toggleNow(_ sender: Any?) {
+            toggles += 1
+            DisplayGate.markChanged()
+        }
+    }
+    let w = CountingWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+    w.isReleasedWhenClosed = false
+    DisplayGate.lastChange = CACurrentMediaTime() - DisplayGate.quietSeconds + 0.2
+    w.toggleFullScreen(nil)
+    w.toggleFullScreen(nil)
+    let early = w.toggles
+    RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+    let once = w.toggles
+    DisplayGate.lastChange = CACurrentMediaTime() - DisplayGate.quietSeconds - 1
+    w.toggleFullScreen(nil)
+    ok(
+        "full screen by hand waits for the last display change, two presses are one, and at once when quiet",
+        early == 0 && once == 1 && w.toggles == 2)
     DisplayGate.lastChange = savedGate
 
     let dummyA = Tile(id: 101, window: nil2(), size: CGSize(width: 800, height: 600), origin: .zero)
@@ -1083,5 +1121,38 @@ func renderSwitches() {
     ok(
         "Halftone layer uses linear/trilinear filtering for Space swipes",
         vMorph.backdrop.magnificationFilter == .linear && vMorph.backdrop.minificationFilter == .trilinear)
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+
+    // Mid-flight smoothness regression: zooming into a tile that already has a picture performs zero SCStream
+    // reconfigurations, stops any parallax spring link, and defers GPU neighbor haze until landing.
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "focusBackdrop": "Blur"], forName: UserDefaults.argumentDomain)
+    let vFlight = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+    let fA = vFlight.add(id: 951, window: nil2(), size: CGSize(width: 420, height: 700), centre: .zero)
+    let fB = vFlight.add(
+        id: 952, window: nil2(), size: CGSize(width: 420, height: 700), centre: CGPoint(x: 500, y: 0))
+    fA.layer.contents = blankImg
+    fB.layer.contents = blankImg
+    fA.lod = LOD(res: 0.25, fps: 10)
+    fA.wanted = LOD(res: 1.0, fps: 120)
+    fB.lod = LOD(res: 0.25, fps: 10)
+    fB.wanted = LOD(res: 0.5, fps: 20)
+    vFlight.focus = fA
+    vFlight.cam = vFlight.allView()!
+    vFlight.haze.contents = nil
+    vFlight.glide(to: vFlight.tileView(fA))
+    vFlight.streamsCheckDue = true
+    Tile.reconfigs = 0
+    _ = vFlight.stepStreams(now: CACurrentMediaTime(), most: 6)
+    ok("glide stops independent parallax spring display link", !Backgrounds.isParallaxSpringRunning)
+    ok(
+        "flight defers Near-Full blur haze upload until landing while revealing shade immediately",
+        vFlight.nearShaded?.id == fA.id && vFlight.haze.contents == nil)
+    ok("stepStreams performs zero SCStream reconfigs mid-flight when tile has a picture", Tile.reconfigs == 0)
+    vFlight.fly = nil
+    fA.wanted = LOD(res: 1.0, fps: 120)
+    vFlight.streamsCheckDue = true
+    _ = vFlight.stepStreams(now: CACurrentMediaTime(), most: 6)
+    ok("stepStreams reconciles stream after landing (fly == nil)", Tile.reconfigs >= 1)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
 }

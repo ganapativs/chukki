@@ -100,56 +100,82 @@ func fillPlan(_ sizes: [CGSize], in room: CGSize, gap: CGFloat, header: CGFloat,
 /// A picture of `w` x `h` pixels is of the stream's size `px`: 2 pixels of give (Tile.grown uses it too).
 func pictureFits(_ w: Int, _ h: Int, _ px: (w: Int, h: Int)) -> Bool { abs(w - px.w) <= 2 && abs(h - px.h) <= 2 }
 
+private let snapSRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+
 /// Captures a bounded crisp CGImage snapshot from an IOSurface or CGImage for optimistic Focus morphs.
+/// Uses a zero-copy CGDataProvider wrap while the IOSurface is read-locked so only the final downscaled buffer is allocated.
 func snapshotSurface(
     _ surface: Any?, contentsRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1), maxDim: CGFloat = 1280
 )
     -> CGImage?
 {
-    let rawImage: CGImage?
-    if let s = surface as? IOSurface {
-        let w = s.width
-        let h = s.height
-        guard w > 0, h > 0, s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241 else {
-            return nil
-        }
-        guard IOSurfaceLock(s, .readOnly, nil) == kIOReturnSuccess else { return nil }
-        defer { IOSurfaceUnlock(s, .readOnly, nil) }
-        let base = IOSurfaceGetBaseAddress(s)
-        let bpr = IOSurfaceGetBytesPerRow(s)
-        guard
-            let src = CGContext(
-                data: base, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr,
-                space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+    let fullRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+    if !(surface is IOSurface), let cg = asCGImage(surface) {
+        if contentsRect == fullRect, CGFloat(max(cg.width, cg.height)) <= maxDim { return cg }
+        let iw = CGFloat(cg.width)
+        let ih = CGFloat(cg.height)
+        let crop = CGRect(
+            x: (contentsRect.minX * iw).rounded(),
+            y: ((1 - contentsRect.maxY) * ih).rounded(),
+            width: max(1, (contentsRect.width * iw).rounded()),
+            height: max(1, (contentsRect.height * ih).rounded())
+        ).intersection(CGRect(x: 0, y: 0, width: iw, height: ih))
+        guard !crop.isNull,
+            let cropped = crop.width < iw - 1 || crop.height < ih - 1 ? cg.cropping(to: crop) : cg
         else { return nil }
-        rawImage = src.makeImage()
-    } else {
-        rawImage = asCGImage(surface)
+        let scale = min(1, maxDim / CGFloat(max(cropped.width, cropped.height)))
+        if scale >= 1 { return cropped }
+        let dw = max(1, Int((CGFloat(cropped.width) * scale).rounded()))
+        let dh = max(1, Int((CGFloat(cropped.height) * scale).rounded()))
+        guard
+            let dst = CGContext(
+                data: nil, width: dw, height: dh, bitsPerComponent: 8, bytesPerRow: 0,
+                space: snapSRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return cropped }
+        dst.interpolationQuality = .medium
+        dst.draw(cropped, in: CGRect(x: 0, y: 0, width: dw, height: dh))
+        return dst.makeImage() ?? cropped
     }
-    guard let img = rawImage else { return nil }
-    let iw = CGFloat(img.width)
-    let ih = CGFloat(img.height)
+    guard let s = surface as? IOSurface else { return nil }
+    let w = s.width
+    let h = s.height
+    guard w > 0, h > 0, s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241 else {
+        return nil
+    }
+    guard IOSurfaceLock(s, .readOnly, nil) == kIOReturnSuccess else { return nil }
+    defer { IOSurfaceUnlock(s, .readOnly, nil) }
+    let base = IOSurfaceGetBaseAddress(s)
+    let bpr = IOSurfaceGetBytesPerRow(s)
+    guard
+        let provider = CGDataProvider(dataInfo: nil, data: base, size: bpr * h, releaseData: { _, _, _ in }),
+        let wrapped = CGImage(
+            width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bpr, space: snapSRGB,
+            bitmapInfo: CGBitmapInfo(
+                rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    else { return nil }
+    let iw = CGFloat(w)
+    let ih = CGFloat(h)
     let crop = CGRect(
         x: (contentsRect.minX * iw).rounded(),
         y: ((1 - contentsRect.maxY) * ih).rounded(),
         width: max(1, (contentsRect.width * iw).rounded()),
         height: max(1, (contentsRect.height * ih).rounded())
     ).intersection(CGRect(x: 0, y: 0, width: iw, height: ih))
-    guard !crop.isNull, let cropped = crop.width < iw - 1 || crop.height < ih - 1 ? img.cropping(to: crop) : img else {
-        return nil
-    }
+    guard !crop.isNull,
+        let cropped = crop.width < iw - 1 || crop.height < ih - 1 ? wrapped.cropping(to: crop) : wrapped
+    else { return nil }
     let scale = min(1, maxDim / CGFloat(max(cropped.width, cropped.height)))
     let dw = max(1, Int((CGFloat(cropped.width) * scale).rounded()))
     let dh = max(1, Int((CGFloat(cropped.height) * scale).rounded()))
     guard
         let dst = CGContext(
             data: nil, width: dw, height: dh, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-    else { return cropped }
-    dst.interpolationQuality = CGInterpolationQuality.medium
+            space: snapSRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { return nil }
+    dst.interpolationQuality = .medium
     dst.draw(cropped, in: CGRect(x: 0, y: 0, width: dw, height: dh))
-    return dst.makeImage() ?? cropped
+    return dst.makeImage()
 }
 
 /// Detects Chrome's pre-reflow gutter frame when expanding a narrow mobile/tablet window into desktop/Focus size:
@@ -230,7 +256,87 @@ func signatureDelta(_ a: [UInt8], _ b: [UInt8]) -> Int {
     return total / a.count
 }
 
+/// Per-tile coalesced AX resize state: guarantees at most 1 in-flight `axSet(size:)` per tile on `axQueue`
+/// ("latest target wins") so live side-resize and rapid Split/Focus transitions never build an AX backlog.
+private struct PendingAXResize {
+    let ax: AXUIElement
+    let pos: CGPoint
+    let size: CGSize
+    let want: CGSize
+    let liveSide: Bool
+}
+private let axResizeLock = NSLock()
+private var axResizeInFlight = Set<CGWindowID>()
+private var axResizeLatest: [CGWindowID: PendingAXResize] = [:]
+private var sideDragOrigin: [CGWindowID: (size: CGSize, centre: CGPoint)] = [:]
+
 extension CanvasView {
+    func cancelCoalescedResize(_ id: CGWindowID) {
+        axResizeLock.lock()
+        axResizeLatest[id] = nil
+        axResizeLock.unlock()
+        sideDragOrigin[id] = nil
+    }
+
+    private func enqueueCoalescedResize(_ id: CGWindowID, tile t: Tile, order: PendingAXResize) {
+        axResizeLock.lock()
+        axResizeLatest[id] = order
+        let startWorker = axResizeInFlight.insert(id).inserted
+        axResizeLock.unlock()
+        guard startWorker else { return }
+        axQueue.async { [weak self, weak t] in
+            while true {
+                axResizeLock.lock()
+                guard let next = axResizeLatest.removeValue(forKey: id) else {
+                    axResizeInFlight.remove(id)
+                    axResizeLock.unlock()
+                    return
+                }
+                axResizeLock.unlock()
+                axSet(next.ax, size: next.size)
+                axSet(next.ax, at: next.pos)
+                // If a newer target arrived while the browser laid out, skip reading stale frame and apply the latest.
+                axResizeLock.lock()
+                let supersededBeforeFrame = axResizeLatest[id] != nil
+                axResizeLock.unlock()
+                if supersededBeforeFrame { continue }
+                let got = axFrame(next.ax)?.size ?? next.size
+                // Keep id in-flight until after axFrame returns so two workers never overlap and clobber sizePin.
+                axResizeLock.lock()
+                let supersededAfterFrame = axResizeLatest[id] != nil
+                if !supersededAfterFrame { axResizeInFlight.remove(id) }
+                axResizeLock.unlock()
+                if supersededAfterFrame { continue }
+                DispatchQueue.main.async { [weak self, weak t] in
+                    func applyFinishedResize() {
+                        guard let self, let t, self.tiles[id] === t, self.page?.id != id else { return }
+                        if next.liveSide {
+                            guard self.resizing?.tile === t else { return }
+                            self.takeSize(t, got)
+                            self.wake()
+                            return
+                        }
+                        if self.fly.map({ !$0.near }) == true,
+                            self.window?.occlusionState.contains(.visible) == true
+                        {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.016, execute: applyFinishedResize)
+                            return
+                        }
+                        guard t.want == nil || t.want == next.want else { return }
+                        log("size: window \(id) is \(Int(got.width))x\(Int(got.height))")
+                        t.want = nil
+                        self.takeSize(t, got)
+                        self.wake()
+                        t.staged = false
+                        self.stageIt(t)  // puts it at its place and gives every tile there its part of the stage
+                    }
+                    applyFinishedResize()
+                }
+                return
+            }
+        }
+    }
+
     /// The tile's model frame from its size and zoom, around `centre` (its own centre if nil). Inside the
     /// caller's transaction or none: no implicit motion. moving: the tile springs or follows the hand. The
     /// title then only shrinks and the ring's width waits (layoutLabel); the pass at rest (updateLOD) gives the
@@ -358,23 +464,8 @@ extension CanvasView {
                 }
             }
         }
-        axQueue.async {
-            var pos = at
-            var size = s
-            AXUIElementSetAttributeValue(ax, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
-            AXUIElementSetAttributeValue(ax, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &pos)!)
-            let got = axFrame(ax)?.size ?? s
-            DispatchQueue.main.async {
-                // a newer size was asked since: its own answer counts
-                guard self.tiles[id] === t, self.page?.id != id, t.want == nil || t.want == want else { return }
-                log("size: window \(id) is \(Int(got.width))x\(Int(got.height))")
-                t.want = nil
-                self.takeSize(t, got)
-                self.wake()
-                t.staged = false
-                self.stageIt(t)  // the stage look puts it at its place and gives every tile there its part of the stage
-            }
-        }
+        enqueueCoalescedResize(
+            id, tile: t, order: PendingAXResize(ax: ax, pos: at, size: s, want: want, liveSide: false))
     }
     /// The real window has size `got` now (a preset, Chrome's smallest size, Chrome's zoom). Filmed at 50 fps
     /// (Desktop to Tablet): the old picture squeezed, then the new one stretched for about 250 ms while the
@@ -389,7 +480,7 @@ extension CanvasView {
         let s = CGSize(width: min(max(got.width, 64), cap.width), height: min(max(got.height, 64), cap.height))
         let old = t.size
         guard s != old else {
-            t.sizePin = nil
+            if resizing?.tile !== t { t.sizePin = nil }
             return
         }
         let isLargeReflow =
@@ -427,17 +518,21 @@ extension CanvasView {
         let oldPicture = t.layer.contents
         let oldRect = t.layer.contentsRect
         let n = t.shown2
-        let c = t.sizePin.map { p in
+        let liveDragging = resizing?.tile === t
+        let activePin = t.sizePin ?? (liveDragging ? resizing.map { (a: $0.anchor, dx: $0.dx, dy: $0.dy) } : nil)
+        let c = activePin.map { p in
             p.dx == 0 && p.dy == 0
                 ? p.a
                 : CGPoint(
                     x: p.dx != 0 ? p.a.x + p.dx * n.width / 2 : t.layer.position.x,
                     y: p.dy != 0 ? p.a.y + p.dy * n.height / 2 : t.layer.position.y)
         }  // 0,0: an undo, a is the old middle
-        t.sizePin = nil
+        if !liveDragging { t.sizePin = nil }
         // a side's drag: its other side stays where it was, whatever size Chrome gave
-        setSize(t, centre: c ?? t.layer.position)
-        grow(t, from: a, oldPicture: oldPicture, oldRect: oldRect)
+        setSize(t, centre: c ?? t.layer.position, moving: liveDragging)
+        if !liveDragging {
+            grow(t, from: a, oldPicture: oldPicture, oldRect: oldRect)
+        }
         if let at, let q = onStage(t, at) {
             warp(q)
             seenAt = at
@@ -446,8 +541,10 @@ extension CanvasView {
         log(
             "size: window \(t.id) shown at \(Int(t.size.width))x\(Int(t.size.height)) after \(Int((CACurrentMediaTime() - w.at) * 1000)) ms\(late ? ", no picture of that size came" : "")"
         )
-        savePlaces()
-        layoutMap()
+        if !liveDragging {
+            savePlaces()
+            layoutMap()
+        }
     }
 
     /// Into focus and out of it: small changes (<10%) spring-scale smoothly; large aspect-ratio layout morphs
@@ -650,13 +747,22 @@ extension CanvasView {
     func resizeEnd() {
         guard let r = resizing else { return }
         if r.dx == 0 || r.dy == 0 {  // a side: the real window takes the outline's size, its other side in place
+            let orig = sideDragOrigin.removeValue(forKey: r.tile.id) ?? (r.tile.size, r.tile.layer.position)
             resizing = nil
             sizeOutline(nil, r.tile)
-            if let k = r.tile.sideAsk, k.size != r.tile.size {
-                sideUndo(r.tile, r.tile.size, r.tile.layer.position)
+            if let k = r.tile.sideAsk, k.size != orig.size || r.tile.size != k.size {
+                if k.size != orig.size { sideUndo(r.tile, orig.size, orig.centre) }
                 r.tile.sizePin = (r.anchor, r.dx, r.dy)
                 log("size: window \(r.tile.id) side drag to \(Int(k.size.width))x\(Int(k.size.height))")
+                let alreadySized = r.tile.size == k.size
                 yourSize(r.tile, k.size)
+                if alreadySized || r.tile.size != orig.size {
+                    log(
+                        "size: window \(r.tile.id) shown at \(Int(r.tile.size.width))x\(Int(r.tile.size.height)) after 0 ms"
+                    )
+                    savePlaces()
+                    layoutMap()
+                }
             }
             r.tile.sideAsk = nil
             if let w = window { cornerCursor(corner(at: convert(w.mouseLocationOutsideOfEventStream, from: nil))) }
@@ -711,11 +817,21 @@ extension CanvasView {
         let o = CGRect(
             x: r.dx != 0 ? a.x + (r.dx - 1) / 2 * n.width : f.minX,
             y: r.dy != 0 ? a.y + (r.dy - 1) / 2 * n.height : f.minY, width: n.width, height: n.height)
-        if t.sideAsk?.size != s, s.width == 320 || s.height == 320 || s.width == cap.width || s.height == cap.height {
+        if sideDragOrigin[t.id] == nil {
+            sideDragOrigin[t.id] = (t.size, t.layer.position)
+        }
+        let prevAsk = t.sideAsk?.size
+        if prevAsk != s, s.width == 320 || s.height == 320 || s.width == cap.width || s.height == cap.height {
             haptic(.limit)
         }  // as small or as large as it goes
         t.sideAsk = (s, o)
         sizeOutline(o, t, label: "\(Int(s.width)) \u{00D7} \(Int(s.height))")
+        if prevAsk != s, s != t.size, page?.id != t.id, let ax = t.ax, !places.isEmpty {
+            let at = places[t.slot % places.count].origin
+            t.sizePin = (r.anchor, r.dx, r.dy)
+            enqueueCoalescedResize(
+                t.id, tile: t, order: PendingAXResize(ax: ax, pos: at, size: s, want: s, liveSide: true))
+        }
         lastMove = CACurrentMediaTime()
     }
     /// The outline of a side's drag, over the tile in the world layer: the accent at 1.5 screen points, the

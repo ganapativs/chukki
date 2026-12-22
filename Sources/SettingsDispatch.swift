@@ -39,8 +39,17 @@ extension CanvasView {
             hideBars()
             hideHead()
             applyTheme()
-        case .gridStyle, .depth, .halftoneAt, .halftoneCell:
+        case .depth:
+            Backgrounds.syncParallaxSettings()
             applyTheme()
+        case .gridStyle, .halftoneAt, .halftoneCell:
+            applyTheme()
+        case .bgParallax:
+            Backgrounds.syncParallaxSettings()
+            layoutDepth()
+        case .bgVariant, .bgLightAngle:
+            // picKey encodes variant and light angle, so applyTheme re-bakes only when either actually changed.
+            applyTheme(animated: false)
         case .gradient:
             paintShade()
             applyTheme(animated: false)
@@ -97,7 +106,9 @@ extension CanvasView {
                         let spot = CGPoint(x: home.minX + 60, y: home.minY + 60)
                         axQueue.async { axSet(ax, at: spot) }
                     }
+                    if full?.id == t.id { endFull() }
                     if focus === t { focus = nil }
+                    chosen.remove(t.id)
                     forget(t)
                 }
             }
@@ -106,10 +117,15 @@ extension CanvasView {
             browserProfilesAt = 0
             askAllBrowserProfiles()
             refresh()
+        case .miniVideo:
+            if s.bool(.miniVideo) { miniClosed.removeAll() }
+            settled = false
+            updateMini()
         // Handled by AppDelegate, read directly on demand, or applied when opening windows/panels:
-        case .snapGrid, .guides, .miniVideo, .newWindowProfile, .fullScreen, .openAtLogin, .updates, .haptics,
+        case .snapGrid, .guides, .newWindowProfile, .fullScreen, .openAtLogin, .updates, .haptics,
             .clickFocus, .ripple, .saverEvery, .extensionBridge, .switcherScope, .switcherTabs,
-            .autoStackMedia, .autoStackDomain, .autoColorProfile:
+            .autoStackMedia, .autoStackDomain, .autoColorProfile,
+            .introSeen, .soundFX, .soundVolume, .autoRescueDRM:
             break
         }
     }

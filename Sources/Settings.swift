@@ -1,5 +1,6 @@
-// Settings: the 26 controls of DESIGN.md section 7 and Halftone's light (halftoneAt) and cell (halftoneCell) in
-// UserDefaults, one way to change them, one notification when one changed.
+// Settings: the controls of DESIGN.md section 7, smart multi-browser defaults, multimodal feedback, background depth
+// tuning, and Halftone's light (halftoneAt) and cell (halftoneCell) in UserDefaults, one way to change them, one
+// notification when one changed.
 import AppKit
 import IOKit.ps
 import ServiceManagement
@@ -13,12 +14,15 @@ enum SettingKey: String, CaseIterable {
     case halftoneAt, halftoneCell, playBar, equalizer, eqLook, eqSmall, eqColours, saverEvery, toolbarPlace
     case browserEngines, disabledBrowsers, extensionBridge, switcherScope, switcherTabs
     case autoStackMedia, autoStackDomain, autoColorProfile
+    case introSeen, soundFX, soundVolume, bgParallax, bgVariant, bgLightAngle, autoRescueDRM
 }
 
 final class Settings: ObservableObject {
     static let changed = Notification.Name("chukki.settingsChanged")  // userInfo["key"]: which one
     static let shared = Settings(.standard)
     // gridStyle "" = the theme's own grid. newWindowProfile "" = Ask each time.
+    // browserEngines defaults to "All" so Chrome, Safari, Firefox, and every installed supported browser work out of
+    // the box while Chrome stays the primary default launcher choice.
     static let defaults: [String: Any] = [
         "theme": "Graphite", "gradient": Gradient.dusk.text, "gridStyle": "", "depth": true, "motion": true,
         "snapGrid": true, "guides": true, "miniVideo": true,
@@ -27,14 +31,17 @@ final class Settings: ObservableObject {
         // VoiceOver owns Control-Option. register(defaults:) fills only unset keys, so a choice made in
         // Settings stays.
         "batterySaver": true, "openAtLogin": false, "updates": true,
-        "haptics": "Snaps", "liveWindows": "2", "clock": true, "showMap": false, "mapOpen": false, "clickFocus": false,
+        "haptics": "Snaps", "soundFX": "Snaps", "soundVolume": "70",
+        "liveWindows": "2", "clock": true, "showMap": false, "mapOpen": false, "clickFocus": false,
         "focusBackdrop": "Blur", "ripple": true,
+        "bgParallax": "60", "bgVariant": "0", "bgLightAngle": "",
         "halftoneAt": "0,0", "halftoneCell": "Small",
         "playBar": true, "equalizer": true, "eqLook": Look.mirror.rawValue, "eqSmall": SmallLook.bars.rawValue,
-        "eqColours": Inks.cover.rawValue, "saverEvery": "30", "toolbarPlace": "Top", "browserEngines": "Chromium",
+        "eqColours": Inks.cover.rawValue, "saverEvery": "30", "toolbarPlace": "Top", "browserEngines": "All",
         "disabledBrowsers": "",
         "extensionBridge": false, "switcherScope": "All", "switcherTabs": true,
         "autoStackMedia": false, "autoStackDomain": false, "autoColorProfile": false,
+        "autoRescueDRM": false, "introSeen": false,
             // PlayBar.swift, Equalizer.swift, Saver.swift. halftoneAt: Halftone's light, "x,y" in 0...1 of the
             // view from its top left (no control: a click sets it)
     ]
@@ -42,7 +49,7 @@ final class Settings: ObservableObject {
     /// theme, so each keeps its own.
     static let tints = "themeColours"
     static func tintKey(_ t: Theme) -> String { tints + t.name }
-    static let feels = ["All", "Snaps", "Off"]  // haptics
+    static let feels = ["All", "Snaps", "Off"]  // haptics and soundFX
     static let mods = ["Control-Option", "Control-Option-Command"]
     // liveWindows: one hidden display each; each costs WindowServer about 240 MB, a change takes effect at once
     // (setLive)
@@ -55,9 +62,10 @@ final class Settings: ObservableObject {
     // halftoneCell: points per cell of the dither. Small (1 pt, 2 device pixels) is the default; Large is the 3
     // points it had before the setting
     static let cells = ["Small": CGFloat(1), "Medium": 2, "Large": 3]
-    static let looks = [
+    static let looks: [String: [String]] = [
         "halftoneCell": ["Small", "Medium", "Large"], "eqLook": Look.allCases.map(\.rawValue),
         "eqSmall": SmallLook.allCases.map(\.rawValue), "eqColours": Inks.allCases.map(\.rawValue),
+        "soundFX": feels,
     ]
     let d: UserDefaults
     @Published var loginError = ""  // the system's answer when Open at login could not be set; shown under the control
@@ -88,6 +96,16 @@ final class Settings: ObservableObject {
     var gradient: Gradient { Gradient(string("gradient")) }
     var halftoneCell: CGFloat { Settings.cells[string("halftoneCell")] ?? 1 }
     var halftoneAt: CGPoint { Settings.unit(string("halftoneAt")) ?? .zero }
+    var soundVolumeLevel: Float { Float(min(max(Int(string(.soundVolume)) ?? 70, 0), 100)) / 100 }
+    var bgParallaxLevel: CGFloat { CGFloat(min(max(Int(string(.bgParallax)) ?? 60, 0), 100)) / 100 }
+    var bgVariantIndex: Int { min(max(Int(string(.bgVariant)) ?? 0, 0), 7) }
+    /// Returns the user's custom light angle when set, or the world's handcrafted default when empty.
+    func bgLightAngle(for th: Theme) -> CGFloat {
+        let raw = string(.bgLightAngle).trimmingCharacters(in: .whitespaces)
+        guard !raw.isEmpty, let deg = Double(raw), deg.isFinite else { return th.lightAngle }
+        let rem = CGFloat(deg).truncatingRemainder(dividingBy: 360)
+        return rem < 0 ? rem + 360 : rem
+    }
     /// "x,y" as a point, each clamped to 0...1. nil: not two finite numbers.
     static func unit(_ s: String) -> CGPoint? {
         let n = s.split(separator: ",", omittingEmptySubsequences: false).map {
@@ -100,7 +118,21 @@ final class Settings: ObservableObject {
     func bool(_ k: String) -> Bool { d.bool(forKey: k) }
     func bool(_ k: SettingKey) -> Bool { bool(k.rawValue) }
     func string(_ k: String) -> String {
-        let s = d.string(forKey: k) ?? ""
+        let raw = d.string(forKey: k) ?? ""
+        let s = k == "toolbarPlace" && raw == "Center" ? "Top" : raw
+        switch k {
+        case "soundVolume", "bgParallax":
+            if let n = Int(s), (0...100).contains(n), s == String(n) { return s }
+            return Settings.defaults[k] as? String ?? ""
+        case "bgVariant":
+            if let n = Int(s), (0...7).contains(n), s == String(n) { return s }
+            return Settings.defaults[k] as? String ?? "0"
+        case "bgLightAngle":
+            if s.isEmpty { return "" }
+            if let n = Int(s), (0...360).contains(n), s == String(n) { return s }
+            return ""
+        default: break
+        }
         guard let all = Settings.looks[k], !all.contains(s) else { return s }
         // a look that went with an update (Wave, Strings, Bubbles): the standard one
         return Settings.defaults[k] as? String ?? ""
@@ -127,7 +159,10 @@ final class Settings: ObservableObject {
             else { return refuse(key, value) }
             v = b
         case is String:
-            guard let s = text else { return refuse(key, value) }
+            let numericText =
+                (key == "soundVolume" || key == "bgParallax" || key == "bgVariant" || key == "bgLightAngle")
+                ? (value as? Int).map(String.init) : nil
+            guard let s = text ?? numericText else { return refuse(key, value) }
             switch key {
             case "theme":
                 guard let t = Theme.find(s) else { return refuse(key, value) }
@@ -175,11 +210,30 @@ final class Settings: ObservableObject {
             case "liveWindows":
                 guard Settings.lives.contains(s) else { return refuse(key, value) }
                 v = s
-            case "haptics":
+            case "haptics", "soundFX":
                 guard let f = Settings.feels.first(where: { $0.lowercased() == s.lowercased() }) else {
                     return refuse(key, value)
                 }
                 v = f
+            case "soundVolume", "bgParallax":
+                guard let n = Int(s), (0...100).contains(n), s == String(n) else {
+                    return refuse(key, value)
+                }
+                v = String(n)
+            case "bgVariant":
+                guard let n = Int(s), (0...7).contains(n), s == String(n) else {
+                    return refuse(key, value)
+                }
+                v = String(n)
+            case "bgLightAngle":
+                if s.isEmpty {
+                    v = ""
+                } else {
+                    guard let n = Int(s), (0...360).contains(n), s == String(n) else {
+                        return refuse(key, value)
+                    }
+                    v = String(n)
+                }
             case "halftoneAt":
                 guard let p = Settings.unit(s) else { return refuse(key, value) }
                 v = String(format: "%.3f,%.3f", p.x, p.y)

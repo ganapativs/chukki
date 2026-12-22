@@ -16,6 +16,7 @@ trap 'rm -rf "$D"' EXIT
 notarize() { case $SIGN in "Developer ID"*) xcrun notarytool submit "$1" --keychain-profile chukki --wait ;; esac; }
 staple() { case $SIGN in "Developer ID"*) xcrun stapler staple "$1" ;; esac; }
 cp -R Sources assets scripts VERSION "$D/"
+if [ -d extension ]; then cp -R extension "$D/"; fi
 (cd "$D" && ARCHS="arm64 x86_64" SIGN="$SIGN" sh scripts/build.sh)
 rm -rf "$OUT"
 mkdir -p "$OUT" "$D/image"

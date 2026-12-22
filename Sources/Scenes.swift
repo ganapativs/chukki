@@ -125,6 +125,7 @@ final class SceneStore {
             .appendingPathComponent("Chukki/scenes.json")
     }()
     let url: URL
+    var backupURL: URL { url.appendingPathExtension("bak") }
     private(set) var scenes: [CanvasScene] = []
 
     init(url: URL = SceneStore.defaultURL) {
@@ -133,18 +134,35 @@ final class SceneStore {
     }
 
     func load() {
-        guard let data = try? Data(contentsOf: url),
+        if let data = try? Data(contentsOf: url),
             let decoded = try? JSONDecoder().decode([CanvasScene].self, from: data)
+        {
+            scenes = decoded
+            return
+        }
+        guard let bakData = try? Data(contentsOf: backupURL),
+            let recovered = try? JSONDecoder().decode([CanvasScene].self, from: bakData)
         else { return }
-        scenes = decoded
+        scenes = recovered
+        log("scenes: recovered \(recovered.count) scene(s) from .bak fallback")
+        try? bakData.write(to: url, options: .atomic)
     }
 
     func save() {
+        let fm = FileManager.default
         do {
-            try FileManager.default.createDirectory(
+            try fm.createDirectory(
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if let existing = try? Data(contentsOf: url),
+                (try? JSONDecoder().decode([CanvasScene].self, from: existing)) != nil
+            {
+                try? existing.write(to: backupURL, options: .atomic)
+            }
             let data = try JSONEncoder().encode(scenes)
             try data.write(to: url, options: .atomic)
+            if !fm.fileExists(atPath: backupURL.path) {
+                try? data.write(to: backupURL, options: .atomic)
+            }
         } catch {
             log("scenes: failed to save (\(error.localizedDescription))")
         }
@@ -327,18 +345,20 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         content.addSubview(iconTray)
         paintIconChips(animated: false)
 
+        let accentBG = NSColor(cgColor: Tokens.accentFill(v)) ?? .selectedContentBackgroundColor
+        let onAccent = NSColor(cgColor: Tokens.onAccent(v)) ?? .white
         let saveBtn = Press(title: "Save") { [weak self] in self?.createFromField() }
         saveBtn.frame = NSRect(x: 544, y: H - 46, width: 78, height: 28)
         saveBtn.isBordered = false
         saveBtn.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        saveBtn.contentTintColor = .white
+        saveBtn.contentTintColor = onAccent
         saveBtn.attributedTitle = NSAttributedString(
             string: "Save",
-            attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.white])
+            attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: onAccent])
         saveBtn.press = true
-        saveBtn.hoverInk = .white
+        saveBtn.hoverInk = onAccent
         saveBtn.wantsLayer = true
-        saveBtn.ground = Tokens.accent
+        saveBtn.ground = accentBG
         content.addSubview(saveBtn)
 
         let across = NSBox(frame: NSRect(x: 0, y: H - 64, width: 640, height: 1))
@@ -365,9 +385,10 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         CATransaction.setAnimationTimingFunction(easeOut)
         iconThumb.frame = CGRect(x: 2 + CGFloat(idx) * 29, y: 2, width: 24, height: 24)
         CATransaction.commit()
+        let onAccent = NSColor(cgColor: Tokens.onAccent(v)) ?? .white
         for (i, b) in iconButtons.enumerated() {
             let on = i == idx
-            b.contentTintColor = on ? .white : ink.withAlphaComponent(Tokens.inkSecondary)
+            b.contentTintColor = on ? onAccent : ink.withAlphaComponent(Tokens.inkSecondary)
             b.hoverInk = on ? nil : ink
         }
     }
@@ -401,9 +422,10 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         let fps = v.currentFingerprints()
         let ink = v.ink
 
+        let onAccent = NSColor(cgColor: Tokens.onAccent(v)) ?? .white
         for (i, scene) in list.enumerated().dropFirst(start).prefix(fit) {
             let on = i == pick
-            let fg = on ? NSColor.alternateSelectedControlTextColor : ink
+            let fg = on ? onAccent : ink
             let matchedCount = matchSceneTiles(scene.tiles, to: liveTiles, fingerprints: fps).count
             let stackCount = Set(scene.tiles.compactMap(\.stackGroup)).count
             let pinCount = scene.tiles.filter(\.pinnedLive).count
@@ -439,7 +461,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
                 .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
             badge.imageScaling = .scaleNone
             badge.imageAlignment = .alignCenter
-            badge.contentTintColor = on ? .white : Tokens.accent
+            badge.contentTintColor = on ? fg : Tokens.accent
             row.addSubview(badge)
 
             let title = textLabel(scene.name, (14, .semibold, -0.1), fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary))
@@ -460,11 +482,12 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
             updateBtn.frame = NSRect(x: 492, y: 15, width: 62, height: 24)
             updateBtn.isBordered = false
             updateBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+            updateBtn.contentTintColor = on ? fg : ink.withAlphaComponent(Tokens.inkPrimary)
             updateBtn.attributedTitle = NSAttributedString(
                 string: "Update",
                 attributes: [
                     .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-                    .foregroundColor: on ? NSColor.white : ink.withAlphaComponent(Tokens.inkPrimary),
+                    .foregroundColor: on ? fg : ink.withAlphaComponent(Tokens.inkPrimary),
                 ])
             updateBtn.press = true
             updateBtn.hoverInk = fg
@@ -503,6 +526,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
     func control(_ c: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
         let mods = NSApp.currentEvent?.modifierFlags.intersection(.deviceIndependentFlagsMask) ?? []
         if sel == #selector(NSResponder.deleteToBeginningOfLine(_:)), mods.contains(.command) {
+            guard field.stringValue.isEmpty else { return false }
             if store.scenes.indices.contains(pick) {
                 v.deleteScene(id: store.scenes[pick].id, store: store)
                 show()
@@ -580,6 +604,7 @@ extension CanvasView {
             return 0
         }
         if full != nil { endFull() }
+        if splitPair != nil { endSplitPair(animated: false) }
         if fan != nil { gather(follow: false) }
         let beforePos = centres()
         let beforeZoom = zooms()
@@ -607,6 +632,7 @@ extension CanvasView {
             return ids.count > 1 ? ids : nil
         }
         morph(targets)
+        settlePiles(Tokens.arrange)
         registerUndo("Scene: \(scene.name)", beforePos, zooms: beforeZoom)
         let camTo = Camera(
             scale: CGFloat(max(Camera.minScale, min(Camera.maxScale, scene.camera.scale))),

@@ -114,21 +114,29 @@ func axWindows(_ pid: pid_t) -> [AXUIElement] {
     return v as? [AXUIElement] ?? []
 }
 
-/// The tab list of a Chrome window: the first element with role AXTabGroup, breadth first, at most 200 elements
-/// looked at.
-func findTabStrip(_ w: AXUIElement) -> AXUIElement? {
+/// All tab lists of a browser window (horizontal top bar and vertical sidebar), non-empty strips first.
+func findTabStrips(_ w: AXUIElement) -> [AXUIElement] {
     var q = [w]
     var n = 0
-    // never into the page: asking a web area for its children turns on Chrome's page accessibility, a cost on
-    // every change of the page
-    while !q.isEmpty, n < 200 {
+    var strips: [AXUIElement] = []
+    // Never enter AXWebArea: asking a web area for its children turns on page accessibility for every tab.
+    while !q.isEmpty, n < 360 {
         let e = q.removeFirst()
         let role = axString(e, kAXRoleAttribute)
         n += 1
-        if role == kAXTabGroupRole { return e }
-        if role != "AXWebArea" { q += axKids(e) }
+        if role == kAXTabGroupRole {
+            strips.append(e)
+            continue
+        }
+        if role != "AXWebArea", role != "AXMenuBar", role != "AXMenu" { q += axKids(e) }
     }
-    return nil
+    guard strips.count > 1 else { return strips }
+    return strips.sorted { a, b in !axKids(a).isEmpty && axKids(b).isEmpty }
+}
+
+/// The primary tab list of a browser window: prefers a populated AXTabGroup when an empty collapsed bar also exists.
+func findTabStrip(_ w: AXUIElement) -> AXUIElement? {
+    findTabStrips(w).first
 }
 /// The browser's own words for sound: this is the one place that knows them. The window's title says it of the tab
 /// in front, wherever the browser draws its tabs; the tab list only adds the tabs behind it.
@@ -198,7 +206,16 @@ func axChromeAudioTextIndicatesPlaying(_ s: String) -> Bool {
 }
 /// The same for all the texts of one element, without the page's own titles: a page can be called "How to mute audio".
 func axTextsSayPlaying(_ texts: [String], titles: [String?]) -> Bool {
-    texts.contains { !titles.contains($0) && axChromeAudioTextIndicatesPlaying($0) }
+    let lowers = titles.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter {
+        !$0.isEmpty
+    }
+    return texts.contains { raw in
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return false }
+        let low = t.lowercased()
+        if lowers.contains(where: { $0 == low || $0.contains(low) }) { return false }
+        return axChromeAudioTextIndicatesPlaying(t)
+    }
 }
 /// Walks non-web window chrome (including Safari's Smart Search Field and Firefox's tab radio buttons) for
 /// browsers that expose active audio via a mute/speaker button rather than an "Audio playing" window title suffix.
@@ -218,17 +235,26 @@ func chromeWindowAudio(_ ax: AXUIElement, title: String) -> (audible: Bool, inFr
         if role == "AXWebArea" || role == "AXMenuBar" || role == "AXMenu" { continue }
         // Exclude AXIdentifier: Safari sets id="UnifiedField._audioIndicator" on silent windows whose description says
         // "Mute All Tabs", so checking only human-facing text avoids false positives on inactive windows.
-        let texts = [v[1], v[2], v[3], v[4]].compactMap { $0 as? String }
+        let texts: [String]
+        if role == kAXButtonRole {
+            texts = [v[1], v[2], v[3], v[4]].compactMap { $0 as? String }
+        } else if role == kAXRadioButtonRole {
+            texts = [v[2], v[3]].compactMap { $0 as? String }
+        } else {
+            texts = [v[2], v[3]].compactMap { $0 as? String }
+        }
         var inTab = cur.inTab
         var tabSelected = cur.tabSelected
         var tabTitle = cur.tabTitle
         if role == kAXRadioButtonRole {
             inTab = true
             tabSelected = (v[4] as? NSNumber)?.boolValue == true
-            let raw = (v[1] as? String ?? v[2] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let raw =
+                [v[1], v[2]].compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty } ?? ""
             if !raw.isEmpty { tabTitle = tabWords(raw) }
         }
-        if role == kAXButtonRole || role == kAXStaticTextRole || role == kAXRadioButtonRole,
+        if role == kAXButtonRole || role == kAXRadioButtonRole,
             axTextsSayPlaying(texts, titles: [title, tabTitle])
         {
             return (true, inTab ? tabSelected : true, tabTitle)
@@ -239,35 +265,126 @@ func chromeWindowAudio(_ ax: AXUIElement, title: String) -> (audible: Bool, inFr
     }
     return (false, false, nil)
 }
-/// Whether a browser process plays (output) or records (input) audio now, plus the active output bundle IDs.
-/// Core Audio's process list, macOS 14.2 and later; before that: output true (the tab strip is read).
-func chromeAudioState(_ ours: Set<String>) -> (output: Bool, input: Bool, outputBundles: Set<String>) {
-    guard #available(macOS 14.2, *) else { return (true, false, []) }
-    var out = false
-    var inp = false
-    var active: Set<String> = []
-    for id in audioProcesses() {
-        var b = AudioObjectPropertyAddress(
-            mSelector: kAudioProcessPropertyBundleID, mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain)
-        var name: Unmanaged<CFString>?
-        var ns = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        guard AudioObjectGetPropertyData(id, &b, 0, nil, &ns, &name) == noErr,
-            let bid = name?.takeRetainedValue() as String?, ours.contains(where: { bid.hasPrefix($0) })
-        else { continue }
-        func flag(_ s: AudioObjectPropertySelector) -> Bool {
-            var c = AudioObjectPropertyAddress(
-                mSelector: s, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-            var v: UInt32 = 0
-            var vs = UInt32(4)
-            return AudioObjectGetPropertyData(id, &c, 0, nil, &vs, &v) == noErr && v != 0
-        }
-        let isOut = flag(kAudioProcessPropertyIsRunningOutput)
-        if isOut { active.insert(bid) }
-        out = out || isOut
-        inp = inp || flag(kAudioProcessPropertyIsRunningInput)
+/// True when a browser chrome control label indicates active microphone or camera capture for a call.
+func axChromeCallTextIndicatesRecording(_ s: String) -> Bool {
+    let low = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !low.isEmpty else { return false }
+    if low.contains("microphone") || low.contains("camera") {
+        return low.contains("recording") || low.contains("in use") || low.contains("using")
+            || low.contains("mute microphone") || low.contains("turn off microphone")
+            || low.contains("turn off camera")
     }
-    return (out, inp, active)
+    return low.contains("sharing your screen") || low.contains("presenting")
+}
+
+/// Resolves an XPC/helper audio process PID (e.g. WebKit.GPU, plugin-container, Chrome Helper) to its host app PID.
+private let responsiblePIDLookup: (@convention(c) (pid_t) -> pid_t)? = {
+    guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else {
+        return nil
+    }
+    return unsafeBitCast(sym, to: (@convention(c) (pid_t) -> pid_t).self)
+}()
+
+func parentPID(of pid: pid_t) -> pid_t {
+    guard pid > 1 else { return 0 }
+    var info = kinfo_proc()
+    var size = MemoryLayout<kinfo_proc>.size
+    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+    guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return 0 }
+    return info.kp_eproc.e_ppid
+}
+
+func responsibleHostPID(of pid: pid_t) -> pid_t {
+    guard pid > 1 else { return pid }
+    // Walk ancestors first so browsers/players launched from a terminal or IDE resolve to themselves,
+    // not to the terminal/launcher that owns the macOS responsible-process chain.
+    var cur = pid
+    for _ in 0..<6 {
+        let next = parentPID(of: cur)
+        guard next > 1, next != cur else { break }
+        if let bid = NSRunningApplication(processIdentifier: next)?.bundleIdentifier,
+            BrowserRegistry.shared.anyAdapter(for: bid) != nil || NativeMusicBridge.supportedApps.contains(bid)
+        {
+            return next
+        }
+        cur = next
+    }
+    if let fn = responsiblePIDLookup {
+        let r = fn(pid)
+        if r > 1, r != pid { return r }
+    }
+    let ppid = parentPID(of: pid)
+    if ppid > 1 { return ppid }
+    return pid
+}
+
+struct BrowserAudioSnapshot {
+    var output = false
+    var input = false
+    var outputBundles: Set<String> = []
+    var inputBundles: Set<String> = []
+    var outputPIDs: Set<pid_t> = []
+    var inputPIDs: Set<pid_t> = []
+}
+
+/// Whether a browser process plays (output) or records (input) audio now, plus active bundle IDs and exact host PIDs.
+/// Uses SoundWatch's live CoreAudio listener table when warm, falling back to direct CoreAudio process enumeration.
+func isSharedAudioHelperBundle(_ bundleID: String) -> Bool {
+    bundleID.hasPrefix("com.apple.WebKit.") || bundleID.hasPrefix("org.mozilla.plugincontainer")
+}
+func audioEntryMatchesOurs(_ entry: AudioProcessEntry, ours: Set<String>) -> (
+    matches: Bool, hostMatches: Bool
+) {
+    let rawBid = entry.bundleID ?? ""
+    let hostBid = entry.hostBundleID ?? ""
+    let hostMatches = !hostBid.isEmpty && ours.contains { hostBid.hasPrefix($0) }
+    // When a shared helper (WebKit.GPU, WebKit.WebContent, plugin-container) resolves to a concrete host app
+    // (e.g. Mail or Paste), require the host app itself to match `ours` so non-browser WebViews never false-trigger.
+    if !hostBid.isEmpty, hostBid != rawBid, rawBid.isEmpty || isSharedAudioHelperBundle(rawBid) {
+        return (hostMatches, hostMatches)
+    }
+    // Browser-branded helpers (e.g. com.google.Chrome.helper) belong to their browser even when launched from
+    // a terminal, script, or IDE whose responsible PID differs.
+    let rawMatches = !rawBid.isEmpty && ours.contains { rawBid.hasPrefix($0) }
+    return (rawMatches || hostMatches, hostMatches)
+}
+func chromeAudioState(_ ours: Set<String>) -> BrowserAudioSnapshot {
+    guard #available(macOS 14.2, *) else { return BrowserAudioSnapshot(output: true) }
+    let entries = SoundWatch.currentEntries()
+    var snap = BrowserAudioSnapshot()
+    for entry in entries {
+        let m = audioEntryMatchesOurs(entry, ours: ours)
+        guard m.matches else { continue }
+        let rawBid = entry.bundleID
+        let hostBid = entry.hostBundleID
+        if entry.output {
+            snap.output = true
+            // When a shared or browser helper already resolves to a specific host app (for example a web app shim
+            // playing through Chrome Helper), record only the host so the main browser stays unflagged.
+            if m.hostMatches, let hostBid, !hostBid.isEmpty, hostBid != rawBid {
+                snap.outputBundles.insert(hostBid)
+                if entry.hostPID > 1 { snap.outputPIDs.insert(entry.hostPID) }
+            } else {
+                if let rawBid, !rawBid.isEmpty { snap.outputBundles.insert(rawBid) }
+                if m.hostMatches, let hostBid, !hostBid.isEmpty { snap.outputBundles.insert(hostBid) }
+                if entry.pid > 1 { snap.outputPIDs.insert(entry.pid) }
+                if m.hostMatches, entry.hostPID > 1 { snap.outputPIDs.insert(entry.hostPID) }
+            }
+        }
+        if entry.input {
+            snap.input = true
+            if m.hostMatches, let hostBid, !hostBid.isEmpty, hostBid != rawBid {
+                snap.inputBundles.insert(hostBid)
+                if entry.hostPID > 1 { snap.inputPIDs.insert(entry.hostPID) }
+            } else {
+                if let rawBid, !rawBid.isEmpty { snap.inputBundles.insert(rawBid) }
+                if m.hostMatches, let hostBid, !hostBid.isEmpty { snap.inputBundles.insert(hostBid) }
+                if entry.pid > 1 { snap.inputPIDs.insert(entry.pid) }
+                if m.hostMatches, entry.hostPID > 1 { snap.inputPIDs.insert(entry.hostPID) }
+            }
+        }
+    }
+    return snap
 }
 func axKids(_ e: AXUIElement) -> [AXUIElement] {
     var v: CFTypeRef?
@@ -282,11 +399,18 @@ func axWindowID(_ e: AXUIElement) -> CGWindowID? {
     var id = CGWindowID(0)
     return _AXUIElementGetWindow(e, &id) == .success ? id : nil
 }
-/// True for Chrome/Brave/Edge/Dia ("Picture in Picture") and Firefox ("Picture-in-Picture") floating PiP windows.
+/// True for Chrome/Brave/Edge/Dia ("Picture in Picture"), Firefox ("Picture-in-Picture"), and localized native video PiP windows.
 func isPipTitle(_ title: String?) -> Bool {
-    guard let title else { return false }
-    return title.localizedCaseInsensitiveContains("picture in picture")
-        || title.localizedCaseInsensitiveContains("picture-in-picture")
+    guard let title, !title.isEmpty else { return false }
+    let markers = [
+        "picture in picture", "picture-in-picture",
+        "bild-in-bild", "image dans l\u{2019}image", "image dans l'image",
+        "imagen en imagen", "imagen dentro de imagen", "immagine nell\u{2019}immagine", "immagine nell'immagine",
+        "\u{30D4}\u{30AF}\u{30C1}\u{30E3}\u{30A4}\u{30F3}\u{30D4}\u{30AF}\u{30C1}\u{30E3}",
+        "\u{30D4}\u{30AF}\u{30C1}\u{30E3}\u{30FB}\u{30A4}\u{30F3}\u{30FB}\u{30D4}\u{30AF}\u{30C1}\u{30E3}",
+        "\u{753B}\u{4E2D}\u{753B}", "\u{756B}\u{4E2D}\u{756B}", "\u{D654}\u{BA74} \u{C18D} \u{D654}\u{BA74}",
+    ]
+    return markers.contains { title.localizedCaseInsensitiveContains($0) }
 }
 
 /// A browser window of Chrome (any profile, incognito too): its title ends in "Google Chrome" or "Google Chrome –
@@ -344,6 +468,8 @@ func otherDesktopWindows(_ wanted: [pid_t: Set<CGWindowID>]) -> [CGWindowID: AXU
         var token = Data(count: 20)
         token.replaceSubrange(0..<4, with: withUnsafeBytes(of: pid) { Data($0) })
         token.replaceSubrange(8..<12, with: withUnsafeBytes(of: Int32(0x636f_636f)) { Data($0) })
+        let isDiaLike =
+            NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map(DiaAdapter.ownsBundle) == true
         // ponytail: a linear scan; Chrome's element numbers grow with its lifetime, 5000 covers days of use
         for n in UInt64(0)..<5000 where !missing.isEmpty {
             tried += 1
@@ -353,6 +479,7 @@ func otherDesktopWindows(_ wanted: [pid_t: Set<CGWindowID>]) -> [CGWindowID: AXU
                 let id = axWindowID(e), missing.contains(id)
             else { continue }
             otherDesktops[id] = e
+            if isDiaLike { DiaAdapter.recordWindowAX(id: id, element: e) }
             missing.remove(id)
             otherMissed[id] = nil
         }
@@ -364,10 +491,24 @@ func otherDesktopWindows(_ wanted: [pid_t: Set<CGWindowID>]) -> [CGWindowID: AXU
     )
     return otherDesktops
 }
-/// Chrome's windows on the current Space, by window number.
+/// Read-only lookup into the shared other-desktop AX cache without mutating it or tripping the 10 s global scan gate.
+func cachedOtherDesktopWindow(_ id: CGWindowID) -> AXUIElement? {
+    otherLock.lock()
+    defer { otherLock.unlock() }
+    return otherDesktops[id]
+}
+/// Browser windows on the current Space, by window number. Also snapshots Dia AX private-window markers once per ID.
 func axMap(_ pid: pid_t) -> [CGWindowID: AXUIElement] {
     var m: [CGWindowID: AXUIElement] = [:]
-    for e in axWindows(pid) { if let id = axWindowID(e) { m[id] = e } }
+    let isDiaLike = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map(DiaAdapter.ownsBundle) == true
+    for e in axWindows(pid) {
+        if let id = axWindowID(e) {
+            m[id] = e
+            if isDiaLike, DiaAdapter.cachedPrivate(windowID: id) == nil {
+                DiaAdapter.recordWindowAX(id: id, element: e)
+            }
+        }
+    }
     return m
 }
 /// The Accessibility element of window `id`: the known one while it is still that window, else looked up. Any
@@ -399,21 +540,67 @@ func onScreen(_ id: CGWindowID) -> Bool {
         kCGWindowIsOnscreen as String] as? Bool == true
 }
 
-/// Chrome's Window menu lists its windows on every Space, by title. Accessibility's window list only has the
-/// current Space.
+/// Browser top-level menu items. Matches English title first, then AX identifier and locale-independent menu-bar
+/// shortcut structure (Cmd+N/Cmd+T for File, Shift+Cmd+T/Cmd+Y for History, switchToProfileFromMenu: for Profiles)
+/// so File, History, Profiles, and Window actions work in non-English browser locales.
 func chromeMenu(_ pid: pid_t, _ name: String) -> [AXUIElement] {  // items in order; a separator has an empty title
     var bar: CFTypeRef?
     guard
         AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXMenuBarAttribute as CFString, &bar)
-            == .success
+            == .success,
+        let barEl = asAXElement(bar)
     else { return [] }
-    // ponytail: finds the menu by its English name. Use the menu's position when another language matters.
-    guard let barEl = asAXElement(bar),
-        let top = axKids(barEl).first(where: { axString($0, kAXTitleAttribute) == name })
-    else {
+    let barItems = axKids(barEl)
+    guard !barItems.isEmpty else { return [] }
+    if let exact = barItems.first(where: {
+        (axString($0, kAXTitleAttribute) ?? "").caseInsensitiveCompare(name) == .orderedSame
+    }) {
+        return axKids(exact).flatMap(axKids)
+    }
+    let low = name.lowercased()
+    if let byID = barItems.first(where: {
+        (axString($0, kAXIdentifierAttribute) ?? "").lowercased().contains(low)
+    }) {
+        return axKids(byID).flatMap(axKids)
+    }
+    func items(of barItem: AXUIElement) -> [AXUIElement] { axKids(barItem).flatMap(axKids) }
+    func hasShortcut(_ list: [AXUIElement], char: String, mods: Int) -> Bool {
+        list.contains { el in
+            let v = axValues(el, [kAXMenuItemCmdCharAttribute, kAXMenuItemCmdModifiersAttribute])
+            guard let c = (v[0] as? String)?.uppercased(), c == char else { return false }
+            let m = (v[1] as? NSNumber)?.intValue ?? 0
+            return m == mods
+        }
+    }
+    switch low {
+    case "file":
+        // macOS HIG places File at index 2 (Apple=0, App=1, File=2); verify via Cmd+N / Cmd+T first.
+        let order = (barItems.count > 2 ? [2] : []) + barItems.indices.dropFirst(2).filter { $0 != 2 }
+        for idx in order {
+            let sub = items(of: barItems[idx])
+            if hasShortcut(sub, char: "N", mods: 0) || hasShortcut(sub, char: "T", mods: 0) { return sub }
+        }
+        return barItems.count > 2 ? items(of: barItems[2]) : []
+    case "history":
+        let preferred = (barItems.count > 5 ? [5] : []) + barItems.indices.dropFirst(3).filter { $0 != 5 }
+        for idx in preferred {
+            let sub = items(of: barItems[idx])
+            if hasShortcut(sub, char: "T", mods: 1) || hasShortcut(sub, char: "Y", mods: 0) { return sub }
+        }
+        return barItems.count > 5 ? items(of: barItems[5]) : []
+    case "profiles":
+        for idx in barItems.indices.dropFirst(4) {
+            let sub = items(of: barItems[idx])
+            if sub.contains(where: { axString($0, kAXIdentifierAttribute) == "switchToProfileFromMenu:" }) {
+                return sub
+            }
+        }
+        return []
+    case "window":
+        return barItems.count >= 4 ? items(of: barItems[barItems.count - 2]) : []
+    default:
         return []
     }
-    return axKids(top).flatMap(axKids)
 }
 /// Chrome's profiles, asked from Chrome itself: the profile lines of its Profiles menu. current = the profile of
 /// Chrome's active window. macOS refuses other apps any read of Chrome's data folder (errno 1, measured), so no

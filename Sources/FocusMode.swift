@@ -12,6 +12,8 @@ func handStep(_ dx: CGFloat, _ dy: CGFloat, jumped: Bool) -> CGPoint {
 }
 
 extension CanvasView {
+    private static var snapInFlight = Set<UInt64>()
+
     /// In Focus Mode the bottom edge belongs exclusively to the macOS Dock and Chrome pages; only the top edge
     /// reveals the unified Focus Bar after 0.20 s.
     static let topEdgeDwell: CFTimeInterval = 0.20
@@ -53,6 +55,17 @@ extension CanvasView {
         focusWindow(t)
         return true
     }
+    private func recordTileSnap(_ snap: TileSnap, for id: CGWindowID, forFocus: Bool) {
+        guard let t = tiles[id] else { return }
+        if forFocus { t.focusSnap = snap } else { t.canvasSnap = snap }
+        snapOrder.removeAll { $0 == id }
+        snapOrder.append(id)
+        while snapOrder.count > 4 {
+            let old = snapOrder.removeFirst()
+            tiles[old]?.canvasSnap = nil
+            tiles[old]?.focusSnap = nil
+        }
+    }
     func captureTileSnap(_ t: Tile) -> TileSnap? {
         guard t.sizing == nil, t.morphHold == nil else { return nil }
         let src: Any? = directTile === t ? directLast?.0 : t.layer.contents
@@ -69,7 +82,56 @@ extension CanvasView {
         }
         return snap
     }
+    /// Refreshes `canvasSnap` or `focusSnap` asynchronously on `Backgrounds.queue` so `enterFull`/`endFull` never
+    /// lock a 30 MB Retina IOSurface or copy pixels on the main thread.
+    func scheduleTileSnap(_ t: Tile, forFocus: Bool, minAge: Double = 1.5) {
+        guard t.sizing == nil, t.morphHold == nil else { return }
+        let now = CACurrentMediaTime()
+        if let cur = forFocus ? t.focusSnap : t.canvasSnap,
+            snapMatches(cur, target: t.size, tile: t), now - cur.at < minAge
+        {
+            return
+        }
+        let src: Any? = directTile === t ? directLast?.0 : t.layer.contents
+        guard let src else { return }
+        let rect = directTile === t ? directLast?.1 ?? CGRect(x: 0, y: 0, width: 1, height: 1) : t.layer.contentsRect
+        let snapSize = t.size
+        let snapTitle = t.tabTitle ?? ""
+        let snapApp = t.appName
+        let id = t.id
+        // Already a bounded CGImage with full contentsRect: zero pixel copy, record immediately.
+        if !(src is IOSurface), let cg = asCGImage(src), cg.width <= 1280, cg.height <= 1280,
+            rect == CGRect(x: 0, y: 0, width: 1, height: 1)
+        {
+            let snap = TileSnap(image: cg, size: snapSize, title: snapTitle, appName: snapApp, at: now)
+            recordTileSnap(snap, for: id, forFocus: forFocus)
+            return
+        }
+        let key = (UInt64(id) << 1) | (forFocus ? 1 : 0)
+        guard Self.snapInFlight.insert(key).inserted else { return }
+        let surf = src as? IOSurface
+        surf?.incrementUseCount()
+        let copyWork = { [weak self] in
+            let img = snapshotSurface(src, contentsRect: rect)
+            surf?.decrementUseCount()
+            DispatchQueue.main.async {
+                Self.snapInFlight.remove(key)
+                guard let self, let img, let tile = self.tiles[id], tile === t else { return }
+                let snap = TileSnap(
+                    image: img, size: snapSize, title: snapTitle, appName: snapApp, at: CACurrentMediaTime())
+                self.recordTileSnap(snap, for: id, forFocus: forFocus)
+            }
+        }
+        if fly != nil || steering != nil {
+            Backgrounds.queue.asyncAfter(deadline: .now() + 0.28, execute: copyWork)
+        } else {
+            Backgrounds.queue.async(execute: copyWork)
+        }
+    }
     func dropTileSnaps(_ id: CGWindowID) {
+        Self.snapInFlight.remove(UInt64(id) << 1)
+        Self.snapInFlight.remove((UInt64(id) << 1) | 1)
+        cancelCoalescedResize(id)
         snapOrder.removeAll { $0 == id }
         tiles[id]?.canvasSnap = nil
         tiles[id]?.focusSnap = nil
@@ -158,7 +220,7 @@ extension CanvasView {
         if fan != nil { gather(follow: false) }
         if let f = fitted.removeValue(forKey: t.id) { setSize(t, zoom: f.own, centre: t.layer.position) }
         raise(t)
-        if let snap = captureTileSnap(t) { t.canvasSnap = snap }
+        scheduleTileSnap(t, forFocus: false)
         let target = CGSize(
             width: min(bounds.width, CanvasView.tileSize.width),
             height: min(bounds.height, CanvasView.tileSize.height))
@@ -193,7 +255,7 @@ extension CanvasView {
                     t.layer.removeAnimation(forKey: "morphIn")
                     t.shadow.removeAnimation(forKey: "morphSize")
                 }
-                if let snap = captureTileSnap(t) { t.focusSnap = snap }
+                scheduleTileSnap(t, forFocus: true)
                 if let snap = t.canvasSnap, snapMatches(snap, target: f.was, tile: t) {
                     startOptimisticMorph(t, target: f.was, snap: snap)
                 }

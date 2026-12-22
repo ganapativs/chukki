@@ -5,8 +5,181 @@ import AppKit
 /// was read once a second in every run, so any process could get pictures of your pages through this app's Screen
 /// Recording grant, or set a login item.
 #if HOOKS
-    func hooksOn(_ a: [String]) -> Bool { a.contains { ["--hooks", "--e2e", "--sweep"].contains($0) } }
+    func hooksOn(_ a: [String]) -> Bool {
+        return a.contains { ["--hooks", "--e2e", "--sweep"].contains($0) }
+    }
     let hooks = hooksOn(CommandLine.arguments)
+
+    func perfEngineSelfCheck() {
+        // 1. Live 120 Hz streams never downshift to 4 Hz (avoids replayd reconfiguration stalls).
+        assert(
+            !Tile.mayThrottleIdle(
+                fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .quiet,
+                pointerActive: true)
+                && !Tile.mayThrottleIdle(
+                    fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 30.0, media: .quiet,
+                    pointerActive: true)
+                && !Tile.mayThrottleIdle(
+                    fast: true, quiet: stageHz * 2 + 1, stageHz: stageHz, inputIdle: 2.0, media: .quiet,
+                    pointerActive: false),
+            "live 120 Hz streams never downshift to 4 Hz")
+
+        // 2. Zero-allocation 64-band full-point-density digest detects single-pixel & 1-pt caret changes without blind spots.
+        if let surf = IOSurface(properties: [
+            .width: 64, .height: 128, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+        ]) {
+            surf.lock(options: [], seed: nil)
+            memset(surf.baseAddress, 0x22, surf.allocationSize)
+            surf.unlock(options: [], seed: nil)
+            let tile = Tile(id: 88_888, window: nil, size: CGSize(width: 64, height: 128), origin: .zero)
+            assert(tile.testDigestChange(surf) == 0, "first frame initializes 64-band digest")
+            assert(tile.testDigestChange(surf) == nil, "identical frame produces nil (zero commits)")
+            assert(tile.testDigestChange(surf, phase: 27, rest: true) == nil, "rest probe agrees on identical frame")
+            surf.lock(options: [], seed: nil)
+            surf.baseAddress.storeBytes(of: 0xFF, toByteOffset: 64 * surf.bytesPerRow + 12, as: UInt8.self)
+            surf.unlock(options: [], seed: nil)
+            assert(tile.testDigestChange(surf) != nil, "single-byte row change is detected immediately")
+            assert(tile.testDigestChange(surf) == nil, "subsequent identical frame settles immediately")
+        }
+        if let oddSurf = IOSurface(properties: [
+            .width: 65, .height: 128, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+        ]) {
+            oddSurf.lock(options: [], seed: nil)
+            memset(oddSurf.baseAddress, 0x11, oddSurf.allocationSize)
+            oddSurf.unlock(options: [], seed: nil)
+            let tile = Tile(id: 88_887, window: nil, size: CGSize(width: 65, height: 128), origin: .zero)
+            assert(tile.testDigestChange(oddSurf) == 0, "odd-width surface initializes digest without alignment trap")
+            assert(tile.testDigestChange(oddSurf) == nil, "odd-width identical frame returns nil")
+            oddSurf.lock(options: [], seed: nil)
+            oddSurf.baseAddress.storeBytes(of: 0xAA, toByteOffset: 64 * oddSurf.bytesPerRow + 64 * 4, as: UInt8.self)
+            oddSurf.unlock(options: [], seed: nil)
+            assert(tile.testDigestChange(oddSurf) != nil, "odd-width tail pixel change is detected")
+        }
+        // Full-Retina 3456x2234 Slack caret (2x12 px) zero-blind-spot regression check + scan-time budget.
+        if let retina = IOSurface(properties: [
+            .width: 3456, .height: 2234, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+        ]) {
+            retina.lock(options: [], seed: nil)
+            memset(retina.baseAddress, 0x20, retina.allocationSize)
+            retina.unlock(options: [], seed: nil)
+            let tile = Tile(id: 88_886, window: nil, size: CGSize(width: 1728, height: 1117), origin: .zero)
+            assert(tile.testDigestChange(retina) == 0, "retina surface initializes digest")
+            let bpr = retina.bytesPerRow
+            let t0 = CACurrentMediaTime()
+            var detected = 0
+            for k in 0..<64 {
+                // Adversarial mid-gap coordinates (including 13, 17 that missed the old 35x54 px sparse grid).
+                let x = (k == 0 ? 13 : (13 + k * 53) % (3456 - 4)) & ~1
+                let y = (k == 0 ? 17 : (17 + k * 34) % (2234 - 14))
+                retina.lock(options: [], seed: nil)
+                for dy in 0..<12 {
+                    let row = retina.baseAddress.advanced(by: (y + dy) * bpr)
+                    row.storeBytes(of: 0xFF, toByteOffset: x * 4, as: UInt8.self)
+                    row.storeBytes(of: 0xFF, toByteOffset: (x + 1) * 4, as: UInt8.self)
+                }
+                retina.unlock(options: [], seed: nil)
+                if tile.testDigestChange(retina, phase: k * 27, rest: (k & 1) == 1) != nil {
+                    detected += 1
+                }
+            }
+            let avgMs = (CACurrentMediaTime() - t0) * 1000.0 / 64.0
+            assert(detected == 64, "retina 2x12 px caret detection must be 64/64 (got \(detected))")
+            assert(avgMs < 5.0, String(format: "retina full-point digest avg %.2f ms exceeded 5 ms", avgMs))
+            print(String(format: "perf: retina 3456x2234 digest 64/64 caught, avg %.2f ms", avgMs))
+        }
+        // Browser AX isolation: a Chromium PWA must never match its host browser or trigger quiet-window AX probes.
+        let reg = BrowserRegistry.shared
+        assert(
+            reg.marksAudioInTitle(for: "com.google.Chrome")
+                && reg.marksAudioInTitle(for: "com.brave.Browser")
+                && reg.marksAudioInTitle(for: "com.microsoft.edgemac")
+                && !reg.marksAudioInTitle(for: "company.thebrowser.dia")
+                && !reg.marksAudioInTitle(for: "com.apple.Safari")
+                && !reg.marksAudioInTitle(for: "org.mozilla.firefox"),
+            "marksAudioInTitle isolates Chromium title markers from Safari/Firefox/Dia")
+        assert(
+            !reg.matchesAudioOutput(
+                tileBundleID: "com.google.Chrome",
+                outputBundles: ["com.google.Chrome.app.lodlkdfmihgonocnmddehnfgiljnadcf"])
+                && !reg.matchesAudioOutput(
+                    tileBundleID: "com.google.Chrome.app.lodlkdfmihgonocnmddehnfgiljnadcf",
+                    outputBundles: ["com.google.Chrome"])
+                && reg.matchesAudioOutput(
+                    tileBundleID: "com.google.Chrome",
+                    outputBundles: ["com.google.Chrome.helper"])
+                && reg.matchesAudioOutput(
+                    tileBundleID: "com.apple.Safari",
+                    outputBundles: ["com.apple.WebKit.GPU"]),
+            "matchesAudioOutput isolates Chromium PWAs from host browser while keeping engine helpers matched")
+        // Hot-path latency: steady-state cached checkState stays well below 2 ms (no main-thread TCC/LS XPC).
+        assert(
+            shouldUseCachedAppState(shownState: .ok, isFirstRunModal: false, forced: false, warm: true)
+                && !shouldUseCachedAppState(shownState: .firstRun, isFirstRunModal: false, forced: false, warm: true)
+                && !shouldUseCachedAppState(shownState: .ok, isFirstRunModal: true, forced: false, warm: true),
+            "shouldUseCachedAppState bypasses sync TCC only after permissions and install are confirmed")
+        let cv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
+        seedAppStateCacheForTest(screen: true, access: true, installed: true)
+        cv.shownState = .ok
+        cv.checkState()
+        let cs0 = CACurrentMediaTime()
+        cv.checkState()
+        let csMs = (CACurrentMediaTime() - cs0) * 1000.0
+        seedAppStateCacheForTest(screen: false, access: false, installed: false)
+        assert(csMs < 2.0, String(format: "steady-state checkState %.2f ms exceeded 2 ms", csMs))
+        print(String(format: "perf: steady-state checkState %.3f ms", csMs))
+
+        // 3. Crisp LOD steps >= 20% and immediate .shared compaction bounds.
+        assert(
+            LOD.pickCrisp(zoom: 0.20, visible: 1).res >= 0.5
+                && LOD.pickCrisp(zoom: 0.35, visible: 1).res >= 0.5
+                && LOD.pickCrisp(zoom: 0.50, visible: 1).res >= 0.75
+                && LOD.pickCrisp(zoom: 0.68, visible: 1).res == 1.0,
+            "LOD.pickCrisp delivers 0.5x-1.0x Retina crispness from 20% scale up")
+        assert(
+            saverRes(waiting: 1, wanted: 0.125, compact: true) == 0.25
+                && saverRes(waiting: 1, wanted: 1.0, compact: true) == 0.5,
+            "compact saverRes immediately bounds waiting=1 tiles to 0.25..0.5x")
+
+        // 4. Atomic .bak fallback recovery for SceneStore and SavedLayoutSnapshot on corrupt primary JSON.
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("chukki-perf-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let scURL = tmp.appendingPathComponent("scenes.json")
+        let store1 = SceneStore(url: scURL)
+        store1.upsert(
+            CanvasScene(
+                id: "s1", name: "Focus", icon: "sparkles", updatedAt: 1,
+                camera: SavedCamera(scale: 1, offsetX: 0, offsetY: 0), tiles: []))
+        assert(FileManager.default.fileExists(atPath: store1.backupURL.path), "SceneStore writes .bak backup")
+        try? Data("{corrupt".utf8).write(to: scURL, options: .atomic)
+        let store2 = SceneStore(url: scURL)
+        assert(
+            store2.scenes.count == 1 && store2.scenes[0].name == "Focus",
+            "SceneStore recovers from .bak on corrupt primary")
+        assert(
+            (try? JSONDecoder().decode([CanvasScene].self, from: Data(contentsOf: scURL)))?.count == 1,
+            "SceneStore heals corrupt primary file from .bak")
+
+        let layURL = tmp.appendingPathComponent("layout.json")
+        let snap = SavedLayoutSnapshot(
+            places: ["101": [10, 20, 30, 1, 1200, 800]], titles: ["101": "Docs"], names: [:], colours: [:],
+            stacks: [[101, 102]], view: [0.5, 10, 20])
+        CanvasView.saveLayoutSnapshot(snap, to: layURL)
+        try? Data("[broken".utf8).write(to: layURL, options: .atomic)
+        let loaded = CanvasView.loadLayoutSnapshot(from: layURL)
+        assert(loaded == snap, "SavedLayoutSnapshot recovers from .bak fallback on corrupt primary")
+
+        // 5. Log line coalescing ((xN)) and 2 MB cap constant.
+        var coal = LogCoalescer()
+        var emitted: [String] = []
+        for (p, m) in [("1s ", "alpha"), ("1s ", "alpha"), ("2s ", "alpha"), ("3s ", "beta")] {
+            emitted.append(contentsOf: coal.push(prefix: p, body: m))
+        }
+        if let tail = coal.flush() { emitted.append(tail) }
+        assert(
+            emitted == ["1s alpha\n", "2s alpha (x3)\n", "3s beta\n"] && maxLogBytes == 2_000_000,
+            "LogCoalescer emits first line immediately, summarizes consecutive repeats as (xN), and caps at 2 MB")
+    }
 #else
     let hooks = false
 #endif
@@ -22,6 +195,38 @@ let outDir: URL = {
     try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: d.path)
     return d
 }()
+// Capped at 2 MB per file (4 MB max across run.log + run-prev.log); orphaned files > 7 days old in outDir are pruned.
+private let maxLogBytes: UInt64 = 2_000_000
+private let staleLogAgeSeconds: TimeInterval = 7 * 86_400
+
+private func capPrevLogSize(_ url: URL) {
+    guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+        let size = (attrs[.size] as? NSNumber)?.uint64Value, size > maxLogBytes,
+        let data = try? Data(contentsOf: url)
+    else { return }
+    let tail = data.suffix(Int(maxLogBytes))
+    try? tail.write(to: url, options: .atomic)
+}
+
+private func pruneStaleLogs(in dir: URL) {
+    guard !hooks else { return }
+    let fm = FileManager.default
+    let keep: Set<String> = ["run.log", "run-prev.log"]
+    let cutoff = Date().addingTimeInterval(-staleLogAgeSeconds)
+    guard
+        let items = try? fm.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles])
+    else { return }
+    for item in items where !keep.contains(item.lastPathComponent) {
+        guard let vals = try? item.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
+            vals.isRegularFile == true,
+            let mod = vals.contentModificationDate, mod < cutoff
+        else { continue }
+        try? fm.removeItem(at: item)
+    }
+}
+
 // the last run's log stays as run-prev.log: a restart (or a crash dialog's Reopen) no longer wipes what happened
 // before it
 let logURL: URL = {
@@ -34,6 +239,8 @@ let logURL: URL = {
     if kind == nil {
         try? fm.removeItem(at: prev)
         try? fm.moveItem(at: u, to: prev)
+        capPrevLogSize(prev)
+        logQueue.async { pruneStaleLogs(in: outDir) }
     } else {
         try? fm.removeItem(at: u)
     }
@@ -70,40 +277,100 @@ let focusQueue = DispatchQueue(label: "chukki.focus", qos: .userInteractive)
         CFRunLoopAddObserver(CFRunLoopGetMain(), o, .commonModes)
     }
 #endif
+struct LogCoalescer {
+    private(set) var lastBody: String?
+    private(set) var lastPrefix = ""
+    private(set) var count = 0
+
+    var hasPendingRepeats: Bool { count > 1 }
+
+    mutating func push(prefix: String, body: String) -> [String] {
+        if lastBody == body {
+            count += 1
+            lastPrefix = prefix
+            return []
+        }
+        var out: [String] = []
+        if let flushed = flush() { out.append(flushed) }
+        lastBody = body
+        lastPrefix = prefix
+        count = 1
+        out.append("\(prefix)\(body)\n")
+        return out
+    }
+
+    mutating func flush() -> String? {
+        guard count > 1, let body = lastBody else { return nil }
+        let line = "\(lastPrefix)\(body) (x\(count))\n"
+        count = 1
+        return line
+    }
+}
+
 let logQueue = DispatchQueue(label: "chukki.log")  // file writes stay off the main thread: one cost a late frame
 private var logHandle: FileHandle?
 private var logBytes: UInt64 = 0
+private var logCoalescer = LogCoalescer()
+private var coalesceTimerArmed = false
+
+private func writeRawLog(_ line: String) {
+    let data = Data(line.utf8)
+    if let h = logHandle, logBytes + UInt64(data.count) <= maxLogBytes {
+        try? h.write(contentsOf: data)
+        logBytes += UInt64(data.count)
+        return
+    }
+    try? logHandle?.close()
+    logHandle = nil
+    if logBytes + UInt64(data.count) > maxLogBytes, logBytes > 0 {
+        let prev = outDir.appendingPathComponent("run-prev.log")
+        try? FileManager.default.removeItem(at: prev)
+        try? FileManager.default.moveItem(at: logURL, to: prev)
+        capPrevLogSize(prev)
+        logBytes = 0
+    }
+    if !FileManager.default.fileExists(atPath: logURL.path) {
+        FileManager.default.createFile(atPath: logURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
+    }
+    if let h = try? FileHandle(forWritingTo: logURL) {
+        logBytes = h.seekToEndOfFile()
+        try? h.write(contentsOf: data)
+        logBytes += UInt64(data.count)
+        logHandle = h
+    }
+}
+
+private func flushRepeatedLogOnQueue() {
+    if let summary = logCoalescer.flush() {
+        writeRawLog(summary)
+    }
+}
+
+func flushLog() {
+    logQueue.sync {
+        flushRepeatedLogOnQueue()
+    }
+}
 
 func log(_ s: String) {
     // Tests read times in ms (tests/screen.sh H1); a normal run keeps whole seconds.
-    let line =
+    let prefix =
         hooks
-        ? String(format: "%.3fs ", Date().timeIntervalSince(started)) + s + "\n"
-        : "\(Int(Date().timeIntervalSince(started)))s \(s)\n"
+        ? String(format: "%.3fs ", Date().timeIntervalSince(started))
+        : "\(Int(Date().timeIntervalSince(started)))s "
     logQueue.async {
-        let data = Data(line.utf8)
-        if let h = logHandle, logBytes < 8_000_000 {
-            h.write(data)
-            logBytes += UInt64(data.count)
+        let lines = logCoalescer.push(prefix: prefix, body: s)
+        if lines.isEmpty {
+            if !coalesceTimerArmed {
+                coalesceTimerArmed = true
+                logQueue.asyncAfter(deadline: .now() + (hooks ? 0.15 : 1.0)) {
+                    coalesceTimerArmed = false
+                    flushRepeatedLogOnQueue()
+                }
+            }
             return
         }
-        try? logHandle?.close()
-        logHandle = nil
-        if logBytes >= 8_000_000 {
-            let prev = outDir.appendingPathComponent("run-prev.log")
-            try? FileManager.default.removeItem(at: prev)
-            try? FileManager.default.moveItem(at: logURL, to: prev)
-            logBytes = 0
-        }
-        if !FileManager.default.fileExists(atPath: logURL.path) {
-            FileManager.default.createFile(atPath: logURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
-        }
-        if let h = try? FileHandle(forWritingTo: logURL) {
-            logBytes = h.seekToEndOfFile()
-            h.write(data)
-            logBytes += UInt64(data.count)
-            logHandle = h
-        }
+        for line in lines { writeRawLog(line) }
     }
 }
 

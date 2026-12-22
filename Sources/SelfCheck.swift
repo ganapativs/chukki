@@ -512,8 +512,9 @@
                 && Backgrounds.backdrop(.named("Tide"), size: CGSize(width: 160, height: 100))?.width == 40,
             "a texture is a faint tile over the light; a mesh is a quarter of the window")
         assert(
-            Theme.all.filter(\.light).map(\.name) == ["Dawn", "Paper"]
+            Theme.all.filter(\.light).map(\.name) == ["Dawn", "Paper", "Matcha", "Limestone"]
                 && Set(Theme.all.map(\.name)).count == Theme.all.count, "the light themes; no name twice")
+        worldsCheck()
         UserDefaults().removePersistentDomain(forName: suite)
         for r in 1...3 {
             assert(
@@ -690,7 +691,10 @@
         switcherCheck()
         appStatesCheck()
         copyCheck()
-        holdCheck()  // Switcher.swift, AppStates.swift, Copy.swift, Geometry.swift
+        IssueReporter.selfCheck()
+        uxSoundSelfCheck()
+        perfEngineSelfCheck()
+        holdCheck()  // Switcher.swift, AppStates.swift, Copy.swift, Onboarding.swift, Geometry.swift
         // A thumb that rests through many scroll strokes. It lands at (0.5, 0.1); stroke 1 moves two
         // fingers 0.05 and the thumb 0.01 (under 0.015). The fingers lift (count 1) and land again (count
         // 3): the thumb drifts 0.01 more, 0.02 since it landed, but within this stroke it is still. Pads -1
@@ -1698,6 +1702,14 @@
         let dtFly = (CACurrentMediaTime() - tFly) * 1000
         assert(acc > 0 && dtFly < 50.0, "Fly.camera(1000 steps) exceeded CI budget: \(dtFly) ms")
 
+        // Fewer hidden displays: the ones that stay keep their corners, and none falls out of the queue
+        let desk = [CGRect(x: 0, y: 0, width: 1728, height: 1117)]
+        let room = CGSize(width: 1728, height: 1117)
+        let four = stageSpots(desk, room, 4)
+        assert(stageSpots(desk, room, 2) == Array(four.prefix(2)), "fewer hidden displays: the others stay in place")
+        assert(
+            endOrder([7, 8], then: [1, 2, 3]) { $0 == 1 } == [7, 8, 2, 3, 1], "a display that already waits stays")
+
         // 5. Music preservation, DisplayGate, split Lock, SettingKey completeness
         let ytmSong = Song(title: "Shiva", by: "Artist", cover: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.5))
         assert(
@@ -1947,6 +1959,24 @@
                 && BrowserRegistry.formatDisabled(Set(["org.mozilla.firefox", "com.brave.Browser"]))
                     == "com.brave.Browser,org.mozilla.firefox",
             "BrowserRegistry normalizes per-browser disabled bundle IDs"
+        )
+        assert(Tile.gate(0) >= 1 && Tile.gate(-5) >= 1, "Tile.gate never returns 0 (kCMTimeInvalid uncapped capture)")
+        let audioOurs: Set<String> = ["com.google.Chrome", "com.apple.Safari", "com.apple.WebKit.GPU"]
+        let chromeUnderLauncher = AudioProcessEntry(
+            objectID: 1, pid: 100, hostPID: 200, bundleID: "com.google.Chrome.helper",
+            hostBundleID: "com.example.launcher", output: true, input: false)
+        let webKitUnderMail = AudioProcessEntry(
+            objectID: 2, pid: 101, hostPID: 201, bundleID: "com.apple.WebKit.GPU",
+            hostBundleID: "com.example.mail", output: true, input: false)
+        let webKitUnderSafari = AudioProcessEntry(
+            objectID: 3, pid: 102, hostPID: 202, bundleID: "com.apple.WebKit.GPU",
+            hostBundleID: "com.apple.Safari", output: true, input: false)
+        let m1 = audioEntryMatchesOurs(chromeUnderLauncher, ours: audioOurs)
+        let m2 = audioEntryMatchesOurs(webKitUnderMail, ours: audioOurs)
+        let m3 = audioEntryMatchesOurs(webKitUnderSafari, ours: audioOurs)
+        assert(
+            m1.matches && !m1.hostMatches && !m2.matches && m3.matches && m3.hostMatches,
+            "audioEntryMatchesOurs accepts browser-branded helpers under launchers while rejecting non-browser WebKit hosts"
         )
     }
 #endif

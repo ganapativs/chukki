@@ -4,6 +4,16 @@
 import AppKit
 import IOSurface
 
+/// Tracks a DRM-protected video window moved out to the desktop so Chukki can offer a 1-click return when paused or finished.
+struct DRMOutWatch {
+    let pid: pid_t
+    let bundleID: String?
+    let rescuedAt: Double
+    var quietSince: Double?
+    var pendingOffer = false
+    var offered = false
+}
+
 /// Where a window goes on your screen s: the home it had there, else the middle, no larger than the screen. All
 /// from the top left.
 func outFrame(home: CGRect?, size: CGSize, on s: CGRect) -> CGRect {
@@ -355,7 +365,10 @@ extension CanvasView {
     func bringBack(_ ids: [CGWindowID]) {
         log("moved out: \(ids.count) asked back")
         haptic(.land)
-        for id in ids { comingBack[id] = movedOut.removeValue(forKey: id) }
+        for id in ids {
+            mediaState.drmOut.removeValue(forKey: id)
+            comingBack[id] = movedOut.removeValue(forKey: id)
+        }
         let marks = loaders.filter { ids.contains($0.expect) }
         for ph in marks {
             if outHover === ph { outHover = nil }
@@ -366,25 +379,132 @@ extension CanvasView {
         pollFast = max(pollFast, CACurrentMediaTime() + 3)
         refresh()
     }
-    /// Once a second for a window in view that plays sound (watchMini): 10 looks in a row with a plain black
-    /// box in its picture, and you are told once where it does show. ponytail: a guess from the picture. A film
-    /// that is black for 10 s looks the same; macOS does not say which it is.
+
+    static let protectedBlackChecks = 3
+    static let protectedToastText = "Protected video needs your desktop screen"
+    static let protectedToastAction = "Watch on Desktop"
+
+    /// Fast (~1.2 s) protected-video detection: 3 checks after audio onset where the video rect is pure uniform
+    /// `#000000` while audio plays. Respects `Settings.shared.bool("autoRescueDRM")` when enabled, or shows an
+    /// actionable toast ("Watch on Desktop" [Return]) and offers a 1-click return when playback pauses or finishes.
     func lookProtected(_ t: Tile) {
         guard t.media == .audio, t.staged, t.paused == nil, t.blackLooks < 10,
             window?.occlusionState.contains(.visible) == true,
             let s = (directTile === t ? directLast?.0 : nil) ?? t.layer.contents as? IOSurface
         else { return }
-        DispatchQueue.global(qos: .utility).async {
+        DispatchQueue.global(qos: .utility).async { [weak self, weak t] in
             s.lock(options: .readOnly, seed: nil)
             let black = VideoPart.blackBox(
                 s.baseAddress.assumingMemoryBound(to: UInt8.self), s.width, s.height, s.bytesPerRow)
             s.unlock(options: .readOnly, seed: nil)
             DispatchQueue.main.async {
-                guard self.tiles[t.id] === t, t.blackLooks < 10 else { return }
+                guard let self, let t, self.tiles[t.id] === t, t.blackLooks < 10 else { return }
                 t.blackLooks = black ? t.blackLooks + 1 : 0
-                if t.blackLooks == 10 {
+                if t.blackLooks >= CanvasView.protectedBlackChecks {
+                    t.blackLooks = 10  // Sentinel: rescued/prompted once for this playback session
                     log("protected: window \(t.id) plays sound over a black box")
-                    self.showToast(Copy.Toast.protected, action: Copy.Toast.moveOut) { self.moveOut([t]) }
+                    if Settings.shared.bool("autoRescueDRM") {
+                        self.rescueProtectedToDesktop(t, auto: true)
+                    } else {
+                        self.showToast(
+                            CanvasView.protectedToastText,
+                            action: CanvasView.protectedToastAction
+                        ) { [weak self, weak t] in
+                            guard let self, let t, self.tiles[t.id] === t else { return }
+                            self.rescueProtectedToDesktop(t, auto: false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func rescueProtectedToDesktop(_ t: Tile, auto: Bool) {
+        let id = t.id
+        let pid = t.pid ?? 0
+        let bid = t.app?.bundleIdentifier
+        moveOut([t])
+        guard movedOut[id] != nil else { return }
+        mediaState.drmOut[id] = DRMOutWatch(pid: pid, bundleID: bid, rescuedAt: CACurrentMediaTime())
+        if auto {
+            showToast("Moved protected video to your desktop", action: "Bring Back") { [weak self] in
+                self?.bringBack([id])
+            }
+        }
+    }
+
+    /// Watches DRM-rescued desktop windows and offers a 1-click "Bring Back" [Return] toast as soon as playback
+    /// pauses or finishes and Chukki's canvas is in sight.
+    func watchProtectedDesktopReturn() {
+        guard !mediaState.drmOut.isEmpty else { return }
+        let now = CACurrentMediaTime()
+        for id in Array(mediaState.drmOut.keys) where movedOut[id] == nil {
+            mediaState.drmOut.removeValue(forKey: id)
+        }
+        guard !mediaState.drmOut.isEmpty else { return }
+        let canvasVisible = window?.occlusionState.contains(.visible) == true
+        let snapshot = mediaState.drmOut.compactMap { id, watch -> (CGWindowID, DRMOutWatch, AXUIElement)? in
+            guard !watch.offered, now - watch.rescuedAt > 2.0, let ax = movedOut[id] else { return nil }
+            return (id, watch, ax)
+        }
+        for (id, var watch, _) in snapshot where watch.pendingOffer && canvasVisible && !watch.offered {
+            watch.offered = true
+            mediaState.drmOut[id] = watch
+            showToast("Protected video paused on desktop", action: "Bring Back") { [weak self] in
+                self?.bringBack([id])
+            }
+            return
+        }
+        let toCheck = snapshot.filter { !$0.1.pendingOffer }
+        guard !toCheck.isEmpty else { return }
+        let prefixes = BrowserRegistry.shared.audioBundlePrefixes(
+            for: Set(toCheck.compactMap { $0.1.bundleID }).union(BrowserRegistry.shared.enabledBundleIDs))
+        mediaQueue.async { [weak self] in
+            let audio = chromeAudioState(prefixes)
+            var silentIDs: Set<CGWindowID> = []
+            for (id, watch, ax) in toCheck {
+                let pidPlaying =
+                    (watch.pid > 1 && audio.outputPIDs.contains(watch.pid))
+                    || BrowserRegistry.shared.matchesAudioOutput(
+                        tileBundleID: watch.bundleID, outputBundles: audio.outputBundles)
+                var windowAudible = false
+                if pidPlaying {
+                    let title = axString(ax, kAXTitleAttribute) ?? ""
+                    let tabs = findTabStrip(ax).map(tabNames) ?? []
+                    windowAudible =
+                        soundSaid(title: title, tabs: tabs) != nil
+                        || chromeWindowAudio(ax, title: title).audible
+                        // Single-window browser outputting audio on desktop is still playing.
+                        || axWindows(watch.pid).count <= 1
+                }
+                if !pidPlaying || !windowAudible {
+                    silentIDs.insert(id)
+                }
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let ts = CACurrentMediaTime()
+                let vis = self.window?.occlusionState.contains(.visible) == true
+                for (id, _, _) in toCheck {
+                    guard var cur = self.mediaState.drmOut[id], self.movedOut[id] != nil, !cur.offered else { continue }
+                    if silentIDs.contains(id) {
+                        let since = cur.quietSince ?? ts
+                        cur.quietSince = since
+                        if ts - since >= 1.5 {
+                            cur.pendingOffer = true
+                            if vis {
+                                cur.offered = true
+                                self.mediaState.drmOut[id] = cur
+                                self.showToast("Protected video paused on desktop", action: "Bring Back") {
+                                    [weak self] in self?.bringBack([id])
+                                }
+                                continue
+                            }
+                        }
+                    } else {
+                        cur.quietSince = nil
+                    }
+                    self.mediaState.drmOut[id] = cur
                 }
             }
         }

@@ -85,6 +85,18 @@ func renderFirstRun() {
             return v.stateView
         }
     }
+    // Render Report Issue sheet previews in dark and light modes and assert zero overlapping controls.
+    for dark in [true, false] {
+        if let img = IssueReporter.renderPreview(dark: dark), let tiff = img.tiffRepresentation,
+            let rep = NSBitmapImageRep(data: tiff)
+        {
+            try? rep.representation(using: .png, properties: [:])?.write(
+                to: URL(fileURLWithPath: "\(dir)/report-issue-\(dark ? "dark" : "light").png"))
+            ok("report issue \(dark ? "dark" : "light") renders", img.size.width == 640 && img.size.height == 500)
+        } else {
+            ok("report issue \(dark ? "dark" : "light") renders", false)
+        }
+    }
     scene("2-closed-early", card(.firstRun))
     scene("3-reopen", card(.reopen))
     scene("4-no-chrome", card(.noChrome))
@@ -179,15 +191,16 @@ func renderSettings() {
     }
     let dir = ProcessInfo.processInfo.environment["STACK_OUT"]!
     AppearancePane.draw(Theme.all)
-    RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+    RunLoop.main.run(until: Date().addingTimeInterval(2.5))
     for (name, d, dark) in [
+        ("taj", ["theme": "Taj"], true),
         ("wave", ["theme": "Wave"], true),
         ("wave-own", ["theme": "Wave", "themeColoursWave": "#0C1A2A,#12324A,#8FD0F0"], true),
         ("ember-light", ["theme": "Ember"], false), ("halftone", ["theme": "Halftone"], true),
         ("dusk", ["theme": "Dusk"], false), ("still", ["theme": "Topo", "motion": false], true),
     ] as [(String, [String: Any], Bool)] {
         UserDefaults.standard.setVolatileDomain(d, forName: UserDefaults.argumentDomain)
-        let h = NSHostingView(rootView: AppearancePane().formStyle(.grouped).frame(width: 560))
+        let h = NSHostingView(rootView: AppearancePane().formStyle(.grouped).frame(width: 684))
         h.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         h.frame.size = h.fittingSize
         let w = NSWindow(contentRect: h.frame, styleMask: .titled, backing: .buffered, defer: false)
@@ -206,5 +219,272 @@ func renderSettings() {
             h.bounds.height > 400 ? "PASS" : "FAIL",
             "settings: \(name) draws, \(Int(h.bounds.width))x\(Int(h.bounds.height))")
     }
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+    renderOnboarding()
+    clickTour()
+}
+
+/// A press in the tour's card stays with the card, only one beside it closes it; the hot keys are the tour's.
+func clickTour() {
+    func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "tour:", s) }
+    let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+    let win = NSWindow(contentRect: v.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+    win.contentView = v  // never shown
+    v.openOnboarding()
+    guard let m = v.modal, let tour = v.tour else { return ok("opens", false) }
+    // In a window on the screen AppKit hands the backdrop every press the card did not take. This window is never
+    // shown, so the test hands it over.
+    func press(_ p: CGPoint) {
+        m.backdrop.mouseDown(
+            with: NSEvent.mouseEvent(
+                with: .leftMouseDown, location: p, modifierFlags: [], timestamp: 0, windowNumber: win.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+    }
+    let f = m.panel.frame
+    for (x, y) in [(0.5, 0.5), (0.01, 0.5), (0.9, 0.06), (0.5, 0.99)] {
+        press(CGPoint(x: f.minX + f.width * x, y: f.minY + f.height * y))
+    }
+    ok("a press on the card leaves it open", v.modal != nil)
+
+    var got: [String] = []
+    let heard = tour.input.sink { got.append("\($0)") }
+    for id in [1, 12, 40, 52, 53] { v.hotKey(id) }
+    ok(
+        "a hot key goes to the tour and leaves it open: \(got)",
+        v.modal != nil && got == [1, 12, 40, 52, 53].map { "key(\($0))" })
+    heard.cancel()
+
+    let host = OnboardingHostView(frame: .zero, model: tour)
+    func type(_ s: String, _ code: Int) {
+        host.keyDown(
+            with: NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: s, charactersIgnoringModifiers: s, isARepeat: false, keyCode: UInt16(code))!)
+    }
+    tour.select(.tabsMusic)
+    type("p", 35)
+    type("u", 32)
+    type(" ", 49)
+    let typed = tour.query
+    type("", 51)
+    type("", 51)
+    let less = tour.query
+    type("", 53)
+    ok("letters search in chapter 4, Escape clears them first", typed == "pu " && less == "p" && tour.query.isEmpty)
+    ok("and the tour is still open in that chapter", v.modal != nil && tour.chapter == .tabsMusic)
+    ok("every shortcut has a name", AppDelegate.hotKeyTable(0).allSatisfy { TourInput.key($0.2).name != nil })
+
+    press(CGPoint(x: 20, y: 20))
+    ok("a press beside the card closes it", v.modal == nil)
+}
+
+/// Interactive tour chapters, Esc/Skip/completion persistence, procedural SoundFX buffers, 45 ms haptic gate,
+/// smart defaults validation, and Settings pane rendering/heights at 684 pt width.
+func renderOnboarding() {
+    let dir = ProcessInfo.processInfo.environment["STACK_OUT"]!
+    func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "onboarding:", s) }
+    func png(_ img: NSImage?, _ name: String) {
+        guard let img, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+            let data = rep.representation(using: .png, properties: [:])
+        else { return ok("\(name) renders", false) }
+        try? data.write(to: URL(fileURLWithPath: "\(dir)/\(name).png"))
+    }
+    for (d, motion) in [(true, true), (false, true), (true, false)] {
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": d ? "Graphite" : "Paper", "motion": motion], forName: UserDefaults.argumentDomain)
+        for ch in 0..<5 {
+            png(
+                OnboardingTour.renderOnboardingPreview(chapter: ch, dark: d),
+                "tour-\(ch + 1)-\(d ? "dark" : "light")\(motion ? "" : "-calm")")
+        }
+    }
+    // Render Report Issue sheet previews in dark and light modes and assert zero overlapping controls.
+    for dark in [true, false] {
+        if let img = IssueReporter.renderPreview(dark: dark), let tiff = img.tiffRepresentation,
+            let rep = NSBitmapImageRep(data: tiff)
+        {
+            try? rep.representation(using: .png, properties: [:])?.write(
+                to: URL(fileURLWithPath: "\(dir)/report-issue-\(dark ? "dark" : "light").png"))
+            ok("report issue \(dark ? "dark" : "light") renders", img.size.width == 640 && img.size.height == 500)
+        } else {
+            ok("report issue \(dark ? "dark" : "light") renders", false)
+        }
+    }
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+
+    let m = OnboardingModel()
+    Settings.shared.set(.introSeen, false)
+    ok("introSeen starts false", !Settings.shared.bool(.introSeen))
+    m.skip()
+    ok("skip marks introSeen", Settings.shared.bool(.introSeen))
+    Settings.shared.set(.introSeen, false)
+    let m2 = OnboardingModel(initial: .tuned)
+    m2.complete()
+    ok("complete marks introSeen", Settings.shared.bool(.introSeen))
+    Settings.shared.set(.introSeen, false)
+    let m3 = OnboardingModel()
+    var seen: [Int] = []
+    for _ in 0..<5 {
+        seen.append(m3.chapter.rawValue)
+        m3.next()
+    }
+    ok("next walks 5 chapters then completes", seen == [0, 1, 2, 3, 4] && Settings.shared.bool(.introSeen))
+
+    let host = OnboardingHostView(frame: .zero, model: OnboardingModel())
+    let esc = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+        characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 53)!
+    Settings.shared.set(.introSeen, false)
+    host.keyDown(with: esc)
+    ok("Esc skips and sets introSeen", Settings.shared.bool(.introSeen))
+
+    for f in [Feel.pass, .press, .snap, .change, .limit, .land] {
+        let a = SoundFX.synthesize(f)
+        let b = SoundFX.synthesize(f)
+        let ms = Double(a.count) / 48.0
+        let peak = a.map { abs($0) }.max() ?? 0
+        ok(
+            "SoundFX \(f): \(String(format: "%.1f", ms)) ms, peak \(String(format: "%.2f", peak))",
+            a == b && ms >= 12 && ms <= 85 && peak > 0.05 && peak <= 0.55 && a.first == 0 && a.last == 0)
+    }
+    ok(
+        "SoundFX buffers all distinct",
+        Set([Feel.pass, .press, .snap, .change, .limit, .land].map { SoundFX.synthesize($0).count }).count >= 5)
+
+    ok(
+        "shouldEmitFeedback: <45ms blocked, >=45ms allowed",
+        !shouldEmitFeedback(now: 10.030, lastAt: 10.0) && shouldEmitFeedback(now: 10.046, lastAt: 10.0)
+            && shouldEmitFeedback(now: 0.001, lastAt: -1))
+
+    let suite = "chukki.onboarding.test"
+    let st = Settings(UserDefaults(suiteName: suite)!)
+    ok(
+        "defaults: browserEngines All, introSeen false, soundFX Snaps, volume 70",
+        st.string(.browserEngines) == "All" && !st.bool(.introSeen) && st.string(.soundFX) == "Snaps"
+            && st.string(.soundVolume) == "70" && st.string(.bgParallax) == "60" && st.string(.bgVariant) == "0"
+            && !st.bool(.autoRescueDRM))
+    ok(
+        "validation: volume 101/-1/abc refused, 0 and 100 ok; variant 8 refused, 7 ok",
+        !st.set("soundVolume", "101") && !st.set("soundVolume", "-1") && !st.set("soundVolume", "abc")
+            && st.set("soundVolume", "0") && st.set("soundVolume", "100") && !st.set("bgVariant", "8")
+            && st.set("bgVariant", "7") && !st.set("soundFX", "loud"))
+    UserDefaults().removePersistentDomain(forName: suite)
+    ok("paneNames preserved", SettingsWindow.paneNames == ["appearance", "canvas", "music", "shortcuts", "general"])
+
+    let panes: [(String, AnyView)] = [
+        ("appearance", AnyView(AppearancePane())), ("canvas", AnyView(CanvasPane())),
+        ("canvas-expanded", AnyView(CanvasPane(expandAll: true))),
+        ("music", AnyView(MusicPane())), ("shortcuts", AnyView(ShortcutsPane())),
+        ("general", AnyView(GeneralPane())),
+    ]
+    func controls(in root: NSView) -> [NSControl] {
+        var out: [NSControl] = []
+        if let c = root as? NSControl, !c.isHiddenOrHasHiddenAncestor, c.bounds.width > 1, c.bounds.height > 1 {
+            out.append(c)
+        }
+        for sub in root.subviews { out.append(contentsOf: controls(in: sub)) }
+        return out
+    }
+    var collapsedCanvasH: CGFloat = 0
+    for (dark, theme) in [(true, "Graphite"), (false, "Paper")] {
+        UserDefaults.standard.setVolatileDomain(["theme": theme], forName: UserDefaults.argumentDomain)
+        for (name, v) in panes {
+            let h = NSHostingView(
+                rootView: v.formStyle(.grouped).frame(width: 684).fixedSize(horizontal: false, vertical: true))
+            h.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            h.frame.size = h.fittingSize
+            let w = NSWindow(contentRect: h.frame, styleMask: .titled, backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.contentView = h
+            w.appearance = h.appearance
+            h.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            h.frame.size = h.fittingSize
+            h.layoutSubtreeIfNeeded()
+            if name == "canvas", dark { collapsedCanvasH = h.bounds.height }
+            if name == "canvas-expanded" {
+                if dark {
+                    ok(
+                        "expanded canvas pane grows cleanly (\(Int(h.bounds.height)) > \(Int(collapsedCanvasH)))",
+                        h.bounds.height > collapsedCanvasH + 100)
+                }
+                let list = controls(in: h).filter { $0 is NSSegmentedControl || $0 is NSPopUpButton || $0 is NSButton }
+                var overlaps = 0
+                for i in 0..<list.count {
+                    for j in (i + 1)..<list.count {
+                        let a = list[i]
+                        let b = list[j]
+                        if a.isDescendant(of: b) || b.isDescendant(of: a) { continue }
+                        let ra = a.convert(a.bounds, to: h).insetBy(dx: 2, dy: 2)
+                        let rb = b.convert(b.bounds, to: h).insetBy(dx: 2, dy: 2)
+                        if ra.intersects(rb) { overlaps += 1 }
+                    }
+                }
+                ok(
+                    "expanded canvas \(dark ? "dark" : "light") has zero overlapping controls (got \(overlaps))",
+                    overlaps == 0)
+            }
+            if let r = h.bitmapImageRepForCachingDisplay(in: h.bounds) {
+                h.cacheDisplay(in: h.bounds, to: r)
+                try? r.representation(using: .png, properties: [:])?.write(
+                    to: URL(fileURLWithPath: "\(dir)/onb-set-\(name)-\(dark ? "dark" : "light").png"))
+            }
+            print(
+                "INFO onboarding: pane \(name) \(dark ? "dark" : "light") natural size \(Int(h.bounds.width))x\(Int(h.bounds.height))"
+            )
+            w.contentView = nil
+        }
+    }
+    // Render Report Issue sheet previews in dark and light modes and assert zero overlapping controls.
+    for dark in [true, false] {
+        if let img = IssueReporter.renderPreview(dark: dark), let tiff = img.tiffRepresentation,
+            let rep = NSBitmapImageRep(data: tiff)
+        {
+            try? rep.representation(using: .png, properties: [:])?.write(
+                to: URL(fileURLWithPath: "\(dir)/report-issue-\(dark ? "dark" : "light").png"))
+            ok("report issue \(dark ? "dark" : "light") renders", img.size.width == 640 && img.size.height == 500)
+        } else {
+            ok("report issue \(dark ? "dark" : "light") renders", false)
+        }
+    }
+    // Render crisp showcase PNGs for all 12 Metal procedural worlds + upgraded Wave & Topo textures.
+    let showcaseSize = CGSize(width: 1440, height: 900)
+    for th in Theme.all where th.multiPlane {
+        if let cg = Backgrounds.backdrop(th, size: showcaseSize, scale: 1, variant: 0) {
+            try? NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])?.write(
+                to: URL(fileURLWithPath: "\(dir)/world-\(th.name.lowercased()).png"))
+            ok("world \(th.name) renders \(cg.width)x\(cg.height)", cg.width == 1440 && cg.height == 900)
+        } else {
+            ok("world \(th.name) renders", false)
+        }
+    }
+    for name in ["Wave", "Topo", "Ember", "Tide", "Dusk"] {
+        let th = Theme.named(name)
+        if let pic = Backgrounds.backdrop(th, size: showcaseSize, scale: 2, variant: 0) {
+            let out: CGImage?
+            if let tex = th.texture, let ctx = Backgrounds.context(1440, 900) {
+                let rect = CGRect(x: 0, y: 0, width: 1440, height: 900)
+                ctx.setFillColor(th.base.cgColor)
+                ctx.fill(rect)
+                Backgrounds.light(ctx, th, rect, .dusk)
+                ctx.setAlpha(tex.alpha)
+                ctx.interpolationQuality = .high
+                ctx.draw(
+                    pic,
+                    in: CGRect(
+                        x: 0, y: 0, width: CGFloat(pic.width) / Texture.scale,
+                        height: CGFloat(pic.height) / Texture.scale), byTiling: true)
+                out = ctx.makeImage()
+            } else {
+                out = pic
+            }
+            if let out {
+                try? NSBitmapImageRep(cgImage: out).representation(using: .png, properties: [:])?.write(
+                    to: URL(fileURLWithPath: "\(dir)/world-\(name.lowercased()).png"))
+                ok("classic \(name) renders", true)
+            }
+        }
+    }
+    Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
 }

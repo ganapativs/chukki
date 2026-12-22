@@ -190,6 +190,7 @@ extension CanvasView {
         leaveTile()  // the pointer is not left on a display that goes away
         saveView()
         savePlaces()
+        savePlacesIfChanged(force: true)
         playBar?.eq.end()
         NativeMeter.shared.stop()  // before quitting: its stop goes on Tile.setup, in front of the block below
         Tile.lock.lock()
@@ -263,7 +264,10 @@ extension CanvasView {
     /// The app's own windows on the hidden displays. One that was still open when its display ended came to
     /// your screen as a grey window.
     func clearStage() {
-        (floors + lids.values + lidPool).forEach { $0.close() }
+        var seen = Set<ObjectIdentifier>()
+        for w in floors + Array(lids.values) + lidPool where seen.insert(ObjectIdentifier(w)).inserted {
+            w.close()
+        }
         floors = []
         lids = [:]
         lidPool = []
@@ -341,6 +345,8 @@ extension CanvasView {
         tiles.values.forEach { stageIt($0) }
         lookMedia()
         wake()
+        // some were on their way out when the quit began, and dropStage stopped for it
+        if !dying.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.dropStage() } }
         guard !stages.isEmpty else { return false }  // each window waits for its place (stageIt)
         restreamStage()
         return true
@@ -350,7 +356,7 @@ func axSet(_ e: AXUIElement, at p: CGPoint) {
     var p = p
     AXUIElementSetAttributeValue(e, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &p)!)
 }
-private func axSet(_ e: AXUIElement, size s: CGSize) {
+func axSet(_ e: AXUIElement, size s: CGSize) {
     var s = s
     AXUIElementSetAttributeValue(e, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &s)!)
 }

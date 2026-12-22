@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.6.0
+
+- Sub-10 ms typing & interaction responsiveness: eliminates quiet-browser AX poisoning and PWA-to-host audio spillover, removes 4 Hz `SCStream` downshifts (`queueDepth = 5` on live 120 Hz streams), upgrades `Tile` frame detection to full-point-density 64-band digests (64/64 `2×12 px` caret detection on `3456×2234`, avg `0.78 ms`), presents the newest frame immediately on wake, caches steady-state TCC/LaunchServices checks off-main (`0.095 ms`), quantizes `PlayBar` symbol morphs, and isolates parallax springs
+- Media & focus crispness fixes: prevents silent multi-tab browser windows from appearing in `PlayBar` when a sibling web app plays audio, blocks `< 3 s` non-player blips from pinning `playHeld`, captures full 2× Retina covers for `.shared` paused web apps, raises medium-small overview tiles to `0.5x` Retina from `20%` scale, starts focused target stream upgrades at `t = 0 ms` of the flight, and fires a one-shot 2× Retina screenshot pre-warm so zooming tiny tiles sharpens immediately
+- 24 native-Retina worlds across Minimal, Craft, 3D Worlds, and Light categories (`Taj`, `Borealis`, `Thar`, `Spiti`, `Kolar`, `Khadi`, `Horizon`, `Caustic`, `Matcha`, `Limestone` via Apple MetalFX 4K Spatial Scaler + 16-tap Bicubic Catmull-Rom + FidelityFX CAS over bundled HEIC cinema plates; `Citadel` and `Kintsugi` as analytical 4K 2×2 RGSS 3D Metal shaders; `Ember`, `Tide`, and `Dawn` at 1:1 Retina resolution), Retina-parallel spring parallax, 8 deterministic variants per world, live light-angle relighting, single-world 128 MB cache, and 8 MB swatch LRU cache
+- End-to-end `Help > Report Issue…` diagnostics sheet (also in `Settings > General` and the command-pill `⋯` menu): collects logs, crash reports, display topology, resource/energy metrics, MetalFX status, browser/audio/bridge state, and sanitized layout/scenes snapshots into a privacy-scrubbed ZIP (zero subprocesses), with Copy Summary, Save ZIP, Share, and prefilled GitHub Issue actions plus automatic temp-file cleanup on close or quit
+- The tour answers your real four-finger tap, pinch, scroll and shortcuts on its own small desk, searches as you type, and a click in its card no longer closes it
+- 5-chapter interactive onboarding tour (`Help > Interactive Tour…`, Settings > General, and the zero-windows card) with smart defaults enabling all 7 supported browsers
+- Procedural 0-KB acoustic cues (`SoundFX`) and consolidated 45 ms trackpad haptics with audition controls in Settings
+- Redesigned 5-pane Settings window (684 pt): world category pills, gated world-tuning controls, expandable Canvas sections with zero overlap, live memory readout, and concrete Light/Dark accent contrast
+- Instant CoreAudio per-process media detection, local-only Music and Spotify macOS 15.4+ metadata and artwork, crisp 160×160 Retina covers, and launcher-hosted browser audio helper matching (27/27 player checks passing)
+- Multi-browser and persistence reliability: locale-independent AX menu matching, Safari/Firefox/Dia tab indexing, pre-existing Dia Private window detection, hardened PiP, ~1.2 s DRM black-video Rescue toast (`autoRescueDRM` opt-in), zero-rate stream guards, 2 MB coalesced log rotation, and atomic `.bak` layout and scenes backups
+- Display safety: granting the permissions while Chukki runs goes full screen first and makes the hidden displays after the 2.6 s quiet time, and choosing fewer live windows no longer moves the hidden displays that stay or ends several at once; the green button and Control-Command-F wait for the same quiet time
+- Docs and website: new README and website copy, pictures, and tour recording for 1.6.0
+
 ## 1.5.0
 
 - Seven-browser support: works directly with Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia, with consistent browser icons across every tile and Focus Mode header

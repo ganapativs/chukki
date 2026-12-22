@@ -29,6 +29,116 @@ private let noJumpFreeze: Void = {
     if e != 0 { log("pointer: the jump freeze could not be turned off, error \(e)") }
 }()
 
+private final class PointerActiveRefs {
+    weak var inside: Tile?
+    weak var hovered: Tile?
+}
+private let lastPointerActiveMap = NSMapTable<CanvasView, PointerActiveRefs>.weakToStrongObjects()
+
+/// Notification-driven cache of visible auxiliary titled `NSWindow` frames (Settings, alerts) ordered in front of
+/// the canvas window so `underPointer(at, tiles: false)` performs zero `NSApp.windows` / `orderedIndex` WindowServer
+/// IPC calls during 120 Hz `.mouseMoved`.
+private final class AuxTitledWindowCache {
+    static let shared = AuxTitledWindowCache()
+    private struct Entry {
+        weak var window: NSWindow?
+        var frame: NSRect
+        var inFrontOfCanvas: Bool
+    }
+    private var entries: [ObjectIdentifier: Entry] = [:]
+    private weak var canvasWindow: NSWindow?
+    private var started = false
+
+    func ensureStarted(canvasWindow cw: NSWindow?) {
+        if cw !== canvasWindow {
+            canvasWindow = cw
+            seedFromCurrentWindows()
+        }
+        guard !started else { return }
+        started = true
+        let nc = NotificationCenter.default
+        for name in [
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didBecomeMainNotification,
+            NSWindow.didMoveNotification,
+            NSWindow.didResizeNotification,
+            NSWindow.didMiniaturizeNotification,
+            NSWindow.didDeminiaturizeNotification,
+            NSWindow.didChangeOcclusionStateNotification,
+        ] {
+            nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
+                guard let self, let win = n.object as? NSWindow else { return }
+                self.handleWindowEvent(win, name: name)
+            }
+        }
+        nc.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] n in
+            guard let self, let win = n.object as? NSWindow else { return }
+            self.entries[ObjectIdentifier(win)] = nil
+        }
+        seedFromCurrentWindows()
+    }
+
+    private func auxInFront(_ aux: NSWindow, of cw: NSWindow) -> Bool {
+        aux.level > cw.level || aux.parent === cw || cw.attachedSheet === aux
+            || aux.orderedIndex < cw.orderedIndex
+    }
+
+    private func seedFromCurrentWindows() {
+        entries.removeAll(keepingCapacity: true)
+        guard let cw = canvasWindow else { return }
+        for win in NSApp.windows
+        where win !== cw && win.styleMask.contains(.titled) && win.isVisible && !win.isMiniaturized {
+            entries[ObjectIdentifier(win)] = Entry(
+                window: win, frame: win.frame, inFrontOfCanvas: win.isKeyWindow || auxInFront(win, of: cw))
+        }
+    }
+
+    private func handleWindowEvent(_ win: NSWindow, name: Notification.Name) {
+        guard win.styleMask.contains(.titled) else { return }
+        if win === canvasWindow {
+            if name == NSWindow.didBecomeKeyNotification || name == NSWindow.didBecomeMainNotification {
+                for k in Array(entries.keys) {
+                    guard var e = entries[k], let aux = e.window else {
+                        entries[k] = nil
+                        continue
+                    }
+                    e.inFrontOfCanvas = auxInFront(aux, of: win)
+                    entries[k] = e
+                }
+            }
+            return
+        }
+        let key = ObjectIdentifier(win)
+        guard win.isVisible, !win.isMiniaturized else {
+            entries[key] = nil
+            return
+        }
+        let cw = canvasWindow
+        let becameFront =
+            name == NSWindow.didBecomeKeyNotification || name == NSWindow.didBecomeMainNotification
+            || (name == NSWindow.didChangeOcclusionStateNotification && entries[key] == nil)
+        let front = becameFront || (cw.map { auxInFront(win, of: $0) } ?? true)
+        entries[key] = Entry(window: win, frame: win.frame, inFrontOfCanvas: front)
+    }
+
+    func framesInFront(of cw: NSWindow?, in view: CanvasView) -> [CGRect] {
+        guard let cw else { return [] }
+        ensureStarted(canvasWindow: cw)
+        guard !entries.isEmpty else { return [] }
+        var out: [CGRect] = []
+        for (k, e) in entries {
+            guard let aux = e.window, aux.isVisible, !aux.isMiniaturized else {
+                entries[k] = nil
+                continue
+            }
+            if e.inFrontOfCanvas || aux.level > cw.level {
+                out.append(view.convert(cw.convertFromScreen(e.frame), from: nil))
+            }
+        }
+        return out
+    }
+}
+
 extension CanvasView {
     /// The pointer comes back from the hidden display, to the spot where you see it: only your hand moves the
     /// pointer you see.
@@ -68,6 +178,7 @@ extension CanvasView {
         exiting = true
         hold = holdStep(hold, yours ? .out : .end)
         exiting = false
+        syncPointerActive()
         cursor.isHidden = true  // Hidden with the warp, not one tick later, so no frame shows two pointers.
     }
     /// Out of tile t not by your ask (another app in front, the system's screenshot): `leave` takes the pointer
@@ -148,7 +259,8 @@ extension CanvasView {
         // before focusOn: its pass gives this tile its full rate, at once at rest, at 95% of a flight
         // (tick)
         hold = holdStep(hold, .enter(t))
-        t.throttleIdle(false)
+        syncPointerActive()
+        Backgrounds.stopParallaxSpring()
         focusOn(t)
         let target = spot(t, u, v, in: r)
         wake()
@@ -420,6 +532,8 @@ extension CanvasView {
                 v.alphaValue = 0
                 continue
             }
+            if v.isHidden { v.isHidden = false }
+            v.layer?.removeAnimation(forKey: "zenCollapse")
             // Any window, not only the one in the middle.
             backBar(v, over: full || pages.contains { barHidden($0, bar: v.frame) })
             let deferred = v === toolbar && toolbarDeferred
@@ -433,6 +547,27 @@ extension CanvasView {
         placeMeter()
         mini?.makeRoom()
         playBar?.hear()
+    }
+
+    private func syncPointerActive() {
+        let refs =
+            lastPointerActiveMap.object(forKey: self)
+            ?? {
+                let box = PointerActiveRefs()
+                lastPointerActiveMap.setObject(box, forKey: self)
+                return box
+            }()
+        let prevInside = refs.inside
+        let prevHovered = refs.hovered
+        let curInside = inside
+        let curHovered = hovered
+        guard prevInside !== curInside || prevHovered !== curHovered else { return }
+        refs.inside = curInside
+        refs.hovered = curHovered
+        if let old = prevInside, old !== curInside, old !== curHovered { old.setPointerActive(false) }
+        if let old = prevHovered, old !== curInside, old !== curHovered { old.setPointerActive(false) }
+        if let cur = curInside, cur !== prevInside, cur !== prevHovered { cur.setPointerActive(true) }
+        if let cur = curHovered, cur !== prevInside, cur !== prevHovered { cur.setPointerActive(true) }
     }
 
     /// What is under view point `at` (under(), Geometry.swift), and the tile when it is one. own: a titled
@@ -453,13 +588,8 @@ extension CanvasView {
                 headZone, headRim, cross,
                 splitSeam.flatMap { !$0.isHidden && $0.alphaValue > 0.01 ? $0.activeHitRect(in: self) : nil },
             ].compactMap { $0 }
-        let own: [CGRect] =
-            (window.map { w in
-                let titled = NSApp.windows.filter { $0 !== w && $0.isVisible && $0.styleMask.contains(.titled) }
-                guard !titled.isEmpty else { return [] }
-                let idx = w.orderedIndex
-                return titled.filter { $0.orderedIndex < idx }.map { convert(w.convertFromScreen($0.frame), from: nil) }
-            } ?? []) + (mini.map { [$0.frame] } ?? [])  // the mini player over a tile: the pointer comes out onto it
+        var own = AuxTitledWindowCache.shared.framesInFront(of: window, in: self)
+        if let m = mini { own.append(m.frame) }  // the mini player over a tile: the pointer comes out onto it
         let u = under(at, bars: bars, own: own, tilesBackToFront: s.map { cam.toView($0.layer.frame) })
         if case .tile(let i) = u { return (u, s[i]) }
         return (u, nil)
@@ -468,7 +598,7 @@ extension CanvasView {
     /// mine: the event is for a window of this app (the local monitor); else it went to another app (the global one).
     func pointer(_ e: NSEvent, mine: Bool = false) {
         if pipBusy { return }  // Pip.swift: the pointer is in the small window for a click and comes back by itself
-        focus?.throttleIdle(false)
+        syncPointerActive()
         let t0 = CACurrentMediaTime()
         defer { slow("pointer", t0) }
         let jumped = lastWarp > 0  // no move since the last jump

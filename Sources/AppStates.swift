@@ -26,20 +26,119 @@ func appState(_ f: AppFacts) -> AppState {
     return f.tiles == 0 ? .empty : .ok
 }
 
+private var autoTourShownThisRun = false
+private let stateCacheLock = NSLock()
+private var cachedScreenOK = false
+private var cachedAccessOK = false
+private var cachedInstalledOK = false
+private var stateCacheAt = -99.0
+private var stateCacheRefreshing = false
+
+func shouldUseCachedAppState(shownState: AppState, isFirstRunModal: Bool, forced: Bool, warm: Bool) -> Bool {
+    warm && !forced && !isFirstRunModal && shownState != .firstRun && shownState != .notInstalled
+}
+
+#if HOOKS
+    func seedAppStateCacheForTest(screen: Bool, access: Bool, installed: Bool) {
+        stateCacheLock.lock()
+        cachedScreenOK = screen
+        cachedAccessOK = access
+        cachedInstalledOK = installed
+        stateCacheAt = CACurrentMediaTime()
+        stateCacheRefreshing = false
+        stateCacheLock.unlock()
+    }
+#endif
+
 extension CanvasView {
+    /// True when the interactive first-run story tour should open automatically after permissions are granted.
+    /// Skipped during --selfcheck, test hooks, and off-screen snapshot runs unless invoked explicitly via openOnboarding().
+    var shouldAutoOpenTour: Bool {
+        guard !autoTourShownThisRun,
+            !hooks,
+            !CommandLine.arguments.contains("--selfcheck"),
+            ProcessInfo.processInfo.environment["STACK_OUT"] == nil,
+            forcedState == nil,
+            modal == nil,
+            !Settings.shared.bool(.introSeen),
+            CGPreflightScreenCaptureAccess(),
+            AXIsProcessTrusted(),
+            screenAtLaunch,
+            !stageFailed
+        else { return false }
+        return true
+    }
+
     /// Once a second: the card of the state, or none. do=state forces a look (forcedState); the real state then waits.
+    /// After permissions and browser install are confirmed, TCC and LaunchServices checks refresh asynchronously
+    /// every 5 s so the 1 s `report()` path stays under 1 ms on the main thread.
     func checkState() {
         let running = chrome != nil || BrowserRegistry.shared.anyEnabledBrowserRunning
         if running { chromeLate = false }
+        let isFirstRunModal = modal?.kind == .firstRun
+        let forced = forcedState != nil
+        let screen: Bool
+        let access: Bool
+        let installed: Bool
+        let now = CACurrentMediaTime()
+        stateCacheLock.lock()
+        let warm = cachedScreenOK && cachedAccessOK && cachedInstalledOK
+        let stale = now - stateCacheAt >= 5.0
+        if !shouldUseCachedAppState(
+            shownState: shownState, isFirstRunModal: isFirstRunModal, forced: forced, warm: warm)
+        {
+            stateCacheLock.unlock()
+            screen = CGPreflightScreenCaptureAccess()
+            access = AXIsProcessTrusted()
+            installed =
+                running || NSWorkspace.shared.urlForApplication(withBundleIdentifier: chromeID) != nil
+                || BrowserRegistry.shared.anyEnabledBrowserInstalled
+            stateCacheLock.lock()
+            cachedScreenOK = screen
+            cachedAccessOK = access
+            cachedInstalledOK = installed
+            stateCacheAt = now
+            stateCacheLock.unlock()
+        } else {
+            screen = cachedScreenOK
+            access = cachedAccessOK
+            installed = running || cachedInstalledOK
+            let startRefresh = stale && !stateCacheRefreshing
+            if startRefresh { stateCacheRefreshing = true }
+            stateCacheLock.unlock()
+            if startRefresh {
+                let enabledIDs = BrowserRegistry.shared.enabledBundleIDs
+                DispatchQueue.global(qos: .utility).async {
+                    let sOK = CGPreflightScreenCaptureAccess()
+                    let aOK = AXIsProcessTrusted()
+                    let iOK =
+                        NSWorkspace.shared.urlForApplication(withBundleIdentifier: chromeID) != nil
+                        || enabledIDs.contains { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
+                    stateCacheLock.lock()
+                    cachedScreenOK = sOK
+                    cachedAccessOK = aOK
+                    cachedInstalledOK = iOK
+                    stateCacheAt = CACurrentMediaTime()
+                    stateCacheRefreshing = false
+                    stateCacheLock.unlock()
+                }
+            }
+        }
         let f = AppFacts(
-            screen: CGPreflightScreenCaptureAccess(), access: AXIsProcessTrusted(), screenAtLaunch: screenAtLaunch,
-            installed: running || NSWorkspace.shared.urlForApplication(withBundleIdentifier: chromeID) != nil
-                || BrowserRegistry.shared.anyEnabledBrowserInstalled,
+            screen: screen, access: access, screenAtLaunch: screenAtLaunch,
+            installed: installed,
             running: running,
             stageOK: !stageFailed, tiles: seeded ? tiles.count + loaders.count : 1)
         let s = forcedState ?? appState(f)
         if modal?.kind == .firstRun { updateGrants() }  // the check marks: asked once a second while the card shows
         if s == .firstRun, modal == nil, !firstRunClosed { openFirstRun() }
+        if s != .firstRun, s != .reopen, s != .noDisplay, shouldAutoOpenTour {
+            autoTourShownThisRun = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.modal == nil, !Settings.shared.bool(.introSeen) else { return }
+                self.openOnboarding()
+            }
+        }
         let card = "\(s.rawValue) \(chromeLate) \(firstRunClosed)"
         guard card != shownCard else { return }
         // the permissions came while it runs
@@ -68,10 +167,16 @@ extension CanvasView {
             }
         }
         // The grants came: the check mark shows for a moment, then the card goes (a card you opened from
-        // Settings stays until you close it).
+        // Settings stays until you close it) and the interactive tour follows if unseen.
         if s != .firstRun, modal?.kind == .firstRun, !firstRunAsked {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                if self.modal?.kind == .firstRun, !self.firstRunAsked { self.closeModal() }
+                if self.modal?.kind == .firstRun, !self.firstRunAsked {
+                    self.closeModal()
+                    if self.shouldAutoOpenTour {
+                        autoTourShownThisRun = true
+                        self.openOnboarding()
+                    }
+                }
             }
         }
         if s != .ok, s != .firstRun || firstRunClosed {
@@ -80,16 +185,15 @@ extension CanvasView {
         }  // first run: only after you closed its card, so a missing permission is never a silent canvas
     }
 
-    /// What a launch with both permissions does: the saved places, the hidden displays, then full screen.
+    /// What a launch with both permissions does: the saved places, full screen, then the hidden displays.
     func begin() {
         if !seeded { showSaved() }
-        makeStage()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { (NSApp.delegate as? AppDelegate)?.fill() }
+        (NSApp.delegate as? AppDelegate)?.startStage()
     }
 
     /// A state's card in the middle of the canvas: a ghost window with the state's symbol, title, body and one
-    /// default button (accent colour, Return presses it). Not modal: the canvas works around it, and a
-    /// double-click on it is a double-click on the canvas.
+    /// default button (accent colour, Return presses it), plus a quiet secondary Interactive Tour button on the
+    /// empty-canvas state. Not modal: the canvas works around it, and a double-click on it opens a window.
     func showCard(_ s: AppState) {
         let c = Copy.State.self
         var title = ""
@@ -128,7 +232,18 @@ extension CanvasView {
         b.keyEquivalent = "\r"
         b.live = { [weak self] in self?.modal == nil && !(self?.toast != nil && self?.toastActs == true) }
         b.sizeToFit()  // the default button: accent, and Return presses it
-        // From the bottom: button, 20, body, 6, title, 28, the ghost window (280 wide, the tiles' shape).
+
+        let tourBtn: Press? =
+            s == .empty
+            ? {
+                let tb = Press(title: c.interactiveTour) { [weak self] in self?.openOnboarding() }
+                tb.bezelStyle = .rounded
+                tb.controlSize = .large
+                tb.sizeToFit()
+                return tb
+            }() : nil
+
+        // From the bottom: button row, 20, body, 6, title, 28, the ghost window (280 wide, the tiles' shape).
         let w: CGFloat = 560
         let gh = (280 * CanvasView.tileSize.height / CanvasView.tileSize.width).rounded()
         let h = b.frame.height + 20 + (body.isEmpty ? 0 : 24) + 28 + 28 + gh
@@ -137,7 +252,16 @@ extension CanvasView {
                 x: ((bounds.width - w) / 2).rounded(), y: ((bounds.height - h) / 2).rounded(), width: w, height: h))
         v.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
         v.wantsLayer = true
-        b.frame.origin = NSPoint(x: ((w - b.frame.width) / 2).rounded(), y: 0)
+        if let tourBtn {
+            let gap: CGFloat = 10
+            let rowW = b.frame.width + gap + tourBtn.frame.width
+            let startX = ((w - rowW) / 2).rounded()
+            b.frame.origin = NSPoint(x: startX, y: 0)
+            tourBtn.frame.origin = NSPoint(x: startX + b.frame.width + gap, y: 0)
+            v.addSubview(tourBtn)
+        } else {
+            b.frame.origin = NSPoint(x: ((w - b.frame.width) / 2).rounded(), y: 0)
+        }
         var y = b.frame.height + 20
         if !body.isEmpty {
             let l = textLabel(body, Tokens.body, ink.withAlphaComponent(Tokens.inkSecondary), align: .center)
@@ -293,8 +417,8 @@ extension CanvasView {
         }
     }
 
-    /// Open Chrome: Chrome starts in the background. 10 s later, if it is still not running, the card says so
-    /// and where to look.
+    /// Open Browser: starts the first enabled installed browser in the background. 10 s later, if none is running,
+    /// the card says so and where to look.
     func openChrome() {
         guard
             let url = BrowserRegistry.shared.installedBrowsers().first?.url
@@ -307,7 +431,7 @@ extension CanvasView {
         NSWorkspace.shared.openApplication(at: url, configuration: cfg)
         log("state: Open Chrome pressed")
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
-            if self.chrome == nil {
+            if self.chrome == nil && !BrowserRegistry.shared.anyEnabledBrowserRunning {
                 self.chromeLate = true
                 log("state: Chrome did not start in 10 s")
                 self.checkState()
