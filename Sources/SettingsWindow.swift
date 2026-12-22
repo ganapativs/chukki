@@ -1,5 +1,7 @@
-// Settings window: the standard Mac settings window, 5 toolbar panes for the 26 controls of DESIGN.md section 7.
+// Settings window: the standard Mac settings window, 5 toolbar panes (Appearance, Canvas, Music, Shortcuts, General)
+// laid out at 660 pt width with compact visual cards and 2-column groupings so panes fit laptop screens cleanly.
 // SwiftUI forms in an AppKit window. Every change applies at once.
+import Combine
 import SwiftUI
 
 enum SettingsWindow {
@@ -15,8 +17,10 @@ enum SettingsWindow {
         let c = Copy.Pref.self
         let panes: [(String, String, AnyView)] = [
             (c.appearance, "paintpalette", AnyView(AppearancePane())),
-            (c.canvas, "square.grid.3x3", AnyView(CanvasPane())), (c.music, "music.note", AnyView(MusicPane())),
-            (c.shortcuts, "keyboard", AnyView(ShortcutsPane())), (c.general, "gearshape", AnyView(GeneralPane())),
+            (c.canvas, "square.grid.3x3", AnyView(CanvasPane())),
+            (c.music, "music.note", AnyView(MusicPane())),
+            (c.shortcuts, "keyboard", AnyView(ShortcutsPane())),
+            (c.general, "gearshape", AnyView(GeneralPane())),
         ]
         for (title, icon, pane) in panes {
             let h = NSHostingController(
@@ -53,6 +57,7 @@ enum SettingsWindow {
     /// paneNames; nil keeps the one shown).
     static func show(pane: Int? = nil) {
         shownAt = CACurrentMediaTime()
+        SoundFX.warm()
         if window == nil { window = make() }
         if let pane { (window!.contentViewController as? Panes)?.selectedTabViewItemIndex = pane }
         // With the keyboard in a tile the system's "main" screen is the hidden display, and center() put
@@ -83,15 +88,15 @@ private struct SettingsHeightKey: PreferenceKey {
 
 private struct SettingsScrollWrap<Content: View>: View {
     let content: Content
-    @State private var measured: CGFloat = 320
+    @State private var measured: CGFloat = 340
     var maxPaneHeight: CGFloat {
         let vis =
             (SettingsWindow.window?.screen ?? (NSApp.delegate as? AppDelegate)?.window?.screen ?? NSScreen.screens.first)?
-            .visibleFrame.height ?? 800
-        return min(620, max(320, vis - 130))
+            .visibleFrame.height ?? 820
+        return min(660, max(340, vis - 120))
     }
     var body: some View {
-        let clamped = measured > 0 ? min(measured, maxPaneHeight) : min(480, maxPaneHeight)
+        let clamped = measured > 0 ? min(measured, maxPaneHeight) : min(500, maxPaneHeight)
         ScrollView(.vertical, showsIndicators: measured > maxPaneHeight + 2) {
             content
                 .fixedSize(horizontal: false, vertical: true)
@@ -100,7 +105,7 @@ private struct SettingsScrollWrap<Content: View>: View {
                         Color.clear.preference(key: SettingsHeightKey.self, value: geo.size.height)
                     })
         }
-        .frame(width: 580, height: clamped)
+        .frame(width: 684, height: clamped)
         .onPreferenceChange(SettingsHeightKey.self) { h in
             if h > 0, abs(h - measured) > 1 {
                 measured = h
@@ -143,7 +148,7 @@ extension Settings {
                 haptic(.change)
                 self.set(k, $0)
             })
-    }  // a toggle is a step
+    }
     func pick(_ k: String) -> Binding<String> {
         Binding(
             get: { self.string(k) },
@@ -160,27 +165,54 @@ struct AppearancePane: View {
     /// launch (AppDelegate), Glass excepted.
     static var cache: [String: NSImage] = [:]
     @State private var pictures: [String: NSImage] = AppearancePane.cache
+    @State private var lastParallaxSnap = -1
+
+    private let swatchColumns = Array(
+        repeating: GridItem(.flexible(minimum: 96, maximum: 152), spacing: 10),
+        count: 4
+    )
+
     var body: some View {
         let th = s.theme
         let g = s.gradient
         let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         // a switch that can do nothing now shows off; your choice is kept
         let noRipple = calm || s.gridStyle == .off || th.name == "Halftone"
+        let variantIdx = s.bgVariantIndex
+        let parallaxVal = Double(Int(s.string(.bgParallax)) ?? 60)
+
         Form {
-            Section(Copy.Pref.theme) {
-                LazyVGrid(columns: Array(repeating: GridItem(.fixed(156), spacing: 14), count: 3), spacing: 16) {
+            Section {
+                LazyVGrid(columns: swatchColumns, spacing: 12) {
                     ForEach(Theme.all, id: \.name) { t in
                         Swatch(theme: t, picture: pictures[t.name], selected: t.name == th.name) {
+                            haptic(.change)
                             s.set(.theme, t.name)
                         }
                     }
                 }
-                .frame(maxWidth: .infinity).padding(.vertical, 4)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
                 if th.name == "Glass", !s.glassNote.isEmpty {
                     Text(s.glassNote).font(.callout).foregroundStyle(.secondary)
                 }
+            } header: {
+                HStack(spacing: 8) {
+                    Text(Copy.Pref.theme)
+                    Text("\(th.name) \u{00B7} \(th.light ? "Light" : "Dark")")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    Spacer()
+                    Text("\(Theme.all.count)")
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
             }
-            Section {
+
+            Section(Copy.Pref.worldTuning) {
                 if th.name == "Dusk" {  // the only theme the gradient changes
                     LabeledContent(Copy.Pref.gradient) {
                         HStack(spacing: 8) {
@@ -188,13 +220,14 @@ struct AppearancePane: View {
                                 ColorPicker(Copy.Pref.colour(i + 1), selection: color(i), supportsOpacity: false)
                                     .labelsHidden()
                             }
-                            Slider(value: angle, in: 0...345, step: 15).frame(width: 110).accessibilityLabel(
-                                Copy.Pref.angle)
-                            // always there: the wells stay where they are when you pick
-                            // a first colour
+                            Slider(value: angle, in: 0...345, step: 15)
+                                .frame(width: 110)
+                                .accessibilityLabel(Copy.Pref.angle)
                             Button(Copy.Pref.reset) { s.set(.gradient, Gradient.dusk.text) }.disabled(g == .dusk)
-                            Text("\(Int(g.angle))\u{00B0}").monospacedDigit().foregroundStyle(.secondary).frame(
-                                width: 34, alignment: .trailing)
+                            Text("\(Int(g.angle))\u{00B0}")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .frame(width: 34, alignment: .trailing)
                         }
                     }
                 }
@@ -205,32 +238,113 @@ struct AppearancePane: View {
                                 ColorPicker(Copy.Pref.colour(i + 1), selection: well(th, i), supportsOpacity: false)
                                     .labelsHidden()
                             }
-                            Button(Copy.Pref.reset) { s.set(Settings.tintKey(th), "") }.disabled(
-                                s.string(Settings.tintKey(th)).isEmpty)
+                            Button(Copy.Pref.reset) {
+                                haptic(.change)
+                                s.set(Settings.tintKey(th), "")
+                            }
+                            .disabled(s.string(Settings.tintKey(th)).isEmpty)
                         }
                     }
                 }
-                if th.name == "Halftone" {  // the dither's cell: live, the picture is made again off the main thread
+                if th.name == "Halftone" {
                     Picker(Copy.Pref.cell, selection: s.pick("halftoneCell")) {
                         ForEach(Settings.looks["halftoneCell"] ?? [], id: \.self) { Text($0).tag($0) }
                     }
                     .pickerStyle(.segmented)
                 }
-                Picker(selection: Binding(get: { s.gridStyle.rawValue }, set: { s.set(.gridStyle, $0) })) {
+                if th.name != "Void" {
+                    LabeledContent(Copy.Pref.variant) {
+                        HStack(spacing: 5) {
+                            ForEach(0..<8, id: \.self) { idx in
+                                let active = variantIdx == idx
+                                Button {
+                                    haptic(.snap)
+                                    s.set(.bgVariant, String(idx))
+                                } label: {
+                                    Text("\(idx + 1)")
+                                        .font(.system(size: 11, weight: active ? .semibold : .medium).monospacedDigit())
+                                        .foregroundStyle(active ? Color.chukkiOnAccent : Color.primary.opacity(0.75))
+                                        .frame(width: 22, height: 22)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .fill(active ? Color.chukkiAccentFill : Color.primary.opacity(0.07))
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("\(Copy.Pref.variant) \(idx + 1)")
+                            }
+                            Button {
+                                let next = (variantIdx + 3) % 8
+                                haptic(.change)
+                                s.set(.bgVariant, String(next))
+                            } label: {
+                                Label(Copy.Pref.shuffle, systemImage: "shuffle")
+                                    .font(.system(size: 11.5, weight: .medium))
+                            }
+                            .controlSize(.small)
+                            .padding(.leading, 4)
+                        }
+                    }
+                }
+                LabeledContent {
+                    HStack(spacing: 8) {
+                        Slider(
+                            value: Binding(
+                                get: { calm ? 0 : parallaxVal },
+                                set: { next in
+                                    let stepped = Int(next.rounded())
+                                    if stepped % 25 == 0, stepped != lastParallaxSnap {
+                                        lastParallaxSnap = stepped
+                                        haptic(.snap)
+                                    }
+                                    s.set(.bgParallax, String(stepped))
+                                }
+                            ),
+                            in: 0...100,
+                            step: 5
+                        )
+                        .frame(width: 170)
+                        Text("\(calm ? 0 : Int(parallaxVal))%")
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 38, alignment: .trailing)
+                    }
+                } label: {
+                    Text(Copy.Pref.parallax)
+                    if calm { Text(Copy.Pref.parallaxCalm) }
+                }
+                .disabled(calm || th.name == "Void")
+            }
+
+            Section(Copy.Pref.surfaceMotion) {
+                Picker(
+                    selection: Binding(
+                        get: { s.gridStyle.rawValue },
+                        set: {
+                            haptic(.change)
+                            s.set(.gridStyle, $0)
+                        })
+                ) {
                     ForEach(GridStyle.allCases, id: \.self) { Text($0.rawValue).tag($0.rawValue) }
                 } label: {
                     Text(Copy.Pref.grid)
                     if th.name == "Void" { Text(Copy.Pref.gridNone) }
                 }
-                .pickerStyle(.segmented).disabled(th.name == "Void")
+                .pickerStyle(.segmented)
+                .disabled(th.name == "Void")
+
                 Toggle(isOn: Binding(get: { !calm }, set: { s.on("motion").wrappedValue = $0 })) {
                     Text(Copy.Pref.motion)
                     Text(still ? Copy.Pref.motionSystem : Copy.Pref.motionNote)
-                }.disabled(still)  // the Mac's own setting wins
+                }
+                .disabled(still)
+
                 Toggle(isOn: calm ? .constant(false) : s.on("depth")) {
                     Text(Copy.Pref.depth)
                     if calm { Text(Copy.Pref.depthCalm) }
-                }.disabled(calm)
+                }
+                .disabled(calm)
+
                 Toggle(isOn: noRipple ? .constant(false) : s.on("ripple")) {
                     Text(Copy.Pref.ripple)
                     if calm {
@@ -240,7 +354,8 @@ struct AppearancePane: View {
                     } else if s.gridStyle == .off {
                         Text(th.name == "Void" ? Copy.Pref.gridNone : Copy.Pref.rippleNone)
                     }
-                }.disabled(noRipple)  // no grid, nothing to move; Halftone's click moves its light (poke)
+                }
+                .disabled(noRipple)
             }
         }
         .onAppear { render(nil) }
@@ -251,9 +366,10 @@ struct AppearancePane: View {
         .onChange(of: th.name) { old, _ in
             render(old)
             Panes.refit()
-        }  // the old theme's swatch goes back to its own grid; the colour and cell rows come or go
+        }
         .onChange(of: s.glassNote) { _, _ in Panes.refit() }
     }
+
     func color(_ i: Int) -> Binding<Color> {
         Binding(
             get: { Color(nsColor: s.gradient.colors[i]) },
@@ -317,9 +433,9 @@ struct AppearancePane: View {
 
 /// One theme: its picture (Backgrounds.swatch), its name. Selected: a 2 point accent ring 3 points out. Focused by
 /// the keyboard: the same ring in the text's colour, in place of the system's square focus ring, so there is one
-/// shape for "this one".
+/// shape for "this one". Scales fluidly across 4 columns without clipping at narrow or wide widths.
 struct Swatch: View {
-    static let size = CGSize(width: 150, height: 100)
+    static let size = CGSize(width: 144, height: 96)
     let theme: Theme, picture: NSImage?, selected: Bool, pick: () -> Void
     @FocusState private var focused: Bool
     @State private var over = false
@@ -328,29 +444,36 @@ struct Swatch: View {
         Button(action: {
             focused = true
             pick()
-        }) {  // the focus goes with the click: never a full ring on one card and a weak one on another
-            VStack(spacing: 6) {
-                Group { if let picture { Image(nsImage: picture).resizable() } else { Color(nsColor: theme.base) } }
-                    .frame(width: Swatch.size.width, height: Swatch.size.height)
-                    .clipShape(shape)
-                    // Void and Paper keep an edge on any window colour
-                    .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: Tokens.hairline))
-                    .padding(3)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Tokens.Radius.swatch + 3, style: .continuous).strokeBorder(
-                            focused && NSApp.isFullKeyboardAccessEnabled
-                                ? Color.primary.opacity(0.75)
-                                // the pointer rests on it: the ring's place, in ink
-                                : selected ? Color.accentColor : Color.primary.opacity(over ? 0.25 : 0), lineWidth: 2))
-                Text(theme.name).font(.system(size: Tokens.caption.size, weight: .medium)).foregroundStyle(
-                    selected ? .primary : .secondary)  // one weight: nothing shifts on select
+        }) {
+            VStack(spacing: 5) {
+                Group {
+                    if let picture {
+                        Image(nsImage: picture).resizable()
+                    } else {
+                        Color(nsColor: theme.base)
+                    }
+                }
+                .aspectRatio(1.5, contentMode: .fit)
+                .frame(maxWidth: Swatch.size.width)
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: Tokens.hairline))
+                .padding(3)
+                .overlay(
+                    RoundedRectangle(cornerRadius: Tokens.Radius.swatch + 3, style: .continuous).strokeBorder(
+                        focused && NSApp.isFullKeyboardAccessEnabled
+                            ? Color.primary.opacity(0.75)
+                            : selected ? Color.accentColor : Color.primary.opacity(over ? 0.25 : 0),
+                        lineWidth: 2))
+                Text(theme.name)
+                    .font(.system(size: Tokens.caption.size, weight: .medium))
+                    .foregroundStyle(selected ? .primary : .secondary)
+                    .lineLimit(1)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
         .onHover { o in withAnimation(.easeOut(duration: o ? Tokens.hoverIn : Tokens.hoverOut)) { over = o } }
-        // the window is kept, and no exit comes
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in over = false }
         .focused($focused)
         .accessibilityLabel(Copy.Pref.themeLabel(theme.name))
@@ -358,7 +481,8 @@ struct Swatch: View {
     }
 }
 
-/// Canvas: how windows behave on it. Snap and guides; the profile and size of a new window; the battery.
+/// Canvas: installed browsers, workspace snapping and chrome placement, Switcher and new-window defaults, Smart Rules,
+/// and live Performance & Memory Budget.
 struct CanvasPane: View {
     @ObservedObject var s = Settings.shared
     @ObservedObject var bridge = ExtensionBridge.shared
@@ -369,6 +493,12 @@ struct CanvasPane: View {
     @State private var newRulePattern = ""
     @State private var newRuleKind: RuleMatchKind = .domain
     @State private var browserLimitNote = false
+    @State private var showBridge = false
+    @State private var showSmartRules = false
+    @State private var showPerformance = false
+    @State private var memoryMB: Int = footprintMB()
+    private let memoryTimer = Timer.publish(every: 3.0, on: .main, in: .common).autoconnect()
+
     var body: some View {
         let chosen = s.string(.newWindowProfile)
         Form {
@@ -377,14 +507,24 @@ struct CanvasPane: View {
             } header: {
                 let all = BrowserRegistry.shared.allInstalledBrowsers()
                 let onCount = all.filter { BrowserRegistry.shared.isBrowserEnabled($0.bundleID) }.count
+                let runningCount = all.filter { $0.isRunning && BrowserRegistry.shared.isBrowserEnabled($0.bundleID) }
+                    .count
                 HStack(spacing: 8) {
                     Text(Copy.Pref.browsers)
-                    Text("\(onCount) of \(all.count)")
+                    Text("\(onCount) of \(all.count) active")
                         .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
                         .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    if runningCount > 0 {
+                        HStack(spacing: 4) {
+                            Circle().fill(Color.green.opacity(0.85)).frame(width: 5, height: 5)
+                            Text("\(runningCount) running")
+                                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     Spacer()
                     if onCount < all.count {
                         Button(Copy.Pref.enableAll) {
@@ -397,47 +537,19 @@ struct CanvasPane: View {
                     }
                 }
             }
-            Section(Copy.Pref.clicks) {
+
+            Section(Copy.Pref.workspaceLayout) {
+                HStack(spacing: 20) {
+                    Toggle(Copy.Pref.snap, isOn: s.on("snapGrid"))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Divider().frame(height: 16)
+                    Toggle(Copy.Pref.guides, isOn: s.on("guides"))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 Toggle(isOn: s.on("clickFocus")) {
                     Text(Copy.Pref.clickFocus)
                     Text(Copy.Pref.clickFocusNote)
                 }
-            }
-            Section(Copy.Pref.snapping) {
-                Toggle(Copy.Pref.snap, isOn: s.on("snapGrid"))
-                Toggle(Copy.Pref.guides, isOn: s.on("guides"))
-            }
-            Section(Copy.Pref.map) {
-                Toggle(isOn: s.on("showMap")) {
-                    Text(Copy.Pref.showMap)
-                    Text(Copy.Pref.showMapNote)
-                }
-                if s.bool(.showMap) {
-                    Toggle(isOn: s.on("mapOpen")) {
-                        Text(Copy.Pref.mapOpen)
-                        Text(Copy.Pref.mapNote)
-                    }
-                }
-                Picker(selection: s.pick("focusBackdrop")) {
-                    ForEach(Settings.focusBackdrops.indices, id: \.self) {
-                        Text(Copy.Pref.focusBackdrops[$0]).tag(Settings.focusBackdrops[$0])
-                    }
-                } label: {
-                    Text(Copy.Pref.focusBackdrop)
-                    Text(Copy.Pref.focusBackdropNote)
-                }
-                .pickerStyle(.segmented)
-                Toggle(Copy.Pref.clock, isOn: s.on("clock"))
-                Toggle(isOn: s.on("switcherTabs")) {
-                    Text(Copy.Pref.switcherTabs)
-                    Text(Copy.Pref.switcherTabsNote)
-                }
-                Picker(Copy.Pref.switcherScope, selection: s.pick("switcherScope")) {
-                    ForEach(Settings.switcherScopes.indices, id: \.self) {
-                        Text(Copy.Pref.switcherScopes[$0]).tag(Settings.switcherScopes[$0])
-                    }
-                }
-                .pickerStyle(.segmented)
                 Picker(selection: s.pick("toolbarPlace")) {
                     ForEach(Settings.toolbarPlaces.indices, id: \.self) {
                         Text(Copy.Pref.toolbarPlaces[$0]).tag(Settings.toolbarPlaces[$0])
@@ -447,12 +559,49 @@ struct CanvasPane: View {
                     Text(Copy.Pref.toolbarPlaceNote)
                 }
                 .pickerStyle(.segmented)
+
+                Picker(selection: s.pick("focusBackdrop")) {
+                    ForEach(Settings.focusBackdrops.indices, id: \.self) {
+                        Text(Copy.Pref.focusBackdrops[$0]).tag(Settings.focusBackdrops[$0])
+                    }
+                } label: {
+                    Text(Copy.Pref.focusBackdrop)
+                    Text(Copy.Pref.focusBackdropNote)
+                }
+                .pickerStyle(.segmented)
+
+                HStack(spacing: 20) {
+                    Toggle(Copy.Pref.showMap, isOn: s.on("showMap"))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Divider().frame(height: 16)
+                    Toggle(Copy.Pref.clock, isOn: s.on("clock"))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if s.bool(.showMap) {
+                    Toggle(isOn: s.on("mapOpen")) {
+                        Text(Copy.Pref.mapOpen)
+                        Text(Copy.Pref.mapNote)
+                    }
+                }
                 Toggle(isOn: s.on("miniVideo")) {
                     Text(Copy.Pref.video)
                     Text(Copy.Pref.videoNote)
                 }
             }
+
             Section(Copy.Pref.newWindows) {
+                Picker(Copy.Pref.switcherScope, selection: s.pick("switcherScope")) {
+                    ForEach(Settings.switcherScopes.indices, id: \.self) {
+                        Text(Copy.Pref.switcherScopes[$0]).tag(Settings.switcherScopes[$0])
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Toggle(isOn: s.on("switcherTabs")) {
+                    Text(Copy.Pref.switcherTabs)
+                    Text(Copy.Pref.switcherTabsNote)
+                }
+
                 Picker(selection: s.pick("newWindowProfile")) {
                     Text(Copy.Pref.askEachTime).tag("")
                     ForEach(profiles + (chosen.isEmpty || profiles.contains(chosen) ? [] : [chosen]), id: \.self) {
@@ -462,95 +611,152 @@ struct CanvasPane: View {
                     Text(Copy.Pref.newWith)
                     Text(Copy.Pref.newWithNote)
                 }
-                Toggle(isOn: s.on("extensionBridge")) {
-                    Text(Copy.Pref.extBridge)
-                    Text(
-                        bridge.lastStatus.isEmpty
-                            ? Copy.Pref.extBridgeNote : "\(bridge.lastStatus) \u{00B7} \(Copy.Pref.extBridgeNote)")
-                }
-                if s.bool(.extensionBridge) {
-                    HStack(spacing: 8) {
-                        TextField("Extension ID", text: $bridgeExtID)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 210)
-                        Button(Copy.Pref.extInstall) {
-                            let id = bridgeExtID.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let origin = id.isEmpty ? "" : "chrome-extension://\(id)/"
-                            switch ExtensionBridge.installNativeHostManifest(allowedOrigins: [origin]) {
-                            case .success: bridgeNote = Copy.Pref.extInstalled
-                            case .failure(let err): bridgeNote = err.localizedDescription
+
+                DisclosureGroup(isExpanded: $showBridge) {
+                    Toggle(isOn: s.on("extensionBridge")) {
+                        Text(Copy.Pref.extBridge)
+                        Text(
+                            bridge.lastStatus.isEmpty
+                                ? Copy.Pref.extBridgeNote : "\(bridge.lastStatus) \u{00B7} \(Copy.Pref.extBridgeNote)")
+                    }
+                    if s.bool(.extensionBridge) {
+                        HStack(spacing: 8) {
+                            TextField("Extension ID", text: $bridgeExtID)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 210)
+                            Button(Copy.Pref.extInstall) {
+                                let id = bridgeExtID.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let origin = id.isEmpty ? "" : "chrome-extension://\(id)/"
+                                switch ExtensionBridge.installNativeHostManifest(allowedOrigins: [origin]) {
+                                case .success: bridgeNote = Copy.Pref.extInstalled
+                                case .failure(let err): bridgeNote = err.localizedDescription
+                                }
+                            }
+                            Button(Copy.Pref.extReveal) {
+                                let url =
+                                    Bundle.main.resourceURL?.appendingPathComponent("extension")
+                                    ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath + "/extension")
+                                NSWorkspace.shared.activateFileViewerSelecting([url])
+                            }
+                            if !bridgeNote.isEmpty {
+                                Text(bridgeNote).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                         }
-                        Button(Copy.Pref.extReveal) {
-                            let url =
-                                Bundle.main.resourceURL?.appendingPathComponent("extension")
-                                ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath + "/extension")
-                            NSWorkspace.shared.activateFileViewerSelecting([url])
-                        }
-                        if !bridgeNote.isEmpty {
-                            Text(bridgeNote).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
                     }
-                }
-            }
-            Section(Copy.Pref.smartRules) {
-                Toggle(Copy.Pref.autoStackMedia, isOn: s.on("autoStackMedia"))
-                Toggle(Copy.Pref.autoStackDomain, isOn: s.on("autoStackDomain"))
-                Toggle(Copy.Pref.autoColorProfile, isOn: s.on("autoColorProfile"))
-                ForEach(rules.rules) { rule in
-                    HStack {
-                        Toggle(isOn: Binding(get: { rule.enabled }, set: { _ in rules.toggle(id: rule.id) })) {
-                            Text("\(rule.matchKind.rawValue): \(rule.pattern)")
-                            Text(rule.action.summary).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button(action: { rules.remove(id: rule.id) }) {
-                            Image(systemName: "trash").foregroundStyle(.secondary)
-                        }.buttonStyle(.plain)
-                    }
-                }
-                HStack(spacing: 8) {
-                    Picker("", selection: $newRuleKind) {
-                        ForEach(RuleMatchKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }.labelsHidden().frame(width: 90)
-                    TextField("", text: $newRulePattern, prompt: Text("github.com"))
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                    Button("Add") {
-                        let p = newRulePattern.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !p.isEmpty else { return }
-                        rules.add(
-                            SmartRule(
-                                id: UUID().uuidString, name: p, enabled: true, matchKind: newRuleKind, pattern: p,
-                                action: .stackGroup(p)))
-                        newRulePattern = ""
-                        Panes.refit()
-                    }
-                    Button(Copy.Pref.applyRulesNow) {
-                        (NSApp.delegate as? AppDelegate)?.canvas?.applySmartRules(interactive: true)
-                    }
-                }
-            }
-            Section(Copy.Pref.performance) {
-                Picker(selection: s.pick("liveWindows")) {
-                    ForEach(Settings.lives, id: \.self) { Text($0).tag($0) }
                 } label: {
-                    Text(Copy.Pref.live)
-                    Text(Copy.Pref.liveNote)
-                }
-                .pickerStyle(.segmented)
-                Picker(Copy.Pref.every, selection: s.pick("saverEvery")) {
-                    ForEach(Settings.everies.indices, id: \.self) {
-                        Text(Copy.Pref.everies[$0]).tag(Settings.everies[$0])
+                    HStack {
+                        Text(Copy.Pref.extBridge)
+                        Spacer()
+                        Text(s.bool(.extensionBridge) ? "On" : "Off")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
                     }
                 }
-                Toggle(isOn: s.on("batterySaver")) {
-                    Text(Copy.Pref.saver)
-                    Text(Copy.Pref.saverNote)
+                .onChange(of: showBridge) { Panes.refit() }
+            }
+
+            Section {
+                DisclosureGroup(isExpanded: $showSmartRules) {
+                    HStack(spacing: 20) {
+                        Toggle(Copy.Pref.autoStackMedia, isOn: s.on("autoStackMedia"))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Divider().frame(height: 16)
+                        Toggle(Copy.Pref.autoStackDomain, isOn: s.on("autoStackDomain"))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Toggle(Copy.Pref.autoColorProfile, isOn: s.on("autoColorProfile"))
+                    Toggle(isOn: s.on("autoRescueDRM")) {
+                        Text(Copy.Pref.autoRescueDRM)
+                        Text(Copy.Pref.autoRescueDRMNote)
+                    }
+                    ForEach(rules.rules) { rule in
+                        HStack {
+                            Toggle(isOn: Binding(get: { rule.enabled }, set: { _ in rules.toggle(id: rule.id) })) {
+                                Text("\(rule.matchKind.rawValue): \(rule.pattern)")
+                                Text(rule.action.summary).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(action: { rules.remove(id: rule.id) }) {
+                                Image(systemName: "trash").foregroundStyle(.secondary)
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        Picker("", selection: $newRuleKind) {
+                            ForEach(RuleMatchKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }.labelsHidden().frame(width: 96)
+                        TextField("", text: $newRulePattern, prompt: Text("github.com"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                        Button("Add") {
+                            let p = newRulePattern.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !p.isEmpty else { return }
+                            haptic(.press)
+                            rules.add(
+                                SmartRule(
+                                    id: UUID().uuidString, name: p, enabled: true, matchKind: newRuleKind, pattern: p,
+                                    action: .stackGroup(p)))
+                            newRulePattern = ""
+                            Panes.refit()
+                        }
+                        Button(Copy.Pref.applyRulesNow) {
+                            haptic(.press)
+                            (NSApp.delegate as? AppDelegate)?.canvas?.applySmartRules(interactive: true)
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Text(Copy.Pref.smartRules)
+                        Spacer()
+                        Text("\(rules.rules.count)")
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .onChange(of: showSmartRules) { Panes.refit() }
+
+                DisclosureGroup(isExpanded: $showPerformance) {
+                    Picker(selection: s.pick("liveWindows")) {
+                        ForEach(Settings.lives, id: \.self) { Text($0).tag($0) }
+                    } label: {
+                        Text(Copy.Pref.live)
+                        Text(Copy.Pref.liveNote)
+                    }
+                    .pickerStyle(.segmented)
+
+                    Picker(Copy.Pref.every, selection: s.pick("saverEvery")) {
+                        ForEach(Settings.everies.indices, id: \.self) {
+                            Text(Copy.Pref.everies[$0]).tag(Settings.everies[$0])
+                        }
+                    }
+
+                    Toggle(isOn: s.on("batterySaver")) {
+                        Text(Copy.Pref.saver)
+                        Text(Copy.Pref.saverNote)
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(Copy.Pref.performance)
+                        Spacer()
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(memoryMB < 140 ? Color.green.opacity(0.85) : Color.orange.opacity(0.85))
+                                .frame(width: 6, height: 6)
+                            Text(Copy.Pref.memoryBadge(memoryMB))
+                                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                        .accessibilityLabel("Memory footprint: \(Copy.Pref.memoryBadge(memoryMB))")
+                    }
+                }
+                .onChange(of: showPerformance) { Panes.refit() }
             }
         }
-        .onAppear {  // Chrome's profiles, from Chrome's own Profiles menu (ChromeAX.swift), asked off the main thread
+        .onAppear {
+            memoryMB = footprintMB()
             guard
                 let pid = NSRunningApplication.runningApplications(withBundleIdentifier: chromeID).first?
                     .processIdentifier
@@ -558,6 +764,11 @@ struct CanvasPane: View {
             axQueue.async {
                 let p = chromeProfiles(pid).map(\.name).filter { !$0.isEmpty }
                 DispatchQueue.main.async { profiles = p }
+            }
+        }
+        .onReceive(memoryTimer) { _ in
+            if SettingsWindow.window?.isVisible == true {
+                memoryMB = footprintMB()
             }
         }
     }
@@ -639,7 +850,7 @@ private struct BrowserToggleCard: View {
                     } else {
                         Text(engineLabel)
                             .font(.system(size: 10, weight: .regular))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -691,14 +902,15 @@ struct ShortcutsPane: View {
         Form {
             Section {
                 Picker(Copy.Pref.keysUse, selection: s.pick("hotKeyMods")) {
-                    ForEach(Settings.mods.indices, id: \.self) { Text(Copy.Pref.mods[$0]).tag(Settings.mods[$0]) }
+                    ForEach(Settings.mods.indices, id: \.self) {
+                        Text(Copy.Pref.mods[$0]).tag(Settings.mods[$0])
+                    }
                 }
                 .pickerStyle(.radioGroup)
             }
             Section {
-                ScrollView { ShortcutList(columns: 2).padding(.vertical, 6) }.scrollDisabled(false).frame(height: 460)
-                // the shortcut sheet's own list (ShortcutSheet.swift); 35 rows in a column are
-                // taller than a small laptop's screen
+                ShortcutList(columns: 3, columnSpacing: 12, compact: true)
+                    .padding(.vertical, 6)
             }
         }
     }
@@ -706,43 +918,186 @@ struct ShortcutsPane: View {
 
 struct GeneralPane: View {
     @ObservedObject var s = Settings.shared
+    @State private var lastVolSnap = -1
+
+    private var volDouble: Double {
+        Double(Int(s.string(.soundVolume)) ?? 70)
+    }
+    private var soundIsOff: Bool {
+        s.string(.soundFX) == "Off"
+    }
+    private var speakerSymbol: String {
+        if soundIsOff || volDouble < 1 { return "speaker.slash.fill" }
+        if volDouble < 45 { return "speaker.wave.1.fill" }
+        return "speaker.wave.2.fill"
+    }
+
     var body: some View {
+        let allFeedbackOff = s.string(.haptics) == "Off" && soundIsOff
         Form {
-            Section {
-                Toggle(Copy.Pref.login, isOn: s.on("openAtLogin"))
-                if !s.loginError.isEmpty { Text(s.loginError).font(.callout).foregroundStyle(.red) }
-                Toggle(Copy.Pref.fullScreen, isOn: s.on("fullScreen"))
-            }
-            Section {
+            Section(Copy.Pref.feedback) {
                 Picker(
                     selection: Binding(
                         get: { s.string(.haptics) },
                         set: {
                             s.set(.haptics, $0)
-                            haptic($0 == "All" ? .land : .snap)
+                            if $0 != "Off" {
+                                previewFeedback($0 == "All" ? .land : .snap)
+                            }
                         })
-                ) {  // your finger is still on the trackpad: it feels the choice
-                    ForEach(Settings.feels.indices, id: \.self) { Text(Copy.Pref.feels[$0]).tag(Settings.feels[$0]) }
+                ) {
+                    ForEach(Settings.feels.indices, id: \.self) {
+                        Text(Copy.Pref.feels[$0]).tag(Settings.feels[$0])
+                    }
                 } label: {
                     Text(Copy.Pref.haptics)
                     Text(Copy.Pref.hapticsNote)
                 }
                 .pickerStyle(.segmented)
+
+                Picker(
+                    selection: Binding(
+                        get: { s.string(.soundFX) },
+                        set: {
+                            s.set(.soundFX, $0)
+                            if $0 != "Off" {
+                                SoundFX.preview($0 == "All" ? .land : .snap)
+                            }
+                        })
+                ) {
+                    ForEach(Settings.feels.indices, id: \.self) {
+                        Text(Copy.Pref.feels[$0]).tag(Settings.feels[$0])
+                    }
+                } label: {
+                    Text(Copy.Pref.soundFX)
+                    Text(Copy.Pref.soundFXNote)
+                }
+                .pickerStyle(.segmented)
+
+                LabeledContent(Copy.Pref.soundVolume) {
+                    HStack(spacing: 8) {
+                        Image(systemName: speakerSymbol)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 16)
+                        Slider(
+                            value: Binding(
+                                get: { volDouble },
+                                set: { next in
+                                    let stepped = Int(next.rounded())
+                                    s.set(.soundVolume, String(stepped))
+                                    if stepped % 25 == 0, stepped != lastVolSnap, stepped > 0 {
+                                        lastVolSnap = stepped
+                                        SoundFX.preview(.press)
+                                    }
+                                }
+                            ),
+                            in: 0...100,
+                            step: 5
+                        )
+                        .frame(width: 170)
+                        Text("\(Int(volDouble))%")
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 38, alignment: .trailing)
+                    }
+                }
+                .disabled(soundIsOff)
+
+                LabeledContent(Copy.Pref.testFeedback) {
+                    HStack(spacing: 6) {
+                        FeelTestButton(label: "Tap", symbol: "hand.tap", feel: .press)
+                        FeelTestButton(label: "Snap", symbol: "scope", feel: .snap)
+                        FeelTestButton(label: "Glide", symbol: "wind", feel: .change)
+                        FeelTestButton(
+                            label: "Limit", symbol: "arrow.left.and.line.vertical.and.arrow.right", feel: .limit)
+                        FeelTestButton(label: "Dock", symbol: "square.stack.3d.down.right", feel: .land)
+                    }
+                }
+                .disabled(allFeedbackOff)
             }
+
+            Section(Copy.Pref.startup) {
+                Toggle(Copy.Pref.login, isOn: s.on("openAtLogin"))
+                if !s.loginError.isEmpty {
+                    Text(s.loginError).font(.callout).foregroundStyle(.red)
+                }
+                Toggle(Copy.Pref.fullScreen, isOn: s.on("fullScreen"))
+            }
+
             Section(Copy.Pref.about) {
                 UpdateRow()
                 Toggle(isOn: s.on("updates")) {
                     Text(Copy.Update.daily)
                     Text(Copy.Update.dailyNote)
                 }
-                // the first-run card again, over the canvas
-                Button(Copy.Pref.checkPermissions) { (NSApp.delegate as? AppDelegate)?.checkPermissions() }
+                HStack(spacing: 10) {
+                    Button {
+                        haptic(.change)
+                        SettingsWindow.window?.close()
+                        let del = NSApp.delegate as? AppDelegate
+                        del?.back()
+                        del?.canvas?.openOnboarding()
+                    } label: {
+                        Label(Copy.Pref.replayTour, systemImage: "sparkles.rectangle.stack")
+                    }
+                    Button(Copy.Pref.checkPermissions) {
+                        haptic(.press)
+                        (NSApp.delegate as? AppDelegate)?.checkPermissions()
+                    }
+                    Spacer()
+                }
             }
         }
         .onAppear { s.readLogin() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             s.readLogin()
-        }  // back from System Settings
+        }
+    }
+}
+
+private struct FeelTestButton: View {
+    let label: String
+    let symbol: String
+    let feel: Feel
+    @State private var pressed = false
+    @State private var hovering = false
+
+    var body: some View {
+        Button {
+            previewFeedback(feel)
+            if !calm {
+                withAnimation(.easeOut(duration: 0.08)) { pressed = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    withAnimation(.spring(response: 0.2, dampingFraction: 0.85)) { pressed = false }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10, weight: .semibold))
+                Text(label)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+            }
+            .fixedSize()
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.primary.opacity(pressed ? 0.16 : hovering ? 0.10 : 0.06))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(hovering ? 0.20 : 0.10), lineWidth: Tokens.hairline)
+            )
+            .scaleEffect(pressed && !calm ? 0.95 : 1.0)
+        }
+        .buttonStyle(.plain)
+        .onHover { over in
+            withAnimation(.easeOut(duration: over ? Tokens.hoverIn : Tokens.hoverOut)) { hovering = over }
+        }
+        .accessibilityLabel("Test \(label) feedback")
     }
 }
 

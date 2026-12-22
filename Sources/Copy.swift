@@ -23,7 +23,6 @@ enum Copy {
     // The shortcut sheet's six groups, in reading order (three columns of two).
     static let move = "Move around", jump = "Go to", windows = "Windows", arrange = "Arrange", stacks = "Stacks",
         app = "App"
-    // two columns in Settings, which scrolls, three in the sheet
     static let groups = [move, jump, app, windows, arrange, stacks]
 
     static let keys: [Key] = [
@@ -166,7 +165,7 @@ enum Copy {
             help = "Help", colour = "Colour", video = "Playing Video"
     }
     /// Right-click on empty canvas.
-    enum Canvas { static let newHere = "New Window Here", arrange = "Arrange", label = "Canvas of Chrome windows" }
+    enum Canvas { static let newHere = "New Window Here", arrange = "Arrange", label = "Canvas of browser windows" }
     /// Tooltips (500 ms): the name, then the key when there is one.
     enum Tip {
         static let lock = "Lock layout", unlock = "Unlock layout", newWindow = "New window", all = "All windows",
@@ -178,15 +177,15 @@ enum Copy {
     }
     static func tip(_ name: String, _ id: String?) -> String { id.map { "\(name)  \(cap(key($0)))" } ?? name }
 
-    /// The new-window menu (double-click the canvas, the plus button): one line per Chrome profile.
-    /// The name strip of a tile: its menu, the field that renames it, and what it says while it waits.
+    /// The new-window menu (double-click the canvas, the plus button): one line per browser profile.
+    /// The name strip of a window: its menu, the field that renames it, and what it says while it waits.
     enum Strip {
         static let rename = "Rename\u{2026}", colour = "Colour", stackWith = "Stack With", unstack = "Unstack",
             stack = "Stack", noWindow = "No Window", incognito = "Incognito"
         static func close(_ n: Int) -> String { n == 1 ? "Close Window" : "Close \(n) Windows" }
         static func moveOut(_ n: Int) -> String { n == 1 ? "Move Out of Chukki" : "Move \(n) Windows Out of Chukki" }
         static func bringBackNamed(_ s: String) -> String {
-            "Bring Back \u{201C}\(s.count > 40 ? s.prefix(40) + "\u{2026}" : s)\u{201D}"
+            "Bring Back \"\(s.count > 40 ? s.prefix(40) + "\u{2026}" : s)\""
         }
         static let isOut = "On your desktop", bringIt = "Bring it back", comingBack = "Coming back\u{2026}",
             stillComing = "Still waiting for its app\u{2026}"
@@ -213,8 +212,8 @@ enum Copy {
             cancel = "Cancel"
         static let customTitle = "Custom Window Size",
             customHint =
-                "Width \u{00D7} height in points, for example 1024 \u{00D7} 768. Chrome won't go below its smallest size."
-        static let badSize = "Enter a width and height of 200 or more, for example 1024 \u{00D7} 768."
+                "Width \u{00D7} height in points, such as 1024 \u{00D7} 768. Browsers stop at their minimum width."
+        static let badSize = "Enter a width and height of 200 or more, such as 1024 \u{00D7} 768."
         static func fallback(_ n: Int) -> String { "Window \(n)" }
         // the strip's one separator, as in baseName
         static func newWindow(_ who: String?) -> String { "New window" + (who.map { " \u{00B7} " + $0 } ?? "") }
@@ -222,12 +221,12 @@ enum Copy {
         static func slow(_ browser: String) -> String { "\(browser) is slow to answer. Still waiting." }
         static let notFound = "No longer open in Chrome"
         static let closeAsked = "Chrome is asking before it closes this window."
-        static let fullScreen = "Full screen in Chrome. Leave full screen there to see it here."
+        static let fullScreen = "Full screen in browser. Exit full screen there to see it here."
         static let paused = "Not updating. Click to make it live.",
-            minimized = "Minimized in Chrome. Click to bring it back.",
-            saver = "Saving power. New picture every 30 seconds.\nClick the window to make it live.",
-            pinTip = "Always Live — click to unpin",
-            audioPinTip = "Playing audio · Always Live",
+            minimized = "Minimized in browser. Click to bring it back.",
+            saver = "Saving power. Refreshes every 30 seconds.\nClick the window to make it live.",
+            pinTip = "Always Live. Click to unpin.",
+            audioPinTip = "Playing audio \u{00B7} Always Live",
             stopLive = "Stop Keeping Live",
             needMoreLive = "Keep Live (needs 2+ Live Windows)"
         static func keepLive(_ used: Int, _ cap: Int) -> String { "Keep Live (\(used)/\(cap))" }
@@ -238,7 +237,7 @@ enum Copy {
     enum LockText {
         static let menu = "Lock", lockAll = "Lock All", unlockAll = "Unlock All", unlock = "Unlock"
         static let firstTime =
-            "Layout locked. Pages still scroll and click, and tapping still focuses windows; the lock's arrow picks what stays."
+            "Layout locked. Pages still scroll and click, and tapping focuses windows. Use the arrow beside the lock to pick what stays."
         static func name(_ p: Lock) -> String {
             if p == .pan { return "Pan" }
             if p == .zoom { return "Zoom" }
@@ -257,26 +256,26 @@ enum Copy {
     enum Toast {
         static func notOpened(_ browser: String) -> String { "\(browser) didn't open a new window." }
         static let tryAgain = "Try Again", dismiss = "Dismiss"
-        static let noKeyboard = "Keys did not reach that window. Click it once."
+        static let noKeyboard = "Keys didn't reach that window. Click it once."
         static let stillOpening = "That window is still opening. Try again in a moment."
-        static let pageStays = "Chrome is still in full screen. Exit full screen in that window, then try again."
+        static let pageStays = "A browser window is still in full screen. Exit full screen there, then try again."
         static let
-            protected = "This video looks protected. macOS shows it black here, but it plays in a normal window.",
+            protected = "Protected video shows black here. Move the window to your desktop to watch it.",
             moveOut = "Move Out"
-        static let nothingClosed = "Chrome has nothing to reopen."
-        static let noLink = "No link here. The page has no address."
+        static let nothingClosed = "Nothing closed to reopen."
+        static let noLink = "This page has no web address to copy."
         static func copied(_ n: Int) -> String { n == 1 ? "Link copied." : "\(n) links copied." }
         static var focusMode: String {
-            "\(cap(key("focus"))) leaves focus. The top edge shows the title, the bottom edge the toolbar and map."
+            "\(cap(key("focus"))) exits focus. Move to the top edge to show the title bar."
         }
-        static let notReady = "Chukki is still getting ready. Try again in a moment."
-        static let chromeDidntStart = "Chrome didn't start. Check that Google Chrome is in Applications."
+        static let notReady = "Chukki is still starting up. Try again in a moment."
+        static let chromeDidntStart = "Browser didn't start. Check that it's installed in Applications."
         // 588 pt wide, clear of the map at 860 wide.
         static let captureDown = "Windows stopped updating. Check Screen Recording, or log out and back in."
-        static let stageManager = "Stage Manager is on. It takes Chrome's windows away from here.", turnOff = "Turn Off"
-        static let held = "Screen sharing stopped. Click any window to start it again."
-        static let stage60 = "Windows update at half speed here until Chukki restarts.", restart = "Restart"
-        /// STRESS IN20: Command-Q with the pointer in a window would quit Chrome and every window on the canvas.
+        static let stageManager = "Stage Manager is on and pulls windows off the canvas.", turnOff = "Turn Off"
+        static let held = "Screen capture paused. Click any window to start it again."
+        static let stage60 = "Windows update at 60 Hz until Chukki restarts.", restart = "Restart"
+        /// STRESS IN20: Command-Q with the pointer in a window would quit the browser and every window on the canvas.
         /// command: the keys already have Command, so Settings has no other way to offer.
         static func keysTaken(_ n: Int, command: Bool) -> String {
             "Another app uses \(n) of Chukki's keys."
@@ -285,50 +284,69 @@ enum Copy {
         }
     }
     enum Update {
-        static let daily = "Check for updates every day",
-            dailyNote = "Asks GitHub for the newest version. No telemetry: nothing about you or your windows is sent."
-        static let check = "Check for Updates", checking = "Checking\u{2026}", newest = "This is the newest version.",
-            noAnswer = "GitHub did not answer. Try again later."
-        static func out(_ v: String) -> String { "Chukki \(v) is out." }
+        static let daily = "Check for updates daily",
+            dailyNote = "Checks GitHub Releases once a day. Nothing about you or your windows is sent."
+        static let check = "Check for Updates", checking = "Checking\u{2026}", newest = "Chukki is up to date.",
+            noAnswer = "Couldn't reach GitHub. Try again later."
+        static func out(_ v: String) -> String { "Chukki \(v) is available." }
         static func to(_ v: String) -> String { "Update to \(v)" }
-        static func done(_ v: String) -> String { "Updated. This is Chukki \(v)." }
+        static func done(_ v: String) -> String { "Updated to Chukki \(v)." }
         static let update = "Update", updating = "Updating\u{2026}",
-            note = "Chukki closes, updates and opens again. It takes about 20 seconds.",
-            ownBuild = "This copy was built from source. After the update, macOS asks for both permissions again."
-        static let failed = "The update was not installed. You can get it from GitHub.", get = "Open GitHub"
+            note = "Chukki closes, installs the update, and reopens in about 20 seconds.",
+            ownBuild = "Built from source. After updating, macOS asks for both permissions again."
+        static let failed = "Update failed to install. Download the release from GitHub.", get = "Open GitHub"
     }
     /// The coach line above the toolbar, until your first click into a window and your first jump.
-    static func coach() -> String { "Click a window to work in it. \(cap(key("goto"))) finds any window." }
+    static func coach() -> String { "Click a window to work in it. \(cap(key("goto"))) finds any window or tab." }
     /// App states (DESIGN.md section 9). A title (the one fact), a body (what it means), a button (the way forward).
     enum State {
-        static let firstRun = "Your Chrome windows, on one canvas.",
-            firstRunBody = "Two permissions, both in System Settings. No account, no telemetry.",
+        static let firstRun = "Your browser windows, on one canvas.",
+            firstRunBody = "Allow two permissions in System Settings. Everything stays on this Mac.",
             screenRow = "Screen Recording shows your windows live.",
             accessRow = "Accessibility lets you click and type in them."
         static let openPrivacy = "Open System Settings", granted = "Allowed", done = "Done"
         static let reopenTitle = "Screen Recording is allowed.",
-            reopenBody = "Chukki shows your windows live after it reopens.", reopen = "Reopen Chukki"
-        static let noChromeTitle = "Chrome isn't open.", noChromeBody = "Your windows appear here when it starts.",
-            openChrome = "Open Chrome"
-        static let lateTitle = "Chrome didn't start.", lateBody = "Check that Google Chrome is in Applications."
-        static let notInstalled = "Google Chrome isn't installed.", getChrome = "Get Chrome"
+            reopenBody = "Reopen Chukki to start showing your windows live.", reopen = "Reopen Chukki"
+        static let noChromeTitle = "No browser is open.",
+            noChromeBody = "Your windows appear here as soon as one starts.",
+            openChrome = "Open Browser"
+        static let lateTitle = "Browser didn't start.", lateBody = "Check that your browser is in Applications."
+        static let notInstalled = "No supported browser found.", getChrome = "Get Chrome"
         static let noDisplayTitle = "Chukki couldn't start.",
-            noDisplayBody = "Your windows are safe in Chrome. Reopen to try again."
-        static let emptyTitle = "No Chrome windows yet.", emptyBody = "Double-click anywhere to open one.",
-            newWindow = "New Window"
+            noDisplayBody = "Your windows are safe on your desktop. Reopen to try again."
+        static let emptyTitle = "No windows on the canvas yet.", emptyBody = "Double-click anywhere to open one.",
+            newWindow = "New Window", interactiveTour = "Interactive Tour"
+    }
+    enum Tour {
+        static let skip = "Skip", back = "Back", next = "Continue", finish = "Start Using Chukki"
+        static let ch1Title = "Four dots. One infinite desk.",
+            ch1Body =
+                "Chukki means four dots. Four fingertips on your trackpad gather every browser onto one canvas."
+        static let ch2Title = "Four fingers to fly.",
+            ch2Body =
+                "Tap with four fingers or press Option-Tab to zoom between the whole desk and any window, or go edge-to-edge with Focus."
+        static let ch3Title = "Stack, split, and snap.",
+            ch3Body =
+                "Drag one window onto another to stack them, fan a stack open in place, or snap a pair side by side."
+        static let ch4Title = "Every tab and song in reach.",
+            ch4Body =
+                "Jump straight to any open tab across your browsers, control playing music from the corner, and float active video."
+        static let ch5Title = "Tuned for your Mac.",
+            ch5Body =
+                "Pick a world, audition trackpad and sound feedback, and start with every shortcut ready under Control-Option."
     }
     enum Switcher {
         static let placeholder = "Search windows or tabs"
         // over 7 windows: the pick's place in the list, as there are more than show
         static func position(_ i: Int, _ n: Int) -> String { "\(i) of \(n)" }
-        static func noMatch(_ q: String) -> String { "No window matches \u{201C}\(q)\u{201D}." }
+        static func noMatch(_ q: String) -> String { "No window matches \"\(q)\"." }
     }
     enum Sheet { static let title = "Keyboard Shortcuts" }
     /// The frame-rate box (Meter.swift): new pictures in the last second at each step; the lowest of the last
-    /// 10 moving seconds; the longest wait for a new one; from Chrome to your screen.
+    /// 10 moving seconds; the longest wait for a new one; from the browser to your screen.
     enum Meter {
         static let tip =
-            "New pictures a second: drawn by Chrome, put on the canvas, shown by your display.\nLow: the fewest in 10 s. Gap: the longest wait for a new one. Delay: from Chrome to your screen."
+            "Frames per second drawn by the browser, placed on the canvas, and shown on your display.\nLow is the 10-second minimum, Gap the longest wait, Delay the path to screen."
         static let chrome = "Chrome", canvas = "Canvas", display = "Display", low = "Low", gap = "Gap", delay = "Delay"
     }
     enum Map {
@@ -344,7 +362,7 @@ enum Copy {
     /// The playing bar (PlayBar.swift).
     enum Play {
         static let back = "Previous", next = "Next", open = "Expand", fold = "Expand or Collapse",
-            deaf = "It can only be paused on its own page", ahead = "Forward 10 seconds", behind = "Back 10 seconds"
+            deaf = "Pause this track on its own page", ahead = "Forward 10 seconds", behind = "Back 10 seconds"
         static func label(_ title: String, _ by: String) -> String {
             "Playing: " + [title, by].filter { !$0.isEmpty }.joined(separator: ", ")
         }
@@ -357,70 +375,86 @@ enum Copy {
     enum Pref {
         static let appearance = "Appearance", canvas = "Canvas", music = "Music", shortcuts = "Shortcuts",
             general = "General"  // 5 panes
-        static let playBar = "Show what plays",
-            playNote = "A small bar in the bottom-right corner while music or a video plays.",
-            equalizer = "Equalizer",
-            eqNote = "Moves with the real sound. Still while animations are off or Low Power Mode is on.",
-            eqLook = "In the open card", eqSmall = "In the small bar", eqColours = "Colours",
+        static let playBar = "Show Now Playing bar",
+            playNote = "Appears in the bottom-right corner whenever music or video plays.",
+            equalizer = "Live equalizer",
+            eqNote = "Moves with live audio. Pauses when animations are off or Low Power Mode is active.",
+            eqLook = "Expanded card visualizer", eqSmall = "Compact bar visualizer", eqColours = "Colours",
             musicSettings = "Music Settings\u{2026}"
-        static let reset = "Reset", gridNone = "Void has no grid.", rippleNone = "Needs a grid: choose Dots or Lines.",
-            rippleLight = "In Halftone a click moves the light."
-        static let snapping = "Snapping", map = "Map and video", newWindows = "New windows", performance = "Performance"
-        static let theme = "Theme", cell = "Cell size", gradient = "Gradient", angle = "Angle", grid = "Grid",
-            depth = "Depth effect", ripple = "Ripple on click", motion = "Animations",
-            motionNote = "Off: everything changes at once.", motionSystem = "Off: Reduce Motion is on in macOS.",
-            depthCalm = "Off while animations are off."
+        static let reset = "Reset", gridNone = "Void has no grid.",
+            rippleNone = "Turn on the Dots or Lines grid to see ripples.",
+            rippleLight = "In Halftone, clicking moves the light source."
+        static let worldTuning = "Palette and spatial depth", surfaceMotion = "Grid and motion",
+            variant = "World variant", shuffle = "Shuffle", parallax = "3D parallax",
+            parallaxCalm = "Paused while animations are off."
+        static let snapping = "Snapping", workspaceLayout = "Layout and controls", map = "Toolbar, minimap, and video",
+            newWindows = "Switcher and new windows", performance = "Performance and memory"
+        static let theme = "World", cell = "Cell size", gradient = "Gradient", angle = "Angle", grid = "Grid",
+            depth = "Depth vignette", ripple = "Ripple on click", motion = "Animations",
+            motionNote = "When off, views cut immediately without springs or fades.",
+            motionSystem = "Controlled by Reduce Motion in macOS System Settings.",
+            depthCalm = "Paused while animations are off."
         static let glassFallback =
-            "Glass shows Graphite: Chukki could not take a picture of your desktop. Pick Glass again to retry, or switch desktops and come back."
+            "Showing Graphite because Chukki couldn't read your desktop picture. Pick Glass again to retry."
         static func colour(_ i: Int) -> String { "Colour \(i)" }
         static func themeLabel(_ name: String) -> String { "\(name) theme" }
-        static let snap = "Snap to grid", guides = "Alignment guides", video = "Show a playing video in the corner",
-            videoNote = "When its window is out of view. Drag it to another corner, pinch to size it.",
+        static let snap = "Snap to grid", guides = "Alignment guides", video = "Float playing video in corner",
+            videoNote = "Keeps active video visible when you pan away. Drag to any corner or pinch to resize.",
             newWith = "Profile for new windows", askEachTime = "Ask each time",
             newWithNote = "Ask each time opens the multi-browser launcher.",
-            fullScreen = "Show the canvas in full screen"
-        static let haptics = "Haptic feedback",
-            hapticsNote =
-                "Taps you feel on the trackpad. Snaps: guides, sizes and limits only. All: buttons, switches, views and stacks too.",
+            fullScreen = "Open canvas in full screen"
+        static let feedback = "Haptics and sound",
+            haptics = "Trackpad haptics",
+            hapticsNote = "Snaps plays on guides, sizes, and limits. All adds buttons, switches, and stacks.",
+            soundFX = "Sound effects",
+            soundFXNote = "Short acoustic taps and glides timed to match your actions.",
+            soundVolume = "Sound volume",
+            testFeedback = "Audition feel",
             feels = ["All", "Snaps", "Off"]  // in the order of Settings.feels
-        static let clicks = "Clicks", clickFocus = "A click opens the window in focus",
-            clickFocusNote =
-                "Off: a click works in the page and the view stays. On: it works in the page too, and the window fills the screen."
-        static let mapOpen = "Keep the map open", mapNote = "Off: it is small until you point at it.",
-            showMap = "Show minimap", showMapNote = "Shows the bird's-eye view in the top-right corner.",
+        static let clicks = "Clicks", clickFocus = "Click inside a window to focus it",
+            clickFocusNote = "Zooms a window to fit your screen whenever you click inside its page."
+        static let mapOpen = "Keep minimap expanded",
+            mapNote = "Stays open instead of expanding only on hover.",
+            showMap = "Show minimap", showMapNote = "Shows a bird's-eye map in the top-right corner.",
             focusBackdrop = "Focus backdrop",
-            focusBackdropNote = "Softens neighboring windows when a narrow window is zoomed in.",
+            focusBackdropNote = "Dims or blurs neighboring windows behind a narrow window.",
             focusBackdrops = ["Soft blur", "Dim", "Canvas"],
-            clock = "Clock when you zoom out", toolbarPlace = "Toolbar position",
-            toolbarPlaceNote = "Top Center stays clear of both the macOS Dock and vertical tabs.",
+            clock = "Show clock when zoomed out", toolbarPlace = "Toolbar position",
+            toolbarPlaceNote = "Top Center stays clear of both the macOS Dock and vertical tab bars.",
             toolbarPlaces = ["Top Center", "Bottom Left"],
-            browsers = "Browsers",
-            browsersNote = "Choose which installed browsers share your canvas and appear in the + launcher.",
+            browsers = "Installed browsers",
+            browsersNote = "Enabled browsers share your canvas and appear in the + window launcher.",
             browsersKeepOne = "Keep at least one browser enabled.",
             enableAll = "Enable All",
             extBridge = "Browser extension bridge",
-            extBridgeNote = "Optional local socket for instant tab list, URLs and audio with zero Accessibility cost.",
+            extBridgeNote = "Local socket for instant tab titles, addresses, and audio state.",
             extInstall = "Install Native Host", extReveal = "Show Extension Folder",
             extInstalled = "Native host manifest installed.",
-            switcherTabs = "Include open tabs in Switcher",
-            switcherTabsNote = "Search across browser tabs and jump straight to the matching tab.",
+            switcherTabs = "Search open browser tabs",
+            switcherTabsNote = "Finds individual tabs across your browsers and switches directly to them.",
             switcherScope = "Default Switcher scope",
             switcherScopes = ["All", "Windows", "Tabs"],
             smartRules = "Smart rules",
-            autoStackMedia = "Auto-stack music & media",
-            autoStackDomain = "Auto-stack by domain",
+            autoStackMedia = "Auto-stack music and media",
+            autoStackDomain = "Auto-stack matching domains",
             autoColorProfile = "Auto-colour by profile",
+            autoRescueDRM = "Move protected video to desktop",
+            autoRescueDRMNote = "Brings DRM-protected video windows onto your main screen automatically.",
             applyRulesNow = "Apply Now"
         // in the order of Settings.mods
-        static let keysUse = "Shortcut keys use", mods = ["Control-Option", "Control-Option-Command (for VoiceOver)"]
-        static let live = "Live windows",
-            liveNote = "How many update all the time. The others get a new picture now and then. Fewer use less memory."
+        static let keysUse = "Shortcut modifier", mods = ["Control-Option", "Control-Option-Command (for VoiceOver)"]
+        static let live = "Simultaneous live windows",
+            liveNote = "Windows updating at full frame rate at once. Lower counts save memory."
         // in the order of Settings.everies
-        static let every = "New picture for the others", everies = ["15 seconds", "30 seconds", "1 minute"]
-        static let saver = "Save battery", saverNote = "On battery, windows you are not using update at half speed.",
+        static let every = "Background refresh", everies = ["15 seconds", "30 seconds", "1 minute"]
+        static func memoryBadge(_ mb: Int) -> String { mb > 0 ? "Chukki \(mb) MB" : "Memory ready" }
+        static let saver = "Battery saver", saverNote = "Halves background window refresh rate while on battery.",
+            startup = "Startup and window",
             login = "Open at login"
-        static let loginApproval = "To open at login, allow Chukki in System Settings > General > Login Items."
-        static let about = "About", version = "Version", checkPermissions = "Check Permissions"
+        static let loginApproval = "Allow Chukki in System Settings > General > Login Items to open at login."
+        static let about = "Updates, tour, and permissions", version = "Version",
+            checkPermissions = "Check Permissions",
+            replayTour = "Replay Interactive Tour"
         static var versionNumber: String {
             Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Development build"
         }

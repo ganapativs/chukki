@@ -1,0 +1,9 @@
+{
+  "duration": 24,
+  "assertions": [
+    { "kind": "appearsBy", "selector": "#s1-hook-copy", "bySec": 0.4 },
+    { "kind": "appearsBy", "selector": "#s1-mark-wrap", "bySec": 1.4 },
+    { "kind": "keepsMoving", "maxStaticSec": 2.0 },
+    { "kind": "staysInFrame", "selector": "#s9-cta-btn" }
+  ]
+}

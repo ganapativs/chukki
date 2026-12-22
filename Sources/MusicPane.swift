@@ -26,19 +26,25 @@ struct MusicPane: View {
                 HStack(spacing: 10) {
                     ForEach(SmallLook.allCases, id: \.rawValue) { l in
                         LookCard(
-                            name: l.rawValue, picked: s.string(.eqSmall) == l.rawValue, height: 52, look: nil,
+                            name: l.rawValue, picked: s.string(.eqSmall) == l.rawValue, height: 50, look: nil,
                             small: l, key: inks + theme
-                        ) { s.set(.eqSmall, l.rawValue) }
+                        ) {
+                            haptic(.change)
+                            s.set(.eqSmall, l.rawValue)
+                        }
                     }
                 }.padding(.vertical, 2)
             }.disabled(!on).opacity(on ? 1 : 0.4)
             Section(Copy.Pref.eqLook) {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 2), spacing: 8) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
                     ForEach(Look.allCases, id: \.rawValue) { l in
                         LookCard(
-                            name: l.rawValue, picked: s.string(.eqLook) == l.rawValue, height: 46, look: l, small: nil,
+                            name: l.rawValue, picked: s.string(.eqLook) == l.rawValue, height: 48, look: l, small: nil,
                             key: inks + theme
-                        ) { s.set(.eqLook, l.rawValue) }
+                        ) {
+                            haptic(.change)
+                            s.set(.eqLook, l.rawValue)
+                        }
                     }
                 }.padding(.vertical, 2)
             }.disabled(!on).opacity(on ? 1 : 0.4)
@@ -58,26 +64,36 @@ struct LookCard: View {
             pick()
         }) {
             VStack(spacing: 4) {
-                LookPicture(look: look, small: small, key: key, plays: over && !calm).frame(maxWidth: .infinity).frame(
-                    height: height
-                )
-                .background(Color(nsColor: Tokens.solid(light: Settings.shared.theme.light))).clipShape(shape)
-                .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: Tokens.hairline)).padding(3)
-                .overlay(
-                    RoundedRectangle(cornerRadius: Tokens.Radius.swatch + 3, style: .continuous).strokeBorder(
-                        focused && NSApp.isFullKeyboardAccessEnabled
-                            ? Color.primary.opacity(0.75) : Color.accentColor.opacity(picked ? 1 : 0), lineWidth: 2))
-                Text(name).font(.system(size: Tokens.caption.size, weight: .medium)).foregroundStyle(
-                    picked ? .primary : .secondary)
+                LookPicture(look: look, small: small, key: key, plays: over && !calm)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: height)
+                    .background(Color(nsColor: Tokens.solid(light: Settings.shared.theme.light)))
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: Tokens.hairline))
+                    .padding(3)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Tokens.Radius.swatch + 3, style: .continuous).strokeBorder(
+                            focused && NSApp.isFullKeyboardAccessEnabled
+                                ? Color.primary.opacity(0.75)
+                                : picked ? Color.accentColor : Color.primary.opacity(over ? 0.25 : 0),
+                            lineWidth: 2))
+                Text(name)
+                    .font(.system(size: Tokens.caption.size, weight: .medium))
+                    .foregroundStyle(picked ? .primary : .secondary)
+                    .lineLimit(1)
             }.contentShape(Rectangle())
         }
-        .buttonStyle(.plain).focusEffectDisabled().focused($focused).onHover { over = $0 }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .focused($focused)
+        .onHover { o in withAnimation(.easeOut(duration: o ? Tokens.hoverIn : Tokens.hoverOut)) { over = o } }
         // the window is kept, and no exit comes
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in over = false }
-        .accessibilityLabel("\(name), \(small == nil ? Copy.Pref.eqLook : Copy.Pref.eqSmall)").accessibilityAddTraits(
-            picked ? .isSelected : [])
+        .accessibilityLabel("\(name), \(small == nil ? Copy.Pref.eqLook : Copy.Pref.eqSmall)")
+        .accessibilityAddTraits(picked ? .isSelected : [])
     }
 }
+
 struct LookPicture: NSViewRepresentable {
     let look: Look?, small: SmallLook?, key: String, plays: Bool
     func makeNSView(context: Context) -> LookView { LookView(look, small) }
@@ -89,6 +105,7 @@ struct LookPicture: NSViewRepresentable {
         v.plays = plays
     }
 }
+
 /// A look without a sound: the card's graph, or a small bar with a cover and its key.
 final class LookView: NSView {
     private let look: Look?, small: SmallLook?, stage = CALayer(), disc = CAGradientLayer()
@@ -177,7 +194,7 @@ final class LookView: NSView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         stage.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        let k = small == nil ? min((bounds.width - 24) / Equalizer.width, 1) : 1
+        let k = small == nil ? min((bounds.width - 16) / Equalizer.width, 1) : 1
         stage.transform = CATransform3DMakeScale(k, k, 1)
     }
 }

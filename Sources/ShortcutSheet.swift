@@ -1,27 +1,31 @@
 // Shortcut sheet (DESIGN.md section 7): ⌘?, the hot key /, the toolbar's keyboard button or Help > Keyboard
 // Shortcuts. 840 wide and as tall as its list, over the backdrop, with every key of Copy.keys and the gestures in
-// six groups and three columns. The Shortcuts pane of Settings shows the same list (ShortcutList).
+// six groups and three columns. The Shortcuts pane of Settings shows the same list (ShortcutList) in 3 compact columns.
 import SwiftUI
 
 /// The heads and the gestures use the theme's second ink. The system's grey was 3.2:1 on Ember's glass (measured on
 /// screen).
 private var quiet: Color { Color(nsColor: .textColor).opacity(Tokens.inkSecondary) }
+
 /// The groups of Copy.groups in `columns` columns, each row a command and its key cap, or a gesture and its symbol.
 /// The caps follow Settings > Shortcuts.
 struct ShortcutList: View {
     @ObservedObject var s = Settings.shared
     let columns: Int
+    var columnSpacing: CGFloat = 28
+    var compact = false
+
     var body: some View {
         let per = (Copy.groups.count + columns - 1) / columns
-        HStack(alignment: .top, spacing: 28) {
+        HStack(alignment: .top, spacing: columnSpacing) {
             ForEach(0..<columns, id: \.self) { c in
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: compact ? 14 : 18) {
                     ForEach(Array(Copy.groups.dropFirst(c * per).prefix(per)), id: \.self) { g in
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .leading, spacing: compact ? 5 : 6) {
                             Text(g).font(Font(Tokens.font(Tokens.sheetHead))).tracking(Tokens.sheetHead.tracking)
                                 .foregroundStyle(quiet)  // one size per rank: heads small, rows body
                             ForEach(Copy.keys.filter { $0.group == g }, id: \.id) {
-                                ShortcutRow(k: $0, command: s.withCommand)
+                                ShortcutRow(k: $0, command: s.withCommand, compact: compact)
                             }
                         }
                     }
@@ -33,20 +37,30 @@ struct ShortcutList: View {
 }
 
 private struct ShortcutRow: View {
-    let k: Copy.Key, command: Bool
+    let k: Copy.Key
+    let command: Bool
+    var compact = false
+
     var body: some View {
-        HStack(spacing: 8) {
-            Text(k.title).font(.system(size: Tokens.body.size)).lineLimit(1)
-            Spacer(minLength: 8)
+        HStack(spacing: compact ? 3 : 8) {
+            Text(k.title)
+                .font(.system(size: compact ? 11 : Tokens.body.size))
+                .lineLimit(1)
+            Spacer(minLength: compact ? 3 : 8)
             if let sym = k.symbol {
-                HStack(spacing: 4) {
+                HStack(spacing: 2.5) {
                     Image(systemName: sym)
                     Text(k.key).lineLimit(1)
-                }.font(.system(size: Tokens.caption.size)).foregroundStyle(quiet)
+                }
+                .font(.system(size: compact ? 9.8 : Tokens.caption.size))
+                .foregroundStyle(quiet)
+                .fixedSize()
             } else {
-                Text(Copy.cap(k, command: command)).font(.system(size: Tokens.keyCap.size, weight: .semibold))
+                Text(Copy.cap(k, command: command))
+                    .font(.system(size: compact ? 10.5 : Tokens.keyCap.size, weight: .semibold))
                     .monospacedDigit()
-                    .padding(.horizontal, 6).frame(minHeight: 18)
+                    .padding(.horizontal, compact ? 5 : 6)
+                    .frame(minHeight: compact ? 17 : 18)
                     .background(
                         RoundedRectangle(cornerRadius: Tokens.Radius.keyCap, style: .continuous)
                             .fill(Color.primary.opacity(Tokens.keyCapFill))
@@ -57,7 +71,7 @@ private struct ShortcutRow: View {
                     .fixedSize()
             }
         }
-        .frame(height: 20)  // one pitch for key rows and gesture rows: 26 points with the group's 6
+        .frame(height: compact ? 19 : 20)
         .accessibilityElement(children: .combine)
     }
 }
