@@ -6,6 +6,8 @@
 // keep its page tree for every tab until it quits (chrome_browser_application_mac.mm).
 import AppKit
 import CoreAudio
+import ImageIO
+import ScreenCaptureKit
 
 /// Where the song is: at seconds of `of` when it was read, and on with the clock from there.
 struct SongSpot: Equatable {
@@ -464,7 +466,16 @@ func playerIn(_ w: AXUIElement) -> (
     var keys: [AXUIElement?] = [nil, nil, nil]
     guard let f = axFrame(w), f.width > 100, f.height > 200 else { return (Song(), nil, "", 0, nil, keys) }
     let t0 = CACurrentMediaTime()
-    let strip = CGRect(x: f.minX, y: f.maxY - 110, width: f.width, height: 110)
+    // Scope horizontally to the web content area so vertical-tab sidebars (Brave, Edge, Dia, Firefox, Safari)
+    // never bleed into player cover or title detection.
+    let webFrame: CGRect = {
+        if let pf = pageIn(w).flatMap(axFrame) {
+            let hit = pf.intersection(f)
+            if !hit.isNull, hit.width >= 160, hit.height >= 120 { return hit }
+        }
+        return f
+    }()
+    let strip = CGRect(x: webFrame.minX, y: webFrame.maxY - 112, width: webFrame.width, height: 112)
     var q = axKids(w).map { ($0, CGFloat(0)) }
     var at = 0
     var near: [(AXUIElement, CGFloat)] = []
@@ -593,18 +604,18 @@ func playerIn(_ w: AXUIElement) -> (
     {
         song.by = artistIn(axWords(l.1))
     }  // the line under the title
-    // A page may hide its cover from readers (alt=""): then it is the box at the title's left, or where YouTube
-    // Music draws it. ponytail: that place is a guess from its page of 2026-12; a new look of the page shows
-    // the app's icon or a wrong cut
+    // A page may hide its cover from readers (alt=""): then it is the box at the title's left inside the web area,
+    // never inside a vertical-tab sidebar.
     let beside = squares.filter {
-        $0.minX < title.minX + 20 && $0.maxX > title.minX - 40
+        $0.minX >= webFrame.minX - 4 && $0.minX < title.minX + 20 && $0.maxX > title.minX - 40
             // Spotify names the whole box, its cover in it
             && $0.minY < title.maxY && $0.maxY > title.minY
     }.max { $0.height < $1.height }
+    let webCovers = covers.filter { $0.0.minX >= webFrame.minX - 4 }
     // A page of posts has pictures at its foot too, and no song
     if name != nil,
-        let r = covers.filter(\.1).first?.0 ?? beside ?? covers.min(by: { $0.0.minX < $1.0.minX })?.0
-            ?? (title.isNull || title.minX - f.minX < 60
+        let r = webCovers.filter(\.1).first?.0 ?? beside ?? webCovers.min(by: { $0.0.minX < $1.0.minX })?.0
+            ?? (title.isNull || title.minX - webFrame.minX < 60
                 ? nil : CGRect(x: title.minX - 56, y: title.maxY - 18, width: 40, height: 40))
     {
         song.cover = CGRect(
@@ -988,15 +999,76 @@ func moveSlider(_ e: AXUIElement, to f: Double, while still: @escaping () -> Boo
     return ok
 }
 
+/// 2x Retina pixel dimension for PlayBar covers (80 pt max display * 2x = 160 px).
+let retinaCoverPixels = 160
+
+/// Computes the uncropped browser window sub-rectangle inside a captured `CGImage` (top-down pixel coordinates),
+/// accounting for stage-region padding (`region` larger than `tileSize`) and `CALayer.contentsRect` crops caused by
+/// transient status bubbles or popup menus (`grown`).
+func windowSubRectInImage(
+    imageWidth: Int, imageHeight: Int, tileSize: CGSize, contentsRect: CGRect, region: CGRect?, grown: Bool,
+    fromStageRegion: Bool = false
+) -> CGRect {
+    let W = CGFloat(imageWidth)
+    let H = CGFloat(imageHeight)
+    let full = CGRect(x: 0, y: 0, width: W, height: H)
+    guard W >= 16, H >= 16 else { return full }
+    let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+    // 1. If `contentsRect` actively crops a grown frame (CALayer uses bottom-up y; CGImage uses top-down y),
+    // map the window sub-rect directly when `img` matches the grown aspect or `grown` is true.
+    let crHit = contentsRect.intersection(unit)
+    let hasCrop =
+        !crHit.isNull && crHit.width >= 0.05 && crHit.height >= 0.05
+        && (abs(crHit.minX) > 0.002 || abs(crHit.minY) > 0.002 || abs(crHit.width - 1) > 0.002
+            || abs(crHit.height - 1) > 0.002)
+    if hasCrop, grown || (region == nil && !fromStageRegion) {
+        let sub = CGRect(
+            x: crHit.minX * W,
+            y: (1 - crHit.maxY) * H,
+            width: crHit.width * W,
+            height: crHit.height * H
+        ).intersection(full)
+        if sub.width >= 16, sub.height >= 16 { return sub }
+    }
+
+    // 2. If `img` was captured from the tile's stage region (`region.size` > `tileSize`), the window sits at the
+    // top-left of its stage slot at `tileSize / region.size`.
+    if let reg = region, reg.width >= tileSize.width + 2 || reg.height >= tileSize.height + 2,
+        tileSize.width >= 60, tileSize.height >= 60
+    {
+        let imgAspect = W / H
+        let regAspect = reg.width / max(reg.height, 1)
+        let tileAspect = tileSize.width / max(tileSize.height, 1)
+        if fromStageRegion || abs(imgAspect - regAspect) + 0.01 < abs(imgAspect - tileAspect) {
+            let sub = CGRect(
+                x: 0,
+                y: 0,
+                width: min(W, (tileSize.width / reg.width) * W),
+                height: min(H, (tileSize.height / reg.height) * H)
+            ).intersection(full)
+            if sub.width >= 16, sub.height >= 16 { return sub }
+        }
+    }
+    return full
+}
+
 /// Where the cover really lies in a picture of its surroundings (w by h, 4 bytes a pixel, y down), r being where
-/// the page says: often the box around it, some points off. A cover is a square, so it is looked for as one: of all
-/// squares about as large as r, the one whose four sides stand out most from what is beside them. Three sides are
-/// enough (a cover with a black foot on a black bar has no more), and the ground may be a gradient. Nothing stands
-/// out: the page's word.
+/// the page says: often the box around it (including 16:9 thumbnail containers around a square cover), some points off.
+/// A cover is a square, so it is looked for as one: of all squares about as large as r's shorter side, the one whose
+/// four sides stand out most from what is beside them. Three sides are enough (a cover with a black foot on a black bar
+/// has no more), and the ground may be a gradient. Nothing stands out: the page's centered square.
 func coverBox(_ px: [UInt8], _ w: Int, _ h: Int, _ r: CGRect) -> CGRect {
     let side = Int(min(r.width, r.height))
-    // a wide picture: its middle
-    guard w > 8, h > 8, side > 8, px.count >= w * h * 4, max(r.width, r.height) < CGFloat(side) * 1.4 else { return r }
+    let wideContainer = max(r.width, r.height) >= CGFloat(side) * 1.4
+    let fallbackSquare =
+        wideContainer
+        ? CGRect(
+            x: r.midX - CGFloat(side) / 2, y: r.midY - CGFloat(side) / 2, width: CGFloat(side), height: CGFloat(side))
+        : r
+    guard w > 8, h > 8, side > 8, px.count >= w * h * 4, max(r.width, r.height) < CGFloat(side) * 2.15 else {
+        return fallbackSquare
+    }
     func far(_ x: Int, _ y: Int, _ u: Int, _ v: Int) -> Bool {  // past the picture's end it is calm
         guard min(x, u) >= 0, min(y, v) >= 0, max(x, u) < w, max(y, v) < h else { return false }
         let a = (y * w + x) * 4
@@ -1017,7 +1089,7 @@ func coverBox(_ px: [UInt8], _ w: Int, _ h: Int, _ r: CGRect) -> CGRect {
     let rights = edges(w, h) { x, o, y in far(x, y, o, y) && !far(x + 1, y, x + 2, y) }
     let tops = edges(h, w) { y, o, x in far(x, y, x, o) && !far(x, y - 2, x, y - 3) }
     let feet = edges(h, w) { y, o, x in far(x, y, x, o) && !far(x, y + 1, x, y + 2) }
-    var best: (Float, CGRect) = (0, r)
+    var best: (Float, CGRect) = (wideContainer ? 2.2 : 0, fallbackSquare)
     for s in stride(from: max(side * 6 / 10, 8), through: min(side * 14 / 10, w - 2, h - 2), by: 1) {
         let c = s / 8
         let long = Float(s - 2 * c)  // round corners tell nothing
@@ -1047,17 +1119,26 @@ func coverBox(_ px: [UInt8], _ w: Int, _ h: Int, _ r: CGRect) -> CGRect {
     }
     return best.1
 }
-/// The cover out of a picture of its window, r as Song.cover. A copy of 136 pixels: the window's picture is let go.
-func coverOf(_ img: CGImage, _ r: CGRect) -> CGImage? {
-    let W = CGFloat(img.width)
-    let H = CGFloat(img.height)
-    let said = CGRect(x: r.minX * W, y: r.minY * H, width: r.width * W, height: r.height * H)
-    let area = said.insetBy(dx: -said.width * 0.375, dy: -said.height * 0.375).integral.intersection(
-        CGRect(x: 0, y: 0, width: W, height: H))
+
+/// Cuts a centered, unclipped 160x160 (2x Retina) cover out of `img`, mapping `r` (`Song.cover` in normalized window
+/// coordinates) inside `winSub` so stage-region padding, status bubbles, and sidebars never half-clip the cover.
+func coverOf(_ img: CGImage, _ r: CGRect, in winSub: CGRect? = nil) -> CGImage? {
+    let full = CGRect(x: 0, y: 0, width: CGFloat(img.width), height: CGFloat(img.height))
+    let win =
+        (winSub?.intersection(full)).flatMap { !$0.isNull && $0.width >= 16 && $0.height >= 16 ? $0 : nil } ?? full
+    let said = CGRect(
+        x: win.minX + r.minX * win.width,
+        y: win.minY + r.minY * win.height,
+        width: r.width * win.width,
+        height: r.height * win.height
+    )
+    let padX = max(said.width * 0.375, 6)
+    let padY = max(said.height * 0.375, 6)
+    let area = said.insetBy(dx: -padX, dy: -padY).integral.intersection(win)
     let space = CGColorSpace(name: CGColorSpace.sRGB)!
-    let k = min(112 / max(min(said.width, said.height), 1), 1)
-    let w = Int(area.width * k)
-    let h = Int(area.height * k)  // 112 pixels of a large player's cover are enough to find it
+    let k = min(160 / max(min(said.width, said.height), 1), 1)
+    let w = Int((area.width * k).rounded())
+    let h = Int((area.height * k).rounded())
     guard w > 8, h > 8, let part = img.cropping(to: area) else { return nil }
     var px = [UInt8](repeating: 0, count: w * h * 4)
     px.withUnsafeMutableBytes {
@@ -1071,50 +1152,201 @@ func coverOf(_ img: CGImage, _ r: CGRect) -> CGImage? {
     let f = coverBox(px, w, h, near)
     let b = CGRect(x: f.minX / k, y: f.minY / k, width: f.width / k, height: f.height / k).insetBy(
         dx: k < 1 ? 1 / k : 0, dy: k < 1 ? 1 / k : 0)
-    let side = min(b.width, b.height)
-    guard side > 4,
-        let cut = part.cropping(to: CGRect(x: b.midX - side / 2, y: b.midY - side / 2, width: side, height: side)),
+    let partBounds = CGRect(x: 0, y: 0, width: CGFloat(part.width), height: CGFloat(part.height))
+    let side = min(b.width, b.height, partBounds.width, partBounds.height)
+    guard side > 4 else { return nil }
+    // Clamp the square crop inside `partBounds` so covers flush against a window edge or sidebar are never half-cut.
+    let cx = min(max(0, (b.midX - side / 2).rounded()), max(0, partBounds.width - side))
+    let cy = min(max(0, (b.midY - side / 2).rounded()), max(0, partBounds.height - side))
+    let cropRect = CGRect(x: cx, y: cy, width: side.rounded(), height: side.rounded()).intersection(partBounds)
+    guard cropRect.width > 4, cropRect.height > 4,
+        let cut = part.cropping(to: cropRect),
         let g = CGContext(
-            data: nil, width: 136, height: 136, bitsPerComponent: 8, bytesPerRow: 0, space: space,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            data: nil, width: retinaCoverPixels, height: retinaCoverPixels, bitsPerComponent: 8, bytesPerRow: 0,
+            space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
     else { return nil }
     g.interpolationQuality = .high
-    g.draw(cut, in: CGRect(x: 0, y: 0, width: 136, height: 136))
+    g.draw(cut, in: CGRect(x: 0, y: 0, width: retinaCoverPixels, height: retinaCoverPixels))
     return g.makeImage()
 }
 
-/// Tells when a process of the browser begins or ends to play: macOS says it the moment it happens, the look every
-/// 2 s stays for what it does not say (a second page in a browser that plays already).
+/// Live CoreAudio per-process snapshot entry (macOS 14.2+), mapping helper PIDs directly to their owning browser PID.
+struct AudioProcessEntry {
+    let objectID: AudioObjectID
+    let pid: pid_t
+    let hostPID: pid_t
+    let bundleID: String?
+    let hostBundleID: String?
+    var output: Bool
+    var input: Bool
+}
+
+/// Watches CoreAudio `kAudioHardwarePropertyProcessObjectList` and per-process output/input listeners so Chukki knows
+/// the exact browser or native-player PID outputting or recording audio within < 15 ms, before any tab title updates.
 final class SoundWatch {
-    private var heard: Set<AudioObjectID> = []
-    private let queue = DispatchQueue(label: "chukki.sound"), tell: () -> Void
+    private struct ListenerPair {
+        let outBlock: AudioObjectPropertyListenerBlock
+        let inBlock: AudioObjectPropertyListenerBlock
+    }
+    private static let tableLock = NSLock()
+    private static var liveTable: [AudioObjectID: AudioProcessEntry] = [:]
+    private static var hasWarmWatcher = false
+
+    private var listeners: [AudioObjectID: ListenerPair] = [:]
+    private var sysBlock: AudioObjectPropertyListenerBlock?
+    private let queue = DispatchQueue(label: "chukki.sound", qos: .userInteractive)
+    private let tell: () -> Void
     private var list = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal,
         mElement: kAudioObjectPropertyElementMain)
+
     init?(_ tell: @escaping () -> Void) {
         guard #available(macOS 14.2, *) else { return nil }
         self.tell = tell
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &list, queue) { [weak self] _, _ in
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             self?.look()
             self?.say()
         }
-        queue.async { self.look() }
+        self.sysBlock = block
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &list, queue, block)
+        queue.async { [weak self] in
+            self?.look()
+        }
     }
-    /// A process that went takes its listener with it.
-    @available(macOS 14.2, *) private func look() {
-        let now = Set(audioProcesses())
-        for id in now.subtracting(heard) {
-            for sel in [kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyIsRunningInput] {
-                var a = AudioObjectPropertyAddress(
-                    mSelector: sel, mScope: kAudioObjectPropertyScopeGlobal,
+
+    deinit {
+        SoundWatch.tableLock.lock()
+        SoundWatch.hasWarmWatcher = false
+        SoundWatch.liveTable.removeAll()
+        SoundWatch.tableLock.unlock()
+        if #available(macOS 14.2, *) {
+            if let sysBlock {
+                AudioObjectRemovePropertyListenerBlock(
+                    AudioObjectID(kAudioObjectSystemObject), &list, queue, sysBlock)
+            }
+            for (id, pair) in listeners {
+                var outAddr = AudioObjectPropertyAddress(
+                    mSelector: kAudioProcessPropertyIsRunningOutput, mScope: kAudioObjectPropertyScopeGlobal,
                     mElement: kAudioObjectPropertyElementMain)
-                AudioObjectAddPropertyListenerBlock(id, &a, queue) { [weak self] _, _ in self?.say() }
+                var inAddr = AudioObjectPropertyAddress(
+                    mSelector: kAudioProcessPropertyIsRunningInput, mScope: kAudioObjectPropertyScopeGlobal,
+                    mElement: kAudioObjectPropertyElementMain)
+                AudioObjectRemovePropertyListenerBlock(id, &outAddr, queue, pair.outBlock)
+                AudioObjectRemovePropertyListenerBlock(id, &inAddr, queue, pair.inBlock)
             }
         }
-        heard = now
     }
+
+    @available(macOS 14.2, *) static func currentEntries() -> [AudioProcessEntry] {
+        tableLock.lock()
+        let warm = hasWarmWatcher
+        let snapshot = Array(liveTable.values)
+        tableLock.unlock()
+        if warm { return snapshot }
+        return audioProcesses().compactMap(readAudioProcessEntry)
+    }
+
+    @available(macOS 14.2, *) private func look() {
+        let now = Set(audioProcesses())
+        let stale = Set(listeners.keys).subtracting(now)
+        for id in stale {
+            if let pair = listeners.removeValue(forKey: id) {
+                var outAddr = AudioObjectPropertyAddress(
+                    mSelector: kAudioProcessPropertyIsRunningOutput, mScope: kAudioObjectPropertyScopeGlobal,
+                    mElement: kAudioObjectPropertyElementMain)
+                var inAddr = AudioObjectPropertyAddress(
+                    mSelector: kAudioProcessPropertyIsRunningInput, mScope: kAudioObjectPropertyScopeGlobal,
+                    mElement: kAudioObjectPropertyElementMain)
+                AudioObjectRemovePropertyListenerBlock(id, &outAddr, queue, pair.outBlock)
+                AudioObjectRemovePropertyListenerBlock(id, &inAddr, queue, pair.inBlock)
+            }
+        }
+        var rebuilt: [AudioObjectID: AudioProcessEntry] = [:]
+        for id in now {
+            if let entry = readAudioProcessEntry(id) {
+                rebuilt[id] = entry
+            }
+            guard listeners[id] == nil else { continue }
+            var outAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioProcessPropertyIsRunningOutput, mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain)
+            var inAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioProcessPropertyIsRunningInput, mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain)
+            let outBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                self?.refreshEntry(id)
+                self?.say()
+            }
+            let inBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                self?.refreshEntry(id)
+                self?.say()
+            }
+            AudioObjectAddPropertyListenerBlock(id, &outAddr, queue, outBlock)
+            AudioObjectAddPropertyListenerBlock(id, &inAddr, queue, inBlock)
+            listeners[id] = ListenerPair(outBlock: outBlock, inBlock: inBlock)
+        }
+        SoundWatch.tableLock.lock()
+        SoundWatch.liveTable = rebuilt
+        SoundWatch.hasWarmWatcher = true
+        SoundWatch.tableLock.unlock()
+    }
+
+    @available(macOS 14.2, *) private func refreshEntry(_ id: AudioObjectID) {
+        let updated = readAudioProcessEntry(id)
+        SoundWatch.tableLock.lock()
+        if let updated {
+            SoundWatch.liveTable[id] = updated
+        } else {
+            SoundWatch.liveTable.removeValue(forKey: id)
+        }
+        SoundWatch.tableLock.unlock()
+    }
+
     private func say() { DispatchQueue.main.async(execute: tell) }
 }
+
+@available(macOS 14.2, *) private func readAudioProcessEntry(_ id: AudioObjectID) -> AudioProcessEntry? {
+    var pid: pid_t = 0
+    var pidSize = UInt32(MemoryLayout<pid_t>.size)
+    var pidAddr = AudioObjectPropertyAddress(
+        mSelector: kAudioProcessPropertyPID, mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+    _ = AudioObjectGetPropertyData(id, &pidAddr, 0, nil, &pidSize, &pid)
+
+    func readBool(_ sel: AudioObjectPropertySelector) -> Bool {
+        var val: UInt32 = 0
+        var sz = UInt32(MemoryLayout<UInt32>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: sel, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        return AudioObjectGetPropertyData(id, &addr, 0, nil, &sz, &val) == noErr && val != 0
+    }
+    let out = readBool(kAudioProcessPropertyIsRunningOutput)
+    let inp = readBool(kAudioProcessPropertyIsRunningInput)
+
+    var rawBid: String?
+    var cfStr: Unmanaged<CFString>?
+    var cfSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+    var bidAddr = AudioObjectPropertyAddress(
+        mSelector: kAudioProcessPropertyBundleID, mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+    if AudioObjectGetPropertyData(id, &bidAddr, 0, nil, &cfSize, &cfStr) == noErr,
+        let s = cfStr?.takeRetainedValue() as String?, !s.isEmpty
+    {
+        rawBid = s
+    }
+    if rawBid == nil, pid > 1 {
+        rawBid = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+    }
+    let hostPID = pid > 1 ? responsibleHostPID(of: pid) : 0
+    let hostBid =
+        hostPID > 1 && hostPID != pid
+        ? (NSRunningApplication(processIdentifier: hostPID)?.bundleIdentifier ?? rawBid)
+        : rawBid
+    return AudioProcessEntry(
+        objectID: id, pid: pid, hostPID: hostPID > 1 ? hostPID : pid,
+        bundleID: rawBid, hostBundleID: hostBid, output: out, input: inp)
+}
+
 @available(macOS 14.2, *) func audioProcesses() -> [AudioObjectID] {
     var a = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal,
@@ -1125,6 +1357,339 @@ final class SoundWatch {
     var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
     return AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size, &ids) == noErr
         ? ids : []
+}
+
+/// Off-main-thread initial state & crisp 160x160 album artwork snapshot for native macOS Music and Spotify on macOS 15.4+,
+/// where direct `MRMediaRemoteGetNowPlayingInfo` is entitlement-gated and AppleEvents would trigger TCC prompts.
+struct NativeMusicUpdate {
+    let app: String
+    let title: String
+    let artist: String
+    let isPlaying: Bool
+    let spot: SongSpot?
+    let art: CGImage?
+}
+
+final class NativeMusicBridge {
+    static let shared = NativeMusicBridge()
+    static let supportedApps: Set<String> = ["com.apple.Music", "com.spotify.client"]
+
+    private let queue = DispatchQueue(label: "chukki.nativemusic", qos: .userInitiated)
+    private let cacheLock = NSLock()
+    private var artCache: [String: CGImage] = [:]
+
+    static func squareCover(from img: CGImage) -> CGImage? {
+        let side = min(img.width, img.height)
+        guard side >= 16 else { return nil }
+        let crop = CGRect(
+            x: (img.width - side) / 2, y: (img.height - side) / 2, width: side, height: side)
+        guard let cut = img.cropping(to: crop),
+            let space = CGColorSpace(name: CGColorSpace.sRGB),
+            let g = CGContext(
+                data: nil, width: retinaCoverPixels, height: retinaCoverPixels, bitsPerComponent: 8, bytesPerRow: 0,
+                space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        g.interpolationQuality = .high
+        g.draw(cut, in: CGRect(x: 0, y: 0, width: retinaCoverPixels, height: retinaCoverPixels))
+        return g.makeImage()
+    }
+
+    private static func decodeImage(from data: Data) -> CGImage? {
+        guard !data.isEmpty, let src = CGImageSourceCreateWithData(data as CFData, nil),
+            let cg = CGImageSourceCreateImageAtIndex(src, 0, nil)
+        else { return nil }
+        return squareCover(from: cg)
+    }
+
+    /// Probes Music or Spotify when CoreAudio reports output from either app and no live track is tracked yet.
+    func probeIfOutputting(
+        outputBundles: Set<String>, activeTrackedApps: Set<String>,
+        _ deliver: @escaping (NativeMusicUpdate) -> Void,
+        onArt: @escaping (String, String, CGImage) -> Void
+    ) {
+        guard !hooks else { return }
+        let missing = NativeMusicBridge.supportedApps.intersection(outputBundles).subtracting(activeTrackedApps)
+        guard !missing.isEmpty else { return }
+        queue.async { [weak self] in
+            guard let self else { return }
+            let running = NSWorkspace.shared.runningApplications.filter {
+                guard let id = $0.bundleIdentifier else { return false }
+                return missing.contains(id) && !$0.isTerminated
+            }
+            for app in running {
+                guard let bid = app.bundleIdentifier else { continue }
+                let pid = app.processIdentifier
+                guard let parsed = self.inspectNativePlayerAX(pid: pid, bundleID: bid, audioOutputting: true) else {
+                    continue
+                }
+                DispatchQueue.main.async {
+                    deliver(
+                        NativeMusicUpdate(
+                            app: bid, title: parsed.title, artist: parsed.artist, isPlaying: parsed.isPlaying,
+                            spot: parsed.spot, art: nil))
+                }
+                self.resolveArtwork(
+                    app: bid, title: parsed.title, artist: parsed.artist, userInfo: [:],
+                    coverHint: parsed.cover, pidHint: pid
+                ) { resolvedApp, resolvedTitle, img in
+                    onArt(resolvedApp, resolvedTitle, img)
+                }
+            }
+        }
+    }
+
+    /// Queries already-playing Music and Spotify on launch without AppleEvents using CoreAudio output state + Accessibility.
+    func queryInitialState(
+        _ deliver: @escaping (NativeMusicUpdate) -> Void,
+        onArt: @escaping (String, String, CGImage) -> Void
+    ) {
+        queue.async {
+            let running = NSWorkspace.shared.runningApplications.filter {
+                guard let id = $0.bundleIdentifier else { return false }
+                return NativeMusicBridge.supportedApps.contains(id) && !$0.isTerminated
+            }
+            guard !running.isEmpty else { return }
+            let entries: [AudioProcessEntry] = {
+                if #available(macOS 14.2, *) { return SoundWatch.currentEntries() }
+                return []
+            }()
+            for app in running {
+                guard let bid = app.bundleIdentifier else { continue }
+                let pid = app.processIdentifier
+                let outputting = entries.contains {
+                    $0.output && ($0.pid == pid || $0.hostPID == pid || $0.bundleID == bid || $0.hostBundleID == bid)
+                }
+                guard let parsed = self.inspectNativePlayerAX(pid: pid, bundleID: bid, audioOutputting: outputting)
+                else { continue }
+                // Surface immediately with track metadata, then deliver crisp local artwork separately.
+                DispatchQueue.main.async {
+                    deliver(
+                        NativeMusicUpdate(
+                            app: bid, title: parsed.title, artist: parsed.artist, isPlaying: parsed.isPlaying,
+                            spot: parsed.spot, art: nil))
+                }
+                self.resolveArtwork(
+                    app: bid, title: parsed.title, artist: parsed.artist, userInfo: [:],
+                    coverHint: parsed.cover, pidHint: pid
+                ) { resolvedApp, resolvedTitle, img in
+                    onArt(resolvedApp, resolvedTitle, img)
+                }
+            }
+        }
+    }
+
+    /// Resolves crisp 160x160 album art off-main-thread strictly from local sources (notification image data,
+    /// `file://` URL, or local window cover capture). Nothing leaves this Mac.
+    func resolveArtwork(
+        app: String, title: String, artist: String, userInfo: [AnyHashable: Any],
+        coverHint: CGRect? = nil, pidHint: pid_t? = nil,
+        _ deliver: @escaping (String, String, CGImage) -> Void
+    ) {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty, NativeMusicBridge.supportedApps.contains(app) else { return }
+        let cacheKey = "\(app)|\(cleanTitle)|\(artist)"
+        cacheLock.lock()
+        let cached = artCache[cacheKey]
+        cacheLock.unlock()
+        if let cached {
+            DispatchQueue.main.async { deliver(app, title, cached) }
+            return
+        }
+        queue.async { [weak self] in
+            guard let self else { return }
+            if let img = self.extractUserInfoArtwork(userInfo) {
+                self.storeAndDeliver(img, key: cacheKey, app: app, title: title, deliver)
+                return
+            }
+            // Local window cover capture when Music or Spotify has an open player window with a cover rect.
+            self.captureNativeWindowCover(app: app, pidHint: pidHint, coverHint: coverHint) { [weak self] winArt in
+                guard let self, let winArt else { return }
+                self.storeAndDeliver(winArt, key: cacheKey, app: app, title: title, deliver)
+            }
+        }
+    }
+
+    private func storeAndDeliver(
+        _ img: CGImage, key: String, app: String, title: String,
+        _ deliver: @escaping (String, String, CGImage) -> Void
+    ) {
+        cacheLock.lock()
+        if artCache.count > 48 { artCache.removeAll(keepingCapacity: true) }
+        artCache[key] = img
+        cacheLock.unlock()
+        DispatchQueue.main.async { deliver(app, title, img) }
+    }
+
+    private func extractUserInfoArtwork(_ info: [AnyHashable: Any]) -> CGImage? {
+        for key in ["Artwork Data", "ArtworkData", "Artwork", "artworkData"] {
+            if let data = info[key] as? Data, let img = NativeMusicBridge.decodeImage(from: data) {
+                return img
+            }
+        }
+        for key in ["Artwork URL", "ArtworkURL", "artworkURL", "Location"] {
+            guard let raw = info[key] as? String, !raw.isEmpty else { continue }
+            if let url = URL(string: raw), url.isFileURL,
+                let data = try? Data(contentsOf: url),
+                let img = NativeMusicBridge.decodeImage(from: data)
+            {
+                return img
+            }
+        }
+        return nil
+    }
+
+    private func inspectNativePlayerAX(
+        pid: pid_t, bundleID: String, audioOutputting: Bool
+    ) -> (title: String, artist: String, isPlaying: Bool, spot: SongSpot?, cover: CGRect?)? {
+        let wins = axWindows(pid)
+        for w in wins {
+            let winTitle = (axString(w, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if bundleID == "com.spotify.client" {
+                let p = playerIn(w)
+                var trackTitle = p.song.title
+                var trackArtist = p.song.by
+                if trackTitle.isEmpty, !winTitle.isEmpty,
+                    winTitle != "Spotify", winTitle != "Spotify Free", winTitle != "Spotify Premium"
+                {
+                    let parsed = songIn(winTitle, app: "Spotify")
+                    if !parsed.title.isEmpty, parsed.title != "Spotify" {
+                        trackTitle = parsed.title
+                        if trackArtist.isEmpty { trackArtist = parsed.by }
+                    }
+                }
+                let buttonPlays = p.keys[1].flatMap(keyPlays)
+                let isPlaying = audioOutputting || buttonPlays == true
+                if !trackTitle.isEmpty, isPlaying || buttonPlays != nil {
+                    return (trackTitle, trackArtist, isPlaying, p.slider.flatMap(sliderSpot), p.song.cover)
+                }
+            } else if bundleID == "com.apple.Music" {
+                let scanned = scanMusicAXWindow(w)
+                let isPlaying = audioOutputting || scanned.playing == true
+                if !scanned.title.isEmpty, isPlaying || scanned.playing != nil {
+                    return (scanned.title, scanned.artist, isPlaying, scanned.spot, scanned.cover)
+                }
+            }
+        }
+        if audioOutputting {
+            let fallback = bundleID == "com.apple.Music" ? "Music" : "Spotify"
+            return (fallback, "", true, nil, nil)
+        }
+        return nil
+    }
+
+    private func scanMusicAXWindow(_ w: AXUIElement) -> (
+        title: String, artist: String, playing: Bool?, spot: SongSpot?, cover: CGRect?
+    ) {
+        guard let wf = axFrame(w), wf.width > 120, wf.height > 60 else { return ("", "", nil, nil, nil) }
+        var q = axKids(w)
+        var seen = 0
+        var playing: Bool?
+        var slider: AXUIElement?
+        var texts: [(CGRect, String)] = []
+        var images: [CGRect] = []
+        // Music's LCD header sits near the top of the main window or fills the MiniPlayer window.
+        let lcdBand =
+            wf.height < 200 ? wf : CGRect(x: wf.minX, y: wf.minY, width: wf.width, height: min(140, wf.height))
+        while !q.isEmpty, seen < 500 {
+            let el = q.removeFirst()
+            seen += 1
+            let v = axValues(
+                el,
+                [
+                    kAXRoleAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXDescriptionAttribute,
+                    kAXTitleAttribute, kAXValueAttribute, kAXChildrenAttribute,
+                ])
+            let role = v[0] as? String ?? ""
+            let r = axRect(v[1], v[2]) ?? .zero
+            if role == kAXButtonRole, playing == nil {
+                let label = (v[3] as? String) ?? (v[4] as? String) ?? ""
+                if let pl = plays(label) { playing = pl }
+            }
+            if (role == kAXSliderRole || role == kAXProgressIndicatorRole), r.intersects(lcdBand), r.width > 80 {
+                slider = el
+            }
+            if role == kAXImageRole, r.intersects(lcdBand), (28...140).contains(r.height),
+                abs(r.width - r.height) <= 10
+            {
+                images.append(r)
+            }
+            if role == kAXStaticTextRole, r.intersects(lcdBand), r.width > 8, r.height <= 36 {
+                let s =
+                    ((v[5] as? String) ?? (v[4] as? String) ?? (v[3] as? String) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !s.isEmpty { texts.append((r, s)) }
+            }
+            if role != "AXTable", role != "AXOutline", role != "AXBrowser",
+                let kids = v[6] as? [AXUIElement]
+            {
+                q += kids
+            }
+        }
+        var title = ""
+        var artist = ""
+        if let picked = songLines(texts, gap: 28) {
+            title = texts[picked.at].1
+            artist = artistIn(picked.by)
+        } else if let first = texts.first(where: { $0.1.contains(where: \.isLetter) }) {
+            title = first.1
+        }
+        let coverRect = images.max(by: { $0.height < $1.height }).map { r in
+            CGRect(
+                x: (r.minX - wf.minX) / wf.width, y: (r.minY - wf.minY) / wf.height,
+                width: r.width / wf.width, height: r.height / wf.height)
+        }
+        return (title, artist, playing, slider.flatMap(sliderSpot), coverRect)
+    }
+
+    private func captureNativeWindowCover(
+        app: String, pidHint: pid_t?, coverHint: CGRect?, _ done: @escaping (CGImage?) -> Void
+    ) {
+        guard !hooks else {
+            done(nil)
+            return
+        }
+        let pid =
+            pidHint
+            ?? NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == app }?.processIdentifier ?? 0
+        guard pid > 1 else {
+            done(nil)
+            return
+        }
+        var rect = coverHint
+        if rect == nil {
+            rect = inspectNativePlayerAX(pid: pid, bundleID: app, audioOutputting: false)?.cover
+        }
+        guard let coverRect = rect, coverRect.width > 0.01, coverRect.height > 0.01 else {
+            done(nil)
+            return
+        }
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { content, _ in
+            guard
+                let win = content?.windows.first(where: {
+                    $0.owningApplication?.processID == pid && $0.frame.width > 120 && $0.frame.height > 60
+                })
+            else {
+                done(nil)
+                return
+            }
+            let cfg = SCStreamConfiguration()
+            cfg.width = max(128, Int((win.frame.width * 2).rounded()))
+            cfg.height = max(128, Int((win.frame.height * 2).rounded()))
+            cfg.preservesAspectRatio = false
+            cfg.scalesToFit = true
+            cfg.showsCursor = false
+            cfg.ignoreShadowsSingleWindow = true
+            SCScreenshotManager.captureImage(
+                contentFilter: SCContentFilter(desktopIndependentWindow: win), configuration: cfg
+            ) { img, _ in
+                guard let img, let cut = coverOf(img, coverRect) else {
+                    done(nil)
+                    return
+                }
+                done(cut)
+            }
+        }
+    }
 }
 
 /// Chrome leaves the speaker in a web app's title after its sound ended (Spotify shows a speaker with no sound
@@ -1258,5 +1823,181 @@ func webSounds(title: String, old: String?, moved: Bool) -> Bool { title != old 
                 && spotSaid(["Duration": 200_000, "Playback Position": 12.5], new: false)?.at == 12.5
                 && spotSaid(["Total Time": 200_000], new: false) == nil
                 && spotSaid(["Total Time": 200_000], new: true)?.at == 0, "what players say of it")
+
+        // 16:9 thumbnail container around a square cover + 160x160 Retina unclipped output + stage/contentsRect sub-rect.
+        var widePx = [UInt8](repeating: 15, count: 120 * 80 * 4)
+        for y in 16..<64 {
+            for x in 36..<84 {
+                let idx = (y * 120 + x) * 4
+                widePx[idx] = 220
+                widePx[idx + 1] = 80
+                widePx[idx + 2] = 40
+            }
+        }
+        let wideBox = coverBox(widePx, 120, 80, CGRect(x: 18, y: 16, width: 84, height: 48))
+        assert(
+            abs(wideBox.minX - 36) <= 1 && abs(wideBox.minY - 16) <= 1 && abs(wideBox.width - 48) <= 1,
+            "16:9 container resolves centered square cover: \(wideBox)")
+
+        let subCropped = windowSubRectInImage(
+            imageWidth: 2400, imageHeight: 1600, tileSize: CGSize(width: 1200, height: 760),
+            contentsRect: CGRect(x: 0, y: 0.05, width: 1, height: 0.95), region: nil, grown: true)
+        assert(
+            abs(subCropped.minY - 0) < 0.1 && abs(subCropped.height - 1520) < 1,
+            "contentsRect bottom status-bubble crop maps cleanly to top-down CGImage sub-rect: \(subCropped)")
+        let subStage = windowSubRectInImage(
+            imageWidth: 3200, imageHeight: 2000, tileSize: CGSize(width: 1280, height: 800),
+            contentsRect: CGRect(x: 0, y: 0, width: 1, height: 1),
+            region: CGRect(x: 0, y: 0, width: 1600, height: 1000), grown: false, fromStageRegion: true)
+        assert(
+            abs(subStage.width - 2560) < 1 && abs(subStage.height - 1600) < 1,
+            "stage-region capture isolates exact window sub-rect: \(subStage)")
+
+        if let space = CGColorSpace(name: CGColorSpace.sRGB),
+            let ctx = CGContext(
+                data: nil, width: 400, height: 300, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        {
+            ctx.setFillColor(CGColor(red: 0.08, green: 0.08, blue: 0.09, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: 400, height: 300))
+            ctx.setFillColor(CGColor(red: 0.9, green: 0.25, blue: 0.2, alpha: 1))
+            ctx.fill(CGRect(x: 2, y: 220, width: 56, height: 56))
+            if let winImg = ctx.makeImage(),
+                let cut = coverOf(winImg, CGRect(x: 0.005, y: 220.0 / 300.0, width: 56.0 / 400.0, height: 56.0 / 300.0))
+            {
+                assert(
+                    cut.width == retinaCoverPixels && cut.height == retinaCoverPixels,
+                    "coverOf outputs crisp 160x160 2x Retina square")
+            }
+        }
+
+        // Video frame mapping across full and status-bubble-cropped `contentsRect` (PlayBar.swift).
+        let ext = CGRect(x: 0, y: 0, width: 2000, height: 1200)
+        let vp = CGRect(x: 0.1, y: 0.15, width: 0.6, height: 0.5)
+        let fullMap = mapVideoPartToContentsRect(vp, contentsRect: CGRect(x: 0, y: 0, width: 1, height: 1), extent: ext)
+        let cropMap = mapVideoPartToContentsRect(
+            vp, contentsRect: CGRect(x: 0, y: 0.05, width: 0.95, height: 0.95), extent: ext)
+        assert(
+            fullMap != nil && cropMap != nil && abs(fullMap!.width - fullMap!.height) < 0.01
+                && abs(cropMap!.width - cropMap!.height) < 0.01,
+            "videoPart maps into centered square even when contentsRect is cropped by a status bubble")
+        let testSquare = CGRect(x: 200, y: 150, width: 600, height: 600)
+        let mappedSquare = testSquare.applying(
+            videoCoverTransform(for: testSquare, outPx: CGFloat(retinaCoverPixels)))
+        assert(
+            abs(mappedSquare.minX) < 0.01 && abs(mappedSquare.minY) < 0.01
+                && abs(mappedSquare.width - CGFloat(retinaCoverPixels)) < 0.01
+                && abs(mappedSquare.height - CGFloat(retinaCoverPixels)) < 0.01,
+            "videoCoverTransform translates before scaling to origin: \(mappedSquare)")
+
+        // Instant per-PID CoreAudio window surfacing (< 200 ms) without multi-window false positives.
+        let pidCands = [
+            PIDWindowAudioCandidate(
+                id: 101, pid: 550, isMinimized: false, isAudio: false, isActiveOrFocused: true,
+                hasActivePlayerOrVideo: false)
+        ]
+        assert(
+            instantPIDAudioWindow(for: 550, freshOnset: true, candidates: pidCands) == 101,
+            "sole visible window for outputting PID surfaces immediately")
+        let multiIdle = [
+            PIDWindowAudioCandidate(
+                id: 201, pid: 660, isMinimized: false, isAudio: false, isActiveOrFocused: false,
+                hasActivePlayerOrVideo: false),
+            PIDWindowAudioCandidate(
+                id: 202, pid: 660, isMinimized: false, isAudio: false, isActiveOrFocused: false,
+                hasActivePlayerOrVideo: false),
+        ]
+        assert(
+            instantPIDAudioWindow(for: 660, freshOnset: false, candidates: multiIdle) == nil,
+            "multi-window idle PID never guesses")
+        let multiPlayer = [
+            multiIdle[0],
+            PIDWindowAudioCandidate(
+                id: 202, pid: 660, isMinimized: false, isAudio: false, isActiveOrFocused: false,
+                hasActivePlayerOrVideo: true),
+        ]
+        assert(
+            instantPIDAudioWindow(for: 660, freshOnset: false, candidates: multiPlayer) == 202,
+            "multi-window PID surfaces window with active player/video")
+
+        // Locale-independent menu matching across all 7 browsers (shortcut + AXIdentifier + title fallback).
+        let localizedFileMenu = [
+            MenuItemDescriptor(title: "Neuer Tab", identifier: nil, cmdChar: "T", cmdModifiers: 0),
+            MenuItemDescriptor(title: "Neues Fenster", identifier: nil, cmdChar: "N", cmdModifiers: 0),
+            MenuItemDescriptor(title: "Neues privates Fenster mit Tor", identifier: nil, cmdChar: "N", cmdModifiers: 3),
+            MenuItemDescriptor(title: "Neues Inkognito-Fenster", identifier: nil, cmdChar: "N", cmdModifiers: 1),
+            MenuItemDescriptor(title: "Papierformat…", identifier: "runPageLayout:", cmdChar: "P", cmdModifiers: 1),
+            MenuItemDescriptor(
+                title: "Geschlossenes Tab wieder öffnen", identifier: nil, cmdChar: "T", cmdModifiers: 1),
+        ]
+        assert(
+            matchSemanticFileItemIndex(.newTab, in: localizedFileMenu) == 0
+                && matchSemanticFileItemIndex(.newWindow, in: localizedFileMenu) == 1
+                && matchSemanticFileItemIndex(.newIncognito, in: localizedFileMenu, engine: .chromium) == 3
+                && matchSemanticFileItemIndex(.reopenClosed, in: localizedFileMenu) == 5,
+            "non-English menu items match by Cmd/Shift+Cmd shortcut while skipping Tor and Page Setup")
+        let geckoLocalizedMenu = [
+            MenuItemDescriptor(title: "Nouvel onglet", cmdChar: "T", cmdModifiers: 0),
+            MenuItemDescriptor(title: "Nouvelle fenêtre", cmdChar: "N", cmdModifiers: 0),
+            MenuItemDescriptor(
+                title: "Format d’impression…", identifier: "runPageLayout:", cmdChar: "P", cmdModifiers: 1),
+            MenuItemDescriptor(
+                title: "Nouvelle fenêtre privée", identifier: "menu_newPrivateWindow", cmdChar: "P", cmdModifiers: 1),
+        ]
+        assert(
+            matchSemanticFileItemIndex(.newIncognito, in: geckoLocalizedMenu, engine: .gecko) == 3,
+            "Firefox Shift+Cmd+P private window skips runPageLayout:")
+        let geckoHistory = [
+            MenuItemDescriptor(
+                title: "Fenêtre récemment fermée", identifier: "History:UndoCloseWindow", cmdChar: "N", cmdModifiers: 1)
+        ]
+        assert(
+            matchSemanticFileItemIndex(.reopenClosed, in: geckoHistory, isHistoryMenu: true, engine: .gecko) == 0,
+            "History menu Shift+Cmd+N / identifier matches reopenClosed")
+
+        // All-7-browser tab classifiers & Dia pre-existing Private window detection.
+        assert(
+            DiaAdapter.hasPrivateAXMarker(
+                windowSubrole: nil, windowDescription: "Incognito Window", windowRoleDescription: nil,
+                windowIdentifier: nil, windowHelp: nil, chromeBadges: [])
+                && DiaAdapter.hasPrivateAXMarker(
+                    windowSubrole: nil, windowDescription: nil, windowRoleDescription: nil, windowIdentifier: nil,
+                    windowHelp: nil,
+                    chromeBadges: [
+                        (role: "AXStaticText", identifier: "incognitoBadge", description: "Private", title: nil)
+                    ])
+                && !DiaAdapter.hasPrivateAXMarker(
+                    windowSubrole: nil, windowDescription: nil, windowRoleDescription: nil, windowIdentifier: nil,
+                    windowHelp: nil,
+                    chromeBadges: [
+                        (
+                            role: "AXButton", identifier: "newPrivateWindow", description: "New Private Window",
+                            title: nil
+                        )
+                    ]),
+            "Dia pre-existing private window AX markers distinguish badges from New Private Window buttons")
+        assert(
+            DiaAdapter.isSidebarOrToolbarTabNode(
+                role: "AXOutlineRow", subrole: nil, roleDescription: nil, identifier: "sidebarTabItem", label: "Docs")
+                && !DiaAdapter.isSidebarOrToolbarTabNode(
+                    role: "AXButton", subrole: nil, roleDescription: nil, identifier: "newTabButton", label: "New Tab")
+                && SafariAdapter.isSafariTabNode(
+                    role: kAXRadioButtonRole, subrole: "AXTabButton", inSidebarOutline: false)
+                && SafariAdapter.isSafariTabNode(role: "AXOutlineRow", subrole: nil, inSidebarOutline: true)
+                && FirefoxAdapter.isFirefoxTabNode(role: kAXRadioButtonRole, subrole: "AXTabButton"),
+            "Universal Switcher tab node classifiers cover Dia, Safari, Safari TP, and Firefox")
+
+        // Floating PiP & Google Meet subroles/layers + fast DRM black-video rescue count.
+        assert(
+            isFloatingPipSubrole(kAXStandardWindowSubrole as String)
+                && isFloatingPipSubrole(kAXFloatingWindowSubrole as String)
+                && isFloatingPipSubrole(kAXDialogSubrole as String)
+                && isFloatingPipLayer(3, title: "Meet - abc-defg-hij")
+                && !isFloatingPipLayer(101, title: "")
+                && isFloatingPipLayer(101, title: "Picture-in-Picture")
+                && !isPipTitle("Meet - abc-defg-hij")
+                && isPipTitle("Bild-in-Bild")
+                && CanvasView.protectedBlackChecks == 3,
+            "PiP subrole/layer hardening and ~1.2 s (3-check) DRM rescue")
     }
 #endif

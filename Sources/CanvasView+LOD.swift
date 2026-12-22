@@ -7,6 +7,23 @@ import AppKit
 /// canvas out of sight the lid stays: there that small window is wanted, and nothing jumps.
 func mayCover(_ media: Media, known: Bool) -> Bool { known && media != .recording }
 
+extension LOD {
+    /// Tightened resolution steps for live canvas tiles: tiles >= 35% on-screen scale step immediately to
+    /// 0.5x-1.0x Retina crispness so browser text and sidebars never look blurry in 2-up or 4-up layouts.
+    static func crispRes(zoom: CGFloat) -> CGFloat {
+        if zoom >= 0.68 { return 1.0 }
+        if zoom >= 0.50 { return 0.75 }
+        if zoom >= 0.35 { return 0.5 }
+        return steps.first { $0 >= zoom } ?? 1.0
+    }
+    static func pickCrisp(zoom: CGFloat, visible: CGFloat, near: Bool = false) -> LOD {
+        let base = pick(zoom: zoom, visible: visible, near: near)
+        let res = crispRes(zoom: zoom)
+        guard visible > 0 else { return LOD(res: near ? res : 0.125, fps: 1) }
+        return LOD(res: max(base.res, res), fps: base.fps)
+    }
+}
+
 extension CanvasView {
     // No stream changes while the view moves: each size or rate change stretches 3 to 6 frames (Instruments: 26
     // to 39 late frames in 15 s with a pass a second mid-motion, 0 without). Only two passes run: one at a
@@ -29,14 +46,34 @@ extension CanvasView {
         // its strips and the map in one commit, not two: each top-level commit waits while the window
         // server is behind
         defer { CATransaction.commit() }
-        // A trackpad pan at 100%, or a pinch held at 100%, rests at a fraction of a point and
-        // the 2x picture is resampled. At rest only, never mid-motion.
-        if full, fly == nil, steering == nil, cam.scale == 1,
-            cam.offset != CGPoint(x: cam.offset.x.rounded(), y: cam.offset.y.rounded())
-        {
-            cam.offset = CGPoint(x: cam.offset.x.rounded(), y: cam.offset.y.rounded())
-            apply()
-            settled = true
+        // Snap rest tile origins and cam.offset to the device-pixel grid at any rest scale (not just 100%)
+        // so Retina tile textures land on exact hardware pixels instead of subpixel resampling.
+        if full, fly == nil, steering == nil, resizing == nil {
+            let backing = max(window?.backingScaleFactor ?? 2, 1)
+            if fan == nil {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                for t in tiles.values where t.window != nil && !isUnder(t) && t.tilt == 0 {
+                    let f = t.layer.frame
+                    let sx = (f.minX * backing).rounded() / backing
+                    let sy = (f.minY * backing).rounded() / backing
+                    let dx = sx - f.minX
+                    let dy = sy - f.minY
+                    if abs(dx) > 1e-4 || abs(dy) > 1e-4 {
+                        t.layer.position = CGPoint(x: t.layer.position.x + dx, y: t.layer.position.y + dy)
+                        t.shadow.position = t.layer.position
+                    }
+                }
+                CATransaction.commit()
+            }
+            let anchor = (focus ?? ordered.first).map { cam.toView($0.layer.frame).origin } ?? cam.offset
+            let dx = (anchor.x * backing).rounded() / backing - anchor.x
+            let dy = (anchor.y * backing).rounded() / backing - anchor.y
+            if abs(dx) > 1e-4 || abs(dy) > 1e-4 {
+                cam.offset = CGPoint(x: cam.offset.x + dx, y: cam.offset.y + dy)
+                apply()
+                settled = true
+            }
         }
         if full || (force && fly?.near != true) {
             CATransaction.begin()
@@ -64,6 +101,9 @@ extension CanvasView {
             if drag == nil, resizing == nil, fan == nil, peeked == nil, !piles.isEmpty, pilesOff { layPiles() }
             if fan != nil, drag == nil, resizing == nil, inside == nil, nearCard == nil { refan() }
             showOpeners()
+            if modal == nil, let f = focus, f.window != nil {
+                scheduleTileSnap(f, forFocus: fills(f), minAge: 15)
+            }
         }
         // Nobody sees the canvas (another Space, covered, minimised) or a modal panel shows
         // (Switcher.swift): 1 picture a second at each tile's size, so it is sharp on return. In one run, 4
@@ -73,8 +113,11 @@ extension CanvasView {
         if window?.occlusionState.contains(.visible) == false || offSpace
             || (modal != nil && CACurrentMediaTime() - modalAt >= 2)
         {
-            if offSpace { endDirect(keep: false) }
-            for t in tiles.values where t.lod.res > 0 { t.wanted = LOD(res: t.lod.res, fps: 1) }
+            if offSpace || window?.occlusionState.contains(.visible) == false { endDirect(keep: !offSpace) }
+            for t in tiles.values {
+                t.setPointerActive(false)
+                if t.lod.res > 0 { t.wanted = LOD(res: t.lod.res, fps: 1) }
+            }
             // nobody sees the canvas: every window is covered
             if full { lid(modal != nil ? [] : Set(tiles.values.filter { $0.staged && $0.window != nil }.map(\.id))) }
             if modal == nil, deepSleepGen != hideGen {
@@ -115,6 +158,7 @@ extension CanvasView {
         if full, modal == nil { updateMini() }  // not over an open panel
         var covered = Set<CGWindowID>()
         for t in tiles.values {
+            t.setPointerActive(t === inside || t === hovered)
             var part: CGFloat = 0
             var best = LOD(res: 0.125, fps: 1)
             for c in views {
@@ -122,7 +166,7 @@ extension CanvasView {
                 let seen = r.intersection(bounds)
                 let p = seen.isNull ? 0 : seen.width * seen.height / (r.width * r.height)
                 // sharp for a pan to it: set at rest, never in a flight
-                let l = LOD.pick(zoom: c.scale * t.zoom, visible: p, near: fly == nil && r.intersects(around))
+                let l = LOD.pickCrisp(zoom: c.scale * t.zoom, visible: p, near: fly == nil && r.intersects(around))
                 best = LOD(res: max(best.res, l.res), fps: max(best.fps, l.fps))
                 part = max(part, p)
             }
@@ -166,11 +210,11 @@ extension CanvasView {
             else if force, part > 0, best.res > t.wanted.res {
                 t.wanted = LOD(res: best.res, fps: t.wanted.fps)
             }
-            if full, part == 0, t !== focus, t !== mini?.tile, t.staged, t.window != nil, !sharesPlace(t),
+            if full, part == 0, t !== focus, t !== mini?.tile, t.staged, t.window != nil,
                 mayCover(t.media, known: mediaKnown && mediaAt > lastMove)
             {
                 covered.insert(t.id)
-            }  // no part of it is in the view
+            }  // no part of it is in the view; lid() shares one cover per stage place when all tiles there are covered
         }
         // a modal panel's first 2 s: no lids, so the switcher's previews of windows out of view are fresh
         if full { lid(modal != nil ? [] : covered) }
@@ -183,66 +227,108 @@ extension CanvasView {
     static func lidOverlapsMain(_ lidFrame: NSRect, mainFrame: NSRect) -> Bool {
         !mainFrame.isEmpty && lidFrame.intersects(mainFrame.insetBy(dx: 8, dy: 8))
     }
+    /// Maximum waiting covers kept in `lidPool` at rest: capped at `max(1, places.count)` (falling back to
+    /// `max(1, liveWanted)` when no virtual displays exist in offscreen unit tests) so 50+ covered tiles never pin
+    /// 1.5 GB of WindowServer backing stores.
+    var lidPoolCap: Int { places.isEmpty ? max(1, liveWanted) : max(1, places.count) }
+
+    func recycleLidWindow(_ w: NSWindow) {
+        w.alphaValue = 0
+        if !lidPool.contains(where: { $0 === w }) {
+            lidPool.append(w)
+        }
+        armLidTrim()
+    }
+
     /// Yes: Chrome paints every stage window at the stage's rate all the time, also outside the view and while
-    /// you work elsewhere. A lid is a plain opaque window of this app over one stage window: macOS tells Chrome
-    /// it is covered and it stops painting. `want` is the set of windows to cover now. It is set in the pass at
-    /// rest only; any move of the view (apply) and any window that gets the keyboard take the lids off first.
+    /// you work elsewhere. A lid is a plain opaque window of this app over one stage place: macOS tells Chrome
+    /// it is covered and it stops painting. Shares ONE lid `NSWindow` per stage place whenever every staged tile
+    /// assigned to that stage place is in `want`, capping live lid windows to `places.count`.
     func lid(_ want: Set<CGWindowID>) {
         guard !Tile.quitting else { return }
         let mainFrame = window?.screen?.frame ?? NSScreen.main?.frame ?? .zero
         var evicted = false
+        var evictedWindows: [NSWindow] = []
         for (id, w) in lids where CanvasView.lidOverlapsMain(w.frame, mainFrame: mainFrame) {
-            w.alphaValue = 0
-            lidPool.append(w)
             lids[id] = nil
             tiles[id]?.setLidded(false)
+            if !evictedWindows.contains(where: { $0 === w }) { evictedWindows.append(w) }
             evicted = true
             log("lids: evicted window \(id) lid after macOS clamped it onto main screen")
         }
-        guard want != Set(lids.keys) || evicted else { return }
-        // Off means alpha 0, not orderOut. The lids came off in the first frame of a view move, and
-        // orderOut cost that frame 13 to 17 ms on the main thread. A window at alpha 0 stays in the window
-        // list and covers nothing, so Chrome paints the window under it again.
-        for (id, w) in lids where !want.contains(id) {
-            w.alphaValue = 0
-            lidPool.append(w)
+        for w in evictedWindows where !lids.values.contains(where: { $0 === w }) {
+            recycleLidWindow(w)
+        }
+        // A stage place gets a shared cover only when every staged tile assigned to that place is in `want`.
+        var effectiveWant = Set<CGWindowID>()
+        var tilesBySlot: [Int: [Tile]] = [:]
+        if !places.isEmpty {
+            let n = places.count
+            for u in tiles.values where u.staged && u.window != nil {
+                tilesBySlot[u.slot % n, default: []].append(u)
+            }
+            for (_, group) in tilesBySlot where !group.isEmpty && group.allSatisfy({ want.contains($0.id) }) {
+                for u in group { effectiveWant.insert(u.id) }
+            }
+        }
+        guard effectiveWant != Set(lids.keys) || evicted else { return }
+        // Off means alpha 0, not orderOut, so mid-motion unlidding never stalls the first frame of a view move.
+        var candidatesToPool: [NSWindow] = []
+        for (id, w) in lids where !effectiveWant.contains(id) {
             lids[id] = nil
             tiles[id]?.setLidded(false)
+            if !candidatesToPool.contains(where: { $0 === w }) { candidatesToPool.append(w) }
         }
-        let top = mainTop()
-        for id in want where lids[id] == nil {
-            guard let t = tiles[id], let r = place(t) else { continue }
-            let target = NSRect(x: r.minX - 2, y: top - r.maxY - 2, width: r.width + 4, height: r.height + 4)
-            if CanvasView.lidOverlapsMain(target, mainFrame: mainFrame) {
-                log("lids: skipped window \(id), target lid overlaps main screen")
-                continue
+        for w in candidatesToPool where !lids.values.contains(where: { $0 === w }) {
+            recycleLidWindow(w)
+        }
+        if !places.isEmpty {
+            let top = mainTop()
+            let n = places.count
+            for slot in 0..<n {
+                guard let group = tilesBySlot[slot], !group.isEmpty,
+                    group.allSatisfy({ effectiveWant.contains($0.id) })
+                else { continue }
+                guard group.contains(where: { lids[$0.id] == nil }) else { continue }
+                var unionRect: CGRect?
+                for u in group {
+                    if let r = place(u) { unionRect = unionRect?.union(r) ?? r }
+                }
+                guard let r = unionRect else { continue }
+                let target = NSRect(x: r.minX - 2, y: top - r.maxY - 2, width: r.width + 4, height: r.height + 4)
+                if CanvasView.lidOverlapsMain(target, mainFrame: mainFrame) {
+                    log("lids: skipped place \(slot), target lid overlaps main screen")
+                    continue
+                }
+                let shared =
+                    group.compactMap({ lids[$0.id] }).first
+                    ?? lidPool.popLast()
+                    ?? {
+                        let w = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+                        w.level = .init(rawValue: 2)
+                        w.isOpaque = true
+                        w.backgroundColor = Tokens.placeholder(light: false)
+                        w.ignoresMouseEvents = true
+                        w.hasShadow = false
+                        w.isReleasedWhenClosed = false
+                        w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+                        return w
+                    }()
+                for u in group { u.setLidded(true) }
+                shared.setFrame(target, display: false)
+                if CanvasView.lidOverlapsMain(shared.frame, mainFrame: mainFrame) {
+                    for u in group {
+                        lids[u.id] = nil
+                        u.setLidded(false)
+                    }
+                    if !lids.values.contains(where: { $0 === shared }) { recycleLidWindow(shared) }
+                    log("lids: skipped place \(slot), macOS clamped lid onto main screen")
+                    continue
+                }
+                shared.alphaValue = 1
+                if !shared.isVisible { shared.orderFront(nil) }
+                for u in group { lids[u.id] = shared }
             }
-            let w =
-                lidPool.popLast()
-                ?? {
-                    let w = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
-                    // Over windows, under a page's small window (3)
-                    w.level = .init(rawValue: 2)
-                    w.isOpaque = true
-                    w.backgroundColor = Tokens.placeholder(light: false)
-                    w.ignoresMouseEvents = true
-                    w.hasShadow = false
-                    w.isReleasedWhenClosed = false
-                    w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-                    return w
-                }()
-            t.setLidded(true)  // before the lid shows: the tile keeps its last picture of the page
-            w.setFrame(target, display: false)
-            if CanvasView.lidOverlapsMain(w.frame, mainFrame: mainFrame) {
-                w.alphaValue = 0
-                lidPool.append(w)
-                t.setLidded(false)
-                log("lids: skipped window \(id), macOS clamped lid onto main screen")
-                continue
-            }
-            w.alphaValue = 1
-            if !w.isVisible { w.orderFront(nil) }  // once per lid window; from then on only its alpha and frame change
-            lids[id] = w
         }
         armLidTrim()
         log(
@@ -250,15 +336,16 @@ extension CanvasView {
         )
     }
     /// A cover at alpha 0 still holds its window's backing store in the window server (about 4 bytes a pixel of
-    /// its place). Covers that wait in the pool beyond 2 are closed once the view has rested 10 s. One
-    /// `orderOut` costs a frame, so never while the view moves.
+    /// its place). Covers waiting in `lidPool` beyond `lidPoolCap` (`max(1, places.count)`) are closed once the view
+    /// has rested 10 s. One `orderOut` costs a frame, so never while the view moves.
     func trimLids() {
+        let cap = lidPoolCap
         lidTrim = false
-        guard lidPool.count > 2 else { return }
+        guard lidPool.count > cap else { return }
         guard fly == nil, steering == nil, drag == nil, inside == nil, CACurrentMediaTime() - lastMove > 10 else {
             return armLidTrim()
         }
-        while lidPool.count > 2 { lidPool.removeLast().close() }
+        while lidPool.count > cap { lidPool.removeLast().close() }
     }
     /// macOS says memory is short (warning or critical): let go of what comes back by itself. That is the
     /// waiting covers (not while the view moves), Core Image's pools, the wallpaper of Glass (read again from
@@ -277,7 +364,7 @@ extension CanvasView {
         malloc_zone_pressure_relief(nil, 0)
     }
     func armLidTrim() {
-        guard lidPool.count > 2, !lidTrim else { return }
+        guard lidPool.count > lidPoolCap, !lidTrim else { return }
         lidTrim = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.trimLids() }
     }
@@ -296,7 +383,7 @@ extension CanvasView {
             return nil
         }
         return LOD(
-            res: LOD.pick(zoom: tileView(t).scale * t.zoom, visible: 1).res,
+            res: LOD.pickCrisp(zoom: tileView(t).scale * t.zoom, visible: 1).res,
             fps: inside === t ? stageHz : min(30, stageHz))
     }
     /// Tiles ride a spring now (a drop, a pile): the full pass waits until it settles, through lastMove, and

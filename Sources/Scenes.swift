@@ -125,6 +125,7 @@ final class SceneStore {
             .appendingPathComponent("Chukki/scenes.json")
     }()
     let url: URL
+    var backupURL: URL { url.appendingPathExtension("bak") }
     private(set) var scenes: [CanvasScene] = []
 
     init(url: URL = SceneStore.defaultURL) {
@@ -133,18 +134,35 @@ final class SceneStore {
     }
 
     func load() {
-        guard let data = try? Data(contentsOf: url),
+        if let data = try? Data(contentsOf: url),
             let decoded = try? JSONDecoder().decode([CanvasScene].self, from: data)
+        {
+            scenes = decoded
+            return
+        }
+        guard let bakData = try? Data(contentsOf: backupURL),
+            let recovered = try? JSONDecoder().decode([CanvasScene].self, from: bakData)
         else { return }
-        scenes = decoded
+        scenes = recovered
+        log("scenes: recovered \(recovered.count) scene(s) from .bak fallback")
+        try? bakData.write(to: url, options: .atomic)
     }
 
     func save() {
+        let fm = FileManager.default
         do {
-            try FileManager.default.createDirectory(
+            try fm.createDirectory(
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if let existing = try? Data(contentsOf: url),
+                (try? JSONDecoder().decode([CanvasScene].self, from: existing)) != nil
+            {
+                try? existing.write(to: backupURL, options: .atomic)
+            }
             let data = try JSONEncoder().encode(scenes)
             try data.write(to: url, options: .atomic)
+            if !fm.fileExists(atPath: backupURL.path) {
+                try? data.write(to: backupURL, options: .atomic)
+            }
         } catch {
             log("scenes: failed to save (\(error.localizedDescription))")
         }

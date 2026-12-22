@@ -68,6 +68,12 @@ struct VideoPart {
         {
             part = r
             next = .null
+        } else if part.isNull, rounds == 1, r.width >= 0.14, r.height >= 0.12,
+            (0.35...2.8).contains((r.width * CGFloat(w)) / max(r.height * CGFloat(h), 1))
+        {
+            // Lock in a clean provisional video frame on round 1 so PlayBar and MiniPlayer frame it on onset.
+            part = r
+            next = r
         } else {
             next = r
         }

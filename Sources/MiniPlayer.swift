@@ -194,6 +194,7 @@ final class MiniPlayer: NSView {
         }
         layer!.shadowPath = CGPath(roundedRect: pic, cornerWidth: r, cornerHeight: r, transform: nil)
         CATransaction.commit()
+        if isPip, canvas?.pipInside == true { canvas?.syncPipHand(in: self) }
         if !held { window?.invalidateCursorRects(for: self) }
     }
     override func resetCursorRects() {
@@ -501,7 +502,7 @@ extension CanvasView {
                 miniClosed.remove(t.id)
                 lookProtected(t)
             }
-            if t.media == .audio, v.rounds > 1 {
+            if t.media == .audio, v.rounds > 1 || (v.rounds >= 1 && !v.part.isNull) {
                 if t.videoAt == 0 { log("mini: window \(t.id) plays a video") }
                 t.videoAt = now
             } else if t.media == .quiet, t !== mini?.tile {
@@ -514,9 +515,12 @@ extension CanvasView {
                     String(
                         format: "mini: the video of window %d is at %.3f,%.3f %.3fx%.3f", t.id, v.part.minX,
                         v.part.minY, v.part.width, v.part.height))
+                playBar?.newPicture(of: t.id)
                 if t === mini?.tile { settled = false }
             }
         }
+        discoverFloatingPipIfNeeded()
+        watchProtectedDesktopReturn()
         mini?.showState()
         if pickMini() !== mini?.tile { settled = false }  // the pass at rest changes it (updateLOD)
     }
