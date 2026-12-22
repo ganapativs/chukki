@@ -44,6 +44,7 @@ final class Presenter {
         layer.pixelFormat = .bgra8Unorm
         layer.drawableSize = size
         layer.maximumDrawableCount = 2  // Not 3: the same 120 of 120 pictures while scrolling, 167 MB for 194.
+        layer.allowsNextDrawableTimeout = true
         if let space { layer.colorspace = space }
         layer.minificationFilter = .trilinear
         layer.actions = Chrome.still("contents", "bounds", "position", "hidden")

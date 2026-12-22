@@ -72,11 +72,11 @@ final class SolidStageWindow: NSWindow {
 func mayCover(_ media: Media, known: Bool) -> Bool { known && media != .recording }
 
 extension LOD {
-    /// Tightened resolution steps for live canvas tiles: tiles >= 20% on-screen scale keep at least 0.5x Retina
-    /// textures so medium-small overview tiles and zoom-in flights start crisp instead of stretching 0.25x buffers.
+    /// Tightened resolution steps for live canvas tiles: >= 0.60 hits native 1.0 Retina, >= 0.35 keeps 0.75x,
+    /// and >= 0.20 keeps 0.5x so small/medium tiles and zoom-in flights stay crisp without stretching low-res buffers.
     static func crispRes(zoom: CGFloat) -> CGFloat {
-        if zoom >= 0.68 { return 1.0 }
-        if zoom >= 0.50 { return 0.75 }
+        if zoom >= 0.60 { return 1.0 }
+        if zoom >= 0.35 { return 0.75 }
         if zoom >= 0.20 { return 0.5 }
         return steps.first { $0 >= zoom } ?? 1.0
     }
@@ -92,11 +92,11 @@ extension CanvasView {
     // No stream changes while the view moves: each size or rate change stretches 3 to 6 frames (Instruments: 26
     // to 39 late frames in 15 s with a pass a second mid-motion, 0 without). Only two passes run: one at a
     // flight's start (raises, lowers nothing) and one full pass at rest.
-    /// True iff any eligible tile still needs a stream rate, sharpness, or filter update.
+    /// True iff any eligible tile still needs a stream rate, sharpness, deferred size, or filter update.
     func needsStreamWork() -> Bool {
         tiles.values.contains { t in
             !Tile.held && t.paused != .shared && (t.want == nil || t.slow || t.lod.res == 0) && t.wanted.fps > 0
-                && (t.wanted != t.lod || t.part != t.shown || t.filterDue)
+                && (t.wanted != t.lod || t.part != t.shown || t.filterDue || t.sizeDeferred)
         }
     }
 
@@ -175,6 +175,7 @@ extension CanvasView {
             {
                 scheduleTileSnap(f, forFocus: fills(f), minAge: 15)
             }
+            trimTileSnapBudget()
         }
         // Nobody sees the canvas (another Space, covered, minimised) or a modal panel shows
         // (Switcher.swift): 1 picture a second at each tile's size, so it is sharp on return. In one run, 4
@@ -203,6 +204,8 @@ extension CanvasView {
                             || self.window?.isOnActiveSpace == false
                     else { return }
                     self.clearAllTileSnaps()
+                    Backgrounds.ci.clearCaches()
+                    malloc_zone_pressure_relief(nil, 0)
                     var changed = false
                     for t in self.tiles.values where !t.offSpaceSlow && t.lod.fps == 1 && t.lod.res > 0 {
                         t.offSpaceSlow = true
@@ -233,9 +236,9 @@ extension CanvasView {
         // full size, 3 new streams in the tail (3 of 8 zooms late with that pass, 0 of 9 without).
         let views = window?.isVisible == false ? [] : fly.map { $0.near ? [$0.to] : [cam, $0.to] } ?? [cam]
         let around = bounds.insetBy(dx: -bounds.width, dy: -bounds.height)
-        // Battery saver: on battery, every tile but the one with the keyboard at half its rate. The power
-        // source is asked once per pass at rest, never per frame.
+        // Battery saver & system RAM/thermal pressure: asked once per pass at rest, never per frame.
         let saver = full && Settings.shared.bool(.batterySaver) && onBattery()
+        let underPressure = SystemPressure.isActive()
         if full, modal == nil { updateMini() }  // not over an open panel
         var covered = Set<CGWindowID>()
         for t in tiles.values {
@@ -270,6 +273,8 @@ extension CanvasView {
             if t === hovered || t === inside, part > 0, let w = warmth(t) {
                 best = LOD(res: max(best.res, w.res), fps: w.fps)
             }  // hover() asks for this pass; the tile the pointer left goes back down in it
+            best.fps = SystemPressure.shedFPS(
+                best.fps, focused: t === focus, hovered: t === hovered || t === inside, underPressure: underPressure)
             if t === mini?.tile {
                 let m = miniLOD(t)
                 best = LOD(res: max(best.res, m.res), fps: m.fps)
@@ -278,8 +283,14 @@ extension CanvasView {
             // 0.125 while you were in a window made 5 streams grow again at each zoom out (2 of 9 zooms
             // late, against 0 of 9 without the drop).
             if part == 0 { best.res = max(best.res, min(t.lod.res, 0.25)) }
+            if tiles.count <= 8, part > 0 {
+                best.res = max(best.res, 0.5)
+            }
             if tiles.count <= 6, (t === focus || t.id == fullBefore), part > 0 {
                 best.res = max(best.res, 0.75)
+            }
+            if t === focus, part > 0, full, fills(t) || cam.near(tileView(t)) {
+                best.res = 1.0
             }
             if full || t.lod.res == 0 {
                 t.wanted = best
@@ -302,6 +313,20 @@ extension CanvasView {
         }
         // a modal panel's first 2 s: no lids, so the switcher's previews of windows out of view are fresh
         if full { lid(modal != nil ? [] : covered) }
+        // At landing/rest (`fly == nil && steering == nil`), reconcile immediately without waiting 0.15 s for
+        // `lastMove`: promote focused landed tiles to full 1.0 Retina in <= 1 frame and flush any `size.didSet`
+        // stream reconfigs that were deferred during motion.
+        if full, !Tile.held {
+            if let f = focus, f.paused != .shared, f.wanted.res >= 1.0, f.wanted.fps > 0,
+                f.lod.res < 1.0 || f.sizeDeferred
+            {
+                f.setLOD(f.wanted)
+            }
+            for t in tiles.values
+            where t !== focus && t.paused != .shared && t.lod.fps > 0 && t.lod.res > 0 && t.sizeDeferred {
+                t.setLOD(t.wanted.fps > 0 && t.wanted.res > 0 ? t.wanted : t.lod)
+            }
+        }
         let streamWork = needsStreamWork()
         if streamWork { streamsCheckDue = true }
         if streamWork || fly != nil || steering != nil { wake() }
@@ -441,13 +466,20 @@ extension CanvasView {
     /// waiting covers (not while the view moves), idle Metal drawables, Core Image's pools, the wallpaper of
     /// Glass (read again from its small file), a closed Settings window, and malloc's free pages.
     func relieve() {
+        SystemPressure.noteMemoryPressure()
         log("memory: macOS asks for memory, \(lidPool.count) covers, the caches and a closed Settings window go")
         if fly == nil, steering == nil, drag == nil, inside == nil {
             while let w = lidPool.popLast() { w.close() }
             endDirect()
         }
+        Backgrounds.markActiveWorldVolatile()
         Backgrounds.clearCache()
         Backgrounds.queue.async { Backgrounds.wall = nil }
+        if gridStep >= 0, let cur = gridPictures[gridStep] {
+            gridPictures = [gridStep: cur]
+        } else {
+            gridPictures = [:]
+        }
         SettingsWindow.release()
         let vis = viewWorld
         for t in tiles.values where t.paused == .shared && !t.layer.frame.intersects(vis) {
@@ -455,6 +487,30 @@ extension CanvasView {
         }
         clearAllTileSnaps()
         malloc_zone_pressure_relief(nil, 0)
+        if fly == nil, steering == nil { updateLOD(force: true) }
+    }
+
+    /// Caps total retained `canvasSnap`/`focusSnap` raster bytes across all tiles to 16 MB at rest by evicting
+    /// non-focus snapshots first so Focus morph caches never contribute to CG Raster memory bloat.
+    private func trimTileSnapBudget(maxBytes: Int = 16 * 1024 * 1024) {
+        func snapBytes(_ s: TileSnap?) -> Int { s.map { $0.image.bytesPerRow * $0.image.height } ?? 0 }
+        var total = 0
+        for t in tiles.values { total += snapBytes(t.canvasSnap) + snapBytes(t.focusSnap) }
+        guard total > maxBytes else { return }
+        let ordered = tiles.values.sorted {
+            let p0 = ($0 === focus || fills($0)) ? 1 : 0
+            let p1 = ($1 === focus || fills($1)) ? 1 : 0
+            return (p0, $0.used) < (p1, $1.used)
+        }
+        for t in ordered where total > maxBytes {
+            if t === focus || fills(t) { continue }
+            let freed = snapBytes(t.canvasSnap) + snapBytes(t.focusSnap)
+            if freed > 0 {
+                t.canvasSnap = nil
+                t.focusSnap = nil
+                total -= freed
+            }
+        }
     }
     func armLidTrim() {
         let needsShrink = lidPool.contains { $0.frame.width > 1 || $0.frame.height > 1 }
@@ -473,12 +529,12 @@ extension CanvasView {
     /// stream change at the way in or out. ponytail: every tile the pointer crosses under 50% is warmed, at
     /// rest; add a dwell if a sweep over many tiles shows hitches.
     func warmth(_ t: Tile) -> LOD? {
-        guard cam.scale * t.zoom < 0.68, inside == nil || inside === t, modal == nil, t.window != nil, t.lod.res > 0
+        guard cam.scale * t.zoom < 0.85, inside == nil || inside === t, modal == nil, t.window != nil, t.lod.res > 0
         else {
             return nil
         }
         return LOD(
-            res: LOD.pickCrisp(zoom: tileView(t).scale * t.zoom, visible: 1).res,
+            res: 1.0,
             fps: inside === t ? stageHz : min(30, stageHz))
     }
     /// Tiles ride a spring now (a drop, a pile): the full pass waits until it settles, through lastMove, and

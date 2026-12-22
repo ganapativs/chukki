@@ -68,9 +68,13 @@ extension CanvasView {
         else { return }
         let now = CACurrentMediaTime()
         let waiting = tiles.values.filter { $0.paused == .shared }
-        func res(_ t: Tile) -> CGFloat { saverRes(waiting: max(waiting.count, 1), wanted: t.wanted.res, compact: true) }
-        func soft(_ t: Tile) -> Bool { t.peekRes < res(t) * 0.95 }
         func seen(_ t: Tile) -> Bool { cam.toView(t.layer.frame).intersects(bounds) }
+        func res(_ t: Tile) -> CGFloat {
+            let base = saverRes(waiting: max(waiting.count, 1), wanted: t.wanted.res, compact: true)
+            if seen(t) { return min(0.75, max(base, waiting.count <= 6 ? 0.75 : 0.5)) }
+            return min(base, 0.25)
+        }
+        func soft(_ t: Tile) -> Bool { t.peekRes < res(t) * 0.95 }
         guard
             let t = waiting.filter({
                 $0.staged && !$0.closing && !isUnder($0)
@@ -129,14 +133,22 @@ extension CanvasView {
         guard forceLow || waiting >= 1 || t.paused == .shared, let c = t.layer.contents else { return }
         let isSurface = c is IOSurface
         let srcW = (c as? IOSurface)?.width ?? asCGImage(c)?.width ?? 0
+        let visible = cam.toView(t.layer.frame).intersects(bounds)
         let baseRes =
             forceLow
             ? CGFloat(0.125)
             : saverRes(waiting: max(waiting, 1), wanted: t.wanted.res, compact: true)
-        let res =
-            !forceLow && waiting <= 2 && (t === focus || t.id == fullBefore)
-            ? max(0.75, baseRes)
-            : baseRes
+        // Keep visible .shared tiles crisp (0.5x-0.75x) while aggressively compacting off-screen .shared tiles
+        // (<= 0.25x, or 0.125x under memory pressure) so WindowServer reclaims IOSurface RAM immediately.
+        let res: CGFloat
+        if forceLow {
+            res = 0.125
+        } else if visible {
+            let floor: CGFloat = (waiting <= 6 || t === focus || t.id == fullBefore) ? 0.75 : 0.5
+            res = min(0.75, max(baseRes, floor))
+        } else {
+            res = min(baseRes, 0.25)
+        }
         let targetW = max(96, Int((t.size.width * 2 * res).rounded()))
         let targetH = max(64, Int((t.size.height * 2 * res).rounded()))
         guard isSurface || srcW > targetW + 64 else { return }

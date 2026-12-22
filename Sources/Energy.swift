@@ -5,6 +5,43 @@ import Foundation
 import IOKit
 import QuartzCore
 
+/// Thread-safe system memory & thermal pressure tracker (30 s cooldown decay after macOS memory warnings) so
+/// non-focused background tiles shed capture FPS under heavy unified-memory/GPU contention while keeping the
+/// focused/hovered tile and canvas locked at 120 Hz.
+enum SystemPressure {
+    static let cooldownSeconds: Double = 30.0
+    private static let lock = NSLock()
+    private static var pressureUntil = 0.0
+
+    static func noteMemoryPressure(now: Double = CACurrentMediaTime()) {
+        lock.lock()
+        pressureUntil = max(pressureUntil, now + cooldownSeconds)
+        lock.unlock()
+    }
+
+    static func isActive(
+        now: Double = CACurrentMediaTime(),
+        thermal: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
+    ) -> Bool {
+        if thermal == .serious || thermal == .critical { return true }
+        lock.lock()
+        let active = now < pressureUntil
+        lock.unlock()
+        return active
+    }
+
+    static func shedFPS(_ fps: Int, focused: Bool, hovered: Bool, underPressure: Bool) -> Int {
+        guard underPressure, !focused, !hovered else { return fps }
+        return fps <= 1 ? fps : min(fps, 5)
+    }
+
+    static func resetForTesting() {
+        lock.lock()
+        pressureUntil = 0
+        lock.unlock()
+    }
+}
+
 struct EnergySnapshot: Equatable {
     var time = 0.0
     var userTimeNs: UInt64 = 0

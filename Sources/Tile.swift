@@ -52,6 +52,10 @@ final class Tile: NSObject, SCStreamOutput {
     static let maxLiveStreams = 16
     static var activeStreams = 0  // under Tile.lock: streams currently running across all tiles
     static var onStreamSlotFreed: (() -> Void)?  // main thread: wakes deferred tiles when a live stream ends
+    /// Main thread: true while a camera flight or gesture is active so `size.didSet` defers stream reconfigs
+    /// to landing + 1 frame instead of stalling mid-flight.
+    static var inMotion: (() -> Bool)?
+    static var onDeferredSize: (() -> Void)?
     var stripDirty = false  // viewport-culled zoom skipped this tile's strip; reconciled on pan-in or rest
     var closed = false  // under Tile.lock: the window is gone, no stream may start for it
     var offSpaceSlow = false  // main thread
@@ -77,9 +81,19 @@ final class Tile: NSObject, SCStreamOutput {
     var window: SCWindow?  // nil = a placeholder (Loader.swift)
     let id: CGWindowID
     /// The real window's size in points: a size preset (Desktop, Tablet, Mobile) changes it and Chrome lays the
-    /// page out again. A size change now changes the stream at once; before, setLOD looked only at the level of
-    /// detail, so the picture stayed squeezed and then healed blurry after over 1 s.
-    var size: CGSize { didSet { if size != oldValue, lodAt > 0, lod.fps > 0, lod.res > 0 { setLOD(lod) } } }
+    /// page out again. A size change updates the stream at once at rest, or defers to landing + 1 frame while a
+    /// camera flight or gesture is in motion so SCStream reconfigs never drop mid-flight frames.
+    var size: CGSize {
+        didSet {
+            guard size != oldValue, lodAt > 0, lod.fps > 0, lod.res > 0 else { return }
+            if Tile.inMotion?() == true {
+                sizeDeferred = true
+                Tile.onDeferredSize?()
+            } else {
+                setLOD(lod)
+            }
+        }
+    }
     // the size asked of Chrome and not answered yet: the view flies to that one (tileView)
     var want: CGSize? { didSet { slow = false } }
     var slow = false  // Chrome has not answered in 0.3 s: the stream no longer waits for it (tick)
@@ -167,7 +181,7 @@ final class Tile: NSObject, SCStreamOutput {
     var got = 0
     // when lod was last set; the width a new stream was already made for; the window size the stream was set
     // for
-    var lodAt = 0.0, healed = 0, streamSize = CGSize.zero
+    var lodAt = 0.0, healed = 0, streamSize = CGSize.zero, sizeDeferred = false
     private var lodGen = 0  // main thread: guards async overCap deferral reset against stale overwrites
     private var offSpaceDesired = false  // under Tile.lock: tracks intended off-space 0.2 fps state across setup hops
     static var repairs = 0
@@ -466,6 +480,7 @@ final class Tile: NSObject, SCStreamOutput {
         let gen = lodGen
         lodAt = CACurrentMediaTime()
         streamSize = size
+        sizeDeferred = false
         // No gap is counted across a stream change. The waiting pictures go only at a new rate: a menu's
         // grow or a heal kept them, and dropping them showed 1 to 2 repeats. The newest stays: on a page
         // that went still it may be the last one sent.
@@ -1298,7 +1313,10 @@ final class Tile: NSObject, SCStreamOutput {
                 DispatchQueue.main.async { Tile.onStreamSlotFreed?() }
             }
             Tile.lock.unlock()
-            both.forEach(Tile.end)
+            for s in both {
+                if let s { try? s.removeStreamOutput(self, type: .screen) }
+                Tile.end(s)
+            }
         }
     }
     func stop() {  // the window closed: its tile fades out in 0.15 s, it does not blink away
