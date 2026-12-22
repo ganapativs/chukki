@@ -690,8 +690,8 @@ final class Tile: NSObject, SCStreamOutput {
                         }
                     }
                     Tile.lock.unlock()
-                    // Detach output and release failed stream resources so replayd queues do not leak.
-                    Tile.end(s, output: self)
+                    // Detach output without stopCapture/Tile.ending since startCapture already failed.
+                    try? s.removeStreamOutput(self, type: .screen)
                     if rollback || freed {
                         DispatchQueue.main.async { [weak self = self] in
                             if let self, rollback, self.lodGen == gen {

@@ -276,7 +276,7 @@ final class NativeMeter: NSObject, SCStreamOutput {
                 if ok { self.stream = s }
                 Tile.lock.unlock()
                 guard ok else {
-                    Tile.end(s, output: self)
+                    try? s.removeStreamOutput(self, type: .screen)
                     return
                 }
                 let up = DispatchSemaphore(value: 0)
@@ -286,7 +286,7 @@ final class NativeMeter: NSObject, SCStreamOutput {
                         Tile.lock.lock()
                         if self.stream === s { self.stream = nil }
                         Tile.lock.unlock()
-                        Tile.end(s, output: self)
+                        try? s.removeStreamOutput(self, type: .screen)
                     }
                     up.signal()
                 }

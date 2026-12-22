@@ -52,7 +52,7 @@ extension CanvasView {
     private static var pendingTearOffs: [CGWindowID: PendingTearOff] = [:]
     private static var tearOffSpots: [CGWindowID: (point: CGPoint, at: Double)] = [:]
     private static var autoStagingIDs: [CGWindowID: Double] = [:]
-    private static var excludedPopups = Set<CGWindowID>()
+    private static var excludedPopups: [CGWindowID: Double] = [:]
     private static var placeWaitTokens: [CGWindowID: Int] = [:]
     private static var dropPageRetries: [ObjectIdentifier: Int] = [:]
     private static var watchRetryGen: [pid_t: Int] = [:]
@@ -1451,7 +1451,9 @@ extension CanvasView {
                         Self.pendingTearOffs = Self.pendingTearOffs.filter {
                             there.contains($0.key) || $0.value.startedAt >= refreshStart
                         }
-                        Self.excludedPopups.formIntersection(there)
+                        Self.excludedPopups = Self.excludedPopups.filter {
+                            there.contains($0.key) || $0.value >= refreshStart
+                        }
                         self.pipsOut = self.pipsOut.filter { there.contains($0.key) }
                         if !self.loaders.isEmpty {
                             self.outMarks.filter { !there.contains($0.expect) }.forEach(self.unmarkOut)
@@ -1467,7 +1469,7 @@ extension CanvasView {
                             if self.tiles[w.windowID] != nil { return true }
                             // Do not adopt a mid-drag detached tab window until mouse-up confirms it wasn't merged back.
                             if Self.pendingTearOffs[w.windowID] != nil { return false }
-                            if Self.excludedPopups.contains(w.windowID) { return false }
+                            if Self.excludedPopups[w.windowID] != nil { return false }
                             guard
                                 (w.title?.isEmpty == false || titles[w.windowID]?.isEmpty == false
                                     || w.windowID == asked),
@@ -1868,7 +1870,7 @@ extension CanvasView {
         Self.pendingTearOffs.removeValue(forKey: t.id)
         Self.tearOffSpots.removeValue(forKey: t.id)
         Self.autoStagingIDs.removeValue(forKey: t.id)
-        Self.excludedPopups.remove(t.id)
+        Self.excludedPopups.removeValue(forKey: t.id)
         Self.placeWaitTokens.removeValue(forKey: t.id)
         miniClosed.remove(t.id)
         hold = holdStep(hold, .gone(t))  // not yours any more, and its last picture (about 27.6 MB) is let go
@@ -2149,7 +2151,7 @@ extension CanvasView {
             Self.pendingTearOffs.removeValue(forKey: id)
             Self.tearOffSpots.removeValue(forKey: id)
             Self.autoStagingIDs.removeValue(forKey: id)
-            Self.excludedPopups.remove(id)
+            Self.excludedPopups.removeValue(forKey: id)
             Self.placeWaitTokens.removeValue(forKey: id)
         }
         if let p = pip, p.ax.map({ CFEqual($0, e) }) == true || (id != nil && p.id == id) {
@@ -2317,7 +2319,7 @@ extension CanvasView {
                     role: role, subrole: subrole, isModal: isModal, isFullScreen: isFull, layer: layer,
                     size: frame.size, title: title, documentURL: docURL, bundleID: bid, isWebApp: isWeb)
             else {
-                DispatchQueue.main.async { Self.excludedPopups.insert(id) }
+                DispatchQueue.main.async { Self.excludedPopups[id] = CACurrentMediaTime() }
                 log(
                     "new: left popup/dialog window \(id) (\(Int(frame.width))x\(Int(frame.height))) on your screen"
                 )
