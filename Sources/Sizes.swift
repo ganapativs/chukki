@@ -321,7 +321,7 @@ extension CanvasView {
                             self.wake()
                             return
                         }
-                        if self.fly.map({ !$0.near }) == true,
+                        if self.fly != nil || self.steering != nil,
                             self.window?.occlusionState.contains(.visible) == true
                         {
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.016, execute: applyFinishedResize)
@@ -690,12 +690,22 @@ extension CanvasView {
         let seen = CGRect(
             origin: cam.toWorld(.zero), size: CGSize(width: bounds.width / cam.scale, height: bounds.height / cam.scale)
         )
-        let edges =
-            NSEvent.modifierFlags.contains(.command)
-            ? []
-            : tiles.values.filter { $0 !== t && !$0.closing && $0.window != nil }.map(\.layer.frame).filter {
-                $0.intersects(seen)
+        let cmdOff = NSEvent.modifierFlags.contains(.command)
+        var edges: [CGRect] = []
+        var xs: [CGFloat] = []
+        var ys: [CGFloat] = []
+        if !cmdOff {
+            for u in tiles.values where u !== t && !u.closing && u.window != nil {
+                let ef = u.layer.frame
+                if ef.intersects(seen) {
+                    edges.append(ef)
+                    xs.append(ef.minX)
+                    xs.append(ef.maxX)
+                    ys.append(ef.minY)
+                    ys.append(ef.maxY)
+                }
             }
+        }
         let ex = a.x + r.dx * s.width * z
         let ey = a.y + r.dy * s.height * z
         func pull(_ v: CGFloat, _ es: [CGFloat]) -> (v: CGFloat, e: CGFloat, on: Bool)? {
@@ -704,10 +714,10 @@ extension CanvasView {
             return (e + (v > e ? 1 : -1) * d * d / near, e, d < near / 4)
         }
         var edge: CGPoint?
-        if r.dx != 0, let q = pull(ex, edges.flatMap { [$0.minX, $0.maxX] }) {
+        if r.dx != 0, let q = pull(ex, xs) {
             z = abs(q.v - a.x) / s.width
             if q.on { edge = CGPoint(x: q.e, y: .infinity) }
-        } else if r.dy != 0, let q = pull(ey, edges.flatMap { [$0.minY, $0.maxY] }) {
+        } else if r.dy != 0, let q = pull(ey, ys) {
             z = abs(q.v - a.y) / s.height
             if q.on { edge = CGPoint(x: .infinity, y: q.e) }
         }

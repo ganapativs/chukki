@@ -19,13 +19,16 @@ func snap(_ r: CGRect, others: [CGRect], scale: CGFloat, held: (x: CGFloat?, y: 
     // y is x with the axes swapped
     let flip = { (q: CGRect) in CGRect(x: q.minY, y: q.minX, width: q.height, height: q.width) }
     let back = { (g: Guide) in Guide(a: CGPoint(x: g.a.y, y: g.a.x), b: CGPoint(x: g.b.y, y: g.b.x), gap: g.gap) }
-    let x = snapAxis(r, others, scale, held.x)
-    let y = snapAxis(flip(r), others.map(flip), scale, held.y)
+    let flippedOthers = others.map(flip)
+    let xGaps = equalGaps(others)
+    let yGaps = equalGaps(flippedOthers)
+    let x = snapAxis(r, others, xGaps, scale, held.x)
+    let y = snapAxis(flip(r), flippedOthers, yGaps, scale, held.y)
     let o = CGPoint(x: x ?? r.minX, y: y ?? r.minY)
     let at = CGRect(origin: o, size: r.size)
     var g =
-        (x == nil ? [] : guides(at, others, scale))
-        + (y == nil ? [] : guides(flip(at), others.map(flip), scale).map(back))
+        (x == nil ? [] : guides(at, others, xGaps, scale))
+        + (y == nil ? [] : guides(flip(at), flippedOthers, yGaps, scale).map(back))
     g = g.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     return (o, (x, y), g)
 }
@@ -46,10 +49,11 @@ private func equalGaps(_ others: [CGRect]) -> [CGFloat] {
 }
 
 /// The snapped left edge along x, or nil.
-private func snapAxis(_ r: CGRect, _ others: [CGRect], _ scale: CGFloat, _ held: CGFloat?) -> CGFloat? {
+private func snapAxis(_ r: CGRect, _ others: [CGRect], _ gaps: [CGFloat], _ scale: CGFloat, _ held: CGFloat?)
+    -> CGFloat?
+{
     if let h = held, abs(h - r.minX) * scale <= 12 { return h }
     let w = r.width
-    let gaps = equalGaps(others)
     var best: CGFloat?
     func offer(_ v: CGFloat) { if abs(v - r.minX) < abs((best ?? .infinity) - r.minX) { best = v } }
     for o in others {
@@ -65,7 +69,7 @@ private func snapAxis(_ r: CGRect, _ others: [CGRect], _ scale: CGFloat, _ held:
 
 /// The lines for a tile snapped along x: one vertical line per aligned edge or centre, over both tiles plus 24
 /// screen points; equal gaps as segments.
-private func guides(_ r: CGRect, _ others: [CGRect], _ scale: CGFloat) -> [Guide] {
+private func guides(_ r: CGRect, _ others: [CGRect], _ gaps: [CGFloat], _ scale: CGFloat) -> [Guide] {
     let pad = 24 / scale
     var out: [Guide] = []
     for (x, theirs) in [
@@ -80,7 +84,6 @@ private func guides(_ r: CGRect, _ others: [CGRect], _ scale: CGFloat) -> [Guide
                 b: CGPoint(x: x, y: max(r.maxY, hit.map(\.maxY).max()!) + pad), gap: nil))
     }
     let row = others.filter { $0.minY < r.maxY && r.minY < $0.maxY }
-    let gaps = equalGaps(others)
     var pairs: [(CGRect, CGRect)] = []
     if let l = row.filter({ $0.maxX <= r.minX + 0.5 }).max(by: { $0.maxX < $1.maxX }) { pairs.append((l, r)) }
     if let n = row.filter({ $0.minX >= r.maxX - 0.5 }).min(by: { $0.minX < $1.minX }) { pairs.append((r, n)) }
@@ -160,16 +163,23 @@ extension CanvasView {
         g.free.x += d.x / s
         g.free.y += d.y / s
         let skip = [t] + g.mates.map(\.0)
-        let others =
-            !Settings.shared.bool(.guides)
-            ? []
-            : tiles.values.filter { u in
-                !skip.contains { $0 === u } && !u.closing && cam.toView(u.layer.frame).intersects(near)
-            }.map { u -> CGRect in
+        var others: [CGRect] = []
+        if Settings.shared.bool(.guides) {
+            let skipSet = g.mates.count > 1 ? Set(skip.map(ObjectIdentifier.init)) : nil
+            others.reserveCapacity(tiles.count)
+            for u in tiles.values where !u.closing {
+                if let skipSet {
+                    if skipSet.contains(ObjectIdentifier(u)) { continue }
+                } else if u === t || g.mates.first?.0 === u {
+                    continue
+                }
                 var f = u.layer.frame
-                f.size.height += CanvasView.header
-                return f
+                if cam.toView(f).intersects(near) {
+                    f.size.height += CanvasView.header
+                    others.append(f)
+                }
             }
+        }
         let out = snap(
             CGRect(origin: g.free, size: CGSize(width: size.width, height: size.height + CanvasView.header)),
             others: others, scale: s, held: g.held, off: off)

@@ -230,7 +230,8 @@ extension CanvasView {
         }
         full = (t.id, t.want ?? t.size)
         log("focus: window \(t.id) fills the screen, its own size \(Int(t.size.width))x\(Int(t.size.height))")
-        sizeLanded(t, target, immediate: true)
+        // Defer AX resize until landing so Chrome's layout response never triggers mid-flight stream reconfigs.
+        sizeLanded(t, target, immediate: false)
     }
     /// Focus is over, whatever ended it: the window gets its own size back immediately so it morphs with the
     /// exit flight instead of snapping after landing.
@@ -260,7 +261,7 @@ extension CanvasView {
                 if let snap = t.canvasSnap, snapMatches(snap, target: f.was, tile: t) {
                     startOptimisticMorph(t, target: f.was, snap: snap)
                 }
-                sizeLanded(t, f.was, immediate: true)
+                sizeLanded(t, f.was, immediate: false)
                 if pile(t) != nil { layPiles() }
             }
         }
@@ -270,15 +271,15 @@ extension CanvasView {
         full.flatMap { $0.id == t.id ? $0.was : nil } ?? page.flatMap { $0.id == t.id ? $0.was : nil }
             ?? (resizing?.tile === t ? shrunk : nil) ?? t.want ?? t.size
     }
-    /// Resizes Chrome for focus entry/exit. When `immediate` is true, starts on axQueue right away so Chrome
-    /// delivers its new aspect-ratio frame during the flight rather than causing a double-jump after landing.
+    /// Resizes Chrome for focus entry/exit. When `immediate` is false, defers until any active flight or
+    /// gesture ends so `Tile.size.didSet` never triggers a stream reconfig mid-motion.
     func sizeLanded(_ t: Tile, _ s: CGSize, immediate: Bool = false) {
         guard abs(t.size.width - s.width) > 2 || abs(t.size.height - s.height) > 2 || t.want != nil else { return }
         t.want = s
         func go() {
             guard t.want == s, tiles[t.id] === t else { return }
             let later = places.isEmpty || t.ax == nil  // no hidden display for now (lid closed)
-            if later || (!immediate && (fly.map({ !$0.near }) ?? false)) {
+            if later || (!immediate && (fly != nil || steering != nil)) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + (later ? 0.5 : 0.03), execute: go)
             } else {
                 resizeWindow(t, to: s)

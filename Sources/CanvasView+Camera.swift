@@ -95,6 +95,9 @@ extension CanvasView {
         }
         // Stop any independent pointer-parallax display link so it never commits competing transactions mid-flight.
         Backgrounds.stopParallaxSpring()
+        // Unlid tiles entering the flight destination once before frame 1 so `apply(flying: true)` never mutates
+        // `NSWindow` lids or queries `w.frame` mid-flight.
+        uncoverForCamera(c)
         fly = Fly(
             from: cam, around: around, to: c, view: bounds.size, at: t0, about: about, response: response, coast: coast)
         fly?.fresh = !moving
@@ -283,42 +286,45 @@ extension CanvasView {
         endFull()
         if let t = focus ?? ordered.max(by: { $0.used < $1.used }) { glide(to: tileView(t)) }
     }
+    /// Unlids any covered tile intersecting the expanded viewport at `target` (and current `cam`) once before a
+    /// flight begins, eliminating `NSWindow` lid mutations during 120 Hz flight frames.
+    private func uncoverForCamera(_ target: Camera) {
+        guard !lids.isEmpty else { return }
+        let near = bounds.insetBy(dx: -bounds.width / 2, dy: -bounds.height / 2)
+        let mainFrame = window?.screen?.frame ?? NSScreen.main?.frame ?? .zero
+        var anyUncover = false
+        for (id, w) in lids {
+            if CanvasView.lidOverlapsMain(w.frame, mainFrame: mainFrame) {
+                anyUncover = true
+                break
+            }
+            guard let t = tiles[id] else {
+                anyUncover = true
+                break
+            }
+            let f = t.layer.frame
+            if cam.toView(f).intersects(near) || target.toView(f).intersects(near) {
+                anyUncover = true
+                break
+            }
+        }
+        guard anyUncover else { return }
+        var keep = Set<CGWindowID>(minimumCapacity: lids.count)
+        for id in lids.keys {
+            guard let t = tiles[id] else { continue }
+            let f = t.layer.frame
+            if !cam.toView(f).intersects(near) && !target.toView(f).intersects(near) {
+                keep.insert(id)
+            }
+        }
+        lid(keep)
+    }
+
     func apply(flying: Bool = false) {
-        // the view moves: a window within half a screen of it, or of the flight's end, is painted again, so
-        // a tile that comes into view is live. The others stay covered:
-        if !lids.isEmpty {
-            // Check in place with zero heap allocations on steady frames; only allocate a reduced lid set when
-            // at least one covered tile actually enters the near viewport or was clamped onto the main screen.
-            let near = bounds.insetBy(dx: -bounds.width / 2, dy: -bounds.height / 2)
-            let flyTo = fly?.to
-            let mainFrame = window?.screen?.frame ?? NSScreen.main?.frame ?? .zero
-            var anyUncover = false
-            for (id, w) in lids {
-                if CanvasView.lidOverlapsMain(w.frame, mainFrame: mainFrame) {
-                    anyUncover = true
-                    break
-                }
-                guard let t = tiles[id] else {
-                    anyUncover = true
-                    break
-                }
-                let f = t.layer.frame
-                if cam.toView(f).intersects(near) || (flyTo?.toView(f).intersects(near) ?? false) {
-                    anyUncover = true
-                    break
-                }
-            }
-            if anyUncover {
-                var keep = Set<CGWindowID>(minimumCapacity: lids.count)
-                for id in lids.keys {
-                    guard let t = tiles[id] else { continue }
-                    let f = t.layer.frame
-                    if !cam.toView(f).intersects(near) && !(flyTo?.toView(f).intersects(near) ?? false) {
-                        keep.insert(id)
-                    }
-                }
-                lid(keep)
-            }
+        // Never mutate NSWindow lids or read `w.frame` during active flight frames; `glide(to:)` handles destination
+        // unlidding once before frame 1.
+        if !flying, !lids.isEmpty {
+            uncoverForCamera(fly?.to ?? cam)
         }
         // its rings are fixed to the window and the mesh is not. One compare a frame
         if rippleHost != nil, cam != rippleCam { endRipple() }
@@ -659,11 +665,13 @@ extension CanvasView {
             return budget
         }
         let moving = drag != nil || steering != nil
-        let still = drag == nil && steering == nil && now - lastMove > 0.15
+        let restStill = !moving && now - lastMove > 0.15
         let swap = { (t: Tile) in
             t.part == t.shown
                 ? t.filterDue
-                : t.part != nil ? t.shown != nil || !moving : still && (t.staged || now - t.offAt > 1)
+                : t.part != nil
+                    ? t.shown != nil || !moving
+                    : (restStill || (!moving && t === self.focus)) && (t.staged || now - t.offAt > 1)
         }
         var pendingMore = false
         for visibleFirst in [true, false] {
@@ -779,6 +787,7 @@ extension CanvasView {
                 cam = f.to
                 apply()
                 Self.landingLODDue = true
+                streamsCheckDue = true
             }
         } else if let s = steering {
             let u = min(max((shown - s.t0) / s.dur, 0), 1)
