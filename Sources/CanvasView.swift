@@ -75,6 +75,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var focusBarTileID: CGWindowID = 0
     var headGenState: UInt64 = 0
     var mapFadeGenState: UInt64 = 0
+    var mapHiddenForEmpty = false
     private var ownedTimers: [Timer] = []
     private var ownedMonitors: [Any] = []
     private var ownedNCObservers: [NSObjectProtocol] = []

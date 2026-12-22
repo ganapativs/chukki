@@ -1816,6 +1816,9 @@ enum CustomWallStore {
     static var storageDirectory: URL?
 
     private static let lock = NSLock()
+    private static let importQueue = DispatchQueue(label: "chukki.customwalls.import", qos: .utility)
+    private static let maxInputFileBytes = 64 * 1024 * 1024
+    private static let maxInputDimension = 20_000
     private static var cachedDir: URL?
     private static var cachedEntries: [CustomWallEntry]?
 
@@ -1989,7 +1992,7 @@ enum CustomWallStore {
         completion: @escaping (_ added: [CustomWallEntry], _ skippedLimit: Int, _ failed: Int) -> Void
     ) {
         let dir = directoryURL()
-        Backgrounds.queue.async {
+        importQueue.async {
             var added: [CustomWallEntry] = []
             var skippedLimit = 0
             var failed = 0
@@ -2005,12 +2008,17 @@ enum CustomWallStore {
                 let imported: CustomWallEntry? = autoreleasepool {
                     let accessed = url.startAccessingSecurityScopedResource()
                     defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                    if let fileSize = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? NSNumber,
+                        fileSize.int64Value <= 0 || fileSize.int64Value > Int64(maxInputFileBytes)
+                    {
+                        return nil
+                    }
                     guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
                         CGImageSourceGetCount(src) > 0,
                         let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
                         let rawW = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
                         let rawH = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
-                        rawW > 0, rawH > 0
+                        rawW > 0, rawH > 0, rawW <= maxInputDimension, rawH <= maxInputDimension
                     else { return nil }
                     let orientation = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
                     let swapped = orientation >= 5 && orientation <= 8
@@ -2023,10 +2031,9 @@ enum CustomWallStore {
                         kCGImageSourceCreateThumbnailWithTransform: true,
                         kCGImageSourceThumbnailMaxPixelSize: maxPx,
                     ]
-                    guard
-                        let oriented = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
-                            ?? CGImageSourceCreateImageAtIndex(src, 0, nil)
-                    else { return nil }
+                    guard let oriented = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
+                        return nil
+                    }
                     guard let thumb = Backgrounds.aspectFillCrop(oriented, width: 304, height: 202) else { return nil }
                     let id = UUID().uuidString.lowercased()
                     let pURL = plateURL(in: dir, id: id)

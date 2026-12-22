@@ -382,6 +382,7 @@ extension CanvasView {
         guard let box = allTiles, shouldShow else {
             if !map.isHidden, map.alphaValue > 0.01 {
                 mapFadeGenState &+= 1
+                mapHiddenForEmpty = true
                 let gen = mapFadeGenState
                 NSAnimationContext.runAnimationGroup({
                     $0.duration = Tokens.panelClose
@@ -395,13 +396,15 @@ extension CanvasView {
                     }
                 }
             } else if !map.isHidden, map.alphaValue <= 0.01 {
+                mapHiddenForEmpty = true
                 map.isHidden = true
                 layoutShelf()
             }
             return
         }
-        if map.isHidden || map.alphaValue < 0.99 {
+        if map.isHidden || mapHiddenForEmpty {
             mapFadeGenState &+= 1
+            mapHiddenForEmpty = false
             map.isHidden = false
             layoutShelf()
             rise(map)

@@ -1861,6 +1861,7 @@ extension CanvasView {
             }
         }
         tiles[t.id] = nil
+        if nearShaded?.id == t.id { hideNearShade() }
         if let sp = splitPair, sp.left == t.id || sp.right == t.id { endSplitPair(animated: false) }
         dropTileSnaps(t.id)
         unpinLive(t.id)

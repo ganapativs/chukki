@@ -500,6 +500,7 @@ extension CanvasView {
         if inside === t { leaveTile(why: "closed") }
         if directTile === t { endDirect(keep: false) }
         if hovered === t { hover(nil) }
+        if nearShaded?.id == t.id { hideNearShade() }
         vanish(t, extra: focus === t ? [ring] : [])
         if pressed { closeCheck(t) }
         let v = fly?.to ?? steering?.to ?? cam
