@@ -41,6 +41,10 @@ extension CanvasView {
             applyTheme()
         case .gridStyle, .depth, .halftoneAt, .halftoneCell:
             applyTheme()
+        case .bgParallax, .bgVariant:
+            picKey = nil
+            picWanted = nil
+            applyTheme(animated: false)
         case .gradient:
             paintShade()
             applyTheme(animated: false)
@@ -109,7 +113,8 @@ extension CanvasView {
         // Handled by AppDelegate, read directly on demand, or applied when opening windows/panels:
         case .snapGrid, .guides, .miniVideo, .newWindowProfile, .fullScreen, .openAtLogin, .updates, .haptics,
             .clickFocus, .ripple, .saverEvery, .extensionBridge, .switcherScope, .switcherTabs,
-            .autoStackMedia, .autoStackDomain, .autoColorProfile:
+            .autoStackMedia, .autoStackDomain, .autoColorProfile,
+            .introSeen, .soundFX, .soundVolume, .autoRescueDRM:
             break
         }
     }

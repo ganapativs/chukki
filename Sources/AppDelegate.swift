@@ -363,7 +363,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 .eqColours,
                 .saverEvery, .toolbarPlace, .browserEngines, .disabledBrowsers, .switcherScope, .switcherTabs,
                 .autoStackMedia,
-                .autoStackDomain, .autoColorProfile:
+                .autoStackDomain, .autoColorProfile,
+                .introSeen, .soundFX, .soundVolume, .bgParallax, .bgVariant, .autoRescueDRM:
                 break
             }
         }

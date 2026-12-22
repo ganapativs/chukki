@@ -104,7 +104,8 @@ enum Tokens {
     // Spacing and radii (continuous corners), in points.
     enum Radius {
         static let keyCap: CGFloat = 5, button: CGFloat = 8, tile: CGFloat = 10, switcher: CGFloat = 16,
-            sheet: CGFloat = 20, map: CGFloat = 20, toolbar: CGFloat = 18, swatch: CGFloat = 10, mapBlock: CGFloat = 2
+            sheet: CGFloat = 20, map: CGFloat = 20, toolbar: CGFloat = 18, swatch: CGFloat = 10, mapBlock: CGFloat = 2,
+            tour: CGFloat = 22
     }
     /// fillGap: between the windows of Fill Screen, and what a stack leaves free beside it. fanGap, fanAir:
     /// between the cards of an open stack, and round them, where a click closes it. shadeBlur: in screen
@@ -122,7 +123,10 @@ enum Tokens {
         pileStack: Spring = (0.26, 0.72), pileTurn: Spring = (0.26, 0.78),
         snapRelease: Spring = (0.18, 0.9), pilePeek: Spring = (0.22, 0.9), arrange: Spring = (0.28, 0.9),
         panelOpen: Spring = (0.18, 1.0), pressBack: Spring = (0.16, 1.0), badgePop: Spring = (0.2, 0.8),
-        miniMove: Spring = (0.26, 1.0), miniThrow: Spring = (0.32, 0.8)
+        miniMove: Spring = (0.26, 1.0), miniThrow: Spring = (0.32, 0.8),
+        tourStep: Spring = (0.28, 0.92), tourCard: Spring = (0.32, 0.86)
+    /// Minimum gap between emitted haptic/foley events so rapid drags or scrubs never buzz-spam the trackpad.
+    static let hapticCadence = 0.045
     /// The display link ticks on, with no work, this long after the view comes to rest. Paused at once, the
     /// ProMotion screen fell to 48 Hz and the next move got one frame of 21 ms about 100 ms in: 1 zoom in 4. In
     /// a bare test app, a layer moved in 450 ms bursts 1.5 s apart: 6 of 40 bursts late with the link paused

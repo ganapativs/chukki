@@ -690,7 +690,8 @@
         switcherCheck()
         appStatesCheck()
         copyCheck()
-        holdCheck()  // Switcher.swift, AppStates.swift, Copy.swift, Geometry.swift
+        uxSoundSelfCheck()
+        holdCheck()  // Switcher.swift, AppStates.swift, Copy.swift, Onboarding.swift, Geometry.swift
         // A thumb that rests through many scroll strokes. It lands at (0.5, 0.1); stroke 1 moves two
         // fingers 0.05 and the thumb 0.01 (under 0.015). The fingers lift (count 1) and land again (count
         // 3): the thumb drifts 0.01 more, 0.02 since it landed, but within this stroke it is still. Pads -1
