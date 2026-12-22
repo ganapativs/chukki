@@ -101,7 +101,7 @@ func switcherFirstPick(rows: Int, query: String, topIsFocus: Bool) -> Int {
     query.isEmpty && topIsFocus && rows > 1 ? 1 : 0
 }
 
-enum ModalKind { case switcher, scenes, sheet, firstRun }
+enum ModalKind { case switcher, scenes, sheet, issue, firstRun }
 
 /// The blur under a modal panel, over the whole window: the full-screen material, dimmed (black 0.30, Paper 0.10),
 /// so the panel's glass is not glass on grey glass. A click on it closes the panel; scroll and pinch stop here, so
@@ -334,6 +334,29 @@ final class ScopePillView: NSView {
     }
 }
 
+private final class SwitcherField: NSTextField {
+    var onScopeShortcut: ((SwitcherScope) -> Void)?
+    override func performKeyEquivalent(with e: NSEvent) -> Bool {
+        if e.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+            let chars = e.charactersIgnoringModifiers
+        {
+            switch chars {
+            case "1":
+                onScopeShortcut?(.all)
+                return true
+            case "2":
+                onScopeShortcut?(.windows)
+                return true
+            case "3":
+                onScopeShortcut?(.tabs)
+                return true
+            default: break
+            }
+        }
+        return super.performKeyEquivalent(with: e)
+    }
+}
+
 /// The switcher's panel, 660 wide and as tall as its rows (4 to 7, counted at open): the field, segmented scope pill
 /// (`All` · `Windows` · `Tabs`), and rows on the left; the picked window's live picture and tab context on the right.
 final class Switcher: NSObject, NSTextFieldDelegate {
@@ -341,7 +364,8 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         static var testTabsProvider: ((Tile) -> [BrowserTab])?
     #endif
     unowned let v: CanvasView
-    let panel: NSView, field = NSTextField(), rows: SwitcherRows, preview = CALayer(), previewWrap = CALayer()
+    let panel: NSView, field: NSTextField = SwitcherField(), rows: SwitcherRows, preview = CALayer(),
+        previewWrap = CALayer()
     let empty: NSTextField, position: NSTextField, hintBar: NSTextField, previewCaption: NSTextField
     let scopePill: ScopePillView
     // Pre-computed search indexes built once at open; AX tab rows merge asynchronously without clearing query.
@@ -390,6 +414,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             placeholder: Copy.Switcher.placeholder, placeholderColor: ink.withAlphaComponent(Tokens.inkTertiary),
             tracking: Tokens.switcherField.tracking)
         field.delegate = self
+        (field as? SwitcherField)?.onScopeShortcut = { [weak self] s in self?.setScope(s) }
         field.setAccessibilityLabel(Copy.Switcher.placeholder)
         field.frame = NSRect(x: 42, y: H - 54, width: 284, height: 44)
         position.frame = NSRect(x: 220, y: H - 84, width: 104, height: 16)
@@ -509,7 +534,8 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.indexGen == gen, self.v.switcher === self else { return }
-                self.tabItems = collected
+                let alive = Set(self.windowItems.map(\.tile.id))
+                self.tabItems = collected.filter { alive.contains($0.tile.id) }
                 self.filter()
             }
         }
@@ -721,14 +747,19 @@ final class Switcher: NSObject, NSTextFieldDelegate {
     func closeCurrent() {
         guard let item = currentItem else { return }
         haptic(.press)
-        if let tab = item.browserTab, tab.id.hasPrefix("ext:"), BrowserRegistry.shared.isBridgeConnected {
-            _ = BrowserRegistry.shared.closeBridgeTab(tab)
-            tabItems.removeAll { $0.browserTab?.id == tab.id }
-            let oldPick = pick
-            filter()
-            if !shownItems.isEmpty {
-                pick = min(oldPick, shownItems.count - 1)
-                show()
+        if let tab = item.browserTab {
+            if tab.id.hasPrefix("ext:"), BrowserRegistry.shared.isBridgeConnected {
+                _ = BrowserRegistry.shared.closeBridgeTab(tab)
+                tabItems.removeAll { $0.browserTab?.id == tab.id }
+                let oldPick = pick
+                filter()
+                if !shownItems.isEmpty {
+                    pick = min(oldPick, shownItems.count - 1)
+                    show()
+                }
+            } else {
+                // AX-discovered tabs have no safe close handle: never fall through and close the whole parent window.
+                haptic(.limit)
             }
             return
         }
@@ -864,6 +895,7 @@ extension CanvasView {
         modal = nil
         switcher = nil
         scenesPanel = nil
+        tour = nil
         if let active = issueSession {
             issueSession = nil
             active.cleanup()

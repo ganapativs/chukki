@@ -456,8 +456,8 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         scale.duration = 0.11
         scale.timingFunction = easeOut
         CATransaction.begin()
-        CATransaction.setCompletionBlock {
-            self.removeFromSuperview()
+        CATransaction.setCompletionBlock { [weak self] in
+            self?.removeFromSuperview()
             done()
         }
         l.add(fade, forKey: "fadeOut")
@@ -857,7 +857,8 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             let next = (cur + step + model.browsers.count) % model.browsers.count
             selectBrowser(model.browsers[next].bundleID)
             return true
-        case #selector(NSResponder.insertNewline(_:)):
+        case #selector(NSResponder.insertNewline(_:)),
+            #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
             guard visibleEntries.indices.contains(pickIndex) else { return true }
             let entry = visibleEntries[pickIndex]
             let forcePriv = NSEvent.modifierFlags.contains(.option)

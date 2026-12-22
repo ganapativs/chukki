@@ -823,7 +823,13 @@ final class Tile: NSObject, SCStreamOutput {
             } else {
                 staticSkip = 0
             }
-            let row = old == nil && all ? digestChange(surface, phase: phase, rest: false, near: []) : 0
+            let row: Int?
+            if old != nil || !all {
+                digestValid = false
+                row = 0
+            } else {
+                row = digestChange(surface, phase: phase, rest: false, near: [])
+            }
             let still = row == nil
             if let row, row > 0 {
                 moved.removeAll { abs($0 - row) < 64 }
@@ -1034,8 +1040,7 @@ final class Tile: NSObject, SCStreamOutput {
         let w = s.width
         let h = s.height
         let bpr = s.bytesPerRow
-        guard w > 0, h > 0, bpr >= w * 4 else { return 0 }
-        s.lock(options: .readOnly, seed: nil)
+        guard w > 0, h > 0, bpr >= w * 4, s.lock(options: .readOnly, seed: nil) == kIOReturnSuccess else { return 0 }
         defer { s.unlock(options: .readOnly, seed: nil) }
         let base = UnsafeRawPointer(s.baseAddress)
         let aligned = (Int(bitPattern: base) & 7) == 0 && (bpr & 7) == 0

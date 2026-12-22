@@ -723,7 +723,7 @@ extension CanvasView {
         guard let pop = newWindowPopover else { return }
         newWindowPopover = nil
         pop.dismiss(animated: animated) { [weak self] in
-            if self?.modal == nil { self?.window?.makeFirstResponder(self) }
+            if self?.modal == nil, self?.newWindowPopover == nil { self?.window?.makeFirstResponder(self) }
         }
     }
     /// Context-menu version grouped by every installed enabled browser, plus Web Apps. menuSpot must be set.

@@ -1201,14 +1201,11 @@ final class SoundWatch {
         let outBlock: AudioObjectPropertyListenerBlock
         let inBlock: AudioObjectPropertyListenerBlock
     }
-    private static let tableLock = NSLock()
-    private static var liveTable: [AudioObjectID: AudioProcessEntry] = [:]
-    private static var hasWarmWatcher = false
-
     private var listeners: [AudioObjectID: ListenerPair] = [:]
     private var sysBlock: AudioObjectPropertyListenerBlock?
     private let queue = DispatchQueue(label: "chukki.sound", qos: .userInteractive)
     private let tell: () -> Void
+    private var sayPending = false
     private var list = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal,
         mElement: kAudioObjectPropertyElementMain)
@@ -1228,10 +1225,6 @@ final class SoundWatch {
     }
 
     deinit {
-        SoundWatch.tableLock.lock()
-        SoundWatch.hasWarmWatcher = false
-        SoundWatch.liveTable.removeAll()
-        SoundWatch.tableLock.unlock()
         if #available(macOS 14.2, *) {
             if let sysBlock {
                 AudioObjectRemovePropertyListenerBlock(
@@ -1271,12 +1264,7 @@ final class SoundWatch {
                 AudioObjectRemovePropertyListenerBlock(id, &inAddr, queue, pair.inBlock)
             }
         }
-        var rebuilt: [AudioObjectID: AudioProcessEntry] = [:]
-        for id in now {
-            if let entry = readAudioProcessEntry(id) {
-                rebuilt[id] = entry
-            }
-            guard listeners[id] == nil else { continue }
+        for id in now where listeners[id] == nil {
             var outAddr = AudioObjectPropertyAddress(
                 mSelector: kAudioProcessPropertyIsRunningOutput, mScope: kAudioObjectPropertyScopeGlobal,
                 mElement: kAudioObjectPropertyElementMain)
@@ -1284,35 +1272,26 @@ final class SoundWatch {
                 mSelector: kAudioProcessPropertyIsRunningInput, mScope: kAudioObjectPropertyScopeGlobal,
                 mElement: kAudioObjectPropertyElementMain)
             let outBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                self?.refreshEntry(id)
                 self?.say()
             }
             let inBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                self?.refreshEntry(id)
                 self?.say()
             }
             AudioObjectAddPropertyListenerBlock(id, &outAddr, queue, outBlock)
             AudioObjectAddPropertyListenerBlock(id, &inAddr, queue, inBlock)
             listeners[id] = ListenerPair(outBlock: outBlock, inBlock: inBlock)
         }
-        SoundWatch.tableLock.lock()
-        SoundWatch.liveTable = rebuilt
-        SoundWatch.hasWarmWatcher = true
-        SoundWatch.tableLock.unlock()
     }
 
-    @available(macOS 14.2, *) private func refreshEntry(_ id: AudioObjectID) {
-        let updated = readAudioProcessEntry(id)
-        SoundWatch.tableLock.lock()
-        if let updated {
-            SoundWatch.liveTable[id] = updated
-        } else {
-            SoundWatch.liveTable.removeValue(forKey: id)
+    private func say() {
+        guard !sayPending else { return }
+        sayPending = true
+        queue.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+            guard let self else { return }
+            self.sayPending = false
+            DispatchQueue.main.async(execute: self.tell)
         }
-        SoundWatch.tableLock.unlock()
     }
-
-    private func say() { DispatchQueue.main.async(execute: tell) }
 }
 
 @available(macOS 14.2, *) private func readAudioProcessEntry(_ id: AudioObjectID) -> AudioProcessEntry? {
@@ -1387,6 +1366,7 @@ final class NativeMusicBridge {
     private let queue = DispatchQueue(label: "chukki.nativemusic", qos: .userInitiated)
     private let cacheLock = NSLock()
     private var artCache: [String: CGImage] = [:]
+    private var latestTitleByApp: [String: String] = [:]
 
     static func squareCover(from img: CGImage) -> CGImage? {
         let side = min(img.width, img.height)
@@ -1418,7 +1398,9 @@ final class NativeMusicBridge {
         onArt: @escaping (String, String, CGImage) -> Void
     ) {
         guard !hooks else { return }
-        let missing = NativeMusicBridge.supportedApps.intersection(outputBundles).subtracting(activeTrackedApps)
+        let missing = NativeMusicBridge.supportedApps.filter { app in
+            !activeTrackedApps.contains(app) && outputBundles.contains { b in b == app || b.hasPrefix(app + ".") }
+        }
         guard !missing.isEmpty else { return }
         queue.async { [weak self] in
             guard let self else { return }
@@ -1511,10 +1493,27 @@ final class NativeMusicBridge {
                 self.storeAndDeliver(img, key: cacheKey, app: app, title: title, deliver)
                 return
             }
-            // Local window cover capture when Music or Spotify has an open player window with a cover rect.
-            self.captureNativeWindowCover(app: app, pidHint: pidHint, coverHint: coverHint) { [weak self] winArt in
-                guard let self, let winArt else { return }
-                self.storeAndDeliver(winArt, key: cacheKey, app: app, title: title, deliver)
+            // Retry capture briefly so rapid track skips don't permanently cache the previous song's artwork.
+            self.cacheLock.lock()
+            self.latestTitleByApp[app] = cleanTitle
+            self.cacheLock.unlock()
+            for delay in [0.35, 1.2] {
+                self.queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self else { return }
+                    self.cacheLock.lock()
+                    let stillCurrent = self.latestTitleByApp[app] == cleanTitle
+                    self.cacheLock.unlock()
+                    guard stillCurrent else { return }
+                    self.captureNativeWindowCover(app: app, pidHint: pidHint, coverHint: coverHint) {
+                        [weak self] winArt in
+                        guard let self, let winArt else { return }
+                        self.cacheLock.lock()
+                        let stillCurrentAfter = self.latestTitleByApp[app] == cleanTitle
+                        self.cacheLock.unlock()
+                        guard stillCurrentAfter else { return }
+                        self.storeAndDeliver(winArt, key: cacheKey, app: app, title: title, deliver)
+                    }
+                }
             }
         }
     }
@@ -1666,6 +1665,9 @@ final class NativeMusicBridge {
             return
         }
         var rect = coverHint
+        var targetWinID: CGWindowID?
+        let wins = axWindows(pid)
+        if let first = wins.first { targetWinID = axWindowID(first) }
         if rect == nil {
             rect = inspectNativePlayerAX(pid: pid, bundleID: app, audioOutputting: false)?.cover
         }
@@ -1676,8 +1678,14 @@ final class NativeMusicBridge {
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { content, _ in
             guard
                 let win = content?.windows.first(where: {
-                    $0.owningApplication?.processID == pid && $0.frame.width > 120 && $0.frame.height > 60
+                    $0.owningApplication?.processID == pid && $0.windowLayer == 0
+                        && (targetWinID == nil || $0.windowID == targetWinID)
+                        && $0.frame.width > 120 && $0.frame.height > 60
                 })
+                    ?? content?.windows.first(where: {
+                        $0.owningApplication?.processID == pid && $0.windowLayer == 0
+                            && $0.frame.width > 120 && $0.frame.height > 60
+                    })
             else {
                 done(nil)
                 return

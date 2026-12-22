@@ -982,6 +982,131 @@ func renderNextGen() {
         }
     }
     Backgrounds.clearCache()
+
+    // MARK: Regression checks for deep audit fixes
+    do {
+        // 1. PlayBar unhide after Zen Mode + PlayBar.place() uses canvas bounds, not its own bounds.
+        let (pbWin, pbView, pbTiles) = makeCanvas(theme: "Graphite")
+        let pbBar = NSView(frame: NSRect(x: 600, y: 12, width: 240, height: 36))
+        pbView.toolbar = pbBar
+        pbView.addSubview(pbBar)
+        pbView.setZen(true, animated: false)
+        let pb = PlayBar(Track(title: "Test Song", by: "Artist", tile: pbTiles[0].id, on: true, at: 1), pbView)
+        pbView.playBar = pb
+        pbView.addSubview(pb)
+        pb.isHidden = true
+        pb.alphaValue = 0
+        pb.place()
+        ok(
+            "PlayBar.place computes positive wordsWant against canvas bounds (got \(Int(pb.wordsWant)))",
+            pb.wordsWant > 40)
+        pbView.setZen(false, animated: false)
+        pbView.fadeBars()
+        ok("PlayBar unhides cleanly after exiting Zen Mode", !pb.isHidden)
+        pb.removeFromSuperview()
+        pbWin.close()
+
+        // 2. instantPIDAudioWindow & singleWindowAudioFallback never hijack audio from a sibling web app.
+        let pwaHit = instantPIDAudioWindow(
+            for: 100, freshOnset: true,
+            candidates: [
+                PIDWindowAudioCandidate(
+                    id: 1, pid: 100, isMinimized: false, isAudio: false, isActiveOrFocused: true,
+                    hasActivePlayerOrVideo: false, bundleID: "com.google.Chrome", isWeb: false),
+                PIDWindowAudioCandidate(
+                    id: 2, pid: 200, isMinimized: false, isAudio: false, isActiveOrFocused: false,
+                    hasActivePlayerOrVideo: false, bundleID: "com.google.Chrome.app.xyz", isWeb: true),
+            ])
+        ok("instantPIDAudioWindow skips silent Chrome when a sibling PWA exists", pwaHit == nil)
+        let fallbackHit = CanvasView.singleWindowAudioFallback(
+            for: "com.google.Chrome",
+            candidates: [
+                (1, "com.google.Chrome", false, false),
+                (2, "com.google.Chrome.app.xyz", true, false),
+            ])
+        ok("singleWindowAudioFallback skips silent Chrome when a sibling PWA exists", fallbackHit == nil)
+
+        // 3. DiagnosticsRedactor scrubs scenes.json sensitive keys and fails closed on corrupt JSON.
+        let rawScene = Data(
+            #"{"domain":"private.example","name":"Work","profile":"Corp","titleTokens":["secret"],"title":"Inbox"}"#
+                .utf8)
+        let redData = DiagnosticsRedactor.sanitizeJSONData(rawScene, enabled: true)
+        let redText = String(decoding: redData, as: UTF8.self)
+        ok(
+            "DiagnosticsRedactor scrubs domain, name, profile, titleTokens, and title",
+            !redText.contains("private.example") && !redText.contains("\"Work\"")
+                && !redText.contains("\"Corp\"") && !redText.contains("secret") && !redText.contains("Inbox"))
+        let corrupt = Data("{not json: secret-title".utf8)
+        let failClosed = String(decoding: DiagnosticsRedactor.sanitizeJSONData(corrupt, enabled: true), as: UTF8.self)
+        ok(
+            "DiagnosticsRedactor fails closed on corrupt JSON",
+            !failClosed.contains("secret-title") && failClosed.contains("unparseable-json-omitted"))
+
+        // 4. openIssueReporter works cleanly even when another modal (Switcher) is already open.
+        let (irWin, irView, _) = makeCanvas(theme: "Graphite")
+        irView.openSwitcher()
+        irView.openIssueReporter()
+        ok(
+            "openIssueReporter replaces an existing modal without clearing issueSession",
+            irView.modal?.kind == .issue && irView.issueSession != nil)
+        irView.closeModal(animated: false)
+        ok("closeModal clears issueSession cleanly", irView.issueSession == nil)
+        irWin.close()
+
+        // 5. Switcher Cmd+Delete on an AX-discovered tab never closes the parent browser window.
+        let (swTabWin, swTabView, swTabTiles) = makeCanvas(theme: "Graphite")
+        let parentTile = swTabTiles[0]
+        swTabView.openSwitcher()
+        if let sw = swTabView.switcher {
+            let axTab = BrowserTab(
+                id: "ax:\(parentTile.id):0", windowID: parentTile.id, index: 0, title: "Docs Tab", active: true)
+            sw.shownItems = [
+                .tab(tile: parentTile, tab: axTab, windowName: "Docs", detail: "Tab", text: "Docs Tab", used: 1)
+            ]
+            sw.pick = 0
+            sw.closeCurrent()
+            ok(
+                "Switcher Cmd+Delete on AX tab keeps parent browser window open",
+                swTabView.tiles[parentTile.id] === parentTile && !parentTile.closing)
+        }
+        swTabView.closeModal(animated: false)
+        swTabWin.close()
+
+        // 6. Cinema-plate stratumSpecs cover full vignette and sky star ranges without clipping seams.
+        let tharS = Backgrounds.stratumSpecs(for: .thar, hasPlate: true)
+        let tajS = Backgrounds.stratumSpecs(for: .taj, hasPlate: true)
+        let spitiS = Backgrounds.stratumSpecs(for: .spiti, hasPlate: true)
+        let horizonS = Backgrounds.stratumSpecs(for: .horizon, hasPlate: true)
+        ok(
+            "cinema-plate stratumSpecs avoid horizontal clipping seams",
+            tharS[2].yMin == 0 && tharS[2].yMax == 1.0
+                && tajS[2].yMin <= 0.30 && tajS[2].yMax == 1.0 && !tajS[2].inverseParallax
+                && spitiS[2].yMin <= 0.30 && spitiS[2].yMax == 1.0 && !spitiS[2].inverseParallax
+                && horizonS[1].yMax >= 0.85)
+
+        // 7. Wave Seigaiha texture has continuous top/bottom tile edge luminance (no 16 px tear).
+        if let wave = Backgrounds.tile(.waves, .white),
+            let data = wave.dataProvider?.data as Data?
+        {
+            let bpr = wave.bytesPerRow
+            let topRow = 0
+            let botRow = wave.height - 1
+            var maxDiff = 0
+            for x in stride(from: 0, to: wave.width, by: 4) {
+                let ta = Int(data[topRow * bpr + x * 4 + 3])
+                let ba = Int(data[botRow * bpr + x * 4 + 3])
+                maxDiff = max(maxDiff, abs(ta - ba))
+            }
+            ok("Wave Seigaiha texture wraps cleanly across tile seam (maxAlphaDiff=\(maxDiff))", maxDiff < 120)
+        }
+
+        // 8. Tile.digestValid check: axTextsSayPlaying rejects substrings of page title.
+        ok(
+            "axTextsSayPlaying rejects substrings of window/tab title",
+            !axTextsSayPlaying(["mute audio"], titles: ["How to mute audio in Chrome"])
+                && axTextsSayPlaying(["Mute this tab"], titles: ["Inbox"]))
+    }
+    Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
 }

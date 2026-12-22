@@ -123,8 +123,8 @@ extension BrowserAdapter {
             let vals = axValues(
                 el, [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXSelectedAttribute])
             var rawTitle =
-                (vals[0] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                ?? (vals[1] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                [vals[0], vals[1]].compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty } ?? ""
             if rawTitle.isEmpty {
                 rawTitle = axTabTitleFallback(el)
             }
@@ -179,7 +179,9 @@ extension BrowserAdapter {
         }
         if let match = els.first(where: { el in
             let t =
-                axString(el, kAXTitleAttribute) ?? axString(el, kAXDescriptionAttribute) ?? axTabTitleFallback(el)
+                [axString(el, kAXTitleAttribute), axString(el, kAXDescriptionAttribute)]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty } ?? axTabTitleFallback(el)
             return !tab.title.isEmpty && t.localizedCaseInsensitiveContains(tab.title)
         }) {
             return pressOrSelectTabElement(match)
@@ -561,24 +563,25 @@ struct DiaAdapter: BrowserAdapter {
         let priv = inspectPrivateWindow(element, title: title)
         let now = CACurrentMediaTime()
         cacheLock.lock()
-        if privateByWindowID.count > 128 {
-            privateByWindowID = privateByWindowID.filter { now - $0.value.at < 120 }
-        }
         privateByWindowID[id] = (title, priv, now)
         cacheLock.unlock()
     }
 
-    static func cachedPrivate(windowID: CGWindowID) -> Bool? {
+    static func cachedPrivate(windowID: CGWindowID, updatedTitle: String? = nil) -> Bool? {
         cacheLock.lock()
         defer { cacheLock.unlock() }
-        return privateByWindowID[windowID]?.isPrivate
+        guard var entry = privateByWindowID[windowID] else { return nil }
+        if let updatedTitle, !updatedTitle.isEmpty, entry.title != updatedTitle {
+            entry.title = updatedTitle
+            privateByWindowID[windowID] = entry
+        }
+        return entry.isPrivate
     }
 
     static func cachedPrivateForTitle(_ title: String?) -> Bool {
         guard let title, !title.isEmpty else { return false }
-        let now = CACurrentMediaTime()
         cacheLock.lock()
-        let matches = privateByWindowID.values.filter { $0.title == title && now - $0.at < 30 }
+        let matches = privateByWindowID.values.filter { $0.title == title }
         cacheLock.unlock()
         return !matches.isEmpty && matches.allSatisfy(\.isPrivate)
     }
@@ -653,7 +656,9 @@ struct DiaAdapter: BrowserAdapter {
                 let subrole = v[1] as? String
                 let roleDesc = v[2] as? String
                 let ident = v[3] as? String
-                let directLabel = (v[4] as? String) ?? (v[5] as? String) ?? ""
+                let directLabel =
+                    [v[4], v[5]].compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .first { !$0.isEmpty } ?? ""
                 let nextContainer =
                     inContainer || role == "AXOutline" || role == kAXListRole || role == "AXToolbar"
                     || (ident?.lowercased().contains("sidebar") == true)
@@ -897,12 +902,21 @@ private var geckoWokenPIDs: Set<pid_t> = []
 /// strip, address field, and web page without triggering window-move animations. Returns true on first wake.
 @discardableResult func wakeGeckoAX(pid: pid_t) -> Bool {
     geckoWakeLock.lock()
-    let fresh = geckoWokenPIDs.insert(pid).inserted
+    geckoWokenPIDs = geckoWokenPIDs.filter { kill($0, 0) == 0 }
+    if geckoWokenPIDs.contains(pid) {
+        geckoWakeLock.unlock()
+        return false
+    }
     geckoWakeLock.unlock()
-    guard fresh else { return false }
-    AXUIElementSetAttributeValue(
+    let err = AXUIElementSetAttributeValue(
         AXUIElementCreateApplication(pid), "AXManualAccessibility" as CFString, kCFBooleanTrue)
-    return true
+    if err == .success {
+        geckoWakeLock.lock()
+        geckoWokenPIDs.insert(pid)
+        geckoWakeLock.unlock()
+        return true
+    }
+    return false
 }
 
 struct FirefoxAdapter: BrowserAdapter {

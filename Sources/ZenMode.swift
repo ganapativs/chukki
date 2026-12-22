@@ -168,6 +168,10 @@ final class ZenPillView: NSView {
         if changed { relayout() }
     }
 
+    func stopPulse() {
+        eqBars.forEach { $0.removeAllAnimations() }
+    }
+
     private func startPulse() {
         let scales: [[CGFloat]] = [[0.4, 1.0, 0.5, 0.9, 0.4], [1.0, 0.4, 0.9, 0.5, 1.0], [0.6, 0.9, 0.4, 1.0, 0.6]]
         let durs: [Double] = [0.75, 0.62, 0.84]
@@ -290,6 +294,7 @@ extension CanvasView {
         } else {
             if let pill = zenPillView {
                 pill.layer?.removeAnimation(forKey: "edge")
+                pill.stopPulse()
                 if animated, !calm, pill.alphaValue > 0.01 {
                     NSAnimationContext.runAnimationGroup({
                         $0.duration = Tokens.panelClose
@@ -310,8 +315,6 @@ extension CanvasView {
                 let shouldShow: Bool
                 if v === map {
                     shouldShow = Settings.shared.bool(.showMap) && !tiles.isEmpty
-                } else if v === playBar {
-                    shouldShow = !playing.isEmpty
                 } else {
                     shouldShow = true
                 }
@@ -359,6 +362,7 @@ extension CanvasView {
 
     func layoutZen() {
         guard let pill = zenPillView else { return }
+        pill.update(music: playing.contains(where: \.on), locked: !lock.isEmpty, theme: Settings.shared.theme)
         pill.relayout()
         let isTop = Settings.shared.string(.toolbarPlace) != "Left"
         let y = isTop ? bounds.height - topSafeInset() - pill.frame.height : Shelf.edge

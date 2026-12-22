@@ -42,7 +42,11 @@ enum SettingsWindow {
         // AppearancePane.cache): a window you opened once is not 5 SwiftUI trees for the rest of the run.
         closeToken = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: w, queue: .main
-        ) { _ in DispatchQueue.main.asyncAfter(deadline: .now() + 30) { release() } }
+        ) { _ in
+            Backgrounds.settingsOpen = false
+            Backgrounds.clearActivePlate()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { release() }
+        }
         return w
     }
     /// Not while it shows. Also asked by macOS's memory warning (CanvasView.relieve).
@@ -59,6 +63,7 @@ enum SettingsWindow {
     static func show(pane: Int? = nil) {
         shownAt = CACurrentMediaTime()
         SoundFX.warm()
+        Backgrounds.settingsOpen = true
         if window == nil { window = make() }
         if let pane { (window!.contentViewController as? Panes)?.selectedTabViewItemIndex = pane }
         // With the keyboard in a tile the system's "main" screen is the hidden display, and center() put
@@ -364,7 +369,7 @@ struct AppearancePane: View {
                                             s.set(.bgLightAngle, String(stepped))
                                         }
                                     ),
-                                    in: 0...360,
+                                    in: 0...345,
                                     step: 15
                                 )
                                 .frame(width: 170)
@@ -852,15 +857,23 @@ struct CanvasPane: View {
             }
         }
         .onAppear {
-            memoryMB = footprintMB()
-            guard
-                let pid = NSRunningApplication.runningApplications(withBundleIdentifier: chromeID).first?
-                    .processIdentifier
-            else { return }
-            axQueue.async {
-                let p = chromeProfiles(pid).map(\.name).filter { !$0.isEmpty }
-                DispatchQueue.main.async { profiles = p }
-            }
+            refreshStats()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { n in
+            guard let w = n.object as? NSWindow, w === SettingsWindow.window else { return }
+            refreshStats()
+        }
+    }
+
+    private func refreshStats() {
+        memoryMB = footprintMB()
+        guard
+            let pid = NSRunningApplication.runningApplications(withBundleIdentifier: chromeID).first?
+                .processIdentifier
+        else { return }
+        axQueue.async {
+            let p = chromeProfiles(pid).map(\.name).filter { !$0.isEmpty }
+            DispatchQueue.main.async { profiles = p }
         }
     }
 }
@@ -1251,7 +1264,7 @@ struct UpdateRow: View {
             switch u.state {
             case .newest: Text(Copy.Update.newest)
             case .noAnswer: Text(Copy.Update.noAnswer)
-            case .found: Text(Updates.signed(Bundle.main.bundleURL) ? Copy.Update.note : Copy.Update.ownBuild)
+            case .found: Text(Updates.isCurrentBundleSigned ? Copy.Update.note : Copy.Update.ownBuild)
             case .updating: Text(Copy.Update.note)
             case .failed: Text(Copy.Update.failed)
             default: EmptyView()

@@ -14,6 +14,7 @@ extension CanvasView {
         var to = steering?.to ?? cam
         change(&to)
         guard to != (steering?.to ?? cam) else { return }
+        if nearShaded != nil { hideNearShade() }
         lookout = nil  // your hand chose another view
         // whole frames between two events: 1 at 120 events a second, 2 at 60
         let n = max(1, min(3, ((stamp - steerStamp) / frameDur).rounded()))
@@ -611,7 +612,7 @@ extension CanvasView {
 
     func stepStreams(now: Double, most: Int) -> Int {
         // Landing frame +1: trigger full LOD and stream reconciliation one frame after the flight commits its landing.
-        if fly == nil, Self.landingLODDue {
+        if fly == nil, steering == nil, Self.landingLODDue {
             Self.landingLODDue = false
             updateLOD(force: true)
         }

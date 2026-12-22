@@ -558,6 +558,9 @@ extension CanvasView {
             let next = t.wanted.res > 0 && t.wanted.fps > 0 ? t.wanted : t.lod
             if next.res > 0, next.fps > 0, (fly == nil && steering == nil) || t.layer.contents == nil {
                 t.setLOD(next, fresh: true)
+            } else {
+                // Flight/steering deferred restart: clear stale lod so landing reconciliation starts a live stream.
+                t.lod = LOD(res: 0, fps: 0)
             }
         }
         // a new window that never sent a picture: the paused look, not the skeleton under it

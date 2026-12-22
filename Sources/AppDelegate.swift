@@ -364,13 +364,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 self.hotKeys = []
                 self.onFront?(NSWorkspace.shared.frontmostApplication)
                 log("hot keys: now \(Settings.shared.string(.hotKeyMods))")
-                for top in NSApp.mainMenu?.items ?? [] {
-                    for i in top.submenu?.items ?? [] {
+                func updateMenuKeys(_ items: [NSMenuItem]) {
+                    for i in items {
                         if let id = i.representedObject as? String, let k = Copy.keys.first(where: { $0.id == id }) {
                             i.keyEquivalentModifierMask = Copy.mask(k)
                         }
+                        if let sub = i.submenu { updateMenuKeys(sub.items) }
                     }
                 }
+                updateMenuKeys(NSApp.mainMenu?.items ?? [])
             case .theme, .gradient, .gridStyle, .depth, .motion, .snapGrid, .guides, .miniVideo, .newWindowProfile,
                 .batterySaver, .openAtLogin, .updates, .haptics, .liveWindows, .clock, .showMap, .mapOpen, .clickFocus,
                 .ripple, .focusBackdrop, .halftoneAt, .halftoneCell, .playBar, .equalizer, .eqLook, .eqSmall,
@@ -520,7 +522,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         quitAt = 0
         NSApp.setActivationPolicy(.regular)
         window.alphaValue = 1
-        window.setFrame((canvasScreen() ?? NSScreen.main!).visibleFrame, display: true)
+        if let fallback = canvasScreen() ?? NSScreen.main ?? NSScreen.screens.first {
+            window.setFrame(fallback.visibleFrame, display: true)
+        }
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(c)
         NSApp.activate(ignoringOtherApps: true)
@@ -613,7 +617,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         window === self.window ? [window] : nil
     }
     func window(_ window: NSWindow, startCustomAnimationToEnterFullScreenWithDuration duration: TimeInterval) {
-        let screen = window.screen ?? canvasScreen() ?? NSScreen.main!
+        guard let screen = window.screen ?? canvasScreen() ?? NSScreen.main ?? NSScreen.screens.first else { return }
         self.window(window, startCustomAnimationToEnterFullScreenOn: screen, withDuration: duration)
     }
     func window(
@@ -633,7 +637,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         window === self.window ? [window] : nil
     }
     func window(_ window: NSWindow, startCustomAnimationToExitFullScreenWithDuration duration: TimeInterval) {
-        let target = (window.screen ?? canvasScreen() ?? NSScreen.main!).visibleFrame
+        let target =
+            (window.screen ?? canvasScreen() ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? window.frame
         let fast = min(duration, calm ? 0.05 : Self.fastFullScreenDuration)
         let fadingOut = leaving
         NSAnimationContext.runAnimationGroup {
@@ -761,8 +766,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
     @objc func newIncognito() {
         if let c = canvas {
+            let fallbackBrowser = BrowserRegistry.shared.installedBrowsers().first?.bundleID ?? chromeID
             c.openWindow(
-                browserID: BrowserRegistry.shared.hostBrowser(of: c.focus?.app?.bundleIdentifier) ?? chromeID,
+                browserID: BrowserRegistry.shared.hostBrowser(of: c.focus?.app?.bundleIdentifier) ?? fallbackBrowser,
                 profile: c.focus?.profile, incognito: true,
                 at: c.cam.toWorld(CGPoint(x: c.bounds.midX, y: c.bounds.midY)))
         }

@@ -64,17 +64,24 @@ enum DiagnosticsRedactor {
                     } else {
                         out[k] = redactJSONObject(v, enabled: true)
                     }
-                } else if lk == "title" || lk == "customname" || lk == "domainhint" || lk == "host" {
+                } else if lk == "title" || lk == "customname" || lk == "name" || lk == "profile"
+                    || lk == "domainhint" || lk == "domain" || lk == "host" || lk == "titletokens"
+                {
                     if v is String {
                         if lk.contains("domain") || lk == "host" {
                             out[k] = "domain-\(domainIdx).example"
                             domainIdx += 1
+                        } else if lk == "profile" {
+                            out[k] = "Profile-\(titleIdx)"
+                            titleIdx += 1
                         } else {
                             out[k] = "Window-\(titleIdx)"
                             titleIdx += 1
                         }
+                    } else if lk == "titletokens", let arr = v as? [Any] {
+                        out[k] = arr.enumerated().map { "tok-\($0.offset + 1)" }
                     } else {
-                        out[k] = v
+                        out[k] = redactJSONObject(v, enabled: true)
                     }
                 } else {
                     out[k] = redactJSONObject(v, enabled: true)
@@ -92,12 +99,15 @@ enum DiagnosticsRedactor {
     }
 
     static func sanitizeJSONData(_ data: Data, enabled: Bool) -> Data {
-        guard enabled,
-            let obj = try? JSONSerialization.jsonObject(with: data),
+        guard enabled else { return data }
+        guard let obj = try? JSONSerialization.jsonObject(with: data),
             let out = try? JSONSerialization.data(
                 withJSONObject: redactJSONObject(obj, enabled: true),
                 options: [.prettyPrinted, .sortedKeys])
-        else { return data }
+        else {
+            // Fail closed when redaction is enabled so corrupt JSON never leaks raw window titles or profiles.
+            return Data("{\n  \"redacted\": true,\n  \"error\": \"unparseable-json-omitted\"\n}\n".utf8)
+        }
         return out
     }
 
@@ -305,7 +315,10 @@ enum IssueReporter {
         note: String,
         redact: Bool,
         canvasSnap: CanvasDiagSnapshot,
-        existingDir: URL? = nil
+        existingDir: URL? = nil,
+        displaysSnapshot: [[String: Any]]? = nil,
+        settingsSnapshot: [String: Any]? = nil,
+        runningBrowsersSnapshot: [String]? = nil
     ) -> DiagnosticBundle? {
         flushLog()
         let fm = FileManager.default
@@ -332,8 +345,8 @@ enum IssueReporter {
         let osVer = ProcessInfo.processInfo.operatingSystemVersionString
         let screenGranted = CGPreflightScreenCaptureAccess()
         let axGranted = AXIsProcessTrusted()
-        let displays = displaySummary()
-        let settings = nonDefaultSettings()
+        let displays = displaysSnapshot ?? displaySummary()
+        let settings = settingsSnapshot ?? nonDefaultSettings()
 
         // Read recent logs & tail warnings/slow frames.
         var entries: [ZipArchiveBuilder.Entry] = []
@@ -405,7 +418,9 @@ enum IssueReporter {
         }
 
         // Running browser count summary (no window titles).
-        let runningBrowsers = NSWorkspace.shared.runningApplications
+        let runningBrowsers =
+            runningBrowsersSnapshot
+            ?? NSWorkspace.shared.runningApplications
             .compactMap(\.bundleIdentifier)
             .filter { id in
                 [
@@ -605,6 +620,7 @@ final class IssueReportSession: ObservableObject {
     private var tempDir: URL?
     private var workItem: DispatchWorkItem?
     private var cleaned = false
+    private var rebuildGen = 0
     private let queue = DispatchQueue(label: "chukki.diagnostics", qos: .userInitiated)
     var onDismiss: (() -> Void)?
 
@@ -616,6 +632,11 @@ final class IssueReportSession: ObservableObject {
             self.preparing = false
         } else {
             Self.cleanupAllTempDirs(forceAll: false)
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("\(IssueReporter.tempPrefix)\(UUID().uuidString)")
+            try? FileManager.default.createDirectory(
+                at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            self.tempDir = dir
             rebuild()
         }
     }
@@ -633,14 +654,30 @@ final class IssueReportSession: ObservableObject {
 
     func rebuild() {
         guard !cleaned else { return }
+        rebuildGen += 1
+        let gen = rebuildGen
         let currentNote = note
         let currentRedact = redactPersonalInfo
         let dir = tempDir
         let snap = canvasSnap
+        let displaysSnap = IssueReporter.displaySummary()
+        let settingsSnap = IssueReporter.nonDefaultSettings()
+        let browsersSnap = NSWorkspace.shared.runningApplications
+            .compactMap(\.bundleIdentifier)
+            .filter { id in
+                [
+                    "com.google.Chrome", "com.apple.Safari", "com.apple.SafariTechnologyPreview",
+                    "org.mozilla.firefox", "com.brave.Browser", "com.microsoft.edgemac", "company.thebrowser.dia",
+                ]
+                .contains(id)
+            }
+            .sorted()
         preparing = true
         queue.async { [weak self] in
             let made = IssueReporter.collectBundle(
-                note: currentNote, redact: currentRedact, canvasSnap: snap, existingDir: dir)
+                note: currentNote, redact: currentRedact, canvasSnap: snap, existingDir: dir,
+                displaysSnapshot: displaysSnap, settingsSnapshot: settingsSnap,
+                runningBrowsersSnapshot: browsersSnap)
             DispatchQueue.main.async {
                 guard let self else {
                     if let d = made?.tempDir { try? FileManager.default.removeItem(at: d) }
@@ -650,6 +687,7 @@ final class IssueReportSession: ObservableObject {
                     if let d = made?.tempDir { try? FileManager.default.removeItem(at: d) }
                     return
                 }
+                guard self.rebuildGen == gen else { return }
                 self.tempDir = made?.tempDir
                 self.bundle = made
                 self.preparing = false
@@ -666,25 +704,31 @@ final class IssueReportSession: ObservableObject {
     }
 
     func saveZip() {
-        guard let src = bundle?.zipURL else { return }
+        guard let src = bundle?.zipURL, let zipBytes = try? Data(contentsOf: src), !zipBytes.isEmpty else {
+            flashStatus("Save failed")
+            return
+        }
         let panel = NSSavePanel()
         panel.title = Copy.Issue.savePanelTitle
         panel.nameFieldStringValue = "Chukki-Diagnostics.zip"
         panel.allowedContentTypes = [.zip]
         panel.canCreateDirectories = true
-        panel.begin { [weak self] resp in
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] resp in
             guard resp == .OK, let dst = panel.url else { return }
             do {
-                if FileManager.default.fileExists(atPath: dst.path) {
-                    try FileManager.default.removeItem(at: dst)
-                }
-                try FileManager.default.copyItem(at: src, to: dst)
+                try zipBytes.write(to: dst, options: .atomic)
                 haptic(.land)
                 DispatchQueue.main.async { self?.flashStatus(Copy.Issue.saved) }
                 log("diagnostics: saved zip (\(dst.lastPathComponent))")
             } catch {
                 log("diagnostics: save failed: \(error.localizedDescription)")
+                DispatchQueue.main.async { self?.flashStatus("Save failed") }
             }
+        }
+        if let win = NSApp.keyWindow ?? NSApp.mainWindow {
+            panel.beginSheetModal(for: win, completionHandler: finish)
+        } else {
+            panel.begin(completionHandler: finish)
         }
     }
 
@@ -824,27 +868,30 @@ struct ReportIssueView: View {
                 )
                 .onChange(of: session.note) { _, _ in session.scheduleRebuild() }
 
-            // Included artifacts strip + privacy toggle
-            HStack(spacing: 6) {
-                if let b = session.bundle {
-                    if b.hasLogs { artifactPill(Copy.Issue.pillLogs, icon: "doc.text") }
-                    artifactPill(Copy.Issue.pillSystem, icon: "display")
-                    if b.hasLayout { artifactPill(Copy.Issue.pillLayout, icon: "square.grid.2x2") }
-                    if b.crashCount > 0 {
-                        artifactPill("\(Copy.Issue.pillCrashes) (\(b.crashCount))", icon: "exclamationmark.triangle")
+            // Included artifacts strip + privacy toggle on separate rows so crash badges never crowd 640 pt width.
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    if let b = session.bundle {
+                        if b.hasLogs { artifactPill(Copy.Issue.pillLogs, icon: "doc.text") }
+                        artifactPill(Copy.Issue.pillSystem, icon: "display")
+                        if b.hasLayout { artifactPill(Copy.Issue.pillLayout, icon: "square.grid.2x2") }
+                        if b.crashCount > 0 {
+                            artifactPill(
+                                "\(Copy.Issue.pillCrashes) (\(b.crashCount))", icon: "exclamationmark.triangle")
+                        }
+                        Spacer(minLength: 4)
+                        Text(IssueReporter.formatBytes(b.zipSizeBytes))
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.primary.opacity(0.07), in: Capsule())
+                    } else {
+                        Text(Copy.Issue.preparing)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
                     }
-                    Text(IssueReporter.formatBytes(b.zipSizeBytes))
-                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color.primary.opacity(0.07), in: Capsule())
-                } else {
-                    Text(Copy.Issue.preparing)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
                 }
-                Spacer(minLength: 8)
                 Toggle(Copy.Issue.redactLabel, isOn: $session.redactPersonalInfo)
                     .toggleStyle(.checkbox)
                     .font(.system(size: 11.5))
@@ -980,7 +1027,6 @@ extension CanvasView {
         session.onDismiss = { [weak self] in
             self?.closeModal()
         }
-        issueSession = session
 
         let size = NSSize(width: 640, height: 500)
         let (panel, content) = glass(size, radius: Tokens.Radius.tour)
@@ -989,7 +1035,9 @@ extension CanvasView {
         host.autoresizingMask = [.width, .height]
         content.addSubview(host)
 
-        openModal(.sheet, panel)
+        openModal(.issue, panel)
+        // Assign after openModal so closing a previously open modal never tears down the new session.
+        issueSession = session
         modal?.backdrop.onClick = { [weak self] in
             self?.closeModal()
         }

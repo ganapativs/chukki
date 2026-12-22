@@ -78,15 +78,18 @@ private final class AuxTitledWindowCache {
         seedFromCurrentWindows()
     }
 
+    private func auxInFront(_ aux: NSWindow, of cw: NSWindow) -> Bool {
+        aux.level > cw.level || aux.parent === cw || cw.attachedSheet === aux
+            || aux.orderedIndex < cw.orderedIndex
+    }
+
     private func seedFromCurrentWindows() {
         entries.removeAll(keepingCapacity: true)
         guard let cw = canvasWindow else { return }
         for win in NSApp.windows
         where win !== cw && win.styleMask.contains(.titled) && win.isVisible && !win.isMiniaturized {
-            let front =
-                win.level > cw.level || win.isKeyWindow || win.parent === cw || cw.attachedSheet === win
-                || (!cw.isKeyWindow && win.orderedIndex < cw.orderedIndex)
-            entries[ObjectIdentifier(win)] = Entry(window: win, frame: win.frame, inFrontOfCanvas: front)
+            entries[ObjectIdentifier(win)] = Entry(
+                window: win, frame: win.frame, inFrontOfCanvas: win.isKeyWindow || auxInFront(win, of: cw))
         }
     }
 
@@ -94,13 +97,12 @@ private final class AuxTitledWindowCache {
         guard win.styleMask.contains(.titled) else { return }
         if win === canvasWindow {
             if name == NSWindow.didBecomeKeyNotification || name == NSWindow.didBecomeMainNotification {
-                let cwLevel = win.level
                 for k in Array(entries.keys) {
                     guard var e = entries[k], let aux = e.window else {
                         entries[k] = nil
                         continue
                     }
-                    e.inFrontOfCanvas = aux.level > cwLevel || aux.parent === win || win.attachedSheet === aux
+                    e.inFrontOfCanvas = auxInFront(aux, of: win)
                     entries[k] = e
                 }
             }
@@ -112,13 +114,10 @@ private final class AuxTitledWindowCache {
             return
         }
         let cw = canvasWindow
-        let prevFront = entries[key]?.inFrontOfCanvas ?? false
         let becameFront =
             name == NSWindow.didBecomeKeyNotification || name == NSWindow.didBecomeMainNotification
             || (name == NSWindow.didChangeOcclusionStateNotification && entries[key] == nil)
-        let front =
-            becameFront || prevFront
-            || (cw.map { win.level > $0.level || win.parent === $0 || $0.attachedSheet === win } ?? true)
+        let front = becameFront || (cw.map { auxInFront(win, of: $0) } ?? true)
         entries[key] = Entry(window: win, frame: win.frame, inFrontOfCanvas: front)
     }
 
@@ -533,6 +532,8 @@ extension CanvasView {
                 v.alphaValue = 0
                 continue
             }
+            if v.isHidden { v.isHidden = false }
+            v.layer?.removeAnimation(forKey: "zenCollapse")
             // Any window, not only the one in the middle.
             backBar(v, over: full || pages.contains { barHidden($0, bar: v.frame) })
             let deferred = v === toolbar && toolbarDeferred

@@ -10,6 +10,7 @@ struct VideoPart {
     static let cols = 96, rows = 60, round = 8  // looks in a round: 1 s
     private(set) var part = CGRect.null  // units, y down. Null: a video whose edges were not found
     private(set) var rounds = 0  // rounds in a row with a moving patch: 2 make a video
+    private(set) var sampleSeq = 0  // monotonic frame counter so onset scans never clobber newer capture reads
     private var was: [UInt8] = [], hits = [UInt8](repeating: 0, count: cols * rows), n = 0, size = (0, 0),
         next = CGRect.null
 
@@ -21,6 +22,7 @@ struct VideoPart {
     }
     /// p: BGRA.
     mutating func look(_ p: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ row: Int) {
+        sampleSeq &+= 1
         if size != (w, h) {
             skip()
             size = (w, h)

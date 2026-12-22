@@ -526,6 +526,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
     func control(_ c: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
         let mods = NSApp.currentEvent?.modifierFlags.intersection(.deviceIndependentFlagsMask) ?? []
         if sel == #selector(NSResponder.deleteToBeginningOfLine(_:)), mods.contains(.command) {
+            guard field.stringValue.isEmpty else { return false }
             if store.scenes.indices.contains(pick) {
                 v.deleteScene(id: store.scenes[pick].id, store: store)
                 show()
@@ -603,6 +604,7 @@ extension CanvasView {
             return 0
         }
         if full != nil { endFull() }
+        if splitPair != nil { endSplitPair(animated: false) }
         if fan != nil { gather(follow: false) }
         let beforePos = centres()
         let beforeZoom = zooms()
@@ -630,6 +632,7 @@ extension CanvasView {
             return ids.count > 1 ? ids : nil
         }
         morph(targets)
+        settlePiles(Tokens.arrange)
         registerUndo("Scene: \(scene.name)", beforePos, zooms: beforeZoom)
         let camTo = Camera(
             scale: CGFloat(max(Camera.minScale, min(Camera.maxScale, scene.camera.scale))),

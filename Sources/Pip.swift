@@ -205,6 +205,12 @@ extension CanvasView {
                 DispatchQueue.main.async { self.mediaState.pipProbing = false }
                 return
             }
+            let normalByPID = Dictionary(
+                grouping: (content?.windows ?? []).filter {
+                    $0.windowLayer == 0 && pids.contains($0.owningApplication?.processID ?? -1)
+                },
+                by: { $0.owningApplication!.processID }
+            ).mapValues { $0.map(\.frame) }
             axQueue.async {
                 var matched: [(w: SCWindow, e: AXUIElement)] = []
                 var mapsByPID: [pid_t: [CGWindowID: AXUIElement]] = [:]
@@ -225,9 +231,14 @@ extension CanvasView {
                     let subrole = vals[0] as? String
                     let title = (vals[1] as? String) ?? w.title
                     guard isFloatingPipSubrole(subrole) || isPipTitle(title) else { continue }
+                    if (subrole == kAXDialogSubrole as String || subrole == kAXFloatingWindowSubrole as String),
+                        !isPipTitle(title),
+                        (normalByPID[pid] ?? []).contains(where: { $0.intersects(w.frame) })
+                    {
+                        continue
+                    }
                     if stageNow.contains(w.frame.origin)
                         && !shouldKeepPipOnStage(seen: seen, inFullScreen: inFullScreen, title: title)
-                        && isPipTitle(title)
                     {
                         continue
                     }
@@ -356,6 +367,10 @@ extension CanvasView {
             AXUIElementSetAttributeValue(e, kAXMainAttribute as CFString, kCFBooleanTrue)
             let f = pipWindowFrame(t.id) ?? axFrame(e)
             DispatchQueue.main.async {
+                guard self.pip === t else {
+                    self.pipBusy = false
+                    return
+                }
                 let p = f.map { CGPoint(x: $0.minX + u * $0.width, y: $0.minY + v * $0.height) }
                 guard let p, self.stageBounds.contains(p), pipTop(p, pid: pid, id: t.id) else {
                     self.pipBusy = false

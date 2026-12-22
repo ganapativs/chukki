@@ -181,7 +181,7 @@ struct Theme {
             switch backdrop {
             case .world(let w): return w.lightAngle
             case .radial(_, let a, let b):
-                let deg = atan2(b.x - a.x, a.y - b.y) * 180 / .pi
+                let deg = atan2(b.x - a.x, b.y - a.y) * 180 / .pi
                 return deg < 0 ? deg + 360 : deg
             default: return 315
             }

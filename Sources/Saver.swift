@@ -104,7 +104,7 @@ extension CanvasView {
                 DispatchQueue.main.async {
                     self.peekEnd(t, ax)
                     guard let img, self.tiles[t.id] === t, t.paused == .shared else { return }
-                    self.takeCover(t, img)
+                    self.takeCover(t, img, fromStageRegion: t.part != nil)
                     CATransaction.begin()
                     CATransaction.setDisableActions(true)
                     self.show(t, img)

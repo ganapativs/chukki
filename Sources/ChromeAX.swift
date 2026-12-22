@@ -206,7 +206,16 @@ func axChromeAudioTextIndicatesPlaying(_ s: String) -> Bool {
 }
 /// The same for all the texts of one element, without the page's own titles: a page can be called "How to mute audio".
 func axTextsSayPlaying(_ texts: [String], titles: [String?]) -> Bool {
-    texts.contains { !titles.contains($0) && axChromeAudioTextIndicatesPlaying($0) }
+    let lowers = titles.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter {
+        !$0.isEmpty
+    }
+    return texts.contains { raw in
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return false }
+        let low = t.lowercased()
+        if lowers.contains(where: { $0 == low || $0.contains(low) }) { return false }
+        return axChromeAudioTextIndicatesPlaying(t)
+    }
 }
 /// Walks non-web window chrome (including Safari's Smart Search Field and Firefox's tab radio buttons) for
 /// browsers that expose active audio via a mute/speaker button rather than an "Audio playing" window title suffix.
@@ -226,17 +235,26 @@ func chromeWindowAudio(_ ax: AXUIElement, title: String) -> (audible: Bool, inFr
         if role == "AXWebArea" || role == "AXMenuBar" || role == "AXMenu" { continue }
         // Exclude AXIdentifier: Safari sets id="UnifiedField._audioIndicator" on silent windows whose description says
         // "Mute All Tabs", so checking only human-facing text avoids false positives on inactive windows.
-        let texts = [v[1], v[2], v[3], v[4]].compactMap { $0 as? String }
+        let texts: [String]
+        if role == kAXButtonRole {
+            texts = [v[1], v[2], v[3], v[4]].compactMap { $0 as? String }
+        } else if role == kAXRadioButtonRole {
+            texts = [v[2], v[3]].compactMap { $0 as? String }
+        } else {
+            texts = [v[2], v[3]].compactMap { $0 as? String }
+        }
         var inTab = cur.inTab
         var tabSelected = cur.tabSelected
         var tabTitle = cur.tabTitle
         if role == kAXRadioButtonRole {
             inTab = true
             tabSelected = (v[4] as? NSNumber)?.boolValue == true
-            let raw = (v[1] as? String ?? v[2] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let raw =
+                [v[1], v[2]].compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty } ?? ""
             if !raw.isEmpty { tabTitle = tabWords(raw) }
         }
-        if role == kAXButtonRole || role == kAXStaticTextRole || role == kAXRadioButtonRole,
+        if role == kAXButtonRole || role == kAXRadioButtonRole,
             axTextsSayPlaying(texts, titles: [title, tabTitle])
         {
             return (true, inTab ? tabSelected : true, tabTitle)
@@ -278,6 +296,19 @@ func parentPID(of pid: pid_t) -> pid_t {
 
 func responsibleHostPID(of pid: pid_t) -> pid_t {
     guard pid > 1 else { return pid }
+    // Walk ancestors first so browsers/players launched from a terminal or IDE resolve to themselves,
+    // not to the terminal/launcher that owns the macOS responsible-process chain.
+    var cur = pid
+    for _ in 0..<6 {
+        let next = parentPID(of: cur)
+        guard next > 1, next != cur else { break }
+        if let bid = NSRunningApplication(processIdentifier: next)?.bundleIdentifier,
+            BrowserRegistry.shared.anyAdapter(for: bid) != nil || NativeMusicBridge.supportedApps.contains(bid)
+        {
+            return next
+        }
+        cur = next
+    }
     if let fn = responsiblePIDLookup {
         let r = fn(pid)
         if r > 1, r != pid { return r }

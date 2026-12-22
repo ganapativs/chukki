@@ -316,7 +316,7 @@ private var coalesceTimerArmed = false
 private func writeRawLog(_ line: String) {
     let data = Data(line.utf8)
     if let h = logHandle, logBytes + UInt64(data.count) <= maxLogBytes {
-        h.write(data)
+        try? h.write(contentsOf: data)
         logBytes += UInt64(data.count)
         return
     }
@@ -334,7 +334,7 @@ private func writeRawLog(_ line: String) {
     }
     if let h = try? FileHandle(forWritingTo: logURL) {
         logBytes = h.seekToEndOfFile()
-        h.write(data)
+        try? h.write(contentsOf: data)
         logBytes += UInt64(data.count)
         logHandle = h
     }

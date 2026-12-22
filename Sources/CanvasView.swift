@@ -163,10 +163,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         get { mediaState.soundOnAt }
         set { mediaState.soundOnAt = newValue }
     }
-    var soundFrom: Double? {  // mediaQueue's, the same
-        get { mediaState.soundFrom }
-        set { mediaState.soundFrom = newValue }
-    }
+    /// mediaQueue-only timestamp so background audio probes never race `mediaState` on main.
+    var soundFrom: Double? = nil
     var songSpots: [String: SongSpot] {  // Window or app: where its song is
         get { mediaState.songSpots }
         set { mediaState.songSpots = newValue }
@@ -643,10 +641,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.lookMedia() }.tolerance = 0.4
         soundWatch = SoundWatch { [weak self] in
             self?.lookMedia(force: true)
-            for s in [0.4, 1] {
-                DispatchQueue.main.asyncAfter(deadline: .now() + s) { self?.lookMedia(force: true) }
-            }
-        }  // again: Chrome marks the page a moment after its sound begins
+        }  // armMediaOnsetBursts owns follow-up probes after sound begins
         // The stage's rate is fixed for the run (HiddenDisplay.swift:12). If a 120 Hz screen comes later (a
         // lid opened after a 60 Hz launch), offer a restart once, and only where it can be seen (an undock
         // wakes to the lock screen). Asked at launch, on a screen change and when the canvas comes into
@@ -792,7 +787,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         Tile.others = { [weak self] t in
             (self?.tiles.values.compactMap { $0 === t ? nil : $0.window } ?? []) + [self?.pip?.window].compactMap { $0 }
         }
-        // Loader.swift: the saved tiles as placeholders at once, filled in as the windows are found
+        // Loader.swift: restore any backed-up layout before loading saved placeholders.
+        recoverSavedLayoutIfNeeded()
         if granted { showSaved() }
         makeStage()
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in

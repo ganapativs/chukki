@@ -118,7 +118,8 @@ final class Settings: ObservableObject {
     func bool(_ k: String) -> Bool { d.bool(forKey: k) }
     func bool(_ k: SettingKey) -> Bool { bool(k.rawValue) }
     func string(_ k: String) -> String {
-        let s = d.string(forKey: k) ?? ""
+        let raw = d.string(forKey: k) ?? ""
+        let s = k == "toolbarPlace" && raw == "Center" ? "Top" : raw
         switch k {
         case "soundVolume", "bgParallax":
             if let n = Int(s), (0...100).contains(n), s == String(n) { return s }

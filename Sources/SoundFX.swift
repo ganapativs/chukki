@@ -97,6 +97,7 @@ enum SoundFX {
         guard let fmt = format else { return false }
         if engine == nil {
             let eng = AVAudioEngine()
+            guard eng.outputNode.outputFormat(forBus: 0).channelCount > 0 else { return false }
             var pool: [AVAudioPlayerNode] = []
             for _ in 0..<4 {
                 let node = AVAudioPlayerNode()
@@ -113,6 +114,8 @@ enum SoundFX {
                     forName: .AVAudioEngineConfigurationChange, object: nil, queue: nil
                 ) { _ in
                     queue.async {
+                        idleWork?.cancel()
+                        idleWork = nil
                         players.forEach { $0.stop() }
                         engine?.stop()
                         engine = nil
@@ -126,6 +129,10 @@ enum SoundFX {
             do {
                 try eng.start()
             } catch {
+                players.forEach { $0.stop() }
+                eng.stop()
+                engine = nil
+                players = []
                 return false
             }
         }
@@ -153,7 +160,7 @@ enum SoundFX {
             mElement: kAudioObjectPropertyElementMain)
         let status = AudioObjectGetPropertyData(
             AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &deviceID)
-        guard status == noErr, deviceID != kAudioObjectUnknown else { return false }
+        guard status == noErr, deviceID != kAudioObjectUnknown else { return true }
 
         for element: UInt32 in [kAudioObjectPropertyElementMain, 1, 2] {
             var muteAddr = AudioObjectPropertyAddress(

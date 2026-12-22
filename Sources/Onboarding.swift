@@ -190,9 +190,9 @@ final class OnboardingHostView: NSView {
         }
     }
 
-    override func viewDidMoveToSuperview() {
-        super.viewDidMoveToSuperview()
-        if superview == nil {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
             Settings.shared.set(.introSeen, true)
         }
     }
@@ -264,6 +264,7 @@ enum OnboardingTour {
 }
 
 struct OnboardingTourView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: OnboardingModel
     @ObservedObject var settings = Settings.shared
 
@@ -334,7 +335,7 @@ struct OnboardingTourView: View {
             // Interactive live-physics stage
             ZStack {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color.primary.opacity(settings.theme.light ? 0.045 : 0.07))
+                    .fill(Color.primary.opacity(colorScheme == .light ? 0.045 : 0.07))
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.12), lineWidth: Tokens.hairline)
 
@@ -651,6 +652,7 @@ extension FourDotsStageView {
 // MARK: - Chapter 2: "Four fingers to fly."
 
 private struct FourFingersFlyStageView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var settings: Settings
     let input: PassthroughSubject<TourInput, Never>
 
@@ -751,7 +753,7 @@ private struct FourFingersFlyStageView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Color(nsColor: Tokens.placeholder(light: settings.theme.light)))
+                            .fill(Color(nsColor: Tokens.placeholder(light: colorScheme == .light)))
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -1074,6 +1076,7 @@ private struct StackSplitSnapStageView: View {
 // MARK: - Chapter 4: "Every tab and song in reach."
 
 private struct TabsAndMusicStageView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var settings: Settings
     @ObservedObject var model: OnboardingModel
     @State private var searching = false
@@ -1229,7 +1232,7 @@ private struct TabsAndMusicStageView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color(nsColor: Tokens.placeholder(light: settings.theme.light)).opacity(0.88))
+                    .fill(Color(nsColor: Tokens.placeholder(light: colorScheme == .light)).opacity(0.88))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -1241,7 +1244,7 @@ private struct TabsAndMusicStageView: View {
                 // Mini corner-flick PiP stage
                 ZStack(alignment: pipAlignment) {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color(nsColor: Tokens.placeholder(light: settings.theme.light)).opacity(0.75))
+                        .fill(Color(nsColor: Tokens.placeholder(light: colorScheme == .light)).opacity(0.75))
                         .overlay(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .strokeBorder(Color.primary.opacity(0.10), lineWidth: Tokens.hairline)
@@ -1380,7 +1383,7 @@ private struct TabsAndMusicStageView: View {
                 .padding(10)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color(nsColor: Tokens.placeholder(light: settings.theme.light)).opacity(0.88))
+                        .fill(Color(nsColor: Tokens.placeholder(light: colorScheme == .light)).opacity(0.88))
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -1633,13 +1636,14 @@ private struct StageDotGrid: View {
 }
 
 private struct MiniStageWindow: View {
+    @Environment(\.colorScheme) private var colorScheme
     let title: String
     let badge: String
     let accent: Color
     let focused: Bool
 
     var body: some View {
-        let light = Settings.shared.theme.light
+        let light = colorScheme == .light
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 5) {
                 Circle().fill(accent).frame(width: 6, height: 6)

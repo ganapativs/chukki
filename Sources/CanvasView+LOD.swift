@@ -69,9 +69,14 @@ extension CanvasView {
             let anchor = (focus ?? ordered.first).map { cam.toView($0.layer.frame).origin } ?? cam.offset
             let dx = (anchor.x * backing).rounded() / backing - anchor.x
             let dy = (anchor.y * backing).rounded() / backing - anchor.y
-            if abs(dx) > 1e-4 || abs(dy) > 1e-4 {
+            if abs(dx) > 1e-4 || abs(dy) > 1e-4, window?.occlusionState.contains(.visible) != false,
+                window?.isOnActiveSpace != false
+            {
                 cam.offset = CGPoint(x: cam.offset.x + dx, y: cam.offset.y + dy)
-                apply()
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                world.position = cam.offset
+                CATransaction.commit()
                 settled = true
             }
         }
@@ -93,11 +98,6 @@ extension CanvasView {
         if full, fly == nil, steering == nil {
             layoutMap()
             layoutClock()  // the exact zoom readout and ring and edge widths: mid-motion they move in steps
-            // the view moved under a still pointer: re-evaluate hover so overview-to-tile taps stay responsive
-            if let w = window, hovered != nil || (inside == nil && modal == nil && (NSApp.isActive || familyFront)) {
-                let pt = convert(w.mouseLocationOutsideOfEventStream, from: nil)
-                if hovered != nil || bounds.contains(pt) { hover(at: pt) }
-            }
             fadeBars()  // the view moved under a pointer in a tile: does the tile cover the bars now
             // the stacks follow the zoom, their top card's size and the windows beside them
             // (Stacks.swift), at rest only
@@ -150,6 +150,9 @@ extension CanvasView {
         }
         deepSleepGen = -1
         for t in tiles.values where t.offSpaceSlow { t.offSpaceSlow = false }
+        if full, fly == nil, steering == nil, hovered != nil, let w = window {
+            hover(at: convert(w.mouseLocationOutsideOfEventStream, from: nil))
+        }
         // During a flight a tile is judged for the view now and for the view at the landing, and gets the
         // better of the two. Otherwise a jump from the map judged the target for the view at the click,
         // where it was off screen, and it stayed at 1/8 size. At 95% (fly.near) only the landing's view
@@ -297,7 +300,11 @@ extension CanvasView {
                 guard let group = tilesBySlot[slot], !group.isEmpty,
                     group.allSatisfy({ effectiveWant.contains($0.id) })
                 else { continue }
-                guard group.contains(where: { lids[$0.id] == nil }) else { continue }
+                var distinct: [NSWindow] = []
+                for u in group {
+                    if let w = lids[u.id], !distinct.contains(where: { $0 === w }) { distinct.append(w) }
+                }
+                guard group.contains(where: { lids[$0.id] == nil }) || distinct.count > 1 else { continue }
                 var unionRect: CGRect?
                 for u in group {
                     if let r = place(u) { unionRect = unionRect?.union(r) ?? r }
@@ -309,7 +316,7 @@ extension CanvasView {
                     continue
                 }
                 let shared =
-                    group.compactMap({ lids[$0.id] }).first
+                    distinct.first
                     ?? lidPool.popLast()
                     ?? {
                         let w = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
@@ -330,12 +337,18 @@ extension CanvasView {
                         u.setLidded(false)
                     }
                     if !lids.values.contains(where: { $0 === shared }) { recycleLidWindow(shared) }
+                    for old in distinct where old !== shared && !lids.values.contains(where: { $0 === old }) {
+                        recycleLidWindow(old)
+                    }
                     log("lids: skipped place \(slot), macOS clamped lid onto main screen")
                     continue
                 }
                 shared.alphaValue = 1
                 if !shared.isVisible { shared.orderFront(nil) }
                 for u in group { lids[u.id] = shared }
+                for old in distinct where old !== shared && !lids.values.contains(where: { $0 === old }) {
+                    recycleLidWindow(old)
+                }
             }
         }
         armLidTrim()

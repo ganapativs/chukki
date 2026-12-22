@@ -480,7 +480,7 @@ extension CanvasView {
         let s = CGSize(width: min(max(got.width, 64), cap.width), height: min(max(got.height, 64), cap.height))
         let old = t.size
         guard s != old else {
-            t.sizePin = nil
+            if resizing?.tile !== t { t.sizePin = nil }
             return
         }
         let isLargeReflow =
@@ -518,15 +518,16 @@ extension CanvasView {
         let oldPicture = t.layer.contents
         let oldRect = t.layer.contentsRect
         let n = t.shown2
-        let c = t.sizePin.map { p in
+        let liveDragging = resizing?.tile === t
+        let activePin = t.sizePin ?? (liveDragging ? resizing.map { (a: $0.anchor, dx: $0.dx, dy: $0.dy) } : nil)
+        let c = activePin.map { p in
             p.dx == 0 && p.dy == 0
                 ? p.a
                 : CGPoint(
                     x: p.dx != 0 ? p.a.x + p.dx * n.width / 2 : t.layer.position.x,
                     y: p.dy != 0 ? p.a.y + p.dy * n.height / 2 : t.layer.position.y)
         }  // 0,0: an undo, a is the old middle
-        t.sizePin = nil
-        let liveDragging = resizing?.tile === t
+        if !liveDragging { t.sizePin = nil }
         // a side's drag: its other side stays where it was, whatever size Chrome gave
         setSize(t, centre: c ?? t.layer.position, moving: liveDragging)
         if !liveDragging {
@@ -755,7 +756,7 @@ extension CanvasView {
                 log("size: window \(r.tile.id) side drag to \(Int(k.size.width))x\(Int(k.size.height))")
                 let alreadySized = r.tile.size == k.size
                 yourSize(r.tile, k.size)
-                if alreadySized {
+                if alreadySized || r.tile.size != orig.size {
                     log(
                         "size: window \(r.tile.id) shown at \(Int(r.tile.size.width))x\(Int(r.tile.size.height)) after 0 ms"
                     )

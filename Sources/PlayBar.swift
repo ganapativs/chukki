@@ -523,8 +523,8 @@ final class PlayBar: NSView {
             [(track.title, Tokens.pill), (track.by, Tokens.caption)].map {
                 ($0.0 as NSString).size(withAttributes: [.font: Tokens.font($0.1)]).width
             }.max()!.rounded(.up) + 2
-        let leftClear: CGFloat = Settings.shared.string(.toolbarPlace) == "Left" ? bar.frame.maxX : bounds.midX + 120
-        let room = bounds.maxX - Shelf.edge - c.rightDockClearance() - leftClear - 2 * Shelf.gap - PlayBar.least - 10
+        let leftClear: CGFloat = Settings.shared.string(.toolbarPlace) == "Left" ? bar.frame.maxX : c.bounds.midX + 120
+        let room = c.bounds.maxX - Shelf.edge - c.rightDockClearance() - leftClear - 2 * Shelf.gap - PlayBar.least - 10
         wordsWant = c.playSmall || room < 48 ? 0 : min(w, 168, room)
         if calm || alphaValue < 0.01 || superview == nil {
             words = wordsWant
@@ -1017,8 +1017,10 @@ extension CanvasView {
         guard !Tile.quitting else { return }
         let app = update.app
         let was = appTracks[app]
-        // Never clobber an already-known newer notification state for the same app with stale initial AX text.
+        // Never clobber an already-known newer notification or real song title with a stale or bare app-name fallback.
         if let was, was.on, !update.isPlaying { return }
+        let appFallback = app == "com.apple.Music" ? "Music" : "Spotify"
+        if update.title == appFallback, let was, !was.title.isEmpty, was.title != appFallback { return }
         let now = CACurrentMediaTime()
         if let spot = update.spot {
             songSpots[app] = was?.title == update.title ? spot.after(songSpots[app]) : spot
@@ -1098,13 +1100,18 @@ extension CanvasView {
         let newSong = Song(title: snap.title, by: snap.artist, cover: t.song?.cover)
         let titleChanged = t.song?.title != snap.title
         if titleChanged || t.song?.by != snap.artist {
+            if titleChanged {
+                t.songSince = snap.receivedAt
+                t.artTries = 0
+                songSpots["\(t.id)"] = nil
+            }
             t.song = newSong
             mediaQueue.async {
                 t.songHeard = newSong
             }
         }
-        if let art = snap.art {
-            t.art = art
+        if let art = snap.art, let sq = NativeMusicBridge.squareCover(from: art) ?? Optional(art) {
+            t.art = sq
             t.artOf = snap.title
             playBar?.newPicture(of: t.id)
         } else if titleChanged, t.song?.cover != nil {
@@ -1255,7 +1262,15 @@ extension CanvasView {
             if pickBar != nil { layoutPickBar() }
             return
         }
-        if let b = playBar { return b.show(t) }
+        if let b = playBar {
+            if !zenMode && b.isHidden {
+                b.isHidden = false
+                b.layer?.removeAnimation(forKey: "zenCollapse")
+                layoutShelf()
+                fadeBars()
+            }
+            return b.show(t)
+        }
         keyClock?.invalidate()
         keyClock = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.lookKeys() }
         keyClock?.tolerance = 0.1
@@ -1291,15 +1306,25 @@ extension CanvasView {
     /// Whether a key here does something for t alone: a web app has its own buttons (playerIn); for the rest
     /// there is the Mac's media key, which goes to the one that began or stopped last.
     func reaches(_ t: Track) -> Bool {
-        !t.deaf
-            && (t.tile.flatMap { tiles[$0] }?.isWeb == true
-                || t.tile.flatMap { tiles[$0] }.map { $0.songKeys[1] != nil || soundsInFront($0) } == true
-                || playing.max { $0.at < $1.at }?.key == t.key)
+        if t.deaf { return false }
+        guard let w = t.tile.flatMap({ tiles[$0] }) else {
+            return canSendTilelessMediaKey(trackKey: t.key, playing: playing)
+        }
+        return w.isWeb || w.songKeys[1] != nil || soundsInFront(w)
+            || playing.max { $0.at < $1.at }?.key == t.key
     }
     /// With two players on, each is independent: stopping Spotify must not start YouTube Music. A player plays
     /// only on its own action.
     func playPause(_ t: Track) {
-        let web = t.tile.flatMap { tiles[$0] }?.isWeb == true
+        let w = t.tile.flatMap { tiles[$0] }
+        if w == nil || w?.ax == nil {
+            if !canSendTilelessMediaKey(trackKey: t.key, playing: playing) {
+                log("play: media key held back for \(t.tile.map { "window \($0)" } ?? t.app), another track plays")
+                haptic(.limit)
+                return
+            }
+        }
+        let web = w?.isWeb == true
         log("play: \(t.on ? "pause" : "play") asked of \(t.tile.map { "window \($0)" } ?? t.app)")
         let last = playing.max { $0.at < $1.at }?.key == t.key  // before askPlay, which makes it the newest
         askPlay(t, !t.on, key: !web)
@@ -1495,18 +1520,45 @@ extension CanvasView {
             return (a, false)
         }
         let v = w.videoPart
-        guard w.song?.cover == nil, w.videoAt > 0, w.blackLooks == 0, !v.isNull, let at = w.layer.contents,
-            let i = ciPicture(at),
-            let square = mapVideoPartToContentsRect(v, contentsRect: w.layer.contentsRect, extent: i.extent)
-        else {
+        guard w.song?.cover == nil, w.videoAt > 0, w.blackLooks == 0, !v.isNull else {
             return appPicture(t)
         }
+        let cacheKey = "\(t.title)|\(v.minX.rounded())"
+        if let cached = w.art, w.artOf == cacheKey {
+            return (cached, false)
+        }
+        guard !mediaState.videoCutPending.contains(w.id),
+            let surf = (directTile === w ? directLast?.0 : nil) ?? (w.layer.contents as? IOSurface)
+        else {
+            return (w.art, w.art == nil)
+        }
+        let contentsRect = w.layer.contentsRect
         let outPx = CGFloat(retinaCoverPixels)
-        let xform = videoCoverTransform(for: square, outPx: outPx)
-        return Backgrounds.ci.createCGImage(
-            i.cropped(to: square).transformed(by: xform),
-            from: CGRect(x: 0, y: 0, width: outPx, height: outPx)
-        ).map { ($0, false) } ?? appPicture(t)
+        let title = t.title
+        mediaState.videoCutPending.insert(w.id)
+        surf.incrementUseCount()
+        Backgrounds.queue.async { [weak self, weak w] in
+            defer { surf.decrementUseCount() }
+            let cut: CGImage? = {
+                guard let i = ciPicture(surf),
+                    let square = mapVideoPartToContentsRect(v, contentsRect: contentsRect, extent: i.extent)
+                else { return nil }
+                let xform = videoCoverTransform(for: square, outPx: outPx)
+                return Backgrounds.ci.createCGImage(
+                    i.cropped(to: square).transformed(by: xform),
+                    from: CGRect(x: 0, y: 0, width: outPx, height: outPx))
+            }()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.mediaState.videoCutPending.remove(w?.id ?? 0)
+                guard let w, self.tiles[w.id] === w, let cut, w.song?.cover == nil else { return }
+                w.art = cut
+                w.artOf = "\(title)|\(v.minX.rounded())"
+                self.playBar?.newPicture(of: w.id)
+            }
+        }
+        if let prev = w.art { return (prev, false) }
+        return appPicture(t)
     }
 }
 

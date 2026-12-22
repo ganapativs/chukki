@@ -739,7 +739,7 @@ extension CanvasView {
         } else {
             paintShade()
         }
-        let s = max(scale, 0.05)
+        let s = max(min(scale, cam.scale), 0.05)
         let tintW = max(bounds.width / s * 4, 4096)
         let tintH = max(bounds.height / s * 4, 4096)
         world.insertSublayer(shade, below: target)

@@ -99,6 +99,7 @@ extension CanvasView {
         }
         if piles.isEmpty, !snap.stacks.isEmpty {
             piles = snap.stacks.map { $0.map { CGWindowID($0) } }.filter { $0.count > 1 }
+            UserDefaults.standard.set(snap.stacks, forKey: "stacks")
         }
         if UserDefaults.standard.array(forKey: "view") == nil, let v = snap.view, v.count == 3 {
             UserDefaults.standard.set(v, forKey: "view")
@@ -257,9 +258,10 @@ extension CanvasView {
         let meKey = ObjectIdentifier(self)
         if stages.count > want {
             let ids = stageIDs
+            let hidden = hiddenIDs
             guard !systemAsleep, !ids.contains(CGMainDisplayID()),
                 mayDropMainStage(
-                    lidClosed: lidClosed(), hasReal: hasRealDisplay(not: ids),
+                    lidClosed: lidClosed(), hasReal: hasRealDisplay(not: hidden),
                     sinceWake: CACurrentMediaTime() - wokeAt),
                 DisplayGate.isQuiet()
             else { return later(0.5) }
@@ -270,9 +272,13 @@ extension CanvasView {
                 return later(0.5)
             }
             Self.retireStageWaits[meKey] = nil
-            if pip != nil { parkPip() }
+            let hadPip = pip != nil
+            if hadPip { parkPip() }
             while floors.count > want { floors.removeLast().close() }
             let spare = Array(stages[want...])
+            let spareIDs = Set(spare.map(\.displayID))
+            for t in tiles.values where t.filterOn.map(spareIDs.contains) == true { t.rest() }
+            if let p = pip, p.filterOn.map(spareIDs.contains) == true { p.rest() }
             stages.removeSubrange(want...)
             whereStages()
             let keepIDs = Set(stageIDs)
@@ -280,7 +286,14 @@ extension CanvasView {
             let startDrop = dying.isEmpty
             dying.append(contentsOf: spare)
             log("stage: retiring \(spare.count) spare hidden display(s), \(stages.count) active")
-            if startDrop { dropStage() }
+            if startDrop {
+                if hadPip {
+                    later(0.5)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.dropStage() }
+                } else {
+                    dropStage()
+                }
+            }
             return
         }
         Self.retireStageWaits[meKey] = nil
@@ -332,7 +345,7 @@ extension CanvasView {
             // Never destroy the hidden displays behind a closed lid, while no real hardware display is online,
             // or during the 12 s wake window while macOS re-attaches the built-in panel (doing so left zero
             // displays and hung WindowServer on lid open).
-            let hasReal = hasRealDisplay(not: ids)
+            let hasReal = hasRealDisplay(not: hiddenIDs)
             let sinceWake = CACurrentMediaTime() - wokeAt
             guard mayDropMainStage(lidClosed: lidClosed(), hasReal: hasReal, sinceWake: sinceWake) else {
                 return log(
@@ -344,7 +357,8 @@ extension CanvasView {
             // Re-check after any async pagesOut wait so a lid-close or wake overlap cannot remove the last display.
             guard
                 mayDropMainStage(
-                    lidClosed: lidClosed(), hasReal: hasRealDisplay(not: ids), sinceWake: CACurrentMediaTime() - wokeAt),
+                    lidClosed: lidClosed(), hasReal: hasRealDisplay(not: hiddenIDs),
+                    sinceWake: CACurrentMediaTime() - wokeAt),
                 DisplayGate.isQuiet()
             else {
                 return log("stage: display state changed during pagesOut wait, keeping hidden display")
@@ -764,7 +778,7 @@ extension CanvasView {
     /// On the main thread, when no flight runs. Out of sight no tick lands one: at once.
     func landed(_ go: @escaping () -> Void) {
         DispatchQueue.main.async {
-            if self.fly == nil || self.window?.occlusionState.contains(.visible) != true {
+            if (self.fly == nil && self.steering == nil) || self.window?.occlusionState.contains(.visible) != true {
                 go()
             } else {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { self.landed(go) }
@@ -985,7 +999,8 @@ extension CanvasView {
                     // title, or on its way out, becomes no tile (the rule for `wins` below), so
                     // Chrome is not asked thousands of questions for it.
                     let small = { (w: SCWindow) in
-                        (1...100).contains(w.windowLayer) && pids.contains(w.owningApplication?.processID ?? -1)
+                        isFloatingPipLayer(w.windowLayer, title: w.title)
+                            && pids.contains(w.owningApplication?.processID ?? -1)
                             && w.frame.width >= 160 && w.frame.height >= 90
                     }
                     let behind = { (w: SCWindow) in
@@ -1028,7 +1043,7 @@ extension CanvasView {
                     }.map(\.frame)
                     var pips: [(w: SCWindow, e: AXUIElement)] = []
                     let isPip = { (e: AXUIElement) in
-                        axString(e, kAXSubroleAttribute) == kAXStandardWindowSubrole as String
+                        isFloatingPipSubrole(axString(e, kAXSubroleAttribute))
                             || isPipTitle(axString(e, kAXTitleAttribute))
                     }
                     for w in content?.windows ?? [] where behind(w) {

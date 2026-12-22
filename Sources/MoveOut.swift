@@ -463,7 +463,10 @@ extension CanvasView {
             let audio = chromeAudioState(prefixes)
             var silentIDs: Set<CGWindowID> = []
             for (id, watch, ax) in toCheck {
-                let pidPlaying = watch.pid > 1 && audio.outputPIDs.contains(watch.pid)
+                let pidPlaying =
+                    (watch.pid > 1 && audio.outputPIDs.contains(watch.pid))
+                    || BrowserRegistry.shared.matchesAudioOutput(
+                        tileBundleID: watch.bundleID, outputBundles: audio.outputBundles)
                 var windowAudible = false
                 if pidPlaying {
                     let title = axString(ax, kAXTitleAttribute) ?? ""

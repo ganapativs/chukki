@@ -5,13 +5,13 @@ import ScreenCaptureKit
 struct MediaState {
     var sweptAt = -99.0
     var soundOnAt = -99.0
-    var soundFrom: Double? = nil
     var songSpots: [String: SongSpot] = [:]
     var activeOutputPIDs: Set<pid_t> = []
     var burstItems: [DispatchWorkItem] = []
     var burstArmedAt = -99.0
     var forceAgain = false
     var appArt: [String: (title: String, image: CGImage)] = [:]
+    var videoCutPending: Set<CGWindowID> = []
     var drmOut: [CGWindowID: DRMOutWatch] = [:]
     var pipProbeAt = -99.0
     var pipProbing = false
@@ -50,12 +50,12 @@ func instantPIDAudioWindow(
     let targetHosts = Set(
         same.compactMap { $0.bundleID.map { BrowserRegistry.shared.hostBrowser(of: $0) ?? $0 } })
     if !targetHosts.isEmpty {
-        let siblingWebActive = candidates.contains { c in
-            guard c.isWeb, c.isAudio || c.hasActivePlayerOrVideo, let bid = c.bundleID else { return false }
+        let hasSiblingWeb = candidates.contains { c in
+            guard c.isWeb, let bid = c.bundleID else { return false }
             let host = BrowserRegistry.shared.hostBrowser(of: bid) ?? bid
             return targetHosts.contains(host)
         }
-        if siblingWebActive { return nil }
+        if hasSiblingWeb && !same.contains(where: \.hasActivePlayerOrVideo) { return nil }
     }
     if same.count == 1 { return same[0].id }
     let withPlayer = same.filter(\.hasActivePlayerOrVideo)
@@ -73,7 +73,9 @@ extension CanvasView {
                 && ($0.media == .audio || $0.quietAt <= 0 && soundSaid(title: $0.tabTitle ?? "", tabs: []) != nil)
         }
         guard !otherSounding else { return false }
-        return playing.allSatisfy { $0.key == trackKey || (!$0.on && (want == false || want == true && last)) }
+        return playing.allSatisfy {
+            $0.key == trackKey || (!$0.on && (want == false || want == nil && last || want == true && last))
+        }
     }
 
     /// Unified play/pause path for MiniPlayer so pausing a video never sends an unchecked media key to another app.
@@ -103,7 +105,7 @@ extension CanvasView {
         else { return nil }
         let targetHost = BrowserRegistry.shared.hostBrowser(of: bundleID) ?? bundleID
         let familyAlreadyAudible = candidates.contains { c in
-            guard c.isAudio, let bid = c.bundleID else { return false }
+            guard c.isAudio || c.isWeb, let bid = c.bundleID else { return false }
             let host = BrowserRegistry.shared.hostBrowser(of: bid) ?? bid
             return host == targetHost
         }
@@ -238,7 +240,7 @@ extension CanvasView {
                     let wt = t.tabTitle ?? t.window?.title ?? ""
                     let bridgeTabs = BrowserRegistry.shared.bridgeTabs(forWindowID: t.id, title: wt)
                     if let playing = bridgeTabs.first(where: \.audible) {
-                        if t.media == .quiet { t.media = .audio }
+                        if t.media == .quiet { setMedia(t, .audio) }
                         t.soundOf = playing.title
                     }
                 }
@@ -252,7 +254,8 @@ extension CanvasView {
         let ids = BrowserRegistry.shared.audioBundlePrefixes(for: baseIDs)
         let npID = nowPlayingTileID
         let npOn = nowPlayingOn
-        let npSong = npID.flatMap { tiles[$0]?.song?.title } ?? ""
+        let npSongObj = npID.flatMap { tiles[$0]?.song }
+        let npSong = npSongObj?.title ?? ""
         let soundOnAtSnapshot = soundOnAt
         let prevOutputPIDs = mediaState.activeOutputPIDs
         let activeTrackedMusicApps = Set(appTracks.values.filter(\.on).map(\.app))
@@ -365,8 +368,13 @@ extension CanvasView {
             }  // a covered page tells what changed only when asked
             var found = ws.map {
                 t, ax, strip, title, web, bundleID, pid, _
-                    -> (Tile, Media, AXUIElement?, String?, Song?, SongSpot?, Bool?, Bool) in
-                guard on.output || on.input else { return (t, .quiet, strip, nil, nil, nil, nil, false) }
+                    -> (
+                        Tile, Media, AXUIElement?, String?, Song?, SongSpot?, Bool?, Bool, [AXUIElement?], Bool,
+                        AXUIElement?, Bool
+                    ) in
+                guard on.output || on.input else {
+                    return (t, .quiet, strip, nil, nil, nil, nil, false, [nil, nil, nil], false, nil, false)
+                }
                 let title = axString(ax, kAXTitleAttribute) ?? title
                 let s = strip ?? findTabStrip(ax)
                 let names = s.map(tabNames) ?? []
@@ -499,13 +507,22 @@ extension CanvasView {
                 let told = says ?? (song == nil ? nil : t.songKeysHeard[1].flatMap(keyPlays))
                 if told == false { m = .quiet }
                 if says == nil, let told { t.keySaid = told }  // a player found again: lookKeys compares with this one
-                let post =
-                    web == nil && m == .audio
-                    // a page of posts in a window with tabs; any other: the tab's title
-                    ? (inFront ? self.posted(t, ax) : nil) ?? Song() : nil
+                let post: Song?
+                if web == nil && m == .audio {
+                    if let p = inFront ? self.posted(t, ax) : nil {
+                        post = p
+                    } else if t.id == npID, npOn, let npSongObj, !npSongObj.title.isEmpty {
+                        post = npSongObj
+                    } else {
+                        post = Song()
+                    }
+                } else {
+                    post = nil
+                }
                 return (
                     t, m, names.isEmpty ? nil : s, resolvedOf, song ?? post,
-                    song == nil && !(web == nil && own != nil) ? nil : t.songBar.flatMap(sliderSpot), told, inFront
+                    song == nil && !(web == nil && own != nil) ? nil : t.songBar.flatMap(sliderSpot), told, inFront,
+                    t.songKeysHeard, t.songSlides, t.songBar, false
                 )  // no names: the list is gone (tabs moved to the side), found again at the next look
             }
             // Instant per-PID CoreAudio surfacing (< 200 ms): when CoreAudio confirms a specific browser PID is
@@ -541,11 +558,12 @@ extension CanvasView {
                     let resolvedSong =
                         found[idx].4
                         ?? (webInfo.map { self.songOf(found[idx].0, ws[idx].1, clean, $0.0, $0.1) } ?? Song())
-                    // CoreAudio output does not prove the front tab has an audio marker: keep inFront false so a
-                    // transient blip never pins a silent window in PlayBar for 5 minutes.
+                    // CoreAudio output does not prove the front tab has an audio marker: keep inFront false and mark
+                    // fallback-only so a transient blip never pins a silent window or suppresses a sibling PWA.
                     found[idx] = (
                         found[idx].0, .audio, found[idx].2, clean, resolvedSong,
-                        found[idx].5 ?? found[idx].0.songBar.flatMap(sliderSpot), found[idx].6, false
+                        found[idx].5 ?? found[idx].0.songBar.flatMap(sliderSpot), found[idx].6, false,
+                        found[idx].0.songKeysHeard, found[idx].0.songSlides, found[idx].0.songBar, true
                     )
                 }
                 // Bundle-level fallback when CoreAudio reports bundle ID without PID match.
@@ -566,18 +584,20 @@ extension CanvasView {
                     let clean = BrowserRegistry.shared.cleanTitle(rawTitle, bundleID: bid)
                     found[idx] = (
                         found[idx].0, .audio, found[idx].2, clean, found[idx].4 ?? Song(), found[idx].5, found[idx].6,
-                        false
+                        false, found[idx].0.songKeysHeard, found[idx].0.songSlides, found[idx].0.songBar, true
                     )
                 }
             }
             // A browser's tab sounds, and Chrome says that at once: a web app whose mark stood there
             // before this app looked, and that nothing proved since (a new title, a slider that moved),
             // has an old one. At the start, YouTube Music's mark took the bar from a page that was
-            // playing.
-            if zip(found, ws).contains(where: { $0.1 == .audio && $1.4 == nil }) {
+            // playing. Never let a fallback-only attribution suppress a sibling web app's audio.
+            if zip(found, ws).contains(where: { $0.1 == .audio && !$0.11 && $1.4 == nil }) {
                 for (i, w) in ws.enumerated() where found[i].1 == .audio && w.4 != nil && !w.0.songNew {
                     w.0.songOld = axString(w.1, kAXTitleAttribute)
-                    found[i] = (w.0, .quiet, found[i].2, nil, nil, nil, nil, false)
+                    found[i] = (
+                        w.0, .quiet, found[i].2, nil, nil, nil, nil, false, found[i].8, found[i].9, found[i].10, false
+                    )
                 }
             }
             // The sound goes on and nothing has had it for 12 s: one with an old mark plays again, read
@@ -588,7 +608,8 @@ extension CanvasView {
                 old.forEach { $0.songOld = nil }
             }
             DispatchQueue.main.async {
-                for (t, m, s, of, song, spot, says, inFront) in found where self.tiles[t.id] === t {
+                for (t, m, s, of, song, spot, says, inFront, keysHeard, slidesHeard, barHeard, _) in found
+                where self.tiles[t.id] === t {
                     t.tabStrip = s
                     if let song, song != t.song {
                         let sameTitle = song.title == t.song?.title
@@ -622,9 +643,9 @@ extension CanvasView {
                         // The view moved when its picture was due: the app's icon stayed for the whole song
                     }
                     if song != nil || !t.isWeb {
-                        t.songKeys = t.songKeysHeard
+                        t.songKeys = keysHeard
                         if t.songKeys[1] != nil { t.deaf = false }
-                        t.songSlider = t.songSlides ? t.songBar : nil
+                        t.songSlider = slidesHeard ? barHeard : nil
                     }
                     if let spot, self.sought[t.id].map({ asked > $0 + 1.5 }) ?? true {
                         self.songSpots["\(t.id)"] = spot.after(self.songSpots["\(t.id)"])
@@ -840,7 +861,7 @@ extension CanvasView {
                 guard let self, let t, self.tiles[t.id] === t, t.media == .audio, t.paused == nil else { return }
                 if t.videoAt > 0, !t.videoPart.isNull { return }
                 guard let s = (self.directTile === t ? self.directLast?.0 : nil) ?? (t.layer.contents as? IOSurface),
-                    s.width >= 320
+                    s.width >= 320, s.pixelFormat == kCVPixelFormatType_32BGRA, s.bytesPerRow >= s.width * 4
                 else { return }
                 s.incrementUseCount()
                 Backgrounds.queue.async { [weak self, weak t] in
@@ -848,17 +869,17 @@ extension CanvasView {
                     guard let t else { return }
                     Tile.lock.lock()
                     var v = t.video
-                    let baseRounds = v.rounds
+                    let baseSeq = v.sampleSeq
                     let watch = t.watched
                     Tile.lock.unlock()
                     guard watch else { return }
                     if CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .scrollWheel) >= 0.6 {
-                        s.lock(options: .readOnly, seed: nil)
+                        guard s.lock(options: .readOnly, seed: nil) == kIOReturnSuccess else { return }
                         v.look(s.baseAddress.assumingMemoryBound(to: UInt8.self), s.width, s.height, s.bytesPerRow)
                         s.unlock(options: .readOnly, seed: nil)
                         // Merge back only if `Tile.look` did not advance past our snapshot on its capture queue.
                         Tile.lock.lock()
-                        if t.video.rounds == baseRounds || (t.video.part.isNull && !v.part.isNull) {
+                        if t.video.sampleSeq == baseSeq || (t.video.part.isNull && !v.part.isNull) {
                             t.video = v
                         } else {
                             v = t.video
@@ -893,10 +914,15 @@ extension CanvasView {
     func setMedia(_ t: Tile, _ m: Media) {
         guard t.media != m else { return }
         let heldEligible =
-            t.songKeys[1] != nil || playAsk[t.id] != nil || nowPlayingTileID == t.id || t.videoAt > 0
+            t.songKeys[1] != nil || playAsk[t.id] != nil || nowPlayingTileID == t.id || t.video.rounds >= 2
             || (t.frontAudio && CACurrentMediaTime() - t.soundAt >= 3.0)
         if t.media == .audio, m == .quiet, !t.deaf, heldEligible {
             playHeld.insert(t.id)
+        } else if m == .quiet && !playHeld.contains(t.id) {
+            t.soundOf = nil
+        }
+        if t.media == .quiet, m == .audio {
+            t.soundOf = nil
         }
         if playAsk[t.id].map({ $0.on == (m == .audio) && CACurrentMediaTime() - $0.at < 5 }) != true {
             t.soundAt = CACurrentMediaTime()
