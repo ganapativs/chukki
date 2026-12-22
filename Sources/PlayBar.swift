@@ -397,9 +397,12 @@ final class PlayBar: NSView {
     /// when the bars come or go.
     func hear() {
         let sound = Equalizer.isOn && !Tile.held && !calm && !ProcessInfo.processInfo.isLowPowerModeEnabled
-        let visible =
+        // Track on-canvas presence separately from window occlusion so transient occlusion (and offscreen windows)
+        // pauses timers and the equalizer without collapsing an open card mid-interaction.
+        let shownOnCanvas =
             !isHidden && alphaValue > 0 && superview != nil && canvas?.playBar === self
-            && canvas?.systemAsleep != true && window?.occlusionState.contains(.visible) == true
+            && canvas?.systemAsleep != true
+        let visible = shownOnCanvas && window?.occlusionState.contains(.visible) == true
         let moves = sound && track.on
         let heard = part > 0 || want > 0 ? rows.map(\.track).filter(\.on) : []
         let on = (moves || sound && !heard.isEmpty) && visible
@@ -408,12 +411,12 @@ final class PlayBar: NSView {
             hoverWork = nil
             clock?.invalidate()
             clock = nil
-            if want != 0 || due {
-                due = false
-                want = 0
-                eWant = 1
-                over = false
-            }
+        }
+        if !shownOnCanvas, want != 0 || due {
+            due = false
+            want = 0
+            eWant = 1
+            over = false
         }
         liveWant = moves && !eq.quiet ? 1 : 0
         if live != liveWant || up != upWant {
