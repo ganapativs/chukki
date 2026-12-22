@@ -414,7 +414,8 @@ extension CanvasView {
             }
             s.unlock(options: .readOnly, seed: nil)
             DispatchQueue.main.async {
-                guard let self, let t, !Tile.quitting, self.tiles[t.id] === t, t.blackLooks < 10 else { return }
+                guard let self, let t, !Tile.quitting, self.tiles[t.id] === t, t.media == .audio, t.blackLooks < 10
+                else { return }
                 t.blackLooks = black ? t.blackLooks + 1 : 0
                 if t.blackLooks >= CanvasView.protectedBlackChecks {
                     t.blackLooks = 10  // Sentinel: rescued/prompted once for this playback session

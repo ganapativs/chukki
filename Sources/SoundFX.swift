@@ -70,9 +70,16 @@ enum SoundFX {
                 eng.mainMixerNode.outputFormat(forBus: 0).channelCount > 0
             else { return }
             node.volume = clamped
-            if !node.isPlaying { node.play() }
-            guard eng.isRunning, node.engine === eng else { return }
-            node.scheduleBuffer(buf, at: nil, options: .interrupts, completionHandler: nil)
+            let played = chukkiTryObjC {
+                if !node.isPlaying { node.play() }
+                if eng.isRunning, node.engine === eng {
+                    node.scheduleBuffer(buf, at: nil, options: .interrupts, completionHandler: nil)
+                }
+            }
+            guard played else {
+                teardownEngine()
+                return
+            }
             armIdlePause()
         }
     }

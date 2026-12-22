@@ -3091,6 +3091,7 @@ extension CanvasView {
         layoutRing()
         window?.appearance = NSAppearance(named: th.light ? .aqua : .darkAqua)
         timeClock.paint(th.ink)
+        splitSeam?.paintTheme()
         for t in tiles.values {
             t.label.foregroundColor = th.ink(t === hovered ? Tokens.inkPrimary : Tokens.inkSecondary).cgColor
             t.closer.contents = closeMark
@@ -3355,6 +3356,7 @@ extension CanvasView {
         settled = false
         playBar?.place()
         layoutToolbar()
+        if let sp = splitPair { layoutSplitPair(sp, animated: false) }
         if pickBar != nil { layoutPickBar() }
         lens.bounds = bounds
         lens.position = CGPoint(x: bounds.midX, y: bounds.midY)

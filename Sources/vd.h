@@ -41,3 +41,12 @@
 @property unsigned int contextId;
 @end
 extern unsigned int CGSMainConnectionID(void);
+
+static inline BOOL chukkiTryObjC(void (^_Nonnull block)(void)) {
+    @try {
+        block();
+        return YES;
+    } @catch (NSException *exception) {
+        return NO;
+    }
+}

@@ -735,6 +735,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 forName: NSColor.systemColorsDidChangeNotification, object: nil, queue: .main
             ) { [weak self] _ in self?.paintInk(Settings.shared.theme) })
         Tile.onSlotStateChange = { [weak self] in self?.invalidateSlotCache() }
+        Tile.isSystemAsleep = { [weak self] in self?.systemAsleep ?? false }
         Tile.onStreamSlotFreed = { [weak self] in
             guard let self, !self.systemAsleep else { return }
             self.streamsCheckDue = true
@@ -806,7 +807,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                             !self.miniClosed.contains(p.id), self.mini?.tile === p
                         {
                             p.restreams = 0
-                            let target = p.lod.res > 0 && p.lod.fps > 0 ? p.lod : LOD(res: self.miniLOD(p).res, fps: min(stageHz, 60))
+                            let target =
+                                p.lod.res > 0 && p.lod.fps > 0
+                                ? p.lod : LOD(res: self.miniLOD(p).res, fps: min(stageHz, 60))
                             if target.res > 0, target.fps > 0 { p.setLOD(target, fresh: true) }
                         }
                         self.updateLOD(force: true)

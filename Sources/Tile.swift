@@ -242,6 +242,7 @@ final class Tile: NSObject, SCStreamOutput {
     var restreams = 0  // Stale tiles' extra streams (Loader.swift restreamStale): at most 30, 5 minutes
     // under Tile.lock: the look for a video in its pictures, only while it plays sound (VideoPart.swift)
     var video = VideoPart(), watched = false
+    var videoGen: UInt64 = 0  // under Tile.lock: bumped whenever video is reset on main/mediaQueue
     private var lookAt = 0.0  // capture queue
     // MiniPlayer.swift: where in the window its video is (units, y down), when you last saw it play, when its
     // sound ended
@@ -997,6 +998,7 @@ final class Tile: NSObject, SCStreamOutput {
         lookAt = now
         Tile.lock.lock()
         var v = video
+        let gen = videoGen
         let watch = watched
         Tile.lock.unlock()
         guard watch else { return }
@@ -1008,7 +1010,7 @@ final class Tile: NSObject, SCStreamOutput {
             v.look(s.baseAddress.assumingMemoryBound(to: UInt8.self), w, h, bpr)
         }
         Tile.lock.lock()
-        video = v
+        if videoGen == gen { video = v }
         Tile.lock.unlock()
     }
 

@@ -167,7 +167,9 @@ extension CanvasView {
             fadeBars()  // the view moved under a pointer in a tile: does the tile cover the bars now
             // the stacks follow the zoom, their top card's size and the windows beside them
             // (Stacks.swift), at rest only
-            if drag == nil, resizing == nil, fan == nil, peeked == nil, !piles.isEmpty, pilesOff { layPiles() }
+            if drag == nil, resizing == nil, fan == nil, peeked == nil, splitPair == nil, !piles.isEmpty, pilesOff {
+                layPiles()
+            }
             if fan != nil, drag == nil, resizing == nil, inside == nil, nearCard == nil { refan() }
             showOpeners()
             if modal == nil, let f = focus, f.window != nil,
@@ -317,8 +319,8 @@ extension CanvasView {
         // `lastMove`: promote focused landed tiles to full 1.0 Retina in <= 1 frame and flush any `size.didSet`
         // stream reconfigs that were deferred during motion.
         if full, !Tile.held {
-            if let f = focus, f.paused != .shared, f.wanted.res >= 1.0, f.wanted.fps > 0,
-                f.lod.res < 1.0 || f.sizeDeferred
+            if let f = focus, f.paused != .shared, f.wanted.fps > 0,
+                (f.wanted.res >= 1.0 && f.lod.res < 1.0) || f.sizeDeferred
             {
                 f.setLOD(f.wanted)
             }

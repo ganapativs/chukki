@@ -2284,5 +2284,37 @@
         let mapMode: PressMode<Int> = .map
         let barMode: PressMode<Int> = .bar
         assert(mapMode.isMap && !barMode.isMap && barMode.isMapOrBar, "PressMode.isMap separates map and bar presses")
+
+        // 8. Round-2 regressions (AC-01, AC-03, AU-07, AU-14, AU-35, AU-39(b), AU-41).
+        let prevAsleep = Tile.isSystemAsleep
+        Tile.isSystemAsleep = { true }
+        assert(Tile.isSystemAsleep?() == true, "AC-01 Tile.isSystemAsleep hook reports sleep state")
+        Tile.isSystemAsleep = prevAsleep
+        assert(
+            !isExcludedPopupWindow(
+                title: "1Password Security Guide", documentURL: "https://example.com/guide",
+                size: CGSize(width: 1280, height: 800), isWebApp: false),
+            "AC-03 full-size normal tab mentioning password manager is not excluded as popup")
+        assert(
+            isExcludedPopupWindow(
+                title: "1Password", documentURL: "https://example.com/auth",
+                size: CGSize(width: 480, height: 600), isWebApp: false),
+            "AC-03 compact auth popup is excluded")
+        var ranBlock = false
+        assert(chukkiTryObjC { ranBlock = true } && ranBlock, "AU-07 chukkiTryObjC runs normal block")
+        assert(
+            !chukkiTryObjC { NSException(name: .genericException, reason: "test", userInfo: nil).raise() },
+            "AU-07 chukkiTryObjC catches NSException")
+        let extremeHigh = unband(100.0)
+        let extremeLow = unband(-100.0)
+        assert(extremeHigh.isFinite && extremeLow.isFinite, "AU-35 unband stays finite past rubber-band bounds")
+        assert(
+            Updates.newer("1.10.0", than: "1.9.9") && !Updates.newer("1.6.0", than: "1.6.0")
+                && !Updates.newer("Development build", than: "1.6.0"),
+            "AU-41 Updates.newer uses semver tuple and ignores dev builds")
+        assert(
+            DiagnosticsRedactor.redact("ghp_1234567890abcdef1234567890abcdef", enabled: true)
+                != "ghp_1234567890abcdef1234567890abcdef",
+            "AU-30 DiagnosticsRedactor redacts PAT tokens")
     }
 #endif

@@ -962,10 +962,10 @@ extension CanvasView {
         // the cards under a top ride the same spring at the same time
         layPiles(Tokens.arrange, step: pileOffset(1), after: morph(to))
         registerUndo("Arrange", before, zooms: z)
-            let roomArea = Int(max(room.width * room.height, 1))
-            log(
-                "arrange: fill screen, \(o.count) windows, \(plan.reduce(0) { $0 + Int($1.width * $1.height) } * 100 / roomArea)% of the screen"
-            )
+        let roomArea = Int(max(room.width * room.height, 1))
+        log(
+            "arrange: fill screen, \(o.count) windows, \(plan.reduce(0) { $0 + Int($1.width * $1.height) } * 100 / roomArea)% of the screen"
+        )
         if lastLayout != .fill {
             lastLayout = .fill
             UserDefaults.standard.set(Layout.fill.rawValue, forKey: "lastLayout")

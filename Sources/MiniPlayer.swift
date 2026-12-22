@@ -528,7 +528,12 @@ extension CanvasView {
             Tile.lock.lock()
             let v = t.video
             t.watched = t.media == .audio
-            if t.media == .quiet, now - t.quietAt > 10, t !== mini?.tile { t.video = VideoPart() }
+            if t.media == .quiet, now - t.quietAt > 10, t !== mini?.tile {
+                Tile.lock.lock()
+                t.video = VideoPart()
+                t.videoGen &+= 1
+                Tile.lock.unlock()
+            }
             Tile.lock.unlock()
             if inView(t) >= 0.35 {
                 miniClosed.remove(t.id)
@@ -645,7 +650,8 @@ extension CanvasView {
         let barBottom =
             playBar.map { !$0.isHidden && $0.alphaValue > 0.01 ? $0.frame.maxY + 12 : 16 } ?? 16
         let low =
-            (right ? (none ? 16 : max(barBottom, map.map { !$0.isHidden ? shelfTop + 12 : 16 } ?? 16))
+            (right
+                ? (none ? 16 : max(barBottom, map.map { !$0.isHidden ? shelfTop + 12 : 16 } ?? 16))
                 : none ? 16 : CanvasView.aboveBar)
             + box
         let rightClear = rightDockClearance()

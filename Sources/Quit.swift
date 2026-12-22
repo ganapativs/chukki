@@ -214,6 +214,7 @@ extension CanvasView {
         let screens = NSScreen.screens.filter { $0.localizedName != stageName }.map { flipY($0.frame) }
         return
             (tiles.values.compactMap { t in t.ax.map { (t.id, $0, t.staged ? t.size : nil) } }
+            + (pip.flatMap { p in p.staged ? p.ax.map { (p.id, $0, p.size) } : nil }.map { [$0] } ?? [])
             + movedOut.map { ($0.key, $0.value, nil) })
             .compactMap { id, ax, staged in  // moved out with a home still kept: on its way (putOut)
                 var pid: pid_t = 0
@@ -232,6 +233,7 @@ extension CanvasView {
     func letGo() {
         guard !Tile.quitting else { return }
         askedAt = CACurrentMediaTime()
+        leavePip()
         leaveTile()  // the pointer is not left on a display that goes away
         saveView()
         savePlaces()

@@ -943,6 +943,7 @@ extension CanvasView {
                         Tile.lock.lock()
                         if t.video.sampleSeq == baseSeq || (t.video.part.isNull && !v.part.isNull) {
                             t.video = v
+                            t.videoGen &+= 1
                         } else {
                             v = t.video
                         }

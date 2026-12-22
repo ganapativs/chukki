@@ -734,6 +734,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         if stageGuard == nil { stageGuard = guardStageManager() }
     }
     func applicationWillTerminate(_ n: Notification) {
+        ExtensionBridge.shared.stop()
         IssueReportSession.cleanupAllTempDirs(forceAll: true)
         defer { flushLog() }  // coalesced repeats + quit rows reach run.log before the process ends
         canvas?.windClock?.invalidate()

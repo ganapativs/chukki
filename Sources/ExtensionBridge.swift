@@ -498,7 +498,8 @@ final class ExtensionBridge: ObservableObject {
         return snapshot.flatMap { w in
             w.tabs.filter(\.audible).map { t in
                 BrowserTab(
-                    id: "ext:\(t.id)", windowID: CGWindowID(clamping: max(0, w.id)), index: t.index, title: t.title, url: t.url,
+                    id: "ext:\(t.id)", windowID: CGWindowID(clamping: max(0, w.id)), index: t.index, title: t.title,
+                    url: t.url,
                     active: t.active, audible: true, muted: t.muted, favIconURL: t.favIconURL)
             }
         }

@@ -562,7 +562,9 @@ private struct FourDotsStageView: View {
                     Text(limitWarning ? Copy.Pref.browsersKeepOne : "Smart default: all installed browsers ready")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(
-                            limitWarning ? AnyShapeStyle(Color(nsColor: .systemOrange).opacity(0.95)) : AnyShapeStyle(.secondary))
+                            limitWarning
+                                ? AnyShapeStyle(Color(nsColor: .systemOrange).opacity(0.95)) : AnyShapeStyle(.secondary)
+                        )
                 }
 
                 ScrollView(.horizontal, showsIndicators: false) {
