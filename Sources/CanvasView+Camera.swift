@@ -941,8 +941,12 @@ extension CanvasView {
             let hot = ed.cpuPct >= 10 || mpx > 5 || ed.wakeupsPerSec >= 30
             if nowSec - energyLogAt >= (hot ? 10 : 30) {
                 energyLogAt = nowSec
-                let sp = EnergyTracker.readSystemPower()
-                log(EnergyTracker.formatLine(ed, power: sp, streams: streamCount, mpx: Int(mpx), linkOn: linkOn))
+                let mpxInt = Int(mpx)
+                // IOKit battery queries stall the main thread (up to ~65 ms), so read power on logQueue.
+                logQueue.async {
+                    let sp = EnergyTracker.readSystemPower()
+                    log(EnergyTracker.formatLine(ed, power: sp, streams: streamCount, mpx: mpxInt, linkOn: linkOn))
+                }
             }
         }
         // the numbers go to run.log only. Messages are toasts (Toast.swift); help is the coach line and the
