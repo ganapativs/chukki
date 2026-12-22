@@ -373,7 +373,9 @@ private func writeRawLog(_ line: String) {
                 try? fm.removeItem(at: logURL)
                 logBytes = 0
             }
-            if fm.fileExists(atPath: logURL.path) {
+            let remainingSize =
+                (try? fm.attributesOfItem(atPath: logURL.path)[.size] as? NSNumber)?.uint64Value ?? 0
+            if remainingSize >= maxLogBytes || remainingSize > 0 {
                 logWriteBackoffUntil = now + 5.0
                 return
             }

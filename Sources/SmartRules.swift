@@ -294,23 +294,9 @@ extension CanvasView {
             piles = nextPiles
             settlePiles()
         }
-        undoStep("Smart Rules") {
-            $0.registerUndo(withTarget: self) { v in
-                v.piles = beforePiles
-                v.tileColours = beforeColours
-                UserDefaults.standard.set(v.tileColours, forKey: "colours")
-                v.pinnedLive = beforePins
-                for t in v.tiles.values {
-                    v.paintColour(t)
-                    v.name(t)
-                    v.updateStateMark(t)
-                }
-                v.putBack(beforePos, "Smart Rules", zooms: beforeZoom)
-                v.settlePiles()
-                v.savePlaces()
-                v.layoutMap()
-            }
-        }
+        registerSmartUndo(
+            "Smart Rules", pos: beforePos, zoom: beforeZoom, piles: beforePiles, colours: beforeColours,
+            pins: beforePins)
         savePlaces()
         layoutMap()
         if interactive {
@@ -326,5 +312,43 @@ extension CanvasView {
             "rules: applied \(plan.stackGroups.count) stack(s), \(plan.colours.count) colour(s), \(plan.pins.count) pin(s)"
         )
         return plan
+    }
+
+    private func registerSmartUndo(
+        _ actionName: String,
+        pos: [CGWindowID: CGPoint],
+        zoom: [CGWindowID: CGFloat],
+        piles snapPiles: [[CGWindowID]],
+        colours snapColours: [String: String],
+        pins snapPins: [CGWindowID]
+    ) {
+        undoStep(actionName) {
+            $0.registerUndo(withTarget: self) { v in
+                let curPos = v.centres()
+                let curZoom = v.zooms()
+                let curPiles = v.piles
+                let curColours = v.tileColours
+                let curPins = v.pinnedLive
+                v.piles = snapPiles
+                v.tileColours = snapColours
+                UserDefaults.standard.set(v.tileColours, forKey: "colours")
+                v.pinnedLive = snapPins
+                var targets: [CGWindowID: (CGPoint, CGFloat)] = [:]
+                for (id, c) in pos where v.tiles[id] != nil {
+                    targets[id] = (c, zoom[id] ?? v.tiles[id]!.zoom)
+                }
+                if !targets.isEmpty { v.morph(targets) }
+                for t in v.tiles.values {
+                    v.paintColour(t)
+                    v.name(t)
+                    v.updateStateMark(t)
+                }
+                v.settlePiles()
+                v.savePlaces()
+                v.layoutMap()
+                v.registerSmartUndo(
+                    actionName, pos: curPos, zoom: curZoom, piles: curPiles, colours: curColours, pins: curPins)
+            }
+        }
     }
 }

@@ -545,7 +545,8 @@ extension CanvasView {
                 let to: CGFloat = (full ? !barsUp : barHidden(tile, bar: pill.frame) && !barsNear) ? 0 : 1
                 if pill.alphaValue != to {
                     if to == 0 { pill.stopPulse() }
-                    slide(pill, in: to == 1, by: isTopBar ? 12 : -12) {
+                    slide(pill, in: to == 1, by: isTopBar ? 12 : -12) { [weak self] in
+                        guard let self else { return }
                         if to == 1, !calm, !ProcessInfo.processInfo.isLowPowerModeEnabled {
                             pill.update(
                                 music: self.playing.contains(where: \.on),

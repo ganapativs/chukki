@@ -570,6 +570,7 @@ extension CanvasView {
         // The pointer resting on the toast keeps it (Try Again is 10 s to reach, and a hand on the button
         // must not lose it): look again each second. Sticky applies per toast (e.g. Stage Manager).
         let isSticky = text == Copy.Toast.stageManager
+        if isSticky { p.setAccessibilityIdentifier("stageManager") }
         scheduleToastExpire(p, delay: action == nil ? 6 : 10, sticky: isSticky)
     }
     private func scheduleToastExpire(_ p: NSView, delay: TimeInterval, sticky: Bool = false) {

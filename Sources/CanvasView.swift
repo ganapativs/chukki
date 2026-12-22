@@ -1041,7 +1041,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             NowPlayingBridge.shared.stop()
         }
         for observer in watchers.values {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
         }
     }
     func updateBackingScale() {

@@ -677,26 +677,9 @@ extension CanvasView {
         UserDefaults.standard.set(tileNames, forKey: "names")
         morph(targets)
         settlePiles(Tokens.arrange)
-        undoStep("Scene: \(scene.name)") {
-            $0.registerUndo(withTarget: self) { v in
-                v.piles = beforePiles
-                v.tileColours = beforeColours
-                v.tileNames = beforeNames
-                UserDefaults.standard.set(v.tileColours, forKey: "colours")
-                UserDefaults.standard.set(v.tileNames, forKey: "names")
-                v.pinnedLive = beforePins
-                for t in v.tiles.values {
-                    v.paintColour(t)
-                    v.name(t)
-                    v.updateStateMark(t)
-                }
-                v.putBack(beforePos, "Scene: \(scene.name)", zooms: beforeZoom)
-                v.settlePiles(Tokens.arrange)
-                v.glide(to: beforeCam)
-                v.savePlaces()
-                v.layoutMap()
-            }
-        }
+        registerSceneUndo(
+            "Scene: \(scene.name)", pos: beforePos, zoom: beforeZoom, piles: beforePiles, colours: beforeColours,
+            names: beforeNames, pins: beforePins, cam: beforeCam)
         let safeScale =
             scene.camera.scale.isFinite
             ? max(Camera.minScale, min(Camera.maxScale, CGFloat(scene.camera.scale))) : cam.scale
@@ -709,6 +692,52 @@ extension CanvasView {
         haptic(.snap)
         showToast("Restored \"\(scene.name)\" (\(matches.count) of \(scene.tiles.count) windows)")
         return matches.count
+    }
+
+    private func registerSceneUndo(
+        _ actionName: String,
+        pos: [CGWindowID: CGPoint],
+        zoom: [CGWindowID: CGFloat],
+        piles snapPiles: [[CGWindowID]],
+        colours snapColours: [String: String],
+        names snapNames: [String: String],
+        pins snapPins: [CGWindowID],
+        cam snapCam: Camera
+    ) {
+        undoStep(actionName) {
+            $0.registerUndo(withTarget: self) { v in
+                let curPos = v.centres()
+                let curZoom = v.zooms()
+                let curPiles = v.piles
+                let curColours = v.tileColours
+                let curNames = v.tileNames
+                let curPins = v.pinnedLive
+                let curCam = v.fly?.to ?? v.cam
+                v.piles = snapPiles
+                v.tileColours = snapColours
+                v.tileNames = snapNames
+                UserDefaults.standard.set(v.tileColours, forKey: "colours")
+                UserDefaults.standard.set(v.tileNames, forKey: "names")
+                v.pinnedLive = snapPins
+                var targets: [CGWindowID: (CGPoint, CGFloat)] = [:]
+                for (id, c) in pos where v.tiles[id] != nil {
+                    targets[id] = (c, zoom[id] ?? v.tiles[id]!.zoom)
+                }
+                if !targets.isEmpty { v.morph(targets) }
+                for t in v.tiles.values {
+                    v.paintColour(t)
+                    v.name(t)
+                    v.updateStateMark(t)
+                }
+                v.settlePiles(Tokens.arrange)
+                v.glide(to: snapCam)
+                v.savePlaces()
+                v.layoutMap()
+                v.registerSceneUndo(
+                    actionName, pos: curPos, zoom: curZoom, piles: curPiles, colours: curColours,
+                    names: curNames, pins: curPins, cam: curCam)
+            }
+        }
     }
 
     func deleteScene(id: String, store: SceneStore = .shared) {

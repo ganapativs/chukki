@@ -615,20 +615,21 @@ extension CanvasView {
         if let pb = playBar {
             rx -= audioW
             var playingNow = pb.track.on
-            var pbBtn: Press!
-            pbBtn = button(
+            weak var weakBtn: Press?
+            let pbBtn = button(
                 rx, audioW, pb.track.title.isEmpty ? Copy.Tip.nowPlaying : "\(pb.track.title) - \(Copy.Tip.nowPlaying)",
                 playingNow ? "pause.fill" : "play.fill"
             ) { [weak self] in
                 guard let s = self, let pb = s.playBar else { return }
                 s.playPause(pb.track)
                 playingNow.toggle()
-                pbBtn.image = NSImage(
+                weakBtn?.image = NSImage(
                     systemSymbolName: playingNow ? "pause.fill" : "play.fill",
                     accessibilityDescription: Copy.Tip.nowPlaying)?
                     .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
-                pbBtn.contentTintColor = playingNow ? Tokens.accent : s.ink
+                weakBtn?.contentTintColor = playingNow ? Tokens.accent : s.ink
             }
+            weakBtn = pbBtn
             pbBtn.contentTintColor = playingNow ? Tokens.accent : ink
         }
         // With no camera notch the Mac's menu bar comes down over the canvas's top while the pointer is

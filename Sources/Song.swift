@@ -1528,7 +1528,7 @@ final class NativeMusicBridge {
         queue.async { [weak self] in
             guard let self else { return }
             Tile.lock.lock()
-            let blocked = Tile.held || Tile.quitting || Tile.asleep
+            let blocked = Tile.held || Tile.quitting
             Tile.lock.unlock()
             guard !blocked else { return }
             let running = NSWorkspace.shared.runningApplications.filter {

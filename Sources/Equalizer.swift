@@ -87,8 +87,8 @@ final class Ears: NSObject, SCStreamOutput, SCStreamDelegate {
     private var apps: Set<String> = [], notBefore = 0.0  // main thread
 
     func start(_ ids: Set<String>) {
-        // held: you stopped the sharing in the menu bar; asleep: Mac is entering sleep
-        guard ids != apps, !Tile.held, !Tile.asleep, CACurrentMediaTime() >= notBefore else { return }
+        // held: you stopped the sharing in the menu bar
+        guard ids != apps, !Tile.held, CACurrentMediaTime() >= notBefore else { return }
         stop()
         apps = ids
         Tile.lock.lock()

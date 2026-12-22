@@ -399,7 +399,7 @@ final class PlayBar: NSView {
         let sound = Equalizer.isOn && !Tile.held && !calm && !ProcessInfo.processInfo.isLowPowerModeEnabled
         let visible =
             !isHidden && alphaValue > 0 && superview != nil && canvas?.playBar === self
-            && window?.occlusionState.contains(.visible) == true
+            && canvas?.systemAsleep != true && window?.occlusionState.contains(.visible) == true
         let moves = sound && track.on
         let heard = part > 0 || want > 0 ? rows.map(\.track).filter(\.on) : []
         let on = (moves || sound && !heard.isEmpty) && visible

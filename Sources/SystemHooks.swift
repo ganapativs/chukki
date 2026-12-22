@@ -242,7 +242,7 @@ extension CanvasView {
             showToast(Copy.Toast.stageManager, action: Copy.Toast.turnOff) {
                 (NSApp.delegate as? AppDelegate)?.takeStageManager()
             }
-        } else if !stageManagerSeen {
+        } else if toast?.accessibilityIdentifier() == "stageManager" {
             hideToast()
         }
     }
