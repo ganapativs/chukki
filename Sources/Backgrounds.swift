@@ -26,7 +26,9 @@ enum Backgrounds {
     static var why = ""  // queue only: why the last Glass picture was not made
     // queue only: the last wallpaper ScreenCaptureKit gave (or its cached copy, for a swatch): Glass's only source
     static var wall: CIImage?
-    static let wallFile = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    static let wallFile =
+        (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        ?? FileManager.default.temporaryDirectory)
         .appendingPathComponent("Chukki/wallpaper.jpg")
 
     /// One pre-baked depth stratum of a procedural world. `unitRect` is in normalized bottom-up canvas coordinates
@@ -93,11 +95,30 @@ enum Backgrounds {
 
     static var settingsOpen: Bool {
         get { MetalWorldRenderer.settingsOpen }
-        set { MetalWorldRenderer.settingsOpen = newValue }
+        set {
+            let wasOpen = MetalWorldRenderer.settingsOpen
+            MetalWorldRenderer.settingsOpen = newValue
+            if wasOpen && !newValue { clearSwatchCache() }
+        }
     }
 
     static func clearActivePlate() {
         MetalWorldRenderer.clearActivePlate()
+    }
+
+    /// Marks the active 4K GPU world plate volatile while the canvas is off-space or occluded so macOS can reclaim
+    /// VRAM under pressure and reloads transparently if purged before the next render.
+    static func markActiveWorldVolatile() {
+        MetalWorldRenderer.shared?.markActivePlateVolatile()
+    }
+
+    /// Drops only the Settings swatch LRU cache while keeping the active canvas world intact.
+    static func clearSwatchCache() {
+        cacheLock.withLock {
+            swatchStore.removeAll()
+            swatchOrder.removeAll()
+            swatchBytes = 0
+        }
     }
 
     /// Drops only the full-screen canvas world and active plate once switching to a non-world theme completes.
@@ -185,22 +206,31 @@ enum Backgrounds {
 
     // MARK: CoreGraphics Helpers
 
+    private static let sRGBSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
     static func context(_ w: Int, _ h: Int) -> CGContext? {
-        CGContext(
+        guard w > 0, h > 0 else { return nil }
+        return CGContext(
             data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            space: sRGBSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
     }
     static func cg(_ c: [NSColor]) -> CGGradient {
-        CGGradient(
-            colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: c.map(\.cgColor) as CFArray, locations: nil)!
+        CGGradient(colorsSpace: sRGBSpace, colors: c.map(\.cgColor) as CFArray, locations: nil)
+            ?? CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [NSColor.black.cgColor, NSColor.black.cgColor] as CFArray,
+                locations: nil)!
     }
     static func cg(_ stops: [(NSColor, CGFloat)]) -> CGGradient {
         let locs = stops.map(\.1)
         return locs.withUnsafeBufferPointer { ptr in
             CGGradient(
-                colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
+                colorsSpace: sRGBSpace,
                 colors: stops.map { $0.0.cgColor } as CFArray,
-                locations: ptr.baseAddress)!
+                locations: ptr.baseAddress)
+                ?? CGGradient(
+                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colors: [NSColor.black.cgColor, NSColor.black.cgColor] as CFArray, locations: nil)!
         }
     }
 
@@ -448,10 +478,11 @@ enum Backgrounds {
         calm: Bool = calm,
         snapToPixels: Bool = true
     ) {
-        let targetID: ObjectIdentifier? = host.map(ObjectIdentifier.init) ?? parallaxLock.withLock { primaryHostID }
-        guard let id = targetID else { return }
-        let snapshot = parallaxLock.withLock { hosts[id] }
-        guard let state = snapshot, let hostLayer = state.host, !state.planeLayers.isEmpty else { return }
+        let (id, snapshot): (ObjectIdentifier?, HostState?) = parallaxLock.withLock {
+            let key = host.map(ObjectIdentifier.init) ?? primaryHostID
+            return (key, key.flatMap { hosts[$0] })
+        }
+        guard let id, let state = snapshot, let hostLayer = state.host, !state.planeLayers.isEmpty else { return }
 
         var unitPtr = pointer
         if (pointer.x > 1.001 || pointer.y > 1.001 || pointer.x < -0.001 || pointer.y < -0.001),
@@ -658,11 +689,12 @@ enum Backgrounds {
         size: CGSize,
         variant: Int? = nil,
         lightAngle: CGFloat? = nil,
-        scale: CGFloat = 1
+        scale: CGFloat = 1,
+        swatch explicitSwatch: Bool = false
     ) -> [ParallaxPlane] {
         guard case .world(var recipe) = th.backdrop else { return [] }
         let v = min(max(variant ?? th.variant, 0), 7)
-        if let lightAngle {
+        if let lightAngle, lightAngle.isFinite {
             let rem = lightAngle.truncatingRemainder(dividingBy: 360)
             recipe.lightAngle = rem < 0 ? rem + 360 : rem
         }
@@ -673,7 +705,7 @@ enum Backgrounds {
         let down = max(reqW, reqH) > maxSide ? maxSide / max(reqW, reqH) : 1
         let pw = max(24, Int((reqW * down).rounded()))
         let ph = max(16, Int((reqH * down).rounded()))
-        let swatch = isSwatchSize(pw, ph)
+        let swatch = explicitSwatch || isSwatchSize(pw, ph)
 
         let key =
             "\(recipe.kind.rawValue)|v\(v)|a\(Int(recipe.lightAngle.rounded()))|"
@@ -681,7 +713,8 @@ enum Backgrounds {
         if let hit = cachedPlanes(for: key, swatch: swatch) { return hit }
 
         let built = autoreleasepool {
-            renderWorldPlanes(base: th.base, light: th.light, recipe: recipe, variant: v, width: pw, height: ph)
+            renderWorldPlanes(
+                base: th.base, light: th.light, recipe: recipe, variant: v, width: pw, height: ph, swatch: swatch)
         }
         if !built.isEmpty { storePlanes(built, for: key, swatch: swatch) }
         return built
@@ -785,7 +818,7 @@ enum Backgrounds {
         let angle = lightAngle ?? Settings.shared.bgLightAngle(for: th)
 
         if th.multiPlane {
-            let layers = planes(th, size: size, variant: v, lightAngle: angle, scale: scale)
+            let layers = planes(th, size: size, variant: v, lightAngle: angle, scale: scale, swatch: true)
             if !layers.isEmpty {
                 c.interpolationQuality = .high
                 for p in layers {
@@ -803,11 +836,16 @@ enum Backgrounds {
                 c.fill(all)
             }
         } else {
+            let isMesh: Bool = {
+                if case .mesh = th.backdrop { return true }
+                return false
+            }()
+            // Render mesh swatches directly at swatch size (blobs use normalized 0..1 coordinates), avoiding a
+            // 1200x800 px intermediate bitmap for a 304x202 px swatch.
+            let targetSize = (th.name == "Halftone" || isMesh) ? size : CGSize(width: 600, height: 400)
             let pic =
                 th.bitmap
-                ? backdrop(
-                    th, size: th.name == "Halftone" ? size : CGSize(width: 600, height: 400), cell: cell,
-                    scale: scale, variant: v)
+                ? backdrop(th, size: targetSize, cell: cell, scale: scale, variant: v)
                 : nil
             if let pic, let t = th.texture {
                 c.setFillColor(th.base.cgColor)
@@ -1109,6 +1147,9 @@ enum Backgrounds {
         return blurred(w, size)
     }
     static func blurred(_ src: CIImage, _ size: CGSize) -> CGImage? {
+        guard src.extent.width > 0, src.extent.height > 0, src.extent.width.isFinite, src.extent.height.isFinite else {
+            return nil
+        }
         let w = max(8, size.width.rounded())
         let h = max(8, size.height.rounded())
         let k = max(w / src.extent.width, h / src.extent.height)
@@ -1122,6 +1163,7 @@ enum Backgrounds {
         return ci.createCGImage(img, from: img.extent)
     }
     static func shootWall(on r: CGRect, until end: DispatchTime) -> CIImage? {
+        let gotLock = NSLock()
         var got: CGImage?
         let done = DispatchSemaphore(value: 0)
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { c, _ in
@@ -1145,18 +1187,24 @@ enum Backgrounds {
             SCScreenshotManager.captureImage(
                 contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: cfg
             ) { img, _ in
+                gotLock.lock()
                 got = img
+                gotLock.unlock()
                 done.signal()
             }
         }
-        guard done.wait(timeout: end) == .success, let got else {
+        let waited = done.wait(timeout: end) == .success
+        gotLock.lock()
+        let captured = got
+        gotLock.unlock()
+        guard waited, let captured else {
             why = "no wallpaper window to take a picture of"
             return nil
         }
-        let img = CIImage(cgImage: got)
+        let img = CIImage(cgImage: captured)
         try? FileManager.default.createDirectory(
             at: wallFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? ci.jpegRepresentation(of: img, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, options: [:])?.write(
+        try? ci.jpegRepresentation(of: img, colorSpace: sRGBSpace, options: [:])?.write(
             to: wallFile, options: .atomic)
         return img
     }
@@ -1319,7 +1367,8 @@ enum Backgrounds {
     }
 
     private static func renderWorldPlanes(
-        base: NSColor, light: Bool, recipe: WorldRecipe, variant: Int, width w: Int, height h: Int
+        base: NSColor, light: Bool, recipe: WorldRecipe, variant: Int, width w: Int, height h: Int,
+        swatch: Bool = false
     ) -> [ParallaxPlane] {
         let rad = Double(recipe.lightAngle) * .pi / 180.0
         let lv = SIMD2<Float>(Float(sin(rad)), Float(cos(rad)))
@@ -1340,8 +1389,9 @@ enum Backgrounds {
                 accentAlpha: Float(recipe.accentAlpha),
                 variant: UInt32(variant),
                 isLight: light,
-                aaSamples: 4,
-                seed: seedSalt)
+                aaSamples: swatch ? 1 : 4,
+                seed: seedSalt,
+                swatch: swatch)
             if !rendered.isEmpty { return rendered }
         }
 
@@ -1409,7 +1459,8 @@ enum Backgrounds {
         private let lock = NSLock()
         private var library: MTLLibrary?
         private var pipelines: [String: MTLComputePipelineState] = [:]
-        private var activePlate: (kind: WorldKind, tex: MTLTexture)?
+        private var activePlate: (kind: WorldKind, tex: MTLTexture, native4K: Bool)?
+        private var plateInUse: [ObjectIdentifier: Int] = [:]
         private var failed = false
 
         private init(device: MTLDevice, queue: MTLCommandQueue) {
@@ -1428,8 +1479,21 @@ enum Backgrounds {
 
         func clearActivePlate() {
             lock.lock()
-            activePlate = nil
-            lock.unlock()
+            defer { lock.unlock() }
+            if let old = activePlate?.tex {
+                activePlate = nil
+                if (plateInUse[ObjectIdentifier(old)] ?? 0) == 0 {
+                    _ = old.setPurgeableState(.empty)
+                }
+            }
+        }
+
+        func markActivePlateVolatile() {
+            lock.lock()
+            defer { lock.unlock() }
+            if let cur = activePlate?.tex, (plateInUse[ObjectIdentifier(cur)] ?? 0) == 0 {
+                _ = cur.setPurgeableState(.volatile)
+            }
         }
 
         private func locatePlateURL(for kind: WorldKind) -> URL? {
@@ -1447,17 +1511,25 @@ enum Backgrounds {
             return nil
         }
 
-        /// Loads the bundled HEIC master plate (only for the 10 plate-backed worlds; Citadel and Kintsugi stay
-        /// analytical 3D Metal shaders). Swatches decode a bounded 640 px thumbnail without MetalFX upscaling or
-        /// touching `activePlate`; full-screen renders upscale once on GPU via Apple MetalFX Spatial Scaler to
-        /// 3840x2160.
-        private func plateTexture(for kind: WorldKind, swatch: Bool) -> (tex: MTLTexture, temporary: Bool)? {
-            if kind == .citadel || kind == .kintsugi { return nil }
+        /// Loads the bundled HEIC master plate (for all 11 plate-backed worlds including Kintsugi; Citadel stays an
+        /// analytical 3D Metal shader). Swatches decode a bounded thumbnail without MetalFX upscaling or touching
+        /// `activePlate`; native 4K (>= 3840x2160) plates bypass MetalFX completely; smaller full-screen plates
+        /// upscale once on GPU via Apple MetalFX Spatial Scaler to 3840x2160.
+        private func plateTexture(
+            for kind: WorldKind, swatch: Bool
+        ) -> (tex: MTLTexture, temporary: Bool, native4K: Bool)? {
+            if kind == .citadel { return nil }
             if !swatch {
                 lock.lock()
                 if let cached = activePlate, cached.kind == kind {
-                    lock.unlock()
-                    return (cached.tex, false)
+                    let prev = cached.tex.setPurgeableState(.nonVolatile)
+                    if prev != .empty {
+                        plateInUse[ObjectIdentifier(cached.tex), default: 0] += 1
+                        lock.unlock()
+                        return (cached.tex, false, cached.native4K)
+                    }
+                    // OS purged the volatile 4K plate while idle/off-space; drop and reload cleanly.
+                    activePlate = nil
                 }
                 lock.unlock()
             }
@@ -1466,43 +1538,51 @@ enum Backgrounds {
                 let src = CGImageSourceCreateWithURL(url as CFURL, nil)
             else { return nil }
 
-            let cg: CGImage?
-            if swatch {
-                let opts: [CFString: Any] = [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 640,
-                ]
-                cg =
-                    CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
-                    ?? CGImageSourceCreateImageAtIndex(src, 0, nil)
-            } else {
-                cg = CGImageSourceCreateImageAtIndex(src, 0, nil)
+            let decoded: (tex: MTLTexture, w: Int, h: Int)? = autoreleasepool {
+                let cg: CGImage?
+                if swatch {
+                    let opts: [CFString: Any] = [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceCreateThumbnailWithTransform: true,
+                        kCGImageSourceThumbnailMaxPixelSize: 640,
+                    ]
+                    cg =
+                        CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+                        ?? CGImageSourceCreateImageAtIndex(src, 0, nil)
+                } else {
+                    cg = CGImageSourceCreateImageAtIndex(src, 0, nil)
+                }
+                guard let cg else { return nil }
+                let srcW = cg.width
+                let srcH = cg.height
+                guard srcW > 0, srcH > 0, let ctx = context(srcW, srcH), let dst = ctx.data else { return nil }
+                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: srcW, height: srcH))
+                let inDesc = MTLTextureDescriptor.texture2DDescriptor(
+                    pixelFormat: .rgba8Unorm, width: srcW, height: srcH, mipmapped: false)
+                inDesc.usage = [.shaderRead]
+                inDesc.storageMode = .shared
+                guard let inTex = device.makeTexture(descriptor: inDesc) else { return nil }
+                inTex.replace(
+                    region: MTLRegionMake2D(0, 0, srcW, srcH), mipmapLevel: 0,
+                    withBytes: dst, bytesPerRow: ctx.bytesPerRow)
+                return (inTex, srcW, srcH)
             }
-            guard let cg else { return nil }
-
-            let srcW = cg.width
-            let srcH = cg.height
-            guard let ctx = context(srcW, srcH), let dst = ctx.data else { return nil }
-            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: srcW, height: srcH))
-
-            let inDesc = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .rgba8Unorm, width: srcW, height: srcH, mipmapped: false)
-            inDesc.usage = [.shaderRead]
-            inDesc.storageMode = .shared
-            guard let inTex = device.makeTexture(descriptor: inDesc) else { return nil }
-            inTex.replace(
-                region: MTLRegionMake2D(0, 0, srcW, srcH), mipmapLevel: 0,
-                withBytes: dst, bytesPerRow: ctx.bytesPerRow)
+            guard let (inTex, srcW, srcH) = decoded else { return nil }
 
             if swatch {
-                return (inTex, true)
+                lock.lock()
+                plateInUse[ObjectIdentifier(inTex), default: 0] += 1
+                lock.unlock()
+                return (inTex, true, false)
             }
 
             var finalTex: MTLTexture = inTex
             let outW = 3840
             let outH = 2160
-            if (srcW < outW || srcH < outH), MTLFXSpatialScalerDescriptor.supportsDevice(device) {
+            let isNative4K = srcW >= outW && srcH >= outH
+            if isNative4K {
+                log("worlds: native 4K plate \(kind.assetID) \(srcW)x\(srcH) (MetalFX bypassed)")
+            } else if MTLFXSpatialScalerDescriptor.supportsDevice(device) {
                 let fxDesc = MTLFXSpatialScalerDescriptor()
                 fxDesc.inputWidth = srcW
                 fxDesc.inputHeight = srcH
@@ -1528,8 +1608,10 @@ enum Backgrounds {
                         cb.waitUntilCompleted()
                         if cb.status == .completed {
                             finalTex = outTex
+                            inTex.setPurgeableState(.empty)
                             log("worlds: MetalFX upscaled \(kind.assetID) \(srcW)x\(srcH) -> \(outW)x\(outH)")
                         } else {
+                            outTex.setPurgeableState(.empty)
                             log(
                                 "worlds: MetalFX upscale failed for \(kind.assetID): \(cb.error?.localizedDescription ?? "status \(cb.status.rawValue)")"
                             )
@@ -1539,9 +1621,30 @@ enum Backgrounds {
             }
 
             lock.lock()
-            activePlate = (kind, finalTex)
+            let evicted = activePlate?.tex
+            activePlate = (kind, finalTex, isNative4K)
+            plateInUse[ObjectIdentifier(finalTex), default: 0] += 1
+            if let evicted, evicted !== finalTex, (plateInUse[ObjectIdentifier(evicted)] ?? 0) == 0 {
+                _ = evicted.setPurgeableState(.empty)
+            }
             lock.unlock()
-            return (finalTex, false)
+            return (finalTex, false, isNative4K)
+        }
+
+        private func releasePlateUse(_ tex: MTLTexture, temporary: Bool) {
+            lock.lock()
+            defer { lock.unlock() }
+            let key = ObjectIdentifier(tex)
+            let rem = max(0, (plateInUse[key] ?? 1) - 1)
+            if rem == 0 {
+                plateInUse.removeValue(forKey: key)
+            } else {
+                plateInUse[key] = rem
+            }
+            let stillActive = activePlate?.tex === tex
+            if rem == 0 && (temporary || !stillActive) {
+                _ = tex.setPurgeableState(.empty)
+            }
         }
 
         private func pipeline(named name: String) -> MTLComputePipelineState? {
@@ -1553,7 +1656,11 @@ enum Backgrounds {
                 do {
                     let t0 = CACurrentMediaTime()
                     let opts = MTLCompileOptions()
-                    opts.fastMathEnabled = true
+                    if #available(macOS 15.0, *) {
+                        opts.mathMode = .fast
+                    } else {
+                        opts.fastMathEnabled = true
+                    }
                     library = try device.makeLibrary(source: worldShaderSource, options: opts)
                     log(
                         "worlds: compiled hybrid MetalFX + 4K shader library in \(Int((CACurrentMediaTime() - t0) * 1000)) ms"
@@ -1584,20 +1691,26 @@ enum Backgrounds {
             variant: UInt32,
             isLight: Bool,
             aaSamples: UInt32,
-            seed: UInt32
+            seed: UInt32,
+            swatch explicitSwatch: Bool = false
         ) -> [ParallaxPlane] {
-            let swatch = Backgrounds.isSwatchSize(width, height)
+            let swatch = explicitSwatch || Backgrounds.isSwatchSize(width, height)
             let plateEntry = plateTexture(for: kind, swatch: swatch)
             let plate = plateEntry?.tex
             let effectiveSpecs = plate != nil ? Backgrounds.stratumSpecs(for: kind, hasPlate: true) : specs
             defer {
-                if plate != nil, !swatch, !Self.settingsOpen {
-                    clearActivePlate()
+                if let plateEntry {
+                    if !swatch, !Self.settingsOpen {
+                        clearActivePlate()
+                    }
+                    releasePlateUse(plateEntry.tex, temporary: plateEntry.temporary)
                 }
             }
             let kernelName = plate != nil ? "world_cinema_plate" : "world_\(kind.rawValue)"
             guard let pso = pipeline(named: kernelName) else { return [] }
             let (defBase, defTone, defAccent) = Backgrounds.defaultPalette(for: kind)
+            let isNativePlate = plateEntry?.native4K ?? false
+            let flagsBits: UInt32 = (isLight ? 1 : 0) | (isNativePlate ? 2 : 0)
             let pSize = plate.map { SIMD2<Float>(Float($0.width), Float($0.height)) } ?? SIMD2<Float>(1, 1)
             let wIdx = Backgrounds.worldIndex(for: kind)
             var out: [ParallaxPlane] = []
@@ -1631,7 +1744,7 @@ enum Backgrounds {
                             accentAlpha: accentAlpha,
                             variant: variant,
                             stratum: UInt32(idx),
-                            isLight: isLight ? 1 : 0,
+                            isLight: plate != nil ? flagsBits : (isLight ? 1 : 0),
                             aaSamples: aaSamples,
                             seed: seed,
                             worldIdx: wIdx)
@@ -1649,6 +1762,13 @@ enum Backgrounds {
                         cb.commit()
                         cb.waitUntilCompleted()
 
+                        guard cb.status == .completed else {
+                            log(
+                                "worlds: Metal compute failed for \(kind.assetID) stratum \(idx): \(cb.error?.localizedDescription ?? "status \(cb.status.rawValue)")"
+                            )
+                            tex.setPurgeableState(.empty)
+                            return nil
+                        }
                         guard let ctx = context(width, sh), let dst = ctx.data else {
                             tex.setPurgeableState(.empty)
                             return nil
@@ -3347,7 +3467,7 @@ private let worldShaderSource = #"""
         float3 mn = min(min(min(n, s), min(w, e)), c);
         float3 mx = max(max(max(n, s), max(w, e)), c);
         float3 amp = sat3(min(mn, 2.0f - mx) / max(mx, float3(1e-4f)));
-        float3 wt = -sqrt(amp) * mix(0.125f, 0.20f, sat(sharpness));
+        float3 wt = -sqrt(amp) * mix(0.04f, 0.20f, sat(sharpness));
         float3 out = (c + (n + s + w + e) * wt) / max(1.0f + 4.0f * wt, float3(1e-4f));
         return sat3(out);
     }
@@ -3366,13 +3486,17 @@ private let worldShaderSource = #"""
         float2 puv = mapPlateUV(uv, u.fullSize, u.plateSize, u.variant);
         float vf = float(u.variant);
         float pxW = 1.0f / max(u.fullSize.y, 1.0f);
+        bool lightTheme = (u.isLight & 1u) != 0u;
+        bool native4K = (u.isLight & 2u) != 0u;
 
         constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);
         float3 plateSample = plate.sample(lin, puv).rgb;
         float plateLum = dot(plateSample, float3(0.2126f, 0.7152f, 0.0722f));
 
         if (u.stratum == 0u) {
-            float3 col = samplePlateCAS(plate, puv, u.plateSize, 0.48f);
+            // Native 4K plates already carry razor-sharp pixel detail: apply ultra-light CAS (~0.06) to avoid
+            // double-sharpening halos while MetalFX-upscaled plates use balanced CAS (~0.12).
+            float3 col = samplePlateCAS(plate, puv, u.plateSize, native4K ? 0.12f : 0.48f);
 
             // Subtle deterministic color mood shift for variants 0..7 without distorting plate realism.
             float mood = (float(u.variant) / 7.0f - 0.5f) * 0.06f;
@@ -3387,8 +3511,8 @@ private let worldShaderSource = #"""
             float3 N = normalize(float3(-lx * 3.8f, -ly * 3.8f, 1.0f));
             float3 L = normalize(float3(u.lightDir.x, u.lightDir.y, 0.85f));
             float relight = clamp(dot(N, L) - 0.65f, -0.18f, 0.20f);
-            float keyWash = dot(uv - 0.5f, u.lightDir) * (u.isLight != 0u ? 0.055f : 0.095f);
-            col = sat3(col * (1.0f + relight * (u.isLight != 0u ? 0.22f : 0.42f) + keyWash));
+            float keyWash = dot(uv - 0.5f, u.lightDir) * (lightTheme ? 0.055f : 0.095f);
+            col = sat3(col * (1.0f + relight * (lightTheme ? 0.22f : 0.42f) + keyWash));
 
             // Apply luminance-preserving split-toning only when user customizes colours away from defaults.
             float delta = length(u.baseColor.rgb - u.defaultBase.rgb)
@@ -3433,12 +3557,12 @@ private let worldShaderSource = #"""
                 float arc = exp(-abs(r - 0.32f) / max(pxW * 0.9f, 1e-4f)) * step(hy, uv.y);
                 col = u.accentColor.rgb;
                 alpha = sat(datum * 0.18f + arc * 0.06f);
-            } else if (u.worldIdx == 3u || u.worldIdx == 2u) {
-                // Kolar / Khadi: soft raking studio key sheen aligned with Light angle.
+            } else if (u.worldIdx == 3u || u.worldIdx == 2u || u.worldIdx == 4u) {
+                // Kolar / Khadi / Kintsugi: soft raking studio key sheen aligned with Light angle.
                 float2 lp = float2(0.5f + 0.42f * u.lightDir.x, 0.5f + 0.42f * u.lightDir.y);
                 float sheen = exp(-dot(uv - lp, uv - lp) * 2.2f);
                 col = u.accentColor.rgb * 0.75f;
-                alpha = sheen * (u.worldIdx == 3u ? 0.07f : 0.08f);
+                alpha = sheen * (u.worldIdx == 2u ? 0.08f : 0.07f);
             } else if (u.worldIdx == 9u) {
                 // Caustic: soft secondary optical shimmer drifting with pointer parallax.
                 float wisp = exp(-pow(uv.y - 0.5f + sin(uv.x * 4.2f + vf) * 0.14f, 2.0f) * 32.0f);
@@ -3468,8 +3592,8 @@ private let worldShaderSource = #"""
             float vig = smoothstep(0.36f, 0.90f, length((uv - 0.5f) * float2(1.10f, 1.0f)));
             col = u.baseColor.rgb * 0.45f;
             alpha = vig * 0.18f;
-        } else if (u.worldIdx == 3u) {
-            // Kolar (inverseParallax): 24K micro-crystalline glints strictly on bright gold ore veins!
+        } else if (u.worldIdx == 3u || u.worldIdx == 4u) {
+            // Kolar & Kintsugi (inverseParallax): 24K micro-crystalline glints strictly on bright gold veins/seams!
             float goldMask = smoothstep(0.08f, 0.22f, plateSample.r - plateSample.b) * smoothstep(0.18f, 0.45f, plateLum);
             float micro = pow(sat(vnoise(float2(uv.x * aspect * 110.0f + vf * 5.0f, uv.y * 110.0f))), 11.0f);
             col = mix(u.accentColor.rgb, float3(1.0f, 0.96f, 0.82f), 0.60f);
@@ -3514,8 +3638,15 @@ private var inkLook = ("", false, false)
 private weak var bgHookOwner: CanvasView?
 private var bgPointerMonitor: Any?
 private var worldPlanesReady: (key: String, planes: [Backgrounds.ParallaxPlane])?
-private var ditherHosts: [ObjectIdentifier: (host: CAReplicatorLayer, row: CAReplicatorLayer, cell: CALayer)] = [:]
+private struct DitherHostEntry {
+    weak var bg: CALayer?
+    let host: CAReplicatorLayer
+    let row: CAReplicatorLayer
+    let cell: CALayer
+}
+private var ditherHosts: [ObjectIdentifier: DitherHostEntry] = [:]
 private var lastGridScale: CGFloat = 0
+private var gridGen = 0
 
 extension CanvasView {
     /// Built once in init. Under the world: base colour, gradients, multi-plane Retina world or texture, Glass dim,
@@ -3540,12 +3671,13 @@ extension CanvasView {
         vignette.endPoint = CGPoint(x: 1.21, y: 1.21)
         vignette.colors = [NSColor.clear.cgColor, NSColor.clear.cgColor, NSColor(white: 0, alpha: 0.45).cgColor]
         vignette.locations = [0, 0.35, 1]
-        layer!.insertSublayer(bg, at: 0)
+        layer?.insertSublayer(bg, at: 0)
         Backgrounds.syncParallaxSettings()
         installBackgroundHooks()
     }
 
     private func installDitherLayer() {
+        ditherHosts = ditherHosts.filter { $0.value.bg != nil }
         let id = ObjectIdentifier(bg)
         guard ditherHosts[id] == nil else { return }
         let still = Chrome.still("position", "bounds", "contents", "opacity", "hidden", "transform")
@@ -3561,7 +3693,7 @@ extension CanvasView {
         rows.addSublayer(row)
         row.addSublayer(cell)
         bg.insertSublayer(rows, below: gridHost)
-        ditherHosts[id] = (rows, row, cell)
+        ditherHosts[id] = DitherHostEntry(bg: bg, host: rows, row: row, cell: cell)
     }
 
     private func updateDitherLayer(for th: Theme, backing: CGFloat) {
@@ -3593,7 +3725,14 @@ extension CanvasView {
             bgPointerMonitor = NSEvent.addLocalMonitorForEvents(
                 matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
             ) { [weak self] event in
-                if let self, !calm, self.inside == nil, self.modal == nil,
+                guard let self else {
+                    if let m = bgPointerMonitor {
+                        NSEvent.removeMonitor(m)
+                        bgPointerMonitor = nil
+                    }
+                    return event
+                }
+                if !calm, self.inside == nil, self.modal == nil,
                     !self.bg.isHidden, !self.immersed, self.fly == nil, self.steering == nil,
                     self.drag == nil, self.resizing == nil,
                     self.window?.isVisible == true, event.window === self.window,
@@ -3734,10 +3873,10 @@ extension CanvasView {
             let b = f.bounds
             let p = CGPoint(x: s.halftoneAt.x * b.width, y: (1 - s.halftoneAt.y) * b.height)
             let r =
-                [
+                ([
                     CGPoint(x: b.minX, y: b.minY), CGPoint(x: b.maxX, y: b.minY), CGPoint(x: b.minX, y: b.maxY),
                     CGPoint(x: b.maxX, y: b.maxY),
-                ].map { hypot($0.x - p.x, $0.y - p.y) }.max()! + 2
+                ].map { hypot($0.x - p.x, $0.y - p.y) }.max() ?? 0) + 2
             let m = CALayer()
             m.bounds = CGRect(x: 0, y: 0, width: 2 * r, height: 2 * r)
             m.position = p
@@ -3766,7 +3905,7 @@ extension CanvasView {
         }
         pourAt = nil
         bg.backgroundColor = th.base.cgColor
-        layer!.backgroundColor = th.base.cgColor
+        layer?.backgroundColor = th.base.cgColor
         glow.isHidden = false
         glow.locations = nil
         vignette.isHidden = !s.bool(.depth) || calm
@@ -3828,6 +3967,7 @@ extension CanvasView {
             gridPictures = [:]
             gridStep = -1
             gridP = -1
+            if style != .off { prewarmGridPictures(look: g, backing: backing) }
         }
         gridRows.isHidden = style == .off
         let ik = (th.name, highContrast, solidMaterials)
@@ -3928,10 +4068,10 @@ extension CanvasView {
             old.addSublayer(c)
         }
         let r =
-            [
+            ([
                 CGPoint(x: 0, y: 0), CGPoint(x: bounds.width, y: 0), CGPoint(x: 0, y: bounds.height),
                 CGPoint(x: bounds.width, y: bounds.height),
-            ].map { hypot($0.x - p.x, $0.y - p.y) }.max()! + 2
+            ].map { hypot($0.x - p.x, $0.y - p.y) }.max() ?? 0) + 2
         let hole = { (k: CGFloat) -> CGPath in
             let h = CGMutablePath()
             h.addRect(self.bounds)
@@ -3956,7 +4096,11 @@ extension CanvasView {
         g.duration = Tokens.pour * 0.4
         g.fillMode = .backwards
         gridRows.add(g, forKey: "pour")
-        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.pour) { old.removeFromSuperlayer() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.pour) {
+            old.removeFromSuperlayer()
+            old.sublayers?.forEach { $0.contents = nil }
+            old.sublayers = nil
+        }
     }
 
     func clickBackground(at p: CGPoint) {
@@ -4041,6 +4185,8 @@ extension CanvasView {
         guard let h = rippleHost else { return }
         rippleHost = nil
         h.removeFromSuperlayer()
+        h.sublayers?.forEach { $0.contents = nil }
+        h.sublayers = nil
         gridHost.mask = nil
     }
 
@@ -4139,6 +4285,76 @@ extension CanvasView {
         }
     }
 
+    private static func renderGridTile(
+        step i: Int, style: GridStyle, color: NSColor, minor: CGFloat, major: CGFloat, backing: CGFloat
+    ) -> CGImage? {
+        let q = 20 * pow(2, (CGFloat(i) + 0.5) / 8)
+        let u = (q - 20) / 20
+        let n = max(16, Int((8 * q * backing).rounded()))
+        let k = CGFloat(n) / (8 * q)
+        let rank = { (a: Int) in a % 8 == 0 ? 3 : a % 4 == 0 ? 2 : a % 2 == 0 ? 1 : 0 }
+        guard let c = Backgrounds.context(n, n) else { return nil }
+        if style == .lines {
+            let lineW = max(1.0, (backing * 0.5).rounded())
+            for a in 0..<8 {
+                c.setFillColor(color.withAlphaComponent(gridAlpha(rank(a), u, minor: minor, major: major)).cgColor)
+                let pos = (CGFloat(a) * q * k).rounded()
+                c.fill(CGRect(x: pos, y: 0, width: lineW, height: CGFloat(n)))
+                c.fill(CGRect(x: 0, y: pos, width: CGFloat(n), height: lineW))
+            }
+        } else {
+            let r = max(1.4, backing * 1.05)
+            for a in 0...8 {
+                for b in 0...8 {
+                    c.setFillColor(
+                        color.withAlphaComponent(gridAlpha(min(rank(a), rank(b)), u, minor: minor, major: major))
+                            .cgColor)
+                    let cx = (CGFloat(a) * q * k).rounded()
+                    let cy = (CGFloat(b) * q * k).rounded()
+                    c.fillEllipse(in: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
+                }
+            }
+        }
+        return c.makeImage()
+    }
+
+    /// Pre-bakes all 8 zoom-level grid tiles off the main thread so zooming flights never stall mid-animation
+    /// drawing 640x640 RGBA bitmaps synchronously on the main thread.
+    private func prewarmGridPictures(
+        look g: (style: GridStyle, color: NSColor, minor: CGFloat, major: CGFloat), backing: CGFloat
+    ) {
+        gridGen += 1
+        let gen = gridGen
+        let style = g.style
+        let color = g.color
+        let minor = g.minor
+        let major = g.major
+        Backgrounds.queue.async { [weak self] in
+            var built: [Int: CGImage] = [:]
+            for idx in 0..<8 {
+                autoreleasepool {
+                    if let img = CanvasView.renderGridTile(
+                        step: idx, style: style, color: color, minor: minor, major: major, backing: backing)
+                    {
+                        built[idx] = img
+                    }
+                }
+            }
+            DispatchQueue.main.async {
+                guard let self, gridGen == gen else { return }
+                for (k, v) in built where self.gridPictures[k] == nil { self.gridPictures[k] = v }
+                if self.gridStep >= 0, let exact = self.gridPictures[self.gridStep],
+                    self.gridCell.contents as AnyObject !== exact
+                {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    self.gridCell.contents = exact
+                    CATransaction.commit()
+                }
+            }
+        }
+    }
+
     // Crisp Retina grid: baked at `backing` scale with `contentsScale = backing` and trilinear filtering.
     func layoutGrid() {
         guard bounds.width > 0, !gridRows.isHidden else { return }
@@ -4151,48 +4367,34 @@ extension CanvasView {
         if i != gridStep || abs(lastGridScale - backing) > 0.01 {
             if abs(lastGridScale - backing) > 0.01 {
                 gridPictures = [:]
+                lastGridScale = backing
+                if gridLook.style != .off { prewarmGridPictures(look: gridLook, backing: backing) }
             }
-            gridStep = i
-            lastGridScale = backing
             if gridPictures[i] == nil {
-                let q = 20 * pow(2, (CGFloat(i) + 0.5) / 8)
-                let u = (q - 20) / 20
-                let n = max(16, Int((8 * q * backing).rounded()))
-                let k = CGFloat(n) / (8 * q)
-                let g = gridLook
-                let rank = { (a: Int) in a % 8 == 0 ? 3 : a % 4 == 0 ? 2 : a % 2 == 0 ? 1 : 0 }
-                if let c = Backgrounds.context(n, n) {
-                    if g.style == .lines {
-                        let lineW = max(1.0, (backing * 0.5).rounded())
-                        for a in 0..<8 {
-                            c.setFillColor(
-                                g.color.withAlphaComponent(gridAlpha(rank(a), u, minor: g.minor, major: g.major))
-                                    .cgColor)
-                            let pos = (CGFloat(a) * q * k).rounded()
-                            c.fill(CGRect(x: pos, y: 0, width: lineW, height: CGFloat(n)))
-                            c.fill(CGRect(x: 0, y: pos, width: CGFloat(n), height: lineW))
-                        }
-                    } else {
-                        let r = max(1.4, backing * 1.05)
-                        for a in 0...8 {
-                            for b in 0...8 {
-                                c.setFillColor(
-                                    g.color.withAlphaComponent(
-                                        gridAlpha(min(rank(a), rank(b)), u, minor: g.minor, major: g.major)
-                                    ).cgColor)
-                                let cx = (CGFloat(a) * q * k).rounded()
-                                let cy = (CGFloat(b) * q * k).rounded()
-                                c.fillEllipse(in: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
-                            }
-                        }
-                    }
-                    gridPictures[i] = c.makeImage()
+                if fly != nil || steering != nil,
+                    let fallback = gridPictures.min(by: { abs($0.key - i) < abs($1.key - i) })?.value
+                {
+                    // Mid-flight: avoid synchronous 640x640 CGContext drawing on the main thread; use nearest
+                    // warmed bucket until off-main prewarm or landing completes.
+                    gridCell.contents = fallback
+                    gridCell.contentsScale = backing
+                } else {
+                    gridStep = i
+                    let g = gridLook
+                    gridPictures[i] = CanvasView.renderGridTile(
+                        step: i, style: g.style, color: g.color, minor: g.minor, major: g.major, backing: backing)
+                    gridCell.contents = gridPictures[i]
+                    gridCell.contentsScale = backing
+                    gridCell.magnificationFilter = .linear
+                    gridCell.minificationFilter = .trilinear
                 }
+            } else {
+                gridStep = i
+                gridCell.contents = gridPictures[i]
+                gridCell.contentsScale = backing
+                gridCell.magnificationFilter = .linear
+                gridCell.minificationFilter = .trilinear
             }
-            gridCell.contents = gridPictures[i]
-            gridCell.contentsScale = backing
-            gridCell.magnificationFilter = .linear
-            gridCell.minificationFilter = .trilinear
         }
         if abs(gridP - p) > 0.001 {
             gridP = p
@@ -4217,7 +4419,8 @@ extension CanvasView {
 
         if backdrop.sublayers?.isEmpty == false {
             let depthOn = Backgrounds.cachedDepthEnabled && !calm
-            let rawPtr = window != nil && bounds.width > 1 ? viewPoint(seenAt) : nil
+            let inMotion = fly != nil || steering != nil
+            let rawPtr = (!inMotion && window != nil && bounds.width > 1) ? viewPoint(seenAt) : nil
             let ptr =
                 rawPtr.map {
                     CGPoint(
@@ -4227,7 +4430,7 @@ extension CanvasView {
             let strength = depthOn ? Backgrounds.cachedParallaxStrength : 0
             Backgrounds.applyParallax(
                 in: backdrop, cameraOffset: cam.offset, scale: cam.scale,
-                pointer: ptr, intensity: strength, calm: !depthOn, snapToPixels: true)
+                pointer: ptr, intensity: strength, calm: !depthOn, snapToPixels: !inMotion)
         }
     }
 
@@ -4316,7 +4519,7 @@ extension CanvasView {
     func glassAgain() {
         guard Settings.shared.theme.name == "Glass", !solidMaterials else { return }
         guard fly == nil, steering == nil, drag == nil else {
-            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.glassAgain() }
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.glassAgain() }
         }
         wallStale = true
         picKey = nil
@@ -4440,13 +4643,33 @@ extension CanvasView {
             assertionFailure("Citadel backdrop images were not generated")
         }
 
-        // All 24 themes render crisp 2x swatches.
+        // All 24 themes render crisp 2x swatches without populating activeWorld or invoking 4K MetalFX upscaling.
+        Backgrounds.clearCache()
         for th in Theme.all {
             let sw = Backgrounds.swatch(
                 th, size: CGSize(width: 152, height: 101), scale: 2,
                 gradient: .dusk, grid: th.gridStyle(nil), variant: 0)
             assert(sw != nil && sw?.width == 304 && sw?.height == 202, "\(th.name) 2x swatch is 304x202 px")
         }
+        assert(Backgrounds.cachedWorldCount == 0, "swatch generation must never populate full-screen activeWorld")
+        Backgrounds.clearSwatchCache()
+        assert(Backgrounds.cachedBytes == 0, "clearSwatchCache releases all swatch memory")
+
+        // Regression checks for Themes, Energy, and SolidStageWindow invariants.
+        assert(Gradient.parse("#112233,#445566,#778899,nan") == nil, "Gradient.parse rejects NaN angle")
+        assert(Gradient.parse("#112233,#445566,#778899,inf") == nil, "Gradient.parse rejects infinite angle")
+        assert(Gradient.parse("#112233,#445566,#778899,-45")?.angle == 315, "Gradient.parse wraps negative angle")
+        let nanDelta = EnergyTracker.delta(prev: EnergySnapshot(), cur: EnergySnapshot(), dt: .nan)
+        assert(nanDelta.cpuPct == 0 && nanDelta.wakeupsPerSec == 0, "EnergyTracker.delta guards non-finite dt")
+        let lidWin = SolidStageWindow(level: .init(rawValue: 2), color: .black)
+        assert(
+            lidWin.isOpaque && lidWin.ignoresMouseEvents && !lidWin.hasShadow
+                && lidWin.contentView?.wantsUpdateLayer == true && lidWin.contentView?.layer?.contents == nil,
+            "SolidStageWindow uses zero-bitmap opaque CALayer backing")
+        lidWin.backgroundColor = .white
+        assert(lidWin.contentView?.layer?.backgroundColor != nil, "SolidStageWindow forwards backgroundColor to layer")
+        lidWin.close()
+        Backgrounds.markActiveWorldVolatile()
 
         // 4. Retina-parallel parallax invariants: m34 == 0 (zero oblique tilt blur), monotonic shift, inverse glint, calm identity.
         let host = CALayer()

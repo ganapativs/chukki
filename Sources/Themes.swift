@@ -78,11 +78,13 @@ struct Gradient: Equatable {
     static func parse(_ text: String) -> Gradient? {
         let p = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         let c = p.prefix(3).compactMap(colour)
-        guard c.count == 3, p.count == 4, let a = Double(p[3]) else { return nil }
-        return Gradient(colors: c, angle: CGFloat(a).truncatingRemainder(dividingBy: 360))
+        guard c.count == 3, p.count == 4, let a = Double(p[3]), a.isFinite else { return nil }
+        let wrapped = CGFloat(a).truncatingRemainder(dividingBy: 360)
+        return Gradient(colors: c, angle: wrapped < 0 ? wrapped + 360 : wrapped)
     }
     var text: String {
-        colors.map(hexText).joined(separator: ",") + ",\(Int(angle.rounded()))"
+        let deg = angle.isFinite ? Int(angle.rounded()) : 135
+        return colors.map(hexText).joined(separator: ",") + ",\(deg)"
     }
     /// As it is drawn: colours that Dusk's white text cannot be read on go towards black in steps of a tenth
     /// (Theme.wearing). The wells show your own.
@@ -187,6 +189,7 @@ struct Theme {
             }
         }
         set {
+            guard newValue.isFinite else { return }
             let norm = newValue.truncatingRemainder(dividingBy: 360)
             let wrapped = norm < 0 ? norm + 360 : norm
             if case .world(var w) = backdrop {
@@ -299,7 +302,12 @@ struct Theme {
             case .radial(_, let a, let b):
                 t.base = d[0]
                 t.backdrop = .radial(d[1], start: a, end: b)
-                if texture != nil { t.texture!.color = d[2] } else { t.gridColor = c[2] }
+                if var tex = t.texture {
+                    tex.color = d[2]
+                    t.texture = tex
+                } else {
+                    t.gridColor = c[2]
+                }
             case .mesh(let b, let s):
                 t.backdrop = .mesh(
                     zip(b, d).map {

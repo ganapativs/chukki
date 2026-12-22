@@ -43,8 +43,12 @@ final class EnergyTracker {
     }()
 
     private static func machToNs(_ ticks: UInt64) -> UInt64 {
-        guard timebase.numer != timebase.denom else { return ticks }
-        return (ticks &* UInt64(timebase.numer)) / UInt64(timebase.denom)
+        let numer = UInt64(timebase.numer)
+        let denom = UInt64(max(timebase.denom, 1))
+        guard numer != denom else { return ticks }
+        let (hi, lo) = ticks.multipliedFullWidth(by: numer)
+        guard hi < denom else { return .max }
+        return denom.dividingFullWidth((hi, lo)).quotient
     }
 
     static func readProcess(at time: Double = CACurrentMediaTime()) -> EnergySnapshot? {
@@ -63,7 +67,7 @@ final class EnergyTracker {
     }
 
     static func delta(prev: EnergySnapshot, cur: EnergySnapshot, dt: Double) -> EnergyDelta {
-        guard dt > 0 else { return EnergyDelta(memMB: Int(cur.physFootprintBytes / 1_048_576)) }
+        guard dt > 0, dt.isFinite else { return EnergyDelta(memMB: Int(cur.physFootprintBytes / 1_048_576)) }
         let userNs = cur.userTimeNs >= prev.userTimeNs ? cur.userTimeNs - prev.userTimeNs : 0
         let sysNs = cur.systemTimeNs >= prev.systemTimeNs ? cur.systemTimeNs - prev.systemTimeNs : 0
         let billedNs =
@@ -74,7 +78,7 @@ final class EnergyTracker {
             cur.logicalWritesBytes >= prev.logicalWritesBytes ? cur.logicalWritesBytes - prev.logicalWritesBytes : 0
         let dtNs = dt * 1e9
         return EnergyDelta(
-            cpuPct: Double(userNs + sysNs) / dtNs * 100.0,
+            cpuPct: (Double(userNs) + Double(sysNs)) / dtNs * 100.0,
             sysPct: Double(billedNs) / dtNs * 100.0,
             wakeupsPerSec: Double(wkups) / dt,
             interruptsPerSec: Double(intr) / dt,
@@ -103,11 +107,11 @@ final class EnergyTracker {
         sp.batteryPct = dict["CurrentCapacity"] as? Int
         sp.onAC = (dict["ExternalConnected"] as? Bool) ?? false
         if let tel = dict["PowerTelemetryData"] as? [String: Any],
-            let mw = (tel["SystemLoad"] as? NSNumber)?.doubleValue, mw > 0
+            let mw = (tel["SystemLoad"] as? NSNumber)?.doubleValue, mw.isFinite, mw > 0
         {
             sp.macWatts = mw / 1000.0
         } else if let amps = (dict["InstantAmperage"] as? NSNumber)?.doubleValue,
-            let mv = (dict["Voltage"] as? NSNumber)?.doubleValue
+            let mv = (dict["Voltage"] as? NSNumber)?.doubleValue, amps.isFinite, mv.isFinite
         {
             sp.macWatts = abs(amps * mv) / 1_000_000.0
         }

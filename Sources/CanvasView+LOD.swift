@@ -1,6 +1,70 @@
 // CanvasView level of detail: which tiles capture how much, and how often.
 import AppKit
 
+/// Layer-backed solid-color NSView that renders purely via CALayer.backgroundColor with zero CABackingStore bitmap.
+private final class SolidStageView: NSView {
+    var fillColor: NSColor {
+        didSet {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer?.backgroundColor = fillColor.cgColor
+            layer?.contents = nil
+            CATransaction.commit()
+        }
+    }
+    init(color: NSColor) {
+        fillColor = color
+        super.init(frame: .zero)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+    override var isOpaque: Bool { true }
+    override var wantsUpdateLayer: Bool { true }
+    override func makeBackingLayer() -> CALayer {
+        let l = CALayer()
+        l.isOpaque = true
+        l.contents = nil
+        l.backgroundColor = fillColor.cgColor
+        l.actions = Chrome.still("backgroundColor", "bounds", "position", "opacity", "hidden", "contents")
+        return l
+    }
+    override func updateLayer() {
+        layer?.backgroundColor = fillColor.cgColor
+        layer?.contents = nil
+    }
+}
+
+/// Minimal solid-color borderless stage window (lids & floors) backed by an opaque CALayer with zero bitmap raster
+/// store and sRGB color space (no wide-gamut promotion). Overrides `backgroundColor` so callers (`SettingsDispatch`)
+/// keep working unchanged.
+final class SolidStageWindow: NSWindow {
+    private let solidView: SolidStageView
+    init(level: NSWindow.Level, color: NSColor) {
+        let view = SolidStageView(color: color)
+        solidView = view
+        super.init(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true)
+        self.level = level
+        isOpaque = true
+        super.backgroundColor = color
+        contentView = view
+        ignoresMouseEvents = true
+        hasShadow = false
+        isReleasedWhenClosed = false
+        colorSpace = .sRGB
+        displaysWhenScreenProfileChanges = false
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+    }
+    override var backgroundColor: NSColor! {
+        get { solidView.fillColor }
+        set {
+            let c = newValue ?? .black
+            solidView.fillColor = c
+            super.backgroundColor = c
+        }
+    }
+}
+
 /// While you look at the canvas a window in a call is never covered. Covered, Meet takes itself for hidden and
 /// opens its small floating window on your desktop, and macOS leaves the canvas for that desktop (about 1.03 s
 /// after the lid, in two runs). `known`: nothing of Chrome records, or the window that does is found. With the
@@ -80,7 +144,9 @@ extension CanvasView {
                 settled = true
             }
         }
-        if full || (force && fly?.near != true) {
+        // Only relayout every tile strip at true rest; flight start (force && fly != nil) skips full-canvas label
+        // passes because apply(flying: true) lays out visible strips on the very next frame without stalling frame 0.
+        if full {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             for t in tiles.values where t.window != nil { layoutLabel(t) }
@@ -88,7 +154,7 @@ extension CanvasView {
             hasDirtyStrips = false
             layoutRing()
             CATransaction.commit()
-        }  // not at 95% of a flight: that pass only raises streams, the labels wait for rest
+        }
         if full, fly == nil, steering == nil, modal == nil, let f = self.full,
             tiles[f.id].map({ $0.want == nil && !cam.near(tileView($0)) }) ?? true
         {
@@ -118,7 +184,10 @@ extension CanvasView {
         if window?.occlusionState.contains(.visible) == false || offSpace
             || (modal != nil && CACurrentMediaTime() - modalAt >= 2)
         {
-            if offSpace || window?.occlusionState.contains(.visible) == false { endDirect(keep: !offSpace) }
+            if offSpace || window?.occlusionState.contains(.visible) == false {
+                endDirect(keep: !offSpace)
+                Backgrounds.markActiveWorldVolatile()
+            }
             for t in tiles.values {
                 t.setPointerActive(false)
                 if t.lod.res > 0 { t.wanted = LOD(res: t.lod.res, fps: 1) }
@@ -133,10 +202,11 @@ extension CanvasView {
                         self.window?.occlusionState.contains(.visible) == false
                             || self.window?.isOnActiveSpace == false
                     else { return }
+                    self.clearAllTileSnaps()
                     var changed = false
                     for t in self.tiles.values where !t.offSpaceSlow && t.lod.fps == 1 && t.lod.res > 0 {
                         t.offSpaceSlow = true
-                        t.applyOffSpaceRate()
+                        t.applyOffSpaceRate(slow: true)
                         changed = true
                     }
                     if changed { log("energy: off-space deep sleep 0.2 fps") }
@@ -149,7 +219,10 @@ extension CanvasView {
             return
         }
         deepSleepGen = -1
-        for t in tiles.values where t.offSpaceSlow { t.offSpaceSlow = false }
+        for t in tiles.values where t.offSpaceSlow {
+            t.offSpaceSlow = false
+            if t.lod.fps == 1 && t.lod.res > 0 { t.applyOffSpaceRate(slow: false) }
+        }
         if full, fly == nil, steering == nil, hovered != nil, let w = window {
             hover(at: convert(w.mouseLocationOutsideOfEventStream, from: nil))
         }
@@ -257,6 +330,7 @@ extension CanvasView {
     /// assigned to that stage place is in `want`, capping live lid windows to `places.count`.
     func lid(_ want: Set<CGWindowID>) {
         guard !Tile.quitting else { return }
+        let prevKeys = Set(lids.keys)
         let mainFrame = window?.screen?.frame ?? NSScreen.main?.frame ?? .zero
         var evicted = false
         var evictedWindows: [NSWindow] = []
@@ -318,17 +392,7 @@ extension CanvasView {
                 let shared =
                     distinct.first
                     ?? lidPool.popLast()
-                    ?? {
-                        let w = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
-                        w.level = .init(rawValue: 2)
-                        w.isOpaque = true
-                        w.backgroundColor = Tokens.placeholder(light: false)
-                        w.ignoresMouseEvents = true
-                        w.hasShadow = false
-                        w.isReleasedWhenClosed = false
-                        w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-                        return w
-                    }()
+                    ?? SolidStageWindow(level: .init(rawValue: 2), color: Tokens.placeholder(light: false))
                 for u in group { u.setLidded(true) }
                 shared.setFrame(target, display: false)
                 if CanvasView.lidOverlapsMain(shared.frame, mainFrame: mainFrame) {
@@ -352,28 +416,36 @@ extension CanvasView {
             }
         }
         armLidTrim()
-        log(
-            "lids: \(lids.count) of \(tiles.count) windows covered on the stage\(lids.isEmpty ? "" : ", Chrome may stop painting them")"
-        )
+        if Set(lids.keys) != prevKeys {
+            log(
+                "lids: \(lids.count) of \(tiles.count) windows covered on the stage\(lids.isEmpty ? "" : ", Chrome may stop painting them")"
+            )
+        }
     }
     /// A cover at alpha 0 still holds its window's backing store in the window server (about 4 bytes a pixel of
     /// its place). Covers waiting in `lidPool` beyond `lidPoolCap` (`max(1, places.count)`) are closed once the view
-    /// has rested 10 s. One `orderOut` costs a frame, so never while the view moves.
+    /// has rested 10 s, and remaining pooled covers shrink to 1x1 pt so WindowServer pins zero full-stage surfaces.
     func trimLids() {
         let cap = lidPoolCap
         lidTrim = false
-        guard lidPool.count > cap else { return }
+        guard !lidPool.isEmpty else { return }
         guard fly == nil, steering == nil, drag == nil, inside == nil, CACurrentMediaTime() - lastMove > 10 else {
             return armLidTrim()
         }
         while lidPool.count > cap { lidPool.removeLast().close() }
+        for w in lidPool where w.frame.width > 1 || w.frame.height > 1 {
+            w.setFrame(NSRect(origin: w.frame.origin, size: NSSize(width: 1, height: 1)), display: false)
+        }
     }
     /// macOS says memory is short (warning or critical): let go of what comes back by itself. That is the
-    /// waiting covers (not while the view moves), Core Image's pools, the wallpaper of Glass (read again from
-    /// its small file), a closed Settings window, and malloc's free pages.
+    /// waiting covers (not while the view moves), idle Metal drawables, Core Image's pools, the wallpaper of
+    /// Glass (read again from its small file), a closed Settings window, and malloc's free pages.
     func relieve() {
         log("memory: macOS asks for memory, \(lidPool.count) covers, the caches and a closed Settings window go")
-        if fly == nil, steering == nil, drag == nil, inside == nil { while let w = lidPool.popLast() { w.close() } }
+        if fly == nil, steering == nil, drag == nil, inside == nil {
+            while let w = lidPool.popLast() { w.close() }
+            endDirect()
+        }
         Backgrounds.clearCache()
         Backgrounds.queue.async { Backgrounds.wall = nil }
         SettingsWindow.release()
@@ -385,7 +457,8 @@ extension CanvasView {
         malloc_zone_pressure_relief(nil, 0)
     }
     func armLidTrim() {
-        guard lidPool.count > lidPoolCap, !lidTrim else { return }
+        let needsShrink = lidPool.contains { $0.frame.width > 1 || $0.frame.height > 1 }
+        guard (lidPool.count > lidPoolCap || needsShrink), !lidTrim else { return }
         lidTrim = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.trimLids() }
     }
