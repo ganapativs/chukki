@@ -529,10 +529,8 @@ extension CanvasView {
             let v = t.video
             t.watched = t.media == .audio
             if t.media == .quiet, now - t.quietAt > 10, t !== mini?.tile {
-                Tile.lock.lock()
                 t.video = VideoPart()
                 t.videoGen &+= 1
-                Tile.lock.unlock()
             }
             Tile.lock.unlock()
             if inView(t) >= 0.35 {
