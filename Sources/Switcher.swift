@@ -292,6 +292,7 @@ final class ScopePillView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         thumb.backgroundColor = Tokens.accentFill(self)
+        update(current, animated: false)
     }
 
     @objc private func picked(_ sender: NSButton) {
@@ -312,9 +313,11 @@ final class ScopePillView: NSView {
         CATransaction.setAnimationTimingFunction(easeOut)
         thumb.frame = target
         CATransaction.commit()
+        let onAccent = NSColor(cgColor: Tokens.onAccent(self)) ?? .white
         for (i, b) in buttons.enumerated() {
             let active = i == idx
-            let fg = active ? NSColor.alternateSelectedControlTextColor : ink.withAlphaComponent(0.78)
+            let fg = active ? onAccent : ink.withAlphaComponent(0.78)
+            b.contentTintColor = fg
             b.attributedTitle = NSAttributedString(
                 string: SwitcherScope.allCases[i].rawValue,
                 attributes: [

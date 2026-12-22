@@ -588,7 +588,7 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             if b.isRunning {
                 let status = textLabel(
                     "Running", (10, .medium, 0), ink.withAlphaComponent(Tokens.inkSecondary), align: .right)
-                let labelW: CGFloat = 42
+                let labelW = ceil(status.intrinsicContentSize.width) + 5
                 status.frame = NSRect(x: W - pad - labelW - 4, y: cursorY + 4, width: labelW, height: 13)
                 bodyContainer.addSubview(status)
                 let dot = NSView(frame: NSRect(x: status.frame.minX - 9, y: cursorY + 8, width: 5, height: 5))

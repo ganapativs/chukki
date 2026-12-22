@@ -346,7 +346,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         paintIconChips(animated: false)
 
         let accentBG = NSColor(cgColor: Tokens.accentFill(v)) ?? .selectedContentBackgroundColor
-        let onAccent = NSColor.alternateSelectedControlTextColor
+        let onAccent = NSColor(cgColor: Tokens.onAccent(v)) ?? .white
         let saveBtn = Press(title: "Save") { [weak self] in self?.createFromField() }
         saveBtn.frame = NSRect(x: 544, y: H - 46, width: 78, height: 28)
         saveBtn.isBordered = false
@@ -385,9 +385,10 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         CATransaction.setAnimationTimingFunction(easeOut)
         iconThumb.frame = CGRect(x: 2 + CGFloat(idx) * 29, y: 2, width: 24, height: 24)
         CATransaction.commit()
+        let onAccent = NSColor(cgColor: Tokens.onAccent(v)) ?? .white
         for (i, b) in iconButtons.enumerated() {
             let on = i == idx
-            b.contentTintColor = on ? .alternateSelectedControlTextColor : ink.withAlphaComponent(Tokens.inkSecondary)
+            b.contentTintColor = on ? onAccent : ink.withAlphaComponent(Tokens.inkSecondary)
             b.hoverInk = on ? nil : ink
         }
     }
@@ -421,9 +422,10 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         let fps = v.currentFingerprints()
         let ink = v.ink
 
+        let onAccent = NSColor(cgColor: Tokens.onAccent(v)) ?? .white
         for (i, scene) in list.enumerated().dropFirst(start).prefix(fit) {
             let on = i == pick
-            let fg = on ? NSColor.alternateSelectedControlTextColor : ink
+            let fg = on ? onAccent : ink
             let matchedCount = matchSceneTiles(scene.tiles, to: liveTiles, fingerprints: fps).count
             let stackCount = Set(scene.tiles.compactMap(\.stackGroup)).count
             let pinCount = scene.tiles.filter(\.pinnedLive).count
@@ -480,6 +482,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
             updateBtn.frame = NSRect(x: 492, y: 15, width: 62, height: 24)
             updateBtn.isBordered = false
             updateBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+            updateBtn.contentTintColor = on ? fg : ink.withAlphaComponent(Tokens.inkPrimary)
             updateBtn.attributedTitle = NSAttributedString(
                 string: "Update",
                 attributes: [
