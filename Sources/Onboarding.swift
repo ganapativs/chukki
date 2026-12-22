@@ -1607,7 +1607,8 @@ private struct TourFoleyPad: View {
         let st = Settings(UserDefaults(suiteName: suite)!)
         assert(
             !st.bool(.introSeen) && st.string(.soundFX) == "Snaps" && st.string(.soundVolume) == "70"
-                && st.string(.bgParallax) == "60" && st.string(.bgVariant) == "0" && !st.bool(.autoRescueDRM),
+                && st.string(.bgParallax) == "60" && st.string(.bgVariant) == "0"
+                && st.string(.bgLightAngle) == "135" && !st.bool(.autoRescueDRM),
             "new settings carry their smart defaults")
         assert(
             st.set(.soundFX, "all") && st.string(.soundFX) == "All" && !st.set(.soundFX, "loud")
@@ -1616,6 +1617,9 @@ private struct TourFoleyPad: View {
                 && !st.set(.soundVolume, "101") && !st.set(.soundVolume, "-5")
                 && st.set(.bgParallax, "100") && st.bgParallaxLevel == 1.0 && !st.set(.bgParallax, "120")
                 && st.set(.bgVariant, "7") && st.bgVariantIndex == 7 && !st.set(.bgVariant, "8")
+                && st.set(.bgLightAngle, "305") && st.bgLightAngleDeg == 305
+                && st.set(.bgLightAngle, 45) && st.string(.bgLightAngle) == "45"
+                && !st.set(.bgLightAngle, "361") && !st.set(.bgLightAngle, "-1")
                 && st.set(.introSeen, true) && st.bool(.introSeen)
                 && st.set(.autoRescueDRM, true) && st.bool(.autoRescueDRM),
             "new typed SettingKeys validate ranges and reject out-of-range inputs")

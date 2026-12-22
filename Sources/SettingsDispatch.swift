@@ -41,9 +41,10 @@ extension CanvasView {
             applyTheme()
         case .gridStyle, .depth, .halftoneAt, .halftoneCell:
             applyTheme()
-        case .bgParallax, .bgVariant:
-            picKey = nil
-            picWanted = nil
+        case .bgParallax:
+            layoutDepth()
+        case .bgVariant, .bgLightAngle:
+            // picKey encodes variant and light angle, so applyTheme re-bakes only when either actually changed.
             applyTheme(animated: false)
         case .gradient:
             paintShade()

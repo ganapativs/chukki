@@ -165,7 +165,14 @@ struct AppearancePane: View {
     /// launch (AppDelegate), Glass excepted.
     static var cache: [String: NSImage] = [:]
     @State private var pictures: [String: NSImage] = AppearancePane.cache
+    @State private var categoryFilter: ThemeCategory? = nil
     @State private var lastParallaxSnap = -1
+    @State private var lastAngleSnap = -1
+
+    private var filteredThemes: [Theme] {
+        guard let cat = categoryFilter else { return Theme.all }
+        return Theme.all.filter { $0.category == cat }
+    }
 
     private let swatchColumns = Array(
         repeating: GridItem(.flexible(minimum: 96, maximum: 152), spacing: 10),
@@ -180,11 +187,21 @@ struct AppearancePane: View {
         let noRipple = calm || s.gridStyle == .off || th.name == "Halftone"
         let variantIdx = s.bgVariantIndex
         let parallaxVal = Double(Int(s.string(.bgParallax)) ?? 60)
+        let lightAngleVal = Double(Int(s.string(.bgLightAngle)) ?? 135)
+        let visibleThemes = filteredThemes
 
         Form {
             Section {
+                HStack(spacing: 6) {
+                    categoryPill(title: Copy.Pref.filterAll, target: nil)
+                    ForEach(ThemeCategory.allCases, id: \.self) { cat in
+                        categoryPill(title: cat.displayName, target: cat)
+                    }
+                    Spacer()
+                }
+                .padding(.top, 2)
                 LazyVGrid(columns: swatchColumns, spacing: 12) {
-                    ForEach(Theme.all, id: \.name) { t in
+                    ForEach(visibleThemes, id: \.name) { t in
                         Swatch(theme: t, picture: pictures[t.name], selected: t.name == th.name) {
                             haptic(.change)
                             s.set(.theme, t.name)
@@ -206,9 +223,12 @@ struct AppearancePane: View {
                         .padding(.vertical, 1.5)
                         .background(Capsule().fill(Color.primary.opacity(0.08)))
                     Spacer()
-                    Text("\(Theme.all.count)")
-                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    Text(
+                        categoryFilter == nil
+                            ? "\(Theme.all.count)" : "\(visibleThemes.count) of \(Theme.all.count)"
+                    )
+                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
                 }
             }
 
@@ -314,6 +334,37 @@ struct AppearancePane: View {
                     if calm { Text(Copy.Pref.parallaxCalm) }
                 }
                 .disabled(calm || th.name == "Void")
+                if th.multiPlane {
+                    LabeledContent(Copy.Pref.lightAngle) {
+                        HStack(spacing: 8) {
+                            Slider(
+                                value: Binding(
+                                    get: { lightAngleVal },
+                                    set: { next in
+                                        let stepped = Int(next.rounded())
+                                        if stepped % 90 == 0, stepped != lastAngleSnap {
+                                            lastAngleSnap = stepped
+                                            haptic(.snap)
+                                        }
+                                        s.set(.bgLightAngle, String(stepped))
+                                    }
+                                ),
+                                in: 0...360,
+                                step: 15
+                            )
+                            .frame(width: 170)
+                            Button(Copy.Pref.reset) {
+                                haptic(.change)
+                                s.set(.bgLightAngle, "135")
+                            }
+                            .disabled(s.string(.bgLightAngle) == "135")
+                            Text("\(Int(lightAngleVal))\u{00B0}")
+                                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .frame(width: 38, alignment: .trailing)
+                        }
+                    }
+                }
             }
 
             Section(Copy.Pref.surfaceMotion) {
@@ -368,6 +419,27 @@ struct AppearancePane: View {
             Panes.refit()
         }
         .onChange(of: s.glassNote) { _, _ in Panes.refit() }
+    }
+
+    private func categoryPill(title: String, target: ThemeCategory?) -> some View {
+        let active = categoryFilter == target
+        return Button {
+            guard categoryFilter != target else { return }
+            haptic(.pass)
+            categoryFilter = target
+            Panes.refit()
+        } label: {
+            Text(title)
+                .font(.system(size: 11, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? Color.chukkiOnAccent : Color.primary.opacity(0.75))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3.5)
+                .background(
+                    Capsule().fill(active ? Color.chukkiAccentFill : Color.primary.opacity(0.06))
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     func color(_ i: Int) -> Binding<Color> {

@@ -71,6 +71,7 @@ enum Copy {
         k("moveOut", Strip.moveOut(1), "o", .hot, windows), k("bringBack", Strip.bringBack(1), "b", .hot, windows),
         // the hot key: it works also in a tile, where Command-? is Chrome's Help
         k("shortcuts", "Keyboard Shortcuts", "/", .hot, app),
+        k("tour", "Interactive Tour\u{2026}"),
         // Sheet only: keys with no menu item of their own, and the gestures
         k("number", "Window 1 to 9", "1\u{2013}9", .hot, jump), k("nearest", "Nearest Window", "Arrows", .hot, jump),
         k("last", "Last Window", "`", .hot, jump),
@@ -386,6 +387,7 @@ enum Copy {
             rippleLight = "In Halftone, clicking moves the light source."
         static let worldTuning = "Palette and spatial depth", surfaceMotion = "Grid and motion",
             variant = "World variant", shuffle = "Shuffle", parallax = "3D parallax",
+            lightAngle = "Light angle", filterAll = "All",
             parallaxCalm = "Paused while animations are off."
         static let snapping = "Snapping", workspaceLayout = "Layout and controls", map = "Toolbar, minimap, and video",
             newWindows = "Switcher and new windows", performance = "Performance and memory"

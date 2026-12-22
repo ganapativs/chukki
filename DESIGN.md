@@ -95,7 +95,7 @@ Grid spacing 40 pt (world). Radial themes (Graphite, Blueprint, Paper) have a se
 - Guides during a drag: edges and centres of tiles within one screen of the view, and equal gaps (a repeated gap, or the standard 120 pt). Snap at 8 screen points, release at 12, no easing: the hand leads.
 - Look: 1 pt accent lines (0.9), spanning both tiles plus 24 pt; equal gaps get 6 pt end ticks and a capsule label ("120"). Screen-space overlay; a drag sets position and bounds only.
 - Haptic `.snap` once per new snap. Hold Command while dragging: no snapping.
-- Haptics (`Feel` and `haptic`, Toast.swift; setting `haptics`): a call names what happened, never a pattern, so the same kind of action feels the same everywhere. Lightest first: `pass` (a row, the place in a song), `snap` (a guide, the grid, a size, a corner), `press` (a button), `change` (a switch, another view, something opens or closes), `limit` (a size, the zoom, a lock: two beats), `land` (a window arrives on a stack, on your desktop or back: two beats 70 ms apart). One action gives one feel: of all that is asked for in one pass of the run loop the heaviest plays. Never per frame, never from a timer, never for what you did not cause. macOS plays them only while a finger is on a trackpad that has them, and gives no strength: the weight is the pattern and the second beat.
+- Haptics and sound (`Feel`, `haptic`, and `SoundFX` in `Toast.swift` and `SoundFX.swift`; settings `haptics`, `soundFX`, `soundVolume`): a call names what happened, never a pattern, so the same kind of action feels and sounds the same everywhere. Lightest first: `pass`, `snap`, `press`, `change`, `limit`, `land`. Feedback coalesces behind a 45 ms cadence gate so one action gives at most one pulse and one synthesized cue, and never fires per frame, from a timer, or for changes you did not cause. macOS plays haptics only while a finger rests on a supporting trackpad.
 
 Arrange, then the camera fits all. Command-Z puts every tile back.
 
@@ -158,7 +158,10 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 
 | Pane | Control | Default | Key |
 | --- | --- | --- | --- |
-| Appearance | Theme (12 swatches, 3 columns) | Graphite | `theme` |
+| Appearance | World (24 swatches, 4 columns, category filter pills: All, Minimal, Craft, 3D Worlds, Light) | Graphite | `theme` |
+| Appearance | World variant (1 to 8, plus Shuffle) | 0 | `bgVariant` |
+| Appearance | 3D parallax strength (0 to 100%) | 60 | `bgParallax` |
+| Appearance | Light angle (0 to 360°, shown for multi-plane worlds) | 135 | `bgLightAngle` |
 | Appearance | Halftone cell size: Small, Medium, Large (Halftone only) | Small | `halftoneCell` |
 | Appearance | Gradient: 3 colour wells, angle (shown for Dusk only) | Dusk values | `gradient` |
 | Appearance | Colours: the theme's own in wells (the base, the light, the lines; a mesh: its 4 spots; Halftone: the base and the cells), and Reset once you changed one. Each theme keeps its own. Not for Dusk (its gradient), Glass, Void. A colour that text cannot be read on goes towards black (a light theme: white) until it can | the theme's | `themeColours<Theme>` |
@@ -167,12 +170,16 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 | Appearance | Depth effect | on | `depth` |
 | Appearance | Ripple on click (a click on the empty canvas moves the mesh; greyed with animations off, with no grid, and in Halftone, where a click moves the light) | on | `ripple` |
 | (none) | Halftone's light: "x,y" in 0...1 of the view from the top left, set by a click on the canvas | `0,0` (the corner) | `halftoneAt` |
+| Canvas | Supported browser engines (default `All`: Chrome, Safari, Firefox, Brave, Edge, Dia, Safari Tech Preview) | All | `browserEngines` |
 | Canvas | Snap to grid | on | `snapGrid` |
 | Canvas | Alignment guides | on | `guides` |
 | Canvas | The small video window when its tab is out of view | on | `miniVideo` |
 | Canvas | Profile for new windows: Ask each time, or a profile | Ask each time | `newWindowProfile` |
+| General | Sound effects: All, Snaps, Off | Snaps | `soundFX` |
+| General | Sound volume (0 to 100%) | 70 | `soundVolume` |
 | General | Show the canvas in full screen | on | `fullScreen` |
-| General | Haptic feedback: All, Snaps (guides, sizes, limits), Off; a change plays a sample | All | `haptics` |
+| General | Haptic feedback: All, Snaps (guides, sizes, limits), Off; a change plays a sample | Snaps | `haptics` |
+| Canvas | Auto-rescue protected video (`autoRescueDRM`) | off | `autoRescueDRM` |
 | Canvas | A click opens the window in focus | off | `clickFocus` |
 | Canvas | Toolbar position: Top (default), Left (legacy Center migrates to Top) | Top | `toolbarPlace` |
 | Canvas | Show minimap (opt-in top-right map; nests `mapOpen` when enabled) | off | `showMap` |
@@ -255,7 +262,7 @@ Late answers to old requests are dropped.
 - **View:** Go to Window… ⌃⌥K; Back ⌃⌥[; Forward ⌃⌥]; All Windows ⌥Tab; Zoom In ⌘=; Zoom Out ⌘-; Fit This Window ⌘0; Show Grid ⌘'; Snap to Grid; Alignment Guides; Enter Full Screen ⌃⌘F.
 - **Arrange:** Grid ⌃⌥G; By Profile ⌃⌥P; Around This Window ⌃⌥F; By Last Use ⌃⌥T; Fill Screen ⌃⌥R; Fan Out Stack ⌃⌥S; Stack With (the window with the keyboard); Unstack.
 - **Window:** Minimize ⌘M; Zoom; Window Size; Move Out of Chukki; Bring Back Window; each window with ⌃⌥1 to 9.
-- **Help:** Keyboard Shortcuts ⌃⌥/ (works also while Chrome has the keyboard; ⌘? is a second way while Chukki is in front).
+- **Help:** Keyboard Shortcuts ⌃⌥/ (works also while Chrome has the keyboard; ⌘? is a second way while Chukki is in front); Interactive Tour… (5-chapter walkthrough in `Onboarding.swift`).
 - **Tooltips** (with key): New window, All windows, Arrange, Go to a window, Keyboard shortcuts, Settings, Close window, Fit all windows.
 - **Map:** "4 windows", "1 window".
 - **Terms:** "window" for what lies on the canvas (never "tile"); "stack" (never "pile"). "Go to" for reaching a window by key or name. Gesture rows: Pan (Scroll, Option-drag), Select Several (Drag canvas), Zoom, Go to a Window (Click name), Work in a Window, New Window Here, Rename (Double-click name), Move Window (Drag name), No Snapping, Stack, Tear Off (Option-drag name).

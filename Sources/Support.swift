@@ -5,17 +5,12 @@ import AppKit
 /// was read once a second in every run, so any process could get pictures of your pages through this app's Screen
 /// Recording grant, or set a login item.
 #if HOOKS
-    private var perfChecked = false
     func hooksOn(_ a: [String]) -> Bool {
-        if !perfChecked, CommandLine.arguments.contains("--selfcheck"), a == ["Chukki"] {
-            perfChecked = true
-            perfEngineSelfCheck()
-        }
         return a.contains { ["--hooks", "--e2e", "--sweep"].contains($0) }
     }
     let hooks = hooksOn(CommandLine.arguments)
 
-    private func perfEngineSelfCheck() {
+    func perfEngineSelfCheck() {
         // 1. Pointer-active 120 Hz stream protection: never throttle to 4 Hz while pointer is inside/hovered (< 20 s).
         assert(
             !Tile.mayThrottleIdle(

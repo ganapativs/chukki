@@ -159,7 +159,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 it("bringBack", #selector(bringBack(_:))), nil,
             ])
         wm.delegate = self  // the workbench's windows are listed here, each with its jump key
-        let help = sub(Copy.Menu.help, [it("shortcuts", #selector(showShortcuts))])
+        let help = sub(
+            Copy.Menu.help, [it("shortcuts", #selector(showShortcuts)), it("tour", #selector(showTour))])
         // Command-?, the sheet's first key: kept, unlisted, while this app is in front
         let old = NSMenuItem(title: Copy.Sheet.title, action: #selector(showShortcuts), keyEquivalent: "?")
         old.isHidden = true
@@ -382,7 +383,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 .saverEvery, .toolbarPlace, .browserEngines, .disabledBrowsers, .switcherScope, .switcherTabs,
                 .autoStackMedia,
                 .autoStackDomain, .autoColorProfile,
-                .introSeen, .soundFX, .soundVolume, .bgParallax, .bgVariant, .autoRescueDRM:
+                .introSeen, .soundFX, .soundVolume, .bgParallax, .bgVariant, .bgLightAngle, .autoRescueDRM:
                 break
             }
         }
@@ -736,6 +737,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc func historyBack() { canvas?.goHistory(-1) }
     @objc func historyForward() { canvas?.goHistory(1) }
     @objc func showShortcuts() { canvas?.openShortcuts() }
+    @objc func showTour() {
+        back()
+        canvas?.openOnboarding()
+    }
     /// Settings > General > Check Permissions: the first-run card again, over the canvas.
     /// Settings > General shows the answer, and the button that updates.
     @objc func checkForUpdates() {

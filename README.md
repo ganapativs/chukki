@@ -33,7 +33,7 @@ The script downloads the latest release, checks it and copies it to your Applica
 
 You can also download `Chukki.dmg` from the [latest release](https://github.com/ganapativs/chukki/releases/latest) and drag the app to Applications. macOS will stop the first launch, because the app is not notarized by Apple. Go to System Settings > Privacy & Security and click Open Anyway. You only do this once.
 
-You need macOS 14 or later and a supported browser with English menus.
+You need macOS 14 or later and a supported browser. Menus are matched by Accessibility role and action across macOS locales instead of English menu text alone.
 
 ## Permissions
 
@@ -110,11 +110,12 @@ Drag one window onto another to stack them. Open a stack and it lays its windows
 Some other things it does:
 
 - Arranges windows by grid, browser profile, last use, or around the one you are in.
-- Shows what is playing across Chrome, Safari, Firefox, Brave, Edge, Dia, Music, and Spotify with play, next, and seek, without stealing scroll focus on track changes, plus an equalizer in [eight looks](assets/screenshots/equalizer.png).
+- Detects playing audio per process over CoreAudio, pulls crisp Retina covers, and drives playback across Chrome, Safari, Firefox, Brave, Edge, Dia, Music, and Spotify without stealing scroll focus on track changes, plus an equalizer in [eight looks](assets/screenshots/equalizer.png).
 - Keeps a playing video in the corner when you move away from it.
-- Moves a window out to your desktop, and back in.
-- Defaults haptic feedback to Snaps only, and culls off-screen work for smooth 120 fps scaling with 100+ windows.
-- Comes with 12 themes, light and dark.
+- Moves a window out to your desktop, and back in. Shows a one-click Rescue toast when protected video goes black, with an opt-in auto-rescue setting in `Settings > Canvas > Smart rules`.
+- Defaults haptic feedback to Snaps only, adds synthesized `SoundFX` acoustic cues with a consolidated 45 ms cadence gate, and includes a 5-chapter interactive tour (`Help > Interactive Tour…`).
+- Comes with 24 procedural worlds across Minimal, Craft, 3D Worlds, and Light categories, with category filters, 3-plane 3D parallax, 8 deterministic world variants, and light-angle tuning.
+- Keeps the main thread light with zero-copy 64-band frame digests, downsampled background snapshots, capped cover pools, spare display retirement, and custom fast full-screen transitions.
 
 ![The 12 themes](assets/screenshots/themes.png)
 
@@ -125,7 +126,7 @@ Some other things it does:
 3. When you go into a tile, your pointer moves to the same spot in the real window. Hover, clicks, scrolling and typing are then handled by the browser itself.
 4. When you quit, the windows go back to where they were.
 
-Chromium browsers are enabled by default, and Safari and Firefox can be turned on in Settings. By default there is no extension and no change to your browsers, and Chukki never reads their files. An optional local-only native messaging bridge ([extension/README.md](extension/README.md)) uses an owner-only Unix socket (`0600`) when turned on in Settings. The hidden display uses a private macOS interface (`CGVirtualDisplay`), because there is no public one. [How it works](docs/how-it-works.md) has the details.
+All 7 supported browsers (Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia) are enabled by default. You can turn individual browsers off in Settings. By default there is no extension and no change to your browsers, and Chukki never reads their files. An optional local-only native messaging bridge ([extension/README.md](extension/README.md)) uses an owner-only Unix socket (`0600`) when turned on in Settings. The hidden display uses a private macOS interface (`CGVirtualDisplay`), because there is no public one. [How it works](docs/how-it-works.md) has the details.
 
 ## Performance
 
@@ -143,15 +144,14 @@ The extra memory is the cost of the hidden display. It belongs to macOS's Window
 
 ## Limitations
 
-- English menus are required for Accessibility menu matching across all supported browsers (Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia).
+- Hardware-protected video (FairPlay and Widevine, such as Netflix) can render black on the hidden display. Chukki shows a one-click Rescue toast to move the window out to your main screen, or you can enable auto-rescue in Settings > Canvas > Smart rules.
+- macOS 15.4 and later restrict the system `NowPlaying` list to other apps, so Chukki uses CoreAudio per-process detection and Accessibility media controls instead.
 - Safari locked Private Browsing shows the macOS Touch ID or password unlock sheet. Chukki steps back for the unlock prompt and returns to the window once unlocked.
 - Dia leaves "Incognito" out of its window title. Chukki marks Dia Private windows opened from its launcher as Private, while pre-existing ones show as regular windows.
-- Individual tab indexing inside the Switcher works across Chromium browsers (Google Chrome, Brave, Microsoft Edge), including vertical tabs. Safari, Safari Technology Preview, Firefox, and Dia windows all appear and switch as windows, though their Accessibility tab trees vary by version.
-- Protected video, such as Netflix, shows black in a tile. Move the window out to watch it.
-- Stage Manager is off while Chukki runs. It comes back when you quit.
-- About one fast zoom in four drops a frame.
+- Tab indexing works across Chromium, WebKit, and Gecko browsers, though deep Accessibility tab trees still vary by browser version.
+- Stage Manager is turned off while Chukki runs and restored when you quit.
 - Intel Macs get a build, but nobody has tested it on one.
-- After you quit, Chukki needs about 8 seconds in the background to take its displays down one by one. Please let it finish and don't force quit it: macOS can end your session when several displays disappear at once.
+- After you quit, Chukki takes about 8 seconds in the background to remove its hidden displays one by one. Let it finish rather than force quitting, because macOS can end your session when several displays vanish at once.
 
 ## Build it yourself
 

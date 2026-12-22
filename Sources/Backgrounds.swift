@@ -2430,7 +2430,6 @@ enum Backgrounds {
 private var spreads: [CALayer] = []
 private var inkLook = ("", false, false)  // inkLook: what paintInk last painted for (theme, contrast, solid glass)
 private weak var bgHookOwner: CanvasView?
-private var bgSettingsObserver: NSObjectProtocol?
 private var bgPointerMonitor: Any?
 private var worldPlanesReady: (key: String, planes: [Backgrounds.ParallaxPlane])?
 
@@ -2463,31 +2462,15 @@ extension CanvasView {
         installBackgroundHooks()
     }
 
-    /// Connects customization settings ("bgVariant", "bgParallax", "bgLightAngle") and zero-idle-CPU event-driven
-    /// pointer parallax without polling or touching sibling files. Re-registers if a previous owner deallocated.
+    /// Connects zero-idle-CPU event-driven pointer parallax without polling or touching sibling files. Setting changes
+    /// route exclusively through SettingsDispatch.swift so world themes never bake twice.
     private func installBackgroundHooks() {
         if bgHookOwner !== self {
-            if let old = bgSettingsObserver {
-                NotificationCenter.default.removeObserver(old)
-                bgSettingsObserver = nil
-            }
             if let old = bgPointerMonitor {
                 NSEvent.removeMonitor(old)
                 bgPointerMonitor = nil
             }
             bgHookOwner = self
-        }
-        if bgSettingsObserver == nil {
-            bgSettingsObserver = NotificationCenter.default.addObserver(
-                forName: Settings.changed, object: nil, queue: .main
-            ) { [weak self] note in
-                guard let self, let key = note.userInfo?["key"] as? String else { return }
-                if key == "bgVariant" || key == "bgLightAngle" || key == "lightAngle" {
-                    self.applyTheme(animated: true)
-                } else if key == "bgParallax" {
-                    self.layoutDepth()
-                }
-            }
         }
         if bgPointerMonitor == nil {
             bgPointerMonitor = NSEvent.addLocalMonitorForEvents(

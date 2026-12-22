@@ -353,7 +353,7 @@ extension CanvasView {
     func relieve() {
         log("memory: macOS asks for memory, \(lidPool.count) covers, the caches and a closed Settings window go")
         if fly == nil, steering == nil, drag == nil, inside == nil { while let w = lidPool.popLast() { w.close() } }
-        Backgrounds.ci.clearCaches()
+        Backgrounds.clearCache()
         Backgrounds.queue.async { Backgrounds.wall = nil }
         SettingsWindow.release()
         let vis = viewWorld

@@ -14,7 +14,7 @@ enum SettingKey: String, CaseIterable {
     case halftoneAt, halftoneCell, playBar, equalizer, eqLook, eqSmall, eqColours, saverEvery, toolbarPlace
     case browserEngines, disabledBrowsers, extensionBridge, switcherScope, switcherTabs
     case autoStackMedia, autoStackDomain, autoColorProfile
-    case introSeen, soundFX, soundVolume, bgParallax, bgVariant, autoRescueDRM
+    case introSeen, soundFX, soundVolume, bgParallax, bgVariant, bgLightAngle, autoRescueDRM
 }
 
 final class Settings: ObservableObject {
@@ -34,7 +34,7 @@ final class Settings: ObservableObject {
         "haptics": "Snaps", "soundFX": "Snaps", "soundVolume": "70",
         "liveWindows": "2", "clock": true, "showMap": false, "mapOpen": false, "clickFocus": false,
         "focusBackdrop": "Blur", "ripple": true,
-        "bgParallax": "60", "bgVariant": "0",
+        "bgParallax": "60", "bgVariant": "0", "bgLightAngle": "135",
         "halftoneAt": "0,0", "halftoneCell": "Small",
         "playBar": true, "equalizer": true, "eqLook": Look.mirror.rawValue, "eqSmall": SmallLook.bars.rawValue,
         "eqColours": Inks.cover.rawValue, "saverEvery": "30", "toolbarPlace": "Top", "browserEngines": "All",
@@ -61,6 +61,7 @@ final class Settings: ObservableObject {
     static let switcherScopes = ["All", "Windows", "Tabs"]
     static let percents = (0...100).map(String.init)
     static let variants = (0...7).map(String.init)
+    static let angles = (0...360).map(String.init)
     // halftoneCell: points per cell of the dither. Small (1 pt, 2 device pixels) is the default; Large is the 3
     // points it had before the setting
     static let cells = ["Small": CGFloat(1), "Medium": 2, "Large": 3]
@@ -68,6 +69,7 @@ final class Settings: ObservableObject {
         "halftoneCell": ["Small", "Medium", "Large"], "eqLook": Look.allCases.map(\.rawValue),
         "eqSmall": SmallLook.allCases.map(\.rawValue), "eqColours": Inks.allCases.map(\.rawValue),
         "soundFX": feels, "soundVolume": percents, "bgParallax": percents, "bgVariant": variants,
+        "bgLightAngle": angles,
     ]
     let d: UserDefaults
     @Published var loginError = ""  // the system's answer when Open at login could not be set; shown under the control
@@ -101,6 +103,7 @@ final class Settings: ObservableObject {
     var soundVolumeLevel: Float { Float(min(max(Int(string(.soundVolume)) ?? 70, 0), 100)) / 100 }
     var bgParallaxLevel: CGFloat { CGFloat(min(max(Int(string(.bgParallax)) ?? 60, 0), 100)) / 100 }
     var bgVariantIndex: Int { min(max(Int(string(.bgVariant)) ?? 0, 0), 7) }
+    var bgLightAngleDeg: CGFloat { CGFloat(min(max(Int(string(.bgLightAngle)) ?? 135, 0), 360)) }
     /// "x,y" as a point, each clamped to 0...1. nil: not two finite numbers.
     static func unit(_ s: String) -> CGPoint? {
         let n = s.split(separator: ",", omittingEmptySubsequences: false).map {
@@ -141,7 +144,7 @@ final class Settings: ObservableObject {
             v = b
         case is String:
             let numericText =
-                (key == "soundVolume" || key == "bgParallax" || key == "bgVariant")
+                (key == "soundVolume" || key == "bgParallax" || key == "bgVariant" || key == "bgLightAngle")
                 ? (value as? Int).map(String.init) : nil
             guard let s = text ?? numericText else { return refuse(key, value) }
             switch key {
@@ -203,6 +206,11 @@ final class Settings: ObservableObject {
                 v = String(n)
             case "bgVariant":
                 guard let n = Int(s), (0...7).contains(n), s == String(n) else {
+                    return refuse(key, value)
+                }
+                v = String(n)
+            case "bgLightAngle":
+                guard let n = Int(s), (0...360).contains(n), s == String(n) else {
                     return refuse(key, value)
                 }
                 v = String(n)
