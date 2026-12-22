@@ -138,9 +138,8 @@ enum SoundFX {
             let outFmt = eng.outputNode.outputFormat(forBus: 0)
             let mixFmt = eng.mainMixerNode.outputFormat(forBus: 0)
             if outFmt.channelCount == 0 || outFmt.sampleRate <= 0 || mixFmt.channelCount == 0 {
-                // Bluetooth or HDMI route dropped mid-session: rebuild cleanly on next cue.
+                // Bluetooth or HDMI route dropped mid-session: tear down and rebuild on the validated route.
                 teardownEngine()
-                return false
             }
         }
         if engine == nil {

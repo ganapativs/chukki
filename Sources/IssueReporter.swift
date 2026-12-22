@@ -19,7 +19,9 @@ enum DiagnosticsRedactor {
     private static let urlRegex = try? NSRegularExpression(pattern: #"https?://[^\s"'<>\])},;]+"#)
     private static let tokenRegex = try? NSRegularExpression(pattern: #"\b[0-9a-fA-F]{32,}\b"#)
     private static let bearerRegex = try? NSRegularExpression(
-        pattern: #"(?i)\b(bearer|token|api[_-]?key|authorization)\s*[:=]\s*[^\s"'&,;}]+"#)
+        pattern:
+            #"(?i)\b(?:authorization\s*[:=]\s*bearer\s+|bearer\s+|(?:token|api[_-]?key|authorization)\s*[:=]\s*)[^\s"'&,;}]+"#
+    )
     private static let quotedTitleRegex = try? NSRegularExpression(
         pattern: #"(?:title|name|tab|window)=("([^"\\]|\\.)*"|'([^'\\]|\\.)*')"#,
         options: [.caseInsensitive])
@@ -42,7 +44,7 @@ enum DiagnosticsRedactor {
         out = replace(userPathRegex, in: out, with: "/Users/<user>")
         out = replace(emailRegex, in: out, with: "<redacted-email>")
         out = replace(urlRegex, in: out, with: "<redacted-url>")
-        out = replace(bearerRegex, in: out, with: "$1=<redacted-token>")
+        out = replace(bearerRegex, in: out, with: "<redacted-token>")
         out = replace(quotedTitleRegex, in: out, with: "title=\"<redacted>\"")
         out = replace(tokenRegex, in: out, with: "<redacted-token>")
         return out
@@ -581,13 +583,14 @@ enum IssueReporter {
 
     #if HOOKS
         static func selfCheck() {
-            // 1. Privacy redaction removes home path, username, email, URL, quoted titles, and long tokens.
+            // 1. Privacy redaction removes home path, username, email, URL, quoted titles, bearer tokens, and long hex tokens.
             let sample =
-                "user=/Users/alice/docs mail=alice@example.org url=https://private.test/secret title=\"My Bank\" tok=0123456789abcdef0123456789abcdef"
+                "user=/Users/alice/docs mail=alice@example.org url=https://private.test/secret title=\"My Bank\" tok=0123456789abcdef0123456789abcdef Authorization: Bearer secretjwt123 Bearer anotherjwt456"
             let clean = DiagnosticsRedactor.redact(sample, enabled: true)
             assert(
                 !clean.contains("alice") && !clean.contains("private.test") && !clean.contains("My Bank")
-                    && !clean.contains("0123456789abcdef"),
+                    && !clean.contains("0123456789abcdef") && !clean.contains("secretjwt123")
+                    && !clean.contains("anotherjwt456"),
                 "DiagnosticsRedactor strips personal info: \(clean)")
             assert(DiagnosticsRedactor.redact(sample, enabled: false) == sample, "redactor off preserves raw text")
 
@@ -720,7 +723,12 @@ final class IssueReportSession: ObservableObject {
                     if let d = made?.tempDir { try? FileManager.default.removeItem(at: d) }
                     return
                 }
-                guard self.rebuildGen == gen else { return }
+                guard self.rebuildGen == gen else {
+                    if let d = made?.tempDir, d != self.tempDir {
+                        try? FileManager.default.removeItem(at: d)
+                    }
+                    return
+                }
                 self.tempDir = made?.tempDir ?? self.tempDir
                 self.bundle = made
                 self.failed = made == nil

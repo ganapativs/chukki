@@ -65,6 +65,7 @@ enum SettingsWindow {
         }
         AppearancePane.cache.removeAll()
         AppearancePane.lastCacheKey = ""
+        AppearancePane.clearDrawGenerations()
         if !Settings.shared.theme.multiPlane { Backgrounds.clearCache() }
     }
     /// Command-comma, the gear in the toolbar, or open=settings [pane] in settings.request (pane: an index of
@@ -189,7 +190,7 @@ struct AppearancePane: View {
     /// launch (AppDelegate), Glass excepted.
     static var cache: [String: NSImage] = [:]
     static var lastCacheKey = ""
-    private static var drawGen = 0
+    private static var drawGenByTheme: [String: Int] = [:]
     @State private var pictures: [String: NSImage] = AppearancePane.cache
     @State private var categoryFilter: ThemeCategory? = nil
     @State private var lastParallaxSnap = -1
@@ -516,6 +517,9 @@ struct AppearancePane: View {
                 s.set(.gradient, g.text)
             })
     }
+    static func clearDrawGenerations() {
+        drawGenByTheme.removeAll()
+    }
     /// Each theme's real background in small, drawn off the main thread (Glass reads the desktop picture).
     /// only: the one swatch that changed.
     func render(_ only: String?) {
@@ -527,7 +531,11 @@ struct AppearancePane: View {
             if pictures.count != AppearancePane.cache.count { pictures = AppearancePane.cache }
             return
         }
-        AppearancePane.lastCacheKey = key
+        if only == nil {
+            AppearancePane.lastCacheKey = key
+        } else {
+            AppearancePane.lastCacheKey = ""
+        }
         AppearancePane.draw(Theme.all.filter { only == nil || $0.name == only }) { pictures.merge($0) { $1 } }
     }
     /// Draws these themes' swatches into the cache, then hands them to `then` on the main thread.
@@ -541,8 +549,12 @@ struct AppearancePane: View {
         let themes = themes.map(s.wear)
         // Always render swatches at crisp 2x (~304x202 px) so mixed/3x displays never bloat swatch RAM.
         let scale: CGFloat = 2
-        drawGen += 1
-        let gen = drawGen
+        var expected: [String: Int] = [:]
+        for t in themes {
+            let next = (drawGenByTheme[t.name] ?? 0) + 1
+            drawGenByTheme[t.name] = next
+            expected[t.name] = next
+        }
         Backgrounds.queue.async {
             var made: [String: NSImage] = [:]
             for t in themes {
@@ -552,9 +564,13 @@ struct AppearancePane: View {
                 }
             }
             DispatchQueue.main.async {
-                guard gen == drawGen else { return }
-                cache.merge(made) { $1 }
-                then(made)
+                let fresh = made.filter { name, _ in
+                    guard let gen = expected[name] else { return false }
+                    return drawGenByTheme[name] == gen
+                }
+                guard !fresh.isEmpty else { return }
+                cache.merge(fresh) { $1 }
+                then(fresh)
             }
         }
     }
