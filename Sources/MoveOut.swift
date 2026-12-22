@@ -399,8 +399,8 @@ extension CanvasView {
             window?.occlusionState.contains(.visible) == true,
             let s = (directTile === t ? directLast?.0 : nil) ?? t.layer.contents as? IOSurface
         else { return }
+        s.incrementUseCount()
         DispatchQueue.global(qos: .utility).async { [weak self, weak t] in
-            s.incrementUseCount()
             defer { s.decrementUseCount() }
             guard s.lock(options: .readOnly, seed: nil) == kIOReturnSuccess else { return }
             let w = s.width

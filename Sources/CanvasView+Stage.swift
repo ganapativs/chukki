@@ -55,7 +55,7 @@ private final class FloorStageWindow: NSWindow {
         self.colorSpace = .sRGB
         self.displaysWhenScreenProfileChanges = false
         self.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-        super.backgroundColor = .clear
+        super.backgroundColor = color
         let view = FloorStageView(frame: .zero)
         view.wantsLayer = true
         view.layerContentsRedrawPolicy = .never
@@ -68,6 +68,7 @@ private final class FloorStageWindow: NSWindow {
         set {
             let next = newValue ?? .black
             fillColor = next
+            super.backgroundColor = next
             contentView?.layer?.backgroundColor = next.cgColor
         }
     }
@@ -80,6 +81,7 @@ private struct PendingTearOff {
     let startedAt: Double
     let bundleID: String?
     let isWebApp: Bool
+    var settling = false
 }
 
 private struct CachedAppIcon {
@@ -2137,6 +2139,11 @@ extension CanvasView {
             Self.autoStagingIDs.remove(id)
         }
         if let p = pip, p.ax.map({ CFEqual($0, e) }) == true || (id != nil && p.id == id) {
+            if let pid = p.pid, let o = watchers[pid], let ax = p.ax {
+                axQueue.async {
+                    AXObserverRemoveNotification(o, ax, kAXUIElementDestroyedNotification as CFString)
+                }
+            }
             leavePip()
             p.stop()
             miniClosed.remove(p.id)
@@ -2190,10 +2197,11 @@ extension CanvasView {
     }
 
     /// Polls at 25 ms while the user drags a detached browser tab so Chromium/WebKit/Gecko `TabDragController`
-    /// stays coherent mid-drag (allowing merge-back). On mouse-up, discards immediately if merged back, or stages
-    /// straight into a free hidden-display slot with zero 0.5 s Desktop bounce.
+    /// stays coherent mid-drag (allowing merge-back). On mouse-up, marks `settling = true` (keeping the ID held out
+    /// of `refresh()` until `axQueue` finishes evaluating merge-back vs popup exclusion) and uses non-blocking
+    /// `axQueue.asyncAfter` retries instead of `usleep`.
     private func watchTearOffDrop(id: CGWindowID) {
-        guard !Tile.quitting, let pending = Self.pendingTearOffs[id] else { return }
+        guard !Tile.quitting, var pending = Self.pendingTearOffs[id], !pending.settling else { return }
         let held =
             (NSEvent.pressedMouseButtons & 1 != 0)
             || CGEventSource.buttonState(.combinedSessionState, button: .left)
@@ -2203,15 +2211,27 @@ extension CanvasView {
             }
             return
         }
-        Self.pendingTearOffs.removeValue(forKey: id)
+        pending.settling = true
+        Self.pendingTearOffs[id] = pending
         let dropSpot = tearOffDropSpot(sourceTileID: pending.sourceTileID)
         let stageNow = stageBounds
-        axQueue.async { [weak self] in
+        settleTearOffWindow(id: id, pending: pending, dropSpot: dropSpot, stageNow: stageNow, attempt: 0)
+    }
+
+    private func settleTearOffWindow(
+        id: CGWindowID, pending: PendingTearOff, dropSpot: CGPoint, stageNow: Area, attempt: Int
+    ) {
+        let delay: Double = attempt == 0 ? 0 : 0.025
+        axQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            let releasePending = {
+                DispatchQueue.main.async { Self.pendingTearOffs.removeValue(forKey: id) }
+            }
             // If the user merged the tab back into a tab strip, the temporary detached window is already gone.
             guard let liveID = axWindowID(pending.ax), liveID == id,
                 let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first
             else {
                 log("tear-off: detached window \(id) merged back into tab strip")
+                releasePending()
                 return
             }
             let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
@@ -2225,25 +2245,29 @@ extension CanvasView {
             let subrole = vals[1] as? String
             let full = (vals[2] as? Bool) == true
             let modal = (vals[3] as? Bool) == true
-            var title = vals[4] as? String
+            let title = vals[4] as? String
             let docURL = vals[5] as? String
             let frame = axRect(vals[6], vals[7]) ?? wsFrame(info) ?? .zero
-            if (title ?? "").isEmpty {
-                for _ in 0..<4 {
-                    usleep(20_000)
-                    title = axString(pending.ax, kAXTitleAttribute)
-                    if !(title ?? "").isEmpty { break }
+            if (title ?? "").isEmpty, attempt < 4 {
+                guard let self else {
+                    releasePending()
+                    return
                 }
+                self.settleTearOffWindow(
+                    id: id, pending: pending, dropSpot: dropSpot, stageNow: stageNow, attempt: attempt + 1)
+                return
             }
             guard
                 shouldAutoAdoptNewBrowserWindow(
                     role: role, subrole: subrole, isModal: modal, isFullScreen: full, layer: layer, size: frame.size,
                     title: title, documentURL: docURL, bundleID: pending.bundleID, isWebApp: pending.isWebApp)
             else {
+                releasePending()
                 return
             }
             recordDesktopHome(id: id, pid: pending.pid, frame: frame, minimized: false, stageBounds: stageNow)
             DispatchQueue.main.async {
+                Self.pendingTearOffs.removeValue(forKey: id)
                 guard let self, !Tile.quitting, !self.places.isEmpty, self.tiles[id] == nil,
                     self.movedOut[id] == nil
                 else { return }
@@ -2261,6 +2285,58 @@ extension CanvasView {
                     self.refresh()
                 }
             }
+        }
+    }
+
+    /// Non-blocking bounded retry (`<= 125 ms`) for newly created standard browser windows whose title, URL, or
+    /// bounds settle a few frames after `kAXWindowCreatedNotification`, keeping serial `axQueue` unblocked.
+    private func settleDirectNewWindow(
+        id: CGWindowID, element e: AXUIElement, pid: pid_t, bundleID bid: String?, isWebApp isWeb: Bool,
+        stageNow: Area, role: String?, subrole: String?, isModal: Bool, isFull: Bool, layer: Int,
+        title initialTitle: String?, docURL initialDocURL: String?, frame initialFrame: CGRect, attempt: Int
+    ) {
+        let evaluate = { [weak self] (title: String?, docURL: String?, frame: CGRect) in
+            guard
+                shouldAutoAdoptNewBrowserWindow(
+                    role: role, subrole: subrole, isModal: isModal, isFullScreen: isFull, layer: layer,
+                    size: frame.size, title: title, documentURL: docURL, bundleID: bid, isWebApp: isWeb)
+            else {
+                log(
+                    "new: left popup/dialog window \(id) (\(Int(frame.width))x\(Int(frame.height))) on your screen"
+                )
+                return
+            }
+            recordDesktopHome(id: id, pid: pid, frame: frame, minimized: false, stageBounds: stageNow)
+            DispatchQueue.main.async {
+                guard let self, !Tile.quitting, !self.places.isEmpty, self.tiles[id] == nil,
+                    self.movedOut[id] == nil, self.pendingTaken != id,
+                    Self.pendingTearOffs[id] == nil, Self.autoStagingIDs.insert(id).inserted
+                else { return }
+                let slot = self.freeSlot()
+                let dest = CGRect(origin: self.places[slot].origin, size: CanvasView.workSize)
+                self.move(e, to: dest) { [weak self] in
+                    guard let self, !Tile.quitting else { return }
+                    log("new: intercepted window \(id) directly to hidden display place \(slot)")
+                    self.refresh()
+                }
+            }
+        }
+        let settledEnough = !(initialTitle ?? "").isEmpty && initialFrame.width >= 520 && initialFrame.height >= 420
+        if settledEnough || attempt >= 5 {
+            evaluate(initialTitle, initialDocURL, initialFrame)
+            return
+        }
+        axQueue.asyncAfter(deadline: .now() + 0.025) { [weak self] in
+            guard let self, !Tile.quitting, axWindowID(e) == id else { return }
+            let retry = axValues(
+                e, [kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXDocumentAttribute])
+            let nextTitle = (retry[0] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? initialTitle
+            let nextFrame = axRect(retry[1], retry[2]) ?? initialFrame
+            let nextDocURL = (retry[3] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? initialDocURL
+            self.settleDirectNewWindow(
+                id: id, element: e, pid: pid, bundleID: bid, isWebApp: isWeb, stageNow: stageNow,
+                role: role, subrole: subrole, isModal: isModal, isFull: isFull, layer: layer,
+                title: nextTitle, docURL: nextDocURL, frame: nextFrame, attempt: attempt + 1)
         }
     }
 
@@ -2344,10 +2420,10 @@ extension CanvasView {
             let subrole = vals[1] as? String
             let isFull = (vals[2] as? Bool) == true
             let isModal = (vals[3] as? Bool) == true
-            var title = vals[4] as? String
-            var docURL = vals[5] as? String
+            let title = vals[4] as? String
+            let docURL = vals[5] as? String
             let wsRect = info.flatMap(wsFrame)
-            var frame = axRect(vals[6], vals[7]) ?? wsRect ?? .zero
+            let frame = axRect(vals[6], vals[7]) ?? wsRect ?? .zero
 
             // Case B: Floating Document PiP born off-stage while Chukki is visible in full-screen -> park on stage.
             let winTitle = (title?.isEmpty == false ? title : info?[kCGWindowName as String] as? String) ?? ""
@@ -2397,43 +2473,10 @@ extension CanvasView {
             guard role == kAXWindowRole as String, subrole == kAXStandardWindowSubrole as String,
                 !isModal, !isFull, layer == 0
             else { return }
-            // Newly created browser windows frequently emit kAXWindowCreatedNotification a few frames before their
-            // title, URL, and initial bounds settle; poll briefly (<= 125 ms) off-main before evaluating popup exclusions.
-            if (title ?? "").isEmpty || frame.width < 520 || frame.height < 420 {
-                for _ in 0..<5 {
-                    usleep(25_000)
-                    let retry = axValues(
-                        e, [kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXDocumentAttribute])
-                    if let t = retry[0] as? String, !t.isEmpty { title = t }
-                    if let f = axRect(retry[1], retry[2]) { frame = f }
-                    if let d = retry[3] as? String, !d.isEmpty { docURL = d }
-                    if !(title ?? "").isEmpty, frame.width >= 520, frame.height >= 420 { break }
-                }
-            }
-            guard
-                shouldAutoAdoptNewBrowserWindow(
-                    role: role, subrole: subrole, isModal: isModal, isFullScreen: isFull, layer: layer,
-                    size: frame.size, title: title, documentURL: docURL, bundleID: bid, isWebApp: isWeb)
-            else {
-                log(
-                    "new: left popup/dialog window \(id) (\(Int(frame.width))x\(Int(frame.height))) on your screen"
-                )
-                return
-            }
-            recordDesktopHome(id: id, pid: pid, frame: frame, minimized: false, stageBounds: stageNow)
-            DispatchQueue.main.async {
-                guard let self, !Tile.quitting, !self.places.isEmpty, self.tiles[id] == nil,
-                    self.movedOut[id] == nil, self.pendingTaken != id,
-                    Self.pendingTearOffs[id] == nil, Self.autoStagingIDs.insert(id).inserted
-                else { return }
-                let slot = self.freeSlot()
-                let dest = CGRect(origin: self.places[slot].origin, size: CanvasView.workSize)
-                self.move(e, to: dest) { [weak self] in
-                    guard let self, !Tile.quitting else { return }
-                    log("new: intercepted window \(id) directly to hidden display place \(slot)")
-                    self.refresh()
-                }
-            }
+            self?.settleDirectNewWindow(
+                id: id, element: e, pid: pid, bundleID: bid, isWebApp: isWeb, stageNow: stageNow,
+                role: role, subrole: subrole, isModal: isModal, isFull: isFull, layer: layer,
+                title: title, docURL: docURL, frame: frame, attempt: 0)
         }
     }
 
