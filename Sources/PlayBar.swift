@@ -1453,22 +1453,6 @@ extension CanvasView {
         // the browser's own mark is on the tab in front, not a guess from the sound alone
         let sure = web || soundSaid(title: w.tabTitle ?? w.window?.title ?? "", tabs: []) != nil
         let part = w.videoPart
-        // Multi-tab browsers (web == false) must never touch AXWebArea, DOM search predicates, or askOpen/wakePage.
-        if !web {
-            let only = canSendMediaKey(for: w, trackKey: t.key, want: want, last: last)
-            log(
-                "play: window \(w.id) multi-tab browser\(only ? ", the Mac's key goes out" : ", media key held back")"
-            )
-            if only {
-                playAsk[w.id]?.key = true
-                key()
-            } else if k == 1 {
-                w.deaf = true
-                playAsk[w.id] = nil
-                layoutPlay()
-            }
-            return
-        }
         CanvasView.playerKeys.async { [weak self, weak w] in
             var keys = known
             var b = keys[k]
@@ -1567,9 +1551,7 @@ extension CanvasView {
         CanvasView.seeks.async { [weak self, weak w] in
             var ok = moveSlider(bar, to: Double(f), while: still)
             var new: AXUIElement?
-            if !ok, w?.isWeb == true, still(), let ax, let b = playerIn(ax).slider ?? pageIn(ax).flatMap(lineIn),
-                !CFEqual(b, bar)
-            {
+            if !ok, still(), let ax, let b = playerIn(ax).slider ?? pageIn(ax).flatMap(lineIn), !CFEqual(b, bar) {
                 new = b
                 ok = moveSlider(b, to: Double(f), while: still)
             }  // the page made a new slider, with a new song or a new size
