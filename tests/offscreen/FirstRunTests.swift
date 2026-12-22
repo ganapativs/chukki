@@ -430,8 +430,6 @@ func renderOnboarding() {
             print(
                 "INFO onboarding: pane \(name) \(dark ? "dark" : "light") natural size \(Int(h.bounds.width))x\(Int(h.bounds.height))"
             )
-            w.contentView = nil
-            w.close()
         }
     }
     // Render Report Issue sheet previews in dark and light modes and assert zero overlapping controls.

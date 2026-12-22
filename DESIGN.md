@@ -58,7 +58,7 @@ Motion off (Settings > Appearance > Animations, or the Mac's own Reduce Motion; 
 
 ## 2. Themes and depth
 
-A theme sets palette and background. Grids move with the canvas (today's replicator); backdrops are one layer fixed to the window.
+A theme sets palette and background. Grids move with the canvas (today's replicator); backdrops are one layer fixed to the window. Seventeen built-in themes ship across Minimal, Craft, 3D Worlds (single-plane 1:1 4K photo worlds `Thar`, `Taj`, `Borealis`, `Spiti`, plus the 3-stratum procedural 3D `Citadel`), and Light (`Dawn`, `Paper`). Seven legacy themes migrate cleanly through `Theme.renamed` (15 aliases total). `CustomWallStore` stores up to 50 user-imported wallpapers under `Your Images` (`custom:<id>`) with EXIF-aware sizing capped at 3840x2160 (never upscaling), 304x202 thumbnails, Rec.709 light/dark polarity, and atomic `index.json` + `.bak` recovery. Settings > Appearance drives every control strictly from `Theme`'s capability flags (`supportsVariants`, `supportsParallax`, `supportsLightAngle`, `supportsColourWells`, `supportsGrid`, `supportsRipple`, `hasCustomizations`), hiding unusable controls on photo worlds, custom images, and `Void`.
 
 | Theme | Recipe | Tunable |
 | --- | --- | --- |
@@ -158,17 +158,17 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 
 | Pane | Control | Default | Key |
 | --- | --- | --- | --- |
-| Appearance | World (24 swatches, 4 columns, category filter pills: All, Minimal, Craft, 3D Worlds, Light) | Graphite | `theme` |
-| Appearance | World variant (1 to 8, plus Shuffle) | 0 | `bgVariant` |
-| Appearance | 3D parallax strength (0 to 100%) | 60 | `bgParallax` |
-| Appearance | Light angle (0 to 360°, shown for multi-plane worlds) | per world (`""`) | `bgLightAngle` |
+| Appearance | World (17 built-in swatches plus up to 50 imported images in Your Images, 4 columns, category filter pills: All, Minimal, Craft, 3D Worlds, Light, Your Images; single-plane 1:1 4K photo worlds: Thar, Taj, Borealis, Spiti; raymarched 3-stratum 3D world: Citadel) | Graphite | `theme` |
+| Appearance | World variant (1 to 8, plus Shuffle; shown only when `supportsVariants`: Ember, Tide, Dawn, Citadel) | 0 | `bgVariant` |
+| Appearance | 3D parallax strength (0 to 100%; shown only when `supportsParallax`: Citadel) | 60 | `bgParallax` |
+| Appearance | Light angle (0 to 360°; shown only when `supportsLightAngle`: Citadel) | per world (`""`) | `bgLightAngle` |
 | Appearance | Halftone cell size: Small, Medium, Large (Halftone only) | Small | `halftoneCell` |
 | Appearance | Gradient: 3 colour wells, angle (shown for Dusk only) | Dusk values | `gradient` |
-| Appearance | Colours: the theme's own in wells (the base, the light, the lines; a mesh: its 4 spots; Halftone: the base and the cells), and Reset once you changed one. Each theme keeps its own. Not for Dusk (its gradient), Glass, Void. A colour that text cannot be read on goes towards black (a light theme: white) until it can | the theme's | `themeColours<Theme>` |
-| Appearance | Grid: Dots, Lines, Off | per theme | `gridStyle` |
+| Appearance | Colours: the theme's own in wells (10 themes with `supportsColourWells`; hidden for Dusk, Glass, Void, photo worlds, and Your Images), and Reset once you changed one. Each theme keeps its own. A colour that text cannot be read on goes towards black (a light theme: white) until it can | the theme's | `themeColours<Theme>` |
+| Appearance | Grid: Dots, Lines, Off (hidden when `!supportsGrid`: Void) | per theme | `gridStyle` |
 | Appearance | Animations (off and greyed while the Mac's Reduce Motion is on) | on | `motion` |
 | Appearance | Depth effect | on | `depth` |
-| Appearance | Ripple on click (a click on the empty canvas moves the mesh; greyed with animations off, with no grid, and in Halftone, where a click moves the light) | on | `ripple` |
+| Appearance | Ripple on click (hidden when `!supportsRipple`: Void and Halftone; greyed with animations off or grid off) | on | `ripple` |
 | (none) | Halftone's light: "x,y" in 0...1 of the view from the top left, set by a click on the canvas | `0,0` (the corner) | `halftoneAt` |
 | Canvas | Supported browser engines (default `All`: Chrome, Safari, Firefox, Brave, Edge, Dia, Safari Tech Preview) | All | `browserEngines` |
 | Canvas | Snap to grid | on | `snapGrid` |

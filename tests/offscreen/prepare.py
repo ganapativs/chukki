@@ -45,6 +45,11 @@ swap_all(
 )
 swap_all(sources, r"(\bt|\$0|\bu)\.window != nil", r"\1.id > 0", min_count=38)
 swap("Sources/Stacks.swift", r"private func sayOpener", "func sayOpener")
+swap(
+    "Sources/SettingsWindow.swift",
+    r"@State private var categoryFilter: ThemeCategory\? = nil",
+    "static var testInitialCategory: ThemeCategory? = nil\n    @State private var categoryFilter: ThemeCategory? = AppearancePane.testInitialCategory",
+)
 # A window that is never shown is on no Space.
 swap("Sources/CanvasView+Input.swift", r"guard window\?\.isOnActiveSpace == true else \{ return \}\n(\s*hotNow = true)", r"\1")
 

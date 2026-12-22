@@ -23,7 +23,7 @@ function safeFavIconURL(url) {
 }
 
 function parseTabId(raw) {
-  if (raw === null || raw === undefined || raw === "") return null;
+  if (typeof raw !== "number" && (typeof raw !== "string" || !/^\d+$/.test(raw))) return null;
   const n = Number(raw);
   return Number.isSafeInteger(n) && n >= 0 ? n : null;
 }

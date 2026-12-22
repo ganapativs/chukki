@@ -37,6 +37,8 @@ Breaking one of these costs frames or stability, so measure before you change th
 - ScreenCaptureKit doesn't retain `backgroundColor`. Use `CGColor.clear`, never a temporary colour.
 - Remove the hidden display rarely and at rest. See [Hidden displays can freeze the Mac](development.md#hidden-displays-can-freeze-the-mac).
 - `SettingsDispatch.swift` is the single owner for canvas setting notifications; `AppDelegate.swift` handles app-level keys (`fullScreen`, `hotKeyMods`, `extensionBridge`).
+- Launch adoption runs immediately before `places` exists (`refresh()` adopts existing browser windows with `SCContentFilter(desktopIndependentWindow:)` while `part == nil` and stages them as soon as hidden-display `places` arrive). `DisplayGate` keeps its 2.6 s quiet window and `mayDropMainStage` preserves the 12 s wake window.
+- Photo worlds (`Thar`, `Taj`, `Borealis`, `Spiti`) bake as single-plane 1:1 Retina bitmaps (`<= 40 MB`, zero persistent VRAM after one-shot MetalFX upscaling); `Citadel` stays a 3-stratum procedural world under the 96 MB cache cap. `CustomWallStore` manages up to 50 user images with 304x202 swatch thumbnails, Rec.709 polarity detection, and `.bak` recovery.
 
 ## Pressing a player's buttons
 

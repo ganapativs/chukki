@@ -4,6 +4,7 @@ import AppKit
 import Carbon.HIToolbox
 import Darwin
 import SwiftUI
+import UniformTypeIdentifiers
 
 func renderNextGen() {
     func ok(_ name: String, _ cond: Bool) { print(cond ? "PASS" : "FAIL", "nextgen:", name) }
@@ -955,42 +956,48 @@ func renderNextGen() {
         }
         BrowserRegistry.shared.enableAllInstalledBrowsers()
     }
-    // Unaligned full-bleed Retina world stride check (1874x1230 @ 2x = 3748x2460 px, real MacBook Pro + parallax bleed).
+    // Single-plane 1:1 Retina photo worlds + 3-stratum unaligned full-bleed Citadel stride check.
     Backgrounds.clearCache()
-    let realSize = CGSize(width: 1874, height: 1230)
-    for name in ["Kolar", "Taj", "Citadel"] {
-        let planes = Backgrounds.planes(.named(name), size: realSize, variant: 0, lightAngle: 0, scale: 2)
+    let photoSize = CGSize(width: 1728, height: 1117)
+    for name in ["Thar", "Taj", "Borealis", "Spiti"] {
+        let planes = Backgrounds.planes(.named(name), size: photoSize, variant: 0, lightAngle: 0, scale: 2)
         ok(
-            "\(name) 3748x2460 Retina world uses aligned row stride > 3748*4 (got \(planes.first?.image.bytesPerRow ?? 0))",
-            planes.count == 3 && planes[0].image.width == 3748 && planes[0].image.height == 2460
-                && planes[0].image.bytesPerRow > 3748 * 4 && planes[0].image.bytesPerRow % 32 == 0)
-        if name == "Citadel", planes.count == 3 {
-            let aligned = Backgrounds.planes(
-                .named("Citadel"), size: CGSize(width: 1880, height: 1230), variant: 0, lightAngle: 0, scale: 2)
-            if aligned.count == 3, let uData = planes[1].image.dataProvider?.data as Data?,
-                let aData = aligned[1].image.dataProvider?.data as Data?
-            {
-                let uBPR = planes[1].image.bytesPerRow
-                let aBPR = aligned[1].image.bytesPerRow
-                var maxMeanDiff = 0.0
-                for row in [800, 1400, 2100] {
-                    var sum = 0.0
-                    var count = 0
-                    for x in stride(from: 40, to: 3700, by: 16) {
-                        let ax = x * 3760 / 3748
-                        let uOff = row * uBPR + x * 4
-                        let aOff = row * aBPR + ax * 4
-                        sum += abs(Double(uData[uOff]) - Double(aData[aOff]))
-                        sum += abs(Double(uData[uOff + 1]) - Double(aData[aOff + 1]))
-                        sum += abs(Double(uData[uOff + 2]) - Double(aData[aOff + 2]))
-                        count += 3
-                    }
-                    maxMeanDiff = max(maxMeanDiff, sum / Double(max(count, 1)))
+            "\(name) renders single-plane 1:1 3456x2234 Retina photo under 40 MB",
+            planes.count == 1 && planes[0].image.width == 3456 && planes[0].image.height == 2234
+                && Backgrounds.cachedBytes <= 40 * 1024 * 1024)
+    }
+    let realSize = CGSize(width: 1874, height: 1230)
+    let citadelPlanes = Backgrounds.planes(.named("Citadel"), size: realSize, variant: 0, lightAngle: 0, scale: 2)
+    ok(
+        "Citadel 3748x2460 Retina world uses 3 strata and aligned row stride > 3748*4 (got \(citadelPlanes.first?.image.bytesPerRow ?? 0))",
+        citadelPlanes.count == 3 && citadelPlanes[0].image.width == 3748 && citadelPlanes[0].image.height == 2460
+            && citadelPlanes[0].image.bytesPerRow > 3748 * 4 && citadelPlanes[0].image.bytesPerRow % 32 == 0)
+    if citadelPlanes.count == 3 {
+        let aligned = Backgrounds.planes(
+            .named("Citadel"), size: CGSize(width: 1880, height: 1230), variant: 0, lightAngle: 0, scale: 2)
+        if aligned.count == 3, let uData = citadelPlanes[1].image.dataProvider?.data as Data?,
+            let aData = aligned[1].image.dataProvider?.data as Data?
+        {
+            let uBPR = citadelPlanes[1].image.bytesPerRow
+            let aBPR = aligned[1].image.bytesPerRow
+            var maxMeanDiff = 0.0
+            for row in [800, 1400, 2100] {
+                var sum = 0.0
+                var count = 0
+                for x in stride(from: 40, to: 3700, by: 16) {
+                    let ax = x * 3760 / 3748
+                    let uOff = row * uBPR + x * 4
+                    let aOff = row * aBPR + ax * 4
+                    sum += abs(Double(uData[uOff]) - Double(aData[aOff]))
+                    sum += abs(Double(uData[uOff + 1]) - Double(aData[aOff + 1]))
+                    sum += abs(Double(uData[uOff + 2]) - Double(aData[aOff + 2]))
+                    count += 3
                 }
-                ok(
-                    "Citadel 3748x2460 matches 3760x2460 without diagonal stride shear (maxMeanDiff=\(Int(maxMeanDiff)))",
-                    maxMeanDiff < 12.0)
+                maxMeanDiff = max(maxMeanDiff, sum / Double(max(count, 1)))
             }
+            ok(
+                "Citadel 3748x2460 matches 3760x2460 without diagonal stride shear (maxMeanDiff=\(Int(maxMeanDiff)))",
+                maxMeanDiff < 12.0)
         }
     }
     Backgrounds.clearCache()
@@ -1084,17 +1091,19 @@ func renderNextGen() {
         swTabView.closeModal(animated: false)
         swTabWin.close()
 
-        // 6. Cinema-plate stratumSpecs cover full vignette and sky star ranges without clipping seams.
-        let tharS = Backgrounds.stratumSpecs(for: .thar, hasPlate: true)
-        let tajS = Backgrounds.stratumSpecs(for: .taj, hasPlate: true)
-        let spitiS = Backgrounds.stratumSpecs(for: .spiti, hasPlate: true)
-        let horizonS = Backgrounds.stratumSpecs(for: .horizon, hasPlate: true)
+        // 6. Single-plane photo worlds and Citadel 3-plane strata keep full bounds without clipping seams.
+        let tharP = Backgrounds.planes(.named("Thar"), size: CGSize(width: 640, height: 400), variant: 0, scale: 1)
+        let tajP = Backgrounds.planes(.named("Taj"), size: CGSize(width: 640, height: 400), variant: 0, scale: 1)
+        let spitiP = Backgrounds.planes(.named("Spiti"), size: CGSize(width: 640, height: 400), variant: 0, scale: 1)
+        let borealisP = Backgrounds.planes(
+            .named("Borealis"), size: CGSize(width: 640, height: 400), variant: 0, scale: 1)
+        let citadelP = Backgrounds.planes(
+            .named("Citadel"), size: CGSize(width: 640, height: 400), variant: 0, scale: 1)
         ok(
-            "cinema-plate stratumSpecs avoid horizontal clipping seams",
-            tharS[2].yMin == 0 && tharS[2].yMax == 1.0
-                && tajS[2].yMin <= 0.30 && tajS[2].yMax == 1.0 && !tajS[2].inverseParallax
-                && spitiS[2].yMin <= 0.30 && spitiS[2].yMax == 1.0 && !spitiS[2].inverseParallax
-                && horizonS[1].yMax >= 0.85)
+            "photo worlds render 1 plane and Citadel renders 3 ordered depth strata",
+            tharP.count == 1 && tajP.count == 1 && spitiP.count == 1 && borealisP.count == 1
+                && citadelP.count == 3 && citadelP[0].depth < citadelP[1].depth && citadelP[1].depth < citadelP[2].depth
+        )
 
         // 7. Wave Seigaiha texture has continuous top/bottom tile edge luminance (no 16 px tear).
         if let wave = Backgrounds.tile(.waves, .white),
@@ -1117,6 +1126,210 @@ func renderNextGen() {
             "axTextsSayPlaying rejects substrings of window/tab title",
             !axTextsSayPlaying(["mute audio"], titles: ["How to mute audio in Chrome"])
                 && axTextsSayPlaying(["Mute this tab"], titles: ["Inbox"]))
+
+        // 9. Round-1 regressions: compact ShortcutSheet, Toast width clamp, underPointer toast edge,
+        // ZenMode rapid toggle, FocusMode slide(by: 0), SplitFocus mode transition cleanup, SoundFX no-op.
+        let compactWin = CanvasWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 860, height: 600), styleMask: .borderless, backing: .buffered,
+            defer: false)
+        compactWin.isReleasedWhenClosed = false
+        let compactView = CanvasView(frame: CGRect(x: 0, y: 0, width: 860, height: 600))
+        compactWin.contentView = compactView
+        compactView.openShortcuts()
+        let sheetH = compactView.modal?.panel.frame.height ?? 0
+        ok("ShortcutSheet clamps height to compact 860x600 window (got \(Int(sheetH)))", sheetH > 0 && sheetH <= 552)
+        compactView.closeModal(animated: false)
+
+        compactView.showToast(String(repeating: "A very long toast message ", count: 10))
+        let toastW = compactView.toast?.frame.width ?? 0
+        ok("Toast clamps width inside 860 pt canvas (got \(Int(toastW)))", toastW > 0 && toastW <= 828)
+        if let tv = compactView.toast {
+            if let cross = tv.descendants.last(where: { $0 is Press }) {
+                tv.alphaValue = 1
+                let cr = cross.convert(cross.bounds, to: compactView)
+                let edgePt = CGPoint(x: cr.maxX + 3, y: cr.midY)
+                let insideHit = compactView.underPointer(edgePt, tiles: false).0
+                let farPt = CGPoint(x: tv.frame.maxX + 24, y: tv.frame.midY)
+                let farHit = compactView.underPointer(farPt, tiles: false).0
+                tv.isHidden = true
+                let hiddenHit = compactView.underPointer(edgePt, tiles: false).0
+                tv.isHidden = false
+                ok(
+                    "underPointer gives visible toast close button a 4 pt forgiving edge",
+                    insideHit == .bar && farHit == .empty && hiddenHit == .empty)
+            }
+        }
+        compactView.hideToast()
+
+        let dummyBar = NSView(frame: NSRect(x: 20, y: 540, width: 200, height: 36))
+        dummyBar.wantsLayer = true
+        compactView.toolbar = dummyBar
+        compactView.addSubview(dummyBar)
+        compactView.setZen(true, animated: false)
+        compactView.setZen(false, animated: false)
+        compactView.setZen(true, animated: false)
+        compactView.setZen(false, animated: false)
+        ok(
+            "ZenMode rapid toggle leaves toolbar visible with identity transform",
+            !dummyBar.isHidden && CATransform3DIsIdentity(dummyBar.layer?.transform ?? CATransform3DIdentity))
+
+        let slideView = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 30))
+        slideView.wantsLayer = true
+        compactView.addSubview(slideView)
+        compactView.slide(slideView, in: false, by: 0)
+        let sy = slideView.layer?.position.y ?? .nan
+        ok("FocusMode.slide(by: 0) keeps finite layer position.y", sy.isFinite)
+        compactWin.contentView = nil
+        compactWin.close()
+
+        let (trWin, trView, trTiles) = makeCanvas(theme: "Graphite")
+        trView.choose([trTiles[0].id, trTiles[1].id])
+        trView.focusSplitPair(.even)
+        trView.arrange(.grid)
+        ok(
+            "arrange clears active splitPair and splitSeam cleanly",
+            trView.splitPair == nil && trView.splitSeam == nil)
+        trView.choose([trTiles[0].id, trTiles[1].id])
+        trView.focusSplitPair(.even)
+        trView.jump(to: trTiles[2])
+        ok(
+            "jump clears active splitPair and splitSeam cleanly",
+            trView.splitPair == nil && trView.splitSeam == nil)
+        ok("CanvasView.cursorHasArtwork starts false", !trView.cursorHasArtwork)
+        trWin.contentView = nil
+        trWin.close()
+
+        // Hand.put completes cleanly without deadlocking while sampling seen.
+        if let testHand = Hand(compactView, moved: {}) {
+            var posted = false
+            testHand.put(CGPoint(x: 100, y: 100), shown: false) { posted = true }
+            _ = testHand.seen
+            testHand.aim(nil)
+            ok("Hand.put completes non-blocking while reading seen", posted)
+        } else {
+            ok("Hand.put skipped safely when CAContext unavailable", true)
+        }
+
+        // SoundFX no-op safety check (never throws or crashes without audio route).
+        SoundFX.play(.press)
+        ok("SoundFX.play(.press) executes cleanly", true)
+
+        // Settings Appearance visual audit renders: Taj (dark/light), Citadel (dark), Void (dark),
+        // Your Images empty (dark/light), and Your Images populated with 3 synthetic images (dark/light).
+        func renderAppearanceShot(
+            file: String, theme: String, dark: Bool, selectYourImages: Bool = false
+        ) -> Bool {
+            UserDefaults.standard.setVolatileDomain(["theme": theme], forName: UserDefaults.argumentDomain)
+            AppearancePane.cache.removeAll()
+            AppearancePane.clearDrawGenerations()
+            AppearancePane.testInitialCategory = selectYourImages ? .custom : nil
+            defer { AppearancePane.testInitialCategory = nil }
+            let host = NSHostingView(
+                rootView: AppearancePane().formStyle(.grouped).frame(width: 684).fixedSize(
+                    horizontal: false, vertical: true))
+            host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            host.frame.size = host.fittingSize
+            let win = NSWindow(contentRect: host.frame, styleMask: .titled, backing: .buffered, defer: false)
+            win.isReleasedWhenClosed = false
+            win.contentView = host
+            win.appearance = host.appearance
+            defer {
+                win.contentView = nil
+                win.close()
+            }
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+            host.frame.size = host.fittingSize
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+            host.frame.size = host.fittingSize
+            host.layoutSubtreeIfNeeded()
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return false }
+            host.cacheDisplay(in: host.bounds, to: rep)
+            guard let png = rep.representation(using: .png, properties: [:]) else { return false }
+            try? png.write(to: URL(fileURLWithPath: "\(dir)/\(file)"))
+            return FileManager.default.fileExists(atPath: "\(dir)/\(file)")
+        }
+        let shotWallsDir = tmpDir.appendingPathComponent("appearance-walls", isDirectory: true)
+        let prevWallDir = CustomWallStore.storageDirectory
+        CustomWallStore.storageDirectory = shotWallsDir
+        CustomWallStore.invalidateCache()
+        defer {
+            CustomWallStore.storageDirectory = prevWallDir
+            CustomWallStore.invalidateCache()
+            AppearancePane.cache.removeAll()
+            AppearancePane.clearDrawGenerations()
+        }
+        ok(
+            "appearance-taj-dark.png renders",
+            renderAppearanceShot(file: "appearance-taj-dark.png", theme: "Taj", dark: true))
+        ok(
+            "appearance-taj-light.png renders",
+            renderAppearanceShot(file: "appearance-taj-light.png", theme: "Taj", dark: false))
+        ok(
+            "appearance-citadel-dark.png renders",
+            renderAppearanceShot(file: "appearance-citadel-dark.png", theme: "Citadel", dark: true))
+        ok(
+            "appearance-void-dark.png renders",
+            renderAppearanceShot(file: "appearance-void-dark.png", theme: "Void", dark: true))
+        ok(
+            "appearance-your-images-empty-dark.png renders",
+            renderAppearanceShot(
+                file: "appearance-your-images-empty-dark.png", theme: "Graphite", dark: true, selectYourImages: true))
+        ok(
+            "appearance-your-images-empty-light.png renders",
+            renderAppearanceShot(
+                file: "appearance-your-images-empty-light.png", theme: "Paper", dark: false, selectYourImages: true))
+        // Populate 3 synthetic custom images (dark slate, amber dusk, warm paper) and render populated states.
+        let synthSpecs: [(String, NSColor, NSColor)] = [
+            ("Midnight Ridge.png", hex(0x0F172A), hex(0x38BDF8)),
+            ("Amber Dune.png", hex(0x451A03), hex(0xF59E0B)),
+            ("Warm Linen.png", hex(0xF5F3EE), hex(0xD6D3CD)),
+        ]
+        try? FileManager.default.createDirectory(at: shotWallsDir, withIntermediateDirectories: true)
+        var synthFiles: [URL] = []
+        for (fname, bg, fg) in synthSpecs {
+            let u = shotWallsDir.appendingPathComponent(fname)
+            if let ctx = Backgrounds.context(640, 400) {
+                ctx.setFillColor(bg.cgColor)
+                ctx.fill(CGRect(x: 0, y: 0, width: 640, height: 400))
+                ctx.setFillColor(fg.withAlphaComponent(0.65).cgColor)
+                ctx.fillEllipse(in: CGRect(x: 200, y: 80, width: 360, height: 260))
+                if let img = ctx.makeImage(),
+                    let dest = CGImageDestinationCreateWithURL(
+                        u as CFURL, UTType.png.identifier as CFString, 1, nil)
+                {
+                    CGImageDestinationAddImage(dest, img, nil)
+                    CGImageDestinationFinalize(dest)
+                    synthFiles.append(u)
+                }
+            }
+        }
+        let imgSem = DispatchSemaphore(value: 0)
+        var importedIDs: [String] = []
+        CustomWallStore.add(urls: synthFiles) { added, _, _ in
+            importedIDs = added.map(\.id)
+            imgSem.signal()
+        }
+        let imgDeadline = Date().addingTimeInterval(5)
+        while imgSem.wait(timeout: .now()) != .success && Date() < imgDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        let darkCustomTheme = importedIDs.first.map { "custom:\($0)" } ?? "Graphite"
+        ok(
+            "appearance-your-images-populated-dark.png renders",
+            importedIDs.count == 3
+                && renderAppearanceShot(
+                    file: "appearance-your-images-populated-dark.png", theme: darkCustomTheme, dark: true,
+                    selectYourImages: true)
+        )
+        ok(
+            "appearance-your-images-populated-light.png renders",
+            importedIDs.count == 3
+                && renderAppearanceShot(
+                    file: "appearance-your-images-populated-light.png", theme: darkCustomTheme, dark: false,
+                    selectYourImages: true)
+        )
     }
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)

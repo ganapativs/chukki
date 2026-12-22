@@ -974,10 +974,13 @@ func renderColours() {
     UserDefaults().removePersistentDomain(forName: suite)
     defer { UserDefaults().removePersistentDomain(forName: suite) }
     let s = Settings(UserDefaults(suiteName: suite)!)
-    let with = Theme.all.filter { !$0.colours.isEmpty }
+    let with = Theme.all.filter(\.supportsColourWells)
+    let without = Set(["Dusk", "Glass", "Void", "Thar", "Taj", "Borealis", "Spiti"])
     ok(
         "themes with colours: \(with.map(\.name))",
-        with.count == Theme.all.count - 3 && !with.contains { ["Dusk", "Glass", "Void"].contains($0.name) })
+        with.count == 10 && with.allSatisfy { !$0.colours.isEmpty }
+            && !with.contains { without.contains($0.name) }
+            && Theme.all.filter { !$0.supportsColourWells }.allSatisfy { without.contains($0.name) })
     for t in with {
         let key = Settings.tintKey(t)
         let n = t.colours.count

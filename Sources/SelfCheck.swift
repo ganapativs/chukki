@@ -2,6 +2,7 @@
 // only: the build you run has none of it (build.sh).
 #if HOOKS
     import AppKit
+    import UniformTypeIdentifiers
 
     func selfCheck() {
         let tile = CGSize(width: 1642, height: 1031)
@@ -512,9 +513,12 @@
                 && Backgrounds.backdrop(.named("Tide"), size: CGSize(width: 160, height: 100))?.width == 40,
             "a texture is a faint tile over the light; a mesh is a quarter of the window")
         assert(
-            Theme.all.filter(\.light).map(\.name) == ["Dawn", "Paper", "Matcha", "Limestone"]
-                && Set(Theme.all.map(\.name)).count == Theme.all.count, "the light themes; no name twice")
+            Theme.all.filter(\.light).map(\.name) == ["Dawn", "Paper"]
+                && Theme.all.count == 17
+                && Set(Theme.all.map(\.name)).count == Theme.all.count,
+            "the 17 built-in themes and 2 light themes; no name twice")
         worldsCheck()
+        roundOneRegressionCheck()
         UserDefaults().removePersistentDomain(forName: suite)
         for r in 1...3 {
             assert(
@@ -2005,5 +2009,273 @@
                 && tmpBridge.tabs(forWindowID: 1, title: "Shared").isEmpty,
             "ExtensionBridge refuses empty or ambiguous duplicate window titles"
         )
+    }
+
+    private func roundOneRegressionCheck() {
+        // 1. Complete 17-theme capability truth table (all 7 flags verified per built-in theme).
+        typealias Caps = (v: Bool, p: Bool, l: Bool, c: Bool, g: Bool, r: Bool, h: Bool)
+        let table: [String: Caps] = [
+            "Graphite": (false, false, false, true, true, true, true),
+            "Blueprint": (false, false, false, true, true, true, true),
+            "Topo": (false, false, false, true, true, true, true),
+            "Wave": (false, false, false, true, true, true, true),
+            "Paper": (false, false, false, true, true, true, true),
+            "Dusk": (false, false, false, false, true, true, true),
+            "Ember": (true, false, false, true, true, true, true),
+            "Tide": (true, false, false, true, true, true, true),
+            "Dawn": (true, false, false, true, true, true, true),
+            "Halftone": (false, false, false, true, true, false, true),
+            "Citadel": (true, true, true, true, true, true, true),
+            "Thar": (false, false, false, false, true, true, false),
+            "Taj": (false, false, false, false, true, true, false),
+            "Borealis": (false, false, false, false, true, true, false),
+            "Spiti": (false, false, false, false, true, true, false),
+            "Glass": (false, false, false, false, true, true, false),
+            "Void": (false, false, false, false, false, false, false),
+        ]
+        assert(table.count == Theme.all.count, "capability truth table covers all 17 built-in themes")
+        for th in Theme.all {
+            guard let want = table[th.name] else {
+                assertionFailure("missing truth table row for \(th.name)")
+                continue
+            }
+            assert(
+                th.supportsVariants == want.v && th.supportsParallax == want.p
+                    && th.supportsLightAngle == want.l && th.supportsColourWells == want.c
+                    && th.supportsGrid == want.g && th.supportsRipple == want.r
+                    && th.hasCustomizations == want.h,
+                "capability mismatch for \(th.name)")
+        }
+
+        // 2. Auto-adopt & excluded popup classifier (Chrome, Safari, Firefox, web apps vs popups/dialogs/bubbles).
+        let stdRole = kAXWindowRole as String
+        let stdSub = kAXStandardWindowSubrole as String
+        let normalSize = CGSize(width: 1100, height: 760)
+        assert(
+            shouldAutoAdoptNewBrowserWindow(
+                role: stdRole, subrole: stdSub, isModal: false, isFullScreen: false, layer: 0, size: normalSize,
+                title: "Docs - Google Chrome", documentURL: "https://example.com/docs",
+                bundleID: "com.google.Chrome", isWebApp: false),
+            "auto-adopts normal Chrome window")
+        assert(
+            shouldAutoAdoptNewBrowserWindow(
+                role: stdRole, subrole: stdSub, isModal: false, isFullScreen: false, layer: 0, size: normalSize,
+                title: "Reference", documentURL: "https://example.com/ref",
+                bundleID: "com.apple.Safari", isWebApp: false),
+            "auto-adopts normal Safari window")
+        assert(
+            shouldAutoAdoptNewBrowserWindow(
+                role: stdRole, subrole: stdSub, isModal: false, isFullScreen: false, layer: 0, size: normalSize,
+                title: "Guide - Mozilla Firefox", documentURL: "https://example.org",
+                bundleID: "org.mozilla.firefox", isWebApp: false),
+            "auto-adopts normal Firefox window")
+        assert(
+            shouldAutoAdoptNewBrowserWindow(
+                role: stdRole, subrole: stdSub, isModal: false, isFullScreen: false, layer: 0,
+                size: CGSize(width: 480, height: 420), title: "Music", documentURL: nil,
+                bundleID: "com.google.Chrome.app.music", isWebApp: true),
+            "auto-adopts standalone web app window")
+        // Excluded popups, dialogs, sheets, extensions, DevTools, non-zero layers, small bubbles.
+        assert(
+            isExcludedPopupWindow(
+                title: "Sign in with Google", documentURL: "https://accounts.google.com/o/oauth2/auth",
+                size: CGSize(width: 560, height: 640), isWebApp: false),
+            "excludes OAuth/SSO popup")
+        assert(
+            isExcludedPopupWindow(
+                title: "1Password", documentURL: "chrome-extension://abcdef/popup.html",
+                size: CGSize(width: 600, height: 500), isWebApp: false),
+            "excludes 1Password extension popup")
+        assert(
+            isExcludedPopupWindow(
+                title: "Passkey", documentURL: nil, size: CGSize(width: 600, height: 500), isWebApp: false),
+            "excludes Passkey prompt")
+        assert(
+            isExcludedPopupWindow(
+                title: "DevTools - example.com", documentURL: "devtools://devtools/bundled/inspector.html",
+                size: normalSize, isWebApp: false),
+            "excludes DevTools window")
+        assert(
+            isExcludedPopupWindow(
+                title: "Open", documentURL: nil, size: CGSize(width: 800, height: 600), isWebApp: false)
+                && isExcludedPopupWindow(
+                    title: "Save As", documentURL: nil, size: CGSize(width: 800, height: 600), isWebApp: false)
+                && isExcludedPopupWindow(
+                    title: "Print", documentURL: "chrome://print/", size: normalSize, isWebApp: false),
+            "excludes Open/Save/Print dialogs")
+        assert(
+            !shouldAutoAdoptNewBrowserWindow(
+                role: stdRole, subrole: "AXSheet", isModal: false, isFullScreen: false, layer: 0, size: normalSize,
+                title: "Sheet", documentURL: nil, bundleID: "com.google.Chrome", isWebApp: false)
+                && !shouldAutoAdoptNewBrowserWindow(
+                    role: stdRole, subrole: "AXDialog", isModal: false, isFullScreen: false, layer: 0, size: normalSize,
+                    title: "Dialog", documentURL: nil, bundleID: "com.google.Chrome", isWebApp: false)
+                && !shouldAutoAdoptNewBrowserWindow(
+                    role: stdRole, subrole: stdSub, isModal: false, isFullScreen: false, layer: 3, size: normalSize,
+                    title: "Overlay", documentURL: nil, bundleID: "com.google.Chrome", isWebApp: false)
+                && isExcludedPopupWindow(
+                    title: "Bubble", documentURL: nil, size: CGSize(width: 320, height: 180), isWebApp: false),
+            "excludes AXSheet, AXDialog, non-zero layers, and small bubbles")
+
+        // 3. Tab tear-off heuristic, DisplayGate quiet window, mayDropMainStage 12 s wake window, display/AX guards.
+        assert(
+            isLikelyTabTearOff(createdPID: 42, activeTilePID: 42, leftMouseDown: true, dragLeftAgo: 10)
+                && isLikelyTabTearOff(createdPID: 42, activeTilePID: 42, leftMouseDown: false, dragLeftAgo: 0.25)
+                && !isLikelyTabTearOff(createdPID: 42, activeTilePID: 42, leftMouseDown: false, dragLeftAgo: 1.5)
+                && !isLikelyTabTearOff(createdPID: 42, activeTilePID: 99, leftMouseDown: true, dragLeftAgo: 0.05),
+            "isLikelyTabTearOff gates on same PID and active/recent drag")
+        assert(DisplayGate.quietSeconds == 2.6, "DisplayGate preserves 2.6 s quiet window")
+        assert(
+            !mayDropMainStage(lidClosed: true, hasReal: true, sinceWake: 60)
+                && !mayDropMainStage(lidClosed: false, hasReal: false, sinceWake: 60)
+                && !mayDropMainStage(lidClosed: false, hasReal: true, sinceWake: 11.9)
+                && mayDropMainStage(lidClosed: false, hasReal: true, sinceWake: 12.0),
+            "mayDropMainStage enforces lid-open, real-display, and 12 s wake window")
+        assert(!placeDisplays([]), "placeDisplays([]) returns false safely")
+        let selfAX = AXUIElementCreateApplication(getpid())
+        assert(
+            !axSet(selfAX, at: CGPoint(x: CGFloat.nan, y: 0))
+                && !axSet(selfAX, at: CGPoint(x: 0, y: CGFloat.infinity))
+                && !axSet(selfAX, size: CGSize(width: 0, height: 100))
+                && !axSet(selfAX, size: CGSize(width: 100, height: -5))
+                && !axSet(selfAX, size: CGSize(width: CGFloat.nan, height: 100)),
+            "axSet rejects NaN, Inf, zero, and negative coordinates/sizes")
+
+        // 4. Settings validation (invalid/NaN/legacy values) and custom:<id> preservation.
+        let prevArg = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain)
+        defer { UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain) }
+        let sSuite = "chukki.selfcheck.r1.\(UUID().uuidString)"
+        let ud = UserDefaults(suiteName: sSuite)!
+        defer { UserDefaults().removePersistentDomain(forName: sSuite) }
+        ud.set("bogus", forKey: "haptics")
+        ud.set("Center", forKey: "toolbarPlace")
+        ud.set("invalid", forKey: "focusBackdrop")
+        ud.set("nonexistent", forKey: "browserEngines")
+        ud.set("nope", forKey: "switcherScope")
+        ud.set("99", forKey: "liveWindows")
+        ud.set("999", forKey: "saverEvery")
+        ud.set("weird", forKey: "hotKeyMods")
+        ud.set("not-a-gradient", forKey: "gradient")
+        ud.set("nan,inf", forKey: "halftoneAt")
+        let checked = Settings(ud)
+        assert(
+            checked.string(.haptics) == "Snaps"
+                && checked.string(.toolbarPlace) == "Top"
+                && checked.string(.focusBackdrop) == "Blur"
+                && checked.string(.browserEngines) == "All"
+                && checked.string(.switcherScope) == "All"
+                && checked.string(.liveWindows) == "2"
+                && checked.string(.saverEvery) == "30"
+                && checked.string(.hotKeyMods) == "Control-Option"
+                && checked.string(.gradient) == Gradient.dusk.text
+                && checked.string(.halftoneAt) == "0,0",
+            "Settings validates invalid, NaN, and legacy values to safe defaults")
+        assert(
+            !checked.set("soundVolume", Double.nan) && !checked.set("soundVolume", Double.infinity),
+            "Settings rejects non-finite numeric writes")
+
+        // 5. CustomWallStore 50-item cap, invalid rejection, neighbor fallback without Graphite flash, cancelDraw.
+        let tmpWalls = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "chukki-r1-walls-\(UUID().uuidString)", isDirectory: true)
+        let prevStorage = CustomWallStore.storageDirectory
+        CustomWallStore.storageDirectory = tmpWalls
+        CustomWallStore.invalidateCache()
+        defer {
+            CustomWallStore.storageDirectory = prevStorage
+            CustomWallStore.invalidateCache()
+            try? FileManager.default.removeItem(at: tmpWalls)
+        }
+        try? FileManager.default.createDirectory(at: tmpWalls, withIntermediateDirectories: true)
+        var synthURLs: [URL] = []
+        if let ctx = Backgrounds.context(64, 40) {
+            ctx.setFillColor(hex(0x223344).cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 40))
+            if let img = ctx.makeImage() {
+                for i in 0..<51 {
+                    let u = tmpWalls.appendingPathComponent("wall-\(i).png")
+                    if let dest = CGImageDestinationCreateWithURL(
+                        u as CFURL, UTType.png.identifier as CFString, 1, nil)
+                    {
+                        CGImageDestinationAddImage(dest, img, nil)
+                        CGImageDestinationFinalize(dest)
+                        synthURLs.append(u)
+                    }
+                }
+            }
+        }
+        let invalidURL = tmpWalls.appendingPathComponent("bad.png")
+        try? Data("not-an-image".utf8).write(to: invalidURL)
+        let sem = DispatchSemaphore(value: 0)
+        var capAdded = 0
+        var capSkipped = 0
+        var capFailed = 0
+        CustomWallStore.add(urls: [invalidURL] + synthURLs) { added, skipped, failed in
+            capAdded = added.count
+            capSkipped = skipped
+            capFailed = failed
+            sem.signal()
+        }
+        let capDeadline = Date().addingTimeInterval(15)
+        while sem.wait(timeout: .now()) != .success && Date() < capDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        let stored = CustomWallStore.list()
+        assert(
+            capAdded == CustomWallStore.maxCount && capSkipped == 1 && capFailed == 1
+                && stored.count == CustomWallStore.maxCount && CustomWallStore.remainingSlots() == 0,
+            "CustomWallStore enforces 50-item cap and rejects invalid files (added=\(capAdded) skipped=\(capSkipped) failed=\(capFailed))"
+        )
+        if stored.count >= 2 {
+            let firstID = stored[0].id
+            let secondID = stored[1].id
+            let customKey = "custom:\(firstID)"
+            checked.set(.theme, customKey)
+            assert(checked.string(.theme) == customKey, "Settings preserves custom:<id> theme")
+            var observedThemes: [String] = []
+            let obs = NotificationCenter.default.addObserver(
+                forName: Settings.changed, object: nil, queue: .main
+            ) { note in
+                if let k = note.userInfo?["key"] as? String, k == SettingKey.theme.rawValue {
+                    observedThemes.append(checked.string(.theme))
+                }
+            }
+            defer { NotificationCenter.default.removeObserver(obs) }
+            AppearancePane.cancelDraw(for: customKey)
+            assert(!AppearancePane.isDrawing(customKey), "AppearancePane.cancelDraw clears pending draw")
+            assert(checked.removeCustomTheme(id: firstID), "Settings.removeCustomTheme deletes active custom image")
+            assert(
+                checked.string(.theme) == "custom:\(secondID)" && !observedThemes.contains("Graphite"),
+                "removing active custom image jumps straight to neighbor without Graphite flash (saw \(observedThemes))"
+            )
+            // Corrupt index.json recovery via .bak (saveUnlocked keeps the previous valid snapshot as .bak).
+            try? Data("{corrupt".utf8).write(to: tmpWalls.appendingPathComponent("index.json"))
+            CustomWallStore.invalidateCache()
+            assert(
+                CustomWallStore.list().count == CustomWallStore.maxCount,
+                "index.json recovers previous valid snapshot from .bak")
+        }
+
+        // 6. IssueReporter bearer/path redaction & ExtensionBridge malformed origin rejection.
+        let leaked = "Authorization: Bearer tok123456 Bearer other789 file:///Users/bob/secret.txt"
+        let scrubbed = DiagnosticsRedactor.redact(leaked, enabled: true)
+        assert(
+            !scrubbed.contains("tok123456") && !scrubbed.contains("other789") && !scrubbed.contains("bob"),
+            "DiagnosticsRedactor strips Authorization: Bearer, Bearer, and file:///Users/ paths")
+        let badManifestURL = tmpWalls.appendingPathComponent("bad-host.json")
+        for badOrigin in [
+            "chrome-extension://short/", "http://evil.example/",
+            "chrome-extension://zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz/",
+            "chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/extra",
+        ] {
+            let res = ExtensionBridge.installNativeHostManifest(
+                at: badManifestURL, hostScriptPath: "/tmp/chukki-bridge-host.py", allowedOrigins: [badOrigin])
+            if case .success = res { assertionFailure("accepted malformed origin \(badOrigin)") }
+        }
+
+        // 7. PressMode.isMap excludes toolbar .bar clicks while keeping map clicks.
+        let mapMode: PressMode<Int> = .map
+        let barMode: PressMode<Int> = .bar
+        assert(mapMode.isMap && !barMode.isMap && barMode.isMapOrBar, "PressMode.isMap separates map and bar presses")
     }
 #endif
