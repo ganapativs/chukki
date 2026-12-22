@@ -1951,5 +1951,23 @@
                     == "com.brave.Browser,org.mozilla.firefox",
             "BrowserRegistry normalizes per-browser disabled bundle IDs"
         )
+        assert(Tile.gate(0) >= 1 && Tile.gate(-5) >= 1, "Tile.gate never returns 0 (kCMTimeInvalid uncapped capture)")
+        let audioOurs: Set<String> = ["com.google.Chrome", "com.apple.Safari", "com.apple.WebKit.GPU"]
+        let chromeUnderLauncher = AudioProcessEntry(
+            objectID: 1, pid: 100, hostPID: 200, bundleID: "com.google.Chrome.helper",
+            hostBundleID: "com.example.launcher", output: true, input: false)
+        let webKitUnderMail = AudioProcessEntry(
+            objectID: 2, pid: 101, hostPID: 201, bundleID: "com.apple.WebKit.GPU",
+            hostBundleID: "com.example.mail", output: true, input: false)
+        let webKitUnderSafari = AudioProcessEntry(
+            objectID: 3, pid: 102, hostPID: 202, bundleID: "com.apple.WebKit.GPU",
+            hostBundleID: "com.apple.Safari", output: true, input: false)
+        let m1 = audioEntryMatchesOurs(chromeUnderLauncher, ours: audioOurs)
+        let m2 = audioEntryMatchesOurs(webKitUnderMail, ours: audioOurs)
+        let m3 = audioEntryMatchesOurs(webKitUnderSafari, ours: audioOurs)
+        assert(
+            m1.matches && !m1.hostMatches && !m2.matches && m3.matches && m3.hostMatches,
+            "audioEntryMatchesOurs accepts browser-branded helpers under launchers while rejecting non-browser WebKit hosts"
+        )
     }
 #endif

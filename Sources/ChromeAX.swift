@@ -298,36 +298,47 @@ struct BrowserAudioSnapshot {
 
 /// Whether a browser process plays (output) or records (input) audio now, plus active bundle IDs and exact host PIDs.
 /// Uses SoundWatch's live CoreAudio listener table when warm, falling back to direct CoreAudio process enumeration.
+func isSharedAudioHelperBundle(_ bundleID: String) -> Bool {
+    bundleID.hasPrefix("com.apple.WebKit.") || bundleID.hasPrefix("org.mozilla.plugincontainer")
+}
+func audioEntryMatchesOurs(_ entry: AudioProcessEntry, ours: Set<String>) -> (
+    matches: Bool, hostMatches: Bool
+) {
+    let rawBid = entry.bundleID ?? ""
+    let hostBid = entry.hostBundleID ?? ""
+    let hostMatches = !hostBid.isEmpty && ours.contains { hostBid.hasPrefix($0) }
+    // When a shared helper (WebKit.GPU, WebKit.WebContent, plugin-container) resolves to a concrete host app
+    // (e.g. Mail or Paste), require the host app itself to match `ours` so non-browser WebViews never false-trigger.
+    if !hostBid.isEmpty, hostBid != rawBid, rawBid.isEmpty || isSharedAudioHelperBundle(rawBid) {
+        return (hostMatches, hostMatches)
+    }
+    // Browser-branded helpers (e.g. com.google.Chrome.helper) belong to their browser even when launched from
+    // a terminal, script, or IDE whose responsible PID differs.
+    let rawMatches = !rawBid.isEmpty && ours.contains { rawBid.hasPrefix($0) }
+    return (rawMatches || hostMatches, hostMatches)
+}
 func chromeAudioState(_ ours: Set<String>) -> BrowserAudioSnapshot {
     guard #available(macOS 14.2, *) else { return BrowserAudioSnapshot(output: true) }
     let entries = SoundWatch.currentEntries()
     var snap = BrowserAudioSnapshot()
     for entry in entries {
+        let m = audioEntryMatchesOurs(entry, ours: ours)
+        guard m.matches else { continue }
         let rawBid = entry.bundleID
         let hostBid = entry.hostBundleID
-        // When a shared helper (WebKit.GPU, plugin-container) resolves to a concrete host app (e.g. Mail),
-        // require the host app itself to match `ours` so non-browser WebViews never false-trigger Safari.
-        let matches: Bool
-        if let hb = hostBid, !hb.isEmpty, hb != rawBid {
-            matches = ours.contains { hb.hasPrefix($0) }
-        } else {
-            let candidate = (hostBid?.isEmpty == false ? hostBid : rawBid) ?? ""
-            matches = !candidate.isEmpty && ours.contains { candidate.hasPrefix($0) }
-        }
-        guard matches else { continue }
         if entry.output {
             snap.output = true
             if let rawBid, !rawBid.isEmpty { snap.outputBundles.insert(rawBid) }
-            if let hostBid, !hostBid.isEmpty { snap.outputBundles.insert(hostBid) }
+            if m.hostMatches, let hostBid, !hostBid.isEmpty { snap.outputBundles.insert(hostBid) }
             if entry.pid > 1 { snap.outputPIDs.insert(entry.pid) }
-            if entry.hostPID > 1 { snap.outputPIDs.insert(entry.hostPID) }
+            if m.hostMatches, entry.hostPID > 1 { snap.outputPIDs.insert(entry.hostPID) }
         }
         if entry.input {
             snap.input = true
             if let rawBid, !rawBid.isEmpty { snap.inputBundles.insert(rawBid) }
-            if let hostBid, !hostBid.isEmpty { snap.inputBundles.insert(hostBid) }
+            if m.hostMatches, let hostBid, !hostBid.isEmpty { snap.inputBundles.insert(hostBid) }
             if entry.pid > 1 { snap.inputPIDs.insert(entry.pid) }
-            if entry.hostPID > 1 { snap.inputPIDs.insert(entry.hostPID) }
+            if m.hostMatches, entry.hostPID > 1 { snap.inputPIDs.insert(entry.hostPID) }
         }
     }
     return snap

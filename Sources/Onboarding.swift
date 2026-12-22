@@ -495,20 +495,22 @@ private struct FourDotsStageView: View {
                 }
 
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         if installed.isEmpty {
                             ForEach(fallbackBrowsers) { fb in
-                                HStack(spacing: 6) {
+                                HStack(spacing: 5) {
                                     Image(systemName: fb.symbol)
                                         .foregroundStyle(fb.tint)
                                     Text(fb.name)
-                                        .font(.system(size: 12, weight: .medium))
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .lineLimit(1)
                                     Image(systemName: "checkmark.circle.fill")
-                                        .font(.system(size: 11))
+                                        .font(.system(size: 10.5))
                                         .foregroundStyle(Color.accentColor)
                                 }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
+                                .fixedSize()
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
                                 .background(
                                     Capsule().fill(Color.accentColor.opacity(0.12))
                                 )
@@ -525,26 +527,28 @@ private struct FourDotsStageView: View {
                                         haptic(.limit)
                                     }
                                 } label: {
-                                    HStack(spacing: 6) {
+                                    HStack(spacing: 4.5) {
                                         Image(nsImage: NSWorkspace.shared.icon(forFile: b.url.path))
                                             .resizable()
                                             .interpolation(.high)
-                                            .frame(width: 16, height: 16)
+                                            .frame(width: 15, height: 15)
                                             .saturation(isOn ? 1 : 0.2)
                                         Text(b.shortName)
-                                            .font(.system(size: 12, weight: .medium))
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .lineLimit(1)
                                             .foregroundStyle(isOn ? .primary : .secondary)
                                         if b.isRunning {
                                             Circle()
                                                 .fill(Color.green.opacity(isOn ? 0.9 : 0.4))
-                                                .frame(width: 5, height: 5)
+                                                .frame(width: 4.5, height: 4.5)
                                         }
                                         Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
-                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .font(.system(size: 11, weight: .semibold))
                                             .foregroundStyle(isOn ? Color.accentColor : Color.secondary.opacity(0.5))
                                     }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
+                                    .fixedSize()
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
                                     .background(
                                         Capsule()
                                             .fill(

@@ -758,7 +758,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         log("wake: \(n.name.rawValue), new streams for \(stale.count) stale windows")
                         stale.forEach {
                             $0.restreams = 0
-                            $0.setLOD($0.lod, fresh: true)
+                            if $0.lod.res > 0, $0.lod.fps > 0 { $0.setLOD($0.lod, fresh: true) }
                         }
                     }
                 }

@@ -529,10 +529,10 @@ extension CanvasView {
                 Tile.stages = d
                 // Not a tile whose level is not applied yet (rate 0), nor a paused one: Stale,
                 // minimized and shared wake only by their own path.
-                for t in self.tiles.values where t.window != nil && t.lod.res > 0 && t.paused == nil {
+                for t in self.tiles.values where t.window != nil && t.lod.res > 0 && t.lod.fps > 0 && t.paused == nil {
                     t.setLOD(t.lod, fresh: true)
                 }
-                self.pip.map { $0.setLOD($0.lod, fresh: true) }
+                self.pip.map { if $0.lod.res > 0, $0.lod.fps > 0 { $0.setLOD($0.lod, fresh: true) } }
                 log("stage: new streams for \(self.tiles.count) windows after a display change")
             }
         }

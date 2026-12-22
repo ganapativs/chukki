@@ -69,13 +69,17 @@ final class Tile: NSObject, SCStreamOutput {
     // frame: 160 the same, 180 and 240 missed 4 to 12 frames in every second.
     static let windowGate = stageHz * 11 / 10
     /// The gate of every other stream: half a stage frame at the stage's rate (setLOD), the asked rate below it.
-    static func gate(_ fps: Int) -> Int { fps >= stageHz ? stageHz * 2 : fps }
+    static func gate(_ fps: Int) -> Int {
+        // Never return 0: CMTime(value: 1, timescale: 0) is kCMTimeInvalid (uncapped 120+ Hz capture).
+        let f = max(fps, 1)
+        return f >= stageHz ? stageHz * 2 : f
+    }
     var window: SCWindow?  // nil = a placeholder (Loader.swift)
     let id: CGWindowID
     /// The real window's size in points: a size preset (Desktop, Tablet, Mobile) changes it and Chrome lays the
     /// page out again. A size change now changes the stream at once; before, setLOD looked only at the level of
     /// detail, so the picture stayed squeezed and then healed blurry after over 1 s.
-    var size: CGSize { didSet { if size != oldValue, lodAt > 0 { setLOD(lod) } } }
+    var size: CGSize { didSet { if size != oldValue, lodAt > 0, lod.fps > 0, lod.res > 0 { setLOD(lod) } } }
     // the size asked of Chrome and not answered yet: the view flies to that one (tileView)
     var want: CGSize? { didSet { slow = false } }
     var slow = false  // Chrome has not answered in 0.3 s: the stream no longer waits for it (tick)
@@ -435,7 +439,8 @@ final class Tile: NSObject, SCStreamOutput {
     /// fresh = make a new stream also when the old one could be changed (its pictures stayed at the old size).
     func setLOD(_ l: LOD, fresh: Bool = false) {
         // closing: its window may be gone already; a tile that comes back gets its level at the next frame.
-        guard !Tile.held, !closing, paused != .shared else { return }
+        // Never start or reconfigure a stream with zero rate/resolution (minimumFrameInterval 1/0 runs uncapped).
+        guard !Tile.held, !closing, paused != .shared, l.fps > 0, l.res > 0 else { return }
         // lod stays as it was: updateLOD at the click (or the end of Shared) gives each tile its level
         let part = part
         let on = part.flatMap(Tile.stage(at:))
@@ -656,7 +661,7 @@ final class Tile: NSObject, SCStreamOutput {
                     "stream: window \(self.id) sent nothing 1 s after a new stream\(fresh ? ", and none after one more: left to the Stale watch" : ", one more")"
                 )
                 if !fresh {
-                    self.setLOD(self.lod, fresh: true)
+                    if self.lod.fps > 0, self.lod.res > 0 { self.setLOD(self.lod, fresh: true) }
                 } else {
                     Tile.stopped?(self)
                     Tile.silent?()
@@ -1303,7 +1308,9 @@ extension Tile: SCStreamDelegate {
             let current = s === self.stream
             let gone = self.closed
             Tile.lock.unlock()
-            if current, !gone, !noSource, CACurrentMediaTime() - self.lodAt > 1 { self.setLOD(self.lod, fresh: true) }
+            if current, !gone, !noSource, self.lod.fps > 0, self.lod.res > 0, CACurrentMediaTime() - self.lodAt > 1 {
+                self.setLOD(self.lod, fresh: true)
+            }
             if current, !gone { Tile.stopped?(self) }  // no picture 3 s after this: the Stale look (Loader.swift)
         }
     }

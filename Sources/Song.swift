@@ -1238,11 +1238,8 @@ final class SoundWatch {
     }
 
     @available(macOS 14.2, *) static func currentEntries() -> [AudioProcessEntry] {
-        tableLock.lock()
-        let warm = hasWarmWatcher
-        let snapshot = Array(liveTable.values)
-        tableLock.unlock()
-        if warm { return snapshot }
+        // Always query live Core Audio state on mediaQueue instead of serving a cached listener table,
+        // which can go stale across process restarts or missed output transitions.
         return audioProcesses().compactMap(readAudioProcessEntry)
     }
 
