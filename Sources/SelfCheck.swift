@@ -2233,8 +2233,15 @@
             checked.set(.theme, customKey)
             assert(checked.string(.theme) == customKey, "Settings preserves custom:<id> theme")
             var observedThemes: [String] = []
+            // Mirror AppearancePane.onReceive synchronously so removingCustomID re-entrancy is truly exercised.
+            let wallObs = NotificationCenter.default.addObserver(
+                forName: CustomWallStore.changed, object: nil, queue: nil
+            ) { _ in
+                checked.reconcileDeletedCustomTheme()
+            }
+            defer { NotificationCenter.default.removeObserver(wallObs) }
             let obs = NotificationCenter.default.addObserver(
-                forName: Settings.changed, object: nil, queue: .main
+                forName: Settings.changed, object: nil, queue: nil
             ) { note in
                 if let k = note.userInfo?["key"] as? String, k == SettingKey.theme.rawValue {
                     observedThemes.append(checked.string(.theme))
@@ -2245,7 +2252,7 @@
             assert(!AppearancePane.isDrawing(customKey), "AppearancePane.cancelDraw clears pending draw")
             assert(checked.removeCustomTheme(id: firstID), "Settings.removeCustomTheme deletes active custom image")
             assert(
-                checked.string(.theme) == "custom:\(secondID)" && !observedThemes.contains("Graphite"),
+                checked.string(.theme) == "custom:\(secondID)" && observedThemes == ["custom:\(secondID)"],
                 "removing active custom image jumps straight to neighbor without Graphite flash (saw \(observedThemes))"
             )
             // Corrupt index.json recovery via .bak (saveUnlocked keeps the previous valid snapshot as .bak).
