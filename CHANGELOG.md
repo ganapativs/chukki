@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.0
+
+- Seven-browser support: works directly with Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia, with consistent browser icons across every tile and Focus Mode header
+- Floating glass `+` launcher: switch browsers, launch any profile or web app, open private/incognito windows inline, and filter instantly from one compact popover
+- Per-browser Settings selector: toggle each installed browser individually in `Settings > Canvas > Browsers` with live running indicators, an active-count pill, an empty-set guard, and automatic rescue of staged windows when a browser is turned off
+- Native video PiP and seek fixes: keeps native browser video Picture-in-Picture (including Firefox) floating smoothly with live hover, seek, and resize while keeping non-video Document PiP on stage to avoid Space switches
+- Vertically centered inputs with icons: aligns text, placeholders, and active carets vertically with leading icons in the `+` launcher, Switcher, and Scenes panel
+- Media, Split-View, and display fixes: fixes Split-View pair resizing, Dia cold-start flags, Safari TP mute-all, the 15 s SoundWatch delay, early-pause PlayBar retention, Focus Bar play/pause, main-screen grey lid overlay, and small-tile monogram hover flicker
+- Multi-browser fixes: page titles about incognito no longer mark a window private, a private window asked of a closed browser is never a normal one, Split-View halves are not stretched, a silent window is not shown as playing, Pause and Play reach a tab behind, the playing bar notices sooner that a page stopped, and the launcher's search field and long profile lists work with mouse and arrow keys
+- Docs and site: updates README and website copy for multi-browser support and per-browser toggles
+
 ## 1.4.0
 
 - Lid-close and wake stability: stops capture streams on sleep and never drops the hidden displays until the lid is open, a real hardware display is online, and the wake window has passed, preventing blank screens and WindowServer hangs

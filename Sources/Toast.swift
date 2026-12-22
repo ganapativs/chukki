@@ -227,6 +227,67 @@ func textLabel(_ s: String, _ f: Tokens.Face, _ c: NSColor, align: NSTextAlignme
     return l
 }
 
+/// Borderless single-line text field cell that vertically centers its text and active field editor inside its frame.
+final class VerticallyCenteredTextFieldCell: NSTextFieldCell {
+    private var isEditingOrSelecting = false
+    private func lineHeight() -> CGFloat {
+        guard let f = font else { return 18 }
+        return ceil(f.ascender - f.descender + f.leading)
+    }
+    override func drawingRect(forBounds rect: NSRect) -> NSRect {
+        var r = super.drawingRect(forBounds: rect)
+        if !isEditingOrSelecting {
+            let textH = lineHeight()
+            let dy = (r.height - textH) / 2
+            if dy > 0 {
+                r.origin.y += dy
+                r.size.height = textH
+            }
+        }
+        return r
+    }
+    override func titleRect(forBounds rect: NSRect) -> NSRect { drawingRect(forBounds: rect) }
+    override func edit(
+        withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?, event: NSEvent?
+    ) {
+        let inset = drawingRect(forBounds: rect)
+        isEditingOrSelecting = true
+        super.edit(withFrame: inset, in: controlView, editor: textObj, delegate: delegate, event: event)
+        isEditingOrSelecting = false
+    }
+    override func select(
+        withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?, start selStart: Int,
+        length selLength: Int
+    ) {
+        let inset = drawingRect(forBounds: rect)
+        isEditingOrSelecting = true
+        super.select(
+            withFrame: inset, in: controlView, editor: textObj, delegate: delegate, start: selStart, length: selLength)
+        isEditingOrSelecting = false
+    }
+}
+
+/// Configures a borderless single-line input whose text, placeholder, and caret stay vertically centered.
+func configureCenteredInput(
+    _ field: NSTextField, font: NSFont, textColor: NSColor, placeholder: String, placeholderColor: NSColor,
+    tracking: CGFloat = 0
+) {
+    let cell = VerticallyCenteredTextFieldCell(textCell: "")
+    cell.isEditable = true
+    cell.isSelectable = true
+    cell.isScrollable = true
+    cell.usesSingleLineMode = true
+    field.cell = cell
+    field.isBordered = false
+    field.drawsBackground = false
+    field.focusRingType = .none
+    field.font = font
+    field.textColor = textColor
+    var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: placeholderColor]
+    if tracking != 0 { attrs[.kern] = tracking }
+    field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: attrs)
+}
+
 /// A button that runs a closure. press: the toolbar's press feedback (90 ms to 0.94, back on a spring of 0.2 s;
 /// Reduce Motion: none). right: what a right-click does (the Arrange list). hoverInk: the hover, a round fill of
 /// that ink at 0.10 (80 ms in, 150 out), 0.16 pressed. onHover: the map's zoom readout, whose text brightens

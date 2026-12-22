@@ -179,11 +179,6 @@ enum Copy {
     static func tip(_ name: String, _ id: String?) -> String { id.map { "\(name)  \(cap(key($0)))" } ?? name }
 
     /// The new-window menu (double-click the canvas, the plus button): one line per Chrome profile.
-    enum NewWindow {
-        static func line(_ profile: String, incognito: Bool) -> String {
-            (incognito ? "New Incognito Window" : "New Window") + (profile.isEmpty ? "" : ": " + profile)
-        }
-    }
     /// The name strip of a tile: its menu, the field that renames it, and what it says while it waits.
     enum Strip {
         static let rename = "Rename\u{2026}", colour = "Colour", stackWith = "Stack With", unstack = "Unstack",
@@ -223,8 +218,9 @@ enum Copy {
         static func fallback(_ n: Int) -> String { "Window \(n)" }
         // the strip's one separator, as in baseName
         static func newWindow(_ who: String?) -> String { "New window" + (who.map { " \u{00B7} " + $0 } ?? "") }
-        static let opening = "Opening a new window in Chrome\u{2026}",
-            slow = "Chrome is slow to answer. Still waiting.", notFound = "No longer open in Chrome"
+        static func opening(_ browser: String) -> String { "Opening a new window in \(browser)\u{2026}" }
+        static func slow(_ browser: String) -> String { "\(browser) is slow to answer. Still waiting." }
+        static let notFound = "No longer open in Chrome"
         static let closeAsked = "Chrome is asking before it closes this window."
         static let fullScreen = "Full screen in Chrome. Leave full screen there to see it here."
         static let paused = "Not updating. Click to make it live.",
@@ -259,7 +255,8 @@ enum Copy {
         }
     }
     enum Toast {
-        static let notOpened = "Chrome didn't open a new window.", tryAgain = "Try Again", dismiss = "Dismiss"
+        static func notOpened(_ browser: String) -> String { "\(browser) didn't open a new window." }
+        static let tryAgain = "Try Again", dismiss = "Dismiss"
         static let noKeyboard = "Keys did not reach that window. Click it once."
         static let stillOpening = "That window is still opening. Try again in a moment."
         static let pageStays = "Chrome is still in full screen. Exit full screen in that window, then try again."
@@ -380,6 +377,7 @@ enum Copy {
         static let snap = "Snap to grid", guides = "Alignment guides", video = "Show a playing video in the corner",
             videoNote = "When its window is out of view. Drag it to another corner, pinch to size it.",
             newWith = "Profile for new windows", askEachTime = "Ask each time",
+            newWithNote = "Ask each time opens the multi-browser launcher.",
             fullScreen = "Show the canvas in full screen"
         static let haptics = "Haptic feedback",
             hapticsNote =
@@ -396,9 +394,10 @@ enum Copy {
             clock = "Clock when you zoom out", toolbarPlace = "Toolbar position",
             toolbarPlaceNote = "Top Center stays clear of both the macOS Dock and vertical tabs.",
             toolbarPlaces = ["Top Center", "Bottom Left"],
-            browserEngines = "Browser engines",
-            browserEnginesNote = "Safari, Firefox and Zen support uses the same canvas and shortcuts.",
-            browserEngineLabels = ["Chromium", "+ Safari", "All"],
+            browsers = "Browsers",
+            browsersNote = "Choose which installed browsers share your canvas and appear in the + launcher.",
+            browsersKeepOne = "Keep at least one browser enabled.",
+            enableAll = "Enable All",
             extBridge = "Browser extension bridge",
             extBridgeNote = "Optional local socket for instant tab list, URLs and audio with zero Accessibility cost.",
             extInstall = "Install Native Host", extReveal = "Show Extension Folder",

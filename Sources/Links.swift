@@ -65,14 +65,16 @@ extension CanvasView {
     /// File > Reopen Last Closed: Chrome's own, so a window comes back with its tabs. ponytail: Chrome asks the
     /// profile it used last.
     @objc func reopenClosed() {
-        guard let pid = chrome?.processIdentifier else { return }
+        let bid = BrowserRegistry.shared.hostBrowser(of: focus?.app?.bundleIdentifier) ?? chromeID
+        guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: bid).first?.processIdentifier
+        else { return }
         axQueue.async {
-            let ok = chromeFile(pid, .reopenClosed)
+            let ok = chromeFile(pid, .reopenClosed, bundleID: bid)
             let m = ok ? [] : chromeMenu(pid, "File")
             let i = FileItem.reopenClosed.rawValue
             // greyed in Chrome's own menu; a menu that cannot be read says nothing
-            let none = m.count > i && !axBool(m[i], kAXEnabledAttribute)
-            log("reopen: \(ok ? "asked" : none ? "Chrome has nothing to reopen" : "Chrome did not take it")")
+            let none = bid == chromeID && m.count > i && !axBool(m[i], kAXEnabledAttribute)
+            log("reopen: \(ok ? "asked" : none ? "browser has nothing to reopen" : "browser did not take it")")
             if none { DispatchQueue.main.async { self.showToast(Copy.Toast.nothingClosed) } }
         }
         pollFast = max(pollFast, CACurrentMediaTime() + 3)

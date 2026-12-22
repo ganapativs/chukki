@@ -82,9 +82,33 @@ extension CanvasView {
             toolTips()
             if coach != nil { showCoach() }
             switcher?.filter()
+        case .browserEngines, .disabledBrowsers:
+            // Rescue any staged windows belonging to a newly disabled browser back onto the visible screen
+            // so turning a browser off never strands its real windows on a hidden display.
+            let drop = tiles.values.filter { t in
+                guard let bid = t.app?.bundleIdentifier else { return false }
+                return !BrowserRegistry.shared.isSupported(
+                    bundleID: bid, executable: t.app?.executableURL?.lastPathComponent)
+            }
+            if !drop.isEmpty {
+                let home = canvasScreen().map { flipY($0.visibleFrame) }
+                for t in drop {
+                    if t.staged, let ax = t.ax, let home {
+                        let spot = CGPoint(x: home.minX + 60, y: home.minY + 60)
+                        axQueue.async { axSet(ax, at: spot) }
+                    }
+                    if focus === t { focus = nil }
+                    forget(t)
+                }
+            }
+            if newWindowPopover != nil { closeNewWindowPopover(animated: false) }
+            lookDue = true
+            browserProfilesAt = 0
+            askAllBrowserProfiles()
+            refresh()
         // Handled by AppDelegate, read directly on demand, or applied when opening windows/panels:
         case .snapGrid, .guides, .miniVideo, .newWindowProfile, .fullScreen, .openAtLogin, .updates, .haptics,
-            .clickFocus, .ripple, .saverEvery, .browserEngines, .extensionBridge, .switcherScope, .switcherTabs,
+            .clickFocus, .ripple, .saverEvery, .extensionBridge, .switcherScope, .switcherTabs,
             .autoStackMedia, .autoStackDomain, .autoColorProfile:
             break
         }

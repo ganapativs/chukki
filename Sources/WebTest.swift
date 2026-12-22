@@ -150,17 +150,37 @@ import ScreenCaptureKit
         /// window loads it (Chrome's address field by Accessibility, then Return while the test window is
         /// Chrome's focused one).
         func testURL(_ url: String) {
-            // the test window's own process: Chrome, or X
-            guard let t = testTile, let pid = t.pid else { return log("do: url refused: no test window") }
+            // Only navigate a window opened by this test run (id > hookAfter), never one of the user's own.
+            guard let t = (focus.flatMap { $0.id > hookAfter ? $0 : nil }) ?? testTile, let pid = t.pid else {
+                return log("do: url refused: no test window")
+            }
             let id = t.id
+            let known = t.ax
             axQueue.async {
-                guard let w = axMap(pid)[id] else { return log("do: url: window \(id) not in Accessibility") }
-                guard let field = addressField(w) else { return log("do: url: no address field in window \(id)") }
+                guard let w = known ?? axMap(pid)[id] else {
+                    return log("do: url: window \(id) not in Accessibility")
+                }
+                var field = addressField(w)
+                if field == nil {
+                    BrowserRegistry.shared.wakeBrowserAX(bundleID: t.app?.bundleIdentifier, pid: pid)
+                    Thread.sleep(forTimeInterval: 0.25)
+                    field = addressField(w)
+                }
+                guard let field else {
+                    return log("do: url: no address field in window \(id)")
+                }
                 AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
                 AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, url as CFString)
-                Thread.sleep(forTimeInterval: 0.3)
-                guard chromeFocused(pid) == id else {
-                    return log("do: url: Return not sent, Chrome's focused window is not the test window")
+                Thread.sleep(forTimeInterval: 0.35)
+                let focused = chromeFocused(pid)
+                if focused != id {
+                    AXUIElementSetAttributeValue(
+                        AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                    AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+                    Thread.sleep(forTimeInterval: 0.2)
+                    guard chromeFocused(pid) == id else {
+                        return log("do: url: Return not sent, window \(id) is not focused (focused=\(focused ?? 0))")
+                    }
                 }
                 for down in [true, false] {
                     CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: down)?.postToPid(pid)
@@ -1156,6 +1176,37 @@ import ScreenCaptureKit
                 if hookAfter == .max { hookAfter = max(lastMaxID, tiles.keys.max() ?? 0) }
                 openWindow(profile: nil, incognito: rest == "incognito", at: CGPoint(x: bounds.midX, y: bounds.midY))
                 log("do: open, a new Chrome \(rest == "incognito" ? "incognito " : "")window at the middle of the view")
+            case "openbrowser":
+                let parts = rest.split(separator: " ", maxSplits: 1).map(String.init)
+                guard let bid = parts.first, !bid.isEmpty else {
+                    return refuse("openbrowser <bundleID> [private]")
+                }
+                let priv = parts.count > 1 && parts[1].lowercased() == "private"
+                if hookAfter == .max { hookAfter = max(lastMaxID, tiles.keys.max() ?? 0) }
+                openWindow(
+                    browserID: bid, profile: nil, incognito: priv,
+                    at: CGPoint(x: bounds.midX, y: bounds.midY))
+                log("do: openbrowser \(bid) \(priv ? "private" : "normal")")
+            case "launcher":
+                let parts = rest.split(separator: " ", maxSplits: 1).map(String.init)
+                let sub = parts.first ?? "open"
+                let arg = parts.count > 1 ? parts[1] : ""
+                switch sub {
+                case "close":
+                    closeNewWindowPopover(animated: false)
+                case "select":
+                    newWindowPopover?.selectBrowser(arg)
+                case "query":
+                    newWindowPopover?.setQuery(arg)
+                case "frame":
+                    break
+                default:
+                    askNewWindow(at: CGPoint(x: bounds.midX, y: bounds.midY), fromBar: true)
+                }
+                let f = newWindowPopover?.frame ?? .zero
+                log(
+                    "launcher: open=\(newWindowPopover != nil) browser=\(newWindowPopover?.selectedBrowserID ?? "-") frame=(\(Int(f.minX)),\(Int(f.minY)),\(Int(f.width)),\(Int(f.height))) maxY=\(Int(f.maxY)) minY=\(Int(f.minY))"
+                )
             // do=key <virtual key code>: one key press to the test window, only while it is Chrome's
             // focused window (f: 3, k: 40, Escape: 53)
             case "key":
@@ -1185,8 +1236,10 @@ import ScreenCaptureKit
             case "reopenapp":
                 log("do: reopenapp")
                 reopenApp()
-            case "size":  // do=size <preset 0...3>|<w>x<h>: Window Size on the test window (Sizes.swift)
-                guard let t = testTile else { return refuse("size: no test window") }
+            case "size":  // do=size <preset 0...3>|<w>x<h>: Window Size on the focused or test window (Sizes.swift)
+                guard let t = (focus.flatMap { $0.id > hookAfter ? $0 : nil }) ?? testTile else {
+                    return refuse("size: no test window")
+                }
                 if let i = Int(rest), sizePresets.indices.contains(i) {
                     resizeWindow(t, to: sizePresets[i].size)
                 } else {

@@ -990,8 +990,13 @@ func renderSwitches() {
         }
     }
     ok("gradient: garbage refused", !s.set("gradient", "red"))
+    ok(
+        "disabledBrowsers: normalizes and round-trips",
+        s.set("disabledBrowsers", " org.mozilla.firefox , com.brave.Browser,org.mozilla.firefox ")
+            && s.string("disabledBrowsers") == "com.brave.Browser,org.mozilla.firefox"
+            && s.set("disabledBrowsers", "") && s.string("disabledBrowsers") == "")
     let all = Set(Settings.defaults.keys)
-    let named = Set(values.keys).union(["gradient", "newWindowProfile"]).union(
+    let named = Set(values.keys).union(["gradient", "newWindowProfile", "disabledBrowsers"]).union(
         Settings.defaults.filter { $0.value is Bool }.keys)
     ok("every setting is in this test: \(all.subtracting(named).sorted())", all.subtracting(named).isEmpty)
 

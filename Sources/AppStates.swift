@@ -29,11 +29,12 @@ func appState(_ f: AppFacts) -> AppState {
 extension CanvasView {
     /// Once a second: the card of the state, or none. do=state forces a look (forcedState); the real state then waits.
     func checkState() {
-        let running = chrome != nil
+        let running = chrome != nil || BrowserRegistry.shared.anyEnabledBrowserRunning
         if running { chromeLate = false }
         let f = AppFacts(
             screen: CGPreflightScreenCaptureAccess(), access: AXIsProcessTrusted(), screenAtLaunch: screenAtLaunch,
-            installed: running || NSWorkspace.shared.urlForApplication(withBundleIdentifier: chromeID) != nil,
+            installed: running || NSWorkspace.shared.urlForApplication(withBundleIdentifier: chromeID) != nil
+                || BrowserRegistry.shared.anyEnabledBrowserInstalled,
             running: running,
             stageOK: !stageFailed, tiles: seeded ? tiles.count + loaders.count : 1)
         let s = forcedState ?? appState(f)
@@ -295,7 +296,10 @@ extension CanvasView {
     /// Open Chrome: Chrome starts in the background. 10 s later, if it is still not running, the card says so
     /// and where to look.
     func openChrome() {
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: chromeID) else {
+        guard
+            let url = BrowserRegistry.shared.installedBrowsers().first?.url
+                ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: chromeID)
+        else {
             return checkState()
         }
         let cfg = NSWorkspace.OpenConfiguration()

@@ -25,5 +25,5 @@ swap(
 swap("Sources/CanvasView+Tiles.swift", r"func add\(id: CGWindowID, window: SCWindow,", "func add(id: CGWindowID, window: SCWindow?,")
 swap("Sources/VideoPart.swift", r"private\(set\) var part =", "var part =")
 swap("Sources/PlayerTests.swift", r"nil2\(\)", "nil", times=None)
-for name in ["CanvasView+Tiles", "CanvasView+Stage", "PlayBar"]:
+for name in ["CanvasView+Tiles", "CanvasView+Stage", "MediaCoordinator", "PlayBar"]:
     swap(f"Sources/{name}.swift", r"(\bt|\$0|\bu)\.window != nil", r"\1.id > 0", times=None)

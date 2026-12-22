@@ -174,7 +174,10 @@ extension CanvasView {
                 // no display moves under a page's full screen: out first. Chrome keeps it there:
                 // they stay where they are, and the app takes that as their place
             }
-            if moved { placeDisplays(Array(zip(ids, at))) }
+            if moved {
+                lid([])  // clear lids before moving displays so macOS never clamps one onto the main screen
+                placeDisplays(Array(zip(ids, at)))
+            }
             for i in ids {
                 if let m = CGDisplayCopyDisplayMode(i) {
                     log(
@@ -223,6 +226,7 @@ extension CanvasView {
         guard new != places else { return }
         let was = Dictionary(uniqueKeysWithValues: tiles.values.map { ($0.id, place($0)?.origin) })
         places = new
+        lid([])  // drop lids placed against old stage coordinates; the next rest pass re-places them safely
         // Windows that got slots before the places were known can share one: each window
         // that shares one moves to a free one.
         var held = Set<Int>()
@@ -781,8 +785,9 @@ extension CanvasView {
                         seen && !stageNow.isEmpty && small(w) && !w.isOnScreen && !stageNow.contains(w.frame.origin)
                     }  // a page's small window on your desktop, behind the canvas (Pip.swift)
                     let away = (content?.windows ?? []).filter {
-                        ($0.owningApplication?.processID).map { $0 == cpid || shims.contains($0) } == true
-                            && ($0.windowLayer == 0 && $0.frame.height > 300 && $0.title?.isEmpty == false
+                        ($0.owningApplication?.processID).map(pids.contains) == true
+                            && ($0.windowLayer == 0 && $0.frame.height > 300
+                                && ($0.title?.isEmpty == false || ax[$0.windowID] != nil)
                                 && !closing.contains($0.windowID) || behind($0))
                             && ax[$0.windowID] == nil
                     }
@@ -817,30 +822,29 @@ extension CanvasView {
                     var pips: [(w: SCWindow, e: AXUIElement)] = []
                     let isPip = { (e: AXUIElement) in
                         axString(e, kAXSubroleAttribute) == kAXStandardWindowSubrole as String
-                            || axString(e, kAXTitleAttribute)?.localizedCaseInsensitiveContains("picture in picture")
-                                == true
+                            || isPipTitle(axString(e, kAXTitleAttribute))
                     }
                     for w in content?.windows ?? [] where behind(w) {
                         _ = pipFirst(w.windowID)
                         if let e = ax[w.windowID], isPip(e) { pips.append((w, e)) }
                     }
                     for w in content?.windows ?? [] where small(w) && stageNow.contains(w.frame.origin) {
-                        // While Chukki is visible in full-screen, moving a floating PiP onto your desktop Space
-                        // makes macOS leave the canvas for it (Google Meet tab switches). Keep it on the canvas.
-                        if seen && inFullScreen {
-                            _ = pipFirst(w.windowID)
-                            if let e = ax[w.windowID] ?? axMap(w.owningApplication!.processID)[w.windowID], isPip(e) {
-                                pips.append((w, e))
-                            }
+                        let axEl = ax[w.windowID] ?? axMap(w.owningApplication!.processID)[w.windowID]
+                        let pipTitle = axEl.flatMap { axString($0, kAXTitleAttribute) }
+                        // Keep untitled/Document PiP (e.g. Google Meet) on the hidden stage so moving it
+                        // onto the desktop Space cannot trigger a Space switch. Native video PiP windows
+                        // ("Picture-in-Picture" / "Picture in Picture") float natively above full-screen
+                        // Chukki with live hardware video, hover, seek, and resize. Don't consume pipFirst
+                        // while kept on stage so once an untitled window acquires its PiP title it moves out.
+                        if shouldKeepPipOnStage(seen: seen, inFullScreen: inFullScreen, title: pipTitle) {
+                            if let e = axEl, isPip(e) { pips.append((w, e)) }
                             continue
                         }
                         guard pipFirst(w.windowID) || !seen else {
-                            if let e = ax[w.windowID], isPip(e) { pips.append((w, e)) }
+                            if let e = axEl, isPip(e) { pips.append((w, e)) }
                             continue
                         }  // once while you look at the canvas; on your desktop it comes to you each time
-                        guard let vf = yourScreen,
-                            let e = ax[w.windowID] ?? axMap(w.owningApplication!.processID)[w.windowID]
-                        else {
+                        guard let vf = yourScreen, let e = axEl else {
                             log(
                                 "pip: floating window \(w.windowID) \(Int(w.frame.width))x\(Int(w.frame.height)) level \(w.windowLayer): no Accessibility element or no screen, not moved"
                             )
@@ -852,7 +856,7 @@ extension CanvasView {
                         // floating standard window is a PiP. ponytail: reasoned from one
                         // case, not yet seen with a bubble.
                         guard
-                            title.localizedCaseInsensitiveContains("picture in picture")
+                            isPipTitle(title)
                                 || axString(e, kAXSubroleAttribute) == kAXStandardWindowSubrole as String
                                 || !normal.contains(where: { $0.intersects(w.frame) })
                         else {
@@ -935,9 +939,8 @@ extension CanvasView {
                             slow("refresh", t0)
                         }
                         self.refreshing = false
-                        // the new-window menu's names before its first open (askProfiles
-                        // waits 30 s between asks)
-                        if self.profileNames.isEmpty { self.askProfiles() }
+                        // the launcher's names before its first open (it waits 20 s between asks)
+                        if self.browserProfiles.isEmpty { self.askAllBrowserProfiles() }
                         guard let displays else {
                             let allowed = CGPreflightScreenCaptureAccess()
                             log("window list failed: \(err?.localizedDescription ?? "?") | preflight=\(allowed)")
@@ -975,24 +978,32 @@ extension CanvasView {
                         // Services answers late on a cold start, so until then it is found
                         // by bundle id.
                         if self.pendingSpot != nil, self.pendingPid == 0 {
-                            let want = self.lastAsk?.app.flatMap { Bundle(url: $0)?.bundleIdentifier } ?? chromeID
+                            let want =
+                                self.lastAsk?.browserID
+                                ?? self.lastAsk?.app.flatMap { Bundle(url: $0)?.bundleIdentifier } ?? chromeID
                             self.pendingPid = apps.first { $0.bundleIdentifier == want }?.processIdentifier ?? 0
                         }
                         // One window per ask: the one Chrome's notice moved, else the first
                         // new one of the asked profile (row 1 of review code-3).
+                        let askedBid =
+                            self.lastAsk?.browserID ?? self.lastAsk?.app.flatMap { Bundle(url: $0)?.bundleIdentifier }
+                            ?? chromeID
                         var asked =
                             self.pendingSpot == nil
                             ? nil
                             : self.pendingTaken
                                 ?? chromeWins.filter {
                                     $0.windowID > self.pendingAfter && known[$0.windowID] != nil
-                                        && $0.title?.isEmpty == false && owner[$0.windowID] == self.pendingPid
+                                        && ($0.title?.isEmpty == false || titles[$0.windowID]?.isEmpty == false)
+                                        && owner[$0.windowID] == self.pendingPid
                                         && isAskedWindow(
                                             titles[$0.windowID] ?? $0.title, profile: self.pendingProfile,
-                                            incognito: self.pendingIncognito, profiles: self.pendingProfiles)
+                                            incognito: self.pendingIncognito, profiles: self.pendingProfiles,
+                                            bundleID: askedBid)
                                 }.map(\.windowID).min()
                         self.pipLook(pips)
                         pipKeep(there)
+                        self.pipsOut = self.pipsOut.filter { there.contains($0.key) }
                         self.outMarks.filter { !there.contains($0.expect) }.forEach(self.unmarkOut)
                         self.movedOut = self.movedOut.filter { there.contains($0.key) }
                         // one you closed on the desktop
@@ -1000,7 +1011,11 @@ extension CanvasView {
                         let wins = chromeWins.filter { w in
                             if self.movedOut[w.windowID] != nil { return false }
                             if self.tiles[w.windowID] != nil { return true }
-                            guard !self.places.isEmpty, w.title?.isEmpty == false, known[w.windowID] != nil else {
+                            guard !self.places.isEmpty,
+                                (w.title?.isEmpty == false || titles[w.windowID]?.isEmpty == false
+                                    || w.windowID == asked),
+                                known[w.windowID] != nil
+                            else {
                                 return false
                             }
                             return w.windowID == asked || self.comingBack[w.windowID] != nil || onStage(w.windowID)
@@ -1059,6 +1074,13 @@ extension CanvasView {
                                         apps.first { $0.processIdentifier == pid }?.bundleIdentifier
                                     }
                                     if let pr = profileIn(titles[w.windowID], bundleID: bid) { t.profile = pr }
+                                    if BrowserRegistry.shared.marksPrivateInTitle(for: bid) {
+                                        let isPriv = BrowserRegistry.shared.isPrivateWindow(
+                                            title: titles[w.windowID], bundleID: bid)
+                                        if isPriv != t.incognito, let raw = titles[w.windowID], !raw.isEmpty {
+                                            t.incognito = isPriv
+                                        }
+                                    }
                                 }
                                 self.name(t)
                                 if !t.asked, self.inside !== t, CACurrentMediaTime() - t.born < 2,
@@ -1199,15 +1221,18 @@ extension CanvasView {
                                 apps.first { $0.processIdentifier == pid }?.bundleIdentifier
                             }
                             t.profile = profileIn(w.title, bundleID: newBid) ?? (mine ? self.pendingProfile : nil)
-                            t.incognito = mine ? self.pendingIncognito : w.title?.hasSuffix("(Incognito)") == true
+                            t.incognito =
+                                mine
+                                ? self.pendingIncognito
+                                : BrowserRegistry.shared.isPrivateWindow(
+                                    title: titles[w.windowID] ?? w.title, bundleID: newBid)
                             t.ownerPid = owner[w.windowID] ?? 0
-                            if let p = owner[w.windowID], p != cpid,
+                            if let p = owner[w.windowID],
                                 let a = apps.first(where: { $0.processIdentifier == p })
-                            {  // a web app or another browser: its icon and name in the strip
-                                t.appName = a.localizedName
+                            {  // Every browser (including Chrome) and web app shows its crisp icon in the strip.
+                                if p != cpid { t.appName = a.localizedName }
                                 t.appIcon = a.icon
-                                t.mono.contents = a.icon?.layerContents(forContentsScale: 2)
-                                t.mono.backgroundColor = nil
+                                t.browserMark.contents = a.icon?.layerContents(forContentsScale: 2)
                                 self.layoutStrip(t)
                             }
                             #if HOOKS
@@ -1540,11 +1565,18 @@ extension CanvasView {
     /// Chrome says the moment a title changes; it is read off the main thread and the strip takes it at once.
     func chromeRetitled(_ e: AXUIElement) {
         axQueue.async {
+            var pid: pid_t = 0
+            AXUIElementGetPid(e, &pid)
+            let bid = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
             guard let id = axWindowID(e), let s = axString(e, kAXTitleAttribute) else { return }
-            let page = s.range(of: " - Google Chrome").map { String(s[..<$0.lowerBound]) } ?? s
+            let page = BrowserRegistry.shared.cleanTitle(s, bundleID: bid)
             DispatchQueue.main.async {
                 if let t = self.tiles[id], t.tabTitle != page {
                     t.tabTitle = page
+                    if BrowserRegistry.shared.marksPrivateInTitle(for: bid) {
+                        let priv = BrowserRegistry.shared.isPrivateWindow(title: s, bundleID: bid)
+                        if priv != t.incognito { t.incognito = priv }
+                    }
                     self.name(t)
                     if t.media != .quiet || soundSaid(title: page, tabs: []) != nil || self.mediaOn && t.isWeb,
                         // A title that scrolls
@@ -1609,9 +1641,11 @@ extension CanvasView {
                     let f = wsFrame(info), f.width >= 160, f.height >= 90, !stageNow.contains(f.origin),
                     let spot = pipSpot(f.size, places: placesNow, busy: busy)
                 else { return }
+                // Only park non-video Document PiP (e.g. Google Meet) on the hidden stage so native video
+                // PiP windows ("Picture-in-Picture" / "Picture in Picture") float live over full-screen Chukki.
                 let isPipWin =
                     axString(e, kAXSubroleAttribute) == kAXStandardWindowSubrole as String
-                    || axString(e, kAXTitleAttribute)?.localizedCaseInsensitiveContains("picture in picture") == true
+                    && !isPipTitle(axString(e, kAXTitleAttribute))
                 guard isPipWin else { return }
                 _ = pipFirst(id)
                 axSet(e, at: spot)
@@ -1643,7 +1677,8 @@ extension CanvasView {
                 guard
                     isAskedWindow(
                         title, profile: self.pendingProfile, incognito: self.pendingIncognito,
-                        profiles: self.pendingProfiles)
+                        profiles: self.pendingProfiles,
+                        bundleID: self.lastAsk?.browserID ?? chromeID)
                 else {
                     return log(
                         "new: window \(id)\(hooks ? " \"\(title ?? "")\"" : "") is not the asked one yet (profile \(self.pendingProfile ?? "-"), incognito \(self.pendingIncognito)), left where it is"

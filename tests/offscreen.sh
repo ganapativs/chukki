@@ -12,7 +12,7 @@ trap '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchService
 /bin/cp $W/tests/offscreen/StackTests.swift $W/tests/offscreen/CardTests.swift $W/tests/offscreen/FirstRunTests.swift $W/tests/offscreen/ShortcutTests.swift $W/tests/offscreen/NextGenTests.swift $D/Sources/
 cd $D
 python3 $W/tests/offscreen/prepare.py || exit 2
-HOOKS=1 sh scripts/build.sh >build.log 2>&1 || {
+HOOKS=1 QUICK=${QUICK:-} sh scripts/build.sh >build.log 2>&1 || {
   grep -E 'error:|Assert|Fatal' build.log | head; exit 2
 }
 STACK_OUT=$OUT ./Chukki.app/Contents/MacOS/Chukki --selfcheck >out.txt 2>&1

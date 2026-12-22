@@ -4,14 +4,17 @@ import AppKit
 
 func runPlayers() {
     let base = "http://127.0.0.1:8941/"
+    // The standard settings, not yours: with your playing bar off, its half-second look at the keys never ran.
+    UserDefaults.standard.setVolatileDomain(Settings.defaults, forName: UserDefaults.argumentDomain)
     let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
     v.wantsLayer = true
     func get(_ s: String) -> String { (try? String(contentsOf: URL(string: base + s)!, encoding: .utf8)) ?? "" }
     func truth() -> [String: String] {
         (try? JSONSerialization.jsonObject(with: Data(get("truth").utf8)) as? [String: String]) ?? [:]
     }
-    func js(_ p: String, _ s: String) {
-        _ = get("do?p=\(p)&js=" + s.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)
+    func js(_ p: String, _ s: String) { _ = value(p, s) }
+    func value(_ p: String, _ s: String) -> String {
+        get("do?p=\(p)&js=" + s.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)
     }
     func row(_ ok: Bool, _ s: String) { log("\(ok ? "PASS" : "FAIL") \(s)") }
     var looked = 0.0
@@ -74,20 +77,31 @@ func runPlayers() {
     func card(_ n: String) -> Track? { of[n].flatMap { t in v.playing.first { $0.tile == t.id } } }
     func says(_ n: String, _ on: Bool) -> Bool { card(n)?.on == on || !on && card(n) == nil }
     func plays(_ n: String) -> Bool { truth()[n]?.hasPrefix("plays") == true }
-    /// The key of n is pressed; the page and the card are right soon, and still 6 s later (a press counts 5 s
-    /// by itself).
-    func press(_ n: String, _ on: Bool, _ how: String) {
-        guard let t = card(n) else { return row(false, "\(how): \(n) is not in the bar") }
-        let others = of.keys.filter { $0 != n }.sorted()
-        let was = others.map(plays)
-        v.playPause(t)
-        let ms = until(3) { plays(n) == on }
+    /// The keys are pressed one after the other; each page does it soon and leaves the others alone. All pages and
+    /// cards are still right 6 s after the last press (a press counts 5 s by itself), so one wait serves them all.
+    func press(_ keys: [(String, Bool)], _ how: String, last: () -> Void = {}) {
+        var want = Dictionary(uniqueKeysWithValues: of.keys.map { ($0, plays($0)) })
+        var took: [Int?] = []
+        for (n, on) in keys {
+            guard let t = card(n) else {
+                took.append(nil)
+                continue
+            }
+            want[n] = on
+            v.playPause(t)
+            let ms = until(3) { plays(n) == on }
+            took.append(want.allSatisfy { plays($0) == $1 } ? ms : nil)
+        }
+        last()
         _ = until(6.5) { false }
-        row(
-            ms != nil && plays(n) == on && says(n, on) && others.map(plays) == was
-                && others.allSatisfy { says($0, plays($0)) },
-            "\(how): \(on ? "play" : "stop") on \(n), the page did it after \(ms ?? -1) ms, 6 s later page \(plays(n)) card \(says(n, true)), others \(others.map { "\($0) page \(plays($0)) card \(says($0, true))" })"
-        )
+        let now = want.keys.sorted().map { (n: $0, page: plays($0), card: says($0, true)) }
+        let right = now.allSatisfy { $0.page == want[$0.n] && $0.card == want[$0.n] }
+        for ((n, on), ms) in zip(keys, took) {
+            row(
+                ms != nil && right,
+                "\(how): \(on ? "play" : "stop") on \(n), the page did it after \(ms ?? -1) ms, 6 s after the last press \(now.map { "\($0.n) page \($0.page) card \($0.card)" })"
+            )
+        }
     }
     /// How long the window in the back takes to stand where it is told, at its new size.
     func move(_ d: CGFloat) -> Int {
@@ -109,6 +123,18 @@ func runPlayers() {
             "moves: told \(Int(p.x)),\(Int(p.y)) \(Int(s.width))x\(Int(s.height)), stands \(axFrame(ax).map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "nowhere"), was \(Int(r.minX)),\(Int(r.minY)) \(Int(r.width))x\(Int(r.height))"
         )
         return -1
+    }
+    // One dark window over the whole screen, so that Stage Manager's strip is covered too. Chrome can answer a minimise
+    // with yes and do nothing, and in an app hidden with Command-H its titles stand still (the canvas brings such an
+    // app back).
+    let lid = NSWindow(
+        contentRect: NSScreen.screens.first?.frame ?? .zero, styleMask: .borderless, backing: .buffered, defer: false)
+    lid.isReleasedWhenClosed = false
+    lid.level = .floating
+    lid.backgroundColor = .darkGray
+    func cover(_ on: Bool) {
+        on ? lid.orderFrontRegardless() : lid.orderOut(nil)
+        _ = on ? shim.hide() : shim.unhide()  // in the strip, a web app does not notice what covers it
     }
     let slow = [move(24), move(-24), move(24), move(-24)]
     // a page shows itself to Accessibility once it was painted; on the canvas the saver sees to that
@@ -207,41 +233,42 @@ func runPlayers() {
         js("app", "document.title='Test Player'")
     }
     let quick = CommandLine.arguments.contains("quick")  // only the song's line and the page of posts
-    for (how, state) in [("in sight", "show"), ("covered", "hide")] {
+    for (how, state) in CommandLine.arguments.contains("last") ? [] : [("in sight", "show"), ("covered", "hide")] {
         if quick {
-            _ = get(state)
-            _ = until(1) { false }
+            cover(state == "hide")
+            _ = until(2) { false }
             seek(how)
             hard(how)
             continue
         }
-        _ = get(state)
-        _ = until(0.8) { false }
-        let t = truth()
-        row(
-            ["app", "window"].allSatisfy { t[$0]?.contains(state == "hide" ? "hidden" : "visible") == true },
-            "\(how): \(t)")
-        for n in ["app", "window"] {
-            press(n, false, how)
-            press(n, true, how)
+        cover(state == "hide")
+        let there = until(5) {
+            let t = truth()
+            return ["app", "window"].allSatisfy { t[$0]?.contains(state == "hide" ? "hidden" : "visible") == true }
         }
+        row(there != nil, "\(how): \(truth())")
+        // A page that was never in sight shows no buttons, so every row after this would fail for that reason
+        if there == nil { return log("FAIL stopped: the test windows must be \(how), is another window over them?") }
         js("frame", "a.play()")
         row(until(12) { says("frame", true) } != nil, "\(how): the player in a frame is in the bar")
-        press("frame", false, how)
-        press("frame", true, how)
-        js("frame", "a.pause()")
-        _ = until(6) { says("frame", false) }
-        guard let t = card("app") else {
-            row(false, "\(how): the web app left the bar")
-            continue
+        // the web app and the window each play on while the other one stands
+        press([("app", false), ("frame", false)], how)
+        press([("app", true), ("window", false), ("frame", true)], how)
+        press([("window", true)], how) {
+            for _ in 0..<2 {
+                if let t = card("app") { v.playPause(t) }
+                _ = until(0.15) { false }
+            }
         }
-        v.playPause(t)
-        _ = until(0.15) { false }
-        if let t = card("app") { v.playPause(t) }
-        _ = until(6) { false }
         row(
             plays("app") && says("app", true),
             "\(how): stop and play 0.15 s apart, it plays: page \(plays("app")) card \(says("app", true))")
+        js("frame", "a.pause()")
+        _ = until(6) { says("frame", false) }
+        guard card("app") != nil else {
+            row(false, "\(how): the web app left the bar")
+            continue
+        }
         let old = card("app")?.title
         if let t = card("app") { v.press(t, 2) }
         let ms = until(4) { card("app")?.title != old }
@@ -263,41 +290,44 @@ func runPlayers() {
     }
     for n in ["app", "window"] { js(n, "a.pause()") }
     _ = until(6) { says("app", false) && says("window", false) }
+    cover(false)
     if !quick {
         js("tab", "a.play()")
         row(until(12) { says("tab", true) } != nil, "a player in a tab behind another is in the bar")
         if ProcessInfo.processInfo.arguments.contains("mackey") {
-            press("tab", false, "a tab behind, with the Mac's key")
-            press("tab", true, "a tab behind, with the Mac's key")
+            press([("tab", false)], "a tab behind, with the Mac's key")
+            press([("tab", true)], "a tab behind, with the Mac's key")
         }
     }
     // A page of posts: the first has a stopped video with a Play button, the one that sounds has no button.
     js("tab", "a.pause()")
     _ = until(6) { says("tab", false) }
     _ = get("show")
-    for n in ["app", "window"] {
-        js(n, "location='/?posts'")
-        _ = until(4) {
-            get("do?p=\(n)&js=" + "document.title".addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)
-                == "Home / Posts"
-        }
+    // both pages at once, so each wait serves the two
+    let posts = ["app", "window"]
+    for n in posts { js(n, "location='/?posts'") }
+    for n in posts {
+        _ = until(4) { value(n, "document.title") == "Home / Posts" }
         js(n, "a.play()")
-        var at: [Double] = []
-        let t = of[n]!
+    }
+    var at: [String: [Double]] = [:]
+    for n in posts {
         let seen = until(8) {
-            at = get(
-                "do?p=\(n)&js="
-                    + "(()=>{const r=v.getBoundingClientRect(),y=outerHeight-innerHeight;return [r.left/outerWidth,(r.top+y)/outerHeight,r.width/outerWidth,r.height/outerHeight].join()})()"
-                    .addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+            let p = value(
+                n,
+                "(()=>{const r=v.getBoundingClientRect(),y=outerHeight-innerHeight;return [r.left/outerWidth,(r.top+y)/outerHeight,r.width/outerWidth,r.height/outerHeight].join()})()"
             ).split(separator: ",").compactMap { Double($0) }
-            return at.count == 4 && at.allSatisfy(\.isFinite) && at[2] > 0
+            at[n] = p
+            return p.count == 4 && p.allSatisfy(\.isFinite) && p[2] > 0
         }  // a window that comes back from hidden is 0 wide for a moment
-        if seen == nil { row(false, "the page of posts, \(n), is on the screen: \(at)") }
-        // what the app finds in the window's pictures (VideoPart.swift) while it sounds; none are taken
-        // here
+        if seen == nil { row(false, "the page of posts, \(n), is on the screen: \(at[n] ?? [])") }
+    }
+    for n in posts {
         let ms = until(12) {
-            if at.count == 4, t.media == .audio {
-                t.videoPart = CGRect(x: at[0], y: at[1], width: at[2], height: at[3])
+            // what the app finds in the window's pictures (VideoPart.swift) while it sounds; none are taken here
+            for m in posts {
+                guard let t = of[m], let p = at[m], p.count == 4, t.media == .audio else { continue }
+                t.videoPart = CGRect(x: p[0], y: p[1], width: p[2], height: p[3])
                 Tile.lock.lock()
                 t.video.part = t.videoPart
                 Tile.lock.unlock()
@@ -305,23 +335,25 @@ func runPlayers() {
             return card(n)?.on == true && card(n)?.title == "Every time I talk about this"
         }
         row(
-            ms != nil && card(n)?.by == "Aaron" && t.song?.cover == nil,
-            "a video in a page of posts, \(n): \(card(n).map { "\($0.title) by \($0.by), plays \($0.on)" } ?? "not in the bar") after \(ms ?? -1) ms, no avatar as its cover \(t.song?.cover == nil)"
+            ms != nil && card(n)?.by == "Aaron" && of[n]!.song?.cover == nil,
+            "a video in a page of posts, \(n): \(card(n).map { "\($0.title) by \($0.by), plays \($0.on)" } ?? "not in the bar") after \(ms ?? -1) ms, no avatar as its cover \(of[n]!.song?.cover == nil)"
         )
-        _ = until(6) { false }
-        row(says(n, true), "it stays while it plays, \(n)")
+    }
+    _ = until(6) { false }
+    for n in posts { row(says(n, true), "it stays while it plays, \(n)") }
+    for n in posts {
         js(n, "a.pause()")
         row(until(8) { says(n, false) } != nil, "and stops with it, \(n)")
-        if n == "app", let c = card(n) {
-            v.playPause(c)
-            let ms = until(3) { plays(n) }
-            _ = until(5) { false }
-            row(ms != nil && says(n, true), "play in the bar starts that video and no other, after \(ms ?? -1) ms")
-            js(n, "a.pause()")
-            _ = until(8) { says(n, false) }
-        } else if n == "app" {
-            row(false, "the stopped video left the bar")
-        }
+    }
+    if let c = card("app") {
+        v.playPause(c)
+        let ms = until(3) { plays("app") }
+        _ = until(5) { false }
+        row(
+            ms != nil && says("app", true) && says("window", false),
+            "play in the bar starts that video and no other, after \(ms ?? -1) ms")
+    } else {
+        row(false, "the stopped video left the bar")
     }
     closeKeys()
 }

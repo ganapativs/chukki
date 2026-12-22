@@ -368,9 +368,35 @@ struct CanvasPane: View {
     @State private var bridgeExtID = ""
     @State private var newRulePattern = ""
     @State private var newRuleKind: RuleMatchKind = .domain
+    @State private var browserLimitNote = false
     var body: some View {
         let chosen = s.string(.newWindowProfile)
         Form {
+            Section {
+                BrowserSelectorSection(s: s, limitNote: $browserLimitNote)
+            } header: {
+                let all = BrowserRegistry.shared.allInstalledBrowsers()
+                let onCount = all.filter { BrowserRegistry.shared.isBrowserEnabled($0.bundleID) }.count
+                HStack(spacing: 8) {
+                    Text(Copy.Pref.browsers)
+                    Text("\(onCount) of \(all.count)")
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    Spacer()
+                    if onCount < all.count {
+                        Button(Copy.Pref.enableAll) {
+                            haptic(.change)
+                            browserLimitNote = false
+                            BrowserRegistry.shared.enableAllInstalledBrowsers()
+                        }
+                        .buttonStyle(.link)
+                        .font(.system(size: 11.5, weight: .medium))
+                    }
+                }
+            }
             Section(Copy.Pref.clicks) {
                 Toggle(isOn: s.on("clickFocus")) {
                     Text(Copy.Pref.clickFocus)
@@ -427,21 +453,15 @@ struct CanvasPane: View {
                 }
             }
             Section(Copy.Pref.newWindows) {
-                Picker(Copy.Pref.newWith, selection: s.pick("newWindowProfile")) {
+                Picker(selection: s.pick("newWindowProfile")) {
                     Text(Copy.Pref.askEachTime).tag("")
                     ForEach(profiles + (chosen.isEmpty || profiles.contains(chosen) ? [] : [chosen]), id: \.self) {
                         Text($0).tag($0)
                     }
-                }
-                Picker(selection: s.pick("browserEngines")) {
-                    ForEach(Settings.browserEngineOptions.indices, id: \.self) {
-                        Text(Copy.Pref.browserEngineLabels[$0]).tag(Settings.browserEngineOptions[$0])
-                    }
                 } label: {
-                    Text(Copy.Pref.browserEngines)
-                    Text(Copy.Pref.browserEnginesNote)
+                    Text(Copy.Pref.newWith)
+                    Text(Copy.Pref.newWithNote)
                 }
-                .pickerStyle(.segmented)
                 Toggle(isOn: s.on("extensionBridge")) {
                     Text(Copy.Pref.extBridge)
                     Text(
@@ -540,6 +560,128 @@ struct CanvasPane: View {
                 DispatchQueue.main.async { profiles = p }
             }
         }
+    }
+}
+
+/// Tactile 2-column installed-browser selector with live app icons, running badges, and mini switches.
+private struct BrowserSelectorSection: View {
+    @ObservedObject var s: Settings
+    @Binding var limitNote: Bool
+
+    var body: some View {
+        let installed = BrowserRegistry.shared.allInstalledBrowsers()
+        let enabledSet = BrowserRegistry.shared.enabledBundleIDs
+        VStack(alignment: .leading, spacing: 8) {
+            LazyVGrid(
+                columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                spacing: 8
+            ) {
+                ForEach(installed, id: \.bundleID) { b in
+                    BrowserToggleCard(
+                        browser: b,
+                        isOn: enabledSet.contains(b.bundleID)
+                    ) {
+                        let next = !enabledSet.contains(b.bundleID)
+                        if BrowserRegistry.shared.setBrowserEnabled(b.bundleID, enabled: next) {
+                            haptic(.change)
+                            limitNote = false
+                        } else {
+                            haptic(.limit)
+                            limitNote = true
+                        }
+                    }
+                }
+            }
+            Text(limitNote ? Copy.Pref.browsersKeepOne : Copy.Pref.browsersNote)
+                .font(.caption)
+                .foregroundStyle(limitNote ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+private struct BrowserToggleCard: View {
+    let browser: BrowserDescriptor
+    let isOn: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    private var engineLabel: String {
+        switch browser.engine {
+        case .chromium: "Chromium"
+        case .webkit: "WebKit"
+        case .gecko: "Gecko"
+        }
+    }
+
+    var body: some View {
+        let icon = NSWorkspace.shared.icon(forFile: browser.url.path)
+        HStack(spacing: 9) {
+            Image(nsImage: icon)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 24, height: 24)
+                .saturation(isOn ? 1 : 0.15)
+                .opacity(isOn ? 1 : 0.45)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(browser.shortName)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(isOn ? .primary : .secondary)
+                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    if browser.isRunning {
+                        Circle()
+                            .fill(Color.green.opacity(isOn ? 0.9 : 0.45))
+                            .frame(width: 5, height: 5)
+                        Text("Running")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text(engineLabel)
+                            .font(.system(size: 10, weight: .regular))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+            Spacer(minLength: 4)
+            Toggle(
+                "",
+                isOn: Binding(
+                    get: { isOn },
+                    set: { want in if want != isOn { action() } }
+                )
+            )
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .labelsHidden()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(
+                    isOn
+                        ? Color.accentColor.opacity(hovering ? 0.14 : 0.08)
+                        : Color.primary.opacity(hovering ? 0.06 : 0.03)
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(
+                    isOn
+                        ? Color.accentColor.opacity(0.32)
+                        : Color.primary.opacity(hovering ? 0.14 : 0.08),
+                    lineWidth: Tokens.hairline
+                )
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .onTapGesture { action() }
+        .onHover { over in
+            withAnimation(.easeOut(duration: over ? Tokens.hoverIn : Tokens.hoverOut)) { hovering = over }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(browser.fullName), \(isOn ? "enabled" : "disabled")")
     }
 }
 

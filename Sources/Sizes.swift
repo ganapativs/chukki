@@ -236,7 +236,12 @@ extension CanvasView {
     /// title then only shrinks and the ring's width waits (layoutLabel); the pass at rest (updateLOD) gives the
     /// exact widths.
     func setSize(_ t: Tile, size: CGSize? = nil, zoom: CGFloat? = nil, centre: CGPoint? = nil, moving: Bool = false) {
-        if let size { t.size = size }
+        if let size {
+            // the part first, as in takeSize: the old part in the new shape is a stretched picture, and a still
+            // page sends no better one
+            if let r = t.region { t.region = CGRect(origin: r.origin, size: size) }
+            t.size = size
+        }
         if let zoom { t.zoom = min(max(zoom, scales.lowerBound), scales.upperBound) }
         let c = centre ?? t.layer.position
         let n = t.shown2

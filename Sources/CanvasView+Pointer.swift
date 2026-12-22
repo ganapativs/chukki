@@ -111,7 +111,8 @@ extension CanvasView {
         }
         hold = holdStep(hold, .spotDone)
         let p = CGEvent(source: nil)?.location ?? .zero
-        guard hypot(p.x - s.at.x, p.y - s.at.y) < 40, tiles[t.id] === t, t.staged, t.paused != .minimized, modal == nil
+        guard hypot(p.x - s.at.x, p.y - s.at.y) < 40, tiles[t.id] === t, t.staged, t.paused != .minimized, modal == nil,
+            newWindowPopover == nil
         else { return }  // minimized: its window is in the Dock
         log("resume: back in window \(t.id) after a moment out you did not ask for")
         goIn(t, u: s.u, v: s.v, click: false, fly: false)
@@ -207,7 +208,9 @@ extension CanvasView {
         NSApp.activate(ignoringOtherApps: true)
         guard mini?.letGoAt ?? 0 > CACurrentMediaTime() - 0.5, let t = focus else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            if self.focus === t, self.modal == nil, self.renaming == nil, NSApp.isActive { t.app?.activate() }
+            if self.focus === t, self.modal == nil, self.newWindowPopover == nil, self.renaming == nil, NSApp.isActive {
+                t.app?.activate()
+            }
         }
     }
     /// A click made by this app at p (screen points): move, down 10 ms later, up 40 ms after that (down and up
@@ -234,7 +237,8 @@ extension CanvasView {
         let f = screenRect(t)
         guard f.contains(p), edge || (edgeToEdge(t) ? !atCorner(p, of: f) : inPage(p, of: f)), let w = window,
             // the cheap test first: this runs on every move while away is set
-            w.isOnActiveSpace, tiles[t.id] === t, t.staged, t.paused == nil, modal == nil, fly == nil,
+            w.isOnActiveSpace, tiles[t.id] === t, t.staged, t.paused == nil, modal == nil, newWindowPopover == nil,
+            fly == nil,
             NSApp.isActive || familyFront
         else { return false }
         let at = convert(w.convertPoint(fromScreen: NSPoint(x: p.x, y: mainTop() - p.y)), from: nil)
@@ -274,17 +278,28 @@ extension CanvasView {
     /// window is on top there gets the front, as after any swipe.
     func handOver() {
         guard window?.isOnActiveSpace == false, familyFront,
-            let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            let front = NSWorkspace.shared.frontmostApplication
         else { return }
+        // Never steal focus away while Touch ID / password unlock (Safari Private Browsing) is active.
+        if isSystemAuthApp(front) { return }
+        let frontPid = front.processIdentifier
         let here = flipY(window?.screen?.frame ?? .zero)
         let list =
             (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]]) ?? []
+        if list.contains(where: { w in
+            let owner = w[kCGWindowOwnerName as String] as? String
+            let pid = w[kCGWindowOwnerPID as String] as? pid_t
+            let bid = pid.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
+            return isSystemAuthOwner(name: owner, bundleID: bid)
+        }) {
+            return
+        }
         let top = list.first { w in
             (w[kCGWindowLayer as String] as? Int) == 0 && (w[kCGWindowOwnerPID as String] as? pid_t) != getpid()
                 && wsFrame(w).map { $0.intersection(here).width > 100 } == true
         }
         let pid = top?[kCGWindowOwnerPID as String] as? pid_t
-        guard pid != front,
+        guard pid != frontPid,
             let app = pid.map({ NSRunningApplication(processIdentifier: $0) })
                 ?? NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
         else { return }  // an empty desktop: the Finder's
@@ -431,7 +446,7 @@ extension CanvasView {
             // a toast with no button gives a window under it all but its cross
             : toast?.descendants.last { $0 is Press }.map { $0.convert($0.bounds, to: self).insetBy(dx: -4, dy: -4) }
         let bars =
-            [toolbar, map, playBar, zenPill, toastActs ? toast : nil].compactMap {
+            [toolbar, map, playBar, zenPill, newWindowPopover, toastActs ? toast : nil].compactMap {
                 $0.flatMap { !$0.isHidden && $0.alphaValue > 0.01 ? $0.frame : nil }
             }
             + [
@@ -525,11 +540,25 @@ extension CanvasView {
                 seenAt = to
             } else if mine, e.type == .leftMouseDown {
                 let pt = convert(e.locationInWindow, from: nil)
+                // Only dismiss from the monitor when clicking another bar; empty-canvas and tile clicks are
+                // dismissed AND consumed inside mouseDown/rightMouseDown so clicks never bleed through.
+                if let pop = newWindowPopover, !pop.frame.contains(pt),
+                    onBars(pt) || mini?.frame.contains(pt) == true,
+                    toolButtons.first.map({ $0.convert($0.bounds, to: self).contains(pt) }) != true
+                {
+                    closeNewWindowPopover(animated: true)
+                }
                 barPressed = onBars(pt) || mini?.frame.contains(pt) == true
             } else if mine, e.type == .leftMouseUp || e.type == .rightMouseDown {
                 let wasBar = barPressed
                 if e.type == .leftMouseUp { barPressed = false }
                 let pt = convert(e.locationInWindow, from: nil)
+                if e.type == .rightMouseDown, let pop = newWindowPopover, !pop.frame.contains(pt),
+                    onBars(pt) || mini?.frame.contains(pt) == true,
+                    toolButtons.first.map({ $0.convert($0.bounds, to: self).contains(pt) }) != true
+                {
+                    closeNewWindowPopover(animated: true)
+                }
                 if !onMap, !wasBar, !onBars(pt), mini?.frame.contains(pt) != true {
                     hold = holdStep(hold, .clickOutside)
                     // a click on the canvas outside the window: it is no longer yours, and no 2 s look
@@ -878,14 +907,23 @@ extension CanvasView {
             let strays = list.compactMap { w -> (id: CGWindowID, pid: pid_t, frame: CGRect, name: String)? in
                 guard let n = w[kCGWindowNumber as String] as? CGWindowID,
                     let o = w[kCGWindowOwnerPID as String] as? pid_t, o != me, !pids.contains(o),
-                    let l = w[kCGWindowLayer as String] as? Int, (1...101).contains(l),
+                    let l = w[kCGWindowLayer as String] as? Int,
                     (w[kCGWindowAlpha as String] as? Double ?? 1) > 0, let b = wsFrame(w), b.width > 60, b.height > 60,
-                    // inside this window: you see it in the picture (a password manager's list
-                    // at its field)
-                    hidden.contains(CGPoint(x: b.midX, y: b.midY)), !r.insetBy(dx: -2, dy: -2).contains(b),
-                    let path = NSRunningApplication(processIdentifier: o)?.bundleURL?.path, !path.hasPrefix("/System/"),
-                    !path.contains("/Input Methods/"), let name = w[kCGWindowOwnerName as String] as? String
+                    // System authentication prompts (Touch ID / password unlock) belong on the visible screen
+                    // even though they live under /System/ and can appear at high security window layers.
+                    hidden.contains(CGPoint(x: b.midX, y: b.midY)),
+                    let ownerApp = NSRunningApplication(processIdentifier: o),
+                    let name = w[kCGWindowOwnerName as String] as? String
                 else { return nil }
+                let isAuth = isSystemAuthOwner(name: name, bundleID: ownerApp.bundleIdentifier)
+                if isAuth {
+                    guard (0...2000).contains(l) else { return nil }
+                } else {
+                    guard (1...101).contains(l), !r.insetBy(dx: -2, dy: -2).contains(b),
+                        let path = ownerApp.bundleURL?.path, !path.hasPrefix("/System/"),
+                        !path.contains("/Input Methods/")
+                    else { return nil }
+                }
                 return (n, o, b, name)
             }
             DispatchQueue.main.async {

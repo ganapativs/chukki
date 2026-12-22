@@ -45,10 +45,12 @@ A test copy writes `run.log` next to its own `.app`.
 
 ## Player tests
 
-These open a separate Chrome with a new profile and quiet sound, and remove it afterwards. Chukki must be closed. There is no hidden display.
+These prove that the bar's keys work on real Chrome pages. Run them only after a change to `Song.swift`, `PlayBar.swift` or `lookMedia`. They open a separate Chrome with a new profile and quiet sound, and remove it afterwards. Chukki must be closed. There is no hidden display. Leave the Mac alone while they run: a window over the test windows stops the run, and the screen is dark for the covered half. They use the standard settings, not yours.
+
+The test copy needs the Accessibility permission that you gave Chukki, so it must have the same signature. If your Chukki is a release, put its certificate in your keychain and set `SIGN`.
 
 ```sh
-tests/players.sh                    # play, stop, next and seek on test pages (4 minutes)
+tests/players.sh                    # play, stop, next and seek on test pages (about 3 minutes)
 tests/players.sh quick              # the song line and a page of posts (1 minute)
 tests/players.sh real               # real sites, all playing at once (5 minutes, needs the network)
 tests/players.sh mackey             # a tab behind another one, with the Mac's media key

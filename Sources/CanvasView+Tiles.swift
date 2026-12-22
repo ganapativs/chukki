@@ -31,10 +31,13 @@ extension CanvasView {
             return
         }
         t.stripDirty = false
-        // At rest: rebuild the left group if the priority state icon or profile mark changed.
+        // At rest: rebuild the left group if the priority state icon, browser icon, or profile mark changed.
+        let wantIcon = shouldShowBrowserIcon(t, stripWidth: W)
+        let wantMono = shouldShowMono(t, stripWidth: W)
         if !moving,
             t.stateMark.isHidden != (t.stateMark.position.x < 0)
-                || t.mono.isHidden != ((t.monoText.string as? String ?? "").isEmpty && t.appIcon == nil)
+                || t.browserMark.isHidden != !wantIcon
+                || t.mono.isHidden != !wantMono
         {
             layoutStrip(t)
             return
@@ -51,22 +54,6 @@ extension CanvasView {
         let showFocus = W >= 220
         let actionsW: CGFloat = 30 + (showMore ? 22 : 0) + (showFocus ? 22 : 0)
         let room = actionsW + b  // a pile's badge sits left of the actions (Stacks.swift)
-        // Auto-hide the profile initial on narrow tiles (< 280 pt) so the title stays readable.
-        if !moving, !(t.monoText.string as? String ?? "").isEmpty || t.appIcon != nil {
-            let showMono = W >= 280
-            if t.mono.isHidden == showMono {
-                t.mono.isHidden = !showMono
-                var lx: CGFloat =
-                    t.stateMark.isHidden
-                    ? (t.keyCap.isHidden ? (t.dot.isHidden ? 8 : t.dot.frame.maxX + 6) : t.keyCap.frame.maxX + 6)
-                    : t.stateMark.frame.maxX + 5
-                if showMono {
-                    t.mono.frame.origin.x = lx
-                    lx += 22
-                }
-                t.label.position.x = lx
-            }
-        }
         let w = min(max(W - t.label.position.x - room - 4, 0), t.titleW)
         // never wider than its text, nor than its tile on the screen, and the actions have their room
         let have = t.label.bounds.width
@@ -119,9 +106,11 @@ extension CanvasView {
     /// The page's title: the live one from Chrome's notification, else the window list's; then the profile when
     /// the strip has no letter for it.
     func title(_ t: Tile, profile: Bool = true) -> String {
-        [
+        let privLabel =
+            t.incognito ? BrowserRegistry.shared.privateLabel(for: t.app?.bundleIdentifier) : ""
+        return [
             t.tabTitle ?? t.window?.title ?? "",
-            t.incognito ? Copy.Strip.incognito : profile ? t.profile ?? t.appName ?? "" : "",
+            t.incognito ? privLabel : profile ? t.profile ?? t.appName ?? "" : "",
         ].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
     }
     /// The strip's text: a note (a wait, a paused look) wins. A stack's count is its badge's (VoiceOver reads
@@ -151,9 +140,17 @@ extension CanvasView {
     /// profile the strip stays as it was). ponytail: profiles are counted from the windows on the canvas, not
     /// from Chrome's menu (a call to Chrome); a second profile with no window here needs no letter.
     func letter(_ t: Tile) -> String? {
-        // Always show the Chrome profile indicator, also with one profile.
-        guard !t.incognito, let p = t.profile, !p.isEmpty else { return nil }
+        // Web apps show only their own app icon; normal multi-profile browser windows keep their monogram beside the browser icon.
+        guard !t.incognito, !t.isWeb, let p = t.profile, !p.isEmpty else { return nil }
         return monogram(p)
+    }
+    /// Single source of truth for browser-icon visibility inside the strip header.
+    func shouldShowBrowserIcon(_ t: Tile, stripWidth W: CGFloat) -> Bool {
+        W >= 200 && t.appIcon != nil
+    }
+    /// Single source of truth for profile-mark visibility so narrow strips never oscillate between layoutStrip and layoutLabel.
+    func shouldShowMono(_ t: Tile, stripWidth W: CGFloat) -> Bool {
+        W >= 280 && !(t.monoText.string as? String ?? "").isEmpty
     }
     func rename(_ t: Tile) {
         // in focus its strip is off the screen

@@ -16,12 +16,15 @@ struct MediaState {
 
 extension CanvasView {
     /// Returns true only when no other window or playing track could steal a system media key.
-    func canSendMediaKey(for w: Tile, trackKey: String?, want: Bool?) -> Bool {
+    /// last: it began or stopped after every other player, so macOS gives it a play too.
+    func canSendMediaKey(for w: Tile, trackKey: String?, want: Bool?, last: Bool = false) -> Bool {
         let otherSounding = tiles.values.contains {
-            $0 !== w && ($0.media == .audio || soundSaid(title: $0.tabTitle ?? "", tabs: []) != nil)
+            // Chrome sends no notice when a sound ends: the title of one that went quiet still says "Audio playing"
+            $0 !== w
+                && ($0.media == .audio || $0.quietAt <= 0 && soundSaid(title: $0.tabTitle ?? "", tabs: []) != nil)
         }
         guard !otherSounding else { return false }
-        return playing.allSatisfy { $0.key == trackKey || (want == false && !$0.on) }
+        return playing.allSatisfy { $0.key == trackKey || (!$0.on && (want == false || want == true && last)) }
     }
 
     /// Unified play/pause path for MiniPlayer so pausing a video never sends an unchecked media key to another app.
@@ -35,20 +38,48 @@ extension CanvasView {
         }
     }
 
+    /// When Core Audio confirms a browser is outputting sound and AX exposes no audio label on any of its windows,
+    /// identifies the sole open window of that browser (never guessing when 2+ windows exist).
+    static func singleWindowAudioFallback(
+        for bundleID: String,
+        candidates: [(id: CGWindowID, bundleID: String?, isWeb: Bool, isAudio: Bool)]
+    ) -> CGWindowID? {
+        // Safari's sound comes from a WebKit helper that every app with a web view has (Mail): it proves nothing.
+        // Safari says itself which window sounds. Firefox and Zen share one helper too: with both here it is a guess.
+        let engine = { (b: String?) in b.flatMap { BrowserRegistry.shared.anyAdapter(for: $0)?.engine } }
+        guard engine(bundleID) != .webkit,
+            engine(bundleID) != .gecko
+                || !candidates.contains(where: { $0.bundleID != bundleID && engine($0.bundleID) == .gecko })
+        else { return nil }
+        let same = candidates.filter { !$0.isWeb && $0.bundleID == bundleID }
+        guard same.count == 1, !same[0].isAudio else { return nil }
+        return same[0].id
+    }
+
+    /// Pure throttle rule for `lookMedia`: Core Audio `SoundWatch` events pass `force: true` so playback starts
+    /// surface immediately instead of waiting out the 15 s idle backoff.
+    static func shouldSkipLookMedia(
+        force: Bool, hasSoundWatch: Bool, mediaOn: Bool, anyActive: Bool, mediaAgain: Bool, elapsed: Double
+    ) -> Bool {
+        !force && hasSoundWatch && !mediaOn && !anyActive && !mediaAgain && elapsed < 15.0
+    }
+
     /// Sound in the strip. Every 2 s: does any Chrome process play or record audio (Core Audio)? Only then the
     /// tab strips are read, off the main thread, for a tab whose name says it plays or records. Asking every
     /// tab of every window every 2 s (about 370 round trips) on axQueue made a jump's raise wait. So this has
     /// its own queue; all windows are asked only when sound starts and every 10 s, and the 2 s looks ask only
     /// windows showing a mark.
-    func lookMedia() {
+    func lookMedia(force: Bool = false) {
         guard !Tile.quitting else { return }
         let asked = CACurrentMediaTime()
-        if soundWatch != nil, !mediaOn, !tiles.values.contains(where: { $0.media != .quiet }), !mediaAgain,
-            asked - mediaAt < 15.0
+        if CanvasView.shouldSkipLookMedia(
+            force: force, hasSoundWatch: soundWatch != nil, mediaOn: mediaOn,
+            anyActive: tiles.values.contains(where: { $0.media != .quiet }), mediaAgain: mediaAgain,
+            elapsed: asked - mediaAt)
         {
             return
         }
-        if window?.isOnActiveSpace == false, playBar == nil, !mediaAgain, asked - mediaAt < 6.0 { return }
+        if !force, window?.isOnActiveSpace == false, playBar == nil, !mediaAgain, asked - mediaAt < 6.0 { return }
         layoutPlay()
         guard !mediaBusy else {
             mediaAgain = true
@@ -61,7 +92,8 @@ extension CanvasView {
                 $0.media != .quiet,
                 // Main thread's
                 $0.tabTitle ?? $0.window?.title ?? "",
-                $0.isWeb ? ($0.appName ?? "", $0.profile) : nil as (String, String?)?
+                $0.isWeb ? ($0.appName ?? "", $0.profile) : nil as (String, String?)?,
+                $0.app?.bundleIdentifier
             )
         }
         let shown = all.contains { $0.3 }
@@ -88,13 +120,18 @@ extension CanvasView {
                 }
             }
         }
-        // a call in a browser with no window here is not ours; Chrome's own helper plays for its web apps
-        let ids = Set(all.compactMap { $0.0.app?.bundleIdentifier }).union(BrowserRegistry.shared.enabledBundleIDs)
+        // Expand with WebKit/Gecko audio helper prefixes so Core Audio detects Safari, Safari TP, and Firefox sound.
+        let baseIDs = Set(all.compactMap { $0.0.app?.bundleIdentifier }).union(BrowserRegistry.shared.enabledBundleIDs)
+        let ids = BrowserRegistry.shared.audioBundlePrefixes(for: baseIDs)
+        let npID = nowPlayingTileID
+        let npOn = nowPlayingOn
+        let npSong = npID.flatMap { tiles[$0]?.song?.title } ?? ""
+        let soundOnAtSnapshot = soundOnAt
         if sweep { sweptAt = asked }  // by the clock: a sound or a new title asks for a look too
         mediaBusy = true
         let marked = tiles.values.contains { $0.media == .recording }
         mediaQueue.async {
-            let on = chromeAudio(ids)
+            let on = chromeAudioState(ids)
             defer {
                 DispatchQueue.main.async {  // after the marks below
                     self.mediaBusy = false
@@ -119,6 +156,7 @@ extension CanvasView {
                 let was = self.mediaOn
                 self.mediaOn = on.output || on.input
                 if self.mediaOn, !was { self.soundOnAt = asked }
+                if !on.output, self.nowPlayingOn, npID == self.nowPlayingTileID { self.nowPlayingOn = false }
                 // Core Audio asks the audio service: off the main thread (review: a round trip each
                 // 2 s could cost a frame)
             }
@@ -143,7 +181,7 @@ extension CanvasView {
                     || $0.0.songKeysHeard[1] != nil
                     // Its title says so
                     || soundSaid(title: $0.4, tabs: []) != nil
-            }.map { ($0.0, $0.1, $0.2, $0.4, $0.5) }
+            }.map { ($0.0, $0.1, $0.2, $0.4, $0.5, $0.6) }
             var old: [Tile] = []
             let pages = ws.compactMap(\.0.songPage)
             if on.output, canvasVisible, !pages.isEmpty {
@@ -151,15 +189,46 @@ extension CanvasView {
                 usleep(25_000)
             }  // a covered page tells what changed only when asked
             var found = ws.map {
-                t, ax, strip, title, web -> (Tile, Media, AXUIElement?, String?, Song?, SongSpot?, Bool?) in
-                guard on.output || on.input else { return (t, .quiet, strip, nil, nil, nil, nil) }
+                t, ax, strip, title, web, bundleID
+                    -> (Tile, Media, AXUIElement?, String?, Song?, SongSpot?, Bool?, Bool) in
+                guard on.output || on.input else { return (t, .quiet, strip, nil, nil, nil, nil, false) }
                 let title = axString(ax, kAXTitleAttribute) ?? title
                 let s = strip ?? findTabStrip(ax)
                 let names = s.map(tabNames) ?? []
                 // The title of now: Chrome sends no notice when a sound ends, and the kept one said
                 // "Audio playing" for good.
-                let of = soundSaid(title: title, tabs: names)
+                var resolvedOf = soundSaid(title: title, tabs: names)
+                var inFront = soundSaid(title: title, tabs: []) != nil
                 var m = mediaSaid(title: title, tabs: names)
+                // Browsers like Safari, Safari TP, and Firefox omit "Audio playing" from window titles and expose
+                // a toolbar/tab mute button instead; inspect non-web chrome only when Core Audio hears that browser.
+                if m == .quiet, on.output, web == nil,
+                    BrowserRegistry.shared.matchesAudioOutput(tileBundleID: bundleID, outputBundles: on.outputBundles)
+                {
+                    var ca = chromeWindowAudio(ax, title: title)
+                    if !ca.audible, sweep || asked - soundOnAtSnapshot < 6 {
+                        var page = pageIn(ax)
+                        if page == nil, let pid = t.pid {
+                            BrowserRegistry.shared.wakeBrowserAX(bundleID: bundleID, pid: pid)
+                            usleep(60_000)
+                            ca = chromeWindowAudio(ax, title: title)
+                            page = pageIn(ax)
+                        }
+                        if !ca.audible, let page, keysIn(page)[1].flatMap(keyPlays) == true { ca = (true, true, nil) }
+                    }
+                    if ca.audible {
+                        m = .audio
+                        inFront = ca.inFront
+                        resolvedOf = ca.tabTitle ?? BrowserRegistry.shared.cleanTitle(title, bundleID: bundleID)
+                    }
+                }
+                // Keep MediaRemote-reported audio alive on browsers (Safari, Safari TP, Firefox, Dia) whose AX tab
+                // trees don't always carry Chrome's "Audio playing" suffix.
+                if on.output && npOn && t.id == npID && m == .quiet {
+                    m = .audio
+                    inFront = titlesMatch(title, npSong)  // macOS says which app plays, not which tab
+                    resolvedOf = resolvedOf ?? BrowserRegistry.shared.cleanTitle(title, bundleID: bundleID)
+                }
                 let key = m == .recording ? nil : t.songKeysHeard[1]
                 let own = key.flatMap(keyPlays)  // the page's own word goes before the browser's mark
                 if let key, own == nil, axString(key, kAXRoleAttribute) == nil {
@@ -191,7 +260,9 @@ extension CanvasView {
                     // Chrome's mark comes up to 2 s after the key changed. Later, muted: it
                     // plays, and nothing sounds. A page that names no song can have a Pause for
                     // something else
-                    if web == nil || t.songName == nil, says == true, of == nil, asked - t.playedAt > 4 { m = .quiet }
+                    if web == nil || t.songName == nil, says == true, resolvedOf == nil, asked - t.playedAt > 4 {
+                        m = .quiet
+                    }
                 } else if m == .audio, web != nil {  // not read while its old mark says nothing
                     var moved = false
                     var stands = false  // its place in the song, until something proved that it plays
@@ -222,7 +293,7 @@ extension CanvasView {
                     t.songNew = true
                 }
                 if web == nil, m == .audio, t.songKeysHeard[1] == nil, asked - t.songAt > 5,
-                    soundSaid(title: title, tabs: []) != nil, let page = pageIn(ax)
+                    inFront, let page = pageIn(ax)
                 {  // the tab in front sounds: its key now, not at your first press
                     t.songAt = asked
                     stirPage(page)
@@ -235,18 +306,43 @@ extension CanvasView {
                         t.songSlides = t.songBar.map(canSlide) ?? false
                     }
                 }
-                let song = m == .audio ? web.map { self.songOf(t, ax, of ?? title, $0.0, $0.1) } : nil
+                let song = m == .audio ? web.map { self.songOf(t, ax, resolvedOf ?? title, $0.0, $0.1) } : nil
                 // the first look at a player: its mark may be an old one
                 let told = says ?? (song == nil ? nil : t.songKeysHeard[1].flatMap(keyPlays))
                 if told == false { m = .quiet }
+                if says == nil, let told { t.keySaid = told }  // a player found again: lookKeys compares with this one
                 let post =
                     web == nil && m == .audio
                     // a page of posts in a window with tabs; any other: the tab's title
-                    ? (soundSaid(title: title, tabs: []) == nil ? nil : self.posted(t, ax)) ?? Song() : nil
+                    ? (inFront ? self.posted(t, ax) : nil) ?? Song() : nil
                 return (
-                    t, m, names.isEmpty ? nil : s, of, song ?? post,
-                    song == nil && !(web == nil && own != nil) ? nil : t.songBar.flatMap(sliderSpot), told
+                    t, m, names.isEmpty ? nil : s, resolvedOf, song ?? post,
+                    song == nil && !(web == nil && own != nil) ? nil : t.songBar.flatMap(sliderSpot), told, inFront
                 )  // no names: the list is gone (tabs moved to the side), found again at the next look
+            }
+            // Single-window Core Audio fallback for custom-chrome browsers (e.g. Edge, Dia, Firefox) when Core Audio
+            // confirms output and AX exposes no audio label: never guesses when 2+ windows of that browser are open.
+            if on.output {
+                let allCandidates = all.map { a -> (id: CGWindowID, bundleID: String?, isWeb: Bool, isAudio: Bool) in
+                    let live = found.first(where: { $0.0 === a.0 })
+                    return (
+                        id: a.0.id, bundleID: a.6, isWeb: a.5 != nil,
+                        isAudio: live.map { $0.1 == .audio } ?? false
+                    )
+                }
+                let uniqueBundles = Set(all.compactMap(\.6))
+                for bid in uniqueBundles
+                where BrowserRegistry.shared.matchesAudioOutput(tileBundleID: bid, outputBundles: on.outputBundles) {
+                    guard let soleID = CanvasView.singleWindowAudioFallback(for: bid, candidates: allCandidates),
+                        let idx = found.firstIndex(where: { $0.0.id == soleID })
+                    else { continue }
+                    let rawTitle = axString(ws[idx].1, kAXTitleAttribute) ?? ws[idx].3
+                    let clean = BrowserRegistry.shared.cleanTitle(rawTitle, bundleID: bid)
+                    found[idx] = (
+                        found[idx].0, .audio, found[idx].2, clean, found[idx].4 ?? Song(), found[idx].5, found[idx].6,
+                        true
+                    )
+                }
             }
             // A browser's tab sounds, and Chrome says that at once: a web app whose mark stood there
             // before this app looked, and that nothing proved since (a new title, a slider that moved),
@@ -255,7 +351,7 @@ extension CanvasView {
             if zip(found, ws).contains(where: { $0.1 == .audio && $1.4 == nil }) {
                 for (i, w) in ws.enumerated() where found[i].1 == .audio && w.4 != nil && !w.0.songNew {
                     w.0.songOld = axString(w.1, kAXTitleAttribute)
-                    found[i] = (w.0, .quiet, found[i].2, nil, nil, nil, nil)
+                    found[i] = (w.0, .quiet, found[i].2, nil, nil, nil, nil, false)
                 }
             }
             // The sound goes on and nothing has had it for 12 s: one with an old mark plays again, read
@@ -266,7 +362,7 @@ extension CanvasView {
                 old.forEach { $0.songOld = nil }
             }
             DispatchQueue.main.async {
-                for (t, m, s, of, song, spot, says) in found where self.tiles[t.id] === t {
+                for (t, m, s, of, song, spot, says, inFront) in found where self.tiles[t.id] === t {
                     t.tabStrip = s
                     if let song, song != t.song {
                         let sameTitle = song.title == t.song?.title
@@ -313,6 +409,7 @@ extension CanvasView {
                         self.setMedia(t, m)
                         // A player that loads the place you sent it to says for a second that it stands
                     }
+                    t.frontAudio = m == .audio && inFront  // after setMedia: it asks what was true until now
                     if let says, let a = self.playAsk[t.id], says == a.on || asked > a.at + 1 {
                         self.playAsk[t.id] = nil
                         // The page has answered
@@ -470,7 +567,9 @@ extension CanvasView {
 
     func setMedia(_ t: Tile, _ m: Media) {
         guard t.media != m else { return }
-        if t.media == .audio, m == .quiet, !t.deaf, t.songKeys[1] != nil || CACurrentMediaTime() - t.soundAt > 10 {
+        if t.media == .audio, m == .quiet, !t.deaf,
+            t.songKeys[1] != nil || t.frontAudio || playAsk[t.id] != nil || CACurrentMediaTime() - t.soundAt > 10
+        {
             playHeld.insert(t.id)
         }
         if playAsk[t.id].map({ $0.on == (m == .audio) && CACurrentMediaTime() - $0.at < 5 }) != true {

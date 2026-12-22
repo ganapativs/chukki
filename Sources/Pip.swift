@@ -24,6 +24,14 @@ private func pipTop(_ p: CGPoint) -> CGWindowID? {
     }?[kCGWindowNumber as String] as? CGWindowID
 }
 
+/// Keeps untitled / Document PiP windows (e.g. Google Meet) on the hidden stage while Chukki is
+/// full-screen so moving them onto the desktop Space cannot trigger a Space switch. Native video PiP
+/// windows ("Picture-in-Picture" / "Picture in Picture", canJoinAllSpaces) float natively above
+/// full-screen Chukki with live hardware video, seek, hover, and resize at zero capture cost.
+func shouldKeepPipOnStage(seen: Bool, inFullScreen: Bool, title: String?) -> Bool {
+    seen && inFullScreen && !isPipTitle(title)
+}
+
 func pipWindowFrame(_ id: CGWindowID) -> CGRect? {
     (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first.flatMap(wsFrame)
 }
@@ -47,9 +55,14 @@ extension CanvasView {
         if let p = pip, p.id == f.w.windowID {
             p.window = f.w
             pipStageFrame = f.w.frame
-            if p.size != f.w.frame.size {
+            let onStage = stageBounds.contains(CGPoint(x: f.w.frame.midX, y: f.w.frame.midY))
+            p.pipOnly = true
+            p.region = onStage ? f.w.frame : nil
+            p.staged = onStage
+            let sizeChanged = p.size != f.w.frame.size
+            if sizeChanged || p.part != p.shown {
                 p.size = f.w.frame.size
-                p.setLOD(LOD(res: miniLOD(p).res, fps: 30), fresh: true)
+                p.setLOD(LOD(res: miniLOD(p).res, fps: min(stageHz, 60)), fresh: sizeChanged)
                 settled = false
                 wake()
             }
@@ -59,6 +72,10 @@ extension CanvasView {
         pip?.stop()
         let t = Tile(id: f.w.windowID, window: f.w, size: f.w.frame.size, origin: .zero)
         t.ax = f.e
+        t.pipOnly = true
+        let initialOnStage = stageBounds.contains(CGPoint(x: f.w.frame.midX, y: f.w.frame.midY))
+        t.region = initialOnStage ? f.w.frame : nil
+        t.staged = initialOnStage
         pip = t
         pipAt = nil
         pipStageFrame = f.w.frame
@@ -77,11 +94,30 @@ extension CanvasView {
             let p = pipSpot(t.size, places: places, busy: (inside ?? focus).map { $0.slot % places.count }), p != pipAt
         else { return }
         pipAt = p
-        pipStageFrame = CGRect(origin: p, size: t.size)
+        let target = CGRect(origin: p, size: t.size)
+        pipStageFrame = target
+        t.pipOnly = true
+        t.region = target
+        t.staged = stageBounds.contains(CGPoint(x: target.midX, y: target.midY))
         // their pictures leave it out (Tile.others)
         for x in tiles.values where places[x.slot % places.count].contains(p) { x.newcomer = true }
         streamsCheckDue = true
-        axQueue.async { axSet(e, at: p) }
+        axQueue.async {
+            axSet(e, at: p)
+            usleep(80_000)
+            let landed = pipWindowFrame(t.id) ?? axFrame(e) ?? target
+            DispatchQueue.main.async {
+                guard self.pip === t else { return }
+                self.pipStageFrame = landed
+                t.size = landed.size
+                let onStage = self.stageBounds.contains(CGPoint(x: landed.midX, y: landed.midY))
+                t.region = onStage ? landed : nil
+                t.staged = onStage
+                t.setLOD(LOD(res: self.miniLOD(t).res, fps: min(stageHz, 60)), fresh: true)
+                self.settled = false
+                self.wake()
+            }
+        }
     }
     /// Hands the live macOS cursor to the real floating PiP window on the hidden display for native 120 fps
     /// hover, CSS tooltips, popups, clicks, and scrolling.
@@ -107,6 +143,9 @@ extension CanvasView {
         cursor.isHidden = false
         if arrow.contents == nil { refreshCursorShape() }
         warp(target)
+        if let ax = t.ax {
+            axQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) }
+        }
         hand?.aim(HandMap(r: pf, v: vf, b: bounds, k: vf.width / pf.width, whole: false, stage: stage))
         if let w = window {
             let q = w.convertPoint(toScreen: convert(viewPoint, to: nil))

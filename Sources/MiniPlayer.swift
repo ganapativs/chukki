@@ -564,7 +564,7 @@ extension CanvasView {
             m.placed = f
             m.frame = f
         }
-        if t === pip { t.setLOD(LOD(res: miniLOD(t).res, fps: 30)) }
+        if t === pip { t.setLOD(LOD(res: miniLOD(t).res, fps: min(stageHz, 60))) }
         guard fresh else { return }
         addSubview(m)
         rise(m)

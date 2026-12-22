@@ -11,7 +11,7 @@ enum SettingKey: String, CaseIterable {
         ripple
     case focusBackdrop
     case halftoneAt, halftoneCell, playBar, equalizer, eqLook, eqSmall, eqColours, saverEvery, toolbarPlace
-    case browserEngines, extensionBridge, switcherScope, switcherTabs
+    case browserEngines, disabledBrowsers, extensionBridge, switcherScope, switcherTabs
     case autoStackMedia, autoStackDomain, autoColorProfile
 }
 
@@ -32,6 +32,7 @@ final class Settings: ObservableObject {
         "halftoneAt": "0,0", "halftoneCell": "Small",
         "playBar": true, "equalizer": true, "eqLook": Look.mirror.rawValue, "eqSmall": SmallLook.bars.rawValue,
         "eqColours": Inks.cover.rawValue, "saverEvery": "30", "toolbarPlace": "Top", "browserEngines": "Chromium",
+        "disabledBrowsers": "",
         "extensionBridge": false, "switcherScope": "All", "switcherTabs": true,
         "autoStackMedia": false, "autoStackDomain": false, "autoColorProfile": false,
             // PlayBar.swift, Equalizer.swift, Saver.swift. halftoneAt: Halftone's light, "x,y" in 0...1 of the
@@ -159,6 +160,8 @@ final class Settings: ObservableObject {
                     return refuse(key, value)
                 }
                 v = e
+            case "disabledBrowsers":
+                v = BrowserRegistry.formatDisabled(BrowserRegistry.parseDisabled(s))
             case "switcherScope":
                 guard let sc = Settings.switcherScopes.first(where: { $0.lowercased() == s.lowercased() }) else {
                     return refuse(key, value)
