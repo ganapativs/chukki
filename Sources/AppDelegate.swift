@@ -235,18 +235,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             }
             // Auth sheet just dismissed and returned focus to the browser tile: bring the canvas back to it.
             if let v = self.canvas, let pending = v.authReturn {
+                v.authReturn = nil  // the next app in front decides: any other one was your own choice
                 let elapsed = CACurrentMediaTime() - pending.at
-                if elapsed >= 30 {
-                    v.authReturn = nil
-                } else if let bid = app?.bundleIdentifier, bid == pending.tile.app?.bundleIdentifier {
-                    v.authReturn = nil
-                    if !self.window.isOnActiveSpace {
-                        let t = pending.tile
-                        log("auth: returning to unlocked window \(t.id) after \(String(format: "%.1f", elapsed)) s")
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                            self.back()
-                            if v.tiles[t.id] === t { v.focusOn(t) }
-                        }
+                let t = pending.tile
+                if elapsed < 30, let bid = app?.bundleIdentifier, bid == t.app?.bundleIdentifier,
+                    !self.window.isOnActiveSpace
+                {
+                    log("auth: returning to unlocked window \(t.id) after \(String(format: "%.1f", elapsed)) s")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        self.back()
+                        if v.tiles[t.id] === t { v.focusOn(t) }
                     }
                 }
             }
@@ -654,7 +652,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc func newIncognito() {
         if let c = canvas {
             c.openWindow(
-                browserID: c.focus?.app?.bundleIdentifier ?? chromeID,
+                browserID: BrowserRegistry.shared.hostBrowser(of: c.focus?.app?.bundleIdentifier) ?? chromeID,
                 profile: c.focus?.profile, incognito: true,
                 at: c.cam.toWorld(CGPoint(x: c.bounds.midX, y: c.bounds.midY)))
         }

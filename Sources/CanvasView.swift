@@ -148,11 +148,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         // A timer may fire late, so the system can wake the CPU once for several of them
         restTimer!.tolerance = 0.02
     }
-    var denied = false, deniedAt = 0.0, refreshing = false, refreshN = 0, seeded = false, profileNames: [String] = [],
+    var denied = false, deniedAt = 0.0, refreshing = false, refreshN = 0, seeded = false,
         // Main: per-browser cached profiles from AX menus (bundleID -> profile names)
         browserProfiles: [String: [String]] = [:], browserProfilesAt = 0.0,
-        // Main: Chrome began to send sound
-        profilesAt = 0.0, placeWait = Set<CGWindowID>(),
+        placeWait = Set<CGWindowID>(),
         wakePending = false,
         // On-screen windows front to back, from refresh off the main thread.
         zOrder: [CGWindowID] = []

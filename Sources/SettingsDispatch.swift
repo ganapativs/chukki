@@ -97,6 +97,7 @@ extension CanvasView {
                         let spot = CGPoint(x: home.minX + 60, y: home.minY + 60)
                         axQueue.async { axSet(ax, at: spot) }
                     }
+                    if focus === t { focus = nil }
                     forget(t)
                 }
             }

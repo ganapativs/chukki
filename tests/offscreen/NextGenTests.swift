@@ -427,12 +427,16 @@ func renderNextGen() {
     let (spWin, spView, spTiles) = makeCanvas(theme: "Graphite")
     spView.choose([spTiles[0].id, spTiles[1].id])
     let origLeftSize = spTiles[0].size
+    for t in spTiles { t.region = CGRect(origin: CGPoint(x: 5000, y: 40), size: t.size) }
     spView.focusSplitPair(.even)
     RunLoop.main.run(until: Date().addingTimeInterval(0.25))
     ok("SplitFocus enters 50/50 side-by-side mode", spView.splitPair?.ratio == .even && spView.splitSeam != nil)
     ok(
         "SplitFocus queues real browser resizes before setSize overwrites tile size",
         spTiles[0].want != nil && spTiles[1].want != nil)
+    ok(
+        "SplitFocus captures each half at its new size, not the old part stretched",
+        spTiles[0].region?.size == spTiles[0].size && spTiles[1].region?.size == spTiles[1].size)
     snap(spView, "\(dir)/nextgen-split-5050-dark.png")
     let beforeSwapLeft = spView.splitPair?.left
     spView.swapSplitPair()
@@ -546,7 +550,7 @@ func renderNextGen() {
             webApps: Array(BrowserRegistry.shared.webAppURLs().prefix(8)),
             openWebAppBundleIDs: [], selectedBrowserID: "com.google.Chrome", query: "")
         let popDown = NewWindowPopoverView(
-            model: m, ink: lv.ink, light: false, hostCanvas: lv, anchor: anchorDown, opensDown: true)
+            model: m, ink: lv.ink, light: false, anchor: anchorDown, opensDown: true)
         lv.addSubview(popDown)
         popDown.position(in: lv.bounds)
         var maxYs: [CGFloat] = [popDown.frame.maxY]
@@ -563,7 +567,7 @@ func renderNextGen() {
 
         let anchorUp = CGPoint(x: 100, y: 60)
         let popUp = NewWindowPopoverView(
-            model: m, ink: lv.ink, light: false, hostCanvas: lv, anchor: anchorUp, opensDown: false)
+            model: m, ink: lv.ink, light: false, anchor: anchorUp, opensDown: false)
         lv.addSubview(popUp)
         popUp.position(in: lv.bounds)
         var minYs: [CGFloat] = [popUp.frame.minY]
@@ -575,6 +579,26 @@ func renderNextGen() {
             "NewWindowPopover bottom edge stays pinned when switching browsers (opensDown=false)",
             minYs.allSatisfy { abs($0 - anchorUp.y) < 1 })
         popUp.removeFromSuperview()
+
+        let many = NewWindowPopoverView(
+            model: NewWindowLauncherModel(
+                browsers: allModelBrowsers, profiles: ["com.google.Chrome": (1...8).map { "Profile \($0)" }],
+                webApps: [], openWebAppBundleIDs: [], selectedBrowserID: "com.google.Chrome", query: ""),
+            ink: lv.ink, light: false, anchor: anchorUp, opensDown: false)
+        lv.addSubview(many)
+        many.position(in: lv.bounds)
+        lv.layoutSubtreeIfNeeded()  // the glass gives its content the panel's new height here
+        let field = many.descendants.compactMap { $0 as? NSTextField }.first(where: \.isEditable)!
+        let mid = lv.convert(CGPoint(x: field.bounds.midX, y: field.bounds.midY), from: field)
+        ok("NewWindowPopover search field takes a click", many.hitTest(mid)?.isDescendant(of: field) == true)
+        for _ in 0..<7 {
+            _ = many.control(field, textView: NSTextView(), doCommandBy: #selector(NSResponder.moveDown(_:)))
+        }
+        let rows = many.descendants.compactMap { $0.accessibilityLabel() }
+        ok(
+            "NewWindowPopover shows the row the arrow keys picked",
+            rows.contains { $0.hasPrefix("Profile 8") } && !rows.contains { $0.hasPrefix("Profile 1") })
+        many.removeFromSuperview()
     }
 
     // Render dark Chrome, dark Safari, and light Chrome popover screenshots directly over the canvas.
@@ -590,7 +614,7 @@ func renderNextGen() {
             x: lv.toolbar?.frame.minX ?? (lv.bounds.midX - 131),
             y: isTop ? (lv.toolbar?.frame.minY ?? lv.bounds.maxY - 50) - 8 : 58)
         let pop = NewWindowPopoverView(
-            model: m, ink: lv.ink, light: Settings.shared.theme.light, hostCanvas: lv,
+            model: m, ink: lv.ink, light: Settings.shared.theme.light,
             anchor: anchor, opensDown: isTop)
         lv.addSubview(pop)
         pop.position(in: lv.bounds)
@@ -681,6 +705,33 @@ func renderNextGen() {
                     (11, "com.apple.Safari", 400, "Big Buck Bunny - YouTube", false, 1, 1),
                 ]) == 11
     )
+    ok(
+        "a sound helper that many apps share gives a song to no window it does not name",
+        matchNowPlayingTileID(
+            bundleID: "com.apple.WebKit.GPU", pid: 500, title: "Big Buck Bunny",
+            candidates: [(10, "com.apple.Safari", 400, "Wikipedia", true, 9, 9)]) == nil
+            && CanvasView.singleWindowAudioFallback(
+                for: "org.mozilla.firefox",
+                candidates: [(1, "org.mozilla.firefox", false, false), (2, "app.zen-browser.zen", false, false)]) == nil
+            && CanvasView.singleWindowAudioFallback(
+                for: "org.mozilla.firefox", candidates: [(1, "org.mozilla.firefox", false, false)]) == 1
+    )
+    ok(
+        "a page's title about muting is not a sound, the tab's own mute button is",
+        !axTextsSayPlaying(["How to mute audio"], titles: ["News", "How to mute audio"])
+            && axTextsSayPlaying(["How to mute audio", "Mute tab"], titles: ["News", "How to mute audio"]))
+    ok(
+        "only a sign-in prompt of macOS is one, not every system prompt",
+        !isSystemAuthOwner(name: "CoreServicesUIAgent", bundleID: "com.apple.coreservicesuiagent"))
+    let npView = CanvasView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+    let npTile = Tile(id: 77, window: nil, size: CGSize(width: 800, height: 600), origin: .zero)
+    npTile.tabTitle = "Wikipedia"
+    npTile.song = Song(title: "Big Buck Bunny")
+    npView.nowPlayingTileID = 77
+    npView.nowPlayingOn = true
+    let behind = npView.soundsInFront(npTile)
+    npTile.tabTitle = "Big Buck Bunny - YouTube"
+    ok("a song in a tab behind is not the front tab's", !behind && npView.soundsInFront(npTile))
     ok(
         "Multi-browser PiP detection covers Chromium and Firefox Picture-in-Picture",
         isPipTitle("Picture in Picture") && isPipTitle("Picture-in-Picture")
@@ -784,6 +835,8 @@ func renderNextGen() {
             && CanvasView.singleWindowAudioFallback(
                 for: "com.microsoft.edgemac",
                 candidates: [(1, "com.microsoft.edgemac", false, true)]) == nil
+            && CanvasView.singleWindowAudioFallback(
+                for: "com.apple.Safari", candidates: [(1, "com.apple.Safari", false, false)]) == nil
     )
     let chromiumAdapter = ChromiumAdapter()
     ok(

@@ -1057,6 +1057,10 @@
         assert(
             soundSaid(title: "Film", tabs: ["Mail", "Song - Audio playing - 90 MB"]) == "Song"
                 && soundSaid(title: "Film \u{2013} Audio playing", tabs: []) == "Film"
+                && tabWords("Map - Memory usage - 60.4 MB") == "Map"
+                && tabWords("Map - High memory usage - 1.2 GB") == "Map"
+                && tabWords("Song - Audio playing - Memory usage - 90 MB") == "Song"
+                && tabWords("DDR5 - Desktop - 16 GB") == "DDR5 - Desktop - 16 GB"
                 && soundSaid(title: "Film", tabs: ["Mail"]) == nil, "the tab that sounds gives the name")
         var x: CGFloat = 0
         var v: CGFloat = 0
@@ -1749,11 +1753,38 @@
                 && !geck.isPrivateWindow(title: "New Tab \u{2014} Mozilla Firefox"),
             "private and locked-private window titles are detected across all engines")
         assert(
+            !chrom.isPrivateWindow(title: "How to use Incognito mode - Google Chrome")
+                && !chrom.isPrivateWindow(title: "notes (private) - Google Chrome")
+                && !chrom.isPrivateWindow(title: "New private beaches - Brave")
+                && chrom.isPrivateWindow(title: "New Tab - [InPrivate] - Microsoft Edge")
+                && !saf.isPrivateWindow(title: "About Private Browsing")
+                && !geck.isPrivateWindow(title: "Common myths about private browsing")
+                && geck.isPrivateWindow(title: "Docs \u{2014} Private Browsing"),
+            "a page about private windows is not a private window")
+        assert(
+            chrom.isBrowserWindow(title: "About us - Brave", bundleID: "com.brave.Browser")
+                && !chrom.isBrowserWindow(title: "About Brave", bundleID: "com.brave.Browser")
+                && geck.isBrowserWindow(title: "About us", bundleID: "org.mozilla.firefox")
+                && !geck.isBrowserWindow(title: "About Firefox", bundleID: "org.mozilla.firefox"),
+            "a page called About is a window, the browser's own About box is not")
+        assert(
+            ["Meredith", "Work", "Addison"].allSatisfy(isProfileName)
+                && !["Edit Profile\u{2026}", "Add Profile\u{2026}", "Manage Profiles", "Open Guest Window", ""]
+                    .contains(
+                        where: isProfileName),
+            "a profile menu's commands are not profiles, and a name that holds one of their words is")
+        assert(
+            BrowserRegistry.shared.hostBrowser(of: "com.google.Chrome.app.abc") == "com.google.Chrome"
+                && BrowserRegistry.shared.hostBrowser(of: "com.apple.Safari") == "com.apple.Safari"
+                && BrowserRegistry.shared.hostBrowser(of: "com.apple.mail") == nil,
+            "a web app belongs to the browser that made it")
+        assert(
             chrom.cleanTitle("Docs - Google Chrome \u{2013} Work") == "Docs"
                 && chrom.cleanTitle("Home - Brave") == "Home"
                 && chrom.cleanTitle("Mail - Microsoft Edge") == "Mail"
                 && chrom.cleanTitle("Notes - Dia") == "Notes"
                 && saf.cleanTitle("Docs \u{2014} Private Browsing") == "Docs"
+                && saf.cleanTitle("Docs, Private Browsing") == "Docs"
                 && saf.cleanTitle("Home \u{2014} Safari Technology Preview") == "Home"
                 && geck.cleanTitle("Search \u{2014} Mozilla Firefox Private Browsing") == "Search",
             "cleanTitle strips browser suffixes without losing page title")

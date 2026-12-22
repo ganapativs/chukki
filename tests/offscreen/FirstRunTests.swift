@@ -99,7 +99,7 @@ func renderFirstRun() {
     for theme in ["Graphite", "Paper"] {  // the toast's action and the closed lock, on a dark and a light theme
         UserDefaults.standard.setVolatileDomain(["theme": theme], forName: UserDefaults.argumentDomain)
         scene("toast-\(theme)") { v in
-            v.showToast(Copy.Toast.notOpened, action: Copy.Toast.tryAgain)
+            v.showToast(Copy.Toast.notOpened("Chrome"), action: Copy.Toast.tryAgain)
             return v.toast
         }
         let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))

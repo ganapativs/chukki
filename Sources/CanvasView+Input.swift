@@ -652,16 +652,15 @@ extension CanvasView {
     // extensions and logins are Chrome's own. No ring at the spot: The placeholder and the flight to it show
     // where it opens.
     func askNewWindow(at p: CGPoint, fromBar: Bool = false) {
-        if let existing = newWindowPopover {
+        if newWindowPopover != nil {
             closeNewWindowPopover(animated: true)
             if fromBar { return }
-            _ = existing
         }
         leaveTile()
         menuSpot = cam.toWorld(p)
         // Settings > Windows: one profile for every new window, so no menu
         let fixed = Settings.shared.string(.newWindowProfile)
-        if !fixed.isEmpty {
+        if !fixed.isEmpty, BrowserRegistry.shared.isBrowserEnabled(chromeID) {  // it is a profile of Chrome
             log("menu: none, new windows open with profile \(fixed)")
             return openWindow(browserID: chromeID, profile: fixed, incognito: false, at: menuSpot)
         }
@@ -699,10 +698,10 @@ extension CanvasView {
             anchor = CGPoint(x: p.x - NewWindowPopoverView.popoverWidth / 2, y: opensDown ? p.y - 6 : p.y + 6)
         }
         let pop = NewWindowPopoverView(
-            model: model, ink: ink, light: Settings.shared.theme.light, hostCanvas: self,
+            model: model, ink: ink, light: Settings.shared.theme.light,
             anchor: anchor, opensDown: opensDown)
         pop.position(in: bounds)
-        pop.onPick = { [weak self] target, _ in
+        pop.onPick = { [weak self] target in
             guard let self else { return }
             let spot = self.menuSpot
             self.closeNewWindowPopover(animated: true)
@@ -782,8 +781,7 @@ extension CanvasView {
         }
         return m
     }
-    /// Chrome's profile names (kept for compatibility) plus every other running enabled browser's profiles.
-    func askProfiles() { askAllBrowserProfiles() }
+    /// The profile names of every enabled browser that runs, for the launcher and the menu.
     func askAllBrowserProfiles() {
         let now = CACurrentMediaTime()
         guard now - browserProfilesAt > 20 else { return }
@@ -800,25 +798,14 @@ extension CanvasView {
             }
             DispatchQueue.main.async {
                 self.browserProfiles.merge(found) { _, new in new }
-                if let cp = found[chromeID], !cp.isEmpty { self.profileNames = cp }
                 self.newWindowPopover?.updateProfiles(self.browserProfiles)
             }
         }
     }
     @objc func pick(_ i: NSMenuItem) {
-        guard let a = i.representedObject as? [Any] else {
-            return log("menu: \(i.title) has no profile to open")
-        }
-        let bid: String
-        let name: String
-        let incognito: Bool
-        if a.count == 3, let b = a[0] as? String, let n = a[1] as? String, let inc = a[2] as? Bool {
-            (bid, name, incognito) = (b, n, inc)
-        } else if a.count == 2, let n = a[0] as? String, let inc = a[1] as? Bool {
-            (bid, name, incognito) = (chromeID, n, inc)
-        } else {
-            return log("menu: \(i.title) has invalid payload")
-        }
+        guard let a = i.representedObject as? [Any], a.count == 3, let bid = a[0] as? String,
+            let name = a[1] as? String, let incognito = a[2] as? Bool
+        else { return log("menu: \(i.title) has no profile to open") }
         log("menu: picked \(i.title) (\(bid))")
         openWindow(browserID: bid, profile: name.isEmpty ? nil : name, incognito: incognito, at: menuSpot)
     }
@@ -874,9 +861,7 @@ extension CanvasView {
         defer { slow("open window", t0) }
         guard !places.isEmpty else { return showToast(Copy.Toast.notReady) }
         let adapter = BrowserRegistry.shared.anyAdapter(for: browserID) ?? ChromiumAdapter()
-        let browserLabel =
-            BrowserRegistry.shared.installedBrowsers().first(where: { $0.bundleID == browserID })?.shortName
-            ?? "Chrome"
+        let browserLabel = BrowserRegistry.shared.shortName(browserID)
         // Loader.swift: frame 0 is a placeholder at a free spot and the flight to it
         let ph = startLoader(
             at: spot, profile: profile ?? (browserID == chromeID ? nil : browserLabel), incognito: incognito)
@@ -904,6 +889,11 @@ extension CanvasView {
                 return showToast(Copy.Toast.notOpened(browserLabel))
             }
             let args = adapter.coldStartArguments(incognito: incognito, bundleID: browserID)
+            // Safari, Dia and Arc take no such switch: once started, their menu opens the window. Until it is
+            // pressed no window is the asked one (isAskedWindow): the one they open at a start is a normal one, and
+            // Dia's title does not tell them apart.
+            let byMenu = args.isEmpty && (incognito || profile != nil)
+            if byMenu { pendingProfiles = -1 }
             let cfg = NSWorkspace.OpenConfiguration()
             cfg.activates = false
             cfg.arguments = args
@@ -915,16 +905,27 @@ extension CanvasView {
                             self.pendingPid = pid
                             self.watchChrome(pid)
                         }
-                        // Safari doesn't accept a --private CLI flag, so once launched press its File menu item.
-                        if args.isEmpty && (incognito || profile != nil) {
+                        if byMenu {
                             func tryMenu(_ n: Int) {
                                 guard self.asking === ph, n < 25 else { return }
                                 axQueue.asyncAfter(deadline: .now() + 0.25) {
+                                    // its own first window comes before the press, or not at all (3 s)
+                                    let last = axMap(pid).keys.max()
                                     let ok =
-                                        profile.map {
+                                        (last != nil || n > 12)
+                                        && (profile.map {
                                             adapter.openProfile($0, incognito: incognito, pid: pid, bundleID: browserID)
-                                        } ?? adapter.performFileAction(incognito ? .newIncognito : .newWindow, pid: pid)
-                                    if !ok { DispatchQueue.main.async { tryMenu(n + 1) } }
+                                        } == true
+                                            || adapter.performFileAction(
+                                                incognito ? .newIncognito : .newWindow, pid: pid))
+                                    DispatchQueue.main.async {
+                                        guard ok else { return tryMenu(n + 1) }
+                                        guard self.asking === ph else { return }
+                                        self.pendingAfter = max(self.pendingAfter, last ?? 0)
+                                        self.pendingProfiles = incognito ? 2 : 1
+                                        self.pollFast = max(self.pollFast, CACurrentMediaTime() + 10)
+                                        self.refresh()  // the window can be here before this rule
+                                    }
                                 }
                             }
                             tryMenu(0)
@@ -948,18 +949,15 @@ extension CanvasView {
             pendingProfiles = incognito ? 2 : 1
             axQueue.async {
                 let ok: Bool
-                if let name = profile, !name.isEmpty,
+                if let name = profile,
                     adapter.openProfile(name, incognito: incognito, pid: pid, bundleID: browserID)
                 {
                     ok = true
-                } else if let name = profile, !name.isEmpty {
-                    let profs = adapter.profiles(pid: pid)
-                    if let hit = profs.first(where: { $0.name == name }) {
+                } else {
+                    if let hit = adapter.profiles(pid: pid).first(where: { $0.name == profile }) {
                         AXUIElementPerformAction(hit.item, kAXPressAction as CFString)
                         Thread.sleep(forTimeInterval: 0.25)
                     }
-                    ok = chromeFile(pid, incognito ? .newIncognito : .newWindow, bundleID: browserID)
-                } else {
                     ok = chromeFile(pid, incognito ? .newIncognito : .newWindow, bundleID: browserID)
                 }
                 DispatchQueue.main.async {

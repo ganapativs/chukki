@@ -3,10 +3,9 @@ import AppKit
 import CoreAudio
 
 let chromeID = "com.google.Chrome"
-/// Chromium-family browsers. A web app of one runs as its own process, with the id "<browser id>.app.<app id>" and
+/// A web app of a Chromium browser runs as its own process, with the id "<browser id>.app.<app id>" and
 /// the executable app_mode_loader (for Chrome: com.google.Chrome.app.lodlkdfmihgonocnmddehnfgiljnadcf, measured).
 /// Its windows belong to that process, not to Chrome.
-let browserIDs: Set<String> = ChromiumAdapter().bundleIDs
 /// The one rule for "its windows can be tiles": any enabled BrowserAdapter (Chromium default, plus Safari/Gecko
 /// when enabled in Settings), or any Chromium web app by its executable.
 func isChromium(_ bundleID: String?, exe: String?) -> Bool {
@@ -43,9 +42,7 @@ func isWebApp(_ a: NSRunningApplication?) -> Bool {
 /// Recognizes macOS authentication UI processes (Touch ID / password unlock sheets for Safari Private Browsing).
 func isSystemAuthOwner(name: String?, bundleID: String?) -> Bool {
     let bid = bundleID?.lowercased() ?? ""
-    if bid == "com.apple.localauthentication.uiagent" || bid == "com.apple.securityagent"
-        || bid == "com.apple.coreservicesuiagent" || bid.contains("coreautha")
-    {
+    if bid == "com.apple.localauthentication.uiagent" || bid == "com.apple.securityagent" || bid.contains("coreautha") {
         return true
     }
     let low = name?.lowercased() ?? ""
@@ -58,25 +55,6 @@ func isSystemAuthApp(_ app: NSRunningApplication?) -> Bool {
 }
 func isChromiumApp(_ a: NSRunningApplication?) -> Bool {
     a.map { isChromium($0.bundleIdentifier, exe: $0.executableURL?.lastPathComponent) } ?? false
-}
-/// The new-window menu's apps: every installed web app of any Chromium browser (~/Applications/<browser>
-/// Apps.localized; a web app's Info.plist has CrAppModeShortcutID), then the other Chromium browsers that are
-/// installed. Measured 2 ms + 1.9 ms.
-func chromiumApps() -> [URL] {
-    let fm = FileManager.default
-    let home = fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
-    let shims = ((try? fm.contentsOfDirectory(at: home, includingPropertiesForKeys: nil)) ?? []).filter {
-        $0.pathExtension == "localized"
-    }
-    .flatMap { (try? fm.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? [] }
-    .filter { Bundle(url: $0)?.object(forInfoDictionaryKey: "CrAppModeShortcutID") != nil }
-    let browsers = Set(
-        BrowserRegistry.shared.enabledBundleIDs.subtracting([chromeID]).compactMap {
-            NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0)
-        }
-    )
-    return shims.sorted { $0.lastPathComponent < $1.lastPathComponent }
-        + browsers.sorted { $0.lastPathComponent < $1.lastPathComponent }
 }
 // Accessibility helpers (public API): find and move the real Chrome window.
 func axFrame(_ e: AXUIElement) -> CGRect? {
@@ -171,6 +149,15 @@ func soundSaid(title: String, tabs: [String]) -> String? {
     }
     return nil
 }
+/// A tab's title alone. Chrome's tab says its hover card too: "Song - Audio playing - Memory usage - 90 MB".
+func tabWords(_ raw: String) -> String {
+    let said = soundSaid(title: raw, tabs: []) ?? raw
+    guard
+        let r = said.range(of: #" - (High )?memory usage - [^-]*$"#, options: [.regularExpression, .caseInsensitive]),
+        r.lowerBound > said.startIndex
+    else { return said }
+    return String(said[..<r.lowerBound])
+}
 /// What each tab says of itself. Tabs at the side lie some groups deep in the list, tabs at the top right in it.
 func tabNames(_ strip: AXUIElement) -> [String] {
     var q = [strip]
@@ -209,6 +196,10 @@ func axChromeAudioTextIndicatesPlaying(_ s: String) -> Bool {
         || low.contains("mute site") || low.contains("click to mute")
         || s.contains("\u{1F50A}")
 }
+/// The same for all the texts of one element, without the page's own titles: a page can be called "How to mute audio".
+func axTextsSayPlaying(_ texts: [String], titles: [String?]) -> Bool {
+    texts.contains { !titles.contains($0) && axChromeAudioTextIndicatesPlaying($0) }
+}
 /// Walks non-web window chrome (including Safari's Smart Search Field and Firefox's tab radio buttons) for
 /// browsers that expose active audio via a mute/speaker button rather than an "Audio playing" window title suffix.
 func chromeWindowAudio(_ ax: AXUIElement, title: String) -> (audible: Bool, inFront: Bool, tabTitle: String?) {
@@ -235,10 +226,10 @@ func chromeWindowAudio(_ ax: AXUIElement, title: String) -> (audible: Bool, inFr
             inTab = true
             tabSelected = (v[4] as? NSNumber)?.boolValue == true
             let raw = (v[1] as? String ?? v[2] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !raw.isEmpty { tabTitle = raw }
+            if !raw.isEmpty { tabTitle = tabWords(raw) }
         }
         if role == kAXButtonRole || role == kAXStaticTextRole || role == kAXRadioButtonRole,
-            texts.contains(where: axChromeAudioTextIndicatesPlaying)
+            axTextsSayPlaying(texts, titles: [title, tabTitle])
         {
             return (true, inTab ? tabSelected : true, tabTitle)
         }
@@ -277,10 +268,6 @@ func chromeAudioState(_ ours: Set<String>) -> (output: Bool, input: Bool, output
         inp = inp || flag(kAudioProcessPropertyIsRunningInput)
     }
     return (out, inp, active)
-}
-func chromeAudio(_ ours: Set<String>) -> (output: Bool, input: Bool) {
-    let s = chromeAudioState(ours)
-    return (s.output, s.input)
 }
 func axKids(_ e: AXUIElement) -> [AXUIElement] {
     var v: CFTypeRef?

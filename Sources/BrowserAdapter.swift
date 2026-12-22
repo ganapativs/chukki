@@ -89,7 +89,10 @@ extension BrowserAdapter {
     func privateLabel(for bundleID: String?) -> String { "Private" }
     func isPrivateWindow(title: String?) -> Bool {
         guard let title else { return false }
-        return title.localizedCaseInsensitiveContains("private browsing")
+        // The browser's own mark only: a page about private browsing is not a private window.
+        return title.range(
+            of: #"(\u2014.*|, )private browsing$|^private browsing( is locked.*)?$"#,
+            options: [.regularExpression, .caseInsensitive]) != nil
     }
     func marksPrivateInTitle(for bundleID: String?) -> Bool { true }
     func cleanTitle(_ raw: String) -> String { raw }
@@ -97,7 +100,7 @@ extension BrowserAdapter {
     func profiles(pid: pid_t) -> [(item: AXUIElement, name: String, current: Bool)] { [] }
     func openProfile(_ name: String, incognito: Bool, pid: pid_t, bundleID: String) -> Bool { false }
     func performFileAction(_ item: FileItem, pid: pid_t) -> Bool {
-        performSemanticFileAction(item, pid: pid)
+        performSemanticFileAction(item, pid: pid, byPlace: engine == .chromium)
     }
     func tabElements(in window: AXUIElement) -> [AXUIElement] {
         guard let strip = findTabStrip(window) else { return [] }
@@ -129,7 +132,7 @@ extension BrowserAdapter {
                 (vals[0] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 ?? (vals[1] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !rawTitle.isEmpty else { return nil }
-            let clean = soundSaid(title: rawTitle, tabs: []) ?? rawTitle
+            let clean = tabWords(rawTitle)
             let audible =
                 rawTitle.localizedCaseInsensitiveContains("audio playing")
                 || rawTitle.localizedCaseInsensitiveContains("playing audio")
@@ -159,8 +162,9 @@ extension BrowserAdapter {
     }
 }
 
-/// Shared semantic File menu press with History fallback for reopen-closed.
-private func performSemanticFileAction(_ item: FileItem, pid: pid_t) -> Bool {
+/// Shared semantic File menu press with History fallback for reopen-closed. byPlace: when no title matches (another
+/// language), the item at Chrome's place for it. Safari and Firefox have another item there.
+private func performSemanticFileAction(_ item: FileItem, pid: pid_t, byPlace: Bool) -> Bool {
     let m = chromeMenu(pid, "File")
     // Semantic title matching avoids clicking "New Tab" or "New Private Window with Tor" when browsers add
     // extra items above or between the classic Chrome File menu slots.
@@ -170,15 +174,12 @@ private func performSemanticFileAction(_ item: FileItem, pid: pid_t) -> Bool {
     if item == .reopenClosed {
         let hist = chromeMenu(pid, "History")
         if let hit = hist.first(where: { el in
-            let t = axString(el, kAXTitleAttribute) ?? ""
-            return t.localizedCaseInsensitiveContains("reopen last closed window")
-                || t.localizedCaseInsensitiveContains("restore previous")
-                || t.localizedCaseInsensitiveContains("recently closed")
+            (axString(el, kAXTitleAttribute) ?? "").localizedCaseInsensitiveContains("reopen last closed")
         }) {
             return AXUIElementPerformAction(hit, kAXPressAction as CFString) == .success
         }
     }
-    return m.count > item.rawValue
+    return byPlace && m.count > item.rawValue
         && AXUIElementPerformAction(m[item.rawValue], kAXPressAction as CFString) == .success
 }
 
@@ -245,15 +246,29 @@ func normalizedDomain(from urlOrTitle: String) -> String? {
     return nil
 }
 
-/// Strips any known browser suffix (with optional profile or private tag) from a raw window title.
+/// Strips any known browser suffix (with optional profile or private tag) from a raw window title. The last one in it:
+/// the page's own title can name another browser.
 private func stripSuffixes(_ raw: String, markers: [String]) -> String {
-    for m in markers {
-        if let r = raw.range(of: m, options: .backwards) {
-            let head = String(raw[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
-            if !head.isEmpty { return head }
-        }
-    }
-    return raw
+    guard let end = markers.compactMap({ raw.range(of: $0, options: .backwards)?.lowerBound }).max() else { return raw }
+    let head = raw[..<end].trimmingCharacters(in: .whitespaces)
+    return head.isEmpty ? raw : head
+}
+/// Whether a line of a Profiles menu names a profile, not a command that manages them.
+func isProfileName(_ line: String) -> Bool {
+    let low = line.lowercased()
+    let first = String(low.prefix { $0.isLetter })
+    return !low.isEmpty && !low.contains("guest") && !low.hasPrefix("new profile") && !low.hasPrefix("about profiles")
+        && !["edit", "add", "manage", "customize", "sync", "create"].contains(first)
+}
+private func menuProfile(_ el: AXUIElement) -> (item: AXUIElement, name: String, current: Bool) {
+    (
+        el, (axString(el, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespaces),
+        !(axString(el, "AXMenuItemMarkChar") ?? "").isEmpty
+    )
+}
+/// The profiles in a Profiles menu: its lines before the first separator.
+private func menuProfiles(_ items: [AXUIElement]) -> [(item: AXUIElement, name: String, current: Bool)] {
+    items.map(menuProfile).prefix { !$0.name.isEmpty }.filter { isProfileName($0.name) }
 }
 
 /// Chromium-family adapter: Chrome, Beta/Dev/Canary, Chromium, Edge, Brave, Arc, Dia, Vivaldi, Opera, Opera GX, PWAs.
@@ -282,10 +297,11 @@ struct ChromiumAdapter: BrowserAdapter {
     }
     func isPrivateWindow(title: String?) -> Bool {
         guard let title else { return false }
-        return title.localizedCaseInsensitiveContains("incognito")
-            || title.localizedCaseInsensitiveContains("inprivate")
-            || title.localizedCaseInsensitiveContains("(private)")
-            || title.localizedCaseInsensitiveContains("new private")
+        // The browser's own mark, or its private new tab. The word alone can be the page's.
+        return title.range(
+            of:
+                #"\((incognito|inprivate|private)\)(?!.* - )|\[inprivate\]|^new (incognito|inprivate|private) (tab|window)(?= - |$)"#,
+            options: [.regularExpression, .caseInsensitive]) != nil
     }
     func marksPrivateInTitle(for bundleID: String?) -> Bool {
         // Dia and Arc omit "Incognito" from their AX window titles.
@@ -308,8 +324,9 @@ struct ChromiumAdapter: BrowserAdapter {
         guard let title, !title.isEmpty else { return false }
         if title.contains(" - Google Chrome") { return true }
         guard let bundleID, bundleID != chromeID, bundleIDs.contains(bundleID) else { return false }
-        if isPipTitle(title) { return false }
-        return !["DevTools", "Task Manager", "About "].contains { title.hasPrefix($0) }
+        // "About Brave" is its own small window; "About us - Brave" is a page
+        if isPipTitle(title) || title.hasPrefix("About ") && !title.contains(" - ") { return false }
+        return !["DevTools", "Task Manager"].contains { title.hasPrefix($0) }
     }
     func profileName(from title: String?) -> String? {
         guard let title else { return nil }
@@ -327,22 +344,10 @@ struct ChromiumAdapter: BrowserAdapter {
         let items = chromeMenu(pid, "Profiles")
         let tagged = items.filter { axString($0, kAXIdentifierAttribute) == "switchToProfileFromMenu:" }
         if !tagged.isEmpty {
-            return tagged.map {
-                ($0, axString($0, kAXTitleAttribute) ?? "", !(axString($0, "AXMenuItemMarkChar") ?? "").isEmpty)
-            }
+            return tagged.map(menuProfile)
         }
-        // Forks like Brave/Edge/Dia omit Chrome's private menu identifier; collect profile entries before the
-        // first separator or management action.
-        var out: [(item: AXUIElement, name: String, current: Bool)] = []
-        let skip = ["edit", "add ", "manage", "guest", "customize", "sync"]
-        for el in items {
-            let t = (axString(el, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespaces)
-            if t.isEmpty { break }
-            let low = t.lowercased()
-            if skip.contains(where: { low.hasPrefix($0) || low.contains($0) }) { continue }
-            out.append((el, t, !(axString(el, "AXMenuItemMarkChar") ?? "").isEmpty))
-        }
-        return out
+        // Forks like Brave/Edge/Dia omit Chrome's private menu identifier
+        return menuProfiles(items)
     }
     func tabs(for windowID: CGWindowID, windowTitle: String, ax: AXUIElement?, pid: pid_t) -> [BrowserTab] {
         if let bridged = BrowserRegistry.externalTabsProvider?(windowID, windowTitle), !bridged.isEmpty {
@@ -364,29 +369,28 @@ struct SafariAdapter: BrowserAdapter {
     let bundleIDs: Set<String> = ["com.apple.Safari", "com.apple.SafariTechnologyPreview"]
     // macOS emits Safari and Safari TP audio from WebKit GPU/WebContent helper processes.
     let audioBundlePrefixes: Set<String> = ["com.apple.WebKit.GPU", "com.apple.WebKit.WebContent"]
-    func privateLabel(for bundleID: String?) -> String { "Private" }
     func isPrivateWindow(title: String?) -> Bool {
         guard let title else { return false }
-        let low = title.lowercased()
-        return low.contains("private browsing") || low.hasSuffix("— private") || low.hasSuffix("- private")
-            || low.contains("private browsing is locked")
+        return title.range(
+            of: #"(\u2014.*|, )private browsing$|\u2014 private$|^private browsing( is locked.*)?$"#,
+            options: [.regularExpression, .caseInsensitive]) != nil
     }
     func cleanTitle(_ raw: String) -> String {
         stripSuffixes(
             raw,
             markers: [
-                " \u{2014} Private Browsing", " \u{2014} Safari Technology Preview", " \u{2014} Safari",
+                " \u{2014} Private Browsing", ", Private Browsing", " \u{2014} Safari Technology Preview",
+                " \u{2014} Safari",
             ])
     }
     func isBrowserWindow(title: String?, bundleID: String?) -> Bool {
         guard let title, !title.isEmpty else { return false }
         let excluded = [
-            "Web Inspector", "Color Panel", "Fonts", "Downloads", "Activity", "General", "Tabs", "AutoFill",
+            "Color Panel", "Fonts", "Downloads", "Activity", "General", "Tabs", "AutoFill",
             "Passwords", "Search", "Security", "Privacy", "Websites", "Profiles", "Extensions", "Advanced",
             "Developer", "Feature Flags",
         ]
-        if excluded.contains(where: { title == $0 || title.hasPrefix("Web Inspector") }) { return false }
-        return true
+        return !title.hasPrefix("Web Inspector") && !excluded.contains(title)
     }
     func profileName(from title: String?) -> String? {
         guard let title else { return nil }
@@ -409,19 +413,7 @@ struct SafariAdapter: BrowserAdapter {
                 out.append((el, mid, !(axString(el, "AXMenuItemMarkChar") ?? "").isEmpty))
             }
         }
-        if out.isEmpty {
-            let skip = ["manage", "create", "add ", "edit"]
-            for el in chromeMenu(pid, "Profiles") {
-                let t = (axString(el, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespaces)
-                if t.isEmpty { break }
-                let low = t.lowercased()
-                if skip.contains(where: { low.contains($0) }) { continue }
-                if seen.insert(t).inserted {
-                    out.append((el, t, !(axString(el, "AXMenuItemMarkChar") ?? "").isEmpty))
-                }
-            }
-        }
-        return out
+        return out.isEmpty ? menuProfiles(chromeMenu(pid, "Profiles")) : out
     }
     func openProfile(_ name: String, incognito: Bool, pid: pid_t, bundleID: String) -> Bool {
         let items = chromeMenu(pid, "File")
@@ -431,9 +423,6 @@ struct SafariAdapter: BrowserAdapter {
         }
         if incognito {
             return performFileAction(.newIncognito, pid: pid)
-        }
-        if let el = items.first(where: { (axString($0, kAXTitleAttribute) ?? "") == "New \(name) Window" }) {
-            return AXUIElementPerformAction(el, kAXPressAction as CFString) == .success
         }
         return false
     }
@@ -463,16 +452,11 @@ struct GeckoAdapter: BrowserAdapter {
         "app.zen-browser.zen", "io.gitlab.librewolf-community.librewolf",
     ]
     let audioBundlePrefixes: Set<String> = ["org.mozilla.plugincontainer"]
-    func privateLabel(for bundleID: String?) -> String { "Private" }
-    func isPrivateWindow(title: String?) -> Bool {
-        guard let title else { return false }
-        return title.localizedCaseInsensitiveContains("private browsing")
-    }
     func cleanTitle(_ raw: String) -> String {
         stripSuffixes(
             raw,
             markers: [
-                " \u{2014} Mozilla Firefox Private Browsing", " \u{2014} Mozilla Firefox",
+                " \u{2014} Private Browsing", " \u{2014} Mozilla Firefox",
                 " \u{2014} Firefox Developer Edition", " \u{2014} Firefox Nightly",
                 " \u{2014} Zen Browser", " \u{2014} LibreWolf",
             ])
@@ -482,7 +466,10 @@ struct GeckoAdapter: BrowserAdapter {
     }
     func isBrowserWindow(title: String?, bundleID: String?) -> Bool {
         guard let title, !title.isEmpty, !isPipTitle(title) else { return false }
-        return !["About ", "Downloads", "Library", "Page Info", "Browser Console"].contains { title.hasPrefix($0) }
+        return !["Downloads", "Library", "Browser Console"].contains(title)
+            && !["About Firefox", "About Mozilla", "About Zen", "About LibreWolf", "Page Info"].contains {
+                title.hasPrefix($0)
+            }
     }
     func profileName(from title: String?) -> String? {
         guard let title else { return nil }
@@ -494,9 +481,10 @@ struct GeckoAdapter: BrowserAdapter {
         return axTabs(for: windowID, ax: ax)
     }
     func performFileAction(_ item: FileItem, pid: pid_t) -> Bool {
-        // Gecko drops AXPress on New Window / New Private Window while inactive; activate and post its native
-        // shortcut directly to Firefox's PID (Cmd+Shift+P for Private, Cmd+N for New Window).
-        if item == .newWindow || item == .newIncognito {
+        // Gecko drops AXPress on New Window / New Private Window while inactive, and has no File item that reopens a
+        // window; activate and post its native shortcut directly to Firefox's PID (Cmd+Shift+P for Private, Cmd+N
+        // for New Window, Cmd+Shift+N for the window closed last).
+        if item != .newTab {
             let app = NSRunningApplication(processIdentifier: pid)
             app?.activate()
             AXUIElementSetAttributeValue(
@@ -505,11 +493,11 @@ struct GeckoAdapter: BrowserAdapter {
                 usleep(25_000)
             }
             let key: CGKeyCode = item == .newIncognito ? 0x23 : 0x2D  // ANSI P / N
-            let flags: CGEventFlags = item == .newIncognito ? [.maskCommand, .maskShift] : [.maskCommand]
+            let flags: CGEventFlags = item == .newWindow ? [.maskCommand] : [.maskCommand, .maskShift]
             guard let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
                 let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false)
             else {
-                return performSemanticFileAction(item, pid: pid)
+                return performSemanticFileAction(item, pid: pid, byPlace: false)
             }
             down.flags = flags
             up.flags = flags
@@ -518,19 +506,10 @@ struct GeckoAdapter: BrowserAdapter {
             up.postToPid(pid)
             return true
         }
-        return performSemanticFileAction(item, pid: pid)
+        return performSemanticFileAction(item, pid: pid, byPlace: false)
     }
     func profiles(pid: pid_t) -> [(item: AXUIElement, name: String, current: Bool)] {
-        let skip = ["manage profiles", "new profile", "about profiles", "edit profiles"]
-        var out: [(item: AXUIElement, name: String, current: Bool)] = []
-        for el in chromeMenu(pid, "Profiles") {
-            let t = (axString(el, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespaces)
-            if t.isEmpty { break }
-            let low = t.lowercased()
-            if skip.contains(where: { low.hasPrefix($0) }) { continue }
-            out.append((el, t, !(axString(el, "AXMenuItemMarkChar") ?? "").isEmpty))
-        }
-        return out
+        menuProfiles(chromeMenu(pid, "Profiles"))
     }
 }
 
@@ -595,6 +574,17 @@ final class BrowserRegistry {
     var enabledBundleIDs: Set<String> {
         enabledAdapters.reduce(into: Set<String>()) { $0.formUnion($1.bundleIDs) }.subtracting(disabledBundleIDs)
     }
+    /// The browser an app belongs to: itself, or the one that made this web app (`<browser>.app.*`).
+    func hostBrowser(of bundleID: String?) -> String? {
+        guard let id = bundleID else { return nil }
+        let all = BrowserRegistry.allAdapters.flatMap(\.bundleIDs)
+        return all.contains(id) ? id : all.first { id.hasPrefix($0 + ".app.") }
+    }
+    func shortName(_ bundleID: String) -> String {
+        BrowserRegistry.curatedOrder.first { $0.bundleID == bundleID }?.shortName
+            ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)?.deletingPathExtension()
+            .lastPathComponent ?? "Chrome"
+    }
     /// Expands browser/web-app bundle IDs with engine audio helper prefixes (WebKit GPU/WebContent, Gecko plugincontainer)
     /// and host browsers for web-app shims (`<host>.app.*`) without pulling in unrelated browsers.
     func audioBundlePrefixes(for ids: Set<String>) -> Set<String> {
@@ -603,12 +593,7 @@ final class BrowserRegistry {
             if let a = anyAdapter(for: id) {
                 out.formUnion(a.audioBundlePrefixes)
             }
-            for a in BrowserRegistry.allAdapters {
-                for host in a.bundleIDs where id.hasPrefix(host + ".app.") {
-                    out.insert(host)
-                    out.formUnion(a.audioBundlePrefixes)
-                }
-            }
+            if let host = hostBrowser(of: id) { out.insert(host) }
         }
         return out
     }
@@ -649,25 +634,17 @@ final class BrowserRegistry {
         return BrowserRegistry.allAdapters.first(where: { $0.engine == .chromium })?
             .isBrowserWindow(title: title, bundleID: chromeID) ?? false
     }
+    /// The adapter of a browser, also one that is off; Chromium's when it is not known.
+    private func anyOrChromium(_ bundleID: String?) -> BrowserAdapter {
+        bundleID.flatMap { anyAdapter(for: $0) } ?? BrowserRegistry.allAdapters[0]
+    }
     func isPrivateWindow(title: String?, bundleID: String? = chromeID) -> Bool {
-        guard let title else { return false }
-        let a =
-            bundleID.flatMap { anyAdapter(for: $0) }
-            ?? BrowserRegistry.allAdapters.first(where: { $0.engine == .chromium })
-        return a?.isPrivateWindow(title: title) ?? false
+        anyOrChromium(bundleID).isPrivateWindow(title: title)
     }
     func marksPrivateInTitle(for bundleID: String?) -> Bool {
-        let a =
-            bundleID.flatMap { anyAdapter(for: $0) }
-            ?? BrowserRegistry.allAdapters.first(where: { $0.engine == .chromium })
-        return a?.marksPrivateInTitle(for: bundleID) ?? true
+        anyOrChromium(bundleID).marksPrivateInTitle(for: bundleID)
     }
-    func privateLabel(for bundleID: String?) -> String {
-        let a =
-            bundleID.flatMap { anyAdapter(for: $0) }
-            ?? BrowserRegistry.allAdapters.first(where: { $0.engine == .chromium })
-        return a?.privateLabel(for: bundleID) ?? "Private"
-    }
+    func privateLabel(for bundleID: String?) -> String { anyOrChromium(bundleID).privateLabel(for: bundleID) }
     func cleanTitle(_ raw: String, bundleID: String?) -> String {
         let a = bundleID.flatMap { anyAdapter(for: $0) }
         return a?.cleanTitle(raw) ?? raw

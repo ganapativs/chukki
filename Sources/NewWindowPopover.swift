@@ -252,7 +252,7 @@ private final class LauncherHitView: NSView {
 /// Floating glass New Window Launcher anchored to the `+` button (or double-click point).
 final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
     static let popoverWidth: CGFloat = 408
-    static let maxHeight: CGFloat = 560
+    static let maxHeight: CGFloat = 580
     static let lastBrowserKey = "lastNewWindowBrowser"
 
     private let ink: NSColor
@@ -266,22 +266,20 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
     private let bodyContainer = NSView()
     private let opensDown: Bool
     private let anchorPoint: CGPoint
-    private weak var hostCanvas: CanvasView?
     private let iconCache = NSCache<NSString, NSImage>()
-    var onPick: ((NewWindowTarget, Bool) -> Void)?
+    var onPick: ((NewWindowTarget) -> Void)?
     var onDismiss: (() -> Void)?
 
     var selectedBrowserID: String { model.selectedBrowserID }
 
     init(
-        model: NewWindowLauncherModel, ink: NSColor, light: Bool, hostCanvas: CanvasView?,
+        model: NewWindowLauncherModel, ink: NSColor, light: Bool,
         anchor: CGPoint, opensDown: Bool
     ) {
         self.model = model
         self.ink = ink
         self.light = light
         self.privateAccent = light ? hex(0x4537B8) : hex(0x9A8FFF)
-        self.hostCanvas = hostCanvas
         self.anchorPoint = anchor
         self.opensDown = opensDown
         super.init(frame: NSRect(x: 0, y: 0, width: Self.popoverWidth, height: 320))
@@ -338,8 +336,8 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             placeholderColor: ink.withAlphaComponent(Tokens.inkTertiary))
         searchField.delegate = self
         searchField.setAccessibilityLabel("Filter browsers, profiles, and apps")
-        content.addSubview(searchField)
         content.addSubview(bodyContainer)
+        content.addSubview(searchField)  // over the body, which fills the panel and would take its clicks
     }
 
     func updateProfiles(_ profiles: [String: [String]]) {
@@ -547,13 +545,13 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
                 tile.setAccessibilityLabel("\(b.fullName)\(b.isRunning ? ", running" : "")")
                 tile.onClick = { [weak self] mods in
                     if mods.contains(.option) {
-                        self?.onPick?(.browser(bundleID: b.bundleID, profile: nil, incognito: true), true)
+                        self?.onPick?(.browser(bundleID: b.bundleID, profile: nil, incognito: true))
                     } else {
                         self?.selectBrowser(b.bundleID)
                     }
                 }
                 tile.onDoubleClick = { [weak self] in
-                    self?.onPick?(.browser(bundleID: b.bundleID, profile: nil, incognito: false), false)
+                    self?.onPick?(.browser(bundleID: b.bundleID, profile: nil, incognito: false))
                 }
                 bodyContainer.addSubview(tile)
             }
@@ -585,7 +583,9 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         } else {
             let boldFont = Tokens.font((13, .semibold, 0))
             let regFont = Tokens.font((13, .medium, 0))
-            for (i, entry) in visibleEntries.prefix(maxRows).enumerated() {
+            // the rows that hold the picked one: the arrow keys go past the last row that fits
+            let top = max(0, pickIndex - maxRows + 1)
+            for (i, entry) in visibleEntries.enumerated().dropFirst(top).prefix(maxRows) {
                 cursorY -= rowH
                 let picked = i == pickIndex
                 let row = LauncherHitView(frame: NSRect(x: 8, y: cursorY + 2, width: W - 16, height: rowH - 4))
@@ -676,7 +676,7 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
                             over ? self.privateAccent : self.ink.withAlphaComponent(Tokens.inkSecondary)
                     }
                     alt.onClick = { [weak self] _ in
-                        self?.onPick?(.browser(bundleID: bid, profile: prof, incognito: true), true)
+                        self?.onPick?(.browser(bundleID: bid, profile: prof, incognito: true))
                     }
                     row.addSubview(alt)
                 } else if isSearching {
@@ -729,9 +729,9 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
                     guard let self else { return }
                     let forcePriv = mods.contains(.option)
                     if forcePriv, case .browser(let bid, let prof, _) = entry.target {
-                        self.onPick?(.browser(bundleID: bid, profile: prof, incognito: true), true)
+                        self.onPick?(.browser(bundleID: bid, profile: prof, incognito: true))
                     } else {
-                        self.onPick?(entry.target, entry.incognito)
+                        self.onPick?(entry.target)
                     }
                 }
                 bodyContainer.addSubview(row)
@@ -775,7 +775,7 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
                     dot.layer!.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.9).cgColor
                     cv.addSubview(dot)
                 }
-                cv.onClick = { [weak self] _ in self?.onPick?(chip.target, false) }
+                cv.onClick = { [weak self] _ in self?.onPick?(chip.target) }
                 bodyContainer.addSubview(cv)
             }
             cursorY -= 6
@@ -830,9 +830,9 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             let entry = visibleEntries[pickIndex]
             let forcePriv = NSEvent.modifierFlags.contains(.option)
             if forcePriv, case .browser(let bid, let prof, _) = entry.target {
-                onPick?(.browser(bundleID: bid, profile: prof, incognito: true), true)
+                onPick?(.browser(bundleID: bid, profile: prof, incognito: true))
             } else {
-                onPick?(entry.target, entry.incognito)
+                onPick?(entry.target)
             }
             return true
         default:

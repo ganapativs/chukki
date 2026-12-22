@@ -35,17 +35,19 @@ extension CanvasView {
         }
     }
 
-    /// Sound in the strip. Every 2 s: does any Chrome process play or record audio (Core Audio)? Only then the
-    /// tab strips are read, off the main thread, for a tab whose name says it plays or records. Asking every
-    /// tab of every window every 2 s (about 370 round trips) on axQueue made a jump's raise wait. So this has
-    /// its own queue; all windows are asked only when sound starts and every 10 s, and the 2 s looks ask only
-    /// windows showing a mark.
     /// When Core Audio confirms a browser is outputting sound and AX exposes no audio label on any of its windows,
     /// identifies the sole open window of that browser (never guessing when 2+ windows exist).
     static func singleWindowAudioFallback(
         for bundleID: String,
         candidates: [(id: CGWindowID, bundleID: String?, isWeb: Bool, isAudio: Bool)]
     ) -> CGWindowID? {
+        // Safari's sound comes from a WebKit helper that every app with a web view has (Mail): it proves nothing.
+        // Safari says itself which window sounds. Firefox and Zen share one helper too: with both here it is a guess.
+        let engine = { (b: String?) in b.flatMap { BrowserRegistry.shared.anyAdapter(for: $0)?.engine } }
+        guard engine(bundleID) != .webkit,
+            engine(bundleID) != .gecko
+                || !candidates.contains(where: { $0.bundleID != bundleID && engine($0.bundleID) == .gecko })
+        else { return nil }
         let same = candidates.filter { !$0.isWeb && $0.bundleID == bundleID }
         guard same.count == 1, !same[0].isAudio else { return nil }
         return same[0].id
@@ -59,6 +61,11 @@ extension CanvasView {
         !force && hasSoundWatch && !mediaOn && !anyActive && !mediaAgain && elapsed < 15.0
     }
 
+    /// Sound in the strip. Every 2 s: does any Chrome process play or record audio (Core Audio)? Only then the
+    /// tab strips are read, off the main thread, for a tab whose name says it plays or records. Asking every
+    /// tab of every window every 2 s (about 370 round trips) on axQueue made a jump's raise wait. So this has
+    /// its own queue; all windows are asked only when sound starts and every 10 s, and the 2 s looks ask only
+    /// windows showing a mark.
     func lookMedia(force: Bool = false) {
         guard !Tile.quitting else { return }
         let asked = CACurrentMediaTime()
@@ -115,6 +122,7 @@ extension CanvasView {
         let ids = BrowserRegistry.shared.audioBundlePrefixes(for: baseIDs)
         let npID = nowPlayingTileID
         let npOn = nowPlayingOn
+        let npSong = npID.flatMap { tiles[$0]?.song?.title } ?? ""
         let soundOnAtSnapshot = soundOnAt
         if sweep { sweptAt = asked }  // by the clock: a sound or a new title asks for a look too
         mediaBusy = true
@@ -194,38 +202,28 @@ extension CanvasView {
                 if m == .quiet, on.output, web == nil,
                     BrowserRegistry.shared.matchesAudioOutput(tileBundleID: bundleID, outputBundles: on.outputBundles)
                 {
-                    let ca = chromeWindowAudio(ax, title: title)
-                    if ca.audible {
-                        m = .audio
-                        inFront = ca.inFront
-                        resolvedOf = ca.tabTitle ?? BrowserRegistry.shared.cleanTitle(title, bundleID: bundleID)
-                    } else if sweep || asked - soundOnAtSnapshot < 6 {
+                    var ca = chromeWindowAudio(ax, title: title)
+                    if !ca.audible, sweep || asked - soundOnAtSnapshot < 6 {
                         var page = pageIn(ax)
                         if page == nil, let pid = t.pid {
                             BrowserRegistry.shared.wakeBrowserAX(bundleID: bundleID, pid: pid)
                             usleep(60_000)
-                            let retry = chromeWindowAudio(ax, title: title)
-                            if retry.audible {
-                                m = .audio
-                                inFront = retry.inFront
-                                resolvedOf =
-                                    retry.tabTitle ?? BrowserRegistry.shared.cleanTitle(title, bundleID: bundleID)
-                            } else {
-                                page = pageIn(ax)
-                            }
+                            ca = chromeWindowAudio(ax, title: title)
+                            page = pageIn(ax)
                         }
-                        if m == .quiet, let page, keysIn(page)[1].flatMap(keyPlays) == true {
-                            m = .audio
-                            inFront = true
-                            resolvedOf = BrowserRegistry.shared.cleanTitle(title, bundleID: bundleID)
-                        }
+                        if !ca.audible, let page, keysIn(page)[1].flatMap(keyPlays) == true { ca = (true, true, nil) }
+                    }
+                    if ca.audible {
+                        m = .audio
+                        inFront = ca.inFront
+                        resolvedOf = ca.tabTitle ?? BrowserRegistry.shared.cleanTitle(title, bundleID: bundleID)
                     }
                 }
                 // Keep MediaRemote-reported audio alive on browsers (Safari, Safari TP, Firefox, Dia) whose AX tab
                 // trees don't always carry Chrome's "Audio playing" suffix.
                 if on.output && npOn && t.id == npID && m == .quiet {
                     m = .audio
-                    inFront = true
+                    inFront = titlesMatch(title, npSong)  // macOS says which app plays, not which tab
                     resolvedOf = resolvedOf ?? BrowserRegistry.shared.cleanTitle(title, bundleID: bundleID)
                 }
                 let key = m == .recording ? nil : t.songKeysHeard[1]
@@ -331,8 +329,7 @@ extension CanvasView {
                 let uniqueBundles = Set(all.compactMap(\.6))
                 for bid in uniqueBundles
                 where BrowserRegistry.shared.matchesAudioOutput(tileBundleID: bid, outputBundles: on.outputBundles) {
-                    guard !allCandidates.contains(where: { !$0.isWeb && $0.bundleID == bid && $0.isAudio }),
-                        let soleID = CanvasView.singleWindowAudioFallback(for: bid, candidates: allCandidates),
+                    guard let soleID = CanvasView.singleWindowAudioFallback(for: bid, candidates: allCandidates),
                         let idx = found.firstIndex(where: { $0.0.id == soleID })
                     else { continue }
                     let rawTitle = axString(ws[idx].1, kAXTitleAttribute) ?? ws[idx].3
@@ -362,7 +359,6 @@ extension CanvasView {
             }
             DispatchQueue.main.async {
                 for (t, m, s, of, song, spot, says, inFront) in found where self.tiles[t.id] === t {
-                    t.frontAudio = m == .audio && inFront
                     t.tabStrip = s
                     if let song, song != t.song {
                         let sameTitle = song.title == t.song?.title
@@ -409,6 +405,7 @@ extension CanvasView {
                         self.setMedia(t, m)
                         // A player that loads the place you sent it to says for a second that it stands
                     }
+                    t.frontAudio = m == .audio && inFront  // after setMedia: it asks what was true until now
                     if let says, let a = self.playAsk[t.id], says == a.on || asked > a.at + 1 {
                         self.playAsk[t.id] = nil
                         // The page has answered

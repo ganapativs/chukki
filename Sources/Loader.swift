@@ -282,9 +282,9 @@ extension CanvasView {
         glide(to: tileView(t))
         whileWaiting(0.15, t) {
             self.shimmer(t, for: fail)
-            self.say(t, Copy.Strip.opening, from: "")
+            self.say(t, Copy.Strip.opening(self.askedBrowser), from: "")
         }
-        whileWaiting(3, t) { self.say(t, Copy.Strip.slow) }
+        whileWaiting(3, t) { self.say(t, Copy.Strip.slow(self.askedBrowser)) }
         if !demo {
             whileWaiting(fail, t) {
                 if self.asking === t {
@@ -295,6 +295,8 @@ extension CanvasView {
         }
         return t
     }
+    /// The browser or web app you asked for a window last.
+    var askedBrowser: String { BrowserRegistry.shared.shortName(lastAsk?.browserID ?? chromeID) }
     /// The middle line of a placeholder, at rest only, as note does for the strip. `from`: only if it still says that.
     func say(_ t: Tile, _ s: String, from: String? = nil) {
         guard loaders.contains(where: { $0 === t }) else { return }  // the window came: its face is not written on
@@ -366,11 +368,7 @@ extension CanvasView {
         vanish(t, delay: calm ? 0 : 0.3) { self.dropLayers(t) }
         viewBack(t, after: (calm ? 0 : 0.3) + Tokens.tileClose)
         let ask = lastAsk
-        let browserName =
-            ask.flatMap { a in
-                BrowserRegistry.shared.installedBrowsers().first(where: { $0.bundleID == a.browserID })?.shortName
-            } ?? "Chrome"
-        showToast(Copy.Toast.notOpened(browserName), action: Copy.Toast.tryAgain) { [weak self] in
+        showToast(Copy.Toast.notOpened(askedBrowser), action: Copy.Toast.tryAgain) { [weak self] in
             if demo { return log("loader-demo: Try Again pressed (demo: no window is asked for)") }
             if let a = ask {
                 if let u = a.app {

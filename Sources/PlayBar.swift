@@ -920,6 +920,12 @@ func tint(_ l: CALayer, _ ink: NSColor, _ a: CGFloat, _ d: Double) {
     l.add(f, forKey: "tint")
 }
 
+/// A page's title names this song, or the song's name holds the page's title.
+func titlesMatch(_ page: String, _ song: String) -> Bool {
+    let p = page.trimmingCharacters(in: .whitespacesAndNewlines)
+    let s = song.trimmingCharacters(in: .whitespacesAndNewlines)
+    return !p.isEmpty && !s.isEmpty && (p.localizedCaseInsensitiveContains(s) || s.localizedCaseInsensitiveContains(p))
+}
 /// Matches a MediaRemote Now Playing snapshot deterministically to the right browser tile (including WebKit/Gecko
 /// XPC helper processes such as `com.apple.WebKit.GPU` and `org.mozilla.plugincontainer`).
 func matchNowPlayingTileID(
@@ -933,7 +939,6 @@ func matchNowPlayingTileID(
         if b.hasPrefix("org.mozilla.plugincontainer") { return .gecko }
         return nil
     }
-    let q = title.trimmingCharacters(in: .whitespacesAndNewlines)
     var best: (id: CGWindowID, score: Int, soundAt: Double, used: Double)?
     for c in candidates {
         let exactBid = bundleID.map { !$0.isEmpty && c.bundleID == $0 } ?? false
@@ -942,14 +947,10 @@ func matchNowPlayingTileID(
             helperEngine.map { eng in
                 c.bundleID.flatMap { BrowserRegistry.shared.anyAdapter(for: $0)?.engine } == eng
             } ?? false
-        guard exactBid || samePid || engineMatch else { continue }
-        var score = 0
-        let t = c.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !q.isEmpty, !t.isEmpty,
-            t.localizedCaseInsensitiveContains(q) || q.localizedCaseInsensitiveContains(t)
-        {
-            score += 100
-        }
+        let named = titlesMatch(c.title, title)
+        // a helper alone proves nothing: every app with a web view has the same one
+        guard exactBid || samePid || engineMatch && named else { continue }
+        var score = named ? 100 : 0
         if exactBid { score += 40 }
         if c.isAudio { score += 20 }
         if let cur = best {
@@ -1228,6 +1229,8 @@ extension CanvasView {
         let known = w.songKeys
         let web = w.isWeb
         let sounds = web || soundsInFront(w)
+        // the browser's own mark is on the tab in front, not a guess from the sound alone
+        let sure = web || soundSaid(title: w.tabTitle ?? w.window?.title ?? "", tabs: []) != nil
         let part = w.videoPart
         CanvasView.playerKeys.async {
             var keys = known
@@ -1252,7 +1255,9 @@ extension CanvasView {
                 let posts = p != nil && p!.name == nil && want != nil
                 keys = posts ? [nil, boxOf(part, ax).flatMap { keyOver($0, page) }, nil] : p?.keys ?? [nil, nil, nil]
                 for playing in want == nil
-                    ? [true, false] : posts ? want == false ? [true] : [] : [want == false, want == true]
+                    ? [true, false]
+                    // a player that stands is not the one you pause, unless this tab is sure to sound
+                    : posts || !sure && want == false ? want == false ? [true] : [] : [want == false, want == true]
                 where keys[1] == nil { keys = keysIn(page, playing: playing) }
                 if let x = keys[k] { done = push(x, pageOf(x), want: want) }
                 thin = p.map { thinPage($0.name, $0.slider, keys, $0.asked) } == true && CACurrentMediaTime() < till
@@ -1300,7 +1305,8 @@ extension CanvasView {
     func soundsInFront(_ t: Tile) -> Bool {
         soundSaid(title: t.tabTitle ?? t.window?.title ?? "", tabs: []) != nil
             || t.frontAudio
-            || (t.id == nowPlayingTileID && nowPlayingOn)
+            || (t.id == nowPlayingTileID && nowPlayingOn
+                && titlesMatch(t.tabTitle ?? t.window?.title ?? "", t.song?.title ?? ""))
     }
     /// The song goes to the part f of it.
     func seek(_ t: Track, to f: CGFloat) {

@@ -297,8 +297,8 @@ extension CanvasView {
     /// and where to look.
     func openChrome() {
         guard
-            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: chromeID)
-                ?? BrowserRegistry.shared.installedBrowsers().first?.url
+            let url = BrowserRegistry.shared.installedBrowsers().first?.url
+                ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: chromeID)
         else {
             return checkState()
         }

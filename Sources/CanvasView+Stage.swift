@@ -939,9 +939,8 @@ extension CanvasView {
                             slow("refresh", t0)
                         }
                         self.refreshing = false
-                        // the new-window menu's names before its first open (askProfiles
-                        // waits 30 s between asks)
-                        if self.profileNames.isEmpty { self.askProfiles() }
+                        // the launcher's names before its first open (it waits 20 s between asks)
+                        if self.browserProfiles.isEmpty { self.askAllBrowserProfiles() }
                         guard let displays else {
                             let allowed = CGPreflightScreenCaptureAccess()
                             log("window list failed: \(err?.localizedDescription ?? "?") | preflight=\(allowed)")
