@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/tour.gif" width="960" alt="Going into a window with a four-finger tap, then moving, resizing and stacking windows on the canvas">
+  <img src="assets/screenshots/tour.gif" width="960" alt="Chrome, Firefox, Brave, Edge and Safari windows on one canvas: going into one with a four-finger tap, then moving, resizing and stacking them, and opening the launcher">
 </p>
 
 Chukki is a Mac app for people who keep a lot of browser windows open. It lays out Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia on one canvas you can pan and zoom. Every window stays live, and you can click, type and scroll in any of them right there.
@@ -85,7 +85,7 @@ Drag one window onto another to stack them. Open a stack and it lays its windows
 - **Split lock controls (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>L</kbd>):** lock pan, zoom, and arrange independently. Lock the canvas at your preferred scale and still use a four-finger tap to jump into any window.
 - **Zero-flicker Focus Mode:** transitions directly between mobile/tablet and desktop sizes without flashing the wrong layout. Holding at the bottom edge uses a `0.55 s` Dock-like delay so brushing the browser's bottom UI never pops the bars, and `Settings > Canvas > Toolbar position` can center the toolbar clear of vertical tabs.
 
-![Zen Mode folding the chrome away over six live sites](assets/screenshots/zen.png)
+![Zen Mode folding the chrome away over six live windows from five browsers](assets/screenshots/zen.png)
 
 ![The canvas with the centered toolbar and a docked stack of three windows](assets/screenshots/controls.png)
 
@@ -99,11 +99,13 @@ Drag one window onto another to stack them. Open a stack and it lays its windows
 - **Multi-browser `+` launcher:** click `+` to open a floating glass launcher with a browser strip and running indicators, per-browser profiles (with quiet one-click Private pills on multi-profile browsers and explicit Normal/Private rows otherwise), a Web Apps grid, and live search across browsers, profiles, private modes, and apps (`←`/`→` switches browsers, `⌘1`–`⌘7` jump, `⌥↵` opens in Private).
 - **Opt-in local extension bridge:** off by default (`extensionBridge`). Connects to the bundled MV3 companion ([extension/README.md](extension/README.md)) over an owner-only POSIX Unix socket (`0600`, zero network exposure).
 
+![The + launcher with Chrome, Safari, Safari Technology Preview, Firefox, Brave, Edge and Dia, over windows from several browsers](assets/screenshots/launcher.png)
+
 ![Tab-scoped Spotlight switcher searching both windows and individual tabs](assets/screenshots/switcher-tabs.png)
 
 ![Scenes modal with saved workspace snapshots and procedural mini-maps](assets/screenshots/scenes.png)
 
-![Quick Split-View Pair Focus placing two live windows side by side with an interactive center seam](assets/screenshots/split-focus.png)
+![Quick Split-View Pair Focus with a Chrome window and a Safari window side by side](assets/screenshots/split-focus.png)
 
 Some other things it does:
 
