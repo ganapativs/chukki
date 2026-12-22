@@ -83,7 +83,7 @@ Drag one window onto another to stack them. Open a stack and it lays its windows
 - **Zen Mode (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>Z</kbd>):** folds the toolbar, map, and playing bar into one quiet capsule at the bottom center. Click it to bring everything back.
 - **Always-Live windows:** pin up to `liveWindows - 1` windows from the title bar so a video or dashboard never pauses when you work elsewhere.
 - **Split lock controls (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>L</kbd>):** lock pan, zoom, and arrange independently. Lock the canvas at your preferred scale and still use a four-finger tap to jump into any window.
-- **Zero-flicker Focus Mode:** transitions directly between mobile/tablet and desktop sizes without flashing the wrong layout. Holding at the bottom edge uses a `0.55 s` Dock-like delay so brushing the browser's bottom UI never pops the bars, and `Settings > Canvas > Toolbar position` can center the toolbar clear of vertical tabs.
+- **Zero-flicker Focus Mode:** transitions directly between mobile/tablet and desktop sizes without flashing the wrong layout. The Command Pill defaults to top-center (or Left in `Settings > Canvas > Toolbar position`), the Focus Bar reveals along the top edge after `0.20 s`, and the bottom edge stays open for the macOS Dock.
 
 ![Zen Mode folding the chrome away over six live windows from five browsers](assets/screenshots/zen.png)
 
@@ -134,11 +134,13 @@ Measured on one Apple silicon MacBook with a 120 Hz display. Expect other number
 
 | What | Measured |
 | --- | --- |
-| Chukki's memory | 57 MB after launch with 6 windows, about 350 MB after a while |
-| Extra memory in macOS | About 0.6 to 1.8 GB, depending on how many windows are live |
-| Chukki's CPU in light use | About 6% of one core |
-| CPU with a 60 fps YouTube video | 26 to 33% of one core |
-| Scrolling the canvas | 120 fps with 12 windows, about 110 fps with 60 |
+| Chukki's memory | 105 MB with 3 windows, 112 MB flat across 30 live windows |
+| WindowServer RSS | 628 MB at 30 live windows across 6 browsers |
+| Chukki's CPU when idle | 0.1% of one core |
+| Idle wakeups | 0 to 1 per second |
+| System power | 4.6 to 8.2 W idle, 40.0 W loading heavy sites |
+| Cold launch | 0 s canvas, 3 s stage, 4 s Retina |
+| Graceful quit | 9.1 s to restore windows and retire hidden displays |
 
 The extra memory is the cost of the hidden display. It belongs to macOS's WindowServer process, so you won't see it next to Chukki in Activity Monitor. In Settings > Canvas you can choose how many windows stay live. The others get a new picture every 15 to 60 seconds.
 
@@ -147,7 +149,7 @@ The extra memory is the cost of the hidden display. It belongs to macOS's Window
 - Hardware-protected video (FairPlay and Widevine, such as Netflix) can render black on the hidden display. Chukki shows a one-click Rescue toast to move the window out to your main screen, or you can enable auto-rescue in Settings > Canvas > Smart rules.
 - macOS 15.4 and later restrict the system `NowPlaying` list to other apps, so Chukki uses CoreAudio per-process detection and Accessibility media controls instead.
 - Safari locked Private Browsing shows the macOS Touch ID or password unlock sheet. Chukki steps back for the unlock prompt and returns to the window once unlocked.
-- Dia leaves "Incognito" out of its window title. Chukki marks Dia Private windows opened from its launcher as Private, while pre-existing ones show as regular windows.
+- Dia leaves "Incognito" out of its window title. Chukki detects Dia Private windows opened from its launcher as well as pre-existing Private windows using Accessibility markers.
 - Tab indexing works across Chromium, WebKit, and Gecko browsers, though deep Accessibility tab trees still vary by browser version.
 - Stage Manager is turned off while Chukki runs and restored when you quit.
 - Intel Macs get a build, but nobody has tested it on one.
