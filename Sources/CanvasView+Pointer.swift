@@ -29,6 +29,12 @@ private let noJumpFreeze: Void = {
     if e != 0 { log("pointer: the jump freeze could not be turned off, error \(e)") }
 }()
 
+private final class PointerActiveRefs {
+    weak var inside: Tile?
+    weak var hovered: Tile?
+}
+private let lastPointerActiveMap = NSMapTable<CanvasView, PointerActiveRefs>.weakToStrongObjects()
+
 /// Notification-driven cache of visible auxiliary titled `NSWindow` frames (Settings, alerts) ordered in front of
 /// the canvas window so `underPointer(at, tiles: false)` performs zero `NSApp.windows` / `orderedIndex` WindowServer
 /// IPC calls during 120 Hz `.mouseMoved`.
@@ -173,7 +179,7 @@ extension CanvasView {
         exiting = true
         hold = holdStep(hold, yours ? .out : .end)
         exiting = false
-        t.setPointerActive(hovered === t)
+        syncPointerActive()
         cursor.isHidden = true  // Hidden with the warp, not one tick later, so no frame shows two pointers.
     }
     /// Out of tile t not by your ask (another app in front, the system's screenshot): `leave` takes the pointer
@@ -254,7 +260,7 @@ extension CanvasView {
         // before focusOn: its pass gives this tile its full rate, at once at rest, at 95% of a flight
         // (tick)
         hold = holdStep(hold, .enter(t))
-        t.setPointerActive(true)
+        syncPointerActive()
         t.throttleIdle(false)
         focusOn(t)
         let target = spot(t, u, v, in: r)
@@ -542,6 +548,27 @@ extension CanvasView {
         playBar?.hear()
     }
 
+    private func syncPointerActive() {
+        let refs =
+            lastPointerActiveMap.object(forKey: self)
+            ?? {
+                let box = PointerActiveRefs()
+                lastPointerActiveMap.setObject(box, forKey: self)
+                return box
+            }()
+        let prevInside = refs.inside
+        let prevHovered = refs.hovered
+        let curInside = inside
+        let curHovered = hovered
+        guard prevInside !== curInside || prevHovered !== curHovered else { return }
+        refs.inside = curInside
+        refs.hovered = curHovered
+        if let old = prevInside, old !== curInside, old !== curHovered { old.setPointerActive(false) }
+        if let old = prevHovered, old !== curInside, old !== curHovered { old.setPointerActive(false) }
+        if let cur = curInside, cur !== prevInside, cur !== prevHovered { cur.setPointerActive(true) }
+        if let cur = curHovered, cur !== prevInside, cur !== prevHovered { cur.setPointerActive(true) }
+    }
+
     /// What is under view point `at` (under(), Geometry.swift), and the tile when it is one. own: a titled
     /// window of this app (Settings) in front of the canvas. tiles: false when only Settings matters
     /// (pointer(), up to 120 moves a second): no tile stack is built.
@@ -570,8 +597,7 @@ extension CanvasView {
     /// mine: the event is for a window of this app (the local monitor); else it went to another app (the global one).
     func pointer(_ e: NSEvent, mine: Bool = false) {
         if pipBusy { return }  // Pip.swift: the pointer is in the small window for a click and comes back by itself
-        inside?.setPointerActive(true)
-        hovered?.setPointerActive(true)
+        syncPointerActive()
         focus?.throttleIdle(false)
         let t0 = CACurrentMediaTime()
         defer { slow("pointer", t0) }

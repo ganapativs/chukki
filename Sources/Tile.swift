@@ -1066,7 +1066,7 @@ final class Tile: NSObject, SCStreamOutput {
     static let anyInput = CGEventType(rawValue: ~0)!  // kCGAnyInputEventType
 
     /// Zero-allocation 64-band FNV-1a row digest comparison on `Tile.queue`. Returns the first changed row, 0 on
-    /// first frame or geometry change, or nil when the sampled rows are identical.
+    /// first frame or geometry change, or nil when the sampled pixels are identical.
     private func digestChange(_ s: IOSurface, phase: Int, rest: Bool, near: [Int]) -> Int? {
         let w = s.width
         let h = s.height
@@ -1077,30 +1077,26 @@ final class Tile: NSObject, SCStreamOutput {
         let base = UnsafeRawPointer(s.baseAddress)
         let words = w / 2
         let hasTail = (w & 1) != 0
+        // Cap horizontal samples to ~64 8-byte words per band (<= 4,096 reads/frame across 64 bands, < 0.03 ms)
+        // so an active hovered 120 Hz Retina tile stays well below 0.3% CPU while catching changes quickly.
+        let xStep = max(1, words / 64)
         func computeBand(_ band: Int) -> (hash: UInt64, mid: Int) {
             let y0 = band * h / 64
-            let y1 = max(y0 + 1, (band + 1) * h / 64)
-            let span = y1 - y0
-            let step = max(1, span / 4)
+            let row = base + y0 * bpr
             var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-            var y = y0
-            while y < y1 {
-                let row = base + y * bpr
-                let u64 = row.assumingMemoryBound(to: UInt64.self)
-                var i = 0
-                while i < words {
-                    hash ^= u64[i]
-                    hash &*= 0x0000_0100_0000_01b3
-                    i &+= 1
-                }
-                if hasTail {
-                    let tail = row.loadUnaligned(fromByteOffset: words * 8, as: UInt32.self)
-                    hash ^= UInt64(tail)
-                    hash &*= 0x0000_0100_0000_01b3
-                }
-                y &+= step
+            var i = 0
+            while i < words {
+                // Unaligned loads avoid alignment traps when bytesPerRow or baseAddress is not 8-byte aligned.
+                hash ^= row.loadUnaligned(fromByteOffset: i * 8, as: UInt64.self)
+                hash &*= 0x0000_0100_0000_01b3
+                i &+= xStep
             }
-            return (hash, y0 + span / 2)
+            if hasTail {
+                let tail = row.loadUnaligned(fromByteOffset: words * 8, as: UInt32.self)
+                hash ^= UInt64(tail)
+                hash &*= 0x0000_0100_0000_01b3
+            }
+            return (hash, y0)
         }
         if !digestValid || digestShape.w != w || digestShape.h != h || digestShape.bpr != bpr {
             for b in 0..<64 { rowDigests[b] = computeBand(b).hash }

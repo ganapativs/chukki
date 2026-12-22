@@ -127,13 +127,23 @@ extension CanvasView {
                 for b in (t.tabTitle ?? t.window?.title ?? "").utf8 { mix(UInt64(b)) }
             }
         }
-        for k in launchIDs.sorted() {
+        for k in launchWaiting().sorted() {
             for b in k.utf8 { mix(UInt64(b)) }
         }
         for id in movedOut.keys.sorted() { mix(UInt64(id) &+ 0x9e37) }
         for id in comingBack.keys.sorted() { mix(UInt64(id) &+ 0x7f4a) }
-        mix(UInt64(tileNames.count))
-        mix(UInt64(tileColours.count))
+        for k in tileNames.keys.sorted() {
+            mix(0xf101)
+            for b in k.utf8 { mix(UInt64(b)) }
+            mix(0)
+            for b in (tileNames[k] ?? "").utf8 { mix(UInt64(b)) }
+        }
+        for k in tileColours.keys.sorted() {
+            mix(0xf202)
+            for b in k.utf8 { mix(UInt64(b)) }
+            mix(0)
+            for b in (tileColours[k] ?? "").utf8 { mix(UInt64(b)) }
+        }
         for p in piles {
             mix(0xff01)
             for id in p { mix(UInt64(id)) }
@@ -161,8 +171,14 @@ extension CanvasView {
             stacks: piles.map { $0.map { UInt32($0) } },
             view: !tiles.isEmpty ? [Double(cam.scale), Double(cam.offset.x), Double(cam.offset.y)] : nil)
         let url = Self.defaultLayoutSnapshotURL
-        layoutSnapshotQueue.async {
-            Self.saveLayoutSnapshot(snap, to: url)
+        if force {
+            layoutSnapshotQueue.sync {
+                Self.saveLayoutSnapshot(snap, to: url)
+            }
+        } else {
+            layoutSnapshotQueue.async {
+                Self.saveLayoutSnapshot(snap, to: url)
+            }
         }
     }
 
@@ -254,6 +270,7 @@ extension CanvasView {
                 return later(0.5)
             }
             Self.retireStageWaits[meKey] = nil
+            if pip != nil { parkPip() }
             while floors.count > want { floors.removeLast().close() }
             let spare = Array(stages[want...])
             stages.removeSubrange(want...)

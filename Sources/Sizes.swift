@@ -297,11 +297,16 @@ extension CanvasView {
                 axSet(next.ax, at: next.pos)
                 // If a newer target arrived while the browser laid out, skip reading stale frame and apply the latest.
                 axResizeLock.lock()
-                let superseded = axResizeLatest[id] != nil
-                if !superseded { axResizeInFlight.remove(id) }
+                let supersededBeforeFrame = axResizeLatest[id] != nil
                 axResizeLock.unlock()
-                if superseded { continue }
+                if supersededBeforeFrame { continue }
                 let got = axFrame(next.ax)?.size ?? next.size
+                // Keep id in-flight until after axFrame returns so two workers never overlap and clobber sizePin.
+                axResizeLock.lock()
+                let supersededAfterFrame = axResizeLatest[id] != nil
+                if !supersededAfterFrame { axResizeInFlight.remove(id) }
+                axResizeLock.unlock()
+                if supersededAfterFrame { continue }
                 DispatchQueue.main.async {
                     guard let self, let t, self.tiles[id] === t, self.page?.id != id else { return }
                     if next.liveSide {
@@ -735,8 +740,8 @@ extension CanvasView {
             let orig = sideDragOrigin.removeValue(forKey: r.tile.id) ?? (r.tile.size, r.tile.layer.position)
             resizing = nil
             sizeOutline(nil, r.tile)
-            if let k = r.tile.sideAsk, k.size != orig.size {
-                sideUndo(r.tile, orig.size, orig.centre)
+            if let k = r.tile.sideAsk, k.size != orig.size || r.tile.size != k.size {
+                if k.size != orig.size { sideUndo(r.tile, orig.size, orig.centre) }
                 r.tile.sizePin = (r.anchor, r.dx, r.dy)
                 log("size: window \(r.tile.id) side drag to \(Int(k.size.width))x\(Int(k.size.height))")
                 let alreadySized = r.tile.size == k.size

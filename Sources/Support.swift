@@ -49,6 +49,20 @@ import AppKit
             assert(tile.testDigestChange(surf) != nil, "single-byte row change is detected immediately")
             assert(tile.testDigestChange(surf) == nil, "subsequent identical frame settles immediately")
         }
+        if let oddSurf = IOSurface(properties: [
+            .width: 65, .height: 128, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+        ]) {
+            oddSurf.lock(options: [], seed: nil)
+            memset(oddSurf.baseAddress, 0x11, oddSurf.allocationSize)
+            oddSurf.unlock(options: [], seed: nil)
+            let tile = Tile(id: 88_887, window: nil, size: CGSize(width: 65, height: 128), origin: .zero)
+            assert(tile.testDigestChange(oddSurf) == 0, "odd-width surface initializes digest without alignment trap")
+            assert(tile.testDigestChange(oddSurf) == nil, "odd-width identical frame returns nil")
+            oddSurf.lock(options: [], seed: nil)
+            oddSurf.baseAddress.storeBytes(of: 0xAA, toByteOffset: 64 * oddSurf.bytesPerRow + 64 * 4, as: UInt8.self)
+            oddSurf.unlock(options: [], seed: nil)
+            assert(tile.testDigestChange(oddSurf) != nil, "odd-width tail pixel change is detected")
+        }
 
         // 3. Crisp LOD steps >= 35% and immediate .shared compaction bounds.
         assert(
