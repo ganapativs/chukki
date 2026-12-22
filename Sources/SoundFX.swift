@@ -54,9 +54,10 @@ enum SoundFX {
     }
 
     private static func emit(_ feel: Feel, volume: Float) {
-        guard !isHeadlessRun, volume > 0.001, !isSystemOutputMuted() else { return }
+        guard !isHeadlessRun, volume > 0.001 else { return }
         let clamped = min(max(volume, 0), 1)
         queue.async {
+            guard !isSystemOutputMuted() else { return }
             ensureBuffers()
             guard let buf = buffers[feel], ensureEngineRunning() else { return }
             let node = players[voiceIndex % players.count]

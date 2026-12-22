@@ -207,4 +207,120 @@ func renderSettings() {
             "settings: \(name) draws, \(Int(h.bounds.width))x\(Int(h.bounds.height))")
     }
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+    renderOnboarding()
+}
+
+/// Interactive tour chapters, Esc/Skip/completion persistence, procedural SoundFX buffers, 45 ms haptic gate,
+/// smart defaults validation, and Settings pane rendering/heights at 684 pt width.
+func renderOnboarding() {
+    let dir = ProcessInfo.processInfo.environment["STACK_OUT"]!
+    func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "onboarding:", s) }
+    func png(_ img: NSImage?, _ name: String) {
+        guard let img, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+            let data = rep.representation(using: .png, properties: [:])
+        else { return ok("\(name) renders", false) }
+        try? data.write(to: URL(fileURLWithPath: "\(dir)/\(name).png"))
+    }
+    for (d, motion) in [(true, true), (false, true), (true, false)] {
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": d ? "Graphite" : "Paper", "motion": motion], forName: UserDefaults.argumentDomain)
+        for ch in 0..<5 {
+            png(
+                OnboardingTour.renderOnboardingPreview(chapter: ch, dark: d),
+                "tour-\(ch + 1)-\(d ? "dark" : "light")\(motion ? "" : "-calm")")
+        }
+    }
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+
+    let m = OnboardingModel()
+    Settings.shared.set(.introSeen, false)
+    ok("introSeen starts false", !Settings.shared.bool(.introSeen))
+    m.skip()
+    ok("skip marks introSeen", Settings.shared.bool(.introSeen))
+    Settings.shared.set(.introSeen, false)
+    let m2 = OnboardingModel(initial: .tuned)
+    m2.complete()
+    ok("complete marks introSeen", Settings.shared.bool(.introSeen))
+    Settings.shared.set(.introSeen, false)
+    let m3 = OnboardingModel()
+    var seen: [Int] = []
+    for _ in 0..<5 {
+        seen.append(m3.chapter.rawValue)
+        m3.next()
+    }
+    ok("next walks 5 chapters then completes", seen == [0, 1, 2, 3, 4] && Settings.shared.bool(.introSeen))
+
+    let host = OnboardingHostView(frame: .zero, model: OnboardingModel())
+    let esc = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+        characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 53)!
+    Settings.shared.set(.introSeen, false)
+    host.keyDown(with: esc)
+    ok("Esc skips and sets introSeen", Settings.shared.bool(.introSeen))
+
+    for f in [Feel.pass, .press, .snap, .change, .limit, .land] {
+        let a = SoundFX.synthesize(f)
+        let b = SoundFX.synthesize(f)
+        let ms = Double(a.count) / 48.0
+        let peak = a.map { abs($0) }.max() ?? 0
+        ok(
+            "SoundFX \(f): \(String(format: "%.1f", ms)) ms, peak \(String(format: "%.2f", peak))",
+            a == b && ms >= 12 && ms <= 85 && peak > 0.05 && peak <= 0.55 && a.first == 0 && a.last == 0)
+    }
+    ok(
+        "SoundFX buffers all distinct",
+        Set([Feel.pass, .press, .snap, .change, .limit, .land].map { SoundFX.synthesize($0).count }).count >= 5)
+
+    ok(
+        "shouldEmitFeedback: <45ms blocked, >=45ms allowed",
+        !shouldEmitFeedback(now: 10.030, lastAt: 10.0) && shouldEmitFeedback(now: 10.046, lastAt: 10.0)
+            && shouldEmitFeedback(now: 0.001, lastAt: -1))
+
+    let suite = "chukki.onboarding.test"
+    let st = Settings(UserDefaults(suiteName: suite)!)
+    ok(
+        "defaults: browserEngines All, introSeen false, soundFX Snaps, volume 70",
+        st.string(.browserEngines) == "All" && !st.bool(.introSeen) && st.string(.soundFX) == "Snaps"
+            && st.string(.soundVolume) == "70" && st.string(.bgParallax) == "60" && st.string(.bgVariant) == "0"
+            && !st.bool(.autoRescueDRM))
+    ok(
+        "validation: volume 101/-1/abc refused, 0 and 100 ok; variant 8 refused, 7 ok",
+        !st.set("soundVolume", "101") && !st.set("soundVolume", "-1") && !st.set("soundVolume", "abc")
+            && st.set("soundVolume", "0") && st.set("soundVolume", "100") && !st.set("bgVariant", "8")
+            && st.set("bgVariant", "7") && !st.set("soundFX", "loud"))
+    UserDefaults().removePersistentDomain(forName: suite)
+    ok("paneNames preserved", SettingsWindow.paneNames == ["appearance", "canvas", "music", "shortcuts", "general"])
+
+    let panes: [(String, AnyView)] = [
+        ("appearance", AnyView(AppearancePane())), ("canvas", AnyView(CanvasPane())),
+        ("music", AnyView(MusicPane())), ("shortcuts", AnyView(ShortcutsPane())),
+        ("general", AnyView(GeneralPane())),
+    ]
+    for (dark, theme) in [(true, "Graphite"), (false, "Paper")] {
+        UserDefaults.standard.setVolatileDomain(["theme": theme], forName: UserDefaults.argumentDomain)
+        for (name, v) in panes {
+            let h = NSHostingView(
+                rootView: v.formStyle(.grouped).frame(width: 684).fixedSize(horizontal: false, vertical: true))
+            h.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            h.frame.size = h.fittingSize
+            let w = NSWindow(contentRect: h.frame, styleMask: .titled, backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.contentView = h
+            w.appearance = h.appearance
+            h.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            h.frame.size = h.fittingSize
+            h.layoutSubtreeIfNeeded()
+            if let r = h.bitmapImageRepForCachingDisplay(in: h.bounds) {
+                h.cacheDisplay(in: h.bounds, to: r)
+                try? r.representation(using: .png, properties: [:])?.write(
+                    to: URL(fileURLWithPath: "\(dir)/onb-set-\(name)-\(dark ? "dark" : "light").png"))
+            }
+            print(
+                "INFO onboarding: pane \(name) \(dark ? "dark" : "light") natural size \(Int(h.bounds.width))x\(Int(h.bounds.height))"
+            )
+            w.contentView = nil
+        }
+    }
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
 }

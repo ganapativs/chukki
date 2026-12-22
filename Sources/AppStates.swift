@@ -168,7 +168,6 @@ extension CanvasView {
                 let tb = Press(title: c.interactiveTour) { [weak self] in self?.openOnboarding() }
                 tb.bezelStyle = .rounded
                 tb.controlSize = .large
-                tb.alphaValue = 0.80
                 tb.sizeToFit()
                 return tb
             }() : nil

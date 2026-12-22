@@ -208,7 +208,7 @@ struct AppearancePane: View {
                     Spacer()
                     Text("\(Theme.all.count)")
                         .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -263,11 +263,11 @@ struct AppearancePane: View {
                                 } label: {
                                     Text("\(idx + 1)")
                                         .font(.system(size: 11, weight: active ? .semibold : .medium).monospacedDigit())
-                                        .foregroundStyle(active ? Color.white : Color.primary.opacity(0.75))
+                                        .foregroundStyle(active ? Color.chukkiOnAccent : Color.primary.opacity(0.75))
                                         .frame(width: 22, height: 22)
                                         .background(
                                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .fill(active ? Color.accentColor : Color.primary.opacity(0.07))
+                                                .fill(active ? Color.chukkiAccentFill : Color.primary.opacity(0.07))
                                         )
                                 }
                                 .buttonStyle(.plain)
@@ -493,6 +493,9 @@ struct CanvasPane: View {
     @State private var newRulePattern = ""
     @State private var newRuleKind: RuleMatchKind = .domain
     @State private var browserLimitNote = false
+    @State private var showBridge = false
+    @State private var showSmartRules = false
+    @State private var showPerformance = false
     @State private var memoryMB: Int = footprintMB()
     private let memoryTimer = Timer.publish(every: 3.0, on: .main, in: .common).autoconnect()
 
@@ -609,124 +612,147 @@ struct CanvasPane: View {
                     Text(Copy.Pref.newWithNote)
                 }
 
-                Toggle(isOn: s.on("extensionBridge")) {
-                    Text(Copy.Pref.extBridge)
-                    Text(
-                        bridge.lastStatus.isEmpty
-                            ? Copy.Pref.extBridgeNote : "\(bridge.lastStatus) \u{00B7} \(Copy.Pref.extBridgeNote)")
-                }
-                if s.bool(.extensionBridge) {
-                    HStack(spacing: 8) {
-                        TextField("Extension ID", text: $bridgeExtID)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 210)
-                        Button(Copy.Pref.extInstall) {
-                            let id = bridgeExtID.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let origin = id.isEmpty ? "" : "chrome-extension://\(id)/"
-                            switch ExtensionBridge.installNativeHostManifest(allowedOrigins: [origin]) {
-                            case .success: bridgeNote = Copy.Pref.extInstalled
-                            case .failure(let err): bridgeNote = err.localizedDescription
+                DisclosureGroup(isExpanded: $showBridge) {
+                    Toggle(isOn: s.on("extensionBridge")) {
+                        Text(Copy.Pref.extBridge)
+                        Text(
+                            bridge.lastStatus.isEmpty
+                                ? Copy.Pref.extBridgeNote : "\(bridge.lastStatus) \u{00B7} \(Copy.Pref.extBridgeNote)")
+                    }
+                    if s.bool(.extensionBridge) {
+                        HStack(spacing: 8) {
+                            TextField("Extension ID", text: $bridgeExtID)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 210)
+                            Button(Copy.Pref.extInstall) {
+                                let id = bridgeExtID.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let origin = id.isEmpty ? "" : "chrome-extension://\(id)/"
+                                switch ExtensionBridge.installNativeHostManifest(allowedOrigins: [origin]) {
+                                case .success: bridgeNote = Copy.Pref.extInstalled
+                                case .failure(let err): bridgeNote = err.localizedDescription
+                                }
+                            }
+                            Button(Copy.Pref.extReveal) {
+                                let url =
+                                    Bundle.main.resourceURL?.appendingPathComponent("extension")
+                                    ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath + "/extension")
+                                NSWorkspace.shared.activateFileViewerSelecting([url])
+                            }
+                            if !bridgeNote.isEmpty {
+                                Text(bridgeNote).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                         }
-                        Button(Copy.Pref.extReveal) {
-                            let url =
-                                Bundle.main.resourceURL?.appendingPathComponent("extension")
-                                ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath + "/extension")
-                            NSWorkspace.shared.activateFileViewerSelecting([url])
-                        }
-                        if !bridgeNote.isEmpty {
-                            Text(bridgeNote).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
                     }
-                }
-            }
-
-            Section(Copy.Pref.smartRules) {
-                HStack(spacing: 20) {
-                    Toggle(Copy.Pref.autoStackMedia, isOn: s.on("autoStackMedia"))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Divider().frame(height: 16)
-                    Toggle(Copy.Pref.autoStackDomain, isOn: s.on("autoStackDomain"))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                Toggle(Copy.Pref.autoColorProfile, isOn: s.on("autoColorProfile"))
-                Toggle(isOn: s.on("autoRescueDRM")) {
-                    Text(Copy.Pref.autoRescueDRM)
-                    Text(Copy.Pref.autoRescueDRMNote)
-                }
-                ForEach(rules.rules) { rule in
+                } label: {
                     HStack {
-                        Toggle(isOn: Binding(get: { rule.enabled }, set: { _ in rules.toggle(id: rule.id) })) {
-                            Text("\(rule.matchKind.rawValue): \(rule.pattern)")
-                            Text(rule.action.summary).font(.caption).foregroundStyle(.secondary)
-                        }
+                        Text(Copy.Pref.extBridge)
                         Spacer()
-                        Button(action: { rules.remove(id: rule.id) }) {
-                            Image(systemName: "trash").foregroundStyle(.secondary)
-                        }.buttonStyle(.plain)
+                        Text(s.bool(.extensionBridge) ? "On" : "Off")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
                     }
                 }
-                HStack(spacing: 8) {
-                    Picker("", selection: $newRuleKind) {
-                        ForEach(RuleMatchKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }.labelsHidden().frame(width: 96)
-                    TextField("", text: $newRulePattern, prompt: Text("github.com"))
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                    Button("Add") {
-                        let p = newRulePattern.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !p.isEmpty else { return }
-                        haptic(.press)
-                        rules.add(
-                            SmartRule(
-                                id: UUID().uuidString, name: p, enabled: true, matchKind: newRuleKind, pattern: p,
-                                action: .stackGroup(p)))
-                        newRulePattern = ""
-                        Panes.refit()
-                    }
-                    Button(Copy.Pref.applyRulesNow) {
-                        haptic(.press)
-                        (NSApp.delegate as? AppDelegate)?.canvas?.applySmartRules(interactive: true)
-                    }
-                }
+                .onChange(of: showBridge) { Panes.refit() }
             }
 
             Section {
-                Picker(selection: s.pick("liveWindows")) {
-                    ForEach(Settings.lives, id: \.self) { Text($0).tag($0) }
-                } label: {
-                    Text(Copy.Pref.live)
-                    Text(Copy.Pref.liveNote)
-                }
-                .pickerStyle(.segmented)
-
-                Picker(Copy.Pref.every, selection: s.pick("saverEvery")) {
-                    ForEach(Settings.everies.indices, id: \.self) {
-                        Text(Copy.Pref.everies[$0]).tag(Settings.everies[$0])
+                DisclosureGroup(isExpanded: $showSmartRules) {
+                    HStack(spacing: 20) {
+                        Toggle(Copy.Pref.autoStackMedia, isOn: s.on("autoStackMedia"))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Divider().frame(height: 16)
+                        Toggle(Copy.Pref.autoStackDomain, isOn: s.on("autoStackDomain"))
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                }
-
-                Toggle(isOn: s.on("batterySaver")) {
-                    Text(Copy.Pref.saver)
-                    Text(Copy.Pref.saverNote)
-                }
-            } header: {
-                HStack(spacing: 8) {
-                    Text(Copy.Pref.performance)
-                    Spacer()
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(memoryMB < 140 ? Color.green.opacity(0.85) : Color.orange.opacity(0.85))
-                            .frame(width: 6, height: 6)
-                        Text(Copy.Pref.memoryBadge(memoryMB))
-                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    Toggle(Copy.Pref.autoColorProfile, isOn: s.on("autoColorProfile"))
+                    Toggle(isOn: s.on("autoRescueDRM")) {
+                        Text(Copy.Pref.autoRescueDRM)
+                        Text(Copy.Pref.autoRescueDRMNote)
+                    }
+                    ForEach(rules.rules) { rule in
+                        HStack {
+                            Toggle(isOn: Binding(get: { rule.enabled }, set: { _ in rules.toggle(id: rule.id) })) {
+                                Text("\(rule.matchKind.rawValue): \(rule.pattern)")
+                                Text(rule.action.summary).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(action: { rules.remove(id: rule.id) }) {
+                                Image(systemName: "trash").foregroundStyle(.secondary)
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        Picker("", selection: $newRuleKind) {
+                            ForEach(RuleMatchKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }.labelsHidden().frame(width: 96)
+                        TextField("", text: $newRulePattern, prompt: Text("github.com"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                        Button("Add") {
+                            let p = newRulePattern.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !p.isEmpty else { return }
+                            haptic(.press)
+                            rules.add(
+                                SmartRule(
+                                    id: UUID().uuidString, name: p, enabled: true, matchKind: newRuleKind, pattern: p,
+                                    action: .stackGroup(p)))
+                            newRulePattern = ""
+                            Panes.refit()
+                        }
+                        Button(Copy.Pref.applyRulesNow) {
+                            haptic(.press)
+                            (NSApp.delegate as? AppDelegate)?.canvas?.applySmartRules(interactive: true)
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Text(Copy.Pref.smartRules)
+                        Spacer()
+                        Text("\(rules.rules.count)")
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.primary.opacity(0.08)))
-                    .accessibilityLabel("Memory footprint: \(Copy.Pref.memoryBadge(memoryMB))")
                 }
+                .onChange(of: showSmartRules) { Panes.refit() }
+
+                DisclosureGroup(isExpanded: $showPerformance) {
+                    Picker(selection: s.pick("liveWindows")) {
+                        ForEach(Settings.lives, id: \.self) { Text($0).tag($0) }
+                    } label: {
+                        Text(Copy.Pref.live)
+                        Text(Copy.Pref.liveNote)
+                    }
+                    .pickerStyle(.segmented)
+
+                    Picker(Copy.Pref.every, selection: s.pick("saverEvery")) {
+                        ForEach(Settings.everies.indices, id: \.self) {
+                            Text(Copy.Pref.everies[$0]).tag(Settings.everies[$0])
+                        }
+                    }
+
+                    Toggle(isOn: s.on("batterySaver")) {
+                        Text(Copy.Pref.saver)
+                        Text(Copy.Pref.saverNote)
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(Copy.Pref.performance)
+                        Spacer()
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(memoryMB < 140 ? Color.green.opacity(0.85) : Color.orange.opacity(0.85))
+                                .frame(width: 6, height: 6)
+                            Text(Copy.Pref.memoryBadge(memoryMB))
+                                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                        .accessibilityLabel("Memory footprint: \(Copy.Pref.memoryBadge(memoryMB))")
+                    }
+                }
+                .onChange(of: showPerformance) { Panes.refit() }
             }
         }
         .onAppear {
@@ -824,7 +850,7 @@ private struct BrowserToggleCard: View {
                     } else {
                         Text(engineLabel)
                             .font(.system(size: 10, weight: .regular))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }

@@ -177,7 +177,8 @@ enum Copy {
     }
     static func tip(_ name: String, _ id: String?) -> String { id.map { "\(name)  \(cap(key($0)))" } ?? name }
 
-    /// The new-window menu and the name strip of a window: its menu, rename field, and waiting messages.
+    /// The new-window menu (double-click the canvas, the plus button): one line per browser profile.
+    /// The name strip of a window: its menu, the field that renames it, and what it says while it waits.
     enum Strip {
         static let rename = "Rename\u{2026}", colour = "Colour", stackWith = "Stack With", unstack = "Unstack",
             stack = "Stack", noWindow = "No Window", incognito = "Incognito"
@@ -196,12 +197,17 @@ enum Copy {
             closeMark = "Close window", stackMark = "Stack"
         static func showAll(_ n: Int) -> String { "Show all \(n)" }
         static var nearMark: String { Copy.tip("Fit this window", "fit") }
+        // the menu item's key, as the toolbar's tooltips show theirs
         static var focusMark: String { Copy.tip("Focus this window", "focus") }
+        // a tooltip names the control; the menu lists the sizes
         static let sizeMark = "Window size", audio = "Playing audio", recording = "Using the camera or microphone"
         static let renameTip = "Double-click to rename", sizes = "Window Size", resetScale = "Reset Scale",
             custom = "Custom\u{2026}"
+        /// The pill's tooltip: the whole name (the pill can cut it), then how to rename. The key cap's: the
+        /// window and its whole key, as the cap shows the digit only.
         static func pillTip(_ name: String) -> String { "\(name)\n\(renameTip)" }
         static func keyTip(_ n: Int) -> String { "Go to window \(n)  \(Copy.jumpCap(n))" }
+        // Window Size (Sizes.swift): the presets, the Custom… alert and its toast. × as the menu shows the sizes.
         static let desktop = "Desktop", laptop = "Laptop", tablet = "Tablet", mobile = "Mobile", resize = "Resize",
             cancel = "Cancel"
         static let customTitle = "Custom Window Size",
@@ -209,6 +215,7 @@ enum Copy {
                 "Width \u{00D7} height in points, such as 1024 \u{00D7} 768. Browsers stop at their minimum width."
         static let badSize = "Enter a width and height of 200 or more, such as 1024 \u{00D7} 768."
         static func fallback(_ n: Int) -> String { "Window \(n)" }
+        // the strip's one separator, as in baseName
         static func newWindow(_ who: String?) -> String { "New window" + (who.map { " \u{00B7} " + $0 } ?? "") }
         static func opening(_ browser: String) -> String { "Opening a new window in \(browser)\u{2026}" }
         static func slow(_ browser: String) -> String { "\(browser) is slow to answer. Still waiting." }
@@ -224,6 +231,9 @@ enum Copy {
             needMoreLive = "Keep Live (needs 2+ Live Windows)"
         static func keepLive(_ used: Int, _ cap: Int) -> String { "Keep Live (\(used)/\(cap))" }
     }
+    /// Toasts: above the toolbar, 6 s (10 s with a button), newest wins (DESIGN.md section 9). What happened,
+    /// then what to do. The layout lock (Lock.swift): its menu's lines, the toast when a part holds, and the
+    /// one line of help the first lock shows.
     enum LockText {
         static let menu = "Lock", lockAll = "Lock All", unlockAll = "Unlock All", unlock = "Unlock"
         static let firstTime =
@@ -260,10 +270,13 @@ enum Copy {
         }
         static let notReady = "Chukki is still starting up. Try again in a moment."
         static let chromeDidntStart = "Browser didn't start. Check that it's installed in Applications."
+        // 588 pt wide, clear of the map at 860 wide.
         static let captureDown = "Windows stopped updating. Check Screen Recording, or log out and back in."
         static let stageManager = "Stage Manager is on and pulls windows off the canvas.", turnOff = "Turn Off"
         static let held = "Screen capture paused. Click any window to start it again."
         static let stage60 = "Windows update at 60 Hz until Chukki restarts.", restart = "Restart"
+        /// STRESS IN20: Command-Q with the pointer in a window would quit the browser and every window on the canvas.
+        /// command: the keys already have Command, so Settings has no other way to offer.
         static func keysTaken(_ n: Int, command: Bool) -> String {
             "Another app uses \(n) of Chukki's keys."
                 + (command
@@ -285,7 +298,7 @@ enum Copy {
     }
     /// The coach line above the toolbar, until your first click into a window and your first jump.
     static func coach() -> String { "Click a window to work in it. \(cap(key("goto"))) finds any window or tab." }
-    /// App states (DESIGN.md section 9).
+    /// App states (DESIGN.md section 9). A title (the one fact), a body (what it means), a button (the way forward).
     enum State {
         static let firstRun = "Your browser windows, on one canvas.",
             firstRunBody = "Allow two permissions in System Settings. Everything stays on this Mac.",
@@ -308,7 +321,7 @@ enum Copy {
         static let skip = "Skip", back = "Back", next = "Continue", finish = "Start Using Chukki"
         static let ch1Title = "Four dots. One infinite desk.",
             ch1Body =
-                "Chukki means four dots. Four fingertips on your trackpad gather every browser onto one spatial canvas."
+                "Chukki means four dots. Four fingertips on your trackpad gather every browser onto one canvas."
         static let ch2Title = "Four fingers to fly.",
             ch2Body =
                 "Tap with four fingers or press Option-Tab to zoom between the whole desk and any window, or go edge-to-edge with Focus."
@@ -324,10 +337,13 @@ enum Copy {
     }
     enum Switcher {
         static let placeholder = "Search windows or tabs"
+        // over 7 windows: the pick's place in the list, as there are more than show
         static func position(_ i: Int, _ n: Int) -> String { "\(i) of \(n)" }
         static func noMatch(_ q: String) -> String { "No window matches \"\(q)\"." }
     }
     enum Sheet { static let title = "Keyboard Shortcuts" }
+    /// The frame-rate box (Meter.swift): new pictures in the last second at each step; the lowest of the last
+    /// 10 moving seconds; the longest wait for a new one; from the browser to your screen.
     enum Meter {
         static let tip =
             "Frames per second drawn by the browser, placed on the canvas, and shown on your display.\nLow is the 10-second minimum, Gap the longest wait, Delay the path to screen."
@@ -337,10 +353,13 @@ enum Copy {
         static func count(_ n: Int) -> String { n == 1 ? "1 window" : "\(n) windows" }
         static let label = "Map"
     }
+    /// VoiceOver: a window on the canvas is a button whose kind is read as "window"; press goes there.
     enum A11y {
         static let window = "window"
         static func stack(_ label: String, _ n: Int) -> String { "\(label), stack of \(n)" }
-    }
+    }  // the count is the badge's on screen
+    /// The Settings window (DESIGN.md section 7).
+    /// The playing bar (PlayBar.swift).
     enum Play {
         static let back = "Previous", next = "Next", open = "Expand", fold = "Expand or Collapse",
             deaf = "Pause this track on its own page", ahead = "Forward 10 seconds", behind = "Back 10 seconds"
@@ -384,7 +403,7 @@ enum Copy {
             newWith = "Profile for new windows", askEachTime = "Ask each time",
             newWithNote = "Ask each time opens the multi-browser launcher.",
             fullScreen = "Open canvas in full screen"
-        static let feedback = "Multimodal feedback",
+        static let feedback = "Haptics and sound",
             haptics = "Trackpad haptics",
             hapticsNote = "Snaps plays on guides, sizes, and limits. All adds buttons, switches, and stacks.",
             soundFX = "Sound effects",
@@ -422,9 +441,11 @@ enum Copy {
             autoRescueDRM = "Move protected video to desktop",
             autoRescueDRMNote = "Brings DRM-protected video windows onto your main screen automatically.",
             applyRulesNow = "Apply Now"
+        // in the order of Settings.mods
         static let keysUse = "Shortcut modifier", mods = ["Control-Option", "Control-Option-Command (for VoiceOver)"]
         static let live = "Simultaneous live windows",
             liveNote = "Windows updating at full frame rate at once. Lower counts save memory."
+        // in the order of Settings.everies
         static let every = "Background refresh", everies = ["15 seconds", "30 seconds", "1 minute"]
         static func memoryBadge(_ mb: Int) -> String { mb > 0 ? "Chukki \(mb) MB" : "Memory ready" }
         static let saver = "Battery saver", saverNote = "Halves background window refresh rate while on battery.",

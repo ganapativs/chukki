@@ -5,6 +5,12 @@ import AppKit
 import Carbon.HIToolbox
 import SwiftUI
 
+extension Color {
+    /// Matches `Tokens.accentFill` / `Tokens.onAccent` so text on the accent fill stays readable across themes.
+    static var chukkiAccentFill: Color { Color(nsColor: .selectedContentBackgroundColor) }
+    static var chukkiOnAccent: Color { Color(nsColor: .alternateSelectedControlTextColor) }
+}
+
 enum OnboardingChapter: Int, CaseIterable, Identifiable {
     case fourDots = 0
     case fly = 1
@@ -319,7 +325,7 @@ struct OnboardingTourView: View {
 
                 Text("\(model.chapter.rawValue + 1) of \(OnboardingChapter.allCases.count)")
                     .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
 
                 Spacer()
 
@@ -333,12 +339,12 @@ struct OnboardingTourView: View {
                             .font(.system(size: 11, weight: .bold))
                             .opacity(0.85)
                     }
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(Color.chukkiOnAccent)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 8)
                     .background(
                         RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(Color.accentColor)
+                            .fill(Color.chukkiAccentFill)
                     )
                 }
                 .buttonStyle(.plain)
@@ -485,7 +491,7 @@ private struct FourDotsStageView: View {
                     Spacer()
                     Text(limitWarning ? Copy.Pref.browsersKeepOne : "Smart default: all installed browsers ready")
                         .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(limitWarning ? AnyShapeStyle(.orange) : AnyShapeStyle(.tertiary))
+                        .foregroundStyle(limitWarning ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
                 }
 
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -1032,11 +1038,11 @@ private struct TabsAndMusicStageView: View {
                         } label: {
                             Text(sc.rawValue)
                                 .font(.system(size: 10.5, weight: active ? .semibold : .medium))
-                                .foregroundStyle(active ? Color.white : Color.primary.opacity(0.75))
+                                .foregroundStyle(active ? Color.chukkiOnAccent : Color.primary.opacity(0.75))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 3.5)
                                 .background(
-                                    Capsule().fill(active ? Color.accentColor : Color.primary.opacity(0.07))
+                                    Capsule().fill(active ? Color.chukkiAccentFill : Color.primary.opacity(0.07))
                                 )
                         }
                         .buttonStyle(.plain)
@@ -1056,17 +1062,19 @@ private struct TabsAndMusicStageView: View {
                                         ? "speaker.wave.2.fill" : (row.isTab ? "globe" : "macwindow")
                                 )
                                 .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(selected ? Color.white : row.accent)
+                                .foregroundStyle(selected ? Color.chukkiOnAccent : row.accent)
                                 .frame(width: 18)
 
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(row.title)
                                         .font(.system(size: 11.5, weight: .medium))
-                                        .foregroundStyle(selected ? Color.white : Color.primary)
+                                        .foregroundStyle(selected ? Color.chukkiOnAccent : Color.primary)
                                         .lineLimit(1)
                                     Text(row.detail)
                                         .font(.system(size: 9.5))
-                                        .foregroundStyle(selected ? Color.white.opacity(0.82) : Color.secondary)
+                                        .foregroundStyle(
+                                            selected ? Color.chukkiOnAccent.opacity(0.85) : Color.secondary
+                                        )
                                         .lineLimit(1)
                                 }
                                 Spacer()
@@ -1075,7 +1083,7 @@ private struct TabsAndMusicStageView: View {
                             .padding(.vertical, 5)
                             .background(
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(selected ? Color.accentColor : Color.clear)
+                                    .fill(selected ? Color.chukkiAccentFill : Color.clear)
                             )
                         }
                         .buttonStyle(.plain)
@@ -1106,7 +1114,7 @@ private struct TabsAndMusicStageView: View {
                         )
                     Text("Click PiP to snap corners")
                         .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                     Button {
@@ -1219,8 +1227,8 @@ private struct TabsAndMusicStageView: View {
                             Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                                 .font(.system(size: 11, weight: .bold))
                                 .frame(width: 26, height: 26)
-                                .background(Circle().fill(Color.accentColor))
-                                .foregroundStyle(.white)
+                                .background(Circle().fill(Color.chukkiAccentFill))
+                                .foregroundStyle(Color.chukkiOnAccent)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(isPlaying ? "Pause sample equalizer" : "Play sample equalizer")
@@ -1280,7 +1288,7 @@ private struct TunedForMacStageView: View {
                     Spacer()
                     Text("\(Theme.all.count) handcrafted worlds in Settings")
                         .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 }
                 HStack(spacing: 8) {
                     ForEach(samplerThemes, id: \.name) { t in
@@ -1323,7 +1331,7 @@ private struct TunedForMacStageView: View {
             HStack(alignment: .top, spacing: 14) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("Trackpad & acoustic foley")
+                        Text("Haptics and sound")
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -1339,11 +1347,12 @@ private struct TunedForMacStageView: View {
                                 } label: {
                                     Text(mode)
                                         .font(.system(size: 10, weight: active ? .semibold : .medium))
-                                        .foregroundStyle(active ? Color.white : Color.secondary)
+                                        .foregroundStyle(active ? Color.chukkiOnAccent : Color.secondary)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2.5)
                                         .background(
-                                            Capsule().fill(active ? Color.accentColor : Color.primary.opacity(0.07))
+                                            Capsule().fill(
+                                                active ? Color.chukkiAccentFill : Color.primary.opacity(0.07))
                                         )
                                 }
                                 .buttonStyle(.plain)
@@ -1527,17 +1536,17 @@ private struct TourActionPill: View {
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(active ? Color.white : Color.primary.opacity(0.85))
+            .foregroundStyle(active ? Color.chukkiOnAccent : Color.primary.opacity(0.85))
             .padding(.horizontal, 11)
             .padding(.vertical, 6)
             .background(
                 Capsule()
-                    .fill(active ? Color.accentColor : Color.primary.opacity(0.08))
+                    .fill(active ? Color.chukkiAccentFill : Color.primary.opacity(0.08))
             )
             .overlay(
                 Capsule()
                     .strokeBorder(
-                        active ? Color.accentColor : Color.primary.opacity(0.12),
+                        active ? Color.chukkiAccentFill : Color.primary.opacity(0.12),
                         lineWidth: Tokens.hairline)
             )
         }
