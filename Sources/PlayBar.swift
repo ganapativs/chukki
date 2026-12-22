@@ -407,16 +407,18 @@ final class PlayBar: NSView {
         let heard = part > 0 || want > 0 ? rows.map(\.track).filter(\.on) : []
         let on = (moves || sound && !heard.isEmpty) && visible
         if !visible {
-            hoverWork?.cancel()
-            hoverWork = nil
             clock?.invalidate()
             clock = nil
         }
-        if !shownOnCanvas, want != 0 || due {
-            due = false
-            want = 0
-            eWant = 1
-            over = false
+        if !shownOnCanvas {
+            hoverWork?.cancel()
+            hoverWork = nil
+            if want != 0 || due {
+                due = false
+                want = 0
+                eWant = 1
+                over = false
+            }
         }
         liveWant = moves && !eq.quiet ? 1 : 0
         if live != liveWant || up != upWant {
