@@ -175,42 +175,15 @@ enum Backgrounds {
         return img
     }
 
-    // MARK: Settings Readers (decoupled from SettingKey enum additions on sibling branches)
+    // MARK: Cached Parallax Settings
 
-    /// User-selected deterministic world seed in 0...7 (key "bgVariant", default 0).
-    static func variantSetting(_ s: Settings) -> Int {
-        let raw = s.d.string(forKey: "bgVariant")?.trimmingCharacters(in: .whitespaces) ?? ""
-        guard let n = Int(raw) else { return 0 }
-        return min(max(n, 0), 7)
-    }
+    fileprivate static var cachedDepthEnabled = true
+    fileprivate static var cachedParallaxStrength: CGFloat = 0.60
 
-    /// User-selected parallax strength in 0...1 (key "bgParallax" stored as 0...100 integer string, default 0.60).
-    static func parallaxSetting(_ s: Settings) -> CGFloat {
-        guard let obj = s.d.object(forKey: "bgParallax") else { return 0.60 }
-        let raw: Double?
-        if let num = obj as? NSNumber {
-            raw = num.doubleValue
-        } else if let str = obj as? String {
-            let trimmed = str.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty { return 0.60 }
-            raw = Double(trimmed)
-        } else {
-            raw = nil
-        }
-        guard let val = raw, val.isFinite else { return 0.60 }
-        let unit = val > 1.0 || (obj as? String)?.contains(".") == false ? val / 100.0 : val
-        return CGFloat(min(max(unit, 0), 1))
-    }
-
-    /// User-selected directional light angle in 0..<360 (key "bgLightAngle" or "lightAngle"), falling back to the
-    /// theme's natural studio or sun angle.
-    static func lightAngleSetting(_ s: Settings, for th: Theme) -> CGFloat {
-        let text =
-            (s.d.string(forKey: "bgLightAngle") ?? s.d.string(forKey: "lightAngle"))?
-            .trimmingCharacters(in: .whitespaces) ?? ""
-        guard !text.isEmpty, let deg = Double(text), deg.isFinite else { return th.lightAngle }
-        let rem = CGFloat(deg).truncatingRemainder(dividingBy: 360)
-        return rem < 0 ? rem + 360 : rem
+    static func syncParallaxSettings() {
+        let s = Settings.shared
+        cachedDepthEnabled = s.bool(.depth)
+        cachedParallaxStrength = s.bgParallaxLevel
     }
 
     // MARK: CoreGraphics Helpers
@@ -587,8 +560,8 @@ enum Backgrounds {
         c.scaleBy(x: scale, y: scale)  // points from here, y up
         let all = CGRect(origin: .zero, size: size)
         var th = th
-        let v = variant ?? (th.variant != 0 ? th.variant : variantSetting(Settings.shared))
-        let angle = lightAngle ?? lightAngleSetting(Settings.shared, for: th)
+        let v = variant ?? (th.variant != 0 ? th.variant : Settings.shared.bgVariantIndex)
+        let angle = lightAngle ?? Settings.shared.bgLightAngle(for: th)
 
         if th.multiPlane {
             let layers = planes(th, size: size, variant: v, lightAngle: angle, scale: scale)
@@ -2459,6 +2432,7 @@ extension CanvasView {
         vignette.colors = [NSColor.clear.cgColor, NSColor.clear.cgColor, NSColor(white: 0, alpha: 0.45).cgColor]
         vignette.locations = [0, 0.35, 1]
         layer!.insertSublayer(bg, at: 0)
+        Backgrounds.syncParallaxSettings()
         installBackgroundHooks()
     }
 
@@ -2478,13 +2452,16 @@ extension CanvasView {
             ) { [weak self] event in
                 if let self, !calm, self.inside == nil, self.modal == nil,
                     self.window?.isVisible == true, event.window === self.window,
-                    Settings.shared.bool(.depth), Backgrounds.hasParallaxPlanes(in: self.backdrop)
+                    self.backdrop.sublayers?.isEmpty == false,
+                    Backgrounds.cachedDepthEnabled
                 {
                     let pt = self.convert(event.locationInWindow, from: nil)
-                    let strength = Backgrounds.parallaxSetting(Settings.shared)
+                    let norm = CGPoint(
+                        x: min(max(pt.x / max(self.bounds.width, 1), 0), 1),
+                        y: min(max(pt.y / max(self.bounds.height, 1), 0), 1))
                     Backgrounds.applyParallax(
                         in: self.backdrop, cameraOffset: self.cam.offset, scale: self.cam.scale,
-                        pointer: pt, intensity: strength, calm: calm)
+                        pointer: norm, intensity: Backgrounds.cachedParallaxStrength, calm: calm)
                 }
                 return event
             }
@@ -2500,8 +2477,8 @@ extension CanvasView {
         // Reduce Transparency: Glass falls back to Graphite
         var th = chosen.name == "Glass" && solidMaterials ? Theme.named("Graphite") : chosen
         let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        let variant = Backgrounds.variantSetting(s)
-        let lightAngle = Backgrounds.lightAngleSetting(s, for: th)
+        let variant = s.bgVariantIndex
+        let lightAngle = s.bgLightAngle(for: th)
 
         if th.bitmap {
             let at = th.name == "Halftone" ? s.halftoneAt : .zero
@@ -3093,11 +3070,16 @@ extension CanvasView {
         if !wideGlow.isHidden, abs(glow.opacity - u) > 0.004 { glow.opacity = u }
         if !dim.isHidden, abs(dim.opacity - (0.2 + 0.3 * u)) > 0.004 { dim.opacity = 0.2 + 0.3 * u }
 
-        if Backgrounds.hasParallaxPlanes(in: backdrop) {
-            let s = Settings.shared
-            let depthOn = s.bool(.depth) && !calm
-            let ptr = window != nil && bounds.width > 1 ? viewPoint(seenAt) : CGPoint(x: 0.5, y: 0.5)
-            let strength = depthOn ? Backgrounds.parallaxSetting(s) : 0
+        if backdrop.sublayers?.isEmpty == false {
+            let depthOn = Backgrounds.cachedDepthEnabled && !calm
+            let rawPtr = window != nil && bounds.width > 1 ? viewPoint(seenAt) : nil
+            let ptr =
+                rawPtr.map {
+                    CGPoint(
+                        x: min(max($0.x / max(bounds.width, 1), 0), 1),
+                        y: min(max($0.y / max(bounds.height, 1), 0), 1))
+                } ?? CGPoint(x: 0.5, y: 0.5)
+            let strength = depthOn ? Backgrounds.cachedParallaxStrength : 0
             Backgrounds.applyParallax(
                 in: backdrop, cameraOffset: cam.offset, scale: cam.scale,
                 pointer: ptr, intensity: strength, calm: !depthOn)

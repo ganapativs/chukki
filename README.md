@@ -21,7 +21,7 @@
 
 Chukki is a Mac app for people who keep a lot of browser windows open. It lays out Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia on one canvas you can pan and zoom. Every window stays live, and you can click, type and scroll in any of them right there.
 
-**Uses your existing browsers.** Chukki works directly with the browsers you already have installed and open — Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia. It doesn't bundle a separate Chromium browser or ask you to set anything up again. Your profiles, logins, bookmarks, cookies, and extensions stay right where they are.
+**Uses your existing browsers.** Chukki works directly with the browsers you already have installed and open: Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia. It doesn't bundle a separate Chromium browser or ask you to set anything up again. Your profiles, logins, bookmarks, cookies, and extensions stay right where they are.
 
 ## Install
 
@@ -95,7 +95,7 @@ Drag one window onto another to stack them. Open a stack and it lays its windows
 - **Scenes (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>J</kbd>):** save and restore named layouts, stacks, colours, and Always-Live pins in `scenes.json`. Reboot-resilient fingerprint matching survives `CGWindowID` resets across browser restarts, with inline Save/Update/Delete and Undo.
 - **Quick Split-View Pair Focus (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>D</kbd>, swap <kbd>Control</kbd> <kbd>Option</kbd> <kbd>X</kbd>):** focus two windows side by side with an interactive 6 pt center seam that snaps between `50/50`, `65/35`, and `35/65` with haptic feedback.
 - **Smart rules & domain auto-stacking:** opt-in `Settings > Canvas` toggles (`autoStackMedia`, `autoStackDomain`, `autoColorProfile`, all off by default), custom rules in `rules.json`, and `Arrange > Apply Smart Rules`.
-- **Per-browser selector:** `Settings > Canvas > Browsers` lets you toggle each installed browser (Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia) individually with live running indicators and an active count pill, while rescuing any hidden-display windows if a browser is turned off.
+- **Per-browser selector:** `Settings > Canvas > Installed browsers` lets you toggle each installed browser (Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia) individually with live running indicators and an active count pill, while rescuing any hidden-display windows if a browser is turned off.
 - **Multi-browser `+` launcher:** click `+` to open a floating glass launcher with a browser strip and running indicators, per-browser profiles (with quiet one-click Private pills on multi-profile browsers and explicit Normal/Private rows otherwise), a Web Apps grid, and live search across browsers, profiles, private modes, and apps (`←`/`→` switches browsers, `⌘1`–`⌘7` jump, `⌥↵` opens in Private).
 - **Opt-in local extension bridge:** off by default (`extensionBridge`). Connects to the bundled MV3 companion ([extension/README.md](extension/README.md)) over an owner-only POSIX Unix socket (`0600`, zero network exposure).
 
@@ -113,11 +113,11 @@ Some other things it does:
 - Detects playing audio per process over CoreAudio, pulls crisp Retina covers, and drives playback across Chrome, Safari, Firefox, Brave, Edge, Dia, Music, and Spotify without stealing scroll focus on track changes, plus an equalizer in [eight looks](assets/screenshots/equalizer.png).
 - Keeps a playing video in the corner when you move away from it.
 - Moves a window out to your desktop, and back in. Shows a one-click Rescue toast when protected video goes black, with an opt-in auto-rescue setting in `Settings > Canvas > Smart rules`.
-- Defaults haptic feedback to Snaps only, adds synthesized `SoundFX` acoustic cues with a consolidated 45 ms cadence gate, and includes a 5-chapter interactive tour (`Help > Interactive Tour…`).
-- Comes with 24 procedural worlds across Minimal, Craft, 3D Worlds, and Light categories, with category filters, 3-plane 3D parallax, 8 deterministic world variants, and light-angle tuning.
-- Keeps the main thread light with zero-copy 64-band frame digests, downsampled background snapshots, capped cover pools, spare display retirement, and custom fast full-screen transitions.
+- Defaults haptic feedback to Snaps only, adds short acoustic cues timed to your actions, and includes a 5-chapter interactive tour (`Help > Interactive Tour…`).
+- Comes with 24 worlds across Minimal, Craft, 3D Worlds, and Light categories, with category filters, subtle 3D parallax, 8 layout variants per world, and light-angle tuning.
+- Keeps scrolling and zooming responsive with lightweight change checks, downsampled background snapshots, and automatic cleanup of idle hidden displays.
 
-![The 12 themes](assets/screenshots/themes.png)
+![Canvas worlds](assets/screenshots/themes.png)
 
 ## How it works
 
@@ -172,7 +172,7 @@ Chukki means dot in Kannada and Telugu. The name follows the core gesture:
 
 - **Four-finger tap:** how you zoom into a window and back out.
 - **The icon:** four dots, one for each fingertip.
-- **The name:** the dot is in both the icon and the name, so they tell the same story — short, easy to say, and distinct.
+- **The name:** the dot is in both the icon and the name: short, easy to say, and distinct.
 
 ## License
 

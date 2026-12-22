@@ -269,7 +269,7 @@ final class ScopePillView: NSView {
 
         thumb.cornerRadius = (frame.height - 4) / 2
         thumb.cornerCurve = .continuous
-        thumb.backgroundColor = Tokens.accent.cgColor
+        thumb.backgroundColor = Tokens.accentFill(self)
         layer!.addSublayer(thumb)
 
         let segW = (frame.width - 4) / CGFloat(SwitcherScope.allCases.count)
@@ -288,6 +288,11 @@ final class ScopePillView: NSView {
         update(initial, animated: false)
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        thumb.backgroundColor = Tokens.accentFill(self)
+    }
 
     @objc private func picked(_ sender: NSButton) {
         let cases = SwitcherScope.allCases
@@ -309,7 +314,7 @@ final class ScopePillView: NSView {
         CATransaction.commit()
         for (i, b) in buttons.enumerated() {
             let active = i == idx
-            let fg = active ? NSColor.white : ink.withAlphaComponent(0.78)
+            let fg = active ? NSColor.alternateSelectedControlTextColor : ink.withAlphaComponent(0.78)
             b.attributedTitle = NSAttributedString(
                 string: SwitcherScope.allCases[i].rawValue,
                 attributes: [
@@ -675,7 +680,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         preview.contents = current?.layer.contents
         preview.contentsRect = current?.layer.contentsRect ?? CGRect(x: 0, y: 0, width: 1, height: 1)
         if case .tab(_, let tab, let winName, _, _, _) = currentItem {
-            let cap = tab.domain.isEmpty ? "in \(winName)" : "\(tab.domain) \u{2014} in \(winName)"
+            let cap = tab.domain.isEmpty ? "in \(winName)" : "\(tab.domain) \u{00B7} in \(winName)"
             previewCaption.stringValue = cap
             previewCaption.isHidden = false
         } else {

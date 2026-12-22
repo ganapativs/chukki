@@ -34,7 +34,7 @@ final class Settings: ObservableObject {
         "haptics": "Snaps", "soundFX": "Snaps", "soundVolume": "70",
         "liveWindows": "2", "clock": true, "showMap": false, "mapOpen": false, "clickFocus": false,
         "focusBackdrop": "Blur", "ripple": true,
-        "bgParallax": "60", "bgVariant": "0", "bgLightAngle": "135",
+        "bgParallax": "60", "bgVariant": "0", "bgLightAngle": "",
         "halftoneAt": "0,0", "halftoneCell": "Small",
         "playBar": true, "equalizer": true, "eqLook": Look.mirror.rawValue, "eqSmall": SmallLook.bars.rawValue,
         "eqColours": Inks.cover.rawValue, "saverEvery": "30", "toolbarPlace": "Top", "browserEngines": "All",
@@ -59,17 +59,13 @@ final class Settings: ObservableObject {
     static let focusBackdrops = ["Blur", "Dim", "Canvas"]
     static let browserEngineOptions = ["Chromium", "Chromium+Safari", "All"]
     static let switcherScopes = ["All", "Windows", "Tabs"]
-    static let percents = (0...100).map(String.init)
-    static let variants = (0...7).map(String.init)
-    static let angles = (0...360).map(String.init)
     // halftoneCell: points per cell of the dither. Small (1 pt, 2 device pixels) is the default; Large is the 3
     // points it had before the setting
     static let cells = ["Small": CGFloat(1), "Medium": 2, "Large": 3]
     static let looks: [String: [String]] = [
         "halftoneCell": ["Small", "Medium", "Large"], "eqLook": Look.allCases.map(\.rawValue),
         "eqSmall": SmallLook.allCases.map(\.rawValue), "eqColours": Inks.allCases.map(\.rawValue),
-        "soundFX": feels, "soundVolume": percents, "bgParallax": percents, "bgVariant": variants,
-        "bgLightAngle": angles,
+        "soundFX": feels,
     ]
     let d: UserDefaults
     @Published var loginError = ""  // the system's answer when Open at login could not be set; shown under the control
@@ -103,7 +99,13 @@ final class Settings: ObservableObject {
     var soundVolumeLevel: Float { Float(min(max(Int(string(.soundVolume)) ?? 70, 0), 100)) / 100 }
     var bgParallaxLevel: CGFloat { CGFloat(min(max(Int(string(.bgParallax)) ?? 60, 0), 100)) / 100 }
     var bgVariantIndex: Int { min(max(Int(string(.bgVariant)) ?? 0, 0), 7) }
-    var bgLightAngleDeg: CGFloat { CGFloat(min(max(Int(string(.bgLightAngle)) ?? 135, 0), 360)) }
+    /// Returns the user's custom light angle when set, or the world's handcrafted default when empty.
+    func bgLightAngle(for th: Theme) -> CGFloat {
+        let raw = string(.bgLightAngle).trimmingCharacters(in: .whitespaces)
+        guard !raw.isEmpty, let deg = Double(raw), deg.isFinite else { return th.lightAngle }
+        let rem = CGFloat(deg).truncatingRemainder(dividingBy: 360)
+        return rem < 0 ? rem + 360 : rem
+    }
     /// "x,y" as a point, each clamped to 0...1. nil: not two finite numbers.
     static func unit(_ s: String) -> CGPoint? {
         let n = s.split(separator: ",", omittingEmptySubsequences: false).map {
@@ -117,6 +119,19 @@ final class Settings: ObservableObject {
     func bool(_ k: SettingKey) -> Bool { bool(k.rawValue) }
     func string(_ k: String) -> String {
         let s = d.string(forKey: k) ?? ""
+        switch k {
+        case "soundVolume", "bgParallax":
+            if let n = Int(s), (0...100).contains(n), s == String(n) { return s }
+            return Settings.defaults[k] as? String ?? ""
+        case "bgVariant":
+            if let n = Int(s), (0...7).contains(n), s == String(n) { return s }
+            return Settings.defaults[k] as? String ?? "0"
+        case "bgLightAngle":
+            if s.isEmpty { return "" }
+            if let n = Int(s), (0...360).contains(n), s == String(n) { return s }
+            return ""
+        default: break
+        }
         guard let all = Settings.looks[k], !all.contains(s) else { return s }
         // a look that went with an update (Wave, Strings, Bubbles): the standard one
         return Settings.defaults[k] as? String ?? ""
@@ -210,10 +225,14 @@ final class Settings: ObservableObject {
                 }
                 v = String(n)
             case "bgLightAngle":
-                guard let n = Int(s), (0...360).contains(n), s == String(n) else {
-                    return refuse(key, value)
+                if s.isEmpty {
+                    v = ""
+                } else {
+                    guard let n = Int(s), (0...360).contains(n), s == String(n) else {
+                        return refuse(key, value)
+                    }
+                    v = String(n)
                 }
-                v = String(n)
             case "halftoneAt":
                 guard let p = Settings.unit(s) else { return refuse(key, value) }
                 v = String(format: "%.3f,%.3f", p.x, p.y)

@@ -1286,7 +1286,7 @@ private struct TunedForMacStageView: View {
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Text("\(Theme.all.count) handcrafted worlds in Settings")
+                    Text("\(Theme.all.count) worlds in Settings")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                 }
@@ -1608,7 +1608,8 @@ private struct TourFoleyPad: View {
         assert(
             !st.bool(.introSeen) && st.string(.soundFX) == "Snaps" && st.string(.soundVolume) == "70"
                 && st.string(.bgParallax) == "60" && st.string(.bgVariant) == "0"
-                && st.string(.bgLightAngle) == "135" && !st.bool(.autoRescueDRM),
+                && st.string(.bgLightAngle).isEmpty && !st.bool(.autoRescueDRM)
+                && st.bgLightAngle(for: Theme.named("Monolith")) == Theme.named("Monolith").lightAngle,
             "new settings carry their smart defaults")
         assert(
             st.set(.soundFX, "all") && st.string(.soundFX) == "All" && !st.set(.soundFX, "loud")
@@ -1617,9 +1618,11 @@ private struct TourFoleyPad: View {
                 && !st.set(.soundVolume, "101") && !st.set(.soundVolume, "-5")
                 && st.set(.bgParallax, "100") && st.bgParallaxLevel == 1.0 && !st.set(.bgParallax, "120")
                 && st.set(.bgVariant, "7") && st.bgVariantIndex == 7 && !st.set(.bgVariant, "8")
-                && st.set(.bgLightAngle, "305") && st.bgLightAngleDeg == 305
+                && st.set(.bgLightAngle, "305") && st.bgLightAngle(for: Theme.named("Thar")) == 305
                 && st.set(.bgLightAngle, 45) && st.string(.bgLightAngle) == "45"
                 && !st.set(.bgLightAngle, "361") && !st.set(.bgLightAngle, "-1")
+                && st.set(.bgLightAngle, "") && st.string(.bgLightAngle).isEmpty
+                && st.bgLightAngle(for: Theme.named("Thar")) == Theme.named("Thar").lightAngle
                 && st.set(.introSeen, true) && st.bool(.introSeen)
                 && st.set(.autoRescueDRM, true) && st.bool(.autoRescueDRM),
             "new typed SettingKeys validate ranges and reject out-of-range inputs")

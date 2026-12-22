@@ -236,24 +236,6 @@ struct Theme {
         }
     }
 
-    func withVariant(_ v: Int) -> Theme {
-        var copy = self
-        copy.variant = min(max(v, 0), 7)
-        return copy
-    }
-
-    func withLightAngle(_ angle: CGFloat) -> Theme {
-        var copy = self
-        copy.lightAngle = angle
-        return copy
-    }
-
-    func withParallax(_ strength: CGFloat) -> Theme {
-        var copy = self
-        copy.parallaxStrength = min(max(strength, 0), 1)
-        return copy
-    }
-
     /// True when Backgrounds pre-bakes 2 to 3 depth planes (far, mid, near) that shift via CATransform3D.
     var multiPlane: Bool {
         switch backdrop {

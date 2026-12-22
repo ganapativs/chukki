@@ -220,19 +220,39 @@ private final class LauncherHitView: NSView {
         onHoverChange?(false)
     }
     override func mouseDown(with e: NSEvent) {
-        if !calm, let l = layer {
-            let s = CABasicAnimation(keyPath: "transform.scale")
-            s.fromValue = 1
-            s.toValue = 0.97
-            s.duration = 0.08
-            s.timingFunction = easeOut
-            s.fillMode = .forwards
-            s.isRemovedOnCompletion = false
-            l.add(s, forKey: "press")
+        guard let l = layer else { return }
+        if calm {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            l.opacity = 0.6
+            CATransaction.commit()
+            return
         }
+        let down = scaled(l, 0.97)
+        let s = CABasicAnimation(keyPath: "transform")
+        s.fromValue = NSValue(caTransform3D: l.presentation()?.transform ?? CATransform3DIdentity)
+        s.toValue = NSValue(caTransform3D: down)
+        s.duration = Tokens.press
+        s.timingFunction = easeOut
+        s.fillMode = .forwards
+        s.isRemovedOnCompletion = false
+        l.add(s, forKey: "press")
     }
     override func mouseUp(with e: NSEvent) {
-        layer?.removeAnimation(forKey: "press")
+        if let l = layer {
+            if calm {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                l.opacity = 1
+                CATransaction.commit()
+            } else {
+                let fromT = l.presentation()?.transform ?? scaled(l, 0.97)
+                let b = Tokens.spring("transform", Tokens.pressBack)
+                b.fromValue = NSValue(caTransform3D: fromT)
+                b.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+                l.add(b, forKey: "press")
+            }
+        }
         let p = convert(e.locationInWindow, from: nil)
         guard bounds.contains(p) else { return }
         if e.clickCount == 2, let dbl = onDoubleClick {
@@ -431,8 +451,8 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         fade.duration = 0.11
         fade.timingFunction = easeOut
         let scale = CABasicAnimation(keyPath: "transform")
-        scale.fromValue = CATransform3DIdentity
-        scale.toValue = edgeScaleTransform(0.97)
+        scale.fromValue = NSValue(caTransform3D: l.presentation()?.transform ?? CATransform3DIdentity)
+        scale.toValue = NSValue(caTransform3D: edgeScaleTransform(0.97))
         scale.duration = 0.11
         scale.timingFunction = easeOut
         CATransaction.begin()
@@ -539,7 +559,7 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
                     dot.layer!.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.9).cgColor
                     tile.addSubview(dot)
                 }
-                tile.toolTip = "\(b.fullName) (\u{2318}\(i + 1)) \u{2014} Double-click to open"
+                tile.toolTip = "\(b.fullName) (\u{2318}\(i + 1)) \u{00B7} Double-click to open"
                 tile.setAccessibilityElement(true)
                 tile.setAccessibilityRole(.button)
                 tile.setAccessibilityLabel("\(b.fullName)\(b.isRunning ? ", running" : "")")
@@ -565,11 +585,23 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             head.frame = NSRect(x: pad + 4, y: cursorY + 3, width: 220, height: 15)
             bodyContainer.addSubview(head)
 
-            let statusText = b.isRunning ? "Running" : "Will launch"
-            let statusColor = b.isRunning ? NSColor.systemGreen : ink.withAlphaComponent(Tokens.inkTertiary)
-            let status = textLabel(statusText, (10, .medium, 0), statusColor, align: .right)
-            status.frame = NSRect(x: W - pad - 88, y: cursorY + 4, width: 84, height: 13)
-            bodyContainer.addSubview(status)
+            if b.isRunning {
+                let status = textLabel(
+                    "Running", (10, .medium, 0), ink.withAlphaComponent(Tokens.inkSecondary), align: .right)
+                let labelW: CGFloat = 42
+                status.frame = NSRect(x: W - pad - labelW - 4, y: cursorY + 4, width: labelW, height: 13)
+                bodyContainer.addSubview(status)
+                let dot = NSView(frame: NSRect(x: status.frame.minX - 9, y: cursorY + 8, width: 5, height: 5))
+                dot.wantsLayer = true
+                dot.layer!.cornerRadius = 2.5
+                dot.layer!.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.9).cgColor
+                bodyContainer.addSubview(dot)
+            } else {
+                let status = textLabel(
+                    "Will launch", (10, .medium, 0), ink.withAlphaComponent(Tokens.inkTertiary), align: .right)
+                status.frame = NSRect(x: W - pad - 88, y: cursorY + 4, width: 84, height: 13)
+                bodyContainer.addSubview(status)
+            }
         }
 
         // 4. Action / Profile / Search Result rows

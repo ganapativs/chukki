@@ -1,7 +1,6 @@
 // Settings window: the standard Mac settings window, 5 toolbar panes (Appearance, Canvas, Music, Shortcuts, General)
 // laid out at 660 pt width with compact visual cards and 2-column groupings so panes fit laptop screens cleanly.
 // SwiftUI forms in an AppKit window. Every change applies at once.
-import Combine
 import SwiftUI
 
 enum SettingsWindow {
@@ -187,7 +186,14 @@ struct AppearancePane: View {
         let noRipple = calm || s.gridStyle == .off || th.name == "Halftone"
         let variantIdx = s.bgVariantIndex
         let parallaxVal = Double(Int(s.string(.bgParallax)) ?? 60)
-        let lightAngleVal = Double(Int(s.string(.bgLightAngle)) ?? 135)
+        let lightAngleVal = Double(s.bgLightAngle(for: th))
+        let isMesh: Bool = {
+            if case .mesh = th.backdrop { return true }
+            return false
+        }()
+        let showsVariant = th.multiPlane || isMesh
+        let showsWorldTuning =
+            th.name == "Dusk" || !th.colours.isEmpty || th.name == "Halftone" || showsVariant || th.multiPlane
         let visibleThemes = filteredThemes
 
         Form {
@@ -232,136 +238,144 @@ struct AppearancePane: View {
                 }
             }
 
-            Section(Copy.Pref.worldTuning) {
-                if th.name == "Dusk" {  // the only theme the gradient changes
-                    LabeledContent(Copy.Pref.gradient) {
-                        HStack(spacing: 8) {
-                            ForEach(0..<3, id: \.self) { i in
-                                ColorPicker(Copy.Pref.colour(i + 1), selection: color(i), supportsOpacity: false)
-                                    .labelsHidden()
-                            }
-                            Slider(value: angle, in: 0...345, step: 15)
-                                .frame(width: 110)
-                                .accessibilityLabel(Copy.Pref.angle)
-                            Button(Copy.Pref.reset) { s.set(.gradient, Gradient.dusk.text) }.disabled(g == .dusk)
-                            Text("\(Int(g.angle))\u{00B0}")
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                                .frame(width: 34, alignment: .trailing)
-                        }
-                    }
-                }
-                if !th.colours.isEmpty {  // the other themes' own colours; Glass and Void have none
-                    LabeledContent(Copy.Pref.eqColours) {
-                        HStack(spacing: 8) {
-                            ForEach(s.wells(th).indices, id: \.self) { i in
-                                ColorPicker(Copy.Pref.colour(i + 1), selection: well(th, i), supportsOpacity: false)
-                                    .labelsHidden()
-                            }
-                            Button(Copy.Pref.reset) {
-                                haptic(.change)
-                                s.set(Settings.tintKey(th), "")
-                            }
-                            .disabled(s.string(Settings.tintKey(th)).isEmpty)
-                        }
-                    }
-                }
-                if th.name == "Halftone" {
-                    Picker(Copy.Pref.cell, selection: s.pick("halftoneCell")) {
-                        ForEach(Settings.looks["halftoneCell"] ?? [], id: \.self) { Text($0).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                }
-                if th.name != "Void" {
-                    LabeledContent(Copy.Pref.variant) {
-                        HStack(spacing: 5) {
-                            ForEach(0..<8, id: \.self) { idx in
-                                let active = variantIdx == idx
-                                Button {
-                                    haptic(.snap)
-                                    s.set(.bgVariant, String(idx))
-                                } label: {
-                                    Text("\(idx + 1)")
-                                        .font(.system(size: 11, weight: active ? .semibold : .medium).monospacedDigit())
-                                        .foregroundStyle(active ? Color.chukkiOnAccent : Color.primary.opacity(0.75))
-                                        .frame(width: 22, height: 22)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .fill(active ? Color.chukkiAccentFill : Color.primary.opacity(0.07))
-                                        )
+            if showsWorldTuning {
+                Section(Copy.Pref.worldTuning) {
+                    if th.name == "Dusk" {  // the only theme the gradient changes
+                        LabeledContent(Copy.Pref.gradient) {
+                            HStack(spacing: 8) {
+                                ForEach(0..<3, id: \.self) { i in
+                                    ColorPicker(Copy.Pref.colour(i + 1), selection: color(i), supportsOpacity: false)
+                                        .labelsHidden()
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("\(Copy.Pref.variant) \(idx + 1)")
+                                Slider(value: angle, in: 0...345, step: 15)
+                                    .frame(width: 110)
+                                    .accessibilityLabel(Copy.Pref.angle)
+                                Button(Copy.Pref.reset) { s.set(.gradient, Gradient.dusk.text) }.disabled(g == .dusk)
+                                Text("\(Int(g.angle))\u{00B0}")
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 34, alignment: .trailing)
                             }
-                            Button {
-                                let next = (variantIdx + 3) % 8
-                                haptic(.change)
-                                s.set(.bgVariant, String(next))
-                            } label: {
-                                Label(Copy.Pref.shuffle, systemImage: "shuffle")
-                                    .font(.system(size: 11.5, weight: .medium))
-                            }
-                            .controlSize(.small)
-                            .padding(.leading, 4)
                         }
                     }
-                }
-                LabeledContent {
-                    HStack(spacing: 8) {
-                        Slider(
-                            value: Binding(
-                                get: { calm ? 0 : parallaxVal },
-                                set: { next in
-                                    let stepped = Int(next.rounded())
-                                    if stepped % 25 == 0, stepped != lastParallaxSnap {
-                                        lastParallaxSnap = stepped
+                    if !th.colours.isEmpty {  // the other themes' own colours; Glass and Void have none
+                        LabeledContent(Copy.Pref.eqColours) {
+                            HStack(spacing: 8) {
+                                ForEach(s.wells(th).indices, id: \.self) { i in
+                                    ColorPicker(Copy.Pref.colour(i + 1), selection: well(th, i), supportsOpacity: false)
+                                        .labelsHidden()
+                                }
+                                Button(Copy.Pref.reset) {
+                                    haptic(.change)
+                                    s.set(Settings.tintKey(th), "")
+                                }
+                                .disabled(s.string(Settings.tintKey(th)).isEmpty)
+                            }
+                        }
+                    }
+                    if th.name == "Halftone" {
+                        Picker(Copy.Pref.cell, selection: s.pick("halftoneCell")) {
+                            ForEach(Settings.looks["halftoneCell"] ?? [], id: \.self) { Text($0).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    if showsVariant {
+                        LabeledContent(Copy.Pref.variant) {
+                            HStack(spacing: 5) {
+                                ForEach(0..<8, id: \.self) { idx in
+                                    let active = variantIdx == idx
+                                    Button {
                                         haptic(.snap)
+                                        s.set(.bgVariant, String(idx))
+                                    } label: {
+                                        Text("\(idx + 1)")
+                                            .font(
+                                                .system(size: 11, weight: active ? .semibold : .medium)
+                                                    .monospacedDigit()
+                                            )
+                                            .foregroundStyle(
+                                                active ? Color.chukkiOnAccent : Color.primary.opacity(0.75)
+                                            )
+                                            .frame(width: 22, height: 22)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                    .fill(active ? Color.chukkiAccentFill : Color.primary.opacity(0.07))
+                                            )
                                     }
-                                    s.set(.bgParallax, String(stepped))
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("\(Copy.Pref.variant) \(idx + 1)")
                                 }
-                            ),
-                            in: 0...100,
-                            step: 5
-                        )
-                        .frame(width: 170)
-                        Text("\(calm ? 0 : Int(parallaxVal))%")
-                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(width: 38, alignment: .trailing)
-                    }
-                } label: {
-                    Text(Copy.Pref.parallax)
-                    if calm { Text(Copy.Pref.parallaxCalm) }
-                }
-                .disabled(calm || th.name == "Void")
-                if th.multiPlane {
-                    LabeledContent(Copy.Pref.lightAngle) {
-                        HStack(spacing: 8) {
-                            Slider(
-                                value: Binding(
-                                    get: { lightAngleVal },
-                                    set: { next in
-                                        let stepped = Int(next.rounded())
-                                        if stepped % 90 == 0, stepped != lastAngleSnap {
-                                            lastAngleSnap = stepped
-                                            haptic(.snap)
-                                        }
-                                        s.set(.bgLightAngle, String(stepped))
-                                    }
-                                ),
-                                in: 0...360,
-                                step: 15
-                            )
-                            .frame(width: 170)
-                            Button(Copy.Pref.reset) {
-                                haptic(.change)
-                                s.set(.bgLightAngle, "135")
+                                Button {
+                                    let next = (variantIdx + 3) % 8
+                                    haptic(.change)
+                                    s.set(.bgVariant, String(next))
+                                } label: {
+                                    Label(Copy.Pref.shuffle, systemImage: "shuffle")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                }
+                                .controlSize(.small)
+                                .padding(.leading, 4)
                             }
-                            .disabled(s.string(.bgLightAngle) == "135")
-                            Text("\(Int(lightAngleVal))\u{00B0}")
-                                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .frame(width: 38, alignment: .trailing)
+                        }
+                    }
+                    if th.multiPlane {
+                        LabeledContent {
+                            HStack(spacing: 8) {
+                                Slider(
+                                    value: Binding(
+                                        get: { calm ? 0 : parallaxVal },
+                                        set: { next in
+                                            let stepped = Int(next.rounded())
+                                            if stepped % 25 == 0, stepped != lastParallaxSnap {
+                                                lastParallaxSnap = stepped
+                                                haptic(.snap)
+                                            }
+                                            s.set(.bgParallax, String(stepped))
+                                        }
+                                    ),
+                                    in: 0...100,
+                                    step: 5
+                                )
+                                .frame(width: 170)
+                                Text("\(calm ? 0 : Int(parallaxVal))%")
+                                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 38, alignment: .trailing)
+                            }
+                        } label: {
+                            Text(Copy.Pref.parallax)
+                            if calm { Text(Copy.Pref.parallaxCalm) }
+                        }
+                        .disabled(calm)
+
+                        LabeledContent(Copy.Pref.lightAngle) {
+                            HStack(spacing: 8) {
+                                Slider(
+                                    value: Binding(
+                                        get: { lightAngleVal },
+                                        set: { next in
+                                            let stepped = Int(next.rounded())
+                                            if stepped % 90 == 0, stepped != lastAngleSnap {
+                                                lastAngleSnap = stepped
+                                                haptic(.snap)
+                                            }
+                                            s.set(.bgLightAngle, String(stepped))
+                                        }
+                                    ),
+                                    in: 0...360,
+                                    step: 15
+                                )
+                                .frame(width: 170)
+                                Button(Copy.Pref.reset) {
+                                    haptic(.change)
+                                    s.set(.bgLightAngle, "")
+                                }
+                                .disabled(s.string(.bgLightAngle).isEmpty)
+                                Text("\(Int(lightAngleVal))\u{00B0}")
+                                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 38, alignment: .trailing)
+                            }
                         }
                     }
                 }
@@ -569,7 +583,6 @@ struct CanvasPane: View {
     @State private var showSmartRules = false
     @State private var showPerformance = false
     @State private var memoryMB: Int = footprintMB()
-    private let memoryTimer = Timer.publish(every: 3.0, on: .main, in: .common).autoconnect()
 
     var body: some View {
         let chosen = s.string(.newWindowProfile)
@@ -824,7 +837,10 @@ struct CanvasPane: View {
                         .accessibilityLabel("Memory footprint: \(Copy.Pref.memoryBadge(memoryMB))")
                     }
                 }
-                .onChange(of: showPerformance) { Panes.refit() }
+                .onChange(of: showPerformance) {
+                    memoryMB = footprintMB()
+                    Panes.refit()
+                }
             }
         }
         .onAppear {
@@ -836,11 +852,6 @@ struct CanvasPane: View {
             axQueue.async {
                 let p = chromeProfiles(pid).map(\.name).filter { !$0.isEmpty }
                 DispatchQueue.main.async { profiles = p }
-            }
-        }
-        .onReceive(memoryTimer) { _ in
-            if SettingsWindow.window?.isVisible == true {
-                memoryMB = footprintMB()
             }
         }
     }

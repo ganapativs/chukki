@@ -39,9 +39,13 @@ extension CanvasView {
             hideBars()
             hideHead()
             applyTheme()
-        case .gridStyle, .depth, .halftoneAt, .halftoneCell:
+        case .depth:
+            Backgrounds.syncParallaxSettings()
+            applyTheme()
+        case .gridStyle, .halftoneAt, .halftoneCell:
             applyTheme()
         case .bgParallax:
+            Backgrounds.syncParallaxSettings()
             layoutDepth()
         case .bgVariant, .bgLightAngle:
             // picKey encodes variant and light angle, so applyTheme re-bakes only when either actually changed.

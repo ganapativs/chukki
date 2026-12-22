@@ -973,6 +973,8 @@ func renderSwitches() {
         "halftoneAt": ["0.250,0.750", "1.000,0.000"], "toolbarPlace": Settings.toolbarPlaces,
         "focusBackdrop": Settings.focusBackdrops,
         "browserEngines": Settings.browserEngineOptions, "switcherScope": Settings.switcherScopes,
+        "soundVolume": (0...100).map(String.init), "bgParallax": (0...100).map(String.init),
+        "bgVariant": (0...7).map(String.init), "bgLightAngle": [""] + (0...360).map(String.init),
     ].merging(Settings.looks) { $1 }
     // a login item is a lasting change to the Mac
     for (k, def) in Settings.defaults.sorted(by: { $0.key < $1.key }) where k != "openAtLogin" {

@@ -53,7 +53,9 @@ final class ZenPillView: NSView {
         for i in 0..<3 {
             let b = CALayer()
             b.cornerRadius = 1
-            b.frame = CGRect(x: CGFloat(i) * 4, y: 1, width: 2, height: 8)
+            b.anchorPoint = CGPoint(x: 0.5, y: 0)
+            b.bounds = CGRect(x: 0, y: 0, width: 2, height: 10)
+            b.position = CGPoint(x: CGFloat(i) * 4 + 1, y: 1)
             eqWrap.layer!.addSublayer(b)
             eqBars.append(b)
         }
@@ -122,12 +124,14 @@ final class ZenPillView: NSView {
         hoverFill.add(anim, forKey: "hover")
 
         guard !calm, let l = layer else { return }
-        let k: CGFloat = pressed ? 0.94 : 1.0
-        CATransaction.begin()
-        CATransaction.setAnimationDuration(pressed ? Tokens.press : Tokens.panelOpen.response)
-        CATransaction.setAnimationTimingFunction(easeOut)
-        l.setAffineTransform(CGAffineTransform(scaleX: k, y: k))
-        CATransaction.commit()
+        let target = pressed ? scaled(l, 0.94) : CATransform3DIdentity
+        let animT = CABasicAnimation(keyPath: "transform")
+        animT.fromValue = NSValue(caTransform3D: l.presentation()?.transform ?? l.transform)
+        animT.toValue = NSValue(caTransform3D: target)
+        animT.duration = pressed ? Tokens.press : Tokens.panelOpen.response
+        animT.timingFunction = easeOut
+        l.transform = target
+        l.add(animT, forKey: "press")
     }
 
     func update(music: Bool, locked: Bool, theme th: Theme) {
@@ -142,7 +146,7 @@ final class ZenPillView: NSView {
         for b in eqBars { b.backgroundColor = barColor }
         lockDot.isHidden = !locked
         eqWrap.isHidden = !music
-        if music && !calm {
+        if music && !calm && !ProcessInfo.processInfo.isLowPowerModeEnabled {
             startPulse()
         } else {
             eqBars.forEach { $0.removeAllAnimations() }
@@ -165,11 +169,11 @@ final class ZenPillView: NSView {
     }
 
     private func startPulse() {
-        let heights: [[CGFloat]] = [[4, 10, 5, 9, 4], [10, 4, 9, 5, 10], [6, 9, 4, 10, 6]]
+        let scales: [[CGFloat]] = [[0.4, 1.0, 0.5, 0.9, 0.4], [1.0, 0.4, 0.9, 0.5, 1.0], [0.6, 0.9, 0.4, 1.0, 0.6]]
         let durs: [Double] = [0.75, 0.62, 0.84]
         for (i, b) in eqBars.enumerated() where b.animation(forKey: "pulse") == nil {
-            let a = CAKeyframeAnimation(keyPath: "bounds.size.height")
-            a.values = heights[i]
+            let a = CAKeyframeAnimation(keyPath: "transform.scale.y")
+            a.values = scales[i]
             a.duration = durs[i]
             a.repeatCount = .infinity
             a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -262,9 +266,9 @@ extension CanvasView {
                 if showNow {
                     pill.alphaValue = 0
                     if let l = pill.layer {
-                        let pop = Tokens.spring("transform.scale", Tokens.panelOpen)
-                        pop.fromValue = 0.86
-                        pop.toValue = 1
+                        let pop = Tokens.spring("transform", Tokens.panelOpen)
+                        pop.fromValue = NSValue(caTransform3D: scaled(l, 0.86))
+                        pop.toValue = NSValue(caTransform3D: CATransform3DIdentity)
                         l.add(pop, forKey: "zenIn")
                     }
                     NSAnimationContext.runAnimationGroup {
@@ -300,6 +304,8 @@ extension CanvasView {
                 }
             }
             for v in bottomViews {
+                let fromNow = v.layer?.presentation()?.transform
+                let wasCollapsing = v.layer?.animation(forKey: "zenCollapse") != nil
                 v.layer?.removeAnimation(forKey: "zenCollapse")
                 let shouldShow: Bool
                 if v === map {
@@ -315,9 +321,10 @@ extension CanvasView {
                     if animated, !calm, let l = v.layer {
                         let dx = centerX - v.frame.midX
                         let expand = Tokens.spring("transform", Tokens.panelOpen)
-                        let fromT = CATransform3DConcat(
+                        let fallback = CATransform3DConcat(
                             CATransform3DMakeScale(0.88, 0.88, 1),
                             CATransform3DMakeTranslation(dx * 0.4, -4, 0))
+                        let fromT = wasCollapsing ? (fromNow ?? fallback) : fallback
                         expand.fromValue = NSValue(caTransform3D: fromT)
                         expand.toValue = NSValue(caTransform3D: CATransform3DIdentity)
                         l.add(expand, forKey: "zenExpand")

@@ -176,7 +176,9 @@ enum Feel: Int {
     }
     static func one(_ a: Feel?, _ b: Feel) -> Feel { a.map { $0.rawValue > b.rawValue ? $0 : b } ?? b }
 }
-private var feel: Feel?
+private var hapticFeel: Feel?
+private var soundFeel: Feel?
+private var feedbackQueued = false
 private var lastFeedbackAt = -1.0
 #if HOOKS
     var felt: [Feel] = []  // tests: what was asked for
@@ -186,9 +188,8 @@ func shouldEmitFeedback(now: Double, lastAt: Double) -> Bool {
     lastAt < 0 || now - lastAt >= Tokens.hapticCadence
 }
 
-/// One action, one feel: a button that opens a row that moves the view asks three times in one pass of the run
-/// loop, and the heaviest plays. Trackpad haptics and procedural foley fire together on the same run-loop turn
-/// for causal visual + haptic + sound harmony, gated to at least 45 ms between emissions.
+/// One action, one feel per channel: coalesces haptics and sound separately on the same run-loop turn so differing
+/// Haptics and Sound FX modes never drop each other's cues, gated to at least 45 ms between emissions.
 func haptic(_ f: Feel) {
     let wantHaptic = f.plays(Settings.shared.string(.haptics))
     let wantSound = f.plays(Settings.shared.string(.soundFX))
@@ -196,19 +197,24 @@ func haptic(_ f: Feel) {
         if wantHaptic { felt.append(f) }
     #endif
     guard wantHaptic || wantSound else { return }
-    let first = feel == nil
-    feel = Feel.one(feel, f)
-    guard first else { return }
+    if wantHaptic { hapticFeel = Feel.one(hapticFeel, f) }
+    if wantSound { soundFeel = Feel.one(soundFeel, f) }
+    guard !feedbackQueued else { return }
+    feedbackQueued = true
     DispatchQueue.main.async {
-        guard let chosen = feel else { return }
-        feel = nil
+        feedbackQueued = false
+        let chosenHaptic = hapticFeel
+        let chosenSound = soundFeel
+        hapticFeel = nil
+        soundFeel = nil
+        guard chosenHaptic != nil || chosenSound != nil else { return }
         let now = CACurrentMediaTime()
         guard shouldEmitFeedback(now: now, lastAt: lastFeedbackAt) else { return }
         lastFeedbackAt = now
-        if chosen.plays(Settings.shared.string(.soundFX)) {
-            SoundFX.play(chosen)
+        if let s = chosenSound, s.plays(Settings.shared.string(.soundFX)) {
+            SoundFX.play(s)
         }
-        guard chosen.plays(Settings.shared.string(.haptics)) else { return }
+        guard let chosen = chosenHaptic, chosen.plays(Settings.shared.string(.haptics)) else { return }
         let me = NSHapticFeedbackManager.defaultPerformer
         let beats = chosen.beats
         log("feel: \(chosen)")  // a haptic you did not expect: the row says which one it was

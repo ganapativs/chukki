@@ -345,18 +345,20 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         content.addSubview(iconTray)
         paintIconChips(animated: false)
 
+        let accentBG = NSColor(cgColor: Tokens.accentFill(v)) ?? .selectedContentBackgroundColor
+        let onAccent = NSColor.alternateSelectedControlTextColor
         let saveBtn = Press(title: "Save") { [weak self] in self?.createFromField() }
         saveBtn.frame = NSRect(x: 544, y: H - 46, width: 78, height: 28)
         saveBtn.isBordered = false
         saveBtn.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        saveBtn.contentTintColor = .white
+        saveBtn.contentTintColor = onAccent
         saveBtn.attributedTitle = NSAttributedString(
             string: "Save",
-            attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.white])
+            attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: onAccent])
         saveBtn.press = true
-        saveBtn.hoverInk = .white
+        saveBtn.hoverInk = onAccent
         saveBtn.wantsLayer = true
-        saveBtn.ground = Tokens.accent
+        saveBtn.ground = accentBG
         content.addSubview(saveBtn)
 
         let across = NSBox(frame: NSRect(x: 0, y: H - 64, width: 640, height: 1))
@@ -385,7 +387,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         CATransaction.commit()
         for (i, b) in iconButtons.enumerated() {
             let on = i == idx
-            b.contentTintColor = on ? .white : ink.withAlphaComponent(Tokens.inkSecondary)
+            b.contentTintColor = on ? .alternateSelectedControlTextColor : ink.withAlphaComponent(Tokens.inkSecondary)
             b.hoverInk = on ? nil : ink
         }
     }
@@ -457,7 +459,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
                 .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
             badge.imageScaling = .scaleNone
             badge.imageAlignment = .alignCenter
-            badge.contentTintColor = on ? .white : Tokens.accent
+            badge.contentTintColor = on ? fg : Tokens.accent
             row.addSubview(badge)
 
             let title = textLabel(scene.name, (14, .semibold, -0.1), fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary))
@@ -482,7 +484,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
                 string: "Update",
                 attributes: [
                     .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-                    .foregroundColor: on ? NSColor.white : ink.withAlphaComponent(Tokens.inkPrimary),
+                    .foregroundColor: on ? fg : ink.withAlphaComponent(Tokens.inkPrimary),
                 ])
             updateBtn.press = true
             updateBtn.hoverInk = fg

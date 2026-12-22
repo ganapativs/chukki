@@ -109,7 +109,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 
 ## 4. Tiles
 
-**Name strip** (28 pt on screen): max 3 left slots — key cap (colour-tinted when set, or an 8×8 dot when unnumbered & coloured), 1 priority status mark (`audioPin` / `audio` / `recording` > `pin` > `saver` leaf), and profile initial (auto-hidden when `W < 280`) + title (custom name replaces page title directly). On hover at the right, up to 3 icons tightly packed at 22 pt pitch: Focus (`arrow.up.left.and.arrow.down.right`, hidden `W < 220`), More (`ellipsis`, hidden `W < 180`), and Close (`xmark`). A shared highlight plate glides (`position.x`, 120 ms ease-out) across hovered buttons on the same strip. While a tile is dragged, a strip it covers fades out (80 ms) and back.
+**Name strip** (28 pt on screen): max 3 left slots, key cap (colour-tinted when set, or an 8×8 dot when unnumbered & coloured), 1 priority status mark (`audioPin` / `audio` / `recording` > `pin` > `saver` leaf), and profile initial (auto-hidden when `W < 280`) + title (custom name replaces page title directly). On hover at the right, up to 3 icons tightly packed at 22 pt pitch: Focus (`arrow.up.left.and.arrow.down.right`, hidden `W < 220`), More (`ellipsis`, hidden `W < 180`), and Close (`xmark`). A shared highlight plate glides (`position.x`, 120 ms ease-out) across hovered buttons on the same strip. While a tile is dragged, a strip it covers fades out (80 ms) and back.
 
 | State | Look |
 | --- | --- |
@@ -161,7 +161,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 | Appearance | World (24 swatches, 4 columns, category filter pills: All, Minimal, Craft, 3D Worlds, Light) | Graphite | `theme` |
 | Appearance | World variant (1 to 8, plus Shuffle) | 0 | `bgVariant` |
 | Appearance | 3D parallax strength (0 to 100%) | 60 | `bgParallax` |
-| Appearance | Light angle (0 to 360°, shown for multi-plane worlds) | 135 | `bgLightAngle` |
+| Appearance | Light angle (0 to 360°, shown for multi-plane worlds) | per world (`""`) | `bgLightAngle` |
 | Appearance | Halftone cell size: Small, Medium, Large (Halftone only) | Small | `halftoneCell` |
 | Appearance | Gradient: 3 colour wells, angle (shown for Dusk only) | Dusk values | `gradient` |
 | Appearance | Colours: the theme's own in wells (the base, the light, the lines; a mesh: its 4 spots; Halftone: the base and the cells), and Reset once you changed one. Each theme keeps its own. Not for Dusk (its gradient), Glass, Void. A colour that text cannot be read on goes towards black (a light theme: white) until it can | the theme's | `themeColours<Theme>` |
