@@ -30,6 +30,7 @@ extension CanvasView {
     }
     /// How high the bottom-right shelf is with what is open now, for what stands over it.
     var shelfTop: CGFloat {
-        playBar?.want == 1 ? Shelf.edge + PlayBar.parts(1, 0, rows: playBar!.rowsHigh).glass.height : 0
+        guard let pb = playBar, pb.want == 1 else { return 0 }
+        return Shelf.edge + PlayBar.parts(1, 0, rows: pb.rowsHigh).glass.height
     }
 }

@@ -38,8 +38,12 @@ final class Clock {
         layer.addSublayer(period)
         layer.addSublayer(digits)
     }
+    deinit {
+        timer?.invalidate()
+    }
     /// Every minute on the minute; the first at the next one.
     func start(ink: NSColor) {
+        timer?.invalidate()
         paint(ink)
         tick(animated: false)
         let next = ceil(Date().timeIntervalSinceReferenceDate / 60) * 60
@@ -163,8 +167,8 @@ final class Clock {
         g.duration = calm ? Tokens.calmFade : 0.36
         g.timingFunction = easeOut
         g.beginTime = CACurrentMediaTime() + (calm ? 0 : delay)
-        g.fillMode = .both
-        g.isRemovedOnCompletion = false
+        g.fillMode = .backwards
+        g.isRemovedOnCompletion = true
         l.opacity = fade.1
         l.add(g, forKey: "roll")
         CATransaction.commit()

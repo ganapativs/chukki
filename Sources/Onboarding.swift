@@ -285,6 +285,7 @@ struct OnboardingTourView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Chapter \(ch.rawValue + 1): \(ch.title)")
+                        .accessibilityAddTraits(active ? .isSelected : [])
                     }
                 }
                 Spacer()
@@ -502,7 +503,7 @@ private struct FourDotsStageView: View {
                         Circle()
                             .stroke(Color.accentColor.opacity(0.38), lineWidth: 1.5)
                             .frame(width: 84, height: 84)
-                            .scaleEffect(pulse ? 1.25 : 0.8)
+                            .scaleEffect(1.25)
                     }
                     Circle()
                         .fill(.ultraThinMaterial)
@@ -1393,7 +1394,7 @@ private struct TabsAndMusicStageView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onReceive(model.input) { take($0) }
-        .onChange(of: model.query) { pickedRow = 0 }
+        .onChange(of: model.query) { _, _ in pickedRow = 0 }
     }
 
     private func nextCorner() {
@@ -1606,7 +1607,9 @@ private struct TunedForMacStageView: View {
             tourAnimate(response: 0.2, damping: 0.92) { tried = name }
         }
         .onAppear {
-            AppearancePane.draw(samplerThemes) { made in
+            let missing = samplerThemes.filter { swatches[$0.name] == nil }
+            guard !missing.isEmpty else { return }
+            AppearancePane.draw(missing) { made in
                 swatches.merge(made) { $1 }
             }
         }

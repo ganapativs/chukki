@@ -191,7 +191,9 @@ final class ExtensionBridge: ObservableObject {
         queue.sync {
             if serverFD >= 0 { return true }
             let dir = socketURL.deletingLastPathComponent()
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(
+                at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
             let path = socketURL.path
             unlink(path)
             var addr = sockaddr_un()
@@ -223,8 +225,21 @@ final class ExtensionBridge: ObservableObject {
             chmod(path, 0o600)  // Owner-only local IPC
             let token = Self.generateToken()
             bridgeToken = token
-            try? Data(token.utf8).write(to: tokenURL, options: .atomic)
-            chmod(tokenURL.path, 0o600)
+            // Create token file directly with 0600 permissions so it is never briefly world-readable.
+            let tmpToken = tokenURL.appendingPathExtension("tmp")
+            unlink(tmpToken.path)
+            guard
+                FileManager.default.createFile(
+                    atPath: tmpToken.path, contents: Data(token.utf8), attributes: [.posixPermissions: 0o600]),
+                rename(tmpToken.path, tokenURL.path) == 0
+            else {
+                unlink(tmpToken.path)
+                close(fd)
+                unlink(path)
+                bridgeToken = ""
+                publish(running: false, connected: false, count: 0, status: "Could not write bridge token")
+                return false
+            }
             guard listen(fd, 4) == 0 else {
                 close(fd)
                 unlink(path)
@@ -241,7 +256,7 @@ final class ExtensionBridge: ObservableObject {
             acceptSource = src
             wireRegistry()
             publish(running: true, connected: false, count: 0, status: "Waiting for extension")
-            log("bridge: listening on \(path)")
+            log("bridge: listening on \(socketURL.lastPathComponent)")
             return true
         }
     }
@@ -278,6 +293,8 @@ final class ExtensionBridge: ObservableObject {
             return
         }
         closeClientLocked()
+        var one: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
         _ = fcntl(fd, F_SETFL, O_NONBLOCK)
         clientFD = fd
         stateLock.lock()
@@ -321,6 +338,7 @@ final class ExtensionBridge: ObservableObject {
                 publish(running: serverFD >= 0, connected: false, count: 0, status: "Waiting for extension")
                 break
             } else {
+                if errno == EINTR { continue }
                 if errno != EAGAIN && errno != EWOULDBLOCK {
                     closeClientLocked()
                     publish(running: serverFD >= 0, connected: false, count: 0, status: "Disconnected")
@@ -398,10 +416,20 @@ final class ExtensionBridge: ObservableObject {
             return frame.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return false }
                 var written = 0
+                var retries = 0
                 while written < frame.count {
                     let n = write(clientFD, base.advanced(by: written), frame.count - written)
-                    if n <= 0 { return false }
-                    written += n
+                    if n > 0 {
+                        written += n
+                        retries = 0
+                    } else if n < 0 && errno == EINTR {
+                        continue
+                    } else if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && retries < 20 {
+                        retries += 1
+                        usleep(1000)
+                    } else {
+                        return false
+                    }
                 }
                 return true
             }
@@ -416,7 +444,8 @@ final class ExtensionBridge: ObservableObject {
     }
 
     private func publish(running: Bool, connected: Bool, count: Int?, status: String) {
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
             self.isRunning = running
             self.isConnected = connected
             if let count { self.connectedTabCount = count }
@@ -484,8 +513,11 @@ final class ExtensionBridge: ObservableObject {
         allowedOrigins: [String]
     ) -> Result<URL, Error> {
         let placeholder = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"
-        let cleanOrigins = allowedOrigins.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter {
-            !$0.isEmpty && $0.hasPrefix("chrome-extension://") && $0 != placeholder
+        let originRegex = try? NSRegularExpression(pattern: #"^chrome-extension://[a-p]{32}/$"#)
+        let cleanOrigins = allowedOrigins.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { s in
+            guard s != placeholder, let originRegex else { return false }
+            let range = NSRange(s.startIndex..<s.endIndex, in: s)
+            return originRegex.firstMatch(in: s, range: range) != nil
         }
         guard !cleanOrigins.isEmpty else {
             return .failure(

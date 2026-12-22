@@ -202,10 +202,19 @@ private let staleLogAgeSeconds: TimeInterval = 7 * 86_400
 private func capPrevLogSize(_ url: URL) {
     guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
         let size = (attrs[.size] as? NSNumber)?.uint64Value, size > maxLogBytes,
-        let data = try? Data(contentsOf: url)
+        let h = try? FileHandle(forReadingFrom: url)
     else { return }
-    let tail = data.suffix(Int(maxLogBytes))
-    try? tail.write(to: url, options: .atomic)
+    defer { try? h.close() }
+    do {
+        // Read only the trailing window instead of mapping an unbounded log file into RAM.
+        try h.seek(toOffset: size - maxLogBytes)
+        guard let tail = try h.readToEnd() else { return }
+        try tail.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    } catch {
+        // Full disk or I/O error: drop oversized backup so total disk footprint stays bounded.
+        try? FileManager.default.removeItem(at: url)
+    }
 }
 
 private func pruneStaleLogs(in dir: URL) {
@@ -313,12 +322,28 @@ private var logBytes: UInt64 = 0
 private var logCoalescer = LogCoalescer()
 private var coalesceTimerArmed = false
 
+private var logWriteBackoffUntil: TimeInterval = 0
+
 private func writeRawLog(_ line: String) {
-    let data = Data(line.utf8)
+    let now = ProcessInfo.processInfo.systemUptime
+    guard now >= logWriteBackoffUntil else { return }
+    var data = Data(line.utf8)
+    if UInt64(data.count) > maxLogBytes {
+        data = data.prefix(Int(maxLogBytes) - 1)
+        data.append(0x0A)
+    }
     if let h = logHandle, logBytes + UInt64(data.count) <= maxLogBytes {
-        try? h.write(contentsOf: data)
-        logBytes += UInt64(data.count)
-        return
+        do {
+            try h.write(contentsOf: data)
+            logBytes += UInt64(data.count)
+            return
+        } catch {
+            // Broken pipe, deleted file, or full disk: close handle and retry cleanly after brief backoff.
+            try? h.close()
+            logHandle = nil
+            logWriteBackoffUntil = now + 5.0
+            return
+        }
     }
     try? logHandle?.close()
     logHandle = nil
@@ -330,13 +355,26 @@ private func writeRawLog(_ line: String) {
         logBytes = 0
     }
     if !FileManager.default.fileExists(atPath: logURL.path) {
-        FileManager.default.createFile(atPath: logURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        guard
+            FileManager.default.createFile(
+                atPath: logURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        else {
+            logWriteBackoffUntil = now + 5.0
+            return
+        }
     }
     if let h = try? FileHandle(forWritingTo: logURL) {
-        logBytes = h.seekToEndOfFile()
-        try? h.write(contentsOf: data)
-        logBytes += UInt64(data.count)
-        logHandle = h
+        do {
+            logBytes = try h.seekToEnd()
+            try h.write(contentsOf: data)
+            logBytes += UInt64(data.count)
+            logHandle = h
+        } catch {
+            try? h.close()
+            logWriteBackoffUntil = now + 5.0
+        }
+    } else {
+        logWriteBackoffUntil = now + 5.0
     }
 }
 

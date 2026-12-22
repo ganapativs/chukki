@@ -166,8 +166,12 @@ final class SwitcherRow: NSView {
                     rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
         }
     }
-    override func mouseEntered(with e: NSEvent) { if !picked { tint(layer!, ink, 0.06, Tokens.hoverIn) } }
-    override func mouseExited(with e: NSEvent) { if !picked { tint(layer!, ink, 0, Tokens.hoverOut) } }
+    override func mouseEntered(with e: NSEvent) {
+        if !picked, let l = layer { tint(l, ink, 0.06, Tokens.hoverIn) }
+    }
+    override func mouseExited(with e: NSEvent) {
+        if !picked, let l = layer { tint(l, ink, 0, Tokens.hoverOut) }
+    }
 }
 /// The rows: a scroll moves the pick one row per 12 points, so a list longer than 7 rows can be read with the hand too.
 final class SwitcherRows: NSView {
@@ -401,8 +405,8 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         hintBar.alignment = .center
         scopePill = ScopePillView(frame: NSRect(x: 16, y: H - 88, width: 196, height: 24), ink: ink, initial: scope)
         super.init()
-        scopePill.onSelect = { [unowned self] next in self.setScope(next) }
-        rows.onStep = { [unowned self] d in self.move(d) }
+        scopePill.onSelect = { [weak self] next in self?.setScope(next) }
+        rows.onStep = { [weak self] d in self?.move(d) }
         let searchIcon = NSImageView(frame: NSRect(x: 18, y: H - 41, width: 18, height: 18))
         searchIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
@@ -511,13 +515,14 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         let gen = indexGen
         let targets = v.ordered.filter { !$0.isWeb && $0.ax != nil && $0.pid != nil }.prefix(24).map {
             (
-                tile: $0, id: $0.id, title: $0.window?.title ?? "", winName: byID[$0.id]?.name ?? "", ax: $0.ax,
-                pid: $0.pid!, bundle: $0.app?.bundleIdentifier
+                id: $0.id, title: $0.window?.title ?? "", winName: byID[$0.id]?.name ?? "", ax: $0.ax,
+                pid: $0.pid!, bundle: $0.app?.bundleIdentifier, used: $0.used
             )
         }
         guard !targets.isEmpty else { return }
         axQueue.async { [weak self] in
-            var collected: [SwitcherItem] = []
+            var collected:
+                [(id: CGWindowID, tab: BrowserTab, winName: String, detail: String, text: String, used: Double)] = []
             for entry in targets {
                 let tabs = BrowserRegistry.shared.tabs(
                     for: entry.id, windowTitle: entry.title, ax: entry.ax, pid: entry.pid, bundleID: entry.bundle)
@@ -527,15 +532,21 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                     let detail = parts.joined(separator: " \u{00B7} ")
                     let text = "\(tab.title) \(dom) \(entry.winName) \(tab.audible ? "audio playing" : "")"
                     collected.append(
-                        .tab(
-                            tile: entry.tile, tab: tab, windowName: entry.winName, detail: detail, text: text,
-                            used: entry.tile.used - (tab.active ? 0 : 0.01)))
+                        (
+                            id: entry.id, tab: tab, winName: entry.winName, detail: detail, text: text,
+                            used: entry.used - (tab.active ? 0 : 0.01)
+                        ))
                 }
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.indexGen == gen, self.v.switcher === self else { return }
-                let alive = Set(self.windowItems.map(\.tile.id))
-                self.tabItems = collected.filter { alive.contains($0.tile.id) }
+                let alive = Dictionary(uniqueKeysWithValues: self.windowItems.map { ($0.tile.id, $0.tile) })
+                self.tabItems = collected.compactMap { row in
+                    guard let tile = alive[row.id] else { return nil }
+                    return .tab(
+                        tile: tile, tab: row.tab, windowName: row.winName, detail: row.detail, text: row.text,
+                        used: row.used)
+                }
                 self.filter()
             }
         }
@@ -621,7 +632,8 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             r.layer!.backgroundColor = on ? Tokens.accentFill(v) : nil
             r.ink = fg
             r.picked = on
-            r.onClick = { [unowned self] in
+            r.onClick = { [weak self] in
+                guard let self else { return }
                 withExtendedLifetime(self) {
                     self.pick = n
                     self.go()
@@ -905,6 +917,8 @@ extension CanvasView {
             firstRunAsked = false
             grantViews = []
         }
+        // Clear backdrop click handler immediately so clicking a fading backdrop cannot dismiss a new modal.
+        m.backdrop.onClick = nil
         window?.makeFirstResponder(self)
         let views: [NSView] = [m.backdrop, m.panel]
         if animated, m.kind != .switcher {

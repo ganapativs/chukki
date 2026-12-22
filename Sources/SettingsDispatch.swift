@@ -24,7 +24,11 @@ extension CanvasView {
                 picWanted = nil
             }
             // the stage's floor shows in a focused tile's clear corners (a part of the stage)
-            floors.forEach { $0.backgroundColor = Tokens.placeholder(light: s.theme.light) }
+            let floorColor = Tokens.placeholder(light: s.theme.light)
+            floors.forEach {
+                $0.backgroundColor = floorColor
+                $0.contentView?.layer?.backgroundColor = floorColor.cgColor
+            }
             // The tile's own colour shows in a window picture's clear corners.
             for t in tiles.values { t.layer.backgroundColor = Tokens.placeholder(light: s.theme.light).cgColor }
             if s.theme.name == "Glass" {
@@ -101,9 +105,10 @@ extension CanvasView {
             }
             if !drop.isEmpty {
                 let home = canvasScreen().map { flipY($0.visibleFrame) }
-                for t in drop {
+                for (i, t) in drop.enumerated() {
                     if t.staged, let ax = t.ax, let home {
-                        let spot = CGPoint(x: home.minX + 60, y: home.minY + 60)
+                        let offset = CGFloat(i % 8) * 24
+                        let spot = CGPoint(x: home.minX + 60 + offset, y: home.minY + 60 + offset)
                         axQueue.async { axSet(ax, at: spot) }
                     }
                     if full?.id == t.id { endFull() }

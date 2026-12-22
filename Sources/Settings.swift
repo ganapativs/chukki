@@ -65,7 +65,9 @@ final class Settings: ObservableObject {
     static let looks: [String: [String]] = [
         "halftoneCell": ["Small", "Medium", "Large"], "eqLook": Look.allCases.map(\.rawValue),
         "eqSmall": SmallLook.allCases.map(\.rawValue), "eqColours": Inks.allCases.map(\.rawValue),
-        "soundFX": feels,
+        "soundFX": feels, "haptics": feels, "toolbarPlace": toolbarPlaces, "focusBackdrop": focusBackdrops,
+        "browserEngines": browserEngineOptions, "switcherScope": switcherScopes, "liveWindows": lives,
+        "saverEvery": everies, "hotKeyMods": mods,
     ]
     let d: UserDefaults
     @Published var loginError = ""  // the system's answer when Open at login could not be set; shown under the control
@@ -75,7 +77,8 @@ final class Settings: ObservableObject {
         self.d = d
         d.register(defaults: Settings.defaults)
     }
-    // theme is read many times a frame: made again only when its name or colours change
+    // theme is read from main and background queues: guard worn cache against concurrent mutation
+    private let wornLock = NSLock()
     private var worn = (key: "", theme: Theme.all[0])
 
     var theme: Theme {
@@ -83,6 +86,8 @@ final class Settings: ObservableObject {
         let c = string(Settings.tintKey(t))
         let key = t.name + c
         if c.isEmpty { return t }
+        wornLock.lock()
+        defer { wornLock.unlock() }
         if worn.key != key { worn = (key, wear(t)) }
         return worn.theme
     }
@@ -131,10 +136,14 @@ final class Settings: ObservableObject {
             if s.isEmpty { return "" }
             if let n = Int(s), (0...360).contains(n), s == String(n) { return s }
             return ""
+        case "gradient":
+            return Gradient.parse(s)?.text ?? (Settings.defaults[k] as? String ?? Gradient.dusk.text)
+        case "halftoneAt":
+            return Settings.unit(s).map { String(format: "%.3f,%.3f", $0.x, $0.y) } ?? "0,0"
         default: break
         }
         guard let all = Settings.looks[k], !all.contains(s) else { return s }
-        // a look that went with an update (Wave, Strings, Bubbles): the standard one
+        // Legacy or corrupt values fall back to the default option.
         return Settings.defaults[k] as? String ?? ""
     }
     func string(_ k: SettingKey) -> String { string(k.rawValue) }
@@ -216,16 +225,25 @@ final class Settings: ObservableObject {
                 }
                 v = f
             case "soundVolume", "bgParallax":
+                if let num = value as? NSNumber, !(value is Bool), !num.doubleValue.isFinite {
+                    return refuse(key, value)
+                }
                 guard let n = Int(s), (0...100).contains(n), s == String(n) else {
                     return refuse(key, value)
                 }
                 v = String(n)
             case "bgVariant":
+                if let num = value as? NSNumber, !(value is Bool), !num.doubleValue.isFinite {
+                    return refuse(key, value)
+                }
                 guard let n = Int(s), (0...7).contains(n), s == String(n) else {
                     return refuse(key, value)
                 }
                 v = String(n)
             case "bgLightAngle":
+                if let num = value as? NSNumber, !(value is Bool), !num.doubleValue.isFinite {
+                    return refuse(key, value)
+                }
                 if s.isEmpty {
                     v = ""
                 } else {

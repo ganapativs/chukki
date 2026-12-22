@@ -13,11 +13,13 @@ import UniformTypeIdentifiers
 // MARK: - Privacy Redactor
 
 enum DiagnosticsRedactor {
-    private static let userPathRegex = try? NSRegularExpression(pattern: #"/Users/[^/\s"'(),:\[\]]+"#)
+    private static let userPathRegex = try? NSRegularExpression(pattern: #"(/Users/|file:///Users/)[^/\s"'(),:\[\]]+"#)
     private static let emailRegex = try? NSRegularExpression(
         pattern: #"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#)
     private static let urlRegex = try? NSRegularExpression(pattern: #"https?://[^\s"'<>\])},;]+"#)
     private static let tokenRegex = try? NSRegularExpression(pattern: #"\b[0-9a-fA-F]{32,}\b"#)
+    private static let bearerRegex = try? NSRegularExpression(
+        pattern: #"(?i)\b(bearer|token|api[_-]?key|authorization)\s*[:=]\s*[^\s"'&,;}]+"#)
     private static let quotedTitleRegex = try? NSRegularExpression(
         pattern: #"(?:title|name|tab|window)=("([^"\\]|\\.)*"|'([^'\\]|\\.)*')"#,
         options: [.caseInsensitive])
@@ -40,6 +42,7 @@ enum DiagnosticsRedactor {
         out = replace(userPathRegex, in: out, with: "/Users/<user>")
         out = replace(emailRegex, in: out, with: "<redacted-email>")
         out = replace(urlRegex, in: out, with: "<redacted-url>")
+        out = replace(bearerRegex, in: out, with: "$1=<redacted-token>")
         out = replace(quotedTitleRegex, in: out, with: "title=\"<redacted>\"")
         out = replace(tokenRegex, in: out, with: "<redacted-token>")
         return out
@@ -66,11 +69,19 @@ enum DiagnosticsRedactor {
                     }
                 } else if lk == "title" || lk == "customname" || lk == "name" || lk == "profile"
                     || lk == "domainhint" || lk == "domain" || lk == "host" || lk == "titletokens"
+                    || lk == "url" || lk == "href" || lk == "faviconurl" || lk == "path" || lk == "filepath"
+                    || lk == "email"
                 {
                     if v is String {
                         if lk.contains("domain") || lk == "host" {
                             out[k] = "domain-\(domainIdx).example"
                             domainIdx += 1
+                        } else if lk == "url" || lk == "href" || lk == "faviconurl" {
+                            out[k] = "<redacted-url>"
+                        } else if lk == "path" || lk == "filepath" {
+                            out[k] = "<redacted-path>"
+                        } else if lk == "email" {
+                            out[k] = "<redacted-email>"
                         } else if lk == "profile" {
                             out[k] = "Profile-\(titleIdx)"
                             titleIdx += 1
@@ -266,10 +277,9 @@ enum IssueReporter {
 
     static func hardwareModel() -> String {
         var size = 0
-        sysctlbyname("hw.model", nil, &size, nil, 0)
-        guard size > 0 else { return "Mac" }
+        guard sysctlbyname("hw.model", nil, &size, nil, 0) == 0, size > 0 else { return "Mac" }
         var buf = [CChar](repeating: 0, count: size)
-        sysctlbyname("hw.model", &buf, &size, nil, 0)
+        guard sysctlbyname("hw.model", &buf, &size, nil, 0) == 0 else { return "Mac" }
         return String(cString: buf)
     }
 
@@ -537,8 +547,14 @@ enum IssueReporter {
 
         let zipData = ZipArchiveBuilder.build(entries)
         let zipURL = workDir.appendingPathComponent("Chukki-Diagnostics-\(fileStamp).zip")
-        try? zipData.write(to: zipURL, options: .atomic)
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: zipURL.path)
+        do {
+            try zipData.write(to: zipURL, options: .atomic)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: zipURL.path)
+        } catch {
+            if existingDir == nil { try? fm.removeItem(at: workDir) }
+            log("diagnostics: failed to write zip: \(error.localizedDescription)")
+            return nil
+        }
 
         return DiagnosticBundle(
             tempDir: workDir, zipURL: zipURL, zipSizeBytes: zipData.count,
@@ -614,9 +630,11 @@ final class IssueReportSession: ObservableObject {
     @Published var redactPersonalInfo = true
     @Published private(set) var bundle: DiagnosticBundle?
     @Published private(set) var preparing = true
+    @Published private(set) var failed = false
     @Published var statusBadge: String?
 
     let canvasSnap: CanvasDiagSnapshot
+    private let stateLock = NSLock()
     private var tempDir: URL?
     private var workItem: DispatchWorkItem?
     private var cleaned = false
@@ -652,8 +670,14 @@ final class IssueReportSession: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: item)
     }
 
+    private func isCleaned() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return cleaned
+    }
+
     func rebuild() {
-        guard !cleaned else { return }
+        guard !isCleaned() else { return }
         rebuildGen += 1
         let gen = rebuildGen
         let currentNote = note
@@ -673,23 +697,33 @@ final class IssueReportSession: ObservableObject {
             }
             .sorted()
         preparing = true
+        failed = false
         queue.async { [weak self] in
+            guard let self, !self.isCleaned() else {
+                if let dir { try? FileManager.default.removeItem(at: dir) }
+                return
+            }
             let made = IssueReporter.collectBundle(
                 note: currentNote, redact: currentRedact, canvasSnap: snap, existingDir: dir,
                 displaysSnapshot: displaysSnap, settingsSnapshot: settingsSnap,
                 runningBrowsersSnapshot: browsersSnap)
-            DispatchQueue.main.async {
+            if self.isCleaned() {
+                if let d = made?.tempDir ?? dir { try? FileManager.default.removeItem(at: d) }
+                return
+            }
+            DispatchQueue.main.async { [weak self] in
                 guard let self else {
                     if let d = made?.tempDir { try? FileManager.default.removeItem(at: d) }
                     return
                 }
-                if self.cleaned {
+                if self.isCleaned() {
                     if let d = made?.tempDir { try? FileManager.default.removeItem(at: d) }
                     return
                 }
                 guard self.rebuildGen == gen else { return }
-                self.tempDir = made?.tempDir
+                self.tempDir = made?.tempDir ?? self.tempDir
                 self.bundle = made
+                self.failed = made == nil
                 self.preparing = false
             }
         }
@@ -746,13 +780,19 @@ final class IssueReportSession: ObservableObject {
     }
 
     func cleanup() {
-        guard !cleaned else { return }
+        stateLock.lock()
+        guard !cleaned else {
+            stateLock.unlock()
+            return
+        }
         cleaned = true
+        let dir = tempDir
+        tempDir = nil
+        stateLock.unlock()
         workItem?.cancel()
         workItem = nil
-        if let dir = tempDir {
+        if let dir {
             try? FileManager.default.removeItem(at: dir)
-            tempDir = nil
             log("diagnostics: cleaned temporary bundle")
         }
         bundle = nil
@@ -886,6 +926,14 @@ struct ReportIssueView: View {
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
                             .background(Color.primary.opacity(0.07), in: Capsule())
+                    } else if session.failed {
+                        HStack(spacing: 6) {
+                            Text("Could not prepare diagnostic bundle.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.orange)
+                            Button("Retry") { session.rebuild() }
+                                .font(.system(size: 11, weight: .medium))
+                        }
                     } else {
                         Text(Copy.Issue.preparing)
                             .font(.system(size: 11))

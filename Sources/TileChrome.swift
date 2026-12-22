@@ -55,7 +55,7 @@ enum Chrome {
     private static var swatchCache: [String: NSImage] = [:]
     /// The dot of a colour in a menu; None is an empty ring.
     static func swatch(_ c: NSColor?, key: String? = nil) -> NSImage {
-        let k = key ?? (c == nil ? "None" : c!.description)
+        let k = key ?? c?.description ?? "None"
         if let hit = swatchCache[k] { return hit }
         let img = NSImage(size: NSSize(width: 12, height: 12), flipped: false) { r in
             let p = NSBezierPath(ovalIn: r.insetBy(dx: 1.5, dy: 1.5))
@@ -199,9 +199,11 @@ extension CanvasView {
             if animate && wasHidden {
                 t.stateMark.blend(hidden: false, Tokens.focusRingFade)
             } else {
+                t.stateMark.removeAnimation(forKey: "blend")
                 t.stateMark.isHidden = false
             }
         } else {
+            t.stateMark.removeAnimation(forKey: "blend")
             t.stateMark.isHidden = true
         }
         if wasHidden != t.stateMark.isHidden { layoutStrip(t) }
@@ -331,7 +333,7 @@ extension CanvasView {
         ring.add(a, forKey: "in")
     }
     func layoutRing(moving: Bool = false) {
-        let s = cam.scale
+        let s = max(cam.scale, 0.01)
         for (r, t) in [(pickRing, picked), (halo, haloed), (ring, focus)] {
             guard let t, r.superlayer != nil else { continue }
             let w = r === ring && t.edgeWidth > 1 ? Tokens.colourRing : ringWidth
@@ -430,7 +432,7 @@ extension CanvasView {
         // selected: its line is the colour too
         t.mark?.paint(c ?? Tokens.accent, tick: c.map(Chrome.onColour) ?? .white)
         t.layer.tint(edge?.cgColor, d)
-        t.layer.borderWidth = edge == nil ? 0 : t.edgeWidth / cam.scale
+        t.layer.borderWidth = edge == nil ? 0 : t.edgeWidth / max(cam.scale, 0.01)
         mapBlocks[t.id]?.backgroundColor =
             (c?.withAlphaComponent(Tokens.mapColour) ?? ink.withAlphaComponent(Chrome.mapBlock)).cgColor
         CATransaction.commit()
@@ -777,6 +779,7 @@ extension CanvasView {
         if let p = (i.representedObject as? NSValue)?.pointValue { askNewWindow(at: p) }
     }
     @objc func layoutItem(_ i: NSMenuItem) {
+        guard Layout.allCases.indices.contains(i.tag) else { return }
         leaveTile()
         arrange(Layout.allCases[i.tag])
     }

@@ -87,11 +87,23 @@ extension CanvasView {
                 Text(Copy.Sheet.title).font(Font(Tokens.font(Tokens.sheetTitle))).tracking(Tokens.sheetTitle.tracking)
                 ShortcutList(columns: 3)
             }.padding(28).frame(width: 840, alignment: .topLeading))
-        let (panel, content) = glass(
-            NSSize(width: 840, height: list.fittingSize.height.rounded(.up)), radius: Tokens.Radius.sheet)
-        list.frame = content.bounds
-        list.autoresizingMask = [.width, .height]
-        content.addSubview(list)
+        let fitH = list.fittingSize.height.rounded(.up)
+        let maxH = max(280, bounds.height - 48)
+        let sheetH = min(fitH, maxH)
+        let (panel, content) = glass(NSSize(width: 840, height: sheetH), radius: Tokens.Radius.sheet)
+        if fitH > maxH {
+            let scroll = NSScrollView(frame: content.bounds)
+            scroll.hasVerticalScroller = true
+            scroll.drawsBackground = false
+            scroll.autoresizingMask = [.width, .height]
+            list.frame = NSRect(x: 0, y: 0, width: 840, height: fitH)
+            scroll.documentView = list
+            content.addSubview(scroll)
+        } else {
+            list.frame = content.bounds
+            list.autoresizingMask = [.width, .height]
+            content.addSubview(list)
+        }
         openModal(.sheet, panel)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)

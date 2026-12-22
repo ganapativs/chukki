@@ -9,6 +9,7 @@ enum SettingsWindow {
     static let paneNames = ["appearance", "canvas", "music", "shortcuts", "general"]
     static var shownAt = 0.0  // a window asked for before this does not take the keyboard from Settings (mayFront)
     static var closeToken: NSObjectProtocol?
+    private static var releaseWork: DispatchWorkItem?
     /// The window and its 5 panes; built at the first open, and again after `release`.
     static func make() -> NSWindow {
         let tabs = Panes()
@@ -45,43 +46,58 @@ enum SettingsWindow {
         ) { _ in
             Backgrounds.settingsOpen = false
             Backgrounds.clearActivePlate()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { release() }
+            releaseWork?.cancel()
+            let work = DispatchWorkItem { release() }
+            releaseWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: work)
         }
         return w
     }
     /// Not while it shows. Also asked by macOS's memory warning (CanvasView.relieve).
     static func release() {
-        guard let w = window, !w.isVisible, !NSApp.isHidden else { return }
-        window = nil
-        closeToken.map(NotificationCenter.default.removeObserver)
-        closeToken = nil
+        releaseWork?.cancel()
+        releaseWork = nil
+        if let w = window {
+            guard !w.isVisible, !NSApp.isHidden else { return }
+            window = nil
+            closeToken.map(NotificationCenter.default.removeObserver)
+            closeToken = nil
+        }
         AppearancePane.cache.removeAll()
+        AppearancePane.lastCacheKey = ""
         if !Settings.shared.theme.multiPlane { Backgrounds.clearCache() }
     }
     /// Command-comma, the gear in the toolbar, or open=settings [pane] in settings.request (pane: an index of
     /// paneNames; nil keeps the one shown).
     static func show(pane: Int? = nil) {
         shownAt = CACurrentMediaTime()
+        releaseWork?.cancel()
+        releaseWork = nil
         SoundFX.warm()
         Backgrounds.settingsOpen = true
-        if window == nil { window = make() }
-        if let pane { (window!.contentViewController as? Panes)?.selectedTabViewItemIndex = pane }
+        let w = window ?? make()
+        window = w
+        if let pane, let tabs = w.contentViewController as? Panes, tabs.tabViewItems.indices.contains(pane) {
+            tabs.selectedTabViewItemIndex = pane
+        }
         // With the keyboard in a tile the system's "main" screen is the hidden display, and center() put
         // Settings there, unseen. From the hidden display, or no screen, it comes to the canvas's screen, a
         // little above the middle; on any real screen it stays where you put it.
         let d = NSApp.delegate as? AppDelegate
-        let on = window!.screen.flatMap {
+        let on = w.screen.flatMap {
             $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
         }
-        if let s = d?.window?.screen ?? NSScreen.screens.first, on == nil || d?.canvas?.stageIDs.contains(on!) == true {
+        if let s = d?.window?.screen ?? NSScreen.screens.first,
+            on == nil || (on.map { d?.canvas?.stageIDs.contains($0) == true } ?? false)
+        {
             let v = s.visibleFrame
-            let f = window!.frame
-            window!.setFrameOrigin(
+            let f = w.frame
+            w.setFrameOrigin(
                 NSPoint(x: (v.midX - f.width / 2).rounded(), y: (v.minY + (v.height - f.height) * 2 / 3).rounded()))
         }
-        (window!.contentViewController as? Panes)?.fit(animate: false)
+        (w.contentViewController as? Panes)?.fit(animate: false)
         NSApp.activate(ignoringOtherApps: true)
-        window!.makeKeyAndOrderFront(nil)
+        w.makeKeyAndOrderFront(nil)
     }
 }
 
@@ -134,7 +150,9 @@ final class Panes: NSTabViewController {
         DispatchQueue.main.async { (SettingsWindow.window?.contentViewController as? Panes)?.fit(animate: !calm) }
     }
     func fit(animate: Bool) {
-        guard let w = view.window, let v = tabViewItems[selectedTabViewItemIndex].viewController?.view else { return }
+        guard let w = view.window, tabViewItems.indices.contains(selectedTabViewItemIndex),
+            let v = tabViewItems[selectedTabViewItemIndex].viewController?.view
+        else { return }
         let vis = w.screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 860)
         var f = w.frameRect(forContentRect: NSRect(origin: .zero, size: v.fittingSize))
         f.size.height = min(f.height, max(280, vis.height - 48))
@@ -170,6 +188,8 @@ struct AppearancePane: View {
     /// The drawn swatches, kept for the next open: the pane opens complete. Drawn once at
     /// launch (AppDelegate), Glass excepted.
     static var cache: [String: NSImage] = [:]
+    static var lastCacheKey = ""
+    private static var drawGen = 0
     @State private var pictures: [String: NSImage] = AppearancePane.cache
     @State private var categoryFilter: ThemeCategory? = nil
     @State private var lastParallaxSnap = -1
@@ -499,6 +519,15 @@ struct AppearancePane: View {
     /// Each theme's real background in small, drawn off the main thread (Glass reads the desktop picture).
     /// only: the one swatch that changed.
     func render(_ only: String?) {
+        let key =
+            "\(s.string(.gradient))|\(s.string(.halftoneCell))|\(s.string(.gridStyle))|\(s.theme.name)|\(s.string(.bgVariant))|\(s.string(.bgLightAngle))|\(s.string(Settings.tintKey(s.theme)))"
+        if only == nil, AppearancePane.lastCacheKey == key,
+            Theme.all.allSatisfy({ AppearancePane.cache[$0.name] != nil })
+        {
+            if pictures.count != AppearancePane.cache.count { pictures = AppearancePane.cache }
+            return
+        }
+        AppearancePane.lastCacheKey = key
         AppearancePane.draw(Theme.all.filter { only == nil || $0.name == only }) { pictures.merge($0) { $1 } }
     }
     /// Draws these themes' swatches into the cache, then hands them to `then` on the main thread.
@@ -510,7 +539,10 @@ struct AppearancePane: View {
         let current = s.theme.name
         let size = Swatch.size
         let themes = themes.map(s.wear)
-        let scale = max(NSScreen.main?.backingScaleFactor ?? 2, 2)
+        // Always render swatches at crisp 2x (~304x202 px) so mixed/3x displays never bloat swatch RAM.
+        let scale: CGFloat = 2
+        drawGen += 1
+        let gen = drawGen
         Backgrounds.queue.async {
             var made: [String: NSImage] = [:]
             for t in themes {
@@ -520,6 +552,7 @@ struct AppearancePane: View {
                 }
             }
             DispatchQueue.main.async {
+                guard gen == drawGen else { return }
                 cache.merge(made) { $1 }
                 then(made)
             }
@@ -733,6 +766,7 @@ struct CanvasPane: View {
                             TextField("Extension ID", text: $bridgeExtID)
                                 .textFieldStyle(.roundedBorder)
                                 .frame(width: 210)
+                                .accessibilityLabel("Chrome extension ID")
                             Button(Copy.Pref.extInstall) {
                                 let id = bridgeExtID.trimmingCharacters(in: .whitespacesAndNewlines)
                                 let origin = id.isEmpty ? "" : "chrome-extension://\(id)/"
@@ -786,7 +820,9 @@ struct CanvasPane: View {
                             Spacer()
                             Button(action: { rules.remove(id: rule.id) }) {
                                 Image(systemName: "trash").foregroundStyle(.secondary)
-                            }.buttonStyle(.plain)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Delete rule \(rule.pattern)")
                         }
                     }
                     HStack(spacing: 8) {
@@ -796,6 +832,7 @@ struct CanvasPane: View {
                         TextField("", text: $newRulePattern, prompt: Text("github.com"))
                             .labelsHidden()
                             .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Smart rule pattern")
                         Button("Add") {
                             let p = newRulePattern.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !p.isEmpty else { return }
@@ -1032,6 +1069,8 @@ private struct BrowserToggleCard: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(browser.fullName), \(isOn ? "enabled" : "disabled")")
+        .accessibilityValue(isOn ? "On" : "Off")
+        .accessibilityAddTraits(.isButton)
     }
 }
 

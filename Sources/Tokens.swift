@@ -5,8 +5,8 @@ import AppKit
 /// a laid over b at strength t, in sRGB (NSColor.blended mixes in a calibrated space: 10% off on dark teal,
 /// measured by the contrast check).
 func mix(_ a: NSColor, over b: NSColor, _ t: CGFloat) -> NSColor {
-    let x = a.usingColorSpace(.sRGB)!
-    let y = b.usingColorSpace(.sRGB)!
+    let x = a.usingColorSpace(.sRGB) ?? NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+    let y = b.usingColorSpace(.sRGB) ?? NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
     return NSColor(
         srgbRed: x.redComponent * t + y.redComponent * (1 - t),
         green: x.greenComponent * t + y.greenComponent * (1 - t), blue: x.blueComponent * t + y.blueComponent * (1 - t),
@@ -228,8 +228,8 @@ func contrast(_ ink: NSColor, _ a: CGFloat, on bg: NSColor) -> CGFloat {
         let l = c.map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
         return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
     }
-    let f = ink.usingColorSpace(.sRGB)!
-    let b = bg.usingColorSpace(.sRGB)!
+    let f = ink.usingColorSpace(.sRGB) ?? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+    let b = bg.usingColorSpace(.sRGB) ?? NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
     let back = [b.redComponent, b.greenComponent, b.blueComponent]
     let fore = [f.redComponent, f.greenComponent, f.blueComponent].enumerated().map { $1 * a + back[$0] * (1 - a) }
     let x = lum(fore)
