@@ -1,0 +1,2272 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <title>Chukki — X/Twitter Launch Film</title>
+    <script src="./assets/gsap.min.js"></script>
+    <style>
+      :root {
+        --bg: #0d0e10;
+        --bg-lamp: #24262b;
+        --surface: rgba(24, 26, 31, 0.84);
+        --surface-solid: #16181c;
+        --ink: #f2f3f5;
+        --ink-2: #b3b8c2;
+        --ink-3: #8d94a0;
+        --rose: #c93a6b;
+        --rose-bright: #f05b8e;
+        --rose-soft: rgba(201, 58, 107, 0.22);
+        --green: #38d97c;
+        --glass-border: rgba(255, 255, 255, 0.14);
+        --glass-shadow: 0 28px 80px rgba(0, 0, 0, 0.58);
+        --font-sans: -apple-system, "SF Pro Display", "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
+        --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: var(--font-sans);
+        -webkit-font-smoothing: antialiased;
+        font-variant-numeric: tabular-nums;
+      }
+
+      #root {
+        position: relative;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+      }
+
+      /* Full-bleed shared Graphite canvas (never on #root itself per HyperFrames contract) */
+      #canvas-bg {
+        position: absolute;
+        inset: 0;
+        background: var(--bg);
+        overflow: hidden;
+      }
+
+      #canvas-lamp {
+        position: absolute;
+        inset: -120px;
+        background: radial-gradient(ellipse 72% 58% at 50% 96%, rgba(44, 48, 56, 0.92) 0%, rgba(20, 22, 26, 0.42) 52%, transparent 78%);
+      }
+
+      #canvas-grid {
+        position: absolute;
+        inset: 0;
+        background-image:
+          radial-gradient(circle, rgba(255, 255, 255, 0.24) 1.5px, transparent 1.6px),
+          radial-gradient(circle, rgba(255, 255, 255, 0.11) 1.2px, transparent 1.3px);
+        background-size: 160px 160px, 40px 40px;
+        background-position: 0 0, 0 0;
+      }
+
+      #canvas-vignette {
+        position: absolute;
+        inset: 0;
+        background: radial-gradient(ellipse 84% 78% at 50% 50%, transparent 56%, rgba(5, 6, 8, 0.62) 100%);
+        pointer-events: none;
+      }
+
+      .clip {
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+      }
+
+      .scene-inner {
+        position: relative;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+      }
+
+      /* Shared editorial typography */
+      .eyebrow {
+        font-family: var(--font-mono);
+        font-size: 18px;
+        font-weight: 600;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: #f682ab;
+      }
+
+      .headline {
+        margin: 0;
+        font-weight: 700;
+        letter-spacing: -0.032em;
+        line-height: 1.03;
+        color: var(--ink);
+      }
+
+      .subline {
+        margin: 0;
+        font-weight: 450;
+        letter-spacing: -0.012em;
+        line-height: 1.28;
+        color: var(--ink-2);
+      }
+
+      .glass {
+        background: var(--surface);
+        backdrop-filter: blur(28px) saturate(140%);
+        -webkit-backdrop-filter: blur(28px) saturate(140%);
+        border: 1.5px solid var(--glass-border);
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.16),
+          0 24px 64px rgba(0, 0, 0, 0.52);
+      }
+
+      .keycap {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 16px;
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.11);
+        border: 1.5px solid rgba(255, 255, 255, 0.22);
+        box-shadow: inset 0 -2px 0 rgba(0, 0, 0, 0.35), 0 8px 20px rgba(0, 0, 0, 0.35);
+        font-family: var(--font-mono);
+        font-size: 20px;
+        font-weight: 650;
+        color: #f7f8fa;
+        letter-spacing: 0.02em;
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        padding: 9px 18px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.09);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        font-size: 19px;
+        font-weight: 560;
+        color: var(--ink);
+        white-space: nowrap;
+      }
+
+      .pill-rose {
+        background: rgba(122, 24, 58, 0.92);
+        border-color: rgba(240, 91, 142, 0.72);
+        color: #ffe8f0;
+      }
+
+      .live-dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: var(--green);
+        flex-shrink: 0;
+      }
+
+      /* Browser Window Tile */
+      .win-tile {
+        position: absolute;
+        display: flex;
+        flex-direction: column;
+        border-radius: 14px;
+        overflow: hidden;
+        background: #17191e;
+        border: 1.5px solid rgba(255, 255, 255, 0.14);
+        box-shadow: 0 26px 68px rgba(0, 0, 0, 0.62);
+      }
+
+      .win-strip {
+        height: 36px;
+        padding: 0 13px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        background: rgba(22, 24, 29, 0.96);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        font-size: 15px;
+        font-weight: 550;
+        color: #e6e8ec;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+
+      .win-key {
+        width: 22px;
+        height: 22px;
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.11);
+        color: #e6e8ec;
+        font-size: 12px;
+        font-weight: 700;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+
+      .win-key.accent {
+        background: var(--rose);
+        color: #ffffff;
+      }
+
+      .win-icon {
+        width: 18px;
+        height: 18px;
+        flex-shrink: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .win-icon svg {
+        width: 18px;
+        height: 18px;
+        display: block;
+      }
+
+      .win-title {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .win-browser-tag {
+        margin-left: auto;
+        font-size: 13px;
+        color: #9ea5b2;
+        font-weight: 500;
+      }
+
+      .win-body {
+        position: relative;
+        flex: 1;
+        overflow: hidden;
+        background: #101216;
+      }
+
+      .win-body img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        object-position: top center;
+        display: block;
+      }
+
+      /* Top-center scene caption pill */
+      .scene-header {
+        position: absolute;
+        left: 96px;
+        top: 58px;
+        z-index: 40;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .scene-header-center {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 54px;
+        z-index: 40;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+        text-align: center;
+      }
+
+      /* SCENE 1: Hook */
+      #s1-chaos {
+        position: absolute;
+        inset: 0;
+      }
+
+      .chaos-card {
+        position: absolute;
+        width: 380px;
+        height: 248px;
+        border-radius: 12px;
+        overflow: hidden;
+        border: 1.5px solid rgba(255, 255, 255, 0.18);
+        box-shadow: 0 20px 52px rgba(0, 0, 0, 0.65);
+        background: #17191d;
+      }
+
+      .chaos-card img {
+        width: 100%;
+        height: calc(100% - 26px);
+        object-fit: cover;
+        object-position: top center;
+        display: block;
+      }
+
+      .chaos-bar {
+        height: 26px;
+        padding: 0 10px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        background: #1c1f26;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      }
+
+      .chaos-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: rgba(255, 255, 255, 0.24);
+      }
+
+      .chaos-dot.red { background: #ff5f57; }
+      .chaos-dot.amber { background: #febc2e; }
+      .chaos-dot.green { background: #28c840; }
+
+      .chaos-title {
+        font-size: 11px;
+        color: #b7beca;
+        margin-left: 6px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      #s1-scrim {
+        position: absolute;
+        inset: 0;
+        z-index: 15;
+        background: radial-gradient(ellipse 62% 52% at 50% 50%, rgba(10, 11, 14, 0.90) 0%, rgba(10, 11, 14, 0.68) 48%, rgba(10, 11, 14, 0.34) 82%, rgba(10, 11, 14, 0.56) 100%);
+      }
+
+      #s1-hook-copy {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 20px;
+        text-align: center;
+        z-index: 20;
+      }
+
+      #s1-mark-wrap {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 28px;
+        text-align: center;
+        z-index: 25;
+      }
+
+      #s1-ring {
+        position: absolute;
+        width: 280px;
+        height: 280px;
+        border-radius: 50%;
+        border: 3px solid var(--rose-bright);
+        pointer-events: none;
+      }
+
+      .mark-squircle {
+        width: 196px;
+        height: 196px;
+        border-radius: 46px;
+        display: grid;
+        place-items: center;
+        background: linear-gradient(155deg, #252229 0%, #141317 100%);
+        border: 2px solid rgba(255, 255, 255, 0.16);
+        box-shadow:
+          0 0 90px rgba(201, 58, 107, 0.48),
+          inset 0 2px 0 rgba(255, 255, 255, 0.2),
+          0 28px 64px rgba(0, 0, 0, 0.7);
+      }
+
+      .mark-squircle img {
+        width: 124px;
+        height: 124px;
+        display: block;
+      }
+
+      /* SCENE 2: 7 Browsers */
+      #s2-toolbar {
+        position: absolute;
+        left: 50%;
+        top: 238px;
+        width: 492px;
+        margin-left: -246px;
+        height: 62px;
+        border-radius: 31px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 26px;
+      }
+
+      .tb-icon {
+        width: 40px;
+        height: 40px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        color: #d6dae2;
+      }
+
+      .tb-icon.active {
+        background: rgba(201, 58, 107, 0.34);
+        color: #ffdbe8;
+        border: 1px solid rgba(240, 91, 142, 0.55);
+      }
+
+      .tb-div {
+        width: 1px;
+        height: 24px;
+        background: rgba(255, 255, 255, 0.16);
+      }
+
+      #s2-launcher {
+        position: absolute;
+        left: 50%;
+        top: 326px;
+        width: 1460px;
+        margin-left: -730px;
+        padding: 36px 40px 38px;
+        border-radius: 28px;
+      }
+
+      #s2-browser-row {
+        display: grid;
+        grid-template-columns: repeat(7, 1fr);
+        gap: 18px;
+        margin-top: 24px;
+      }
+
+      .browser-badge {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 16px;
+        padding: 28px 14px 24px;
+        border-radius: 20px;
+        background: rgba(255, 255, 255, 0.055);
+        border: 1.5px solid rgba(255, 255, 255, 0.12);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      }
+
+      .browser-badge-icon {
+        width: 82px;
+        height: 82px;
+        display: grid;
+        place-items: center;
+      }
+
+      .browser-badge-icon svg {
+        width: 78px;
+        height: 78px;
+        display: block;
+        filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.42));
+      }
+
+      .browser-badge-name {
+        font-size: 21px;
+        font-weight: 620;
+        color: var(--ink);
+        white-space: nowrap;
+      }
+
+      .browser-badge-state {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 14px;
+        font-weight: 560;
+        color: #9be8ba;
+      }
+
+      #s2-footer-pills {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 122px;
+        display: flex;
+        justify-content: center;
+        gap: 16px;
+      }
+
+      /* SCENE 3: Four-finger tap & zoom */
+      #s3-world {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 1920px;
+        height: 1080px;
+        transform-origin: 960px 540px;
+      }
+
+      #s3-finger-layer {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        z-index: 30;
+      }
+
+      .finger-dot {
+        position: absolute;
+        width: 46px;
+        height: 46px;
+        margin-left: -23px;
+        margin-top: -23px;
+        border-radius: 50%;
+        background: rgba(255, 255, 255, 0.24);
+        border: 2.5px solid rgba(255, 255, 255, 0.9);
+        box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+      }
+
+      .tap-ripple {
+        position: absolute;
+        width: 180px;
+        height: 180px;
+        margin-left: -90px;
+        margin-top: -90px;
+        border-radius: 50%;
+        border: 4px solid var(--rose-bright);
+        pointer-events: none;
+      }
+
+      #s3-caption-bar {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 44px;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: 18px;
+        z-index: 50;
+      }
+
+      .hud-bar {
+        display: inline-flex;
+        align-items: center;
+        gap: 18px;
+        padding: 14px 28px;
+        border-radius: 999px;
+      }
+
+      /* SCENE 4: Stack & Fan */
+      #s4-backdrop-haze {
+        position: absolute;
+        inset: 0;
+        background: radial-gradient(ellipse 75% 70% at 50% 56%, rgba(24, 20, 28, 0.76) 0%, rgba(10, 11, 14, 0.92) 100%);
+      }
+
+      #s4-stack-stage {
+        position: absolute;
+        inset: 0;
+        z-index: 15;
+      }
+
+      .stack-card {
+        position: absolute;
+        left: 650px;
+        top: 300px;
+        width: 620px;
+        height: 410px;
+        transform-origin: center center;
+      }
+
+      #s4-badge {
+        position: absolute;
+        left: 912px;
+        top: 688px;
+        width: 96px;
+        height: 42px;
+        border-radius: 21px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        font-size: 18px;
+        font-weight: 700;
+        z-index: 25;
+        background: #23262e;
+        border: 1.5px solid rgba(255, 255, 255, 0.24);
+        box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+      }
+
+      /* SCENE 5: Split-View Pair Focus */
+      #s5-frame {
+        position: absolute;
+        left: 112px;
+        top: 222px;
+        width: 1696px;
+        height: 752px;
+        border-radius: 20px;
+        overflow: hidden;
+        background: #0d0e11;
+        border: 2px solid rgba(255, 255, 255, 0.16);
+        box-shadow: 0 36px 100px rgba(0, 0, 0, 0.72);
+      }
+
+      #s5-left-pane {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        background: #14171c;
+      }
+
+      #s5-right-pane {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        background: #f8f9fb;
+        box-shadow: -12px 0 36px rgba(0, 0, 0, 0.35);
+      }
+
+      .split-strip {
+        height: 44px;
+        padding: 0 18px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        background: #17191f;
+        color: #eff1f5;
+        font-size: 16px;
+        font-weight: 580;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+        flex-shrink: 0;
+      }
+
+      .split-img {
+        width: 100%;
+        height: calc(100% - 44px);
+        object-fit: cover;
+        object-position: left top;
+        display: block;
+      }
+
+      #s5-seam {
+        position: absolute;
+        left: 848px;
+        top: 0;
+        width: 10px;
+        height: 100%;
+        margin-left: -5px;
+        background: #0b0c0f;
+        z-index: 20;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      #s5-seam-handle {
+        width: 10px;
+        height: 92px;
+        border-radius: 5px;
+        background: var(--rose-bright);
+      }
+
+      #s5-ratio-pill {
+        position: absolute;
+        left: 848px;
+        top: 50%;
+        width: 164px;
+        height: 52px;
+        margin-left: -82px;
+        margin-top: -26px;
+        border-radius: 26px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: var(--font-mono);
+        font-size: 22px;
+        font-weight: 700;
+        color: #ffffff;
+        background: rgba(201, 58, 107, 0.94);
+        border: 1.5px solid rgba(255, 224, 236, 0.65);
+        box-shadow: 0 12px 34px rgba(0, 0, 0, 0.55);
+        z-index: 30;
+      }
+
+      #s5-snap-ring {
+        position: absolute;
+        left: 848px;
+        top: 50%;
+        width: 180px;
+        height: 180px;
+        margin-left: -90px;
+        margin-top: -90px;
+        border-radius: 50%;
+        border: 3px solid var(--rose-bright);
+        pointer-events: none;
+        z-index: 25;
+      }
+
+      /* SCENE 6: Tab-scoped Spotlight */
+      #s6-desk-blur {
+        position: absolute;
+        inset: 0;
+        opacity: 0.34;
+        filter: blur(18px) saturate(0.8);
+      }
+
+      #s6-panel {
+        position: absolute;
+        left: 50%;
+        top: 250px;
+        width: 1220px;
+        margin-left: -610px;
+        height: 620px;
+        border-radius: 26px;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+        background: rgba(34, 37, 44, 0.88);
+        border: 1.5px solid rgba(255, 255, 255, 0.22);
+        box-shadow: 0 42px 120px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+        z-index: 20;
+      }
+
+      #s6-search-bar {
+        height: 92px;
+        padding: 0 32px;
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+      }
+
+      #s6-query-wrap {
+        display: flex;
+        align-items: center;
+        font-size: 38px;
+        font-weight: 450;
+        letter-spacing: -0.02em;
+        color: #f4f5f7;
+        min-height: 48px;
+      }
+
+      #s6-caret {
+        display: inline-block;
+        width: 3px;
+        height: 40px;
+        background: var(--rose-bright);
+        margin-left: 4px;
+        border-radius: 2px;
+      }
+
+      #s6-count {
+        margin-left: auto;
+        font-family: var(--font-mono);
+        font-size: 18px;
+        color: #aeb5c2;
+      }
+
+      #s6-scopes {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 16px 32px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      }
+
+      .scope-pill {
+        position: relative;
+        padding: 8px 22px;
+        border-radius: 999px;
+        font-size: 19px;
+        font-weight: 600;
+        color: #c2c8d4;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+      }
+
+      .scope-pill.active {
+        background: var(--rose);
+        color: #ffffff;
+        border-color: rgba(255, 210, 226, 0.45);
+      }
+
+      #s6-body {
+        flex: 1;
+        display: grid;
+        grid-template-columns: 1.15fr 0.85fr;
+        min-height: 0;
+      }
+
+      #s6-rows {
+        padding: 18px 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        border-right: 1px solid rgba(255, 255, 255, 0.08);
+      }
+
+      .sp-row {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 14px 18px;
+        border-radius: 14px;
+        background: rgba(255, 255, 255, 0.03);
+      }
+
+      .sp-row.selected {
+        background: rgba(201, 58, 107, 0.28);
+        border: 1px solid rgba(240, 91, 142, 0.52);
+      }
+
+      .sp-row-text {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        min-width: 0;
+      }
+
+      .sp-row-title {
+        font-size: 20px;
+        font-weight: 620;
+        color: #f4f5f7;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .sp-row-meta {
+        font-size: 15px;
+        color: #b4bac6;
+        white-space: nowrap;
+      }
+
+      .sp-kind {
+        margin-left: auto;
+        font-family: var(--font-mono);
+        font-size: 13px;
+        font-weight: 650;
+        padding: 4px 10px;
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.1);
+        color: #dce0e8;
+        text-transform: uppercase;
+      }
+
+      #s6-preview {
+        padding: 28px;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        gap: 16px;
+      }
+
+      #s6-preview-frame {
+        position: relative;
+        width: 100%;
+        height: 290px;
+        border-radius: 14px;
+        overflow: hidden;
+        border: 1.5px solid rgba(255, 255, 255, 0.18);
+        box-shadow: 0 20px 52px rgba(0, 0, 0, 0.55);
+      }
+
+      #s6-preview-frame img {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        object-position: top center;
+      }
+
+      /* SCENE 7: Live Equalizer */
+      #s7-eq-glow {
+        position: absolute;
+        left: 50%;
+        top: 52%;
+        width: 1180px;
+        height: 540px;
+        margin-left: -590px;
+        margin-top: -270px;
+        border-radius: 50%;
+        background: radial-gradient(ellipse at center, rgba(255, 255, 255, 0.06) 0%, transparent 72%);
+        pointer-events: none;
+      }
+
+      #s7-card {
+        position: absolute;
+        left: 50%;
+        top: 286px;
+        width: 1380px;
+        margin-left: -690px;
+        padding: 40px 48px 36px;
+        border-radius: 30px;
+        z-index: 20;
+      }
+
+      #s7-top-row {
+        display: flex;
+        align-items: center;
+        gap: 28px;
+      }
+
+      #s7-cover {
+        width: 116px;
+        height: 116px;
+        border-radius: 20px;
+        overflow: hidden;
+        border: 1.5px solid rgba(255, 255, 255, 0.22);
+        box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
+        flex-shrink: 0;
+      }
+
+      #s7-cover img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+      }
+
+      #s7-track-meta {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      #s7-track-title {
+        font-size: 36px;
+        font-weight: 700;
+        letter-spacing: -0.025em;
+        color: #f6f7f9;
+      }
+
+      #s7-track-sub {
+        font-size: 21px;
+        color: #b8bec9;
+      }
+
+      #s7-progress-track {
+        width: 100%;
+        height: 8px;
+        border-radius: 4px;
+        background: rgba(255, 255, 255, 0.14);
+        margin-top: 28px;
+        overflow: hidden;
+      }
+
+      #s7-progress-fill {
+        width: 100%;
+        height: 100%;
+        border-radius: 4px;
+        background: linear-gradient(90deg, #4fc3f7 0%, #bc69f2 52%, #f05b8e 100%);
+        transform-origin: left center;
+      }
+
+      #s7-viz-grid {
+        margin-top: 32px;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 32px;
+      }
+
+      .viz-box {
+        padding: 24px 28px 20px;
+        border-radius: 22px;
+        background: rgba(11, 12, 16, 0.78);
+        border: 1px solid rgba(255, 255, 255, 0.11);
+      }
+
+      .viz-label {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 18px;
+        font-family: var(--font-mono);
+        font-size: 16px;
+        font-weight: 650;
+        color: #d6dbe4;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+
+      #eq-mirror {
+        height: 188px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 5px;
+      }
+
+      .eq-m-bar {
+        display: block;
+        flex: 1;
+        height: 172px;
+        border-radius: 6px;
+        transform-origin: center center;
+      }
+
+      #eq-lamps {
+        height: 188px;
+        display: grid;
+        grid-template-columns: repeat(22, 1fr);
+        gap: 8px;
+        align-items: end;
+      }
+
+      .lamp-col {
+        height: 172px;
+        display: flex;
+        flex-direction: column-reverse;
+        justify-content: space-between;
+        gap: 6px;
+      }
+
+      .lamp-dot {
+        display: block;
+        width: 100%;
+        height: 13px;
+        border-radius: 4px;
+      }
+
+      #s7-looks-row {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 92px;
+        display: flex;
+        justify-content: center;
+        gap: 12px;
+        z-index: 25;
+      }
+
+      /* SCENE 8: 3D Parallax Worlds */
+      .world-slide {
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+        perspective: 1100px;
+      }
+
+      .world-plane {
+        position: absolute;
+        inset: -80px;
+        transform-style: preserve-3d;
+      }
+
+      .world-tile-wrap {
+        position: absolute;
+        right: 128px;
+        top: 235px;
+        width: 860px;
+        height: 556px;
+        transform-origin: center center;
+        z-index: 18;
+      }
+
+      .world-tile {
+        width: 100%;
+        height: 100%;
+        border-radius: 18px;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+        border: 1.5px solid rgba(255, 255, 255, 0.24);
+        box-shadow: 0 40px 100px rgba(0, 0, 0, 0.65);
+        background: #14161b;
+      }
+
+      .world-tile img {
+        width: 100%;
+        height: calc(100% - 40px);
+        object-fit: cover;
+        object-position: top center;
+      }
+
+      .world-copy {
+        position: absolute;
+        left: 112px;
+        top: 270px;
+        width: 660px;
+        z-index: 24;
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+        padding: 30px 34px;
+        border-radius: 26px;
+        background: rgba(11, 12, 15, 0.56);
+        backdrop-filter: blur(18px);
+        -webkit-backdrop-filter: blur(18px);
+        border: 1px solid rgba(255, 255, 255, 0.10);
+      }
+
+      .world-index {
+        font-family: var(--font-mono);
+        font-size: 20px;
+        font-weight: 650;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+      }
+
+      .world-name {
+        margin: 0;
+        font-size: 118px;
+        font-weight: 800;
+        letter-spacing: -0.04em;
+        line-height: 0.96;
+      }
+
+      .world-desc {
+        margin: 0;
+        font-size: 29px;
+        font-weight: 450;
+        line-height: 1.3;
+      }
+
+      #s8-progress-dots {
+        position: absolute;
+        left: 112px;
+        bottom: 78px;
+        display: flex;
+        gap: 14px;
+        z-index: 50;
+      }
+
+      .w-chip {
+        padding: 10px 20px;
+        border-radius: 999px;
+        font-family: var(--font-mono);
+        font-size: 17px;
+        font-weight: 650;
+        background: rgba(13, 14, 16, 0.62);
+        border: 1.5px solid rgba(255, 255, 255, 0.24);
+        color: #f0f2f5;
+      }
+
+      /* SCENE 9: Closing CTA */
+      #s9-glow {
+        position: absolute;
+        left: 50%;
+        top: 44%;
+        width: 980px;
+        height: 620px;
+        margin-left: -490px;
+        margin-top: -310px;
+        border-radius: 50%;
+        background: radial-gradient(ellipse at center, rgba(255, 255, 255, 0.065) 0%, transparent 68%);
+      }
+
+      #s9-center {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 24px;
+        text-align: center;
+        z-index: 20;
+      }
+
+      #s9-cta-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 16px;
+        padding: 20px 44px;
+        border-radius: 999px;
+        background: linear-gradient(135deg, #d83b72 0%, #a92858 100%);
+        border: 1.5px solid rgba(255, 210, 226, 0.58);
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.34),
+          0 18px 44px rgba(0, 0, 0, 0.52);
+        font-family: var(--font-mono);
+        font-size: 30px;
+        font-weight: 700;
+        color: #ffffff;
+        letter-spacing: -0.01em;
+        margin-top: 8px;
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="main"
+      data-start="0"
+      data-width="1920"
+      data-height="1080"
+      data-duration="24"
+      data-fps="60"
+    >
+      <!-- Full-bleed shared Graphite background -->
+      <div id="canvas-bg" data-layout-ignore>
+        <div id="canvas-lamp"></div>
+        <div id="canvas-grid"></div>
+        <div id="canvas-vignette"></div>
+      </div>
+
+      <!-- Original synthesized 120 BPM soundtrack + UI foley -->
+      <audio id="soundtrack" src="./audio/chukki-launch.mp3" data-start="0" data-duration="24" data-track-index="10"></audio>
+
+      <!-- ================================================================ -->
+      <!-- SCENE 1: The Hook — Chaos collapses into Chukki 4-dot mark (0-2s) -->
+      <!-- ================================================================ -->
+      <section id="scene-1" class="clip" data-start="0" data-duration="2.0" data-track-index="1">
+        <div class="scene-inner">
+          <div id="s1-chaos" data-layout-ignore></div>
+          <div id="s1-scrim" data-layout-ignore></div>
+
+          <div id="s1-hook-copy">
+            <span class="pill pill-rose" style="box-shadow: 0 12px 32px rgba(0,0,0,0.65)">macOS Browser Chaos</span>
+            <h1 class="headline" style="font-size: 118px; text-shadow: 0 14px 48px rgba(0,0,0,0.88)">40 tabs. 7 browsers.</h1>
+          </div>
+
+          <div id="s1-mark-wrap">
+            <div id="s1-ring" data-layout-ignore></div>
+            <div id="s1-squircle" style="width: 228px; height: 228px; display: grid; place-items: center; filter: drop-shadow(0 28px 54px rgba(0,0,0,0.72))">
+              <img src="./assets/logo/chukki-512.png" alt="Chukki icon" style="width: 228px; height: 228px; display: block" />
+            </div>
+            <h2 class="headline" style="font-size: 92px">One infinite canvas.</h2>
+            <div style="display: flex; gap: 14px">
+              <span class="pill pill-rose">Chukki</span>
+              <span class="pill">120 FPS · Native Swift</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SCENE 2: All 7 Supported Browsers (2-4s)                         -->
+      <!-- ================================================================ -->
+      <section id="scene-2" class="clip" data-start="2.0" data-duration="2.0" data-track-index="1">
+        <div class="scene-inner">
+          <div class="scene-header-center" id="s2-header">
+            <span class="eyebrow">ZERO MIGRATION</span>
+            <h2 class="headline" style="font-size: 76px">All 7 browsers. Live.</h2>
+          </div>
+
+          <!-- Compact Chukki top-center glass command pill -->
+          <div id="s2-toolbar" class="glass" data-layout-ignore>
+            <div class="tb-icon active">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            </div>
+            <div class="tb-icon">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>
+            </div>
+            <div class="tb-icon">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 4l5 5L8 21l-5-5L15 4z"/></svg>
+            </div>
+            <div class="tb-icon">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+            </div>
+            <div class="tb-div"></div>
+            <div class="tb-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/></svg>
+            </div>
+            <div class="tb-icon">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
+            </div>
+            <div class="tb-icon">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+            </div>
+          </div>
+
+          <div id="s2-launcher" class="glass">
+            <div style="display: flex; align-items: center; justify-content: space-between; padding-bottom: 14px; border-bottom: 1px solid rgba(255,255,255,0.1)">
+              <span style="font-size: 23px; font-weight: 560; color: #dfe3eb">Launch any profile, private window, or web app</span>
+              <span class="keycap">⌘1–⌘7</span>
+            </div>
+            <div id="s2-browser-row"></div>
+          </div>
+
+          <div id="s2-footer-pills">
+            <span class="pill">Logins stay put</span>
+            <span class="pill">Extensions intact</span>
+            <span class="pill">No bundled browser</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SCENE 3: Four-Fingertip Tap & Instant Zoom Flight (4-8s)         -->
+      <!-- ================================================================ -->
+      <section id="scene-3" class="clip" data-start="4.0" data-duration="4.0" data-track-index="1">
+        <div class="scene-inner">
+          <div id="s3-world">
+            <!-- Populated cleanly with 6 real public-page tiles by script -->
+          </div>
+
+          <div id="s3-finger-layer" data-layout-ignore>
+            <div class="tap-ripple" id="s3-ripple-1"></div>
+            <div class="tap-ripple" id="s3-ripple-2"></div>
+            <div class="finger-dot" id="s3-f1"></div>
+            <div class="finger-dot" id="s3-f2"></div>
+            <div class="finger-dot" id="s3-f3"></div>
+            <div class="finger-dot" id="s3-f4"></div>
+          </div>
+
+          <div id="s3-caption-bar">
+            <div class="hud-bar glass">
+              <span class="eyebrow">FOUR-FINGER TAP</span>
+              <span style="font-size: 24px; font-weight: 660; color: #f6f7f9">Fly straight into any live window.</span>
+              <span class="keycap">⌥Tab</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SCENE 4: Magnetic Stack & Fan-Out (8-10s)                        -->
+      <!-- ================================================================ -->
+      <section id="scene-4" class="clip" data-start="8.0" data-duration="2.0" data-track-index="1">
+        <div class="scene-inner">
+          <div id="s4-backdrop-haze" data-layout-ignore></div>
+
+          <div class="scene-header-center" id="s4-header">
+            <span class="eyebrow">MAGNETIC STACKS</span>
+            <div style="display: flex; align-items: center; gap: 20px">
+              <h2 class="headline" style="font-size: 72px">Stack &amp; fan out.</h2>
+              <span class="keycap" id="s4-key">⌃⌥S</span>
+            </div>
+          </div>
+
+          <div id="s4-stack-stage"></div>
+          <div id="s4-badge">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#f05b8e" stroke-width="2.4" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></svg>
+            <span>4</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SCENE 5: 50/50 Split-View Pair Focus & Seam Drag (10-12s)        -->
+      <!-- ================================================================ -->
+      <section id="scene-5" class="clip" data-start="10.0" data-duration="2.0" data-track-index="1">
+        <div class="scene-inner">
+          <div class="scene-header" id="s5-header" style="left: 112px; top: 54px; flex-direction: row; align-items: center; right: 112px; justify-content: space-between">
+            <div style="display: flex; flex-direction: column; gap: 8px">
+              <span class="eyebrow">SPLIT-VIEW PAIR FOCUS</span>
+              <h2 class="headline" style="font-size: 68px">Side by side. Snap with haptics.</h2>
+            </div>
+            <div style="display: flex; align-items: center; gap: 14px">
+              <span class="keycap" id="s5-key">⌃⌥D</span>
+              <span class="pill">Swap <span style="font-family: var(--font-mono); color: #f7a1be">⌃⌥X</span></span>
+            </div>
+          </div>
+
+          <div id="s5-frame">
+            <div id="s5-left-pane">
+              <div class="split-strip">
+                <span class="win-key accent">5</span>
+                <span class="win-icon" data-browser="chrome"></span>
+                <span>OpenStreetMap · Google Chrome</span>
+              </div>
+              <img class="split-img" src="./assets/pages/hampimap.webp" alt="OpenStreetMap Hampi view" />
+            </div>
+
+            <div id="s5-right-pane">
+              <div class="split-strip" style="background: #1b1e25">
+                <span class="win-key">6</span>
+                <span class="win-icon" data-browser="safari"></span>
+                <span>Hampi — Wikipedia · Safari</span>
+              </div>
+              <img class="split-img" src="./assets/pages/hampiwiki.webp" alt="Wikipedia Hampi article" />
+            </div>
+
+            <div id="s5-seam">
+              <div id="s5-seam-handle"></div>
+            </div>
+            <div id="s5-snap-ring" data-layout-ignore></div>
+            <div id="s5-ratio-pill" style="position: absolute">
+              <span id="s5-ratio-50" style="position: absolute">50 / 50</span>
+              <span id="s5-ratio-65" style="position: absolute; opacity: 0">65 / 35</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SCENE 6: Tab-Scoped Spotlight Switcher (12-14s)                  -->
+      <!-- ================================================================ -->
+      <section id="scene-6" class="clip" data-start="12.0" data-duration="2.0" data-track-index="1">
+        <div class="scene-inner">
+          <div id="s6-desk-blur" data-layout-ignore>
+            <img src="./assets/pages/sarmaya.webp" style="position: absolute; left: 80px; top: 140px; width: 580px; height: 390px; object-fit: cover; border-radius: 16px" alt="" />
+            <img src="./assets/pages/earth.webp" style="position: absolute; right: 90px; top: 160px; width: 560px; height: 380px; object-fit: cover; border-radius: 16px" alt="" />
+            <img src="./assets/pages/playdate.webp" style="position: absolute; left: 160px; bottom: 100px; width: 540px; height: 350px; object-fit: cover; border-radius: 16px" alt="" />
+            <img src="./assets/pages/hampi.webp" style="position: absolute; right: 150px; bottom: 110px; width: 580px; height: 360px; object-fit: cover; border-radius: 16px" alt="" />
+          </div>
+
+          <div class="scene-header-center" id="s6-header">
+            <span class="eyebrow">TAB-SCOPED SPOTLIGHT</span>
+            <div style="display: flex; align-items: center; gap: 20px">
+              <h2 class="headline" style="font-size: 72px">Find any tab. Instant.</h2>
+              <span class="keycap">⌃⌥K</span>
+            </div>
+          </div>
+
+          <div id="s6-panel">
+            <div id="s6-search-bar">
+              <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#c7cdd8" stroke-width="2.4" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4.2-4.2"/></svg>
+              <div id="s6-query-wrap">
+                <span id="s6-query-text"><span class="qch" id="q-0" style="opacity:0">h</span><span class="qch" id="q-1" style="opacity:0">a</span><span class="qch" id="q-2" style="opacity:0">m</span><span class="qch" id="q-3" style="opacity:0">p</span><span class="qch" id="q-4" style="opacity:0">i</span></span><span id="s6-caret"></span>
+              </div>
+              <span id="s6-count" style="position: relative; width: 120px; height: 24px; text-align: right">
+                <span id="s6-cnt-1" style="position: absolute; right: 0; top: 0">14 open</span>
+                <span id="s6-cnt-2" style="position: absolute; right: 0; top: 0; opacity: 0">6 match</span>
+                <span id="s6-cnt-3" style="position: absolute; right: 0; top: 0; opacity: 0">2 of 14</span>
+              </span>
+            </div>
+
+            <div id="s6-scopes">
+              <div class="scope-pill" id="s6-scope-all">All</div>
+              <div class="scope-pill" id="s6-scope-win">Windows</div>
+              <div class="scope-pill" id="s6-scope-tabs">Tabs</div>
+              <span style="margin-left: auto; font-size: 16px; color: #9ea6b4; font-family: var(--font-mono)">Tab cycles · ⌘1–⌘3 jump</span>
+            </div>
+
+            <div id="s6-body">
+              <div id="s6-rows">
+                <div class="sp-row selected" id="sp-row-1">
+                  <span class="win-key accent">6</span>
+                  <span class="win-icon" data-browser="safari"></span>
+                  <div class="sp-row-text">
+                    <span class="sp-row-title">Hampi — Wikipedia</span>
+                    <span class="sp-row-meta">Safari · Tab in Private Window</span>
+                  </div>
+                  <span class="sp-kind">Tab</span>
+                </div>
+                <div class="sp-row" id="sp-row-2">
+                  <span class="win-key">5</span>
+                  <span class="win-icon" data-browser="chrome"></span>
+                  <div class="sp-row-text">
+                    <span class="sp-row-title">OpenStreetMap — Hampi</span>
+                    <span class="sp-row-meta">Google Chrome · Research</span>
+                  </div>
+                  <span class="sp-kind">Tab</span>
+                </div>
+                <div class="sp-row" id="sp-row-3">
+                  <span class="win-key">4</span>
+                  <span class="win-icon" data-browser="edge"></span>
+                  <div class="sp-row-text">
+                    <span class="sp-row-title">earth :: global wind &amp; weather</span>
+                    <span class="sp-row-meta">Microsoft Edge · Live</span>
+                  </div>
+                  <span class="sp-kind">Window</span>
+                </div>
+                <div class="sp-row" id="sp-row-4">
+                  <span class="win-key">2</span>
+                  <span class="win-icon" data-browser="firefox"></span>
+                  <div class="sp-row-text">
+                    <span class="sp-row-title">Ek Type — Multi-Script Foundry</span>
+                    <span class="sp-row-meta">Firefox · Design</span>
+                  </div>
+                  <span class="sp-kind">Window</span>
+                </div>
+              </div>
+
+              <div id="s6-preview">
+                <div id="s6-preview-frame">
+                  <img id="s6-prev-earth" src="./assets/pages/earth.webp" alt="Earth preview" />
+                  <img id="s6-prev-hampi" src="./assets/pages/hampiwiki.webp" alt="Hampi Wikipedia preview" />
+                </div>
+                <div style="display: flex; justify-content: space-between; align-items: center">
+                  <span style="font-size: 18px; font-weight: 600; color: #f0f2f6" id="s6-prev-caption">Hampi — Wikipedia</span>
+                  <span class="keycap" style="font-size: 15px; padding: 5px 12px">↵ Jump</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SCENE 7: Live Equalizer — Mirror & Lamps (14-18s)                -->
+      <!-- ================================================================ -->
+      <section id="scene-7" class="clip" data-start="14.0" data-duration="4.0" data-track-index="1">
+        <div class="scene-inner">
+          <div id="s7-eq-glow" data-layout-ignore></div>
+
+          <div class="scene-header-center" id="s7-header">
+            <span class="eyebrow">REAL-TIME AUDIO · 120 BPM</span>
+            <h2 class="headline" style="font-size: 74px">Hears every browser. In sync.</h2>
+          </div>
+
+          <div id="s7-card" class="glass">
+            <div id="s7-top-row">
+              <div id="s7-cover">
+                <img src="./assets/pages/earth.webp" alt="Album art" />
+              </div>
+              <div id="s7-track-meta">
+                <div id="s7-track-title">Midnight Canvas</div>
+                <div id="s7-track-sub">Live Browser Audio · Chrome, Safari, Firefox, Brave, Edge, Dia, Music &amp; Spotify</div>
+              </div>
+              <div style="margin-left: auto; display: flex; align-items: center; gap: 14px">
+                <span class="pill pill-rose"><span class="live-dot" style="background: #f05b8e"></span>120 BPM</span>
+              </div>
+            </div>
+
+            <div id="s7-progress-track">
+              <div id="s7-progress-fill"></div>
+            </div>
+
+            <div id="s7-viz-grid">
+              <div class="viz-box">
+                <div class="viz-label">
+                  <span>Mirror</span>
+                  <span style="color: #88d8ff">44 bars</span>
+                </div>
+                <div id="eq-mirror"></div>
+              </div>
+
+              <div class="viz-box">
+                <div class="viz-label">
+                  <span>Lamps</span>
+                  <span style="color: #f682ab">Peak Hold</span>
+                </div>
+                <div id="eq-lamps"></div>
+              </div>
+            </div>
+          </div>
+
+          <div id="s7-looks-row">
+            <span class="pill pill-rose">Mirror</span>
+            <span class="pill pill-rose">Lamps</span>
+            <span class="pill">Scope</span>
+            <span class="pill">Ribbons</span>
+            <span class="pill">Hills</span>
+            <span class="pill">Ridges</span>
+            <span class="pill">Halftone</span>
+            <span class="pill">Beads</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SCENE 8: 3D Parallax Worlds Flash (18-22s)                       -->
+      <!-- ================================================================ -->
+      <section id="scene-8" class="clip" data-start="18.0" data-duration="4.0" data-track-index="1">
+        <div class="scene-inner">
+          <!-- WORLD 1: Thar Dunes (18.0 - 18.8s) -->
+          <div class="world-slide" id="w-thar" style="background: radial-gradient(ellipse 90% 65% at 72% 30%, #4d2c1a 0%, #1c120d 52%, #0c0908 100%)">
+            <svg class="world-plane" id="w-thar-far" viewBox="0 0 2080 1240" preserveAspectRatio="none" data-layout-ignore>
+              <defs>
+                <linearGradient id="thar-g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#6c3c1e" stop-opacity="0.72"/><stop offset="100%" stop-color="#170f0b"/></linearGradient>
+                <linearGradient id="thar-g2" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#9e5a26" stop-opacity="0.82"/><stop offset="55%" stop-color="#2a170e"/><stop offset="100%" stop-color="#0d0907"/></linearGradient>
+                <linearGradient id="thar-g3" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#3c2112"/><stop offset="100%" stop-color="#090706"/></linearGradient>
+              </defs>
+              <path d="M0 620 Q 340 420, 760 540 T 1560 470 T 2080 560 L 2080 1240 L 0 1240 Z" fill="url(#thar-g1)" />
+              <path d="M0 620 Q 340 420, 760 540 T 1560 470 T 2080 560" fill="none" stroke="#f7be79" stroke-opacity="0.45" stroke-width="2.5" />
+            </svg>
+            <svg class="world-plane" id="w-thar-near" viewBox="0 0 2080 1240" preserveAspectRatio="none" data-layout-ignore>
+              <path d="M0 780 Q 480 610, 960 720 T 2080 650 L 2080 1240 L 0 1240 Z" fill="url(#thar-g2)" />
+              <path d="M0 780 Q 480 610, 960 720 T 2080 650" fill="none" stroke="#ffd59a" stroke-opacity="0.72" stroke-width="3" />
+              <path d="M0 940 Q 620 820, 1260 920 T 2080 860 L 2080 1240 L 0 1240 Z" fill="url(#thar-g3)" />
+            </svg>
+            <div class="world-copy">
+              <span class="world-index" style="color: #f6b974">01 / 24 · Spatial 3D</span>
+              <h2 class="world-name" style="color: #fff2e0">Thar</h2>
+              <p class="world-desc" style="color: #e6c8a6">Wind-swept desert ridges at obsidian dusk with specular crest lines.</p>
+            </div>
+            <div class="world-tile-wrap" id="w-thar-tile">
+              <div class="world-tile">
+                <div class="win-strip"><span class="win-key accent">1</span><span class="win-icon" data-browser="chrome"></span><span>Sarmaya — Museum Archive</span></div>
+                <img src="./assets/pages/sarmaya.webp" alt="Sarmaya" />
+              </div>
+            </div>
+          </div>
+
+          <!-- WORLD 2: Kintsugi (18.8 - 19.6s) -->
+          <div class="world-slide" id="w-kintsugi" style="background: radial-gradient(ellipse 80% 70% at 35% 42%, #241f18 0%, #100e0b 55%, #070605 100%)">
+            <svg class="world-plane" id="w-kintsugi-plane" viewBox="0 0 2080 1240" preserveAspectRatio="none" data-layout-ignore>
+              <defs>
+                <linearGradient id="gold-vein" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#fff0b5"/>
+                  <stop offset="35%" stop-color="#d8a846"/>
+                  <stop offset="70%" stop-color="#f9d878"/>
+                  <stop offset="100%" stop-color="#8c621d"/>
+                </linearGradient>
+              </defs>
+              <g fill="none" stroke="url(#gold-vein)" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M-20 260 L 290 380 L 470 590 L 820 510 L 1160 660 L 1540 430 L 1880 510 L 2100 390" stroke-width="5" opacity="0.92"/>
+                <path d="M470 590 L 380 860 L 620 1120 L 540 1260" stroke-width="3.5" opacity="0.82"/>
+                <path d="M820 510 L 760 210 L 980 -10" stroke-width="3" opacity="0.72"/>
+                <path d="M1160 660 L 1280 960 L 1140 1260" stroke-width="4" opacity="0.84"/>
+                <path d="M1540 430 L 1480 160 L 1720 -10" stroke-width="2.5" opacity="0.68"/>
+                <path d="M290 380 L 140 140 L 220 -20" stroke-width="2.2" opacity="0.58"/>
+                <path d="M1280 960 L 1660 880 L 2100 1010" stroke-width="2.8" opacity="0.74"/>
+              </g>
+            </svg>
+            <div class="world-copy">
+              <span class="world-index" style="color: #f3c86b">02 / 24 · Craft</span>
+              <h2 class="world-name" style="color: #fff6dc">Kintsugi</h2>
+              <p class="world-desc" style="color: #dcc9a2">Urushi dark ceramic fractures mended with brushed 24k gold joinery.</p>
+            </div>
+            <div class="world-tile-wrap" id="w-kintsugi-tile">
+              <div class="world-tile">
+                <div class="win-strip"><span class="win-key">2</span><span class="win-icon" data-browser="firefox"></span><span>Ek Type — Foundry</span></div>
+                <img src="./assets/pages/ektype.webp" alt="Ek Type" />
+              </div>
+            </div>
+          </div>
+
+          <!-- WORLD 3: Borealis (19.6 - 20.4s) -->
+          <div class="world-slide" id="w-borealis" style="background: radial-gradient(ellipse 90% 80% at 50% 25%, #0c2c38 0%, #061321 58%, #04070e 100%)">
+            <svg class="world-plane" id="w-borealis-plane" viewBox="0 0 2080 1240" preserveAspectRatio="none" data-layout-ignore>
+              <defs>
+                <linearGradient id="aur-1" x1="0" y1="0" x2="1" y2="0.4">
+                  <stop offset="0%" stop-color="#19d89c" stop-opacity="0"/>
+                  <stop offset="28%" stop-color="#29f0b4" stop-opacity="0.62"/>
+                  <stop offset="65%" stop-color="#14a4cc" stop-opacity="0.48"/>
+                  <stop offset="100%" stop-color="#4e46d6" stop-opacity="0"/>
+                </linearGradient>
+                <linearGradient id="aur-2" x1="0" y1="0" x2="1" y2="0.3">
+                  <stop offset="0%" stop-color="#2a6af0" stop-opacity="0"/>
+                  <stop offset="40%" stop-color="#38f5c1" stop-opacity="0.54"/>
+                  <stop offset="80%" stop-color="#6d56f2" stop-opacity="0.44"/>
+                  <stop offset="100%" stop-color="#6d56f2" stop-opacity="0"/>
+                </linearGradient>
+              </defs>
+              <path d="M-120 460 C 340 160, 820 720, 1340 280 C 1620 40, 1940 340, 2220 180 L 2220 560 C 1860 720, 1520 340, 1180 620 C 760 960, 320 420, -120 720 Z" fill="url(#aur-1)" />
+              <path d="M-120 760 C 420 500, 920 160, 1460 580 C 1760 800, 1980 420, 2240 500 L 2240 860 C 1840 760, 1580 1040, 1180 780 C 720 480, 340 940, -120 1000 Z" fill="url(#aur-2)" />
+            </svg>
+            <div class="world-copy">
+              <span class="world-index" style="color: #6df5cd">03 / 24 · Spatial 3D</span>
+              <h2 class="world-name" style="color: #e9fff8">Borealis</h2>
+              <p class="world-desc" style="color: #b4e2d9">Multi-curtain polar aurora ribbons shifting in emerald and indigo depth.</p>
+            </div>
+            <div class="world-tile-wrap" id="w-borealis-tile">
+              <div class="world-tile">
+                <div class="win-strip"><span class="win-key">4</span><span class="win-icon" data-browser="edge"></span><span>earth :: wind &amp; weather</span></div>
+                <img src="./assets/pages/earth.webp" alt="earth wind map" />
+              </div>
+            </div>
+          </div>
+
+          <!-- WORLD 4: Yamuna Dawn (Light Contrast Flip: 20.4 - 21.2s) -->
+          <div class="world-slide" id="w-yamuna" style="background: radial-gradient(ellipse 85% 65% at 72% 42%, #ffdfbe 0%, #eae5dc 45%, #d5dce3 100%)">
+            <svg class="world-plane" id="w-yamuna-plane" viewBox="0 0 2080 1240" preserveAspectRatio="none" data-layout-ignore>
+              <defs>
+                <linearGradient id="yam-sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#c9d5e3" stop-opacity="0.7"/><stop offset="62%" stop-color="#f7dfd0" stop-opacity="0.8"/><stop offset="100%" stop-color="#c8d0d8"/></linearGradient>
+                <linearGradient id="yam-water" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e9e1d8"/><stop offset="100%" stop-color="#b9c6d2"/></linearGradient>
+              </defs>
+              <rect x="0" y="0" width="2080" height="720" fill="url(#yam-sky)" />
+              <rect x="0" y="720" width="2080" height="520" fill="url(#yam-water)" />
+              <!-- Subtle architectural reflection dome silhouette -->
+              <path d="M1260 720 L1260 560 Q1260 440 1390 420 Q1520 440 1520 560 L1520 720 Z" fill="#f7f3ee" opacity="0.72" />
+              <path d="M1260 720 L1260 880 Q1260 990 1390 1010 Q1520 990 1520 880 L1520 720 Z" fill="#d9d1c9" opacity="0.48" />
+              <line x1="0" y1="720" x2="2080" y2="720" stroke="#ffffff" stroke-opacity="0.8" stroke-width="2" />
+              <line x1="160" y1="810" x2="1880" y2="810" stroke="#ffffff" stroke-opacity="0.38" stroke-width="1.5" />
+              <line x1="420" y1="900" x2="1760" y2="900" stroke="#ffffff" stroke-opacity="0.3" stroke-width="1.5" />
+            </svg>
+            <div class="world-copy" style="background: rgba(244, 240, 234, 0.72); border-color: rgba(24, 28, 34, 0.12)">
+              <span class="world-index" style="color: #9e4720">04 / 24 · Light World</span>
+              <h2 class="world-name" style="color: #181c22">Yamuna</h2>
+              <p class="world-desc" style="color: #3f4752">Misty ivory-slate dawn reflection with warm saffron horizon breath.</p>
+            </div>
+            <div class="world-tile-wrap" id="w-yamuna-tile">
+              <div class="world-tile" style="border-color: rgba(24,28,34,0.18); box-shadow: 0 36px 88px rgba(32,40,52,0.28)">
+                <div class="win-strip"><span class="win-key">6</span><span class="win-icon" data-browser="safari"></span><span>Hampi — Wikipedia</span></div>
+                <img src="./assets/pages/hampiwiki.webp" alt="Hampi Wikipedia" />
+              </div>
+            </div>
+          </div>
+
+          <!-- WORLD 5: Graphite Return (21.2 - 22.0s) -->
+          <div class="world-slide" id="w-graphite" style="background: radial-gradient(ellipse 75% 60% at 50% 95%, #2b2e36 0%, #111316 55%, #0c0d10 100%)">
+            <div style="position: absolute; inset: 0; background-image: radial-gradient(circle, rgba(255,255,255,0.24) 1.5px, transparent 1.6px), radial-gradient(circle, rgba(255,255,255,0.1) 1.2px, transparent 1.3px); background-size: 160px 160px, 40px 40px" data-layout-ignore></div>
+            <div class="world-copy">
+              <span class="world-index" style="color: #f682ab">05 / 24 · Default World</span>
+              <h2 class="world-name" style="color: #f4f5f7">Graphite</h2>
+              <p class="world-desc" style="color: #bac0cb">Zero-bloat procedural depth at 0.0% idle CPU. Full WCAG AA ink.</p>
+            </div>
+            <div class="world-tile-wrap" id="w-graphite-tile">
+              <div class="world-tile">
+                <div class="win-strip"><span class="win-key accent">3</span><span class="win-icon" data-browser="brave"></span><span>Playdate · Brave Browser</span></div>
+                <img src="./assets/pages/playdate.webp" alt="Playdate" />
+              </div>
+            </div>
+          </div>
+
+          <div id="s8-progress-dots">
+            <span class="w-chip" id="wc-1">Thar</span>
+            <span class="w-chip" id="wc-2">Kintsugi</span>
+            <span class="w-chip" id="wc-3">Borealis</span>
+            <span class="w-chip" id="wc-4">Yamuna</span>
+            <span class="w-chip" id="wc-5">Graphite · +19 more</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SCENE 9: Closing Hero CTA (22-24s)                               -->
+      <!-- ================================================================ -->
+      <section id="scene-9" class="clip" data-start="22.0" data-duration="2.0" data-track-index="1">
+        <div class="scene-inner">
+          <div id="s9-glow" data-layout-ignore></div>
+          <div id="s9-center">
+            <div id="s9-squircle" style="width: 196px; height: 196px; display: grid; place-items: center; filter: drop-shadow(0 22px 46px rgba(0,0,0,0.68))">
+              <img id="s9-mark" src="./assets/logo/chukki-512.png" style="width: 196px; height: 196px; display: block" alt="Chukki app icon" />
+            </div>
+
+            <h1 class="headline" id="s9-wordmark" style="font-size: 112px">Chukki</h1>
+            <p class="subline" id="s9-tagline" style="font-size: 34px; max-width: 960px">
+              Your browsers, live on one infinite canvas.
+            </p>
+
+            <div id="s9-pills" style="display: flex; gap: 14px; margin-top: 6px">
+              <span class="pill">macOS 14+</span>
+              <span class="pill">120 FPS</span>
+              <span class="pill">MIT Open Source</span>
+              <span class="pill">Free</span>
+            </div>
+
+            <div id="s9-cta-btn">
+              <svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.1.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.46-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.62.07-.62 1 .07 1.53 1.06 1.53 1.06.9 1.57 2.35 1.12 2.92.85.09-.67.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.72 0 0 .84-.27 2.75 1.05A9.3 9.3 0 0 1 12 6.8c.85 0 1.7.12 2.5.35 1.9-1.32 2.74-1.05 2.74-1.05.55 1.42.2 2.46.1 2.72.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.6.69.49A10.22 10.22 0 0 0 22 12.26C22 6.58 17.52 2 12 2z"/>
+              </svg>
+              <span>github.com/ganapativs/chukki</span>
+            </div>
+
+            <div id="s9-footer" style="font-size: 20px; color: #9fa6b3; margin-top: 8px">
+              No telemetry · No account · Uses your existing browsers
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <script>
+      // Crisp custom SVG icons for all 7 supported Chukki browsers
+      const BROWSER_SVGS = {
+        chrome: `<svg viewBox="0 0 64 64" fill="none">
+          <circle cx="32" cy="32" r="28" fill="#1A73E8"/>
+          <path d="M32 4A28 28 0 0 1 56.2 18H32a14 14 0 0 0-12.1 7L8.7 16.5A28 28 0 0 1 32 4Z" fill="#EA4335"/>
+          <path d="M56.2 18A28 28 0 0 1 32 60l11.2-19.4A14 14 0 0 0 46 32c0-2.6-.7-5-1.9-7.1L56.2 18Z" fill="#FBBC05"/>
+          <path d="M32 60A28 28 0 0 1 8.7 16.5L19.9 25A14 14 0 0 0 32 46c2.6 0 5-.7 7.1-1.9L32 60Z" fill="#34A853"/>
+          <circle cx="32" cy="32" r="12.5" fill="#FFFFFF"/>
+          <circle cx="32" cy="32" r="9.8" fill="#4285F4"/>
+        </svg>`,
+        safari: `<svg viewBox="0 0 64 64" fill="none">
+          <defs><linearGradient id="saf-bg" x1="32" y1="4" x2="32" y2="60" gradientUnits="userSpaceOnUse"><stop stop-color="#38BDF8"/><stop offset="1" stop-color="#1D4ED8"/></linearGradient></defs>
+          <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#saf-bg)"/>
+          <circle cx="32" cy="32" r="22" stroke="rgba(255,255,255,0.75)" stroke-width="2" stroke-dasharray="2 4"/>
+          <polygon points="44,20 35,35 20,44 29,29" fill="#FFFFFF"/>
+          <polygon points="44,20 35,35 29,29" fill="#EF4444"/>
+          <circle cx="32" cy="32" r="2.2" fill="#E2E8F0"/>
+        </svg>`,
+        safaritp: `<svg viewBox="0 0 64 64" fill="none">
+          <defs><linearGradient id="stp-bg" x1="32" y1="4" x2="32" y2="60" gradientUnits="userSpaceOnUse"><stop stop-color="#C084FC"/><stop offset="1" stop-color="#6D28D9"/></linearGradient></defs>
+          <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#stp-bg)"/>
+          <circle cx="32" cy="32" r="22" stroke="rgba(255,255,255,0.78)" stroke-width="2" stroke-dasharray="2 4"/>
+          <polygon points="44,20 35,35 20,44 29,29" fill="#FFFFFF"/>
+          <polygon points="44,20 35,35 29,29" fill="#F43F5E"/>
+          <circle cx="32" cy="32" r="2.2" fill="#F3E8FF"/>
+        </svg>`,
+        firefox: `<svg viewBox="0 0 64 64" fill="none">
+          <defs>
+            <linearGradient id="ff-ring" x1="12" y1="12" x2="54" y2="54" gradientUnits="userSpaceOnUse"><stop stop-color="#FDE047"/><stop offset="0.45" stop-color="#F97316"/><stop offset="1" stop-color="#DC2626"/></linearGradient>
+            <radialGradient id="ff-core" cx="0.45" cy="0.42" r="0.6"><stop stop-color="#6366F1"/><stop offset="1" stop-color="#312E81"/></radialGradient>
+          </defs>
+          <circle cx="32" cy="32" r="27" fill="url(#ff-ring)"/>
+          <circle cx="33" cy="33" r="15.5" fill="url(#ff-core)"/>
+          <path d="M47 16c3 7 1 16-6 21-8 6-19 2-21-7 4 4 11 4 15 0 4-3 5-8 2-12 3-1 7-1 10-2Z" fill="#FB923C" opacity="0.88"/>
+        </svg>`,
+        brave: `<svg viewBox="0 0 64 64" fill="none">
+          <defs><linearGradient id="brv-g" x1="32" y1="6" x2="32" y2="58" gradientUnits="userSpaceOnUse"><stop stop-color="#FF6B2B"/><stop offset="1" stop-color="#D92D20"/></linearGradient></defs>
+          <path d="M32 6l19 6 4 12-5 24-18 11-18-11-5-24 4-12 19-6Z" fill="url(#brv-g)"/>
+          <path d="M22 20l10 4 10-4 3 10-8 14-5 4-5-4-8-14 3-10Z" fill="#FFF7ED"/>
+          <path d="M24 26l6 3-3 5-3-8Zm16 0l-6 3 3 5 3-8Z" fill="#DC2626"/>
+        </svg>`,
+        edge: `<svg viewBox="0 0 64 64" fill="none">
+          <defs>
+            <linearGradient id="edg-1" x1="10" y1="10" x2="54" y2="48" gradientUnits="userSpaceOnUse"><stop stop-color="#10B981"/><stop offset="0.52" stop-color="#06B6D4"/><stop offset="1" stop-color="#2563EB"/></linearGradient>
+          </defs>
+          <circle cx="32" cy="32" r="27" fill="url(#edg-1)"/>
+          <path d="M32 18c8.5 0 14 5.5 14 12.5 0 4.2-2.1 7.6-5.6 9.5 4.8-1 9.6-4.2 12.1-9.2C49.5 17 39.2 9 27.6 11.4 16.5 13.7 9 23.6 9.6 34.8c2.2-9.5 11.4-16.8 22.4-16.8Z" fill="#A7F3D0" opacity="0.55"/>
+          <circle cx="31" cy="36" r="10.5" fill="#0F172A"/>
+        </svg>`,
+        dia: `<svg viewBox="0 0 64 64" fill="none">
+          <defs><linearGradient id="dia-g" x1="32" y1="12" x2="32" y2="52" gradientUnits="userSpaceOnUse"><stop stop-color="#FDE047"/><stop offset="1" stop-color="#F59E0B"/></linearGradient></defs>
+          <rect x="4" y="4" width="56" height="56" rx="16" fill="#18181B" stroke="rgba(255,255,255,0.16)" stroke-width="2"/>
+          <path d="M16 44C16 28 23 18 32 18s16 10 16 26c-4-4-9.5-6-16-6s-12 2-16 6Z" fill="url(#dia-g)"/>
+        </svg>`,
+      };
+
+      // Hydrate static icon slots
+      document.querySelectorAll("[data-browser]").forEach((el) => {
+        el.innerHTML = BROWSER_SVGS[el.dataset.browser] || BROWSER_SVGS.chrome;
+      });
+
+      // Deterministic PRNG (zero Math.random!)
+      let seed = 42197;
+      function rand() {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 4294967296;
+      }
+
+      // Build Scene 1 chaos cards (28 overlapping real-page windows)
+      const PAGES = [
+        { img: "./assets/pages/earth.webp", label: "earth.nullschool.net" },
+        { img: "./assets/pages/ektype.webp", label: "Ek Type — Foundry" },
+        { img: "./assets/pages/hampi.webp", label: "Incredible India · Hampi" },
+        { img: "./assets/pages/hampimap.webp", label: "OpenStreetMap" },
+        { img: "./assets/pages/hampiwiki.webp", label: "Wikipedia · Hampi" },
+        { img: "./assets/pages/playdate.webp", label: "play.date" },
+        { img: "./assets/pages/sarmaya.webp", label: "Sarmaya Archive" },
+        { img: "./assets/pages/ultra.webp", label: "Ultraviolette X-47" },
+        { img: "./assets/pages/monterey.webp", label: "Monterey Bay Aquarium" },
+        { img: "./assets/pages/paperboat.webp", label: "Paper Boat" },
+        { img: "./assets/pages/gumroad.webp", label: "Gumroad" },
+      ];
+
+      const chaosWrap = document.getElementById("s1-chaos");
+      const chaosCards = [];
+      for (let i = 0; i < 28; i++) {
+        const p = PAGES[i % PAGES.length];
+        const col = i % 7;
+        const row = Math.floor(i / 7);
+        const x = -60 + col * 290 + (rand() - 0.5) * 180;
+        const y = -40 + row * 260 + (rand() - 0.5) * 160;
+        const rot = (rand() - 0.5) * 28;
+        const sc = 0.78 + rand() * 0.42;
+        const el = document.createElement("div");
+        el.className = "chaos-card";
+        el.style.left = `${x.toFixed(1)}px`;
+        el.style.top = `${y.toFixed(1)}px`;
+        el.style.zIndex = String(1 + (i % 12));
+        el.innerHTML = `<div class="chaos-bar"><span class="chaos-dot red"></span><span class="chaos-dot amber"></span><span class="chaos-dot green"></span><span class="chaos-title">${p.label}</span></div><img src="${p.img}" alt="" />`;
+        chaosWrap.appendChild(el);
+        chaosCards.push({ el, x, y, rot, sc });
+      }
+
+      // Build Scene 2 all-7 browser badges
+      const BROWSERS = [
+        { key: "chrome", name: "Chrome", state: "Running" },
+        { key: "safari", name: "Safari", state: "Running" },
+        { key: "safaritp", name: "Safari TP", state: "Ready" },
+        { key: "firefox", name: "Firefox", state: "Running" },
+        { key: "brave", name: "Brave", state: "Running" },
+        { key: "edge", name: "Edge", state: "Running" },
+        { key: "dia", name: "Dia", state: "Running" },
+      ];
+      const browserRow = document.getElementById("s2-browser-row");
+      BROWSERS.forEach((b, idx) => {
+        const card = document.createElement("div");
+        card.className = "browser-badge";
+        card.id = `s2-b-${idx}`;
+        card.innerHTML = `
+          <div class="browser-badge-icon">${BROWSER_SVGS[b.key]}</div>
+          <div class="browser-badge-name">${b.name}</div>
+          <div class="browser-badge-state"><span class="live-dot" style="${b.state === "Ready" ? "background:#a78bfa" : ""}"></span>${b.state}</div>
+        `;
+        browserRow.appendChild(card);
+      });
+
+      // Build Scene 3 6-window live spatial desk
+      const S3_TILES = [
+        { x: 108, y: 112, w: 540, h: 356, k: "1", b: "chrome", title: "Sarmaya Archive", bLabel: "Chrome", img: "./assets/pages/sarmaya.webp" },
+        { x: 690, y: 112, w: 540, h: 356, k: "6", b: "safari", title: "Hampi — Wikipedia", bLabel: "Safari", img: "./assets/pages/hampiwiki.webp", hero: true },
+        { x: 1272, y: 112, w: 540, h: 356, k: "2", b: "firefox", title: "Ek Type Foundry", bLabel: "Firefox", img: "./assets/pages/ektype.webp" },
+        { x: 108, y: 506, w: 540, h: 356, k: "3", b: "brave", title: "Playdate", bLabel: "Brave", img: "./assets/pages/playdate.webp" },
+        { x: 690, y: 506, w: 540, h: 356, k: "4", b: "edge", title: "earth :: wind map", bLabel: "Edge", img: "./assets/pages/earth.webp" },
+        { x: 1272, y: 506, w: 540, h: 356, k: "7", b: "dia", title: "Monterey Bay Aquarium", bLabel: "Dia", img: "./assets/pages/monterey.webp" },
+      ];
+      const s3World = document.getElementById("s3-world");
+      S3_TILES.forEach((t, i) => {
+        const el = document.createElement("div");
+        el.className = "win-tile s3-tile";
+        el.id = `s3-t-${i}`;
+        el.style.left = `${t.x}px`;
+        el.style.top = `${t.y}px`;
+        el.style.width = `${t.w}px`;
+        el.style.height = `${t.h}px`;
+        if (t.hero) {
+          el.style.borderColor = "rgba(240,91,142,0.85)";
+          el.style.boxShadow = "0 0 0 3px rgba(240,91,142,0.35), 0 30px 80px rgba(0,0,0,0.7)";
+          el.style.zIndex = "10";
+        }
+        el.innerHTML = `<div class="win-strip"><span class="win-key ${t.hero ? "accent" : ""}">${t.k}</span><span class="win-icon">${BROWSER_SVGS[t.b]}</span><span class="win-title">${t.title}</span><span class="win-browser-tag">${t.bLabel}</span></div><div class="win-body"><img src="${t.img}" alt="" /></div>`;
+        s3World.appendChild(el);
+      });
+
+      // Build Scene 4 magnetic stack (4 cards)
+      const S4_CARDS = [
+        { k: "2", b: "firefox", title: "Ek Type — Foundry", bLabel: "Firefox", img: "./assets/pages/ektype.webp", restRot: 0, restX: 0, restY: 0, fanX: -348, fanY: -52 },
+        { k: "3", b: "brave", title: "Playdate", bLabel: "Brave", img: "./assets/pages/playdate.webp", restRot: -3.2, restX: 16, restY: 16, fanX: 348, fanY: -52 },
+        { k: "4", b: "edge", title: "earth :: wind map", bLabel: "Edge", img: "./assets/pages/earth.webp", restRot: 2.6, restX: 32, restY: 32, fanX: -348, fanY: 356 },
+        { k: "1", b: "chrome", title: "Ultraviolette X-47", bLabel: "Chrome", img: "./assets/pages/ultra.webp", restRot: -4.4, restX: 48, restY: 48, fanX: 348, fanY: 356 },
+      ];
+      const s4Stage = document.getElementById("s4-stack-stage");
+      S4_CARDS.slice().reverse().forEach((c, revIdx) => {
+        const i = S4_CARDS.length - 1 - revIdx;
+        const el = document.createElement("div");
+        el.className = "win-tile stack-card";
+        el.id = `s4-c-${i}`;
+        el.style.zIndex = String(20 - i);
+        el.innerHTML = `<div class="win-strip"><span class="win-key ${i === 0 ? "accent" : ""}">${c.k}</span><span class="win-icon">${BROWSER_SVGS[c.b]}</span><span class="win-title">${c.title}</span><span class="win-browser-tag">${c.bLabel}</span></div><div class="win-body"><img src="${c.img}" alt="" /></div>`;
+        s4Stage.appendChild(el);
+      });
+
+      // Build Scene 7 Equalizer: 44 Mirror bars + 22x9 Lamps LED matrix
+      const eqMirror = document.getElementById("eq-mirror");
+      const mirrorBars = [];
+      for (let i = 0; i < 44; i++) {
+        const u = i / 43;
+        const col = u < 0.5
+          ? `linear-gradient(180deg, #4fc3f7 0%, #8e8cf8 55%, #bc69f2 100%)`
+          : `linear-gradient(180deg, #bc69f2 0%, #e165bb 52%, #f05b8e 100%)`;
+        const bar = document.createElement("span");
+        bar.className = "eq-m-bar";
+        bar.style.background = col;
+        eqMirror.appendChild(bar);
+        mirrorBars.push(bar);
+      }
+
+      const eqLamps = document.getElementById("eq-lamps");
+      const lampCols = [];
+      const LAMP_COLORS = ["#38d97c", "#38d97c", "#6de89c", "#facc15", "#facc15", "#fb923c", "#f97316", "#f05b8e", "#ff4d7d"];
+      for (let c = 0; c < 22; c++) {
+        const colEl = document.createElement("div");
+        colEl.className = "lamp-col";
+        const dots = [];
+        for (let r = 0; r < 9; r++) {
+          const d = document.createElement("span");
+          d.className = "lamp-dot";
+          d.style.background = LAMP_COLORS[r];
+          colEl.appendChild(d);
+          dots.push(d);
+        }
+        eqLamps.appendChild(colEl);
+        lampCols.push(dots);
+      }
+
+      // Exact 32-step RMS & HI arrays extracted from promo/audio/beat-envelope.json (14.0-18.0s)
+      const RMS_STEPS = [0.882, 0.342, 0.383, 0.308, 0.919, 0.329, 0.387, 0.313, 0.878, 0.339, 0.393, 0.317, 0.915, 0.337, 0.377, 0.309, 0.905, 0.388, 0.371, 0.326, 0.95, 0.385, 0.377, 0.316, 0.9, 0.397, 0.387, 0.338, 0.92, 0.404, 0.365, 0.319];
+      const HI_STEPS = [0.151, 0.151, 0.596, 0.177, 0.227, 0.139, 0.576, 0.181, 0.148, 0.148, 0.576, 0.193, 0.234, 0.139, 0.574, 0.167, 0.139, 0.139, 0.579, 0.168, 0.247, 0.144, 0.606, 0.194, 0.146, 0.146, 0.595, 0.171, 0.24, 0.142, 0.63, 0.163];
+
+      // ================================================================
+      // SINGLE PAUSED, SEEK-SAFE GSAP TIMELINE (24.0s @ 60fps = 1440 frames)
+      // ================================================================
+      window.__timelines = window.__timelines || {};
+      const tl = gsap.timeline({ paused: true });
+
+      // Subtle living ambient lamp breath across entire film
+      tl.fromTo(
+        "#canvas-lamp",
+        { scale: 1.0, opacity: 0.86 },
+        { scale: 1.08, opacity: 1.0, duration: 4.0, repeat: 5, yoyo: true, ease: "sine.inOut" },
+        0
+      );
+
+      // ----------------------------------------------------------------
+      // SCENE 1 (0.00 - 2.00s): Chaos -> Chukki 4-dot Mark
+      // ----------------------------------------------------------------
+      chaosCards.forEach((c, idx) => {
+        tl.fromTo(
+          c.el,
+          { rotation: c.rot, scale: c.sc, x: (idx % 2 === 0 ? -18 : 18), y: (idx % 3 === 0 ? -14 : 14), opacity: 0.94 },
+          { x: (idx % 2 === 0 ? 12 : -12), y: (idx % 3 === 0 ? 10 : -10), rotation: c.rot + (idx % 2 === 0 ? 3 : -3), duration: 0.92, ease: "sine.inOut" },
+          0
+        );
+        // Magnetic implosion to center at 0.92s -> 1.18s
+        tl.to(
+          c.el,
+          {
+            x: 770 - c.x,
+            y: 416 - c.y,
+            scale: 0.08,
+            rotation: 0,
+            opacity: 0,
+            duration: 0.28,
+            ease: "power4.in",
+          },
+          0.74 + (idx % 7) * 0.012
+        );
+      });
+
+      tl.fromTo("#s1-hook-copy", { scale: 0.9, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.34, ease: "power3.out" }, 0.06);
+      tl.to("#s1-hook-copy", { scale: 1.08, opacity: 0, duration: 0.18, ease: "power2.in" }, 0.78);
+
+      tl.fromTo("#s1-mark-wrap", { scale: 0.72, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.38, ease: "back.out(1.45)" }, 0.98);
+      tl.fromTo("#s1-ring", { scale: 0.55, opacity: 0.95 }, { scale: 2.35, opacity: 0, duration: 0.72, ease: "power2.out" }, 1.00);
+      tl.to("#s1-squircle", { scale: 1.045, duration: 0.24, ease: "sine.inOut" }, 1.44);
+      tl.to("#s1-squircle", { scale: 1.0, duration: 0.24, ease: "sine.inOut" }, 1.70);
+
+      // ----------------------------------------------------------------
+      // SCENE 2 (2.00 - 4.00s): All 7 Browsers Launch Bar
+      // ----------------------------------------------------------------
+      tl.fromTo("#s2-header", { y: -26, opacity: 0 }, { y: 0, opacity: 1, duration: 0.38, ease: "power3.out" }, 2.02);
+      tl.fromTo("#s2-toolbar", { y: -22, scale: 0.92, opacity: 0 }, { y: 0, scale: 1, opacity: 1, duration: 0.34, ease: "power3.out" }, 2.06);
+      tl.fromTo("#s2-launcher", { y: 34, scale: 0.95, opacity: 0 }, { y: 0, scale: 1, opacity: 1, duration: 0.38, ease: "power3.out" }, 2.08);
+      BROWSERS.forEach((_, idx) => {
+        tl.fromTo(
+          `#s2-b-${idx}`,
+          { y: 40, scale: 0.84, opacity: 0 },
+          { y: 0, scale: 1, opacity: 1, duration: 0.34, ease: "back.out(1.6)" },
+          2.18 + idx * 0.125
+        );
+      });
+      tl.fromTo("#s2-footer-pills", { y: 20, opacity: 0 }, { y: 0, opacity: 1, duration: 0.36, ease: "power3.out" }, 3.10);
+      tl.to("#s2-launcher", { scale: 1.02, opacity: 0, duration: 0.22, ease: "power2.in" }, 3.78);
+
+      // ----------------------------------------------------------------
+      // SCENE 3 (4.00 - 8.00s): Four-Fingertip Tap & Zoom Flight
+      // ----------------------------------------------------------------
+      tl.fromTo(".s3-tile", { scale: 0.93, opacity: 0 }, { scale: 1, opacity: 1, stagger: 0.045, duration: 0.36, ease: "power3.out" }, 4.02);
+      tl.fromTo("#s3-caption-bar", { y: 28, opacity: 0 }, { y: 0, opacity: 1, duration: 0.34, ease: "power3.out" }, 4.18);
+
+      // 4 fingertip dots positioned around center of hero tile (960, 290)
+      const F_POS = [
+        { id: "#s3-f1", x: 904, y: 274 },
+        { id: "#s3-f2", x: 942, y: 256 },
+        { id: "#s3-f3", x: 982, y: 262 },
+        { id: "#s3-f4", x: 1018, y: 288 },
+      ];
+      F_POS.forEach((f, i) => {
+        tl.fromTo(f.id, { x: f.x, y: f.y + 40, scale: 1.25, opacity: 0 }, { x: f.x, y: f.y, scale: 1, opacity: 0.96, duration: 0.24, ease: "power2.out" }, 4.68 + i * 0.02);
+        tl.to(f.id, { scale: 0.82, duration: 0.08, ease: "power2.in" }, 4.95);
+        tl.to(f.id, { scale: 1.15, opacity: 0, duration: 0.24, ease: "power2.out" }, 5.05);
+      });
+      tl.fromTo("#s3-ripple-1", { x: 960, y: 290, scale: 0.2, opacity: 0 }, { x: 960, y: 290, scale: 1.8, opacity: 0.92, duration: 0.19, ease: "power2.out" }, 4.98);
+      tl.to("#s3-ripple-1", { scale: 2.9, opacity: 0, duration: 0.36, ease: "power2.out" }, 5.18);
+      tl.fromTo("#s3-ripple-2", { x: 960, y: 290, scale: 0.15, opacity: 0 }, { x: 960, y: 290, scale: 1.4, opacity: 0.72, duration: 0.17, ease: "power2.out" }, 5.08);
+      tl.to("#s3-ripple-2", { scale: 2.4, opacity: 0, duration: 0.34, ease: "power2.out" }, 5.26);
+
+      // Zero-drop zoom flight into Hampi Wikipedia hero tile (center 960,290 -> viewport 960,540)
+      tl.to("#s3-world", { scale: 2.52, x: 0, y: 632, duration: 0.56, ease: "expo.inOut" }, 5.02);
+      [0, 2, 3, 4, 5].forEach((i) => {
+        tl.to(`#s3-t-${i}`, { opacity: 0.28, duration: 0.28, ease: "power2.out" }, 5.06);
+        tl.to(`#s3-t-${i}`, { opacity: 1.0, duration: 0.32, ease: "power2.out" }, 6.72);
+      });
+
+      // Pullback at 6.5s
+      tl.to("#s3-world", { scale: 1.0, x: 0, y: 0, duration: 0.58, ease: "expo.inOut" }, 6.50);
+      tl.fromTo("#s3-ripple-1", { x: 960, y: 540, scale: 0.4, opacity: 0.85 }, { x: 960, y: 540, scale: 2.5, opacity: 0, duration: 0.45, ease: "power2.out", immediateRender: false }, 6.48);
+
+      // ----------------------------------------------------------------
+      // SCENE 4 (8.00 - 10.00s): Magnetic Stack Fan-Out
+      // ----------------------------------------------------------------
+      tl.fromTo("#s4-header", { y: -24, opacity: 0 }, { y: 0, opacity: 1, duration: 0.3, ease: "power3.out" }, 8.02);
+      S4_CARDS.forEach((c, i) => {
+        tl.fromTo(
+          `#s4-c-${i}`,
+          { x: c.restX, y: c.restY + 26, rotation: c.restRot, scale: 0.94, opacity: 0 },
+          { x: c.restX, y: c.restY, rotation: c.restRot, scale: 1.0, opacity: 1, duration: 0.32, ease: "power3.out" },
+          8.02 + i * 0.03
+        );
+      });
+      tl.fromTo("#s4-badge", { scale: 0.7, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.26, ease: "back.out(1.7)" }, 8.18);
+
+      // Fire Ctrl+Opt+S & deal cards into 2x2 fan
+      tl.to("#s4-key", { scale: 1.18, backgroundColor: "#c93a6b", duration: 0.12, ease: "power2.out" }, 8.46);
+      tl.to("#s4-key", { scale: 1.0, backgroundColor: "rgba(255,255,255,0.11)", duration: 0.24, ease: "power2.out" }, 8.62);
+      tl.to("#s4-badge", { scale: 0.75, opacity: 0, duration: 0.16, ease: "power2.in" }, 8.48);
+
+      S4_CARDS.forEach((c, i) => {
+        tl.to(
+          `#s4-c-${i}`,
+          {
+            x: c.fanX,
+            y: c.fanY,
+            rotation: 0,
+            scale: 0.88,
+            duration: 0.44,
+            ease: "back.out(1.25)",
+          },
+          8.50 + i * 0.045
+        );
+      });
+
+      // ----------------------------------------------------------------
+      // SCENE 5 (10.00 - 12.00s): 50/50 Split-View Seam Drag
+      // ----------------------------------------------------------------
+      tl.fromTo("#s5-header", { y: -22, opacity: 0 }, { y: 0, opacity: 1, duration: 0.3, ease: "power3.out" }, 10.02);
+      tl.fromTo("#s5-frame", { y: 36, scale: 0.95, opacity: 0 }, { y: 0, scale: 1, opacity: 1, duration: 0.34, ease: "power3.out" }, 10.04);
+
+      // Position seam & right pane cleanly via transform (50/50 = x: 848px; 65/35 = 1102px -> +254px)
+      tl.set("#s5-right-pane", { x: 848 }, 10.0);
+      tl.set("#s5-seam", { x: 0 }, 10.0);
+      tl.set("#s5-ratio-pill", { x: 0 }, 10.0);
+      tl.set("#s5-snap-ring", { x: 0, opacity: 0, scale: 0.5 }, 10.0);
+
+      tl.to("#s5-key", { scale: 1.18, backgroundColor: "#c93a6b", duration: 0.12 }, 10.22);
+      tl.to("#s5-key", { scale: 1.0, backgroundColor: "rgba(255,255,255,0.11)", duration: 0.2 }, 10.38);
+
+      // Drag 50/50 -> 65/35 (x += 254)
+      tl.to("#s5-right-pane", { x: 1102, duration: 0.44, ease: "power3.inOut" }, 10.76);
+      tl.to("#s5-seam", { x: 254, duration: 0.44, ease: "power3.inOut" }, 10.76);
+      tl.to("#s5-ratio-pill", { x: 254, duration: 0.44, ease: "power3.inOut" }, 10.76);
+      tl.fromTo("#s5-snap-ring", { x: 254, scale: 0.4, opacity: 0.95 }, { x: 254, scale: 1.65, opacity: 0, duration: 0.36, ease: "power2.out" }, 11.20);
+      tl.set("#s5-ratio-50", { opacity: 0 }, 11.02);
+      tl.set("#s5-ratio-65", { opacity: 1 }, 11.02);
+
+      // Drag back 65/35 -> 50/50
+      tl.to("#s5-right-pane", { x: 848, duration: 0.40, ease: "power3.inOut" }, 11.34);
+      tl.to("#s5-seam", { x: 0, duration: 0.40, ease: "power3.inOut" }, 11.34);
+      tl.to("#s5-ratio-pill", { x: 0, duration: 0.40, ease: "power3.inOut" }, 11.34);
+      tl.fromTo("#s5-snap-ring", { x: 0, scale: 0.4, opacity: 0.95 }, { x: 0, scale: 1.65, opacity: 0, duration: 0.24, ease: "power2.out", immediateRender: false }, 11.74);
+      tl.set("#s5-ratio-65", { opacity: 0 }, 11.58);
+      tl.set("#s5-ratio-50", { opacity: 1 }, 11.58);
+
+      // ----------------------------------------------------------------
+      // SCENE 6 (12.00 - 14.00s): Tab-Scoped Spotlight (Ctrl+Opt+K)
+      // ----------------------------------------------------------------
+      tl.fromTo("#s6-header", { y: -22, opacity: 0 }, { y: 0, opacity: 1, duration: 0.28, ease: "power3.out" }, 12.02);
+      // Spotlight appears crisp on frame 0 (matching DESIGN.md: instant!)
+      tl.fromTo("#s6-panel", { opacity: 0.92, scale: 0.985 }, { opacity: 1, scale: 1, duration: 0.16, ease: "power2.out" }, 12.0);
+      tl.fromTo("#s6-caret", { opacity: 1 }, { opacity: 0.15, duration: 0.26, repeat: 6, yoyo: true, ease: "steps(1)" }, 12.0);
+
+      // Initial scope = All, deterministic typing "hampi"
+      tl.set("#s6-scope-all", { backgroundColor: "#c93a6b", color: "#ffffff" }, 12.0);
+      tl.set("#s6-scope-tabs", { backgroundColor: "rgba(255,255,255,0.06)", color: "#c2c8d4" }, 12.0);
+      tl.set("#s6-prev-hampi", { opacity: 0 }, 12.0);
+      tl.set("#s6-prev-earth", { opacity: 1 }, 12.0);
+
+      for (let i = 0; i < 5; i++) {
+        tl.set(`#q-${i}`, { opacity: 1 }, 12.22 + i * 0.09);
+      }
+      tl.set("#s6-cnt-1", { opacity: 0 }, 12.22);
+      tl.set("#s6-cnt-2", { opacity: 1 }, 12.22);
+      tl.set("#s6-cnt-2", { opacity: 0 }, 12.40);
+      tl.set("#s6-cnt-3", { opacity: 1 }, 12.40);
+
+      // Switch to Tabs scope at 12.88s, dim non-tab rows, snap preview to Hampi
+      tl.to("#s6-scope-all", { backgroundColor: "rgba(255,255,255,0.06)", color: "#c2c8d4", duration: 0.14 }, 12.88);
+      tl.to("#s6-scope-tabs", { backgroundColor: "#c93a6b", color: "#ffffff", duration: 0.14 }, 12.88);
+      tl.to(["#sp-row-3", "#sp-row-4"], { opacity: 0.26, x: -10, duration: 0.22, ease: "power2.out" }, 12.90);
+      tl.to("#s6-prev-earth", { opacity: 0, duration: 0.18 }, 12.88);
+      tl.to("#s6-prev-hampi", { opacity: 1, duration: 0.22 }, 12.92);
+      tl.fromTo("#sp-row-1", { scale: 1.0 }, { scale: 1.025, duration: 0.16, ease: "power2.out" }, 13.25);
+      tl.to("#sp-row-1", { scale: 1.0, duration: 0.18, ease: "power2.out" }, 13.45);
+
+      // ----------------------------------------------------------------
+      // SCENE 7 (14.00 - 18.00s): Live Equalizer Mirror & Lamps
+      // ----------------------------------------------------------------
+      tl.fromTo("#s7-header", { y: -22, opacity: 0 }, { y: 0, opacity: 1, duration: 0.3, ease: "power3.out" }, 14.02);
+      tl.fromTo("#s7-card", { y: 30, scale: 0.96, opacity: 0 }, { y: 0, scale: 1, opacity: 1, duration: 0.34, ease: "power3.out" }, 14.02);
+      tl.fromTo("#s7-looks-row", { y: 20, opacity: 0 }, { y: 0, opacity: 1, duration: 0.32, ease: "power3.out" }, 14.20);
+      tl.fromTo("#s7-progress-fill", { scaleX: 0.16 }, { scaleX: 0.78, duration: 3.9, ease: "none" }, 14.04);
+      tl.fromTo("#s7-eq-glow", { scale: 0.9, opacity: 0.55 }, { scale: 1.16, opacity: 0.95, duration: 0.25, repeat: 15, yoyo: true, ease: "sine.inOut" }, 14.0);
+
+      // Pure GSAP keyframes for 44 Mirror bars synced to exact 32-step RMS/HI envelope
+      const STEP_DUR = 0.125;
+      mirrorBars.forEach((bar, i) => {
+        const dist = Math.abs((i / 43) * 2 - 1); // 0 center, 1 edges
+        const shape = Math.cos(dist * Math.PI * 0.44);
+        const phase = i * 0.62;
+        tl.set(bar, { scaleY: 0.18 }, 14.0);
+        for (let s = 0; s < 32; s++) {
+          const bass = RMS_STEPS[s];
+          const hi = HI_STEPS[s];
+          const mix = bass * (1 - dist * 0.65) + hi * (0.28 + dist * 0.72);
+          const wave = 0.72 + 0.28 * Math.sin(s * 0.95 + phase);
+          const v = Math.max(0.12, Math.min(1.0, (0.14 + mix * 0.92) * shape * wave + 0.08));
+          tl.to(bar, { scaleY: v, duration: STEP_DUR * 0.92, ease: "power2.out" }, 14.0 + s * STEP_DUR);
+        }
+      });
+
+      // Pure GSAP keyframes for 22x9 Lamps LED matrix with peak-hold feel
+      lampCols.forEach((dots, c) => {
+        const dist = Math.abs((c / 21) * 2 - 1);
+        for (let r = 0; r < 9; r++) {
+          tl.set(dots[r], { opacity: r < 2 ? 0.85 : 0.12 }, 14.0);
+        }
+        let peakRow = 2;
+        for (let s = 0; s < 32; s++) {
+          const t = 14.0 + s * STEP_DUR;
+          const energy = RMS_STEPS[s] * (1 - dist * 0.42) + HI_STEPS[s] * (0.25 + dist * 0.5);
+          const mod = 0.74 + 0.26 * Math.cos(s * 1.1 + c * 0.7);
+          const lit = Math.max(1, Math.min(9, Math.round(energy * mod * 8.6)));
+          peakRow = lit >= peakRow ? lit : Math.max(lit, peakRow - 1);
+          for (let r = 0; r < 9; r++) {
+            const targetOp = r < lit ? 1.0 : (r === peakRow - 1 ? 0.92 : 0.11);
+            tl.to(dots[r], { opacity: targetOp, duration: STEP_DUR * 0.65, ease: "power1.out" }, t);
+          }
+        }
+      });
+
+      // ----------------------------------------------------------------
+      // SCENE 8 (18.00 - 22.00s): 5 Handcrafted 3D Parallax Worlds
+      // ----------------------------------------------------------------
+      const WORLDS = [
+        { id: "#w-thar", plane: ["#w-thar-far", "#w-thar-near"], tile: "#w-thar-tile", chip: "#wc-1", t: 18.0 },
+        { id: "#w-kintsugi", plane: ["#w-kintsugi-plane"], tile: "#w-kintsugi-tile", chip: "#wc-2", t: 18.8 },
+        { id: "#w-borealis", plane: ["#w-borealis-plane"], tile: "#w-borealis-tile", chip: "#wc-3", t: 19.6 },
+        { id: "#w-yamuna", plane: ["#w-yamuna-plane"], tile: "#w-yamuna-tile", chip: "#wc-4", t: 20.4 },
+        { id: "#w-graphite", plane: [], tile: "#w-graphite-tile", chip: "#wc-5", t: 21.2 },
+      ];
+
+      tl.set(["#w-kintsugi", "#w-borealis", "#w-yamuna", "#w-graphite"], { opacity: 0 }, 18.0);
+      WORLDS.forEach((w, idx) => {
+        // Circular "pour" reveal matching DESIGN.md §12
+        if (idx === 0) {
+          tl.set(w.id, { opacity: 1, clipPath: "circle(150% at 50% 50%)" }, w.t);
+        } else {
+          tl.set(w.id, { opacity: 1, zIndex: 10 + idx }, w.t);
+          tl.fromTo(
+            w.id,
+            { clipPath: "circle(0% at 72% 52%)" },
+            { clipPath: "circle(145% at 72% 52%)", duration: 0.34, ease: "power3.out" },
+            w.t
+          );
+          // Hide previous world completely once the circular pour covers the frame
+          tl.set(WORLDS[idx - 1].id, { opacity: 0 }, w.t + 0.35);
+        }
+        // Subtle 3D parallax camera drift on plane + floating browser tile
+        w.plane.forEach((sel, pi) => {
+          tl.fromTo(
+            sel,
+            { x: pi === 0 ? -24 : 28, y: pi === 0 ? -10 : 12, scale: 1.06 },
+            { x: pi === 0 ? 22 : -32, y: pi === 0 ? 8 : -10, scale: 1.02, duration: 0.85, ease: "sine.inOut" },
+            w.t
+          );
+        });
+        tl.fromTo(
+          w.tile,
+          { x: 46, y: 18, rotationY: -14, rotationX: 4, scale: 0.94, opacity: 0.85 },
+          { x: -12, y: -8, rotationY: -4, rotationX: 1, scale: 1.0, opacity: 1, duration: 0.82, ease: "power2.out" },
+          w.t
+        );
+        // Highlight active world chip
+        tl.to(w.chip, { backgroundColor: "#c93a6b", borderColor: "rgba(255,214,228,0.7)", color: "#ffffff", scale: 1.06, duration: 0.16 }, w.t + 0.04);
+        if (idx < WORLDS.length - 1) {
+          tl.to(w.chip, { backgroundColor: "rgba(13,14,16,0.62)", borderColor: "rgba(255,255,255,0.24)", color: "#f0f2f5", scale: 1.0, duration: 0.14 }, w.t + 0.78);
+        }
+      });
+
+      // ----------------------------------------------------------------
+      // SCENE 9 (22.00 - 24.00s): Closing Hero CTA
+      // ----------------------------------------------------------------
+      tl.fromTo("#s9-glow", { scale: 0.78, opacity: 0.42 }, { scale: 1.18, opacity: 0.96, duration: 1.85, ease: "sine.out" }, 22.0);
+      tl.fromTo("#s9-squircle", { scale: 0.72, y: 18, opacity: 0 }, { scale: 1, y: 0, opacity: 1, duration: 0.32, ease: "back.out(1.6)" }, 22.0);
+      tl.fromTo("#s9-wordmark", { y: 20, opacity: 0 }, { y: 0, opacity: 1, duration: 0.28, ease: "power3.out" }, 22.02);
+      tl.fromTo("#s9-tagline", { y: 16, opacity: 0 }, { y: 0, opacity: 1, duration: 0.28, ease: "power3.out" }, 22.06);
+      tl.fromTo("#s9-pills", { y: 14, opacity: 0 }, { y: 0, opacity: 1, duration: 0.28, ease: "power3.out" }, 22.10);
+      tl.fromTo("#s9-cta-btn", { y: 18, scale: 0.94, opacity: 0 }, { y: 0, scale: 1, opacity: 1, duration: 0.30, ease: "back.out(1.45)" }, 22.12);
+      tl.fromTo("#s9-footer", { opacity: 0 }, { opacity: 1, duration: 0.28, ease: "power2.out" }, 22.22);
+      // Gentle living pulse on CTA button through the final frame
+      tl.to("#s9-cta-btn", { scale: 1.035, duration: 0.52, ease: "sine.inOut" }, 22.85);
+      tl.to("#s9-cta-btn", { scale: 1.0, duration: 0.52, ease: "sine.inOut" }, 23.38);
+
+      window.__timelines["main"] = tl;
+    </script>
+  </body>
+</html>
