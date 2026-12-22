@@ -2429,6 +2429,7 @@ enum Backgrounds {
 // ponytail: file-wide, as there is one canvas; move them to CanvasView's stored state if a second canvas ever comes.
 private var spreads: [CALayer] = []
 private var inkLook = ("", false, false)  // inkLook: what paintInk last painted for (theme, contrast, solid glass)
+private weak var bgHookOwner: CanvasView?
 private var bgSettingsObserver: NSObjectProtocol?
 private var bgPointerMonitor: Any?
 private var worldPlanesReady: (key: String, planes: [Backgrounds.ParallaxPlane])?
@@ -2463,8 +2464,19 @@ extension CanvasView {
     }
 
     /// Connects customization settings ("bgVariant", "bgParallax", "bgLightAngle") and zero-idle-CPU event-driven
-    /// pointer parallax without polling or touching sibling files.
+    /// pointer parallax without polling or touching sibling files. Re-registers if a previous owner deallocated.
     private func installBackgroundHooks() {
+        if bgHookOwner !== self {
+            if let old = bgSettingsObserver {
+                NotificationCenter.default.removeObserver(old)
+                bgSettingsObserver = nil
+            }
+            if let old = bgPointerMonitor {
+                NSEvent.removeMonitor(old)
+                bgPointerMonitor = nil
+            }
+            bgHookOwner = self
+        }
         if bgSettingsObserver == nil {
             bgSettingsObserver = NotificationCenter.default.addObserver(
                 forName: Settings.changed, object: nil, queue: .main
@@ -2774,7 +2786,11 @@ extension CanvasView {
                 c.masksToBounds = true
                 for pl in planes {
                     let copy = CALayer()
-                    copy.frame = pl.frame
+                    // Copy bounds, position, and anchorPoint before transform so CALayer.frame stays exact when
+                    // an active parallax transform is present.
+                    copy.bounds = pl.bounds
+                    copy.position = pl.position
+                    copy.anchorPoint = pl.anchorPoint
                     copy.contents = pl.contents
                     copy.contentsScale = pl.contentsScale
                     copy.opacity = pl.opacity
