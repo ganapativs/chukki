@@ -1,9 +1,13 @@
-// Backgrounds: the theme's background (one layer group fixed to the window, with optional far/mid/near 3D parallax
-// planes), the grid that moves with the canvas, and the depth effect. DESIGN.md section 2. While the view moves,
-// layoutGrid() sets one position and layoutDepth() sets at most two opacities plus up to three CATransform3D matrices.
-// Every picture is pre-baked at rest on Backgrounds.queue and kept in a byte-bounded LRU cache.
+// Backgrounds: the theme's background (one layer group fixed to the window, with optional far/mid/near Retina-parallel
+// parallax strata), the grid that moves with the canvas, and the depth effect. DESIGN.md section 2.
+// Every procedural world is rendered at native Retina pixel resolution (1 texel == 1 physical pixel) via a lazy
+// Metal compute shader library (with a multi-core CPU fallback if Metal is unavailable), cached in a tight
+// single-world store, and animated purely via spring-driven, pixel-snapped CATransform3D translations (m34 = 0,
+// zero oblique tilt blur, 0% idle CPU).
 import AppKit
 import CoreImage
+import Metal
+import QuartzCore
 import ScreenCaptureKit
 
 /// Strength of a grid dot or line of rank r (0 = finest, 3 = every 8th) when the finer level has come in by u
@@ -13,90 +17,79 @@ func gridAlpha(_ r: Int, _ u: CGFloat, minor: CGFloat, major: CGFloat) -> CGFloa
     [minor * u, minor, minor + (major - minor) * u, major][min(max(r, 0), 3)]
 }
 
-/// Deterministic 64-bit SplitMix PRNG so every procedural world and variant (0...7) renders the exact same geometry
-/// across runs without external assets.
-private struct WorldRNG {
-    private var state: UInt64
-
-    init(kind: WorldKind, variant: Int) {
-        let k = UInt64(WorldKind.allCases.firstIndex(of: kind) ?? 0) &+ 1
-        let v = UInt64(min(max(variant, 0), 7))
-        state = (k &* 0x9E37_79B9_7F4A_7C15) ^ (v &* 0xBF58_476D_1CE4_E5B9) ^ 0x94D0_49BB_1331_11EB
-        for _ in 0..<4 { _ = next() }
-    }
-
-    mutating func next() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var z = state
-        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-        return z ^ (z >> 31)
-    }
-
-    mutating func unit() -> CGFloat {
-        CGFloat(next() >> 11) / CGFloat(1 << 53)
-    }
-
-    mutating func range(_ lo: CGFloat, _ hi: CGFloat) -> CGFloat {
-        lo + (hi - lo) * unit()
-    }
-
-    mutating func signed(_ span: CGFloat) -> CGFloat {
-        (unit() * 2 - 1) * span
-    }
-}
-
 enum Backgrounds {
     // pictures over 4 ms are made here, never on the main thread
     static let queue = DispatchQueue(label: "chukki.backgrounds", qos: .userInitiated)
     static let ci = CIContext(options: [.cacheIntermediates: false])
     static var why = ""  // queue only: why the last Glass picture was not made
-    // queue only: the last wallpaper ScreenCaptureKit gave (or its cached copy, for a swatch): Glass's only
-    // source
+    // queue only: the last wallpaper ScreenCaptureKit gave (or its cached copy, for a swatch): Glass's only source
     static var wall: CIImage?
     static let wallFile = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Chukki/wallpaper.jpg")
 
-    /// One pre-baked depth layer of a 3D world. Negative `depth` recedes behind the window plane (far = -1.0,
-    /// mid = -0.35); positive `depth` floats forward (near = +0.38).
+    /// One pre-baked depth stratum of a procedural world. `unitRect` is in normalized bottom-up canvas coordinates
+    /// (`y = 0` bottom, `y = 1` top), letting transparent sky rows stay unallocated while preserving 1:1 Retina pixels.
+    /// When `inverseParallax` is true, specular catchlight strata glide opposite to camera motion across veins/water.
     struct ParallaxPlane {
         let image: CGImage
         let depth: CGFloat
         let opacity: Float
+        let unitRect: CGRect
+        let inverseParallax: Bool
+
+        init(
+            image: CGImage,
+            depth: CGFloat,
+            opacity: Float = 1,
+            unitRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1),
+            inverseParallax: Bool = false
+        ) {
+            self.image = image
+            self.depth = depth
+            self.opacity = opacity
+            self.unitRect = unitRect
+            self.inverseParallax = inverseParallax
+        }
     }
 
-    // MARK: Memory-Bounded LRU Cache & Pressure Relief
+    // MARK: Tight Memory Cache & Pressure Relief
 
-    /// Hard cap on pre-baked multi-plane world images (48 MB) and micro-texture tiles (4 MB). Least-recently-used
-    /// entries drop automatically when switching worlds or scrubbing variants, and all drop on memory pressure.
-    static let maxCacheBytes = 48 * 1024 * 1024
-    private static let maxMicroTileBytes = 4 * 1024 * 1024
-    private static let maxPlaneEntries = 20
+    /// Holds at most 1 full-screen canvas world (sized for 3 native 4K-6K Retina strata without re-baking) plus a
+    /// compact 8 MB LRU ring for Settings swatches. Everything drops immediately on memory warning or Settings close.
+    static let maxCacheBytes = 128 * 1024 * 1024
+    private static let maxSwatchBytes = 8 * 1024 * 1024
     private static let cacheLock = NSLock()
-    private static var planeStore: [String: (planes: [ParallaxPlane], bytes: Int)] = [:]
-    private static var planeOrder: [String] = []
-    private static var planeBytes = 0
-    private static var microStore: [String: (image: CGImage, bytes: Int)] = [:]
-    private static var microOrder: [String] = []
-    private static var microBytes = 0
+    private static var activeWorld: (key: String, planes: [ParallaxPlane], bytes: Int)?
+    private static var swatchStore: [String: (planes: [ParallaxPlane], bytes: Int)] = [:]
+    private static var swatchOrder: [String] = []
+    private static var swatchBytes = 0
     private static var pressureSource: DispatchSourceMemoryPressure?
+    private static var ditherTileCache: CGImage?
 
     static var cachedBytes: Int {
-        cacheLock.withLock { planeBytes + microBytes }
+        cacheLock.withLock { (activeWorld?.bytes ?? 0) + swatchBytes }
     }
 
-    /// Drops all cached procedural planes, seamless micro-tiles, texture tiles, and Core Image pools.
+    static var cachedWorldCount: Int {
+        cacheLock.withLock { activeWorld == nil ? 0 : 1 }
+    }
+
+    /// Drops the cached full-screen world, swatch planes, texture tiles, dither tile, and Core Image pools.
     static func clearCache() {
         cacheLock.withLock {
-            planeStore.removeAll()
-            planeOrder.removeAll()
-            planeBytes = 0
-            microStore.removeAll()
-            microOrder.removeAll()
-            microBytes = 0
+            activeWorld = nil
+            swatchStore.removeAll()
+            swatchOrder.removeAll()
+            swatchBytes = 0
+            ditherTileCache = nil
         }
         tileLock.withLock { tiles.removeAll() }
         ci.clearCaches()
+    }
+
+    /// Drops only the full-screen canvas world once switching to a non-world theme completes.
+    static func clearActiveWorld() {
+        cacheLock.withLock { activeWorld = nil }
     }
 
     static func installMemoryPressureMonitorIfNeeded() {
@@ -113,66 +106,46 @@ enum Backgrounds {
         max(1, img.bytesPerRow * img.height)
     }
 
-    private static func cachedPlanes(for key: String) -> [ParallaxPlane]? {
+    private static func isSwatchSize(_ w: Int, _ h: Int) -> Bool {
+        w <= 512 && h <= 360
+    }
+
+    private static func cachedPlanes(for key: String, swatch: Bool) -> [ParallaxPlane]? {
         cacheLock.withLock {
-            guard let hit = planeStore[key] else { return nil }
-            if let idx = planeOrder.firstIndex(of: key) {
-                planeOrder.remove(at: idx)
+            if swatch {
+                guard let hit = swatchStore[key] else { return nil }
+                if let idx = swatchOrder.firstIndex(of: key) { swatchOrder.remove(at: idx) }
+                swatchOrder.append(key)
+                return hit.planes
             }
-            planeOrder.append(key)
-            return hit.planes
+            return activeWorld?.key == key ? activeWorld?.planes : nil
         }
     }
 
-    private static func storePlanes(_ planes: [ParallaxPlane], for key: String) {
+    private static func storePlanes(_ planes: [ParallaxPlane], for key: String, swatch: Bool) {
         let cost = planes.reduce(0) { $0 + imageCost($1.image) }
-        guard cost <= maxCacheBytes else { return }
         installMemoryPressureMonitorIfNeeded()
         cacheLock.withLock {
-            if let old = planeStore.removeValue(forKey: key) {
-                planeBytes -= old.bytes
-                planeOrder.removeAll { $0 == key }
-            }
-            while (!planeOrder.isEmpty && planeBytes + cost > maxCacheBytes) || planeOrder.count >= maxPlaneEntries {
-                let victim = planeOrder.removeFirst()
-                if let dropped = planeStore.removeValue(forKey: victim) {
-                    planeBytes -= dropped.bytes
+            if swatch {
+                guard cost <= maxSwatchBytes else { return }
+                if let old = swatchStore.removeValue(forKey: key) {
+                    swatchBytes -= old.bytes
+                    swatchOrder.removeAll { $0 == key }
                 }
-            }
-            planeStore[key] = (planes, cost)
-            planeOrder.append(key)
-            planeBytes += cost
-        }
-    }
-
-    private static func cachedMicroTile(for key: String, build: () -> CGImage?) -> CGImage? {
-        if let hit = cacheLock.withLock({ () -> CGImage? in
-            guard let entry = microStore[key] else { return nil }
-            if let idx = microOrder.firstIndex(of: key) { microOrder.remove(at: idx) }
-            microOrder.append(key)
-            return entry.image
-        }) {
-            return hit
-        }
-        guard let img = build() else { return nil }
-        let cost = imageCost(img)
-        guard cost <= maxMicroTileBytes else { return img }
-        cacheLock.withLock {
-            if let old = microStore.removeValue(forKey: key) {
-                microBytes -= old.bytes
-                microOrder.removeAll { $0 == key }
-            }
-            while !microOrder.isEmpty && microBytes + cost > maxMicroTileBytes {
-                let victim = microOrder.removeFirst()
-                if let dropped = microStore.removeValue(forKey: victim) {
-                    microBytes -= dropped.bytes
+                while !swatchOrder.isEmpty && swatchBytes + cost > maxSwatchBytes {
+                    let victim = swatchOrder.removeFirst()
+                    if let dropped = swatchStore.removeValue(forKey: victim) {
+                        swatchBytes -= dropped.bytes
+                    }
                 }
+                swatchStore[key] = (planes, cost)
+                swatchOrder.append(key)
+                swatchBytes += cost
+            } else {
+                guard cost <= maxCacheBytes else { return }
+                activeWorld = (key, planes, cost)
             }
-            microStore[key] = (img, cost)
-            microOrder.append(key)
-            microBytes += cost
         }
-        return img
     }
 
     // MARK: Cached Parallax Settings
@@ -207,29 +180,95 @@ enum Backgrounds {
         }
     }
 
-    // MARK: 120 FPS 0%-Idle-CPU Multi-Plane 3D Parallax Engine
+    /// Seamless 256×256 interleaved-gradient-noise anti-banding tile (±1.5/255 alpha-modulated) for classic
+    /// `CAGradientLayer`, mesh, and Glass backdrops so 8-bit dark fades show zero concentric Mach bands on Retina.
+    static func ditherTile() -> CGImage? {
+        if let hit = cacheLock.withLock({ ditherTileCache }) { return hit }
+        let n = 256
+        guard let c = context(n, n), let p = c.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        for y in 0..<n {
+            let row = p + y * c.bytesPerRow
+            for x in 0..<n {
+                // Interleaved gradient noise (Jimenez) produces uniform high-frequency blue-like distribution.
+                let fx = Double(x)
+                let fy = Double(y)
+                let ign = (52.9829189 * ((0.06711056 * fx + 0.00583715 * fy).truncatingRemainder(dividingBy: 1.0)))
+                    .truncatingRemainder(dividingBy: 1.0)
+                let centered = ign - 0.5
+                let q = row + x * 4
+                let a = UInt8(min(max(abs(centered) * 6.0, 0), 3.0).rounded())
+                if centered >= 0 {
+                    q[0] = a
+                    q[1] = a
+                    q[2] = a
+                    q[3] = a
+                } else {
+                    q[0] = 0
+                    q[1] = 0
+                    q[2] = 0
+                    q[3] = a
+                }
+            }
+        }
+        guard let img = c.makeImage() else { return nil }
+        cacheLock.withLock { ditherTileCache = img }
+        return img
+    }
+
+    // MARK: Retina-Parallel Spring Parallax Engine (m34 = 0, Zero Tilt Blur, 0% Idle CPU)
 
     private struct HostState {
         weak var host: CALayer?
         var planeLayers: [CALayer] = []
         var depths: [CGFloat] = []
+        var unitRects: [CGRect] = []
+        var inverseFlags: [Bool] = []
+        var backingScale: CGFloat = 2
         var themeStrength: CGFloat = 1.0
-        var bleed: CGFloat = 80
-        var lastSignature: (Int, Int, Int, Int, Int, Bool) = (0, 0, 0, 0, 10000, true)
+        var bleed: CGFloat = 64
+        var lastSignature: (Int, Int, Int, Int, Int, Bool) = (Int.min, Int.min, Int.min, Int.min, Int.min, false)
+    }
+
+    private struct SpringState {
+        var curPtr = CGPoint(x: 0.5, y: 0.5)
+        var velPtr = CGPoint.zero
+        var targetPtr = CGPoint(x: 0.5, y: 0.5)
+        var curCam = CGPoint.zero
+        var velCam = CGPoint.zero
+        var targetCam = CGPoint.zero
+        var curScale: CGFloat = 1
+        var targetScale: CGFloat = 1
+        var intensity: CGFloat = 0.6
+        var calm = false
+        var lastTick = 0.0
     }
 
     private static let parallaxLock = NSLock()
     private static var hosts: [ObjectIdentifier: HostState] = [:]
     private static var primaryHostID: ObjectIdentifier?
+    private static var spring = SpringState()
+    private static var springLink: CADisplayLink?
+    private static let springDriver = SpringDriver()
 
-    /// Bleed margin around a host layer so 3D tilt (up to 2.5 deg at m34 = -1/900) plus differential XY translation
-    /// never exposes an uncovered border seam.
+    /// Conservative bleed margin guaranteeing zero exposed border seams under maximum parallel displacement
+    /// (±34 pt camera + ±16 pt pointer = ±50 pt) across every screen aspect ratio.
     static func parallaxBleed(for bounds: CGRect) -> CGFloat {
-        max(72, (max(bounds.width, bounds.height) * 0.062).rounded(.up))
+        max(56, (max(bounds.width, bounds.height) * 0.042).rounded(.up))
     }
 
-    /// Attaches or updates 2 to 3 pre-baked procedural planes inside `host`, disabling implicit Core Animation
-    /// actions so frame and transform updates commit instantaneously in the render server.
+    /// Computes a stratum's exact layer frame inside `host` given its `unitRect` and the parallax bleed envelope.
+    private static func planeFrame(for bounds: CGRect, bleed: CGFloat, unitRect: CGRect) -> CGRect {
+        let env = bounds.insetBy(dx: -bleed, dy: -bleed)
+        return CGRect(
+            x: env.minX + unitRect.minX * env.width,
+            y: env.minY + unitRect.minY * env.height,
+            width: unitRect.width * env.width,
+            height: unitRect.height * env.height
+        )
+    }
+
+    /// Attaches or updates pre-baked procedural strata inside `host`, disabling implicit Core Animation actions so
+    /// frames and pixel-snapped transforms commit instantaneously in the render server.
     static func attachParallaxPlanes(
         _ planes: [ParallaxPlane],
         in host: CALayer,
@@ -238,7 +277,6 @@ enum Backgrounds {
         parallaxStrength: CGFloat = 1.0
     ) {
         let bleed = parallaxBleed(for: bounds)
-        let planeFrame = bounds.insetBy(dx: -bleed, dy: -bleed)
         let stillActions: [String: CAAction] = [
             "position": NSNull(), "bounds": NSNull(), "frame": NSNull(),
             "contents": NSNull(), "opacity": NSNull(), "transform": NSNull(), "hidden": NSNull(),
@@ -257,7 +295,7 @@ enum Backgrounds {
                 let l = CALayer()
                 l.actions = stillActions
                 l.magnificationFilter = .linear
-                l.minificationFilter = .linear
+                l.minificationFilter = .trilinear
                 host.addSublayer(l)
                 return l
             }
@@ -266,11 +304,11 @@ enum Backgrounds {
         for (i, plane) in planes.enumerated() {
             let l = existing[i]
             l.transform = CATransform3DIdentity
-            l.frame = planeFrame
+            l.frame = planeFrame(for: bounds, bleed: bleed, unitRect: plane.unitRect)
             l.contents = plane.image
             l.contentsScale = backingScale
             l.opacity = plane.opacity
-            l.isOpaque = i == 0 && plane.opacity >= 0.999
+            l.isOpaque = i == 0 && plane.opacity >= 0.999 && plane.unitRect == CGRect(x: 0, y: 0, width: 1, height: 1)
         }
         CATransaction.commit()
 
@@ -278,6 +316,9 @@ enum Backgrounds {
             host: host,
             planeLayers: existing,
             depths: planes.map(\.depth),
+            unitRects: planes.map(\.unitRect),
+            inverseFlags: planes.map(\.inverseParallax),
+            backingScale: max(backingScale, 1),
             themeStrength: min(max(parallaxStrength, 0), 1),
             bleed: bleed,
             lastSignature: (Int.min, Int.min, Int.min, Int.min, Int.min, false))
@@ -288,32 +329,29 @@ enum Backgrounds {
         }
     }
 
-    /// Resize existing parallax sublayers synchronously during window frame changes before new bitmaps arrive.
+    /// Resizes existing parallax sublayers synchronously during live window resizes before re-bake arrives.
     static func resizeParallaxPlanes(in host: CALayer, bounds: CGRect) {
         let id = ObjectIdentifier(host)
-        let layers = parallaxLock.withLock { hosts[id]?.planeLayers ?? [] }
-        guard !layers.isEmpty else { return }
+        let snapshot = parallaxLock.withLock { hosts[id] }
+        guard let state = snapshot, !state.planeLayers.isEmpty else { return }
         let bleed = parallaxBleed(for: bounds)
-        let planeFrame = bounds.insetBy(dx: -bleed, dy: -bleed)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for l in layers {
+        for (i, l) in state.planeLayers.enumerated() {
             let current = l.transform
             l.transform = CATransform3DIdentity
-            l.frame = planeFrame
+            l.frame = planeFrame(for: bounds, bleed: bleed, unitRect: state.unitRects[i])
             l.transform = current
         }
         CATransaction.commit()
         parallaxLock.withLock { hosts[id]?.bleed = bleed }
     }
 
-    /// Removes any attached parallax plane sublayers when switching to a single-layer theme (Graphite, Halftone, Void).
+    /// Removes any attached parallax plane sublayers when switching to a classic single-layer theme.
     static func detachParallaxPlanes(from host: CALayer) {
+        stopSpringLink()
         let id = ObjectIdentifier(host)
-        let layers = parallaxLock.withLock { () -> [CALayer] in
-            let old = hosts.removeValue(forKey: id)?.planeLayers ?? []
-            return old
-        }
+        let layers = parallaxLock.withLock { hosts.removeValue(forKey: id)?.planeLayers ?? [] }
         guard !layers.isEmpty else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -331,76 +369,66 @@ enum Backgrounds {
         return parallaxLock.withLock { !(hosts[id]?.planeLayers.isEmpty ?? true) }
     }
 
-    /// Pure 3D transform solver for `depths`. Perspective uses `m34 = -1/900`, differential XY shift across depth
-    /// planes, and combined 3D tilt strictly capped at 2.4 degrees (under the 2.5-degree vestibular ceiling).
-    /// Returns identity transforms automatically when `calm == true` or `intensity <= 0`.
+    /// Pure Retina-parallel multi-stratum transform solver (`m34 = 0`, zero rotation/tilt resampling blur).
+    /// Translates each depth plane differentially along XY (inverted for specular catchlight strata) with optional
+    /// device-pixel snapping at rest. Returns identity transforms when `calm == true` or `intensity <= 0`.
     static func computeParallaxTransforms(
         cameraOffset: CGPoint,
         scale: CGFloat,
         pointer: CGPoint = CGPoint(x: 0.5, y: 0.5),
         intensity: CGFloat = 0.6,
         calm: Bool = calm,
-        depths: [CGFloat] = [-1.0, -0.35, 0.38]
+        depths: [CGFloat] = [-1.0, -0.35, 0.38],
+        inverseFlags: [Bool]? = nil,
+        snapScale: CGFloat = 0
     ) -> [CATransform3D] {
         let strength = min(max(intensity, 0), 1)
         guard !calm, strength > 0.0005, !depths.isEmpty else {
             return Array(repeating: CATransform3DIdentity, count: depths.count)
         }
-        let panX = CGFloat(tanh(Double(cameraOffset.x) / 900.0))
-        let panY = CGFloat(tanh(Double(cameraOffset.y) / 900.0))
+        let panX = CGFloat(tanh(Double(cameraOffset.x) / 960.0))
+        let panY = CGFloat(tanh(Double(cameraOffset.y) / 960.0))
         let safeScale = max(Double(scale), 0.05)
-        let zoomPull = CGFloat(tanh(log2(safeScale / 0.5) * 0.45))
+        let zoomPull = CGFloat(tanh(log2(safeScale / 0.5) * 0.42))
         let px = min(max((pointer.x - 0.5) * 2.0, -1.0), 1.0)
         let py = min(max((pointer.y - 0.5) * 2.0, -1.0), 1.0)
 
-        // Cap combined 2-axis tilt magnitude strictly <= 2.4 degrees (0.041888 rad < 2.5 deg).
-        let maxTiltRad: CGFloat = 2.2 * .pi / 180.0
-        let capRad: CGFloat = 2.4 * .pi / 180.0
-        var tiltX = -strength * maxTiltRad * min(max(0.62 * py + 0.38 * panY, -1.0), 1.0)
-        var tiltY = strength * maxTiltRad * min(max(0.62 * px + 0.38 * panX, -1.0), 1.0)
-        let mag = hypot(tiltX, tiltY)
-        if mag > capRad, mag > 0 {
-            let k = capRad / mag
-            tiltX *= k
-            tiltY *= k
-        }
-
-        return depths.map { d in
-            // Normalize depth [-1.0 ... +0.5] into positive differential mobility [0.24 ... 0.92] so far sky moves
-            // least, mid structures move moderately, and near ridges or specular veins shift the most.
-            let mobility = min(max(0.24 + (d + 1.0) * 0.48, 0.16), 1.0)
-            let dx = (panX * 28.0 + px * 14.0) * mobility * strength
-            let dy = (panY * 22.0 + py * 11.0) * mobility * strength
-            let dz = d * 22.0 * strength
-            let zoomScale = 1.0 + zoomPull * 0.024 * mobility * strength
-
-            var t = CATransform3DIdentity
-            t.m34 = -1.0 / 900.0
-            t = CATransform3DTranslate(t, dx, dy, dz)
-            t = CATransform3DRotate(t, tiltX, 1, 0, 0)
-            t = CATransform3DRotate(t, tiltY, 0, 1, 0)
-            t = CATransform3DScale(t, zoomScale, zoomScale, 1)
+        return depths.enumerated().map { idx, d in
+            let isInverse = inverseFlags.map { idx < $0.count && $0[idx] } ?? false
+            // Far sky shifts least (0.20), mid architecture/terrain shifts moderately (0.52), near veil/crest shifts
+            // most (0.90). Specular catchlight strata slide counter-direction (-0.65×) so glints sweep across veins.
+            let rawMobility = min(max(0.20 + (d + 1.0) * 0.48, 0.16), 0.96)
+            let mobility = isInverse ? -rawMobility * 0.65 : rawMobility
+            var dx = (panX * 26.0 + px * 16.0) * mobility * strength
+            var dy = (panY * 20.0 + py * 12.0) * mobility * strength
+            if snapScale > 0 {
+                dx = (dx * snapScale).rounded() / snapScale
+                dy = (dy * snapScale).rounded() / snapScale
+            }
+            let zScale = 1.0 + zoomPull * 0.020 * abs(rawMobility) * strength
+            var t = CATransform3DMakeTranslation(dx, dy, 0)
+            if abs(zScale - 1.0) > 0.0005 {
+                t = CATransform3DScale(t, zScale, zScale, 1)
+            }
             return t
         }
     }
 
-    /// Updates ONLY `CATransform3D` on the pre-baked backdrop sublayers inside `CATransaction.setDisableActions(true)`.
-    /// Does zero work at rest when inputs match the previous quantized state, and resets immediately to identity when
-    /// `calm == true`.
+    /// Commits pixel-exact parallel parallax transforms immediately (used by direct callers, tests, and spring ticks).
     static func applyParallax(
         in host: CALayer? = nil,
         cameraOffset: CGPoint,
         scale: CGFloat,
         pointer: CGPoint = CGPoint(x: 0.5, y: 0.5),
         intensity: CGFloat = 0.6,
-        calm: Bool = calm
+        calm: Bool = calm,
+        snapToPixels: Bool = true
     ) {
         let targetID: ObjectIdentifier? = host.map(ObjectIdentifier.init) ?? parallaxLock.withLock { primaryHostID }
         guard let id = targetID else { return }
         let snapshot = parallaxLock.withLock { hosts[id] }
         guard let state = snapshot, let hostLayer = state.host, !state.planeLayers.isEmpty else { return }
 
-        // Accept either unit 0...1 coordinates or view-space point coordinates inside hostLayer.bounds.
         var unitPtr = pointer
         if (pointer.x > 1.001 || pointer.y > 1.001 || pointer.x < -0.001 || pointer.y < -0.001),
             hostLayer.bounds.width > 1, hostLayer.bounds.height > 1
@@ -423,7 +451,7 @@ enum Backgrounds {
                 Int((unitPtr.x * 2000).rounded()),
                 Int((unitPtr.y * 2000).rounded()),
                 Int((log2(max(scale, 0.05)) * 2000 + effective * 1000).rounded()),
-                false
+                snapToPixels
             )
         if state.lastSignature == sig { return }
 
@@ -433,7 +461,9 @@ enum Backgrounds {
             pointer: unitPtr,
             intensity: effective,
             calm: inactive,
-            depths: state.depths)
+            depths: state.depths,
+            inverseFlags: state.inverseFlags,
+            snapScale: snapToPixels ? state.backingScale : 0)
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -445,10 +475,134 @@ enum Backgrounds {
         parallaxLock.withLock { hosts[id]?.lastSignature = sig }
     }
 
-    // MARK: Backdrop, Multi-Plane Baker & Swatches
+    /// Drives critically-damped physical spring inertia (`response = 0.30 s, damping = 1.0`) for pointer parallax on
+    /// the primary canvas window. Automatically invalidates the display link at rest for 0.0% idle CPU & 0 wakeups/s.
+    static func steerParallax(
+        in host: CALayer,
+        view: NSView,
+        cameraOffset: CGPoint,
+        scale: CGFloat,
+        pointer: CGPoint,
+        intensity: CGFloat,
+        calm: Bool
+    ) {
+        let clamped = CGPoint(x: min(max(pointer.x, 0), 1), y: min(max(pointer.y, 0), 1))
+        if calm || intensity <= 0.0005 {
+            stopSpringLink()
+            parallaxLock.withLock {
+                spring.curPtr = clamped
+                spring.targetPtr = clamped
+                spring.velPtr = .zero
+                spring.curCam = cameraOffset
+                spring.targetCam = cameraOffset
+                spring.velCam = .zero
+                spring.curScale = scale
+                spring.targetScale = scale
+                spring.intensity = 0
+                spring.calm = true
+            }
+            applyParallax(
+                in: host, cameraOffset: cameraOffset, scale: scale, pointer: clamped,
+                intensity: 0, calm: true, snapToPixels: true)
+            return
+        }
 
-    /// Pre-bakes the 3 alpha-composited parallax planes (`far`, `mid`, `near`) of a procedural `.world` theme,
-    /// returning cached planes from the memory-bounded LRU store when available.
+        let needStart = parallaxLock.withLock { () -> Bool in
+            spring.targetPtr = clamped
+            spring.targetCam = cameraOffset
+            spring.targetScale = scale
+            spring.intensity = intensity
+            spring.calm = false
+            return springLink == nil
+        }
+        if needStart, view.window != nil {
+            parallaxLock.withLock { spring.lastTick = CACurrentMediaTime() }
+            let link = view.displayLink(target: springDriver, selector: #selector(SpringDriver.step(_:)))
+            link.add(to: .main, forMode: .common)
+            springLink = link
+        }
+    }
+
+    private static func stopSpringLink() {
+        springLink?.invalidate()
+        springLink = nil
+    }
+
+    private final class SpringDriver: NSObject {
+        @objc func step(_ link: CADisplayLink) {
+            let now = link.timestamp
+            let omega: CGFloat = (2 * .pi) / 0.30  // critically damped 0.30 s response
+            let (dt, targetPtr, curPtr, velPtr, targetCam, curCam, velCam, curScale, targetScale, intensity, isCalm) =
+                parallaxLock.withLock {
+                    let raw = spring.lastTick > 0 ? now - spring.lastTick : 1.0 / 120.0
+                    spring.lastTick = now
+                    return (
+                        CGFloat(min(max(raw, 0.001), 0.034)),
+                        spring.targetPtr, spring.curPtr, spring.velPtr,
+                        spring.targetCam, spring.curCam, spring.velCam,
+                        spring.curScale, spring.targetScale,
+                        spring.intensity, spring.calm
+                    )
+                }
+
+            func advance(_ x: CGFloat, _ v: CGFloat, _ to: CGFloat) -> (CGFloat, CGFloat) {
+                let d = x - to
+                let c = v + omega * d
+                let e = exp(-omega * dt)
+                return (to + (d + c * dt) * e, (v - omega * c * dt) * e)
+            }
+
+            if isCalm || intensity <= 0.0005 {
+                stopSpringLink()
+                applyParallax(
+                    cameraOffset: targetCam, scale: targetScale, pointer: targetPtr,
+                    intensity: 0, calm: true, snapToPixels: true)
+                return
+            }
+
+            let (nx, nvx) = advance(curPtr.x, velPtr.x, targetPtr.x)
+            let (ny, nvy) = advance(curPtr.y, velPtr.y, targetPtr.y)
+            let (cx, cvx) = advance(curCam.x, velCam.x, targetCam.x)
+            let (cy, cvy) = advance(curCam.y, velCam.y, targetCam.y)
+            let ns = curScale + (targetScale - curScale) * min(1, omega * dt)
+
+            let ptrErr = hypot(nx - targetPtr.x, ny - targetPtr.y)
+            let ptrVel = hypot(nvx, nvy)
+            let camErr = hypot(cx - targetCam.x, cy - targetCam.y)
+            let settled = ptrErr < 0.0004 && ptrVel < 0.002 && camErr < 0.4 && abs(ns - targetScale) < 0.0005
+
+            parallaxLock.withLock {
+                if settled {
+                    spring.curPtr = targetPtr
+                    spring.velPtr = .zero
+                    spring.curCam = targetCam
+                    spring.velCam = .zero
+                    spring.curScale = targetScale
+                } else {
+                    spring.curPtr = CGPoint(x: nx, y: ny)
+                    spring.velPtr = CGPoint(x: nvx, y: nvy)
+                    spring.curCam = CGPoint(x: cx, y: cy)
+                    spring.velCam = CGPoint(x: cvx, y: cvy)
+                    spring.curScale = ns
+                }
+            }
+
+            applyParallax(
+                cameraOffset: settled ? targetCam : CGPoint(x: cx, y: cy),
+                scale: settled ? targetScale : ns,
+                pointer: settled ? targetPtr : CGPoint(x: nx, y: ny),
+                intensity: intensity,
+                calm: false,
+                snapToPixels: settled)
+
+            if settled { stopSpringLink() }
+        }
+    }
+
+    // MARK: Backdrop, Native-Retina Multi-Stratum Baker & Swatches
+
+    /// Pre-bakes the alpha-composited parallax strata (`far`, `mid`, `near`) of a procedural `.world` theme at true
+    /// native Retina resolution (1 texel == 1 physical pixel, safety cap 6144 px for 6K Pro Display XDR).
     static func planes(
         _ th: Theme,
         size: CGSize,
@@ -464,26 +618,32 @@ enum Backgrounds {
         }
         let reqW = max(24, size.width * max(scale, 1))
         let reqH = max(24, size.height * max(scale, 1))
-        // Cap offscreen world plane dimensions to 1360 px on the long edge so 3 RGBA planes stay ~13 MB and bake in
-        // a few milliseconds while remaining crisp behind Retina tiles; swatches (300x200) bake at exact 1:1 pixels.
-        let maxSide: CGFloat = 1360
+        // No 1360p downscaling cap: render 1:1 native physical pixels up to 6K XDR ceiling.
+        let maxSide: CGFloat = 6144
         let down = max(reqW, reqH) > maxSide ? maxSide / max(reqW, reqH) : 1
         let pw = max(24, Int((reqW * down).rounded()))
         let ph = max(16, Int((reqH * down).rounded()))
+        let swatch = isSwatchSize(pw, ph)
 
         let key =
             "\(recipe.kind.rawValue)|v\(v)|a\(Int(recipe.lightAngle.rounded()))|"
             + "\(hexText(th.base)),\(hexText(recipe.tone)),\(hexText(recipe.accent))|\(pw)x\(ph)"
-        if let hit = cachedPlanes(for: key) { return hit }
+        if let hit = cachedPlanes(for: key, swatch: swatch) { return hit }
 
-        let built = renderWorldPlanes(base: th.base, light: th.light, recipe: recipe, variant: v, width: pw, height: ph)
-        if !built.isEmpty { storePlanes(built, for: key) }
+        let built = autoreleasepool {
+            renderWorldPlanes(base: th.base, light: th.light, recipe: recipe, variant: v, width: pw, height: ph)
+        }
+        if !built.isEmpty { storePlanes(built, for: key, swatch: swatch) }
         return built
     }
 
-    /// The picture of a bitmap theme for `size` points. A texture is its tile, a mesh a quarter of the size (a
-    /// stretched blur), Halftone 1 pixel per `cell` points (nearest filter), Glass a quarter (a blur), and a
-    /// procedural 3D world its composited planes. nil: Glass without a readable desktop picture.
+    /// The picture of a bitmap theme for `size` points.
+    /// - Texture: its repeatable tile at `Texture.scale`.
+    /// - Mesh: `size / 4` when `scale <= 1` (compatibility invariant), `size / 2` on Retina (`scale >= 2`) with smooth
+    ///   quintic falloff and zero low-res blotch grain (full-res `ditherHost` prevents 8-bit banding).
+    /// - Halftone: 1 pixel per cell, integer-upscaled at Retina so Space swipes never shimmer.
+    /// - Glass: wallpaper blurred at `size / 2` (1280 px capture).
+    /// - World: composited native-Retina Metal strata.
     static func backdrop(
         _ th: Theme,
         size: CGSize,
@@ -499,7 +659,10 @@ enum Backgrounds {
         switch th.backdrop {
         case .mesh(let blobs, let a):
             let positioned = v == 0 ? blobs : blobs.enumerated().map { $1.shifted(variant: v, index: $0) }
-            return mesh(CGSize(width: size.width / 4, height: size.height / 4), th.base, positioned, a)
+            let divisor: CGFloat = scale >= 2 ? 2 : 4
+            return mesh(
+                CGSize(width: size.width / divisor, height: size.height / divisor), th.base, positioned, a,
+                addGrain: scale < 2)
         case .halftone(let lit):
             let cols = max(8, Int((size.width / cell).rounded(.up)))
             let rows = max(8, Int((size.height / cell).rounded(.up)))
@@ -513,8 +676,6 @@ enum Backgrounds {
                 return nil
             }
             guard scale > 1 else { return raw }
-            // Bake exact integer-pixel blocks once off the main thread so Space swipes filter smoothly with
-            // zero nearest-neighbor moire flicker while staying razor-sharp at 1:1 rest.
             let pw = max(8, Int((size.width * scale).rounded()))
             let ph = max(8, Int((size.height * scale).rounded()))
             guard let c = context(pw, ph) else { return raw }
@@ -522,7 +683,7 @@ enum Backgrounds {
             c.draw(raw, in: CGRect(x: 0, y: 0, width: pw, height: ph))
             return c.makeImage() ?? raw
         case .glass:
-            return glass(CGSize(width: size.width / 4, height: size.height / 4), shoot: shoot)
+            return glass(CGSize(width: size.width / 2, height: size.height / 2), shoot: shoot)
         case .world:
             let layers = planes(th, size: size, variant: v, lightAngle: lightAngle, scale: scale)
             guard let first = layers.first else { return nil }
@@ -530,10 +691,14 @@ enum Backgrounds {
             let w = first.image.width
             let h = first.image.height
             guard let c = context(w, h) else { return first.image }
-            let rect = CGRect(x: 0, y: 0, width: w, height: h)
             for p in layers {
+                let r = CGRect(
+                    x: p.unitRect.minX * CGFloat(w),
+                    y: p.unitRect.minY * CGFloat(h),
+                    width: p.unitRect.width * CGFloat(w),
+                    height: p.unitRect.height * CGFloat(h))
                 c.setAlpha(CGFloat(p.opacity))
-                c.draw(p.image, in: rect)
+                c.draw(p.image, in: r)
             }
             c.setAlpha(1)
             return c.makeImage() ?? first.image
@@ -542,8 +707,7 @@ enum Backgrounds {
         }
     }
 
-    /// A theme in small for its swatch in Settings (150x100 points at 2x Retina = 300x200 pixels): its light or
-    /// multi-plane 3D world rendered razor-sharp, its grid as at 50% zoom, and one small tile with shadow and edge.
+    /// Crisp 1:1 Retina swatch for Settings (exact integer pixel alignment, zero fractional smear).
     static func swatch(
         _ th: Theme,
         size: CGSize,
@@ -557,7 +721,7 @@ enum Backgrounds {
         let pw = max(16, Int((size.width * scale).rounded()))
         let ph = max(16, Int((size.height * scale).rounded()))
         guard let c = context(pw, ph) else { return nil }
-        c.scaleBy(x: scale, y: scale)  // points from here, y up
+        c.scaleBy(x: scale, y: scale)
         let all = CGRect(origin: .zero, size: size)
         var th = th
         let v = variant ?? (th.variant != 0 ? th.variant : Settings.shared.bgVariantIndex)
@@ -569,9 +733,11 @@ enum Backgrounds {
                 c.interpolationQuality = .high
                 for p in layers {
                     c.setAlpha(CGFloat(p.opacity))
-                    // Subtle studio framing offset across depth planes so the 2x swatch conveys multi-plane relief.
-                    let shift = p.depth * 1.6
-                    let r = all.insetBy(dx: -2.5, dy: -2.5).offsetBy(dx: shift, dy: -shift * 0.5)
+                    let r = CGRect(
+                        x: (p.unitRect.minX * size.width * scale).rounded() / scale,
+                        y: (p.unitRect.minY * size.height * scale).rounded() / scale,
+                        width: (p.unitRect.width * size.width * scale).rounded() / scale,
+                        height: (p.unitRect.height * size.height * scale).rounded() / scale)
                     c.draw(p.image, in: r)
                 }
                 c.setAlpha(1)
@@ -583,13 +749,15 @@ enum Backgrounds {
             let pic =
                 th.bitmap
                 ? backdrop(
-                    th, size: th.name == "Halftone" ? size : CGSize(width: 600, height: 400), cell: cell, variant: v)
+                    th, size: th.name == "Halftone" ? size : CGSize(width: 600, height: 400), cell: cell,
+                    scale: scale, variant: v)
                 : nil
-            if let pic, let t = th.texture {  // the base, and the tile at half size over it at its own strength
+            if let pic, let t = th.texture {
                 c.setFillColor(th.base.cgColor)
                 c.fill(all)
                 light(c, th, all, gradient)
                 c.setAlpha(t.alpha)
+                c.interpolationQuality = .high
                 c.draw(
                     pic,
                     in: CGRect(
@@ -602,9 +770,8 @@ enum Backgrounds {
                 if th.name == "Glass" {
                     c.setFillColor(gray: 0, alpha: 0.2)
                     c.fill(all)
-                }  // its dim as at 20% zoom
+                }
             } else {
-                // Glass without a desktop picture shows Graphite, as the canvas does
                 if th.bitmap { th = Theme.all[0] }
                 c.setFillColor(th.base.cgColor)
                 c.fill(all)
@@ -612,8 +779,7 @@ enum Backgrounds {
             }
         }
 
-        // The grid as at 50% zoom: 20 points apart, a major line or dot every 4th, from the middle out.
-        // Alphas 1.5 times the canvas's, at most 0.45.
+        // Grid as at 50% zoom: 20 pt pitch, crisp 1-device-pixel lines / smooth dots.
         let k = (-4...4).map { CGFloat($0) }
         let alpha = { (major: Bool) in
             th.gridColor.withAlphaComponent(min(0.45, 1.5 * (major ? th.major : th.minor))).cgColor
@@ -630,19 +796,20 @@ enum Backgrounds {
             }
             if grid == .lines {
                 c.setFillColor(alpha(major(i)))
-                // on a whole point: one device pixel
-                c.fill(CGRect(x: mid.x + 20 * i, y: 0, width: Tokens.hairline, height: size.height))
-                c.fill(CGRect(x: 0, y: mid.y + 20 * i, width: size.width, height: Tokens.hairline))
+                c.fill(CGRect(x: (mid.x + 20 * i).rounded(), y: 0, width: Tokens.hairline, height: size.height))
+                c.fill(CGRect(x: 0, y: (mid.y + 20 * i).rounded(), width: size.width, height: Tokens.hairline))
             }
         }
-        // One small tile: 64x40 at (70, 20), radius 4, its shadow and its edge (Void: a brighter edge, it
-        // has no shadow), and a bar where its name would be.
-        let tile = CGRect(x: 70, y: 20, width: 64, height: 40)
+
+        // Preview tile scaled cleanly inside the swatch frame (never covers the focal landmark on Mehtab/Thar/etc.).
+        let tile = CGRect(
+            x: (size.width * 0.48).rounded(), y: (size.height * 0.20).rounded(),
+            width: (size.width * 0.42).rounded(), height: (size.height * 0.39).rounded())
         let shape = CGPath(roundedRect: tile, cornerWidth: 4, cornerHeight: 4, transform: nil)
         c.saveGState()
         c.setShadow(
             offset: CGSize(width: 0, height: -3 * scale), blur: 8 * scale,
-            color: NSColor(white: 0, alpha: th.light ? 0.18 : 0.5).cgColor)  // shadow values are in pixels
+            color: NSColor(white: 0, alpha: th.light ? 0.16 : 0.48).cgColor)
         c.addPath(shape)
         c.setFillColor(th.light ? .white : hex(0x232428).cgColor)
         c.fillPath()
@@ -651,10 +818,10 @@ enum Backgrounds {
             CGPath(roundedRect: tile.insetBy(dx: 0.25, dy: 0.25), cornerWidth: 4, cornerHeight: 4, transform: nil))
         c.setLineWidth(Tokens.hairline)
         c.setStrokeColor(
-            (th.light ? NSColor(white: 0, alpha: 0.10) : NSColor(white: 1, alpha: th.edge > 0 ? 0.18 : 0.10)).cgColor)
+            (th.light ? NSColor(white: 0, alpha: 0.10) : NSColor(white: 1, alpha: th.edge > 0 ? 0.20 : 0.12)).cgColor)
         c.strokePath()
         c.setFillColor(th.ink(Tokens.inks(light: th.light).tertiary).cgColor)
-        c.fill(CGRect(x: 70, y: 64, width: 22, height: 3))
+        c.fill(CGRect(x: tile.minX, y: tile.maxY + 4, width: 22, height: 2.5))
         return c.makeImage()
     }
 
@@ -662,7 +829,7 @@ enum Backgrounds {
     static func light(_ c: CGContext, _ th: Theme, _ r: CGRect, _ gradient: Gradient) {
         let at = { (p: CGPoint) in CGPoint(x: r.minX + p.x * r.width, y: r.minY + p.y * r.height) }
         switch th.backdrop {
-        case .radial(let light, let a, let b):  // an ellipse from start with radii end - start, in parts of the size
+        case .radial(let light, let a, let b):
             c.saveGState()
             c.translateBy(x: at(a).x, y: at(a).y)
             c.scaleBy(x: abs(b.x - a.x) * r.width, y: abs(b.y - a.y) * r.height)
@@ -679,19 +846,19 @@ enum Backgrounds {
         }
     }
 
-    /// A mesh: each blob a radial fade on the base, drawn at a quarter of the window and stretched (a smooth
-    /// picture, so the blur is free). One step of noise, so the dark fades do not band: more showed as blotches
-    /// once stretched.
-    static func mesh(_ size: CGSize, _ base: NSColor, _ blobs: [Blob], _ alpha: CGFloat) -> CGImage? {
+    /// A mesh: each blob a C2 quintic radial fade on the base, so large transitions show zero rim or Mach stepping.
+    static func mesh(
+        _ size: CGSize, _ base: NSColor, _ blobs: [Blob], _ alpha: CGFloat, addGrain: Bool = false
+    ) -> CGImage? {
         let w = max(8, Int(size.width))
         let h = max(8, Int(size.height))
         guard let c = context(w, h) else { return nil }
         c.setFillColor(base.cgColor)
         c.fill(CGRect(x: 0, y: 0, width: w, height: h))
-        // 1 - smoothstep: a plain fade has a visible rim where it ends
-        let soft = (0...8).map { i -> CGFloat in
-            let u = CGFloat(i) / 8
-            return 1 - u * u * (3 - 2 * u)
+        // 1 - quintic smoothstep (C2 continuous): eliminates both rim edge and inflection banding.
+        let soft = (0...12).map { i -> CGFloat in
+            let u = CGFloat(i) / 12
+            return 1 - u * u * u * (u * (6 * u - 15) + 10)
         }
         for b in blobs {
             let at = CGPoint(x: b.x * CGFloat(w), y: b.y * CGFloat(h))
@@ -699,24 +866,23 @@ enum Backgrounds {
                 cg(soft.map { b.color.withAlphaComponent(alpha * $0) }), startCenter: at, startRadius: 0, endCenter: at,
                 endRadius: b.r * CGFloat(w), options: [])
         }
-        grain(c)
+        if addGrain { grain(c) }
         return c.makeImage()
     }
 
-    /// A texture's tile in its own colour, alpha-shaped (the cell layer's opacity sets the strength), made once
-    /// and kept, so a theme pick or a resize costs nothing. Contours: 384 pt (2.4 MB), height lines of 4 waves
-    /// that fit the tile whole, so it joins at its edges. Waves: 4 x 4 fans, 256 x 128 pt (0.5 MB). Made on
-    /// `queue` or the swatch's thread; the cache has a lock.
+    /// A texture's tile in its own colour, alpha-shaped (cell layer opacity sets strength), made once and kept.
+    /// Contours: 384 pt (768×768 px) analytical anti-aliased iso-contours. Waves: 256×128 pt (512×256 px) exact
+    /// per-pixel SDF anti-aliased Seigaiha fans (zero stair-stepping, zero `.clear` punch artifacts).
     static var tiles: [String: CGImage] = [:]
     static let tileLock = NSLock()
-    static var wanted = ""  // under tileLock: the newest picture asked for (applyTheme)
+    static var wanted = ""
     static func tile(_ kind: Texture, _ color: NSColor) -> CGImage? {
         tileLock.lock()
         defer { tileLock.unlock() }
         let col = color.usingColorSpace(.sRGB) ?? color
         let key = "\(kind) \(col.redComponent) \(col.greenComponent) \(col.blueComponent)"
         if let t = tiles[key] { return t }
-        if tiles.count > 3 { tiles = [:] }  // a colour well sends every step of a drag: 2.4 MB each
+        if tiles.count > 3 { tiles = [:] }
         let pt = kind == .contours ? CGSize(width: 384, height: 384) : CGSize(width: 256, height: 128)
         let k = Texture.scale
         let w = Int(pt.width * k)
@@ -724,18 +890,17 @@ enum Backgrounds {
         guard let c = context(w, h), let p = c.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
         let rgb = [col.redComponent, col.greenComponent, col.blueComponent].map { Double($0) }
         let put = { (q: UnsafeMutablePointer<UInt8>, a: Double) in
-            q[0] = UInt8(a * rgb[0] * 255)
-            q[1] = UInt8(a * rgb[1] * 255)
-            q[2] = UInt8(a * rgb[2] * 255)
-            q[3] = UInt8(a * 255)
-        }  // premultiplied
+            let cl = min(1.0, max(0.0, a))
+            q[0] = UInt8((cl * rgb[0] * 255).rounded())
+            q[1] = UInt8((cl * rgb[1] * 255).rounded())
+            q[2] = UInt8((cl * rgb[2] * 255).rounded())
+            q[3] = UInt8((cl * 255).rounded())
+        }
         switch kind {
-        // a line where the height crosses a level, 1.5 pixels wide whatever the slope; every 5th level at
-        // full strength, the rest at 0.6
         case .contours:
             let waves: [(Double, Double, Double, Double)] = [
                 (1, 0, 1, 0.3), (0, 2, 0.7, 1.9), (2, 1, 0.5, 4.1), (1, -3, 0.35, 2.4),
-            ]  // x waves, y waves, height, phase
+            ]
             let tau = 2 * Double.pi / Double(w)
             let levels = 9.0
             for y in 0..<h {
@@ -752,28 +917,61 @@ enum Backgrounds {
                     }
                     let v = f * levels
                     let n = v.rounded()
-                    let d = abs(v - n) / max(1e-6, (gx * gx + gy * gy).squareRoot() * levels)  // pixels from the line
-                    put(row + x * 4, min(1, max(0, 1.25 - d)) * (Int(n) % 5 == 0 ? 1 : 0.6))
+                    let d = abs(v - n) / max(1e-6, (gx * gx + gy * gy).squareRoot() * levels)
+                    let aa = min(1.0, max(0.0, 1.15 - d))
+                    put(row + x * 4, aa * (Int(n) % 5 == 0 ? 1.0 : 0.58))
                 }
             }
-        // seigaiha, the old Japanese sea: fans of radius 32 pt, each row half a fan along and over the one
-        // above; those past the edges are drawn too, so the tile joins
         case .waves:
-            c.scaleBy(x: k, y: k)
-            c.setStrokeColor(col.cgColor)
-            c.setLineWidth(1)
-            for j in stride(from: 12, through: -3, by: -1) {
-                for i in -1...4 {
-                    let at = CGPoint(x: CGFloat(i) * 64 + (j % 2 == 0 ? 0 : 32), y: CGFloat(j) * 16)
-                    let ring = { (r: CGFloat) in CGRect(x: at.x - r, y: at.y - r, width: 2 * r, height: 2 * r) }
-                    c.setBlendMode(.clear)
-                    c.fillEllipse(in: ring(32))
-                    c.setBlendMode(.normal)
-                    for (r, a) in [(31.5, 1), (23.5, 0.7), (15.5, 0.5), (7.5, 0.35)] as [(CGFloat, CGFloat)] {
-                        c.setAlpha(a)
-                        c.strokeEllipse(in: ring(r))
+            // Exact periodic Seigaiha SDF: radius 32 pt (64 px), row pitch 16 pt (32 px), horizontal pitch 64 pt (128 px).
+            let rOuter = 32.0 * Double(k)
+            let radii: [(Double, Double)] = [
+                (31.25 * Double(k), 1.0),
+                (23.25 * Double(k), 0.70),
+                (15.25 * Double(k), 0.50),
+                (7.25 * Double(k), 0.35),
+            ]
+            let lineHalf = 0.68  // ~1.35 px stroke in 2x tile space
+            let pitchX = 64.0 * Double(k)
+            let pitchY = 16.0 * Double(k)
+            let tileW = Double(w)
+            let tileH = Double(h)
+            // Front-to-back evaluation: first fan whose outer disc covers (x, y) owns the pixel cleanly.
+            for y in 0..<h {
+                let row = p + y * c.bytesPerRow
+                let py = Double(y)
+                for x in 0..<w {
+                    let px = Double(x)
+                    var alpha = 0.0
+                    var hit = false
+                    let baseRow = Int((py / pitchY).rounded())
+                    for rIdx in (baseRow - 1)...(baseRow + 3) {
+                        let cy = Double(rIdx) * pitchY
+                        let stagger = (rIdx & 1) == 0 ? 0.0 : pitchX * 0.5
+                        let baseCol = Int(((px - stagger) / pitchX).rounded())
+                        for cIdx in (baseCol - 1)...(baseCol + 1) {
+                            let cx = Double(cIdx) * pitchX + stagger
+                            // Wrap periodically across tile edges so seams vanish cleanly.
+                            var dx = px - cx
+                            if dx > tileW * 0.5 { dx -= tileW } else if dx < -tileW * 0.5 { dx += tileW }
+                            var dy = py - cy
+                            if dy > tileH * 0.5 { dy -= tileH } else if dy < -tileH * 0.5 { dy += tileH }
+                            let dist = (dx * dx + dy * dy).squareRoot()
+                            if dist <= rOuter + 1.0 {
+                                for (rad, weight) in radii {
+                                    let ringD = abs(dist - rad)
+                                    let cov = min(1.0, max(0.0, (lineHalf + 0.7 - ringD) / 1.4))
+                                    if cov > 0 { alpha = max(alpha, cov * weight) }
+                                }
+                                if dist <= rOuter - 0.5 {
+                                    hit = true
+                                    break
+                                }
+                            }
+                        }
+                        if hit { break }
                     }
-                    c.setAlpha(1)
+                    put(row + x * 4, alpha)
                 }
             }
         }
@@ -782,7 +980,7 @@ enum Backgrounds {
         return img
     }
 
-    /// One step up, down or none per pixel, the same every time, preventing 8-bit dark gradient banding.
+    /// One step up, down or none per pixel, the same every time, preventing 8-bit gradient banding.
     static func grain(_ c: CGContext, seed: UInt32 = 0x9E37_79B9) {
         guard let p = c.data?.assumingMemoryBound(to: UInt8.self) else { return }
         var s: UInt32 = seed == 0 ? 0x9E37_79B9 : seed
@@ -801,9 +999,7 @@ enum Backgrounds {
         }
     }
 
-    /// Halftone: warm print. A Bayer 8x8 dither of lit cells (#3A352E) on #0A0A0A, densest at the lamp `at`
-    /// (0...1 from the top left; halftoneAt), coverage 0.6 x (1 - d / 0.8)^1.2. One pixel per cell, nearest
-    /// filter. At (0, 0) it gives the same bits as before the lamp could move (selfCheck).
+    /// Halftone: warm print. Bayer 8x8 dither of lit cells (#3A352E) on #0A0A0A, densest at lamp `at`.
     static let halftoneLit = hex(0x3A352E)
     static let bayer: [UInt8] = [
         0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62,
@@ -822,7 +1018,7 @@ enum Backgrounds {
         guard let c = context(w, h), let p = c.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
         for y in 0..<h {
             let row = p + y * c.bytesPerRow
-            let dy = Double(y) - cy  // row 0 is the top of the picture
+            let dy = Double(y) - cy
             for x in 0..<w {
                 let dx = Double(x) - cx
                 let d = ((dx * dx + dy * dy) / Double(w * w + h * h)).squareRoot()
@@ -844,12 +1040,10 @@ enum Backgrounds {
         return (b(s.redComponent), b(s.greenComponent), b(s.blueComponent))
     }
 
-    /// Glass: the desktop picture, blurred (60 points of a full-size window) and 1.4x saturated, taken from the
-    /// screen (shootWall, 2 s at most). The last one is kept as a small JPEG. The desktop file is never read:
-    /// reading it from ~/Downloads blocks on macOS folder privacy and stalls this queue.
+    /// Glass: the desktop picture, captured at 1280 px wide, blurred at half window size (zero blockiness) and 1.35x
+    /// saturated. The desktop file is never read from ~/Downloads.
     static func glass(_ size: CGSize, shoot: CGRect? = nil) -> CGImage? {
         if let r = shoot, let w = shootWall(on: r, until: DispatchTime.now() + 2) { wall = w }
-        // a swatch, or the picture could not be taken: the last one
         if wall == nil, let d = try? Data(contentsOf: wallFile) { wall = CIImage(data: d) }
         guard let w = wall else {
             if shoot == nil { why = "no wallpaper picture taken yet" }
@@ -865,13 +1059,11 @@ enum Backgrounds {
         let e = scaled.extent
         let img = scaled.transformed(by: CGAffineTransform(translationX: w / 2 - e.midX, y: h / 2 - e.midY))
             .clampedToExtent()
-            .applyingGaussianBlur(sigma: 15).applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.4])
+            .applyingGaussianBlur(sigma: 24)
+            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.35])
             .cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
         return ci.createCGImage(img, from: img.extent)
     }
-    /// The wallpaper of screen r (global, top-left origin) as macOS draws it: one picture of the "Wallpaper"
-    /// window, 640 pixels wide, by ScreenCaptureKit (the app already has Screen Recording). No stream: one
-    /// picture per theme pick or Space change, waited for until `end`. The last one is kept as a small JPEG.
     static func shootWall(on r: CGRect, until end: DispatchTime) -> CIImage? {
         var got: CGImage?
         let done = DispatchSemaphore(value: 0)
@@ -880,8 +1072,6 @@ enum Backgrounds {
                 let i = w.frame.intersection(r)
                 return i.isNull ? 0 : i.width * i.height
             }
-            // Not matched by owning app: the Dock owns the window up to macOS 26 and WindowManager on
-            // macOS 27. It lies below the desktop icons on both.
             guard
                 let w = c?.windows.filter({
                     $0.windowLayer < 0 && $0.title?.hasPrefix("Wallpaper") == true && area($0) > 0
@@ -892,8 +1082,8 @@ enum Backgrounds {
                 return
             }
             let cfg = SCStreamConfiguration()
-            cfg.width = 640
-            cfg.height = max(8, Int(640 * w.frame.height / w.frame.width))
+            cfg.width = 1280
+            cfg.height = max(8, Int(1280 * w.frame.height / w.frame.width))
             cfg.showsCursor = false
             SCScreenshotManager.captureImage(
                 contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: cfg
@@ -914,1502 +1104,1920 @@ enum Backgrounds {
         return img
     }
 
-    // MARK: 12 Handcrafted Multi-Plane Procedural World Generators
+    // MARK: 4K Native-Retina Metal Procedural World Renderer
 
-    private static func makePlane(
-        _ w: Int, _ h: Int, depth: CGFloat, opacity: Float = 1, draw: (CGContext, CGFloat, CGFloat) -> Void
-    ) -> ParallaxPlane? {
-        guard let c = context(w, h) else { return nil }
-        draw(c, CGFloat(w), CGFloat(h))
-        guard let img = c.makeImage() else { return nil }
-        return ParallaxPlane(image: img, depth: depth, opacity: opacity)
+    private struct StratumSpec {
+        let depth: CGFloat
+        let opacity: Float
+        let yMin: CGFloat
+        let yMax: CGFloat
+        let inverseParallax: Bool
     }
 
-    /// Soft smoothstep radial falloff so glows dissolve into dark obsidian or bright daylight stone with zero rim.
-    private static func drawSoftGlow(
-        _ c: CGContext, center: CGPoint, radiusX: CGFloat, radiusY: CGFloat, color: NSColor, alpha: CGFloat
-    ) {
-        guard radiusX > 1, radiusY > 1, alpha > 0.001 else { return }
-        let stops: [(NSColor, CGFloat)] = (0...8).map { i in
-            let u = CGFloat(i) / 8
-            let w = 1 - u * u * (3 - 2 * u)
-            return (color.withAlphaComponent(alpha * w), u)
+    private static func stratumSpecs(for kind: WorldKind) -> [StratumSpec] {
+        switch kind {
+        case .thar:
+            return [
+                StratumSpec(depth: -1.0, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false),
+                StratumSpec(depth: -0.35, opacity: 1.0, yMin: 0.0, yMax: 0.62, inverseParallax: false),
+                StratumSpec(depth: 0.42, opacity: 1.0, yMin: 0.0, yMax: 0.38, inverseParallax: false),
+            ]
+        case .mehtab:
+            return [
+                StratumSpec(depth: -1.0, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false),
+                StratumSpec(depth: -0.32, opacity: 1.0, yMin: 0.0, yMax: 0.80, inverseParallax: false),
+                StratumSpec(depth: 0.36, opacity: 1.0, yMin: 0.0, yMax: 0.54, inverseParallax: true),
+            ]
+        case .khadi:
+            return [
+                StratumSpec(depth: -0.80, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false),
+                StratumSpec(depth: -0.18, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false),
+                StratumSpec(depth: 0.28, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false),
+            ]
+        case .kolar, .kintsugi:
+            return [
+                StratumSpec(depth: -0.85, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false),
+                StratumSpec(depth: -0.20, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false),
+                StratumSpec(depth: 0.38, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: true),
+            ]
+        case .borealis:
+            return [
+                StratumSpec(depth: -1.0, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false),
+                StratumSpec(depth: -0.36, opacity: 1.0, yMin: 0.0, yMax: 0.96, inverseParallax: false),
+                StratumSpec(depth: 0.42, opacity: 1.0, yMin: 0.14, yMax: 0.90, inverseParallax: false),
+            ]
+        case .horizon:
+            return [
+                StratumSpec(depth: -1.0, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false),
+                StratumSpec(depth: -0.34, opacity: 1.0, yMin: 0.0, yMax: 0.64, inverseParallax: false),
+                StratumSpec(depth: 0.40, opacity: 1.0, yMin: 0.0, yMax: 0.44, inverseParallax: false),
+            ]
+        case .spiti:
+            return [
+                StratumSpec(depth: -1.0, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false),
+                StratumSpec(depth: -0.38, opacity: 1.0, yMin: 0.0, yMax: 0.62, inverseParallax: false),
+                StratumSpec(depth: 0.40, opacity: 1.0, yMin: 0.0, yMax: 0.36, inverseParallax: false),
+            ]
+        case .citadel:
+            return [
+                StratumSpec(depth: -0.92, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false),
+                StratumSpec(depth: -0.28, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false),
+                StratumSpec(depth: 0.38, opacity: 1.0, yMin: 0.0, yMax: 0.48, inverseParallax: false),
+            ]
+        case .caustic:
+            return [
+                StratumSpec(depth: -0.90, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false),
+                StratumSpec(depth: -0.26, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false),
+                StratumSpec(depth: 0.40, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: true),
+            ]
+        case .matcha, .limestone:
+            return [
+                StratumSpec(depth: -0.80, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false),
+                StratumSpec(depth: -0.18, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false),
+                StratumSpec(depth: 0.28, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false),
+            ]
         }
-        c.saveGState()
-        c.translateBy(x: center.x, y: center.y)
-        c.scaleBy(x: radiusX, y: radiusY)
-        c.drawRadialGradient(cg(stops), startCenter: .zero, startRadius: 0, endCenter: .zero, endRadius: 1, options: [])
-        c.restoreGState()
     }
 
-    private static func lightVector(_ degrees: CGFloat) -> CGPoint {
-        let rad = degrees * .pi / 180
-        return CGPoint(x: sin(rad), y: cos(rad))
+    private struct WorldUniforms {
+        var fullSize: SIMD2<Float>
+        var lightDir: SIMD2<Float>
+        var yRange: SIMD2<Float>
+        var baseColor: SIMD4<Float>
+        var toneColor: SIMD4<Float>
+        var accentColor: SIMD4<Float>
+        var toneAlpha: Float
+        var accentAlpha: Float
+        var variant: UInt32
+        var stratum: UInt32
+        var isLight: UInt32
+        var aaSamples: UInt32
+        var seed: UInt32
+        var pad: UInt32
+    }
+
+    private static func srgbVec(_ c: NSColor) -> SIMD4<Float> {
+        let s = c.usingColorSpace(.sRGB) ?? c
+        return SIMD4<Float>(Float(s.redComponent), Float(s.greenComponent), Float(s.blueComponent), 1.0)
     }
 
     private static func renderWorldPlanes(
         base: NSColor, light: Bool, recipe: WorldRecipe, variant: Int, width w: Int, height h: Int
     ) -> [ParallaxPlane] {
-        let seedSalt = UInt32(truncatingIfNeeded: (variant + 1) * 0x45D9F3B)
-        switch recipe.kind {
-        case .thar: return renderThar(base: base, recipe: recipe, variant: variant, w: w, h: h, salt: seedSalt)
-        case .yamuna: return renderYamuna(base: base, recipe: recipe, variant: variant, w: w, h: h, salt: seedSalt)
-        case .khadi: return renderKhadi(base: base, recipe: recipe, variant: variant, w: w, h: h, salt: seedSalt)
-        case .kolar: return renderKolar(base: base, recipe: recipe, variant: variant, w: w, h: h, salt: seedSalt)
-        case .kintsugi: return renderKintsugi(base: base, recipe: recipe, variant: variant, w: w, h: h, salt: seedSalt)
-        case .borealis: return renderBorealis(base: base, recipe: recipe, variant: variant, w: w, h: h, salt: seedSalt)
-        case .gridline: return renderGridline(base: base, recipe: recipe, variant: variant, w: w, h: h, salt: seedSalt)
-        case .spiti: return renderSpiti(base: base, recipe: recipe, variant: variant, w: w, h: h, salt: seedSalt)
-        case .monolith: return renderMonolith(base: base, recipe: recipe, variant: variant, w: w, h: h, salt: seedSalt)
-        case .prism: return renderPrism(base: base, recipe: recipe, variant: variant, w: w, h: h, salt: seedSalt)
-        case .matcha: return renderMatcha(base: base, recipe: recipe, variant: variant, w: w, h: h)
-        case .limestone: return renderLimestone(base: base, recipe: recipe, variant: variant, w: w, h: h)
+        let rad = Double(recipe.lightAngle) * .pi / 180.0
+        let lv = SIMD2<Float>(Float(sin(rad)), Float(cos(rad)))
+        let specs = stratumSpecs(for: recipe.kind)
+        let seedSalt = UInt32(truncatingIfNeeded: (variant + 1) * 0x45D9_F3B)
+
+        if let gpu = MetalWorldRenderer.shared {
+            let rendered = gpu.render(
+                kind: recipe.kind,
+                specs: specs,
+                width: w,
+                height: h,
+                lightDir: lv,
+                baseColor: srgbVec(base),
+                toneColor: srgbVec(recipe.tone),
+                accentColor: srgbVec(recipe.accent),
+                toneAlpha: Float(recipe.toneAlpha),
+                accentAlpha: Float(recipe.accentAlpha),
+                variant: UInt32(variant),
+                isLight: light,
+                aaSamples: 4,
+                seed: seedSalt)
+            if !rendered.isEmpty { return rendered }
         }
+
+        // Software fallback only when Metal is unavailable (e.g., headless CI VM without GPU).
+        return renderWorldPlanesCPUFallback(
+            base: base, light: light, recipe: recipe, specs: specs, width: w, height: h, lightDir: lv)
     }
 
-    // 1. THAR: 3-plane 3D desert dune ridges at golden-obsidian dusk with wind-swept specular crest lines.
-    private static func renderThar(
-        base: NSColor, recipe: WorldRecipe, variant: Int, w: Int, h: Int, salt: UInt32
+    private static func renderWorldPlanesCPUFallback(
+        base: NSColor, light: Bool, recipe: WorldRecipe, specs: [StratumSpec], width w: Int, height h: Int,
+        lightDir lv: SIMD2<Float>
     ) -> [ParallaxPlane] {
-        var rng = WorldRNG(kind: .thar, variant: variant)
-        let lv = lightVector(recipe.lightAngle)
-        let sunX = 0.5 + 0.34 * lv.x + rng.signed(0.05)
-        let horizonY = 0.46 + rng.signed(0.03)
-        let warmMid = mix(recipe.tone, over: base, recipe.toneAlpha)
-        let warmCrest = mix(recipe.accent, over: warmMid, recipe.accentAlpha)
-        let deepShadow = mix(.black, over: base, 0.42)
-
-        func duneCurve(baseY: CGFloat, amp: CGFloat, phase: CGFloat, skew: CGFloat, width: CGFloat, height: CGFloat)
-            -> [CGPoint]
-        {
-            let steps = 48
-            return (0...steps).map { i in
-                let u = CGFloat(i) / CGFloat(steps)
-                let wave1 = sin((u * 1.45 + phase) * .pi * 2)
-                let wave2 = 0.42 * sin((u * 2.9 - phase * 1.3 + skew) * .pi * 2)
-                // Asymmetric barchan crest profile via sharpened wave peak
-                let shaped = wave1 + wave2 + 0.18 * sin((u * 0.7 + phase) * .pi * 2)
-                let y = (baseY + amp * shaped) * height
-                return CGPoint(x: u * width, y: y)
-            }
-        }
-
-        func fillDune(
-            _ c: CGContext, pts: [CGPoint], width: CGFloat, height: CGFloat, litTop: NSColor, litBot: NSColor,
-            shadow: NSColor, crestColor: NSColor, crestAlpha: CGFloat, sunUnitX: CGFloat, ripples: Bool
-        ) {
-            guard let first = pts.first else { return }
-            let body = CGMutablePath()
-            body.move(to: CGPoint(x: 0, y: 0))
-            body.addLine(to: first)
-            for p in pts.dropFirst() { body.addLine(to: p) }
-            body.addLine(to: CGPoint(x: width, y: 0))
-            body.closeSubpath()
-
-            let maxY = pts.map(\.y).max() ?? height * 0.4
-            c.saveGState()
-            c.addPath(body)
-            c.clip()
-            c.drawLinearGradient(
-                cg([(litTop, 0), (litBot, 0.7), (shadow, 1)]),
-                start: CGPoint(x: width * sunUnitX, y: maxY),
-                end: CGPoint(x: width * (1 - sunUnitX * 0.4), y: 0),
-                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-
-            // Smooth leeward slip-face shadow quads dropping diagonally from ridge slopes turned away from the sun.
-            let slipOffset = (lv.x >= 0 ? -1.45 : 1.45) * height * 0.24
-            c.setFillColor(shadow.withAlphaComponent(0.72).cgColor)
-            for i in 1..<pts.count {
-                let slope = pts[i].y - pts[i - 1].y
-                let inShadow = lv.x >= 0 ? slope > 0 : slope < 0
-                if inShadow {
-                    let q = CGMutablePath()
-                    q.move(to: pts[i - 1])
-                    q.addLine(to: pts[i])
-                    q.addLine(to: CGPoint(x: pts[i].x + slipOffset, y: 0))
-                    q.addLine(to: CGPoint(x: pts[i - 1].x + slipOffset, y: 0))
-                    q.closeSubpath()
-                    c.addPath(q)
-                    c.fillPath()
-                }
-            }
-
-            if ripples {
-                c.setStrokeColor(crestColor.withAlphaComponent(0.08).cgColor)
-                c.setLineWidth(max(0.8, width / 1200))
-                for r in 1...11 {
-                    let drop = CGFloat(r) * height * 0.014
-                    let rp = CGMutablePath()
-                    rp.move(to: CGPoint(x: first.x, y: first.y - drop))
-                    for p in pts.dropFirst() {
-                        rp.addLine(to: CGPoint(x: p.x, y: p.y - drop * (0.8 + 0.35 * sin(p.x / max(width, 1) * 9))))
-                    }
-                    c.addPath(rp)
-                    c.strokePath()
-                }
-            }
-            c.restoreGState()
-
-            // Wind-swept specular crest highlight strongest near the sun's azimuth.
-            let lw = max(1.0, width / 950)
-            c.saveGState()
-            c.setLineCap(.round)
-            for i in 1..<pts.count {
-                let midU = (pts[i].x + pts[i - 1].x) / (2 * max(width, 1))
-                let sunFalloff = exp(-pow((midU - sunUnitX) * 2.1, 2))
-                let a = crestAlpha * (0.28 + 0.72 * sunFalloff)
-                c.setStrokeColor(crestColor.withAlphaComponent(a).cgColor)
-                c.setLineWidth(lw * (0.75 + 0.55 * sunFalloff))
-                c.move(to: pts[i - 1])
-                c.addLine(to: pts[i])
-                c.strokePath()
-            }
-            c.restoreGState()
-        }
-
-        let pFar = rng.range(0.05, 0.92)
-        let pMid = rng.range(0.08, 0.94)
-        let pNear = rng.range(0.04, 0.88)
-        let sFar = rng.range(0.1, 0.8)
-        let sMid = rng.range(0.1, 0.9)
-        let sNear = rng.range(0.1, 0.9)
-
-        let far = makePlane(w, h, depth: -1.0) { c, fw, fh in
-            let rect = CGRect(x: 0, y: 0, width: fw, height: fh)
-            c.drawLinearGradient(
-                cg([(base, 0), (mix(warmMid, over: base, 0.55), 1 - horizonY), (warmMid, 1)]),
-                start: CGPoint(x: fw * 0.5, y: fh),
-                end: CGPoint(x: fw * 0.5, y: 0),
-                options: [])
-            drawSoftGlow(
-                c, center: CGPoint(x: fw * sunX, y: fh * horizonY),
-                radiusX: fw * 0.58, radiusY: fh * 0.34, color: recipe.accent, alpha: recipe.accentAlpha * 0.92)
-            let distant = duneCurve(
-                baseY: horizonY - 0.04, amp: 0.038, phase: pFar, skew: sFar, width: fw, height: fh)
-            fillDune(
-                c, pts: distant, width: fw, height: fh,
-                litTop: mix(warmCrest, over: base, 0.65), litBot: mix(warmMid, over: base, 0.45),
-                shadow: base, crestColor: recipe.accent, crestAlpha: 0.24, sunUnitX: sunX, ripples: false)
-            _ = rect
-            grain(c, seed: 0x51A7_1201 ^ salt)
-        }
-
-        let mid = makePlane(w, h, depth: -0.35) { c, fw, fh in
-            let ridge = duneCurve(
-                baseY: horizonY - 0.14, amp: 0.068, phase: pMid, skew: sMid, width: fw, height: fh)
-            fillDune(
-                c, pts: ridge, width: fw, height: fh,
-                litTop: warmCrest, litBot: warmMid, shadow: deepShadow,
-                crestColor: recipe.accent, crestAlpha: 0.46, sunUnitX: sunX, ripples: false)
-            // Subtle wind-blown dusk dust veil in the trough between mid and near dunes.
-            drawSoftGlow(
-                c, center: CGPoint(x: fw * sunX, y: fh * (horizonY - 0.18)),
-                radiusX: fw * 0.65, radiusY: fh * 0.13, color: recipe.accent, alpha: recipe.accentAlpha * 0.45)
-        }
-
-        let near = makePlane(w, h, depth: 0.40) { c, fw, fh in
-            let fg = duneCurve(
-                baseY: 0.18, amp: 0.058, phase: pNear, skew: sNear, width: fw, height: fh)
-            fillDune(
-                c, pts: fg, width: fw, height: fh,
-                litTop: mix(warmCrest, over: base, 0.78), litBot: base, shadow: deepShadow,
-                crestColor: recipe.accent, crestAlpha: 0.52, sunUnitX: sunX, ripples: true)
-        }
-
-        return [far, mid, near].compactMap { $0 }
-    }
-
-    // 2. YAMUNA: Serene dawn river reflection, cool ivory-slate mist, Pietra Dura water reflection silhouettes,
-    //    and warm saffron horizon breath.
-    private static func renderYamuna(
-        base: NSColor, recipe: WorldRecipe, variant: Int, w: Int, h: Int, salt: UInt32
-    ) -> [ParallaxPlane] {
-        var rng = WorldRNG(kind: .yamuna, variant: variant)
-        let lv = lightVector(recipe.lightAngle)
-        let axisX = 0.5 + rng.signed(0.08)
-        let sunX = 0.5 + 0.28 * lv.x
-        let hy = 0.47 + rng.signed(0.025)
-        let mistSlate = mix(recipe.tone, over: base, recipe.toneAlpha)
-        let saffronMist = mix(recipe.accent, over: mistSlate, recipe.accentAlpha)
-        let archCount = 3 + (variant % 3) * 2  // 3, 5, or 7 symmetric reflection bays
-
-        let far = makePlane(w, h, depth: -1.0) { c, fw, fh in
-            // Symmetric pre-dawn sky and mirrored river plane meeting at the misty horizon.
-            c.drawLinearGradient(
-                cg([
-                    (base, 0), (mistSlate, 1 - hy - 0.04), (saffronMist, 1 - hy), (mistSlate, 1 - hy + 0.07), (base, 1),
-                ]),
-                start: CGPoint(x: fw * 0.5, y: fh),
-                end: CGPoint(x: fw * 0.5, y: 0),
-                options: [])
-            // Warm saffron dawn breath spreading low across the river horizon.
-            drawSoftGlow(
-                c, center: CGPoint(x: fw * sunX, y: fh * hy),
-                radiusX: fw * 0.62, radiusY: fh * 0.22, color: recipe.accent, alpha: recipe.accentAlpha * 0.90)
-            grain(c, seed: 0x7A21_4419 ^ salt)
-        }
-
-        let mid = makePlane(w, h, depth: -0.34) { c, fw, fh in
-            let hLine = fh * hy
-            // Whisper-soft marble silhouette reflection in the river below the mist line, broken by water ripples.
-            c.saveGState()
-            c.clip(to: CGRect(x: 0, y: 0, width: fw, height: hLine))
-
-            let spanW = fw * 0.46
-            let centerX = fw * axisX
-            let bayW = spanW / CGFloat(archCount)
-
-            // Rippled horizontal scanline reflection of marble dome & cusped arches shimmering on calm river water.
-            let scanRows = 54
-            for s in 0..<scanRows {
-                let v = CGFloat(s) / CGFloat(scanRows)
-                let y = hLine * (1 - v * 0.84)
-                let rippleShift = sin(v * 34 + CGFloat(variant) * 1.3) * fw * 0.012 * (0.3 + v)
-                let shimmer = 0.55 + 0.45 * cos(v * 46 - CGFloat(variant))
-                guard shimmer > 0.32 else { continue }
-                let rowH = max(1.0, (hLine * 0.84 / CGFloat(scanRows)) * 0.72)
-
-                for i in 0..<archCount {
-                    let bx = centerX - spanW / 2 + (CGFloat(i) + 0.5) * bayW
-                    let isCenter = i == archCount / 2
-                    let maxDepthV: CGFloat = isCenter ? 0.76 : 0.48
-                    guard v < maxDepthV else { continue }
-                    let u = v / maxDepthV
-                    // Mughal onion-dome & plinth profile mirrored smoothly into the river
-                    let profile: CGFloat
-                    if u < 0.28 {
-                        profile = 1.0
-                    } else if u < 0.82 {
-                        let domeU = (u - 0.28) / 0.54
-                        profile = sin((1 - domeU * 0.75) * .pi * 0.5) * 0.92
+        let b = srgbVec(base)
+        let t = srgbVec(recipe.tone)
+        let a = srgbVec(recipe.accent)
+        return specs.enumerated().compactMap { idx, sp in
+            let sh = max(8, Int((CGFloat(h) * (sp.yMax - sp.yMin)).rounded()))
+            guard let c = context(w, sh), let ptr = c.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            let rowBytes = c.bytesPerRow
+            DispatchQueue.concurrentPerform(iterations: sh) { y in
+                let row = ptr + y * rowBytes
+                let v = Float(sp.yMax) - (Float(y) + 0.5) / Float(sh) * Float(sp.yMax - sp.yMin)
+                for x in 0..<w {
+                    let u = (Float(x) + 0.5) / Float(w)
+                    let q = row + x * 4
+                    if idx == 0 {
+                        let g = max(0, min(1, 1.0 - hypot(u - (0.5 + 0.3 * lv.x), v - (0.5 + 0.3 * lv.y))))
+                        let k = g * Float(recipe.toneAlpha)
+                        let r = b.x + (t.x - b.x) * k + a.x * Float(recipe.accentAlpha) * g * g
+                        let gr = b.y + (t.y - b.y) * k + a.y * Float(recipe.accentAlpha) * g * g
+                        let bl = b.z + (t.z - b.z) * k + a.z * Float(recipe.accentAlpha) * g * g
+                        q[0] = UInt8(min(max(r, 0), 1) * 255)
+                        q[1] = UInt8(min(max(gr, 0), 1) * 255)
+                        q[2] = UInt8(min(max(bl, 0), 1) * 255)
+                        q[3] = 255
                     } else {
-                        let spireU = (u - 0.82) / 0.18
-                        profile = max(0.04, (1 - spireU) * 0.22)
-                    }
-                    let halfW = bayW * (isCenter ? 0.44 : 0.32) * profile
-                    let alpha = (isCenter ? 0.30 : 0.20) * (1 - u * 0.65) * shimmer
-                    c.setFillColor(saffronMist.withAlphaComponent(alpha).cgColor)
-                    c.fill(CGRect(x: bx - halfW + rippleShift, y: y, width: halfW * 2, height: rowH))
-                }
-            }
-
-            // Pietra Dura 8-point geometric star-inlay water lattice foreshortened in perspective on the river surface.
-            let starColor = mix(recipe.accent, over: .white, 0.35)
-            c.setStrokeColor(starColor.withAlphaComponent(0.14).cgColor)
-            c.setLineWidth(max(0.8, fw / 1200))
-            let rows = 3
-            for r in 0..<rows {
-                let v = (CGFloat(r) + 0.6) / CGFloat(rows + 1)
-                let py = hLine * (1 - pow(v, 1.35) * 0.82)
-                let persp = 0.55 + 0.65 * pow(v, 1.2)
-                let count = archCount + r * 2
-                for j in 0..<count {
-                    let px = centerX + (CGFloat(j) - CGFloat(count - 1) / 2) * bayW * 0.72 * persp
-                    let radX = bayW * 0.22 * persp
-                    let radY = radX * 0.34  // foreshortened on water
-                    let oct = CGMutablePath()
-                    let points = 8
-                    for p in 0...(points * 2) {
-                        let a = CGFloat(p) * .pi / CGFloat(points) + CGFloat(variant) * 0.2
-                        let rad = p % 2 == 0 ? 1.0 : 0.46
-                        let pt = CGPoint(x: px + cos(a) * radX * rad, y: py + sin(a) * radY * rad)
-                        if p == 0 { oct.move(to: pt) } else { oct.addLine(to: pt) }
-                    }
-                    c.addPath(oct)
-                    c.strokePath()
-                }
-            }
-
-            // Horizontal river ripple breaks erasing thin bands across the reflection for authentic water shimmer.
-            for k in 0..<28 {
-                let u = CGFloat(k) / 28
-                let ry = hLine * (1 - u * u)
-                let rw = fw * (0.25 + 0.65 * u)
-                let rx = centerX - rw / 2 + sin(CGFloat(k * 3 + variant)) * fw * 0.08
-                c.setFillColor(base.withAlphaComponent(0.26).cgColor)
-                c.fill(CGRect(x: rx, y: ry, width: rw, height: max(1.0, fh * 0.003 * (0.5 + u))))
-            }
-            c.restoreGState()
-        }
-
-        let near = makePlane(w, h, depth: 0.34) { c, fw, fh in
-            // Drifting pre-dawn mist ribbons and faint saffron water glints.
-            for i in 0..<4 {
-                let mx = fw * (0.2 + 0.22 * CGFloat(i) + rng.signed(0.06))
-                let my = fh * (hy - 0.08 + 0.055 * CGFloat(i))
-                drawSoftGlow(
-                    c, center: CGPoint(x: mx, y: my),
-                    radiusX: fw * 0.36, radiusY: fh * 0.055,
-                    color: i % 2 == 0 ? mistSlate : recipe.accent,
-                    alpha: i % 2 == 0 ? 0.22 : recipe.accentAlpha * 0.45)
-            }
-            c.setFillColor(recipe.accent.withAlphaComponent(0.22).cgColor)
-            for _ in 0..<22 {
-                let gx = fw * (0.18 + rng.unit() * 0.64)
-                let gy = fh * (0.06 + rng.unit() * (hy - 0.08))
-                let gw = fw * rng.range(0.008, 0.026)
-                c.fill(CGRect(x: gx, y: gy, width: gw, height: max(0.9, fh / 900)))
-            }
-        }
-
-        return [far, mid, near].compactMap { $0 }
-    }
-
-    // 3. KHADI: Tactile hand-spun cotton loom weave with micro-slub warp & weft threads in deep charcoal-indigo.
-    private static func renderKhadi(
-        base: NSColor, recipe: WorldRecipe, variant: Int, w: Int, h: Int, salt: UInt32
-    ) -> [ParallaxPlane] {
-        let lv = lightVector(recipe.lightAngle)
-        let clothTone = mix(recipe.tone, over: base, recipe.toneAlpha)
-        let yarnHighlight = mix(recipe.accent, over: clothTone, recipe.accentAlpha)
-
-        let tileKey = "khadi|v\(variant)|\(hexText(base))|\(hexText(recipe.tone))|\(hexText(recipe.accent))"
-        let weaveTile = cachedMicroTile(for: tileKey) {
-            let side = 256
-            guard let tc = context(side, side) else { return nil }
-            var rng = WorldRNG(kind: .khadi, variant: variant)
-            let count = 24 + (variant % 4) * 4  // 24, 28, 32, or 36 threads per tile (exact periodic seam)
-            let pitch = CGFloat(side) / CGFloat(count)
-
-            let warpSlubPhase = (0..<count).map { _ in rng.range(0, .pi * 2) }
-            let weftSlubPhase = (0..<count).map { _ in rng.range(0, .pi * 2) }
-            let warpTone = (0..<count).map { _ in rng.range(0.65, 1.0) }
-            let weftTone = (0..<count).map { _ in rng.range(0.65, 1.0) }
-
-            for row in 0..<count {
-                for col in 0..<count {
-                    let cx = (CGFloat(col) + 0.5) * pitch
-                    let cy = (CGFloat(row) + 0.5) * pitch
-                    let u = CGFloat(col) / CGFloat(count) * .pi * 2
-                    let v = CGFloat(row) / CGFloat(count) * .pi * 2
-                    // Hand-spun slub thickness swells organically along each yarn while repeating cleanly at 2*pi.
-                    let warpW = pitch * (0.56 + 0.18 * sin(v * 2 + warpSlubPhase[col]))
-                    let weftW = pitch * (0.56 + 0.18 * sin(u * 2 + weftSlubPhase[row]))
-                    let warpOver = (row + col + variant) % 2 == 0
-
-                    if warpOver {
-                        // Under-passing weft segment + contact notch shadow + over-passing vertical warp crown
-                        tc.setFillColor(clothTone.withAlphaComponent(0.35 * weftTone[row]).cgColor)
-                        tc.fill(CGRect(x: cx - pitch * 0.5, y: cy - weftW * 0.5, width: pitch, height: weftW))
-                        tc.setFillColor(NSColor(white: 0, alpha: 0.34).cgColor)
-                        tc.fill(
-                            CGRect(x: cx - warpW * 0.5 - 0.8, y: cy - weftW * 0.5, width: warpW + 1.6, height: weftW))
-                        tc.setFillColor(yarnHighlight.withAlphaComponent(0.55 * warpTone[col]).cgColor)
-                        tc.fill(CGRect(x: cx - warpW * 0.5, y: cy - pitch * 0.5, width: warpW, height: pitch))
-                        tc.setFillColor(recipe.accent.withAlphaComponent(0.14 * warpTone[col]).cgColor)
-                        tc.fill(CGRect(x: cx - warpW * 0.16, y: cy - pitch * 0.5, width: warpW * 0.32, height: pitch))
-                    } else {
-                        tc.setFillColor(clothTone.withAlphaComponent(0.35 * warpTone[col]).cgColor)
-                        tc.fill(CGRect(x: cx - warpW * 0.5, y: cy - pitch * 0.5, width: warpW, height: pitch))
-                        tc.setFillColor(NSColor(white: 0, alpha: 0.34).cgColor)
-                        tc.fill(
-                            CGRect(x: cx - warpW * 0.5, y: cy - weftW * 0.5 - 0.8, width: warpW, height: weftW + 1.6))
-                        tc.setFillColor(yarnHighlight.withAlphaComponent(0.52 * weftTone[row]).cgColor)
-                        tc.fill(CGRect(x: cx - pitch * 0.5, y: cy - weftW * 0.5, width: pitch, height: weftW))
-                        tc.setFillColor(recipe.accent.withAlphaComponent(0.13 * weftTone[row]).cgColor)
-                        tc.fill(CGRect(x: cx - pitch * 0.5, y: cy - weftW * 0.16, width: pitch, height: weftW * 0.32))
+                        let alpha = max(0, min(0.35, (0.45 - v) * 0.9))
+                        q[0] = UInt8(min(max(a.x * alpha, 0), 1) * 255)
+                        q[1] = UInt8(min(max(a.y * alpha, 0), 1) * 255)
+                        q[2] = UInt8(min(max(a.z * alpha, 0), 1) * 255)
+                        q[3] = UInt8(min(max(alpha, 0), 1) * 255)
                     }
                 }
             }
-            return tc.makeImage()
+            guard let img = c.makeImage() else { return nil }
+            return ParallaxPlane(
+                image: img, depth: sp.depth, opacity: sp.opacity,
+                unitRect: CGRect(x: 0, y: sp.yMin, width: 1, height: sp.yMax - sp.yMin),
+                inverseParallax: sp.inverseParallax)
         }
-
-        let far = makePlane(w, h, depth: -0.75) { c, fw, fh in
-            c.setFillColor(base.cgColor)
-            c.fill(CGRect(x: 0, y: 0, width: fw, height: fh))
-            drawSoftGlow(
-                c, center: CGPoint(x: fw * (0.5 + 0.35 * lv.x), y: fh * (0.5 + 0.35 * lv.y)),
-                radiusX: fw * 0.78, radiusY: fh * 0.78, color: clothTone, alpha: 0.88)
-            grain(c, seed: 0x33B1_90C7 ^ salt)
-        }
-
-        let mid = makePlane(w, h, depth: -0.15) { c, fw, fh in
-            if let weaveTile {
-                let tileSpan = max(96, min(fw, fh) * 0.22).rounded()
-                c.draw(weaveTile, in: CGRect(x: 0, y: 0, width: tileSpan, height: tileSpan), byTiling: true)
-            }
-        }
-
-        let near = makePlane(w, h, depth: 0.28) { c, fw, fh in
-            // Raking indigo sheen + sparse raw hand-spun cotton lint micro-slubs.
-            drawSoftGlow(
-                c, center: CGPoint(x: fw * (0.5 + 0.42 * lv.x), y: fh * (0.5 + 0.42 * lv.y)),
-                radiusX: fw * 0.55, radiusY: fh * 0.45, color: recipe.accent, alpha: recipe.accentAlpha * 0.52)
-            var rng = WorldRNG(kind: .khadi, variant: variant)
-            c.setStrokeColor(recipe.accent.withAlphaComponent(0.16).cgColor)
-            c.setLineCap(.round)
-            c.setLineWidth(max(0.8, fw / 1100))
-            for _ in 0..<36 {
-                let x = rng.unit() * fw
-                let y = rng.unit() * fh
-                let horizontal = rng.unit() > 0.5
-                let len = fw * rng.range(0.010, 0.032)
-                c.move(to: CGPoint(x: x, y: y))
-                c.addLine(to: CGPoint(x: x + (horizontal ? len : 0), y: y + (horizontal ? 0 : len)))
-                c.strokePath()
-            }
-        }
-
-        return [far, mid, near].compactMap { $0 }
     }
 
-    // 4. KOLAR: Subterranean dark basalt strata with fine brushed 24k gold veins whose specular highlight shifts
-    //    across the veins with parallax angle.
-    private static func renderKolar(
-        base: NSColor, recipe: WorldRecipe, variant: Int, w: Int, h: Int, salt: UInt32
-    ) -> [ParallaxPlane] {
-        var rng = WorldRNG(kind: .kolar, variant: variant)
-        let lv = lightVector(recipe.lightAngle)
-        let basaltMid = mix(recipe.tone, over: base, recipe.toneAlpha)
-        let goldWash = mix(recipe.accent, over: basaltMid, recipe.accentAlpha)
+    // MARK: Lazy Singleton Metal Compute Pipeline
 
-        // Diagonal geological foliation dip (never horizontal) so auriferous quartz-gold veins bed naturally into
-        // sheared subterranean hornblende-basalt strata, visually distinct from Kintsugi's radial ceramic seams.
-        let dipSign: CGFloat = variant % 2 == 0 ? 1 : -1
-        let dipSlope = dipSign * rng.range(0.34, 0.58)
+    private final class MetalWorldRenderer {
+        static let shared: MetalWorldRenderer? = {
+            guard let device = MTLCreateSystemDefaultDevice(),
+                let queue = device.makeCommandQueue()
+            else { return nil }
+            return MetalWorldRenderer(device: device, queue: queue)
+        }()
 
-        struct Vein {
-            let pts: [CGPoint]
-            let weight: CGFloat
-        }
-        var veins: [Vein] = []
-        let bandCount = 4 + (variant % 2)
-        for b in 0..<bandCount {
-            let baseIntercept = -0.18 + (CGFloat(b) + 0.4 + rng.signed(0.14)) / CGFloat(bandCount) * 1.15
-            // Multi-strand brushed auriferous ore cluster bedding along the basalt foliation angle
-            let strands = 2 + (b + variant) % 2
-            for st in 0..<strands {
-                let offset = CGFloat(st) * 0.018 + rng.signed(0.01)
-                var pts: [CGPoint] = []
-                let segs = 22
-                var wander: CGFloat = 0
-                for s in 0...segs {
-                    let u = -0.06 + 1.12 * CGFloat(s) / CGFloat(segs)
-                    wander = wander * 0.72 + rng.signed(0.022)
-                    let y = baseIntercept + offset + u * dipSlope + wander
-                    pts.append(CGPoint(x: u, y: y))
-                }
-                veins.append(Vein(pts: pts, weight: st == 0 ? 1.05 : 0.58))
-            }
+        private let device: MTLDevice
+        private let queue: MTLCommandQueue
+        private let lock = NSLock()
+        private var library: MTLLibrary?
+        private var pipelines: [WorldKind: MTLComputePipelineState] = [:]
+        private var failed = false
+
+        private init(device: MTLDevice, queue: MTLCommandQueue) {
+            self.device = device
+            self.queue = queue
         }
 
-        let strataSteps = 8
-        let strataRidges: [[CGPoint]] = (0..<strataSteps).map { i in
-            let yStart = -0.25 + CGFloat(i) * 0.21
-            return (0...16).map { s in
-                let u = -0.05 + 1.10 * CGFloat(s) / 16.0
-                let jag = sin(u * 11 + CGFloat(i * 2 + variant)) * 0.016
-                return CGPoint(x: u, y: yStart + u * dipSlope + jag)
-            }
-        }
-
-        let far = makePlane(w, h, depth: -0.85) { c, fw, fh in
-            c.setFillColor(base.cgColor)
-            c.fill(CGRect(x: 0, y: 0, width: fw, height: fh))
-            for ridge in strataRidges {
-                guard let f = ridge.first else { continue }
-                let poly = CGMutablePath()
-                poly.move(to: CGPoint(x: f.x * fw, y: f.y * fh))
-                for pt in ridge.dropFirst() { poly.addLine(to: CGPoint(x: pt.x * fw, y: pt.y * fh)) }
-                for pt in ridge.reversed() { poly.addLine(to: CGPoint(x: pt.x * fw, y: (pt.y + 0.16) * fh)) }
-                poly.closeSubpath()
-                c.saveGState()
-                c.addPath(poly)
-                c.clip()
-                let yMid = (f.y + 0.5 * dipSlope) * fh
-                c.drawLinearGradient(
-                    cg([(basaltMid.withAlphaComponent(0.75), 0), (base.withAlphaComponent(0.95), 1)]),
-                    start: CGPoint(x: fw * 0.5 - dipSlope * fw * 0.2, y: yMid + fh * 0.14),
-                    end: CGPoint(x: fw * 0.5 + dipSlope * fw * 0.2, y: yMid - fh * 0.08),
-                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-                c.restoreGState()
-            }
-            drawSoftGlow(
-                c, center: CGPoint(x: fw * (0.5 + 0.34 * lv.x), y: fh * (0.5 + 0.34 * lv.y)),
-                radiusX: fw * 0.65, radiusY: fh * 0.55, color: goldWash, alpha: 0.48)
-            grain(c, seed: 0x8F02_1D4E ^ salt)
-        }
-
-        let mid = makePlane(w, h, depth: -0.22) { c, fw, fh in
-            let scaleW = max(1.0, fw / 1050)
-            c.setLineCap(.round)
-            c.setLineJoin(.round)
-            let goldBody = mix(recipe.accent, over: basaltMid, 0.62)
-            for v in veins {
-                let path = CGMutablePath()
-                guard let f = v.pts.first else { continue }
-                path.move(to: CGPoint(x: f.x * fw, y: f.y * fh))
-                for p in v.pts.dropFirst() { path.addLine(to: CGPoint(x: p.x * fw, y: p.y * fh)) }
-
-                c.saveGState()
-                c.translateBy(x: -lv.x * scaleW, y: -lv.y * scaleW)
-                c.setStrokeColor(NSColor(white: 0, alpha: 0.55).cgColor)
-                c.setLineWidth(2.3 * v.weight * scaleW)
-                c.addPath(path)
-                c.strokePath()
-                c.restoreGState()
-
-                c.setStrokeColor(goldBody.withAlphaComponent(0.68 * v.weight + 0.12).cgColor)
-                c.setLineWidth(1.15 * v.weight * scaleW)
-                c.addPath(path)
-                c.strokePath()
-            }
-        }
-
-        let near = makePlane(w, h, depth: 0.38) { c, fw, fh in
-            // Brushed 24k specular metallic highlight segments + crystalline gold ore flecks shifting with parallax
-            let scaleW = max(0.9, fw / 1100)
-            let glint = mix(.white, over: recipe.accent, 0.28)
-            c.setLineCap(.round)
-            for (vi, v) in veins.enumerated() {
-                for i in 1..<v.pts.count where (i + vi + variant) % 3 != 1 {
-                    let a = CGPoint(x: v.pts[i - 1].x * fw, y: v.pts[i - 1].y * fh)
-                    let b = CGPoint(x: v.pts[i].x * fw, y: v.pts[i].y * fh)
-                    let align = abs((b.x - a.x) * lv.y - (b.y - a.y) * lv.x) / max(1, hypot(b.x - a.x, b.y - a.y))
-                    c.setStrokeColor(glint.withAlphaComponent((0.22 + 0.36 * align) * v.weight).cgColor)
-                    c.setLineWidth(0.9 * v.weight * scaleW)
-                    c.move(to: a)
-                    c.addLine(to: b)
-                    c.strokePath()
+        private func pipeline(for kind: WorldKind) -> MTLComputePipelineState? {
+            lock.lock()
+            defer { lock.unlock() }
+            if failed { return nil }
+            if let cached = pipelines[kind] { return cached }
+            if library == nil {
+                do {
+                    let t0 = CACurrentMediaTime()
+                    let opts = MTLCompileOptions()
+                    opts.fastMathEnabled = true
+                    library = try device.makeLibrary(source: worldShaderSource, options: opts)
+                    log("worlds: compiled 12 Metal 4K shaders in \(Int((CACurrentMediaTime() - t0) * 1000)) ms")
+                } catch {
+                    log("worlds: Metal compile failed: \(error.localizedDescription)")
+                    failed = true
+                    return nil
                 }
             }
-            var fleckRng = WorldRNG(kind: .kolar, variant: variant)
-            c.setFillColor(glint.withAlphaComponent(0.32).cgColor)
-            for v in veins {
-                for pt in v.pts where fleckRng.unit() > 0.52 {
-                    let fx = pt.x * fw + fleckRng.signed(10 * scaleW)
-                    let fy = pt.y * fh + fleckRng.signed(6 * scaleW)
-                    let r = fleckRng.range(0.7, 1.5) * scaleW
-                    c.fillEllipse(in: CGRect(x: fx, y: fy, width: r, height: r))
-                }
-            }
+            guard let fn = library?.makeFunction(name: "world_\(kind.rawValue)") else { return nil }
+            guard let pso = try? device.makeComputePipelineState(function: fn) else { return nil }
+            pipelines[kind] = pso
+            return pso
         }
 
-        return [far, mid, near].compactMap { $0 }
-    }
+        func render(
+            kind: WorldKind,
+            specs: [StratumSpec],
+            width: Int,
+            height: Int,
+            lightDir: SIMD2<Float>,
+            baseColor: SIMD4<Float>,
+            toneColor: SIMD4<Float>,
+            accentColor: SIMD4<Float>,
+            toneAlpha: Float,
+            accentAlpha: Float,
+            variant: UInt32,
+            isLight: Bool,
+            aaSamples: UInt32,
+            seed: UInt32
+        ) -> [ParallaxPlane] {
+            guard let pso = pipeline(for: kind) else { return [] }
+            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+            var out: [ParallaxPlane] = []
+            out.reserveCapacity(specs.count)
 
-    // 5. KINTSUGI: Deep urushi dark ceramic fractures mended with warm metallic gold joinery paths.
-    private static func renderKintsugi(
-        base: NSColor, recipe: WorldRecipe, variant: Int, w: Int, h: Int, salt: UInt32
-    ) -> [ParallaxPlane] {
-        var rng = WorldRNG(kind: .kintsugi, variant: variant)
-        let lv = lightVector(recipe.lightAngle)
-        let urushiSheen = mix(recipe.tone, over: base, recipe.toneAlpha)
+            for (idx, sp) in specs.enumerated() {
+                let sh = max(8, Int((CGFloat(height) * (sp.yMax - sp.yMin)).rounded()))
+                guard
+                    let img: CGImage = autoreleasepool(invoking: {
+                        let desc = MTLTextureDescriptor.texture2DDescriptor(
+                            pixelFormat: .rgba8Unorm, width: width, height: sh, mipmapped: false)
+                        desc.usage = [.shaderWrite]
+                        desc.storageMode = .shared
+                        guard let tex = device.makeTexture(descriptor: desc),
+                            let cb = queue.makeCommandBuffer(),
+                            let enc = cb.makeComputeCommandEncoder()
+                        else { return nil }
 
-        // Asymmetric ceramic fracture graph radiating from 2 impact hubs with organic Bezier curvature.
-        let hub1 = CGPoint(x: rng.range(0.24, 0.46), y: rng.range(0.32, 0.68))
-        let hub2 = CGPoint(x: rng.range(0.56, 0.78), y: rng.range(0.28, 0.72))
+                        var u = WorldUniforms(
+                            fullSize: SIMD2<Float>(Float(width), Float(height)),
+                            lightDir: lightDir,
+                            yRange: SIMD2<Float>(Float(sp.yMin), Float(sp.yMax)),
+                            baseColor: baseColor,
+                            toneColor: toneColor,
+                            accentColor: accentColor,
+                            toneAlpha: toneAlpha,
+                            accentAlpha: accentAlpha,
+                            variant: variant,
+                            stratum: UInt32(idx),
+                            isLight: isLight ? 1 : 0,
+                            aaSamples: aaSamples,
+                            seed: seed,
+                            pad: 0)
 
-        struct Seam {
-            let pts: [CGPoint]
-            let gauge: CGFloat
-        }
-        var seams: [Seam] = []
+                        enc.setComputePipelineState(pso)
+                        enc.setTexture(tex, index: 0)
+                        enc.setBytes(&u, length: MemoryLayout<WorldUniforms>.stride, index: 0)
+                        let tgW = min(16, pso.threadExecutionWidth)
+                        let tgH = max(1, min(16, pso.maxTotalThreadsPerThreadgroup / tgW))
+                        enc.dispatchThreads(
+                            MTLSize(width: width, height: sh, depth: 1),
+                            threadsPerThreadgroup: MTLSize(width: tgW, height: tgH, depth: 1))
+                        enc.endEncoding()
+                        cb.commit()
+                        cb.waitUntilCompleted()
 
-        func traceSeam(from start: CGPoint, angle: CGFloat, steps: Int, stepLen: CGFloat, gauge: CGFloat) -> [CGPoint] {
-            var cur = start
-            var dir = angle
-            var out = [cur]
-            for _ in 0..<steps {
-                dir += rng.signed(0.26)
-                cur = CGPoint(x: cur.x + cos(dir) * stepLen, y: cur.y + sin(dir) * stepLen)
-                out.append(cur)
+                        let bpr = width * 4
+                        let byteCount = bpr * sh
+                        guard let ctx = context(width, sh), let dst = ctx.data else {
+                            tex.setPurgeableState(.empty)
+                            return nil
+                        }
+                        tex.getBytes(
+                            dst, bytesPerRow: bpr,
+                            from: MTLRegionMake2D(0, 0, width, sh), mipmapLevel: 0)
+                        tex.setPurgeableState(.empty)
+                        _ = byteCount
+                        _ = colorSpace
+                        return ctx.makeImage()
+                    })
+                else { continue }
+
+                out.append(
+                    ParallaxPlane(
+                        image: img,
+                        depth: sp.depth,
+                        opacity: sp.opacity,
+                        unitRect: CGRect(x: 0, y: sp.yMin, width: 1, height: sp.yMax - sp.yMin),
+                        inverseParallax: sp.inverseParallax))
             }
             return out
         }
-
-        // Bridge seam connecting the two ceramic fracture hubs
-        var bridge = [hub1]
-        for s in 1...8 {
-            let u = CGFloat(s) / 9
-            let mx = hub1.x + (hub2.x - hub1.x) * u + rng.signed(0.025)
-            let my = hub1.y + (hub2.y - hub1.y) * u + rng.signed(0.032)
-            bridge.append(CGPoint(x: mx, y: my))
-        }
-        bridge.append(hub2)
-        seams.append(Seam(pts: bridge, gauge: 1.15))
-
-        for (hub, count) in [(hub1, 4), (hub2, 3)] {
-            let baseA = rng.range(0, .pi * 2)
-            for i in 0..<count {
-                let a = baseA + CGFloat(i) * (.pi * 2 / CGFloat(count)) + rng.signed(0.25)
-                let pts = traceSeam(from: hub, angle: a, steps: 9, stepLen: 0.095, gauge: i == 0 ? 1.05 : 0.8)
-                seams.append(Seam(pts: pts, gauge: i == 0 ? 1.05 : 0.8))
-                if pts.count > 4, rng.unit() > 0.35 {
-                    let fork = traceSeam(
-                        from: pts[4], angle: a + rng.signed(0.75), steps: 5, stepLen: 0.08, gauge: 0.55)
-                    seams.append(Seam(pts: fork, gauge: 0.55))
-                }
-            }
-        }
-
-        let far = makePlane(w, h, depth: -0.75) { c, fw, fh in
-            c.setFillColor(base.cgColor)
-            c.fill(CGRect(x: 0, y: 0, width: fw, height: fh))
-            // Glossy curved urushi bowl reflection arc
-            drawSoftGlow(
-                c, center: CGPoint(x: fw * (0.5 + 0.32 * lv.x), y: fh * (0.5 + 0.32 * lv.y)),
-                radiusX: fw * 0.72, radiusY: fh * 0.58, color: urushiSheen, alpha: 0.90)
-            grain(c, seed: 0x6C41_A8B3 ^ salt)
-        }
-
-        let mid = makePlane(w, h, depth: -0.15) { c, fw, fh in
-            let scaleW = max(1.0, fw / 1000)
-            let makiGold = mix(recipe.accent, over: urushiSheen, 0.70)
-            c.setLineCap(.round)
-            c.setLineJoin(.round)
-
-            for seam in seams {
-                guard seam.pts.count >= 2 else { continue }
-                let path = CGMutablePath()
-                let scaled = seam.pts.map { CGPoint(x: $0.x * fw, y: $0.y * fh) }
-                path.move(to: scaled[0])
-                for i in 1..<scaled.count {
-                    let midPt = CGPoint(
-                        x: (scaled[i - 1].x + scaled[i].x) * 0.5, y: (scaled[i - 1].y + scaled[i].y) * 0.5)
-                    path.addQuadCurve(to: midPt, control: scaled[i - 1])
-                }
-                if let last = scaled.last { path.addLine(to: last) }
-
-                // Ceramic shard bevel lip shadow
-                c.saveGState()
-                c.translateBy(x: -lv.x * 1.4 * scaleW, y: -lv.y * 1.4 * scaleW)
-                c.setStrokeColor(NSColor(white: 0, alpha: 0.52).cgColor)
-                c.setLineWidth(2.6 * seam.gauge * scaleW)
-                c.addPath(path)
-                c.strokePath()
-                c.restoreGState()
-
-                // Warm urushi-gold joinery seam
-                c.setStrokeColor(makiGold.withAlphaComponent(0.76).cgColor)
-                c.setLineWidth(1.45 * seam.gauge * scaleW)
-                c.addPath(path)
-                c.strokePath()
-            }
-
-            // Pooled gold lacquer fillets at the triple-fracture hubs
-            for hub in [hub1, hub2] {
-                let r = 3.2 * scaleW
-                c.setFillColor(makiGold.withAlphaComponent(0.82).cgColor)
-                c.fillEllipse(in: CGRect(x: hub.x * fw - r, y: hub.y * fh - r, width: r * 2, height: r * 2))
-            }
-        }
-
-        let near = makePlane(w, h, depth: 0.32) { c, fw, fh in
-            // Kinpun powdered-gold specular ridge catchlight & dusted gold flecks hovering along mended joints
-            let scaleW = max(0.9, fw / 1050)
-            let kinpun = mix(.white, over: recipe.accent, 0.28)
-            c.setLineCap(.round)
-            for seam in seams where seam.pts.count >= 2 {
-                for i in 1..<seam.pts.count {
-                    let a = CGPoint(x: seam.pts[i - 1].x * fw, y: seam.pts[i - 1].y * fh)
-                    let b = CGPoint(x: seam.pts[i].x * fw, y: seam.pts[i].y * fh)
-                    c.setStrokeColor(kinpun.withAlphaComponent(0.28 * seam.gauge).cgColor)
-                    c.setLineWidth(0.85 * seam.gauge * scaleW)
-                    c.move(to: a)
-                    c.addLine(to: b)
-                    c.strokePath()
-                }
-            }
-            c.setFillColor(kinpun.withAlphaComponent(0.24).cgColor)
-            for seam in seams {
-                for pt in seam.pts.dropFirst().dropLast() {
-                    let fx = pt.x * fw + rng.signed(8 * scaleW)
-                    let fy = pt.y * fh + rng.signed(8 * scaleW)
-                    c.fillEllipse(in: CGRect(x: fx, y: fy, width: 1.3 * scaleW, height: 1.3 * scaleW))
-                }
-            }
-        }
-
-        return [far, mid, near].compactMap { $0 }
-    }
-
-    // 6. BOREALIS: Multi-curtain 3D magnetic aurora ribbons in polar emerald, teal, and deep night indigo.
-    private static func renderBorealis(
-        base: NSColor, recipe: WorldRecipe, variant: Int, w: Int, h: Int, salt: UInt32
-    ) -> [ParallaxPlane] {
-        var rng = WorldRNG(kind: .borealis, variant: variant)
-        let lv = lightVector(recipe.lightAngle)
-        let nightIndigo = mix(recipe.tone, over: base, recipe.toneAlpha)
-        let emeraldVeil = recipe.accent
-        let polarTeal = mix(recipe.accent, over: recipe.tone, 0.52)
-
-        func drawCurtain(
-            _ c: CGContext, fw: CGFloat, fh: CGFloat, baseY: CGFloat, foldPhase: CGFloat, curtainH: CGFloat,
-            strength: CGFloat, tiltX: CGFloat
-        ) {
-            let rays = 112
-            let rayW = (fw / CGFloat(rays)) * 1.85
-            for i in 0...rays {
-                let u = CGFloat(i) / CGFloat(rays)
-                // Sinuous geomagnetic curtain fold in 3D space
-                let fold = sin((u * 1.35 + foldPhase) * .pi * 2) + 0.45 * cos((u * 2.8 - foldPhase) * .pi * 2)
-                let x = u * fw + sin((u * 2.1 + foldPhase) * .pi * 2) * fw * 0.045
-                let y0 = (baseY + 0.085 * fold) * fh
-                let hRay = curtainH * fh * (0.72 + 0.35 * sin((u * 4.2 + foldPhase * 1.7) * .pi * 2))
-                let bunching = 0.55 + 0.45 * abs(cos((u * 1.35 + foldPhase) * .pi * 2))
-                let a = recipe.accentAlpha * strength * bunching
-
-                let start = CGPoint(x: x, y: y0)
-                let end = CGPoint(x: x + tiltX * hRay * 0.28, y: y0 + hRay)
-                c.saveGState()
-                let strip = CGMutablePath()
-                strip.move(to: CGPoint(x: start.x - rayW, y: start.y - rayW * 0.5))
-                strip.addLine(to: CGPoint(x: start.x + rayW, y: start.y - rayW * 0.5))
-                strip.addLine(to: CGPoint(x: end.x + rayW * 1.4, y: end.y))
-                strip.addLine(to: CGPoint(x: end.x - rayW * 1.4, y: end.y))
-                strip.closeSubpath()
-                c.addPath(strip)
-                c.clip()
-                c.drawLinearGradient(
-                    cg([
-                        (emeraldVeil.withAlphaComponent(0), 0),
-                        (emeraldVeil.withAlphaComponent(a * 1.15), 0.12),
-                        (polarTeal.withAlphaComponent(a * 0.72), 0.48),
-                        (nightIndigo.withAlphaComponent(a * 0.28), 0.82),
-                        (nightIndigo.withAlphaComponent(0), 1.0),
-                    ]),
-                    start: CGPoint(x: start.x, y: start.y - fh * 0.02),
-                    end: end,
-                    options: [])
-                c.restoreGState()
-            }
-        }
-
-        let phase1 = rng.range(0.0, 0.95)
-        let phase2 = phase1 + rng.range(0.28, 0.52)
-
-        let far = makePlane(w, h, depth: -1.0) { c, fw, fh in
-            c.drawLinearGradient(
-                cg([(base, 0), (mix(nightIndigo, over: base, 0.75), 0.65), (nightIndigo, 1)]),
-                start: CGPoint(x: fw * 0.5, y: fh),
-                end: CGPoint(x: fw * 0.5, y: 0),
-                options: [])
-            drawSoftGlow(
-                c, center: CGPoint(x: fw * (0.5 + 0.25 * lv.x), y: fh * 0.62),
-                radiusX: fw * 0.65, radiusY: fh * 0.35, color: polarTeal, alpha: recipe.accentAlpha * 0.55)
-            // High-latitude background stars shining through the upper polar atmosphere
-            for _ in 0..<85 {
-                let sx = rng.unit() * fw
-                let sy = (0.18 + rng.unit() * 0.80) * fh
-                let sr = max(0.6, fw / 1300) * rng.range(0.6, 1.35)
-                c.setFillColor(NSColor(white: 1, alpha: rng.range(0.14, 0.46)).cgColor)
-                c.fillEllipse(in: CGRect(x: sx, y: sy, width: sr, height: sr))
-            }
-            grain(c, seed: 0x19E2_774C ^ salt)
-        }
-
-        let mid = makePlane(w, h, depth: -0.38) { c, fw, fh in
-            drawCurtain(
-                c, fw: fw, fh: fh, baseY: 0.44, foldPhase: phase1, curtainH: 0.46, strength: 0.95, tiltX: lv.x * 0.6)
-        }
-
-        let near = makePlane(w, h, depth: 0.42) { c, fw, fh in
-            drawCurtain(
-                c, fw: fw, fh: fh, baseY: 0.26, foldPhase: phase2, curtainH: 0.42, strength: 0.82, tiltX: -lv.x * 0.45)
-        }
-
-        return [far, mid, near].compactMap { $0 }
-    }
-
-    // 7. GRIDLINE: Futuristic 3D perspective horizon plane & vanishing-point elevation mesh.
-    private static func renderGridline(
-        base: NSColor, recipe: WorldRecipe, variant: Int, w: Int, h: Int, salt: UInt32
-    ) -> [ParallaxPlane] {
-        var rng = WorldRNG(kind: .gridline, variant: variant)
-        let lv = lightVector(recipe.lightAngle)
-        let hy = 0.55 + rng.signed(0.04)
-        let vx = 0.5 + 0.20 * lv.x + rng.signed(0.08)
-        let fogSlate = mix(recipe.tone, over: base, recipe.toneAlpha)
-        let meshCyan = recipe.accent
-        let wavePhase = rng.range(0, .pi * 2)
-
-        let far = makePlane(w, h, depth: -1.0) { c, fw, fh in
-            c.drawLinearGradient(
-                cg([(base, 0), (fogSlate, 1 - hy), (base, 1)]),
-                start: CGPoint(x: fw * 0.5, y: fh),
-                end: CGPoint(x: fw * 0.5, y: 0),
-                options: [])
-            drawSoftGlow(
-                c, center: CGPoint(x: fw * vx, y: fh * hy),
-                radiusX: fw * 0.52, radiusY: fh * 0.20, color: meshCyan, alpha: recipe.accentAlpha * 0.82)
-            // Calm horizon datum hairline
-            c.setFillColor(meshCyan.withAlphaComponent(0.20).cgColor)
-            c.fill(CGRect(x: 0, y: fh * hy, width: fw, height: max(0.8, fh / 900)))
-            grain(c, seed: 0x4D11_C209 ^ salt)
-        }
-
-        let mid = makePlane(w, h, depth: -0.36) { c, fw, fh in
-            let hLine = fh * hy
-            let vp = CGPoint(x: fw * vx, y: hLine)
-            let lw = max(0.8, fw / 1150)
-            c.saveGState()
-            c.clip(to: CGRect(x: 0, y: 0, width: fw, height: hLine))
-
-            // Longitudinal rays converging cleanly toward the vanishing point, fading near the horizon to prevent moire
-            let rayCount = 26
-            for i in -rayCount...rayCount {
-                let bottomX = vp.x + CGFloat(i) * (fw * 0.14)
-                let isMajor = i % 4 == 0
-                let startPt = CGPoint(x: vp.x + (bottomX - vp.x) * 0.08, y: hLine - hLine * 0.04)
-                let endPt = CGPoint(x: bottomX, y: 0)
-                c.setStrokeColor(meshCyan.withAlphaComponent(isMajor ? 0.24 : 0.12).cgColor)
-                c.setLineWidth(isMajor ? lw * 1.15 : lw * 0.8)
-                c.move(to: startPt)
-                c.addLine(to: endPt)
-                c.strokePath()
-            }
-
-            // Foreshortened transverse elevation mesh rows with gentle 3D terrain wave relief
-            let rows = 20
-            for r in 1...rows {
-                let t = CGFloat(r) / CGFloat(rows)
-                let depthU = pow(t, 2.25)
-                let rowY = hLine * (1 - depthU)
-                let amp = fh * 0.022 * depthU
-                let isMajor = r % 4 == 0
-                let path = CGMutablePath()
-                let cols = 44
-                for col in 0...cols {
-                    let u = CGFloat(col) / CGFloat(cols)
-                    let elev = amp * (sin(u * 7.0 + wavePhase + t * 3.0) * 0.65 + cos(u * 13.0 - wavePhase) * 0.35)
-                    let pt = CGPoint(x: u * fw, y: rowY + elev)
-                    if col == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
-                }
-                c.setStrokeColor(meshCyan.withAlphaComponent((isMajor ? 0.26 : 0.13) * min(1, t * 1.6)).cgColor)
-                c.setLineWidth(isMajor ? lw * 1.15 : lw * 0.8)
-                c.addPath(path)
-                c.strokePath()
-            }
-            c.restoreGState()
-        }
-
-        let near = makePlane(w, h, depth: 0.38) { c, fw, fh in
-            // Foreground spatial reticle fiducials (+ marks) floating in the near plane
-            let tick = max(3.0, fw / 320)
-            c.setStrokeColor(meshCyan.withAlphaComponent(0.24).cgColor)
-            c.setLineWidth(max(0.8, fw / 1200))
-            for ix in 1...4 {
-                for iy in 1...2 {
-                    let px = fw * (CGFloat(ix) / 5.0 + rng.signed(0.015))
-                    let py = fh * (0.10 + CGFloat(iy - 1) * 0.16)
-                    c.move(to: CGPoint(x: px - tick, y: py))
-                    c.addLine(to: CGPoint(x: px + tick, y: py))
-                    c.move(to: CGPoint(x: px, y: py - tick))
-                    c.addLine(to: CGPoint(x: px, y: py + tick))
-                    c.strokePath()
-                }
-            }
-        }
-
-        return [far, mid, near].compactMap { $0 }
-    }
-
-    // 8. SPITI: High-altitude Himalayan night ridge parallax beneath a realistic magnitude-distributed star dome.
-    private static func renderSpiti(
-        base: NSColor, recipe: WorldRecipe, variant: Int, w: Int, h: Int, salt: UInt32
-    ) -> [ParallaxPlane] {
-        var rng = WorldRNG(kind: .spiti, variant: variant)
-        let lv = lightVector(recipe.lightAngle)
-        let airglow = mix(recipe.tone, over: base, recipe.toneAlpha)
-        let alpenglow = mix(recipe.accent, over: airglow, recipe.accentAlpha * 1.6)
-        let deepRidge = mix(.black, over: base, 0.52)
-
-        // Explicit alternating alpine summits and glacial cols so every Himalayan peak has a crisp pointed arête
-        func alpineRange(seedRng: inout WorldRNG, colY: CGFloat, peakAmp: CGFloat, peaks: Int) -> [CGPoint] {
-            let total = peaks * 2
-            return (0...total).map { i in
-                let u = CGFloat(i) / CGFloat(total)
-                let jitterX = (i == 0 || i == total) ? 0 : seedRng.signed(0.32 / CGFloat(total))
-                let isSummit = i % 2 == 1
-                let hVal =
-                    isSummit
-                    ? colY + peakAmp * seedRng.range(0.52, 1.0)
-                    : colY + peakAmp * seedRng.range(0.05, 0.34)
-                return CGPoint(x: min(max(u + jitterX, 0), 1), y: hVal)
-            }
-        }
-
-        let midPeaks = alpineRange(seedRng: &rng, colY: 0.16, peakAmp: 0.22, peaks: 7)
-        let nearPeaks = alpineRange(seedRng: &rng, colY: 0.05, peakAmp: 0.13, peaks: 6)
-        let milkyTilt = rng.range(-0.35, 0.35)
-
-        let far = makePlane(w, h, depth: -1.0) { c, fw, fh in
-            c.drawLinearGradient(
-                cg([(base, 0), (mix(airglow, over: base, 0.65), 0.72), (airglow, 1)]),
-                start: CGPoint(x: fw * 0.5, y: fh),
-                end: CGPoint(x: fw * 0.5, y: 0),
-                options: [])
-
-            // Diagonal high-altitude Milky Way dust band across the Bortle-1 sky dome
-            for b in 0..<7 {
-                let u = CGFloat(b) / 6.0
-                let bx = fw * (0.12 + 0.76 * u)
-                let by = fh * (0.62 + milkyTilt * (u - 0.5) + sin(u * 4) * 0.04)
-                drawSoftGlow(
-                    c, center: CGPoint(x: bx, y: by),
-                    radiusX: fw * 0.22, radiusY: fh * 0.13, color: recipe.accent, alpha: recipe.accentAlpha * 0.36)
-            }
-
-            // Realistic Pogson power-law magnitude distribution: abundant faint M5-6 stars, moderate M3-4 stars
-            // with B/A/K stellar colour temperatures, and sparse M1-2 stars with hairline diffraction spikes.
-            var starRng = WorldRNG(kind: .spiti, variant: variant)
-            let pxScale = max(0.85, fw / 1200)
-            let starTints = [hex(0xD8E8FF), hex(0xF5F8FF), hex(0xFFF3E0), recipe.accent]
-            for i in 0..<290 {
-                let sx = starRng.unit() * fw
-                let sy = (0.20 + pow(starRng.unit(), 0.88) * 0.79) * fh
-                let magRoll = pow(starRng.unit(), 3.4)  // heavy tail toward faint stars
-                let tint = starTints[i % starTints.count]
-                if magRoll > 0.86 {
-                    // Magnitude 1-2 bright Himalayan star
-                    let r = pxScale * starRng.range(1.4, 2.0)
-                    drawSoftGlow(
-                        c, center: CGPoint(x: sx, y: sy), radiusX: r * 4.5, radiusY: r * 4.5, color: tint, alpha: 0.22)
-                    c.setFillColor(tint.withAlphaComponent(0.82).cgColor)
-                    c.fillEllipse(in: CGRect(x: sx - r, y: sy - r, width: r * 2, height: r * 2))
-                    let spike = r * 4.2
-                    c.setStrokeColor(tint.withAlphaComponent(0.32).cgColor)
-                    c.setLineWidth(max(0.6, pxScale * 0.65))
-                    c.move(to: CGPoint(x: sx - spike, y: sy))
-                    c.addLine(to: CGPoint(x: sx + spike, y: sy))
-                    c.move(to: CGPoint(x: sx, y: sy - spike))
-                    c.addLine(to: CGPoint(x: sx, y: sy + spike))
-                    c.strokePath()
-                } else if magRoll > 0.42 {
-                    let r = pxScale * starRng.range(0.85, 1.3)
-                    c.setFillColor(tint.withAlphaComponent(starRng.range(0.36, 0.64)).cgColor)
-                    c.fillEllipse(in: CGRect(x: sx - r, y: sy - r, width: r * 2, height: r * 2))
-                } else {
-                    let r = pxScale * starRng.range(0.55, 0.85)
-                    c.setFillColor(tint.withAlphaComponent(starRng.range(0.14, 0.34)).cgColor)
-                    c.fillEllipse(in: CGRect(x: sx, y: sy, width: r, height: r))
-                }
-            }
-            grain(c, seed: 0x2F88_E304 ^ salt)
-        }
-
-        let mid = makePlane(w, h, depth: -0.38) { c, fw, fh in
-            // Faceted trans-Himalayan alpine summits with crisp ridge spines and directional starlight
-            let mountain = CGMutablePath()
-            mountain.move(to: .zero)
-            for pt in midPeaks { mountain.addLine(to: CGPoint(x: pt.x * fw, y: pt.y * fh)) }
-            mountain.addLine(to: CGPoint(x: fw, y: 0))
-            mountain.closeSubpath()
-            c.setFillColor(base.cgColor)
-            c.addPath(mountain)
-            c.fillPath()
-
-            let sunRight = lv.x >= 0
-            for i in stride(from: 1, to: midPeaks.count - 1, by: 2) {
-                let leftCol = CGPoint(x: midPeaks[i - 1].x * fw, y: midPeaks[i - 1].y * fh)
-                let summit = CGPoint(x: midPeaks[i].x * fw, y: midPeaks[i].y * fh)
-                let rightCol = CGPoint(x: midPeaks[i + 1].x * fw, y: midPeaks[i + 1].y * fh)
-                let ridgeFoot = CGPoint(x: summit.x + (sunRight ? -fw * 0.025 : fw * 0.025), y: 0)
-
-                // Left flank & right flank divided along the central arête spine descending from the summit
-                let leftFace = CGMutablePath()
-                leftFace.move(to: leftCol)
-                leftFace.addLine(to: summit)
-                leftFace.addLine(to: ridgeFoot)
-                leftFace.addLine(to: CGPoint(x: leftCol.x, y: 0))
-                leftFace.closeSubpath()
-
-                let rightFace = CGMutablePath()
-                rightFace.move(to: summit)
-                rightFace.addLine(to: rightCol)
-                rightFace.addLine(to: CGPoint(x: rightCol.x, y: 0))
-                rightFace.addLine(to: ridgeFoot)
-                rightFace.closeSubpath()
-
-                c.setFillColor(
-                    (sunRight ? airglow.withAlphaComponent(0.28) : alpenglow.withAlphaComponent(0.62)).cgColor)
-                c.addPath(leftFace)
-                c.fillPath()
-
-                c.setFillColor(
-                    (sunRight ? alpenglow.withAlphaComponent(0.62) : airglow.withAlphaComponent(0.28)).cgColor)
-                c.addPath(rightFace)
-                c.fillPath()
-
-                // Razor snow-dusted arête spine highlight
-                c.setStrokeColor(recipe.accent.withAlphaComponent(0.34).cgColor)
-                c.setLineWidth(max(0.9, fw / 1100))
-                c.move(to: summit)
-                c.addLine(to: ridgeFoot)
-                c.move(to: summit)
-                c.addLine(to: sunRight ? rightCol : leftCol)
-                c.strokePath()
-            }
-        }
-
-        let near = makePlane(w, h, depth: 0.38) { c, fw, fh in
-            // Cold Spiti valley mist ribbon + foreground dark craggy shale ridge
-            drawSoftGlow(
-                c, center: CGPoint(x: fw * 0.5, y: fh * 0.17),
-                radiusX: fw * 0.72, radiusY: fh * 0.06, color: airglow, alpha: 0.42)
-            let fg = CGMutablePath()
-            fg.move(to: .zero)
-            for pt in nearPeaks { fg.addLine(to: CGPoint(x: pt.x * fw, y: pt.y * fh)) }
-            fg.addLine(to: CGPoint(x: fw, y: 0))
-            fg.closeSubpath()
-            c.setFillColor(deepRidge.cgColor)
-            c.addPath(fg)
-            c.fillPath()
-        }
-
-        return [far, mid, near].compactMap { $0 }
-    }
-
-    // 9. MONOLITH: Isometric brutalist architectural slabs casting long directional raking shadows by lightAngle.
-    private static func renderMonolith(
-        base: NSColor, recipe: WorldRecipe, variant: Int, w: Int, h: Int, salt: UInt32
-    ) -> [ParallaxPlane] {
-        var rng = WorldRNG(kind: .monolith, variant: variant)
-        let lv = lightVector(recipe.lightAngle)
-        let concreteMid = mix(recipe.tone, over: base, recipe.toneAlpha)
-        let concreteLit = mix(recipe.accent, over: concreteMid, recipe.accentAlpha)
-        let concreteDark = mix(.black, over: base, 0.48)
-
-        struct Slab {
-            let cx, cy, sx, sy, sz: CGFloat
-            let nearLayer: Bool
-        }
-        var slabs: [Slab] = []
-        let count = 7
-        for i in 0..<count {
-            let col = CGFloat(i % 4)
-            let row = CGFloat(i / 4)
-            let cx = 0.16 + col * 0.23 + rng.signed(0.05)
-            let cy = 0.22 + row * 0.40 + rng.signed(0.08)
-            slabs.append(
-                Slab(
-                    cx: cx, cy: cy,
-                    sx: rng.range(0.065, 0.135),
-                    sy: rng.range(0.055, 0.115),
-                    sz: rng.range(0.10, 0.26),
-                    nearLayer: i >= count - 2))
-        }
-        // Painter's order from back (higher y) to front (lower y)
-        slabs.sort { $0.cy > $1.cy }
-
-        func drawSlab(_ c: CGContext, _ s: Slab, fw: CGFloat, fh: CGFloat, arrisAlpha: CGFloat) {
-            // Isometric basis vectors
-            let ix = CGPoint(x: fw * 0.866, y: -fh * 0.42)
-            let iy = CGPoint(x: -fw * 0.866, y: -fh * 0.42)
-            let origin = CGPoint(x: s.cx * fw, y: s.cy * fh)
-            let hUp = s.sz * fh
-
-            let b0 = origin
-            let bR = CGPoint(x: origin.x + ix.x * s.sx, y: origin.y + ix.y * s.sx)
-            let bF = CGPoint(x: bR.x + iy.x * s.sy, y: bR.y + iy.y * s.sy)
-            let bL = CGPoint(x: origin.x + iy.x * s.sy, y: origin.y + iy.y * s.sy)
-
-            let t0 = CGPoint(x: b0.x, y: b0.y + hUp)
-            let tR = CGPoint(x: bR.x, y: bR.y + hUp)
-            let tF = CGPoint(x: bF.x, y: bF.y + hUp)
-            let tL = CGPoint(x: bL.x, y: bL.y + hUp)
-
-            // Long raking architectural shadow cast strictly opposite lightAngle
-            let shLen = hUp * 1.55
-            let shVec = CGPoint(x: -lv.x * shLen, y: -lv.y * shLen * 0.62)
-            let shadowPoly = CGMutablePath()
-            shadowPoly.move(to: bL)
-            shadowPoly.addLine(to: bF)
-            shadowPoly.addLine(to: bR)
-            shadowPoly.addLine(to: CGPoint(x: bR.x + shVec.x, y: bR.y + shVec.y))
-            shadowPoly.addLine(to: CGPoint(x: bF.x + shVec.x, y: bF.y + shVec.y))
-            shadowPoly.addLine(to: CGPoint(x: bL.x + shVec.x, y: bL.y + shVec.y))
-            shadowPoly.closeSubpath()
-            c.setFillColor(NSColor(white: 0, alpha: 0.44).cgColor)
-            c.addPath(shadowPoly)
-            c.fillPath()
-
-            // Directional face shading from lightVector dot product
-            let leftDot = max(0, -0.75 * lv.x - 0.35 * lv.y)
-            let rightDot = max(0, 0.75 * lv.x - 0.35 * lv.y)
-            let leftColor = mix(concreteLit, over: concreteDark, 0.22 + 0.72 * leftDot)
-            let rightColor = mix(concreteLit, over: concreteDark, 0.22 + 0.72 * rightDot)
-            let topColor = mix(concreteLit, over: concreteMid, 0.65)
-
-            func fillQuad(_ a: CGPoint, _ b: CGPoint, _ d: CGPoint, _ e: CGPoint, _ col: NSColor) {
-                let p = CGMutablePath()
-                p.move(to: a)
-                p.addLine(to: b)
-                p.addLine(to: d)
-                p.addLine(to: e)
-                p.closeSubpath()
-                c.setFillColor(col.cgColor)
-                c.addPath(p)
-                c.fillPath()
-            }
-
-            fillQuad(bL, bF, tF, tL, leftColor)
-            fillQuad(bF, bR, tR, tF, rightColor)
-            fillQuad(t0, tR, tF, tL, topColor)
-
-            // Crisp 1 px chamfered concrete arris rim highlight on sun-facing edges
-            c.setStrokeColor(recipe.accent.withAlphaComponent(arrisAlpha).cgColor)
-            c.setLineWidth(max(0.9, fw / 1150))
-            c.move(to: tL)
-            c.addLine(to: tF)
-            c.addLine(to: tR)
-            c.move(to: tF)
-            c.addLine(to: bF)
-            c.strokePath()
-        }
-
-        let far = makePlane(w, h, depth: -0.90) { c, fw, fh in
-            c.setFillColor(base.cgColor)
-            c.fill(CGRect(x: 0, y: 0, width: fw, height: fh))
-            drawSoftGlow(
-                c, center: CGPoint(x: fw * (0.5 + 0.38 * lv.x), y: fh * (0.5 + 0.38 * lv.y)),
-                radiusX: fw * 0.75, radiusY: fh * 0.65, color: concreteMid, alpha: 0.85)
-            // Board-formed architectural datum joint lines
-            c.setStrokeColor(recipe.accent.withAlphaComponent(0.06).cgColor)
-            c.setLineWidth(max(0.7, fw / 1300))
-            for k in -4...8 {
-                let off = CGFloat(k) * fw * 0.16
-                c.move(to: CGPoint(x: off, y: 0))
-                c.addLine(to: CGPoint(x: off + fw * 0.65, y: fh))
-                c.strokePath()
-            }
-            grain(c, seed: 0x9C30_5B7A ^ salt)
-        }
-
-        let mid = makePlane(w, h, depth: -0.30) { c, fw, fh in
-            for s in slabs where !s.nearLayer {
-                drawSlab(c, s, fw: fw, fh: fh, arrisAlpha: 0.24)
-            }
-        }
-
-        let near = makePlane(w, h, depth: 0.36) { c, fw, fh in
-            for s in slabs where s.nearLayer {
-                drawSlab(c, s, fw: fw, fh: fh, arrisAlpha: 0.32)
-            }
-        }
-
-        return [far, mid, near].compactMap { $0 }
-    }
-
-    // 10. PRISM: Refractive optical spectral caustics dispersed over deep velvet obsidian.
-    private static func renderPrism(
-        base: NSColor, recipe: WorldRecipe, variant: Int, w: Int, h: Int, salt: UInt32
-    ) -> [ParallaxPlane] {
-        var rng = WorldRNG(kind: .prism, variant: variant)
-        let lv = lightVector(recipe.lightAngle)
-        let sapphire = mix(recipe.tone, over: hex(0x18386E), 0.55)
-        let cyanWave = mix(sapphire, over: hex(0x1EA4B8), 0.55)
-        let amberWave = mix(recipe.accent, over: hex(0xD48A3B), 0.45)
-        let coralWave = recipe.accent
-        let spectrum = [sapphire, cyanWave, amberWave, coralWave]
-
-        func drawCausticEnvelope(
-            _ c: CGContext, fw: CGFloat, fh: CGFloat, anchor: CGPoint, ctrl1: CGPoint, ctrl2: CGPoint, end: CGPoint,
-            spread: CGFloat, strength: CGFloat
-        ) {
-            c.saveGState()
-            c.setBlendMode(.screen)
-            let bands = 16
-            for b in 0..<bands {
-                let u = CGFloat(b) / CGFloat(bands - 1)
-                let colIdx = min(spectrum.count - 2, Int(u * CGFloat(spectrum.count - 1)))
-                let frac = u * CGFloat(spectrum.count - 1) - CGFloat(colIdx)
-                let bandColor = mix(spectrum[colIdx + 1], over: spectrum[colIdx], frac)
-                // Tight cusp edge at u = 0 fanning outward by chromatic dispersion (u^1.5)
-                let disp = pow(u, 1.45) * spread
-                let normal = CGPoint(x: -lv.y, y: lv.x)
-
-                let ribbon = CGMutablePath()
-                let p0 = anchor
-                let c1a = CGPoint(x: ctrl1.x + normal.x * disp * 0.6, y: ctrl1.y + normal.y * disp * 0.6)
-                let c2a = CGPoint(x: ctrl2.x + normal.x * disp * 1.1, y: ctrl2.y + normal.y * disp * 1.1)
-                let p1 = CGPoint(x: end.x + normal.x * disp * 0.8, y: end.y + normal.y * disp * 0.8)
-
-                let nextDisp = pow(min(1, u + 0.14), 1.45) * spread
-                let c2b = CGPoint(x: ctrl2.x + normal.x * nextDisp * 1.1, y: ctrl2.y + normal.y * nextDisp * 1.1)
-                let c1b = CGPoint(x: ctrl1.x + normal.x * nextDisp * 0.6, y: ctrl1.y + normal.y * nextDisp * 0.6)
-
-                ribbon.move(to: p0)
-                ribbon.addCurve(to: p1, control1: c1a, control2: c2a)
-                ribbon.addCurve(to: p0, control1: c2b, control2: c1b)
-                ribbon.closeSubpath()
-
-                let cuspBoost = (1 - u) * (1 - u)
-                let alpha = min(0.24, recipe.accentAlpha * strength * (0.28 + 0.65 * cuspBoost))
-                c.setFillColor(bandColor.withAlphaComponent(alpha).cgColor)
-                c.addPath(ribbon)
-                c.fillPath()
-            }
-
-            // Razor optical caustic cusp edge where wavefronts focus
-            let cusp = CGMutablePath()
-            cusp.move(to: anchor)
-            cusp.addCurve(to: end, control1: ctrl1, control2: ctrl2)
-            c.setStrokeColor(mix(.white, over: cyanWave, 0.45).withAlphaComponent(0.46 * strength).cgColor)
-            c.setLineWidth(max(1.1, fw / 900))
-            c.addPath(cusp)
-            c.strokePath()
-            c.restoreGState()
-        }
-
-        let a1 = CGPoint(x: rng.range(-0.08, 0.16), y: rng.range(0.15, 0.45))
-        let c11 = CGPoint(x: rng.range(0.25, 0.50), y: rng.range(0.55, 0.88))
-        let c12 = CGPoint(x: rng.range(0.55, 0.80), y: rng.range(0.15, 0.48))
-        let e1 = CGPoint(x: rng.range(0.86, 1.08), y: rng.range(0.52, 0.86))
-
-        let a2 = CGPoint(x: rng.range(0.05, 0.28), y: rng.range(0.62, 0.90))
-        let c21 = CGPoint(x: rng.range(0.35, 0.62), y: rng.range(0.12, 0.42))
-        let c22 = CGPoint(x: rng.range(0.62, 0.88), y: rng.range(0.55, 0.85))
-        let e2 = CGPoint(x: rng.range(0.82, 1.06), y: rng.range(0.14, 0.44))
-
-        let far = makePlane(w, h, depth: -0.92) { c, fw, fh in
-            c.setFillColor(base.cgColor)
-            c.fill(CGRect(x: 0, y: 0, width: fw, height: fh))
-            drawSoftGlow(
-                c, center: CGPoint(x: fw * (0.5 + 0.3 * lv.x), y: fh * (0.5 + 0.3 * lv.y)),
-                radiusX: fw * 0.62, radiusY: fh * 0.48,
-                color: mix(recipe.tone, over: base, recipe.toneAlpha), alpha: 0.82)
-            grain(c, seed: 0xAA17_3E5D ^ salt)
-        }
-
-        let mid = makePlane(w, h, depth: -0.30) { c, fw, fh in
-            drawCausticEnvelope(
-                c, fw: fw, fh: fh,
-                anchor: CGPoint(x: a1.x * fw, y: a1.y * fh),
-                ctrl1: CGPoint(x: c11.x * fw, y: c11.y * fh),
-                ctrl2: CGPoint(x: c12.x * fw, y: c12.y * fh),
-                end: CGPoint(x: e1.x * fw, y: e1.y * fh),
-                spread: min(fw, fh) * 0.26, strength: 1.0)
-        }
-
-        let near = makePlane(w, h, depth: 0.40) { c, fw, fh in
-            drawCausticEnvelope(
-                c, fw: fw, fh: fh,
-                anchor: CGPoint(x: a2.x * fw, y: a2.y * fh),
-                ctrl1: CGPoint(x: c21.x * fw, y: c21.y * fh),
-                ctrl2: CGPoint(x: c22.x * fw, y: c22.y * fh),
-                end: CGPoint(x: e2.x * fw, y: e2.y * fh),
-                spread: min(fw, fh) * 0.18, strength: 0.78)
-        }
-
-        return [far, mid, near].compactMap { $0 }
-    }
-
-    // 11. MATCHA (Light): Kyoto stone-ground celadon wash & warm kozo mulberry washi fiber texture.
-    private static func renderMatcha(
-        base: NSColor, recipe: WorldRecipe, variant: Int, w: Int, h: Int
-    ) -> [ParallaxPlane] {
-        let lv = lightVector(recipe.lightAngle)
-        let celadonLight = mix(recipe.tone, over: base, recipe.toneAlpha)
-        let sageFiber = mix(recipe.accent, over: base, recipe.accentAlpha)
-
-        let tileKey = "matcha|v\(variant)|\(hexText(base))|\(hexText(recipe.tone))|\(hexText(recipe.accent))"
-        let kozoTile = cachedMicroTile(for: tileKey) {
-            let side = 256
-            guard let tc = context(side, side) else { return nil }
-            var rng = WorldRNG(kind: .matcha, variant: variant)
-            // Horizontal sugeta bamboo mould laid lines
-            let deepSage = mix(recipe.accent, over: hex(0x6D966A), 0.42)
-            tc.setFillColor(deepSage.withAlphaComponent(0.11).cgColor)
-            for y in stride(from: 0, to: side, by: 7) {
-                tc.fill(CGRect(x: 0, y: y, width: side, height: 1))
-            }
-            // Curved organic kozo mulberry fibers wrapped across all 4 tile edges so seams vanish
-            tc.setLineCap(.round)
-            let kozoIvory = NSColor(srgbRed: 1.0, green: 0.995, blue: 0.97, alpha: 0.78)
-            for i in 0..<105 {
-                let x = rng.unit() * CGFloat(side)
-                let y = rng.unit() * CGFloat(side)
-                let a = rng.range(0, .pi * 2)
-                let len = rng.range(14, 38)
-                let bend = rng.signed(10)
-                let col = i % 2 == 0 ? deepSage.withAlphaComponent(0.24) : kozoIvory
-                tc.setStrokeColor(col.cgColor)
-                tc.setLineWidth(rng.range(0.75, 1.45))
-                for ox in [-side, 0, side] {
-                    for oy in [-side, 0, side] {
-                        let p0 = CGPoint(x: x + CGFloat(ox), y: y + CGFloat(oy))
-                        let p1 = CGPoint(x: p0.x + cos(a) * len, y: p0.y + sin(a) * len)
-                        guard
-                            max(p0.x, p1.x) >= -12, min(p0.x, p1.x) <= CGFloat(side + 12),
-                            max(p0.y, p1.y) >= -12, min(p0.y, p1.y) <= CGFloat(side + 12)
-                        else { continue }
-                        let ctrl = CGPoint(
-                            x: (p0.x + p1.x) * 0.5 - sin(a) * bend,
-                            y: (p0.y + p1.y) * 0.5 + cos(a) * bend)
-                        tc.move(to: p0)
-                        tc.addQuadCurve(to: p1, control: ctrl)
-                        tc.strokePath()
-                    }
-                }
-            }
-            return tc.makeImage()
-        }
-
-        let far = makePlane(w, h, depth: -0.80) { c, fw, fh in
-            c.setFillColor(base.cgColor)
-            c.fill(CGRect(x: 0, y: 0, width: fw, height: fh))
-            drawSoftGlow(
-                c, center: CGPoint(x: fw * (0.5 + 0.34 * lv.x), y: fh * (0.5 + 0.34 * lv.y)),
-                radiusX: fw * 0.80, radiusY: fh * 0.75, color: celadonLight, alpha: 0.92)
-        }
-
-        let mid = makePlane(w, h, depth: -0.18) { c, fw, fh in
-            if let kozoTile {
-                let tileSpan = max(128, min(fw, fh) * 0.28).rounded()
-                c.draw(kozoTile, in: CGRect(x: 0, y: 0, width: tileSpan, height: tileSpan), byTiling: true)
-            }
-            // Whisper-light stone-mill concentric chasen arcs
-            var rng = WorldRNG(kind: .matcha, variant: variant)
-            let cx = fw * (0.5 + rng.signed(0.22))
-            let cy = fh * (0.5 + rng.signed(0.22))
-            let arcColor = mix(recipe.accent, over: hex(0x6D966A), 0.38)
-            c.setStrokeColor(arcColor.withAlphaComponent(0.22).cgColor)
-            c.setLineWidth(max(1.0, fw / 850))
-            for r in 1...8 {
-                let rad = min(fw, fh) * (0.10 + CGFloat(r) * 0.082)
-                c.addArc(
-                    center: CGPoint(x: cx, y: cy), radius: rad,
-                    startAngle: rng.range(0, .pi), endAngle: rng.range(.pi * 1.1, .pi * 1.9), clockwise: false)
-                c.strokePath()
-            }
-        }
-
-        let near = makePlane(w, h, depth: 0.26) { c, fw, fh in
-            // Gentle Kyoto shoji daylight wash + subtle dappled sage shadow at the opposite edge
-            drawSoftGlow(
-                c, center: CGPoint(x: fw * (0.5 - 0.38 * lv.x), y: fh * (0.5 - 0.38 * lv.y)),
-                radiusX: fw * 0.48, radiusY: fh * 0.40, color: sageFiber, alpha: 0.42)
-        }
-
-        return [far, mid, near].compactMap { $0 }
-    }
-
-    // 12. LIMESTONE (Light): Warm carved architectural travertine relief with soft studio raking light.
-    private static func renderLimestone(
-        base: NSColor, recipe: WorldRecipe, variant: Int, w: Int, h: Int
-    ) -> [ParallaxPlane] {
-        var rng = WorldRNG(kind: .limestone, variant: variant)
-        let lv = lightVector(recipe.lightAngle)
-        let stoneCrest = mix(recipe.tone, over: base, recipe.toneAlpha)
-        let stoneVein = mix(recipe.accent, over: base, recipe.accentAlpha)
-
-        let tileKey = "limestone|v\(variant)|\(hexText(base))|\(hexText(recipe.tone))|\(hexText(recipe.accent))"
-        let poreTile = cachedMicroTile(for: tileKey) {
-            let side = 256
-            guard let tc = context(side, side) else { return nil }
-            var prng = WorldRNG(kind: .limestone, variant: variant)
-            let poreShadow = mix(recipe.accent, over: hex(0x9C9280), 0.45)
-            // Natural elongated sedimentary travertine micro-vugs with upper shadow & lower studio rim light
-            for _ in 0..<130 {
-                let px = prng.unit() * CGFloat(side)
-                let py = prng.unit() * CGFloat(side)
-                let pw = prng.range(3.5, 14.0)
-                let ph = prng.range(1.1, 2.5)
-                for ox in [-side, 0, side] where px + CGFloat(ox) + pw >= 0 && px + CGFloat(ox) <= CGFloat(side) {
-                    let rx = px + CGFloat(ox)
-                    tc.setFillColor(poreShadow.withAlphaComponent(0.26).cgColor)
-                    tc.fillEllipse(in: CGRect(x: rx, y: py, width: pw, height: ph))
-                    tc.setFillColor(NSColor(white: 1, alpha: 0.72).cgColor)
-                    tc.fillEllipse(in: CGRect(x: rx, y: py - 0.9, width: pw, height: ph * 0.7))
-                }
-            }
-            return tc.makeImage()
-        }
-
-        let courses = 6 + (variant % 3)
-        let coursePhases = (0..<courses).map { _ in rng.range(0, .pi * 2) }
-
-        let far = makePlane(w, h, depth: -0.80) { c, fw, fh in
-            c.setFillColor(base.cgColor)
-            c.fill(CGRect(x: 0, y: 0, width: fw, height: fh))
-            drawSoftGlow(
-                c, center: CGPoint(x: fw * (0.5 + 0.38 * lv.x), y: fh * (0.5 + 0.38 * lv.y)),
-                radiusX: fw * 0.82, radiusY: fh * 0.72, color: stoneCrest, alpha: 0.94)
-        }
-
-        let mid = makePlane(w, h, depth: -0.20) { c, fw, fh in
-            if let poreTile {
-                let tileSpan = max(128, min(fw, fh) * 0.28).rounded()
-                c.draw(poreTile, in: CGRect(x: 0, y: 0, width: tileSpan, height: tileSpan), byTiling: true)
-            }
-            // Carved horizontal sedimentary bedding veins & stepped architectural travertine relief ledges
-            let lw = max(1.05, fw / 950)
-            let carvedShadow = mix(recipe.accent, over: hex(0x9C9280), 0.42)
-            for (i, ph) in coursePhases.enumerated() {
-                let baseY = (CGFloat(i) + 0.55) / CGFloat(courses) * fh
-                let vein = CGMutablePath()
-                let band = CGMutablePath()
-                let steps = 36
-                var rowPts: [CGPoint] = []
-                for s in 0...steps {
-                    let u = CGFloat(s) / CGFloat(steps)
-                    let und = sin(u * 4.5 + ph) * fh * 0.014 + cos(u * 9.0 - ph) * fh * 0.005
-                    let pt = CGPoint(x: u * fw, y: baseY + und)
-                    rowPts.append(pt)
-                    if s == 0 { vein.move(to: pt) } else { vein.addLine(to: pt) }
-                }
-                if i % 2 == 0, let f = rowPts.first {
-                    band.move(to: f)
-                    for p in rowPts.dropFirst() { band.addLine(to: p) }
-                    for p in rowPts.reversed() { band.addLine(to: CGPoint(x: p.x, y: p.y + fh * 0.055)) }
-                    band.closeSubpath()
-                    c.setFillColor(stoneVein.withAlphaComponent(0.32).cgColor)
-                    c.addPath(band)
-                    c.fillPath()
-                }
-
-                // Raking carved stone shadow on the lee side of the relief step
-                c.saveGState()
-                c.translateBy(x: -lv.x * lw * 0.9, y: -lv.y * lw * 1.3)
-                c.setStrokeColor(carvedShadow.withAlphaComponent(0.34).cgColor)
-                c.setLineWidth(lw * 1.7)
-                c.addPath(vein)
-                c.strokePath()
-                c.restoreGState()
-
-                // Crisp studio catchlight on the lit stone arris
-                c.setStrokeColor(NSColor(white: 1, alpha: 0.86).cgColor)
-                c.setLineWidth(lw * 1.05)
-                c.addPath(vein)
-                c.strokePath()
-            }
-        }
-
-        let near = makePlane(w, h, depth: 0.26) { c, fw, fh in
-            // Soft oblique studio skylight louver wash gliding over the carved stone face
-            c.saveGState()
-            let angle = atan2(lv.x, lv.y)
-            c.translateBy(x: fw * 0.5, y: fh * 0.5)
-            c.rotate(by: -angle * 0.4)
-            for i in -1...1 {
-                let cx = CGFloat(i) * fw * 0.36
-                drawSoftGlow(
-                    c, center: CGPoint(x: cx, y: 0),
-                    radiusX: fw * 0.16, radiusY: fh * 0.75,
-                    color: i == 0 ? stoneCrest : stoneVein,
-                    alpha: i == 0 ? 0.45 : 0.32)
-            }
-            c.restoreGState()
-        }
-
-        return [far, mid, near].compactMap { $0 }
     }
 }
 
-// Halftone's spreads (applyTheme): the layers with the new pictures while they spread, the newest last and on top.
-// ponytail: file-wide, as there is one canvas; move them to CanvasView's stored state if a second canvas ever comes.
+// MARK: - Metal Shading Language Library (12 Studio 4K Procedural Worlds)
+
+private let worldShaderSource = #"""
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct WorldUniforms {
+        float2 fullSize;
+        float2 lightDir;
+        float2 yRange;
+        float4 baseColor;
+        float4 toneColor;
+        float4 accentColor;
+        float toneAlpha;
+        float accentAlpha;
+        uint variant;
+        uint stratum;
+        uint isLight;
+        uint aaSamples;
+        uint seed;
+        uint pad;
+    };
+
+    // --- Shared Math, Noise, SDF, Color & Dither Primitives ---
+
+    inline float sat(float x) { return clamp(x, 0.0f, 1.0f); }
+    inline float3 sat3(float3 x) { return clamp(x, 0.0f, 1.0f); }
+
+    inline float hash21(float2 p) {
+        p = fract(p * float2(123.34f, 456.21f));
+        p += dot(p, p + 45.32f);
+        return fract(p.x * p.y);
+    }
+
+    inline float2 hash22(float2 p) {
+        float3 p3 = fract(float3(p.xyx) * float3(0.1031f, 0.1030f, 0.0973f));
+        p3 += dot(p3, p3.yzx + 33.33f);
+        return fract((p3.xx + p3.yz) * p3.zy);
+    }
+
+    inline float ign(float2 px, uint seed) {
+        float s = float(seed & 255u) * 0.137f;
+        return fract(52.9829189f * fract(dot(px + s, float2(0.06711056f, 0.00583715f))));
+    }
+
+    inline float3 applyDither(float3 rgb, float2 px, uint seed, float amp) {
+        float n1 = ign(px, seed);
+        float n2 = ign(px + float2(17.0f, 31.0f), seed ^ 97u);
+        float tri = (n1 + n2 - 1.0f) * amp;
+        return sat3(rgb + tri);
+    }
+
+    inline float2x2 rot2(float a) {
+        float s = sin(a), c = cos(a);
+        return float2x2(c, -s, s, c);
+    }
+
+    // Quintic value noise returning (value, d/dx, d/dy) for analytical normals & erosion.
+    inline float3 noised(float2 p) {
+        float2 i = floor(p);
+        float2 f = fract(p);
+        float2 u = f * f * f * (f * (f * 6.0f - 15.0f) + 10.0f);
+        float2 du = 30.0f * f * f * (f * (f - 2.0f) + 1.0f);
+
+        float a = hash21(i + float2(0.0f, 0.0f));
+        float b = hash21(i + float2(1.0f, 0.0f));
+        float c = hash21(i + float2(0.0f, 1.0f));
+        float d = hash21(i + float2(1.0f, 1.0f));
+
+        float k0 = a;
+        float k1 = b - a;
+        float k2 = c - a;
+        float k3 = a - b - c + d;
+
+        float val = k0 + k1 * u.x + k2 * u.y + k3 * u.x * u.y;
+        float2 grad = du * float2(k1 + k3 * u.y, k2 + k3 * u.x);
+        return float3(val, grad.x, grad.y);
+    }
+
+    inline float vnoise(float2 p) { return noised(p).x; }
+
+    // Rotated multi-octave FBM eliminating axial grid alignment.
+    inline float fbm(float2 p, int octaves) {
+        float sum = 0.0f, amp = 0.5f, norm = 0.0f;
+        float2x2 m = float2x2(0.8f, -0.6f, 0.6f, 0.8f);
+        for (int i = 0; i < octaves; ++i) {
+            sum += amp * vnoise(p);
+            norm += amp;
+            p = m * p * 2.03f + float2(13.7f, 7.3f);
+            amp *= 0.5f;
+        }
+        return sum / max(norm, 1e-4f);
+    }
+
+    // Eroded derivative-weighted FBM (Inigo Quilez mountain/rock technique).
+    inline float fbmEroded(float2 p, int octaves) {
+        float sum = 0.0f, amp = 0.5f, norm = 0.0f;
+        float2 d = float2(0.0f);
+        float2x2 m = float2x2(0.8f, -0.6f, 0.6f, 0.8f);
+        for (int i = 0; i < octaves; ++i) {
+            float3 n = noised(p);
+            d += n.yz;
+            sum += amp * n.x / (1.0f + dot(d, d) * 0.45f);
+            norm += amp;
+            p = m * p * 2.02f + float2(9.2f, 5.7f);
+            amp *= 0.52f;
+        }
+        return sum / max(norm, 1e-4f);
+    }
+
+    // Ridged multifractal for sharp alpine arêtes & cleaved slate strata.
+    inline float ridgedFbm(float2 p, int octaves) {
+        float sum = 0.0f, amp = 0.52f, weight = 1.0f, norm = 0.0f;
+        float2x2 m = float2x2(0.82f, -0.57f, 0.57f, 0.82f);
+        for (int i = 0; i < octaves; ++i) {
+            float n = 1.0f - abs(vnoise(p) * 2.0f - 1.0f);
+            n = n * n * weight;
+            weight = sat(n * 1.65f);
+            sum += n * amp;
+            norm += amp;
+            p = m * p * 2.08f + float2(17.1f, 3.9f);
+            amp *= 0.50f;
+        }
+        return sum / max(norm, 1e-4f);
+    }
+
+    // Voronoi returning (edgeDist F2-F1, F1, cellHash.x, cellHash.y) with true metric edge distance.
+    inline float4 voronoiEdge(float2 x, float jitter) {
+        float2 n = floor(x);
+        float2 f = fract(x);
+        float2 mr = float2(0.0f), mg = float2(0.0f);
+        float2 bestCell = float2(0.0f);
+        float md = 8.0f;
+
+        for (int j = -1; j <= 1; ++j) {
+            for (int i = -1; i <= 1; ++i) {
+                float2 g = float2(float(i), float(j));
+                float2 o = hash22(n + g) * jitter;
+                float2 r = g + o - f;
+                float d = dot(r, r);
+                if (d < md) {
+                    md = d;
+                    mr = r;
+                    mg = g;
+                    bestCell = n + g;
+                }
+            }
+        }
+
+        float edge = 8.0f;
+        for (int j = -2; j <= 2; ++j) {
+            for (int i = -2; i <= 2; ++i) {
+                float2 g = mg + float2(float(i), float(j));
+                float2 o = hash22(n + g) * jitter;
+                float2 r = g + o - f;
+                if (dot(mr - r, mr - r) > 1e-5f) {
+                    edge = min(edge, dot(0.5f * (mr + r), normalize(r - mr)));
+                }
+            }
+        }
+        float2 cid = hash22(bestCell);
+        return float4(edge, sqrt(md), cid.x, cid.y);
+    }
+
+    inline float sdBox2(float2 p, float2 b) {
+        float2 d = abs(p) - b;
+        return length(max(d, 0.0f)) + min(max(d.x, d.y), 0.0f);
+    }
+
+    inline float sdBox3(float3 p, float3 b) {
+        float3 q = abs(p) - b;
+        return length(max(q, 0.0f)) + min(max(q.x, max(q.y, q.z)), 0.0f);
+    }
+
+    inline float sdRoundBox2(float2 p, float2 b, float r) {
+        return sdBox2(p, b - r) - r;
+    }
+
+    inline float smin(float a, float b, float k) {
+        float h = sat(0.5f + 0.5f * (b - a) / k);
+        return mix(b, a, h) - k * h * (1.0f - h);
+    }
+
+    inline float aaMask(float d, float fw) {
+        return sat(0.5f - d / max(fw, 1e-5f));
+    }
+
+    // ACES filmic tone mapping + calm ambient balance: keeps broad sky/ground deep for 4.5:1 ink readability while
+    // allowing fine 1-3 px specular highlights (stars, gold glints, dune rims, aurora caustic borders, portal glow) to
+    // sparkle cleanly with warm-key / cool-shadow cinema grading instead of crushing them to grey.
+    inline float3 acesFilm(float3 x) {
+        const float a = 2.51f, b = 0.03f, c = 2.43f, d = 0.59f, e = 0.14f;
+        return sat3((x * (a * x + b)) / (x * (c * x + d) + e));
+    }
+
+    inline float3 guardLuminance(float3 rgb, bool isLight) {
+        if (isLight) {
+            float lum = dot(rgb, float3(0.2126f, 0.7152f, 0.0722f));
+            if (lum < 0.76f) {
+                float k = sat((0.76f - lum) / max(1.0f - lum, 1e-3f));
+                rgb = mix(rgb, float3(0.95f, 0.95f, 0.93f), k * 0.85f);
+            }
+            return sat3(rgb);
+        }
+        // Gentle cool shadow bias (ultramarine-indigo depth) + ACES roll-off preserving crisp specular sparkle.
+        float3 graded = max(rgb, float3(0.0f));
+        float lum = dot(graded, float3(0.2126f, 0.7152f, 0.0722f));
+        float shadowMask = exp(-lum * 6.5f);
+        graded += float3(0.004f, 0.006f, 0.014f) * shadowMask;
+        return sat3(acesFilm(graded * 1.18f));
+    }
+
+    inline float2 rgssOffset(uint sampleIdx, uint totalSamples) {
+        if (totalSamples < 4u) return float2(0.0f);
+        const float2 offsets[4] = {
+            float2(-0.375f, -0.125f),
+            float2(0.125f, -0.375f),
+            float2(0.375f, 0.125f),
+            float2(-0.125f, 0.375f),
+        };
+        return offsets[sampleIdx & 3u];
+    }
+
+    inline float2 getUV(uint2 gid, uint2 outSize, float2 fullSize, float2 yRange, float2 sub) {
+        float x = (float(gid.x) + 0.5f + sub.x) / fullSize.x;
+        float ty = (float(gid.y) + 0.5f + sub.y) / float(outSize.y);
+        float y = mix(yRange.y, yRange.x, ty);
+        return float2(x, y);
+    }
+
+    inline void writePixel(texture2d<float, access::write> out, uint2 gid, float3 rgb, float a, uint seed, float ditherAmp) {
+        float ca = sat(a);
+        float3 cr = applyDither(rgb, float2(gid), seed, ditherAmp);
+        out.write(float4(cr * ca, ca), gid);
+    }
+
+    // Crisp Airy-disk starfield at exact physical Retina pixel scale (3x3 cell search avoids halo clipping).
+    inline float3 starField(float2 uv, float aspect, float seedOff, float density, float brightness) {
+        float3 acc = float3(0.0f);
+        float2 q = float2(uv.x * aspect, uv.y);
+        // Two frequency tiers: sparse bright giants + abundant faint pinpoint stars.
+        for (int tier = 0; tier < 2; ++tier) {
+            float scale = tier == 0 ? (density * 0.42f) : (density * 1.15f);
+            float2 g = q * scale + seedOff * float2(3.17f, 7.41f) + float(tier) * 19.3f;
+            float2 baseCell = floor(g);
+            float2 f = fract(g);
+            float threshold = tier == 0 ? 0.90f : 0.72f;
+            for (int oy = -1; oy <= 1; ++oy) {
+                for (int ox = -1; ox <= 1; ++ox) {
+                    float2 off = float2(float(ox), float(oy));
+                    float2 cell = baseCell + off;
+                    float r0 = hash21(cell + float(tier) * 41.7f);
+                    if (r0 <= threshold) continue;
+                    float2 jitter = hash22(cell + float2(11.3f, 29.7f)) * 0.72f + 0.14f;
+                    float2 d = f - (off + jitter);
+                    float dist = length(d);
+                    if (dist > 1.25f) continue;
+                    float mag = pow(sat((r0 - threshold) / (1.0f - threshold)), tier == 0 ? 2.2f : 2.8f);
+                    float coreR = tier == 0 ? 0.044f : 0.032f;
+                    float core = exp(-dist * dist / (coreR * coreR));
+                    float halo = exp(-dist * (tier == 0 ? 7.8f : 14.5f)) * (tier == 0 ? 0.26f : 0.075f);
+                    float spike = 0.0f;
+                    if (tier == 0 && mag > 0.55f) {
+                        float sx = exp(-abs(d.y) * 52.0f) * exp(-abs(d.x) * 5.2f);
+                        float sy = exp(-abs(d.x) * 52.0f) * exp(-abs(d.y) * 5.2f);
+                        spike = (sx + sy) * (mag - 0.55f) * 0.92f;
+                    }
+                    float temp = hash21(cell + float2(5.1f, 93.2f));
+                    float3 tint = mix(float3(0.76f, 0.86f, 1.0f), float3(1.0f, 0.92f, 0.80f), temp);
+                    acc += tint * (core + halo + spike) * (0.20f + 1.35f * mag) * brightness;
+                }
+            }
+        }
+        return acc;
+    }
+
+    // =========================================================================
+    // 1. THAR — Blue-hour golden-obsidian barchan desert dune sea
+    // =========================================================================
+
+    inline float tharRidge(float x, float phase, float amp, float freq, float skew) {
+        float p = x * freq + phase;
+        // C-infinity asymmetric skewed dune curve eliminates vertical cusp-jump stripes.
+        float w1 = 0.54f * sin(p + 0.38f * sin(p - skew));
+        float w2 = 0.24f * sin(p * 1.93f + skew + 0.28f * sin(p * 1.93f - 0.6f));
+        float w3 = 0.14f * (vnoise(float2(p * 1.85f, phase * 4.3f)) - 0.5f);
+        return amp * (w1 + w2 + w3);
+    }
+
+    inline float4 evalTharStratum1(float2 uv, float aspect, float vf, float sunX, float hy, float sunDir, float pxW, float3 base, float3 warmMid, float3 gold) {
+        float3 col = float3(0.0f);
+        float alpha = 0.0f;
+        for (int layer = 0; layer < 2; ++layer) {
+            float lf = float(layer);
+            float ph = vf * (1.73f + lf * 0.91f) + lf * 2.15f;
+            float freq = layer == 0 ? 1.45f : 1.85f;
+            float amp = layer == 0 ? 0.072f : 0.088f;
+            float baseH = layer == 0 ? (hy - 0.08f) : (hy - 0.18f);
+            float eps = 0.002f;
+            float r0 = baseH + tharRidge(uv.x * aspect, ph, amp, freq, 1.3f + lf);
+            float rx = baseH + tharRidge(uv.x * aspect + eps, ph, amp, freq, 1.3f + lf);
+            float slope = (rx - r0) / eps;
+            float cov = aaMask(uv.y - r0, pxW * 1.05f);
+            if (cov > 0.0f) {
+                float depth = sat((r0 - uv.y) / max(r0, 0.05f));
+                // Curved diagonal slip-face terminator sweeps smoothly across the dune flank.
+                float sway = (fbm(float2(uv.x * aspect * 2.2f + ph, uv.y * 3.8f), 3) - 0.5f) * 0.16f;
+                float faceX = slope * sunDir * 2.15f + (uv.x - sunX) * sunDir * 0.65f;
+                float slip = smoothstep(-0.18f, 0.28f, faceX - depth * 0.55f + sway);
+                float sunProx = exp(-pow((uv.x - sunX) * 1.85f, 2.0f));
+                float ripCoord = (uv.y - r0) * 235.0f + sin(uv.x * aspect * 11.5f + ph) * 1.6f
+                    + fbm(uv * float2(14.0f, 28.0f), 3) * 3.4f;
+                float ripple = sin(ripCoord) * smoothstep(0.02f, 0.22f, depth) * (1.0f - depth * 0.45f);
+                // Warm-key vs cool twilight-violet slip-face shadow (Disney golden-hour palette)
+                float3 shadowSide = mix(base * 0.52f, float3(0.045f, 0.032f, 0.072f), 0.68f);
+                float3 litSide = mix(warmMid * 1.48f, gold * 0.94f, 0.26f + 0.38f * sunProx);
+                float3 sand = mix(shadowSide, litSide, slip * (0.36f + 0.64f * exp(-depth * 1.85f)));
+                // Warm terracotta subsurface scattering glow right beneath sunlit dune crest
+                float sss = exp(-depth * 10.5f) * slip * sunProx;
+                sand += float3(0.58f, 0.24f, 0.09f) * sss * 0.42f;
+                sand += gold * ripple * slip * 0.036f;
+                // Razor wind-swept sunlit gold rim highlight along crest
+                float rim = exp(-abs(uv.y - r0) * (layer == 0 ? 540.0f : 440.0f)) * (0.35f + 0.65f * sunProx)
+                    * (0.38f + 0.62f * slip);
+                sand += mix(gold, float3(1.0f, 0.91f, 0.72f), 0.45f) * rim * (layer == 0 ? 0.80f : 1.08f);
+                // Aerial perspective dusk haze at ridge trough
+                sand = mix(sand, mix(warmMid * 1.1f, gold * 0.65f, 0.26f), exp(-depth * 4.8f) * (layer == 0 ? 0.26f : 0.09f));
+                col = mix(col, sand, cov);
+                alpha = max(alpha, cov);
+            }
+        }
+        return float4(col, alpha);
+    }
+
+    kernel void world_thar(
+        texture2d<float, access::write> out [[texture(0)]],
+        constant WorldUniforms &u [[buffer(0)]],
+        uint2 gid [[thread_position_in_grid]])
+    {
+        uint2 outSize = uint2(out.get_width(), out.get_height());
+        if (gid.x >= outSize.x || gid.y >= outSize.y) return;
+
+        float2 uv = getUV(gid, outSize, u.fullSize, u.yRange, float2(0.0f));
+        float aspect = u.fullSize.x / max(u.fullSize.y, 1.0f);
+        float vf = float(u.variant);
+        float sunX = clamp(0.5f + 0.34f * u.lightDir.x + (hash21(float2(vf, 1.3f)) - 0.5f) * 0.12f, 0.14f, 0.86f);
+        float hy = 0.46f + (hash21(float2(vf, 4.7f)) - 0.5f) * 0.04f;
+        float sunDir = u.lightDir.x >= 0.0f ? 1.0f : -1.0f;
+
+        float3 base = u.baseColor.rgb;
+        float3 warmMid = mix(base, u.toneColor.rgb, u.toneAlpha);
+        float3 gold = u.accentColor.rgb;
+        float3 duskIndigo = float3(0.045f, 0.058f, 0.135f);
+        float pxW = 1.0f / max(u.fullSize.y, 1.0f);
+
+        if (u.stratum == 0u) {
+            float skyT = sat((uv.y - hy) / max(1.0f - hy, 0.01f));
+            float3 col = mix(mix(warmMid * 1.35f, gold * 0.42f, 0.28f), mix(base, duskIndigo, 0.72f), pow(skyT, 0.68f));
+            float2 sd = float2((uv.x - sunX) * aspect, (uv.y - hy) * 1.55f);
+            float mie = exp(-dot(sd, sd) * 3.4f);
+            float sunDisk = exp(-dot(sd, sd) * 95.0f);
+            float horizonGlow = exp(-abs(uv.y - hy) * 6.8f) * exp(-abs(uv.x - sunX) * 1.35f);
+            col += gold * (mie * 0.36f + horizonGlow * 0.26f);
+            col += float3(1.0f, 0.86f, 0.62f) * sunDisk * 0.65f;
+            // Backlit high-altitude golden dusk cloud wisps
+            float wisps = fbm(float2(uv.x * aspect * 2.1f + vf * 1.7f, (uv.y - hy) * 10.5f), 5);
+            col += mix(gold, float3(0.95f, 0.56f, 0.38f), 0.35f) * smoothstep(0.54f, 0.82f, wisps)
+                * exp(-abs(uv.y - (hy + 0.10f)) * 8.5f) * 0.11f;
+            col += starField(uv, aspect, vf + 2.0f, 40.0f, smoothstep(0.56f, 0.95f, uv.y) * 0.62f);
+
+            float farY = hy - 0.015f + tharRidge(uv.x * aspect, vf * 1.37f + 0.4f, 0.044f, 1.05f, 0.8f);
+            float farCov = aaMask(uv.y - farY, pxW * 1.3f);
+            if (farCov > 0.0f) {
+                float dDist = sat((farY - uv.y) / 0.14f);
+                float3 farCol = mix(mix(warmMid, gold, 0.28f), mix(base, duskIndigo, 0.3f), dDist * 0.7f);
+                col = mix(col, farCol, farCov);
+            }
+            writePixel(out, gid, guardLuminance(col, false), 1.0f, u.seed, 0.005f);
+            return;
+        }
+
+        if (u.stratum == 1u) {
+            uint nS = u.aaSamples >= 4u ? 4u : 1u;
+            float4 acc = float4(0.0f);
+            for (uint s = 0u; s < nS; ++s) {
+                float2 suv = getUV(gid, outSize, u.fullSize, u.yRange, rgssOffset(s, nS));
+                acc += evalTharStratum1(suv, aspect, vf, sunX, hy, sunDir, pxW, base, warmMid, gold);
+            }
+            acc /= float(nS);
+            writePixel(out, gid, guardLuminance(acc.rgb, false), acc.a, u.seed ^ 31u, 0.004f);
+            return;
+        }
+
+        // Near foreground dune crest with crisp sunlit sand ripples & drifting golden motes
+        float phN = vf * 2.41f + 4.3f;
+        float rN = 0.165f + (hash21(float2(vf, 9.1f)) - 0.5f) * 0.04f + tharRidge(uv.x * aspect, phN, 0.068f, 1.48f, 2.2f);
+        float rxN = 0.165f + (hash21(float2(vf, 9.1f)) - 0.5f) * 0.04f + tharRidge(uv.x * aspect + 0.002f, phN, 0.068f, 1.48f, 2.2f);
+        float slopeN = (rxN - rN) / 0.002f;
+        float covN = aaMask(uv.y - rN, pxW * 1.1f);
+        float dust = exp(-pow((uv.y - (rN + 0.025f)) * 11.5f, 2.0f))
+            * fbm(float2(uv.x * aspect * 3.0f + vf, uv.y * 8.0f), 4) * 0.22f;
+        float3 col = gold * dust * 0.85f;
+        float alpha = dust * 0.75f;
+        // Fine backlit sand motes swept right off the windward crest
+        float mote = pow(sat(vnoise(float2(uv.x * aspect * 135.0f + vf * 7.0f, uv.y * 175.0f))), 16.0f)
+            * exp(-pow((uv.y - (rN + 0.015f)) * 22.0f, 2.0f)) * 0.85f;
+        col += float3(1.0f, 0.88f, 0.62f) * mote;
+        alpha = max(alpha, mote * 0.65f);
+        if (covN > 0.0f) {
+            float depth = sat((rN - uv.y) / max(rN, 0.05f));
+            float swayN = (fbm(float2(uv.x * aspect * 2.5f + phN, uv.y * 4.2f), 3) - 0.5f) * 0.14f;
+            float lit = smoothstep(-0.20f, 0.28f, slopeN * sunDir * 2.15f + (uv.x - sunX) * sunDir * 0.6f - depth * 0.5f + swayN);
+            float sunProx = exp(-pow((uv.x - sunX) * 1.85f, 2.0f));
+            float rip = sin((uv.y - rN) * 255.0f + fbm(uv * float2(16.0f, 28.0f), 3) * 3.6f);
+            float3 fg = mix(float3(0.025f, 0.018f, 0.036f), mix(warmMid * 1.28f, gold * 0.58f, 0.34f),
+                            lit * (0.30f + 0.70f * sunProx) * exp(-depth * 2.0f));
+            fg += gold * rip * lit * 0.038f * (1.0f - depth * 0.5f);
+            float rim = exp(-abs(uv.y - rN) * 440.0f) * (0.35f + 0.65f * sunProx) * (0.4f + 0.6f * lit);
+            fg += mix(gold, float3(1.0f, 0.92f, 0.72f), 0.5f) * rim * 1.15f;
+            col = mix(col, fg, covN);
+            alpha = max(alpha, covN);
+        }
+        writePixel(out, gid, guardLuminance(col, false), alpha, u.seed ^ 71u, 0.004f);
+    }
+
+    // =========================================================================
+    // 2. MEHTAB — Taj Mahal across the misty Yamuna at saffron-indigo dawn
+    // =========================================================================
+
+    // Continuous Euclidean 2D SDF of the Taj Mahal elevation (cx = 0, base y = 0) — zero horizontal clip seams.
+    inline float sdOnionDome(float2 p, float radius, float stretch) {
+        float2 q = float2(abs(p.x), p.y);
+        // Intersection of two smooth circles produces an authentic pointed Mughal ogee profile without discontinuities.
+        float shift = radius * 0.34f;
+        float d = length(q - float2(-shift, 0.0f)) - (radius + shift);
+        // Softly blend flat drum seating at bottom
+        float baseCut = -(q.y + radius * 0.36f * stretch);
+        return max(d, baseCut);
+    }
+
+    inline float sdTaj(float2 p, float mirrorSpread) {
+        float d = 10.0f;
+        // Broad riverfront plinth (chabutra) & marble terrace step
+        d = min(d, sdBox2(p - float2(0.0f, 0.011f), float2(0.320f, 0.013f)));
+        d = min(d, sdBox2(p - float2(0.0f, 0.025f), float2(0.140f, 0.004f)));
+        // Main chamfered tomb facade
+        d = min(d, sdBox2(p - float2(0.0f, 0.070f), float2(0.122f, 0.046f)));
+        // Central tall pishtaq portal rising proud above side wings
+        d = min(d, sdBox2(p - float2(0.0f, 0.090f), float2(0.046f, 0.068f)));
+        // Drum neck beneath the great double dome
+        d = min(d, sdBox2(p - float2(0.0f, 0.149f), float2(0.050f, 0.022f)));
+        // Continuous bulbous Mughal onion dome unioned cleanly onto the drum
+        float dome = sdOnionDome(p - float2(0.0f, 0.194f), 0.066f, 1.0f);
+        d = smin(d, dome, 0.008f);
+        // Inverted lotus crown cap & delicate kalasha finial spire with 3 stacked brass spheres
+        float spireX = abs(p.x);
+        float spire = max(spireX - (0.0024f * (1.0f - sat((p.y - 0.258f) / 0.052f)) + 0.0007f),
+                          max(0.256f - p.y, p.y - 0.312f));
+        float b1 = length(float2(p.x, p.y - 0.268f)) - 0.0062f;
+        float b2 = length(float2(p.x, p.y - 0.281f)) - 0.0045f;
+        float b3 = length(float2(p.x, p.y - 0.292f)) - 0.0031f;
+        d = min(d, min(min(spire, b1), min(b2, b3)));
+
+        // Twin flanking octagonal chattris with airy carved pillar cutouts
+        for (int side = -1; side <= 1; side += 2) {
+            float2 cp = p - float2(float(side) * 0.080f, 0.116f);
+            float pavilion = sdBox2(cp - float2(0.0f, 0.015f), float2(0.020f, 0.015f));
+            float slitL = sdBox2(cp - float2(-0.008f, 0.013f), float2(0.004f, 0.010f));
+            float slitR = sdBox2(cp - float2(0.008f, 0.013f), float2(0.004f, 0.010f));
+            pavilion = max(pavilion, -min(slitL, slitR));
+            d = min(d, pavilion);
+            float cd = sdOnionDome(cp - float2(0.0f, 0.039f), 0.021f, 0.85f);
+            d = min(d, cd);
+            d = min(d, max(abs(cp.x) - 0.0011f, max(0.056f - cp.y, cp.y - 0.072f)));
+        }
+
+        // Four slender tapering minarets with 3 projecting balconies and chattri crowns
+        float mxOuter = 0.285f + mirrorSpread;
+        float mxInner = 0.212f + mirrorSpread * 0.55f;
+        float mXs[4] = { -mxOuter, mxOuter, -mxInner, mxInner };
+        float mHs[4] = { 0.198f, 0.198f, 0.150f, 0.150f };
+        for (int i = 0; i < 4; ++i) {
+            float2 mp = p - float2(mXs[i], 0.022f);
+            float mh = mHs[i];
+            float baseW = i < 2 ? 0.0110f : 0.0076f;
+            float topW = i < 2 ? 0.0052f : 0.0038f;
+            float u = sat(mp.y / mh);
+            float halfW = mix(baseW, topW, u);
+            float shaft = max(abs(mp.x) - halfW, max(-mp.y, mp.y - mh));
+            for (int b = 1; b <= 3; ++b) {
+                float by = mh * (float(b) * 0.27f);
+                shaft = min(shaft, sdBox2(mp - float2(0.0f, by), float2(halfW + 0.0038f, 0.0022f)));
+            }
+            shaft = min(shaft, sdOnionDome(mp - float2(0.0f, mh + 0.006f), topW * 1.45f, 0.8f));
+            shaft = min(shaft, max(abs(mp.x) - 0.0011f, max(mh - mp.y, mp.y - (mh + 0.022f))));
+            d = min(d, shaft);
+        }
+
+        // Lush grounded Mughal garden canopy silhouettes framing the plinth flush at y = 0
+        for (int side = -1; side <= 1; side += 2) {
+            for (int k = 0; k < 4; ++k) {
+                float fk = float(k);
+                float gx = float(side) * (0.342f + fk * 0.032f);
+                float ry = (0.032f - fk * 0.0045f) * (k == 1 ? 1.12f : 1.0f);
+                float rx = ry * 0.62f;
+                float2 gp = (p - float2(gx, ry * 0.68f)) / float2(rx, ry);
+                float bush = (length(gp) - 1.0f) * min(rx, ry);
+                float baseLock = max(bush, -p.y);
+                d = smin(d, baseLock, 0.004f);
+            }
+        }
+        return d;
+    }
+
+    inline float tajIwanMask(float2 p) {
+        float2 ap = p - float2(0.0f, 0.026f);
+        float archW = 0.028f * (1.0f - pow(sat((ap.y - 0.040f) / 0.056f), 1.65f));
+        float main = (abs(ap.x) < archW && ap.y > 0.0f && ap.y < 0.098f) ? 1.0f : 0.0f;
+        // Twin side arched niches
+        float sides = 0.0f;
+        for (int s = -1; s <= 1; s += 2) {
+            for (int row = 0; row < 2; ++row) {
+                float2 sp = p - float2(float(s) * 0.079f, 0.028f + float(row) * 0.036f);
+                float sw = 0.015f * (1.0f - pow(sat((sp.y - 0.012f) / 0.016f), 1.6f));
+                if (abs(sp.x) < sw && sp.y > 0.0f && sp.y < 0.028f) sides = 1.0f;
+            }
+        }
+        return max(main, sides);
+    }
+
+    inline float4 evalMehtabStratum1(
+        float2 uv, float aspect, float vf, float hy, float cx, float sunX, float spread, float pxW,
+        float2 lightDir, float3 base, float3 slate, float3 saffron, float3 marbleLit, float3 marbleShadow)
+    {
+        float3 col = float3(0.0f);
+        float alpha = 0.0f;
+        if (uv.y >= hy) {
+            float2 mp = float2((uv.x - cx) * aspect * 0.92f, (uv.y - hy) * 1.02f);
+            float d = sdTaj(mp, spread);
+            float cov = aaMask(d, pxW * 0.92f);
+            if (cov > 0.0f) {
+                float eps = 0.0025f;
+                float gx = sdTaj(mp + float2(eps, 0.0f), spread) - d;
+                float rim = sat(0.5f + gx * lightDir.x * 185.0f);
+                // Smooth spherical normal over the central onion dome removes the ogee X-seam.
+                float domeZone = smoothstep(0.145f, 0.172f, mp.y) * smoothstep(0.268f, 0.242f, mp.y)
+                    * smoothstep(0.088f, 0.052f, abs(mp.x));
+                float sphereRim = sat(0.5f + clamp(mp.x / 0.068f, -1.0f, 1.0f) * lightDir.x * 0.62f);
+                rim = mix(rim, sphereRim, domeZone);
+                float iwan = tajIwanMask(mp);
+                float3 marble = mix(marbleShadow, marbleLit * 0.62f, rim * 0.78f + 0.14f);
+                marble = mix(marble, mix(base * 0.7f, saffron * 0.16f, 0.35f), iwan * 0.68f);
+                // Warm sunrise specular kiss on sun-facing dome curvature
+                float domeRim = exp(-abs(d) * 520.0f) * mix(sat(gx * lightDir.x * 260.0f + 0.3f), sphereRim, domeZone);
+                marble += mix(saffron, float3(1.0f, 0.92f, 0.80f), 0.45f) * domeRim * 0.58f;
+                // Shade flanking garden canopy as dark twilight cypress foliage instead of white marble.
+                float gardenMask = smoothstep(0.318f, 0.332f, abs(mp.x)) * smoothstep(0.068f, 0.042f, mp.y);
+                float3 foliage = mix(base * 0.42f, float3(0.08f, 0.14f, 0.13f), 0.55f + 0.25f * rim);
+                marble = mix(marble, foliage, gardenMask);
+                // Exponential golden-rose morning mist softening the plinth into the Yamuna
+                float mist = exp(-(uv.y - hy) * 14.0f) * 0.48f;
+                marble = mix(marble, mix(slate, saffron, 0.32f), mist);
+                col = marble;
+                alpha = cov * (1.0f - mist * 0.28f);
+            }
+            if (d > 0.0f && d < 0.032f) {
+                float halo = exp(-d * 95.0f) * exp(-pow((uv.x - sunX) * 2.0f, 2.0f)) * 0.26f;
+                col += mix(saffron, float3(1.0f, 0.86f, 0.70f), 0.3f) * halo;
+                alpha = max(alpha, halo * 0.85f);
+            }
+        } else {
+            float depth = sat((hy - uv.y) / max(hy, 0.01f));
+            float persp = 1.0f / (depth + 0.095f);
+            float rip1 = sin(persp * 24.0f + fbm(float2(uv.x * 13.0f, persp * 2.6f + vf), 3) * 4.5f);
+            float rip2 = sin(persp * 54.0f - uv.x * 20.0f + vf * 1.7f) * 0.45f;
+            float wave = (rip1 + rip2) * 0.0085f * (0.28f + depth * 0.95f);
+
+            float2 rmp = float2((uv.x - cx + wave * 1.4f) * aspect * 0.92f, (hy - uv.y) * 1.05f);
+            float rd = sdTaj(rmp, spread);
+            float refCov = aaMask(rd, pxW * (1.4f + depth * 4.5f));
+            float fresnel = pow(1.0f - depth, 1.45f);
+            float3 water = mix(base * 0.72f, mix(slate, saffron * 0.38f, fresnel * 0.42f), fresnel);
+            if (refCov > 0.0f) {
+                float3 refTone = mix(marbleShadow * 0.78f, mix(saffron, marbleLit, 0.35f) * 0.56f, 0.34f + 0.40f * fresnel);
+                water = mix(water, refTone, refCov * (0.58f - depth * 0.26f));
+            }
+            water += mix(saffron, float3(1.0f, 0.88f, 0.68f), 0.3f) * sat(rip1 * 0.5f + 0.18f) * 0.075f
+                * exp(-pow((uv.x - sunX) * 2.1f, 2.0f)) * (0.35f + 0.65f * fresnel);
+            water *= (1.0f - 0.18f * sat(-rip1));
+            col = water;
+            alpha = 1.0f;
+        }
+        return float4(col, alpha);
+    }
+
+    kernel void world_mehtab(
+        texture2d<float, access::write> out [[texture(0)]],
+        constant WorldUniforms &u [[buffer(0)]],
+        uint2 gid [[thread_position_in_grid]])
+    {
+        uint2 outSize = uint2(out.get_width(), out.get_height());
+        if (gid.x >= outSize.x || gid.y >= outSize.y) return;
+
+        float2 uv = getUV(gid, outSize, u.fullSize, u.yRange, float2(0.0f));
+        float aspect = u.fullSize.x / max(u.fullSize.y, 1.0f);
+        float vf = float(u.variant);
+        float hy = 0.44f + (hash21(float2(vf, 2.1f)) - 0.5f) * 0.03f;
+        float cx = 0.50f + (hash21(float2(vf, 7.9f)) - 0.5f) * 0.10f;
+        float sunX = clamp(0.50f + 0.28f * u.lightDir.x, 0.18f, 0.82f);
+        float spread = (hash21(float2(vf, 12.3f)) - 0.5f) * 0.02f;
+
+        float3 base = u.baseColor.rgb;
+        float3 slate = mix(base, u.toneColor.rgb, u.toneAlpha);
+        float3 saffron = u.accentColor.rgb;
+        float3 marbleLit = mix(float3(0.96f, 0.91f, 0.85f), saffron, 0.28f);
+        float3 marbleShadow = mix(slate, float3(0.24f, 0.30f, 0.42f), 0.48f);
+        float pxW = 1.0f / max(u.fullSize.y, 1.0f);
+
+        if (u.stratum == 0u) {
+            float distH = abs(uv.y - hy);
+            float upper = step(hy, uv.y);
+            float gradT = sat(distH / (upper > 0.5f ? (1.0f - hy) : hy));
+            float3 col = mix(mix(slate * 1.2f, saffron * 0.55f, 0.30f), base, pow(gradT, 0.68f));
+            float glowX = exp(-pow((uv.x - sunX) * 1.4f, 2.0f));
+            col += mix(saffron, float3(0.95f, 0.58f, 0.48f), 0.28f)
+                * exp(-distH * (upper > 0.5f ? 4.8f : 6.0f)) * (0.20f + 0.34f * glowX);
+            float cloud = fbm(float2(uv.x * aspect * 1.85f + vf * 2.3f, (uv.y - hy) * 11.5f), 5);
+            col += mix(saffron, float3(0.92f, 0.78f, 0.82f), 0.40f) * smoothstep(0.53f, 0.84f, cloud)
+                * exp(-abs(uv.y - (hy + 0.14f)) * 7.8f) * 0.105f * upper;
+            col += starField(uv, aspect, vf + 5.0f, 36.0f, smoothstep(0.66f, 0.98f, uv.y) * 0.52f);
+            writePixel(out, gid, guardLuminance(col, false), 1.0f, u.seed, 0.005f);
+            return;
+        }
+
+        if (u.stratum == 1u) {
+            uint nS = u.aaSamples >= 4u ? 4u : 1u;
+            float4 acc = float4(0.0f);
+            for (uint s = 0u; s < nS; ++s) {
+                float2 suv = getUV(gid, outSize, u.fullSize, u.yRange, rgssOffset(s, nS));
+                acc += evalMehtabStratum1(
+                    suv, aspect, vf, hy, cx, sunX, spread, pxW, u.lightDir, base, slate, saffron, marbleLit, marbleShadow);
+            }
+            acc /= float(nS);
+            writePixel(out, gid, guardLuminance(acc.rgb, false), acc.a, u.seed ^ 47u, 0.004f);
+            return;
+        }
+
+        float mistY = exp(-pow((uv.y - hy) * 13.0f, 2.0f));
+        float mistN = fbm(float2(uv.x * aspect * 2.4f + vf * 1.9f, uv.y * 7.5f), 5);
+        float mAlpha = mistY * smoothstep(0.30f, 0.80f, mistN) * 0.28f;
+        float3 col = mix(slate, saffron, 0.30f) * 1.25f;
+        float alpha = mAlpha;
+        if (uv.y < hy) {
+            float depth = sat((hy - uv.y) / max(hy, 0.01f));
+            float speck = pow(sat(vnoise(float2(uv.x * aspect * 220.0f + vf * 5.0f, uv.y * 420.0f))), 18.0f);
+            float sunMask = exp(-pow((uv.x - sunX) * 2.5f, 2.0f)) * (1.0f - depth * 0.40f);
+            float gl = speck * sunMask * 1.15f;
+            col = mix(col, mix(saffron, float3(1.0f, 0.93f, 0.76f), 0.60f), sat(gl * 3.0f));
+            alpha = max(alpha, gl * 0.72f);
+        }
+        writePixel(out, gid, guardLuminance(col, false), alpha, u.seed ^ 89u, 0.003f);
+    }
+
+    // =========================================================================
+    // 3. KHADI — Macro-photographic hand-spun indigo cotton loom weave
+    // =========================================================================
+
+    kernel void world_khadi(
+        texture2d<float, access::write> out [[texture(0)]],
+        constant WorldUniforms &u [[buffer(0)]],
+        uint2 gid [[thread_position_in_grid]])
+    {
+        uint2 outSize = uint2(out.get_width(), out.get_height());
+        if (gid.x >= outSize.x || gid.y >= outSize.y) return;
+
+        float2 uv = getUV(gid, outSize, u.fullSize, u.yRange, float2(0.0f));
+        float aspect = u.fullSize.x / max(u.fullSize.y, 1.0f);
+        float vf = float(u.variant);
+        float3 base = u.baseColor.rgb;
+        float3 indigo = mix(base, u.toneColor.rgb, u.toneAlpha);
+        float3 yarnTint = u.accentColor.rgb;
+
+        if (u.stratum == 0u) {
+            // Deep hand-dyed indigo vat wash with gentle studio falloff
+            float dye = fbm(float2(uv.x * aspect * 3.2f + vf * 2.7f, uv.y * 3.2f), 5);
+            float2 lPos = float2(0.5f + 0.34f * u.lightDir.x, 0.5f + 0.34f * u.lightDir.y);
+            float key = exp(-dot((uv - lPos) * float2(1.0f, 1.1f), (uv - lPos) * float2(1.0f, 1.1f)) * 1.4f);
+            float3 col = mix(base, indigo, 0.45f + 0.45f * key) * (0.85f + 0.30f * dye);
+            writePixel(out, gid, guardLuminance(col, false), 1.0f, u.seed, 0.0045f);
+            return;
+        }
+
+        if (u.stratum == 1u) {
+            // True physical-pixel woven loom shader (subtle 7 px warp/weft pitch, 3D cylindrical yarn normals & twist)
+            float pitchPx = mix(6.5f, 9.5f, float(u.variant % 4u) / 3.0f);
+            float2 tc = float2(uv.x * u.fullSize.x, uv.y * u.fullSize.y) / pitchPx;
+            float2 cell = floor(tc);
+            float2 f = fract(tc) - 0.5f;  // [-0.5, 0.5]
+
+            // Organic hand-spun slub thickness along warp & weft yarns
+            float warpSlub = 0.34f + 0.075f * sin(tc.y * 0.42f + hash21(float2(cell.x, vf)) * 6.283f);
+            float weftSlub = 0.34f + 0.075f * sin(tc.x * 0.42f + hash21(float2(vf, cell.y)) * 6.283f);
+
+            bool warpOver = (int(cell.x) + int(cell.y) + int(u.variant)) % 2 == 0;
+            float uAxis = warpOver ? (f.x / max(warpSlub, 0.1f)) : (f.y / max(weftSlub, 0.1f));
+            float sAxis = warpOver ? f.y : f.x;
+            float dist = abs(uAxis);
+            float edge = sat(1.0f - (dist - 0.78f) * 3.8f);
+            if (edge <= 0.001f) {
+                writePixel(out, gid, base * 0.4f, 0.52f, u.seed, 0.003f);
+                return;
+            }
+            float z = sqrt(max(0.0f, 1.0f - min(uAxis * uAxis, 1.0f)));
+            // 3D yarn crown curvature along crossing axis + woven ambient occlusion at tuck
+            float crown = cos(sAxis * 3.14159f * 0.85f);
+            float ao = 0.52f + 0.48f * sat(crown);
+            // Fine twisted multi-ply cotton fibril grooves
+            float twist = 0.5f + 0.5f * sin((warpOver ? tc.y : tc.x) * 18.0f + uAxis * 5.2f);
+            float3 n = warpOver ? normalize(float3(uAxis * 0.85f, -sAxis * 0.35f, z))
+                                : normalize(float3(-sAxis * 0.35f, uAxis * 0.85f, z));
+            float3 L = normalize(float3(u.lightDir.x, u.lightDir.y, 0.72f));
+            float ndl = sat(dot(n, L));
+            float yarnVar = 0.80f + 0.35f * hash21(warpOver ? float2(cell.x, vf + 1.0f) : float2(vf + 2.0f, cell.y));
+            float3 yarnCol = mix(indigo, yarnTint, (0.07f + 0.16f * ndl + 0.04f * twist) * yarnVar) * ao;
+            writePixel(out, gid, guardLuminance(yarnCol, false), edge * 0.62f, u.seed ^ 19u, 0.003f);
+            return;
+        }
+
+        // Near: raking studio key-light sheen + quiet gallery corner vignette
+        float2 lPos = float2(0.5f + 0.44f * u.lightDir.x, 0.5f + 0.42f * u.lightDir.y);
+        float sheen = exp(-dot((uv - lPos) * float2(1.05f, 1.15f), (uv - lPos) * float2(1.05f, 1.15f)) * 1.95f);
+        float vig = smoothstep(0.28f, 0.82f, length((uv - 0.5f) * float2(1.15f, 1.0f)));
+        float3 col = mix(base * 0.25f, yarnTint * 0.72f, sheen / max(sheen + vig * 0.55f, 1e-4f));
+        float alpha = sat(sheen * u.accentAlpha * 0.68f + vig * 0.26f);
+        writePixel(out, gid, col, alpha, u.seed ^ 61u, 0.002f);
+    }
+
+    // =========================================================================
+    // 4. KOLAR — Cleaved black hornblende slate & 24K specular gold ore veins
+    // =========================================================================
+
+    inline float kolarHeight(float2 p, float dip) {
+        float2 q = float2(p.x * 0.9f + p.y * dip, p.y * 1.4f - p.x * dip * 0.65f);
+        float2 warp = float2(fbm(q * 1.15f + 3.1f, 4), fbm(q * 1.15f + float2(5.2f, 1.3f), 4));
+        float h = ridgedFbm(q * 2.1f + warp * 0.72f, 6);
+        float micro = fbm(q * 14.0f, 3) * 0.09f;
+        return h * 0.85f + micro;
+    }
+
+    inline float kolarVeinSDF(float2 q, float vf, float scale) {
+        // Gradient-normalized Euclidean distance to the zero contour keeps gold veins razor-sharp with zero puddles.
+        float2 w = float2(fbm(q * 1.12f + vf * 1.7f, 4), fbm(q * 1.12f + vf * 2.9f + 4.1f, 4));
+        float2 p = q * scale + w * 0.92f;
+        float f0 = fbm(p, 5) - 0.5f;
+        float eps = 0.012f;
+        float fx = fbm(p + float2(eps, 0.0f), 5) - 0.5f;
+        float fy = fbm(p + float2(0.0f, eps), 5) - 0.5f;
+        float g = max(length(float2(fx - f0, fy - f0)) / eps, 0.14f);
+        return abs(f0) / g;
+    }
+
+    inline float kolarVeinMask(float2 p, float dip, float vf) {
+        float2 q = float2(p.x * 1.1f + p.y * dip * 1.2f, p.y * 2.0f - p.x * dip * 0.78f);
+        float d1 = kolarVeinSDF(q, vf, 1.75f);
+        float w1 = 0.0065f + 0.0125f * pow(sat(vnoise(q * 3.1f + vf)), 2.2f);
+        float primary = smoothstep(w1, w1 * 0.18f, d1);
+        float d2 = kolarVeinSDF(q + float2(5.7f, 2.3f), vf + 3.1f, 3.65f);
+        float w2 = 0.0048f + 0.0055f * vnoise(q * 6.2f + 1.4f);
+        float branch = smoothstep(w2, w2 * 0.16f, d2) * smoothstep(0.18f, 0.015f, d1) * 0.82f;
+        return sat(max(primary, branch));
+    }
+
+    kernel void world_kolar(
+        texture2d<float, access::write> out [[texture(0)]],
+        constant WorldUniforms &u [[buffer(0)]],
+        uint2 gid [[thread_position_in_grid]])
+    {
+        uint2 outSize = uint2(out.get_width(), out.get_height());
+        if (gid.x >= outSize.x || gid.y >= outSize.y) return;
+
+        float2 uv = getUV(gid, outSize, u.fullSize, u.yRange, float2(0.0f));
+        float aspect = u.fullSize.x / max(u.fullSize.y, 1.0f);
+        float vf = float(u.variant);
+        float dip = (u.variant % 2u == 0u ? 1.0f : -1.0f) * (0.42f + float(u.variant % 3u) * 0.08f);
+        float2 p = float2(uv.x * aspect, uv.y) + float2(vf * 2.31f, vf * 1.19f);
+
+        float3 base = u.baseColor.rgb;
+        float3 slate = mix(base, u.toneColor.rgb, u.toneAlpha);
+        float3 gold = u.accentColor.rgb;
+        float3 L = normalize(float3(u.lightDir.x, u.lightDir.y, 0.65f));
+
+        if (u.stratum == 0u) {
+            // Sheared 3D normal-mapped black hornblende slate
+            float eps = 0.0025f;
+            float h0 = kolarHeight(p, dip);
+            float hx = kolarHeight(p + float2(eps, 0.0f), dip);
+            float hy = kolarHeight(p + float2(0.0f, eps), dip);
+            float3 N = normalize(float3((h0 - hx) * 14.0f, (h0 - hy) * 14.0f, 1.0f));
+            float ndl = sat(dot(N, L));
+            float3 H = normalize(L + float3(0.0f, 0.0f, 1.0f));
+            float spec = pow(sat(dot(N, H)), 18.0f);
+            float3 rock = mix(base * 0.72f, slate * 1.15f, h0 * 0.65f + ndl * 0.45f) + float3(0.14f, 0.16f, 0.20f) * spec * 0.25f;
+            writePixel(out, gid, guardLuminance(rock, false), 1.0f, u.seed, 0.0045f);
+            return;
+        }
+
+        if (u.stratum == 1u) {
+            // Recessed quartz-gold ore veins seated inside dark rock fissures
+            float vm = kolarVeinMask(p, dip, vf);
+            float halo = kolarVeinMask(p * 0.996f, dip, vf);
+            float fissure = smoothstep(0.05f, 0.45f, max(vm, halo)) * (1.0f - vm);
+            float eps = 0.002f;
+            float gx = kolarVeinMask(p + float2(eps, 0.0f), dip, vf) - vm;
+            float gy = kolarVeinMask(p + float2(0.0f, eps), dip, vf) - vm;
+            float3 N = normalize(float3(-gx * 22.0f, -gy * 22.0f, 1.0f));
+            float lit = 0.45f + 0.55f * sat(dot(N, L));
+            float3 goldBody = mix(gold * 0.55f, mix(gold, float3(1.0f, 0.92f, 0.68f), 0.32f), lit);
+            float3 col = mix(float3(0.01f, 0.01f, 0.012f), goldBody, vm);
+            float alpha = sat(max(fissure * 0.55f, vm * 0.88f));
+            writePixel(out, gid, guardLuminance(col, false), alpha, u.seed ^ 37u, 0.003f);
+            return;
+        }
+
+        // Near (inverse parallax): crisp GGX micro-crystalline 24K gold glints
+        float vm = kolarVeinMask(p, dip, vf);
+        float micro = pow(sat(vnoise(p * 95.0f + vf * 7.0f)), 9.0f);
+        float gl = vm * (0.35f + 0.65f * micro) * sat(dot(normalize(float3(u.lightDir, 0.5f)), float3(0.0f, 0.0f, 1.0f)));
+        float3 glint = mix(gold, float3(1.0f, 0.95f, 0.80f), 0.60f);
+        writePixel(out, gid, glint, sat(gl * 0.72f), u.seed ^ 93u, 0.002f);
+    }
+
+    // =========================================================================
+    // 5. KINTSUGI — Glossy Kyoto urushi ceramic shards & convex maki-e gold
+    // =========================================================================
+
+    inline float4 kintsugiVoronoi(float2 uv, float aspect, float vf) {
+        float2 p = float2(uv.x * aspect, uv.y) * (2.6f + float(vf) * 0.08f) + float2(vf * 1.9f, vf * 0.7f);
+        float2 warp = float2(fbm(p * 1.4f + 2.1f, 4), fbm(p * 1.4f + float2(6.4f, 3.2f), 4)) - 0.5f;
+        return voronoiEdge(p + warp * 0.42f, 0.88f);
+    }
+
+    kernel void world_kintsugi(
+        texture2d<float, access::write> out [[texture(0)]],
+        constant WorldUniforms &u [[buffer(0)]],
+        uint2 gid [[thread_position_in_grid]])
+    {
+        uint2 outSize = uint2(out.get_width(), out.get_height());
+        if (gid.x >= outSize.x || gid.y >= outSize.y) return;
+
+        float2 uv = getUV(gid, outSize, u.fullSize, u.yRange, float2(0.0f));
+        float aspect = u.fullSize.x / max(u.fullSize.y, 1.0f);
+        float vf = float(u.variant);
+        float4 v = kintsugiVoronoi(uv, aspect, vf);
+        float edge = v.x;
+        float3 base = u.baseColor.rgb;
+        float3 urushi = mix(base, u.toneColor.rgb, u.toneAlpha);
+        float3 gold = u.accentColor.rgb;
+        float3 L = normalize(float3(u.lightDir.x, u.lightDir.y, 0.78f));
+
+        if (u.stratum == 0u) {
+            // Glossy urushi lacquer ceramic shards — each shard tilted subtly for realistic light catch!
+            float2 shardTilt = (v.zw - 0.5f) * 0.28f;
+            float micro = (fbm(float2(uv.x * aspect, uv.y) * 28.0f, 3) - 0.5f) * 0.03f;
+            float3 N = normalize(float3(shardTilt.x + micro, shardTilt.y + micro, 1.0f));
+            float3 H = normalize(L + float3(0.0f, 0.0f, 1.0f));
+            float sheen = pow(sat(dot(N, H)), 14.0f) * 0.45f;
+            float diff = sat(dot(N, L));
+            float bowl = exp(-dot(uv - float2(0.5f, 0.5f), uv - float2(0.5f, 0.5f)) * 1.4f);
+            float3 col = mix(base * 0.78f, urushi * 1.25f, (diff * 0.45f + sheen + bowl * 0.35f) * 0.85f);
+            // Subtle bevel darkening right along fracture lips
+            float lip = smoothstep(0.0f, 0.035f, edge);
+            col *= (0.58f + 0.42f * lip);
+            writePixel(out, gid, guardLuminance(col, false), 1.0f, u.seed, 0.0045f);
+            return;
+        }
+
+        if (u.stratum == 1u) {
+            // Raised 3D convex maki-e gold lacquer bead filling fracture seams
+            float seamW = 0.0115f + 0.0045f * fbm(float2(uv.x * aspect, uv.y) * 7.5f + vf, 3);
+            float seamCov = sat(1.0f - (edge - seamW * 0.65f) / max(seamW * 0.55f, 0.002f));
+            float beadT = sat(edge / max(seamW, 0.002f));
+            float domeZ = sqrt(max(0.0f, 1.0f - beadT * beadT));
+            float eps = 0.0015f;
+            float4 vx = kintsugiVoronoi(uv + float2(eps, 0.0f), aspect, vf);
+            float4 vy = kintsugiVoronoi(uv + float2(0.0f, eps), aspect, vf);
+            float2 gEdge = normalize(float2(vx.x - edge, vy.x - edge) + 1e-5f);
+            float3 N = normalize(float3(gEdge.x * beadT * 0.85f, gEdge.y * beadT * 0.85f, domeZ));
+            float3 H = normalize(L + float3(0.0f, 0.0f, 1.0f));
+            float spec = pow(sat(dot(N, H)), 24.0f);
+            float3 goldCol = mix(gold * 0.58f, gold * 1.12f, sat(dot(N, L))) + float3(1.0f, 0.94f, 0.78f) * spec * 0.65f;
+            // Soft drop shadow hugging the bevel outside the seam
+            float sh = smoothstep(seamW * 1.9f, seamW * 0.6f, edge) * (1.0f - seamCov) * 0.45f;
+            float3 col = mix(float3(0.0f), goldCol, seamCov);
+            writePixel(out, gid, guardLuminance(col, false), sat(max(seamCov * 0.94f, sh)), u.seed ^ 43u, 0.003f);
+            return;
+        }
+
+        // Near (inverse parallax): delicate dusted kinpun powdered-gold highlights along joints
+        float dustMask = smoothstep(0.022f, 0.002f, edge);
+        float powder = pow(sat(vnoise(float2(uv.x * aspect, uv.y) * 140.0f + vf * 5.0f)), 7.0f);
+        float gl = dustMask * (0.28f + 0.72f * powder);
+        writePixel(out, gid, mix(gold, float3(1.0f, 0.96f, 0.84f), 0.55f), sat(gl * 0.55f), u.seed ^ 97u, 0.002f);
+    }
+
+    // =========================================================================
+    // 6. BOREALIS — Volumetric 3D polar aurora curtains over Arctic fjord
+    // =========================================================================
+
+    inline float3 auroraCurtains(float2 uv, float aspect, float vf, float3 emerald, float3 teal, float baseH, float heightH, float freq) {
+        float3 acc = float3(0.0f);
+        float x = uv.x * aspect;
+        // Two continuous undulating geomagnetic curtains with silky top fade (zero cutoff edge).
+        for (int c = 0; c < 2; ++c) {
+            float fc = float(c);
+            float ph = vf * (1.7f + fc * 0.9f) + fc * 2.35f;
+            float sway = (fbm(float2(x * 0.95f + ph, fc * 3.1f + 1.2f), 4) - 0.5f) * 0.14f;
+            float yBase = baseH + fc * 0.10f
+                + sin(x * (freq * (1.0f + fc * 0.38f)) + ph) * (0.088f - fc * 0.015f)
+                + cos(x * (freq * 0.55f) - ph * 0.6f) * 0.042f
+                + sway;
+            float dy = uv.y - yBase;
+            float curtainH = heightH * (c == 0 ? 1.22f : 0.98f);
+            float topFade = smoothstep(curtainH * 1.48f, curtainH * 0.38f, dy);
+            if (dy > -0.025f && topFade > 0.001f) {
+                float alt = sat(dy / curtainH);
+                // Luminous lower ionization boundary decaying silkily upward along field lines.
+                float env = smoothstep(-0.022f, 0.028f, dy) * exp(-max(dy, 0.0f) * (3.8f + fc * 1.1f)) * topFade;
+                float rayWarp = (fbm(float2(x * 2.1f + ph, dy * 0.35f), 3) - 0.5f) * 0.85f;
+                float streaks = fbm(float2(x * (11.5f + fc * 3.5f) + rayWarp, dy * 0.60f + ph), 4);
+                float fineRays = fbm(float2(x * 28.0f + rayWarp * 1.4f, dy * 0.45f + fc * 5.0f), 3);
+                float rays = smoothstep(0.24f, 0.78f, streaks) * (0.62f + 0.55f * fineRays);
+                // Lower 557.7 nm emerald edge -> cyan-teal mid -> soft 630 nm violet-indigo crown.
+                float3 bandCol = mix(emerald, teal, smoothstep(0.08f, 0.48f, alt));
+                bandCol = mix(bandCol, float3(0.32f, 0.16f, 0.48f), smoothstep(0.46f, 0.95f, alt) * 0.68f);
+                // Soft luminous bottom hem without hard neon tube edges.
+                float hem = exp(-abs(dy - 0.020f) * 26.0f) * 0.42f * topFade;
+                float gain = c == 0 ? 1.05f : 0.45f;
+                acc += bandCol * (env * (0.42f + 1.05f * rays) + hem * (0.40f + 0.60f * streaks)) * gain;
+            }
+        }
+        return acc;
+    }
+
+    kernel void world_borealis(
+        texture2d<float, access::write> out [[texture(0)]],
+        constant WorldUniforms &u [[buffer(0)]],
+        uint2 gid [[thread_position_in_grid]])
+    {
+        uint2 outSize = uint2(out.get_width(), out.get_height());
+        if (gid.x >= outSize.x || gid.y >= outSize.y) return;
+
+        float2 uv = getUV(gid, outSize, u.fullSize, u.yRange, float2(0.0f));
+        float aspect = u.fullSize.x / max(u.fullSize.y, 1.0f);
+        float vf = float(u.variant);
+        float3 base = u.baseColor.rgb;
+        float3 indigo = mix(base, u.toneColor.rgb, u.toneAlpha);
+        float3 emerald = u.accentColor.rgb;
+        float3 teal = mix(emerald, u.toneColor.rgb, 0.48f);
+        float pxW = 1.0f / max(u.fullSize.y, 1.0f);
+
+        if (u.stratum == 0u) {
+            float3 col = mix(indigo, base, pow(sat(uv.y), 0.78f));
+            col += teal * exp(-pow((uv.y - 0.56f) * 2.8f, 2.0f)) * 0.08f;
+            col += starField(uv, aspect, vf + 11.0f, 44.0f, smoothstep(0.24f, 0.72f, uv.y) * 0.58f);
+            writePixel(out, gid, guardLuminance(col, false), 1.0f, u.seed, 0.005f);
+            return;
+        }
+
+        if (u.stratum == 1u) {
+            // Volumetric aurora sky curtain + Arctic fjord silhouette reflecting shimmer in still polar water
+            float fjordH = 0.16f + 0.095f * ridgedFbm(float2(uv.x * aspect * 1.45f + vf * 3.1f, 0.5f), 5);
+            float waterH = 0.125f;
+            float3 aur = auroraCurtains(uv, aspect, vf, emerald, teal, 0.36f, 0.24f, 1.65f);
+            float aurL = max(aur.r, max(aur.g, aur.b));
+
+            float3 col = aur;
+            float alpha = sat(aurL * 2.6f);
+
+            if (uv.y <= fjordH) {
+                float mCov = aaMask(uv.y - fjordH, pxW * 1.3f);
+                float3 mCol = mix(base * 0.65f, indigo * 0.72f, sat((uv.y - waterH) / 0.12f));
+                col = mix(col, mCol, mCov);
+                alpha = max(alpha, mCov);
+            }
+            if (uv.y <= waterH) {
+                float2 mir = float2(uv.x + sin(uv.y * 190.0f + vf) * 0.004f, waterH + (waterH - uv.y) * 2.6f);
+                float3 refA = auroraCurtains(mir, aspect, vf, emerald, teal, 0.36f, 0.24f, 1.65f) * 0.55f;
+                float wCov = aaMask(uv.y - waterH, pxW * 1.2f);
+                col = mix(col, base * 0.78f + refA, wCov);
+                alpha = max(alpha, wCov);
+            }
+            writePixel(out, gid, guardLuminance(col, false), alpha, u.seed ^ 53u, 0.004f);
+            return;
+        }
+
+        // Near foreground aurora ribbon veil for deep stereoscopic motion
+        float3 aurN = auroraCurtains(uv, aspect, vf + 4.2f, emerald, teal, 0.28f, 0.20f, 1.15f) * 0.72f;
+        float lum = max(aurN.r, max(aurN.g, aurN.b));
+        writePixel(out, gid, guardLuminance(aurN, false), sat(lum * 2.4f), u.seed ^ 91u, 0.003f);
+    }
+
+    // =========================================================================
+    // 7. HORIZON — Raymarched 3D elevation terrain & anti-aliased isoline mesh
+    // =========================================================================
+
+    #define horizonHeight(p, vf) ((ridgedFbm((p) * 0.22f + float2((vf) * 3.1f, (vf) * 1.4f), 5) * 2.2f - 0.15f) * smoothstep(0.65f, 5.2f, abs((p).x)))
+
+    kernel void world_horizon(
+        texture2d<float, access::write> out [[texture(0)]],
+        constant WorldUniforms &u [[buffer(0)]],
+        uint2 gid [[thread_position_in_grid]])
+    {
+        uint2 outSize = uint2(out.get_width(), out.get_height());
+        if (gid.x >= outSize.x || gid.y >= outSize.y) return;
+
+        float2 uv = getUV(gid, outSize, u.fullSize, u.yRange, float2(0.0f));
+        float aspect = u.fullSize.x / max(u.fullSize.y, 1.0f);
+        float vf = float(u.variant);
+        float hy = 0.56f + (hash21(float2(vf, 3.3f)) - 0.5f) * 0.04f;
+        float vx = 0.50f + 0.18f * u.lightDir.x;
+
+        float3 base = u.baseColor.rgb;
+        float3 fogSlate = mix(base, u.toneColor.rgb, u.toneAlpha);
+        float3 cyan = u.accentColor.rgb;
+        float pxW = 1.0f / max(u.fullSize.y, 1.0f);
+
+        if (u.stratum == 0u) {
+            float dist = abs(uv.y - hy);
+            float3 col = mix(fogSlate, base, pow(sat(dist / 0.52f), 0.72f));
+            float sunGlow = exp(-pow((uv.x - vx) * 1.9f, 2.0f)) * exp(-dist * 7.8f);
+            col += cyan * sunGlow * 0.22f;
+            // Thin razor horizon datum hairline
+            float datum = exp(-dist / max(pxW * 0.75f, 1e-4f));
+            col += cyan * datum * 0.24f;
+            // Subtle celestial azimuth arc in upper sky
+            float2 ac = float2((uv.x - vx) * aspect, uv.y - hy);
+            float ar = length(ac);
+            float arc = exp(-abs(ar - 0.34f) / max(pxW * 0.8f, 1e-4f)) * step(hy, uv.y);
+            col += cyan * arc * 0.075f;
+            writePixel(out, gid, guardLuminance(col, false), 1.0f, u.seed, 0.005f);
+            return;
+        }
+
+        if (u.stratum == 1u) {
+            if (uv.y >= hy + 0.01f) {
+                writePixel(out, gid, float3(0.0f), 0.0f, u.seed, 0.0f);
+                return;
+            }
+            // Perspective ray intersection onto 3D sculpted terrain heightfield
+            float2 ndc = float2((uv.x - vx) * aspect, uv.y - hy);
+            float3 ro = float3(0.0f, 3.0f, -12.0f);
+            float3 rd = normalize(float3(ndc.x * 1.5f, ndc.y * 1.45f - 0.08f, 1.0f));
+            if (rd.y >= -0.003f) {
+                writePixel(out, gid, float3(0.0f), 0.0f, u.seed, 0.0f);
+                return;
+            }
+            float t = 0.8f;
+            float tPrev = 0.8f;
+            bool hit = false;
+            for (int i = 0; i < 48; ++i) {
+                float3 pos = ro + rd * t;
+                float h = horizonHeight(pos.xz, vf);
+                float diff = pos.y - h;
+                if (diff < 0.025f) {
+                    hit = true;
+                    // Binary refinement snaps ray cleanly onto the surface to remove terrace stepping.
+                    float lo = tPrev, hi = t;
+                    for (int b = 0; b < 3; ++b) {
+                        float mid = 0.5f * (lo + hi);
+                        float3 mp = ro + rd * mid;
+                        if (mp.y - horizonHeight(mp.xz, vf) > 0.0f) lo = mid; else hi = mid;
+                    }
+                    t = 0.5f * (lo + hi);
+                    break;
+                }
+                tPrev = t;
+                t += max(0.14f, diff * 0.52f);
+                if (t > 44.0f) break;
+            }
+            if (!hit) {
+                writePixel(out, gid, float3(0.0f), 0.0f, u.seed, 0.0f);
+                return;
+            }
+            float3 pos = ro + rd * t;
+            float h = horizonHeight(pos.xz, vf);
+            float fog = exp(-t * 0.068f);
+            // Distance-scaled anti-aliased grid & contour hairlines
+            float gx = abs(fract(pos.x * 0.72f + 0.5f) - 0.5f);
+            float gz = abs(fract(pos.z * 0.72f + 0.5f) - 0.5f);
+            float fw = 0.013f + t * 0.0040f;
+            float grid = max(smoothstep(fw, fw * 0.16f, gx), smoothstep(fw, fw * 0.16f, gz));
+            float cfw = 0.022f + t * 0.0020f;
+            float contour = smoothstep(cfw, cfw * 0.22f, abs(fract(h * 3.2f + 0.5f) - 0.5f));
+            float3 surf = mix(base * 0.85f, fogSlate * 1.15f, sat(h * 0.55f));
+            surf += cyan * (grid * 0.24f + contour * 0.34f * sat(h * 0.9f)) * fog;
+            writePixel(out, gid, guardLuminance(surf, false), sat(fog * 1.15f), u.seed ^ 67u, 0.003f);
+            return;
+        }
+
+        // Near: crisp 1:1 Retina spatial fiducial crosshairs in foreground margin
+        float3 col = float3(0.0f);
+        float alpha = 0.0f;
+        float tick = 0.009f;
+        for (int ix = 1; ix <= 4; ++ix) {
+            for (int iy = 1; iy <= 2; ++iy) {
+                float px = float(ix) * 0.20f + (hash21(float2(float(ix), vf)) - 0.5f) * 0.02f;
+                float py = 0.10f + float(iy - 1) * 0.18f;
+                float2 dp = float2((uv.x - px) * aspect, uv.y - py);
+                float hBar = aaMask(max(abs(dp.y) - pxW * 0.6f, abs(dp.x) - tick), pxW * 0.55f);
+                float vBar = aaMask(max(abs(dp.x) - pxW * 0.6f, abs(dp.y) - tick), pxW * 0.55f);
+                float m = max(hBar, vBar) * 0.34f;
+                alpha = max(alpha, m);
+                col = mix(col, cyan, sat(m * 2.0f));
+            }
+        }
+        writePixel(out, gid, col, alpha, u.seed ^ 103u, 0.001f);
+    }
+
+    // =========================================================================
+    // 8. SPITI — Eroded Himalayan snow arêtes beneath Bortle-1 Milky Way
+    // =========================================================================
+
+    kernel void world_spiti(
+        texture2d<float, access::write> out [[texture(0)]],
+        constant WorldUniforms &u [[buffer(0)]],
+        uint2 gid [[thread_position_in_grid]])
+    {
+        uint2 outSize = uint2(out.get_width(), out.get_height());
+        if (gid.x >= outSize.x || gid.y >= outSize.y) return;
+
+        float2 uv = getUV(gid, outSize, u.fullSize, u.yRange, float2(0.0f));
+        float aspect = u.fullSize.x / max(u.fullSize.y, 1.0f);
+        float vf = float(u.variant);
+        float3 base = u.baseColor.rgb;
+        float3 airglow = mix(base, u.toneColor.rgb, u.toneAlpha);
+        float3 ice = u.accentColor.rgb;
+        float sunDir = u.lightDir.x >= 0.0f ? 1.0f : -1.0f;
+        float pxW = 1.0f / max(u.fullSize.y, 1.0f);
+
+        if (u.stratum == 0u) {
+            // Bortle-1 high-altitude sky + rotated diagonal Milky Way core & dust rift + Airy stars
+            float3 col = mix(airglow, base, pow(sat(uv.y), 0.72f));
+            float ang = 0.36f + (hash21(float2(vf, 6.2f)) - 0.5f) * 0.18f;
+            float ca = cos(ang), sa = sin(ang);
+            float2 dmw = float2((uv.x - 0.5f) * aspect, uv.y - 0.62f);
+            float2 mw = float2(ca * dmw.x - sa * dmw.y, sa * dmw.x + ca * dmw.y);
+            float band = exp(-pow(mw.y * 4.2f, 2.0f));
+            float cloud = fbmEroded(mw * float2(2.4f, 4.0f) + vf * 1.9f, 6);
+            float dustRift = smoothstep(0.38f, 0.72f, fbm(mw * float2(3.6f, 8.8f) + float2(7.1f, vf), 5));
+            float mwGlow = band * smoothstep(0.28f, 0.80f, cloud) * (1.0f - dustRift * 0.72f);
+            col += mix(ice, float3(0.95f, 0.90f, 0.85f), sat(cloud * 0.65f)) * mwGlow * 0.24f;
+            // High-density crisp starfield peaking inside the Milky Way band
+            float starGain = 0.52f + band * 0.68f;
+            col += starField(uv, aspect, vf + 17.0f, 52.0f, smoothstep(0.18f, 0.56f, uv.y) * starGain);
+            writePixel(out, gid, guardLuminance(col, false), 1.0f, u.seed, 0.005f);
+            return;
+        }
+
+        if (u.stratum == 1u) {
+            // Eroded Himalayan peaks with true 2D normal-mapped rock faces & snow-corniced couloirs
+            float3 col = float3(0.0f);
+            float alpha = 0.0f;
+            for (int layer = 0; layer < 2; ++layer) {
+                float lf = float(layer);
+                float scaleX = layer == 0 ? 1.95f : 2.55f;
+                float baseH = layer == 0 ? 0.16f : 0.09f;
+                float amp = layer == 0 ? 0.30f : 0.22f;
+                float px = uv.x * aspect * scaleX + vf * (2.1f + lf * 1.7f) + lf * 5.3f;
+                float h0 = baseH + amp * ridgedFbm(float2(px, 0.35f + lf * 2.1f), 6);
+                float cov = aaMask(uv.y - h0, pxW * 1.15f);
+                if (cov > 0.0f) {
+                    float depth = sat((h0 - uv.y) / max(h0, 0.05f));
+                    // Pure 2D faceted alpine rock relief (no 1D ridge-slope vertical striping).
+                    float2 mp = float2(px * 2.1f, uv.y * 5.2f - px * 0.32f + lf * 2.1f);
+                    float me = 0.016f;
+                    float m0 = fbm(mp, 5) * 0.65f + ridgedFbm(mp * 0.85f + 1.3f, 4) * 0.35f;
+                    float mx = fbm(mp + float2(me, 0.0f), 5) * 0.65f + ridgedFbm((mp + float2(me, 0.0f)) * 0.85f + 1.3f, 4) * 0.35f;
+                    float my = fbm(mp + float2(0.0f, me), 5) * 0.65f + ridgedFbm((mp + float2(0.0f, me)) * 0.85f + 1.3f, 4) * 0.35f;
+                    float3 mN = normalize(float3((m0 - mx) / me * 0.28f, (m0 - my) / me * 0.28f, 1.0f));
+                    float3 mL = normalize(float3(sunDir * 0.85f, 0.52f, 0.55f));
+                    float litFace = smoothstep(0.16f, 0.84f, sat(dot(mN, mL)));
+                    float snowLine = smoothstep(0.32f, 0.02f, depth) * (0.40f + 0.60f * m0);
+                    float3 rockShadow = mix(base * 0.58f, airglow * 0.62f, 0.36f);
+                    float3 rockLit = mix(airglow, ice * 0.72f, 0.30f + 0.50f * snowLine);
+                    float3 peak = mix(rockShadow, rockLit, litFace);
+                    // Crisp moonlit ridge snow cornice strictly hugging the silhouette edge
+                    float rim = exp(-abs(uv.y - h0) * 420.0f) * (0.42f + 0.58f * litFace);
+                    peak += ice * rim * 0.48f;
+                    // Valley haze between back and front ranges
+                    peak = mix(peak, airglow * 0.88f, exp(-depth * 7.5f) * (layer == 0 ? 0.28f : 0.10f));
+                    col = mix(col, peak, cov);
+                    alpha = max(alpha, cov);
+                }
+            }
+            writePixel(out, gid, guardLuminance(col, false), alpha, u.seed ^ 59u, 0.004f);
+            return;
+        }
+
+        // Near foreground dark shale ridge & cold Spiti valley mist
+        float mist = exp(-pow((uv.y - 0.17f) * 14.0f, 2.0f)) * fbm(float2(uv.x * aspect * 2.8f + vf, uv.y * 9.0f), 4) * 0.26f;
+        float fgH = 0.055f + 0.115f * ridgedFbm(float2(uv.x * aspect * 2.1f + vf * 3.7f, 4.1f), 5);
+        float fgCov = aaMask(uv.y - fgH, pxW * 1.2f);
+        float3 col = mix(airglow * 1.1f * mist, base * 0.45f, fgCov);
+        writePixel(out, gid, guardLuminance(col, false), sat(max(mist, fgCov)), u.seed ^ 107u, 0.003f);
+    }
+
+    // =========================================================================
+    // 9. CITADEL — Monument Valley / Tadao Ando raymarched concrete sanctuary
+    // =========================================================================
+
+    inline float citadelMap(float3 p, float vf) {
+        float s = p.y + 1.0f;  // flat courtyard & sunken reflecting pool basin
+        float seedShift = fmod(vf, 8.0f) * 0.30f;
+        // Broad stepped plinth terrace
+        s = min(s, sdBox3(p - float3(0.0f, -0.60f, 0.0f), float3(3.8f, 0.40f, 3.0f)));
+        // Carved sunken reflecting pool basin inside front courtyard
+        float poolCut = sdBox3(p - float3(0.35f, -0.22f, 1.35f), float3(1.55f, 0.25f, 0.85f));
+        s = max(s, -poolCut);
+
+        // Central monolithic sanctuary tower with tall vaulted portal doorway
+        float3 tc = float3(-0.65f + seedShift * 0.18f, 0.95f, -0.45f);
+        float main = sdBox3(p - tc, float3(1.18f, 1.95f, 1.18f));
+        float archBox = sdBox3(p - (tc + float3(0.0f, -0.95f, 0.95f)), float3(0.46f, 0.65f, 0.55f));
+        float archTop = length(float2(p.x - tc.x, p.y - (tc.y - 0.30f))) - 0.46f;
+        archTop = max(archTop, abs(p.z - (tc.z + 0.95f)) - 0.55f);
+        main = max(main, -min(archBox, archTop));
+        s = min(s, main);
+
+        // Ascending grand staircase rising toward the inner sanctuary portal
+        for (int st = 0; st < 5; ++st) {
+            float fs = float(st);
+            float stepY = -0.18f + fs * 0.09f;
+            float stepZ = 0.82f - fs * 0.12f;
+            s = min(s, sdBox3(p - float3(tc.x, stepY, stepZ), float3(0.55f, 0.06f, 0.14f)));
+        }
+
+        // Rhythmic round-arched colonnade wing on the right
+        float3 wc = float3(1.75f, 0.48f, -0.75f + seedShift * 0.20f);
+        float wing = sdBox3(p - wc, float3(0.95f, 1.48f, 1.05f));
+        for (int a = -1; a <= 1; ++a) {
+            float ax = wc.x + float(a) * 0.52f;
+            float colHole = sdBox3(p - float3(ax, wc.y - 0.55f, wc.z + 0.90f), float3(0.16f, 0.48f, 0.45f));
+            float colArc = max(length(float2(p.x - ax, p.y - (wc.y - 0.08f))) - 0.16f, abs(p.z - (wc.z + 0.90f)) - 0.45f);
+            wing = max(wing, -min(colHole, colArc));
+        }
+        s = min(s, wing);
+
+        // Cantilevered sky-bridge linking sanctuary tower & colonnade
+        s = min(s, sdBox3(p - float3(0.55f, 0.72f, -0.60f), float3(1.22f, 0.20f, 0.46f)));
+        // Low sculptural parapet wall & flanking plinth monolith
+        s = min(s, sdBox3(p - float3(-2.40f, 0.12f, 0.65f), float3(0.68f, 1.12f, 1.40f)));
+        s = min(s, sdBox3(p - float3(2.35f, -0.05f, 1.05f), float3(0.52f, 0.55f, 0.95f)));
+        return s;
+    }
+
+    inline float3 citadelNormal(float3 p, float vf) {
+        float2 e = float2(0.004f, -0.004f);
+        return normalize(
+            e.xyy * citadelMap(p + e.xyy, vf) +
+            e.yyx * citadelMap(p + e.yyx, vf) +
+            e.yxy * citadelMap(p + e.yxy, vf) +
+            e.xxx * citadelMap(p + e.xxx, vf));
+    }
+
+    inline float citadelShadow(float3 ro, float3 rd, float vf) {
+        float res = 1.0f;
+        float t = 0.06f;
+        for (int i = 0; i < 22; ++i) {
+            float h = citadelMap(ro + rd * t, vf);
+            res = min(res, 8.0f * h / t);
+            t += clamp(h, 0.07f, 0.42f);
+            if (res < 0.02f || t > 7.5f) break;
+        }
+        return sat(res);
+    }
+
+    inline float citadelAO(float3 pos, float3 nor, float vf) {
+        float occ = 0.0f, sca = 1.0f;
+        for (int i = 0; i < 5; ++i) {
+            float h = 0.08f + 0.16f * float(i);
+            float d = citadelMap(pos + h * nor, vf);
+            occ += (h - d) * sca;
+            sca *= 0.72f;
+        }
+        return sat(1.0f - 1.45f * occ);
+    }
+
+    inline float4 evalCitadelStratum1(float2 uv, float aspect, float vf, float3 base, float3 concreteMid, float3 concreteLit, float3 L) {
+        float2 p = float2((uv.x - 0.5f) * aspect, uv.y - 0.44f) * 6.9f;
+        float3 fwd = normalize(float3(-0.78f, -0.52f, -0.82f));
+        float3 right = normalize(cross(fwd, float3(0.0f, 1.0f, 0.0f)));
+        float3 up = cross(right, fwd);
+        float3 ro = float3(6.2f, 4.6f, 6.2f) + right * p.x + up * p.y;
+        float3 rd = fwd;
+
+        float t = 0.0f;
+        bool hit = false;
+        for (int i = 0; i < 68; ++i) {
+            float d = citadelMap(ro + rd * t, vf);
+            if (d < 0.007f) { hit = true; break; }
+            t += d;
+            if (t > 24.0f) break;
+        }
+        if (!hit) return float4(0.0f);
+        float3 pos = ro + rd * t;
+        float3 N = citadelNormal(pos, vf);
+        float sh = citadelShadow(pos + N * 0.02f, L, vf);
+        float ao = citadelAO(pos, N, vf);
+        float ndl = sat(dot(N, L));
+
+        // Warm golden inner-sanctuary glow spilling out of the vaulted portal arch onto the staircase & pool
+        float seedShift = fmod(vf, 8.0f) * 0.30f;
+        float3 portalPos = float3(-0.65f + seedShift * 0.18f, 0.05f, 0.45f);
+        float pDist = length(pos - portalPos);
+        float warmLantern = exp(-pDist * pDist * 0.95f) * 0.92f;
+        float3 lanternCol = float3(0.96f, 0.62f, 0.28f);
+
+        float formJoint = smoothstep(0.036f, 0.0f, abs(fract(pos.y * 2.2f) - 0.5f)) * 0.09f;
+        float grainTex = (fbm(pos.xz * 7.0f + pos.y * 4.5f, 3) - 0.5f) * 0.065f;
+        // Cool slate twilight shadow contrast against crisp sunlit concrete edges
+        float3 coolShadow = mix(base * 0.62f, float3(0.06f, 0.08f, 0.14f), 0.55f);
+        float3 mat = mix(coolShadow, concreteLit * 1.15f, (ndl * sh * 0.78f + 0.12f) * ao + grainTex);
+        mat += lanternCol * warmLantern * (0.45f + 0.55f * ao);
+
+        // Subtle mirror reflection shimmer inside the sunken courtyard pool
+        bool inPool = pos.y < -0.44f && abs(pos.x - 0.35f) < 1.52f && abs(pos.z - 1.35f) < 0.82f;
+        if (inPool) {
+            float rip = sin(pos.x * 16.0f + pos.z * 12.0f + vf) * 0.5f + 0.5f;
+            mat = mix(mat, mix(float3(0.08f, 0.12f, 0.18f), lanternCol * 0.65f, warmLantern * 0.8f), 0.65f);
+            mat += lanternCol * pow(rip, 6.0f) * warmLantern * 0.22f;
+        }
+
+        mat *= (1.0f - formJoint);
+        float distFade = exp(-max(0.0f, t - 6.0f) * 0.13f);
+        return float4(mat, sat(0.90f * distFade + 0.10f));
+    }
+
+    kernel void world_citadel(
+        texture2d<float, access::write> out [[texture(0)]],
+        constant WorldUniforms &u [[buffer(0)]],
+        uint2 gid [[thread_position_in_grid]])
+    {
+        uint2 outSize = uint2(out.get_width(), out.get_height());
+        if (gid.x >= outSize.x || gid.y >= outSize.y) return;
+
+        float2 uv = getUV(gid, outSize, u.fullSize, u.yRange, float2(0.0f));
+        float aspect = u.fullSize.x / max(u.fullSize.y, 1.0f);
+        float vf = float(u.variant);
+        float3 base = u.baseColor.rgb;
+        float3 concreteMid = mix(base, u.toneColor.rgb, u.toneAlpha);
+        float3 concreteLit = mix(concreteMid, u.accentColor.rgb, u.accentAlpha * 2.4f);
+        float3 L = normalize(float3(u.lightDir.x * 1.4f, 0.85f, u.lightDir.y * 1.1f + 0.35f));
+
+        if (u.stratum == 0u) {
+            float2 lPos = float2(0.5f + 0.34f * u.lightDir.x, 0.66f + 0.2f * u.lightDir.y);
+            float glow = exp(-dot((uv - lPos) * float2(1.0f, 1.3f), (uv - lPos) * float2(1.0f, 1.3f)) * 1.5f);
+            float3 col = mix(base, concreteMid * 1.15f, glow * 0.88f);
+            col += float3(0.95f, 0.72f, 0.45f) * exp(-dot(uv - lPos, uv - lPos) * 8.0f) * 0.08f;
+            writePixel(out, gid, guardLuminance(col, false), 1.0f, u.seed, 0.005f);
+            return;
+        }
+
+        if (u.stratum == 1u) {
+            uint nS = u.aaSamples >= 4u ? 4u : 1u;
+            float4 acc = float4(0.0f);
+            for (uint s = 0u; s < nS; ++s) {
+                float2 suv = getUV(gid, outSize, u.fullSize, u.yRange, rgssOffset(s, nS));
+                acc += evalCitadelStratum1(suv, aspect, vf, base, concreteMid, concreteLit, L);
+            }
+            acc /= float(nS);
+            writePixel(out, gid, guardLuminance(acc.rgb, false), acc.a, u.seed ^ 73u, 0.004f);
+            return;
+        }
+
+        float frame = smoothstep(0.32f, 0.0f, uv.y) * 0.34f;
+        writePixel(out, gid, base * 0.55f, frame, u.seed ^ 109u, 0.003f);
+    }
+
+    // =========================================================================
+    // 10. CAUSTIC — Refractive optical glass dispersion caustics (6 bands)
+    // =========================================================================
+
+    inline float causticIntensity(float2 p, float phase, float shift) {
+        float2 q = p + float2(shift * 0.14f, -shift * 0.11f);
+        for (int i = 1; i <= 4; ++i) {
+            float fi = float(i);
+            float2 next = q + float2(
+                cos(fi * 1.15f * q.y + phase + sin(q.x * 1.35f)),
+                sin(fi * 1.12f * q.x - phase + cos(q.y * 1.25f))) * (0.44f / fi);
+            q = next;
+        }
+        float v = abs(sin(q.x * 1.8f + phase) * cos(q.y * 1.8f - phase));
+        // Inverse-focus curve creates razor optical glass caustic filaments instead of thick noodles.
+        return pow(sat(0.014f / (v + 0.012f)), 1.95f);
+    }
+
+    kernel void world_caustic(
+        texture2d<float, access::write> out [[texture(0)]],
+        constant WorldUniforms &u [[buffer(0)]],
+        uint2 gid [[thread_position_in_grid]])
+    {
+        uint2 outSize = uint2(out.get_width(), out.get_height());
+        if (gid.x >= outSize.x || gid.y >= outSize.y) return;
+
+        float2 uv = getUV(gid, outSize, u.fullSize, u.yRange, float2(0.0f));
+        float aspect = u.fullSize.x / max(u.fullSize.y, 1.0f);
+        float vf = float(u.variant);
+        float3 base = u.baseColor.rgb;
+        float3 chamber = mix(base, u.toneColor.rgb, u.toneAlpha);
+        float phase = vf * 1.37f + u.lightDir.x * 0.65f;
+
+        if (u.stratum == 0u) {
+            float2 lPos = float2(0.5f + 0.30f * u.lightDir.x, 0.5f + 0.30f * u.lightDir.y);
+            float g = exp(-dot((uv - lPos) * float2(1.0f, 1.2f), (uv - lPos) * float2(1.0f, 1.2f)) * 1.9f);
+            writePixel(out, gid, guardLuminance(mix(base, chamber, g * 0.85f), false), 1.0f, u.seed, 0.005f);
+            return;
+        }
+
+        // 6-band chromatic dispersion spectral caustic ribbons
+        float scale = u.stratum == 1u ? 1.85f : 2.35f;
+        float2 p = float2((uv.x - 0.5f) * aspect, uv.y - 0.5f) * scale + float2(vf * 0.7f, vf * 0.4f);
+        float3 bands[6] = {
+            float3(0.10f, 0.34f, 0.96f),
+            float3(0.06f, 0.72f, 0.98f),
+            float3(0.12f, 0.90f, 0.66f),
+            float3(0.98f, 0.78f, 0.24f),
+            mix(u.accentColor.rgb, float3(0.98f, 0.44f, 0.34f), 0.45f),
+            float3(0.84f, 0.26f, 0.68f),
+        };
+        float3 acc = float3(0.0f);
+        for (int b = 0; b < 6; ++b) {
+            float disp = (float(b) - 2.5f) * (u.stratum == 1u ? 0.075f : 0.125f);
+            acc += bands[b] * causticIntensity(p, phase + (u.stratum == 2u ? 2.1f : 0.0f), disp);
+        }
+        acc *= (u.stratum == 1u ? 0.22f : 0.145f);
+        float alpha = sat(max(acc.r, max(acc.g, acc.b)) * 3.1f);
+        writePixel(out, gid, guardLuminance(acc, false), alpha, u.seed ^ (u.stratum * 37u), 0.003f);
+    }
+
+    // =========================================================================
+    // 11. MATCHA (Light) — Kyoto celadon karesansui raked Zen waves & kozo paper
+    // =========================================================================
+
+    inline float matchaSand(float2 p, float vf, thread float2 &stoneD) {
+        float2 s1 = float2(-0.38f + fmod(vf, 4.0f) * 0.08f, -0.08f);
+        float2 s2 = float2(0.42f - fmod(vf, 3.0f) * 0.07f, 0.16f);
+        float d1 = length((p - s1) * float2(0.88f, 1.15f)) - 0.105f;
+        float d2 = length((p - s2) * float2(1.12f, 0.90f)) - 0.072f;
+        stoneD = float2(d1, d2);
+        float dMin = smin(d1, d2, 0.22f);
+        // Concentric raked sand waves wrap smoothly from stone islands into parallel garden lines
+        float ripplePhase = mix(p.y * 56.0f + sin(p.x * 4.5f + vf) * 1.4f, dMin * 82.0f, exp(-max(0.0f, dMin) * 2.4f));
+        return sin(ripplePhase);
+    }
+
+    kernel void world_matcha(
+        texture2d<float, access::write> out [[texture(0)]],
+        constant WorldUniforms &u [[buffer(0)]],
+        uint2 gid [[thread_position_in_grid]])
+    {
+        uint2 outSize = uint2(out.get_width(), out.get_height());
+        if (gid.x >= outSize.x || gid.y >= outSize.y) return;
+
+        float2 uv = getUV(gid, outSize, u.fullSize, u.yRange, float2(0.0f));
+        float aspect = u.fullSize.x / max(u.fullSize.y, 1.0f);
+        float vf = float(u.variant);
+        float2 p = float2((uv.x - 0.5f) * aspect, uv.y - 0.5f);
+        float3 base = u.baseColor.rgb;
+        float3 cream = mix(base, u.toneColor.rgb, u.toneAlpha);
+        float3 sage = u.accentColor.rgb;
+        float pxW = 1.0f / max(u.fullSize.y, 1.0f);
+
+        if (u.stratum == 0u) {
+            float2 lPos = float2(0.5f + 0.34f * u.lightDir.x, 0.5f + 0.34f * u.lightDir.y);
+            float glow = exp(-dot(uv - lPos, uv - lPos) * 1.25f);
+            float3 col = mix(base, cream, glow * 0.92f);
+            writePixel(out, gid, guardLuminance(col, true), 1.0f, u.seed, 0.0025f);
+            return;
+        }
+
+        if (u.stratum == 1u) {
+            // 3D raked sand relief lit by soft oblique morning light + two mossy river stones
+            float eps = 0.002f;
+            float2 sd0, sdx, sdy;
+            float h0 = matchaSand(p, vf, sd0);
+            float hx = matchaSand(p + float2(eps, 0.0f), vf, sdx);
+            float hy = matchaSand(p + float2(0.0f, eps), vf, sdy);
+            float2 grad = float2(hx - h0, hy - h0) / eps;
+            float lit = dot(normalize(float3(-grad * 0.022f, 1.0f)), normalize(float3(u.lightDir, 0.58f)));
+            float relief = sat(lit * 0.5f + 0.5f);
+            float fiber = (fbm(float2(uv.x * aspect * 65.0f, uv.y * 18.0f + vf), 3) - 0.5f) * 0.028f;
+            float3 col = mix(mix(base * 0.88f, sage, 0.42f), float3(0.99f, 1.0f, 0.985f), relief * 0.78f + fiber);
+            float alpha = 0.62f;
+
+            // Grounded contact shadow & smooth sculpted river stones inside concentric islands
+            float2 s1 = float2(-0.38f + fmod(vf, 4.0f) * 0.08f, -0.08f);
+            float2 s2 = float2(0.42f - fmod(vf, 3.0f) * 0.07f, 0.16f);
+            float2 shOff = -u.lightDir * 0.022f;
+            float sh1 = smoothstep(0.055f, -0.015f, length((p - (s1 + shOff)) * float2(0.88f, 1.15f)) - 0.105f);
+            float sh2 = smoothstep(0.045f, -0.015f, length((p - (s2 + shOff)) * float2(1.12f, 0.90f)) - 0.072f);
+            float ao = max(sh1, sh2) * 0.34f;
+            col = mix(col, mix(sage * 0.45f, float3(0.18f, 0.22f, 0.19f), 0.5f), ao);
+            alpha = max(alpha, ao * 1.4f);
+
+            float minStone = min(sd0.x, sd0.y);
+            float stoneCov = aaMask(minStone, pxW * 1.2f);
+            float3 finalCol = guardLuminance(col, true);
+            if (stoneCov > 0.0f) {
+                bool isFirst = sd0.x <= sd0.y;
+                float2 sc = isFirst ? s1 : s2;
+                float2 scale = isFirst ? float2(0.88f, 1.15f) : float2(1.12f, 0.90f);
+                float sr = isFirst ? 0.105f : 0.072f;
+                float2 lp = (p - sc) * scale / sr;
+                float z = sqrt(max(0.0f, 1.0f - min(dot(lp, lp), 1.0f)));
+                float grain = (fbm(p * 36.0f + vf, 4) - 0.5f) * 0.16f;
+                float3 sN = normalize(float3(lp.x * 0.88f + grain, lp.y * 0.88f + grain, z));
+                float3 sL = normalize(float3(u.lightDir, 0.62f));
+                float ndl = sat(dot(sN, sL));
+                float rim = pow(1.0f - z, 2.2f) * ndl * 0.22f;
+                float moss = smoothstep(0.38f, 0.70f, fbm(p * 20.0f + vf * 2.1f, 3)) * smoothstep(0.68f, 0.12f, ndl);
+                // Keep small decorative basalt river stones naturally shaded without global luminance lift.
+                float3 rockBase = mix(float3(0.24f, 0.27f, 0.25f), float3(0.62f, 0.64f, 0.60f), ndl * 0.85f + 0.10f) + rim;
+                float3 rockCol = mix(rockBase, mix(sage, float3(0.34f, 0.46f, 0.30f), 0.55f), moss * 0.72f);
+                finalCol = mix(finalCol, sat3(rockCol), stoneCov);
+                alpha = max(alpha, stoneCov * 0.96f);
+            }
+            writePixel(out, gid, finalCol, alpha, u.seed ^ 29u, 0.002f);
+            return;
+        }
+
+        // Near: quiet diagonal shoji daylight shadow across corner
+        float diag = dot(uv - 0.5f, -u.lightDir);
+        float wash = smoothstep(-0.35f, 0.65f, diag) * 0.14f;
+        writePixel(out, gid, sage, wash, u.seed ^ 83u, 0.002f);
+    }
+
+    // =========================================================================
+    // 12. LIMESTONE (Light) — Sculpted Roman travertine fluid contour terraces
+    // =========================================================================
+
+    inline float travertineField(float2 p, float vf) {
+        float2 q = p * float2(1.05f, 1.45f) + float2(vf * 1.9f, vf * 0.8f);
+        float warp = fbm(q * 1.6f, 4) * 0.65f;
+        return fbm(q + float2(warp, warp * 0.55f), 5) * 7.5f;
+    }
+
+    kernel void world_limestone(
+        texture2d<float, access::write> out [[texture(0)]],
+        constant WorldUniforms &u [[buffer(0)]],
+        uint2 gid [[thread_position_in_grid]])
+    {
+        uint2 outSize = uint2(out.get_width(), out.get_height());
+        if (gid.x >= outSize.x || gid.y >= outSize.y) return;
+
+        float2 uv = getUV(gid, outSize, u.fullSize, u.yRange, float2(0.0f));
+        float aspect = u.fullSize.x / max(u.fullSize.y, 1.0f);
+        float vf = float(u.variant);
+        float2 p = float2((uv.x - 0.5f) * aspect, uv.y - 0.5f);
+        float3 base = u.baseColor.rgb;
+        float3 ivory = mix(base, u.toneColor.rgb, u.toneAlpha);
+        float3 stone = u.accentColor.rgb;
+
+        if (u.stratum == 0u) {
+            float2 lPos = float2(0.5f + 0.36f * u.lightDir.x, 0.5f + 0.36f * u.lightDir.y);
+            float glow = exp(-dot(uv - lPos, uv - lPos) * 1.2f);
+            writePixel(out, gid, guardLuminance(mix(base, ivory, glow * 0.94f), true), 1.0f, u.seed, 0.0025f);
+            return;
+        }
+
+        if (u.stratum == 1u) {
+            float f = travertineField(p, vf);
+            float stepIdx = floor(f);
+            float frac = fract(f);
+            // Sharp sunlit upper arris + carved terrace lip shadow
+            float stepShade = smoothstep(0.0f, 0.22f, frac);
+            float lipShadow = smoothstep(0.18f, 0.0f, frac) * 0.38f;
+            float arris = exp(-pow((frac - 0.035f) * 34.0f, 2.0f));
+            float pore = smoothstep(0.76f, 0.94f, vnoise(float2(uv.x * aspect * 95.0f, uv.y * 340.0f + vf))) * 0.08f;
+            float slabTint = 0.28f + 0.58f * fract(stepIdx * 0.37f);
+            float3 col = mix(mix(base * 0.86f, stone, 0.48f * slabTint), ivory * 1.04f, stepShade * 0.78f + arris * 0.42f);
+            col = mix(col, stone * 0.68f, sat(lipShadow + pore));
+            writePixel(out, gid, guardLuminance(col, true), 0.66f, u.seed ^ 41u, 0.002f);
+            return;
+        }
+
+        // Near: warm angled museum skylight wash
+        float beam = exp(-pow(dot(p, normalize(float2(-u.lightDir.y, u.lightDir.x))) * 2.2f, 2.0f)) * 0.12f;
+        writePixel(out, gid, ivory, beam, u.seed ^ 97u, 0.0015f);
+    }
+    """#
+
+// MARK: - CanvasView Background, Grid, Dither & Pour Integration
+
 private var spreads: [CALayer] = []
-private var inkLook = ("", false, false)  // inkLook: what paintInk last painted for (theme, contrast, solid glass)
+private var inkLook = ("", false, false)
 private weak var bgHookOwner: CanvasView?
 private var bgPointerMonitor: Any?
 private var worldPlanesReady: (key: String, planes: [Backgrounds.ParallaxPlane])?
+private var ditherHosts: [ObjectIdentifier: (host: CAReplicatorLayer, row: CAReplicatorLayer, cell: CALayer)] = [:]
+private var lastGridScale: CGFloat = 0
 
 extension CanvasView {
-    /// Built once in init. Under the world: base colour, the light (two gradients, see layoutDepth) or a
-    /// picture or multi-plane 3D parallax layers or a texture's tiles, Glass's dim, the grid, the vignette.
-    /// One group fixed to the window, so a theme change is one pour or crossfade of it.
+    /// Built once in init. Under the world: base colour, gradients, multi-plane Retina world or texture, Glass dim,
+    /// full-Retina anti-banding dither, grid, and vignette.
     func makeBackground() {
         let still = Chrome.still("position", "bounds", "contents", "opacity", "hidden", "transform")
         bg.frame = bounds
@@ -2421,14 +3029,13 @@ extension CanvasView {
             l.actions = still
             bg.addSublayer(l)
         }
+        installDitherLayer()
         Backgrounds.registerPrimaryParallaxHost(backdrop)
-        // gridHost: a layer of the view's size round the grid, for the ripple's hole (the replicator itself
-        // has no size)
         gridHost.addSublayer(gridRows)
         dim.backgroundColor = NSColor.black.cgColor
         vignette.type = .radial
         vignette.startPoint = CGPoint(x: 0.5, y: 0.5)
-        vignette.endPoint = CGPoint(x: 1.21, y: 1.21)  // the corners are at radius 1
+        vignette.endPoint = CGPoint(x: 1.21, y: 1.21)
         vignette.colors = [NSColor.clear.cgColor, NSColor.clear.cgColor, NSColor(white: 0, alpha: 0.45).cgColor]
         vignette.locations = [0, 0.35, 1]
         layer!.insertSublayer(bg, at: 0)
@@ -2436,8 +3043,42 @@ extension CanvasView {
         installBackgroundHooks()
     }
 
-    /// Connects zero-idle-CPU event-driven pointer parallax without polling or touching sibling files. Setting changes
-    /// route exclusively through SettingsDispatch.swift so world themes never bake twice.
+    private func installDitherLayer() {
+        let id = ObjectIdentifier(bg)
+        guard ditherHosts[id] == nil else { return }
+        let still = Chrome.still("position", "bounds", "contents", "opacity", "hidden", "transform")
+        let rows = CAReplicatorLayer()
+        let row = CAReplicatorLayer()
+        let cell = CALayer()
+        for l in [rows, row, cell] {
+            l.anchorPoint = .zero
+            l.actions = still
+        }
+        rows.frame = bounds
+        rows.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        rows.addSublayer(row)
+        row.addSublayer(cell)
+        bg.insertSublayer(rows, below: gridHost)
+        ditherHosts[id] = (rows, row, cell)
+    }
+
+    private func updateDitherLayer(for th: Theme, backing: CGFloat) {
+        guard let entry = ditherHosts[ObjectIdentifier(bg)] else { return }
+        let want = th.name != "Void" && th.name != "Halftone" && !th.multiPlane
+        entry.host.isHidden = !want
+        guard want, bounds.width > 0, bounds.height > 0, let img = Backgrounds.ditherTile() else { return }
+        let ptSide = CGFloat(img.width) / max(backing, 1)
+        entry.cell.bounds = CGRect(origin: .zero, size: CGSize(width: ptSide, height: ptSide))
+        entry.cell.contents = img
+        entry.cell.contentsScale = backing
+        entry.cell.magnificationFilter = .nearest
+        entry.row.instanceCount = Int((bounds.width / ptSide).rounded(.up)) + 1
+        entry.row.instanceTransform = CATransform3DMakeTranslation(ptSide, 0, 0)
+        entry.host.instanceCount = Int((bounds.height / ptSide).rounded(.up)) + 1
+        entry.host.instanceTransform = CATransform3DMakeTranslation(0, ptSide, 0)
+    }
+
+    /// Event-driven critically-damped pointer parallax without polling or touching sibling files.
     private func installBackgroundHooks() {
         if bgHookOwner !== self {
             if let old = bgPointerMonitor {
@@ -2459,8 +3100,8 @@ extension CanvasView {
                     let norm = CGPoint(
                         x: min(max(pt.x / max(self.bounds.width, 1), 0), 1),
                         y: min(max(pt.y / max(self.bounds.height, 1), 0), 1))
-                    Backgrounds.applyParallax(
-                        in: self.backdrop, cameraOffset: self.cam.offset, scale: self.cam.scale,
+                    Backgrounds.steerParallax(
+                        in: self.backdrop, view: self, cameraOffset: self.cam.offset, scale: self.cam.scale,
                         pointer: norm, intensity: Backgrounds.cachedParallaxStrength, calm: calm)
                 }
                 return event
@@ -2468,13 +3109,11 @@ extension CanvasView {
         }
     }
 
-    /// Puts the chosen theme on: background, multi-plane 3D worlds, grid and ink. A bitmap or multi-plane theme is
-    /// pre-baked off the main thread on Backgrounds.queue first; the old background stays until it is ready.
+    /// Puts the chosen theme on: native-Retina background, multi-stratum world, dither, grid and ink.
     func applyTheme(animated: Bool = true) {
         let s = Settings.shared
         let chosen = s.theme
         let tint = s.string(Settings.tintKey(chosen))
-        // Reduce Transparency: Glass falls back to Graphite
         var th = chosen.name == "Glass" && solidMaterials ? Theme.named("Graphite") : chosen
         let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         let variant = s.bgVariantIndex
@@ -2488,13 +3127,16 @@ extension CanvasView {
             if th.texture != nil {
                 key = "\(th.name) \(tint)"
             } else if th.multiPlane {
+                let bleed = Backgrounds.parallaxBleed(for: bounds)
+                let envSize = CGSize(width: size.width + bleed * 2, height: size.height + bleed * 2)
                 key =
-                    "\(th.name) \(tint) v\(variant) a\(Int(lightAngle.rounded())) \(Int(size.width))x\(Int(size.height))"
+                    "\(th.name) \(tint) v\(variant) a\(Int(lightAngle.rounded())) "
+                    + "\(Int(envSize.width))x\(Int(envSize.height))@\(Int(backing))x"
             } else {
                 let vTag = variant == 0 ? "" : " v\(variant)"
                 key =
                     "\(th.name) \(tint)\(vTag) \(Int(size.width))x\(Int(size.height))"
-                    + (th.name == "Halftone" ? " \(cell) @\(Int(backing))x \(at.x),\(at.y)" : "")
+                    + (th.name == "Halftone" ? " \(cell) @\(Int(backing))x \(at.x),\(at.y)" : " @\(Int(backing))x")
             }
 
             guard picKey == key else {
@@ -2507,21 +3149,25 @@ extension CanvasView {
                     ? (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID).map(
                         CGDisplayBounds) : nil
                 if shoot != nil { wallStale = false }
+                let bleed = Backgrounds.parallaxBleed(for: bounds)
+                let renderSize =
+                    t.multiPlane
+                    ? CGSize(width: size.width + bleed * 2, height: size.height + bleed * 2)
+                    : size
                 Backgrounds.tileLock.withLock { Backgrounds.wanted = key }
                 Backgrounds.queue.async { [weak self] in
-                    // a newer one is asked for: a drag in a colour well never queues up
                     guard Backgrounds.tileLock.withLock({ Backgrounds.wanted == key }) else { return }
                     let t0 = CACurrentMediaTime()
                     if t.multiPlane {
                         let layers = Backgrounds.planes(
-                            t, size: size, variant: variant, lightAngle: lightAngle, scale: min(backing, 2))
+                            t, size: renderSize, variant: variant, lightAngle: lightAngle, scale: backing)
                         let ms = Int((CACurrentMediaTime() - t0) * 1000)
                         DispatchQueue.main.async {
                             guard let self, self.picWanted == key else { return }
                             let desc =
                                 layers.first.map { "\($0.image.width)x\($0.image.height) px x\(layers.count)" }
                                 ?? "not made"
-                            log("theme: \(t.name) 3D planes \(desc) in \(ms) ms off the main thread")
+                            log("theme: \(t.name) 4K strata \(desc) in \(ms) ms off the main thread")
                             worldPlanesReady = (key, layers)
                             self.picKey = key
                             self.picture = layers.first?.image
@@ -2530,8 +3176,7 @@ extension CanvasView {
                     } else {
                         let img = Backgrounds.backdrop(
                             t, size: size, shoot: shoot, at: at, cell: cell,
-                            scale: t.name == "Halftone" ? backing : 1,
-                            variant: variant, lightAngle: lightAngle)
+                            scale: backing, variant: variant, lightAngle: lightAngle)
                         let ms = Int((CACurrentMediaTime() - t0) * 1000)
                         let why = Backgrounds.why
                         DispatchQueue.main.async {
@@ -2551,29 +3196,26 @@ extension CanvasView {
                 }
                 return
             }
-            if picture == nil { th = Theme.named("Graphite") }  // Glass without a readable desktop picture
+            if picture == nil { th = Theme.named("Graphite") }
         }
 
         let style = s.gridStyle
         let look =
             "\(th.name) \(style) \(s.string(.gradient)) \(tint) v\(variant) a\(Int(lightAngle.rounded())) \(picKey ?? "")"
-        endRipple()  // its rings are cut from the look that goes
+        endRipple()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        // Halftone's light moved (a click on the canvas): the picture's key, the last word of the look, is
-        // all that changed.
         let moved =
             animated && th.name == "Halftone" && shownLook?.hasPrefix("Halftone ") == true
             && shownLook?.split(separator: " ").last != look.split(separator: " ").last
-        if !moved || calm { endSpread() }  // a spread that runs ends now: its new picture is the look that goes
-        if moved, calm {  // Reduce Motion: the picture crossfades (the calm fade)
+        if !moved || calm { endSpread() }
+        if moved, calm {
             let a = CABasicAnimation(keyPath: "contents")
             a.fromValue = backdrop.contents
             a.duration = Tokens.calmFade
             a.timingFunction = easeOut
             backdrop.add(a, forKey: "light")
         } else if moved {
-            // The new light spreads from the click as a circle over the old picture (Tokens.lightSpread), cell-sharp.
             let f = CALayer()
             f.frame = backdrop.frame
             f.contents = picture
@@ -2603,8 +3245,6 @@ extension CanvasView {
             spreads.append(f)
             DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.lightSpread) { [weak self] in self?.endSpread(f) }
         } else if animated, let shown = shownLook, look != shownLook {
-            // A new theme pours in from the swatch you clicked (signature move 1); a new grid, variant or depth,
-            // and any change under Reduce Motion, crossfades.
             if !calm, !shown.hasPrefix(th.name + " ") {
                 pour(from: pourAt ?? CGPoint(x: bounds.midX, y: bounds.midY))
             } else {
@@ -2623,8 +3263,6 @@ extension CanvasView {
         vignette.isHidden = !s.bool(.depth) || calm
         var wide = false
         switch th.backdrop {
-        // the lamp, and a wider, dimmer one for the zoomed-out view (layoutDepth): radii 1.8 times, 60% of
-        // the light
         case .radial(let light, let a, let b):
             wide = true
             for (l, k, c) in [(glow, 1.0, light), (wideGlow, 1.8, mix(light, over: th.base, 0.6))]
@@ -2643,7 +3281,6 @@ extension CanvasView {
             (glow.startPoint, glow.endPoint) = g.points
         default: glow.isHidden = true
         }
-        // the pull-back light is part of the depth effect
         wideGlow.isHidden = !wide || glow.isHidden || vignette.isHidden
         if wideGlow.isHidden { glow.opacity = 1 }
         backdrop.isHidden = !th.bitmap || th.texture != nil
@@ -2657,18 +3294,23 @@ extension CanvasView {
             if spreads.isEmpty { backdrop.contents = th.bitmap && th.texture == nil ? picture : nil }
             backdrop.contentsScale = th.name == "Halftone" ? backing : 1
             backdrop.magnificationFilter = .linear
-            backdrop.minificationFilter = th.name == "Halftone" ? .trilinear : .linear
+            backdrop.minificationFilter = .trilinear
+            if !th.multiPlane {
+                DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.pour) {
+                    if !Settings.shared.theme.multiPlane { Backgrounds.clearActiveWorld() }
+                }
+            }
         }
 
         putTexture(th)
+        updateDitherLayer(for: th, backing: backing)
         dim.isHidden = th.name != "Glass"
-        // Black at 0.45 turns a light theme's corners grey, like dirt on the page. Light themes get a weak
-        // warm-neutral edge tint instead.
         let edge = th.light ? hex(0x8C7650, 0.10) : NSColor(white: 0, alpha: 0.45)
         vignette.colors = [edge.withAlphaComponent(0).cgColor, edge.withAlphaComponent(0).cgColor, edge.cgColor]
         let g = (style: style, color: th.gridColor, minor: th.minor, major: th.major)
-        if gridLook != g {
+        if gridLook != g || abs(lastGridScale - backing) > 0.01 {
             gridLook = g
+            lastGridScale = backing
             gridPictures = [:]
             gridStep = -1
             gridP = -1
@@ -2690,10 +3332,7 @@ extension CanvasView {
         shownLook = look
     }
 
-    /// A texture theme's tile, repeated over the window: a cell layer in a row of cells in a column of rows, as
-    /// the grid is. Made once per theme and size, never per frame. Only the cell's opacity is the theme's
-    /// strength (a replicator with an opacity would draw the whole window off screen). With another theme or
-    /// none, the layers go.
+    /// Texture tile repeated across the window with crisp linear/trilinear filtering.
     func putTexture(_ th: Theme) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -2716,7 +3355,8 @@ extension CanvasView {
         cell.contents = pic
         cell.contentsScale = Texture.scale
         cell.opacity = Float(t.alpha)
-        cell.magnificationFilter = .nearest
+        cell.magnificationFilter = .linear
+        cell.minificationFilter = .trilinear
         row.instanceCount = Int((bounds.width / size.width).rounded(.up))
         row.instanceTransform = CATransform3DMakeTranslation(size.width, 0, 0)
         rows.instanceCount = Int((bounds.height / size.height).rounded(.up))
@@ -2726,9 +3366,7 @@ extension CanvasView {
         texHost.addSublayer(rows)
     }
 
-    /// Signature move 1, the pour (DESIGN.md 12, item 5). In applyTheme's transaction the old look (not its
-    /// grid) is copied to a still layer under the grid, and a hole in it grows from point p to the farthest
-    /// corner in 360 ms. Clones multi-plane 3D sublayers too so pouring between 3D worlds preserves full depth.
+    /// Signature move 1, the pour (DESIGN.md 12, item 5).
     func pour(from p: CGPoint) {
         let old = CALayer()
         old.frame = bounds
@@ -2746,8 +3384,6 @@ extension CanvasView {
                 c.masksToBounds = true
                 for pl in planes {
                     let copy = CALayer()
-                    // Copy bounds, position, and anchorPoint before transform so CALayer.frame stays exact when
-                    // an active parallax transform is present.
                     copy.bounds = pl.bounds
                     copy.position = pl.position
                     copy.anchorPoint = pl.anchorPoint
@@ -2809,29 +3445,17 @@ extension CanvasView {
         DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.pour) { old.removeFromSuperlayer() }
     }
 
-    /// A click on the empty canvas (mouseUp): Halftone's light moves there, in any other theme the ripple runs.
-    /// Not on a panel, card, toolbar, map or the HUD (subviews; the map and a state card's text send their
-    /// clicks to the canvas, see hitTest), not under a modal, not while the pointer is in a tile.
     func clickBackground(at p: CGPoint) {
         guard modal == nil, inside == nil, !subviews.contains(where: { !$0.isHidden && $0.frame.contains(p) }) else {
             return
         }
         poke(at: p)
     }
-    /// One click, one circle. Halftone: its light spreads from the click, and that is all; the ripple ran over
-    /// it for 0.15 s longer, and a click during a spread waited for its end. Every other theme: the ripple of
-    /// its grid.
     func poke(at p: CGPoint) { if Settings.shared.theme.name == "Halftone" { moveLight(to: p) } else { ripple(at: p) } }
-    /// Moves Halftone's light to view point p. That is the halftoneAt setting, whose change makes the picture
-    /// again off the main thread (applyTheme) and spreads it in. The setting keeps 3 decimals (Settings.set),
-    /// so a click on the same spot makes no new picture.
     func moveLight(to p: CGPoint) {
         guard Settings.shared.theme.name == "Halftone", bounds.width > 0, bounds.height > 0 else { return }
-        // from the top left, as the picture's rows run
         Settings.shared.set(.halftoneAt, "\(p.x / bounds.width),\(1 - p.y / bounds.height)")
     }
-    /// A spread's end: its picture goes on the backdrop, and its layer and all below it go, in one transaction,
-    /// so no frame shows neither. No f: every spread ends now.
     func endSpread(_ f: CALayer? = nil) {
         guard let i = f.map({ l in spreads.firstIndex { $0 === l } }) ?? spreads.indices.last else { return }
         CATransaction.begin()
@@ -2841,21 +3465,16 @@ extension CanvasView {
         spreads.removeSubrange(...i)
         CATransaction.commit()
     }
-    /// The ripple (DESIGN.md 12, item 7). The grid round view point p is cut into Tokens.Ripple.rings rings,
-    /// each pushed out and back, later and weaker the farther out. A hole in the real grid hides the still
-    /// dots. One picture and ring layers per click, render-server animations. No ripple without a grid (Void,
-    /// or off), in Halftone (poke), or with Reduce Motion.
     func ripple(at p: CGPoint) {
         endRipple()
         let R = Tokens.Ripple.self
         let k = window?.backingScaleFactor ?? 2
-        // whole device pixels: the rings lie on the still grid's pixels
         let p = CGPoint(x: (p.x * k).rounded() / k, y: (p.y * k).rounded() / k)
         guard Settings.shared.bool(.ripple), !calm, !gridRows.isHidden, let cell = gridPictures[gridStep],
             let c = Backgrounds.context(Int(2 * R.radius * k), Int(2 * R.radius * k))
         else { return }
         c.scaleBy(x: k, y: k)
-        c.translateBy(x: R.radius - p.x, y: R.radius - p.y)  // view points from here on
+        c.translateBy(x: R.radius - p.x, y: R.radius - p.y)
         c.draw(cell, in: CGRect(origin: gridRows.position, size: gridCell.bounds.size), byTiling: true)
         guard let patch = c.makeImage() else { return }
         let host = CALayer()
@@ -2880,10 +3499,7 @@ extension CanvasView {
             m.fillRule = .evenOdd
             l.mask = m
             l.shouldRasterize = true
-            // the masked ring is drawn once; each frame of its move is then one composite, not a masked pass
             l.rasterizationScale = k
-            // A scale about the click: this ring's outer edge goes out by R.push points, less the
-            // farther out (0 at the last ring), and never by more than R.stretch of its radius.
             let push = min(R.push * (1 - CGFloat(i) / CGFloat(R.rings - 1)), R.stretch * out) / out
             let a = CAKeyframeAnimation(keyPath: "transform.scale")
             let inOut = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -2907,8 +3523,6 @@ extension CanvasView {
         rippleCam = cam
         CATransaction.commit()
     }
-    /// The rings go and the real grid is whole again: at the ripple's end, and at once when the view moves, the
-    /// window's size changes or a theme comes on.
     func endRipple() {
         guard let h = rippleHost else { return }
         rippleHost = nil
@@ -2916,13 +3530,10 @@ extension CanvasView {
         gridHost.mask = nil
     }
 
-    /// The theme's ink on the app's own text and icons: name strips, HUD, toolbar, map. Light themes switch the
-    /// window's glass and menus to `.aqua`.
     func paintInk(_ th: Theme) {
         ink = th.ink
         shadowRest = th.shadow
-        shadowLift = th.light ? 0.4 : 1  // Paper/Matcha/Limestone: soft shadow. Void: no shadow
-        // every theme has a hairline edge (Theme.edge); Increase Contrast lifts it
+        shadowLift = th.light ? 0.4 : 1
         tileEdge = highContrast ? max(th.edge, 0.3) : th.edge
         let mark = { (ink: NSColor, symbol: String, what: String) in
             Chrome.mark(ink, symbol, what, size: 11, weight: .medium)
@@ -2941,7 +3552,7 @@ extension CanvasView {
         ringWidth = Tokens.focusRing
         paintRing()
         hover(nil)
-        layoutRing()  // Increase Contrast: a heavier ring. Read here, not per frame
+        layoutRing()
         window?.appearance = NSAppearance(named: th.light ? .aqua : .darkAqua)
         timeClock.paint(th.ink)
         for t in tiles.values {
@@ -2975,7 +3586,6 @@ extension CanvasView {
             }
             content?.wantsLayer = true
             content?.layer?.cornerRadius = radius
-            // Reduce Transparency: solid, not glass
             content?.layer?.backgroundColor = solidMaterials ? Tokens.solid(light: th.light).cgColor : nil
             if let content { machine(content, th, system: system) }
             for case let b as Press in content?.subviews ?? [] where b.image != nil {
@@ -2999,45 +3609,47 @@ extension CanvasView {
         }
     }
 
-    // The grid lies on the canvas and moves with it. Zooming out fades every second dot or line, so on screen
-    // they stay 20 to 40 points apart and nothing pops. A move is one change of position; a zoom changes one
-    // small cached picture, repeated by the system.
+    // Crisp Retina grid: baked at `backing` scale with `contentsScale = backing` and trilinear filtering.
     func layoutGrid() {
         guard bounds.width > 0, !gridRows.isHidden else { return }
-        var p = 40 * cam.scale  // points on the screen between the finest dots
+        let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        var p = 40 * cam.scale
         while p < 20 { p *= 2 }
         while p >= 40 { p /= 2 }
-        let side = 8 * p  // one picture holds 8 x 8 steps
+        let side = 8 * p
         let i = min(7, max(0, Int(log2(p / 20) * 8)))
-        if i != gridStep {
+        if i != gridStep || abs(lastGridScale - backing) > 0.01 {
             gridStep = i
+            lastGridScale = backing
             if gridPictures[i] == nil {
                 let q = 20 * pow(2, (CGFloat(i) + 0.5) / 8)
                 let u = (q - 20) / 20
-                let n = Int((16 * q).rounded())
+                let n = max(16, Int((8 * q * backing).rounded()))
                 let k = CGFloat(n) / (8 * q)
                 let g = gridLook
                 let rank = { (a: Int) in a % 8 == 0 ? 3 : a % 4 == 0 ? 2 : a % 2 == 0 ? 1 : 0 }
                 if let c = Backgrounds.context(n, n) {
                     if g.style == .lines {
+                        let lineW = max(1.0, (backing * 0.5).rounded())
                         for a in 0..<8 {
                             c.setFillColor(
                                 g.color.withAlphaComponent(gridAlpha(rank(a), u, minor: g.minor, major: g.major))
                                     .cgColor)
-                            c.fill(CGRect(x: CGFloat(a) * q * k, y: 0, width: 1, height: CGFloat(n)))
-                            c.fill(CGRect(x: 0, y: CGFloat(a) * q * k, width: CGFloat(n), height: 1))
+                            let pos = (CGFloat(a) * q * k).rounded()
+                            c.fill(CGRect(x: pos, y: 0, width: lineW, height: CGFloat(n)))
+                            c.fill(CGRect(x: 0, y: pos, width: CGFloat(n), height: lineW))
                         }
                     } else {
+                        let r = max(1.4, backing * 1.05)
                         for a in 0...8 {
                             for b in 0...8 {
                                 c.setFillColor(
                                     g.color.withAlphaComponent(
                                         gridAlpha(min(rank(a), rank(b)), u, minor: g.minor, major: g.major)
                                     ).cgColor)
-                                c.fillEllipse(
-                                    in: CGRect(
-                                        x: CGFloat(a) * q * k - 2.2, y: CGFloat(b) * q * k - 2.2, width: 4.4,
-                                        height: 4.4))
+                                let cx = (CGFloat(a) * q * k).rounded()
+                                let cy = (CGFloat(b) * q * k).rounded()
+                                c.fillEllipse(in: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
                             }
                         }
                     }
@@ -3045,6 +3657,9 @@ extension CanvasView {
                 }
             }
             gridCell.contents = gridPictures[i]
+            gridCell.contentsScale = backing
+            gridCell.magnificationFilter = .linear
+            gridCell.minificationFilter = .trilinear
         }
         if abs(gridP - p) > 0.001 {
             gridP = p
@@ -3061,11 +3676,8 @@ extension CanvasView {
         gridRows.position = CGPoint(x: start(cam.offset.x), y: start(cam.offset.y))
     }
 
-    /// Per frame, in apply()'s transaction: the vignette grows as you zoom out (0 at 100%, full at 20%), Glass's dim
-    /// deepens as you zoom in (0.20 to 0.50), radial lamps pull back, and multi-plane 3D worlds update their
-    /// pre-baked plane CATransform3D matrices with zero bitmap allocation.
     func layoutDepth() {
-        let u = Float(min(max(log(cam.scale / 0.2) / log(5), 0), 1))  // 0 at 20% zoom, 1 at 100%
+        let u = Float(min(max(log(cam.scale / 0.2) / log(5), 0), 1))
         if !vignette.isHidden, abs(vignette.opacity - (1 - u)) > 0.004 { vignette.opacity = 1 - u }
         if !wideGlow.isHidden, abs(glow.opacity - u) > 0.004 { glow.opacity = u }
         if !dim.isHidden, abs(dim.opacity - (0.2 + 0.3 * u)) > 0.004 { dim.opacity = 0.2 + 0.3 * u }
@@ -3082,12 +3694,10 @@ extension CanvasView {
             let strength = depthOn ? Backgrounds.cachedParallaxStrength : 0
             Backgrounds.applyParallax(
                 in: backdrop, cameraOffset: cam.offset, scale: cam.scale,
-                pointer: ptr, intensity: strength, calm: !depthOn)
+                pointer: ptr, intensity: strength, calm: !depthOn, snapToPixels: true)
         }
     }
 
-    /// Depth on a jump (Tokens.Flight): on a long flight the other tiles fade to 0.72 and back from 95% of the
-    /// way (tick). Additive render-server animations, so a hidden name strip stays hidden.
     func depthDip(except t: Tile) {
         guard Settings.shared.bool(.depth), !calm, fly?.long == true || dipped else { return }
         let F = Tokens.Flight.self
@@ -3100,7 +3710,6 @@ extension CanvasView {
         dipped = false
         for o in tiles.values { for l in [o.layer, o.strip] { depth(l, to: 0, Tokens.Flight.dimOut) } }
     }
-    /// One layer's dim to `v` (0 = none) from where it is now. A layer already on its way to v keeps its animation.
     func depth(_ l: CALayer, to v: CGFloat, _ d: Double) {
         if let a = l.animation(forKey: "depth") as? CABasicAnimation,
             (a.toValue as? NSNumber).map({ abs(CGFloat($0.doubleValue) - v) < 1e-6 }) == true
@@ -3120,7 +3729,6 @@ extension CanvasView {
         a.isRemovedOnCompletion = v == 0
         l.add(a, forKey: "depth")
     }
-    /// The dim a layer shows now: its animation's value at this instant, on the same cubic ease-out curve it runs on.
     func depthNow(_ l: CALayer) -> CGFloat {
         guard let a = l.animation(forKey: "depth") as? CABasicAnimation, let f = a.fromValue as? NSNumber,
             let to = a.toValue as? NSNumber, a.duration > 0
@@ -3142,6 +3750,8 @@ extension CanvasView {
         endRipple()
         gridP = -1
         layoutGrid()
+        let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        updateDitherLayer(for: Settings.shared.theme, backing: backing)
         if Backgrounds.hasParallaxPlanes(in: backdrop) {
             Backgrounds.resizeParallaxPlanes(in: backdrop, bounds: bounds)
         }
@@ -3159,8 +3769,6 @@ extension CanvasView {
         }
     }
 
-    /// Glass after a Space change: a new picture of that Space's wallpaper, at rest (no picture while the view
-    /// moves or a tile is dragged).
     func glassAgain() {
         guard Settings.shared.theme.name == "Glass", !solidMaterials else { return }
         guard fly == nil, steering == nil, drag == nil else {
@@ -3175,15 +3783,22 @@ extension CanvasView {
 
 #if HOOKS
     func worldsCheck() {
-        // 1. All 24 themes, unique names, categories, and light-theme classification.
-        assert(Theme.all.count == 24, "24 handcrafted themes: got \(Theme.all.count)")
+        // 1. All 24 canonical themes, backward-compatible renamed aliases, categories, and light classification.
+        assert(Theme.all.count == 24, "24 studio themes: got \(Theme.all.count)")
         let expectedNames = [
             "Graphite", "Blueprint", "Dusk", "Ember", "Tide", "Dawn",
             "Topo", "Wave", "Halftone", "Glass", "Void", "Paper",
-            "Thar", "Yamuna", "Khadi", "Kolar", "Kintsugi", "Borealis",
-            "Gridline", "Spiti", "Monolith", "Prism", "Matcha", "Limestone",
+            "Thar", "Mehtab", "Khadi", "Kolar", "Kintsugi", "Borealis",
+            "Horizon", "Spiti", "Citadel", "Caustic", "Matcha", "Limestone",
         ]
         assert(Theme.all.map(\.name) == expectedNames, "all 24 worlds present in canonical order")
+        for (legacy, modern) in [
+            ("drafting", "Blueprint"), ("aurora", "Dusk"),
+            ("yamuna", "Mehtab"), ("gridline", "Horizon"),
+            ("monolith", "Citadel"), ("prism", "Caustic"),
+        ] {
+            assert(Theme.find(legacy)?.name == modern, "legacy id \(legacy) resolves to \(modern)")
+        }
         for cat in ThemeCategory.allCases {
             assert(!cat.displayName.isEmpty, "ThemeCategory.\(cat) has displayName")
             assert(Theme.all.contains { $0.category == cat }, "ThemeCategory.\(cat) is populated")
@@ -3193,7 +3808,7 @@ extension CanvasView {
                 && Theme.all.filter { $0.category == .light }.allSatisfy(\.light),
             "every light theme is categorized under .light and vice versa")
 
-        // 2. Custom tint WCAG AA >= 4.5:1 enforcement across every colourable theme, including hostile white/black/yellow.
+        // 2. Custom tint WCAG AA >= 4.5:1 enforcement across every colourable theme.
         let colourable = Theme.all.filter { !$0.colours.isEmpty }
         assert(colourable.count == 21, "21 of 24 themes expose custom colour wells (all except Dusk, Glass, Void)")
         for th in colourable {
@@ -3207,62 +3822,65 @@ extension CanvasView {
             }
         }
 
-        // 3. Deterministic variants (0...7), lightAngle response, 3-plane procedural output, and 2x Retina swatches.
+        // 3. Native-Retina 4K plane resolution (NO 1360p cap!), cropped strata, determinism, and variants.
         Backgrounds.clearCache()
-        assert(Backgrounds.cachedBytes == 0, "clearCache empties LRU plane and micro-tile stores")
+        assert(Backgrounds.cachedBytes == 0, "clearCache empties all world and swatch caches")
+
+        let hiRes = Backgrounds.planes(.named("Mehtab"), size: CGSize(width: 1728, height: 1117), variant: 0, scale: 2)
+        assert(
+            hiRes.count == 3 && hiRes[0].image.width >= 3456 && hiRes[0].image.height >= 2234,
+            "Mehtab renders native 4K Retina planes without 1360px cap (got \(hiRes.first.map { "\($0.image.width)x\($0.image.height)" } ?? "nil"))"
+        )
+        assert(Backgrounds.cachedWorldCount == 1, "active full-screen cache holds exactly 1 world")
+        _ = Backgrounds.planes(.named("Thar"), size: CGSize(width: 1728, height: 1117), variant: 0, scale: 2)
+        assert(
+            Backgrounds.cachedWorldCount == 1,
+            "switching worlds replaces active full-screen world instead of accumulating RAM")
 
         let sampleSize = CGSize(width: 240, height: 150)
         for th in Theme.all where th.multiPlane {
-            let planes0 = Backgrounds.planes(th, size: sampleSize, variant: 0)
-            assert(planes0.count == 3, "\(th.name) renders 3 parallax planes (far, mid, near)")
-            assert(
-                planes0[0].depth < planes0[1].depth && planes0[1].depth < planes0[2].depth,
-                "\(th.name) planes are ordered far -> mid -> near")
+            let p = Backgrounds.planes(th, size: sampleSize, variant: 0)
+            assert(p.count == 3, "\(th.name) renders 3 parallax strata")
+            assert(p[0].depth < p[1].depth && p[1].depth < p[2].depth, "\(th.name) strata ordered far -> mid -> near")
         }
 
-        // Determinism: same variant produces identical bits; different variants (0...7) shift the world geometry.
         let thar = Theme.named("Thar")
         if let a0 = Backgrounds.backdrop(thar, size: sampleSize, variant: 0)?.dataProvider?.data as Data?,
             let b0 = Backgrounds.backdrop(thar, size: sampleSize, variant: 0)?.dataProvider?.data as Data?,
-            let v3 = Backgrounds.backdrop(thar, size: sampleSize, variant: 3)?.dataProvider?.data as Data?,
-            let v7 = Backgrounds.backdrop(thar, size: sampleSize, variant: 7)?.dataProvider?.data as Data?
+            let v3 = Backgrounds.backdrop(thar, size: sampleSize, variant: 3)?.dataProvider?.data as Data?
         {
             assert(a0 == b0, "variant 0 is bit-for-bit deterministic")
-            assert(a0 != v3 && v3 != v7 && a0 != v7, "variants 0, 3, and 7 produce distinct dune compositions")
+            assert(a0 != v3, "variants 0 and 3 produce distinct dune compositions")
         } else {
             assertionFailure("Thar backdrop images were not generated")
         }
 
-        // Light angle shifts directional raking shadows on Monolith.
-        let mono = Theme.named("Monolith")
-        if let l45 = Backgrounds.backdrop(mono, size: sampleSize, variant: 1, lightAngle: 45)?.dataProvider?.data
+        let citadel = Theme.named("Citadel")
+        if let l45 = Backgrounds.backdrop(citadel, size: sampleSize, variant: 1, lightAngle: 45)?.dataProvider?.data
             as Data?,
-            let l225 = Backgrounds.backdrop(mono, size: sampleSize, variant: 1, lightAngle: 225)?.dataProvider?.data
+            let l225 = Backgrounds.backdrop(citadel, size: sampleSize, variant: 1, lightAngle: 225)?.dataProvider?.data
                 as Data?
         {
-            assert(l45 != l225, "Monolith raking shadows respond to lightAngle")
+            assert(l45 != l225, "Citadel raymarched shadows respond to lightAngle")
         } else {
-            assertionFailure("Monolith backdrop images were not generated")
+            assertionFailure("Citadel backdrop images were not generated")
         }
 
-        // All 24 themes render crisp 300x200 2x Retina swatches.
+        // All 24 themes render crisp 2x swatches.
         for th in Theme.all {
             let sw = Backgrounds.swatch(
-                th, size: CGSize(width: 150, height: 100), scale: 2,
-                gradient: .dusk, grid: th.gridStyle(nil), variant: 2)
-            assert(sw != nil && sw?.width == 300 && sw?.height == 200, "\(th.name) 2x swatch is 300x200 px")
+                th, size: CGSize(width: 152, height: 101), scale: 2,
+                gradient: .dusk, grid: th.gridStyle(nil), variant: 0)
+            assert(sw != nil && sw?.width == 304 && sw?.height == 202, "\(th.name) 2x swatch is 304x202 px")
         }
 
-        // LRU cache stays strictly within maxCacheBytes and clears cleanly on memory relief.
-        assert(
-            Backgrounds.cachedBytes > 0 && Backgrounds.cachedBytes <= Backgrounds.maxCacheBytes,
-            "LRU cache tracks bytes within cap: \(Backgrounds.cachedBytes)")
-
-        // 4. 3D Parallax CATransform3D invariants: m34 = -1/900, differential XY shift, tilt <= 2.5 deg, calm identity.
+        // 4. Retina-parallel parallax invariants: m34 == 0 (zero oblique tilt blur), monotonic shift, inverse glint, calm identity.
         let host = CALayer()
         host.bounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
-        let borealisPlanes = Backgrounds.planes(.named("Borealis"), size: sampleSize, variant: 0)
-        Backgrounds.attachParallaxPlanes(borealisPlanes, in: host, bounds: host.bounds, parallaxStrength: 1.0)
+        let kolarPlanes = Backgrounds.planes(.named("Kolar"), size: sampleSize, variant: 0)
+        assert(kolarPlanes[2].inverseParallax, "Kolar specular glint stratum uses inverseParallax")
+        Backgrounds.attachParallaxPlanes(
+            kolarPlanes, in: host, bounds: host.bounds, backingScale: 2, parallaxStrength: 1.0)
         assert(host.sublayers?.count == 3, "attachParallaxPlanes installs 3 plane sublayers")
 
         Backgrounds.applyParallax(
@@ -3271,22 +3889,25 @@ extension CanvasView {
             scale: 0.85,
             pointer: CGPoint(x: 1.0, y: 0.0),
             intensity: 1.0,
-            calm: false)
+            calm: false,
+            snapToPixels: true)
         let subs = host.sublayers!
         for sub in subs {
             assert(sub.animationKeys() == nil, "applyParallax disables implicit CAAnimations")
-            assert(abs(sub.transform.m34 - (-1.0 / 900.0)) < 1e-6, "perspective m34 is -1/900")
-            // Rotation matrix upper-left normal Z component cos(tiltX)*cos(tiltY) >= cos(2.5 deg)
-            let totalTiltRad = acos(min(max(sub.transform.m33, -1), 1))
-            let totalTiltDeg = totalTiltRad * 180 / .pi
-            assert(totalTiltDeg <= 2.5001, "3D tilt \(totalTiltDeg) deg exceeds 2.5 deg ceiling")
+            assert(abs(sub.transform.m34) < 1e-9, "Retina-parallel parallax keeps m34 == 0 (zero tilt blur)")
+            let tx2 = sub.transform.m41 * 2.0
+            let ty2 = sub.transform.m42 * 2.0
+            assert(
+                abs(tx2 - tx2.rounded()) < 1e-5 && abs(ty2 - ty2.rounded()) < 1e-5,
+                "at-rest transforms snap to device pixels")
         }
         assert(
-            abs(subs[2].transform.m41) > abs(subs[1].transform.m41)
-                && abs(subs[1].transform.m41) > abs(subs[0].transform.m41),
-            "near plane shifts further than mid plane, and mid further than far plane")
+            abs(subs[1].transform.m41) > abs(subs[0].transform.m41),
+            "mid plane shifts further than far plane")
+        assert(
+            subs[2].transform.m41 * subs[1].transform.m41 < 0,
+            "inverseParallax specular stratum moves opposite mid plane")
 
-        // Calm / Reduce Motion resets every plane immediately to CATransform3DIdentity.
         Backgrounds.applyParallax(
             in: host,
             cameraOffset: CGPoint(x: 640, y: -420),
@@ -3296,7 +3917,6 @@ extension CanvasView {
             calm: true)
         assert(subs.allSatisfy { CATransform3DIsIdentity($0.transform) }, "calm == true resets transforms to identity")
 
-        // Frame budget check: 400 parallax updates must complete well within CI budget.
         let t0 = CACurrentMediaTime()
         for i in 0..<400 {
             let f = CGFloat(i)

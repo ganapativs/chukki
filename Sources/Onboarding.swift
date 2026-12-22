@@ -203,7 +203,8 @@ extension CanvasView {
     func openOnboarding(chapter: OnboardingChapter = .fourDots) {
         SoundFX.warm()
         if AppearancePane.cache.isEmpty {
-            AppearancePane.draw(Array(Theme.all.filter { $0.name != "Glass" }.prefix(8)))
+            let warm = ["Graphite", "Thar", "Mehtab", "Borealis", "Kolar", "Matcha"].compactMap { Theme.find($0) }
+            AppearancePane.draw(warm.isEmpty ? Array(Theme.all.filter { $0.name != "Glass" }.prefix(6)) : warm)
         }
         let size = NSSize(width: 740, height: 520)
         let model = OnboardingModel(initial: chapter)
@@ -467,19 +468,19 @@ private struct FourDotsStageView: View {
                 // 4 miniature browser windows converging into spatial order around the 4-dot touch mark
                 let spots: [(CGPoint, CGPoint, String, String, Color)] = [
                     (
-                        CGPoint(x: -206, y: -44), CGPoint(x: -26, y: -14),
+                        CGPoint(x: -206, y: -44), CGPoint(x: -26, y: -12),
                         "Design System", "Chrome", .blue
                     ),
                     (
-                        CGPoint(x: 206, y: -44), CGPoint(x: 22, y: -6),
+                        CGPoint(x: 206, y: -44), CGPoint(x: 22, y: -8),
                         "API Reference", "Safari", .cyan
                     ),
                     (
-                        CGPoint(x: -206, y: 44), CGPoint(x: -14, y: 16),
+                        CGPoint(x: -206, y: 44), CGPoint(x: -14, y: 10),
                         "Pull Request #42", "Firefox", .orange
                     ),
                     (
-                        CGPoint(x: 206, y: 44), CGPoint(x: 28, y: 12),
+                        CGPoint(x: 206, y: 44), CGPoint(x: 28, y: 8),
                         "Release Notes", "Chrome", .mint
                     ),
                 ]
@@ -518,17 +519,19 @@ private struct FourDotsStageView: View {
                     }
                     .scaleEffect(organized ? 1.0 : 1.24)
                 }
-                .overlay(alignment: .bottom) {
-                    Text(organized ? "Four-finger tap or click to scatter" : "Now tap again to gather")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .fixedSize()
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3.5)
-                        .background(Capsule().fill(Color.primary.opacity(0.08)))
-                        .offset(y: 34)
-                }
+            }
+            .overlay(alignment: .bottom) {
+                Text(organized ? "Four-finger tap or click to scatter" : "Now tap again to gather")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: Tokens.hairline))
+                    .padding(.bottom, 8)
+                    .zIndex(20)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
@@ -554,7 +557,7 @@ private struct FourDotsStageView: View {
                 }
 
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         if installed.isEmpty {
                             ForEach(fallbackBrowsers) { fb in
                                 HStack(spacing: 5) {
@@ -606,7 +609,7 @@ private struct FourDotsStageView: View {
                                             .foregroundStyle(isOn ? Color.accentColor : Color.secondary.opacity(0.5))
                                     }
                                     .fixedSize()
-                                    .padding(.horizontal, 8)
+                                    .padding(.horizontal, 6.5)
                                     .padding(.vertical, 5)
                                     .background(
                                         Capsule()
@@ -942,7 +945,7 @@ private struct StackSplitSnapStageView: View {
                             accent: sp.2,
                             focused: i == 0
                         )
-                        .frame(width: formation == .fanned ? 186 : 196, height: 112)
+                        .frame(width: 184, height: 112)
                         .rotationEffect(.degrees(rot))
                         .offset(
                             x: pos.x + (i == 0 ? dragOffset.width : 0),
@@ -1052,11 +1055,11 @@ private struct StackSplitSnapStageView: View {
     private func cardPosition(index: Int) -> CGPoint {
         switch formation {
         case .arranged:
-            return [CGPoint(x: -185, y: -6), CGPoint(x: 0, y: 8), CGPoint(x: 185, y: -6)][index]
+            return [CGPoint(x: -204, y: -6), CGPoint(x: 0, y: 8), CGPoint(x: 204, y: -6)][index]
         case .stacked:
             return CGPoint(x: CGFloat(index) * 14, y: CGFloat(index) * 10)
         case .fanned:
-            return [CGPoint(x: -202, y: 0), CGPoint(x: 0, y: 0), CGPoint(x: 202, y: 0)][index]
+            return [CGPoint(x: -204, y: 0), CGPoint(x: 0, y: 0), CGPoint(x: 204, y: 0)][index]
         case .split:
             return .zero
         }
@@ -1429,7 +1432,7 @@ private struct TunedForMacStageView: View {
     @State private var swatches: [String: NSImage] = AppearancePane.cache
 
     private var samplerThemes: [Theme] {
-        let preferred = ["Graphite", "Blueprint", "Dusk", "Ember", "Topo", "Paper"]
+        let preferred = ["Graphite", "Thar", "Mehtab", "Borealis", "Kolar", "Matcha"]
         var picked = preferred.compactMap { name in Theme.all.first { $0.name == name } }
         for t in Theme.all where picked.count < 6 && !picked.contains(where: { $0.name == t.name }) {
             picked.append(t)
@@ -1469,7 +1472,9 @@ private struct TunedForMacStageView: View {
                                         Color(nsColor: t.base)
                                     }
                                 }
-                                .frame(height: 52)
+                                .aspectRatio(1.5, contentMode: .fill)
+                                .frame(height: 58)
+                                .clipped()
                                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -1781,7 +1786,7 @@ private struct TourFoleyPad: View {
             !st.bool(.introSeen) && st.string(.soundFX) == "Snaps" && st.string(.soundVolume) == "70"
                 && st.string(.bgParallax) == "60" && st.string(.bgVariant) == "0"
                 && st.string(.bgLightAngle).isEmpty && !st.bool(.autoRescueDRM)
-                && st.bgLightAngle(for: Theme.named("Monolith")) == Theme.named("Monolith").lightAngle,
+                && st.bgLightAngle(for: Theme.named("Citadel")) == Theme.named("Citadel").lightAngle,
             "new settings carry their smart defaults")
         assert(
             st.set(.soundFX, "all") && st.string(.soundFX) == "All" && !st.set(.soundFX, "loud")

@@ -3,11 +3,11 @@
 ## 1.6.0
 
 - 120 FPS rendering, flat memory, and low idle energy: async tile snaps, zero-alloc picture swap buffers, 64-band row digests, idle spare-display retirement, and off-main power queries (live-verified 105 to 112 MB across 30 windows, 0.1% idle CPU, 0 to 1 wakeups/s, and 628 MB WindowServer RSS)
-- 24 procedural worlds across Minimal, Craft, 3D Worlds, and Light categories with subtle 3-plane 3D parallax, 8 deterministic variants per world, light-angle tuning, and a 48 MB memory-pressure LRU cache
+- 24 native-Retina Metal worlds across Minimal, Craft, 3D Worlds, and Light categories (`Thar`, `Mehtab`, `Khadi`, `Kolar`, `Kintsugi`, `Borealis`, `Horizon`, `Spiti`, `Citadel`, `Caustic`, `Matcha`, `Limestone`), 2×2 RGSS anti-aliasing, ACES tone mapping, Retina-parallel spring parallax, 8 deterministic variants per world, light-angle tuning, single-world 128 MB cache, and 8 MB swatch LRU cache
 - The tour answers your real four-finger tap, pinch, scroll and shortcuts on its own small desk, searches as you type, and a click in its card no longer closes it
 - 5-chapter interactive onboarding tour (`Help > Interactive Tour…`, Settings > General, and the zero-windows card) with smart defaults enabling all 7 supported browsers
 - Procedural 0-KB acoustic cues (`SoundFX`) and consolidated 45 ms trackpad haptics with audition controls in Settings
-- Redesigned 5-pane Settings window (684 pt): world category pills, gated world-tuning controls, collapsed Canvas disclosure groups, live memory readout, and concrete Light/Dark accent contrast
+- Redesigned 5-pane Settings window (684 pt): world category pills, gated world-tuning controls, expandable Canvas sections with zero overlap, live memory readout, and concrete Light/Dark accent contrast
 - Instant CoreAudio per-process media detection, local-only Music and Spotify macOS 15.4+ metadata and artwork, crisp 160×160 Retina covers, and launcher-hosted browser audio helper matching (27/27 player checks passing)
 - Multi-browser and persistence reliability: locale-independent AX menu matching, Safari/Firefox/Dia tab indexing, pre-existing Dia Private window detection, hardened PiP, ~1.2 s DRM black-video Rescue toast (`autoRescueDRM` opt-in), zero-rate stream guards, 2 MB coalesced log rotation, and atomic `.bak` layout and scenes backups
 - Display safety: granting the permissions while Chukki runs goes full screen first and makes the hidden displays after the 2.6 s quiet time, and choosing fewer live windows no longer moves the hidden displays that stay or ends several at once; the green button and Control-Command-F wait for the same quiet time

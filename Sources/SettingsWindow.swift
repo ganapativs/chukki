@@ -51,6 +51,8 @@ enum SettingsWindow {
         window = nil
         closeToken.map(NotificationCenter.default.removeObserver)
         closeToken = nil
+        AppearancePane.cache.removeAll()
+        if !Settings.shared.theme.multiPlane { Backgrounds.clearCache() }
     }
     /// Command-comma, the gear in the toolbar, or open=settings [pane] in settings.request (pane: an index of
     /// paneNames; nil keeps the one shown).
@@ -428,6 +430,8 @@ struct AppearancePane: View {
         .onChange(of: s.string(Settings.tintKey(th))) { _, _ in render(s.theme.name) }
         .onChange(of: s.string(.halftoneCell)) { _, _ in render("Halftone") }
         .onChange(of: s.string(.gridStyle)) { _, _ in render(s.theme.name) }
+        .onChange(of: s.string(.bgVariant)) { _, _ in render(nil) }
+        .onChange(of: s.string(.bgLightAngle)) { _, _ in render(s.theme.name) }
         .onChange(of: th.name) { old, _ in
             render(old)
             Panes.refit()
@@ -501,11 +505,12 @@ struct AppearancePane: View {
         let current = s.theme.name
         let size = Swatch.size
         let themes = themes.map(s.wear)
+        let scale = max(NSScreen.main?.backingScaleFactor ?? 2, 2)
         Backgrounds.queue.async {
             var made: [String: NSImage] = [:]
             for t in themes {
                 let grid = t.gridStyle(t.name == current && !stored.isEmpty ? stored : nil)
-                if let img = Backgrounds.swatch(t, size: size, scale: 2, gradient: g, grid: grid, cell: cell) {
+                if let img = Backgrounds.swatch(t, size: size, scale: scale, gradient: g, grid: grid, cell: cell) {
                     made[t.name] = NSImage(cgImage: img, size: size)
                 }
             }
@@ -521,7 +526,7 @@ struct AppearancePane: View {
 /// the keyboard: the same ring in the text's colour, in place of the system's square focus ring, so there is one
 /// shape for "this one". Scales fluidly across 4 columns without clipping at narrow or wide widths.
 struct Swatch: View {
-    static let size = CGSize(width: 144, height: 96)
+    static let size = CGSize(width: 152, height: 101)
     let theme: Theme, picture: NSImage?, selected: Bool, pick: () -> Void
     @FocusState private var focused: Bool
     @State private var over = false
@@ -579,10 +584,16 @@ struct CanvasPane: View {
     @State private var newRulePattern = ""
     @State private var newRuleKind: RuleMatchKind = .domain
     @State private var browserLimitNote = false
-    @State private var showBridge = false
-    @State private var showSmartRules = false
-    @State private var showPerformance = false
+    @State private var showBridge: Bool
+    @State private var showSmartRules: Bool
+    @State private var showPerformance: Bool
     @State private var memoryMB: Int = footprintMB()
+
+    init(expandAll: Bool = false) {
+        _showBridge = State(initialValue: expandAll)
+        _showSmartRules = State(initialValue: expandAll)
+        _showPerformance = State(initialValue: expandAll)
+    }
 
     var body: some View {
         let chosen = s.string(.newWindowProfile)
@@ -697,7 +708,15 @@ struct CanvasPane: View {
                     Text(Copy.Pref.newWithNote)
                 }
 
-                DisclosureGroup(isExpanded: $showBridge) {
+                SettingsExpandRow(
+                    title: Copy.Pref.extBridge,
+                    isExpanded: $showBridge
+                ) {
+                    Text(s.bool(.extensionBridge) ? "On" : "Off")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                if showBridge {
                     Toggle(isOn: s.on("extensionBridge")) {
                         Text(Copy.Pref.extBridge)
                         Text(
@@ -728,20 +747,19 @@ struct CanvasPane: View {
                             }
                         }
                     }
-                } label: {
-                    HStack {
-                        Text(Copy.Pref.extBridge)
-                        Spacer()
-                        Text(s.bool(.extensionBridge) ? "On" : "Off")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
                 }
-                .onChange(of: showBridge) { Panes.refit() }
             }
 
             Section {
-                DisclosureGroup(isExpanded: $showSmartRules) {
+                SettingsExpandRow(
+                    title: Copy.Pref.smartRules,
+                    isExpanded: $showSmartRules
+                ) {
+                    Text("\(rules.rules.count)")
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                if showSmartRules {
                     HStack(spacing: 20) {
                         Toggle(Copy.Pref.autoStackMedia, isOn: s.on("autoStackMedia"))
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -789,18 +807,29 @@ struct CanvasPane: View {
                             (NSApp.delegate as? AppDelegate)?.canvas?.applySmartRules(interactive: true)
                         }
                     }
-                } label: {
-                    HStack {
-                        Text(Copy.Pref.smartRules)
-                        Spacer()
-                        Text("\(rules.rules.count)")
-                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                }
+            }
+
+            Section {
+                SettingsExpandRow(
+                    title: Copy.Pref.performance,
+                    isExpanded: $showPerformance,
+                    onToggle: { memoryMB = footprintMB() }
+                ) {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(memoryMB < 185 ? Color.green.opacity(0.85) : Color.orange.opacity(0.85))
+                            .frame(width: 6, height: 6)
+                        Text(Copy.Pref.memoryBadge(memoryMB))
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    .accessibilityLabel("Memory footprint: \(Copy.Pref.memoryBadge(memoryMB))")
                 }
-                .onChange(of: showSmartRules) { Panes.refit() }
-
-                DisclosureGroup(isExpanded: $showPerformance) {
+                if showPerformance {
                     Picker(selection: s.pick("liveWindows")) {
                         ForEach(Settings.lives, id: \.self) { Text($0).tag($0) }
                     } label: {
@@ -819,27 +848,6 @@ struct CanvasPane: View {
                         Text(Copy.Pref.saver)
                         Text(Copy.Pref.saverNote)
                     }
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(Copy.Pref.performance)
-                        Spacer()
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(memoryMB < 140 ? Color.green.opacity(0.85) : Color.orange.opacity(0.85))
-                                .frame(width: 6, height: 6)
-                            Text(Copy.Pref.memoryBadge(memoryMB))
-                                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.primary.opacity(0.08)))
-                        .accessibilityLabel("Memory footprint: \(Copy.Pref.memoryBadge(memoryMB))")
-                    }
-                }
-                .onChange(of: showPerformance) {
-                    memoryMB = footprintMB()
-                    Panes.refit()
                 }
             }
         }
@@ -854,6 +862,41 @@ struct CanvasPane: View {
                 DispatchQueue.main.async { profiles = p }
             }
         }
+    }
+}
+
+/// Clean sibling-row disclosure button avoiding SwiftUI `DisclosureGroup` badge-vs-picker overlap in grouped Forms.
+private struct SettingsExpandRow<Trailing: View>: View {
+    let title: String
+    @Binding var isExpanded: Bool
+    var onToggle: (() -> Void)? = nil
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        Button {
+            haptic(.pass)
+            withAnimation(calm ? nil : .spring(response: 0.22, dampingFraction: 0.92)) {
+                isExpanded.toggle()
+            }
+            onToggle?()
+            Panes.refit()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    .frame(width: 12)
+                Text(title)
+                    .foregroundStyle(.primary)
+                Spacer()
+                trailing()
+            }
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isExpanded ? .isSelected : [])
     }
 }
 
@@ -992,7 +1035,7 @@ struct ShortcutsPane: View {
                 .pickerStyle(.radioGroup)
             }
             Section {
-                ShortcutList(columns: 3, columnSpacing: 12, compact: true)
+                ShortcutList(columns: 2, columnSpacing: 22, compact: true)
                     .padding(.vertical, 6)
             }
         }

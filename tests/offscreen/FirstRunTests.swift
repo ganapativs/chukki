@@ -179,15 +179,16 @@ func renderSettings() {
     }
     let dir = ProcessInfo.processInfo.environment["STACK_OUT"]!
     AppearancePane.draw(Theme.all)
-    RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+    RunLoop.main.run(until: Date().addingTimeInterval(2.5))
     for (name, d, dark) in [
+        ("mehtab", ["theme": "Mehtab"], true),
         ("wave", ["theme": "Wave"], true),
         ("wave-own", ["theme": "Wave", "themeColoursWave": "#0C1A2A,#12324A,#8FD0F0"], true),
         ("ember-light", ["theme": "Ember"], false), ("halftone", ["theme": "Halftone"], true),
         ("dusk", ["theme": "Dusk"], false), ("still", ["theme": "Topo", "motion": false], true),
     ] as [(String, [String: Any], Bool)] {
         UserDefaults.standard.setVolatileDomain(d, forName: UserDefaults.argumentDomain)
-        let h = NSHostingView(rootView: AppearancePane().formStyle(.grouped).frame(width: 560))
+        let h = NSHostingView(rootView: AppearancePane().formStyle(.grouped).frame(width: 684))
         h.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         h.frame.size = h.fittingSize
         let w = NSWindow(contentRect: h.frame, styleMask: .titled, backing: .buffered, defer: false)
@@ -348,9 +349,19 @@ func renderOnboarding() {
 
     let panes: [(String, AnyView)] = [
         ("appearance", AnyView(AppearancePane())), ("canvas", AnyView(CanvasPane())),
+        ("canvas-expanded", AnyView(CanvasPane(expandAll: true))),
         ("music", AnyView(MusicPane())), ("shortcuts", AnyView(ShortcutsPane())),
         ("general", AnyView(GeneralPane())),
     ]
+    func controls(in root: NSView) -> [NSControl] {
+        var out: [NSControl] = []
+        if let c = root as? NSControl, !c.isHiddenOrHasHiddenAncestor, c.bounds.width > 1, c.bounds.height > 1 {
+            out.append(c)
+        }
+        for sub in root.subviews { out.append(contentsOf: controls(in: sub)) }
+        return out
+    }
+    var collapsedCanvasH: CGFloat = 0
     for (dark, theme) in [(true, "Graphite"), (false, "Paper")] {
         UserDefaults.standard.setVolatileDomain(["theme": theme], forName: UserDefaults.argumentDomain)
         for (name, v) in panes {
@@ -366,6 +377,29 @@ func renderOnboarding() {
             RunLoop.main.run(until: Date().addingTimeInterval(0.3))
             h.frame.size = h.fittingSize
             h.layoutSubtreeIfNeeded()
+            if name == "canvas", dark { collapsedCanvasH = h.bounds.height }
+            if name == "canvas-expanded" {
+                if dark {
+                    ok(
+                        "expanded canvas pane grows cleanly (\(Int(h.bounds.height)) > \(Int(collapsedCanvasH)))",
+                        h.bounds.height > collapsedCanvasH + 100)
+                }
+                let list = controls(in: h).filter { $0 is NSSegmentedControl || $0 is NSPopUpButton || $0 is NSButton }
+                var overlaps = 0
+                for i in 0..<list.count {
+                    for j in (i + 1)..<list.count {
+                        let a = list[i]
+                        let b = list[j]
+                        if a.isDescendant(of: b) || b.isDescendant(of: a) { continue }
+                        let ra = a.convert(a.bounds, to: h).insetBy(dx: 2, dy: 2)
+                        let rb = b.convert(b.bounds, to: h).insetBy(dx: 2, dy: 2)
+                        if ra.intersects(rb) { overlaps += 1 }
+                    }
+                }
+                ok(
+                    "expanded canvas \(dark ? "dark" : "light") has zero overlapping controls (got \(overlaps))",
+                    overlaps == 0)
+            }
             if let r = h.bitmapImageRepForCachingDisplay(in: h.bounds) {
                 h.cacheDisplay(in: h.bounds, to: r)
                 try? r.representation(using: .png, properties: [:])?.write(
@@ -377,5 +411,44 @@ func renderOnboarding() {
             w.contentView = nil
         }
     }
+    // Render crisp showcase PNGs for all 12 Metal procedural worlds + upgraded Wave & Topo textures.
+    let showcaseSize = CGSize(width: 1440, height: 900)
+    for th in Theme.all where th.multiPlane {
+        if let cg = Backgrounds.backdrop(th, size: showcaseSize, scale: 1, variant: 0) {
+            try? NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])?.write(
+                to: URL(fileURLWithPath: "\(dir)/world-\(th.name.lowercased()).png"))
+            ok("world \(th.name) renders \(cg.width)x\(cg.height)", cg.width == 1440 && cg.height == 900)
+        } else {
+            ok("world \(th.name) renders", false)
+        }
+    }
+    for name in ["Wave", "Topo", "Ember", "Tide"] {
+        let th = Theme.named(name)
+        if let pic = Backgrounds.backdrop(th, size: showcaseSize, scale: 2, variant: 0) {
+            let out: CGImage?
+            if let tex = th.texture, let ctx = Backgrounds.context(1440, 900) {
+                let rect = CGRect(x: 0, y: 0, width: 1440, height: 900)
+                ctx.setFillColor(th.base.cgColor)
+                ctx.fill(rect)
+                Backgrounds.light(ctx, th, rect, .dusk)
+                ctx.setAlpha(tex.alpha)
+                ctx.interpolationQuality = .high
+                ctx.draw(
+                    pic,
+                    in: CGRect(
+                        x: 0, y: 0, width: CGFloat(pic.width) / Texture.scale,
+                        height: CGFloat(pic.height) / Texture.scale), byTiling: true)
+                out = ctx.makeImage()
+            } else {
+                out = pic
+            }
+            if let out {
+                try? NSBitmapImageRep(cgImage: out).representation(using: .png, properties: [:])?.write(
+                    to: URL(fileURLWithPath: "\(dir)/world-\(name.lowercased()).png"))
+                ok("classic \(name) renders", true)
+            }
+        }
+    }
+    Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
 }

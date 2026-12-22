@@ -28,15 +28,15 @@ enum ThemeCategory: String, CaseIterable, Equatable {
 /// Each procedural world has its own multi-plane geometric algorithm in Backgrounds.swift.
 enum WorldKind: String, CaseIterable, Equatable {
     case thar
-    case yamuna
+    case mehtab
     case khadi
     case kolar
     case kintsugi
     case borealis
-    case gridline
+    case horizon
     case spiti
-    case monolith
-    case prism
+    case citadel
+    case caustic
     case matcha
     case limestone
 }
@@ -325,11 +325,12 @@ struct Theme {
     var shade: NSColor { light ? base : mix(.black, over: base, 0.45) }
 
     static let white = NSColor.white, black = NSColor.black
-    /// 24 distinct worlds: the 12 classic canvases followed by 12 multi-plane procedural worlds spanning
-    /// desert dunes, river mist symmetry, hand-spun khadi cotton, gold-veined basalt, kintsugi lacquer,
-    /// geomagnetic aurora curtains, vanishing-point spatial grids, Himalayan night skies, brutalist concrete
-    /// monoliths, dispersive optical caustics, Kyoto celadon kozo paper, and carved Roman travertine.
-    /// Drafting (like Blueprint) and Aurora (like Dusk) were removed; `renamed` keeps their saved ids.
+    /// 24 distinct worlds: the 12 classic canvases followed by 12 native-Retina Metal procedural worlds spanning
+    /// desert dunes, the Taj Mahal across the misty Yamuna, hand-spun indigo khadi, gold-veined hornblende slate,
+    /// urushi kintsugi lacquer, volumetric polar aurora curtains, raymarched elevation horizons, Himalayan snow
+    /// arêtes under the Milky Way, brutalist concrete sanctuaries, chromatic optical caustics, Kyoto celadon
+    /// karesansui sand waves, and sculpted Roman travertine terraces.
+    /// Drafting (like Blueprint) and Aurora (like Dusk) were removed; `renamed` keeps old saved ids working.
     static let all: [Theme] = [
         Theme(
             name: "Graphite", category: .minimal, base: hex(0x0D0E10),
@@ -389,97 +390,101 @@ struct Theme {
             ink: hex(0x1D1D1F), gridColor: black, minor: 0.14, major: 0.14, grid: .dots, edge: 0.10, shadow: 0.32,
             light: true),
 
-        // MARK: 12 Handcrafted Multi-Plane Procedural Worlds
+        // MARK: 12 Studio 4K Metal Procedural Worlds
 
         Theme(
-            name: "Thar", category: .spatial3D, base: hex(0x0B090C),
+            name: "Thar", category: .spatial3D, base: hex(0x0A080B),
             backdrop: .world(
                 WorldRecipe(
-                    kind: .thar, tone: hex(0x24160D), accent: hex(0xC88A3E),
+                    kind: .thar, tone: hex(0x23150C), accent: hex(0xD49442),
                     toneAlpha: 0.85, accentAlpha: 0.14, lightAngle: 288, parallaxStrength: 1.0)),
             ink: hex(0xF5EFE6), gridColor: hex(0xF5EFE6), minor: 0.09, major: 0.18, grid: .off, edge: 0.10),
         Theme(
-            name: "Yamuna", category: .spatial3D, base: hex(0x080D14),
+            name: "Mehtab", category: .spatial3D, base: hex(0x070C14),
             backdrop: .world(
                 WorldRecipe(
-                    kind: .yamuna, tone: hex(0x131F2E), accent: hex(0xC97A42),
-                    toneAlpha: 0.85, accentAlpha: 0.14, lightAngle: 72, parallaxStrength: 0.90)),
+                    kind: .mehtab, tone: hex(0x132133), accent: hex(0xD18347),
+                    toneAlpha: 0.85, accentAlpha: 0.14, lightAngle: 74, parallaxStrength: 0.92)),
             ink: hex(0xEAF0F6), gridColor: hex(0xEAF0F6), minor: 0.09, major: 0.18, grid: .off, edge: 0.10),
         Theme(
-            name: "Khadi", category: .craft, base: hex(0x090C13),
+            name: "Khadi", category: .craft, base: hex(0x080B12),
             backdrop: .world(
                 WorldRecipe(
-                    kind: .khadi, tone: hex(0x131B2A), accent: hex(0x627AA6),
+                    kind: .khadi, tone: hex(0x131C2D), accent: hex(0x6A85B5),
                     toneAlpha: 0.85, accentAlpha: 0.15, lightAngle: 318, parallaxStrength: 0.55)),
             ink: hex(0xEBF0F7), gridColor: hex(0x9BB2D6), minor: 0.09, major: 0.17, grid: .off, edge: 0.11),
         Theme(
-            name: "Kolar", category: .craft, base: hex(0x090A0C),
+            name: "Kolar", category: .craft, base: hex(0x08090C),
             backdrop: .world(
                 WorldRecipe(
-                    kind: .kolar, tone: hex(0x15181E), accent: hex(0xD4A937),
+                    kind: .kolar, tone: hex(0x151920), accent: hex(0xDCA938),
                     toneAlpha: 0.85, accentAlpha: 0.13, lightAngle: 325, parallaxStrength: 0.80)),
             ink: hex(0xF2EFE9), gridColor: hex(0xE2C777), minor: 0.08, major: 0.16, grid: .off, edge: 0.10),
         Theme(
-            name: "Kintsugi", category: .craft, base: hex(0x0A090B),
+            name: "Kintsugi", category: .craft, base: hex(0x09080A),
             backdrop: .world(
                 WorldRecipe(
-                    kind: .kintsugi, tone: hex(0x18151B), accent: hex(0xDCA84E),
-                    toneAlpha: 0.85, accentAlpha: 0.13, lightAngle: 42, parallaxStrength: 0.75)),
+                    kind: .kintsugi, tone: hex(0x17141A), accent: hex(0xE0AC50),
+                    toneAlpha: 0.85, accentAlpha: 0.13, lightAngle: 42, parallaxStrength: 0.78)),
             ink: hex(0xF4EFEA), gridColor: hex(0xE5BE73), minor: 0.08, major: 0.16, grid: .off, edge: 0.10),
         Theme(
-            name: "Borealis", category: .spatial3D, base: hex(0x040812),
+            name: "Borealis", category: .spatial3D, base: hex(0x030711),
             backdrop: .world(
                 WorldRecipe(
-                    kind: .borealis, tone: hex(0x0D1F33), accent: hex(0x1EC482),
+                    kind: .borealis, tone: hex(0x0C1E33), accent: hex(0x20C986),
                     toneAlpha: 0.85, accentAlpha: 0.16, lightAngle: 24, parallaxStrength: 1.0)),
             ink: hex(0xE8F4F2), gridColor: hex(0x6EE0B4), minor: 0.09, major: 0.18, grid: .off, edge: 0.10),
         Theme(
-            name: "Gridline", category: .spatial3D, base: hex(0x06090E),
+            name: "Horizon", category: .spatial3D, base: hex(0x05080E),
             backdrop: .world(
                 WorldRecipe(
-                    kind: .gridline, tone: hex(0x0E1926), accent: hex(0x4EA8E6),
+                    kind: .horizon, tone: hex(0x0E1B2B), accent: hex(0x4AA8EB),
                     toneAlpha: 0.85, accentAlpha: 0.15, lightAngle: 0, parallaxStrength: 0.95)),
             ink: hex(0xE6F0FA), gridColor: hex(0x52AEE8), minor: 0.08, major: 0.16, grid: .off, edge: 0.10),
         Theme(
             name: "Spiti", category: .spatial3D, base: hex(0x04070D),
             backdrop: .world(
                 WorldRecipe(
-                    kind: .spiti, tone: hex(0x0F1A2A), accent: hex(0x9AC0E6),
+                    kind: .spiti, tone: hex(0x0F1B2C), accent: hex(0xA0C5EC),
                     toneAlpha: 0.85, accentAlpha: 0.14, lightAngle: 332, parallaxStrength: 1.0)),
             ink: hex(0xEAF0F8), gridColor: hex(0xB8D0EA), minor: 0.08, major: 0.16, grid: .off, edge: 0.10),
         Theme(
-            name: "Monolith", category: .spatial3D, base: hex(0x0A0B0D),
+            name: "Citadel", category: .spatial3D, base: hex(0x090A0D),
             backdrop: .world(
                 WorldRecipe(
-                    kind: .monolith, tone: hex(0x181B21), accent: hex(0x737E91),
+                    kind: .citadel, tone: hex(0x181C23), accent: hex(0x7D899E),
                     toneAlpha: 0.85, accentAlpha: 0.14, lightAngle: 305, parallaxStrength: 0.90)),
             ink: hex(0xEEF0F4), gridColor: hex(0xC5CBD6), minor: 0.09, major: 0.18, grid: .off, edge: 0.10),
         Theme(
-            name: "Prism", category: .spatial3D, base: hex(0x06060A),
+            name: "Caustic", category: .spatial3D, base: hex(0x05060A),
             backdrop: .world(
                 WorldRecipe(
-                    kind: .prism, tone: hex(0x121D38), accent: hex(0xC46244),
+                    kind: .caustic, tone: hex(0x111C36), accent: hex(0xC96646),
                     toneAlpha: 0.85, accentAlpha: 0.15, lightAngle: 52, parallaxStrength: 0.95)),
             ink: hex(0xF2F2F7), gridColor: hex(0xD8DCE8), minor: 0.08, major: 0.16, grid: .off, edge: 0.10),
         Theme(
-            name: "Matcha", category: .light, base: hex(0xE9F5E8),
+            name: "Matcha", category: .light, base: hex(0xEAF5E9),
             backdrop: .world(
                 WorldRecipe(
-                    kind: .matcha, tone: hex(0xF4FAF3), accent: hex(0xBBDAB8),
+                    kind: .matcha, tone: hex(0xF4FAF3), accent: hex(0xB8D8B5),
                     toneAlpha: 0.85, accentAlpha: 0.12, lightAngle: 320, parallaxStrength: 0.60)),
             ink: hex(0x141D15), gridColor: hex(0x141D15), minor: 0.12, major: 0.16, grid: .off, edge: 0.10,
             shadow: 0.30, light: true),
         Theme(
-            name: "Limestone", category: .light, base: hex(0xF4F1EA),
+            name: "Limestone", category: .light, base: hex(0xF3F0E8),
             backdrop: .world(
                 WorldRecipe(
-                    kind: .limestone, tone: hex(0xFAF8F3), accent: hex(0xCAC3B4),
+                    kind: .limestone, tone: hex(0xFAF8F3), accent: hex(0xC8C1B2),
                     toneAlpha: 0.85, accentAlpha: 0.11, lightAngle: 295, parallaxStrength: 0.65)),
             ink: hex(0x18181A), gridColor: hex(0x18181A), minor: 0.12, major: 0.16, grid: .off, edge: 0.10,
             shadow: 0.30, light: true),
     ]
     /// Saved theme ids that went, and the survivor each one loads as (lower case).
-    static let renamed = ["drafting": "Blueprint", "aurora": "Dusk"]
+    static let renamed = [
+        "drafting": "Blueprint", "aurora": "Dusk",
+        "yamuna": "Mehtab", "gridline": "Horizon",
+        "monolith": "Citadel", "prism": "Caustic",
+    ]
     /// A theme by name in any case; a removed one by its survivor. nil: no such theme.
     static func find(_ s: String?) -> Theme? {
         let k = s?.lowercased() ?? ""
