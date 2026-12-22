@@ -1124,7 +1124,8 @@ func coverBox(_ px: [UInt8], _ w: Int, _ h: Int, _ r: CGRect) -> CGRect {
 /// coordinates) inside `winSub` so stage-region padding, status bubbles, and sidebars never half-clip the cover.
 func coverOf(_ img: CGImage, _ r: CGRect, in winSub: CGRect? = nil) -> CGImage? {
     let full = CGRect(x: 0, y: 0, width: CGFloat(img.width), height: CGFloat(img.height))
-    let win = (winSub?.intersection(full)).flatMap { !$0.isNull && $0.width >= 16 && $0.height >= 16 ? $0 : nil } ?? full
+    let win =
+        (winSub?.intersection(full)).flatMap { !$0.isNull && $0.width >= 16 && $0.height >= 16 ? $0 : nil } ?? full
     let said = CGRect(
         x: win.minX + r.minX * win.width,
         y: win.minY + r.minY * win.height,
@@ -1587,7 +1588,8 @@ final class NativeMusicBridge {
         var texts: [(CGRect, String)] = []
         var images: [CGRect] = []
         // Music's LCD header sits near the top of the main window or fills the MiniPlayer window.
-        let lcdBand = wf.height < 200 ? wf : CGRect(x: wf.minX, y: wf.minY, width: wf.width, height: min(140, wf.height))
+        let lcdBand =
+            wf.height < 200 ? wf : CGRect(x: wf.minX, y: wf.minY, width: wf.width, height: min(140, wf.height))
         while !q.isEmpty, seen < 500 {
             let el = q.removeFirst()
             seen += 1
@@ -1925,7 +1927,8 @@ func webSounds(title: String, old: String?, moved: Bool) -> Bool { title != old 
             MenuItemDescriptor(title: "Neues privates Fenster mit Tor", identifier: nil, cmdChar: "N", cmdModifiers: 3),
             MenuItemDescriptor(title: "Neues Inkognito-Fenster", identifier: nil, cmdChar: "N", cmdModifiers: 1),
             MenuItemDescriptor(title: "Papierformat…", identifier: "runPageLayout:", cmdChar: "P", cmdModifiers: 1),
-            MenuItemDescriptor(title: "Geschlossenes Tab wieder öffnen", identifier: nil, cmdChar: "T", cmdModifiers: 1),
+            MenuItemDescriptor(
+                title: "Geschlossenes Tab wieder öffnen", identifier: nil, cmdChar: "T", cmdModifiers: 1),
         ]
         assert(
             matchSemanticFileItemIndex(.newTab, in: localizedFileMenu) == 0
@@ -1936,14 +1939,17 @@ func webSounds(title: String, old: String?, moved: Bool) -> Bool { title != old 
         let geckoLocalizedMenu = [
             MenuItemDescriptor(title: "Nouvel onglet", cmdChar: "T", cmdModifiers: 0),
             MenuItemDescriptor(title: "Nouvelle fenêtre", cmdChar: "N", cmdModifiers: 0),
-            MenuItemDescriptor(title: "Format d’impression…", identifier: "runPageLayout:", cmdChar: "P", cmdModifiers: 1),
-            MenuItemDescriptor(title: "Nouvelle fenêtre privée", identifier: "menu_newPrivateWindow", cmdChar: "P", cmdModifiers: 1),
+            MenuItemDescriptor(
+                title: "Format d’impression…", identifier: "runPageLayout:", cmdChar: "P", cmdModifiers: 1),
+            MenuItemDescriptor(
+                title: "Nouvelle fenêtre privée", identifier: "menu_newPrivateWindow", cmdChar: "P", cmdModifiers: 1),
         ]
         assert(
             matchSemanticFileItemIndex(.newIncognito, in: geckoLocalizedMenu, engine: .gecko) == 3,
             "Firefox Shift+Cmd+P private window skips runPageLayout:")
         let geckoHistory = [
-            MenuItemDescriptor(title: "Fenêtre récemment fermée", identifier: "History:UndoCloseWindow", cmdChar: "N", cmdModifiers: 1)
+            MenuItemDescriptor(
+                title: "Fenêtre récemment fermée", identifier: "History:UndoCloseWindow", cmdChar: "N", cmdModifiers: 1)
         ]
         assert(
             matchSemanticFileItemIndex(.reopenClosed, in: geckoHistory, isHistoryMenu: true, engine: .gecko) == 0,
@@ -1957,18 +1963,26 @@ func webSounds(title: String, old: String?, moved: Bool) -> Bool { title != old 
                 && DiaAdapter.hasPrivateAXMarker(
                     windowSubrole: nil, windowDescription: nil, windowRoleDescription: nil, windowIdentifier: nil,
                     windowHelp: nil,
-                    chromeBadges: [(role: "AXStaticText", identifier: "incognitoBadge", description: "Private", title: nil)])
+                    chromeBadges: [
+                        (role: "AXStaticText", identifier: "incognitoBadge", description: "Private", title: nil)
+                    ])
                 && !DiaAdapter.hasPrivateAXMarker(
                     windowSubrole: nil, windowDescription: nil, windowRoleDescription: nil, windowIdentifier: nil,
                     windowHelp: nil,
-                    chromeBadges: [(role: "AXButton", identifier: "newPrivateWindow", description: "New Private Window", title: nil)]),
+                    chromeBadges: [
+                        (
+                            role: "AXButton", identifier: "newPrivateWindow", description: "New Private Window",
+                            title: nil
+                        )
+                    ]),
             "Dia pre-existing private window AX markers distinguish badges from New Private Window buttons")
         assert(
             DiaAdapter.isSidebarOrToolbarTabNode(
                 role: "AXOutlineRow", subrole: nil, roleDescription: nil, identifier: "sidebarTabItem", label: "Docs")
                 && !DiaAdapter.isSidebarOrToolbarTabNode(
                     role: "AXButton", subrole: nil, roleDescription: nil, identifier: "newTabButton", label: "New Tab")
-                && SafariAdapter.isSafariTabNode(role: kAXRadioButtonRole, subrole: "AXTabButton", inSidebarOutline: false)
+                && SafariAdapter.isSafariTabNode(
+                    role: kAXRadioButtonRole, subrole: "AXTabButton", inSidebarOutline: false)
                 && SafariAdapter.isSafariTabNode(role: "AXOutlineRow", subrole: nil, inSidebarOutline: true)
                 && FirefoxAdapter.isFirefoxTabNode(role: kAXRadioButtonRole, subrole: "AXTabButton"),
             "Universal Switcher tab node classifiers cover Dia, Safari, Safari TP, and Firefox")

@@ -414,7 +414,8 @@ func otherDesktopWindows(_ wanted: [pid_t: Set<CGWindowID>]) -> [CGWindowID: AXU
         var token = Data(count: 20)
         token.replaceSubrange(0..<4, with: withUnsafeBytes(of: pid) { Data($0) })
         token.replaceSubrange(8..<12, with: withUnsafeBytes(of: Int32(0x636f_636f)) { Data($0) })
-        let isDiaLike = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map(DiaAdapter.ownsBundle) == true
+        let isDiaLike =
+            NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map(DiaAdapter.ownsBundle) == true
         // ponytail: a linear scan; Chrome's element numbers grow with its lifetime, 5000 covers days of use
         for n in UInt64(0)..<5000 where !missing.isEmpty {
             tried += 1
