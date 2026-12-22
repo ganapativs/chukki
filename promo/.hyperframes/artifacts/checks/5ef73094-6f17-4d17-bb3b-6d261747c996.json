@@ -1,0 +1,4020 @@
+{
+  "ok": false,
+  "strict": false,
+  "browserSkipped": false,
+  "lint": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 11,
+    "infoCount": 0,
+    "findings": [
+      {
+        "code": "composition_file_too_large",
+        "severity": "warning",
+        "message": "This HTML composition file has 1072 lines. Smaller sub-compositions are easier to read, iterate on, and diff.",
+        "selector": "[data-composition-id]",
+        "dataAttributes": {},
+        "sourceFile": "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/index.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "time": 0,
+        "fixHint": "Split coherent scenes or layers into separate .html files under compositions/, then mount them from the parent with data-composition-src so each file stays small enough to inspect, revise, and validate independently."
+      },
+      {
+        "code": "timeline_track_too_dense",
+        "severity": "warning",
+        "message": "This HTML file has 9 timed elements. Smaller sub-compositions keep timelines easier to read, iterate on, and diff.",
+        "selector": "[data-composition-id]",
+        "dataAttributes": {},
+        "sourceFile": "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/index.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "time": 0,
+        "fixHint": "Move coherent scene groups into separate .html files under compositions/ and mount them from the parent with data-composition-src so the timeline stays easier to inspect, revise, and validate."
+      },
+      {
+        "code": "nested_structure_needs_subcomposition",
+        "severity": "warning",
+        "message": "<section id=\"scene-1\"> is a timeline element that contains nested <div>. The timeline shows one row per top-level element, and the root composition is built only from sub-compositions.",
+        "selector": "#scene-1",
+        "dataAttributes": {},
+        "sourceFile": "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/index.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "time": 0,
+        "fixHint": "Move <section id=\"scene-1\"> and its contents into a sub-composition file and mount it with data-composition-src."
+      },
+      {
+        "code": "nested_structure_needs_subcomposition",
+        "severity": "warning",
+        "message": "<section id=\"scene-2\"> is a timeline element that contains nested <div>. The timeline shows one row per top-level element, and the root composition is built only from sub-compositions.",
+        "selector": "#scene-2",
+        "dataAttributes": {},
+        "sourceFile": "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/index.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "time": 0,
+        "fixHint": "Move <section id=\"scene-2\"> and its contents into a sub-composition file and mount it with data-composition-src."
+      },
+      {
+        "code": "nested_structure_needs_subcomposition",
+        "severity": "warning",
+        "message": "<section id=\"scene-3\"> is a timeline element that contains nested <div>. The timeline shows one row per top-level element, and the root composition is built only from sub-compositions.",
+        "selector": "#scene-3",
+        "dataAttributes": {},
+        "sourceFile": "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/index.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "time": 0,
+        "fixHint": "Move <section id=\"scene-3\"> and its contents into a sub-composition file and mount it with data-composition-src."
+      },
+      {
+        "code": "nested_structure_needs_subcomposition",
+        "severity": "warning",
+        "message": "<section id=\"scene-4\"> is a timeline element that contains nested <div>. The timeline shows one row per top-level element, and the root composition is built only from sub-compositions.",
+        "selector": "#scene-4",
+        "dataAttributes": {},
+        "sourceFile": "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/index.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "time": 0,
+        "fixHint": "Move <section id=\"scene-4\"> and its contents into a sub-composition file and mount it with data-composition-src."
+      },
+      {
+        "code": "nested_structure_needs_subcomposition",
+        "severity": "warning",
+        "message": "<section id=\"scene-5\"> is a timeline element that contains nested <div>. The timeline shows one row per top-level element, and the root composition is built only from sub-compositions.",
+        "selector": "#scene-5",
+        "dataAttributes": {},
+        "sourceFile": "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/index.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "time": 0,
+        "fixHint": "Move <section id=\"scene-5\"> and its contents into a sub-composition file and mount it with data-composition-src."
+      },
+      {
+        "code": "nested_structure_needs_subcomposition",
+        "severity": "warning",
+        "message": "<section id=\"scene-6\"> is a timeline element that contains nested <div>. The timeline shows one row per top-level element, and the root composition is built only from sub-compositions.",
+        "selector": "#scene-6",
+        "dataAttributes": {},
+        "sourceFile": "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/index.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "time": 0,
+        "fixHint": "Move <section id=\"scene-6\"> and its contents into a sub-composition file and mount it with data-composition-src."
+      },
+      {
+        "code": "nested_structure_needs_subcomposition",
+        "severity": "warning",
+        "message": "<section id=\"scene-7\"> is a timeline element that contains nested <div>. The timeline shows one row per top-level element, and the root composition is built only from sub-compositions.",
+        "selector": "#scene-7",
+        "dataAttributes": {},
+        "sourceFile": "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/index.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "time": 0,
+        "fixHint": "Move <section id=\"scene-7\"> and its contents into a sub-composition file and mount it with data-composition-src."
+      },
+      {
+        "code": "nested_structure_needs_subcomposition",
+        "severity": "warning",
+        "message": "<section id=\"scene-8\"> is a timeline element that contains nested <div>. The timeline shows one row per top-level element, and the root composition is built only from sub-compositions.",
+        "selector": "#scene-8",
+        "dataAttributes": {},
+        "sourceFile": "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/index.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "time": 0,
+        "fixHint": "Move <section id=\"scene-8\"> and its contents into a sub-composition file and mount it with data-composition-src."
+      },
+      {
+        "code": "nested_structure_needs_subcomposition",
+        "severity": "warning",
+        "message": "<section id=\"scene-9\"> is a timeline element that contains nested <div>. The timeline shows one row per top-level element, and the root composition is built only from sub-compositions.",
+        "selector": "#scene-9",
+        "dataAttributes": {},
+        "sourceFile": "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/index.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "time": 0,
+        "fixHint": "Move <section id=\"scene-9\"> and its contents into a sub-composition file and mount it with data-composition-src."
+      }
+    ],
+    "filesScanned": 1
+  },
+  "runtime": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 0,
+    "infoCount": 0,
+    "findings": []
+  },
+  "layout": {
+    "ok": false,
+    "errorCount": 18,
+    "warningCount": 4,
+    "infoCount": 24,
+    "findings": [
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 19.2,
+        "selector": "#w-thar > div:nth-of-type(1) > span:nth-of-type(1)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 112,
+          "top": 270,
+          "right": 370.41,
+          "bottom": 294,
+          "width": 258.41,
+          "height": 24
+        },
+        "containerSelector": "#w-kintsugi > div:nth-of-type(1) > span:nth-of-type(1)",
+        "text": "01 / 24 · SPATIAL 3D",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 270,
+          "width": 258.41,
+          "height": 24
+        },
+        "firstSeen": 18.905,
+        "lastSeen": 21.989,
+        "occurrences": 28,
+        "heldMs": 3083.9999999999995,
+        "times": [
+          18.905,
+          19.039,
+          19.173,
+          19.2,
+          19.307,
+          19.441,
+          19.575,
+          19.709,
+          19.844,
+          19.978,
+          20,
+          20.112,
+          20.246,
+          20.38,
+          20.514,
+          20.648,
+          20.782,
+          20.8,
+          20.916,
+          21.05,
+          21.184,
+          21.318,
+          21.453,
+          21.587,
+          21.6,
+          21.721,
+          21.855,
+          21.989
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 19.2,
+        "selector": "#w-thar > div:nth-of-type(1) > h2:nth-of-type(1)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 112,
+          "top": 297,
+          "right": 366.92,
+          "bottom": 439,
+          "width": 254.92,
+          "height": 142
+        },
+        "containerSelector": "#w-kintsugi > div:nth-of-type(1) > h2:nth-of-type(1)",
+        "text": "Thar",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 297,
+          "width": 254.92,
+          "height": 142
+        },
+        "firstSeen": 18.905,
+        "lastSeen": 21.989,
+        "occurrences": 28,
+        "heldMs": 3083.9999999999995,
+        "times": [
+          18.905,
+          19.039,
+          19.173,
+          19.2,
+          19.307,
+          19.441,
+          19.575,
+          19.709,
+          19.844,
+          19.978,
+          20,
+          20.112,
+          20.246,
+          20.38,
+          20.514,
+          20.648,
+          20.782,
+          20.8,
+          20.916,
+          21.05,
+          21.184,
+          21.318,
+          21.453,
+          21.587,
+          21.6,
+          21.721,
+          21.855,
+          21.989
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 19.2,
+        "selector": "#w-thar > div:nth-of-type(1) > p:nth-of-type(1)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 112,
+          "top": 444.27,
+          "right": 708.61,
+          "bottom": 516.95,
+          "width": 596.61,
+          "height": 72.68
+        },
+        "containerSelector": "#w-kintsugi > div:nth-of-type(1) > p:nth-of-type(1)",
+        "text": "Wind-swept desert ridges at obsidian dusk with specular crest lines.",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 444.27,
+          "width": 596.61,
+          "height": 72.68
+        },
+        "firstSeen": 18.905,
+        "lastSeen": 21.989,
+        "occurrences": 28,
+        "heldMs": 3083.9999999999995,
+        "times": [
+          18.905,
+          19.039,
+          19.173,
+          19.2,
+          19.307,
+          19.441,
+          19.575,
+          19.709,
+          19.844,
+          19.978,
+          20,
+          20.112,
+          20.246,
+          20.38,
+          20.514,
+          20.648,
+          20.782,
+          20.8,
+          20.916,
+          21.05,
+          21.184,
+          21.318,
+          21.453,
+          21.587,
+          21.6,
+          21.721,
+          21.855,
+          21.989
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 19.2,
+        "selector": "#w-thar-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(3)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 994.26,
+          "top": 240.13,
+          "right": 1199.47,
+          "bottom": 262.4,
+          "width": 205.21,
+          "height": 22.27
+        },
+        "containerSelector": "#w-kintsugi-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(3)",
+        "text": "Sarmaya — Museum Archive",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 994.26,
+          "y": 240.13,
+          "width": 205.21,
+          "height": 22.27
+        },
+        "firstSeen": 19.173,
+        "lastSeen": 21.989,
+        "occurrences": 26,
+        "heldMs": 2816.0000000000027,
+        "times": [
+          19.173,
+          19.2,
+          19.307,
+          19.441,
+          19.575,
+          19.709,
+          19.844,
+          19.978,
+          20,
+          20.112,
+          20.246,
+          20.38,
+          20.514,
+          20.648,
+          20.782,
+          20.8,
+          20.916,
+          21.05,
+          21.184,
+          21.318,
+          21.453,
+          21.587,
+          21.6,
+          21.721,
+          21.855,
+          21.989
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 20,
+        "selector": "#w-thar-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 942.92,
+          "top": 246.74,
+          "right": 950.46,
+          "bottom": 261.37,
+          "width": 7.54,
+          "height": 14.63
+        },
+        "containerSelector": "#w-kintsugi-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)",
+        "text": "1",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 942.92,
+          "y": 246.74,
+          "width": 7.54,
+          "height": 14.63
+        },
+        "firstSeen": 19.441,
+        "lastSeen": 21.989,
+        "occurrences": 23,
+        "heldMs": 2548.000000000002,
+        "times": [
+          19.441,
+          19.575,
+          19.709,
+          19.844,
+          19.978,
+          20,
+          20.112,
+          20.246,
+          20.38,
+          20.514,
+          20.648,
+          20.782,
+          20.8,
+          20.916,
+          21.05,
+          21.184,
+          21.318,
+          21.453,
+          21.587,
+          21.6,
+          21.721,
+          21.855,
+          21.989
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 20,
+        "selector": "#w-kintsugi > div:nth-of-type(1) > span:nth-of-type(1)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 112,
+          "top": 270,
+          "right": 309.05,
+          "bottom": 294,
+          "width": 197.05,
+          "height": 24
+        },
+        "containerSelector": "#w-borealis > div:nth-of-type(1) > span:nth-of-type(1)",
+        "text": "02 / 24 · CRAFT",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 270,
+          "width": 197.05,
+          "height": 24
+        },
+        "firstSeen": 19.709,
+        "lastSeen": 21.989,
+        "occurrences": 21,
+        "heldMs": 2280.000000000001,
+        "times": [
+          19.709,
+          19.844,
+          19.978,
+          20,
+          20.112,
+          20.246,
+          20.38,
+          20.514,
+          20.648,
+          20.782,
+          20.8,
+          20.916,
+          21.05,
+          21.184,
+          21.318,
+          21.453,
+          21.587,
+          21.6,
+          21.721,
+          21.855,
+          21.989
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 20,
+        "selector": "#w-kintsugi > div:nth-of-type(1) > h2:nth-of-type(1)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 112,
+          "top": 297,
+          "right": 565.98,
+          "bottom": 439,
+          "width": 453.98,
+          "height": 142
+        },
+        "containerSelector": "#w-borealis > div:nth-of-type(1) > h2:nth-of-type(1)",
+        "text": "Kintsugi",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 297,
+          "width": 453.98,
+          "height": 142
+        },
+        "firstSeen": 19.709,
+        "lastSeen": 21.989,
+        "occurrences": 21,
+        "heldMs": 2280.000000000001,
+        "times": [
+          19.709,
+          19.844,
+          19.978,
+          20,
+          20.112,
+          20.246,
+          20.38,
+          20.514,
+          20.648,
+          20.782,
+          20.8,
+          20.916,
+          21.05,
+          21.184,
+          21.318,
+          21.453,
+          21.587,
+          21.6,
+          21.721,
+          21.855,
+          21.989
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 20,
+        "selector": "#w-kintsugi > div:nth-of-type(1) > p:nth-of-type(1)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 112,
+          "top": 444.27,
+          "right": 708.33,
+          "bottom": 516.95,
+          "width": 596.33,
+          "height": 72.68
+        },
+        "containerSelector": "#w-borealis > div:nth-of-type(1) > p:nth-of-type(1)",
+        "text": "Urushi dark ceramic fractures mended with brushed 24k gold joinery.",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 444.27,
+          "width": 596.33,
+          "height": 72.68
+        },
+        "firstSeen": 19.709,
+        "lastSeen": 21.989,
+        "occurrences": 21,
+        "heldMs": 2280.000000000001,
+        "times": [
+          19.709,
+          19.844,
+          19.978,
+          20,
+          20.112,
+          20.246,
+          20.38,
+          20.514,
+          20.648,
+          20.782,
+          20.8,
+          20.916,
+          21.05,
+          21.184,
+          21.318,
+          21.453,
+          21.587,
+          21.6,
+          21.721,
+          21.855,
+          21.989
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 20,
+        "selector": "#w-kintsugi-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(3)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 994.26,
+          "top": 241.4,
+          "right": 1132,
+          "bottom": 262.4,
+          "width": 137.74,
+          "height": 21
+        },
+        "containerSelector": "#w-borealis-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(3)",
+        "text": "Ek Type — Foundry",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 994.26,
+          "y": 241.4,
+          "width": 137.74,
+          "height": 21
+        },
+        "firstSeen": 19.978,
+        "lastSeen": 21.989,
+        "occurrences": 19,
+        "heldMs": 2010.9999999999993,
+        "times": [
+          19.978,
+          20,
+          20.112,
+          20.246,
+          20.38,
+          20.514,
+          20.648,
+          20.782,
+          20.8,
+          20.916,
+          21.05,
+          21.184,
+          21.318,
+          21.453,
+          21.587,
+          21.6,
+          21.721,
+          21.855,
+          21.989
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 20.8,
+        "selector": "#w-kintsugi-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 942.92,
+          "top": 246.74,
+          "right": 950.46,
+          "bottom": 261.37,
+          "width": 7.54,
+          "height": 14.63
+        },
+        "containerSelector": "#w-borealis-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)",
+        "text": "2",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 942.92,
+          "y": 246.74,
+          "width": 7.54,
+          "height": 14.63
+        },
+        "firstSeen": 20.246,
+        "lastSeen": 21.989,
+        "occurrences": 16,
+        "heldMs": 1743.000000000002,
+        "times": [
+          20.246,
+          20.38,
+          20.514,
+          20.648,
+          20.782,
+          20.8,
+          20.916,
+          21.05,
+          21.184,
+          21.318,
+          21.453,
+          21.587,
+          21.6,
+          21.721,
+          21.855,
+          21.989
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 20.8,
+        "selector": "#w-borealis > div:nth-of-type(1) > span:nth-of-type(1)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 112,
+          "top": 270,
+          "right": 370.41,
+          "bottom": 294,
+          "width": 258.41,
+          "height": 24
+        },
+        "containerSelector": "#w-yamuna > div:nth-of-type(1) > span:nth-of-type(1)",
+        "text": "03 / 24 · SPATIAL 3D",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 270,
+          "width": 258.41,
+          "height": 24
+        },
+        "firstSeen": 20.514,
+        "lastSeen": 21.989,
+        "occurrences": 14,
+        "heldMs": 1475.0000000000014,
+        "times": [
+          20.514,
+          20.648,
+          20.782,
+          20.8,
+          20.916,
+          21.05,
+          21.184,
+          21.318,
+          21.453,
+          21.587,
+          21.6,
+          21.721,
+          21.855,
+          21.989
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 20.8,
+        "selector": "#w-borealis > div:nth-of-type(1) > h2:nth-of-type(1)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 112,
+          "top": 297,
+          "right": 547.91,
+          "bottom": 439,
+          "width": 435.91,
+          "height": 142
+        },
+        "containerSelector": "#w-yamuna > div:nth-of-type(1) > h2:nth-of-type(1)",
+        "text": "Borealis",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 297,
+          "width": 435.91,
+          "height": 142
+        },
+        "firstSeen": 20.514,
+        "lastSeen": 21.989,
+        "occurrences": 14,
+        "heldMs": 1475.0000000000014,
+        "times": [
+          20.514,
+          20.648,
+          20.782,
+          20.8,
+          20.916,
+          21.05,
+          21.184,
+          21.318,
+          21.453,
+          21.587,
+          21.6,
+          21.721,
+          21.855,
+          21.989
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 20.8,
+        "selector": "#w-borealis > div:nth-of-type(1) > p:nth-of-type(1)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 112,
+          "top": 444.27,
+          "right": 723.5,
+          "bottom": 516.95,
+          "width": 611.5,
+          "height": 72.68
+        },
+        "containerSelector": "#w-yamuna > div:nth-of-type(1) > p:nth-of-type(1)",
+        "text": "Multi-curtain polar aurora ribbons shifting in emerald and indigo depth.",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 444.27,
+          "width": 611.5,
+          "height": 72.68
+        },
+        "firstSeen": 20.514,
+        "lastSeen": 21.989,
+        "occurrences": 14,
+        "heldMs": 1475.0000000000014,
+        "times": [
+          20.514,
+          20.648,
+          20.782,
+          20.8,
+          20.916,
+          21.05,
+          21.184,
+          21.318,
+          21.453,
+          21.587,
+          21.6,
+          21.721,
+          21.855,
+          21.989
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 20.8,
+        "selector": "#w-borealis-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(3)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 994.26,
+          "top": 240.92,
+          "right": 1157.32,
+          "bottom": 262.4,
+          "width": 163.06,
+          "height": 21.48
+        },
+        "containerSelector": "#w-yamuna-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(3)",
+        "text": "earth :: wind & weather",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 994.26,
+          "y": 240.92,
+          "width": 163.06,
+          "height": 21.48
+        },
+        "firstSeen": 20.782,
+        "lastSeen": 21.989,
+        "occurrences": 12,
+        "heldMs": 1207.0000000000007,
+        "times": [
+          20.782,
+          20.8,
+          20.916,
+          21.05,
+          21.184,
+          21.318,
+          21.453,
+          21.587,
+          21.6,
+          21.721,
+          21.855,
+          21.989
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 21.6,
+        "selector": "#w-borealis-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 942.92,
+          "top": 246.74,
+          "right": 950.46,
+          "bottom": 261.37,
+          "width": 7.54,
+          "height": 14.63
+        },
+        "containerSelector": "#w-yamuna-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)",
+        "text": "4",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 942.92,
+          "y": 246.74,
+          "width": 7.54,
+          "height": 14.63
+        },
+        "firstSeen": 21.05,
+        "lastSeen": 21.989,
+        "occurrences": 9,
+        "heldMs": 939,
+        "times": [
+          21.05,
+          21.184,
+          21.318,
+          21.453,
+          21.587,
+          21.6,
+          21.721,
+          21.855,
+          21.989
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 21.6,
+        "selector": "#w-yamuna > div:nth-of-type(1) > span:nth-of-type(1)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 112,
+          "top": 270,
+          "right": 398.08,
+          "bottom": 294,
+          "width": 286.08,
+          "height": 24
+        },
+        "containerSelector": "#w-graphite > div:nth-of-type(2) > span:nth-of-type(1)",
+        "text": "04 / 24 · LIGHT WORLD",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 270,
+          "width": 286.08,
+          "height": 24
+        },
+        "firstSeen": 21.318,
+        "lastSeen": 21.989,
+        "occurrences": 7,
+        "heldMs": 670.9999999999993,
+        "times": [
+          21.318,
+          21.453,
+          21.587,
+          21.6,
+          21.721,
+          21.855,
+          21.989
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 21.6,
+        "selector": "#w-yamuna > div:nth-of-type(1) > h2:nth-of-type(1)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 112,
+          "top": 297,
+          "right": 557.2,
+          "bottom": 439,
+          "width": 445.2,
+          "height": 142
+        },
+        "containerSelector": "#w-graphite > div:nth-of-type(2) > h2:nth-of-type(1)",
+        "text": "Yamuna",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 297,
+          "width": 445.2,
+          "height": 142
+        },
+        "firstSeen": 21.318,
+        "lastSeen": 21.989,
+        "occurrences": 7,
+        "heldMs": 670.9999999999993,
+        "times": [
+          21.318,
+          21.453,
+          21.587,
+          21.6,
+          21.721,
+          21.855,
+          21.989
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 21.6,
+        "selector": "#w-yamuna > div:nth-of-type(1) > p:nth-of-type(1)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 112,
+          "top": 444.27,
+          "right": 720.84,
+          "bottom": 516.95,
+          "width": 608.84,
+          "height": 72.68
+        },
+        "containerSelector": "#w-graphite > div:nth-of-type(2) > p:nth-of-type(1)",
+        "text": "Misty ivory-slate dawn reflection with warm saffron horizon breath.",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 444.27,
+          "width": 608.84,
+          "height": 72.68
+        },
+        "firstSeen": 21.318,
+        "lastSeen": 21.989,
+        "occurrences": 7,
+        "heldMs": 670.9999999999993,
+        "times": [
+          21.318,
+          21.453,
+          21.587,
+          21.6,
+          21.721,
+          21.855,
+          21.989
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "warning",
+        "time": 8.179,
+        "selector": "#s4-c-2 > div:nth-of-type(1) > span:nth-of-type(3)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 768.14,
+          "top": 341.36,
+          "right": 891,
+          "bottom": 365.55,
+          "width": 122.86,
+          "height": 24.19
+        },
+        "containerSelector": "#s4-c-1 > div:nth-of-type(1) > span:nth-of-type(3)",
+        "text": "earth :: wind map",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 768.14,
+          "y": 341.36,
+          "width": 122.86,
+          "height": 24.19
+        },
+        "firstSeen": 8.179,
+        "lastSeen": 8.581,
+        "occurrences": 4,
+        "heldMs": 401.99999999999926,
+        "times": [
+          8.179,
+          8.313,
+          8.447,
+          8.581
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "warning",
+        "time": 8.179,
+        "selector": "#s4-c-1 > div:nth-of-type(1) > span:nth-of-type(4)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 1222.75,
+          "top": 316.58,
+          "right": 1258.78,
+          "bottom": 334.37,
+          "width": 36.03,
+          "height": 17.79
+        },
+        "containerSelector": "#s4-c-0 > div:nth-of-type(1) > span:nth-of-type(4)",
+        "text": "Brave",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 1222.75,
+          "y": 316.58,
+          "width": 36.03,
+          "height": 17.79
+        },
+        "firstSeen": 8.179,
+        "lastSeen": 8.447,
+        "occurrences": 3,
+        "heldMs": 267.9999999999989,
+        "times": [
+          8.179,
+          8.313,
+          8.447
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "warning",
+        "time": 21.6,
+        "selector": "#w-yamuna-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(3)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 994.26,
+          "top": 241.39,
+          "right": 1132.42,
+          "bottom": 262.4,
+          "width": 138.16,
+          "height": 21.01
+        },
+        "containerSelector": "#w-graphite-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(3)",
+        "text": "Hampi — Wikipedia",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 994.26,
+          "y": 241.39,
+          "width": 138.16,
+          "height": 21.01
+        },
+        "firstSeen": 21.587,
+        "lastSeen": 21.989,
+        "occurrences": 5,
+        "heldMs": 402.000000000001,
+        "times": [
+          21.587,
+          21.6,
+          21.721,
+          21.855,
+          21.989
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "warning",
+        "time": 21.721,
+        "selector": "#w-yamuna-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 942.92,
+          "top": 246.74,
+          "right": 950.46,
+          "bottom": 261.37,
+          "width": 7.54,
+          "height": 14.63
+        },
+        "containerSelector": "#w-graphite-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)",
+        "text": "6",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 942.92,
+          "y": 246.74,
+          "width": 7.54,
+          "height": 14.63
+        },
+        "firstSeen": 21.721,
+        "lastSeen": 21.989,
+        "occurrences": 3,
+        "heldMs": 268.0000000000007,
+        "times": [
+          21.721,
+          21.855,
+          21.989
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "info",
+        "time": 1.3,
+        "selector": "#s1-mark-wrap",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": -7.1,
+          "top": -4,
+          "right": 1927.1,
+          "bottom": 1084,
+          "width": 1934.21,
+          "height": 1087.99
+        },
+        "containerSelector": "#scene-1 > div:nth-of-type(1)",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "overflow": {
+          "left": 7.1,
+          "right": 7.1,
+          "top": 4,
+          "bottom": 4
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": -7.1,
+          "y": -4,
+          "width": 1934.21,
+          "height": 1087.99
+        },
+        "firstSeen": 1.3,
+        "lastSeen": 1.3,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          1.3
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "info",
+        "time": 5.15,
+        "selector": "#s3-world",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": -12.19,
+          "top": -1.58,
+          "right": 1932.19,
+          "bottom": 1092.13,
+          "width": 1944.38,
+          "height": 1093.72
+        },
+        "containerSelector": "#scene-3 > div:nth-of-type(1)",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "overflow": {
+          "left": 12.19,
+          "right": 12.19,
+          "bottom": 12.13
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": -12.19,
+          "y": -1.58,
+          "width": 1944.38,
+          "height": 1093.72
+        },
+        "firstSeen": 5.15,
+        "lastSeen": 5.15,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          5.15
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "info",
+        "time": 11.15,
+        "selector": "#s5-right-pane",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": 1215.66,
+          "top": 224,
+          "right": 2907.66,
+          "bottom": 972,
+          "width": 1692,
+          "height": 748
+        },
+        "containerSelector": "#s5-frame",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 112,
+          "top": 222,
+          "right": 1808,
+          "bottom": 974,
+          "width": 1696,
+          "height": 752
+        },
+        "overflow": {
+          "right": 1099.66
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 1215.66,
+          "y": 224,
+          "width": 1692,
+          "height": 748
+        },
+        "firstSeen": 11.15,
+        "lastSeen": 11.15,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          11.15
+        ]
+      },
+      {
+        "code": "panel_out_of_canvas",
+        "severity": "info",
+        "time": 11.15,
+        "selector": "#s5-right-pane",
+        "message": "Painted panel extends outside the composition canvas.",
+        "rect": {
+          "left": 1215.66,
+          "top": 224,
+          "right": 2907.66,
+          "bottom": 972,
+          "width": 1692,
+          "height": 748
+        },
+        "containerSelector": "#root",
+        "text": "6 Hampi — Wikipedia · Safari",
+        "fixHint": "Move the panel inward, or mark intentional off-canvas animation with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "overflow": {
+          "right": 987.66
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 1215.66,
+          "y": 224,
+          "width": 1692,
+          "height": 748
+        },
+        "firstSeen": 11.15,
+        "lastSeen": 11.15,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          11.15
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 19.2,
+        "selector": "#w-thar > div:nth-of-type(1) > span:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 112,
+          "top": 270,
+          "right": 370.41,
+          "bottom": 294,
+          "width": 258.41,
+          "height": 24
+        },
+        "containerSelector": "#w-kintsugi",
+        "text": "01 / 24 · Spatial 3D",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 18,
+          "end": 22
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 270,
+          "width": 258.41,
+          "height": 24
+        },
+        "firstSeen": 19.2,
+        "lastSeen": 21.6,
+        "occurrences": 4,
+        "heldMs": 2400.0000000000023,
+        "times": [
+          19.2,
+          20,
+          20.8,
+          21.6
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 19.2,
+        "selector": "#w-thar > div:nth-of-type(1) > h2:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 112,
+          "top": 297,
+          "right": 366.92,
+          "bottom": 439,
+          "width": 254.92,
+          "height": 142
+        },
+        "containerSelector": "#w-kintsugi",
+        "text": "Thar",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 18,
+          "end": 22
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 297,
+          "width": 254.92,
+          "height": 142
+        },
+        "firstSeen": 19.2,
+        "lastSeen": 21.6,
+        "occurrences": 4,
+        "heldMs": 2400.0000000000023,
+        "times": [
+          19.2,
+          20,
+          20.8,
+          21.6
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 19.2,
+        "selector": "#w-thar > div:nth-of-type(1) > p:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 112,
+          "top": 444.27,
+          "right": 708.61,
+          "bottom": 516.95,
+          "width": 596.61,
+          "height": 72.68
+        },
+        "containerSelector": "#w-kintsugi",
+        "text": "Wind-swept desert ridges at obsidian dusk with specular crest lines.",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 18,
+          "end": 22
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 444.27,
+          "width": 596.61,
+          "height": 72.68
+        },
+        "firstSeen": 19.2,
+        "lastSeen": 21.6,
+        "occurrences": 4,
+        "heldMs": 2400.0000000000023,
+        "times": [
+          19.2,
+          20,
+          20.8,
+          21.6
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 19.2,
+        "selector": "#w-thar-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 942.92,
+          "top": 246.74,
+          "right": 950.46,
+          "bottom": 261.37,
+          "width": 7.54,
+          "height": 14.63
+        },
+        "containerSelector": "#w-kintsugi-tile > div:nth-of-type(1) > div:nth-of-type(1)",
+        "text": "1",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 18,
+          "end": 22
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 942.92,
+          "y": 246.74,
+          "width": 7.54,
+          "height": 14.63
+        },
+        "firstSeen": 19.2,
+        "lastSeen": 21.6,
+        "occurrences": 4,
+        "heldMs": 2400.0000000000023,
+        "times": [
+          19.2,
+          20,
+          20.8,
+          21.6
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 19.2,
+        "selector": "#w-thar-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(3)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 994.26,
+          "top": 240.13,
+          "right": 1199.47,
+          "bottom": 262.4,
+          "width": 205.21,
+          "height": 22.27
+        },
+        "containerSelector": "#w-kintsugi-tile > div:nth-of-type(1) > div:nth-of-type(1)",
+        "text": "Sarmaya — Museum Archive",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 18,
+          "end": 22
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 994.26,
+          "y": 240.13,
+          "width": 205.21,
+          "height": 22.27
+        },
+        "firstSeen": 19.2,
+        "lastSeen": 21.6,
+        "occurrences": 4,
+        "heldMs": 2400.0000000000023,
+        "times": [
+          19.2,
+          20,
+          20.8,
+          21.6
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 20,
+        "selector": "#w-kintsugi > div:nth-of-type(1) > span:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 112,
+          "top": 270,
+          "right": 309.05,
+          "bottom": 294,
+          "width": 197.05,
+          "height": 24
+        },
+        "containerSelector": "#w-borealis",
+        "text": "02 / 24 · Craft",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 18,
+          "end": 22
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 270,
+          "width": 197.05,
+          "height": 24
+        },
+        "firstSeen": 20,
+        "lastSeen": 21.6,
+        "occurrences": 3,
+        "heldMs": 1600.0000000000014,
+        "times": [
+          20,
+          20.8,
+          21.6
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 20,
+        "selector": "#w-kintsugi > div:nth-of-type(1) > h2:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 112,
+          "top": 297,
+          "right": 565.98,
+          "bottom": 439,
+          "width": 453.98,
+          "height": 142
+        },
+        "containerSelector": "#w-borealis",
+        "text": "Kintsugi",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 18,
+          "end": 22
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 297,
+          "width": 453.98,
+          "height": 142
+        },
+        "firstSeen": 20,
+        "lastSeen": 21.6,
+        "occurrences": 3,
+        "heldMs": 1600.0000000000014,
+        "times": [
+          20,
+          20.8,
+          21.6
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 20,
+        "selector": "#w-kintsugi > div:nth-of-type(1) > p:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 112,
+          "top": 444.27,
+          "right": 708.33,
+          "bottom": 516.95,
+          "width": 596.33,
+          "height": 72.68
+        },
+        "containerSelector": "#w-borealis",
+        "text": "Urushi dark ceramic fractures mended with brushed 24k gold joinery.",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 18,
+          "end": 22
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 444.27,
+          "width": 596.33,
+          "height": 72.68
+        },
+        "firstSeen": 20,
+        "lastSeen": 21.6,
+        "occurrences": 3,
+        "heldMs": 1600.0000000000014,
+        "times": [
+          20,
+          20.8,
+          21.6
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 20,
+        "selector": "#w-kintsugi-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 942.92,
+          "top": 246.74,
+          "right": 950.46,
+          "bottom": 261.37,
+          "width": 7.54,
+          "height": 14.63
+        },
+        "containerSelector": "#w-borealis-tile > div:nth-of-type(1) > div:nth-of-type(1)",
+        "text": "2",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 18,
+          "end": 22
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 942.92,
+          "y": 246.74,
+          "width": 7.54,
+          "height": 14.63
+        },
+        "firstSeen": 20,
+        "lastSeen": 21.6,
+        "occurrences": 3,
+        "heldMs": 1600.0000000000014,
+        "times": [
+          20,
+          20.8,
+          21.6
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 20,
+        "selector": "#w-kintsugi-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(3)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 994.26,
+          "top": 241.4,
+          "right": 1132,
+          "bottom": 262.4,
+          "width": 137.74,
+          "height": 21
+        },
+        "containerSelector": "#w-borealis-tile > div:nth-of-type(1) > div:nth-of-type(1)",
+        "text": "Ek Type — Foundry",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 18,
+          "end": 22
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 994.26,
+          "y": 241.4,
+          "width": 137.74,
+          "height": 21
+        },
+        "firstSeen": 20,
+        "lastSeen": 21.6,
+        "occurrences": 3,
+        "heldMs": 1600.0000000000014,
+        "times": [
+          20,
+          20.8,
+          21.6
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 20.8,
+        "selector": "#w-borealis > div:nth-of-type(1) > span:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 112,
+          "top": 270,
+          "right": 370.41,
+          "bottom": 294,
+          "width": 258.41,
+          "height": 24
+        },
+        "containerSelector": "#w-yamuna",
+        "text": "03 / 24 · Spatial 3D",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 18,
+          "end": 22
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 270,
+          "width": 258.41,
+          "height": 24
+        },
+        "firstSeen": 20.8,
+        "lastSeen": 21.6,
+        "occurrences": 2,
+        "heldMs": 800.0000000000007,
+        "times": [
+          20.8,
+          21.6
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 20.8,
+        "selector": "#w-borealis > div:nth-of-type(1) > h2:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 112,
+          "top": 297,
+          "right": 547.91,
+          "bottom": 439,
+          "width": 435.91,
+          "height": 142
+        },
+        "containerSelector": "#w-yamuna",
+        "text": "Borealis",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 18,
+          "end": 22
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 297,
+          "width": 435.91,
+          "height": 142
+        },
+        "firstSeen": 20.8,
+        "lastSeen": 21.6,
+        "occurrences": 2,
+        "heldMs": 800.0000000000007,
+        "times": [
+          20.8,
+          21.6
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 20.8,
+        "selector": "#w-borealis > div:nth-of-type(1) > p:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 112,
+          "top": 444.27,
+          "right": 723.5,
+          "bottom": 516.95,
+          "width": 611.5,
+          "height": 72.68
+        },
+        "containerSelector": "#w-yamuna",
+        "text": "Multi-curtain polar aurora ribbons shifting in emerald and indigo depth.",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 18,
+          "end": 22
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 444.27,
+          "width": 611.5,
+          "height": 72.68
+        },
+        "firstSeen": 20.8,
+        "lastSeen": 21.6,
+        "occurrences": 2,
+        "heldMs": 800.0000000000007,
+        "times": [
+          20.8,
+          21.6
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 20.8,
+        "selector": "#w-borealis-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 942.92,
+          "top": 246.74,
+          "right": 950.46,
+          "bottom": 261.37,
+          "width": 7.54,
+          "height": 14.63
+        },
+        "containerSelector": "#w-yamuna-tile > div:nth-of-type(1) > div:nth-of-type(1)",
+        "text": "4",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 18,
+          "end": 22
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 942.92,
+          "y": 246.74,
+          "width": 7.54,
+          "height": 14.63
+        },
+        "firstSeen": 20.8,
+        "lastSeen": 21.6,
+        "occurrences": 2,
+        "heldMs": 800.0000000000007,
+        "times": [
+          20.8,
+          21.6
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 20.8,
+        "selector": "#w-borealis-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(3)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 994.26,
+          "top": 240.92,
+          "right": 1157.32,
+          "bottom": 262.4,
+          "width": 163.06,
+          "height": 21.48
+        },
+        "containerSelector": "#w-yamuna-tile > div:nth-of-type(1) > div:nth-of-type(1)",
+        "text": "earth :: wind & weather",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 18,
+          "end": 22
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 994.26,
+          "y": 240.92,
+          "width": 163.06,
+          "height": 21.48
+        },
+        "firstSeen": 20.8,
+        "lastSeen": 21.6,
+        "occurrences": 2,
+        "heldMs": 800.0000000000007,
+        "times": [
+          20.8,
+          21.6
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 21.6,
+        "selector": "#w-yamuna > div:nth-of-type(1) > span:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 112,
+          "top": 270,
+          "right": 398.08,
+          "bottom": 294,
+          "width": 286.08,
+          "height": 24
+        },
+        "containerSelector": "#w-graphite",
+        "text": "04 / 24 · Light World",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 18,
+          "end": 22
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 270,
+          "width": 286.08,
+          "height": 24
+        },
+        "firstSeen": 21.6,
+        "lastSeen": 21.6,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          21.6
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 21.6,
+        "selector": "#w-yamuna > div:nth-of-type(1) > h2:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 112,
+          "top": 297,
+          "right": 557.2,
+          "bottom": 439,
+          "width": 445.2,
+          "height": 142
+        },
+        "containerSelector": "#w-graphite",
+        "text": "Yamuna",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 18,
+          "end": 22
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 297,
+          "width": 445.2,
+          "height": 142
+        },
+        "firstSeen": 21.6,
+        "lastSeen": 21.6,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          21.6
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 21.6,
+        "selector": "#w-yamuna > div:nth-of-type(1) > p:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 112,
+          "top": 444.27,
+          "right": 720.84,
+          "bottom": 516.95,
+          "width": 608.84,
+          "height": 72.68
+        },
+        "containerSelector": "#w-graphite",
+        "text": "Misty ivory-slate dawn reflection with warm saffron horizon breath.",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 18,
+          "end": 22
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 444.27,
+          "width": 608.84,
+          "height": 72.68
+        },
+        "firstSeen": 21.6,
+        "lastSeen": 21.6,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          21.6
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 21.6,
+        "selector": "#w-yamuna-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 942.92,
+          "top": 246.74,
+          "right": 950.46,
+          "bottom": 261.37,
+          "width": 7.54,
+          "height": 14.63
+        },
+        "containerSelector": "#w-graphite-tile > div:nth-of-type(1) > div:nth-of-type(1)",
+        "text": "6",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 18,
+          "end": 22
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 942.92,
+          "y": 246.74,
+          "width": 7.54,
+          "height": 14.63
+        },
+        "firstSeen": 21.6,
+        "lastSeen": 21.6,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          21.6
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 21.6,
+        "selector": "#w-yamuna-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(3)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 994.26,
+          "top": 241.39,
+          "right": 1132.42,
+          "bottom": 262.4,
+          "width": 138.16,
+          "height": 21.01
+        },
+        "containerSelector": "#w-graphite-tile > div:nth-of-type(1) > div:nth-of-type(1)",
+        "text": "Hampi — Wikipedia",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 18,
+          "end": 22
+        },
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 994.26,
+          "y": 241.39,
+          "width": 138.16,
+          "height": 21.01
+        },
+        "firstSeen": 21.6,
+        "lastSeen": 21.6,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          21.6
+        ]
+      }
+    ],
+    "duration": 24,
+    "samples": [
+      0.4,
+      1.3,
+      3.3,
+      5.15,
+      9.3,
+      11.15,
+      13.4,
+      15.5,
+      18.4,
+      19.2,
+      20,
+      20.8,
+      21.6,
+      23.2
+    ],
+    "transitionSamples": [],
+    "transitionSamplesDropped": 0,
+    "tolerance": 2,
+    "totalIssueCount": 46,
+    "truncated": false,
+    "faceCheck": {
+      "ran": true,
+      "candidates": 0,
+      "faces": 0
+    }
+  },
+  "motion": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 0,
+    "infoCount": 0,
+    "findings": [],
+    "enabled": true,
+    "specPath": "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/chukki.motion.json",
+    "samples": 300
+  },
+  "contrast": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 1,
+    "infoCount": 0,
+    "findings": [
+      {
+        "code": "contrast_aa_failure",
+        "severity": "warning",
+        "message": "Contrast is 1.35:1; WCAG AA requires 4.5:1.",
+        "text": "macOS Browser Chaos",
+        "fg": "rgb(255,214,228)",
+        "bg": "rgb(222,185,195)",
+        "ratio": 1.35,
+        "requiredRatio": 4.5,
+        "suggestedColor": "rgb(91,76,81)",
+        "large": false,
+        "selector": "#s1-hook-copy > span",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 854.984375,
+          "y": 457.734375,
+          "width": 210.015625,
+          "height": 23
+        },
+        "time": 0.4,
+        "times": [
+          0.4
+        ]
+      }
+    ],
+    "enabled": true,
+    "samples": [
+      0.4,
+      5.15,
+      13.4,
+      19.2,
+      23.2
+    ],
+    "checked": 61,
+    "passed": 60
+  },
+  "craft": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 8,
+    "infoCount": 0,
+    "findings": [
+      {
+        "code": "line_unread",
+        "severity": "warning",
+        "message": "\"40 tabs. 7 browsers.\" (4 words) is on screen 0.82 s (±0.01 s), under its 1.27 s floor: hold it about 0.5 s + 0.3 s a word (1.70 s here) before it leaves or changes; see references/motion.md.",
+        "text": "40 tabs. 7 browsers.",
+        "selector": "#s1-hook-copy > h1:nth-of-type(1)",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 433.79,
+          "y": 501.68,
+          "width": 1052.41,
+          "height": 135.15000000000003
+        },
+        "time": 0.117,
+        "words": 4,
+        "seconds": 0.82,
+        "floorSeconds": 1.275,
+        "measured": [
+          {
+            "time": 0,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 0.125,
+            "opacity": 0.52,
+            "heightPx": 135
+          },
+          {
+            "time": 0.25,
+            "opacity": 0.96,
+            "heightPx": 141
+          },
+          {
+            "time": 0.375,
+            "opacity": 1,
+            "heightPx": 142
+          },
+          {
+            "time": 0.5,
+            "opacity": 1,
+            "heightPx": 142
+          },
+          {
+            "time": 0.625,
+            "opacity": 1,
+            "heightPx": 142
+          },
+          {
+            "time": 0.75,
+            "opacity": 1,
+            "heightPx": 142
+          },
+          {
+            "time": 0.875,
+            "opacity": 0.89,
+            "heightPx": 143
+          },
+          {
+            "time": 1,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 1.125,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 1.25,
+            "opacity": null,
+            "heightPx": null
+          }
+        ]
+      },
+      {
+        "code": "line_unread",
+        "severity": "warning",
+        "message": "\"One infinite canvas.\" (3 words) is on screen 0.96 s (±0.01 s), under its 1.05 s floor: hold it about 0.5 s + 0.3 s a word (1.40 s here) before it leaves or changes; see references/motion.md.",
+        "text": "One infinite canvas.",
+        "selector": "#s1-mark-wrap > h2:nth-of-type(1)",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 547.75,
+          "y": 559.85,
+          "width": 824.5,
+          "height": 109.49000000000001
+        },
+        "time": 1.039,
+        "words": 3,
+        "seconds": 0.961,
+        "floorSeconds": 1.05,
+        "measured": [
+          {
+            "time": 0.75,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 0.875,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 1,
+            "opacity": 0.22,
+            "heightPx": 87
+          },
+          {
+            "time": 1.125,
+            "opacity": 0.95,
+            "heightPx": 109
+          },
+          {
+            "time": 1.25,
+            "opacity": 1,
+            "heightPx": 113
+          },
+          {
+            "time": 1.375,
+            "opacity": 1,
+            "heightPx": 111
+          },
+          {
+            "time": 1.5,
+            "opacity": 1,
+            "heightPx": 111
+          },
+          {
+            "time": 1.625,
+            "opacity": 1,
+            "heightPx": 111
+          },
+          {
+            "time": 1.75,
+            "opacity": 1,
+            "heightPx": 111
+          },
+          {
+            "time": 1.875,
+            "opacity": 1,
+            "heightPx": 111
+          },
+          {
+            "time": 2,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 2.125,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 2.25,
+            "opacity": null,
+            "heightPx": null
+          }
+        ]
+      },
+      {
+        "code": "text_below_floor",
+        "severity": "warning",
+        "message": "Type floor is 28 px (2.6% of the 1080 px short side, what a phone can read) and 133 text elements stay under it for 0.5 s or more, the smallest \"4\" at 10 px: set reading text to at least 28 px, or put data-layout-ignore on text that is texture rather than reading; see references/look.md.",
+        "text": "4",
+        "selector": "#s4-c-2 > div:nth-of-type(1) > span:nth-of-type(1)",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 712.34,
+          "y": 331.95,
+          "width": 8.41,
+          "height": 15.29
+        },
+        "time": 8.25,
+        "times": [
+          0.125,
+          1.125,
+          1.125,
+          2.125,
+          2.25,
+          2.25,
+          2.25,
+          2.25,
+          2.375,
+          2.375,
+          2.5,
+          2.5,
+          2.625,
+          2.625,
+          2.75,
+          2.75,
+          2.875,
+          2.875,
+          3,
+          3,
+          3.25,
+          3.25,
+          3.25,
+          4.125,
+          4.125,
+          4.125,
+          4.25,
+          4.25,
+          4.25,
+          4.25,
+          4.25,
+          6.75,
+          6.875,
+          6.875,
+          6.875,
+          6.875,
+          6.875,
+          6.875,
+          6.875,
+          6.875,
+          6.875,
+          6.875,
+          6.875,
+          6.875,
+          8.125,
+          8.125,
+          8.125,
+          8.125,
+          8.125,
+          8.125,
+          8.125,
+          8.125,
+          8.25,
+          8.25,
+          8.25,
+          8.25,
+          8.25,
+          8.25,
+          10.125,
+          10.125,
+          10.125,
+          10.125,
+          10.125,
+          10.125,
+          10.125,
+          10.125,
+          10.125,
+          11.125,
+          12,
+          12,
+          12,
+          12,
+          12,
+          12,
+          12,
+          12,
+          12,
+          12,
+          12,
+          12,
+          12,
+          12,
+          12,
+          12,
+          12,
+          12,
+          12,
+          12,
+          12,
+          12,
+          12.125,
+          12.125,
+          12.5,
+          14.125,
+          14.125,
+          14.125,
+          14.125,
+          14.125,
+          14.125,
+          14.125,
+          14.375,
+          14.375,
+          14.375,
+          14.375,
+          14.375,
+          14.375,
+          14.375,
+          14.375,
+          18,
+          18,
+          18,
+          18,
+          18,
+          18,
+          18,
+          18,
+          18.875,
+          18.875,
+          18.875,
+          19.625,
+          19.75,
+          19.75,
+          20.5,
+          20.5,
+          20.5,
+          21.25,
+          21.25,
+          21.25,
+          22.5,
+          22.5,
+          22.5,
+          22.5,
+          22.75
+        ],
+        "fontPx": 10.48,
+        "floorPx": 28,
+        "seconds": 1.75,
+        "elements": [
+          {
+            "selector": "#s4-c-2 > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "4",
+            "fontPx": 10.48,
+            "time": 8.25,
+            "seconds": 1.75
+          },
+          {
+            "selector": "#s4-c-1 > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "3",
+            "fontPx": 10.49,
+            "time": 8.125,
+            "seconds": 1.875
+          },
+          {
+            "selector": "#s4-c-0 > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "2",
+            "fontPx": 10.49,
+            "time": 8.125,
+            "seconds": 1.875
+          },
+          {
+            "selector": "#s4-c-3 > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "1",
+            "fontPx": 10.5,
+            "time": 8.25,
+            "seconds": 1.75
+          },
+          {
+            "selector": "#w-thar-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "1",
+            "fontPx": 11.1,
+            "time": 18,
+            "seconds": 4
+          },
+          {
+            "selector": "#w-graphite-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "3",
+            "fontPx": 11.26,
+            "time": 21.25,
+            "seconds": 0.75
+          },
+          {
+            "selector": "#w-kintsugi-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "2",
+            "fontPx": 11.31,
+            "time": 18.875,
+            "seconds": 3.125
+          },
+          {
+            "selector": "#s4-c-2 > div:nth-of-type(1) > span:nth-of-type(4)",
+            "text": "Edge",
+            "fontPx": 11.35,
+            "time": 8.25,
+            "seconds": 1.75
+          },
+          {
+            "selector": "#s4-c-0 > div:nth-of-type(1) > span:nth-of-type(4)",
+            "text": "Firefox",
+            "fontPx": 11.36,
+            "time": 8.125,
+            "seconds": 1.875
+          },
+          {
+            "selector": "#s4-c-1 > div:nth-of-type(1) > span:nth-of-type(4)",
+            "text": "Brave",
+            "fontPx": 11.37,
+            "time": 8.125,
+            "seconds": 1.875
+          },
+          {
+            "selector": "#s4-c-3 > div:nth-of-type(1) > span:nth-of-type(4)",
+            "text": "Chrome",
+            "fontPx": 11.38,
+            "time": 8.25,
+            "seconds": 1.75
+          },
+          {
+            "selector": "#w-yamuna-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "6",
+            "fontPx": 11.4,
+            "time": 20.5,
+            "seconds": 1.5
+          },
+          {
+            "selector": "#w-borealis-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "4",
+            "fontPx": 11.52,
+            "time": 19.75,
+            "seconds": 2.25
+          },
+          {
+            "selector": "#s3-t-3 > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "3",
+            "fontPx": 11.75,
+            "time": 6.875,
+            "seconds": 1.125
+          },
+          {
+            "selector": "#s3-t-0 > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "1",
+            "fontPx": 11.76,
+            "time": 4.125,
+            "seconds": 1.125
+          },
+          {
+            "selector": "#s5-left-pane > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "5",
+            "fontPx": 11.78,
+            "time": 10.125,
+            "seconds": 1.875
+          },
+          {
+            "selector": "#s5-right-pane > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "6",
+            "fontPx": 11.78,
+            "time": 10.125,
+            "seconds": 1.875
+          },
+          {
+            "selector": "#sp-row-1 > span:nth-of-type(1)",
+            "text": "6",
+            "fontPx": 11.82,
+            "time": 12,
+            "seconds": 2
+          },
+          {
+            "selector": "#sp-row-2 > span:nth-of-type(1)",
+            "text": "5",
+            "fontPx": 11.82,
+            "time": 12,
+            "seconds": 2
+          },
+          {
+            "selector": "#sp-row-3 > span:nth-of-type(1)",
+            "text": "4",
+            "fontPx": 11.82,
+            "time": 12,
+            "seconds": 1
+          },
+          {
+            "selector": "#sp-row-4 > span:nth-of-type(1)",
+            "text": "2",
+            "fontPx": 11.82,
+            "time": 12,
+            "seconds": 1
+          },
+          {
+            "selector": "#s3-t-5 > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "7",
+            "fontPx": 11.84,
+            "time": 6.875,
+            "seconds": 1.125
+          },
+          {
+            "selector": "#s3-t-2 > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "2",
+            "fontPx": 11.88,
+            "time": 6.875,
+            "seconds": 1.125
+          },
+          {
+            "selector": "#s3-t-4 > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "4",
+            "fontPx": 11.93,
+            "time": 6.875,
+            "seconds": 1.125
+          },
+          {
+            "selector": "#s3-t-1 > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "6",
+            "fontPx": 11.95,
+            "time": 6.75,
+            "seconds": 1.25
+          },
+          {
+            "selector": "#s3-t-3 > div:nth-of-type(1) > span:nth-of-type(4)",
+            "text": "Brave",
+            "fontPx": 12.73,
+            "time": 6.875,
+            "seconds": 1.125
+          },
+          {
+            "selector": "#s3-t-0 > div:nth-of-type(1) > span:nth-of-type(4)",
+            "text": "Chrome",
+            "fontPx": 12.74,
+            "time": 4.125,
+            "seconds": 1.125
+          },
+          {
+            "selector": "#sp-row-1 > span:nth-of-type(3)",
+            "text": "Tab",
+            "fontPx": 12.81,
+            "time": 12,
+            "seconds": 2
+          },
+          {
+            "selector": "#sp-row-2 > span:nth-of-type(3)",
+            "text": "Tab",
+            "fontPx": 12.81,
+            "time": 12,
+            "seconds": 2
+          },
+          {
+            "selector": "#sp-row-3 > span:nth-of-type(3)",
+            "text": "Window",
+            "fontPx": 12.81,
+            "time": 12,
+            "seconds": 1
+          },
+          {
+            "selector": "#sp-row-4 > span:nth-of-type(3)",
+            "text": "Window",
+            "fontPx": 12.81,
+            "time": 12,
+            "seconds": 1
+          },
+          {
+            "selector": "#s3-t-5 > div:nth-of-type(1) > span:nth-of-type(4)",
+            "text": "Dia",
+            "fontPx": 12.83,
+            "time": 6.875,
+            "seconds": 1.125
+          },
+          {
+            "selector": "#s3-t-2 > div:nth-of-type(1) > span:nth-of-type(4)",
+            "text": "Firefox",
+            "fontPx": 12.87,
+            "time": 6.875,
+            "seconds": 1.125
+          },
+          {
+            "selector": "#s3-t-4 > div:nth-of-type(1) > span:nth-of-type(4)",
+            "text": "Edge",
+            "fontPx": 12.92,
+            "time": 6.875,
+            "seconds": 1.125
+          },
+          {
+            "selector": "#s3-t-1 > div:nth-of-type(1) > span:nth-of-type(4)",
+            "text": "Safari",
+            "fontPx": 12.95,
+            "time": 4.25,
+            "seconds": 1.125
+          },
+          {
+            "selector": "#s4-c-2 > div:nth-of-type(1) > span:nth-of-type(3)",
+            "text": "earth :: wind map",
+            "fontPx": 13.1,
+            "time": 8.25,
+            "seconds": 1.75
+          },
+          {
+            "selector": "#s4-c-0 > div:nth-of-type(1) > span:nth-of-type(3)",
+            "text": "Ek Type — Foundry",
+            "fontPx": 13.11,
+            "time": 8.125,
+            "seconds": 1.875
+          },
+          {
+            "selector": "#s4-c-1 > div:nth-of-type(1) > span:nth-of-type(3)",
+            "text": "Playdate",
+            "fontPx": 13.12,
+            "time": 8.125,
+            "seconds": 1.875
+          },
+          {
+            "selector": "#s4-c-3 > div:nth-of-type(1) > span:nth-of-type(3)",
+            "text": "Ultraviolette X-47",
+            "fontPx": 13.13,
+            "time": 8.25,
+            "seconds": 1.75
+          },
+          {
+            "selector": "#s2-b-1 > div:nth-of-type(3)",
+            "text": "Running",
+            "fontPx": 13.2,
+            "time": 2.375,
+            "seconds": 1.625
+          },
+          {
+            "selector": "#s2-b-3 > div:nth-of-type(3)",
+            "text": "Running",
+            "fontPx": 13.21,
+            "time": 2.625,
+            "seconds": 1.375
+          },
+          {
+            "selector": "#s2-b-5 > div:nth-of-type(3)",
+            "text": "Running",
+            "fontPx": 13.21,
+            "time": 2.875,
+            "seconds": 1.125
+          },
+          {
+            "selector": "#s2-b-0 > div:nth-of-type(3)",
+            "text": "Running",
+            "fontPx": 13.28,
+            "time": 2.25,
+            "seconds": 1.75
+          },
+          {
+            "selector": "#s2-b-2 > div:nth-of-type(3)",
+            "text": "Ready",
+            "fontPx": 13.34,
+            "time": 2.5,
+            "seconds": 1.5
+          },
+          {
+            "selector": "#s2-b-4 > div:nth-of-type(3)",
+            "text": "Running",
+            "fontPx": 13.34,
+            "time": 2.75,
+            "seconds": 1.25
+          },
+          {
+            "selector": "#s2-b-6 > div:nth-of-type(3)",
+            "text": "Running",
+            "fontPx": 13.34,
+            "time": 3,
+            "seconds": 1
+          },
+          {
+            "selector": "#w-thar-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(3)",
+            "text": "Sarmaya — Museum Archive",
+            "fontPx": 13.87,
+            "time": 18,
+            "seconds": 4
+          },
+          {
+            "selector": "#w-borealis-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(3)",
+            "text": "earth :: wind & weather",
+            "fontPx": 13.94,
+            "time": 19.625,
+            "seconds": 2.375
+          },
+          {
+            "selector": "#w-graphite-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(3)",
+            "text": "Playdate · Brave Browser",
+            "fontPx": 14.08,
+            "time": 21.25,
+            "seconds": 0.75
+          },
+          {
+            "selector": "#w-kintsugi-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(3)",
+            "text": "Ek Type — Foundry",
+            "fontPx": 14.14,
+            "time": 18.875,
+            "seconds": 3.125
+          },
+          {
+            "selector": "#w-yamuna-tile > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(3)",
+            "text": "Hampi — Wikipedia",
+            "fontPx": 14.25,
+            "time": 20.5,
+            "seconds": 1.5
+          },
+          {
+            "selector": "#s3-t-3 > div:nth-of-type(1) > span:nth-of-type(3)",
+            "text": "Playdate",
+            "fontPx": 14.69,
+            "time": 6.875,
+            "seconds": 1.125
+          },
+          {
+            "selector": "#s3-t-0 > div:nth-of-type(1) > span:nth-of-type(3)",
+            "text": "Sarmaya Archive",
+            "fontPx": 14.7,
+            "time": 4.125,
+            "seconds": 1.125
+          },
+          {
+            "selector": "#sp-row-1 > div:nth-of-type(1) > span:nth-of-type(2)",
+            "text": "Safari · Tab in Private Window",
+            "fontPx": 14.78,
+            "time": 12,
+            "seconds": 2
+          },
+          {
+            "selector": "#sp-row-2 > div:nth-of-type(1) > span:nth-of-type(2)",
+            "text": "Google Chrome · Research",
+            "fontPx": 14.78,
+            "time": 12,
+            "seconds": 2
+          },
+          {
+            "selector": "#sp-row-3 > div:nth-of-type(1) > span:nth-of-type(2)",
+            "text": "Microsoft Edge · Live",
+            "fontPx": 14.78,
+            "time": 12,
+            "seconds": 1
+          },
+          {
+            "selector": "#sp-row-4 > div:nth-of-type(1) > span:nth-of-type(2)",
+            "text": "Firefox · Design",
+            "fontPx": 14.78,
+            "time": 12,
+            "seconds": 1
+          },
+          {
+            "selector": "#s6-preview > div:nth-of-type(2) > span:nth-of-type(2)",
+            "text": "↵ Jump",
+            "fontPx": 14.78,
+            "time": 12,
+            "seconds": 2
+          },
+          {
+            "selector": "#s3-t-5 > div:nth-of-type(1) > span:nth-of-type(3)",
+            "text": "Monterey Bay Aquarium",
+            "fontPx": 14.8,
+            "time": 6.875,
+            "seconds": 1.125
+          },
+          {
+            "selector": "#s3-t-2 > div:nth-of-type(1) > span:nth-of-type(3)",
+            "text": "Ek Type Foundry",
+            "fontPx": 14.85,
+            "time": 6.875,
+            "seconds": 1.125
+          },
+          {
+            "selector": "#s3-t-4 > div:nth-of-type(1) > span:nth-of-type(3)",
+            "text": "earth :: wind map",
+            "fontPx": 14.91,
+            "time": 6.875,
+            "seconds": 1.125
+          },
+          {
+            "selector": "#s3-t-1 > div:nth-of-type(1) > span:nth-of-type(3)",
+            "text": "Hampi — Wikipedia",
+            "fontPx": 14.94,
+            "time": 4.25,
+            "seconds": 1.125
+          },
+          {
+            "selector": "#s5-left-pane > div:nth-of-type(1) > span:nth-of-type(3)",
+            "text": "OpenStreetMap · Google Chrome",
+            "fontPx": 15.71,
+            "time": 10.125,
+            "seconds": 1.875
+          },
+          {
+            "selector": "#s5-right-pane > div:nth-of-type(1) > span:nth-of-type(3)",
+            "text": "Hampi — Wikipedia · Safari",
+            "fontPx": 15.71,
+            "time": 10.125,
+            "seconds": 1.875
+          },
+          {
+            "selector": "#s6-scopes > span:nth-of-type(1)",
+            "text": "Tab cycles · ⌘1–⌘3 jump",
+            "fontPx": 15.76,
+            "time": 12,
+            "seconds": 2
+          },
+          {
+            "selector": "#s7-viz-grid > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "Mirror",
+            "fontPx": 15.83,
+            "time": 14.125,
+            "seconds": 3.875
+          },
+          {
+            "selector": "#s7-viz-grid > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(2)",
+            "text": "44 bars",
+            "fontPx": 15.83,
+            "time": 14.125,
+            "seconds": 3.875
+          },
+          {
+            "selector": "#s7-viz-grid > div:nth-of-type(2) > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "Lamps",
+            "fontPx": 15.83,
+            "time": 14.125,
+            "seconds": 3.875
+          },
+          {
+            "selector": "#s7-viz-grid > div:nth-of-type(2) > div:nth-of-type(1) > span:nth-of-type(2)",
+            "text": "Peak Hold",
+            "fontPx": 15.83,
+            "time": 14.125,
+            "seconds": 3.875
+          },
+          {
+            "selector": "#wc-1",
+            "text": "Thar",
+            "fontPx": 17,
+            "time": 18,
+            "seconds": 4
+          },
+          {
+            "selector": "#wc-2",
+            "text": "Kintsugi",
+            "fontPx": 17,
+            "time": 18,
+            "seconds": 4
+          },
+          {
+            "selector": "#wc-3",
+            "text": "Borealis",
+            "fontPx": 17,
+            "time": 18,
+            "seconds": 4
+          },
+          {
+            "selector": "#wc-4",
+            "text": "Yamuna",
+            "fontPx": 17,
+            "time": 18,
+            "seconds": 4
+          },
+          {
+            "selector": "#wc-5",
+            "text": "Graphite · +19 more",
+            "fontPx": 17,
+            "time": 18,
+            "seconds": 4
+          },
+          {
+            "selector": "#s6-prev-caption",
+            "text": "Hampi — Wikipedia",
+            "fontPx": 17.73,
+            "time": 12,
+            "seconds": 2
+          },
+          {
+            "selector": "#s2-header > span:nth-of-type(1)",
+            "text": "ZERO MIGRATION",
+            "fontPx": 18,
+            "time": 2.125,
+            "seconds": 1.875
+          },
+          {
+            "selector": "div.hud-bar.glass > span:nth-of-type(1)",
+            "text": "FOUR-FINGER TAP",
+            "fontPx": 18,
+            "time": 4.25,
+            "seconds": 3.75
+          },
+          {
+            "selector": "#s4-header > span:nth-of-type(1)",
+            "text": "MAGNETIC STACKS",
+            "fontPx": 18,
+            "time": 8.125,
+            "seconds": 1.875
+          },
+          {
+            "selector": "#s5-header > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "SPLIT-VIEW PAIR FOCUS",
+            "fontPx": 18,
+            "time": 10.125,
+            "seconds": 1.875
+          },
+          {
+            "selector": "#s6-header > span:nth-of-type(1)",
+            "text": "TAB-SCOPED SPOTLIGHT",
+            "fontPx": 18,
+            "time": 12.125,
+            "seconds": 1.875
+          },
+          {
+            "selector": "#s6-cnt-3",
+            "text": "2 of 14",
+            "fontPx": 18,
+            "time": 12.5,
+            "seconds": 1.5
+          },
+          {
+            "selector": "#s7-header > span:nth-of-type(1)",
+            "text": "REAL-TIME AUDIO · 120 BPM",
+            "fontPx": 18,
+            "time": 14.125,
+            "seconds": 3.875
+          },
+          {
+            "selector": "#s1-hook-copy > span:nth-of-type(1)",
+            "text": "macOS Browser Chaos",
+            "fontPx": 18.08,
+            "time": 0.125,
+            "seconds": 0.875
+          },
+          {
+            "selector": "#s6-scope-all",
+            "text": "All",
+            "fontPx": 18.72,
+            "time": 12,
+            "seconds": 2
+          },
+          {
+            "selector": "#s6-scope-win",
+            "text": "Windows",
+            "fontPx": 18.72,
+            "time": 12,
+            "seconds": 2
+          },
+          {
+            "selector": "#s6-scope-tabs",
+            "text": "Tabs",
+            "fontPx": 18.72,
+            "time": 12,
+            "seconds": 2
+          },
+          {
+            "selector": "#s1-mark-wrap > div:nth-of-type(3) > span:nth-of-type(1)",
+            "text": "Chukki",
+            "fontPx": 18.74,
+            "time": 1.125,
+            "seconds": 0.875
+          },
+          {
+            "selector": "#s1-mark-wrap > div:nth-of-type(3) > span:nth-of-type(2)",
+            "text": "120 FPS · Native Swift",
+            "fontPx": 18.74,
+            "time": 1.125,
+            "seconds": 0.875
+          },
+          {
+            "selector": "#s7-top-row > div:nth-of-type(3) > span:nth-of-type(1)",
+            "text": "120 BPM",
+            "fontPx": 18.8,
+            "time": 14.125,
+            "seconds": 3.875
+          },
+          {
+            "selector": "#s2-footer-pills > span:nth-of-type(1)",
+            "text": "Logins stay put",
+            "fontPx": 19,
+            "time": 3.25,
+            "seconds": 0.75
+          },
+          {
+            "selector": "#s2-footer-pills > span:nth-of-type(2)",
+            "text": "Extensions intact",
+            "fontPx": 19,
+            "time": 3.25,
+            "seconds": 0.75
+          },
+          {
+            "selector": "#s2-footer-pills > span:nth-of-type(3)",
+            "text": "No bundled browser",
+            "fontPx": 19,
+            "time": 3.25,
+            "seconds": 0.75
+          },
+          {
+            "selector": "#s5-header > div:nth-of-type(2) > span:nth-of-type(2)",
+            "text": "Swap",
+            "fontPx": 19,
+            "time": 10.125,
+            "seconds": 1.875
+          },
+          {
+            "selector": "#s5-header > div:nth-of-type(2) > span:nth-of-type(2) > span:nth-of-type(1)",
+            "text": "⌃⌥X",
+            "fontPx": 19,
+            "time": 10.125,
+            "seconds": 1.875
+          },
+          {
+            "selector": "#s7-looks-row > span:nth-of-type(1)",
+            "text": "Mirror",
+            "fontPx": 19,
+            "time": 14.375,
+            "seconds": 3.625
+          },
+          {
+            "selector": "#s7-looks-row > span:nth-of-type(2)",
+            "text": "Lamps",
+            "fontPx": 19,
+            "time": 14.375,
+            "seconds": 3.625
+          },
+          {
+            "selector": "#s7-looks-row > span:nth-of-type(3)",
+            "text": "Scope",
+            "fontPx": 19,
+            "time": 14.375,
+            "seconds": 3.625
+          },
+          {
+            "selector": "#s7-looks-row > span:nth-of-type(4)",
+            "text": "Ribbons",
+            "fontPx": 19,
+            "time": 14.375,
+            "seconds": 3.625
+          },
+          {
+            "selector": "#s7-looks-row > span:nth-of-type(5)",
+            "text": "Hills",
+            "fontPx": 19,
+            "time": 14.375,
+            "seconds": 3.625
+          },
+          {
+            "selector": "#s7-looks-row > span:nth-of-type(6)",
+            "text": "Ridges",
+            "fontPx": 19,
+            "time": 14.375,
+            "seconds": 3.625
+          },
+          {
+            "selector": "#s7-looks-row > span:nth-of-type(7)",
+            "text": "Halftone",
+            "fontPx": 19,
+            "time": 14.375,
+            "seconds": 3.625
+          },
+          {
+            "selector": "#s7-looks-row > span:nth-of-type(8)",
+            "text": "Beads",
+            "fontPx": 19,
+            "time": 14.375,
+            "seconds": 3.625
+          },
+          {
+            "selector": "#s9-pills > span:nth-of-type(1)",
+            "text": "macOS 14+",
+            "fontPx": 19,
+            "time": 22.5,
+            "seconds": 1.5
+          },
+          {
+            "selector": "#s9-pills > span:nth-of-type(2)",
+            "text": "120 FPS",
+            "fontPx": 19,
+            "time": 22.5,
+            "seconds": 1.5
+          },
+          {
+            "selector": "#s9-pills > span:nth-of-type(3)",
+            "text": "MIT Open Source",
+            "fontPx": 19,
+            "time": 22.5,
+            "seconds": 1.5
+          },
+          {
+            "selector": "#s9-pills > span:nth-of-type(4)",
+            "text": "Free",
+            "fontPx": 19,
+            "time": 22.5,
+            "seconds": 1.5
+          },
+          {
+            "selector": "#sp-row-1 > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "Hampi — Wikipedia",
+            "fontPx": 19.7,
+            "time": 12,
+            "seconds": 2
+          },
+          {
+            "selector": "#sp-row-2 > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "OpenStreetMap — Hampi",
+            "fontPx": 19.7,
+            "time": 12,
+            "seconds": 2
+          },
+          {
+            "selector": "#sp-row-3 > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "earth :: global wind & weather",
+            "fontPx": 19.7,
+            "time": 12,
+            "seconds": 1
+          },
+          {
+            "selector": "#sp-row-4 > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "Ek Type — Multi-Script Foundry",
+            "fontPx": 19.7,
+            "time": 12,
+            "seconds": 1
+          },
+          {
+            "selector": "#s2-b-1 > div:nth-of-type(2)",
+            "text": "Safari",
+            "fontPx": 19.81,
+            "time": 2.375,
+            "seconds": 1.625
+          },
+          {
+            "selector": "#s2-b-3 > div:nth-of-type(2)",
+            "text": "Firefox",
+            "fontPx": 19.81,
+            "time": 2.625,
+            "seconds": 1.375
+          },
+          {
+            "selector": "#s2-b-5 > div:nth-of-type(2)",
+            "text": "Edge",
+            "fontPx": 19.81,
+            "time": 2.875,
+            "seconds": 1.125
+          },
+          {
+            "selector": "#s2-launcher > div:nth-of-type(1) > span:nth-of-type(2)",
+            "text": "⌘1–⌘7",
+            "fontPx": 19.91,
+            "time": 2.25,
+            "seconds": 1.75
+          },
+          {
+            "selector": "#s2-b-0 > div:nth-of-type(2)",
+            "text": "Chrome",
+            "fontPx": 19.92,
+            "time": 2.25,
+            "seconds": 1.75
+          },
+          {
+            "selector": "div.hud-bar.glass > span:nth-of-type(3)",
+            "text": "⌥Tab",
+            "fontPx": 20,
+            "time": 4.25,
+            "seconds": 3.75
+          },
+          {
+            "selector": "#s4-key",
+            "text": "⌃⌥S",
+            "fontPx": 20,
+            "time": 8.125,
+            "seconds": 1.875
+          },
+          {
+            "selector": "#s5-key",
+            "text": "⌃⌥D",
+            "fontPx": 20,
+            "time": 10.125,
+            "seconds": 1.875
+          },
+          {
+            "selector": "#s6-header > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "⌃⌥K",
+            "fontPx": 20,
+            "time": 12.125,
+            "seconds": 1.875
+          },
+          {
+            "selector": "#w-thar > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "01 / 24 · Spatial 3D",
+            "fontPx": 20,
+            "time": 18,
+            "seconds": 4
+          },
+          {
+            "selector": "#w-kintsugi > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "02 / 24 · Craft",
+            "fontPx": 20,
+            "time": 18.875,
+            "seconds": 3.125
+          },
+          {
+            "selector": "#w-borealis > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "03 / 24 · Spatial 3D",
+            "fontPx": 20,
+            "time": 19.75,
+            "seconds": 2.25
+          },
+          {
+            "selector": "#w-yamuna > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "04 / 24 · Light World",
+            "fontPx": 20,
+            "time": 20.5,
+            "seconds": 1.5
+          },
+          {
+            "selector": "#w-graphite > div:nth-of-type(2) > span:nth-of-type(1)",
+            "text": "05 / 24 · Default World",
+            "fontPx": 20,
+            "time": 21.25,
+            "seconds": 0.75
+          },
+          {
+            "selector": "#s9-footer",
+            "text": "No telemetry · No account · Uses your existing browsers",
+            "fontPx": 20,
+            "time": 22.75,
+            "seconds": 1.25
+          },
+          {
+            "selector": "#s2-b-2 > div:nth-of-type(2)",
+            "text": "Safari TP",
+            "fontPx": 20.02,
+            "time": 2.5,
+            "seconds": 1.5
+          },
+          {
+            "selector": "#s2-b-4 > div:nth-of-type(2)",
+            "text": "Brave",
+            "fontPx": 20.02,
+            "time": 2.75,
+            "seconds": 1.25
+          },
+          {
+            "selector": "#s2-b-6 > div:nth-of-type(2)",
+            "text": "Dia",
+            "fontPx": 20.02,
+            "time": 3,
+            "seconds": 1
+          },
+          {
+            "selector": "#s7-track-sub",
+            "text": "Live Browser Audio · Chrome, Safari, Firefox, Brave, Edge, Dia, Music & Spotify",
+            "fontPx": 20.78,
+            "time": 14.125,
+            "seconds": 3.875
+          },
+          {
+            "selector": "#s5-ratio-50",
+            "text": "50 / 50",
+            "fontPx": 21.6,
+            "time": 10.125,
+            "seconds": 1
+          },
+          {
+            "selector": "#s5-ratio-65",
+            "text": "65 / 35",
+            "fontPx": 22,
+            "time": 11.125,
+            "seconds": 0.5
+          },
+          {
+            "selector": "#s2-launcher > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "Launch any profile, private window, or web app",
+            "fontPx": 22.89,
+            "time": 2.25,
+            "seconds": 1.75
+          },
+          {
+            "selector": "div.hud-bar.glass > span:nth-of-type(2)",
+            "text": "Fly straight into any live window.",
+            "fontPx": 24,
+            "time": 4.25,
+            "seconds": 3.75
+          }
+        ]
+      },
+      {
+        "code": "line_unread",
+        "severity": "warning",
+        "message": "\"Multi-curtain polar aurora ribbons shifting in emerald an...\" (11 words) is on screen 2.36 s (±0.01 s), under its 2.85 s floor: hold it about 0.5 s + 0.3 s a word (3.80 s here) before it leaves or changes; see references/motion.md.",
+        "text": "Multi-curtain polar aurora ribbons shifting in emerald and indigo depth.",
+        "selector": "#w-borealis > div:nth-of-type(1) > p:nth-of-type(1)",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 444.27,
+          "width": 611.5,
+          "height": 72.68000000000006
+        },
+        "time": 19.641,
+        "words": 11,
+        "seconds": 2.359,
+        "floorSeconds": 2.85,
+        "measured": [
+          {
+            "time": 19.375,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 19.5,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 19.625,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 19.75,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 19.875,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 20,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 20.125,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 21.5,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 21.625,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 21.75,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 21.875,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 22,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 22.125,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 22.25,
+            "opacity": null,
+            "heightPx": null
+          }
+        ]
+      },
+      {
+        "code": "line_unread",
+        "severity": "warning",
+        "message": "\"Misty ivory-slate dawn reflection with warm saffron horiz...\" (10 words) is on screen 1.56 s (±0.01 s), under its 2.63 s floor: hold it about 0.5 s + 0.3 s a word (3.50 s here) before it leaves or changes; see references/motion.md.",
+        "text": "Misty ivory-slate dawn reflection with warm saffron horizon breath.",
+        "selector": "#w-yamuna > div:nth-of-type(1) > p:nth-of-type(1)",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 444.27,
+          "width": 608.84,
+          "height": 72.68000000000006
+        },
+        "time": 20.438,
+        "words": 10,
+        "seconds": 1.563,
+        "floorSeconds": 2.625,
+        "measured": [
+          {
+            "time": 20.125,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 20.25,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 20.375,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 20.5,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 20.625,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 20.75,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 20.875,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 21.5,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 21.625,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 21.75,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 21.875,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 22,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 22.125,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 22.25,
+            "opacity": null,
+            "heightPx": null
+          }
+        ]
+      },
+      {
+        "code": "line_unread",
+        "severity": "warning",
+        "message": "\"Zero-bloat procedural depth at 0.0% idle CPU. Full WCAG A...\" (12 words) is on screen 0.77 s (±0.01 s), under its 3.07 s floor: hold it about 0.5 s + 0.3 s a word (4.10 s here) before it leaves or changes; see references/motion.md.",
+        "text": "Zero-bloat procedural depth at 0.0% idle CPU. Full WCAG AA ink.",
+        "selector": "#w-graphite > div:nth-of-type(2) > p:nth-of-type(1)",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 112,
+          "y": 444.27,
+          "width": 644.81,
+          "height": 72.68000000000006
+        },
+        "time": 21.234,
+        "words": 12,
+        "seconds": 0.766,
+        "floorSeconds": 3.075,
+        "measured": [
+          {
+            "time": 20.875,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 21,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 21.125,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 21.25,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 21.375,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 21.5,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 21.625,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 21.75,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 21.875,
+            "opacity": 1,
+            "heightPx": 73
+          },
+          {
+            "time": 22,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 22.125,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 22.25,
+            "opacity": null,
+            "heightPx": null
+          }
+        ]
+      },
+      {
+        "code": "line_unread",
+        "severity": "warning",
+        "message": "The film's closing card (2 lines) is on screen 1.70 s (±0.01 s), under the 2.00 s its longest line \"Your browsers, live on one infinite canvas.\" needs: hold it about 0.5 s + 0.3 s a word and at least 2 s before the film ends; see references/motion.md.",
+        "text": "Your browsers, live on one infinite canvas.",
+        "selector": "#s9-tagline",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 629.23,
+          "y": 573.77,
+          "width": 661.52,
+          "height": 41
+        },
+        "time": 22.305,
+        "words": 7,
+        "seconds": 1.699,
+        "floorSeconds": 2,
+        "measured": [
+          {
+            "time": 22,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 22.125,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 22.25,
+            "opacity": 0.1,
+            "heightPx": 41
+          },
+          {
+            "time": 22.375,
+            "opacity": 0.8,
+            "heightPx": 41
+          },
+          {
+            "time": 22.5,
+            "opacity": 0.99,
+            "heightPx": 41
+          },
+          {
+            "time": 22.625,
+            "opacity": 1,
+            "heightPx": 41
+          },
+          {
+            "time": 22.75,
+            "opacity": 1,
+            "heightPx": 41
+          },
+          {
+            "time": 23.5,
+            "opacity": 1,
+            "heightPx": 41
+          },
+          {
+            "time": 23.625,
+            "opacity": 1,
+            "heightPx": 41
+          },
+          {
+            "time": 23.75,
+            "opacity": 1,
+            "heightPx": 41
+          },
+          {
+            "time": 23.875,
+            "opacity": 1,
+            "heightPx": 41
+          }
+        ],
+        "elements": [
+          {
+            "selector": "#s9-wordmark",
+            "text": "Chukki",
+            "words": 1,
+            "time": 22.203,
+            "seconds": 1.801
+          },
+          {
+            "selector": "#s9-tagline",
+            "text": "Your browsers, live on one infinite canvas.",
+            "words": 7,
+            "time": 22.305,
+            "seconds": 1.699
+          }
+        ]
+      },
+      {
+        "code": "line_unread",
+        "severity": "warning",
+        "message": "The film's last line \"github.com/ganapativs/chukki\" (4 words) is on screen 1.50 s (±0.01 s), under the 2.00 s a closing line needs: hold it about 0.5 s + 0.3 s a word and at least 2 s before the film ends; see references/motion.md.",
+        "text": "github.com/ganapativs/chukki",
+        "selector": "#s9-cta-btn > span:nth-of-type(1)",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 769.7,
+          "y": 750.09,
+          "width": 424.8399999999999,
+          "height": 34.620000000000005
+        },
+        "time": 22.5,
+        "words": 4,
+        "seconds": 1.504,
+        "floorSeconds": 2,
+        "measured": [
+          {
+            "time": 22.125,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 22.25,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 22.375,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 22.5,
+            "opacity": 0.52,
+            "heightPx": 35
+          },
+          {
+            "time": 22.625,
+            "opacity": 1,
+            "heightPx": 36
+          },
+          {
+            "time": 22.75,
+            "opacity": 1,
+            "heightPx": 36
+          },
+          {
+            "time": 22.875,
+            "opacity": 1,
+            "heightPx": 36
+          },
+          {
+            "time": 23.5,
+            "opacity": 1,
+            "heightPx": 37
+          },
+          {
+            "time": 23.625,
+            "opacity": 1,
+            "heightPx": 37
+          },
+          {
+            "time": 23.75,
+            "opacity": 1,
+            "heightPx": 37
+          },
+          {
+            "time": 23.875,
+            "opacity": 1,
+            "heightPx": 36
+          }
+        ]
+      }
+    ],
+    "enabled": true,
+    "step": 0.125,
+    "samples": 192
+  },
+  "audio": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 0,
+    "infoCount": 0,
+    "findings": []
+  },
+  "hdr": {
+    "autoPromotion": null,
+    "inspection": "available"
+  },
+  "snapshots": {
+    "enabled": true,
+    "files": [
+      ".hyperframes/artifacts/snapshots/9dda8c4c-7f98-43f1-8e1d-bc66cbb11c35/frame-00-at-0.4s.png",
+      ".hyperframes/artifacts/snapshots/9dda8c4c-7f98-43f1-8e1d-bc66cbb11c35/frame-01-at-5.2s.png",
+      ".hyperframes/artifacts/snapshots/9dda8c4c-7f98-43f1-8e1d-bc66cbb11c35/frame-02-at-13.4s.png",
+      ".hyperframes/artifacts/snapshots/9dda8c4c-7f98-43f1-8e1d-bc66cbb11c35/frame-03-at-19.2s.png",
+      ".hyperframes/artifacts/snapshots/9dda8c4c-7f98-43f1-8e1d-bc66cbb11c35/frame-04-at-23.2s.png"
+    ],
+    "times": [
+      0.4,
+      5.15,
+      13.4,
+      19.2,
+      23.2
+    ],
+    "findingFiles": [
+      "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/.hyperframes/artifacts/snapshots/9dda8c4c-7f98-43f1-8e1d-bc66cbb11c35/finding-00-content_overlap.png",
+      "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/.hyperframes/artifacts/snapshots/9dda8c4c-7f98-43f1-8e1d-bc66cbb11c35/finding-01-content_overlap.png",
+      "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/.hyperframes/artifacts/snapshots/9dda8c4c-7f98-43f1-8e1d-bc66cbb11c35/finding-02-content_overlap.png",
+      "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/.hyperframes/artifacts/snapshots/9dda8c4c-7f98-43f1-8e1d-bc66cbb11c35/finding-03-content_overlap.png",
+      "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/.hyperframes/artifacts/snapshots/9dda8c4c-7f98-43f1-8e1d-bc66cbb11c35/finding-04-content_overlap.png",
+      "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/.hyperframes/artifacts/snapshots/9dda8c4c-7f98-43f1-8e1d-bc66cbb11c35/finding-05-content_overlap.png",
+      "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/.hyperframes/artifacts/snapshots/9dda8c4c-7f98-43f1-8e1d-bc66cbb11c35/finding-06-content_overlap.png",
+      "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/.hyperframes/artifacts/snapshots/9dda8c4c-7f98-43f1-8e1d-bc66cbb11c35/finding-07-content_overlap.png",
+      "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/.hyperframes/artifacts/snapshots/9dda8c4c-7f98-43f1-8e1d-bc66cbb11c35/finding-08-content_overlap.png",
+      "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/.hyperframes/artifacts/snapshots/9dda8c4c-7f98-43f1-8e1d-bc66cbb11c35/finding-09-content_overlap.png",
+      "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/.hyperframes/artifacts/snapshots/9dda8c4c-7f98-43f1-8e1d-bc66cbb11c35/finding-10-content_overlap.png",
+      "/Users/guns/.gemini/antigravity/worktrees/263b60cc-a719-4841-b438-2d65b75c4fe5/swarm-promo-video-11aedd3b/promo/.hyperframes/artifacts/snapshots/9dda8c4c-7f98-43f1-8e1d-bc66cbb11c35/finding-11-content_overlap.png"
+    ]
+  }
+}

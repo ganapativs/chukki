@@ -3,8 +3,13 @@
 for the 24.0-second Chukki X/Twitter promo video.
 
 Pure Python stdlib (no numpy/scipy required). Outputs:
-  - promo/audio/chukki-launch.wav (48 kHz, 16-bit stereo PCM, 24.000s exact)
-  - promo/audio/beat-envelope.json (60 fps bass/mid/high energy arrays for EQ)
+  - promo/audio/chukki-launch.mp3 (48 kHz stereo, 256 kbps, 24.000s exact; the
+    composition's audio track). The script writes a temporary WAV and encodes it with
+    ffmpeg -y -i chukki-launch.wav -codec:a libmp3lame -b:a 256k -ar 48000 chukki-launch.mp3
+    then removes the WAV.
+  - promo/audio/beat-envelope.json (60 fps energy arrays used to shape the EQ motion)
+
+Run from the repo root: python3 promo/scripts/generate_audio.py
 """
 
 import json
@@ -12,6 +17,7 @@ import math
 import os
 import random
 import struct
+import subprocess
 import wave
 
 SR = 48000
@@ -414,7 +420,14 @@ def main():
     with open(env_path, "w") as ef:
         json.dump({"fps": FPS, "bpm": BPM, "duration": DURATION, "rms": bass_env, "hi": high_env}, ef)
 
-    print(f"Wrote {wav_path} ({DURATION:.1f}s @ {SR} Hz, peak normalized to 0.88) and {env_path} ({total_frames} frames)")
+    mp3_path = "promo/audio/chukki-launch.mp3"
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-i", wav_path, "-codec:a", "libmp3lame", "-b:a", "256k", "-ar", "48000", mp3_path],
+        check=True,
+    )
+    os.remove(wav_path)
+
+    print(f"Wrote {mp3_path} from {wav_path} ({DURATION:.1f}s @ {SR} Hz, peak normalized to 0.88) and {env_path} ({total_frames} frames)")
 
 
 if __name__ == "__main__":

@@ -228,9 +228,9 @@
         justify-content: center;
       }
 
-      .win-icon svg {
-        width: 18px;
-        height: 18px;
+      .win-icon img {
+        width: 20px;
+        height: 20px;
         display: block;
       }
 
@@ -473,9 +473,9 @@
         place-items: center;
       }
 
-      .browser-badge-icon svg {
-        width: 78px;
-        height: 78px;
+      .browser-badge-icon img {
+        width: 82px;
+        height: 82px;
         display: block;
         filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.42));
       }
@@ -983,11 +983,10 @@
       #s7-viz-grid {
         margin-top: 32px;
         display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 32px;
       }
 
       .viz-box {
+        grid-area: 1 / 1;
         padding: 24px 28px 20px;
         border-radius: 22px;
         background: rgba(11, 12, 16, 0.78);
@@ -1026,8 +1025,8 @@
       #eq-lamps {
         height: 188px;
         display: grid;
-        grid-template-columns: repeat(22, 1fr);
-        gap: 8px;
+        grid-template-columns: repeat(33, 1fr);
+        gap: 6px;
         align-items: end;
       }
 
@@ -1093,7 +1092,7 @@
         background: #14161b;
       }
 
-      .world-tile img {
+      .world-tile > img {
         width: 100%;
         height: calc(100% - 40px);
         object-fit: cover;
@@ -1445,11 +1444,11 @@
             <div id="s6-body">
               <div id="s6-rows">
                 <div class="sp-row selected" id="sp-row-1">
-                  <span class="win-key accent">6</span>
-                  <span class="win-icon" data-browser="safari"></span>
+                  <span class="win-key accent">3</span>
+                  <span class="win-icon" data-browser="brave"></span>
                   <div class="sp-row-text">
                     <span class="sp-row-title">Hampi — Wikipedia</span>
-                    <span class="sp-row-meta">Safari · Tab in Private Window</span>
+                    <span class="sp-row-meta">Brave · Tab in Reading window</span>
                   </div>
                   <span class="sp-kind">Tab</span>
                 </div>
@@ -1505,7 +1504,7 @@
           <div id="s7-eq-glow" data-layout-ignore></div>
 
           <div class="scene-header-center" id="s7-header">
-            <span class="eyebrow">REAL-TIME AUDIO · 120 BPM</span>
+            <span class="eyebrow">LIVE EQUALIZER · 8 LOOKS</span>
             <h2 class="headline" style="font-size: 74px">Hears every browser. In sync.</h2>
           </div>
 
@@ -1518,9 +1517,6 @@
                 <div id="s7-track-title">Midnight Canvas</div>
                 <div id="s7-track-sub">Live Browser Audio · Chrome, Safari, Firefox, Brave, Edge, Dia, Music &amp; Spotify</div>
               </div>
-              <div style="margin-left: auto; display: flex; align-items: center; gap: 14px">
-                <span class="pill pill-rose"><span class="live-dot" style="background: #f05b8e"></span>120 BPM</span>
-              </div>
             </div>
 
             <div id="s7-progress-track">
@@ -1528,7 +1524,7 @@
             </div>
 
             <div id="s7-viz-grid">
-              <div class="viz-box">
+              <div class="viz-box" id="viz-mirror">
                 <div class="viz-label">
                   <span>Mirror</span>
                   <span style="color: #88d8ff">44 bars</span>
@@ -1536,10 +1532,10 @@
                 <div id="eq-mirror"></div>
               </div>
 
-              <div class="viz-box">
+              <div class="viz-box" id="viz-lamps">
                 <div class="viz-label">
                   <span>Lamps</span>
-                  <span style="color: #f682ab">Peak Hold</span>
+                  <span style="color: #f682ab">33 columns · Peak Hold</span>
                 </div>
                 <div id="eq-lamps"></div>
               </div>
@@ -1547,8 +1543,8 @@
           </div>
 
           <div id="s7-looks-row">
-            <span class="pill pill-rose">Mirror</span>
-            <span class="pill pill-rose">Lamps</span>
+            <span class="pill pill-rose" id="look-mirror">Mirror</span>
+            <span class="pill" id="look-lamps">Lamps</span>
             <span class="pill">Scope</span>
             <span class="pill">Ribbons</span>
             <span class="pill">Hills</span>
@@ -1581,7 +1577,7 @@
               <path d="M0 940 Q 620 820, 1260 920 T 2080 860 L 2080 1240 L 0 1240 Z" fill="url(#thar-g3)" />
             </svg>
             <div class="world-copy">
-              <span class="world-index" style="color: #f6b974">01 / 24 · Spatial 3D</span>
+              <span class="world-index" style="color: #f6b974">01 / 24 · 3D Worlds</span>
               <h2 class="world-name" style="color: #fff2e0">Thar</h2>
               <p class="world-desc" style="color: #e6c8a6">Wind-swept desert ridges at obsidian dusk with specular crest lines.</p>
             </div>
@@ -1648,7 +1644,7 @@
               <path d="M-120 760 C 420 500, 920 160, 1460 580 C 1760 800, 1980 420, 2240 500 L 2240 860 C 1840 760, 1580 1040, 1180 780 C 720 480, 340 940, -120 1000 Z" fill="url(#aur-2)" />
             </svg>
             <div class="world-copy">
-              <span class="world-index" style="color: #6df5cd">03 / 24 · Spatial 3D</span>
+              <span class="world-index" style="color: #6df5cd">03 / 24 · 3D Worlds</span>
               <h2 class="world-name" style="color: #e9fff8">Borealis</h2>
               <p class="world-desc" style="color: #b4e2d9">Multi-curtain polar aurora ribbons shifting in emerald and indigo depth.</p>
             </div>
@@ -1677,7 +1673,7 @@
               <line x1="420" y1="900" x2="1760" y2="900" stroke="#ffffff" stroke-opacity="0.3" stroke-width="1.5" />
             </svg>
             <div class="world-copy" style="background: rgba(244, 240, 234, 0.72); border-color: rgba(24, 28, 34, 0.12)">
-              <span class="world-index" style="color: #9e4720">04 / 24 · Light World</span>
+              <span class="world-index" style="color: #9e4720">04 / 24 · 3D Worlds</span>
               <h2 class="world-name" style="color: #181c22">Yamuna</h2>
               <p class="world-desc" style="color: #3f4752">Misty ivory-slate dawn reflection with warm saffron horizon breath.</p>
             </div>
@@ -1695,7 +1691,7 @@
             <div class="world-copy">
               <span class="world-index" style="color: #f682ab">05 / 24 · Default World</span>
               <h2 class="world-name" style="color: #f4f5f7">Graphite</h2>
-              <p class="world-desc" style="color: #bac0cb">Zero-bloat procedural depth at 0.0% idle CPU. Full WCAG AA ink.</p>
+              <p class="world-desc" style="color: #bac0cb">Quiet graphite and a dotted grid. Where every desk begins.</p>
             </div>
             <div class="world-tile-wrap" id="w-graphite-tile">
               <div class="world-tile">
@@ -1755,60 +1751,11 @@
 
     <script>
       // Crisp custom SVG icons for all 7 supported Chukki browsers
-      const BROWSER_SVGS = {
-        chrome: `<svg viewBox="0 0 64 64" fill="none">
-          <circle cx="32" cy="32" r="28" fill="#1A73E8"/>
-          <path d="M32 4A28 28 0 0 1 56.2 18H32a14 14 0 0 0-12.1 7L8.7 16.5A28 28 0 0 1 32 4Z" fill="#EA4335"/>
-          <path d="M56.2 18A28 28 0 0 1 32 60l11.2-19.4A14 14 0 0 0 46 32c0-2.6-.7-5-1.9-7.1L56.2 18Z" fill="#FBBC05"/>
-          <path d="M32 60A28 28 0 0 1 8.7 16.5L19.9 25A14 14 0 0 0 32 46c2.6 0 5-.7 7.1-1.9L32 60Z" fill="#34A853"/>
-          <circle cx="32" cy="32" r="12.5" fill="#FFFFFF"/>
-          <circle cx="32" cy="32" r="9.8" fill="#4285F4"/>
-        </svg>`,
-        safari: `<svg viewBox="0 0 64 64" fill="none">
-          <defs><linearGradient id="saf-bg" x1="32" y1="4" x2="32" y2="60" gradientUnits="userSpaceOnUse"><stop stop-color="#38BDF8"/><stop offset="1" stop-color="#1D4ED8"/></linearGradient></defs>
-          <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#saf-bg)"/>
-          <circle cx="32" cy="32" r="22" stroke="rgba(255,255,255,0.75)" stroke-width="2" stroke-dasharray="2 4"/>
-          <polygon points="44,20 35,35 20,44 29,29" fill="#FFFFFF"/>
-          <polygon points="44,20 35,35 29,29" fill="#EF4444"/>
-          <circle cx="32" cy="32" r="2.2" fill="#E2E8F0"/>
-        </svg>`,
-        safaritp: `<svg viewBox="0 0 64 64" fill="none">
-          <defs><linearGradient id="stp-bg" x1="32" y1="4" x2="32" y2="60" gradientUnits="userSpaceOnUse"><stop stop-color="#C084FC"/><stop offset="1" stop-color="#6D28D9"/></linearGradient></defs>
-          <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#stp-bg)"/>
-          <circle cx="32" cy="32" r="22" stroke="rgba(255,255,255,0.78)" stroke-width="2" stroke-dasharray="2 4"/>
-          <polygon points="44,20 35,35 20,44 29,29" fill="#FFFFFF"/>
-          <polygon points="44,20 35,35 29,29" fill="#F43F5E"/>
-          <circle cx="32" cy="32" r="2.2" fill="#F3E8FF"/>
-        </svg>`,
-        firefox: `<svg viewBox="0 0 64 64" fill="none">
-          <defs>
-            <linearGradient id="ff-ring" x1="12" y1="12" x2="54" y2="54" gradientUnits="userSpaceOnUse"><stop stop-color="#FDE047"/><stop offset="0.45" stop-color="#F97316"/><stop offset="1" stop-color="#DC2626"/></linearGradient>
-            <radialGradient id="ff-core" cx="0.45" cy="0.42" r="0.6"><stop stop-color="#6366F1"/><stop offset="1" stop-color="#312E81"/></radialGradient>
-          </defs>
-          <circle cx="32" cy="32" r="27" fill="url(#ff-ring)"/>
-          <circle cx="33" cy="33" r="15.5" fill="url(#ff-core)"/>
-          <path d="M47 16c3 7 1 16-6 21-8 6-19 2-21-7 4 4 11 4 15 0 4-3 5-8 2-12 3-1 7-1 10-2Z" fill="#FB923C" opacity="0.88"/>
-        </svg>`,
-        brave: `<svg viewBox="0 0 64 64" fill="none">
-          <defs><linearGradient id="brv-g" x1="32" y1="6" x2="32" y2="58" gradientUnits="userSpaceOnUse"><stop stop-color="#FF6B2B"/><stop offset="1" stop-color="#D92D20"/></linearGradient></defs>
-          <path d="M32 6l19 6 4 12-5 24-18 11-18-11-5-24 4-12 19-6Z" fill="url(#brv-g)"/>
-          <path d="M22 20l10 4 10-4 3 10-8 14-5 4-5-4-8-14 3-10Z" fill="#FFF7ED"/>
-          <path d="M24 26l6 3-3 5-3-8Zm16 0l-6 3 3 5 3-8Z" fill="#DC2626"/>
-        </svg>`,
-        edge: `<svg viewBox="0 0 64 64" fill="none">
-          <defs>
-            <linearGradient id="edg-1" x1="10" y1="10" x2="54" y2="48" gradientUnits="userSpaceOnUse"><stop stop-color="#10B981"/><stop offset="0.52" stop-color="#06B6D4"/><stop offset="1" stop-color="#2563EB"/></linearGradient>
-          </defs>
-          <circle cx="32" cy="32" r="27" fill="url(#edg-1)"/>
-          <path d="M32 18c8.5 0 14 5.5 14 12.5 0 4.2-2.1 7.6-5.6 9.5 4.8-1 9.6-4.2 12.1-9.2C49.5 17 39.2 9 27.6 11.4 16.5 13.7 9 23.6 9.6 34.8c2.2-9.5 11.4-16.8 22.4-16.8Z" fill="#A7F3D0" opacity="0.55"/>
-          <circle cx="31" cy="36" r="10.5" fill="#0F172A"/>
-        </svg>`,
-        dia: `<svg viewBox="0 0 64 64" fill="none">
-          <defs><linearGradient id="dia-g" x1="32" y1="12" x2="32" y2="52" gradientUnits="userSpaceOnUse"><stop stop-color="#FDE047"/><stop offset="1" stop-color="#F59E0B"/></linearGradient></defs>
-          <rect x="4" y="4" width="56" height="56" rx="16" fill="#18181B" stroke="rgba(255,255,255,0.16)" stroke-width="2"/>
-          <path d="M16 44C16 28 23 18 32 18s16 10 16 26c-4-4-9.5-6-16-6s-12 2-16 6Z" fill="url(#dia-g)"/>
-        </svg>`,
-      };
+      // Real app icons exported from the installed browsers (promo/assets/browsers/)
+      const BROWSER_SVGS = {};
+      ["chrome", "safari", "safaritp", "firefox", "brave", "edge", "dia"].forEach((k) => {
+        BROWSER_SVGS[k] = `<img src="./assets/browsers/${k}.png" alt="${k}" />`;
+      });
 
       // Hydrate static icon slots
       document.querySelectorAll("[data-browser]").forEach((el) => {
@@ -1943,7 +1890,7 @@
       const eqLamps = document.getElementById("eq-lamps");
       const lampCols = [];
       const LAMP_COLORS = ["#38d97c", "#38d97c", "#6de89c", "#facc15", "#facc15", "#fb923c", "#f97316", "#f05b8e", "#ff4d7d"];
-      for (let c = 0; c < 22; c++) {
+      for (let c = 0; c < 33; c++) {
         const colEl = document.createElement("div");
         colEl.className = "lamp-col";
         const dots = [];
@@ -2057,6 +2004,9 @@
         tl.to(`#s3-t-${i}`, { opacity: 1.0, duration: 0.32, ease: "power2.out" }, 6.72);
       });
 
+      tl.to("#s3-caption-bar", { y: 16, opacity: 0, duration: 0.2, ease: "power2.in" }, 4.84);
+      tl.to("#s3-caption-bar", { y: 0, opacity: 1, duration: 0.3, ease: "power3.out" }, 7.04);
+
       // Pullback at 6.5s
       tl.to("#s3-world", { scale: 1.0, x: 0, y: 0, duration: 0.58, ease: "expo.inOut" }, 6.50);
       tl.fromTo("#s3-ripple-1", { x: 960, y: 540, scale: 0.4, opacity: 0.85 }, { x: 960, y: 540, scale: 2.5, opacity: 0, duration: 0.45, ease: "power2.out", immediateRender: false }, 6.48);
@@ -2164,6 +2114,11 @@
       tl.fromTo("#s7-card", { y: 30, scale: 0.96, opacity: 0 }, { y: 0, scale: 1, opacity: 1, duration: 0.34, ease: "power3.out" }, 14.02);
       tl.fromTo("#s7-looks-row", { y: 20, opacity: 0 }, { y: 0, opacity: 1, duration: 0.32, ease: "power3.out" }, 14.20);
       tl.fromTo("#s7-progress-fill", { scaleX: 0.16 }, { scaleX: 0.78, duration: 3.9, ease: "none" }, 14.04);
+      tl.set("#viz-lamps", { opacity: 0 }, 14.0);
+      tl.to("#viz-mirror", { opacity: 0, duration: 0.12, ease: "power2.in" }, 15.94);
+      tl.to("#viz-lamps", { opacity: 1, duration: 0.12, ease: "power2.out" }, 16.0);
+      tl.to("#look-mirror", { backgroundColor: "rgba(255,255,255,0.09)", borderColor: "rgba(255,255,255,0.16)", color: "#f2f3f5", duration: 0.12 }, 16.0);
+      tl.to("#look-lamps", { backgroundColor: "rgba(122,24,58,0.92)", borderColor: "rgba(240,91,142,0.72)", color: "#ffe8f0", duration: 0.12 }, 16.0);
       tl.fromTo("#s7-eq-glow", { scale: 0.9, opacity: 0.55 }, { scale: 1.16, opacity: 0.95, duration: 0.25, repeat: 15, yoyo: true, ease: "sine.inOut" }, 14.0);
 
       // Pure GSAP keyframes for 44 Mirror bars synced to exact 32-step RMS/HI envelope
@@ -2185,7 +2140,7 @@
 
       // Pure GSAP keyframes for 22x9 Lamps LED matrix with peak-hold feel
       lampCols.forEach((dots, c) => {
-        const dist = Math.abs((c / 21) * 2 - 1);
+        const dist = Math.abs((c / 32) * 2 - 1);
         for (let r = 0; r < 9; r++) {
           tl.set(dots[r], { opacity: r < 2 ? 0.85 : 0.12 }, 14.0);
         }
