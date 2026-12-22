@@ -867,7 +867,7 @@ extension CanvasView {
         // One read of the shape costs 4 to 13.5 ms (measured). With a seed: reuse cached bitmap immediately on
         // hit, and only re-query on a new seed (or every 3 s as a safety check). Without a seed: every 200 ms.
         guard !cursorReading, edgePast == 0 else { return }
-        if arrow.contents != nil && fly != nil { return }
+        if cursorHasArtwork && fly != nil { return }
         if let seed, seed != 0, Self.cursorCacheScale == scale, let hit = Self.cursorCache[seed] {
             if Self.cursorAppliedSeed != seed || Self.cursorAppliedScale != scale {
                 Self.cursorAppliedSeed = seed
@@ -875,8 +875,8 @@ extension CanvasView {
                 cursorSeen = seed
                 applyCursor(img: hit.img, size: hit.size, anchor: hit.anchor, scale: hit.scale)
             }
-            if arrow.contents != nil, ticks % 360 != 0 { return }
-        } else if arrow.contents != nil,
+            if cursorHasArtwork, ticks % 360 != 0 { return }
+        } else if cursorHasArtwork,
             !(seed.map { $0 != cursorSeen || ticks % 360 == 0 } ?? (ticks % 24 == 0))
         {
             return
@@ -914,7 +914,7 @@ extension CanvasView {
                         Self.cursorCache[seed] = CursorCacheEntry(img: img, size: size, anchor: anchor, scale: scale)
                     }
                 }
-                guard self.inside != nil || self.pipInside || self.arrow.contents == nil else { return }
+                guard self.inside != nil || self.pipInside || !self.cursorHasArtwork else { return }
                 Self.cursorAppliedSeed = seed ?? -1
                 Self.cursorAppliedScale = scale
                 self.applyCursor(img: img, size: size, anchor: anchor, scale: scale)
@@ -923,6 +923,7 @@ extension CanvasView {
         }
     }
     private func applyCursor(img: Any, size: CGSize, anchor: CGPoint, scale: CGFloat) {
+        cursorHasArtwork = true
         if let h = hand {
             h.setCursor(contents: img, size: size, anchor: anchor, scale: scale)
         } else {

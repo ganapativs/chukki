@@ -98,8 +98,10 @@ final class Hand: NSObject {
     private var map: HandMap?, loop: CFRunLoop?, link: CADisplayLink!, rest: Timer!
     private var restTap: CFMachPort?, restingNow = false
     // quiet: until then nothing is added (a click this app makes); sentAt: the last addition; taken: macOS was
-    // seen to take one; misses: those it did not, before that
-    private var pace: Pace?, quiet = 0.0, moves = HIDMoves(), sentAt = 0.0, taken = false, misses = 0
+    // seen to take one; misses: those it did not, before that; putting: true while put() sleeps outside lock
+    private var pace: Pace?, quiet = 0.0, moves = HIDMoves(), sentAt = 0.0, taken = false, misses = 0, putting = false
+    private var pendingCursor: (contents: Any?, size: CGSize, anchor: CGPoint, scale: CGFloat)?
+    private var pendingScale: CGFloat?
     #if HOOKS
         var landed: [Double] = []  // ms, this thread's; the test reads it at rest
     #endif
@@ -149,7 +151,29 @@ final class Hand: NSObject {
             lock.lock()
             loop = CFRunLoopGetCurrent()
             let due = map != nil
+            let queuedCursor = pendingCursor
+            pendingCursor = nil
+            let queuedScale = pendingScale
+            pendingScale = nil
             lock.unlock()
+            if let sc = queuedScale {
+                scale = sc
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                layer.contentsScale = sc
+                CATransaction.commit()
+            }
+            if let c = queuedCursor {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                scale = c.scale
+                layer.contentsScale = c.scale
+                layer.contents = c.contents
+                layer.bounds.size = c.size
+                layer.anchorPoint = c.anchor
+                CATransaction.commit()
+                CATransaction.flush()
+            }
             if due { run(true) }
             CFRunLoopRun()
         }
@@ -182,20 +206,25 @@ final class Hand: NSObject {
         lock.lock()
         defer { lock.unlock() }
         guard let m = map else { return nil }
-        // an addition is on its way: that frame is as new
-        if CACurrentMediaTime() - sentAt < 0.0015, let at { return at }
+        // While put() warps/waits or an addition is on its way, return the last drawn position instead of
+        // calling take() on the warped coordinates.
+        if putting || CACurrentMediaTime() - sentAt < 0.0015, let at { return at }
         guard let p = stagePoint ?? CGEvent(source: nil)?.location, m.holds(p) else { return at }
         var c = pace ?? Pace(p)
         if moves == nil { c = Pace(p) } else { c.take(p, m.k) }
         return m.onGlass(m.drawn(c.at))
     }
     /// Updates cursor artwork strictly on the Hand thread's CAContext run loop so `layer` is never mutated
-    /// cross-thread from the main thread while `beat()` commits `layer.position`.
+    /// cross-thread from the main thread while `beat()` commits `layer.position`. Buffers updates arriving
+    /// before `loop` initializes so nothing is silently dropped at launch.
     func setCursor(contents: Any?, size: CGSize, anchor: CGPoint, scale: CGFloat) {
         lock.lock()
-        let l = loop
+        guard let l = loop else {
+            pendingCursor = (contents, size, anchor, scale)
+            lock.unlock()
+            return
+        }
         lock.unlock()
-        guard let l else { return }
         CFRunLoopPerformBlock(l, CFRunLoopMode.commonModes.rawValue) { [weak self] in
             guard let self else { return }
             CATransaction.begin()
@@ -212,9 +241,12 @@ final class Hand: NSObject {
     }
     func setBackingScale(_ scale: CGFloat) {
         lock.lock()
-        let l = loop
+        guard let l = loop else {
+            pendingScale = scale
+            lock.unlock()
+            return
+        }
         lock.unlock()
-        guard let l else { return }
         CFRunLoopPerformBlock(l, CFRunLoopMode.commonModes.rawValue) { [weak self] in
             guard let self, self.scale != scale else { return }
             self.scale = scale
@@ -227,7 +259,8 @@ final class Hand: NSObject {
     }
     /// An event this app sends at a place p of the hidden display, and with it the real pointer. The one you
     /// see stays in your hand, and what your hand does meanwhile counts. shown: it goes to p too (the tests'
-    /// mouse). Sleeps run outside `lock` so the main thread never stalls behind HID waits.
+    /// mouse). Sleeps run outside `lock` with `putting` set so the main thread never stalls and `beat()`
+    /// cannot `take()` the warped target before `pace?.due` updates.
     func put(_ p: CGPoint, shown: Bool = false, _ post: () -> Void) {
         lock.lock()
         let waitBefore = sentAt
@@ -236,6 +269,7 @@ final class Hand: NSObject {
         // an addition on its way lands first, or it reads as your hand going back
         if now0 - waitBefore < 0.0015 { usleep(1500) }
         lock.lock()
+        putting = true
         let k = map?.k ?? 1
         let now = CACurrentMediaTime()
         if pace != nil, let q = CGEvent(source: nil)?.location { pace!.take(q, k) }
@@ -247,6 +281,7 @@ final class Hand: NSObject {
         { usleep(100) }  // until it is there
         lock.lock()
         if shown { pace = nil } else { pace?.due = p }
+        putting = false
         lock.unlock()
     }
     private func wakeFromTap() {
@@ -276,7 +311,11 @@ final class Hand: NSObject {
         let early = link.timestamp + 0.004 - CACurrentMediaTime()
         if early > 0, early < 0.005 { usleep(UInt32(early * 1e6)) }
         lock.lock()
-        guard let m = map, let p = CGEvent(source: nil)?.location else {
+        guard !putting, let m = map, let p = CGEvent(source: nil)?.location else {
+            if putting {
+                lock.unlock()
+                return
+            }
             lock.unlock()
             return run(false)
         }

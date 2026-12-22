@@ -137,7 +137,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // Bottom-left vertical-tabs overshoot grace so bumping Chrome's `+` never flashes Chukki's toolbar over it.
     var toolbarDelay: DispatchWorkItem?, toolbarDeferred = false
     var ticks = 0, worstTick = 0.0, worstNow = 0.0, lastTick = 0.0, cursorSeen = Int32(0), cursorLost = false,
-        cursorReading = false
+        cursorReading = false, cursorHasArtwork = false
     // per second: ms from the stage frame (its displayTime) to the screen frame that shows it
     var lagSum = 0.0, lagN = 0, lagMax = 0.0
     var fpsBox: NSView?, fpsText: [NSTextField] = [], fpsLows: [Int] = []  // Meter.swift

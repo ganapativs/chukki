@@ -621,7 +621,8 @@ extension CanvasView {
             {
                 return (.bar, nil)
             }
-            if !toastActs, let t = toast, !t.isHidden, t.alphaValue > 0.01, t.frame.contains(at),
+            if !toastActs, let t = toast, !t.isHidden, t.alphaValue > 0.01,
+                t.frame.insetBy(dx: -4, dy: -4).contains(at),
                 let cross = t.descendants.last(where: { $0 is Press })
             {
                 if cross.convert(cross.bounds, to: self).insetBy(dx: -4, dy: -4).contains(at) { return (.bar, nil) }
@@ -632,7 +633,7 @@ extension CanvasView {
         let cross: CGRect? =
             !toastActs
             ? toast.flatMap {
-                !$0.isHidden && $0.alphaValue > 0.01 && $0.frame.contains(at)
+                !$0.isHidden && $0.alphaValue > 0.01 && $0.frame.insetBy(dx: -4, dy: -4).contains(at)
                     ? $0.descendants.last { $0 is Press }.map {
                         $0.convert($0.bounds, to: self).insetBy(dx: -4, dy: -4)
                     } : nil
