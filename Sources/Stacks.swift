@@ -88,7 +88,8 @@ func fanPlan(_ sizes: [CGSize], in room: CGRect) -> [CGRect]? {
 /// `scales`.
 func fanHome(_ c: Camera, _ plan: [CGRect], _ sizes: [CGSize], view: CGSize) -> Camera {
     let k = zip(plan, sizes).map { $0.width / $1.width }
-    let s = max(min(c.scale, k.min()! / scales.lowerBound), k.max()! / scales.upperBound)
+    guard let lo = k.min(), let hi = k.max() else { return c }
+    let s = max(min(c.scale, lo / scales.lowerBound), hi / scales.upperBound)
     var h = c
     if s != c.scale { h.zoom(about: CGPoint(x: view.width / 2, y: view.height / 2), to: s) }
     return h
@@ -298,7 +299,7 @@ extension CanvasView {
         let text = CATextLayer()
         for l in [b, icon, text] {
             l.actions = Chrome.still("position", "bounds", "hidden", "contents", "string")
-            l.contentsScale = 2
+            l.contentsScale = max(window?.backingScaleFactor ?? 2, 1)
         }
         b.cornerRadius = radius
         b.cornerCurve = .continuous
@@ -556,6 +557,7 @@ extension CanvasView {
             $0.registerUndo(withTarget: self) { v in
                 let now = v.piles
                 let c = v.centres()
+                if v.splitPair != nil { v.endSplitPair(animated: false) }
                 if v.fan != nil {
                     v.fan = nil
                     v.showPick(nil)
@@ -592,6 +594,7 @@ extension CanvasView {
         guard fan == nil, let cards = pile(t) else { return }
         haptic(.change)
         if inside != nil { leaveTile() }
+        if splitPair != nil { endSplitPair(animated: false) }
         endFull()
         let sizes = cards.map { $0.want ?? $0.size }
         guard let plan = fanPlan(sizes, in: clearRoom(Tokens.fanAir)) else {
@@ -724,6 +727,7 @@ extension CanvasView {
     private func placeShade(
         below target: CALayer, mid: CGPoint, scale: CGFloat = 1, alpha: CGFloat? = nil, reveal: Bool = true
     ) {
+        backdropState.shadeGen += 1
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if shade.sublayers == nil {
@@ -762,7 +766,11 @@ extension CanvasView {
             if revealShade, valid() { shade.blend(hidden: false, Tokens.fanDimIn) }
             return
         }
-        DispatchQueue.global(qos: .userInitiated).async {
+        let gen = backdropState.shadeGen
+        let heldSurfaces = shots.compactMap { $0.picture as? IOSurface }
+        for s in heldSurfaces { s.incrementUseCount() }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            defer { for s in heldSurfaces { s.decrementUseCount() } }
             let k = min(scale / 6, 320 / max(box.width, box.height))
             let px = CGRect(x: 0, y: 0, width: (box.width * k).rounded(.up), height: (box.height * k).rounded(.up))
             let all = shots.reduce(CIImage.empty()) { under, s in
@@ -780,7 +788,7 @@ extension CanvasView {
             let soft = Backgrounds.ci.createCGImage(
                 all.applyingGaussianBlur(sigma: Double(Tokens.shadeBlur / scale * k)), from: px)
             DispatchQueue.main.async {
-                guard valid(), self.haze.contents == nil else { return }
+                guard let self, self.backdropState.shadeGen == gen, valid(), self.haze.contents == nil else { return }
                 if let soft {
                     CATransaction.begin()
                     CATransaction.setDisableActions(true)
@@ -813,8 +821,11 @@ extension CanvasView {
     }
     /// It goes with the cards or Near-Full, from what you see now; its picture is let go when it is gone.
     func hideShade() {
+        backdropState.shadeGen += 1
+        let gen = backdropState.shadeGen
         shade.blend(hidden: true, Tokens.fanDimOut)
-        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.fanDimOut + 0.1) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.fanDimOut + 0.1) { [weak self] in
+            guard let self, self.backdropState.shadeGen == gen else { return }
             if self.fan == nil && self.nearShaded == nil {
                 self.shade.removeFromSuperlayer()
                 self.haze.contents = nil
@@ -906,7 +917,9 @@ extension CanvasView {
         guard t !== peekFor else { return }
         peekFor = t
         guard let t else { return peek(nil) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.peekWait) { if self.peekFor === t { self.peek(t) } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.peekWait) { [weak self] in
+            if let self, self.peekFor === t { self.peek(t) }
+        }
     }
     /// The peek look on (t: the top card of a pile) or off (nil). Positions and transforms of layers that
     /// exist, on render-server springs.
@@ -944,7 +957,7 @@ extension CanvasView {
         let over = pick ?? focus
         fan = nil
         showPick(nil)
-        if let over, f.pile.contains(over.id) { piles = onTop(piles, over.id) }
+        if let over, !over.closing, f.pile.contains(over.id) { piles = onTop(piles, over.id) }
         if let top = piles.first(where: { !Set($0).isDisjoint(with: f.pile) })?.lazy.compactMap({ self.tiles[$0] })
             .first ?? f.pile.lazy.compactMap({ self.tiles[$0] }).first
         {  // the last one left goes back to the pile's place too
@@ -975,9 +988,10 @@ extension CanvasView {
             } else if let t = tiles[f.pile[f.pick]],
                 let n = neighbour(
                     of: t.layer.position, CGPoint(x: 0, y: code == kVK_UpArrow ? 1 : -1),
-                    f.pile.compactMap { tiles[$0] }.filter { $0 !== t })
+                    f.pile.compactMap { tiles[$0] }.filter { $0 !== t }),
+                let idx = f.pile.firstIndex(of: n.id)
             {
-                f.pick = f.pile.firstIndex(of: n.id)!
+                f.pick = idx
             }
             fan = f
             showPick(tiles[f.pile[f.pick]])
@@ -1007,6 +1021,7 @@ extension CanvasView {
             let h = cam.toWorld(convert(w.mouseLocationOutsideOfEventStream, from: nil))
             let was = t.layer.bounds.size
             let n = ownSize(t)
+            guard was.width > 0, was.height > 0 else { return }
             let free = CGPoint(
                 x: h.x - (h.x - g.free.x) * n.width / was.width, y: h.y - (h.y - g.free.y) * n.height / was.height)
             drag?.free = free

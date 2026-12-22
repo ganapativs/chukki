@@ -146,6 +146,7 @@ func snapshotSurface(
     defer { IOSurfaceUnlock(s, .readOnly, nil) }
     let base = IOSurfaceGetBaseAddress(s)
     let bpr = IOSurfaceGetBytesPerRow(s)
+    guard bpr >= w * 4, bpr * h > 0 else { return nil }
     guard
         let provider = CGDataProvider(dataInfo: nil, data: base, size: bpr * h, releaseData: { _, _, _ in }),
         let wrapped = CGImage(
@@ -184,11 +185,14 @@ func isGutterFrame(_ s: IOSurface, oldSize: CGSize, newSize: CGSize) -> Bool {
     guard newSize.width > oldSize.width * 1.25 || newSize.height > oldSize.height * 1.25 else { return false }
     let w = s.width
     let h = s.height
-    guard w > 32, h > 32, newSize.width > 1, newSize.height > 1 else { return false }
+    guard w > 32, h > 32, newSize.width > 1, newSize.height > 1,
+        s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241
+    else { return false }
     guard IOSurfaceLock(s, .readOnly, nil) == kIOReturnSuccess else { return false }
     defer { IOSurfaceUnlock(s, .readOnly, nil) }
     let ptr = IOSurfaceGetBaseAddress(s).assumingMemoryBound(to: UInt8.self)
     let bpr = IOSurfaceGetBytesPerRow(s)
+    guard bpr >= w * 4 else { return false }
     let sx = Double(w) / Double(newSize.width)
     let sy = Double(h) / Double(newSize.height)
     let wide = newSize.width > oldSize.width * 1.25
@@ -227,11 +231,12 @@ func isGutterFrame(_ s: IOSurface, oldSize: CGSize, newSize: CGSize) -> Bool {
 func surfaceSignature(_ s: IOSurface) -> [UInt8] {
     let w = s.width
     let h = s.height
-    guard w > 16, h > 16 else { return [] }
+    guard w > 16, h > 16, s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241 else { return [] }
     guard IOSurfaceLock(s, .readOnly, nil) == kIOReturnSuccess else { return [] }
     defer { IOSurfaceUnlock(s, .readOnly, nil) }
     let ptr = IOSurfaceGetBaseAddress(s).assumingMemoryBound(to: UInt8.self)
     let bpr = IOSurfaceGetBytesPerRow(s)
+    guard bpr >= w * 4 else { return [] }
     var sig: [UInt8] = []
     sig.reserveCapacity(48)
     for gy in 0..<4 {
@@ -581,9 +586,8 @@ extension CanvasView {
                 for anim in [fadeOut, scaleOut] {
                     anim.duration = 0.18
                     anim.timingFunction = easeOut
-                    anim.fillMode = .forwards
-                    anim.isRemovedOnCompletion = false
                 }
+                ghost.opacity = 0
                 ghost.add(fadeOut, forKey: "morphOut")
                 ghost.add(scaleOut, forKey: "morphScaleOut")
                 let fadeIn = CABasicAnimation(keyPath: "opacity")
@@ -889,6 +893,8 @@ extension CanvasView {
     /// The windows fill the screen at 100% zoom, each scaled (never past its real size). Too many for that:
     /// Grid, sizes as they are.
     func fillScreen() {
+        if splitPair != nil { endSplitPair(animated: false) }
+        endFull()
         gather(follow: false)
         let few = chosen.count > 1
         let o = (few ? picks : ordered).filter { !isUnder($0) }

@@ -69,6 +69,7 @@ func swipeFingersNeeded(_ p: UserDefaults?) -> Int32 {
 }
 let swipeFingers = swipeFingersNeeded(UserDefaults(suiteName: "com.apple.AppleMultitouchTrackpad"))
 func watchFingers() {
+    guard touchDevices.isEmpty else { return }
     typealias Frame = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, Int32, Double, Int32) -> Int32
     guard let h = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_NOW),
         let list = dlsym(h, "MTDeviceCreateList"), let reg = dlsym(h, "MTRegisterContactFrameCallback"),
@@ -108,9 +109,9 @@ func watchFingers() {
                     tapMoved = 9
                     break
                 }
-                let id = f.load(fromByteOffset: 16, as: Int32.self)
-                let x = f.load(fromByteOffset: 32, as: Float.self)
-                let y = f.load(fromByteOffset: 36, as: Float.self)
+                let id = f.loadUnaligned(fromByteOffset: 16, as: Int32.self)
+                let x = f.loadUnaligned(fromByteOffset: 32, as: Float.self)
+                let y = f.loadUnaligned(fromByteOffset: 36, as: Float.self)
                 guard (0...1).contains(x), (0...1).contains(y) else {
                     tapMoved = 9
                     break

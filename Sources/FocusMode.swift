@@ -208,6 +208,7 @@ extension CanvasView {
         }
     }
     func enterFull(_ t: Tile) {
+        endRename(commit: true)
         if splitPair != nil { endSplitPair(animated: false) }
         endFull()
         hideNearShade()
@@ -413,7 +414,8 @@ extension CanvasView {
         let now = CACurrentMediaTime()
         barsAt = now
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
-            guard let s = self, s.barsAt == now, s.inside != nil, let w = s.window else { return }
+            guard let s = self, s.barsAt == now, s.inside != nil, s.immersed || s.headUp || s.barsUp, let w = s.window
+            else { return }
             let y = mainTop() - w.frame.minY - seenAt.y
             if y >= 24 { s.hideBars() }
             if y < s.bounds.maxY - 8 { s.hideHead() }
@@ -423,7 +425,11 @@ extension CanvasView {
     /// The window's title, out of the top edge, for as long as the pointer is on it.
     func showHead(_ t: Tile) {
         guard !headUp, immersed, focus === t else { return }
-        let bar = focusBar ?? headView(t)  // on its way back into the edge: the same one turns round
+        // Rebuild the Focus Bar if a stale exiting bar belonged to a different tile.
+        let reuse = focusBarTileID == t.id ? focusBar : nil
+        if let old = focusBar, reuse == nil { old.removeFromSuperview() }
+        let bar = reuse ?? headView(t)
+        focusBarTileID = t.id
         if bar.superview == nil {
             bar.alphaValue = 0
             addSubview(bar)
@@ -439,9 +445,11 @@ extension CanvasView {
         headUp = false
         log("title: gone")
         slide(b, in: false, by: bounds.maxY - b.frame.minY) { [weak self] in
-            if self?.headUp == false {
+            if self?.headUp == false, self?.focusBar === b {
+                b.layer?.removeAnimation(forKey: "edge")
                 b.removeFromSuperview()
-                if self?.focusBar === b { self?.focusBar = nil }
+                self?.focusBar = nil
+                self?.focusBarTileID = 0
             }
         }
     }
@@ -449,7 +457,7 @@ extension CanvasView {
     /// change of mind half way turns it round. by: how far off it starts (up is positive). Reduce Motion: the
     /// fade only.
     func slide(_ v: NSView, in show: Bool, by: CGFloat, then: @escaping () -> Void = {}) {
-        if calm {
+        if calm || abs(by) < 0.01 {
             v.layer?.removeAnimation(forKey: "edge")
         } else if let l = v.layer {
             let seen = l.presentation()
@@ -465,7 +473,7 @@ extension CanvasView {
                 a.timingFunction = easeOut
                 a.fillMode = .forwards
                 a.isRemovedOnCompletion = false
-            }  // it stays off until it is gone: no last frame back in its place
+            }  // it stays off until the fade completion removes it cleanly (no stuck presentation override)
             l.add(a, forKey: "edge")
         }
         NSAnimationContext.runAnimationGroup(
@@ -473,7 +481,11 @@ extension CanvasView {
                 $0.duration = show ? Tokens.hoverOut : Tokens.panelClose
                 $0.timingFunction = easeOut
                 v.animator().alphaValue = show ? 1 : 0
-            }, completionHandler: then)
+            },
+            completionHandler: {
+                if !show, v.alphaValue < 0.01 { v.layer?.removeAnimation(forKey: "edge") }
+                then()
+            })
     }
     /// The title and the rim around it up to the screen's edge. The page's tabs on both sides of it stay yours.
     var headZone: CGRect? {

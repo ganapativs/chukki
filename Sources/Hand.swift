@@ -103,7 +103,7 @@ final class Hand: NSObject {
     #if HOOKS
         var landed: [Double] = []  // ms, this thread's; the test reads it at rest
     #endif
-    private var was = CGPoint.zero, still = 0, at: CGPoint?
+    private var was = CGPoint.zero, still = 0, at: CGPoint?, scale: CGFloat = 2
     /// moved: your hand moves again after a rest, on the main thread.
     init?(_ view: NSView, moved: @escaping () -> Void) {
         guard NSClassFromString("CAContext") != nil, NSClassFromString("CALayerHost") != nil,
@@ -174,37 +174,80 @@ final class Hand: NSObject {
             CFRunLoopWakeUp(l)
         }
     }
-    /// Where you see it; nil: not in a window. From where your hand is now, not from the last frame: up to 8 ms
-    /// old, that one was still inside the window when a fast hand was past its edge, and the pointer went out
-    /// and in again.
-    var seen: CGPoint? {
+    /// Where you see it; nil: not in a window. From where your hand is now (or pre-read stage point `stagePoint`),
+    /// not from the last frame: up to 8 ms old, that one was still inside the window when a fast hand was past
+    /// its edge, and the pointer went out and in again.
+    var seen: CGPoint? { seen(at: nil) }
+    func seen(at stagePoint: CGPoint?) -> CGPoint? {
         lock.lock()
         defer { lock.unlock() }
         guard let m = map else { return nil }
         // an addition is on its way: that frame is as new
         if CACurrentMediaTime() - sentAt < 0.0015, let at { return at }
-        guard let p = CGEvent(source: nil)?.location, m.holds(p) else { return at }
+        guard let p = stagePoint ?? CGEvent(source: nil)?.location, m.holds(p) else { return at }
         var c = pace ?? Pace(p)
         if moves == nil { c = Pace(p) } else { c.take(p, m.k) }
         return m.onGlass(m.drawn(c.at))
     }
+    /// Updates cursor artwork strictly on the Hand thread's CAContext run loop so `layer` is never mutated
+    /// cross-thread from the main thread while `beat()` commits `layer.position`.
+    func setCursor(contents: Any?, size: CGSize, anchor: CGPoint, scale: CGFloat) {
+        lock.lock()
+        let l = loop
+        lock.unlock()
+        guard let l else { return }
+        CFRunLoopPerformBlock(l, CFRunLoopMode.commonModes.rawValue) { [weak self] in
+            guard let self else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.scale = scale
+            self.layer.contentsScale = scale
+            self.layer.contents = contents
+            self.layer.bounds.size = size
+            self.layer.anchorPoint = anchor
+            CATransaction.commit()
+            CATransaction.flush()
+        }
+        CFRunLoopWakeUp(l)
+    }
+    func setBackingScale(_ scale: CGFloat) {
+        lock.lock()
+        let l = loop
+        lock.unlock()
+        guard let l else { return }
+        CFRunLoopPerformBlock(l, CFRunLoopMode.commonModes.rawValue) { [weak self] in
+            guard let self, self.scale != scale else { return }
+            self.scale = scale
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.layer.contentsScale = scale
+            CATransaction.commit()
+        }
+        CFRunLoopWakeUp(l)
+    }
     /// An event this app sends at a place p of the hidden display, and with it the real pointer. The one you
     /// see stays in your hand, and what your hand does meanwhile counts. shown: it goes to p too (the tests'
-    /// mouse).
+    /// mouse). Sleeps run outside `lock` so the main thread never stalls behind HID waits.
     func put(_ p: CGPoint, shown: Bool = false, _ post: () -> Void) {
         lock.lock()
-        defer { lock.unlock() }
+        let waitBefore = sentAt
+        lock.unlock()
+        let now0 = CACurrentMediaTime()
+        // an addition on its way lands first, or it reads as your hand going back
+        if now0 - waitBefore < 0.0015 { usleep(1500) }
+        lock.lock()
         let k = map?.k ?? 1
         let now = CACurrentMediaTime()
-        // an addition on its way lands first, or it reads as your hand going back
-        if now - sentAt < 0.0015 { usleep(1500) }
         if pace != nil, let q = CGEvent(source: nil)?.location { pace!.take(q, k) }
         quiet = now + 0.06
         post()
+        lock.unlock()
         while let q = CGEvent(source: nil)?.location, hypot(q.x - p.x, q.y - p.y) > 2,
             CACurrentMediaTime() - now < 0.003
         { usleep(100) }  // until it is there
+        lock.lock()
         if shown { pace = nil } else { pace?.due = p }
+        lock.unlock()
     }
     private func wakeFromTap() {
         guard restingNow else { return }
@@ -250,17 +293,14 @@ final class Hand: NSObject {
             c.take(p, m.k)
             if CACurrentMediaTime() > quiet { add = c.owed(m.stage) }
         }
+        var probeLands: (sent: Double, p: CGPoint, add: (dx: Int32, dy: Int32))?
         if add != (0, 0) {
-            sentAt = CACurrentMediaTime()
+            let tSent = CACurrentMediaTime()
+            sentAt = tSent
             if moves?.move(add.dx, add.dy) != true {
                 misses = 5
             } else if !taken {
-                if lands(p, add) {
-                    taken = true
-                } else {
-                    c.due = p
-                    misses += 1
-                }
+                probeLands = (tSent, p, add)
             }
             if misses > 4 {
                 moves = nil
@@ -272,6 +312,23 @@ final class Hand: NSObject {
         let to = m.onGlass(m.drawn(c.at))
         at = to
         lock.unlock()
+        // Probe HID landing outside `lock` so the main thread's `aim`/`seen` never block for up to 4 ms.
+        if let probe = probeLands {
+            let ok = lands(probe.p, probe.add, since: probe.sent)
+            lock.lock()
+            if ok {
+                taken = true
+            } else {
+                pace?.due = probe.p
+                misses += 1
+                if misses > 4 {
+                    moves = nil
+                    pace = Pace(probe.p)
+                    log("pointer: macOS takes no added moves: in a zoomed-out window it goes at the window's scale")
+                }
+            }
+            lock.unlock()
+        }
         if to == was {
             still += 1
             if still > 60 {
@@ -297,8 +354,8 @@ final class Hand: NSObject {
     }
     /// Does macOS take an added move? Asked until one is seen to land, not after: measured 0.3 to 1.4 ms, a
     /// frame is 8.3.
-    private func lands(_ p: CGPoint, _ add: (dx: Int32, dy: Int32)) -> Bool {
-        while CACurrentMediaTime() - sentAt < 0.004 {
+    private func lands(_ p: CGPoint, _ add: (dx: Int32, dy: Int32), since sent: Double) -> Bool {
+        while CACurrentMediaTime() - sent < 0.004 {
             if let q = CGEvent(source: nil)?.location,
                 hypot(q.x - p.x - CGFloat(add.dx), q.y - p.y - CGFloat(add.dy)) < hypot(q.x - p.x, q.y - p.y)
             {

@@ -351,7 +351,7 @@ extension CanvasView {
             l.font = Tokens.font(Tokens.badge)
             l.fontSize = Tokens.badge.size
             l.alignmentMode = .center
-            l.contentsScale = 2
+            l.contentsScale = max(window?.backingScaleFactor ?? 2, 1)
             l.cornerRadius = 8
             l.foregroundColor = Tokens.onAccent(self)
             guideLayer.addSublayer(l)

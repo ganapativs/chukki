@@ -54,10 +54,13 @@ final class SmartRulesStore: ObservableObject {
     }
 
     func load() {
-        guard let data = try? Data(contentsOf: url),
-            let decoded = try? JSONDecoder().decode([SmartRule].self, from: data)
-        else { return }
-        rules = decoded
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        do {
+            let data = try Data(contentsOf: url)
+            rules = try JSONDecoder().decode([SmartRule].self, from: data)
+        } catch {
+            log("rules: failed to load (\(error.localizedDescription))")
+        }
     }
 
     func save() {

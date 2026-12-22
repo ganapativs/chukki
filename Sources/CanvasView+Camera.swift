@@ -8,6 +8,25 @@ extension CanvasView {
     private static var onesSwap: [CGWindowID: (Any, UInt64)] = [:]
     private static var emptyPacedIDs: [CGWindowID] = []
     private static var landingLODDue = false
+    private struct CursorCacheEntry {
+        let img: Any
+        let size: CGSize
+        let anchor: CGPoint
+        let scale: CGFloat
+    }
+    private static let cursorQueue = DispatchQueue(label: "chukki.cursor", qos: .userInteractive)
+    private static var cursorCache: [Int32: CursorCacheEntry] = [:]
+    private static var cursorCacheScale: CGFloat = 0
+    private static var cursorAppliedSeed: Int32 = -1
+    private static var cursorAppliedScale: CGFloat = 0
+    private static var cursorRetryAt: Double = 0
+
+    func invalidateCursorShapeCache() {
+        Self.cursorCache.removeAll(keepingCapacity: true)
+        Self.cursorAppliedSeed = -1
+        Self.cursorAppliedScale = 0
+        Self.cursorCacheScale = 0
+    }
 
     func steer(_ stamp: Double, _ change: (inout Camera) -> Void) {
         guard modal == nil else { return }  // a modal panel shows: the camera is locked under the blur
@@ -20,7 +39,8 @@ extension CanvasView {
         let n = max(1, min(3, ((stamp - steerStamp) / frameDur).rounded()))
         // from what the screen shows now, counted from the frame that showed it
         steering = (cam, to, max(shownAt, CACurrentMediaTime() - frameDur), n * frameDur)
-        trail = trail.filter { stamp - $0.t < 0.08 } + [(stamp, to)]
+        trail.removeAll { stamp - $0.t >= 0.08 }
+        trail.append((stamp, to))
         steerStamp = stamp
         panEvents += 1
         panFresh = true
@@ -341,7 +361,8 @@ extension CanvasView {
             hasDirtyStrips = remaining
         }
         world.position = cam.offset
-        Camera.maxScale = max(1, 1 / (focus?.zoom ?? 1))
+        let nextMaxScale = max(1, 1 / (focus?.zoom ?? 1))
+        if Camera.maxScale != nextMaxScale { Camera.maxScale = nextMaxScale }
         world.setAffineTransform(CGAffineTransform(scaleX: cam.scale, y: cam.scale))
         layoutDepth()
         // Per frame the map's view ring only; the blocks and the zoom readout at rest
@@ -387,6 +408,8 @@ extension CanvasView {
         guard tiles[t.id] === t else { return }
         // Lock.swift: pan lock keeps jumps within the locked view.
         guard inLockedView(t) else { return lockedTry(.pan) }
+        // Exiting Split Focus before jumping prevents flying to a tile hidden by solid(true).
+        if splitPair != nil { endSplitPair(animated: false) }
         // focus is a mode: it stays while you go from window to window, and ends when you leave it
         if full != nil, full?.id != t.id { enterFull(t) }
         fullBefore = nil
@@ -415,10 +438,10 @@ extension CanvasView {
         if flying {
             return DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.checkKeyboard(t) }
         }
-        focusQueue.async {
+        focusQueue.async { [weak self] in
             let ok = chromeFocused(pid) == t.id
             DispatchQueue.main.async {
-                guard self.focus === t, self.modal == nil,
+                guard let self, self.focus === t, self.modal == nil,
                     !ok || NSWorkspace.shared.frontmostApplication?.processIdentifier != pid
                 else { return }
                 let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "none"
@@ -427,7 +450,9 @@ extension CanvasView {
                         "jump: window \(t.id) has no keyboard yet (its app's focused window: \(ok), front app \(front)), asked again"
                     )
                     self.focusOn(t)
-                    return DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.checkKeyboard(t, again: true) }
+                    return DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        self.checkKeyboard(t, again: true)
+                    }
                 }
                 log(
                     "jump: window \(t.id) did not take the keyboard in 0.9 s (its app's focused window: \(ok), front app \(front))"
@@ -459,7 +484,9 @@ extension CanvasView {
         }  // an open stack, or the locked overview camera when Pan/Zoom is locked, else all windows
         let now = fly?.to ?? cam
         // Already resting on the locked overview with nothing pointed at: pulse the lock softly.
-        if let home = viewHome, full == nil, now.near(home) { return lockedTry(lock.contains(.pan) ? .pan : .zoom) }
+        if let home = viewHome, full == nil, splitPair == nil, now.near(home) {
+            return lockedTry(lock.contains(.pan) ? .pan : .zoom)
+        }
         haptic(.change)
         hover(nil)
         // focus ends at the overview: no hover goes back into the window you crossed out of, no resume
@@ -829,38 +856,80 @@ extension CanvasView {
         }
     }
 
-    /// Fetches the active macOS cursor bitmap off the main thread when its seed changes or none is loaded yet.
+    /// Fetches the active macOS cursor bitmap on a dedicated serial queue when its seed changes or none is loaded yet.
+    /// Caches bitmaps by `(cursorSeed, backingScale)` and routes updates onto `Hand`'s CAContext run loop so `hand.layer`
+    /// is never mutated cross-thread from main.
     func refreshCursorShape() {
         let seed = cursorSeed?()
-        // One read of the shape costs 4 to 5 ms of the 8.3 ms a frame has. With the seed: only when
-        // the shape changed (and once a second, in case the seed lies). Without: 10 times a second.
-        guard !cursorReading, edgePast == 0,
-            arrow.contents == nil
-                || (fly == nil && (seed.map { $0 != cursorSeen || ticks % 120 == 0 } ?? (ticks % 12 == 0)))
-        else { return }  // not during a flight; the seed catches up after it
+        let scale = max(window?.backingScaleFactor ?? 2, 1)
+        let now = CACurrentMediaTime()
+        if cursorLost, now < Self.cursorRetryAt { return }
+        // One read of the shape costs 4 to 13.5 ms (measured). With a seed: reuse cached bitmap immediately on
+        // hit, and only re-query on a new seed (or every 3 s as a safety check). Without a seed: every 200 ms.
+        guard !cursorReading, edgePast == 0 else { return }
+        if arrow.contents != nil && fly != nil { return }
+        if let seed, seed != 0, Self.cursorCacheScale == scale, let hit = Self.cursorCache[seed] {
+            if Self.cursorAppliedSeed != seed || Self.cursorAppliedScale != scale {
+                Self.cursorAppliedSeed = seed
+                Self.cursorAppliedScale = scale
+                cursorSeen = seed
+                applyCursor(img: hit.img, size: hit.size, anchor: hit.anchor, scale: hit.scale)
+            }
+            if arrow.contents != nil, ticks % 360 != 0 { return }
+        } else if arrow.contents != nil,
+            !(seed.map { $0 != cursorSeen || ticks % 360 == 0 } ?? (ticks % 24 == 0))
+        {
+            return
+        }
         cursorSeen = seed ?? 0
         cursorReading = true
-        // One read costs 4 to 13.5 ms (measured), so it runs off the main thread and the
-        // frame does not wait. The new shape shows one frame later.
-        DispatchQueue.global(qos: .userInteractive).async {
+        Self.cursorQueue.async { [weak self] in
             let c0 = CACurrentMediaTime()
             let seen = NSCursor.currentSystem
             let c = seen ?? .arrow
-            let size = c.image.size
-            let img = c.image.layerContents(forContentsScale: 2)
+            let image = c.image
+            let size = image.size
+            let img = image.layerContents(forContentsScale: scale)
             let anchor = CGPoint(x: c.hotSpot.x / max(size.width, 1), y: 1 - c.hotSpot.y / max(size.height, 1))
             let ms = (CACurrentMediaTime() - c0) * 1000
             DispatchQueue.main.async {
+                guard let self else { return }
                 self.cursorReading = false
-                self.arrow.contents = img
-                self.arrow.bounds.size = size
-                self.arrow.anchorPoint = anchor  // its actions are off (init)
-                if seen == nil, !self.cursorLost {
-                    self.cursorLost = true
-                    log("pointer: macOS gives no pointer shape, the arrow stands for all")
-                }  // Apple says a later macOS will always do so
+                if seen == nil {
+                    Self.cursorRetryAt = CACurrentMediaTime() + 10
+                    if !self.cursorLost {
+                        self.cursorLost = true
+                        log("pointer: macOS gives no pointer shape, the arrow stands for all")
+                    }  // Apple says a later macOS will always do so
+                } else {
+                    self.cursorLost = false
+                    if let seed, seed != 0 {
+                        if Self.cursorCacheScale != scale {
+                            Self.cursorCache.removeAll(keepingCapacity: true)
+                            Self.cursorCacheScale = scale
+                        }
+                        if Self.cursorCache.count >= 16, Self.cursorCache[seed] == nil {
+                            Self.cursorCache.removeAll(keepingCapacity: true)
+                        }
+                        Self.cursorCache[seed] = CursorCacheEntry(img: img, size: size, anchor: anchor, scale: scale)
+                    }
+                }
+                guard self.inside != nil || self.pipInside || self.arrow.contents == nil else { return }
+                Self.cursorAppliedSeed = seed ?? -1
+                Self.cursorAppliedScale = scale
+                self.applyCursor(img: img, size: size, anchor: anchor, scale: scale)
                 if ms > 4 { log(String(format: "slow: cursor shape %.1f ms, off the main thread", ms)) }
             }
+        }
+    }
+    private func applyCursor(img: Any, size: CGSize, anchor: CGPoint, scale: CGFloat) {
+        if let h = hand {
+            h.setCursor(contents: img, size: size, anchor: anchor, scale: scale)
+        } else {
+            cursor.contentsScale = scale
+            cursor.contents = img
+            cursor.bounds.size = size
+            cursor.anchorPoint = anchor
         }
     }
 

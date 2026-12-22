@@ -142,12 +142,11 @@ final class SplitSeamView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if trackingAreas.isEmpty {
-            let strip = NSRect(x: bounds.midX - 14, y: 0, width: 28, height: bounds.height)
-            addTrackingArea(
-                NSTrackingArea(
-                    rect: strip, options: [.mouseEnteredAndExited, .activeAlways], owner: self))
-        }
+        for a in trackingAreas { removeTrackingArea(a) }
+        let strip = NSRect(x: bounds.midX - 14, y: 0, width: 28, height: bounds.height)
+        addTrackingArea(
+            NSTrackingArea(
+                rect: strip, options: [.mouseEnteredAndExited, .activeAlways], owner: self))
     }
 
     override func mouseEntered(with e: NSEvent) {
@@ -274,8 +273,16 @@ extension CanvasView {
         guard let (a, b) = resolveSplitCandidates() else {
             return showToast("Need at least two open windows for Split Focus")
         }
+        guard page?.id != a.id, page?.id != b.id else {
+            return showToast(Copy.Toast.pageStays)
+        }
+        endRename(commit: true)
         if full != nil { endFull() }
         if fan != nil { gather(follow: false) }
+        if isUnder(a) { bringTop(a) }
+        if isUnder(b) { bringTop(b) }
+        if let f = fitted.removeValue(forKey: a.id) { setSize(a, zoom: f.own, centre: a.layer.position) }
+        if let f = fitted.removeValue(forKey: b.id) { setSize(b, zoom: f.own, centre: b.layer.position) }
         if !chosen.isEmpty { choose([]) }
         leaveTile()
         let savedCam = fly?.to ?? cam
@@ -327,10 +334,12 @@ extension CanvasView {
         CATransaction.setDisableActions(!animated || calm)
         if let lt = tiles[pair.left] {
             // Queue the browser resize before setSize updates t.size so sizeLanded still sees the delta.
+            lt.strip.isHidden = isUnder(lt)
             sizeLanded(lt, pair.leftWas, immediate: true)
             setSize(lt, size: pair.leftWas, zoom: ownZoom(lt), centre: pair.leftPos, moving: false)
         }
         if let rt = tiles[pair.right] {
+            rt.strip.isHidden = isUnder(rt)
             sizeLanded(rt, pair.rightWas, immediate: true)
             setSize(rt, size: pair.rightWas, zoom: ownZoom(rt), centre: pair.rightPos, moving: false)
         }

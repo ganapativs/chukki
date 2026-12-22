@@ -215,6 +215,10 @@ enum PressMode<W> {
         if case .bar = self { return true }
         return false
     }
+    var isMap: Bool {
+        if case .map = self { return true }
+        return false
+    }
     var isMapOrBar: Bool {
         switch self {
         case .bar, .map: return true

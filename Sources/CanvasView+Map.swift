@@ -28,7 +28,7 @@ extension CanvasView {
         ] {
             l.font = Tokens.font(f)
             l.fontSize = f.size
-            l.contentsScale = 2
+            l.contentsScale = max(window?.backingScaleFactor ?? 2, 1)
             l.alignmentMode = align
             l.truncationMode = .end
             content.layer!.addSublayer(l)
@@ -307,7 +307,7 @@ extension CanvasView {
             p.flatMap { p in
                 map.map { !$0.isHidden && $0.alphaValue > 0.5 && $0.frame.insetBy(dx: -4, dy: -4).contains(p) }
             } ?? false
-        let want = on || onMap || Settings.shared.bool(.mapOpen)
+        let want = on || pressMode.isMap || Settings.shared.bool(.mapOpen)
         let t =
             on && mapPart > 0.5
             ? p.flatMap(mapPoint(at:)).flatMap { w in

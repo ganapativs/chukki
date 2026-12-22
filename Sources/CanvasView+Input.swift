@@ -126,11 +126,16 @@ extension CanvasView {
         return draggingUpdated(s)
     }
     override func draggingExited(_ s: NSDraggingInfo?) { dropAt = nil }
+    override func draggingEnded(_ s: NSDraggingInfo) {
+        dropAt = nil
+        if NSEvent.pressedMouseButtons == 0 { dropping = false }
+    }
     override func draggingUpdated(_ s: NSDraggingInfo) -> NSDragOperation {
         let p = convert(s.draggingLocation, from: nil)
         let now = CACurrentMediaTime()
-        guard s.draggingSource == nil, inside == nil, bounds.insetBy(dx: 8, dy: 8).contains(p), let t = tile(at: p),
-            t.paused == nil
+        guard s.draggingSource == nil, inside == nil, modal == nil, newWindowPopover == nil,
+            bounds.insetBy(dx: 8, dy: 8).contains(p),
+            let t = underPointer(p).1, t.staged, t.paused == nil
         else {
             dropAt = nil
             return []
@@ -142,6 +147,7 @@ extension CanvasView {
         guard now - d.since >= 0.15 else { return [] }
         dropAt = nil
         let r = cam.toView(t.layer.frame)
+        guard r.width > 0, r.height > 0 else { return [] }
         log("drop: a drag from another app came onto window \(t.id), going in")
         goIn(t, u: (p.x - r.minX) / r.width, v: (r.maxY - p.y) / r.height, click: false, fly: false)
         dropping = inside === t
@@ -179,6 +185,7 @@ extension CanvasView {
         c.post(tap: .cghidEventTap)
     }
     override func scrollWheel(with e: NSEvent) {
+        guard modal == nil else { return }
         // The coast of an earlier fling must not end a jump's flight; the keys already went to
         // that tile
         if fly != nil, !e.momentumPhase.isEmpty { return }
@@ -260,6 +267,7 @@ extension CanvasView {
         }  // else when the steering (or the coast after it) ends: tick
     }
     override func magnify(with e: NSEvent) {
+        guard modal == nil else { return }
         let p = convert(e.locationInWindow, from: nil)
         if let pop = newWindowPopover {
             if !pop.frame.contains(p), e.phase == .began { closeNewWindowPopover(animated: true) }
@@ -300,7 +308,6 @@ extension CanvasView {
         if let pop = newWindowPopover, !pop.frame.contains(convert(downAt, from: nil)) {
             closeNewWindowPopover(animated: true)
             onBar = true
-            onMap = true
             dragTile = nil
             return
         }
@@ -310,7 +317,6 @@ extension CanvasView {
             // under(): the map's padding too, never the tile under it
             || (underPointer(convert(downAt, from: nil)).0 == .bar && mapPoint(e) == nil)
         if onBar {
-            onMap = true
             dragTile = nil
             return endRename(commit: true)
             // the toolbar's padding, the toast's text, the coach line: the press is theirs (mouseUp and
@@ -351,7 +357,6 @@ extension CanvasView {
         {  // outside the open stack: it closes, and the press is spent on that, as a click beside a menu
             hold = holdStep(hold, .clickOutside)
             gather()
-            onMap = true
             onBar = true
             dragTile = nil
             return
@@ -471,6 +476,7 @@ extension CanvasView {
     /// second.
     /// Single cleanup path for any active pointer press (drag, resize, selection box, map, opener, or locked hold).
     func clearActivePress() {
+        _ = lockedUp()
         if let ph = markDown {
             markDown = nil
             pressMark(ph, false)
@@ -643,6 +649,10 @@ extension CanvasView {
             if Int(e.keyCode) == kVK_Delete, e.modifierFlags.contains(.command) { return closeAll(picks) }
         }
         if fanKey(Int(e.keyCode)) { return }  // Stacks.swift: arrows, Return and Escape while a fan is open, only
+        if splitPair != nil, Int(e.keyCode) == kVK_Escape {
+            endSplitPair()
+            return
+        }
         // no plain letters as commands: a dictation tool types into the front app (the menus carry the
         // keys)
         super.keyDown(with: e)

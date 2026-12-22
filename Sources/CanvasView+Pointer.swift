@@ -29,15 +29,9 @@ private let noJumpFreeze: Void = {
     if e != 0 { log("pointer: the jump freeze could not be turned off, error \(e)") }
 }()
 
-private final class PointerActiveRefs {
-    weak var inside: Tile?
-    weak var hovered: Tile?
-}
-private let lastPointerActiveMap = NSMapTable<CanvasView, PointerActiveRefs>.weakToStrongObjects()
-
 /// Notification-driven cache of visible auxiliary titled `NSWindow` frames (Settings, alerts) ordered in front of
 /// the canvas window so `underPointer(at, tiles: false)` performs zero `NSApp.windows` / `orderedIndex` WindowServer
-/// IPC calls during 120 Hz `.mouseMoved`.
+/// IPC calls and zero heap allocations during 120 Hz `.mouseMoved`.
 private final class AuxTitledWindowCache {
     static let shared = AuxTitledWindowCache()
     private struct Entry {
@@ -48,6 +42,11 @@ private final class AuxTitledWindowCache {
     private var entries: [ObjectIdentifier: Entry] = [:]
     private weak var canvasWindow: NSWindow?
     private var started = false
+    private var observers: [NSObjectProtocol] = []
+
+    deinit {
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+    }
 
     func ensureStarted(canvasWindow cw: NSWindow?) {
         if cw !== canvasWindow {
@@ -66,15 +65,17 @@ private final class AuxTitledWindowCache {
             NSWindow.didDeminiaturizeNotification,
             NSWindow.didChangeOcclusionStateNotification,
         ] {
-            nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
+            observers.append(
+                nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
+                    guard let self, let win = n.object as? NSWindow else { return }
+                    self.handleWindowEvent(win, name: name)
+                })
+        }
+        observers.append(
+            nc.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] n in
                 guard let self, let win = n.object as? NSWindow else { return }
-                self.handleWindowEvent(win, name: name)
-            }
-        }
-        nc.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] n in
-            guard let self, let win = n.object as? NSWindow else { return }
-            self.entries[ObjectIdentifier(win)] = nil
-        }
+                self.entries[ObjectIdentifier(win)] = nil
+            })
         seedFromCurrentWindows()
     }
 
@@ -121,6 +122,27 @@ private final class AuxTitledWindowCache {
         entries[key] = Entry(window: win, frame: win.frame, inFrontOfCanvas: front)
     }
 
+    func containsInFront(_ at: CGPoint, of cw: NSWindow?, in view: CanvasView) -> Bool {
+        guard let cw else { return false }
+        ensureStarted(canvasWindow: cw)
+        guard !entries.isEmpty else { return false }
+        var stale: [ObjectIdentifier]?
+        for (k, e) in entries {
+            guard let aux = e.window, aux.isVisible, !aux.isMiniaturized else {
+                if stale == nil { stale = [] }
+                stale!.append(k)
+                continue
+            }
+            if e.inFrontOfCanvas || aux.level > cw.level {
+                if view.convert(cw.convertFromScreen(e.frame), from: nil).contains(at) {
+                    stale?.forEach { entries[$0] = nil }
+                    return true
+                }
+            }
+        }
+        stale?.forEach { entries[$0] = nil }
+        return false
+    }
     func framesInFront(of cw: NSWindow?, in view: CanvasView) -> [CGRect] {
         guard let cw else { return [] }
         ensureStarted(canvasWindow: cw)
@@ -157,9 +179,9 @@ extension CanvasView {
         }
     }
     /// Where the pointer at stage point p is drawn on your screen (screen points), 2 points inside the canvas.
-    func onCanvas(_ t: Tile, _ p: CGPoint, seen: Bool = true) -> CGPoint? {
+    func onCanvas(_ t: Tile, _ p: CGPoint, seen: Bool = true, atStage: CGPoint? = nil) -> CGPoint? {
         guard let r = place(t), let win = window else { return nil }
-        let at = (seen && t === inside ? hand?.seen : nil) ?? drawn(p, t, r)
+        let at = (seen && t === inside ? hand?.seen(at: atStage) : nil) ?? drawn(p, t, r)
         let q = win.convertPoint(
             toScreen: convert(
                 CGPoint(x: min(max(at.x, 2), bounds.maxX - 2), y: min(max(at.y, 2), bounds.maxY - 2)), to: nil))
@@ -390,35 +412,43 @@ extension CanvasView {
     /// window is on top there gets the front, as after any swipe.
     func handOver() {
         guard window?.isOnActiveSpace == false, familyFront,
-            let front = NSWorkspace.shared.frontmostApplication
+            let front = NSWorkspace.shared.frontmostApplication,
+            let screen = window?.screen
         else { return }
         // Never steal focus away while Touch ID / password unlock (Safari Private Browsing) is active.
         if isSystemAuthApp(front) { return }
         let frontPid = front.processIdentifier
-        let here = flipY(window?.screen?.frame ?? .zero)
-        let list =
-            (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]]) ?? []
-        if list.contains(where: { w in
-            let owner = w[kCGWindowOwnerName as String] as? String
-            let pid = w[kCGWindowOwnerPID as String] as? pid_t
-            let bid = pid.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
-            return isSystemAuthOwner(name: owner, bundleID: bid)
-        }) {
-            return
+        let here = flipY(screen.frame)
+        let myPid = getpid()
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            let list =
+                (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]])
+                ?? []
+            if list.contains(where: { w in
+                let owner = w[kCGWindowOwnerName as String] as? String
+                let pid = w[kCGWindowOwnerPID as String] as? pid_t
+                let bid = pid.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
+                return isSystemAuthOwner(name: owner, bundleID: bid)
+            }) {
+                return
+            }
+            let top = list.first { w in
+                (w[kCGWindowLayer as String] as? Int) == 0 && (w[kCGWindowOwnerPID as String] as? pid_t) != myPid
+                    && wsFrame(w).map { $0.intersection(here).width > 100 } == true
+            }
+            let pid = top?[kCGWindowOwnerPID as String] as? pid_t
+            guard pid != frontPid,
+                let app = pid.map({ NSRunningApplication(processIdentifier: $0) })
+                    ?? NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
+            else { return }  // an empty desktop: the Finder's
+            DispatchQueue.main.async {
+                guard let self, self.window?.isOnActiveSpace == false, self.familyFront else { return }
+                log(
+                    "space: the canvas is away and Chrome still had the front, it goes to \(app.localizedName ?? "the app there")"
+                )
+                app.activate()
+            }
         }
-        let top = list.first { w in
-            (w[kCGWindowLayer as String] as? Int) == 0 && (w[kCGWindowOwnerPID as String] as? pid_t) != getpid()
-                && wsFrame(w).map { $0.intersection(here).width > 100 } == true
-        }
-        let pid = top?[kCGWindowOwnerPID as String] as? pid_t
-        guard pid != frontPid,
-            let app = pid.map({ NSRunningApplication(processIdentifier: $0) })
-                ?? NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
-        else { return }  // an empty desktop: the Finder's
-        log(
-            "space: the canvas is away and Chrome still had the front, it goes to \(app.localizedName ?? "the app there")"
-        )
-        app.activate()
     }
     /// The point of the real window that is drawn at p on your screen: the way back of onCanvas.
     func onStage(_ t: Tile, _ p: CGPoint) -> CGPoint? {
@@ -465,9 +495,11 @@ extension CanvasView {
     /// while it is within 64 points of one. Shown 24 points away, the toolbar would lie over Chrome's new-tab
     /// button.
     func nearBars(_ at: CGPoint) -> Bool {
-        [toolbar, map, playBar, zenPill].contains {
-            $0.map { !$0.isHidden && $0.frame.insetBy(dx: -64, dy: -64).contains(at) } ?? false
+        func hit(_ v: NSView?) -> Bool {
+            guard let v, !v.isHidden else { return false }
+            return v.frame.insetBy(dx: -64, dy: -64).contains(at)
         }
+        return hit(toolbar) || hit(map) || hit(playBar) || hit(zenPill)
     }
     func viewPoint(_ p: CGPoint) -> CGPoint {
         window.map { convert($0.convertPoint(fromScreen: NSPoint(x: p.x, y: mainTop() - p.y)), from: nil) } ?? p
@@ -533,7 +565,12 @@ extension CanvasView {
                 continue
             }
             if v.isHidden { v.isHidden = false }
-            v.layer?.removeAnimation(forKey: "zenCollapse")
+            if v.layer?.animation(forKey: "zenCollapse") != nil {
+                v.layer?.removeAnimation(forKey: "zenCollapse")
+                if let l = v.layer, !CATransform3DEqualToTransform(l.transform, CATransform3DIdentity) {
+                    l.transform = CATransform3DIdentity
+                }
+            }
             // Any window, not only the one in the middle.
             backBar(v, over: full || pages.contains { barHidden($0, bar: v.frame) })
             let deferred = v === toolbar && toolbarDeferred
@@ -550,20 +587,13 @@ extension CanvasView {
     }
 
     private func syncPointerActive() {
-        let refs =
-            lastPointerActiveMap.object(forKey: self)
-            ?? {
-                let box = PointerActiveRefs()
-                lastPointerActiveMap.setObject(box, forKey: self)
-                return box
-            }()
-        let prevInside = refs.inside
-        let prevHovered = refs.hovered
+        let prevInside = lastActiveInside
+        let prevHovered = lastActiveHovered
         let curInside = inside
         let curHovered = hovered
         guard prevInside !== curInside || prevHovered !== curHovered else { return }
-        refs.inside = curInside
-        refs.hovered = curHovered
+        lastActiveInside = curInside
+        lastActiveHovered = curHovered
         if let old = prevInside, old !== curInside, old !== curHovered { old.setPointerActive(false) }
         if let old = prevHovered, old !== curInside, old !== curHovered { old.setPointerActive(false) }
         if let cur = curInside, cur !== prevInside, cur !== prevHovered { cur.setPointerActive(true) }
@@ -571,15 +601,42 @@ extension CanvasView {
     }
 
     /// What is under view point `at` (under(), Geometry.swift), and the tile when it is one. own: a titled
-    /// window of this app (Settings) in front of the canvas. tiles: false when only Settings matters
-    /// (pointer(), up to 120 moves a second): no tile stack is built.
+    /// window of this app (Settings) in front of the canvas. Zero-allocation fast path when `tiles` is false
+    /// (`pointer()` at up to 120 moves/s).
     func underPointer(_ at: CGPoint, tiles: Bool = true) -> (Under, Tile?) {
-        let s = tiles ? reachable : []
-        let cross =
-            toastActs
-            ? nil
-            // a toast with no button gives a window under it all but its cross
-            : toast?.descendants.last { $0 is Press }.map { $0.convert($0.bounds, to: self).insetBy(dx: -4, dy: -4) }
+        func barHit(_ v: NSView?) -> Bool {
+            guard let v, !v.isHidden, v.alphaValue > 0.01 else { return false }
+            return v.frame.contains(at)
+        }
+        if !tiles {
+            if AuxTitledWindowCache.shared.containsInFront(at, of: window, in: self)
+                || (mini?.frame.contains(at) == true)
+            {
+                return (.own, nil)
+            }
+            if barHit(toolbar) || barHit(map) || barHit(playBar) || barHit(zenPill) || barHit(newWindowPopover)
+                || (toastActs && barHit(toast)) || (headZone?.contains(at) == true) || (headRim?.contains(at) == true)
+                || (splitSeam.map { !$0.isHidden && $0.alphaValue > 0.01 && $0.activeHitRect(in: self).contains(at) }
+                    == true)
+            {
+                return (.bar, nil)
+            }
+            if !toastActs, let t = toast, !t.isHidden, t.alphaValue > 0.01, t.frame.contains(at),
+                let cross = t.descendants.last(where: { $0 is Press })
+            {
+                if cross.convert(cross.bounds, to: self).insetBy(dx: -4, dy: -4).contains(at) { return (.bar, nil) }
+            }
+            return (.empty, nil)
+        }
+        let s = reachable
+        let cross: CGRect? =
+            !toastActs
+            ? toast.flatMap {
+                !$0.isHidden && $0.alphaValue > 0.01 && $0.frame.contains(at)
+                    ? $0.descendants.last { $0 is Press }.map {
+                        $0.convert($0.bounds, to: self).insetBy(dx: -4, dy: -4)
+                    } : nil
+            } : nil
         let bars =
             [toolbar, map, playBar, zenPill, newWindowPopover, toastActs ? toast : nil].compactMap {
                 $0.flatMap { !$0.isHidden && $0.alphaValue > 0.01 ? $0.frame : nil }
@@ -681,7 +738,10 @@ extension CanvasView {
                 barPressed = onBars(pt) || mini?.frame.contains(pt) == true
             } else if mine, e.type == .leftMouseUp || e.type == .rightMouseDown {
                 let wasBar = barPressed
-                if e.type == .leftMouseUp { barPressed = false }
+                if e.type == .leftMouseUp {
+                    barPressed = false
+                    if pressMode.isBar { pressMode = .idle }
+                }
                 let pt = convert(e.locationInWindow, from: nil)
                 if e.type == .rightMouseDown, let pop = newWindowPopover, !pop.frame.contains(pt),
                     onBars(pt) || mini?.frame.contains(pt) == true,
@@ -697,8 +757,12 @@ extension CanvasView {
             } else if e.type == .mouseMoved, let a = away, !backIn(a, p), immersed, let w = window {
                 dwell(convert(w.convertPoint(fromScreen: NSPoint(x: p.x, y: mainTop() - p.y)), from: nil))
             } else if e.type == .mouseMoved, toolbarDeferred {
-                let pt = viewPoint(p)
-                if pt.x >= 96 || pt.y >= 72 { cancelToolbarDefer() }
+                if Settings.shared.string(.toolbarPlace) != "Left" {
+                    cancelToolbarDefer()
+                } else {
+                    let pt = viewPoint(p)
+                    if pt.x >= 96 || pt.y >= 72 { cancelToolbarDefer() }
+                }
             } else if e.type == .flagsChanged, focus != nil,
                 !e.modifierFlags.intersection([.command, .control]).isEmpty, familyFront
             {
@@ -717,7 +781,7 @@ extension CanvasView {
             return
         }
         if dropping, NSEvent.pressedMouseButtons == 0 || e.type == .leftMouseUp { dropping = false }  // dropped here
-        if let q = onCanvas(t, p) { seenAt = q }
+        if let q = onCanvas(t, p, atStage: p) { seenAt = q }
         // Taken from p, not a second read of the pointer: between the two reads it moved, and one move was
         // both past the edge and still inside, so it went out and in again.
         let at = drawn(p, t, r)

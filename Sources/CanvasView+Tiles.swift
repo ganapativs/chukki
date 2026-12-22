@@ -164,6 +164,7 @@ extension CanvasView {
         }
     }
     private func openName(_ t: Tile) {
+        if inside != nil { leaveTile(why: "renameFocus") }
         endRename(commit: true)
         // In the strip, clear of the focus ring (3.5 points out of the tile):
         let s = t.want ?? t.size
@@ -220,7 +221,7 @@ extension CanvasView {
             tileNames[String(f.tag)] = n.isEmpty ? nil : n
             UserDefaults.standard.set(tileNames, forKey: "names")
         }
-        window?.makeFirstResponder(self)
+        if modal == nil, newWindowPopover == nil { window?.makeFirstResponder(self) }
         f.isEnabled = false
         sink(f, Tokens.hoverIn, to: 0)
         if let t = tiles[CGWindowID(f.tag)] {
@@ -414,8 +415,8 @@ extension CanvasView {
         // back). Now the tile takes the window's part of every grown picture (show), so it is never older
         // than the spill.
         if g == nil, spillOf === t {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                if t.reach == nil, self.spillOf === t { self.hideSpill() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self, weak t] in
+                if let self, let t, t.reach == nil, self.spillOf === t { self.hideSpill() }
             }
             // The spill goes with the first picture of the window alone (show); this covers a still
             // page that sends none.
