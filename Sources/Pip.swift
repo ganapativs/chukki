@@ -207,10 +207,18 @@ extension CanvasView {
             }
             axQueue.async {
                 var matched: [(w: SCWindow, e: AXUIElement)] = []
+                var mapsByPID: [pid_t: [CGWindowID: AXUIElement]] = [:]
                 for w in candidates {
                     guard let pid = w.owningApplication?.processID else { continue }
-                    let map = axMap(pid)
-                    guard let e = map[w.windowID] ?? otherDesktopWindows([pid: [w.windowID]])[w.windowID] else {
+                    let map: [CGWindowID: AXUIElement]
+                    if let cached = mapsByPID[pid] {
+                        map = cached
+                    } else {
+                        let built = axMap(pid)
+                        mapsByPID[pid] = built
+                        map = built
+                    }
+                    guard let e = map[w.windowID] ?? cachedOtherDesktopWindow(w.windowID) else {
                         continue
                     }
                     let vals = axValues(e, [kAXSubroleAttribute, kAXTitleAttribute])

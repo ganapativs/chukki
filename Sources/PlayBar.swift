@@ -995,13 +995,17 @@ extension CanvasView {
         }
         if !hooks || ProcessInfo.processInfo.arguments.contains("--nowplaying") {
             NowPlayingBridge.shared.start { [weak self] snap in self?.applyNowPlaying(snap) }
-            NativeMusicBridge.shared.queryInitialState { [weak self] update in
-                self?.applyNativeMusicUpdate(update)
-            }
+            NativeMusicBridge.shared.queryInitialState(
+                { [weak self] update in
+                    self?.applyNativeMusicUpdate(update, resolveArt: false)
+                },
+                onArt: { [weak self] resolvedApp, resolvedTitle, img in
+                    self?.applyResolvedNativeArt(app: resolvedApp, title: resolvedTitle, image: img)
+                })
         }
     }
 
-    func applyNativeMusicUpdate(_ update: NativeMusicUpdate) {
+    func applyNativeMusicUpdate(_ update: NativeMusicUpdate, resolveArt: Bool = true) {
         guard !Tile.quitting else { return }
         let app = update.app
         let was = appTracks[app]
@@ -1019,7 +1023,7 @@ extension CanvasView {
         if let art = update.art {
             mediaState.appArt[app] = (update.title, art)
             playBar?.newAppPicture(of: app)
-        } else if mediaState.appArt[app]?.title != update.title {
+        } else if resolveArt, mediaState.appArt[app]?.title != update.title {
             NativeMusicBridge.shared.resolveArtwork(
                 app: app, title: update.title, artist: update.artist, userInfo: [:]
             ) { [weak self] resolvedApp, resolvedTitle, img in
@@ -1490,13 +1494,19 @@ extension CanvasView {
             return appPicture(t)
         }
         let outPx = CGFloat(retinaCoverPixels)
-        let scale = outPx / square.width
-        let xform = CGAffineTransform(translationX: -square.minX, y: -square.minY).scaledBy(x: scale, y: scale)
+        let xform = videoCoverTransform(for: square, outPx: outPx)
         return Backgrounds.ci.createCGImage(
             i.cropped(to: square).transformed(by: xform),
             from: CGRect(x: 0, y: 0, width: outPx, height: outPx)
         ).map { ($0, false) } ?? appPicture(t)
     }
+}
+
+/// Translates `square` to the origin before scaling to `outPx x outPx` so CoreImage places the cropped region at `(0, 0)`.
+func videoCoverTransform(for square: CGRect, outPx: CGFloat) -> CGAffineTransform {
+    let scale = outPx / max(square.width, 1)
+    return CGAffineTransform(translationX: -square.minX, y: -square.minY)
+        .concatenating(CGAffineTransform(scaleX: scale, y: scale))
 }
 
 /// Maps a window-normalized `videoPart` (0...1, y down) through `CALayer.contentsRect` (0...1, y up) into CoreImage

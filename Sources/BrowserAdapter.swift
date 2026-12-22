@@ -1015,6 +1015,8 @@ typealias GeckoAdapter = FirefoxAdapter
 final class BrowserRegistry {
     static let shared = BrowserRegistry()
     static let allAdapters: [BrowserAdapter] = [DiaAdapter(), ChromiumAdapter(), SafariAdapter(), FirefoxAdapter()]
+    /// Explicit Chromium adapter fallback (never DiaAdapter even though DiaAdapter precedes it in `allAdapters`).
+    static let chromiumAdapter: BrowserAdapter = allAdapters.first(where: { $0.id == "chromium" })!
     /// Curated display order for the `+` launcher and context menus.
     static let curatedOrder: [(bundleID: String, shortName: String, fullName: String)] = [
         ("com.google.Chrome", "Chrome", "Google Chrome"),
@@ -1128,12 +1130,11 @@ final class BrowserRegistry {
     func isBrowserWindow(title: String?, bundleID: String? = chromeID) -> Bool {
         guard let title else { return false }
         if let bid = bundleID, let a = adapter(for: bid) { return a.isBrowserWindow(title: title, bundleID: bid) }
-        return BrowserRegistry.allAdapters.first(where: { $0.engine == .chromium })?
-            .isBrowserWindow(title: title, bundleID: chromeID) ?? false
+        return BrowserRegistry.chromiumAdapter.isBrowserWindow(title: title, bundleID: chromeID)
     }
     /// The adapter of a browser, also one that is off; Chromium's when it is not known.
     private func anyOrChromium(_ bundleID: String?) -> BrowserAdapter {
-        bundleID.flatMap { anyAdapter(for: $0) } ?? BrowserRegistry.allAdapters[0]
+        bundleID.flatMap { anyAdapter(for: $0) } ?? BrowserRegistry.chromiumAdapter
     }
     func isPrivateWindow(title: String?, bundleID: String? = chromeID) -> Bool {
         anyOrChromium(bundleID).isPrivateWindow(title: title)
@@ -1148,18 +1149,16 @@ final class BrowserRegistry {
     }
     func profileName(from title: String?, bundleID: String? = chromeID) -> String? {
         if let bid = bundleID, let a = adapter(for: bid) { return a.profileName(from: title) }
-        return BrowserRegistry.allAdapters.first(where: { $0.engine == .chromium })?.profileName(from: title)
+        return BrowserRegistry.chromiumAdapter.profileName(from: title)
     }
     func tabs(for windowID: CGWindowID, windowTitle: String, ax: AXUIElement?, pid: pid_t, bundleID: String?)
         -> [BrowserTab]
     {
-        guard let a = adapter(for: bundleID) ?? BrowserRegistry.allAdapters.first(where: { $0.engine == .chromium })
-        else { return [] }
+        let a = adapter(for: bundleID) ?? BrowserRegistry.chromiumAdapter
         return a.tabs(for: windowID, windowTitle: windowTitle, ax: ax, pid: pid)
     }
     func activateTab(_ tab: BrowserTab, ax: AXUIElement?, pid: pid_t, bundleID: String?) -> Bool {
-        guard let a = adapter(for: bundleID) ?? BrowserRegistry.allAdapters.first(where: { $0.engine == .chromium })
-        else { return false }
+        let a = adapter(for: bundleID) ?? BrowserRegistry.chromiumAdapter
         return a.activateTab(tab, ax: ax, pid: pid)
     }
     /// Every installed enabled browser in curated order, with live running state.

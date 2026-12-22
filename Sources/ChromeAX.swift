@@ -436,14 +436,22 @@ func otherDesktopWindows(_ wanted: [pid_t: Set<CGWindowID>]) -> [CGWindowID: AXU
     )
     return otherDesktops
 }
-/// Browser windows on the current Space, by window number. Also snapshots Dia AX private-window markers off-main.
+/// Read-only lookup into the shared other-desktop AX cache without mutating it or tripping the 10 s global scan gate.
+func cachedOtherDesktopWindow(_ id: CGWindowID) -> AXUIElement? {
+    otherLock.lock()
+    defer { otherLock.unlock() }
+    return otherDesktops[id]
+}
+/// Browser windows on the current Space, by window number. Also snapshots Dia AX private-window markers once per ID.
 func axMap(_ pid: pid_t) -> [CGWindowID: AXUIElement] {
     var m: [CGWindowID: AXUIElement] = [:]
     let isDiaLike = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map(DiaAdapter.ownsBundle) == true
     for e in axWindows(pid) {
         if let id = axWindowID(e) {
             m[id] = e
-            if isDiaLike { DiaAdapter.recordWindowAX(id: id, element: e) }
+            if isDiaLike, DiaAdapter.cachedPrivate(windowID: id) == nil {
+                DiaAdapter.recordWindowAX(id: id, element: e)
+            }
         }
     }
     return m

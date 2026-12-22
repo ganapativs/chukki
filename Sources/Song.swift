@@ -1214,6 +1214,10 @@ final class SoundWatch {
     }
 
     deinit {
+        SoundWatch.tableLock.lock()
+        SoundWatch.hasWarmWatcher = false
+        SoundWatch.liveTable.removeAll()
+        SoundWatch.tableLock.unlock()
         if #available(macOS 14.2, *) {
             if let sysBlock {
                 AudioObjectRemovePropertyListenerBlock(
@@ -1398,7 +1402,9 @@ final class NativeMusicBridge {
 
     /// Probes Music or Spotify when CoreAudio reports output from either app and no live track is tracked yet.
     func probeIfOutputting(
-        outputBundles: Set<String>, activeTrackedApps: Set<String>, _ deliver: @escaping (NativeMusicUpdate) -> Void
+        outputBundles: Set<String>, activeTrackedApps: Set<String>,
+        _ deliver: @escaping (NativeMusicUpdate) -> Void,
+        onArt: @escaping (String, String, CGImage) -> Void
     ) {
         guard !hooks else { return }
         let missing = NativeMusicBridge.supportedApps.intersection(outputBundles).subtracting(activeTrackedApps)
@@ -1425,20 +1431,17 @@ final class NativeMusicBridge {
                     app: bid, title: parsed.title, artist: parsed.artist, userInfo: [:],
                     coverHint: parsed.cover, pidHint: pid
                 ) { resolvedApp, resolvedTitle, img in
-                    DispatchQueue.main.async {
-                        guard parsed.title == resolvedTitle else { return }
-                        deliver(
-                            NativeMusicUpdate(
-                                app: resolvedApp, title: resolvedTitle, artist: parsed.artist,
-                                isPlaying: parsed.isPlaying, spot: parsed.spot, art: img))
-                    }
+                    onArt(resolvedApp, resolvedTitle, img)
                 }
             }
         }
     }
 
     /// Queries already-playing Music and Spotify on launch without AppleEvents using CoreAudio output state + Accessibility.
-    func queryInitialState(_ deliver: @escaping (NativeMusicUpdate) -> Void) {
+    func queryInitialState(
+        _ deliver: @escaping (NativeMusicUpdate) -> Void,
+        onArt: @escaping (String, String, CGImage) -> Void
+    ) {
         queue.async {
             let running = NSWorkspace.shared.runningApplications.filter {
                 guard let id = $0.bundleIdentifier else { return false }
@@ -1457,7 +1460,7 @@ final class NativeMusicBridge {
                 }
                 guard let parsed = self.inspectNativePlayerAX(pid: pid, bundleID: bid, audioOutputting: outputting)
                 else { continue }
-                // Surface immediately with track metadata, then resolve crisp artwork in parallel.
+                // Surface immediately with track metadata, then deliver crisp local artwork separately.
                 DispatchQueue.main.async {
                     deliver(
                         NativeMusicUpdate(
@@ -1468,19 +1471,14 @@ final class NativeMusicBridge {
                     app: bid, title: parsed.title, artist: parsed.artist, userInfo: [:],
                     coverHint: parsed.cover, pidHint: pid
                 ) { resolvedApp, resolvedTitle, img in
-                    DispatchQueue.main.async {
-                        guard parsed.title == resolvedTitle else { return }
-                        deliver(
-                            NativeMusicUpdate(
-                                app: resolvedApp, title: resolvedTitle, artist: parsed.artist,
-                                isPlaying: parsed.isPlaying, spot: parsed.spot, art: img))
-                    }
+                    onArt(resolvedApp, resolvedTitle, img)
                 }
             }
         }
     }
 
-    /// Resolves crisp 160x160 album art off-main-thread from notification data/file URL, local window capture, or HTTPS artwork URL.
+    /// Resolves crisp 160x160 album art off-main-thread strictly from local sources (notification image data,
+    /// `file://` URL, or local window cover capture). Nothing leaves this Mac.
     func resolveArtwork(
         app: String, title: String, artist: String, userInfo: [AnyHashable: Any],
         coverHint: CGRect? = nil, pidHint: pid_t? = nil,
@@ -1502,19 +1500,10 @@ final class NativeMusicBridge {
                 self.storeAndDeliver(img, key: cacheKey, app: app, title: title, deliver)
                 return
             }
-            // Attempt local window cover capture when Music or Spotify has an open player window with a cover rect.
+            // Local window cover capture when Music or Spotify has an open player window with a cover rect.
             self.captureNativeWindowCover(app: app, pidHint: pidHint, coverHint: coverHint) { [weak self] winArt in
-                guard let self else { return }
-                if let winArt {
-                    self.storeAndDeliver(winArt, key: cacheKey, app: app, title: title, deliver)
-                    return
-                }
-                guard !hooks else { return }
-                self.fetchPublicArtwork(app: app, title: cleanTitle, artist: artist, userInfo: userInfo) {
-                    [weak self] netArt in
-                    guard let self, let netArt else { return }
-                    self.storeAndDeliver(netArt, key: cacheKey, app: app, title: title, deliver)
-                }
+                guard let self, let winArt else { return }
+                self.storeAndDeliver(winArt, key: cacheKey, app: app, title: title, deliver)
             }
         }
     }
@@ -1698,73 +1687,6 @@ final class NativeMusicBridge {
                 done(cut)
             }
         }
-    }
-
-    private func fetchPublicArtwork(
-        app: String, title: String, artist: String, userInfo: [AnyHashable: Any],
-        _ done: @escaping (CGImage?) -> Void
-    ) {
-        if let rawURL = (userInfo["Artwork URL"] as? String) ?? (userInfo["artworkURL"] as? String),
-            let url = URL(string: rawURL), url.scheme == "https"
-        {
-            URLSession.shared.dataTask(with: url) { data, _, _ in
-                done(data.flatMap(NativeMusicBridge.decodeImage))
-            }.resume()
-            return
-        }
-        if app == "com.spotify.client",
-            let trackID = (userInfo["Track ID"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-            trackID.hasPrefix("spotify:track:")
-        {
-            let id = String(trackID.dropFirst("spotify:track:".count))
-            if !id.isEmpty,
-                let oembed = URL(string: "https://open.spotify.com/oembed?url=https://open.spotify.com/track/\(id)")
-            {
-                URLSession.shared.dataTask(with: oembed) { data, _, _ in
-                    guard let data,
-                        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                        let thumb = json["thumbnail_url"] as? String,
-                        let thumbURL = URL(string: thumb), thumbURL.scheme == "https"
-                    else {
-                        done(nil)
-                        return
-                    }
-                    URLSession.shared.dataTask(with: thumbURL) { imgData, _, _ in
-                        done(imgData.flatMap(NativeMusicBridge.decodeImage))
-                    }.resume()
-                }.resume()
-                return
-            }
-        }
-        var comps = URLComponents(string: "https://itunes.apple.com/search")
-        let term = artist.isEmpty ? title : "\(title) \(artist)"
-        comps?.queryItems = [
-            URLQueryItem(name: "term", value: term),
-            URLQueryItem(name: "entity", value: "song"),
-            URLQueryItem(name: "limit", value: "1"),
-        ]
-        guard let searchURL = comps?.url else {
-            done(nil)
-            return
-        }
-        URLSession.shared.dataTask(with: searchURL) { data, _, _ in
-            guard let data,
-                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                let results = json["results"] as? [[String: Any]],
-                let art100 = results.first?["artworkUrl100"] as? String
-            else {
-                done(nil)
-                return
-            }
-            let hiRes = art100.replacingOccurrences(of: "100x100bb", with: "320x320bb")
-            guard let artURL = URL(string: hiRes), artURL.scheme == "https" else {
-                done(nil)
-                return
-            }
-            URLSession.shared.dataTask(with: artURL) { imgData, _, _ in
-                done(imgData.flatMap(NativeMusicBridge.decodeImage))
-            }.resume()
-        }.resume()
     }
 }
 
@@ -1957,6 +1879,14 @@ func webSounds(title: String, old: String?, moved: Bool) -> Bool { title != old 
             fullMap != nil && cropMap != nil && abs(fullMap!.width - fullMap!.height) < 0.01
                 && abs(cropMap!.width - cropMap!.height) < 0.01,
             "videoPart maps into centered square even when contentsRect is cropped by a status bubble")
+        let testSquare = CGRect(x: 200, y: 150, width: 600, height: 600)
+        let mappedSquare = testSquare.applying(
+            videoCoverTransform(for: testSquare, outPx: CGFloat(retinaCoverPixels)))
+        assert(
+            abs(mappedSquare.minX) < 0.01 && abs(mappedSquare.minY) < 0.01
+                && abs(mappedSquare.width - CGFloat(retinaCoverPixels)) < 0.01
+                && abs(mappedSquare.height - CGFloat(retinaCoverPixels)) < 0.01,
+            "videoCoverTransform translates before scaling to origin: \(mappedSquare)")
 
         // Instant per-PID CoreAudio window surfacing (< 200 ms) without multi-window false positives.
         let pidCands = [

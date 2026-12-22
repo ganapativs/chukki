@@ -423,8 +423,9 @@ extension CanvasView {
         let id = t.id
         let pid = t.pid ?? 0
         let bid = t.app?.bundleIdentifier
-        mediaState.drmOut[id] = DRMOutWatch(pid: pid, bundleID: bid, rescuedAt: CACurrentMediaTime())
         moveOut([t])
+        guard movedOut[id] != nil else { return }
+        mediaState.drmOut[id] = DRMOutWatch(pid: pid, bundleID: bid, rescuedAt: CACurrentMediaTime())
         if auto {
             showToast("Moved protected video to your desktop", action: "Bring Back") { [weak self] in
                 self?.bringBack([id])

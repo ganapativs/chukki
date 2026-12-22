@@ -195,7 +195,9 @@ extension CanvasView {
                 $0.app?.bundleIdentifier,
                 $0.pid ?? 0,
                 $0.paused == .minimized,
-                $0.id == focusID
+                $0.id == focusID,
+                $0.incognito,
+                $0.videoAt > 0
             )
         }
         let shown = all.contains { $0.3 }
@@ -274,14 +276,17 @@ extension CanvasView {
             }
             if on.output {
                 NativeMusicBridge.shared.probeIfOutputting(
-                    outputBundles: on.outputBundles, activeTrackedApps: activeTrackedMusicApps
-                ) { [weak owner = self] update in
-                    owner?.applyNativeMusicUpdate(update)
-                }
+                    outputBundles: on.outputBundles, activeTrackedApps: activeTrackedMusicApps,
+                    { [weak owner = self] update in
+                        owner?.applyNativeMusicUpdate(update, resolveArt: false)
+                    },
+                    onArt: { [weak owner = self] resolvedApp, resolvedTitle, img in
+                        owner?.applyResolvedNativeArt(app: resolvedApp, title: resolvedTitle, image: img)
+                    })
             }
             // Reconcile Dia/Arc pre-existing Private windows via AX window/chrome markers off-main.
             var diaPrivateFound: [CGWindowID] = []
-            for a in all where a.6.map(DiaAdapter.ownsBundle) == true && !a.0.incognito {
+            for a in all where a.6.map(DiaAdapter.ownsBundle) == true && !a.10 {
                 if DiaAdapter.inspectPrivateWindow(a.1, title: a.4) {
                     diaPrivateFound.append(a.0.id)
                 }
@@ -480,14 +485,27 @@ extension CanvasView {
             // outputting audio (including Safari via responsible WebKit.GPU PID and Firefox via plugin-container PID)
             // before any tab title updates, surface its sole visible window or active video/player window at once.
             if on.output {
+                var focusedByPID: [pid_t: CGWindowID?] = [:]
                 let pidCandidates = all.map { a -> PIDWindowAudioCandidate in
                     let live = found.first(where: { $0.0 === a.0 })
                     Tile.lock.lock()
                     let movingVideo = a.0.video.rounds > 0
                     Tile.lock.unlock()
                     let activePlayer =
-                        movingVideo || a.0.videoAt > 0 || (live?.6 == true)
-                    let browserFocused = a.9 || (a.7 > 1 && chromeFocused(a.7) == a.0.id)
+                        movingVideo || a.11 || (live?.6 == true)
+                    let focusedWin: CGWindowID?
+                    if a.7 > 1 {
+                        if let cached = focusedByPID[a.7] {
+                            focusedWin = cached
+                        } else {
+                            let queried = chromeFocused(a.7)
+                            focusedByPID[a.7] = queried
+                            focusedWin = queried
+                        }
+                    } else {
+                        focusedWin = nil
+                    }
+                    let browserFocused = a.9 || focusedWin == a.0.id
                     return PIDWindowAudioCandidate(
                         id: a.0.id, pid: a.7, isMinimized: a.8,
                         isAudio: live.map { $0.1 == .audio || $0.1 == .recording } ?? false,
@@ -725,12 +743,18 @@ extension CanvasView {
             t.peekAt = 0
             return
         }
-        // Immediate frame-0 cover cut from the live surface if no art exists yet, followed by full Retina screenshots.
-        if t.art == nil, let contents = t.layer.contents, let ci = ciPicture(contents),
-            ci.extent.width >= t.size.width,
-            let snap = Backgrounds.ci.createCGImage(ci, from: ci.extent)
-        {
-            takeCover(t, snap)
+        // Immediate frame-0 cover cut off-main on Backgrounds.queue so main thread never stalls or races `Backgrounds.ci`.
+        if t.art == nil, let contents = t.layer.contents {
+            let minW = t.size.width
+            let surf = contents as? IOSurface
+            surf?.incrementUseCount()
+            Backgrounds.queue.async { [weak self, weak t] in
+                defer { surf?.decrementUseCount() }
+                guard let self, let t, let ci = ciPicture(contents), ci.extent.width >= minW,
+                    let snap = Backgrounds.ci.createCGImage(ci, from: ci.extent)
+                else { return }
+                self.takeCover(t, snap, fromStageRegion: false)
+            }
         }
         for s in [0.22, 1.2] {
             DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self, weak t] in
@@ -802,10 +826,13 @@ extension CanvasView {
                 guard let s = (self.directTile === t ? self.directLast?.0 : nil) ?? (t.layer.contents as? IOSurface),
                     s.width >= 320
                 else { return }
+                s.incrementUseCount()
                 Backgrounds.queue.async { [weak self, weak t] in
+                    defer { s.decrementUseCount() }
                     guard let t else { return }
                     Tile.lock.lock()
                     var v = t.video
+                    let baseRounds = v.rounds
                     let watch = t.watched
                     Tile.lock.unlock()
                     guard watch else { return }
@@ -813,8 +840,13 @@ extension CanvasView {
                         s.lock(options: .readOnly, seed: nil)
                         v.look(s.baseAddress.assumingMemoryBound(to: UInt8.self), s.width, s.height, s.bytesPerRow)
                         s.unlock(options: .readOnly, seed: nil)
+                        // Merge back only if `Tile.look` did not advance past our snapshot on its capture queue.
                         Tile.lock.lock()
-                        t.video = v
+                        if t.video.rounds == baseRounds || (t.video.part.isNull && !v.part.isNull) {
+                            t.video = v
+                        } else {
+                            v = t.video
+                        }
                         Tile.lock.unlock()
                     }
                     guard v.rounds >= 1, !v.part.isNull else { return }
