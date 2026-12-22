@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/tour.gif" width="960" alt="Chrome, Firefox, Brave, Edge and Safari windows on one canvas: going into one with a four-finger tap, then moving, resizing and stacking them, and opening the launcher">
+  <img src="assets/screenshots/tour.gif" width="960" alt="Chrome, Firefox, Brave, Edge and Safari windows on one canvas: going into one with a four-finger tap, then moving, resizing and stacking them, opening the launcher, and changing the world behind them">
 </p>
 
 Chukki is a Mac app for people who keep a lot of browser windows open. It lays out Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia on one canvas you can pan and zoom. Every window stays live, and you can click, type and scroll in any of them right there.
@@ -117,7 +117,9 @@ Some other things it does:
 - Comes with 24 worlds across Minimal, Craft, 3D Worlds, and Light categories, with category filters, subtle 3D parallax, 8 layout variants per world, and light-angle tuning.
 - Keeps scrolling and zooming responsive with lightweight change checks, downsampled background snapshots, and automatic cleanup of idle hidden displays.
 
-![Canvas worlds](assets/screenshots/themes.png)
+<p align="center">
+  <img src="assets/screenshots/themes.png" width="560" alt="The world picker in Settings, showing all 24 worlds">
+</p>
 
 ## How it works
 
