@@ -13,7 +13,7 @@
 - Instant CoreAudio per-process media detection, local-only Music and Spotify macOS 15.4+ metadata and artwork, crisp 160×160 Retina covers, and launcher-hosted browser audio helper matching (27/27 player checks passing)
 - Multi-browser and persistence reliability: locale-independent AX menu matching, Safari/Firefox/Dia tab indexing, pre-existing Dia Private window detection, hardened PiP, ~1.2 s DRM black-video Rescue toast (`autoRescueDRM` opt-in), zero-rate stream guards, 2 MB coalesced log rotation, and atomic `.bak` layout and scenes backups
 - Display safety: granting the permissions while Chukki runs goes full screen first and makes the hidden displays after the 2.6 s quiet time, and choosing fewer live windows no longer moves the hidden displays that stay or ends several at once; the green button and Control-Command-F wait for the same quiet time
-- Docs, launch media, and website: adds the 24 s 1080p60 HyperFrames launch video and GIFs under `promo/` and updates README and website copy for 1.6.0
+- Docs and website: new README and website copy, pictures, and tour recording for 1.6.0
 
 ## 1.5.0
 
