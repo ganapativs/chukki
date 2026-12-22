@@ -302,6 +302,18 @@ func renderNextGen() {
     swView.paintColour(swTiles[1])
     swView.openSwitcher()
     if let sw = swView.switcher {
+        if let sup = sw.field.superview,
+            let icon = sup.subviews.compactMap({ $0 as? NSImageView }).first(where: {
+                $0.frame.maxX <= sw.field.frame.minX + 1
+            })
+        {
+            ok(
+                "Switcher search field uses VerticallyCenteredTextFieldCell aligned with icon",
+                sw.field.cell is VerticallyCenteredTextFieldCell
+                    && abs(icon.frame.midY - sw.field.frame.midY) <= 0.5)
+        } else {
+            ok("Switcher leading search icon found", false)
+        }
         sw.setScope(.all)
         ok(
             "Switcher All scope mixes windows and tabs",
@@ -366,6 +378,18 @@ func renderNextGen() {
     try? Data("{bad".utf8).write(to: corruptURL)
     ok("SceneStore ignores corrupt JSON without crashing", SceneStore(url: corruptURL).scenes.isEmpty)
     scView.openScenes(sceneStore)
+    if let sc = scView.scenesPanel, let sup = sc.field.superview,
+        let icon = sup.subviews.compactMap({ $0 as? NSImageView }).first(where: {
+            $0.frame.maxX <= sc.field.frame.minX + 1
+        })
+    {
+        ok(
+            "Scenes input uses VerticallyCenteredTextFieldCell aligned with icon",
+            sc.field.cell is VerticallyCenteredTextFieldCell
+                && abs(icon.frame.midY - sc.field.frame.midY) <= 0.5)
+    } else {
+        ok("Scenes leading icon found", false)
+    }
     snap(scView, "\(dir)/nextgen-scenes-dark.png")
     scView.closeModal(animated: false)
     scWin.contentView = nil
@@ -571,6 +595,33 @@ func renderNextGen() {
         lv.addSubview(pop)
         pop.position(in: lv.bounds)
         lv.layoutSubtreeIfNeeded()
+        if file == "new-window-popover-dark.png" {
+            let fields = pop.descendants.compactMap { $0 as? NSTextField }.filter(\.isEditable)
+            let icons = pop.descendants.compactMap { $0 as? NSImageView }
+            if let f = fields.first {
+                let fRect = pop.convert(f.bounds, from: f)
+                let ic = icons.first {
+                    let r = pop.convert($0.bounds, from: $0)
+                    return r.maxX <= fRect.minX + 1 && abs(r.midY - fRect.midY) < 20
+                }
+                ok(
+                    "NewWindowPopover search field uses VerticallyCenteredTextFieldCell aligned with icon",
+                    f.cell is VerticallyCenteredTextFieldCell && ic != nil
+                        && abs(pop.convert(ic!.bounds, from: ic!).midY - fRect.midY) <= 0.5)
+            } else {
+                ok("NewWindowPopover search field found", false)
+            }
+            for sz in [13.5, 20.0] as [CGFloat] {
+                let testField = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 44))
+                configureCenteredInput(
+                    testField, font: Tokens.font((sz, .regular, 0)), textColor: .white, placeholder: "Test",
+                    placeholderColor: .gray)
+                let dr = testField.cell!.drawingRect(forBounds: testField.bounds)
+                ok(
+                    "VerticallyCenteredTextFieldCell centers \(sz) pt font in 44 pt field",
+                    abs(dr.midY - testField.bounds.midY) <= 0.5)
+            }
+        }
         if let img = pop.renderSnapshot() {
             let rep = NSBitmapImageRep(cgImage: img)
             try? rep.representation(using: .png, properties: [:])?.write(

@@ -364,25 +364,19 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         super.init()
         scopePill.onSelect = { [unowned self] next in self.setScope(next) }
         rows.onStep = { [unowned self] d in self.move(d) }
-        let searchIcon = NSImageView(frame: NSRect(x: 18, y: H - 46, width: 18, height: 18))
+        let searchIcon = NSImageView(frame: NSRect(x: 18, y: H - 41, width: 18, height: 18))
         searchIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
+        searchIcon.imageScaling = .scaleNone
+        searchIcon.imageAlignment = .alignCenter
         searchIcon.contentTintColor = ink.withAlphaComponent(Tokens.inkTertiary)
-        field.isBordered = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.font = Tokens.font(Tokens.switcherField)
-        field.textColor = ink.withAlphaComponent(Tokens.inkPrimary)
+        configureCenteredInput(
+            field, font: Tokens.font(Tokens.switcherField), textColor: ink.withAlphaComponent(Tokens.inkPrimary),
+            placeholder: Copy.Switcher.placeholder, placeholderColor: ink.withAlphaComponent(Tokens.inkTertiary),
+            tracking: Tokens.switcherField.tracking)
         field.delegate = self
-        field.cell?.isScrollable = true
-        field.placeholderAttributedString = NSAttributedString(
-            string: Copy.Switcher.placeholder,
-            attributes: [
-                .font: Tokens.font(Tokens.switcherField), .kern: Tokens.switcherField.tracking,
-                .foregroundColor: ink.withAlphaComponent(Tokens.inkTertiary),
-            ])
         field.setAccessibilityLabel(Copy.Switcher.placeholder)
-        field.frame = NSRect(x: 42, y: H - 52, width: 222, height: 30)
+        field.frame = NSRect(x: 42, y: H - 54, width: 284, height: 44)
         position.frame = NSRect(x: 220, y: H - 84, width: 104, height: 16)
         let across = NSBox(frame: NSRect(x: 0, y: H - 96, width: 340, height: 1))
         let down = NSBox(frame: NSRect(x: 340, y: 0, width: 1, height: H))

@@ -331,17 +331,11 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         addSubview(panel)
         glassPanel = panel
 
-        searchField.isBordered = false
-        searchField.drawsBackground = false
-        searchField.focusRingType = .none
-        searchField.font = Tokens.font((13.5, .regular, 0))
-        searchField.textColor = ink.withAlphaComponent(Tokens.inkPrimary)
-        searchField.placeholderAttributedString = NSAttributedString(
-            string: "Browser, profile, or app\u{2026}",
-            attributes: [
-                .font: Tokens.font((13.5, .regular, 0)),
-                .foregroundColor: ink.withAlphaComponent(Tokens.inkTertiary),
-            ])
+        configureCenteredInput(
+            searchField, font: Tokens.font((13.5, .regular, 0)),
+            textColor: ink.withAlphaComponent(Tokens.inkPrimary),
+            placeholder: "Browser, profile, or app\u{2026}",
+            placeholderColor: ink.withAlphaComponent(Tokens.inkTertiary))
         searchField.delegate = self
         searchField.setAccessibilityLabel("Filter browsers, profiles, and apps")
         content.addSubview(searchField)
@@ -490,13 +484,15 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
 
         // 1. Header: full-width search field (no redundant Normal/Private toggle)
         let topY = totalH - headerH
-        let lensIcon = NSImageView(frame: NSRect(x: pad + 3, y: topY + 14.5, width: 15, height: 15))
-        lensIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
-        lensIcon.symbolConfiguration = .init(pointSize: 12.5, weight: .medium)
+        let lensIcon = NSImageView(frame: NSRect(x: pad + 3, y: topY + (headerH - 16) / 2, width: 16, height: 16))
+        lensIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 12.5, weight: .medium))
+        lensIcon.imageScaling = .scaleNone
+        lensIcon.imageAlignment = .alignCenter
         lensIcon.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
         bodyContainer.addSubview(lensIcon)
 
-        searchField.frame = NSRect(x: pad + 24, y: topY + 12.5, width: W - pad * 2 - 28, height: 19)
+        searchField.frame = NSRect(x: pad + 24, y: topY, width: W - pad * 2 - 28, height: headerH)
         bodyContainer.addSubview(divider(y: topY, inset: 0))
 
         var cursorY = topY
@@ -607,7 +603,7 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
                 row.layer!.backgroundColor = row.restingFill
 
                 // Leading badge: app icon (for web apps or search) or monogram / eyeglasses circle
-                let iconRect = NSRect(x: 8, y: 5, width: 24, height: 24)
+                let iconRect = NSRect(x: 8, y: 6, width: 24, height: 24)
                 if case .webApp(let url, _) = entry.target {
                     let iv = NSImageView(frame: iconRect.insetBy(dx: 2, dy: 2))
                     iv.image = appIcon(for: url, size: 20)
@@ -628,8 +624,10 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
                         : ink.withAlphaComponent(Tokens.monogram).cgColor
                     if entry.incognito {
                         let iv = NSImageView(frame: NSRect(x: 4, y: 4, width: 16, height: 16))
-                        iv.image = NSImage(systemSymbolName: "eyeglasses", accessibilityDescription: nil)
-                        iv.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
+                        iv.image = NSImage(systemSymbolName: "eyeglasses", accessibilityDescription: nil)?
+                            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+                        iv.imageScaling = .scaleNone
+                        iv.imageAlignment = .alignCenter
                         iv.contentTintColor = privateAccent
                         badge.addSubview(iv)
                     } else if let prof = entry.profile, !prof.isEmpty {
@@ -640,8 +638,10 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
                         badge.addSubview(m)
                     } else {
                         let iv = NSImageView(frame: NSRect(x: 5, y: 5, width: 14, height: 14))
-                        iv.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
-                        iv.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
+                        iv.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)?
+                            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+                        iv.imageScaling = .scaleNone
+                        iv.imageAlignment = .alignCenter
                         iv.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
                         badge.addSubview(iv)
                     }

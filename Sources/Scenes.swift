@@ -275,32 +275,24 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         super.init()
         rows.onStep = { [unowned self] d in self.move(d) }
 
-        let icon = NSImageView(frame: NSRect(x: 18, y: H - 44, width: 20, height: 20))
+        let icon = NSImageView(frame: NSRect(x: 18, y: H - 42, width: 20, height: 20))
         icon.image = NSImage(systemSymbolName: "rectangle.stack.badge.plus", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
-        icon.imageScaling = .scaleProportionallyDown
+        icon.imageScaling = .scaleNone
+        icon.imageAlignment = .alignCenter
         icon.contentTintColor = Tokens.accent
         content.addSubview(icon)
 
-        field.isBordered = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.font = Tokens.font(Tokens.switcherField)
-        field.textColor = ink.withAlphaComponent(Tokens.inkPrimary)
+        configureCenteredInput(
+            field, font: Tokens.font(Tokens.switcherField), textColor: ink.withAlphaComponent(Tokens.inkPrimary),
+            placeholder: "Save current layout as a Scene\u{2026}",
+            placeholderColor: ink.withAlphaComponent(Tokens.inkTertiary), tracking: Tokens.switcherField.tracking)
         field.delegate = self
-        field.placeholderAttributedString = NSAttributedString(
-            string: "Save current layout as a Scene\u{2026}",
-            attributes: [
-                .font: Tokens.font(Tokens.switcherField), .kern: Tokens.switcherField.tracking,
-                .foregroundColor: ink.withAlphaComponent(Tokens.inkTertiary),
-            ])
-        // Borderless NSTextField top-aligns its cell, so size to the 20 pt line height to share midY = H - 34.
-        field.usesSingleLineMode = true
-        field.frame = NSRect(x: 44, y: H - 46, width: 326, height: 24)
+        field.frame = NSRect(x: 44, y: H - 54, width: 326, height: 44)
         content.addSubview(field)
 
         // Unified continuous capsule tray holding 5 circular SF Symbol icon choices with a sliding accent thumb.
-        let iconTray = NSView(frame: NSRect(x: 388, y: H - 48, width: 144, height: 28))
+        let iconTray = NSView(frame: NSRect(x: 388, y: H - 46, width: 144, height: 28))
         iconTray.wantsLayer = true
         iconTray.layer!.cornerRadius = 14
         iconTray.layer!.cornerCurve = .continuous
@@ -336,7 +328,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         paintIconChips(animated: false)
 
         let saveBtn = Press(title: "Save") { [weak self] in self?.createFromField() }
-        saveBtn.frame = NSRect(x: 544, y: H - 48, width: 78, height: 28)
+        saveBtn.frame = NSRect(x: 544, y: H - 46, width: 78, height: 28)
         saveBtn.isBordered = false
         saveBtn.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
         saveBtn.contentTintColor = .white
@@ -445,6 +437,8 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
             let badge = NSImageView(frame: NSRect(x: 90, y: 27, width: 16, height: 16))
             badge.image = NSImage(systemSymbolName: scene.icon, accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
+            badge.imageScaling = .scaleNone
+            badge.imageAlignment = .alignCenter
             badge.contentTintColor = on ? .white : Tokens.accent
             row.addSubview(badge)
 
