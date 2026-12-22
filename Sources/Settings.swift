@@ -142,6 +142,7 @@ final class Settings: ObservableObject {
             return Settings.unit(s).map { String(format: "%.3f,%.3f", $0.x, $0.y) } ?? "0,0"
         default: break
         }
+        // "theme" intentionally passes through `"custom:<id>"` intact; `Theme.find` falls back to Graphite if deleted.
         guard let all = Settings.looks[k], !all.contains(s) else { return s }
         // Legacy or corrupt values fall back to the default option.
         return Settings.defaults[k] as? String ?? ""
@@ -174,6 +175,7 @@ final class Settings: ObservableObject {
             guard let s = text ?? numericText else { return refuse(key, value) }
             switch key {
             case "theme":
+                // Accepts built-in names, legacy aliases, and existing `"custom:<id>"` keys via `Theme.find`.
                 guard let t = Theme.find(s) else { return refuse(key, value) }
                 v = t.name
             case "gridStyle":
@@ -293,6 +295,34 @@ final class Settings: ObservableObject {
     private func refuse(_ key: String, _ value: Any) -> Bool {
         log("settings: \(key)=\(value) refused, not a known key or value")
         return false
+    }
+
+    /// Deletes a user-imported custom background and, when it was the active theme, switches cleanly to a neighbor
+    /// custom image or Graphite so the canvas updates immediately through `SettingsDispatch`.
+    @discardableResult func removeCustomTheme(id: String) -> Bool {
+        let before = CustomWallStore.list()
+        let removedIndex = before.firstIndex { $0.id == id }
+        let key = "custom:\(id)"
+        let wasActive = string(.theme) == key
+        guard CustomWallStore.remove(id: id) else { return false }
+        if wasActive {
+            let remaining = CustomWallStore.list()
+            let fallback: String
+            if let idx = removedIndex, !remaining.isEmpty {
+                fallback = "custom:\(remaining[min(idx, remaining.count - 1)].id)"
+            } else {
+                fallback = Theme.all[0].name
+            }
+            set(.theme, fallback)
+        }
+        return true
+    }
+
+    /// If the stored theme references a deleted custom image, persists the Graphite fallback and notifies listeners.
+    func reconcileDeletedCustomTheme() {
+        let raw = string(.theme)
+        guard raw.hasPrefix("custom:"), Theme.find(raw) == nil else { return }
+        set(.theme, Theme.all[0].name)
     }
 
     /// One line of settings.request: key=value. openAtLogin is refused here: a login item is a lasting change

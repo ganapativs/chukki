@@ -203,7 +203,7 @@ extension CanvasView {
     func openOnboarding(chapter: OnboardingChapter = .fourDots) {
         SoundFX.warm()
         if AppearancePane.cache.isEmpty {
-            let warm = ["Graphite", "Taj", "Thar", "Borealis", "Citadel", "Matcha"].compactMap { Theme.find($0) }
+            let warm = ["Graphite", "Taj", "Thar", "Borealis", "Citadel", "Dawn"].compactMap { Theme.find($0) }
             AppearancePane.draw(warm.isEmpty ? Array(Theme.all.filter { $0.name != "Glass" }.prefix(6)) : warm)
         }
         let size = NSSize(width: 740, height: 520)
@@ -1436,7 +1436,7 @@ private struct TunedForMacStageView: View {
     @State private var swatches: [String: NSImage] = AppearancePane.cache
 
     private var samplerThemes: [Theme] {
-        let preferred = ["Graphite", "Taj", "Thar", "Borealis", "Citadel", "Matcha"]
+        let preferred = ["Graphite", "Taj", "Thar", "Borealis", "Citadel", "Dawn"]
         var picked = preferred.compactMap { name in Theme.all.first { $0.name == name } }
         for t in Theme.all where picked.count < 6 && !picked.contains(where: { $0.name == t.name }) {
             picked.append(t)

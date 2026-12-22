@@ -23,6 +23,11 @@ extension CanvasView {
                 picKey = nil
                 picWanted = nil
             }
+            if let key = picKey, key.hasPrefix("custom:"), !s.theme.isCustom || !key.hasPrefix(s.theme.name + " ") {
+                picture = nil
+                picKey = nil
+                picWanted = nil
+            }
             // the stage's floor shows in a focused tile's clear corners (a part of the stage)
             let floorColor = Tokens.placeholder(light: s.theme.light)
             floors.forEach {

@@ -2,6 +2,7 @@
 // laid out at 660 pt width with compact visual cards and 2-column groupings so panes fit laptop screens cleanly.
 // SwiftUI forms in an AppKit window. Every change applies at once.
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum SettingsWindow {
     static var window: NSWindow?
@@ -66,7 +67,12 @@ enum SettingsWindow {
         AppearancePane.cache.removeAll()
         AppearancePane.lastCacheKey = ""
         AppearancePane.clearDrawGenerations()
-        if !Settings.shared.theme.multiPlane { Backgrounds.clearCache() }
+        let active = Settings.shared.theme
+        if active.multiPlane || active.isPhotoWorld || active.isCustom {
+            Backgrounds.clearSwatchCache()
+        } else {
+            Backgrounds.clearCache()
+        }
     }
     /// Command-comma, the gear in the toolbar, or open=settings [pane] in settings.request (pane: an index of
     /// paneNames; nil keeps the one shown).
@@ -186,19 +192,35 @@ extension Settings {
 
 struct AppearancePane: View {
     @ObservedObject var s = Settings.shared
-    /// The drawn swatches, kept for the next open: the pane opens complete. Drawn once at
-    /// launch (AppDelegate), Glass excepted.
+    /// Drawn 2x swatches kept across pane visits and released on window close or memory pressure.
     static var cache: [String: NSImage] = [:]
     static var lastCacheKey = ""
     private static var drawGenByTheme: [String: Int] = [:]
     @State private var pictures: [String: NSImage] = AppearancePane.cache
     @State private var categoryFilter: ThemeCategory? = nil
+    @State private var customEntries: [CustomWallEntry] = CustomWallStore.list()
+    @State private var isDropTargeted = false
+    @State private var isImporting = false
+    @State private var customNotice: (text: String, isWarning: Bool)? = nil
     @State private var lastParallaxSnap = -1
     @State private var lastAngleSnap = -1
 
-    private var filteredThemes: [Theme] {
-        guard let cat = categoryFilter else { return Theme.all }
+    private var customThemes: [Theme] {
+        customEntries.reversed().map(Theme.customTheme)
+    }
+
+    private var visibleThemes: [Theme] {
+        guard let cat = categoryFilter else { return Theme.all + customThemes }
+        if cat == .custom { return customThemes }
         return Theme.all.filter { $0.category == cat }
+    }
+
+    private var dropSpring: Animation? {
+        calm ? nil : .spring(response: 0.22, dampingFraction: 0.90)
+    }
+
+    private var reflowSpring: Animation? {
+        calm ? nil : .spring(response: 0.24, dampingFraction: 0.92)
     }
 
     private let swatchColumns = Array(
@@ -210,19 +232,16 @@ struct AppearancePane: View {
         let th = s.theme
         let g = s.gradient
         let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        // a switch that can do nothing now shows off; your choice is kept
-        let noRipple = calm || s.gridStyle == .off || th.name == "Halftone"
+        let noRipple = calm || s.gridStyle == .off
         let variantIdx = s.bgVariantIndex
         let parallaxVal = Double(Int(s.string(.bgParallax)) ?? 60)
         let lightAngleVal = Double(s.bgLightAngle(for: th))
-        let isMesh: Bool = {
-            if case .mesh = th.backdrop { return true }
-            return false
-        }()
-        let showsVariant = th.multiPlane || isMesh
-        let showsWorldTuning =
-            th.name == "Dusk" || !th.colours.isEmpty || th.name == "Halftone" || showsVariant || th.multiPlane
-        let visibleThemes = filteredThemes
+        let shownThemes = visibleThemes
+        let customCount = customEntries.count
+        let atCustomCap = customCount >= CustomWallStore.maxCount
+        let showingCustomTab = categoryFilter == .custom
+        let showsUploadAction = showingCustomTab || categoryFilter == nil
+        let variantLabel = th.multiPlane ? Copy.Pref.variant : Copy.Pref.meshVariant
 
         Form {
             Section {
@@ -231,44 +250,121 @@ struct AppearancePane: View {
                     ForEach(ThemeCategory.allCases, id: \.self) { cat in
                         categoryPill(title: cat.displayName, target: cat)
                     }
-                    Spacer()
-                }
-                .padding(.top, 2)
-                LazyVGrid(columns: swatchColumns, spacing: 12) {
-                    ForEach(visibleThemes, id: \.name) { t in
-                        Swatch(theme: t, picture: pictures[t.name], selected: t.name == th.name) {
-                            haptic(.change)
-                            s.set(.theme, t.name)
+                    Spacer(minLength: 6)
+                    if showsUploadAction {
+                        Button {
+                            openImagePicker()
+                        } label: {
+                            Label(Copy.Pref.uploadImages, systemImage: "plus")
+                                .font(.system(size: 11, weight: .medium))
                         }
+                        .controlSize(.small)
+                        .disabled(isImporting)
+                        .help(atCustomCap ? Copy.Pref.customLimitReached : Copy.Pref.addImageLabel)
+                        .accessibilityLabel(atCustomCap ? Copy.Pref.addImageFullLabel : Copy.Pref.addImageLabel)
                     }
                 }
-                .frame(maxWidth: .infinity)
+                .padding(.top, 2)
+
+                galleryContent(
+                    shownThemes: shownThemes,
+                    activeName: th.name,
+                    showingCustomTab: showingCustomTab,
+                    customCount: customCount,
+                    atCustomCap: atCustomCap
+                )
                 .padding(.vertical, 4)
+                .padding(isDropTargeted ? 4 : 0)
+                .background(
+                    RoundedRectangle(cornerRadius: Tokens.Radius.swatch + 6, style: .continuous)
+                        .fill(Color.accentColor.opacity(isDropTargeted ? 0.06 : 0))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Tokens.Radius.swatch + 6, style: .continuous)
+                        .strokeBorder(
+                            Color.accentColor.opacity(isDropTargeted ? 0.85 : 0),
+                            style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])
+                        )
+                )
+                .animation(dropSpring, value: isDropTargeted)
+                .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                    handleDrop(providers: providers)
+                }
+
+                if let notice = activeCustomNotice(showingCustomTab: showingCustomTab, atCustomCap: atCustomCap) {
+                    HStack(spacing: 6) {
+                        Image(systemName: notice.isWarning ? "exclamationmark.circle.fill" : "info.circle.fill")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(notice.isWarning ? Color.orange : Color.secondary)
+                        Text(notice.text)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        if customNotice != nil {
+                            Button {
+                                haptic(.pass)
+                                customNotice = nil
+                                Panes.refit()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 18, height: 18)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(Copy.Toast.dismiss)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous)
+                            .fill(
+                                notice.isWarning
+                                    ? Color.orange.opacity(0.10) : Color.primary.opacity(0.05)
+                            )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous)
+                            .strokeBorder(
+                                notice.isWarning
+                                    ? Color.orange.opacity(0.28) : Color.primary.opacity(0.10),
+                                lineWidth: Tokens.hairline
+                            )
+                    )
+                    .transition(calm ? .identity : .opacity)
+                }
+
                 if th.name == "Glass", !s.glassNote.isEmpty {
                     Text(s.glassNote).font(.callout).foregroundStyle(.secondary)
                 }
             } header: {
                 HStack(spacing: 8) {
                     Text(Copy.Pref.theme)
-                    Text("\(th.name) \u{00B7} \(th.light ? "Light" : "Dark")")
+                    Text("\(th.displayName) \u{00B7} \(th.light ? "Light" : "Dark")")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 1.5)
                         .background(Capsule().fill(Color.primary.opacity(0.08)))
+                        .frame(maxWidth: 260, alignment: .leading)
                     Spacer()
-                    Text(
-                        categoryFilter == nil
-                            ? "\(Theme.all.count)" : "\(visibleThemes.count) of \(Theme.all.count)"
+                    headerCounter(
+                        showingCustomTab: showingCustomTab,
+                        shownCount: shownThemes.count,
+                        customCount: customCount,
+                        atCustomCap: atCustomCap
                     )
-                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.secondary)
                 }
             }
 
-            if showsWorldTuning {
-                Section(Copy.Pref.worldTuning) {
-                    if th.name == "Dusk" {  // the only theme the gradient changes
+            if th.hasCustomizations {
+                Section(th.supportsParallax ? Copy.Pref.worldTuning : Copy.Pref.customize) {
+                    if th.isAxial {
                         LabeledContent(Copy.Pref.gradient) {
                             HStack(spacing: 8) {
                                 ForEach(0..<3, id: \.self) { i in
@@ -286,7 +382,7 @@ struct AppearancePane: View {
                             }
                         }
                     }
-                    if !th.colours.isEmpty {  // the other themes' own colours; Glass and Void have none
+                    if th.supportsColourWells {
                         LabeledContent(Copy.Pref.eqColours) {
                             HStack(spacing: 8) {
                                 ForEach(s.wells(th).indices, id: \.self) { i in
@@ -301,14 +397,14 @@ struct AppearancePane: View {
                             }
                         }
                     }
-                    if th.name == "Halftone" {
+                    if th.isHalftone {
                         Picker(Copy.Pref.cell, selection: s.pick("halftoneCell")) {
                             ForEach(Settings.looks["halftoneCell"] ?? [], id: \.self) { Text($0).tag($0) }
                         }
                         .pickerStyle(.segmented)
                     }
-                    if showsVariant {
-                        LabeledContent(Copy.Pref.variant) {
+                    if th.supportsVariants {
+                        LabeledContent(variantLabel) {
                             HStack(spacing: 5) {
                                 ForEach(0..<8, id: \.self) { idx in
                                     let active = variantIdx == idx
@@ -322,7 +418,7 @@ struct AppearancePane: View {
                                                     .monospacedDigit()
                                             )
                                             .foregroundStyle(
-                                                active ? Color.chukkiOnAccent : Color.primary.opacity(0.75)
+                                                active ? Color.chukkiOnAccent : Color.primary.opacity(0.82)
                                             )
                                             .frame(width: 22, height: 22)
                                             .background(
@@ -331,7 +427,8 @@ struct AppearancePane: View {
                                             )
                                     }
                                     .buttonStyle(.plain)
-                                    .accessibilityLabel("\(Copy.Pref.variant) \(idx + 1)")
+                                    .accessibilityLabel("\(variantLabel) \(idx + 1)")
+                                    .accessibilityAddTraits(active ? .isSelected : [])
                                 }
                                 Button {
                                     let next = (variantIdx + 3) % 8
@@ -346,7 +443,7 @@ struct AppearancePane: View {
                             }
                         }
                     }
-                    if th.multiPlane {
+                    if th.supportsParallax {
                         LabeledContent {
                             HStack(spacing: 8) {
                                 Slider(
@@ -375,7 +472,8 @@ struct AppearancePane: View {
                             if calm { Text(Copy.Pref.parallaxCalm) }
                         }
                         .disabled(calm)
-
+                    }
+                    if th.supportsLightAngle {
                         LabeledContent(Copy.Pref.lightAngle) {
                             HStack(spacing: 8) {
                                 Slider(
@@ -409,22 +507,22 @@ struct AppearancePane: View {
                 }
             }
 
-            Section(Copy.Pref.surfaceMotion) {
-                Picker(
-                    selection: Binding(
-                        get: { s.gridStyle.rawValue },
-                        set: {
-                            haptic(.change)
-                            s.set(.gridStyle, $0)
-                        })
-                ) {
-                    ForEach(GridStyle.allCases, id: \.self) { Text($0.rawValue).tag($0.rawValue) }
-                } label: {
-                    Text(Copy.Pref.grid)
-                    if th.name == "Void" { Text(Copy.Pref.gridNone) }
+            Section(th.supportsGrid ? Copy.Pref.surfaceMotion : Copy.Pref.motionSection) {
+                if th.supportsGrid {
+                    Picker(
+                        selection: Binding(
+                            get: { s.gridStyle.rawValue },
+                            set: {
+                                haptic(.change)
+                                s.set(.gridStyle, $0)
+                            })
+                    ) {
+                        ForEach(GridStyle.allCases, id: \.self) { Text($0.rawValue).tag($0.rawValue) }
+                    } label: {
+                        Text(Copy.Pref.grid)
+                    }
+                    .pickerStyle(.segmented)
                 }
-                .pickerStyle(.segmented)
-                .disabled(th.name == "Void")
 
                 Toggle(isOn: Binding(get: { !calm }, set: { s.on("motion").wrappedValue = $0 })) {
                     Text(Copy.Pref.motion)
@@ -438,20 +536,29 @@ struct AppearancePane: View {
                 }
                 .disabled(calm)
 
-                Toggle(isOn: noRipple ? .constant(false) : s.on("ripple")) {
-                    Text(Copy.Pref.ripple)
-                    if calm {
-                        Text(Copy.Pref.depthCalm)
-                    } else if th.name == "Halftone" {
-                        Text(Copy.Pref.rippleLight)
-                    } else if s.gridStyle == .off {
-                        Text(th.name == "Void" ? Copy.Pref.gridNone : Copy.Pref.rippleNone)
+                if th.supportsRipple {
+                    Toggle(isOn: noRipple ? .constant(false) : s.on("ripple")) {
+                        Text(Copy.Pref.ripple)
+                        if calm {
+                            Text(Copy.Pref.depthCalm)
+                        } else if s.gridStyle == .off {
+                            Text(Copy.Pref.rippleNone)
+                        }
                     }
+                    .disabled(noRipple)
                 }
-                .disabled(noRipple)
             }
         }
-        .onAppear { render(nil) }
+        .onAppear {
+            syncCustomWalls(animated: false)
+            render(nil)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: CustomWallStore.changed)) { _ in
+            syncCustomWalls(animated: true)
+        }
+        .onChange(of: isDropTargeted) { old, targeted in
+            if !old && targeted { haptic(.pass) }
+        }
         .onChange(of: s.string(.gradient)) { _, _ in render("Dusk") }
         .onChange(of: s.string(Settings.tintKey(th))) { _, _ in render(s.theme.name) }
         .onChange(of: s.string(.halftoneCell)) { _, _ in render("Halftone") }
@@ -465,6 +572,247 @@ struct AppearancePane: View {
         .onChange(of: s.glassNote) { _, _ in Panes.refit() }
     }
 
+    @ViewBuilder
+    private func galleryContent(
+        shownThemes: [Theme],
+        activeName: String,
+        showingCustomTab: Bool,
+        customCount: Int,
+        atCustomCap: Bool
+    ) -> some View {
+        if showingCustomTab && shownThemes.isEmpty {
+            HStack(spacing: 16) {
+                AddImageSwatch(
+                    count: customCount,
+                    isDropTargeted: isDropTargeted,
+                    isImporting: isImporting
+                ) {
+                    openImagePicker()
+                }
+                .frame(width: Swatch.size.width)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(Copy.Pref.customEmptyTitle)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text(Copy.Pref.customEmptyBody)
+                        .font(.system(size: 11.5, weight: .regular))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.vertical, 2)
+        } else {
+            LazyVGrid(columns: swatchColumns, spacing: 12) {
+                if showingCustomTab {
+                    AddImageSwatch(
+                        count: customCount,
+                        isDropTargeted: isDropTargeted,
+                        isImporting: isImporting
+                    ) {
+                        openImagePicker()
+                    }
+                }
+                ForEach(shownThemes, id: \.name) { t in
+                    Swatch(
+                        theme: t,
+                        picture: pictures[t.name],
+                        selected: t.name == activeName,
+                        onRemove: t.customID.map { id in { removeCustomImage(id: id) } }
+                    ) {
+                        haptic(.change)
+                        s.set(.theme, t.name)
+                    }
+                    .transition(
+                        calm
+                            ? .identity
+                            : .asymmetric(
+                                insertion: .scale(scale: 0.94).combined(with: .opacity),
+                                removal: .scale(scale: 0.94).combined(with: .opacity)
+                            )
+                    )
+                }
+                if categoryFilter == nil {
+                    AddImageSwatch(
+                        count: customCount,
+                        isDropTargeted: isDropTargeted,
+                        isImporting: isImporting
+                    ) {
+                        openImagePicker()
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .animation(reflowSpring, value: customEntries.map(\.id))
+        }
+    }
+
+    @ViewBuilder
+    private func headerCounter(
+        showingCustomTab: Bool,
+        shownCount: Int,
+        customCount: Int,
+        atCustomCap: Bool
+    ) -> some View {
+        if showingCustomTab {
+            Text(Copy.Pref.customCount(customCount))
+                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(atCustomCap ? Color.primary : Color.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 1.5)
+                .background(
+                    Capsule().fill(atCustomCap ? Color.orange.opacity(0.18) : Color.primary.opacity(0.08))
+                )
+                .accessibilityLabel("\(customCount) of \(CustomWallStore.maxCount) custom images")
+        } else {
+            let total = Theme.all.count + customCount
+            Text(categoryFilter == nil ? "\(total)" : "\(shownCount) of \(Theme.all.count)")
+                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func activeCustomNotice(showingCustomTab: Bool, atCustomCap: Bool) -> (text: String, isWarning: Bool)? {
+        if let customNotice { return customNotice }
+        if isImporting { return (Copy.Pref.customImporting, false) }
+        if showingCustomTab && atCustomCap { return (Copy.Pref.customLimitReached, false) }
+        return nil
+    }
+
+    private func openImagePicker() {
+        guard !isImporting else { return }
+        if !CustomWallStore.canAddMore() {
+            haptic(.limit)
+            customNotice = (Copy.Pref.customLimitReached, true)
+            Panes.refit()
+            return
+        }
+        haptic(.press)
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.image]
+        panel.message = Copy.Pref.customPanelMessage
+        panel.prompt = Copy.Pref.customPanelPrompt
+        let handle: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, !panel.urls.isEmpty else { return }
+            importImages(from: panel.urls)
+        }
+        if let w = SettingsWindow.window, w.isVisible {
+            panel.beginSheetModal(for: w, completionHandler: handle)
+        } else {
+            panel.begin(completionHandler: handle)
+        }
+    }
+
+    private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        let fileType = UTType.fileURL.identifier
+        let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(fileType) }
+        guard !matching.isEmpty else { return false }
+        let group = DispatchGroup()
+        let urlLock = NSLock()
+        var urls: [URL] = []
+        for provider in matching {
+            group.enter()
+            provider.loadItem(forTypeIdentifier: fileType, options: nil) { item, _ in
+                defer { group.leave() }
+                let resolved: URL?
+                if let url = item as? URL {
+                    resolved = url
+                } else if let data = item as? Data {
+                    resolved = URL(dataRepresentation: data, relativeTo: nil)
+                } else if let str = item as? String {
+                    resolved = URL(string: str)
+                } else {
+                    resolved = nil
+                }
+                if let resolved, resolved.isFileURL {
+                    urlLock.withLock { urls.append(resolved) }
+                }
+            }
+        }
+        group.notify(queue: .main) {
+            if !urls.isEmpty { importImages(from: urls) }
+        }
+        return true
+    }
+
+    private func importImages(from urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        if !CustomWallStore.canAddMore() {
+            haptic(.limit)
+            customNotice = (Copy.Pref.customLimitReached, true)
+            Panes.refit()
+            return
+        }
+        isImporting = true
+        customNotice = nil
+        CustomWallStore.add(urls: urls) { added, skippedLimit, failed in
+            isImporting = false
+            let latest = CustomWallStore.list()
+            withAnimation(reflowSpring) {
+                customEntries = latest
+            }
+            if let first = added.first {
+                haptic(skippedLimit > 0 || failed > 0 ? .limit : .land)
+                let newThemes = added.map(Theme.customTheme)
+                AppearancePane.draw(newThemes) { made in pictures.merge(made) { $1 } }
+                if categoryFilter != nil && categoryFilter != .custom {
+                    categoryFilter = .custom
+                }
+                s.set(.theme, "custom:\(first.id)")
+            } else {
+                haptic(.limit)
+            }
+            if let msg = Copy.Pref.customImportNotice(added: added.count, skipped: skippedLimit, failed: failed) {
+                customNotice = (msg, true)
+            } else if latest.count >= CustomWallStore.maxCount {
+                customNotice = (Copy.Pref.customLimitReached, false)
+            }
+            Panes.refit()
+        }
+    }
+
+    private func removeCustomImage(id: String) {
+        haptic(.change)
+        let key = "custom:\(id)"
+        AppearancePane.cache.removeValue(forKey: key)
+        pictures.removeValue(forKey: key)
+        _ = s.removeCustomTheme(id: id)
+        let latest = CustomWallStore.list()
+        withAnimation(reflowSpring) {
+            customEntries = latest
+        }
+        if latest.count < CustomWallStore.maxCount, customNotice?.text == Copy.Pref.customLimitReached {
+            customNotice = nil
+        }
+        Panes.refit()
+    }
+
+    private func syncCustomWalls(animated: Bool) {
+        let latest = CustomWallStore.list()
+        let liveKeys = Set(latest.map { "custom:\($0.id)" })
+        for k in AppearancePane.cache.keys where k.hasPrefix("custom:") && !liveKeys.contains(k) {
+            AppearancePane.cache.removeValue(forKey: k)
+        }
+        for k in pictures.keys where k.hasPrefix("custom:") && !liveKeys.contains(k) {
+            pictures.removeValue(forKey: k)
+        }
+        if customEntries != latest {
+            withAnimation(animated ? reflowSpring : nil) {
+                customEntries = latest
+            }
+        }
+        s.reconcileDeletedCustomTheme()
+        let missing = latest.map(Theme.customTheme).filter { AppearancePane.cache[$0.name] == nil }
+        if !missing.isEmpty {
+            AppearancePane.draw(missing) { made in pictures.merge(made) { $1 } }
+        }
+        if animated { Panes.refit() }
+    }
+
     private func categoryPill(title: String, target: ThemeCategory?) -> some View {
         let active = categoryFilter == target
         return Button {
@@ -475,11 +823,11 @@ struct AppearancePane: View {
         } label: {
             Text(title)
                 .font(.system(size: 11, weight: active ? .semibold : .medium))
-                .foregroundStyle(active ? Color.chukkiOnAccent : Color.primary.opacity(0.75))
+                .foregroundStyle(active ? Color.chukkiOnAccent : Color.primary.opacity(0.82))
                 .padding(.horizontal, 9)
                 .padding(.vertical, 3.5)
                 .background(
-                    Capsule().fill(active ? Color.chukkiAccentFill : Color.primary.opacity(0.06))
+                    Capsule().fill(active ? Color.chukkiAccentFill : Color.primary.opacity(0.07))
                 )
         }
         .buttonStyle(.plain)
@@ -520,13 +868,15 @@ struct AppearancePane: View {
     static func clearDrawGenerations() {
         drawGenByTheme.removeAll()
     }
-    /// Each theme's real background in small, drawn off the main thread (Glass reads the desktop picture).
-    /// only: the one swatch that changed.
+    /// Each theme's real background in small, drawn off the main thread (Glass reads the desktop picture; custom
+    /// images decode their pre-baked 304x202 thumbnails without ever loading 4K plates on Settings open).
     func render(_ only: String?) {
+        let allThemes = Theme.all + customEntries.map(Theme.customTheme)
+        let customSig = customEntries.map(\.id).joined(separator: ",")
         let key =
-            "\(s.string(.gradient))|\(s.string(.halftoneCell))|\(s.string(.gridStyle))|\(s.theme.name)|\(s.string(.bgVariant))|\(s.string(.bgLightAngle))|\(s.string(Settings.tintKey(s.theme)))"
+            "\(s.string(.gradient))|\(s.string(.halftoneCell))|\(s.string(.gridStyle))|\(s.theme.name)|\(s.string(.bgVariant))|\(s.string(.bgLightAngle))|\(s.string(Settings.tintKey(s.theme)))|\(customSig)"
         if only == nil, AppearancePane.lastCacheKey == key,
-            Theme.all.allSatisfy({ AppearancePane.cache[$0.name] != nil })
+            allThemes.allSatisfy({ AppearancePane.cache[$0.name] != nil })
         {
             if pictures.count != AppearancePane.cache.count { pictures = AppearancePane.cache }
             return
@@ -536,7 +886,7 @@ struct AppearancePane: View {
         } else {
             AppearancePane.lastCacheKey = ""
         }
-        AppearancePane.draw(Theme.all.filter { only == nil || $0.name == only }) { pictures.merge($0) { $1 } }
+        AppearancePane.draw(allThemes.filter { only == nil || $0.name == only }) { pictures.merge($0) { $1 } }
     }
     /// Draws these themes' swatches into the cache, then hands them to `then` on the main thread.
     static func draw(_ themes: [Theme], then: @escaping ([String: NSImage]) -> Void = { _ in }) {
@@ -576,53 +926,248 @@ struct AppearancePane: View {
     }
 }
 
-/// One theme: its picture (Backgrounds.swatch), its name. Selected: a 2 point accent ring 3 points out. Focused by
-/// the keyboard: the same ring in the text's colour, in place of the system's square focus ring, so there is one
-/// shape for "this one". Scales fluidly across 4 columns without clipping at narrow or wide widths.
-struct Swatch: View {
-    static let size = CGSize(width: 152, height: 101)
-    let theme: Theme, picture: NSImage?, selected: Bool, pick: () -> Void
+/// Immediate pointer-down tactile press scale for 152x101 swatch cards; instant under Reduce Motion.
+private struct SwatchButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !calm ? 0.97 : 1.0)
+            .animation(calm ? nil : .easeOut(duration: Tokens.press), value: configuration.isPressed)
+    }
+}
+
+/// Attaches the VoiceOver "Remove Image" custom action exclusively to user-imported custom swatches.
+private struct OptionalRemoveAction: ViewModifier {
+    let action: (() -> Void)?
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let action {
+            content.accessibilityAction(named: Copy.Pref.removeImage, action)
+        } else {
+            content
+        }
+    }
+}
+
+/// Refined dashed-hairline 152x101 card matching `Swatch` geometry for uploading or dropping custom wallpapers.
+private struct AddImageSwatch: View {
+    let count: Int
+    let isDropTargeted: Bool
+    let isImporting: Bool
+    let action: () -> Void
     @FocusState private var focused: Bool
     @State private var over = false
+
+    private var atLimit: Bool { count >= CustomWallStore.maxCount }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Tokens.Radius.swatch, style: .continuous)
+        let outer = RoundedRectangle(cornerRadius: Tokens.Radius.swatch + 3, style: .continuous)
+        let ringColor: Color =
+            focused && NSApp.isFullKeyboardAccessEnabled
+            ? Color.primary.opacity(0.75)
+            : isDropTargeted ? Color.accentColor : Color.primary.opacity(over && !atLimit ? 0.25 : 0)
+        let strokeColor: Color =
+            isDropTargeted
+            ? Color.accentColor.opacity(0.95)
+            : atLimit
+                ? Color.primary.opacity(0.14)
+                : Color.primary.opacity(over ? 0.36 : (highContrast ? 0.45 : 0.22))
+
         Button(action: {
             focused = true
-            pick()
+            action()
         }) {
             VStack(spacing: 5) {
-                Group {
-                    if let picture {
-                        Image(nsImage: picture).resizable()
+                ZStack {
+                    shape
+                        .fill(
+                            isDropTargeted
+                                ? Color.accentColor.opacity(0.14)
+                                : Color.primary.opacity(atLimit ? 0.025 : (over ? 0.065 : 0.035))
+                        )
+                    shape
+                        .strokeBorder(
+                            strokeColor,
+                            style: StrokeStyle(lineWidth: isDropTargeted ? 1.5 : 1.0, dash: [5, 4])
+                        )
+                    if isImporting {
+                        VStack(spacing: 5) {
+                            ProgressView().controlSize(.small)
+                            Text(Copy.Pref.customImporting)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if isDropTargeted {
+                        VStack(spacing: 4) {
+                            Image(systemName: "photo.badge.plus")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(Color.accentColor)
+                            Text(Copy.Pref.dropImagesHint)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    } else if atLimit {
+                        VStack(spacing: 4) {
+                            Image(systemName: "checkmark.circle")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Text(Copy.Pref.customCount(count))
+                                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
                     } else {
-                        Color(nsColor: theme.base)
+                        Circle()
+                            .fill(Color.primary.opacity(over ? 0.11 : 0.07))
+                            .frame(width: 28, height: 28)
+                            .overlay(
+                                Image(systemName: "plus")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(Color.primary.opacity(over ? 0.90 : 0.72))
+                            )
                     }
                 }
                 .aspectRatio(1.5, contentMode: .fit)
                 .frame(maxWidth: Swatch.size.width)
                 .clipShape(shape)
-                .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: Tokens.hairline))
                 .padding(3)
-                .overlay(
-                    RoundedRectangle(cornerRadius: Tokens.Radius.swatch + 3, style: .continuous).strokeBorder(
-                        focused && NSApp.isFullKeyboardAccessEnabled
-                            ? Color.primary.opacity(0.75)
-                            : selected ? Color.accentColor : Color.primary.opacity(over ? 0.25 : 0),
-                        lineWidth: 2))
-                Text(theme.name)
-                    .font(.system(size: Tokens.caption.size, weight: .medium))
-                    .foregroundStyle(selected ? .primary : .secondary)
+                .overlay(outer.strokeBorder(ringColor, lineWidth: 2))
+                .scaleEffect(isDropTargeted && !calm ? 1.02 : 1.0)
+                .animation(calm ? nil : .spring(response: 0.22, dampingFraction: 0.90), value: isDropTargeted)
+
+                Text(atLimit ? Copy.Pref.customCount(count) : Copy.Pref.addImage)
+                    .font(.system(size: Tokens.caption.size, weight: .medium).monospacedDigit())
+                    .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
                     .lineLimit(1)
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SwatchButtonStyle())
+        .disabled(isImporting)
         .focusEffectDisabled()
         .onHover { o in withAnimation(.easeOut(duration: o ? Tokens.hoverIn : Tokens.hoverOut)) { over = o } }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in over = false }
         .focused($focused)
-        .accessibilityLabel(Copy.Pref.themeLabel(theme.name))
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(atLimit ? Copy.Pref.customLimitReached : Copy.Pref.dropImagesHint)
+        .accessibilityLabel(atLimit ? Copy.Pref.addImageFullLabel : Copy.Pref.addImageLabel)
+        .accessibilityHint(atLimit ? Copy.Pref.customLimitReached : Copy.Pref.dropImagesHint)
+    }
+}
+
+/// One theme: its picture (Backgrounds.swatch), its name. Selected: a 2 point accent ring 3 points out. Focused by
+/// the keyboard: the same ring in the text's colour, in place of the system's square focus ring, so there is one
+/// shape for "this one". Custom swatches add a hover- and focus-revealed translucent remove button plus context menu
+/// and VoiceOver remove action.
+struct Swatch: View {
+    static let size = CGSize(width: 152, height: 101)
+    let theme: Theme
+    let picture: NSImage?
+    let selected: Bool
+    var onRemove: (() -> Void)? = nil
+    let pick: () -> Void
+    @FocusState private var focused: Bool
+    @FocusState private var removeFocused: Bool
+    @State private var over = false
+    @State private var removeOver = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Tokens.Radius.swatch, style: .continuous)
+        let showRemove = onRemove != nil && (over || removeOver || removeFocused)
+
+        VStack(spacing: 5) {
+            ZStack(alignment: .topTrailing) {
+                Button(action: {
+                    focused = true
+                    pick()
+                }) {
+                    Group {
+                        if let picture {
+                            Image(nsImage: picture).resizable()
+                        } else {
+                            Color(nsColor: theme.base)
+                        }
+                    }
+                    .aspectRatio(1.5, contentMode: .fit)
+                    .frame(maxWidth: Swatch.size.width)
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: Tokens.hairline))
+                    .padding(3)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Tokens.Radius.swatch + 3, style: .continuous).strokeBorder(
+                            focused && NSApp.isFullKeyboardAccessEnabled
+                                ? Color.primary.opacity(0.75)
+                                : selected ? Color.accentColor : Color.primary.opacity(over ? 0.25 : 0),
+                            lineWidth: 2)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(SwatchButtonStyle())
+                .focusEffectDisabled()
+                .focused($focused)
+                .accessibilityLabel(
+                    theme.isCustom
+                        ? Copy.Pref.customThemeLabel(theme.displayName) : Copy.Pref.themeLabel(theme.displayName)
+                )
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .modifier(OptionalRemoveAction(action: onRemove))
+
+                if let onRemove {
+                    Button(action: onRemove) {
+                        ZStack {
+                            Circle()
+                                .fill(
+                                    solidMaterials || highContrast
+                                        ? Color.black.opacity(0.88)
+                                        : Color.black.opacity(removeOver ? 0.78 : 0.64)
+                                )
+                                .overlay(
+                                    Circle().strokeBorder(
+                                        Color.white.opacity(
+                                            removeFocused && NSApp.isFullKeyboardAccessEnabled
+                                                ? 0.95 : (highContrast ? 0.65 : 0.28)),
+                                        lineWidth: removeFocused && NSApp.isFullKeyboardAccessEnabled ? 1.5 : 0.75
+                                    )
+                                )
+                                .frame(width: 20, height: 20)
+                                .shadow(color: Color.black.opacity(0.28), radius: 2, y: 1)
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(Color.white)
+                        }
+                        .frame(width: 24, height: 24)
+                        .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                    .focused($removeFocused)
+                    .opacity(showRemove ? 1 : 0)
+                    .scaleEffect(showRemove || calm ? 1.0 : 0.92)
+                    .animation(calm ? nil : .easeOut(duration: showRemove ? 0.14 : 0.10), value: showRemove)
+                    .padding(.top, 6)
+                    .padding(.trailing, 6)
+                    .onHover { o in removeOver = o }
+                    .help(Copy.Pref.removeImage)
+                    .accessibilityLabel(Copy.Pref.customRemoveLabel(theme.displayName))
+                }
+            }
+
+            Text(theme.displayName)
+                .font(.system(size: Tokens.caption.size, weight: .medium))
+                .foregroundStyle(selected ? .primary : .secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .onHover { o in withAnimation(.easeOut(duration: o ? Tokens.hoverIn : Tokens.hoverOut)) { over = o } }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
+            over = false
+            removeOver = false
+        }
+        .contextMenu {
+            if let onRemove {
+                Button(role: .destructive, action: onRemove) {
+                    Label(Copy.Pref.removeImage, systemImage: "trash")
+                }
+            }
+        }
     }
 }
 

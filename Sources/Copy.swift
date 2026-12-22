@@ -388,10 +388,43 @@ enum Copy {
         static let reset = "Reset", gridNone = "Void has no grid.",
             rippleNone = "Turn on the Dots or Lines grid to see ripples.",
             rippleLight = "In Halftone, clicking moves the light source."
-        static let worldTuning = "Palette and spatial depth", surfaceMotion = "Grid and motion",
-            variant = "World variant", shuffle = "Shuffle", parallax = "3D parallax",
+        static let worldTuning = "Palette and spatial depth", customize = "Customize",
+            surfaceMotion = "Grid and motion", motionSection = "Motion",
+            variant = "World variant", meshVariant = "Variant", shuffle = "Shuffle", parallax = "3D parallax",
             lightAngle = "Light angle", filterAll = "All",
             parallaxCalm = "Paused while animations are off."
+        static let addImage = "Add Image", uploadImages = "Upload\u{2026}", removeImage = "Remove Image",
+            dropImagesHint = "Drop images here",
+            customEmptyTitle = "Bring your own studio wallpaper",
+            customEmptyBody =
+                "Drop photos here or click Add Image. PNG, JPEG, HEIC, TIFF, and WebP up to 50 images.",
+            customLimitReached = "50 of 50 images saved. Remove one to add more.",
+            customImporting = "Adding images\u{2026}",
+            customPanelMessage = "Choose images to use as Chukki backgrounds.",
+            customPanelPrompt = "Add",
+            addImageLabel = "Add custom background image",
+            addImageFullLabel = "50 of 50 custom images saved"
+        static func customCount(_ n: Int, _ cap: Int = CustomWallStore.maxCount) -> String { "\(n) / \(cap)" }
+        static func customRemoveLabel(_ name: String) -> String { "Remove \(name)" }
+        static func customThemeLabel(_ name: String) -> String { "\(name), custom image" }
+        static func customImportNotice(added: Int, skipped: Int, failed: Int) -> String? {
+            if skipped > 0 && failed > 0 {
+                let addedPart = added > 0 ? "Added \(added). " : ""
+                return
+                    "\(addedPart)\(skipped) skipped at the 50 image limit, and \(failed) couldn't be opened as images."
+            }
+            if skipped > 0 {
+                if added == 0 { return "Reached the 50 image limit. Remove one to add more." }
+                return
+                    "Added \(added) \(added == 1 ? "image" : "images"). \(skipped) skipped at the 50 image limit."
+            }
+            if failed > 0 {
+                return failed == 1
+                    ? "1 file couldn't be opened as an image."
+                    : "\(failed) files couldn't be opened as images."
+            }
+            return nil
+        }
         static let snapping = "Snapping", workspaceLayout = "Layout and controls", map = "Toolbar, minimap, and video",
             newWindows = "Switcher and new windows", performance = "Performance and memory"
         static let theme = "World", cell = "Cell size", gradient = "Gradient", angle = "Angle", grid = "Grid",
