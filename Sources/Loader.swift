@@ -478,6 +478,19 @@ extension CanvasView {
                     self.loaders.removeAll { $0 === t }
                     self.vanish(t) { [weak self] in self?.dropLayers(t) }
                     log("launch: window \(id) not found, its placeholder went")
+                    // When the last saved placeholder expires and the restored camera points at empty space, fit live tiles into view.
+                    if self.loaders.isEmpty, self.viewHome == nil, self.drag == nil, self.fly == nil,
+                        self.focus == nil, !self.tiles.isEmpty
+                    {
+                        let v = self.cam
+                        let visibleFrames = self.tiles.values.filter { !$0.closing }.map { v.toView($0.layer.frame) }
+                        if !hasVisibleTile(frames: visibleFrames, view: self.bounds),
+                            let all = self.fanView() ?? self.allWindows()
+                        {
+                            log("launch: saved view held no live windows, fitting all windows")
+                            self.glide(to: all)
+                        }
+                    }
                 }
             }
         }

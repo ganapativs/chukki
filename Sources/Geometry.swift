@@ -502,6 +502,11 @@ func leavesBlank(_ gone: CGRect, others: [CGRect], view: CGRect) -> Bool {
     }
     return share(gone) >= 0.5 && !others.contains { share($0) >= 0.25 }
 }
+
+/// True when none of the live tiles appear inside `view` (used to auto-fit instead of stranding the user on an empty canvas).
+func hasVisibleTile(frames: [CGRect], view: CGRect) -> Bool {
+    frames.contains { !$0.intersection(view).isNull }
+}
 /// The part of the stage a tile's picture shows while Chrome's menus reach past its window: the place r grown to
 /// take them in, 8 points more, inside the stage. Before, the picture slid to show a submenu and the layout kept
 /// shifting. Now the window never moves: the picture grows and the stream shows only Chrome's windows, so the grown

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Deep bug hunt and two-round clean-room independent audit: fixed every P0, P1, and P2 bug across core lifecycle, concurrency, animations, media, PiP, input/shortcuts, diagnostics redaction, extension bridge, and packaging (including recursive lock deadlock removal in `MiniPlayer`, `PlayBar` occlusion state handling, sleep/wake display-link recovery, Stage Manager toast scoping, symmetric Scenes/SmartRules Undo/Redo, ObjC exception safety in `SoundFX`, and `FloorStageWindow` unification into `SolidStageWindow`)
+- Instant window lifecycle: faster launch readiness without fixed sleeps, immediate auto-adoption of new browser windows with popup/auth exclusion, instant tab tear-off and merge-back, immediate close teardown, and auto-fit recovery when saved placeholders expire or a focused window closes externally
+- Massive memory and energy crush: single-plane native 4K photo backdrops (~166 MB saved per world, 0 MB persistent VRAM), zero-bitmap `SolidStageWindow` lids, capped swatch and snapshot caches, and pressure-adaptive FPS shedding under heavy system load (steady-state live footprint dropped to `67 MB` with `0.0-0.1%` idle CPU and `610.6 MB` WindowServer RSS across 8 heavy public browser windows)
+- Curated 17 themes and "Your Images" custom backgrounds: removed the 7 blurry worlds and their 6 1080p plates (keeping `Thar`, `Taj`, `Borealis`, `Spiti`, `Citadel`, and 12 classics), added up to 50 removable custom backgrounds with drag-and-drop import, EXIF-aware <= 4K HEIC storage, 64 MB / 20,000 px import limits, and isolated background import queue, and cleaned up Appearance controls per theme capability
+- Browser isolation and player reliability: restored `canInspectBrowserDOM`, explicit `PlayBar` clicks/seeks, and unfocused multi-tab `lookKeys()` polling (51/52 real Chrome player checks passing), and inherited `disabledBrowsers` from host browsers to `<browser>.app.*` web-app shims
+- Upgrade and install safety: `scripts/install-from-source.sh` replaces `Contents` inside the existing `.app` inode so removed resources never trip `codesign --verify --deep --strict` while preserving macOS permissions
+
 ## 1.6.0
 
 - Sub-10 ms typing & interaction responsiveness: eliminates quiet-browser AX poisoning and PWA-to-host audio spillover, removes 4 Hz `SCStream` downshifts (`queueDepth = 5` on live 120 Hz streams), upgrades `Tile` frame detection to full-point-density 64-band digests (64/64 `2×12 px` caret detection on `3456×2234`, avg `0.78 ms`), presents the newest frame immediately on wake, caches steady-state TCC/LaunchServices checks off-main (`0.095 ms`), quantizes `PlayBar` symbol morphs, and isolates parallax springs

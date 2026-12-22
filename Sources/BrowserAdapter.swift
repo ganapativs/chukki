@@ -1145,8 +1145,14 @@ final class BrowserRegistry {
         case .webkit: break
         }
     }
+    /// True when a browser or the host browser of a `<browser>.app.*` web-app shim is turned off.
+    func isBundleDisabled(_ bundleID: String, disabled: Set<String>) -> Bool {
+        if disabled.contains(bundleID) { return true }
+        if let host = hostBrowser(of: bundleID), disabled.contains(host) { return true }
+        return false
+    }
     func adapter(for bundleID: String?, executable: String? = nil) -> BrowserAdapter? {
-        if let bundleID, disabledBundleIDs.contains(bundleID) { return nil }
+        if let bundleID, isBundleDisabled(bundleID, disabled: disabledBundleIDs) { return nil }
         return enabledAdapters.first { $0.matches(bundleID: bundleID, executable: executable) }
     }
     func anyAdapter(for bundleID: String?, executable: String? = nil) -> BrowserAdapter? {

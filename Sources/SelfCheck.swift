@@ -2316,5 +2316,18 @@
             DiagnosticsRedactor.redact("ghp_1234567890abcdef1234567890abcdef", enabled: true)
                 != "ghp_1234567890abcdef1234567890abcdef",
             "AU-30 DiagnosticsRedactor redacts PAT tokens")
+        // 9. Live-test regressions: empty-canvas auto-fit and PWA host disable inheritance.
+        let viewRect = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        assert(
+            !hasVisibleTile(frames: [CGRect(x: 2400, y: 0, width: 800, height: 600)], view: viewRect)
+                && !hasVisibleTile(frames: [], view: viewRect)
+                && hasVisibleTile(frames: [CGRect(x: 1600, y: 500, width: 800, height: 600)], view: viewRect),
+            "hasVisibleTile detects off-screen empty canvas so launch and external close auto-fit")
+        assert(
+            BrowserRegistry.shared.isBundleDisabled("com.google.Chrome.app.example", disabled: ["com.google.Chrome"])
+                && BrowserRegistry.shared.isBundleDisabled("com.google.Chrome", disabled: ["com.google.Chrome"])
+                && !BrowserRegistry.shared.isBundleDisabled(
+                    "com.brave.Browser.app.example", disabled: ["com.google.Chrome"]),
+            "disabledBrowsers inherits from host browser to Chromium web-app shims")
     }
 #endif

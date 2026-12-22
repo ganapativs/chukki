@@ -1521,6 +1521,25 @@ extension CanvasView {
                             } else if self.window?.isOnActiveSpace == true {
                                 (NSApp.delegate as? AppDelegate)?.back()
                             }  // never pull you back from another desktop
+                        } else if lostFocus, self.pendingSpot == nil, self.viewHome == nil, self.drag == nil,
+                            self.window?.isOnActiveSpace == true
+                        {
+                            // A focused window closed externally while Chukki or another app was frontmost:
+                            // glide to all remaining windows instead of stranding the camera on empty canvas.
+                            let v = self.fly?.to ?? self.steering?.to ?? self.cam
+                            let remaining = self.tiles.values.filter { !$0.closing }.map { v.toView($0.layer.frame) }
+                            if !remaining.isEmpty, !hasVisibleTile(frames: remaining, view: self.bounds),
+                                let all = self.fanView() ?? self.allWindows()
+                            {
+                                log("close: focused window vanished off-family, fitting all windows")
+                                if let f = self.full, !alive.contains(f.id) {
+                                    self.full = nil
+                                    self.dwellAt = 0
+                                    self.hideBars()
+                                    self.hideHead()
+                                }
+                                self.glide(to: all)
+                            }
                         }
                         // Chrome's notices (close, title, full screen, menus) from the
                         // first look. A new pid after a Chrome restart gets a new observer;
