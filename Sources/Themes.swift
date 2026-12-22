@@ -1,11 +1,56 @@
-// Themes: the 12 recipes of DESIGN.md section 2. A theme sets the palette (ink, grid) and the background.
-// Backgrounds.swift draws them.
+// Themes: 24 studio-grade recipes across Minimal, Craft, 3D Worlds, and Light categories.
+// A theme sets the palette (ink, grid, surfaces) and the procedural backdrop recipe drawn by Backgrounds.swift.
 import AppKit
 
 enum GridStyle: String, CaseIterable {
     case dots = "Dots"
     case lines = "Lines"
     case off = "Off"
+}
+
+/// Visual family of a theme so the Settings gallery can filter or group canvases without string matching.
+enum ThemeCategory: String, CaseIterable, Equatable {
+    case minimal
+    case craft
+    case spatial3D
+    case light
+
+    var displayName: String {
+        switch self {
+        case .minimal: return "Minimal"
+        case .craft: return "Craft"
+        case .spatial3D: return "3D Worlds"
+        case .light: return "Light"
+        }
+    }
+}
+
+/// Each procedural world has its own multi-plane geometric algorithm in Backgrounds.swift.
+enum WorldKind: String, CaseIterable, Equatable {
+    case thar
+    case yamuna
+    case khadi
+    case kolar
+    case kintsugi
+    case borealis
+    case gridline
+    case spiti
+    case monolith
+    case prism
+    case matcha
+    case limestone
+}
+
+/// Parameters of a handcrafted multi-plane procedural world. `toneAlpha` and `accentAlpha` cap the maximum surface
+/// blend weights so every world and user colour tint passes WCAG AA 4.5:1 ink contrast and 3:1 tile-colour contrast.
+struct WorldRecipe: Equatable {
+    let kind: WorldKind
+    var tone: NSColor
+    var accent: NSColor
+    let toneAlpha: CGFloat
+    let accentAlpha: CGFloat
+    var lightAngle: CGFloat
+    var parallaxStrength: CGFloat = 1.0
 }
 
 /// "#2B1763" as a colour, and back. nil: not one.
@@ -62,6 +107,7 @@ enum Texture {
     case contours, waves
     static let scale: CGFloat = 2  // pixels per point: the lines stay sharp
 }
+
 /// One soft spot of colour of a mesh: its centre and radius in parts of the window (the radius of its width).
 struct Blob {
     var color: NSColor
@@ -72,12 +118,32 @@ struct Blob {
         self.y = y
         self.r = r
     }
+    init(color: NSColor, x: CGFloat, y: CGFloat, r: CGFloat) {
+        self.color = color
+        self.x = x
+        self.y = y
+        self.r = r
+    }
+    /// Deterministic layout permutation for `variant` (0...7); variant 0 preserves the original coordinates.
+    func shifted(variant: Int, index: Int) -> Blob {
+        let v = min(max(variant, 0), 7)
+        guard v > 0 else { return self }
+        let angle = CGFloat(v) * (.pi / 4) + CGFloat(index) * 1.17
+        let cosA = cos(angle)
+        let sinA = sin(angle)
+        let dx = x - 0.5
+        let dy = y - 0.5
+        let nx = min(max(0.5 + dx * cosA - dy * sinA * 0.82, 0.04), 0.96)
+        let ny = min(max(0.5 + dx * sinA * 0.82 + dy * cosA, 0.04), 0.96)
+        let nr = r * (0.92 + 0.03 * CGFloat((v + index) % 5))
+        return Blob(color: color, x: nx, y: ny, r: nr)
+    }
 }
 
 struct Theme {
     /// The light under the grid. radial: a CAGradientLayer from `light` at start to the base, its radii end -
     /// start (points y-up, in parts of the window). axial: the Dusk gradient of Settings. mesh: blobs of colour
-    /// at a strength, a small picture stretched over the window.
+    /// at a strength, a small picture stretched over the window. world: multi-plane 3D procedural backdrop.
     enum Backdrop {
         case solid
         case radial(NSColor, start: CGPoint, end: CGPoint)
@@ -85,8 +151,10 @@ struct Theme {
         case mesh([Blob], CGFloat)
         case halftone(NSColor)
         case glass
-    }  // halftone: its lit cells
+        case world(WorldRecipe)
+    }
     let name: String
+    let category: ThemeCategory
     var base: NSColor, backdrop: Backdrop
     let ink: NSColor  // text and icons of the name strips, HUD, toolbar and map, at the Tokens ink strengths
     var gridColor: NSColor
@@ -99,12 +167,107 @@ struct Theme {
     var edge: CGFloat = 0, shadow: Float = 0.6
     var texture: (kind: Texture, color: NSColor, alpha: CGFloat)?
     var light = false
+    /// Deterministic seed 0...7 shifting dune ridges, gold veins, aurora curtains, starfields, kintsugi fractures,
+    /// monolith slabs, caustic arcs, paper fibers, travertine strata, and mesh blob layouts.
+    var variant: Int = 0
+    /// Per-theme parallax depth response multiplier in 0...1, combined with the user's parallax slider.
+    var parallaxStrength: CGFloat = 0.75
+
+    /// Directional studio or sun azimuth in degrees (0 = up, 90 = right), read from the world recipe or radial axis.
+    var lightAngle: CGFloat {
+        get {
+            switch backdrop {
+            case .world(let w): return w.lightAngle
+            case .radial(_, let a, let b):
+                let deg = atan2(b.x - a.x, a.y - b.y) * 180 / .pi
+                return deg < 0 ? deg + 360 : deg
+            default: return 315
+            }
+        }
+        set {
+            let norm = newValue.truncatingRemainder(dividingBy: 360)
+            let wrapped = norm < 0 ? norm + 360 : norm
+            if case .world(var w) = backdrop {
+                w.lightAngle = wrapped
+                backdrop = .world(w)
+            }
+        }
+    }
+
+    init(
+        name: String,
+        category: ThemeCategory,
+        base: NSColor,
+        backdrop: Backdrop,
+        ink: NSColor,
+        gridColor: NSColor,
+        minor: CGFloat,
+        major: CGFloat,
+        grid: GridStyle,
+        edge: CGFloat = 0,
+        shadow: Float = 0.6,
+        texture: (kind: Texture, color: NSColor, alpha: CGFloat)? = nil,
+        light: Bool = false,
+        variant: Int = 0,
+        parallaxStrength: CGFloat? = nil
+    ) {
+        self.name = name
+        self.category = category
+        self.base = base
+        self.backdrop = backdrop
+        self.ink = ink
+        self.gridColor = gridColor
+        self.minor = minor
+        self.major = major
+        self.grid = grid
+        self.edge = edge
+        self.shadow = shadow
+        self.texture = texture
+        self.light = light
+        self.variant = min(max(variant, 0), 7)
+        if let parallaxStrength {
+            self.parallaxStrength = min(max(parallaxStrength, 0), 1)
+        } else if case .world(let w) = backdrop {
+            self.parallaxStrength = min(max(w.parallaxStrength, 0), 1)
+        } else if case .mesh = backdrop {
+            self.parallaxStrength = 0.55
+        } else {
+            self.parallaxStrength = 0
+        }
+    }
+
+    func withVariant(_ v: Int) -> Theme {
+        var copy = self
+        copy.variant = min(max(v, 0), 7)
+        return copy
+    }
+
+    func withLightAngle(_ angle: CGFloat) -> Theme {
+        var copy = self
+        copy.lightAngle = angle
+        return copy
+    }
+
+    func withParallax(_ strength: CGFloat) -> Theme {
+        var copy = self
+        copy.parallaxStrength = min(max(strength, 0), 1)
+        return copy
+    }
+
+    /// True when Backgrounds pre-bakes 2 to 3 depth planes (far, mid, near) that shift via CATransform3D.
+    var multiPlane: Bool {
+        switch backdrop {
+        case .world: return true
+        default: return false
+        }
+    }
+
     /// The theme has a picture made off the main thread (Backgrounds.backdrop): the backdrop's own, or a
     /// texture's tile.
     var bitmap: Bool {
         if texture != nil { return true }
         switch backdrop {
-        case .mesh, .halftone, .glass: return true
+        case .mesh, .halftone, .glass, .world: return true
         default: return false
         }
     }
@@ -119,18 +282,25 @@ struct Theme {
         case .halftone(let lit): plain = [base, lit]
         case .glass: plain = Theme.all[0].surfaces
         case .solid: plain = [base]
+        case .world(let w):
+            let mid = mix(w.tone, over: base, w.toneAlpha)
+            let litBase = mix(w.accent, over: base, w.accentAlpha)
+            let litMid = mix(w.accent, over: mid, w.accentAlpha)
+            plain = [base, mid, litBase, litMid]
         }
         return plain + (texture.map { t in plain.map { mix(t.color, over: $0, t.alpha) } } ?? [])
     }
 
     /// The colours you can choose in Settings, in the order of their wells: the base, the light and the lines
-    /// (Topo, Wave: the texture's; else the grid's); a mesh: its spots; Halftone: the base and the cells. Dusk
-    /// has its gradient (Settings.gradient); Glass is your desktop picture and Void is lights off: none.
+    /// (Topo, Wave: the texture's; else the grid's); a mesh: its spots; Halftone: the base and the cells; a
+    /// procedural world: its base, mid surface tone, and accent highlight. Dusk has its gradient
+    /// (Settings.gradient); Glass is your desktop picture and Void is lights off: none.
     var colours: [NSColor] {
         switch backdrop {
         case .radial(let l, _, _): return [base, l, texture?.color ?? gridColor]
         case .mesh(let b, _): return b.map(\.color)
         case .halftone(let lit): return [base, lit]
+        case .world(let w): return [base, w.tone, w.accent]
         default: return []
         }
     }
@@ -156,6 +326,11 @@ struct Theme {
             case .halftone:
                 t.base = d[0]
                 t.backdrop = .halftone(d[1])
+            case .world(var w):
+                t.base = d[0]
+                w.tone = d[1]
+                w.accent = d[2]
+                t.backdrop = .world(w)
             default: break
             }
             if t.surfaces.allSatisfy({ contrast(ink, Tokens.inks(light: light).tertiary, on: $0) >= 4.5 }) { return t }
@@ -168,38 +343,39 @@ struct Theme {
     var shade: NSColor { light ? base : mix(.black, over: base, 0.45) }
 
     static let white = NSColor.white, black = NSColor.black
-    /// Each has its own light and texture, so they differ at a glance: an overhead lamp, blue film, a dusk sky,
-    /// warm embers, cold deep water, a morning sky, a map at night, fans on red lacquer, warm print dither, the
-    /// desktop picture, lights off, a sheet of paper. Drafting (like Blueprint) and Aurora (like Dusk) were
-    /// removed; `renamed` keeps their saved ids.
+    /// 24 distinct worlds: the 12 classic canvases followed by 12 multi-plane procedural worlds spanning
+    /// desert dunes, river mist symmetry, hand-spun khadi cotton, gold-veined basalt, kintsugi lacquer,
+    /// geomagnetic aurora curtains, vanishing-point spatial grids, Himalayan night skies, brutalist concrete
+    /// monoliths, dispersive optical caustics, Kyoto celadon kozo paper, and carved Roman travertine.
+    /// Drafting (like Blueprint) and Aurora (like Dusk) were removed; `renamed` keeps their saved ids.
     static let all: [Theme] = [
         Theme(
-            name: "Graphite", base: hex(0x0D0E10),
+            name: "Graphite", category: .minimal, base: hex(0x0D0E10),
             backdrop: .radial(hex(0x24262B), start: CGPoint(x: 0.5, y: 1.08), end: CGPoint(x: 1.3, y: 0.05)),
             ink: white, gridColor: white, minor: 0.12, major: 0.28, grid: .dots, edge: 0.08),
         Theme(
-            name: "Blueprint", base: hex(0x0A1A33),
+            name: "Blueprint", category: .minimal, base: hex(0x0A1A33),
             backdrop: .radial(hex(0x10284D), start: CGPoint(x: 0.5, y: 0.5), end: CGPoint(x: 1.1, y: 1.25)),
             ink: hex(0xDCEBFF), gridColor: hex(0x6FB7FF), minor: 0.10, major: 0.22, grid: .lines, edge: 0.10),
         Theme(
-            name: "Dusk", base: hex(0x07070A), backdrop: .axial, ink: white, gridColor: white, minor: 0.12, major: 0.22,
-            grid: .dots, edge: 0.09),
+            name: "Dusk", category: .minimal, base: hex(0x07070A), backdrop: .axial, ink: white, gridColor: white,
+            minor: 0.12, major: 0.22, grid: .dots, edge: 0.09),
         Theme(
-            name: "Ember", base: hex(0x0D0807),
+            name: "Ember", category: .minimal, base: hex(0x0D0807),
             backdrop: .mesh(
                 [
                     Blob(0xE8552B, 0.24, 0.72, 0.52), Blob(0xC2185B, 0.66, 0.84, 0.46),
                     Blob(0xFFA040, 0.80, 0.30, 0.42), Blob(0xA3202E, 0.40, 0.12, 0.46),
                 ], 0.30), ink: white, gridColor: white, minor: 0.10, major: 0.18, grid: .off, edge: 0.09),
         Theme(
-            name: "Tide", base: hex(0x03090F),
+            name: "Tide", category: .minimal, base: hex(0x03090F),
             backdrop: .mesh(
                 [
                     Blob(0x0FB5AE, 0.10, 0.16, 0.56), Blob(0x1F6FEB, 0.58, 0.04, 0.52),
                     Blob(0x35C88A, 0.88, 0.52, 0.40), Blob(0x4B3FD1, 0.42, 0.98, 0.46),
                 ], 0.34), ink: white, gridColor: white, minor: 0.10, major: 0.18, grid: .off, edge: 0.10),
         Theme(
-            name: "Dawn", base: hex(0xFDFAF7),
+            name: "Dawn", category: .light, base: hex(0xFDFAF7),
             backdrop: .mesh(
                 [
                     Blob(0xFFD2B3, 0.12, 0.14, 0.46), Blob(0xFFCBDD, 0.62, 0.02, 0.42),
@@ -207,29 +383,118 @@ struct Theme {
                 ], 0.45), ink: hex(0x1D1D1F), gridColor: black, minor: 0.12, major: 0.14, grid: .off, edge: 0.10,
             shadow: 0.32, light: true),
         Theme(
-            name: "Topo", base: hex(0x06110F),
+            name: "Topo", category: .craft, base: hex(0x06110F),
             backdrop: .radial(hex(0x0E2720), start: CGPoint(x: 0.28, y: 0.80), end: CGPoint(x: 1.10, y: -0.25)),
             ink: white, gridColor: white, minor: 0.10, major: 0.20, grid: .off, edge: 0.10,
             texture: (.contours, hex(0x8FE3BE), 0.17)),
         Theme(
-            name: "Wave", base: hex(0x1C070C),
+            name: "Wave", category: .craft, base: hex(0x1C070C),
             backdrop: .radial(hex(0x3E101A), start: CGPoint(x: 0.75, y: 1.02), end: CGPoint(x: 1.70, y: -0.15)),
             ink: white, gridColor: white, minor: 0.10, major: 0.20, grid: .off, edge: 0.11,
             texture: (.waves, hex(0xF0B08C), 0.16)),
         Theme(
-            name: "Halftone", base: hex(0x0A0A0A), backdrop: .halftone(Backgrounds.halftoneLit), ink: hex(0xF2EEE6),
-            gridColor: white, minor: 0.16, major: 0.24, grid: .off, edge: 0.14, shadow: 0.9),
+            name: "Halftone", category: .craft, base: hex(0x0A0A0A), backdrop: .halftone(Backgrounds.halftoneLit),
+            ink: hex(0xF2EEE6), gridColor: white, minor: 0.16, major: 0.24, grid: .off, edge: 0.14, shadow: 0.9),
         Theme(
-            name: "Glass", base: hex(0x0C0C0E), backdrop: .glass, ink: white, gridColor: white, minor: 0.10,
-            major: 0.10, grid: .dots, edge: 0.12),
+            name: "Glass", category: .minimal, base: hex(0x0C0C0E), backdrop: .glass, ink: white, gridColor: white,
+            minor: 0.10, major: 0.10, grid: .dots, edge: 0.12),
         Theme(
-            name: "Void", base: hex(0x000000), backdrop: .solid, ink: white, gridColor: white, minor: 0, major: 0,
-            grid: .off, edge: 0.10, shadow: 0),
+            name: "Void", category: .minimal, base: hex(0x000000), backdrop: .solid, ink: white, gridColor: white,
+            minor: 0, major: 0, grid: .off, edge: 0.10, shadow: 0),
         Theme(
-            name: "Paper", base: hex(0xF2F1ED),
+            name: "Paper", category: .light, base: hex(0xF2F1ED),
             backdrop: .radial(hex(0xFAFAF8), start: CGPoint(x: 0.5, y: 0.5), end: CGPoint(x: 1.1, y: 1.25)),
             ink: hex(0x1D1D1F), gridColor: black, minor: 0.14, major: 0.14, grid: .dots, edge: 0.10, shadow: 0.32,
-            light: true),  // a white page needs an edge on paper
+            light: true),
+
+        // MARK: 12 Handcrafted Multi-Plane Procedural Worlds
+
+        Theme(
+            name: "Thar", category: .spatial3D, base: hex(0x0B090C),
+            backdrop: .world(
+                WorldRecipe(
+                    kind: .thar, tone: hex(0x24160D), accent: hex(0xC88A3E),
+                    toneAlpha: 0.85, accentAlpha: 0.14, lightAngle: 288, parallaxStrength: 1.0)),
+            ink: hex(0xF5EFE6), gridColor: hex(0xF5EFE6), minor: 0.09, major: 0.18, grid: .off, edge: 0.10),
+        Theme(
+            name: "Yamuna", category: .spatial3D, base: hex(0x080D14),
+            backdrop: .world(
+                WorldRecipe(
+                    kind: .yamuna, tone: hex(0x131F2E), accent: hex(0xC97A42),
+                    toneAlpha: 0.85, accentAlpha: 0.14, lightAngle: 72, parallaxStrength: 0.90)),
+            ink: hex(0xEAF0F6), gridColor: hex(0xEAF0F6), minor: 0.09, major: 0.18, grid: .off, edge: 0.10),
+        Theme(
+            name: "Khadi", category: .craft, base: hex(0x090C13),
+            backdrop: .world(
+                WorldRecipe(
+                    kind: .khadi, tone: hex(0x131B2A), accent: hex(0x627AA6),
+                    toneAlpha: 0.85, accentAlpha: 0.15, lightAngle: 318, parallaxStrength: 0.55)),
+            ink: hex(0xEBF0F7), gridColor: hex(0x9BB2D6), minor: 0.09, major: 0.17, grid: .off, edge: 0.11),
+        Theme(
+            name: "Kolar", category: .craft, base: hex(0x090A0C),
+            backdrop: .world(
+                WorldRecipe(
+                    kind: .kolar, tone: hex(0x15181E), accent: hex(0xD4A937),
+                    toneAlpha: 0.85, accentAlpha: 0.13, lightAngle: 325, parallaxStrength: 0.80)),
+            ink: hex(0xF2EFE9), gridColor: hex(0xE2C777), minor: 0.08, major: 0.16, grid: .off, edge: 0.10),
+        Theme(
+            name: "Kintsugi", category: .craft, base: hex(0x0A090B),
+            backdrop: .world(
+                WorldRecipe(
+                    kind: .kintsugi, tone: hex(0x18151B), accent: hex(0xDCA84E),
+                    toneAlpha: 0.85, accentAlpha: 0.13, lightAngle: 42, parallaxStrength: 0.75)),
+            ink: hex(0xF4EFEA), gridColor: hex(0xE5BE73), minor: 0.08, major: 0.16, grid: .off, edge: 0.10),
+        Theme(
+            name: "Borealis", category: .spatial3D, base: hex(0x040812),
+            backdrop: .world(
+                WorldRecipe(
+                    kind: .borealis, tone: hex(0x0D1F33), accent: hex(0x1EC482),
+                    toneAlpha: 0.85, accentAlpha: 0.16, lightAngle: 24, parallaxStrength: 1.0)),
+            ink: hex(0xE8F4F2), gridColor: hex(0x6EE0B4), minor: 0.09, major: 0.18, grid: .off, edge: 0.10),
+        Theme(
+            name: "Gridline", category: .spatial3D, base: hex(0x06090E),
+            backdrop: .world(
+                WorldRecipe(
+                    kind: .gridline, tone: hex(0x0E1926), accent: hex(0x4EA8E6),
+                    toneAlpha: 0.85, accentAlpha: 0.15, lightAngle: 0, parallaxStrength: 0.95)),
+            ink: hex(0xE6F0FA), gridColor: hex(0x52AEE8), minor: 0.08, major: 0.16, grid: .off, edge: 0.10),
+        Theme(
+            name: "Spiti", category: .spatial3D, base: hex(0x04070D),
+            backdrop: .world(
+                WorldRecipe(
+                    kind: .spiti, tone: hex(0x0F1A2A), accent: hex(0x9AC0E6),
+                    toneAlpha: 0.85, accentAlpha: 0.14, lightAngle: 332, parallaxStrength: 1.0)),
+            ink: hex(0xEAF0F8), gridColor: hex(0xB8D0EA), minor: 0.08, major: 0.16, grid: .off, edge: 0.10),
+        Theme(
+            name: "Monolith", category: .spatial3D, base: hex(0x0A0B0D),
+            backdrop: .world(
+                WorldRecipe(
+                    kind: .monolith, tone: hex(0x181B21), accent: hex(0x737E91),
+                    toneAlpha: 0.85, accentAlpha: 0.14, lightAngle: 305, parallaxStrength: 0.90)),
+            ink: hex(0xEEF0F4), gridColor: hex(0xC5CBD6), minor: 0.09, major: 0.18, grid: .off, edge: 0.10),
+        Theme(
+            name: "Prism", category: .spatial3D, base: hex(0x06060A),
+            backdrop: .world(
+                WorldRecipe(
+                    kind: .prism, tone: hex(0x121D38), accent: hex(0xC46244),
+                    toneAlpha: 0.85, accentAlpha: 0.15, lightAngle: 52, parallaxStrength: 0.95)),
+            ink: hex(0xF2F2F7), gridColor: hex(0xD8DCE8), minor: 0.08, major: 0.16, grid: .off, edge: 0.10),
+        Theme(
+            name: "Matcha", category: .light, base: hex(0xE9F5E8),
+            backdrop: .world(
+                WorldRecipe(
+                    kind: .matcha, tone: hex(0xF4FAF3), accent: hex(0xBBDAB8),
+                    toneAlpha: 0.85, accentAlpha: 0.12, lightAngle: 320, parallaxStrength: 0.60)),
+            ink: hex(0x141D15), gridColor: hex(0x141D15), minor: 0.12, major: 0.16, grid: .off, edge: 0.10,
+            shadow: 0.30, light: true),
+        Theme(
+            name: "Limestone", category: .light, base: hex(0xF4F1EA),
+            backdrop: .world(
+                WorldRecipe(
+                    kind: .limestone, tone: hex(0xFAF8F3), accent: hex(0xCAC3B4),
+                    toneAlpha: 0.85, accentAlpha: 0.11, lightAngle: 295, parallaxStrength: 0.65)),
+            ink: hex(0x18181A), gridColor: hex(0x18181A), minor: 0.12, major: 0.16, grid: .off, edge: 0.10,
+            shadow: 0.30, light: true),
     ]
     /// Saved theme ids that went, and the survivor each one loads as (lower case).
     static let renamed = ["drafting": "Blueprint", "aurora": "Dusk"]

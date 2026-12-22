@@ -512,8 +512,9 @@
                 && Backgrounds.backdrop(.named("Tide"), size: CGSize(width: 160, height: 100))?.width == 40,
             "a texture is a faint tile over the light; a mesh is a quarter of the window")
         assert(
-            Theme.all.filter(\.light).map(\.name) == ["Dawn", "Paper"]
+            Theme.all.filter(\.light).map(\.name) == ["Dawn", "Paper", "Matcha", "Limestone"]
                 && Set(Theme.all.map(\.name)).count == Theme.all.count, "the light themes; no name twice")
+        worldsCheck()
         UserDefaults().removePersistentDomain(forName: suite)
         for r in 1...3 {
             assert(
