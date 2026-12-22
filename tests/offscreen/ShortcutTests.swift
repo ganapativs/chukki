@@ -1031,6 +1031,27 @@ func renderSwitches() {
     ok(
         "DisplayGate.whenQuiet waits again after a change in its wait, runs once, and at once when quiet",
         atOnce == 0 && during == 0 && after == 1 && changes == 2)
+    // the green button and Control-Command-F: counted, never really in full screen
+    final class CountingWindow: CanvasWindow {
+        var toggles = 0
+        override func toggleNow(_ sender: Any?) {
+            toggles += 1
+            DisplayGate.markChanged()
+        }
+    }
+    let w = CountingWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+    w.isReleasedWhenClosed = false
+    DisplayGate.lastChange = CACurrentMediaTime() - DisplayGate.quietSeconds + 0.2
+    w.toggleFullScreen(nil)
+    w.toggleFullScreen(nil)
+    let early = w.toggles
+    RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+    let once = w.toggles
+    DisplayGate.lastChange = CACurrentMediaTime() - DisplayGate.quietSeconds - 1
+    w.toggleFullScreen(nil)
+    ok(
+        "full screen by hand waits for the last display change, two presses are one, and at once when quiet",
+        early == 0 && once == 1 && w.toggles == 2)
     DisplayGate.lastChange = savedGate
 
     let dummyA = Tile(id: 101, window: nil2(), size: CGSize(width: 800, height: 600), origin: .zero)

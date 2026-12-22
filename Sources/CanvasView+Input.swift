@@ -38,6 +38,8 @@ extension CanvasView {
             }
             log("menu: Escape to Chrome before the jump, a menu was open")
         }
+        // the interactive tour's own small desk answers the key, and your windows stay where they are
+        if modal != nil, let tour { return tour.input.send(.key(id)) }
         if let m = modal {  // a hot key closes the modal panel; the one that opened it only closes it
             let again =
                 (id == 52 && m.kind == .switcher) || (id == 53 && m.kind == .sheet) || (id == 43 && m.kind == .scenes)

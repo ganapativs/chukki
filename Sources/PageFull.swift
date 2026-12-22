@@ -173,16 +173,18 @@ extension CanvasView {
 }
 
 /// The canvas's window. Every way in or out of its full screen comes through here (the green button, the View menu,
-/// Settings, the launch, the quit): never while a page of Chrome's is in full screen.
-final class CanvasWindow: NSWindow {
+/// Settings, the launch, the quit): never while a page of Chrome's is in full screen, nor within 2.6 s of another
+/// display change (DisplayGate). Only a quit does not wait for that: its timer counts from the ask (leaveTimeout).
+class CanvasWindow: NSWindow {
     var toggledAt = 0.0  // when the last change really began: the quit's timer counts from here
     private var turn = false  // this call is the wait's own (pagesOut), not a new one
+    private var waiting = false  // for DisplayGate: more presses in the wait are the same one
     override func toggleFullScreen(_ sender: Any?) {
         guard let v = contentView as? CanvasView, v.pageUp || !turn && v.outs.contains(where: { !$0.quick }) else {
-            let now = CACurrentMediaTime()
-            toggledAt = now
-            DisplayGate.markChanged(at: now)
-            return super.toggleFullScreen(sender)
+            guard DisplayGate.isQuiet() || (NSApp.delegate as? AppDelegate)?.leaving == true else {
+                return toggleWhenQuiet(sender)
+            }
+            return toggleNow(sender)
         }
         log("full screen: the canvas waits its turn")
         v.pagesOut { ok in
@@ -195,5 +197,26 @@ final class CanvasWindow: NSWindow {
                 v.showToast(Copy.Toast.pageStays)
             }
         }
+    }
+    private func toggleWhenQuiet(_ sender: Any?) {
+        (contentView as? CanvasView)?.showToast(Copy.Toast.fullScreenSoon)
+        guard !waiting else { return }
+        waiting = true
+        let full = styleMask.contains(.fullScreen)
+        log("full screen: waits \(Int(DisplayGate.remaining() * 1000)) ms for the last display change")
+        DisplayGate.whenQuiet { [weak self] in
+            guard let self else { return }
+            self.waiting = false
+            let app = NSApp.delegate as? AppDelegate
+            // a quit began, or the launch or Settings made the same change in the wait
+            guard app?.leaving != true, app?.gone != true, self.styleMask.contains(.fullScreen) == full else { return }
+            self.toggleFullScreen(sender)
+        }
+    }
+    func toggleNow(_ sender: Any?) {
+        let now = CACurrentMediaTime()
+        toggledAt = now
+        DisplayGate.markChanged(at: now)
+        super.toggleFullScreen(sender)
     }
 }

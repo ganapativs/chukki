@@ -262,7 +262,7 @@ Late answers to old requests are dropped.
 - **View:** Go to Window… ⌃⌥K; Back ⌃⌥[; Forward ⌃⌥]; All Windows ⌥Tab; Zoom In ⌘=; Zoom Out ⌘-; Fit This Window ⌘0; Show Grid ⌘'; Snap to Grid; Alignment Guides; Enter Full Screen ⌃⌘F.
 - **Arrange:** Grid ⌃⌥G; By Profile ⌃⌥P; Around This Window ⌃⌥F; By Last Use ⌃⌥T; Fill Screen ⌃⌥R; Fan Out Stack ⌃⌥S; Stack With (the window with the keyboard); Unstack.
 - **Window:** Minimize ⌘M; Zoom; Window Size; Move Out of Chukki; Bring Back Window; each window with ⌃⌥1 to 9.
-- **Help:** Keyboard Shortcuts ⌃⌥/ (works also while Chrome has the keyboard; ⌘? is a second way while Chukki is in front); Interactive Tour… (5-chapter walkthrough in `Onboarding.swift`).
+- **Help:** Keyboard Shortcuts ⌃⌥/ (works also while Chrome has the keyboard; ⌘? is a second way while Chukki is in front); Interactive Tour… (5-chapter walkthrough in `Onboarding.swift`; while it is open the four-finger tap, pinch, scroll and every ⌃⌥ key act on its own small desk, never on your windows).
 - **Tooltips** (with key): New window, All windows, Arrange, Go to a window, Keyboard shortcuts, Settings, Close window, Fit all windows.
 - **Map:** "4 windows", "1 window".
 - **Terms:** "window" for what lies on the canvas (never "tile"); "stack" (never "pile"). "Go to" for reaching a window by key or name. Gesture rows: Pan (Scroll, Option-drag), Select Several (Drag canvas), Zoom, Go to a Window (Click name), Work in a Window, New Window Here, Rename (Double-click name), Move Window (Drag name), No Snapping, Stack, Tear Off (Option-drag name).
@@ -309,7 +309,7 @@ Rules for both:
 - Moved out to the desktop, a window leaves its mark on the canvas at its spot; a click there, or Bring Back Window in the menus and the Dock's menu, brings it back to that spot.
 - Chrome's small window of a page (Google Meet's) shows on the canvas over any window; a click in it is a click in the real one.
 - Another app's drag (a screenshot's picture) passes over a window and goes in only where it rests for 0.15 s. From there it comes out at the window's edge and the screen's, so it can go on to another app or desktop.
-- A page's full screen (a video's f) fills that hidden display, and the view goes to it as in focus. Escape, or any way out of focus, ends it: the window gets its own size and place back. The canvas's own full screen never changes while a page is in full screen; if Chrome keeps it, a toast says so.
+- A page's full screen (a video's f) fills that hidden display, and the view goes to it as in focus. Escape, or any way out of focus, ends it: the window gets its own size and place back. The canvas's own full screen never changes while a page is in full screen; if Chrome keeps it, a toast says so. Within 2.6 s of another display change it waits for the rest of that time, with a toast; a quit does not wait.
 - With the title out the page's tabs beside it stay the page's. One more move up goes to the Mac's menu bar.
 - Nothing pops: what comes or goes fades and moves from what you see now, and can turn round half way. The clock is part of the zoom. Not blended, on purpose: the switcher (keys, many times a day) and a window's new page layout over 10% (a stretched page looks worse).
 - Reduce Motion: the same steps as fades.

@@ -864,6 +864,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         "tap: not for the canvas, front app \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none")"
                     )
                 }
+                if s.modal != nil, let tour = s.tour { return tour.input.send(.tap4) }
                 s.goPointed()
             }
             // as Option-Tab. In another app the tap is that app's, and under VoiceOver it is
@@ -1053,6 +1054,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // modalAt: when it opened (updateLOD)
     var modal: (kind: ModalKind, backdrop: Backdrop, panel: NSView)?, modalAt = 0.0, switcher: Switcher?,
         scenesPanel: ScenesPanel?, newWindowPopover: NewWindowPopoverView?
+    weak var tour: OnboardingModel?  // open: the four-finger tap and the hot keys are its own (Onboarding.swift)
     /// Tracks a Safari/browser tile whose Touch ID or password unlock prompt (coreautha/SecurityAgent) took focus,
     /// so Chukki stays out of the way during unlock and smoothly returns to the tile once authenticated.
     var authReturn: (tile: Tile, at: Double)?

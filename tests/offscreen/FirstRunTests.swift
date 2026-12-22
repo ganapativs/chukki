@@ -208,6 +208,61 @@ func renderSettings() {
     }
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
     renderOnboarding()
+    clickTour()
+}
+
+/// A press in the tour's card stays with the card, only one beside it closes it; the hot keys are the tour's.
+func clickTour() {
+    func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "tour:", s) }
+    let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+    let win = NSWindow(contentRect: v.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+    win.contentView = v  // never shown
+    v.openOnboarding()
+    guard let m = v.modal, let tour = v.tour else { return ok("opens", false) }
+    // In a window on the screen AppKit hands the backdrop every press the card did not take. This window is never
+    // shown, so the test hands it over.
+    func press(_ p: CGPoint) {
+        m.backdrop.mouseDown(
+            with: NSEvent.mouseEvent(
+                with: .leftMouseDown, location: p, modifierFlags: [], timestamp: 0, windowNumber: win.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+    }
+    let f = m.panel.frame
+    for (x, y) in [(0.5, 0.5), (0.01, 0.5), (0.9, 0.06), (0.5, 0.99)] {
+        press(CGPoint(x: f.minX + f.width * x, y: f.minY + f.height * y))
+    }
+    ok("a press on the card leaves it open", v.modal != nil)
+
+    var got: [String] = []
+    let heard = tour.input.sink { got.append("\($0)") }
+    for id in [1, 12, 40, 52, 53] { v.hotKey(id) }
+    ok(
+        "a hot key goes to the tour and leaves it open: \(got)",
+        v.modal != nil && got == [1, 12, 40, 52, 53].map { "key(\($0))" })
+    heard.cancel()
+
+    let host = OnboardingHostView(frame: .zero, model: tour)
+    func type(_ s: String, _ code: Int) {
+        host.keyDown(
+            with: NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: s, charactersIgnoringModifiers: s, isARepeat: false, keyCode: UInt16(code))!)
+    }
+    tour.select(.tabsMusic)
+    type("p", 35)
+    type("u", 32)
+    type(" ", 49)
+    let typed = tour.query
+    type("", 51)
+    type("", 51)
+    let less = tour.query
+    type("", 53)
+    ok("letters search in chapter 4, Escape clears them first", typed == "pu " && less == "p" && tour.query.isEmpty)
+    ok("and the tour is still open in that chapter", v.modal != nil && tour.chapter == .tabsMusic)
+    ok("every shortcut has a name", AppDelegate.hotKeyTable(0).allSatisfy { TourInput.key($0.2).name != nil })
+
+    press(CGPoint(x: 20, y: 20))
+    ok("a press beside the card closes it", v.modal == nil)
 }
 
 /// Interactive tour chapters, Esc/Skip/completion persistence, procedural SoundFX buffers, 45 ms haptic gate,

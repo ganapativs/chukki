@@ -3,6 +3,7 @@
 // empty-canvas card, and replayable anytime from Settings > General.
 import AppKit
 import Carbon.HIToolbox
+import Combine
 import SwiftUI
 
 extension Color {
@@ -41,8 +42,40 @@ enum OnboardingChapter: Int, CaseIterable, Identifiable {
     }
 }
 
+/// What your hands really did while the tour is open: the chapter on show acts on it as the canvas would.
+enum TourInput {
+    case tap4  // four fingers, or a two-finger double tap (smart zoom)
+    case key(Int)  // a hot key's id (CanvasView.hotKey)
+    case scroll(CGSize)
+    case row(Int)  // up and down in the search list
+}
+
+extension TourInput {
+    /// What the shortcut does, for the last chapter's key tester. nil: no shortcut.
+    var name: String? {
+        switch self {
+        case .tap4: "Four-finger tap: all windows"
+        case .key(1): "All windows"
+        case .key(let i) where (11...19).contains(i): "Window \(i - 10)"
+        case .key(let i) where (21...24).contains(i): "Next window over"
+        case .key(let i) where (30..<30 + Layout.allCases.count).contains(i): Layout.allCases[i - 30].title
+        case .key(let i) where i >= 60 && i - 60 < AppDelegate.menuKeys.count:
+            Copy.key(AppDelegate.menuKeys[i - 60].id).title
+        case .key(let i):
+            [
+                40: "Fan out a stack", 41: "Split", 42: "Swap the split", 43: "Scenes", 50: "Back", 51: "Forward",
+                52: "Search", 53: "All shortcuts", 54: "Last window", 56: "The playing video", 57: "Focus",
+                58: "Lock the view", 59: "Zen mode",
+            ][i]
+        case .scroll, .row: nil
+        }
+    }
+}
+
 final class OnboardingModel: ObservableObject {
-    @Published var chapter: OnboardingChapter
+    @Published var chapter: OnboardingChapter { didSet { query = "" } }
+    @Published var query = ""  // what you type in the search of chapter 4
+    let input = PassthroughSubject<TourInput, Never>()
     var onDismiss: (() -> Void)?
 
     init(initial: OnboardingChapter = .fourDots) {
@@ -114,7 +147,30 @@ final class OnboardingHostView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
 
+    override func scrollWheel(with e: NSEvent) {
+        model.input.send(.scroll(CGSize(width: e.scrollingDeltaX, height: e.scrollingDeltaY)))
+    }
+    override func smartMagnify(with e: NSEvent) { model.input.send(.tap4) }
+    /// Chapter 4 searches as you type: letters, Delete, Space in a word, and the arrows for the row.
+    private func searchKey(_ e: NSEvent) -> Bool {
+        guard model.chapter == .tabsMusic, e.modifierFlags.isDisjoint(with: [.command, .control]) else { return false }
+        switch Int(e.keyCode) {
+        case kVK_UpArrow: model.input.send(.row(-1))
+        case kVK_DownArrow: model.input.send(.row(1))
+        case kVK_Delete where !model.query.isEmpty: model.query.removeLast()
+        case kVK_Escape where !model.query.isEmpty: model.query = ""
+        case kVK_Space where !model.query.isEmpty: model.query += " "
+        default:
+            guard let c = e.characters, !c.isEmpty, c.allSatisfy(\.isLetter), model.query.count < 24 else {
+                return false
+            }
+            model.query += c
+        }
+        return true
+    }
+
     override func keyDown(with e: NSEvent) {
+        if searchKey(e) { return }
         switch Int(e.keyCode) {
         case kVK_Escape:
             model.skip()
@@ -164,6 +220,7 @@ extension CanvasView {
         content.addSubview(host)
 
         openModal(.sheet, panel)
+        tour = model
         modal?.backdrop.onClick = { [weak self] in
             Settings.shared.set(.introSeen, true)
             self?.closeModal()
@@ -283,15 +340,15 @@ struct OnboardingTourView: View {
                 Group {
                     switch model.chapter {
                     case .fourDots:
-                        FourDotsStageView(settings: settings)
+                        FourDotsStageView(settings: settings, input: model.input)
                     case .fly:
-                        FourFingersFlyStageView(settings: settings)
+                        FourFingersFlyStageView(settings: settings, input: model.input)
                     case .stackSplit:
-                        StackSplitSnapStageView(settings: settings)
+                        StackSplitSnapStageView(settings: settings, input: model.input)
                     case .tabsMusic:
-                        TabsAndMusicStageView(settings: settings)
+                        TabsAndMusicStageView(settings: settings, model: model)
                     case .tuned:
-                        TunedForMacStageView(settings: settings)
+                        TunedForMacStageView(settings: settings, input: model.input)
                     }
                 }
                 .padding(14)
@@ -380,6 +437,7 @@ private struct FourDotsMark: View {
 
 private struct FourDotsStageView: View {
     @ObservedObject var settings: Settings
+    let input: PassthroughSubject<TourInput, Never>
     @State private var organized = true
     @State private var pulse = false
     @State private var limitWarning = false
@@ -461,7 +519,7 @@ private struct FourDotsStageView: View {
                     .scaleEffect(organized ? 1.0 : 1.24)
                 }
                 .overlay(alignment: .bottom) {
-                    Text(organized ? "Click to scatter & pull back" : "Click to gather onto desk")
+                    Text(organized ? "Four-finger tap or click to scatter" : "Now tap again to gather")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -474,11 +532,12 @@ private struct FourDotsStageView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
-            .onTapGesture {
-                haptic(organized ? .press : .land)
-                tourAnimate(response: 0.34, damping: 0.84) {
-                    organized.toggle()
-                    pulse = organized
+            .onTapGesture { toggle() }
+            .onReceive(input) { i in
+                switch i {
+                case .tap4, .key(1): toggle()
+                case .key: haptic(.limit)
+                default: break
                 }
             }
 
@@ -576,10 +635,21 @@ private struct FourDotsStageView: View {
     }
 }
 
+extension FourDotsStageView {
+    fileprivate func toggle() {
+        haptic(organized ? .press : .land)
+        tourAnimate(response: 0.34, damping: 0.84) {
+            organized.toggle()
+            pulse = organized
+        }
+    }
+}
+
 // MARK: - Chapter 2: "Four fingers to fly."
 
 private struct FourFingersFlyStageView: View {
     @ObservedObject var settings: Settings
+    let input: PassthroughSubject<TourInput, Never>
 
     private enum CameraMode: Equatable {
         case overview
@@ -589,7 +659,10 @@ private struct FourFingersFlyStageView: View {
 
     @State private var mode: CameraMode = .overview
     @State private var hoveredIndex: Int? = 0
-    @State private var pinchZoomed = false
+    // the small desk's camera: zoom follows your fingers, zoomFrom is where the pinch began
+    @State private var zoom: CGFloat = 1
+    @State private var zoomFrom: CGFloat = 1
+    @State private var pan: CGSize = .zero
 
     private let cards: [(title: String, cap: String, accent: Color, pos: CGPoint)] = [
         ("Architecture Spec", "1", .blue, CGPoint(x: -145, y: -46)),
@@ -602,6 +675,38 @@ private struct FourFingersFlyStageView: View {
         switch mode {
         case .overview: hoveredIndex ?? 0
         case .nearFull(let i), .edgeFocus(let i): i
+        }
+    }
+    private func fly(_ to: CameraMode) {
+        haptic(.change)
+        tourAnimate(response: 0.22, damping: 0.95) {
+            mode = to
+            zoom = 1
+            pan = .zero
+        }
+        zoomFrom = 1
+        if case .nearFull(let i) = to { hoveredIndex = i }
+    }
+    private func toggleOverview() { fly(mode == .overview ? .nearFull(activeIdx) : .overview) }
+    private func toggleEdge() {
+        let i = activeIdx
+        if case .edgeFocus = mode { fly(.nearFull(i)) } else { fly(.edgeFocus(i)) }
+    }
+    private func take(_ i: TourInput) {
+        switch i {
+        case .tap4, .key(1): toggleOverview()
+        case .key(57): toggleEdge()
+        case .key(let id) where (11...14).contains(id): fly(.nearFull(id - 11))
+        // left, right, up, down in the two by two
+        case .key(let id) where (21...24).contains(id):
+            let c = activeIdx
+            fly(.nearFull([c & ~1, c | 1, c & ~2, c | 2][id - 21]))
+        case .key: haptic(.limit)
+        case .scroll(let d):
+            guard mode == .overview else { return }
+            pan.width = min(max(pan.width + d.width, -160), 160)
+            pan.height = min(max(pan.height + d.height, -80), 80)
+        case .row: break
         }
     }
 
@@ -663,15 +768,13 @@ private struct FourFingersFlyStageView: View {
                         let scale: CGFloat =
                             isTarget
                             ? 1.52
-                            : inNear ? 0.72 : (pinchZoomed ? 1.12 : 0.94)
+                            : inNear ? 0.72 : 0.94 * zoom
                         let offset: CGPoint =
                             isTarget
                             ? .zero
                             : inNear
                                 ? CGPoint(x: c.pos.x * 1.45, y: c.pos.y * 1.45)
-                                : CGPoint(
-                                    x: c.pos.x * (pinchZoomed ? 1.12 : 1.0),
-                                    y: c.pos.y * (pinchZoomed ? 1.12 : 1.0))
+                                : CGPoint(x: c.pos.x * zoom + pan.width, y: c.pos.y * zoom + pan.height)
 
                         MiniStageWindow(
                             title: c.title,
@@ -690,33 +793,30 @@ private struct FourFingersFlyStageView: View {
                             }
                         }
                         .onTapGesture {
-                            if isTarget {
-                                haptic(.change)
-                                tourAnimate(response: 0.22, damping: 0.95) { mode = .overview }
-                            } else {
-                                haptic(.change)
-                                tourAnimate(response: 0.22, damping: 0.95) { mode = .nearFull(i) }
-                            }
+                            fly(isTarget ? .overview : .nearFull(i))
                         }
                     }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
+            .contentShape(Rectangle())
             .gesture(
                 MagnificationGesture()
+                    .onChanged { val in
+                        if mode == .overview { zoom = min(max(zoomFrom * val, 0.6), 1.9) }
+                    }
                     .onEnded { val in
-                        haptic(.snap)
-                        tourAnimate(response: 0.22, damping: 0.92) {
-                            if val > 1.15 {
-                                mode = .nearFull(activeIdx)
-                            } else if val < 0.88 {
-                                mode = .overview
-                                pinchZoomed = false
-                            }
+                        if mode == .overview, zoom > 1.55 {
+                            fly(.nearFull(activeIdx))
+                        } else if mode == .overview ? zoom < 0.9 : val < 0.88 {
+                            fly(.overview)
+                        } else {
+                            zoomFrom = zoom
                         }
                     }
             )
+            .onReceive(input) { take($0) }
 
             // Interactive gesture trigger pills
             HStack(spacing: 8) {
@@ -728,26 +828,22 @@ private struct FourFingersFlyStageView: View {
                         return false
                     }()
                 ) {
-                    haptic(.change)
-                    tourAnimate(response: 0.22, damping: 0.95) {
-                        if case .overview = mode {
-                            mode = .nearFull(activeIdx)
-                        } else {
-                            mode = .overview
-                        }
-                    }
+                    toggleOverview()
                 }
 
                 TourActionPill(
                     title: "Pinch Zoom",
                     symbol: "hand.pinch",
-                    active: pinchZoomed && mode == .overview
+                    active: zoom > 1.05 && mode == .overview
                 ) {
+                    let to: CGFloat = zoom > 1.05 ? 1 : 1.3
                     haptic(.snap)
                     tourAnimate(response: 0.22, damping: 0.90) {
                         mode = .overview
-                        pinchZoomed.toggle()
+                        zoom = to
+                        pan = .zero
                     }
+                    zoomFrom = to
                 }
 
                 TourActionPill(
@@ -758,14 +854,7 @@ private struct FourFingersFlyStageView: View {
                         return false
                     }()
                 ) {
-                    let idx = activeIdx
-                    if case .edgeFocus = mode {
-                        haptic(.change)
-                        tourAnimate(response: 0.24, damping: 0.94) { mode = .nearFull(idx) }
-                    } else {
-                        haptic(.land)
-                        tourAnimate(response: 0.24, damping: 0.94) { mode = .edgeFocus(idx) }
-                    }
+                    toggleEdge()
                 }
             }
         }
@@ -776,6 +865,7 @@ private struct FourFingersFlyStageView: View {
 
 private struct StackSplitSnapStageView: View {
     @ObservedObject var settings: Settings
+    let input: PassthroughSubject<TourInput, Never>
 
     private enum StageFormation: Equatable {
         case arranged
@@ -923,23 +1013,38 @@ private struct StackSplitSnapStageView: View {
                         return false
                     }()
                 ) {
-                    haptic(.snap)
-                    tourAnimate(response: 0.26, damping: 0.90) {
-                        if case .split(let wide) = formation {
-                            formation = .split(wideLeft: !wide)
-                        } else {
-                            formation = .split(wideLeft: false)
-                        }
-                    }
+                    split()
                 }
                 TourActionPill(
                     title: "Arrange \u{00B7} \(modPrefix)G",
                     symbol: "wand.and.rays",
                     active: formation == .arranged
                 ) {
-                    haptic(.change)
-                    tourAnimate(response: 0.28, damping: 0.90) { formation = .arranged }
+                    form(.arranged)
                 }
+            }
+        }
+        .onReceive(input) { i in
+            switch i {
+            case .key(40): form(formation == .fanned ? .stacked : .fanned)
+            case .key(41): split()
+            case .tap4, .key(1), .key(30...34): form(.arranged)
+            case .key: haptic(.limit)
+            default: break
+            }
+        }
+    }
+    private func form(_ to: StageFormation) {
+        haptic(to == .stacked ? .land : .change)
+        tourAnimate(response: 0.26, damping: 0.88) { formation = to }
+    }
+    private func split() {
+        haptic(.snap)
+        tourAnimate(response: 0.26, damping: 0.90) {
+            if case .split(let wide) = formation {
+                formation = .split(wideLeft: !wide)
+            } else {
+                formation = .split(wideLeft: false)
             }
         }
     }
@@ -967,6 +1072,9 @@ private struct StackSplitSnapStageView: View {
 
 private struct TabsAndMusicStageView: View {
     @ObservedObject var settings: Settings
+    @ObservedObject var model: OnboardingModel
+    @State private var searching = false
+    @State private var pipDrag: CGSize = .zero
     @State private var scope: SwitcherScope = .all
     @State private var pickedRow = 0
     @State private var isPlaying = true
@@ -997,10 +1105,17 @@ private struct TabsAndMusicStageView: View {
     ]
 
     private var visibleRows: [SampleRow] {
-        switch scope {
-        case .all: allRows
-        case .windows: allRows.filter { !$0.isTab }
-        case .tabs: allRows.filter(\.isTab)
+        let q = model.query.trimmingCharacters(in: .whitespaces)
+        return allRows.filter {
+            (scope == .all || $0.isTab == (scope == .tabs))
+                && (q.isEmpty || $0.title.localizedCaseInsensitiveContains(q))
+        }
+    }
+    private func snapPip(right: Bool, top: Bool) {
+        haptic(.snap)
+        tourAnimate(response: Tokens.miniThrow.response, damping: Tokens.miniThrow.damping) {
+            pipCorner = top ? (right ? 0 : 3) : (right ? 1 : 2)
+            pipDrag = .zero
         }
     }
 
@@ -1015,9 +1130,15 @@ private struct TabsAndMusicStageView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.secondary)
-                    Text("Search windows or tabs")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+                    let live = searching || !model.query.isEmpty
+                    Text(
+                        model.query.isEmpty
+                            ? (live ? "Type to search" : Copy.Switcher.placeholder) : model.query
+                    )
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(model.query.isEmpty ? .secondary : .primary)
+                    .lineLimit(1)
+                    if live { Capsule().fill(Color.accentColor).frame(width: 1.5, height: 13) }
                     Spacer()
                     Text("\(modPrefix)K")
                         .font(.system(size: 10, weight: .semibold))
@@ -1053,6 +1174,12 @@ private struct TabsAndMusicStageView: View {
                     }
                 }
 
+                if visibleRows.isEmpty {
+                    Text(Copy.Switcher.noMatch(model.query))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 6)
+                }
                 VStack(spacing: 4) {
                     ForEach(Array(visibleRows.enumerated()), id: \.element.id) { idx, row in
                         let selected = idx == min(pickedRow, max(visibleRows.count - 1, 0))
@@ -1116,17 +1243,12 @@ private struct TabsAndMusicStageView: View {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .strokeBorder(Color.primary.opacity(0.10), lineWidth: Tokens.hairline)
                         )
-                    Text("Click PiP to snap corners")
+                    Text("Drag or click it to snap corners")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    Button {
-                        haptic(.snap)
-                        tourAnimate(response: Tokens.miniThrow.response, damping: Tokens.miniThrow.damping) {
-                            pipCorner = (pipCorner + 1) % 4
-                        }
-                    } label: {
+                    Group {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 4) {
                                 Circle().fill(Color.green).frame(width: 5, height: 5)
@@ -1156,8 +1278,22 @@ private struct TabsAndMusicStageView: View {
                                 .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
                         )
                     }
-                    .buttonStyle(.plain)
                     .padding(8)
+                    .offset(pipDrag)
+                    .gesture(
+                        DragGesture(minimumDistance: 4)
+                            .onChanged { pipDrag = $0.translation }
+                            .onEnded { d in  // it flies on with your hand, as the real one
+                                let to = d.predictedEndTranslation
+                                snapPip(
+                                    right: abs(to.width) > 50 ? to.width > 0 : pipCorner < 2,
+                                    top: abs(to.height) > 30 ? to.height < 0 : pipCorner == 0 || pipCorner == 3)
+                            }
+                    )
+                    .onTapGesture { nextCorner() }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { nextCorner() }
                     .accessibilityLabel("Snap floating video to next corner")
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1250,6 +1386,28 @@ private struct TabsAndMusicStageView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .onReceive(model.input) { take($0) }
+        .onChange(of: model.query) { pickedRow = 0 }
+    }
+
+    private func nextCorner() {
+        let c = (pipCorner + 1) % 4
+        snapPip(right: c < 2, top: c == 0 || c == 3)
+    }
+    private func take(_ i: TourInput) {
+        switch i {
+        case .key(52):
+            haptic(.press)
+            searching.toggle()
+            model.query = ""
+        case .row(let d):
+            let to = min(max(pickedRow + d, 0), max(visibleRows.count - 1, 0))
+            haptic(to == pickedRow ? .limit : .pass)
+            tourAnimate(response: 0.18, damping: 0.95) { pickedRow = to }
+        case .key(56): nextCorner()  // the playing video
+        case .key: haptic(.limit)
+        default: break
+        }
     }
 
     private var pipAlignment: Alignment {
@@ -1266,6 +1424,8 @@ private struct TabsAndMusicStageView: View {
 
 private struct TunedForMacStageView: View {
     @ObservedObject var settings: Settings
+    let input: PassthroughSubject<TourInput, Never>
+    @State private var tried: String?  // the shortcut you just pressed
     @State private var swatches: [String: NSImage] = AppearancePane.cache
 
     private var samplerThemes: [Theme] {
@@ -1414,12 +1574,15 @@ private struct TunedForMacStageView: View {
                     }
                     .buttonStyle(.plain)
 
-                    HStack(spacing: 10) {
-                        Text("\(modPrefix)K Search")
-                        Text("\(modPrefix)/ Shortcuts")
+                    Group {
+                        if let tried {
+                            Label(tried, systemImage: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
+                        } else {
+                            Text("Try one: \(modPrefix)K, \(modPrefix)G or \u{2325}Tab").foregroundStyle(.secondary)
+                        }
                     }
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 }
                 .padding(10)
                 .frame(width: 224, alignment: .leading)
@@ -1428,6 +1591,11 @@ private struct TunedForMacStageView: View {
                         .fill(Color.primary.opacity(0.05))
                 )
             }
+        }
+        .onReceive(input) { i in
+            guard let name = i.name else { return }
+            haptic(.land)
+            tourAnimate(response: 0.2, damping: 0.92) { tried = name }
         }
         .onAppear {
             AppearancePane.draw(samplerThemes) { made in

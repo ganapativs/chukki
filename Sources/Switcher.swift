@@ -108,6 +108,7 @@ enum ModalKind { case switcher, scenes, sheet, firstRun }
 /// the camera stays still under the blur. Reduce Transparency: a solid scrim (black 0.35).
 final class Backdrop: NSView {
     var onClick: (() -> Void)?
+    weak var panel: NSView?
     init(frame: NSRect, solid: Bool, light: Bool) {
         super.init(frame: frame)
         wantsLayer = true
@@ -131,8 +132,14 @@ final class Backdrop: NSView {
     required init?(coder: NSCoder) { fatalError() }
     // the blur inside takes no clicks of its own
     override func hitTest(_ p: NSPoint) -> NSView? { frame.contains(p) ? self : nil }
-    override func mouseDown(with e: NSEvent) { onClick?() }
-    override func rightMouseDown(with e: NSEvent) { onClick?() }
+    // AppKit hands a press that no view of the panel takes to the view behind it, this one, and SwiftUI hands on
+    // every press, those on its buttons too: only one beside the panel closes it
+    private func press(_ e: NSEvent) {
+        if let panel, panel.frame.contains(panel.superview?.convert(e.locationInWindow, from: nil) ?? .zero) { return }
+        onClick?()
+    }
+    override func mouseDown(with e: NSEvent) { press(e) }
+    override func rightMouseDown(with e: NSEvent) { press(e) }
     override func scrollWheel(with e: NSEvent) {}
     override func magnify(with e: NSEvent) {}
     override func smartMagnify(with e: NSEvent) {}
@@ -794,6 +801,7 @@ extension CanvasView {
         endRename(commit: true)
         peekAt(nil)
         let b = Backdrop(frame: bounds, solid: solidMaterials, light: Settings.shared.theme.light)
+        b.panel = panel
         b.onClick = { [weak self] in
             self?.closeModal()
             log("modal: closed by a click outside")

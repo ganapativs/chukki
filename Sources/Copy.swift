@@ -263,6 +263,7 @@ enum Copy {
         static let
             protected = "Protected video shows black here. Move the window to your desktop to watch it.",
             moveOut = "Move Out"
+        static let fullScreenSoon = "Full screen changes in a moment."
         static let nothingClosed = "Nothing closed to reopen."
         static let noLink = "This page has no web address to copy."
         static func copied(_ n: Int) -> String { n == 1 ? "Link copied." : "\(n) links copied." }
@@ -328,7 +329,7 @@ enum Copy {
                 "Tap with four fingers or press Option-Tab to zoom between the whole desk and any window, or go edge-to-edge with Focus."
         static let ch3Title = "Stack, split, and snap.",
             ch3Body =
-                "Drag one window onto another to stack them, fan a stack open in place, or snap a pair side by side."
+                "Drag one window onto another to stack them, fan a stack open in place, or snap a pair side by side. The shortcuts work here too."
         static let ch4Title = "Every tab and song in reach.",
             ch4Body =
                 "Jump straight to any open tab across your browsers, control playing music from the corner, and float active video."
