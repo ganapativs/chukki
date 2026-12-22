@@ -178,12 +178,28 @@ extension CanvasView {
         if streamWork { streamsCheckDue = true }
         if streamWork || fly != nil || steering != nil { wake() }
     }
+    /// True when a stage lid frame would overlap the user's main canvas screen (guards against macOS clamping a lid
+    /// onto the main display during a display reconfiguration).
+    static func lidOverlapsMain(_ lidFrame: NSRect, mainFrame: NSRect) -> Bool {
+        !mainFrame.isEmpty && lidFrame.intersects(mainFrame.insetBy(dx: 8, dy: 8))
+    }
     /// Yes: Chrome paints every stage window at the stage's rate all the time, also outside the view and while
     /// you work elsewhere. A lid is a plain opaque window of this app over one stage window: macOS tells Chrome
     /// it is covered and it stops painting. `want` is the set of windows to cover now. It is set in the pass at
     /// rest only; any move of the view (apply) and any window that gets the keyboard take the lids off first.
     func lid(_ want: Set<CGWindowID>) {
-        guard want != Set(lids.keys), !Tile.quitting else { return }
+        guard !Tile.quitting else { return }
+        let mainFrame = window?.screen?.frame ?? NSScreen.main?.frame ?? .zero
+        var evicted = false
+        for (id, w) in lids where CanvasView.lidOverlapsMain(w.frame, mainFrame: mainFrame) {
+            w.alphaValue = 0
+            lidPool.append(w)
+            lids[id] = nil
+            tiles[id]?.setLidded(false)
+            evicted = true
+            log("lids: evicted window \(id) lid after macOS clamped it onto main screen")
+        }
+        guard want != Set(lids.keys) || evicted else { return }
         // Off means alpha 0, not orderOut. The lids came off in the first frame of a view move, and
         // orderOut cost that frame 13 to 17 ms on the main thread. A window at alpha 0 stays in the window
         // list and covers nothing, so Chrome paints the window under it again.
@@ -196,6 +212,11 @@ extension CanvasView {
         let top = mainTop()
         for id in want where lids[id] == nil {
             guard let t = tiles[id], let r = place(t) else { continue }
+            let target = NSRect(x: r.minX - 2, y: top - r.maxY - 2, width: r.width + 4, height: r.height + 4)
+            if CanvasView.lidOverlapsMain(target, mainFrame: mainFrame) {
+                log("lids: skipped window \(id), target lid overlaps main screen")
+                continue
+            }
             let w =
                 lidPool.popLast()
                 ?? {
@@ -211,8 +232,14 @@ extension CanvasView {
                     return w
                 }()
             t.setLidded(true)  // before the lid shows: the tile keeps its last picture of the page
-            w.setFrame(
-                NSRect(x: r.minX - 2, y: top - r.maxY - 2, width: r.width + 4, height: r.height + 4), display: false)
+            w.setFrame(target, display: false)
+            if CanvasView.lidOverlapsMain(w.frame, mainFrame: mainFrame) {
+                w.alphaValue = 0
+                lidPool.append(w)
+                t.setLidded(false)
+                log("lids: skipped window \(id), macOS clamped lid onto main screen")
+                continue
+            }
             w.alphaValue = 1
             if !w.isVisible { w.orderFront(nil) }  // once per lid window; from then on only its alpha and frame change
             lids[id] = w

@@ -436,7 +436,9 @@ extension CanvasView {
         let hasAudio = playBar != nil
         let audioW: CGFloat = hasAudio ? 32 : 0
         let moreW: CGFloat = 28
-        let rest = 4 + ew + 4 + 10 + 4 + 12 + 10 + audioW + moreW + 4 + 28 + 4
+        let icon = t.appIcon ?? t.app?.icon
+        let iconW: CGFloat = icon != nil ? 22 : 0
+        let rest = 4 + ew + 4 + 10 + iconW + 4 + 12 + 10 + audioW + moreW + 4 + 28 + 4
         let nw = max(min(name.fittingSize.width.rounded(.up), 220, bounds.width - 32 - rest), 0)
         let W = rest + nw
         let (bar, content) = glass(NSSize(width: W, height: 36), radius: Tokens.Radius.toolbar)
@@ -481,10 +483,16 @@ extension CanvasView {
             if let s = self, let t = s.tiles[id] { s.focusWindow(t) }
         }  // Press[0]: tests click it (WebTest.swift)
         let nx = 4 + ew + 4
-        name.frame = NSRect(x: nx + 10, y: 10, width: nw, height: 16)
+        if let icon {
+            let iv = NSImageView(frame: NSRect(x: nx + 10, y: 10, width: 16, height: 16))
+            iv.image = icon
+            iv.imageScaling = .scaleProportionallyUpOrDown
+            content.addSubview(iv)
+        }
+        name.frame = NSRect(x: nx + 10 + iconW, y: 10, width: nw, height: 16)
         content.addSubview(name)
-        mark("chevron.down", nx + 10 + nw + 4, 12, 8)
-        let menu = button(nx, 10 + nw + 4 + 12 + 10, title(t), nil) { [weak self] in
+        mark("chevron.down", nx + 10 + iconW + nw + 4, 12, 8)
+        let menu = button(nx, 10 + iconW + nw + 4 + 12 + 10, title(t), nil) { [weak self] in
             guard let s = self, let t = s.tiles[id], let b = s.focusBar else { return }
             log("menu: window \(id), its title in focus")
             s.tileMenu(t).withIcons.popUp(
@@ -508,7 +516,7 @@ extension CanvasView {
                 playingNow ? "pause.fill" : "play.fill"
             ) { [weak self] in
                 guard let s = self, let pb = s.playBar else { return }
-                s.press(pb.track, 0)
+                s.playPause(pb.track)
             }
             pbBtn.contentTintColor = playingNow ? Tokens.accent : ink
         }

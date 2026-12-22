@@ -43,7 +43,7 @@ swap_all(
     "nil",
     min_count=25,
 )
-swap_all(sources, r"(\bt|\$0|\bu)\.window != nil", r"\1.id > 0", min_count=39)
+swap_all(sources, r"(\bt|\$0|\bu)\.window != nil", r"\1.id > 0", min_count=38)
 swap("Sources/Stacks.swift", r"private func sayOpener", "func sayOpener")
 # A window that is never shown is on no Space.
 swap("Sources/CanvasView+Input.swift", r"guard window\?\.isOnActiveSpace == true else \{ return \}\n(\s*hotNow = true)", r"\1")

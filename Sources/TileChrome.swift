@@ -144,6 +144,13 @@ extension CanvasView {
         }
         t.stateMark.bounds.size.width = 16
         t.stateMark.isHidden = true
+        t.browserMark.anchorPoint = .zero
+        t.browserMark.bounds = CGRect(x: 0, y: 0, width: 16, height: 16)
+        t.browserMark.position.y = 8
+        t.browserMark.contentsGravity = .resizeAspect
+        t.browserMark.minificationFilter = .trilinear
+        t.browserMark.contentsScale = 2
+        t.browserMark.isHidden = true
         t.focusMark.contents = headMarks["focus"]
         t.moreMark.contents = headMarks["more"]
         for m in [t.focusMark, t.moreMark] { m.opacity = 0 }
@@ -158,7 +165,7 @@ extension CanvasView {
         // (layoutLabel).
         clip.addSublayer(t.label)
         for l in [
-            t.keyCap, t.keyText, t.mono, t.monoText, t.dot, clip, t.label, t.stateMark,
+            t.keyCap, t.keyText, t.browserMark, t.mono, t.monoText, t.dot, clip, t.label, t.stateMark,
             t.focusMark, t.moreMark, t.closer,
         ] {
             l.actions = still
@@ -229,9 +236,23 @@ extension CanvasView {
         }
         t.stateMark.position.x = t.stateMark.isHidden ? -100 : x
         if !t.stateMark.isHidden { x += 21 }
-        let m = t.monoText.string as? String ?? ""
-        t.mono.blend(hidden: m.isEmpty && t.appIcon == nil)
-        if !t.mono.isHidden {
+        let stripW = t.layer.bounds.width * cam.scale
+        let showIcon = shouldShowBrowserIcon(t, stripWidth: stripW)
+        t.browserMark.removeAnimation(forKey: "blend")
+        t.browserMark.isHidden = !showIcon
+        if showIcon {
+            t.browserMark.frame = CGRect(x: x, y: 8, width: 16, height: 16)
+            x += 22
+        }
+        let showMono = shouldShowMono(t, stripWidth: stripW)
+        if animated {
+            t.mono.blend(hidden: !showMono)
+        } else {
+            // Drop any lingering opacity/hidden animation so narrow tiles never flash the monogram over the title.
+            t.mono.removeAnimation(forKey: "blend")
+            t.mono.isHidden = !showMono
+        }
+        if showMono {
             t.mono.frame = CGRect(x: x, y: 8, width: 16, height: 16)
             t.monoText.frame = CGRect(x: 0, y: -2, width: 16, height: 16)
             x += 22
@@ -365,7 +386,7 @@ extension CanvasView {
             c.map { Chrome.onColour($0).cgColor }
                 ?? (on ? Tokens.onAccent(self) : ink.withAlphaComponent(Tokens.inkSecondary).cgColor),
             Tokens.focusRingFade)
-        t.mono.backgroundColor = t.appIcon == nil ? ink.withAlphaComponent(Tokens.monogram).cgColor : nil
+        t.mono.backgroundColor = ink.withAlphaComponent(Tokens.monogram).cgColor
         t.monoText.ink(ink.withAlphaComponent(Tokens.inkPrimary).cgColor, Tokens.focusRingFade)
         CATransaction.commit()
     }
@@ -610,6 +631,10 @@ extension CanvasView {
     // Right-click empty canvas: New Window Here, Arrange, Go to Window.
     override func rightMouseDown(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
+        if let pop = newWindowPopover, !pop.frame.contains(p) {
+            closeNewWindowPopover(animated: true)
+            return
+        }
         pressedRim(p)
         let u = underPointer(p)  // as a left click finds its tile
         // The toolbar's padding, the map, the toast and the coach line: no menu of the tile or canvas under

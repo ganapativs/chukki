@@ -326,12 +326,13 @@ extension CanvasView {
         CATransaction.begin()
         CATransaction.setDisableActions(!animated || calm)
         if let lt = tiles[pair.left] {
-            setSize(lt, size: pair.leftWas, zoom: ownZoom(lt), centre: pair.leftPos, moving: false)
+            // Queue the browser resize before setSize updates t.size so sizeLanded still sees the delta.
             sizeLanded(lt, pair.leftWas, immediate: true)
+            setSize(lt, size: pair.leftWas, zoom: ownZoom(lt), centre: pair.leftPos, moving: false)
         }
         if let rt = tiles[pair.right] {
-            setSize(rt, size: pair.rightWas, zoom: ownZoom(rt), centre: pair.rightPos, moving: false)
             sizeLanded(rt, pair.rightWas, immediate: true)
+            setSize(rt, size: pair.rightWas, zoom: ownZoom(rt), centre: pair.rightPos, moving: false)
         }
         CATransaction.commit()
         if animated {
@@ -361,6 +362,9 @@ extension CanvasView {
         let leftCentre = CGPoint(x: worldOrigin.x + leftW / 2, y: worldOrigin.y + totalH / 2)
         let rightCentre = CGPoint(x: worldOrigin.x + leftW + gap + rightW / 2, y: worldOrigin.y + totalH / 2)
 
+        // Queue the real browser resizes before setSize overwrites lt.size/rt.size (sizeLanded guards on delta).
+        sizeLanded(lt, leftSize, immediate: true)
+        sizeLanded(rt, rightSize, immediate: true)
         CATransaction.begin()
         CATransaction.setDisableActions(!animated || calm)
         CATransaction.setAnimationDuration(0.22)
@@ -374,9 +378,6 @@ extension CanvasView {
         setSize(lt, size: leftSize, zoom: 1, centre: leftCentre, moving: animated)
         setSize(rt, size: rightSize, zoom: 1, centre: rightCentre, moving: animated)
         CATransaction.commit()
-
-        sizeLanded(lt, leftSize, immediate: true)
-        sizeLanded(rt, rightSize, immediate: true)
 
         var c = Camera(scale: 1, offset: .zero)
         c.offset = CGPoint(x: 0, y: 0)

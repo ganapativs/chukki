@@ -209,7 +209,7 @@ final class Tile: NSObject, SCStreamOutput {
     let mono = CALayer(), monoText = CATextLayer()  // The profile's letter after the key cap
     // Consolidated header layers: one priority `stateMark` (audio > Always-Live > saver) on the left, and
     // 3 right-side hover actions (`focusMark`, `moreMark`, `closer`). Saves 6 CALayers per tile.
-    let focusMark = CALayer(), moreMark = CALayer(), stateMark = CALayer()
+    let focusMark = CALayer(), moreMark = CALayer(), stateMark = CALayer(), browserMark = CALayer()
     // the strip text's own width in screen points (name): the label is never wider, so a short title is not
     // drawn again at each zoom
     var titleW = CGFloat.greatestFiniteMagnitude
@@ -363,6 +363,7 @@ final class Tile: NSObject, SCStreamOutput {
         // song that is from
         songSince = 0.0
     var soundOf: String?, soundAt = 0.0  // PlayBar.swift: the title of the tab that sounds, and since when
+    var frontAudio = false  // main thread: true when this window's active tab outputs audio (toolbar/page/MediaRemote)
     // MoveOut.swift: the mark of a window you moved out, its size in screen points, and VoiceOver's button for
     // it
     var card = CGSize.zero, markItem: AXItem?
@@ -394,7 +395,7 @@ final class Tile: NSObject, SCStreamOutput {
     /// foreign: another app's window (an input method's list, a password panel) lies over the window you are
     /// in: only then its picture shows other apps' windows. newcomer: another tile's window came to its place,
     /// and the running filter does not leave it out yet.
-    var foreign = false, newcomer = false
+    var foreign = false, newcomer = false, pipOnly = false
     var alone: Bool { window?.owningApplication != nil && (reach != nil || !(wide && foreign)) }
     /// The running stream shows the right part, but not the right windows.
     var filterDue: Bool { part != nil && part == shown && (newcomer || alone != filterAlone) }
@@ -507,15 +508,18 @@ final class Tile: NSObject, SCStreamOutput {
         cfg.ignoreShadowsSingleWindow = true
         cfg.scalesToFit = true
         if let part, let o = on?.at { cfg.sourceRect = part.offsetBy(dx: -o.x, dy: -o.y) }
-        let sides = part.flatMap { p in
-            region.map { r in
-                [(0.01, 0.05), (0.99, 0.05), (0.01, 0.95), (0.99, 0.95)].map {
-                    CGPoint(
-                        x: (r.minX - p.minX + r.width * $0.0) / p.width,
-                        y: (r.minY - p.minY + r.height * $0.1) / p.height)
+        let sides =
+            pipOnly
+            ? nil
+            : part.flatMap { p in
+                region.map { r in
+                    [(0.01, 0.05), (0.99, 0.05), (0.01, 0.95), (0.99, 0.95)].map {
+                        CGPoint(
+                            x: (r.minX - p.minX + r.width * $0.0) / p.width,
+                            y: (r.minY - p.minY + r.height * $0.1) / p.height)
+                    }
                 }
             }
-        }
         Tile.lock.lock()
         edges = sides.map { (cfg.width, cfg.height, $0) }
         Tile.lock.unlock()
@@ -536,12 +540,19 @@ final class Tile: NSObject, SCStreamOutput {
         // minimized window's tile), so only this app's go in.
         let alone = alone
         let others = Tile.others?(self) ?? []
-        let refilter = alone != filterAlone || newcomer || stage != nil && stage?.displayID != filterOn
+        let refilter =
+            alone != filterAlone || newcomer || stage != nil && stage?.displayID != filterOn
+            || (pipOnly && filterOn != stage?.displayID)
         filterAlone = alone
         filterOn = stage?.displayID
         newcomer = false
         func onStage() -> SCContentFilter {
-            alone
+            // Native floating PiP windows (notably Firefox/Gecko) omit hardware video layers under
+            // desktopIndependentWindow capture, so capture the PiP window as composited on its hidden display.
+            if pipOnly {
+                return SCContentFilter(display: stage!, including: [window])
+            }
+            return alone
                 ? SCContentFilter(
                     display: stage!, including: [app!],
                     exceptingWindows: others.filter { $0.owningApplication?.processID == app!.processID })

@@ -4,7 +4,7 @@
 
 <h1 align="center">Chukki</h1>
 
-<p align="center">All your Chrome windows, live, on one infinite canvas.</p>
+<p align="center">All your browser windows, live, on one infinite canvas.</p>
 
 <p align="center"><a href="https://ganapativs.github.io/chukki">ganapativs.github.io/chukki</a></p>
 
@@ -19,9 +19,9 @@
   <img src="assets/screenshots/tour.gif" width="960" alt="Going into a window with a four-finger tap, then moving, resizing and stacking windows on the canvas">
 </p>
 
-Chukki is a Mac app for people who keep a lot of Chrome windows open. It lays them out on a canvas you can pan and zoom. Every window stays live, and you can click, type and scroll in any of them right there.
+Chukki is a Mac app for people who keep a lot of browser windows open. It lays out Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia on one canvas you can pan and zoom. Every window stays live, and you can click, type and scroll in any of them right there.
 
-**Uses your existing Chrome.** Chukki works directly with the Google Chrome you already have installed and open. It doesn't bundle a separate Chromium browser or ask you to set anything up again. Your profiles, logins, bookmarks, cookies, and extensions stay right where they are.
+**Uses your existing browsers.** Chukki works directly with the browsers you already have installed and open — Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia. It doesn't bundle a separate Chromium browser or ask you to set anything up again. Your profiles, logins, bookmarks, cookies, and extensions stay right where they are.
 
 ## Install
 
@@ -33,7 +33,7 @@ The script downloads the latest release, checks it and copies it to your Applica
 
 You can also download `Chukki.dmg` from the [latest release](https://github.com/ganapativs/chukki/releases/latest) and drag the app to Applications. macOS will stop the first launch, because the app is not notarized by Apple. Go to System Settings > Privacy & Security and click Open Anyway. You only do this once.
 
-You need macOS 14 or later and Google Chrome with English menus.
+You need macOS 14 or later and a supported browser with English menus.
 
 ## Permissions
 
@@ -41,8 +41,8 @@ Chukki asks for two permissions when you first open it.
 
 | Permission | What it is for |
 | --- | --- |
-| Screen Recording | Showing your windows live. The equalizer also uses it to hear Chrome's sound. |
-| Accessibility | Moving Chrome windows, and passing your clicks and keys to them. |
+| Screen Recording | Showing your windows live. The equalizer also uses it to hear browser sound. |
+| Accessibility | Moving browser windows, and passing your clicks and keys to them. |
 
 No telemetry. Chukki has no account, collects no data, and never sends anything about you or your windows.
 
@@ -83,7 +83,7 @@ Drag one window onto another to stack them. Open a stack and it lays its windows
 - **Zen Mode (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>Z</kbd>):** folds the toolbar, map, and playing bar into one quiet capsule at the bottom center. Click it to bring everything back.
 - **Always-Live windows:** pin up to `liveWindows - 1` windows from the title bar so a video or dashboard never pauses when you work elsewhere.
 - **Split lock controls (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>L</kbd>):** lock pan, zoom, and arrange independently. Lock the canvas at your preferred scale and still use a four-finger tap to jump into any window.
-- **Zero-flicker Focus Mode:** transitions directly between mobile/tablet and desktop sizes without flashing the wrong layout. Holding at the bottom edge uses a `0.55 s` Dock-like delay so brushing Chrome's bottom UI never pops the bars, and `Settings > Canvas > Toolbar position` can center the toolbar clear of vertical tabs.
+- **Zero-flicker Focus Mode:** transitions directly between mobile/tablet and desktop sizes without flashing the wrong layout. Holding at the bottom edge uses a `0.55 s` Dock-like delay so brushing the browser's bottom UI never pops the bars, and `Settings > Canvas > Toolbar position` can center the toolbar clear of vertical tabs.
 
 ![Zen Mode folding the chrome away over six live sites](assets/screenshots/zen.png)
 
@@ -95,7 +95,8 @@ Drag one window onto another to stack them. Open a stack and it lays its windows
 - **Scenes (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>J</kbd>):** save and restore named layouts, stacks, colours, and Always-Live pins in `scenes.json`. Reboot-resilient fingerprint matching survives `CGWindowID` resets across browser restarts, with inline Save/Update/Delete and Undo.
 - **Quick Split-View Pair Focus (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>D</kbd>, swap <kbd>Control</kbd> <kbd>Option</kbd> <kbd>X</kbd>):** focus two windows side by side with an interactive 6 pt center seam that snaps between `50/50`, `65/35`, and `35/65` with haptic feedback.
 - **Smart rules & domain auto-stacking:** opt-in `Settings > Canvas` toggles (`autoStackMedia`, `autoStackDomain`, `autoColorProfile`, all off by default), custom rules in `rules.json`, and `Arrange > Apply Smart Rules`.
-- **Browser engine abstraction:** `Settings > Canvas > Browser engines` selects `Chromium` (default), `Chromium+Safari`, or `All` (adds Firefox / Zen).
+- **Per-browser selector:** `Settings > Canvas > Browsers` lets you toggle each installed browser (Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia) individually with live running indicators and an active count pill, while rescuing any hidden-display windows if a browser is turned off.
+- **Multi-browser `+` launcher:** click `+` to open a floating glass launcher with a browser strip and running indicators, per-browser profiles (with quiet one-click Private pills on multi-profile browsers and explicit Normal/Private rows otherwise), a Web Apps grid, and live search across browsers, profiles, private modes, and apps (`←`/`→` switches browsers, `⌘1`–`⌘7` jump, `⌥↵` opens in Private).
 - **Opt-in local extension bridge:** off by default (`extensionBridge`). Connects to the bundled MV3 companion ([extension/README.md](extension/README.md)) over an owner-only POSIX Unix socket (`0600`, zero network exposure).
 
 ![Tab-scoped Spotlight switcher searching both windows and individual tabs](assets/screenshots/switcher-tabs.png)
@@ -106,8 +107,8 @@ Drag one window onto another to stack them. Open a stack and it lays its windows
 
 Some other things it does:
 
-- Arranges windows by grid, Chrome profile, last use, or around the one you are in.
-- Shows what is playing with MediaRemote metadata recovery, play, next, and seek, without stealing scroll focus on track changes, plus an equalizer in [eight looks](assets/screenshots/equalizer.png).
+- Arranges windows by grid, browser profile, last use, or around the one you are in.
+- Shows what is playing across Chrome, Safari, Firefox, Brave, Edge, Dia, Music, and Spotify with play, next, and seek, without stealing scroll focus on track changes, plus an equalizer in [eight looks](assets/screenshots/equalizer.png).
 - Keeps a playing video in the corner when you move away from it.
 - Moves a window out to your desktop, and back in.
 - Defaults haptic feedback to Snaps only, and culls off-screen work for smooth 120 fps scaling with 100+ windows.
@@ -117,12 +118,12 @@ Some other things it does:
 
 ## How it works
 
-1. Chukki creates a display that you can't see, and moves your Chrome windows onto it. Chrome thinks they are on a normal screen, so it keeps drawing them.
+1. Chukki creates a display that you can't see, and moves your browser windows onto it. Each browser thinks they are on a normal screen, so it keeps drawing them.
 2. macOS's ScreenCaptureKit sends a live picture of each window, and the canvas shows those pictures as tiles.
-3. When you go into a tile, your pointer moves to the same spot in the real window. Hover, clicks, scrolling and typing are then handled by Chrome itself.
+3. When you go into a tile, your pointer moves to the same spot in the real window. Hover, clicks, scrolling and typing are then handled by the browser itself.
 4. When you quit, the windows go back to where they were.
 
-By default there is no extension and no change to Chrome, and Chukki never reads Chrome's files. An optional local-only native messaging bridge ([extension/README.md](extension/README.md)) uses an owner-only Unix socket (`0600`) when turned on in Settings. The hidden display uses a private macOS interface (`CGVirtualDisplay`), because there is no public one. [How it works](docs/how-it-works.md) has the details.
+Chromium browsers are enabled by default, and Safari and Firefox can be turned on in Settings. By default there is no extension and no change to your browsers, and Chukki never reads their files. An optional local-only native messaging bridge ([extension/README.md](extension/README.md)) uses an owner-only Unix socket (`0600`) when turned on in Settings. The hidden display uses a private macOS interface (`CGVirtualDisplay`), because there is no public one. [How it works](docs/how-it-works.md) has the details.
 
 ## Performance
 
@@ -140,7 +141,10 @@ The extra memory is the cost of the hidden display. It belongs to macOS's Window
 
 ## Limitations
 
-- Chromium is the primary, fully tested engine (with English menus). Safari and Firefox/Zen adapters can be enabled in `Settings > Canvas > Browser engines`, though their Accessibility behavior varies by browser version.
+- English menus are required for Accessibility menu matching across all supported browsers (Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia).
+- Safari locked Private Browsing shows the macOS Touch ID or password unlock sheet. Chukki steps back for the unlock prompt and returns to the window once unlocked.
+- Dia leaves "Incognito" out of its window title. Chukki marks Dia Private windows opened from its launcher as Private, while pre-existing ones show as regular windows.
+- Individual tab indexing inside the Switcher works across Chromium browsers (Google Chrome, Brave, Microsoft Edge), including vertical tabs. Safari, Safari Technology Preview, Firefox, and Dia windows all appear and switch as windows, though their Accessibility tab trees vary by version.
 - Protected video, such as Netflix, shows black in a tile. Move the window out to watch it.
 - Stage Manager is off while Chukki runs. It comes back when you quit.
 - About one fast zoom in four drops a frame.
@@ -170,4 +174,4 @@ Chukki means dot in Kannada and Telugu. The name follows the core gesture:
 
 ## License
 
-[MIT](LICENSE). Chukki is not affiliated with Google. Chrome is a trademark of Google LLC.
+[MIT](LICENSE). Chukki is not affiliated with Google, Apple, Mozilla, Brave, Microsoft, or The Browser Company.

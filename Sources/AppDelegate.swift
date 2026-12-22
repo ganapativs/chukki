@@ -218,6 +218,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 return noErr
             }, 1, &spec, nil, nil)
         let front = { (app: NSRunningApplication?) in
+            // System authentication sheet (Touch ID / password unlock for Safari Private Browsing):
+            // remember the active tile, step out of the way cleanly, and never fight the auth prompt.
+            if let v = self.canvas, isSystemAuthApp(app) {
+                if let t = v.focus ?? v.inside {
+                    v.authReturn = (t, CACurrentMediaTime())
+                    log("auth: \(app?.localizedName ?? "system auth") activated for window \(t.id)")
+                }
+                self.hotKeys.forEach { UnregisterEventHotKey($0) }
+                self.hotKeys = []
+                if let t = v.inside, let p = CGEvent(source: nil)?.location {
+                    v.noteDrag()
+                    v.leaveForAWhile(t, p) { v.leaveTile(why: "other app") }
+                }
+                return
+            }
+            // Auth sheet just dismissed and returned focus to the browser tile: bring the canvas back to it.
+            if let v = self.canvas, let pending = v.authReturn {
+                let elapsed = CACurrentMediaTime() - pending.at
+                if elapsed >= 30 {
+                    v.authReturn = nil
+                } else if let bid = app?.bundleIdentifier, bid == pending.tile.app?.bundleIdentifier {
+                    v.authReturn = nil
+                    if !self.window.isOnActiveSpace {
+                        let t = pending.tile
+                        log("auth: returning to unlocked window \(t.id) after \(String(format: "%.1f", elapsed)) s")
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            self.back()
+                            if v.tiles[t.id] === t { v.focusOn(t) }
+                        }
+                    }
+                }
+            }
             // a tile's app in front (Chrome, X): the hot keys stay, the pointer stays in the tile. Edge
             // or Brave with no tile: their keys are theirs (BREAK-IT 2)
             let ours = !self.gone && (app?.processIdentifier == getpid() || self.canvas?.ownsTile(app) == true)
@@ -253,6 +285,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 }
             }
             if !ours {
+                self.canvas?.closeNewWindowPopover(animated: false)
                 self.hotKeys.forEach { UnregisterEventHotKey($0) }
                 self.hotKeys = []
                 if let v = self.canvas, let t = v.inside, let p = CGEvent(source: nil)?.location {
@@ -330,7 +363,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 .batterySaver, .openAtLogin, .updates, .haptics, .liveWindows, .clock, .showMap, .mapOpen, .clickFocus,
                 .ripple, .focusBackdrop, .halftoneAt, .halftoneCell, .playBar, .equalizer, .eqLook, .eqSmall,
                 .eqColours,
-                .saverEvery, .toolbarPlace, .browserEngines, .switcherScope, .switcherTabs, .autoStackMedia,
+                .saverEvery, .toolbarPlace, .browserEngines, .disabledBrowsers, .switcherScope, .switcherTabs,
+                .autoStackMedia,
                 .autoStackDomain, .autoColorProfile:
                 break
             }
@@ -620,6 +654,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc func newIncognito() {
         if let c = canvas {
             c.openWindow(
+                browserID: c.focus?.app?.bundleIdentifier ?? chromeID,
                 profile: c.focus?.profile, incognito: true,
                 at: c.cam.toWorld(CGPoint(x: c.bounds.midX, y: c.bounds.midY)))
         }

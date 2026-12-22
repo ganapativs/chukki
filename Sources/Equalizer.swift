@@ -107,7 +107,9 @@ final class Ears: NSObject, SCStreamOutput, SCStreamDelegate {
             guard let self, let c,
                 let d = c.displays.first(where: { CGDisplayIsBuiltin($0.displayID) != 0 }) ?? c.displays.first
             else { return failed("no display") }
-            let heard = c.applications.filter { ids.contains($0.bundleIdentifier) }
+            let heard = c.applications.filter { app in
+                ids.contains { app.bundleIdentifier == $0 || app.bundleIdentifier.hasPrefix($0 + ".") }
+            }
             guard !heard.isEmpty else { return failed("the app is not in the list") }
             // a picture cannot be refused: the smallest, once in 10 s, of apps whose windows are on
             // other displays

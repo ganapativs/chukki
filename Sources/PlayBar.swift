@@ -385,8 +385,8 @@ final class PlayBar: NSView {
         let apps = ((track.on ? [track] : []) + (track.on ? [] : heard)).map { t in
             t.tile == nil ? t.app : t.tile.flatMap { canvas?.tiles[$0]?.app?.bundleIdentifier } ?? chromeID
         }  // ponytail: while this one plays the rows' bars move with it, also those of another program
-        // a web app's browser plays for it
-        eq.set(on, Set(apps + browserIDs.filter { b in apps.contains { $0.hasPrefix(b + ".app.") } }))
+        // Include WebKit/Gecko audio helpers and host browsers for web apps so every browser animates the equalizer.
+        eq.set(on, BrowserRegistry.shared.audioBundlePrefixes(for: Set(apps)))
     }
     /// How much of the song is played, if its player says it (SongSpot).
     private var spot: SongSpot? { canvas?.songSpots[track.key] }
@@ -920,6 +920,49 @@ func tint(_ l: CALayer, _ ink: NSColor, _ a: CGFloat, _ d: Double) {
     l.add(f, forKey: "tint")
 }
 
+/// Matches a MediaRemote Now Playing snapshot deterministically to the right browser tile (including WebKit/Gecko
+/// XPC helper processes such as `com.apple.WebKit.GPU` and `org.mozilla.plugincontainer`).
+func matchNowPlayingTileID(
+    bundleID: String?, pid: pid_t, title: String,
+    candidates: [(
+        id: CGWindowID, bundleID: String?, pid: pid_t, title: String, isAudio: Bool, soundAt: Double, used: Double
+    )]
+) -> CGWindowID? {
+    let helperEngine: BrowserEngine? = bundleID.flatMap { b in
+        if b.hasPrefix("com.apple.WebKit.") { return .webkit }
+        if b.hasPrefix("org.mozilla.plugincontainer") { return .gecko }
+        return nil
+    }
+    let q = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    var best: (id: CGWindowID, score: Int, soundAt: Double, used: Double)?
+    for c in candidates {
+        let exactBid = bundleID.map { !$0.isEmpty && c.bundleID == $0 } ?? false
+        let samePid = pid > 0 && c.pid == pid
+        let engineMatch =
+            helperEngine.map { eng in
+                c.bundleID.flatMap { BrowserRegistry.shared.anyAdapter(for: $0)?.engine } == eng
+            } ?? false
+        guard exactBid || samePid || engineMatch else { continue }
+        var score = 0
+        let t = c.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty, !t.isEmpty,
+            t.localizedCaseInsensitiveContains(q) || q.localizedCaseInsensitiveContains(t)
+        {
+            score += 100
+        }
+        if exactBid { score += 40 }
+        if c.isAudio { score += 20 }
+        if let cur = best {
+            if (score, c.soundAt, c.used) > (cur.score, cur.soundAt, cur.used) {
+                best = (c.id, score, c.soundAt, c.used)
+            }
+        } else {
+            best = (c.id, score, c.soundAt, c.used)
+        }
+    }
+    return best?.id
+}
+
 extension CanvasView {
     /// Called once, at the start.
     // at once: by default an app that is not in front gets these messages when it comes to the front
@@ -938,31 +981,33 @@ extension CanvasView {
                 self?.layoutPlay()
             }
         }
-        if !hooks {
+        if !hooks || ProcessInfo.processInfo.arguments.contains("--nowplaying") {
             NowPlayingBridge.shared.start { [weak self] snap in self?.applyNowPlaying(snap) }
         }
     }
     /// Instant MediaRemote Now Playing update: keeps album art, title, artist and seek spot crisp at 0 ms lag
-    /// across YouTube Music, Spotify and any Chromium PWA/tab even when narrow, covered or paused.
+    /// across YouTube Music, Spotify, Safari, Safari TP, Firefox, Brave, Edge, Dia, and any Chromium PWA/tab.
     func applyNowPlaying(_ snap: NowPlayingSnapshot) {
         guard !Tile.quitting else { return }
-        let matched: Tile? =
-            tiles.values.first { t in
-                guard !t.closing, t.window != nil else { return false }
-                if let b = snap.bundleID, !b.isEmpty, t.app?.bundleIdentifier == b { return true }
-                return false
-            }
-            ?? tiles.values.filter { t in
-                !t.closing && t.window != nil && snap.pid > 0 && t.pid == snap.pid
-            }.sorted { a, b in
-                let aAudio = a.media == .audio ? 1 : 0
-                let bAudio = b.media == .audio ? 1 : 0
-                if aAudio != bAudio { return aAudio > bAudio }
-                let aMatch = (a.tabTitle ?? a.window?.title ?? "").localizedCaseInsensitiveContains(snap.title) ? 1 : 0
-                let bMatch = (b.tabTitle ?? b.window?.title ?? "").localizedCaseInsensitiveContains(snap.title) ? 1 : 0
-                return aMatch != bMatch ? aMatch > bMatch : a.soundAt > b.soundAt
-            }.first
-        guard let t = matched else { return }
+        let candidates = tiles.values.compactMap {
+            t -> (
+                id: CGWindowID, bundleID: String?, pid: pid_t, title: String, isAudio: Bool, soundAt: Double,
+                used: Double
+            )? in
+            guard !t.closing, t.window != nil else { return nil }
+            return (
+                id: t.id, bundleID: t.app?.bundleIdentifier, pid: t.pid ?? 0,
+                title: t.tabTitle ?? t.window?.title ?? "", isAudio: t.media == .audio, soundAt: t.soundAt,
+                used: t.used
+            )
+        }
+        guard
+            let tid = matchNowPlayingTileID(
+                bundleID: snap.bundleID, pid: snap.pid, title: snap.title, candidates: candidates),
+            let t = tiles[tid]
+        else { return }
+        nowPlayingTileID = t.id
+        nowPlayingOn = snap.isPlaying
         let newSong = Song(title: snap.title, by: snap.artist, cover: t.song?.cover)
         let titleChanged = t.song?.title != snap.title
         if titleChanged || t.song?.by != snap.artist {
@@ -1018,7 +1063,9 @@ extension CanvasView {
             let asked = playAsk[t.id].flatMap { now - $0.at < 5 ? $0.on : nil }
             let page = t.tabTitle ?? t.window?.title ?? ""
             let said = t.song.flatMap { $0.title.isEmpty ? nil : $0 }
-            let title = said?.title ?? tileNames[String(t.id)] ?? t.soundOf ?? soundSaid(title: page, tabs: []) ?? page
+            let title =
+                said?.title ?? tileNames[String(t.id)] ?? t.soundOf ?? soundSaid(title: page, tabs: [])
+                ?? BrowserRegistry.shared.cleanTitle(page, bundleID: t.app?.bundleIdentifier)
             let by = said.flatMap { $0.by.isEmpty ? nil : $0.by } ?? t.appName ?? t.profile ?? ""
             all.append(
                 Track(
@@ -1250,7 +1297,11 @@ extension CanvasView {
     }
     private static let seeks = DispatchQueue(label: "player seeks", qos: .userInitiated)
     /// The tab in front is the one that sounds: its page is there to be asked, a tab's behind it is not.
-    func soundsInFront(_ t: Tile) -> Bool { soundSaid(title: t.tabTitle ?? t.window?.title ?? "", tabs: []) != nil }
+    func soundsInFront(_ t: Tile) -> Bool {
+        soundSaid(title: t.tabTitle ?? t.window?.title ?? "", tabs: []) != nil
+            || t.frontAudio
+            || (t.id == nowPlayingTileID && nowPlayingOn)
+    }
     /// The song goes to the part f of it.
     func seek(_ t: Track, to f: CGFloat) {
         guard let w = t.tile.flatMap({ tiles[$0] }), let bar = w.songSlider, let s = songSpots[t.key] else { return }

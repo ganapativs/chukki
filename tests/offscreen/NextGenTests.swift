@@ -11,7 +11,8 @@ func renderNextGen() {
 
     // MARK: 1. BrowserAdapter & BrowserRegistry
     UserDefaults.standard.setVolatileDomain(
-        ["theme": "Graphite", "browserEngines": "Chromium"], forName: UserDefaults.argumentDomain)
+        ["theme": "Graphite", "browserEngines": "Chromium", "disabledBrowsers": ""],
+        forName: UserDefaults.argumentDomain)
     ok(
         "BrowserRegistry Chromium default matches Chrome and Arc, excludes Safari/Firefox",
         BrowserRegistry.shared.isSupported(bundleID: "com.google.Chrome", executable: "Google Chrome")
@@ -19,13 +20,15 @@ func renderNextGen() {
             && !BrowserRegistry.shared.isSupported(bundleID: "com.apple.Safari", executable: "Safari")
             && !BrowserRegistry.shared.isSupported(bundleID: "org.mozilla.firefox", executable: "firefox"))
     UserDefaults.standard.setVolatileDomain(
-        ["theme": "Graphite", "browserEngines": "Chromium+Safari"], forName: UserDefaults.argumentDomain)
+        ["theme": "Graphite", "browserEngines": "Chromium+Safari", "disabledBrowsers": ""],
+        forName: UserDefaults.argumentDomain)
     ok(
         "BrowserRegistry Chromium+Safari enables Safari, excludes Firefox",
         BrowserRegistry.shared.isSupported(bundleID: "com.apple.Safari", executable: "Safari")
             && !BrowserRegistry.shared.isSupported(bundleID: "app.zen-browser.zen", executable: "zen"))
     UserDefaults.standard.setVolatileDomain(
-        ["theme": "Graphite", "browserEngines": "All"], forName: UserDefaults.argumentDomain)
+        ["theme": "Graphite", "browserEngines": "All", "disabledBrowsers": ""],
+        forName: UserDefaults.argumentDomain)
     ok(
         "BrowserRegistry All enables Firefox and Zen Browser",
         BrowserRegistry.shared.isSupported(bundleID: "org.mozilla.firefox", executable: "firefox")
@@ -403,6 +406,9 @@ func renderNextGen() {
     spView.focusSplitPair(.even)
     RunLoop.main.run(until: Date().addingTimeInterval(0.25))
     ok("SplitFocus enters 50/50 side-by-side mode", spView.splitPair?.ratio == .even && spView.splitSeam != nil)
+    ok(
+        "SplitFocus queues real browser resizes before setSize overwrites tile size",
+        spTiles[0].want != nil && spTiles[1].want != nil)
     snap(spView, "\(dir)/nextgen-split-5050-dark.png")
     let beforeSwapLeft = spView.splitPair?.left
     spView.swapSplitPair()
@@ -451,4 +457,345 @@ func renderNextGen() {
     ok(
         "Settings CanvasPane snapshot rendered",
         FileManager.default.fileExists(atPath: "\(dir)/nextgen-settings-canvas.png"))
+
+    // MARK: 9. Multi-browser launcher model + visual popover snapshots (dark, private, light)
+    let allModelBrowsers: [BrowserDescriptor] = [
+        (
+            "com.google.Chrome", "Chrome", "Google Chrome", BrowserEngine.chromium, "Incognito",
+            "/Applications/Google Chrome.app", true
+        ),
+        ("com.apple.Safari", "Safari", "Safari", .webkit, "Private", "/Applications/Safari.app", true),
+        (
+            "com.apple.SafariTechnologyPreview", "Safari TP", "Safari Technology Preview", .webkit, "Private",
+            "/Applications/Safari Technology Preview.app", false
+        ),
+        ("org.mozilla.firefox", "Firefox", "Firefox", .gecko, "Private", "/Applications/Firefox.app", false),
+        ("com.brave.Browser", "Brave", "Brave Browser", .chromium, "Private", "/Applications/Brave Browser.app", false),
+        (
+            "com.microsoft.edgemac", "Edge", "Microsoft Edge", .chromium, "InPrivate",
+            "/Applications/Microsoft Edge.app", false
+        ),
+        ("company.thebrowser.dia", "Dia", "Dia", .chromium, "Incognito", "/Applications/Dia.app", false),
+    ].map { bid, short, full, eng, priv, path, running in
+        BrowserDescriptor(
+            bundleID: bid, shortName: short, fullName: full, engine: eng, privateLabel: priv,
+            url: URL(fileURLWithPath: path), isRunning: running, pid: running ? 1 : nil)
+    }
+    let sampleBrowsers = allModelBrowsers.filter { FileManager.default.fileExists(atPath: $0.url.path) }
+    let sampleProfiles: [String: [String]] = [
+        "com.google.Chrome": ["Personal", "Work"],
+        "com.apple.Safari": ["Personal", "Research"],
+    ]
+    var launcherModel = NewWindowLauncherModel(
+        browsers: allModelBrowsers,
+        profiles: sampleProfiles,
+        webApps: BrowserRegistry.shared.webAppURLs(),
+        openWebAppBundleIDs: [],
+        selectedBrowserID: "com.google.Chrome",
+        query: "")
+    ok(
+        "Launcher shows Chrome profiles in normal mode without top Private toggle",
+        launcherModel.selectedBrowserEntries().count == 2
+            && launcherModel.selectedBrowserEntries().allSatisfy { !$0.incognito })
+    launcherModel.selectedBrowserID = "org.mozilla.firefox"
+    ok(
+        "Launcher shows Normal and Private rows for single-profile Firefox",
+        launcherModel.selectedBrowserEntries().count == 2
+            && launcherModel.selectedBrowserEntries().contains { $0.title == "New Window" && !$0.incognito }
+            && launcherModel.selectedBrowserEntries().contains { $0.title == "New Private Window" && $0.incognito })
+    launcherModel.query = "edge inprivate"
+    ok(
+        "Launcher searches across all browsers and private modes",
+        launcherModel.searchResults().first?.browserID == "com.microsoft.edgemac"
+            && launcherModel.searchResults().first?.incognito == true)
+    launcherModel.query = "priv"
+    ok(
+        "Launcher prefix query 'priv' marks multi-profile Chrome rows as incognito",
+        launcherModel.searchResults().contains { $0.browserID == "com.google.Chrome" && $0.incognito })
+
+    // Verify anchored edge stays pinned when switching browsers or filtering (0 pt drift).
+    do {
+        let (_, lv, _) = makeCanvas(theme: "Graphite")
+        let anchorDown = CGPoint(x: 100, y: 760)
+        let m = NewWindowLauncherModel(
+            browsers: allModelBrowsers, profiles: sampleProfiles,
+            webApps: Array(BrowserRegistry.shared.webAppURLs().prefix(8)),
+            openWebAppBundleIDs: [], selectedBrowserID: "com.google.Chrome", query: "")
+        let popDown = NewWindowPopoverView(
+            model: m, ink: lv.ink, light: false, hostCanvas: lv, anchor: anchorDown, opensDown: true)
+        lv.addSubview(popDown)
+        popDown.position(in: lv.bounds)
+        var maxYs: [CGFloat] = [popDown.frame.maxY]
+        for bid in ["com.apple.Safari", "org.mozilla.firefox", "company.thebrowser.dia", "com.google.Chrome"] {
+            popDown.selectBrowser(bid)
+            maxYs.append(popDown.frame.maxY)
+        }
+        popDown.setQuery("priv")
+        maxYs.append(popDown.frame.maxY)
+        ok(
+            "NewWindowPopover top edge stays pinned when switching browsers (opensDown=true)",
+            maxYs.allSatisfy { abs($0 - anchorDown.y) < 1 })
+        popDown.removeFromSuperview()
+
+        let anchorUp = CGPoint(x: 100, y: 60)
+        let popUp = NewWindowPopoverView(
+            model: m, ink: lv.ink, light: false, hostCanvas: lv, anchor: anchorUp, opensDown: false)
+        lv.addSubview(popUp)
+        popUp.position(in: lv.bounds)
+        var minYs: [CGFloat] = [popUp.frame.minY]
+        for bid in ["com.apple.Safari", "org.mozilla.firefox", "company.thebrowser.dia"] {
+            popUp.selectBrowser(bid)
+            minYs.append(popUp.frame.minY)
+        }
+        ok(
+            "NewWindowPopover bottom edge stays pinned when switching browsers (opensDown=false)",
+            minYs.allSatisfy { abs($0 - anchorUp.y) < 1 })
+        popUp.removeFromSuperview()
+    }
+
+    // Render dark Chrome, dark Safari, and light Chrome popover screenshots directly over the canvas.
+    func renderLauncherShot(theme: String, browserID: String, file: String) {
+        let (lw, lv, _) = makeCanvas(theme: theme)
+        let m = NewWindowLauncherModel(
+            browsers: sampleBrowsers.isEmpty ? allModelBrowsers : sampleBrowsers, profiles: sampleProfiles,
+            webApps: Array(BrowserRegistry.shared.webAppURLs().prefix(8)),
+            openWebAppBundleIDs: [],
+            selectedBrowserID: browserID, query: "")
+        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
+        let anchor = CGPoint(
+            x: lv.toolbar?.frame.minX ?? (lv.bounds.midX - 131),
+            y: isTop ? (lv.toolbar?.frame.minY ?? lv.bounds.maxY - 50) - 8 : 58)
+        let pop = NewWindowPopoverView(
+            model: m, ink: lv.ink, light: Settings.shared.theme.light, hostCanvas: lv,
+            anchor: anchor, opensDown: isTop)
+        lv.addSubview(pop)
+        pop.position(in: lv.bounds)
+        lv.layoutSubtreeIfNeeded()
+        if let img = pop.renderSnapshot() {
+            let rep = NSBitmapImageRep(cgImage: img)
+            try? rep.representation(using: .png, properties: [:])?.write(
+                to: URL(fileURLWithPath: "\(dir)/\(file)"))
+        }
+        snap(lv, "\(dir)/canvas-\(file)")
+        pop.removeFromSuperview()
+        lw.contentView = nil
+    }
+    renderLauncherShot(theme: "Graphite", browserID: "com.google.Chrome", file: "new-window-popover-dark.png")
+    renderLauncherShot(theme: "Graphite", browserID: "com.apple.Safari", file: "new-window-popover-safari-dark.png")
+    renderLauncherShot(theme: "Paper", browserID: "com.google.Chrome", file: "new-window-popover-light.png")
+    ok(
+        "NewWindowPopover snapshots rendered (chrome dark, safari dark, chrome light)",
+        ["new-window-popover-dark.png", "new-window-popover-safari-dark.png", "new-window-popover-light.png"]
+            .allSatisfy { FileManager.default.fileExists(atPath: "\(dir)/\($0)") })
+
+    // Verify BrowserRegistry All enables all 7 target browser bundle IDs cleanly (portable on CI)
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "browserEngines": "All", "disabledBrowsers": ""],
+        forName: UserDefaults.argumentDomain)
+    let enabledIDs = BrowserRegistry.shared.enabledBundleIDs
+    ok(
+        "BrowserRegistry All enables Chrome, Safari, Safari TP, Firefox, Brave, Edge, Dia",
+        [
+            "com.google.Chrome", "com.apple.Safari", "com.apple.SafariTechnologyPreview",
+            "org.mozilla.firefox", "com.brave.Browser", "com.microsoft.edgemac", "company.thebrowser.dia",
+        ]
+        .allSatisfy(enabledIDs.contains))
+    ok(
+        "SafariAdapter detects locked Private Browsing and excludes Settings tabs",
+        SafariAdapter().isBrowserWindow(title: "Private Browsing is Locked", bundleID: "com.apple.Safari")
+            && SafariAdapter().isPrivateWindow(title: "Private Browsing is Locked")
+            && !SafariAdapter().isBrowserWindow(title: "Web Inspector", bundleID: "com.apple.Safari")
+            && !SafariAdapter().isBrowserWindow(title: "Privacy", bundleID: "com.apple.Safari"))
+    ok(
+        "Dia omits private marker in title while other browsers require it in isAskedWindow",
+        !BrowserRegistry.shared.marksPrivateInTitle(for: "company.thebrowser.dia")
+            && BrowserRegistry.shared.marksPrivateInTitle(for: "com.google.Chrome")
+            && BrowserRegistry.shared.marksPrivateInTitle(for: "com.apple.Safari")
+            && BrowserRegistry.shared.marksPrivateInTitle(for: "org.mozilla.firefox")
+            && BrowserRegistry.shared.marksPrivateInTitle(for: "com.brave.Browser")
+            && BrowserRegistry.shared.marksPrivateInTitle(for: "com.microsoft.edgemac")
+            && isAskedWindow("New Tab", profile: nil, incognito: true, profiles: 2, bundleID: "company.thebrowser.dia")
+            && !isAskedWindow("New Tab", profile: nil, incognito: true, profiles: 2, bundleID: "com.google.Chrome"))
+    ok(
+        "Multi-browser audio prefixes and MediaRemote matching cover Safari WebKit, Firefox, and Chrome",
+        BrowserRegistry.shared.audioBundlePrefixes(for: ["com.apple.Safari"])
+            .isSuperset(of: ["com.apple.Safari", "com.apple.WebKit.GPU", "com.apple.WebKit.WebContent"])
+            && BrowserRegistry.shared.audioBundlePrefixes(for: ["org.mozilla.firefox"])
+                .isSuperset(of: ["org.mozilla.firefox", "org.mozilla.plugincontainer"])
+            && BrowserRegistry.shared.audioBundlePrefixes(for: ["com.brave.Browser"]) == ["com.brave.Browser"]
+            && matchNowPlayingTileID(
+                bundleID: "com.apple.WebKit.GPU", pid: 500, title: "Big Buck Bunny",
+                candidates: [
+                    (10, "com.apple.Safari", 400, "Wikipedia", false, 9, 9),
+                    (11, "com.apple.Safari", 400, "Big Buck Bunny - YouTube", false, 1, 1),
+                ]) == 11
+    )
+    ok(
+        "Multi-browser PiP detection covers Chromium and Firefox Picture-in-Picture",
+        isPipTitle("Picture in Picture") && isPipTitle("Picture-in-Picture")
+            && !GeckoAdapter().isBrowserWindow(title: "Picture-in-Picture", bundleID: "org.mozilla.firefox")
+            && !ChromiumAdapter().isBrowserWindow(title: "Picture-in-Picture", bundleID: "com.brave.Browser"))
+    ok(
+        "Chrome audio control labels distinguish playing from muted/unmute states",
+        axChromeAudioTextIndicatesPlaying("Mute this tab")
+            && axChromeAudioTextIndicatesPlaying("Mute tab")
+            && axChromeAudioTextIndicatesPlaying("Audio playing")
+            && axChromeAudioTextIndicatesPlaying("AudioIndicator")
+            && axChromeAudioTextIndicatesPlaying("Click to mute")
+            && axChromeAudioTextIndicatesPlaying("PLAYING")
+            && axChromeAudioTextIndicatesPlaying("\u{1F50A}")
+            && !axChromeAudioTextIndicatesPlaying("Unmute this tab")
+            && !axChromeAudioTextIndicatesPlaying("MutedAudioIndicator")
+            && !axChromeAudioTextIndicatesPlaying("Click to unmute")
+            && !axChromeAudioTextIndicatesPlaying("Mute All Tabs")
+            && !axChromeAudioTextIndicatesPlaying("Muted")
+            && !axChromeAudioTextIndicatesPlaying("Play")
+            && !axChromeAudioTextIndicatesPlaying("Reload this page"))
+    ok(
+        "matchesAudioOutput maps WebKit and Gecko audio helpers strictly to matching browsers",
+        BrowserRegistry.shared.matchesAudioOutput(
+            tileBundleID: "com.apple.Safari", outputBundles: ["com.apple.WebKit.GPU"])
+            && BrowserRegistry.shared.matchesAudioOutput(
+                tileBundleID: "com.apple.SafariTechnologyPreview", outputBundles: ["com.apple.WebKit.GPU"])
+            && !BrowserRegistry.shared.matchesAudioOutput(
+                tileBundleID: "com.google.Chrome", outputBundles: ["com.apple.WebKit.GPU"])
+            && !BrowserRegistry.shared.matchesAudioOutput(
+                tileBundleID: "org.mozilla.firefox", outputBundles: ["com.apple.WebKit.GPU"])
+            && BrowserRegistry.shared.matchesAudioOutput(
+                tileBundleID: "org.mozilla.firefox", outputBundles: ["org.mozilla.plugincontainer"])
+            && !BrowserRegistry.shared.matchesAudioOutput(
+                tileBundleID: "com.apple.Safari", outputBundles: ["org.mozilla.plugincontainer"])
+            && BrowserRegistry.shared.matchesAudioOutput(
+                tileBundleID: "com.google.Chrome", outputBundles: ["com.google.Chrome"])
+    )
+    do {
+        let narrowCanvas = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        let tile = Tile(id: 0, window: nil2(), size: CGSize(width: 240, height: 180), origin: .zero)
+        tile.appIcon = NSImage(size: NSSize(width: 16, height: 16))
+        tile.monoText.string = "P"
+        tile.label.string = "Sample Page"
+        tile.titleW = 90
+        narrowCanvas.dress(tile)
+        narrowCanvas.cam.scale = 1.0
+        narrowCanvas.layoutStrip(tile)
+        narrowCanvas.layoutLabel(tile)
+        let x1 = tile.label.position.x
+        let iconShownNarrow = !tile.browserMark.isHidden && tile.browserMark.frame.maxX <= x1
+        let hiddenNarrow = tile.mono.isHidden && tile.mono.animation(forKey: "blend") == nil
+        narrowCanvas.layoutLabel(tile)
+        let stableNarrow =
+            tile.mono.isHidden && tile.mono.animation(forKey: "blend") == nil && tile.label.position.x == x1
+        tile.layer.bounds = CGRect(x: 0, y: 0, width: 320, height: 220)
+        narrowCanvas.layoutLabel(tile)
+        let shownWide =
+            !tile.browserMark.isHidden && !tile.mono.isHidden
+            && tile.browserMark.frame.maxX < tile.mono.frame.minX
+            && tile.mono.frame.maxX <= tile.label.position.x
+            && tile.label.position.x > x1
+        ok(
+            "Tile header shows browser icon at W=240 while hiding profile monogram with zero flicker, and shows both cleanly at W=320",
+            iconShownNarrow && hiddenNarrow && stableNarrow && shownWide)
+    }
+    ok(
+        "SoundWatch forced lookMedia bypasses 15s idle backoff",
+        !CanvasView.shouldSkipLookMedia(
+            force: true, hasSoundWatch: true, mediaOn: false, anyActive: false, mediaAgain: false, elapsed: 0.2)
+            && CanvasView.shouldSkipLookMedia(
+                force: false, hasSoundWatch: true, mediaOn: false, anyActive: false, mediaAgain: false, elapsed: 0.2)
+            && !CanvasView.shouldSkipLookMedia(
+                force: false, hasSoundWatch: true, mediaOn: false, anyActive: false, mediaAgain: false, elapsed: 15.0)
+            && !CanvasView.shouldSkipLookMedia(
+                force: false, hasSoundWatch: true, mediaOn: true, anyActive: false, mediaAgain: false, elapsed: 0.2)
+    )
+    ok(
+        "lidOverlapsMain rejects clamped main-screen lids and allows adjacent stage lids",
+        CanvasView.lidOverlapsMain(
+            NSRect(x: 0, y: 32, width: 1732, height: 1089),
+            mainFrame: NSRect(x: 0, y: 0, width: 1728, height: 1117))
+            && !CanvasView.lidOverlapsMain(
+                NSRect(x: 1728, y: -18, width: 1732, height: 1089),
+                mainFrame: NSRect(x: 0, y: 0, width: 1728, height: 1117))
+    )
+    ok(
+        "singleWindowAudioFallback selects sole outputting window and never guesses when 2+ windows exist",
+        CanvasView.singleWindowAudioFallback(
+            for: "com.microsoft.edgemac",
+            candidates: [
+                (1, "com.microsoft.edgemac", false, false),
+                (2, "com.google.Chrome", false, false),
+            ]) == 1
+            && CanvasView.singleWindowAudioFallback(
+                for: "com.microsoft.edgemac",
+                candidates: [
+                    (1, "com.microsoft.edgemac", false, false),
+                    (2, "com.microsoft.edgemac", false, false),
+                ]) == nil
+            && CanvasView.singleWindowAudioFallback(
+                for: "com.microsoft.edgemac",
+                candidates: [(1, "com.microsoft.edgemac", false, true)]) == nil
+    )
+    let chromiumAdapter = ChromiumAdapter()
+    ok(
+        "ChromiumAdapter omits Chromium CLI flags for Dia and Arc cold starts",
+        chromiumAdapter.coldStartArguments(incognito: false, bundleID: "company.thebrowser.dia").isEmpty
+            && chromiumAdapter.coldStartArguments(incognito: true, bundleID: "company.thebrowser.dia").isEmpty
+            && chromiumAdapter.coldStartArguments(incognito: true, bundleID: "company.thebrowser.Browser").isEmpty
+            && chromiumAdapter.coldStartArguments(incognito: true, bundleID: "com.google.Chrome") == ["--incognito"]
+            && chromiumAdapter.coldStartArguments(incognito: true, bundleID: "com.microsoft.edgemac") == ["--inprivate"]
+    )
+    ok(
+        "shouldKeepPipOnStage lets native video PiP float over full-screen Chukki while keeping Document PiP on stage",
+        !shouldKeepPipOnStage(seen: true, inFullScreen: true, title: "Picture-in-Picture")
+            && !shouldKeepPipOnStage(seen: true, inFullScreen: true, title: "Picture in Picture")
+            && shouldKeepPipOnStage(seen: true, inFullScreen: true, title: "Meet - abc-defg-hij")
+            && shouldKeepPipOnStage(seen: true, inFullScreen: true, title: nil)
+            && !shouldKeepPipOnStage(seen: false, inFullScreen: true, title: "Meet - abc-defg-hij")
+    )
+    // Per-browser toggle tests (clear volatile overrides so Settings.shared.set takes effect).
+    let prevArg = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+    BrowserRegistry.shared.enableAllInstalledBrowsers()
+    let allBrowsers = BrowserRegistry.shared.allInstalledBrowsers()
+    ok(
+        "BrowserRegistry parses and formats disabledBrowsers deterministically",
+        BrowserRegistry.parseDisabled(" com.brave.Browser , ,org.mozilla.firefox,com.brave.Browser ")
+            == Set(["com.brave.Browser", "org.mozilla.firefox"])
+            && BrowserRegistry.formatDisabled(Set(["org.mozilla.firefox", "com.brave.Browser"]))
+                == "com.brave.Browser,org.mozilla.firefox"
+    )
+    if allBrowsers.count >= 4 {
+        for b in allBrowsers.dropFirst(3) {
+            _ = BrowserRegistry.shared.setBrowserEnabled(b.bundleID, enabled: false)
+        }
+        let subset = BrowserRegistry.shared.installedBrowsers()
+        ok(
+            "setBrowserEnabled narrows active browsers to an exact chosen subset of 3",
+            subset.count == 3 && BrowserRegistry.shared.adapter(for: allBrowsers[3].bundleID) == nil
+                && BrowserRegistry.shared.adapter(for: allBrowsers[0].bundleID) != nil
+        )
+        // Try disabling down to 1, then verify disabling the last remaining browser is refused.
+        _ = BrowserRegistry.shared.setBrowserEnabled(allBrowsers[2].bundleID, enabled: false)
+        _ = BrowserRegistry.shared.setBrowserEnabled(allBrowsers[1].bundleID, enabled: false)
+        let refusedLast = !BrowserRegistry.shared.setBrowserEnabled(allBrowsers[0].bundleID, enabled: false)
+        ok(
+            "setBrowserEnabled refuses disabling the last remaining enabled browser",
+            refusedLast && BrowserRegistry.shared.isBrowserEnabled(allBrowsers[0].bundleID)
+        )
+        // Switch back to Chromium-only, then enable Safari directly in one click.
+        Settings.shared.set(.browserEngines, "Chromium")
+        Settings.shared.set(.disabledBrowsers, "")
+        if let safari = allBrowsers.first(where: { $0.engine == .webkit }),
+            let gecko = allBrowsers.first(where: { $0.engine == .gecko })
+        {
+            _ = BrowserRegistry.shared.setBrowserEnabled(safari.bundleID, enabled: true)
+            ok(
+                "enabling a WebKit browser from Chromium-only promotes engines without unexpectedly turning on Gecko",
+                BrowserRegistry.shared.isBrowserEnabled(safari.bundleID)
+                    && !BrowserRegistry.shared.isBrowserEnabled(gecko.bundleID)
+            )
+        }
+        BrowserRegistry.shared.enableAllInstalledBrowsers()
+    }
+    UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
 }

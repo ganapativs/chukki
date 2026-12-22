@@ -40,6 +40,22 @@ func foreignOver(_ id: CGWindowID, pid: pid_t?, at p: CGPoint) -> String? {
 func isWebApp(_ a: NSRunningApplication?) -> Bool {
     a.map { isWebApp($0.bundleIdentifier, exe: $0.executableURL?.lastPathComponent) } ?? false
 }
+/// Recognizes macOS authentication UI processes (Touch ID / password unlock sheets for Safari Private Browsing).
+func isSystemAuthOwner(name: String?, bundleID: String?) -> Bool {
+    let bid = bundleID?.lowercased() ?? ""
+    if bid == "com.apple.localauthentication.uiagent" || bid == "com.apple.securityagent"
+        || bid == "com.apple.coreservicesuiagent" || bid.contains("coreautha")
+    {
+        return true
+    }
+    let low = name?.lowercased() ?? ""
+    return low.contains("coreautha") || low.contains("securityagent") || low.contains("localauthentication")
+}
+func isSystemAuthApp(_ app: NSRunningApplication?) -> Bool {
+    guard let app else { return false }
+    return isSystemAuthOwner(name: app.localizedName, bundleID: app.bundleIdentifier)
+        || app.executableURL?.lastPathComponent.lowercased() == "coreautha"
+}
 func isChromiumApp(_ a: NSRunningApplication?) -> Bool {
     a.map { isChromium($0.bundleIdentifier, exe: $0.executableURL?.lastPathComponent) } ?? false
 }
@@ -178,12 +194,67 @@ func addressField(_ e: AXUIElement, _ depth: Int = 0) -> AXUIElement? {
     for k in axKids(e) { if let f = addressField(k, depth + 1) { return f } }
     return nil
 }
-/// Whether a Chrome process plays (output) or records (input) audio now. Core Audio's process list, macOS 14.2 and
-/// later; before that: output true (the tab strip is read).
-func chromeAudio(_ ours: Set<String>) -> (output: Bool, input: Bool) {
-    guard #available(macOS 14.2, *) else { return (true, false) }
+/// True when a browser chrome control label indicates active audio output (never muted/unmute or Safari's "Mute All Tabs").
+func axChromeAudioTextIndicatesPlaying(_ s: String) -> Bool {
+    let low = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !low.isEmpty else { return false }
+    if low.contains("unmute") || low.contains("muted") || low.contains("mute all") { return false }
+    if low == "playing" { return true }
+    if low.contains("audio")
+        && (low.contains("mute") || low.contains("indicator") || low.contains("playing"))
+    {
+        return true
+    }
+    return low.contains("mute this tab") || low.contains("mute tab")
+        || low.contains("mute site") || low.contains("click to mute")
+        || s.contains("\u{1F50A}")
+}
+/// Walks non-web window chrome (including Safari's Smart Search Field and Firefox's tab radio buttons) for
+/// browsers that expose active audio via a mute/speaker button rather than an "Audio playing" window title suffix.
+func chromeWindowAudio(_ ax: AXUIElement, title: String) -> (audible: Bool, inFront: Bool, tabTitle: String?) {
+    var q: [(el: AXUIElement, inTab: Bool, tabSelected: Bool, tabTitle: String?)] = [(ax, false, false, nil)]
+    var seen = 0
+    while !q.isEmpty, seen < 250 {
+        let cur = q.removeFirst()
+        seen += 1
+        let v = axValues(
+            cur.el,
+            [
+                kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute, kAXValueAttribute,
+                kAXChildrenAttribute,
+            ])
+        let role = v[0] as? String ?? ""
+        if role == "AXWebArea" || role == "AXMenuBar" || role == "AXMenu" { continue }
+        // Exclude AXIdentifier: Safari sets id="UnifiedField._audioIndicator" on silent windows whose description says
+        // "Mute All Tabs", so checking only human-facing text avoids false positives on inactive windows.
+        let texts = [v[1], v[2], v[3], v[4]].compactMap { $0 as? String }
+        var inTab = cur.inTab
+        var tabSelected = cur.tabSelected
+        var tabTitle = cur.tabTitle
+        if role == kAXRadioButtonRole {
+            inTab = true
+            tabSelected = (v[4] as? NSNumber)?.boolValue == true
+            let raw = (v[1] as? String ?? v[2] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !raw.isEmpty { tabTitle = raw }
+        }
+        if role == kAXButtonRole || role == kAXStaticTextRole || role == kAXRadioButtonRole,
+            texts.contains(where: axChromeAudioTextIndicatesPlaying)
+        {
+            return (true, inTab ? tabSelected : true, tabTitle)
+        }
+        if let kids = v[5] as? [AXUIElement] {
+            for k in kids { q.append((k, inTab, tabSelected, tabTitle)) }
+        }
+    }
+    return (false, false, nil)
+}
+/// Whether a browser process plays (output) or records (input) audio now, plus the active output bundle IDs.
+/// Core Audio's process list, macOS 14.2 and later; before that: output true (the tab strip is read).
+func chromeAudioState(_ ours: Set<String>) -> (output: Bool, input: Bool, outputBundles: Set<String>) {
+    guard #available(macOS 14.2, *) else { return (true, false, []) }
     var out = false
     var inp = false
+    var active: Set<String> = []
     for id in audioProcesses() {
         var b = AudioObjectPropertyAddress(
             mSelector: kAudioProcessPropertyBundleID, mScope: kAudioObjectPropertyScopeGlobal,
@@ -200,10 +271,16 @@ func chromeAudio(_ ours: Set<String>) -> (output: Bool, input: Bool) {
             var vs = UInt32(4)
             return AudioObjectGetPropertyData(id, &c, 0, nil, &vs, &v) == noErr && v != 0
         }
-        out = out || flag(kAudioProcessPropertyIsRunningOutput)
+        let isOut = flag(kAudioProcessPropertyIsRunningOutput)
+        if isOut { active.insert(bid) }
+        out = out || isOut
         inp = inp || flag(kAudioProcessPropertyIsRunningInput)
     }
-    return (out, inp)
+    return (out, inp, active)
+}
+func chromeAudio(_ ours: Set<String>) -> (output: Bool, input: Bool) {
+    let s = chromeAudioState(ours)
+    return (s.output, s.input)
 }
 func axKids(_ e: AXUIElement) -> [AXUIElement] {
     var v: CFTypeRef?
@@ -218,6 +295,13 @@ func axWindowID(_ e: AXUIElement) -> CGWindowID? {
     var id = CGWindowID(0)
     return _AXUIElementGetWindow(e, &id) == .success ? id : nil
 }
+/// True for Chrome/Brave/Edge/Dia ("Picture in Picture") and Firefox ("Picture-in-Picture") floating PiP windows.
+func isPipTitle(_ title: String?) -> Bool {
+    guard let title else { return false }
+    return title.localizedCaseInsensitiveContains("picture in picture")
+        || title.localizedCaseInsensitiveContains("picture-in-picture")
+}
+
 /// A browser window of Chrome (any profile, incognito too): its title ends in "Google Chrome" or "Google Chrome –
 /// <profile>". Chrome's own process only: a web app runs as its own process, and refresh takes all of its windows
 /// (isChromium).
@@ -389,17 +473,24 @@ func profileIn(_ title: String?, bundleID: String? = chromeID) -> String? {
 /// one profile: it has a title, an incognito ask wants an incognito window, a normal ask one of the asked profile
 /// (profileIn) or a normal one. ponytail: with one profile nothing tells windows apart, so the first new window is
 /// taken; a Chrome-made marker would close it.
-func isAskedWindow(_ title: String?, profile: String?, incognito: Bool, profiles: Int) -> Bool {
+func isAskedWindow(
+    _ title: String?, profile: String?, incognito: Bool, profiles: Int, bundleID: String? = chromeID
+) -> Bool {
     // -1: the count is asked and not here yet (openWindow). A pop-up or your own Command-N in that round trip
     // was taken as the asked window
     guard profiles >= 0 else { return false }
-    guard profiles > 1 else { return true }
+    guard profiles > 1 || incognito else { return true }
+    if incognito {
+        if !BrowserRegistry.shared.marksPrivateInTitle(for: bundleID) { return true }
+        guard let title, !title.isEmpty else { return false }
+        return BrowserRegistry.shared.isPrivateWindow(title: title, bundleID: bundleID)
+    }
     guard let title, !title.isEmpty else { return false }  // no title yet: asked again at the next look
-    if incognito { return title.localizedCaseInsensitiveContains("incognito") }
-    return profile.map { profileIn(title) == $0 } ?? !title.hasSuffix("(Incognito)")
+    return profile.map { profileIn(title, bundleID: bundleID) == $0 }
+        ?? !BrowserRegistry.shared.isPrivateWindow(title: title, bundleID: bundleID)
 }
-@discardableResult func chromeFile(_ pid: pid_t, _ i: FileItem) -> Bool {
-    ChromiumAdapter().performFileAction(i, pid: pid)
+@discardableResult func chromeFile(_ pid: pid_t, _ i: FileItem, bundleID: String? = chromeID) -> Bool {
+    (BrowserRegistry.shared.anyAdapter(for: bundleID) ?? ChromiumAdapter()).performFileAction(i, pid: pid)
 }
 /// A browser window of Chrome newer than `id`, as "number WxH". Chrome's own small windows are not one (measured:
 /// the toolbar strip of a full-screen window is 1728x124, bubbles are 448x144 and 1298x178). One of these once made

@@ -149,6 +149,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         restTimer!.tolerance = 0.02
     }
     var denied = false, deniedAt = 0.0, refreshing = false, refreshN = 0, seeded = false, profileNames: [String] = [],
+        // Main: per-browser cached profiles from AX menus (bundleID -> profile names)
+        browserProfiles: [String: [String]] = [:], browserProfilesAt = 0.0,
         // Main: Chrome began to send sound
         profilesAt = 0.0, placeWait = Set<CGWindowID>(),
         wakePending = false,
@@ -366,7 +368,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         playAsk: [CGWindowID: (on: Bool, at: Double, key: Bool)] = [:], playHeld = Set<CGWindowID>(),
         // PlayBar.swift. playAsk: what you asked of a page; key: with the Mac's media key. playHeld: pages
         // you paused. sought: when you moved its song, and an answer read before that is old
-        playPicked: String?, sought: [CGWindowID: Double] = [:]
+        playPicked: String?, sought: [CGWindowID: Double] = [:],
+        nowPlayingTileID: CGWindowID? = nil, nowPlayingOn = false
     var zenPillView: ZenPillView? {
         get { zenState.pill }
         set { zenState.pill = newValue }
@@ -544,6 +547,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var flightClick: (t: Tile, u: CGFloat, v: CGFloat, at: Double)?
     func ownsTile(_ a: NSRunningApplication?) -> Bool {
         guard let pid = a?.processIdentifier else { return false }
+        if pip?.pid == pid { return true }
         if let pids = tilePidsCache { return pids.contains(pid) }
         var pids: Set<pid_t> = []
         for t in tiles.values { if let p = t.pid { pids.insert(p) } }
@@ -638,8 +642,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         // between them lookKeys, while the bar is there
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.lookMedia() }.tolerance = 0.4
         soundWatch = SoundWatch { [weak self] in
-            self?.lookMedia()
-            for s in [0.4, 1] { DispatchQueue.main.asyncAfter(deadline: .now() + s) { self?.lookMedia() } }
+            self?.lookMedia(force: true)
+            for s in [0.4, 1] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + s) { self?.lookMedia(force: true) }
+            }
         }  // again: Chrome marks the page a moment after its sound begins
         // The stage's rate is fixed for the run (HiddenDisplay.swift:12). If a 120 Hz screen comes later (a
         // lid opened after a 60 Hz launch), offer a restart once, and only where it can be seen (an undock
@@ -881,6 +887,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 s.goOut(t, p, why: "space")
             }
             if let s = self {
+                s.closeNewWindowPopover(animated: false)
                 s.hideGen += 1
                 if s.window?.isOnActiveSpace == false {
                     let gen = s.hideGen
@@ -1033,7 +1040,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         pickBarState: (sig: String, label: NSTextField, close: Press)?, pickHapticAt: Double = 0,
         // the selection (Picks.swift); box: a drag over empty canvas, from: in the world
         box: (layer: CALayer, from: CGPoint, was: Set<CGWindowID>, flips: Bool)?
-    var loaders: [Tile] = [], asking: Tile?, lastAsk: (profile: String?, incognito: Bool, spot: CGPoint, app: URL?)?,
+    var loaders: [Tile] = [], asking: Tile?,
+        lastAsk: (browserID: String, profile: String?, incognito: Bool, spot: CGPoint, app: URL?)?,
         toast: NSView?, toastActs = false  // toastActs: the toast has a button that Return presses
     // each tile's display name, for the launch placeholders
     var tileTitles: [String: String] = UserDefaults.standard.dictionary(forKey: "titles") as? [String: String] ?? [:]
@@ -1043,7 +1051,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     let lens = CALayer()
     // modalAt: when it opened (updateLOD)
     var modal: (kind: ModalKind, backdrop: Backdrop, panel: NSView)?, modalAt = 0.0, switcher: Switcher?,
-        scenesPanel: ScenesPanel?
+        scenesPanel: ScenesPanel?, newWindowPopover: NewWindowPopoverView?
+    /// Tracks a Safari/browser tile whose Touch ID or password unlock prompt (coreautha/SecurityAgent) took focus,
+    /// so Chukki stays out of the way during unlock and smoothly returns to the tile once authenticated.
+    var authReturn: (tile: Tile, at: Double)?
     var splitPair: SplitPair? {
         get { splitState.pair }
         set { splitState.pair = newValue }

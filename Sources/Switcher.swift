@@ -783,6 +783,7 @@ extension CanvasView {
     /// (updateLOD at rest), the world scales to 0.985 (the lens). top: the panel's top edge as a part of the
     /// window's height from the top; nil = in the middle.
     func openModal(_ kind: ModalKind, _ panel: NSView, top: CGFloat? = nil) {
+        closeNewWindowPopover(animated: false)
         closeModal(animated: false)
         leavePip()
         hideNearShade()

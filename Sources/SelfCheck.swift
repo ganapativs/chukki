@@ -10,6 +10,10 @@
             isBrowserWindow("New Tab - Google Chrome – Work") && isBrowserWindow("New Incognito Tab - Google Chrome")
                 && !isBrowserWindow("X") && !isBrowserWindow(nil),
             "every browser window of Chrome is taken by its title; web apps are taken by their process (isChromium)")
+        let oldArg = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        UserDefaults.standard.setVolatileDomain(
+            oldArg.merging(["browserEngines": "Chromium", "disabledBrowsers": ""]) { _, new in new },
+            forName: UserDefaults.argumentDomain)
         assert(
             isChromium("com.google.Chrome", exe: "Google Chrome")
                 && isChromium("com.google.Chrome.app.lodlkdfmihgonocnmddehnfgiljnadcf", exe: "app_mode_loader")
@@ -26,6 +30,7 @@
                 && !isChromium("com.apple.Safari", exe: "Safari") && !isChromium(nil, exe: nil),
             "Chrome's helpers, an id that only starts the same (no dot after app), Safari and an unknown process are not"
         )
+        UserDefaults.standard.setVolatileDomain(oldArg, forName: UserDefaults.argumentDomain)
         assert(
             isWebApp("com.google.Chrome.app.lodlkdfmihgonocnmddehnfgiljnadcf", exe: "app_mode_loader")
                 && isWebApp(nil, exe: "app_mode_loader") && isWebApp("com.brave.Browser.app.x", exe: nil)
@@ -1712,5 +1717,205 @@
         assert(
             Set(SettingKey.allCases.map(\.rawValue)) == Set(Settings.defaults.keys),
             "SettingKey enum must stay in exact 1:1 sync with Settings.defaults")
+
+        // 6. Multi-browser adapters, private modes, title cleanup, auth owner detection, and launcher model
+        let chrom = ChromiumAdapter()
+        let saf = SafariAdapter()
+        let geck = GeckoAdapter()
+        assert(
+            chrom.bundleIDs.contains("company.thebrowser.dia")
+                && chrom.bundleIDs.contains("com.brave.Browser")
+                && chrom.bundleIDs.contains("com.microsoft.edgemac")
+                && saf.bundleIDs.contains("com.apple.SafariTechnologyPreview")
+                && geck.bundleIDs.contains("org.mozilla.firefox"),
+            "all seven target browsers are registered in their adapters")
+        assert(
+            chrom.privateLabel(for: "com.google.Chrome") == "Incognito"
+                && chrom.privateLabel(for: "com.brave.Browser") == "Private"
+                && chrom.privateLabel(for: "com.microsoft.edgemac") == "InPrivate"
+                && chrom.privateLabel(for: "company.thebrowser.dia") == "Incognito"
+                && saf.privateLabel(for: "com.apple.Safari") == "Private"
+                && geck.privateLabel(for: "org.mozilla.firefox") == "Private",
+            "each browser reports its native private mode label")
+        assert(
+            chrom.isPrivateWindow(title: "New Tab - Google Chrome (Incognito)")
+                && chrom.isPrivateWindow(title: "New InPrivate Tab - Microsoft Edge")
+                && chrom.isPrivateWindow(title: "New Private Tab - Brave")
+                && !chrom.isPrivateWindow(title: "Docs - Google Chrome")
+                && saf.isPrivateWindow(title: "Private Browsing is Locked")
+                && saf.isPrivateWindow(title: "Start Page \u{2014} Private Browsing")
+                && !saf.isPrivateWindow(title: "Start Page \u{2014} Safari")
+                && geck.isPrivateWindow(title: "New Tab \u{2014} Mozilla Firefox Private Browsing")
+                && !geck.isPrivateWindow(title: "New Tab \u{2014} Mozilla Firefox"),
+            "private and locked-private window titles are detected across all engines")
+        assert(
+            chrom.cleanTitle("Docs - Google Chrome \u{2013} Work") == "Docs"
+                && chrom.cleanTitle("Home - Brave") == "Home"
+                && chrom.cleanTitle("Mail - Microsoft Edge") == "Mail"
+                && chrom.cleanTitle("Notes - Dia") == "Notes"
+                && saf.cleanTitle("Docs \u{2014} Private Browsing") == "Docs"
+                && saf.cleanTitle("Home \u{2014} Safari Technology Preview") == "Home"
+                && geck.cleanTitle("Search \u{2014} Mozilla Firefox Private Browsing") == "Search",
+            "cleanTitle strips browser suffixes without losing page title")
+        assert(
+            chrom.coldStartArguments(incognito: true, bundleID: "com.microsoft.edgemac") == ["--inprivate"]
+                && chrom.coldStartArguments(incognito: true, bundleID: "com.google.Chrome") == ["--incognito"]
+                && geck.coldStartArguments(incognito: true, bundleID: "org.mozilla.firefox") == ["-private-window"]
+                && saf.coldStartArguments(incognito: true, bundleID: "com.apple.Safari").isEmpty,
+            "cold-start flags match each browser engine")
+        assert(
+            !chrom.marksPrivateInTitle(for: "company.thebrowser.dia")
+                && !chrom.marksPrivateInTitle(for: "company.thebrowser.Browser")
+                && chrom.marksPrivateInTitle(for: "com.google.Chrome")
+                && chrom.marksPrivateInTitle(for: "com.brave.Browser")
+                && chrom.marksPrivateInTitle(for: "com.microsoft.edgemac")
+                && saf.marksPrivateInTitle(for: "com.apple.Safari")
+                && geck.marksPrivateInTitle(for: "org.mozilla.firefox"),
+            "marksPrivateInTitle flags browsers that omit private mode from window titles")
+        assert(
+            isAskedWindow("New Tab", profile: nil, incognito: true, profiles: 2, bundleID: "company.thebrowser.dia")
+                && !isAskedWindow("New Tab", profile: nil, incognito: true, profiles: 2, bundleID: "com.google.Chrome"),
+            "isAskedWindow accepts titleless incognito windows only for browsers without private title markers")
+        assert(
+            isSystemAuthOwner(name: "coreautha", bundleID: "com.apple.LocalAuthentication.UIAgent")
+                && isSystemAuthOwner(name: "SecurityAgent", bundleID: "com.apple.SecurityAgent")
+                && !isSystemAuthOwner(name: "Safari", bundleID: "com.apple.Safari"),
+            "system authentication UI agents are recognized separately from browsers")
+        let safAudio = BrowserRegistry.shared.audioBundlePrefixes(for: ["com.apple.Safari"])
+        let geckAudio = BrowserRegistry.shared.audioBundlePrefixes(for: ["org.mozilla.firefox"])
+        let braveAudio = BrowserRegistry.shared.audioBundlePrefixes(for: ["com.brave.Browser"])
+        assert(
+            safAudio.contains("com.apple.WebKit.GPU") && safAudio.contains("com.apple.WebKit.WebContent")
+                && geckAudio.contains("org.mozilla.plugincontainer")
+                && braveAudio == ["com.brave.Browser"],
+            "audioBundlePrefixes expands only WebKit/Gecko helpers and never unrelated browsers")
+        assert(
+            matchNowPlayingTileID(
+                bundleID: "com.google.Chrome", pid: 100, title: "Big Buck Bunny",
+                candidates: [
+                    (1, "com.google.Chrome", 100, "Docs", false, 10, 10),
+                    (2, "com.google.Chrome", 100, "Big Buck Bunny - YouTube", false, 1, 1),
+                ]) == 2
+                && matchNowPlayingTileID(
+                    bundleID: "com.apple.WebKit.WebContent", pid: 200, title: "Song One",
+                    candidates: [
+                        (3, "com.apple.Safari", 190, "News", false, 5, 5),
+                        (4, "com.apple.Safari", 190, "Song One - YouTube", false, 1, 1),
+                    ]) == 4,
+            "matchNowPlayingTileID chooses the exact title-matching tile across Chrome and WebKit helpers")
+        assert(
+            isPipTitle("Picture in Picture") && isPipTitle("Picture-in-Picture")
+                && !isPipTitle("New Tab - Google Chrome")
+                && !geck.isBrowserWindow(title: "Picture-in-Picture", bundleID: "org.mozilla.firefox"),
+            "isPipTitle covers Chromium and Firefox PiP windows and excludes them as normal tiles")
+        assert(
+            axChromeAudioTextIndicatesPlaying("Mute this tab")
+                && axChromeAudioTextIndicatesPlaying("Mute tab")
+                && axChromeAudioTextIndicatesPlaying("Audio playing")
+                && axChromeAudioTextIndicatesPlaying("AudioIndicator")
+                && axChromeAudioTextIndicatesPlaying("Click to mute")
+                && axChromeAudioTextIndicatesPlaying("PLAYING")
+                && axChromeAudioTextIndicatesPlaying("\u{1F50A}")
+                && !axChromeAudioTextIndicatesPlaying("Unmute this tab")
+                && !axChromeAudioTextIndicatesPlaying("MutedAudioIndicator")
+                && !axChromeAudioTextIndicatesPlaying("Click to unmute")
+                && !axChromeAudioTextIndicatesPlaying("Mute All Tabs")
+                && !axChromeAudioTextIndicatesPlaying("Muted")
+                && !axChromeAudioTextIndicatesPlaying("Play")
+                && !axChromeAudioTextIndicatesPlaying("Reload this page"),
+            "axChromeAudioTextIndicatesPlaying distinguishes active audio controls from muted or play buttons")
+        assert(
+            BrowserRegistry.shared.matchesAudioOutput(
+                tileBundleID: "com.apple.Safari", outputBundles: ["com.apple.WebKit.GPU"])
+                && BrowserRegistry.shared.matchesAudioOutput(
+                    tileBundleID: "com.apple.SafariTechnologyPreview", outputBundles: ["com.apple.WebKit.GPU"])
+                && !BrowserRegistry.shared.matchesAudioOutput(
+                    tileBundleID: "com.google.Chrome", outputBundles: ["com.apple.WebKit.GPU"])
+                && !BrowserRegistry.shared.matchesAudioOutput(
+                    tileBundleID: "org.mozilla.firefox", outputBundles: ["com.apple.WebKit.GPU"])
+                && BrowserRegistry.shared.matchesAudioOutput(
+                    tileBundleID: "org.mozilla.firefox", outputBundles: ["org.mozilla.plugincontainer"])
+                && !BrowserRegistry.shared.matchesAudioOutput(
+                    tileBundleID: "com.apple.Safari", outputBundles: ["org.mozilla.plugincontainer"])
+                && BrowserRegistry.shared.matchesAudioOutput(
+                    tileBundleID: "com.google.Chrome", outputBundles: ["com.google.Chrome"]),
+            "matchesAudioOutput scopes WebKit/Gecko audio helpers to their matching browser engine")
+        assert(
+            !CanvasView.shouldSkipLookMedia(
+                force: true, hasSoundWatch: true, mediaOn: false, anyActive: false, mediaAgain: false, elapsed: 0.2)
+                && CanvasView.shouldSkipLookMedia(
+                    force: false, hasSoundWatch: true, mediaOn: false, anyActive: false, mediaAgain: false, elapsed: 0.2
+                )
+                && !CanvasView.shouldSkipLookMedia(
+                    force: false, hasSoundWatch: true, mediaOn: false, anyActive: false, mediaAgain: false,
+                    elapsed: 15.0)
+                && !CanvasView.shouldSkipLookMedia(
+                    force: false, hasSoundWatch: true, mediaOn: true, anyActive: false, mediaAgain: false, elapsed: 0.2),
+            "shouldSkipLookMedia never suppresses forced SoundWatch wakeups during idle backoff")
+        assert(
+            CanvasView.lidOverlapsMain(
+                NSRect(x: 0, y: 32, width: 1732, height: 1089),
+                mainFrame: NSRect(x: 0, y: 0, width: 1728, height: 1117))
+                && !CanvasView.lidOverlapsMain(
+                    NSRect(x: 1728, y: -18, width: 1732, height: 1089),
+                    mainFrame: NSRect(x: 0, y: 0, width: 1728, height: 1117)),
+            "lidOverlapsMain catches lids clamped onto the main screen while allowing adjacent hidden-stage lids")
+        assert(
+            CanvasView.singleWindowAudioFallback(
+                for: "com.microsoft.edgemac",
+                candidates: [
+                    (1, "com.microsoft.edgemac", false, false),
+                    (2, "com.google.Chrome", false, false),
+                ]) == 1
+                && CanvasView.singleWindowAudioFallback(
+                    for: "com.microsoft.edgemac",
+                    candidates: [
+                        (1, "com.microsoft.edgemac", false, false),
+                        (2, "com.microsoft.edgemac", false, false),
+                    ]) == nil
+                && CanvasView.singleWindowAudioFallback(
+                    for: "com.microsoft.edgemac",
+                    candidates: [
+                        (1, "com.microsoft.edgemac", false, true)
+                    ]) == nil,
+            "singleWindowAudioFallback matches only the sole window of an outputting browser and never guesses among 2+"
+        )
+        let chromium = ChromiumAdapter()
+        assert(
+            chromium.coldStartArguments(incognito: false, bundleID: "company.thebrowser.dia").isEmpty
+                && chromium.coldStartArguments(incognito: true, bundleID: "company.thebrowser.dia").isEmpty
+                && chromium.coldStartArguments(incognito: false, bundleID: "company.thebrowser.Browser").isEmpty
+                && chromium.coldStartArguments(incognito: true, bundleID: "com.google.Chrome") == ["--incognito"]
+                && chromium.coldStartArguments(incognito: true, bundleID: "com.microsoft.edgemac") == ["--inprivate"],
+            "ChromiumAdapter omits Chromium CLI flags for Dia/Arc cold starts while keeping Chrome/Edge flags")
+        let oldStages = Tile.stages
+        let oldAreas = Tile.areas
+        Tile.stages = []
+        let fakeStage = CGRect(x: 2000, y: 0, width: 1800, height: 1100)
+        Tile.areas = [999: fakeStage]
+        let pipTile = Tile(id: 99999, window: nil, size: CGSize(width: 600, height: 340), origin: .zero)
+        pipTile.pipOnly = true
+        pipTile.region = CGRect(x: 2100, y: 100, width: 600, height: 340)
+        pipTile.staged = true
+        assert(
+            pipTile.pipOnly && pipTile.staged && pipTile.region != nil,
+            "pipOnly stage tile tracks its parked region for display-composited capture")
+        Tile.stages = oldStages
+        Tile.areas = oldAreas
+        assert(
+            !shouldKeepPipOnStage(seen: true, inFullScreen: true, title: "Picture-in-Picture")
+                && !shouldKeepPipOnStage(seen: true, inFullScreen: true, title: "Picture in Picture")
+                && shouldKeepPipOnStage(seen: true, inFullScreen: true, title: "Meet - abc-defg-hij")
+                && shouldKeepPipOnStage(seen: true, inFullScreen: true, title: nil)
+                && !shouldKeepPipOnStage(seen: false, inFullScreen: true, title: "Meet - abc-defg-hij"),
+            "shouldKeepPipOnStage lets native video PiP float live over Chukki while keeping Document PiP on stage"
+        )
+        assert(
+            BrowserRegistry.parseDisabled(" com.brave.Browser , ,org.mozilla.firefox,com.brave.Browser ")
+                == Set(["com.brave.Browser", "org.mozilla.firefox"])
+                && BrowserRegistry.formatDisabled(Set(["org.mozilla.firefox", "com.brave.Browser"]))
+                    == "com.brave.Browser,org.mozilla.firefox",
+            "BrowserRegistry normalizes per-browser disabled bundle IDs"
+        )
     }
 #endif

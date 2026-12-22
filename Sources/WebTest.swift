@@ -150,17 +150,37 @@ import ScreenCaptureKit
         /// window loads it (Chrome's address field by Accessibility, then Return while the test window is
         /// Chrome's focused one).
         func testURL(_ url: String) {
-            // the test window's own process: Chrome, or X
-            guard let t = testTile, let pid = t.pid else { return log("do: url refused: no test window") }
+            // Only navigate a window opened by this test run (id > hookAfter), never one of the user's own.
+            guard let t = (focus.flatMap { $0.id > hookAfter ? $0 : nil }) ?? testTile, let pid = t.pid else {
+                return log("do: url refused: no test window")
+            }
             let id = t.id
+            let known = t.ax
             axQueue.async {
-                guard let w = axMap(pid)[id] else { return log("do: url: window \(id) not in Accessibility") }
-                guard let field = addressField(w) else { return log("do: url: no address field in window \(id)") }
+                guard let w = known ?? axMap(pid)[id] else {
+                    return log("do: url: window \(id) not in Accessibility")
+                }
+                var field = addressField(w)
+                if field == nil {
+                    BrowserRegistry.shared.wakeBrowserAX(bundleID: t.app?.bundleIdentifier, pid: pid)
+                    Thread.sleep(forTimeInterval: 0.25)
+                    field = addressField(w)
+                }
+                guard let field else {
+                    return log("do: url: no address field in window \(id)")
+                }
                 AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
                 AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, url as CFString)
-                Thread.sleep(forTimeInterval: 0.3)
-                guard chromeFocused(pid) == id else {
-                    return log("do: url: Return not sent, Chrome's focused window is not the test window")
+                Thread.sleep(forTimeInterval: 0.35)
+                let focused = chromeFocused(pid)
+                if focused != id {
+                    AXUIElementSetAttributeValue(
+                        AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                    AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+                    Thread.sleep(forTimeInterval: 0.2)
+                    guard chromeFocused(pid) == id else {
+                        return log("do: url: Return not sent, window \(id) is not focused (focused=\(focused ?? 0))")
+                    }
                 }
                 for down in [true, false] {
                     CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: down)?.postToPid(pid)
@@ -1156,6 +1176,327 @@ import ScreenCaptureKit
                 if hookAfter == .max { hookAfter = max(lastMaxID, tiles.keys.max() ?? 0) }
                 openWindow(profile: nil, incognito: rest == "incognito", at: CGPoint(x: bounds.midX, y: bounds.midY))
                 log("do: open, a new Chrome \(rest == "incognito" ? "incognito " : "")window at the middle of the view")
+            case "openbrowser":
+                let parts = rest.split(separator: " ", maxSplits: 1).map(String.init)
+                guard let bid = parts.first, !bid.isEmpty else {
+                    return refuse("openbrowser <bundleID> [private]")
+                }
+                let priv = parts.count > 1 && parts[1].lowercased() == "private"
+                if hookAfter == .max { hookAfter = max(lastMaxID, tiles.keys.max() ?? 0) }
+                openWindow(
+                    browserID: bid, profile: nil, incognito: priv,
+                    at: CGPoint(x: bounds.midX, y: bounds.midY))
+                log("do: openbrowser \(bid) \(priv ? "private" : "normal")")
+            case "launcher":
+                let parts = rest.split(separator: " ", maxSplits: 1).map(String.init)
+                let sub = parts.first ?? "open"
+                let arg = parts.count > 1 ? parts[1] : ""
+                switch sub {
+                case "close":
+                    closeNewWindowPopover(animated: false)
+                case "select":
+                    newWindowPopover?.selectBrowser(arg)
+                case "query":
+                    newWindowPopover?.setQuery(arg)
+                case "frame":
+                    break
+                default:
+                    askNewWindow(at: CGPoint(x: bounds.midX, y: bounds.midY), fromBar: true)
+                }
+                let f = newWindowPopover?.frame ?? .zero
+                log(
+                    "launcher: open=\(newWindowPopover != nil) browser=\(newWindowPopover?.selectedBrowserID ?? "-") frame=(\(Int(f.minX)),\(Int(f.minY)),\(Int(f.width)),\(Int(f.height))) maxY=\(Int(f.maxY)) minY=\(Int(f.minY))"
+                )
+            case "focusbrowser":
+                let parts = rest.split(separator: " ", maxSplits: 1).map(String.init)
+                guard let bid = parts.first, !bid.isEmpty else {
+                    return refuse("focusbrowser <bundleID> [private|normal]")
+                }
+                let wantPriv: Bool? =
+                    parts.count > 1
+                    ? (parts[1].lowercased() == "private" ? true : (parts[1].lowercased() == "normal" ? false : nil))
+                    : nil
+                let matches = tiles.values.filter { t in
+                    t.staged && t.app?.bundleIdentifier == bid && (wantPriv == nil || t.incognito == wantPriv)
+                }
+                guard let t = matches.sorted(by: { $0.id > $1.id }).first else {
+                    return refuse("focusbrowser: no staged tile for \(bid) \(parts.count > 1 ? parts[1] : "any")")
+                }
+                leaveTile()
+                jump(to: t)
+                log(
+                    "do: focusbrowser \(bid) id=\(t.id) priv=\(t.incognito) size=\(Int(t.size.width))x\(Int(t.size.height)) title=\(t.tabTitle ?? "")"
+                )
+            case "focusmode":
+                guard let t = focus ?? testTile else { return refuse("focusmode: no tile") }
+                if rest == "on", !fills(t) {
+                    focusWindow(t)
+                } else if rest == "off", fills(t) {
+                    focusWindow(t)
+                } else if rest.isEmpty {
+                    focusWindow(t)
+                }
+                log(
+                    "do: focusmode \(rest.isEmpty ? "toggle" : rest) id=\(t.id) full=\(fills(t)) size=\(Int(t.size.width))x\(Int(t.size.height))"
+                )
+            case "overview":
+                overview()
+                log("do: overview tiles=\(tiles.count)")
+            case "stackids":
+                let ids = rest.split(separator: " ").compactMap { CGWindowID($0) }
+                let picked = ids.compactMap { tiles[$0] }
+                guard picked.count >= 2 else { return refuse("stackids <id1> <id2> ...") }
+                stack(Array(picked.dropFirst()), onto: picked[0])
+                log("do: stackids \(picked.map(\.id))")
+            case "fanid":
+                guard let id = CGWindowID(rest), let t = tiles[id] else { return refuse("fanid <id>") }
+                fanOut(t)
+                log("do: fanid \(id)")
+            case "diagtabs":
+                let snapTiles = tiles.values.filter(\.staged).sorted(by: { $0.id < $1.id }).map { t in
+                    (
+                        t.id, t.app?.bundleIdentifier ?? chromeID, t.appName ?? "?", t.pid, t.ax,
+                        t.tabTitle ?? "", t.incognito, t.media, t.size
+                    )
+                }
+                let audioIDs = BrowserRegistry.shared.audioBundlePrefixes(
+                    for: Set(snapTiles.map(\.1)).union(BrowserRegistry.shared.enabledBundleIDs))
+                axQueue.async {
+                    let audio = chromeAudioState(audioIDs)
+                    for item in snapTiles {
+                        guard let pid = item.3 else { continue }
+                        let tabs = BrowserRegistry.shared.tabs(
+                            for: item.0, windowTitle: item.5, ax: item.4, pid: pid, bundleID: item.1)
+                        let stripFound = item.4.map { findTabStrip($0) != nil } ?? false
+                        let ca = item.4.map { chromeWindowAudio($0, title: item.5) } ?? (false, false, nil)
+                        log(
+                            "diagtabs: \(item.2) id=\(item.0) priv=\(item.6) strip=\(stripFound) tabs=\(tabs.count) media=\(item.7) chromeAudio=(\(ca.0),\(ca.1)) out=\(audio.outputBundles.sorted().joined(separator: ",")) size=\(Int(item.8.width))x\(Int(item.8.height))"
+                        )
+                    }
+                    log("diagtabs: done (\(snapTiles.count) staged tiles)")
+                }
+            case "diagax":
+                let target = CGWindowID(rest).flatMap { tiles[$0] } ?? focus ?? testTile
+                guard let t = target, let ax = t.ax else { return refuse("diagax [id]") }
+                let tid = t.id
+                let name = t.appName ?? "?"
+                axQueue.async {
+                    var q: [AXUIElement] = [ax]
+                    var seen = 0
+                    var hits: [String] = []
+                    let needles = ["mute", "audio", "sound", "play", "pause", "speaker", "tab"]
+                    while !q.isEmpty, seen < 250 {
+                        let el = q.removeFirst()
+                        seen += 1
+                        let v = axValues(
+                            el,
+                            [
+                                kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute,
+                                "AXIdentifier", kAXChildrenAttribute,
+                            ])
+                        let role = v[0] as? String ?? ""
+                        if role == "AXWebArea" || role == "AXMenuBar" || role == "AXMenu" { continue }
+                        let title = v[1] as? String ?? ""
+                        let desc = v[2] as? String ?? ""
+                        let help = v[3] as? String ?? ""
+                        let ident = v[4] as? String ?? ""
+                        let joined = "\(title) \(desc) \(help) \(ident)".lowercased()
+                        if [kAXButtonRole, kAXRadioButtonRole, kAXStaticTextRole].contains(role),
+                            needles.contains(where: joined.contains)
+                        {
+                            hits.append(
+                                "[\(role) t=\"\(title.prefix(40))\" d=\"\(desc.prefix(40))\" h=\"\(help.prefix(40))\" id=\"\(ident.prefix(40))\"]"
+                            )
+                        }
+                        if let kids = v[5] as? [AXUIElement] { q.append(contentsOf: kids) }
+                    }
+                    let page = pageIn(ax)
+                    let keyState = page.flatMap { keysIn($0)[1] }.flatMap(keyPlays).map { "\($0)" } ?? "nil"
+                    log(
+                        "diagax: \(name) id=\(tid) seen=\(seen) page=\(page != nil) keyPlays=\(keyState) hits=\(hits.count)"
+                    )
+                    for h in hits.prefix(20) { log("diagax:   \(h)") }
+                }
+            case "toolbar":
+                let place = rest.lowercased() == "left" ? "Left" : "Top"
+                Settings.shared.set("toolbarPlace", place)
+                log("do: toolbar \(place)")
+            case "zen":
+                let want = rest.lowercased() == "on" ? true : (rest.lowercased() == "off" ? false : !zenMode)
+                setZen(want)
+                log("do: zen \(want ? "on" : "off")")
+            case "playbar":
+                switch rest.lowercased() {
+                case "toggle":
+                    guard let pb = playBar else { return refuse("playbar toggle: no PlayBar") }
+                    let was = pb.track.on
+                    playPause(pb.track)
+                    log("playbar: toggled \(pb.track.title) was=\(was) -> want=\(!was)")
+                default:
+                    if let pb = playBar {
+                        log(
+                            "playbar: visible=\(!pb.isHidden && pb.alphaValue > 0.01) title=\"\(pb.track.title)\" by=\"\(pb.track.by)\" on=\(pb.track.on) tile=\(pb.track.tile ?? 0) eqQuiet=\(pb.eq.quiet) mediaOn=\(mediaOn) npTile=\(nowPlayingTileID ?? 0) npOn=\(nowPlayingOn)"
+                        )
+                    } else {
+                        log(
+                            "playbar: visible=false eqQuiet=true mediaOn=\(mediaOn) npTile=\(nowPlayingTileID ?? 0) npOn=\(nowPlayingOn)"
+                        )
+                    }
+                }
+            case "mini":
+                if let m = mini {
+                    log(
+                        "mini: visible=\(!m.isHidden && m.alphaValue > 0.01) isPip=\(m.tile === pip) tile=\(m.tile.id) size=\(Int(m.frame.width))x\(Int(m.frame.height))"
+                    )
+                } else {
+                    log("mini: visible=false pip=\(pip?.id ?? 0)")
+                }
+            case "hoverid":
+                guard let id = CGWindowID(rest), let t = tiles[id] else { return refuse("hoverid <id>") }
+                hover(t)
+                layoutLabel(t)
+                let w = Int(t.layer.bounds.width * cam.scale)
+                let hasBlend = t.mono.animation(forKey: "blend") != nil
+                log(
+                    "hoverid: id=\(id) W=\(w) monoHidden=\(t.mono.isHidden) blendAnim=\(hasBlend) labelX=\(Int(t.label.position.x))"
+                )
+            case "lids":
+                let mainFrame = window?.screen?.frame ?? NSScreen.main?.frame ?? .zero
+                let bad = lids.filter { CanvasView.lidOverlapsMain($0.value.frame, mainFrame: mainFrame) }.map(\.key)
+                log("lids-check: count=\(lids.count) overlapsMain=\(!bad.isEmpty) bad=\(bad.sorted())")
+            case "panaway":
+                let c = cam
+                fly = nil
+                steering = nil
+                cam.offset = CGPoint(x: c.offset.x - 3000, y: c.offset.y)
+                apply()
+                settled = false
+                updateLOD()
+                log("do: panaway offset=(\(Int(cam.offset.x)),\(Int(cam.offset.y)))")
+            case "split":
+                if rest.lowercased() == "off" {
+                    endSplitPair(animated: false)
+                    log("do: split off")
+                } else {
+                    let ids = rest.split(separator: " ").compactMap { CGWindowID($0) }
+                    guard ids.count == 2, ids.allSatisfy({ $0 > hookAfter && tiles[$0] != nil }) else {
+                        return refuse("split <id1> <id2> | off (test windows only)")
+                    }
+                    choose(Set(ids))
+                    focusSplitPair(.even)
+                    log("do: split \(ids[0]) \(ids[1]) active=\(splitPair != nil)")
+                }
+            case "moveout":
+                guard let id = CGWindowID(rest), id > hookAfter, let t = tiles[id] else {
+                    return refuse("moveout <test id>")
+                }
+                moveOut([t])
+                log("do: moveout \(id) movedOut=\(movedOut[id] != nil)")
+            case "bringback":
+                guard let id = CGWindowID(rest), id > hookAfter else {
+                    return refuse("bringback <test id>")
+                }
+                bringBack([id])
+                log("do: bringback \(id) movedOut=\(movedOut[id] != nil)")
+            case "scene":
+                let sp = rest.split(separator: " ", maxSplits: 1).map(String.init)
+                let sub = sp.first ?? ""
+                let name = sp.count > 1 ? sp[1] : "_verify_live"
+                switch sub {
+                case "save":
+                    let s = saveScene(named: name)
+                    log("do: scene save name=\(s.name) id=\(s.id) tiles=\(s.tiles.count)")
+                case "restore":
+                    guard let s = SceneStore.shared.scenes.first(where: { $0.name == name }) else {
+                        return refuse("scene restore: not found \(name)")
+                    }
+                    let n = applyScene(s)
+                    log("do: scene restore name=\(name) matched=\(n)")
+                case "delete":
+                    if let s = SceneStore.shared.scenes.first(where: { $0.name == name }) {
+                        deleteScene(id: s.id)
+                        log("do: scene delete name=\(name)")
+                    } else {
+                        log("do: scene delete name=\(name) (none)")
+                    }
+                default:
+                    return refuse("scene save|restore|delete <name>")
+                }
+            case "rules":
+                let plan = applySmartRules(interactive: false)
+                log(
+                    "do: rules stacks=\(plan.stackGroups.count) colours=\(plan.colours.count) pins=\(plan.pins.count)"
+                )
+            case "focusplay":
+                guard
+                    let btn = focusBar?.descendants.compactMap({ $0 as? Press }).first(where: {
+                        $0.toolTip?.contains(Copy.Tip.nowPlaying) == true
+                    })
+                else { return refuse("focusplay: no play button in focusBar") }
+                btn.performClick(nil)
+                log("do: focusplay clicked")
+            case "pipkey":
+                guard let t = (focus.flatMap { $0.id > hookAfter ? $0 : nil }) ?? testTile, let pid = t.pid else {
+                    return refuse("pipkey: no test window")
+                }
+                let after = hookAfter
+                axQueue.async {
+                    guard let f = chromeFocused(pid), f > after else {
+                        return log("do: pipkey refused, focused window not a test window")
+                    }
+                    let flags: CGEventFlags =
+                        rest.lowercased() == "vtabs" ? [.maskCommand, .maskShift] : [.maskCommand, .maskShift]
+                    let code: CGKeyCode = rest.lowercased() == "vtabs" ? 43 : 30
+                    for down in [true, false] {
+                        if let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) {
+                            e.flags = flags
+                            e.postToPid(pid)
+                        }
+                    }
+                    log("do: pipkey \(rest.isEmpty ? "pip" : rest) code=\(code) to window \(f)")
+                }
+            case "launchapp":
+                let q = rest.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !q.isEmpty,
+                    let url = BrowserRegistry.shared.webAppURLs().first(where: {
+                        $0.deletingPathExtension().lastPathComponent.lowercased().contains(q)
+                    })
+                else { return refuse("launchapp: no web app matching \(rest)") }
+                if hookAfter == .max { hookAfter = max(lastMaxID, tiles.keys.max() ?? 0) }
+                let cfg = NSWorkspace.OpenConfiguration()
+                cfg.activates = false
+                NSWorkspace.shared.openApplication(at: url, configuration: cfg) { _, e in
+                    log("do: launchapp \(url.lastPathComponent) \(e.map { "err=\($0.localizedDescription)" } ?? "ok")")
+                }
+            case "diagbrowsers":
+                let running = BrowserRegistry.shared.installedBrowsers().filter { $0.isRunning && $0.pid != nil }
+                axQueue.async {
+                    for b in running {
+                        guard let pid = b.pid else { continue }
+                        let adapter = BrowserRegistry.shared.anyAdapter(for: b.bundleID) ?? ChromiumAdapter()
+                        let fileItems = chromeMenu(pid, "File").compactMap {
+                            axString($0, kAXTitleAttribute)?.trimmingCharacters(in: .whitespaces)
+                        }.filter { !$0.isEmpty }.prefix(12)
+                        let profItems = chromeMenu(pid, "Profiles").compactMap {
+                            axString($0, kAXTitleAttribute)?.trimmingCharacters(in: .whitespaces)
+                        }.filter { !$0.isEmpty }.prefix(12)
+                        let matchedProfs = adapter.profiles(pid: pid).map(\.name)
+                        let wins = axWindows(pid)
+                        let winInfo = wins.map { w -> String in
+                            let wid = axWindowID(w) ?? 0
+                            let sub = axString(w, kAXSubroleAttribute) ?? "-"
+                            let title = axString(w, kAXTitleAttribute) ?? ""
+                            let priv = adapter.isPrivateWindow(title: title)
+                            let hasSheet = axKids(w).contains { axString($0, kAXRoleAttribute) == "AXSheet" }
+                            let locked = title.localizedCaseInsensitiveContains("locked")
+                            return "\(wid)(\(sub),priv=\(priv),sheet=\(hasSheet),locked=\(locked),len=\(title.count))"
+                        }
+                        log(
+                            "diag: \(b.shortName) file=\(Array(fileItems)) profMenuCount=\(profItems.count) matchedProfs=\(matchedProfs.count) wins=\(winInfo)"
+                        )
+                    }
+                    log("diag: done (\(running.count) running browsers)")
+                }
             // do=key <virtual key code>: one key press to the test window, only while it is Chrome's
             // focused window (f: 3, k: 40, Escape: 53)
             case "key":
@@ -1185,8 +1526,10 @@ import ScreenCaptureKit
             case "reopenapp":
                 log("do: reopenapp")
                 reopenApp()
-            case "size":  // do=size <preset 0...3>|<w>x<h>: Window Size on the test window (Sizes.swift)
-                guard let t = testTile else { return refuse("size: no test window") }
+            case "size":  // do=size <preset 0...3>|<w>x<h>: Window Size on the focused or test window (Sizes.swift)
+                guard let t = (focus.flatMap { $0.id > hookAfter ? $0 : nil }) ?? testTile else {
+                    return refuse("size: no test window")
+                }
                 if let i = Int(rest), sizePresets.indices.contains(i) {
                     resizeWindow(t, to: sizePresets[i].size)
                 } else {

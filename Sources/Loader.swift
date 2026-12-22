@@ -366,13 +366,18 @@ extension CanvasView {
         vanish(t, delay: calm ? 0 : 0.3) { self.dropLayers(t) }
         viewBack(t, after: (calm ? 0 : 0.3) + Tokens.tileClose)
         let ask = lastAsk
-        showToast(Copy.Toast.notOpened, action: Copy.Toast.tryAgain) { [weak self] in
+        let browserName =
+            ask.flatMap { a in
+                BrowserRegistry.shared.installedBrowsers().first(where: { $0.bundleID == a.browserID })?.shortName
+            } ?? "Chrome"
+        showToast(Copy.Toast.notOpened(browserName), action: Copy.Toast.tryAgain) { [weak self] in
             if demo { return log("loader-demo: Try Again pressed (demo: no window is asked for)") }
             if let a = ask {
                 if let u = a.app {
                     self?.openApp(u, at: a.spot)
                 } else {
-                    self?.openWindow(profile: a.profile, incognito: a.incognito, at: a.spot)
+                    self?.openWindow(
+                        browserID: a.browserID, profile: a.profile, incognito: a.incognito, at: a.spot)
                 }
             }
         }
