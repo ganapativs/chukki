@@ -350,8 +350,7 @@ extension CanvasView {
                 return log("stage: display state changed during pagesOut wait, keeping hidden display")
             }
             log("stage: still the main display, removing it")
-            // the main one last: no other hidden one becomes main in the middle of its end
-            dying = stages.filter { $0.displayID != id } + stages.filter { $0.displayID == id }
+            dying = endOrder(dying, then: stages) { $0.displayID == id }
             stages = []
             places = []
             stageBounds = Area()
@@ -452,9 +451,8 @@ extension CanvasView {
         guard !Tile.quitting, !dying.isEmpty else { return }  // a quit ends them itself
         // f between two of them: that page out first
         if focus?.ax.flatMap(axFull) == true { return pagesOut { _ in self.dropStage() } }
-        let allHidden = stageIDs + dying.map(\.displayID)
         let allowed = mayDropMainStage(
-            lidClosed: lidClosed(), hasReal: hasRealDisplay(not: allHidden),
+            lidClosed: lidClosed(), hasReal: hasRealDisplay(not: hiddenIDs),
             sinceWake: CACurrentMediaTime() - wokeAt)
         if !allowed {
             DisplayGate.markChanged()
@@ -551,9 +549,12 @@ extension CanvasView {
     func stageRect(_ t: Tile) -> CGRect? {
         places.isEmpty || stageBounds.each.count < places.count ? nil : stageBounds.each[t.slot % places.count]
     }
+    /// The corners of the hidden displays. One on its way out is no screen of yours: counted as one, it moved the
+    /// displays that stay to its far corner, and back when it was gone.
     var stageHomes: [CGPoint] {
         stageSpots(
-            realDisplays(not: stageIDs), stages.first.map { CGDisplayBounds($0.displayID).size } ?? .zero, stages.count)
+            realDisplays(not: hiddenIDs), stages.first.map { CGDisplayBounds($0.displayID).size } ?? .zero, stages.count
+        )
     }
     func samePlace(_ a: Tile, _ b: Tile) -> Bool { !places.isEmpty && a.slot % places.count == b.slot % places.count }
 

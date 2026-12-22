@@ -89,7 +89,7 @@ Afterwards, remove the test copy from macOS's list of apps:
 
 Removing a hidden display at the same moment as another display change can stop macOS's WindowServer. Every open app closes when that happens.
 
-- Make one change at a time. A full-screen change, a new display and a removed display must be at least 2.6 seconds apart. `Quit.swift` and `setLive` take care of this.
+- Make one change at a time. A full-screen change, a new display and a removed display must be at least 2.6 seconds apart. `DisplayGate.whenQuiet`, `Quit.swift` and `setLive` take care of this.
 - Use one launch and one quit for a whole test run.
 - Compare `pgrep -x WindowServer` before and after. If the number changed, WindowServer restarted: stop.
 - Never use `kill -9` on Chukki. All its displays would go at once.

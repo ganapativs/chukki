@@ -1017,6 +1017,20 @@ func renderSwitches() {
         "DisplayGate single clock enforces 2.6 s quiet window",
         !DisplayGate.isQuiet(at: 102.0) && DisplayGate.isQuiet(at: 102.7)
             && abs(DisplayGate.remaining(at: 101.6) - 1.0) < 0.01)
+    // full screen after the permissions, and from Settings: a second change during the wait starts the wait again
+    var changes = 0
+    DisplayGate.lastChange = CACurrentMediaTime() - DisplayGate.quietSeconds + 0.1
+    DisplayGate.whenQuiet { changes += 1 }
+    let atOnce = changes
+    DisplayGate.lastChange = CACurrentMediaTime() - DisplayGate.quietSeconds + 0.5
+    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+    let during = changes
+    RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+    let after = changes
+    DisplayGate.whenQuiet { changes += 1 }
+    ok(
+        "DisplayGate.whenQuiet waits again after a change in its wait, runs once, and at once when quiet",
+        atOnce == 0 && during == 0 && after == 1 && changes == 2)
     DisplayGate.lastChange = savedGate
 
     let dummyA = Tile(id: 101, window: nil2(), size: CGSize(width: 800, height: 600), origin: .zero)

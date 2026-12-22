@@ -1701,6 +1701,14 @@
         let dtFly = (CACurrentMediaTime() - tFly) * 1000
         assert(acc > 0 && dtFly < 50.0, "Fly.camera(1000 steps) exceeded CI budget: \(dtFly) ms")
 
+        // Fewer hidden displays: the ones that stay keep their corners, and none falls out of the queue
+        let desk = [CGRect(x: 0, y: 0, width: 1728, height: 1117)]
+        let room = CGSize(width: 1728, height: 1117)
+        let four = stageSpots(desk, room, 4)
+        assert(stageSpots(desk, room, 2) == Array(four.prefix(2)), "fewer hidden displays: the others stay in place")
+        assert(
+            endOrder([7, 8], then: [1, 2, 3]) { $0 == 1 } == [7, 8, 2, 3, 1], "a display that already waits stays")
+
         // 5. Music preservation, DisplayGate, split Lock, SettingKey completeness
         let ytmSong = Song(title: "Shiva", by: "Artist", cover: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.5))
         assert(

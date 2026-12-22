@@ -256,6 +256,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var stages: [CGVirtualDisplay] = [], stageBounds = Area(), floors: [NSWindow] = []
     var places: [CGRect] = [] { didSet { invalidateSlotCache() } }
     var stageIDs: [CGDirectDisplayID] { stages.map(\.displayID) }
+    /// Every hidden display that is on, those on their way out too: none of them is a screen of yours.
+    var hiddenIDs: [CGDirectDisplayID] { stageIDs + dying.map(\.displayID) }
     var lids: [CGWindowID: NSWindow] = [:], lidPool: [NSWindow] = [], lidTrim = false,
         // CanvasView+LOD.swift, lid: this app's covers over Chrome windows nobody sees
         pressure: DispatchSourceMemoryPressure?

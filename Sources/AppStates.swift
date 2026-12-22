@@ -113,11 +113,10 @@ extension CanvasView {
         }  // first run: only after you closed its card, so a missing permission is never a silent canvas
     }
 
-    /// What a launch with both permissions does: the saved places, the hidden displays, then full screen.
+    /// What a launch with both permissions does: the saved places, full screen, then the hidden displays.
     func begin() {
         if !seeded { showSaved() }
-        makeStage()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { (NSApp.delegate as? AppDelegate)?.fill() }
+        (NSApp.delegate as? AppDelegate)?.startStage()
     }
 
     /// A state's card in the middle of the canvas: a ghost window with the state's symbol, title, body and one

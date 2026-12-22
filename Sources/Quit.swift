@@ -345,6 +345,8 @@ extension CanvasView {
         tiles.values.forEach { stageIt($0) }
         lookMedia()
         wake()
+        // some were on their way out when the quit began, and dropStage stopped for it
+        if !dying.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.dropStage() } }
         guard !stages.isEmpty else { return false }  // each window waits for its place (stageIt)
         restreamStage()
         return true

@@ -173,10 +173,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // hid the title-bar buttons and had to hide itself for other apps, so it was dropped.
         let oneSpace = !NSScreen.screensHaveSeparateSpaces
         let willFillAtLaunch =
-            granted && !oneSpace && !args.contains("--windowed") && Settings.shared.bool(.fullScreen)
-            && !args.contains("--selfcheck") && ProcessInfo.processInfo.environment["STACK_OUT"] == nil
+            fillsAtStart && !args.contains("--selfcheck") && ProcessInfo.processInfo.environment["STACK_OUT"] == nil
         Self.deferStageForFullScreenLaunch = willFillAtLaunch
-        launchStagePending = willFillAtLaunch
         let targetScreen = canvasScreen() ?? NSScreen.main!
         let frame = willFillAtLaunch ? targetScreen.frame : targetScreen.visibleFrame
         window = CanvasWindow(
@@ -208,14 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // windows on the desktop Space, out of capture's sight, so the canvas starts as a window then.
         log("start: displays have separate Spaces \(oneSpace ? "off: the canvas is a window" : "on")")
         if willFillAtLaunch {
-            // Enter full screen immediately via custom 0.14 s animation (< 0.2 s usable), then build virtual
-            // displays after DisplayGate's 2.6 s quiet window so display and Space transitions never overlap.
-            DispatchQueue.main.async { self.fill() }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                guard let self, self.launchStagePending, !self.window.styleMask.contains(.fullScreen) else { return }
-                Self.deferStageForFullScreenLaunch = false
-                self.scheduleDeferredLaunchStage()
-            }
+            startStage()
         } else {
             let fillDelay = max(0.3, DisplayGate.remaining())
             DispatchQueue.main.asyncAfter(deadline: .now() + fillDelay) { self.fill() }
@@ -356,7 +347,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             case .fullScreen:
                 // A full-screen change waits for DisplayGate like every other display change (the 2.6 s rule).
                 // The setting is read again when the wait ends, so two quick flips make at most one change.
-                DispatchQueue.main.asyncAfter(deadline: .now() + DisplayGate.remaining()) { [weak self] in
+                DisplayGate.whenQuiet { [weak self] in
                     guard let self, !self.leaving,
                         self.window.styleMask.contains(.fullScreen) != Settings.shared.bool(.fullScreen)
                     else { return }
@@ -535,21 +526,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // as at a launch: the displays first, then full screen (respecting DisplayGate's 2.6 s quiet window)
         DispatchQueue.main.asyncAfter(deadline: .now() + waited) {
             guard !self.gone, !self.leaving else { return }
-            if !has, c.stages.isEmpty { c.makeStage() }
+            // one still on its way out: screenChanged makes the stage after it
+            if !has, c.stages.isEmpty, c.dying.isEmpty { c.makeStage() }
             let after = max(0.3, DisplayGate.remaining())
             DispatchQueue.main.asyncAfter(deadline: .now() + after) {
                 self.fill()
-                DisplayGate.markChanged()
                 c.setLive()
             }
         }
     }
-    /// The canvas goes full screen, if it starts so. Not before the permissions (granted): System Settings
-    /// opens beside the card then.
-    func fill() {
-        guard granted, !gone, !leaving, !args.contains("--windowed"), NSScreen.screensHaveSeparateSpaces,
-            Settings.shared.bool(.fullScreen), !window.styleMask.contains(.fullScreen)
-        else { return }
+    /// Does a start go full screen? Not before the permissions (granted): System Settings opens beside the card
+    /// then.
+    private var fillsAtStart: Bool {
+        granted && NSScreen.screensHaveSeparateSpaces && !args.contains("--windowed")
+            && Settings.shared.bool(.fullScreen)
+    }
+    /// The canvas goes full screen, if it starts so, and never within 2.6 s of another display change.
+    func fill() { DisplayGate.whenQuiet { [weak self] in self?.fillNow() } }
+    private func fillNow() {
+        guard fillsAtStart, !gone, !leaving, !window.styleMask.contains(.fullScreen) else { return }
         if let s = canvasScreen(), window.screen != s {
             log(
                 "launch: canvas window was on \(window.screen?.localizedName ?? "no screen"), back to \(s.localizedName)"
@@ -574,6 +569,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 }
             }, forMode: .common)  // a timer: the main queue may be the one waiting
     }
+    /// A launch, or the permissions came while the app runs. Enter full screen immediately via custom 0.14 s
+    /// animation (< 0.2 s usable), then build virtual displays after DisplayGate's 2.6 s quiet window so display and
+    /// Space transitions never overlap.
+    func startStage() {
+        launchStagePending = true
+        guard fillsAtStart, !window.styleMask.contains(.fullScreen) else { return scheduleDeferredLaunchStage() }
+        Self.deferStageForFullScreenLaunch = true
+        DispatchQueue.main.async { self.fill() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            guard let self, self.launchStagePending, !self.window.styleMask.contains(.fullScreen) else { return }
+            Self.deferStageForFullScreenLaunch = false
+            self.scheduleDeferredLaunchStage()
+        }
+    }
     private func scheduleDeferredLaunchStage() {
         guard launchStagePending else { return }
         Self.deferStageForFullScreenLaunch = false
@@ -585,18 +594,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             launchStagePending = false
             return
         }
-        let wait = DisplayGate.remaining()
-        if wait > 0.01 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + wait + 0.05) { [weak self] in
-                self?.scheduleDeferredLaunchStage()
-            }
-            return
-        }
         guard DisplayGate.isQuiet() else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-                self?.scheduleDeferredLaunchStage()
-            }
-            return
+            return DisplayGate.whenQuiet { [weak self] in self?.scheduleDeferredLaunchStage() }
         }
         launchStagePending = false
         c.makeStage()
