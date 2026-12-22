@@ -22,6 +22,7 @@ struct VideoPart {
     }
     /// p: BGRA.
     mutating func look(_ p: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ row: Int) {
+        guard w >= 16, h >= 16, row >= w * 4 else { return }
         sampleSeq &+= 1
         if size != (w, h) {
             skip()
@@ -91,6 +92,7 @@ struct VideoPart {
     /// window or more and wider than tall. Most dark scenes are not exactly black; a black page has text in its
     /// box.
     static func blackBox(_ p: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ row: Int) -> Bool {
+        guard w >= 16, h >= 16, row >= w * 4 else { return false }
         let lit = (0..<rows * cols).map { i -> Bool in
             let at = (2 * (i / cols) + 1) * h / (2 * rows) * row + (2 * (i % cols) + 1) * w / (2 * cols) * 4
             return p[at] | p[at + 1] | p[at + 2] != 0
@@ -126,10 +128,12 @@ struct VideoPart {
     /// Each side of r (pixels) goes out to the first line with no detail along the other two, or to the
     /// picture's edge. Again until nothing moves: a wider box has longer lines.
     static func grow(_ r: CGRect, _ p: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ row: Int) -> CGRect {
+        guard w >= 16, h >= 16, row >= w * 4 else { return r }
         var l = max(0, Int(r.minX))
         var t = max(0, Int(r.minY))
         var e = min(w - 1, Int(r.maxX))
         var b = min(h - 1, Int(r.maxY))
+        guard l < e, t < b else { return r }
         /// No step of more than 8 between neighbours of 64 points: a plain colour, or the soft glow some
         /// players throw around them.
         func plain(_ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int) -> Bool {

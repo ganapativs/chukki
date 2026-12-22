@@ -87,8 +87,12 @@ struct LookCard: View {
         .focusEffectDisabled()
         .focused($focused)
         .onHover { o in withAnimation(.easeOut(duration: o ? Tokens.hoverIn : Tokens.hoverOut)) { over = o } }
-        // the window is kept, and no exit comes
+        // the window is kept, and no exit comes on close, resign-key, or app switch
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in over = false }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in over = false }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            over = false
+        }
         .accessibilityLabel("\(name), \(small == nil ? Copy.Pref.eqLook : Copy.Pref.eqSmall)")
         .accessibilityAddTraits(picked ? .isSelected : [])
     }
@@ -133,6 +137,10 @@ final class LookView: NSView {
         setAccessibilityElement(false)
     }
     required init?(coder: NSCoder) { nil }
+    deinit {
+        link?.invalidate()
+        eq?.end()
+    }
     @objc private func tick(_ l: CADisplayLink) {
         eq?.move(Float(last == 0 ? 1.0 / 120 : min(l.timestamp - last, 0.1)), new: false)
         last = l.timestamp
@@ -149,6 +157,7 @@ final class LookView: NSView {
         stage.sublayers?.forEach { $0.removeFromSuperlayer() }
         let light = Settings.shared.theme.light
         let ink = NSColor(white: light ? 0 : 1, alpha: 1)
+        eq?.end()
         let e = Equalizer(nil, disc, ink: ink)
         eq = e
         let cover = [5, 7, 1].compactMap { Tokens.tileColours[$0].color }
