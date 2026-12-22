@@ -100,82 +100,285 @@ extension BrowserAdapter {
     func profiles(pid: pid_t) -> [(item: AXUIElement, name: String, current: Bool)] { [] }
     func openProfile(_ name: String, incognito: Bool, pid: pid_t, bundleID: String) -> Bool { false }
     func performFileAction(_ item: FileItem, pid: pid_t) -> Bool {
-        performSemanticFileAction(item, pid: pid, byPlace: engine == .chromium)
+        performSemanticFileAction(item, pid: pid, byPlace: engine == .chromium, engine: engine)
     }
     func tabElements(in window: AXUIElement) -> [AXUIElement] {
-        guard let strip = findTabStrip(window) else { return [] }
-        var out: [AXUIElement] = []
-        var q = [strip]
-        var seen = 0
-        while !q.isEmpty, seen < 300 {
-            let el = q.removeFirst()
-            for kid in axKids(el) {
-                seen += 1
-                let role = axString(kid, kAXRoleAttribute) ?? ""
-                if role == kAXRadioButtonRole {
-                    out.append(kid)
-                } else if role != "AXButton", role != "AXWebArea" {
-                    q.append(kid)
-                }
-            }
-        }
-        return out
+        collectTabGroupElements(in: window)
     }
     func tabs(for windowID: CGWindowID, windowTitle: String, ax: AXUIElement?, pid: pid_t) -> [BrowserTab] {
-        axTabs(for: windowID, ax: ax)
+        axTabs(for: windowID, windowTitle: windowTitle, ax: ax)
     }
     func axTabs(for windowID: CGWindowID, ax: AXUIElement?) -> [BrowserTab] {
+        axTabs(for: windowID, windowTitle: "", ax: ax)
+    }
+    func axTabs(for windowID: CGWindowID, windowTitle: String, ax: AXUIElement?) -> [BrowserTab] {
         guard let ax else { return [] }
-        return tabElements(in: ax).enumerated().compactMap { i, el in
-            let vals = axValues(el, [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute])
-            let rawTitle =
+        let els = tabElements(in: ax)
+        let cleanedWin = cleanTitle(windowTitle).trimmingCharacters(in: .whitespacesAndNewlines)
+        var built: [BrowserTab] = []
+        built.reserveCapacity(max(els.count, 1))
+        for (i, el) in els.enumerated() {
+            let vals = axValues(
+                el, [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXSelectedAttribute])
+            var rawTitle =
                 (vals[0] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 ?? (vals[1] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !rawTitle.isEmpty else { return nil }
+            if rawTitle.isEmpty {
+                rawTitle = axTabTitleFallback(el)
+            }
+            guard !rawTitle.isEmpty else { continue }
             let clean = tabWords(rawTitle)
+            guard !clean.isEmpty else { continue }
             let audible =
                 rawTitle.localizedCaseInsensitiveContains("audio playing")
                 || rawTitle.localizedCaseInsensitiveContains("playing audio")
                 || rawTitle.contains("\u{1F50A}")
-            let selected = (vals[2] as? NSNumber)?.boolValue == true
-            return BrowserTab(
-                id: "ax:\(windowID):\(i)", windowID: windowID, index: i, title: clean, active: selected,
-                audible: audible)
+            let selected =
+                (vals[2] as? NSNumber)?.boolValue == true
+                || (vals[3] as? Bool) == true
+            built.append(
+                BrowserTab(
+                    id: "ax:\(windowID):\(i)", windowID: windowID, index: i, title: clean, active: selected,
+                    audible: audible))
         }
+        // If no tab reported selected explicitly, mark the tab matching the active window title.
+        if !built.isEmpty, !built.contains(where: \.active), !cleanedWin.isEmpty,
+            let matchIdx = built.firstIndex(where: { titlesMatch($0.title, cleanedWin) })
+        {
+            let m = built[matchIdx]
+            built[matchIdx] = BrowserTab(
+                id: m.id, windowID: m.windowID, index: m.index, title: m.title, url: m.url, domain: m.domain,
+                active: true, audible: m.audible, muted: m.muted, favIconURL: m.favIconURL)
+        }
+        // Browsers like Safari and Dia hide the tab bar when only 1 tab is open: index that active tab cleanly.
+        if built.isEmpty, !cleanedWin.isEmpty {
+            let clean = tabWords(cleanedWin)
+            let audible =
+                windowTitle.localizedCaseInsensitiveContains("audio playing")
+                || windowTitle.localizedCaseInsensitiveContains("playing audio")
+                || windowTitle.contains("\u{1F50A}")
+            return [
+                BrowserTab(
+                    id: "ax:\(windowID):single", windowID: windowID, index: 0, title: clean, active: true,
+                    audible: audible)
+            ]
+        }
+        return built
     }
     func activateTab(_ tab: BrowserTab, ax: AXUIElement?, pid: pid_t) -> Bool {
         axActivateTab(tab, ax: ax)
     }
     func axActivateTab(_ tab: BrowserTab, ax: AXUIElement?) -> Bool {
+        if tab.id.hasSuffix(":single") { return true }
         guard let ax else { return false }
         let els = tabElements(in: ax)
-        if els.indices.contains(tab.index) {
-            return AXUIElementPerformAction(els[tab.index], kAXPressAction as CFString) == .success
+        if els.indices.contains(tab.index), pressOrSelectTabElement(els[tab.index]) {
+            return true
         }
         if let match = els.first(where: { el in
-            let t = axString(el, kAXTitleAttribute) ?? axString(el, kAXDescriptionAttribute) ?? ""
+            let t =
+                axString(el, kAXTitleAttribute) ?? axString(el, kAXDescriptionAttribute) ?? axTabTitleFallback(el)
             return !tab.title.isEmpty && t.localizedCaseInsensitiveContains(tab.title)
         }) {
-            return AXUIElementPerformAction(match, kAXPressAction as CFString) == .success
+            return pressOrSelectTabElement(match)
         }
         return false
     }
 }
 
-/// Shared semantic File menu press with History fallback for reopen-closed. byPlace: when no title matches (another
-/// language), the item at Chrome's place for it. Safari and Firefox have another item there.
-private func performSemanticFileAction(_ item: FileItem, pid: pid_t, byPlace: Bool) -> Bool {
+/// Extracts tab elements across all AXTabGroup strips (both top horizontal and vertical sidebar tab groups).
+func collectTabGroupElements(in window: AXUIElement) -> [AXUIElement] {
+    let strips = findTabStrips(window)
+    guard !strips.isEmpty else { return [] }
+    var out: [AXUIElement] = []
+    for strip in strips {
+        var q = [strip]
+        var seen = 0
+        var groupTabs: [AXUIElement] = []
+        while !q.isEmpty, seen < 350 {
+            let el = q.removeFirst()
+            for kid in axKids(el) {
+                seen += 1
+                let v = axValues(kid, [kAXRoleAttribute, kAXSubroleAttribute])
+                let role = v[0] as? String ?? ""
+                let subrole = v[1] as? String ?? ""
+                if role == kAXRadioButtonRole || subrole == "AXTabButton" || role == "AXTab" {
+                    groupTabs.append(kid)
+                } else if role != kAXButtonRole, role != "AXWebArea" {
+                    q.append(kid)
+                }
+            }
+        }
+        if !groupTabs.isEmpty { out += groupTabs }
+    }
+    return out
+}
+
+/// Reads a tab's label from child static text when an outline/sidebar tab container has no direct AXTitle.
+func axTabTitleFallback(_ el: AXUIElement) -> String {
+    var q: [(AXUIElement, Int)] = [(el, 0)]
+    var seen = 0
+    while !q.isEmpty, seen < 20 {
+        let (cur, depth) = q.removeFirst()
+        seen += 1
+        if depth > 0 {
+            let v = axValues(cur, [kAXRoleAttribute, kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute])
+            let role = v[0] as? String ?? ""
+            if role == kAXButtonRole {
+                let bText = ((v[1] as? String) ?? (v[3] as? String) ?? "").lowercased()
+                if bText.contains("close") || bText.contains("mute") { continue }
+            }
+            if role == kAXStaticTextRole || role == "AXCell" || role == kAXRadioButtonRole {
+                let candidate =
+                    ((v[1] as? String) ?? (v[2] as? String) ?? (v[3] as? String) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !candidate.isEmpty { return candidate }
+            }
+        }
+        if depth < 3 {
+            for k in axKids(cur) { q.append((k, depth + 1)) }
+        }
+    }
+    return ""
+}
+
+/// Activates a tab element across Chromium, WebKit, Gecko, and SwiftUI sidebar tab rows.
+func pressOrSelectTabElement(_ el: AXUIElement) -> Bool {
+    if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success { return true }
+    if AXUIElementPerformAction(el, kAXConfirmAction as CFString) == .success { return true }
+    if AXUIElementSetAttributeValue(el, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success { return true }
+    if AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, NSNumber(value: 1)) == .success { return true }
+    for kid in axKids(el).prefix(4) {
+        let role = axString(kid, kAXRoleAttribute) ?? ""
+        let title = (axString(kid, kAXTitleAttribute) ?? axString(kid, kAXDescriptionAttribute) ?? "").lowercased()
+        if title.contains("close") || title.contains("mute") { continue }
+        if (role == "AXCell" || role == kAXButtonRole || role == kAXRadioButtonRole),
+            AXUIElementPerformAction(kid, kAXPressAction as CFString) == .success
+        {
+            return true
+        }
+    }
+    return false
+}
+
+/// Pure, testable descriptor for locale-independent menu shortcut + identifier + title matching.
+struct MenuItemDescriptor: Equatable {
+    let title: String
+    let identifier: String?
+    let cmdChar: String?
+    let cmdModifiers: Int
+    let enabled: Bool
+
+    init(title: String, identifier: String? = nil, cmdChar: String? = nil, cmdModifiers: Int = 0, enabled: Bool = true)
+    {
+        self.title = title
+        self.identifier = identifier
+        self.cmdChar = cmdChar
+        self.cmdModifiers = cmdModifiers
+        self.enabled = enabled
+    }
+}
+
+/// Matches File/History menu items by AX shortcut (Cmd+N, Shift+Cmd+N, Shift+Cmd+P, Cmd+T, Shift+Cmd+T) and
+/// kAXIdentifierAttribute first so non-English browser UIs never depend on English menu titles.
+func matchSemanticFileItemIndex(
+    _ item: FileItem, in items: [MenuItemDescriptor], isHistoryMenu: Bool = false, engine: BrowserEngine? = nil
+) -> Int? {
+    let usable = items.indices.filter { items[$0].enabled }
+    guard !usable.isEmpty else { return nil }
+    func charOf(_ i: Int) -> String { (items[i].cmdChar ?? "").trimmingCharacters(in: .whitespaces).uppercased() }
+    func idOf(_ i: Int) -> String { (items[i].identifier ?? "").trimmingCharacters(in: .whitespaces) }
+    func titleLow(_ i: Int) -> String { items[i].title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+
+    // 1. AX shortcut attributes: kAXMenuItemModifierNone == 0 (Cmd), kAXMenuItemModifierShift == 1 (Shift+Cmd).
+    switch item {
+    case .newTab where !isHistoryMenu:
+        if let hit = usable.first(where: { charOf($0) == "T" && items[$0].cmdModifiers == 0 }) { return hit }
+    case .newWindow where !isHistoryMenu:
+        if let hit = usable.first(where: { charOf($0) == "N" && items[$0].cmdModifiers == 0 }) { return hit }
+    case .newIncognito where !isHistoryMenu:
+        // Shift+Cmd+N covers Chrome, Brave (skipping Opt+Shift+Cmd+N Tor == 3), Edge, Dia, Safari, and Safari TP.
+        if let hit = usable.first(where: { charOf($0) == "N" && items[$0].cmdModifiers == 1 }) { return hit }
+        // Shift+Cmd+P covers Firefox & Zen Private Window while excluding Safari/Chromium Page Setup (runPageLayout:).
+        if let hit = usable.first(where: {
+            charOf($0) == "P" && items[$0].cmdModifiers == 1
+                && idOf($0) != "runPageLayout:"
+                && !titleLow($0).contains("page setup")
+                && (engine == .gecko || engine == nil)
+        }) {
+            return hit
+        }
+    case .reopenClosed:
+        if let hit = usable.first(where: { charOf($0) == "T" && items[$0].cmdModifiers == 1 }) { return hit }
+        if isHistoryMenu, let hit = usable.first(where: { charOf($0) == "N" && items[$0].cmdModifiers == 1 }) {
+            return hit
+        }
+    default:
+        break
+    }
+
+    // 2. Stable AppKit/Chromium/Gecko AX identifiers.
+    let knownIDs: Set<String> =
+        switch item {
+        case .newTab: ["commandNewTab:", "newTab:", "IDC_NEW_TAB", "menu_newNavigatorTab"]
+        case .newWindow: ["commandNewWindow:", "newDocument:", "newWindow:", "IDC_NEW_WINDOW", "menu_newNavigator"]
+        case .newIncognito:
+            [
+                "commandNewIncognitoWindow:", "newPrivateWindow:", "IDC_NEW_INCOGNITO_WINDOW",
+                "menu_newPrivateWindow",
+            ]
+        case .reopenClosed:
+            [
+                "IDC_RESTORE_TAB", "reopenLastClosedWindowOrTab:", "_reopenLastClosedTab:",
+                "reopenLastClosedWindow:", "commandRestoreTab:", "History:UndoCloseTab", "History:UndoCloseWindow",
+            ]
+        }
+    if let hit = usable.first(where: { knownIDs.contains(idOf($0)) }) { return hit }
+
+    // 3. English title fallback.
+    switch item {
+    case .newTab:
+        return usable.first { titleLow($0) == "new tab" }
+    case .newWindow:
+        return usable.first {
+            let t = titleLow($0)
+            return t == "new window" || t == "new normal window"
+        }
+            ?? usable.first {
+                let t = titleLow($0)
+                return t.hasPrefix("new ") && t.hasSuffix(" window")
+                    && !t.contains("incognito") && !t.contains("private") && !t.contains("tor")
+                    && !t.contains("guest") && !t.contains("inprivate")
+            }
+    case .newIncognito:
+        let exact: Set<String> = [
+            "new incognito window", "new private window", "new inprivate window", "new private browsing window",
+        ]
+        return usable.first { exact.contains(titleLow($0)) }
+            ?? usable.first {
+                let t = titleLow($0)
+                return (t.contains("incognito") || t.contains("inprivate") || t.contains("private"))
+                    && t.contains("window") && !t.contains("tor")
+            }
+    case .reopenClosed:
+        return usable.first {
+            let t = titleLow($0)
+            return (t.contains("reopen") || t.contains("restore")) && t.contains("closed")
+        }
+    }
+}
+
+/// Shared semantic File menu press with History fallback for reopen-closed.
+private func performSemanticFileAction(
+    _ item: FileItem, pid: pid_t, byPlace: Bool, engine: BrowserEngine? = nil
+) -> Bool {
     let m = chromeMenu(pid, "File")
-    // Semantic title matching avoids clicking "New Tab" or "New Private Window with Tor" when browsers add
-    // extra items above or between the classic Chrome File menu slots.
-    if let hit = semanticFileItem(item, in: m) {
+    if let hit = semanticFileItem(item, in: m, isHistoryMenu: false, engine: engine) {
         return AXUIElementPerformAction(hit, kAXPressAction as CFString) == .success
     }
     if item == .reopenClosed {
         let hist = chromeMenu(pid, "History")
-        if let hit = hist.first(where: { el in
-            (axString(el, kAXTitleAttribute) ?? "").localizedCaseInsensitiveContains("reopen last closed")
-        }) {
+        if let hit = semanticFileItem(.reopenClosed, in: hist, isHistoryMenu: true, engine: engine) {
             return AXUIElementPerformAction(hit, kAXPressAction as CFString) == .success
         }
     }
@@ -183,46 +386,30 @@ private func performSemanticFileAction(_ item: FileItem, pid: pid_t, byPlace: Bo
         && AXUIElementPerformAction(m[item.rawValue], kAXPressAction as CFString) == .success
 }
 
-/// Finds the right File menu item by title across Chrome, Brave, Edge, Dia, Safari, and Firefox.
-func semanticFileItem(_ item: FileItem, in items: [AXUIElement]) -> AXUIElement? {
-    func titled(_ el: AXUIElement) -> String {
-        (axString(el, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+/// Finds the right File or History menu item across all 7 browsers regardless of system display language.
+func semanticFileItem(
+    _ item: FileItem, in items: [AXUIElement], isHistoryMenu: Bool = false, engine: BrowserEngine? = nil
+) -> AXUIElement? {
+    let descriptors = items.map { el -> MenuItemDescriptor in
+        let v = axValues(
+            el,
+            [
+                kAXTitleAttribute, kAXIdentifierAttribute, kAXMenuItemCmdCharAttribute,
+                kAXMenuItemCmdModifiersAttribute, kAXEnabledAttribute,
+            ])
+        let title = (v[0] as? String) ?? ""
+        let id = v[1] as? String
+        let cmdChar = v[2] as? String
+        let mods = (v[3] as? NSNumber)?.intValue ?? 0
+        let enabled = (v[4] as? Bool) ?? true
+        return MenuItemDescriptor(
+            title: title, identifier: id, cmdChar: cmdChar, cmdModifiers: mods, enabled: enabled)
     }
-    func usable(_ el: AXUIElement) -> Bool {
-        axBool(el, kAXEnabledAttribute) || axString(el, kAXEnabledAttribute) == nil
-    }
-    switch item {
-    case .newTab:
-        return items.first {
-            let t = titled($0).lowercased(); return t == "new tab" && usable($0)
-        }
-    case .newWindow:
-        return items.first {
-            let t = titled($0).lowercased()
-            return (t == "new window" || t == "new normal window") && usable($0)
-        }
-            ?? items.first {
-                let t = titled($0).lowercased()
-                return t.hasPrefix("new ") && t.hasSuffix(" window")
-                    && !t.contains("incognito") && !t.contains("private") && !t.contains("tor")
-                    && !t.contains("guest") && !t.contains("inprivate") && usable($0)
-            }
-    case .newIncognito:
-        let exact = [
-            "new incognito window", "new private window", "new inprivate window", "new private browsing window",
-        ]
-        return items.first { exact.contains(titled($0).lowercased()) && usable($0) }
-            ?? items.first {
-                let t = titled($0).lowercased()
-                return (t.contains("incognito") || t.contains("inprivate") || t.contains("private"))
-                    && t.contains("window") && !t.contains("tor") && usable($0)
-            }
-    case .reopenClosed:
-        return items.first {
-            let t = titled($0).lowercased()
-            return (t.contains("reopen") || t.contains("restore")) && t.contains("closed") && usable($0)
-        }
-    }
+    guard
+        let idx = matchSemanticFileItemIndex(
+            item, in: descriptors, isHistoryMenu: isHistoryMenu, engine: engine)
+    else { return nil }
+    return items[idx]
 }
 
 /// Normalizes a URL string or browser title suffix into a lowercase host/domain fingerprint (e.g. "github.com").
@@ -269,6 +456,233 @@ private func menuProfile(_ el: AXUIElement) -> (item: AXUIElement, name: String,
 /// The profiles in a Profiles menu: its lines before the first separator.
 private func menuProfiles(_ items: [AXUIElement]) -> [(item: AXUIElement, name: String, current: Bool)] {
     items.map(menuProfile).prefix { !$0.name.isEmpty }.filter { isProfileName($0.name) }
+}
+
+/// Dia & Arc adapter: custom SwiftUI/AppKit chrome over Chromium web views, supporting sidebar/toolbar tab
+/// indexing and AX marker detection for pre-existing Private/Incognito windows that omit "Incognito" from titles.
+struct DiaAdapter: BrowserAdapter {
+    let id = "dia"
+    let displayName = "Dia"
+    let engine: BrowserEngine = .chromium
+    let bundleIDs: Set<String> = ["company.thebrowser.dia", "company.thebrowser.Browser"]
+
+    private static let cacheLock = NSLock()
+    private static var privateByWindowID: [CGWindowID: (title: String, isPrivate: Bool, at: Double)] = [:]
+
+    static func ownsBundle(_ bundleID: String) -> Bool {
+        bundleID == "company.thebrowser.dia" || bundleID == "company.thebrowser.Browser"
+    }
+
+    /// Pure marker check for Dia/Arc AX window attributes and non-web chrome badge attributes.
+    static func hasPrivateAXMarker(
+        windowSubrole: String?, windowDescription: String?, windowRoleDescription: String?,
+        windowIdentifier: String?, windowHelp: String?,
+        chromeBadges: [(role: String, identifier: String?, description: String?, title: String?)]
+    ) -> Bool {
+        let winTokens = [
+            windowSubrole, windowDescription, windowRoleDescription, windowIdentifier, windowHelp,
+        ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
+        for tok in winTokens {
+            if tok.contains("incognito") || tok.contains("private") || tok.contains("ephemeral")
+                || tok.contains("off-the-record") || tok == "otr"
+            {
+                return true
+            }
+        }
+        let actionPrefixes = ["new ", "open ", "close ", "switch "]
+        for badge in chromeBadges {
+            if badge.role == kAXRadioButtonRole || badge.role == "AXTab" { continue }
+            if let id = badge.identifier?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !id.isEmpty {
+                if id.contains("incognito") || id.contains("private") || id.contains("ephemeral")
+                    || id.contains("otr")
+                {
+                    if !actionPrefixes.contains(where: id.hasPrefix) && !id.contains("newprivate")
+                        && !id.contains("newincognito")
+                    {
+                        return true
+                    }
+                }
+            }
+            for raw in [badge.description, badge.title] {
+                guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !s.isEmpty else {
+                    continue
+                }
+                if actionPrefixes.contains(where: s.hasPrefix) { continue }
+                if s == "incognito" || s == "private" || s == "private window" || s == "incognito window"
+                    || s == "private browsing" || s == "incognito mode" || s == "private mode"
+                {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    static func inspectPrivateWindow(_ ax: AXUIElement, title: String? = nil) -> Bool {
+        let winVals = axValues(
+            ax,
+            [
+                kAXTitleAttribute, kAXSubroleAttribute, kAXDescriptionAttribute, kAXRoleDescriptionAttribute,
+                kAXIdentifierAttribute, kAXHelpAttribute,
+            ])
+        let resolvedTitle = title ?? (winVals[0] as? String)
+        if ChromiumAdapter().isPrivateWindow(title: resolvedTitle) { return true }
+        var q = axKids(ax)
+        var seen = 0
+        var badges: [(role: String, identifier: String?, description: String?, title: String?)] = []
+        while !q.isEmpty, seen < 90 {
+            let el = q.removeFirst()
+            seen += 1
+            let v = axValues(
+                el,
+                [
+                    kAXRoleAttribute, kAXIdentifierAttribute, kAXDescriptionAttribute, kAXTitleAttribute,
+                    kAXChildrenAttribute,
+                ])
+            let role = v[0] as? String ?? ""
+            if role == "AXWebArea" || role == kAXTabGroupRole || role == "AXMenuBar" || role == "AXMenu" {
+                continue
+            }
+            badges.append((role, v[1] as? String, v[2] as? String, v[3] as? String))
+            if seen < 70, let kids = v[4] as? [AXUIElement] {
+                q += kids.prefix(12)
+            }
+        }
+        return hasPrivateAXMarker(
+            windowSubrole: winVals[1] as? String, windowDescription: winVals[2] as? String,
+            windowRoleDescription: winVals[3] as? String, windowIdentifier: winVals[4] as? String,
+            windowHelp: winVals[5] as? String, chromeBadges: badges)
+    }
+
+    static func recordWindowAX(id: CGWindowID, element: AXUIElement) {
+        let title = axString(element, kAXTitleAttribute) ?? ""
+        let priv = inspectPrivateWindow(element, title: title)
+        let now = CACurrentMediaTime()
+        cacheLock.lock()
+        if privateByWindowID.count > 128 {
+            privateByWindowID = privateByWindowID.filter { now - $0.value.at < 120 }
+        }
+        privateByWindowID[id] = (title, priv, now)
+        cacheLock.unlock()
+    }
+
+    static func cachedPrivate(windowID: CGWindowID) -> Bool? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return privateByWindowID[windowID]?.isPrivate
+    }
+
+    static func cachedPrivateForTitle(_ title: String?) -> Bool {
+        guard let title, !title.isEmpty else { return false }
+        let now = CACurrentMediaTime()
+        cacheLock.lock()
+        let matches = privateByWindowID.values.filter { $0.title == title && now - $0.at < 30 }
+        cacheLock.unlock()
+        return !matches.isEmpty && matches.allSatisfy(\.isPrivate)
+    }
+
+    func privateLabel(for bundleID: String?) -> String { "Incognito" }
+    func isPrivateWindow(title: String?) -> Bool {
+        ChromiumAdapter().isPrivateWindow(title: title) || DiaAdapter.cachedPrivateForTitle(title)
+    }
+    func marksPrivateInTitle(for bundleID: String?) -> Bool { false }
+    func cleanTitle(_ raw: String) -> String {
+        stripSuffixes(raw, markers: [" - Dia", " - Arc"])
+    }
+    func coldStartArguments(incognito: Bool, bundleID: String) -> [String] { [] }
+    func isBrowserWindow(title: String?, bundleID: String?) -> Bool {
+        ChromiumAdapter().isBrowserWindow(title: title, bundleID: bundleID)
+    }
+    func profileName(from title: String?) -> String? {
+        ChromiumAdapter().profileName(from: title)
+    }
+    func profiles(pid: pid_t) -> [(item: AXUIElement, name: String, current: Bool)] {
+        menuProfiles(chromeMenu(pid, "Profiles"))
+    }
+
+    /// Pure classifier for sidebar/toolbar tab items in Dia & Arc custom SwiftUI window chrome.
+    static func isSidebarOrToolbarTabNode(
+        role: String, subrole: String?, roleDescription: String?, identifier: String?, label: String
+    ) -> Bool {
+        if subrole == "AXTabButton" || role == "AXTab" || role == kAXRadioButtonRole { return true }
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanLabel.isEmpty else { return false }
+        let lowLabel = cleanLabel.lowercased()
+        let excludedLabels: Set<String> = [
+            "close", "new tab", "back", "forward", "reload", "stop", "sidebar", "toggle sidebar",
+            "downloads", "extensions", "share", "more", "split", "archive", "library", "settings",
+            "mute", "unmute", "search", "find",
+        ]
+        if excludedLabels.contains(lowLabel) || lowLabel.hasPrefix("close ") || lowLabel.hasPrefix("new ") {
+            return false
+        }
+        if let rd = roleDescription?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), rd == "tab" {
+            return true
+        }
+        if let id = identifier?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !id.isEmpty {
+            if (id.contains("tabitem") || id.contains("tab-item") || id.contains("tab_item")
+                || id.contains("sidebartab") || id.contains("pinnedtab") || id.hasSuffix(".tab"))
+                && !id.contains("new") && !id.contains("close")
+            {
+                return true
+            }
+        }
+        return role == "AXOutlineRow" || role == "AXRow"
+    }
+
+    func tabElements(in window: AXUIElement) -> [AXUIElement] {
+        let fromGroups = collectTabGroupElements(in: window)
+        if !fromGroups.isEmpty { return fromGroups }
+        var out: [AXUIElement] = []
+        var q: [(el: AXUIElement, inListOrBar: Bool)] = [(window, false)]
+        var seen = 0
+        while !q.isEmpty, seen < 500 {
+            let (cur, inContainer) = q.removeFirst()
+            for kid in axKids(cur) {
+                seen += 1
+                let v = axValues(
+                    kid,
+                    [
+                        kAXRoleAttribute, kAXSubroleAttribute, kAXRoleDescriptionAttribute,
+                        kAXIdentifierAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
+                    ])
+                let role = v[0] as? String ?? ""
+                if role == "AXWebArea" || role == "AXMenuBar" || role == "AXMenu" { continue }
+                let subrole = v[1] as? String
+                let roleDesc = v[2] as? String
+                let ident = v[3] as? String
+                let directLabel = (v[4] as? String) ?? (v[5] as? String) ?? ""
+                let nextContainer =
+                    inContainer || role == "AXOutline" || role == kAXListRole || role == "AXToolbar"
+                    || (ident?.lowercased().contains("sidebar") == true)
+                    || (ident?.lowercased().contains("tabbar") == true)
+                let label =
+                    !directLabel.isEmpty
+                    ? directLabel
+                    : (nextContainer && (role == "AXOutlineRow" || role == "AXRow" || subrole == "AXTabButton"))
+                        ? axTabTitleFallback(kid) : ""
+                if nextContainer,
+                    DiaAdapter.isSidebarOrToolbarTabNode(
+                        role: role, subrole: subrole, roleDescription: roleDesc, identifier: ident, label: label)
+                {
+                    out.append(kid)
+                } else {
+                    q.append((kid, nextContainer))
+                }
+            }
+        }
+        return out
+    }
+    func tabs(for windowID: CGWindowID, windowTitle: String, ax: AXUIElement?, pid: pid_t) -> [BrowserTab] {
+        if let bridged = BrowserRegistry.externalTabsProvider?(windowID, windowTitle), !bridged.isEmpty {
+            return bridged
+        }
+        return axTabs(for: windowID, windowTitle: windowTitle, ax: ax)
+    }
+    func activateTab(_ tab: BrowserTab, ax: AXUIElement?, pid: pid_t) -> Bool {
+        if BrowserRegistry.externalTabActivator?(tab) == true { return true }
+        return axActivateTab(tab, ax: ax)
+    }
 }
 
 /// Chromium-family adapter: Chrome, Beta/Dev/Canary, Chromium, Edge, Brave, Arc, Dia, Vivaldi, Opera, Opera GX, PWAs.
@@ -353,7 +767,7 @@ struct ChromiumAdapter: BrowserAdapter {
         if let bridged = BrowserRegistry.externalTabsProvider?(windowID, windowTitle), !bridged.isEmpty {
             return bridged
         }
-        return axTabs(for: windowID, ax: ax)
+        return axTabs(for: windowID, windowTitle: windowTitle, ax: ax)
     }
     func activateTab(_ tab: BrowserTab, ax: AXUIElement?, pid: pid_t) -> Bool {
         if BrowserRegistry.externalTabActivator?(tab) == true { return true }
@@ -426,6 +840,50 @@ struct SafariAdapter: BrowserAdapter {
         }
         return false
     }
+
+    /// Pure classifier for Safari & Safari TP tab nodes across separate tab bar, compact toolbar tabs, and sidebar tabs.
+    static func isSafariTabNode(role: String, subrole: String?, inSidebarOutline: Bool) -> Bool {
+        if subrole == "AXTabButton" || role == "AXTab" { return true }
+        if role == kAXRadioButtonRole { return true }
+        return inSidebarOutline && (role == "AXOutlineRow" || role == "AXRow")
+    }
+
+    func tabElements(in window: AXUIElement) -> [AXUIElement] {
+        // 1. Standard Safari / Safari TP horizontal AXTabGroup (AXRadioButton / AXTabButton items).
+        let stripTabs = collectTabGroupElements(in: window)
+        if !stripTabs.isEmpty { return stripTabs }
+        // 2. Safari Compact Tab layout (AXTabButton / AXRadioButton inside AXToolbar) or Sidebar Tab Groups outline.
+        var compactTabs: [AXUIElement] = []
+        var sidebarTabs: [AXUIElement] = []
+        var q: [(el: AXUIElement, inToolbar: Bool, inSidebar: Bool)] = [(window, false, false)]
+        var seen = 0
+        while !q.isEmpty, seen < 450 {
+            let (cur, inToolbar, inSidebar) = q.removeFirst()
+            for kid in axKids(cur) {
+                seen += 1
+                let v = axValues(kid, [kAXRoleAttribute, kAXSubroleAttribute, kAXIdentifierAttribute])
+                let role = v[0] as? String ?? ""
+                if role == "AXWebArea" || role == "AXMenuBar" || role == "AXMenu" { continue }
+                let subrole = v[1] as? String
+                let ident = (v[2] as? String ?? "").lowercased()
+                let nextToolbar = inToolbar || role == "AXToolbar"
+                let nextSidebar =
+                    inSidebar
+                    || (role == "AXOutline" && (ident.contains("tab") || ident.contains("sidebar") || !inToolbar))
+                if nextToolbar, SafariAdapter.isSafariTabNode(role: role, subrole: subrole, inSidebarOutline: false) {
+                    compactTabs.append(kid)
+                } else if nextSidebar,
+                    SafariAdapter.isSafariTabNode(role: role, subrole: subrole, inSidebarOutline: true),
+                    !axTabTitleFallback(kid).isEmpty
+                {
+                    sidebarTabs.append(kid)
+                } else {
+                    q.append((kid, nextToolbar, nextSidebar))
+                }
+            }
+        }
+        return !compactTabs.isEmpty ? compactTabs : sidebarTabs
+    }
 }
 
 /// Firefox, Nightly, Developer Edition, Zen Browser, and LibreWolf (Gecko) adapter.
@@ -433,17 +891,18 @@ private let geckoWakeLock = NSLock()
 private var geckoWokenPIDs: Set<pid_t> = []
 
 /// Requests Gecko's Accessibility tree (`AXManualAccessibility`) once per PID so Firefox exposes its toolbar, tab
-/// strip, address field, and web page without triggering window-move animations.
-func wakeGeckoAX(pid: pid_t) {
+/// strip, address field, and web page without triggering window-move animations. Returns true on first wake.
+@discardableResult func wakeGeckoAX(pid: pid_t) -> Bool {
     geckoWakeLock.lock()
     let fresh = geckoWokenPIDs.insert(pid).inserted
     geckoWakeLock.unlock()
-    guard fresh else { return }
+    guard fresh else { return false }
     AXUIElementSetAttributeValue(
         AXUIElementCreateApplication(pid), "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    return true
 }
 
-struct GeckoAdapter: BrowserAdapter {
+struct FirefoxAdapter: BrowserAdapter {
     let id = "gecko"
     let displayName = "Firefox & Zen"
     let engine: BrowserEngine = .gecko
@@ -476,9 +935,45 @@ struct GeckoAdapter: BrowserAdapter {
         if isPrivateWindow(title: title) { return "Private" }
         return nil
     }
+    /// Pure classifier for Firefox & Zen horizontal and vertical sidebar tab elements.
+    static func isFirefoxTabNode(role: String, subrole: String?) -> Bool {
+        role == kAXRadioButtonRole || subrole == "AXTabButton" || role == "AXTab"
+    }
+
+    func tabElements(in window: AXUIElement) -> [AXUIElement] {
+        // 1. Horizontal and vertical AXTabGroup strips (skips any empty collapsed top AXTabGroup).
+        let stripTabs = collectTabGroupElements(in: window)
+        if !stripTabs.isEmpty { return stripTabs }
+        // 2. Vertical sidebar tab list (Firefox sidebar.verticalTabs & Zen Browser vertical tab pane).
+        var out: [AXUIElement] = []
+        var q = [window]
+        var seen = 0
+        while !q.isEmpty, seen < 500 {
+            let cur = q.removeFirst()
+            for kid in axKids(cur) {
+                seen += 1
+                let v = axValues(kid, [kAXRoleAttribute, kAXSubroleAttribute])
+                let role = v[0] as? String ?? ""
+                if role == "AXWebArea" || role == "AXMenuBar" || role == "AXMenu" { continue }
+                let subrole = v[1] as? String
+                if FirefoxAdapter.isFirefoxTabNode(role: role, subrole: subrole) {
+                    out.append(kid)
+                } else if role != kAXButtonRole {
+                    q.append(kid)
+                }
+            }
+        }
+        return out
+    }
     func tabs(for windowID: CGWindowID, windowTitle: String, ax: AXUIElement?, pid: pid_t) -> [BrowserTab] {
-        wakeGeckoAX(pid: pid)
-        return axTabs(for: windowID, ax: ax)
+        if wakeGeckoAX(pid: pid) {
+            usleep(45_000)
+        }
+        return axTabs(for: windowID, windowTitle: windowTitle, ax: ax)
+    }
+    func activateTab(_ tab: BrowserTab, ax: AXUIElement?, pid: pid_t) -> Bool {
+        _ = wakeGeckoAX(pid: pid)
+        return axActivateTab(tab, ax: ax)
     }
     func performFileAction(_ item: FileItem, pid: pid_t) -> Bool {
         // Gecko drops AXPress on New Window / New Private Window while inactive, and has no File item that reopens a
@@ -497,7 +992,7 @@ struct GeckoAdapter: BrowserAdapter {
             guard let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
                 let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false)
             else {
-                return performSemanticFileAction(item, pid: pid, byPlace: false)
+                return performSemanticFileAction(item, pid: pid, byPlace: false, engine: .gecko)
             }
             down.flags = flags
             up.flags = flags
@@ -506,18 +1001,20 @@ struct GeckoAdapter: BrowserAdapter {
             up.postToPid(pid)
             return true
         }
-        return performSemanticFileAction(item, pid: pid, byPlace: false)
+        return performSemanticFileAction(item, pid: pid, byPlace: false, engine: .gecko)
     }
     func profiles(pid: pid_t) -> [(item: AXUIElement, name: String, current: Bool)] {
         menuProfiles(chromeMenu(pid, "Profiles"))
     }
 }
 
+typealias GeckoAdapter = FirefoxAdapter
+
 /// Central registry of browser engines. Defaults to Chromium-only for 100% compatibility; enabling Safari or
 /// Firefox & Zen in Settings instantly widens window discovery, tab indexing, launcher, and activation.
 final class BrowserRegistry {
     static let shared = BrowserRegistry()
-    static let allAdapters: [BrowserAdapter] = [ChromiumAdapter(), SafariAdapter(), GeckoAdapter()]
+    static let allAdapters: [BrowserAdapter] = [DiaAdapter(), ChromiumAdapter(), SafariAdapter(), FirefoxAdapter()]
     /// Curated display order for the `+` launcher and context menus.
     static let curatedOrder: [(bundleID: String, shortName: String, fullName: String)] = [
         ("com.google.Chrome", "Chrome", "Google Chrome"),

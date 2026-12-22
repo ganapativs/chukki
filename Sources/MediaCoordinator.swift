@@ -7,11 +7,49 @@ struct MediaState {
     var soundOnAt = -99.0
     var soundFrom: Double? = nil
     var songSpots: [String: SongSpot] = [:]
+    var activeOutputPIDs: Set<pid_t> = []
+    var burstItems: [DispatchWorkItem] = []
+    var burstArmedAt = -99.0
+    var forceAgain = false
+    var appArt: [String: (title: String, image: CGImage)] = [:]
+    var drmOut: [CGWindowID: DRMOutWatch] = [:]
+    var pipProbeAt = -99.0
+    var pipProbing = false
     var again = false
     var busy = false
     var known = false
     var at = 0.0
     var on = false
+}
+
+struct PIDWindowAudioCandidate {
+    let id: CGWindowID
+    let pid: pid_t
+    let isMinimized: Bool
+    let isAudio: Bool
+    let isActiveOrFocused: Bool
+    let hasActivePlayerOrVideo: Bool
+}
+
+/// Identifies the window to surface immediately (< 200 ms) when CoreAudio confirms `pid` started outputting audio
+/// before any browser tab title has updated:
+/// - 1 visible/unminimized window of `pid`: surface immediately across all 7 browsers & PWAs.
+/// - 2+ windows of `pid`: surface the window with an active frontmost video/player, or on a fresh PID onset the sole
+///   active/focused window. Never guesses among multiple idle windows.
+func instantPIDAudioWindow(
+    for pid: pid_t, freshOnset: Bool, candidates: [PIDWindowAudioCandidate]
+) -> CGWindowID? {
+    guard pid > 1 else { return nil }
+    let same = candidates.filter { $0.pid == pid && !$0.isMinimized }
+    guard !same.isEmpty, !same.contains(where: \.isAudio) else { return nil }
+    if same.count == 1 { return same[0].id }
+    let withPlayer = same.filter(\.hasActivePlayerOrVideo)
+    if withPlayer.count == 1 { return withPlayer[0].id }
+    if freshOnset {
+        let active = same.filter(\.isActiveOrFocused)
+        if active.count == 1 { return active[0].id }
+    }
+    return nil
 }
 
 extension CanvasView {
@@ -64,14 +102,73 @@ extension CanvasView {
         !force && hasSoundWatch && !mediaOn && !anyActive && !mediaAgain && elapsed < 15.0
     }
 
-    /// Sound in the strip. Every 2 s: does any Chrome process play or record audio (Core Audio)? Only then the
-    /// tab strips are read, off the main thread, for a tab whose name says it plays or records. Asking every
-    /// tab of every window every 2 s (about 370 round trips) on axQueue made a jump's raise wait. So this has
-    /// its own queue; all windows are asked only when sound starts and every 10 s, and the 2 s looks ask only
-    /// windows showing a mark.
+    /// Schedules lightweight post-onset checks (+150 ms, +450 ms, +1100 ms) so browsers that expose AX tab audio
+    /// 150-900 ms after CoreAudio starts are caught immediately, cancelling remaining bursts once locked in.
+    func armMediaOnsetBursts(at now: Double) {
+        guard now - mediaState.burstArmedAt > 1.15 else { return }
+        cancelMediaOnsetBursts()
+        mediaState.burstArmedAt = now
+        for delay in [0.15, 0.45, 1.10] {
+            let item = DispatchWorkItem { [weak self] in
+                guard let self, !Tile.quitting else { return }
+                if self.hasLockedActiveTrackAndCover() {
+                    self.cancelMediaOnsetBursts()
+                    return
+                }
+                self.lookMedia(force: true, burst: true)
+            }
+            mediaState.burstItems.append(item)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        }
+    }
+
+    func cancelMediaOnsetBursts() {
+        for item in mediaState.burstItems { item.cancel() }
+        mediaState.burstItems.removeAll(keepingCapacity: true)
+    }
+
+    /// True once at least one active track has locked in both its identity and its album art or video frame.
+    func hasLockedActiveTrackAndCover() -> Bool {
+        let activeTiles = tiles.values.filter { $0.window != nil && !$0.closing && $0.media == .audio }
+        if !activeTiles.isEmpty {
+            return activeTiles.allSatisfy { t in
+                if let song = t.song, song.cover != nil {
+                    return t.art != nil && t.artOf == song.title
+                }
+                if t.art != nil { return true }
+                if t.videoAt > 0, !t.videoPart.isNull { return true }
+                let named = !(t.soundOf ?? "").isEmpty || !(t.song?.title ?? "").isEmpty
+                return named && t.songKeys[1] != nil
+            }
+        }
+        let activeApps = appTracks.values.filter(\.on)
+        if !activeApps.isEmpty {
+            return activeApps.allSatisfy { tr in
+                !tr.title.isEmpty && mediaState.appArt[tr.app]?.title == tr.title
+            }
+        }
+        return false
+    }
+
     func lookMedia(force: Bool = false) {
+        lookMedia(force: force, burst: false)
+    }
+
+    /// Sound in the strip. CoreAudio `SoundWatch` fires `force: true` at t = 0 (< 15 ms); setting `soundOnAt`
+    /// synchronously before computing `sweep` and arming +150/+450/+1100 ms bursts prevents the old 9.5 s `sweptAt`
+    /// lockout while browsers populate their AX audio markers.
+    func lookMedia(force: Bool, burst: Bool) {
         guard !Tile.quitting else { return }
         let asked = CACurrentMediaTime()
+        if force {
+            // Set soundOnAt synchronously before `mediaBusy` or `sweep` so t = 0 and queued follow-ups always sweep.
+            if !burst {
+                soundOnAt = asked
+                armMediaOnsetBursts(at: asked)
+            } else if soundOnAt < 0 {
+                soundOnAt = asked
+            }
+        }
         if CanvasView.shouldSkipLookMedia(
             force: force, hasSoundWatch: soundWatch != nil, mediaOn: mediaOn,
             anyActive: tiles.values.contains(where: { $0.media != .quiet }), mediaAgain: mediaAgain,
@@ -83,8 +180,10 @@ extension CanvasView {
         layoutPlay()
         guard !mediaBusy else {
             mediaAgain = true
+            if force { mediaState.forceAgain = true }
             return
         }  // a hung Chrome: no pile of looks on mediaQueue, one when this ends
+        let focusID = (inside ?? focus)?.id
         let all = tiles.values.filter { $0.window != nil && $0.ax != nil }.map {
             (
                 $0, $0.ax!, $0.tabStrip ?? ($0.isWeb ? $0.ax : nil),
@@ -93,13 +192,17 @@ extension CanvasView {
                 // Main thread's
                 $0.tabTitle ?? $0.window?.title ?? "",
                 $0.isWeb ? ($0.appName ?? "", $0.profile) : nil as (String, String?)?,
-                $0.app?.bundleIdentifier
+                $0.app?.bundleIdentifier,
+                $0.pid ?? 0,
+                $0.paused == .minimized,
+                $0.id == focusID
             )
         }
         let shown = all.contains { $0.3 }
         let canvasVisible = window?.occlusionState.contains(.visible) == true && window?.isOnActiveSpace != false
         let sweep =
-            asked - sweptAt > 9.5 || !mediaOn
+            force
+            || asked - sweptAt > 9.5 || !mediaOn
             // Chrome marks the page up to 4 s after its sound
             || asked - soundOnAt < 5
             // After a press of the bar's key, all windows at each look (strayKey). Otherwise all
@@ -120,21 +223,29 @@ extension CanvasView {
                 }
             }
         }
-        // Expand with WebKit/Gecko audio helper prefixes so Core Audio detects Safari, Safari TP, and Firefox sound.
-        let baseIDs = Set(all.compactMap { $0.0.app?.bundleIdentifier }).union(BrowserRegistry.shared.enabledBundleIDs)
+        // Expand with WebKit/Gecko audio helper prefixes plus Music & Spotify so CoreAudio tracks all players.
+        let baseIDs =
+            Set(all.compactMap { $0.0.app?.bundleIdentifier })
+            .union(BrowserRegistry.shared.enabledBundleIDs)
+            .union(NativeMusicBridge.supportedApps)
         let ids = BrowserRegistry.shared.audioBundlePrefixes(for: baseIDs)
         let npID = nowPlayingTileID
         let npOn = nowPlayingOn
         let npSong = npID.flatMap { tiles[$0]?.song?.title } ?? ""
         let soundOnAtSnapshot = soundOnAt
-        if sweep { sweptAt = asked }  // by the clock: a sound or a new title asks for a look too
+        let prevOutputPIDs = mediaState.activeOutputPIDs
+        let activeTrackedMusicApps = Set(appTracks.values.filter(\.on).map(\.app))
         mediaBusy = true
         let marked = tiles.values.contains { $0.media == .recording }
         mediaQueue.async {
             let on = chromeAudioState(ids)
+            let newlyStartedPIDs = on.outputPIDs.subtracting(prevOutputPIDs)
             defer {
                 DispatchQueue.main.async {  // after the marks below
                     self.mediaBusy = false
+                    if sweep, on.output || on.input || !force {
+                        self.sweptAt = asked
+                    }
                     let known = !all.isEmpty && (!on.input || self.tiles.values.contains { $0.media == .recording })
                     let was = self.mediaKnown
                     let late = self.mediaAt < self.lastMove
@@ -146,19 +257,50 @@ extension CanvasView {
                         self.settled = false
                         self.wake()
                     }  // now windows may be covered (mayCover, CanvasView+LOD.swift)
-                    if self.mediaAgain {
-                        self.mediaAgain = false
-                        self.lookMedia()
+                    if self.hasLockedActiveTrackAndCover() {
+                        self.cancelMediaOnsetBursts()
+                    } else if burst, !on.output, !on.input,
+                        !self.tiles.values.contains(where: { $0.media != .quiet })
+                    {
+                        self.cancelMediaOnsetBursts()
                     }
+                    if self.mediaAgain {
+                        let rerunForce = self.mediaState.forceAgain
+                        self.mediaAgain = false
+                        self.mediaState.forceAgain = false
+                        self.lookMedia(force: rerunForce)
+                    }
+                }
+            }
+            if on.output {
+                NativeMusicBridge.shared.probeIfOutputting(
+                    outputBundles: on.outputBundles, activeTrackedApps: activeTrackedMusicApps
+                ) { [weak owner = self] update in
+                    owner?.applyNativeMusicUpdate(update)
+                }
+            }
+            // Reconcile Dia/Arc pre-existing Private windows via AX window/chrome markers off-main.
+            var diaPrivateFound: [CGWindowID] = []
+            for a in all where a.6.map(DiaAdapter.ownsBundle) == true && !a.0.incognito {
+                if DiaAdapter.inspectPrivateWindow(a.1, title: a.4) {
+                    diaPrivateFound.append(a.0.id)
                 }
             }
             DispatchQueue.main.async {
                 let was = self.mediaOn
                 self.mediaOn = on.output || on.input
-                if self.mediaOn, !was { self.soundOnAt = asked }
+                self.mediaState.activeOutputPIDs = on.outputPIDs
+                if (self.mediaOn && !was) || !newlyStartedPIDs.isEmpty {
+                    self.soundOnAt = asked
+                    self.armMediaOnsetBursts(at: asked)
+                }
                 if !on.output, self.nowPlayingOn, npID == self.nowPlayingTileID { self.nowPlayingOn = false }
-                // Core Audio asks the audio service: off the main thread (review: a round trip each
-                // 2 s could cost a frame)
+                for id in diaPrivateFound {
+                    if let t = self.tiles[id], !t.incognito {
+                        t.incognito = true
+                        self.name(t)
+                    }
+                }
             }
             if on.output {
                 self.soundFrom = self.soundFrom ?? asked
@@ -177,11 +319,12 @@ extension CanvasView {
             let ws = all.filter {
                 // A few questions: its window has no tabs
                 sweep || call || $0.3 || $0.5 != nil
+                    || on.outputPIDs.contains($0.7) || on.inputPIDs.contains($0.7)
                     // A player was found there
                     || $0.0.songKeysHeard[1] != nil
                     // Its title says so
                     || soundSaid(title: $0.4, tabs: []) != nil
-            }.map { ($0.0, $0.1, $0.2, $0.4, $0.5, $0.6) }
+            }.map { ($0.0, $0.1, $0.2, $0.4, $0.5, $0.6, $0.7, $0.9) }
             var old: [Tile] = []
             let pages = ws.compactMap(\.0.songPage)
             if on.output, canvasVisible, !pages.isEmpty {
@@ -189,7 +332,7 @@ extension CanvasView {
                 usleep(25_000)
             }  // a covered page tells what changed only when asked
             var found = ws.map {
-                t, ax, strip, title, web, bundleID
+                t, ax, strip, title, web, bundleID, pid, isFocused
                     -> (Tile, Media, AXUIElement?, String?, Song?, SongSpot?, Bool?, Bool) in
                 guard on.output || on.input else { return (t, .quiet, strip, nil, nil, nil, nil, false) }
                 let title = axString(ax, kAXTitleAttribute) ?? title
@@ -200,17 +343,30 @@ extension CanvasView {
                 var resolvedOf = soundSaid(title: title, tabs: names)
                 var inFront = soundSaid(title: title, tabs: []) != nil
                 var m = mediaSaid(title: title, tabs: names)
+                // Attribute active call/microphone recording (e.g. Google Meet) across all 7 browsers & locales.
+                if m == .quiet, on.input, on.inputPIDs.contains(pid) {
+                    let samePIDCount = all.filter { $0.7 == pid && !$0.8 }.count
+                    let callMarked =
+                        ([title] + names).contains(where: axChromeCallTextIndicatesRecording)
+                        || title.localizedCaseInsensitiveContains("meet - ")
+                        || title.localizedCaseInsensitiveContains("google meet")
+                    if callMarked || samePIDCount == 1 {
+                        m = .recording
+                    }
+                }
                 // Browsers like Safari, Safari TP, and Firefox omit "Audio playing" from window titles and expose
                 // a toolbar/tab mute button instead; inspect non-web chrome only when Core Audio hears that browser.
                 if m == .quiet, on.output, web == nil,
-                    BrowserRegistry.shared.matchesAudioOutput(tileBundleID: bundleID, outputBundles: on.outputBundles)
+                    on.outputPIDs.contains(pid)
+                        || BrowserRegistry.shared.matchesAudioOutput(
+                            tileBundleID: bundleID, outputBundles: on.outputBundles)
                 {
                     var ca = chromeWindowAudio(ax, title: title)
-                    if !ca.audible, sweep || asked - soundOnAtSnapshot < 6 {
+                    if !ca.audible, sweep || asked - soundOnAtSnapshot < 6 || isFocused {
                         var page = pageIn(ax)
-                        if page == nil, let pid = t.pid {
+                        if page == nil, pid > 0 {
                             BrowserRegistry.shared.wakeBrowserAX(bundleID: bundleID, pid: pid)
-                            usleep(60_000)
+                            usleep(45_000)
                             ca = chromeWindowAudio(ax, title: title)
                             page = pageIn(ax)
                         }
@@ -320,9 +476,46 @@ extension CanvasView {
                     song == nil && !(web == nil && own != nil) ? nil : t.songBar.flatMap(sliderSpot), told, inFront
                 )  // no names: the list is gone (tabs moved to the side), found again at the next look
             }
-            // Single-window Core Audio fallback for custom-chrome browsers (e.g. Edge, Dia, Firefox) when Core Audio
-            // confirms output and AX exposes no audio label: never guesses when 2+ windows of that browser are open.
+            // Instant per-PID CoreAudio surfacing (< 200 ms): when CoreAudio confirms a specific browser PID is
+            // outputting audio (including Safari via responsible WebKit.GPU PID and Firefox via plugin-container PID)
+            // before any tab title updates, surface its sole visible window or active video/player window at once.
             if on.output {
+                let pidCandidates = all.map { a -> PIDWindowAudioCandidate in
+                    let live = found.first(where: { $0.0 === a.0 })
+                    Tile.lock.lock()
+                    let movingVideo = a.0.video.rounds > 0
+                    Tile.lock.unlock()
+                    let activePlayer =
+                        movingVideo || a.0.videoAt > 0 || (live?.6 == true)
+                    let browserFocused = a.9 || (a.7 > 1 && chromeFocused(a.7) == a.0.id)
+                    return PIDWindowAudioCandidate(
+                        id: a.0.id, pid: a.7, isMinimized: a.8,
+                        isAudio: live.map { $0.1 == .audio || $0.1 == .recording } ?? false,
+                        isActiveOrFocused: browserFocused, hasActivePlayerOrVideo: activePlayer)
+                }
+                let recentUserInput =
+                    CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput) < 1.2
+                for pid in on.outputPIDs where pid > 1 {
+                    let freshOnset =
+                        (newlyStartedPIDs.contains(pid) || asked - soundOnAtSnapshot < 1.2) && recentUserInput
+                    guard
+                        let hitID = instantPIDAudioWindow(
+                            for: pid, freshOnset: freshOnset, candidates: pidCandidates),
+                        let idx = found.firstIndex(where: { $0.0.id == hitID })
+                    else { continue }
+                    let rawTitle = axString(ws[idx].1, kAXTitleAttribute) ?? ws[idx].3
+                    let bid = ws[idx].5
+                    let clean = BrowserRegistry.shared.cleanTitle(rawTitle, bundleID: bid)
+                    let webInfo = ws[idx].4
+                    let resolvedSong =
+                        found[idx].4
+                        ?? (webInfo.map { self.songOf(found[idx].0, ws[idx].1, clean, $0.0, $0.1) } ?? Song())
+                    found[idx] = (
+                        found[idx].0, .audio, found[idx].2, clean, resolvedSong,
+                        found[idx].5 ?? found[idx].0.songBar.flatMap(sliderSpot), found[idx].6, true
+                    )
+                }
+                // Bundle-level fallback when CoreAudio reports bundle ID without PID match.
                 let allCandidates = all.map { a -> (id: CGWindowID, bundleID: String?, isWeb: Bool, isAudio: Bool) in
                     let live = found.first(where: { $0.0 === a.0 })
                     return (
@@ -532,35 +725,119 @@ extension CanvasView {
             t.peekAt = 0
             return
         }
-        for s in [0.3, 1.5] {
+        // Immediate frame-0 cover cut from the live surface if no art exists yet, followed by full Retina screenshots.
+        if t.art == nil, let contents = t.layer.contents, let ci = ciPicture(contents),
+            ci.extent.width >= t.size.width,
+            let snap = Backgrounds.ci.createCGImage(ci, from: ci.extent)
+        {
+            takeCover(t, snap)
+        }
+        for s in [0.22, 1.2] {
             DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self, weak t] in
                 guard let self, let t, self.tiles[t.id] === t, t.song?.cover != nil, t.paused == nil, !Tile.held,
                     let w = t.window
                 else { return }
+                let scale = max(self.window?.backingScaleFactor ?? 2, 2)
                 let cfg = SCStreamConfiguration()
-                cfg.width = Int(t.size.width * 2)
-                cfg.height = Int(t.size.height * 2)
+                cfg.preservesAspectRatio = false
+                cfg.scalesToFit = true
                 cfg.showsCursor = false
                 cfg.ignoreShadowsSingleWindow = true
-                SCScreenshotManager.captureImage(
-                    contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: cfg
-                ) { [weak self, weak t] img, _ in if let self, let t, let img { self.takeCover(t, img) } }
+                cfg.ignoreShadowsDisplay = true
+                // Capture from the tile's exact stage region when staged alone so link/status bubbles never shift or
+                // shrink the window frame inside `img`.
+                let filter: SCContentFilter
+                let usedStageRegion: Bool
+                if t.staged, t.reach == nil, !self.sharesPlace(t), let reg = t.region ?? self.place(t),
+                    let st = Tile.stage(at: reg)
+                {
+                    cfg.width = max(64, Int((reg.width * scale).rounded()))
+                    cfg.height = max(64, Int((reg.height * scale).rounded()))
+                    cfg.sourceRect = reg.offsetBy(dx: -st.at.x, dy: -st.at.y)
+                    filter = SCContentFilter(display: st.d, including: [w])
+                    usedStageRegion = true
+                } else {
+                    let sz = w.frame.width > 80 && w.frame.height > 80 ? w.frame.size : t.size
+                    cfg.width = max(64, Int((sz.width * scale).rounded()))
+                    cfg.height = max(64, Int((sz.height * scale).rounded()))
+                    filter = SCContentFilter(desktopIndependentWindow: w)
+                    usedStageRegion = false
+                }
+                SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) {
+                    [weak self, weak t] img, _ in
+                    if let self, let t, let img { self.takeCover(t, img, fromStageRegion: usedStageRegion) }
+                }
             }
         }
     }
 
-    /// Any thread. img: the whole window.
-    func takeCover(_ t: Tile, _ img: CGImage) {
+    /// Any thread. img: the whole window (or a stage/contentsRect-cropped frame).
+    func takeCover(_ t: Tile, _ img: CGImage, fromStageRegion: Bool = false) {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.tiles[t.id] === t, let song = t.song, let r = song.cover else { return }
+            let winSub = windowSubRectInImage(
+                imageWidth: img.width, imageHeight: img.height, tileSize: t.size,
+                contentsRect: t.layer.contentsRect, region: t.region ?? self.place(t),
+                grown: t.grown(img.width, img.height) != nil, fromStageRegion: fromStageRegion)
             DispatchQueue.global(qos: .userInitiated).async {
-                guard let c = coverOf(img, r) else { return }
+                guard let c = coverOf(img, r, in: winSub) else { return }
                 DispatchQueue.main.async {
                     guard t.song == song else { return }
                     t.art = c
                     t.artOf = song.title
                     self.playBar?.newPicture(of: t.id)
+                    if self.hasLockedActiveTrackAndCover() { self.cancelMediaOnsetBursts() }
                 }
+            }
+        }
+    }
+
+    /// Fast post-onset VideoPart + DRM black-box burst so video covers, MiniPlayer crops, and protected-video rescue
+    /// lock in within ~0.35-1.2 s instead of waiting for 1 Hz report cycles.
+    private func startOnsetVideoAndDRMScan(_ t: Tile) {
+        for delay in [0.06, 0.13, 0.21, 0.30, 0.40, 0.52, 0.65, 0.80] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak t] in
+                guard let self, let t, self.tiles[t.id] === t, t.media == .audio, t.paused == nil else { return }
+                if t.videoAt > 0, !t.videoPart.isNull { return }
+                guard let s = (self.directTile === t ? self.directLast?.0 : nil) ?? (t.layer.contents as? IOSurface),
+                    s.width >= 320
+                else { return }
+                Backgrounds.queue.async { [weak self, weak t] in
+                    guard let t else { return }
+                    Tile.lock.lock()
+                    var v = t.video
+                    let watch = t.watched
+                    Tile.lock.unlock()
+                    guard watch else { return }
+                    if CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .scrollWheel) >= 0.6 {
+                        s.lock(options: .readOnly, seed: nil)
+                        v.look(s.baseAddress.assumingMemoryBound(to: UInt8.self), s.width, s.height, s.bytesPerRow)
+                        s.unlock(options: .readOnly, seed: nil)
+                        Tile.lock.lock()
+                        t.video = v
+                        Tile.lock.unlock()
+                    }
+                    guard v.rounds >= 1, !v.part.isNull else { return }
+                    DispatchQueue.main.async { [weak self, weak t] in
+                        guard let self, let t, self.tiles[t.id] === t, t.media == .audio else { return }
+                        if t.videoAt == 0 { log("mini: window \(t.id) plays a video") }
+                        t.videoAt = CACurrentMediaTime()
+                        if t.videoPart != v.part {
+                            t.videoPart = v.part
+                            self.playBar?.newPicture(of: t.id)
+                            self.settled = false
+                            self.wake()
+                        }
+                        if self.hasLockedActiveTrackAndCover() { self.cancelMediaOnsetBursts() }
+                    }
+                }
+            }
+        }
+        // Three fast DRM black-video checks (~1.15 s total) right after audio onset.
+        for delay in [0.35, 0.75, 1.15] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak t] in
+                guard let self, let t, self.tiles[t.id] === t, t.media == .audio else { return }
+                self.lookProtected(t)
             }
         }
     }
@@ -578,10 +855,20 @@ extension CanvasView {
         if m == .quiet {
             t.blackLooks = 0
             t.deaf = false
+            Tile.lock.lock()
+            t.watched = false
+            Tile.lock.unlock()
         } else if m == .audio {
+            Tile.lock.lock()
+            t.watched = true
+            Tile.lock.unlock()
+            t.throttleIdle(false)
             strayKey(t)
         }
         t.media = m
+        if m == .audio {
+            startOnsetVideoAndDRMScan(t)
+        }
         if m == .quiet {
             t.quietAt = CACurrentMediaTime()
             miniClosed.remove(t.id)
