@@ -16,7 +16,12 @@ compile() {
   for a in ${ARCHS:-$(uname -m)}; do xcrun swiftc -target "$a-apple-macosx14.0" -swift-version 5 -warnings-as-errors -import-objc-header Sources/vd.h Sources/*.swift "$@" -o "$out-$a" || return 1; done
   lipo -create "$out"-* -output "$out" && rm "$out"-*
 }
-if [ -n "$HOOKS" ]; then compile "$APP/Contents/MacOS/Chukki" -O -wmo -assert-config Debug -D HOOKS; else
+# QUICK=1 with it: not optimised, 13 s and not 70 s, for tests that judge no frame times.
+if [ -n "$HOOKS" ]; then
+  OPT=-O
+  [ -z "$QUICK" ] || OPT="-Onone -num-threads $(sysctl -n hw.ncpu)"
+  compile "$APP/Contents/MacOS/Chukki" $OPT -wmo -assert-config Debug -D HOOKS
+else
   CHECK=$(mktemp -d)
   trap 'rm -rf "$CHECK"' EXIT # the same source, unoptimised, only to run the self-check
   ARCHS=$(uname -m) compile "$CHECK/Chukki" -Onone -D HOOKS &

@@ -1202,8 +1202,9 @@ extension CanvasView {
     func playPause(_ t: Track) {
         let web = t.tile.flatMap { tiles[$0] }?.isWeb == true
         log("play: \(t.on ? "pause" : "play") asked of \(t.tile.map { "window \($0)" } ?? t.app)")
+        let last = playing.max { $0.at < $1.at }?.key == t.key  // before askPlay, which makes it the newest
         askPlay(t, !t.on, key: !web)
-        press(t, 1, want: !t.on)
+        press(t, 1, want: !t.on, last: last)
     }
     // one press after the other
     private static let playerKeys = DispatchQueue(label: "player keys", qos: .userInitiated)
@@ -1214,7 +1215,7 @@ extension CanvasView {
     }
     /// k: 0 the track before, 1 play or pause, 2 the next. want: what 1 is for; a page that is there already
     /// gets no press.
-    func press(_ t: Track, _ k: Int, want: Bool? = nil) {
+    func press(_ t: Track, _ k: Int, want: Bool? = nil, last: Bool = false) {
         let key = { mediaKey([18, 16, 17][k]) }
         guard let w = t.tile.flatMap({ tiles[$0] }), let ax = w.ax else {
             // No page to press (an app such as Music, or a window AX cannot read): macOS sends the media key to the
@@ -1285,7 +1286,7 @@ extension CanvasView {
                 }
                 // Any other window that sounds could get it: with ten real sites open, a stop for one stopped
                 // another.
-                let only = self.canSendMediaKey(for: w, trackKey: t.key, want: want)
+                let only = self.canSendMediaKey(for: w, trackKey: t.key, want: want, last: last)
                 // A pause goes to the one that plays
                 log(
                     "play: window \(w.id) has no button \(k)\(only ? ", the Mac's key goes out" : "")")

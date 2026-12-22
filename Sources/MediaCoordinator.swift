@@ -16,12 +16,15 @@ struct MediaState {
 
 extension CanvasView {
     /// Returns true only when no other window or playing track could steal a system media key.
-    func canSendMediaKey(for w: Tile, trackKey: String?, want: Bool?) -> Bool {
+    /// last: it began or stopped after every other player, so macOS gives it a play too.
+    func canSendMediaKey(for w: Tile, trackKey: String?, want: Bool?, last: Bool = false) -> Bool {
         let otherSounding = tiles.values.contains {
-            $0 !== w && ($0.media == .audio || soundSaid(title: $0.tabTitle ?? "", tabs: []) != nil)
+            // Chrome sends no notice when a sound ends: the title of one that went quiet still says "Audio playing"
+            $0 !== w
+                && ($0.media == .audio || $0.quietAt <= 0 && soundSaid(title: $0.tabTitle ?? "", tabs: []) != nil)
         }
         guard !otherSounding else { return false }
-        return playing.allSatisfy { $0.key == trackKey || (want == false && !$0.on) }
+        return playing.allSatisfy { $0.key == trackKey || (!$0.on && (want == false || want == true && last)) }
     }
 
     /// Unified play/pause path for MiniPlayer so pausing a video never sends an unchecked media key to another app.
@@ -307,6 +310,7 @@ extension CanvasView {
                 // the first look at a player: its mark may be an old one
                 let told = says ?? (song == nil ? nil : t.songKeysHeard[1].flatMap(keyPlays))
                 if told == false { m = .quiet }
+                if says == nil, let told { t.keySaid = told }  // a player found again: lookKeys compares with this one
                 let post =
                     web == nil && m == .audio
                     // a page of posts in a window with tabs; any other: the tab's title

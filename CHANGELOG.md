@@ -8,7 +8,7 @@
 - Native video PiP and seek fixes: keeps native browser video Picture-in-Picture (including Firefox) floating smoothly with live hover, seek, and resize while keeping non-video Document PiP on stage to avoid Space switches
 - Vertically centered inputs with icons: aligns text, placeholders, and active carets vertically with leading icons in the `+` launcher, Switcher, and Scenes panel
 - Media, Split-View, and display fixes: fixes Split-View pair resizing, Dia cold-start flags, Safari TP mute-all, the 15 s SoundWatch delay, early-pause PlayBar retention, Focus Bar play/pause, main-screen grey lid overlay, and small-tile monogram hover flicker
-- Multi-browser fixes: page titles about incognito no longer mark a window private, a private window asked of a closed browser is never a normal one, Split-View halves are not stretched, a silent window is not shown as playing, Pause reaches a tab behind, and the launcher's search field and long profile lists work with mouse and arrow keys
+- Multi-browser fixes: page titles about incognito no longer mark a window private, a private window asked of a closed browser is never a normal one, Split-View halves are not stretched, a silent window is not shown as playing, Pause and Play reach a tab behind, the playing bar notices sooner that a page stopped, and the launcher's search field and long profile lists work with mouse and arrow keys
 - Docs and site: updates README and website copy for multi-browser support and per-browser toggles
 
 ## 1.4.0

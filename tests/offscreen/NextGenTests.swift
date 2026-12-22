@@ -732,6 +732,23 @@ func renderNextGen() {
     let behind = npView.soundsInFront(npTile)
     npTile.tabTitle = "Big Buck Bunny - YouTube"
     ok("a song in a tab behind is not the front tab's", !behind && npView.soundsInFront(npTile))
+    let stopped = npView.add(
+        id: 78, window: nil2(), size: CGSize(width: 800, height: 600), centre: .zero, appearing: false)
+    let behindOne = npView.add(
+        id: 79, window: nil2(), size: CGSize(width: 800, height: 600), centre: .zero, appearing: false)
+    behindOne.media = .audio
+    stopped.tabTitle = "Song \u{2013} Audio playing"
+    let unknown = npView.canSendMediaKey(for: behindOne, trackKey: "79", want: false)
+    stopped.quietAt = 1
+    ok(
+        "a window that went quiet, its title still says it plays, does not hold back the Mac's key for another",
+        !unknown && npView.canSendMediaKey(for: behindOne, trackKey: "79", want: false))
+    npView.playHeld.insert(78)
+    stopped.soundAt = CACurrentMediaTime()  // it stopped now: the bar keeps it for 5 minutes
+    ok(
+        "the Mac's key plays the one that stopped last beside one that stands, and no other",
+        npView.canSendMediaKey(for: behindOne, trackKey: "79", want: true, last: true)
+            && !npView.canSendMediaKey(for: behindOne, trackKey: "79", want: true))
     ok(
         "Multi-browser PiP detection covers Chromium and Firefox Picture-in-Picture",
         isPipTitle("Picture in Picture") && isPipTitle("Picture-in-Picture")

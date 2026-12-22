@@ -1,9 +1,9 @@
-// The browser of tests/players.sh: a Chrome with a profile of its own, its page, and one web app installed in it. It answers the test: /truth, /do?<js>&<player>, /hide, /show.
+// The browser of tests/players.sh: a Chrome with a profile of its own, its page, and one web app installed in it. It answers the test: /truth, /do?<js>&<player>, /show.
 import {spawn} from 'child_process'
 import http from 'http'
 import fs from 'fs'
 const [,,bin,dir,here,real]=process.argv,port=8941,site=`http://127.0.0.1:${port}/`
-const c=spawn(bin,['--user-data-dir='+dir,'--remote-debugging-pipe','--no-first-run','--disable-backgrounding-occluded-windows','--no-default-browser-check','--autoplay-policy=no-user-gesture-required','--window-size=500,760','--window-position=60,90','about:blank'],{stdio:['ignore','ignore','ignore','pipe','pipe']})
+const c=spawn(bin,['--user-data-dir='+dir,'--remote-debugging-pipe','--no-first-run',...real?['--disable-backgrounding-occluded-windows']:[],'--no-default-browser-check','--autoplay-policy=no-user-gesture-required','--window-size=500,760','--window-position=60,90','about:blank'],{stdio:['ignore','ignore','ignore','pipe','pipe']})
 let id=0,buf='';const wait=new Map(),nap=ms=>new Promise(r=>setTimeout(r,ms))
 c.stdio[4].on('data',d=>{buf+=d;let i;while((i=buf.indexOf('\0'))>=0){const m=JSON.parse(buf.slice(0,i));buf=buf.slice(i+1);wait.get(m.id)?.(m);wait.delete(m.id)}})
 const call=(method,params={},sessionId)=>new Promise((r,no)=>{const n=++id;wait.set(n,m=>m.error?no(Error(method+': '+m.error.message)):r(m.result));c.stdio[3].write(JSON.stringify({id:n,method,params,sessionId})+'\0');setTimeout(()=>no(Error(method+' gave no answer')),15000).unref()})
@@ -53,7 +53,6 @@ http.createServer(async(q,r)=>{const u=new URL(q.url,site)
     if(!ready&&u.pathname.length>1&&u.pathname!='/end')throw Error('not ready')
     if(u.pathname=='/truth')return r.end(JSON.stringify(Object.fromEntries(await Promise.all(Object.entries(players).map(async([n,p])=>[n,await js(p.s,'(a.paused?"stands":"plays")+" "+document.visibilityState+" "+h.textContent')])))))
     if(u.pathname=='/do')return r.end(String(await js(players[u.searchParams.get('p')].s,u.searchParams.get('js'))))
-    if(u.pathname=='/hide')return await state('minimized'),r.end('ok')
     if(u.pathname=='/show')return await state('normal'),r.end('ok')
     if(u.pathname=='/real'){if(u.search)await Promise.all(Object.values(players).map(p=>call('Browser.setWindowBounds',{windowId:p.windowId,bounds:{windowState:u.search=='?hide'?'minimized':'normal'}})));return r.end(JSON.stringify(Object.fromEntries(Object.entries(players).map(([n,p])=>[n,[p.bounds.left,p.bounds.top]]))))}
     if(u.pathname=='/end'){if(real)return r.end('ok'),await call('Browser.close').catch(()=>{});await call('PWA.uninstall',{manifestId:site+'?app'}).catch(e=>console.log(e.message));r.end('ok');await call('Browser.close').catch(()=>{});return}
