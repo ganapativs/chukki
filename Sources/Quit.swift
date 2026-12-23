@@ -118,14 +118,65 @@ func quitStep(_ phase: QuitPhase, _ event: QuitEvent) -> (phase: QuitPhase, repl
 /// the settings, so after a crash the next quit still knows them. The process: macOS gives the numbers again after
 /// a restart, and another window must not get them.
 private let homes = "homes"
-private var kept: [String: [Double]] { UserDefaults.standard.dictionary(forKey: homes) as? [String: [Double]] ?? [:] }
-private var count = 0
-private var askedAt = 0.0
+private let homesLock = NSLock()
+private var kept: [String: [Double]] {
+    homesLock.lock()
+    defer { homesLock.unlock() }
+    return UserDefaults.standard.dictionary(forKey: homes) as? [String: [Double]] ?? [:]
+}
+private func writeKept(_ value: [String: [Double]]) {
+    homesLock.lock()
+    UserDefaults.standard.set(value.isEmpty ? nil : value, forKey: homes)
+    homesLock.unlock()
+}
+private let quitLock = NSLock()
+private var _count = 0
+private var _askedAt = 0.0
+private var count: Int {
+    get {
+        quitLock.lock()
+        defer { quitLock.unlock() }
+        return _count
+    }
+    set {
+        quitLock.lock()
+        _count = newValue
+        quitLock.unlock()
+    }
+}
+private var askedAt: Double {
+    get {
+        quitLock.lock()
+        defer { quitLock.unlock() }
+        return _askedAt
+    }
+    set {
+        quitLock.lock()
+        _askedAt = newValue
+        quitLock.unlock()
+    }
+}
 
 /// The window is home (MoveOut.swift): no later quit moves it.
 func dropHome(_ id: CGWindowID) {
-    let all = kept.filter { $0.key != String(id) }
+    homesLock.lock()
+    let cur = UserDefaults.standard.dictionary(forKey: homes) as? [String: [Double]] ?? [:]
+    let all = cur.filter { $0.key != String(id) }
     UserDefaults.standard.set(all.isEmpty ? nil : all, forKey: homes)
+    homesLock.unlock()
+}
+
+/// Saves a window's first desktop frame off the stage (thread-safe, used before immediate auto-staging).
+func recordDesktopHome(id: CGWindowID, pid: pid_t, frame f: CGRect, minimized: Bool, stageBounds: Area) {
+    guard pid > 0, !Tile.quitting, !stageBounds.contains(CGPoint(x: f.midX, y: f.midY)) else { return }
+    let live = Set(NSWorkspace.shared.runningApplications.map { Double($0.processIdentifier) })
+    homesLock.lock()
+    defer { homesLock.unlock() }
+    var all = UserDefaults.standard.dictionary(forKey: homes) as? [String: [Double]] ?? [:]
+    guard all[String(id)]?.last != Double(pid) else { return }
+    all = all.filter { live.contains($0.value.last ?? 0) }
+    all[String(id)] = [f.minX, f.minY, f.width, f.height, minimized ? 1 : 0, Double(pid)]
+    UserDefaults.standard.set(all, forKey: homes)
 }
 
 /// A home that lies on none of your screens (one was unplugged) starts at the corner of the first one.
@@ -148,14 +199,8 @@ extension CanvasView {
     /// home kept by a run that crashed stays: the frame of now is macOS's, from the moment the hidden display
     /// went.
     func keepHome(_ t: Tile, _ f: CGRect, minimized: Bool) {
-        var all = kept
-        guard let pid = t.pid, !Tile.quitting, !stageBounds.contains(CGPoint(x: f.midX, y: f.midY)),
-            all[String(t.id)]?.last != Double(pid)
-        else { return }  // the middle: a window past the corner of your screen touches the stage
-        let live = Set(NSWorkspace.shared.runningApplications.map { Double($0.processIdentifier) })
-        all = all.filter { live.contains($0.value.last ?? 0) }  // windows of a Chrome that is gone
-        all[String(t.id)] = [f.minX, f.minY, f.width, f.height, minimized ? 1 : 0, Double(pid)]
-        UserDefaults.standard.set(all, forKey: homes)
+        guard let pid = t.pid else { return }
+        recordDesktopHome(id: t.id, pid: pid, frame: f, minimized: minimized, stageBounds: stageBounds)
     }
     func home(_ t: Tile) -> CGRect? {
         kept[String(t.id)].flatMap {
@@ -166,9 +211,12 @@ extension CanvasView {
     /// 3 to 9 s after the quit, and the next start found it there again and kept no home for it either.
     var wayBack: [(id: String, ax: AXUIElement, to: CGRect, minimized: Bool)] {
         let all = kept
-        let screens = NSScreen.screens.filter { $0.localizedName != stageName }.map { flipY($0.frame) }
+        // Frames and height from one source: NSScreen keeps the old frames for a moment after a display change, and
+        // with the new height the windows went back to the wrong place.
+        let screens = realDisplays(not: hiddenIDs)
         return
             (tiles.values.compactMap { t in t.ax.map { (t.id, $0, t.staged ? t.size : nil) } }
+            + (pip.flatMap { p in p.staged ? p.ax.map { (p.id, $0, p.size) } : nil }.map { [$0] } ?? [])
             + movedOut.map { ($0.key, $0.value, nil) })
             .compactMap { id, ax, staged in  // moved out with a home still kept: on its way (putOut)
                 var pid: pid_t = 0
@@ -187,11 +235,15 @@ extension CanvasView {
     func letGo() {
         guard !Tile.quitting else { return }
         askedAt = CACurrentMediaTime()
+        untuck()
+        leavePip()
         leaveTile()  // the pointer is not left on a display that goes away
         saveView()
         savePlaces()
         savePlacesIfChanged(force: true)
         playBar?.eq.end()
+        soundWatch?.stop()
+        NowPlayingBridge.shared.stop()
         NativeMeter.shared.stop()  // before quitting: its stop goes on Tile.setup, in front of the block below
         Tile.lock.lock()
         Tile.quitting = true
@@ -203,7 +255,9 @@ extension CanvasView {
         // pictures, until replayd was restarted. Starts that still wait in the queue see quitting.
         Tile.setup.async {
             Tile.lock.lock()
-            let all = ts.flatMap { [$0.stream, $0.retiring] }.compactMap { $0 }
+            let all = ts.flatMap { t in
+                [t.stream, t.retiring].compactMap { s in s.map { ($0, t) } }
+            }
             ts.forEach {
                 $0.stream = nil
                 $0.retiring = nil
@@ -211,7 +265,7 @@ extension CanvasView {
             Tile.activeStreams = 0
             Tile.lock.unlock()
             count = all.count
-            all.forEach(Tile.end)
+            for (s, t) in all { Tile.end(s, output: t) }
         }
         DispatchQueue.global(qos: .userInitiated).async { closeKeys() }  // Song.swift
         // each order waits for Chrome, about 65 ms: all at the same time
@@ -250,7 +304,7 @@ extension CanvasView {
                 // one that Chrome did not take keeps its home for the next quit
                 if let f = axFrame(w.ax), abs(f.minX - w.to.minX) < 3, abs(f.minY - w.to.minY) < 3 { left[w.id] = nil }
             }
-            UserDefaults.standard.set(left.isEmpty ? nil : left, forKey: homes)
+            writeKept(left)
             log(
                 "quit: \(back.count) Chrome windows back where they were, \(shown) ms after the ask\(left.isEmpty ? "" : ", \(left.count) kept for the next quit")"
             )
@@ -276,10 +330,11 @@ extension CanvasView {
     }
     /// The next hidden display ends, your main one last. The pool: it ends here, not with the process.
     private func endOne() {
+        guard !dying.isEmpty || !stages.isEmpty else { return }
         autoreleasepool {
             if !dying.isEmpty {
                 _ = dying.removeFirst()
-            } else {
+            } else if !stages.isEmpty {
                 _ = stages.remove(at: stages.lastIndex { $0.displayID != CGMainDisplayID() } ?? 0)
             }
         }
@@ -305,8 +360,9 @@ extension CanvasView {
     /// The same while the app still runs, unseen, so that it can come back at any moment. over: the last one
     /// ended 2.6 s ago, or the app came back.
     func windDown(_ over: @escaping () -> Void) {
+        windClock?.invalidate()
         DisplayGate.markChanged()
-        windClock = Timer(timeInterval: 0.2, repeats: true) { [weak self] c in
+        let clock = Timer(timeInterval: 0.2, repeats: true) { [weak self] c in
             guard let self else { return c.invalidate() }
             if lidClosed() {
                 DisplayGate.markChanged()
@@ -320,9 +376,22 @@ extension CanvasView {
                 self.windClock = nil
                 return over()
             }
+            let nextID: CGDirectDisplayID? =
+                self.dying.first?.displayID
+                ?? self.stages[self.stages.lastIndex { $0.displayID != CGMainDisplayID() } ?? 0].displayID
+            if nextID == CGMainDisplayID() {
+                let allowed = mayDropMainStage(
+                    lidClosed: lidClosed(), hasReal: hasRealDisplay(not: self.hiddenIDs),
+                    sinceWake: CACurrentMediaTime() - self.wokeAt)
+                if !allowed {
+                    DisplayGate.markChanged()
+                    return
+                }
+            }
             self.endOne()
         }
-        RunLoop.main.add(windClock!, forMode: .common)
+        windClock = clock
+        RunLoop.main.add(clock, forMode: .common)
     }
     /// Opened again before the end: the windows go back to the hidden displays that are still there, with new
     /// streams. What is missing is made later, with nothing else going on (setLive). false: no display is left,
@@ -334,6 +403,8 @@ extension CanvasView {
         Tile.quitting = false
         Tile.lock.unlock()
         refreshing = false
+        watchSound()  // letGo stopped both
+        if mediaState.musicHeard { NowPlayingBridge.shared.start { [weak self] snap in self?.applyNowPlaying(snap) } }
         lookDue = true
         places = []
         settled = false
@@ -341,24 +412,41 @@ extension CanvasView {
             t.staged = false
             t.region = nil
         }
-        layoutStage()
-        tiles.values.forEach { stageIt($0) }
-        lookMedia()
-        wake()
+        let resumeStage = { [weak self] in
+            guard let self, !Tile.quitting else { return }
+            self.layoutStage()
+            self.tiles.values.forEach { self.stageIt($0) }
+            self.lookMedia()
+            self.wake()
+            if !self.stages.isEmpty { self.restreamStage() }
+        }
+        if DisplayGate.isQuiet() {
+            resumeStage()
+        } else {
+            DisplayGate.whenQuiet(resumeStage)
+        }
         // some were on their way out when the quit began, and dropStage stopped for it
-        if !dying.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.dropStage() } }
+        if !dying.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                guard let self, !Tile.quitting else { return }
+                self.dropStage()
+            }
+        }
         guard !stages.isEmpty else { return false }  // each window waits for its place (stageIt)
-        restreamStage()
         return true
     }
 }
-func axSet(_ e: AXUIElement, at p: CGPoint) {
+@discardableResult func axSet(_ e: AXUIElement, at p: CGPoint) -> Bool {
+    guard p.x.isFinite, p.y.isFinite else { return false }
     var p = p
-    AXUIElementSetAttributeValue(e, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &p)!)
+    guard let v = AXValueCreate(.cgPoint, &p) else { return false }
+    return AXUIElementSetAttributeValue(e, kAXPositionAttribute as CFString, v) == .success
 }
-func axSet(_ e: AXUIElement, size s: CGSize) {
+@discardableResult func axSet(_ e: AXUIElement, size s: CGSize) -> Bool {
+    guard s.width.isFinite, s.height.isFinite, s.width > 0, s.height > 0 else { return false }
     var s = s
-    AXUIElementSetAttributeValue(e, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &s)!)
+    guard let v = AXValueCreate(.cgSize, &s) else { return false }
+    return AXUIElementSetAttributeValue(e, kAXSizeAttribute as CFString, v) == .success
 }
 /// Waits until everything letGo and takeHome asked for is done. Windows: 6 orders of 65 ms each at most; a Chrome
 /// that hangs does not hold the quit for ever.

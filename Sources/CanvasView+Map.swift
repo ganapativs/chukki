@@ -28,7 +28,7 @@ extension CanvasView {
         ] {
             l.font = Tokens.font(f)
             l.fontSize = f.size
-            l.contentsScale = 2
+            l.contentsScale = max(window?.backingScaleFactor ?? 2, 1)
             l.alignmentMode = align
             l.truncationMode = .end
             content.layer!.addSublayer(l)
@@ -307,7 +307,7 @@ extension CanvasView {
             p.flatMap { p in
                 map.map { !$0.isHidden && $0.alphaValue > 0.5 && $0.frame.insetBy(dx: -4, dy: -4).contains(p) }
             } ?? false
-        let want = on || onMap || Settings.shared.bool(.mapOpen)
+        let want = on || pressMode.isMap || Settings.shared.bool(.mapOpen)
         let t =
             on && mapPart > 0.5
             ? p.flatMap(mapPoint(at:)).flatMap { w in
@@ -378,24 +378,36 @@ extension CanvasView {
             return CATransaction.commit()
         }
         let real = tiles.values.filter { $0.window != nil }
-        if map.isHidden, !real.isEmpty, !zenMode {
-            map.isHidden = false
-            layoutShelf()
-            rise(map)
-        }
-        guard let box = allTiles, !real.isEmpty else {
-            if !map.isHidden, map.alphaValue == 1 {
+        let shouldShow = !real.isEmpty && !zenMode && !immersed && splitPair == nil
+        guard let box = allTiles, shouldShow else {
+            if !map.isHidden, map.alphaValue > 0.01 {
+                mapFadeGenState &+= 1
+                mapHiddenForEmpty = true
+                let gen = mapFadeGenState
                 NSAnimationContext.runAnimationGroup({
                     $0.duration = Tokens.panelClose
                     map.animator().alphaValue = 0
                 }) { [weak self] in
-                    if self?.allTiles == nil {
-                        map.isHidden = true
-                        self?.layoutShelf()
+                    guard let self, self.mapFadeGenState == gen else { return }
+                    let nowEmpty = self.tiles.values.filter { $0.window != nil }.isEmpty
+                    if nowEmpty || self.allTiles == nil || self.zenMode || self.immersed || self.splitPair != nil {
+                        self.map?.isHidden = true
+                        self.layoutShelf()
                     }
                 }
+            } else if !map.isHidden, map.alphaValue <= 0.01 {
+                mapHiddenForEmpty = true
+                map.isHidden = true
+                layoutShelf()
             }
             return
+        }
+        if map.isHidden || mapHiddenForEmpty {
+            mapFadeGenState &+= 1
+            mapHiddenForEmpty = false
+            map.isHidden = false
+            layoutShelf()
+            rise(map)
         }
         let area = mapBox.bounds
         // a single window does not fill the whole map

@@ -47,7 +47,10 @@ import Security
         // the page of the newest release sends you on to .../releases/tag/v1.2.3
         var ask = URLRequest(url: Updates.page, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         ask.httpMethod = "HEAD"
-        guard let (_, reply) = try? await net.data(for: ask), let v = reply.url.flatMap(Updates.version) else {
+        guard let (_, reply) = try? await net.data(for: ask),
+            let http = reply as? HTTPURLResponse, (200...399).contains(http.statusCode),
+            let v = reply.url.flatMap(Updates.version)
+        else {
             state = .noAnswer
             return log("update: no answer from GitHub")
         }
@@ -83,7 +86,17 @@ import Security
         return u.host == "github.com" && t.wholeMatch(of: #/v\d+\.\d+\.\d+/#) != nil ? String(t.dropFirst()) : nil
     }
     nonisolated static func newer(_ a: String, than b: String) -> Bool {
-        a.compare(b, options: .numeric) == .orderedDescending
+        guard a != "Development build", b != "Development build" else { return false }
+        let pa = a.split(separator: ".").map { Int($0) }
+        let pb = b.split(separator: ".").map { Int($0) }
+        guard !pa.isEmpty, !pb.isEmpty, pa.allSatisfy({ $0 != nil }), pb.allSatisfy({ $0 != nil }) else { return false }
+        let count = max(pa.count, pb.count)
+        for i in 0..<count {
+            let va = i < pa.count ? (pa[i] ?? 0) : 0
+            let vb = i < pb.count ? (pb[i] ?? 0) : 0
+            if va != vb { return va > vb }
+        }
+        return false
     }
     /// This release, unpacked and checked.
     nonisolated static func fetch(_ v: String, _ net: URLSession) async throws -> URL {
@@ -91,15 +104,21 @@ import Security
         let (zip, reply) = try await net.download(from: from)
         defer { try? FileManager.default.removeItem(at: zip) }
         guard (reply as? HTTPURLResponse)?.statusCode == 200 else { throw Refused.noFile }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("chukki-update")
-        try? FileManager.default.removeItem(at: dir)  // the last update's
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chukki-update-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var keepDir = false
+        defer { if !keepDir { try? FileManager.default.removeItem(at: dir) } }
         let p = try Process.run(URL(fileURLWithPath: "/usr/bin/ditto"), arguments: ["-x", "-k", zip.path, dir.path])
         p.waitUntilExit()
+        guard p.terminationStatus == 0 else { throw Refused.noFile }
         let app = dir.appendingPathComponent("Chukki.app")
         guard signed(app) else { throw Refused.signature }
         // the signature covers Info.plist: an old release under a new name is refused
         let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
         guard info?["CFBundleShortVersionString"] as? String == v else { throw Refused.version }
+        keepDir = true
         return app
     }
     enum Refused: Error { case noFile, signature, version, place }
@@ -109,11 +128,42 @@ import Security
     nonisolated static func signed(_ app: URL) -> Bool {
         var code: SecStaticCode?
         var need: SecRequirement?
-        return SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess
-            && SecRequirementCreateWithString(rule as CFString, [], &need) == errSecSuccess
-            && SecStaticCodeCheckValidity(
-                code!, SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate), need) == errSecSuccess
+        guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess,
+            SecRequirementCreateWithString(rule as CFString, [], &need) == errSecSuccess,
+            let code, let need
+        else { return false }
+        return SecStaticCodeCheckValidity(
+            code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate), need) == errSecSuccess
     }
+    /// $1 the app's process, $2 the new app, $3 the app, $4 the folder to clear. The kept copy goes only when the app is
+    /// whole.
+    nonisolated static let swapScript = """
+        n=0
+        while kill -0 "$1" 2>/dev/null; do
+          n=$((n + 1)); [ $n -gt 300 ] && { rm -rf "$4"; exit 1; }
+          sleep 0.2
+        done
+        sleep 3
+        if ditto "$3" "$2.old"; then
+          if rm -rf "$3/Contents.new" && ditto "$2/Contents" "$3/Contents.new" && rm -rf "$3/Contents" &&
+            mv "$3/Contents.new" "$3/Contents" && codesign --verify --strict "$3"; then
+            rm -rf "$2.old" "$4"
+            open "$3"
+          else
+            rm -rf "$3/Contents.new"
+            if codesign --verify --strict "$3"; then
+              rm -rf "$2.old" "$4"
+            else
+              rm -rf "$3/Contents"
+              ditto "$2.old/Contents" "$3/Contents" && rm -rf "$2.old" "$4"
+            fi
+            open "$3"
+          fi
+        else
+          rm -rf "$2.old" "$4"
+          open "$3"
+        fi
+        """
     /// A script that outlives the app: waits for its end (8 s of hidden displays, 60 s at most), copies over the bundle
     /// in place (a bundle moved away loses Accessibility) and opens it. A copy that went wrong is taken back.
     nonisolated static func swap(_ new: URL, into app: URL, after pid: pid_t) throws {
@@ -121,19 +171,9 @@ import Security
         guard FileManager.default.isWritableFile(atPath: app.path), !app.path.contains("/AppTranslocation/") else {
             throw Refused.place
         }
-        let script = """
-            n=0
-            while kill -0 "$1" 2>/dev/null; do
-              n=$((n + 1)); [ $n -gt 300 ] && exit 1
-              sleep 0.2
-            done
-            sleep 3
-            if ditto "$3" "$2.old"; then
-              ditto "$2" "$3" && codesign --verify --strict "$3" || ditto "$2.old" "$3"
-            fi
-            open "$3"
-            """
+        let stageDir = new.deletingLastPathComponent().path
         try Process.run(
-            URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script, "update", String(pid), new.path, app.path])
+            URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", swapScript, "update", String(pid), new.path, app.path, stageDir])
     }
 }

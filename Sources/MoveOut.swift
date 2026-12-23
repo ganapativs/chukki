@@ -28,8 +28,9 @@ extension CanvasView {
     /// and colour here are kept (savePlaces).
     func moveOut(_ ts: [Tile]) {
         if let t = ts.first(where: { page?.id == $0.id }) {  // as closeWindow: out of the page's full screen first
-            return pagesOut(quick: true) {
-                if $0 {
+            return pagesOut(quick: true) { [weak self, weak t] ok in
+                guard let self, let t, !Tile.quitting else { return }
+                if ok {
                     self.pageEnd(t)
                     self.moveOut(ts)
                 } else {
@@ -46,7 +47,8 @@ extension CanvasView {
         go.forEach { unpinLive($0.id) }
         savePlaces()
         for t in go {
-            movedOut[t.id] = t.ax!
+            guard let ax = t.ax, let pid = t.pid else { continue }
+            movedOut[t.id] = ax
             if focus === t { focus = nil }  // no jump to the next window: you go with this one
             let size = sizeKept(t)
             let zoom = ownZoom(t)
@@ -67,7 +69,7 @@ extension CanvasView {
                 }
             }
             if full?.id == t.id { endFull() }  // after the tile is gone: no order for its old size goes to Chrome
-            putOut(t.id, t.ax!, t.pid!, to, front: t === go.last)
+            putOut(t.id, ax, pid, to, front: t === go.last)
         }
         refresh()
     }
@@ -80,14 +82,15 @@ extension CanvasView {
             lookDue = true
             return log("moved out: window \(id) did not go, it is a tile again")
         }
-        axQueue.async {
+        axQueue.async { [weak self] in
             if axBool(ax, "AXFullScreen") {
                 AXUIElementSetAttributeValue(ax, "AXFullScreen" as CFString, kCFBooleanFalse)
             }
             AXUIElementSetAttributeValue(ax, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
             DispatchQueue.main.async {
-                self.move(ax, to: to) {
-                    axQueue.async {
+                guard let self, self.movedOut[id] != nil, !Tile.quitting else { return }
+                self.move(ax, to: to) { [weak self] in
+                    axQueue.async { [weak self] in
                         let there =
                             axFrame(ax).map { abs($0.midX - to.midX) < 100 && abs($0.midY - to.midY) < 100 } == true
                             && !axBool(ax, "AXFullScreen")  // Chrome and the menu bar can shift it a little
@@ -96,9 +99,11 @@ extension CanvasView {
                             AXUIElementSetAttributeValue(ax, kAXMainAttribute as CFString, kCFBooleanTrue)
                         }
                         DispatchQueue.main.async {
+                            guard let self, self.movedOut[id] != nil, !Tile.quitting else { return }
                             guard there else {
                                 return DispatchQueue.main.asyncAfter(deadline: .now() + (n < 5 ? 0.1 : 0.4)) {
-                                    self.putOut(id, ax, pid, to, front: front, n + 1)
+                                    [weak self] in
+                                    self?.putOut(id, ax, pid, to, front: front, n + 1)
                                 }
                             }
                             dropHome(id)
@@ -158,7 +163,7 @@ extension CanvasView {
         pic.frame = CGRect(x: 12, y: 12, width: 28, height: 28)
         pic.contents = icon?.layerContents(forContentsScale: 2)
         pic.contentsGravity = .resizeAspect
-        pic.minificationFilter = .trilinear
+        pic.staysSharpWhenSmaller()
         out.frame = CGRect(x: 29, y: 8, width: 16, height: 16)
         out.cornerRadius = 8
         out.backgroundColor = k.cgColor
@@ -255,7 +260,7 @@ extension CanvasView {
         l.contentsRect = t.layer.contentsRect
         l.contentsGravity = t.layer.contentsGravity
         l.cornerRadius = t.layer.cornerRadius
-        l.minificationFilter = .trilinear
+        l.staysSharpWhenSmaller()
         l.backgroundColor = t.layer.backgroundColor
         return l
     }
@@ -265,7 +270,7 @@ extension CanvasView {
         if outHover === ph { outHover = nil }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        CATransaction.setCompletionBlock { self.dropLayers(ph) }
+        CATransaction.setCompletionBlock { [weak self] in self?.dropLayers(ph) }
         markFades(ph.says?.superlayer, in: false)
         CATransaction.commit()
     }
@@ -381,26 +386,50 @@ extension CanvasView {
     }
 
     static let protectedBlackChecks = 3
+    /// Protected video stays black. One that opens on black or still loads is black too, for a moment: it had the
+    /// message within 1.2 s of its first sound.
+    static let protectedBlackSeconds = 3.0
+    static func isProtected(looks: Int, black: Double) -> Bool {
+        looks >= protectedBlackChecks && black >= protectedBlackSeconds
+    }
     static let protectedToastText = "Protected video needs your desktop screen"
     static let protectedToastAction = "Watch on Desktop"
 
-    /// Fast (~1.2 s) protected-video detection: 3 checks after audio onset where the video rect is pure uniform
-    /// `#000000` while audio plays. Respects `Settings.shared.bool("autoRescueDRM")` when enabled, or shows an
+    private static var drmWatchBusy = Set<ObjectIdentifier>()
+
+    /// Protected-video detection: the video rect is pure uniform `#000000` for 3 s in a row while audio plays. Not
+    /// while a page goes in or out of full screen: its picture is black on the way. Respects `Settings.shared.bool("autoRescueDRM")` when enabled, or shows an
     /// actionable toast ("Watch on Desktop" [Return]) and offers a 1-click return when playback pauses or finishes.
     func lookProtected(_ t: Tile) {
+        guard pageCover == nil, !held(t) else {
+            if t.blackLooks < 10 { t.blackLooks = 0 }
+            return
+        }
         guard t.media == .audio, t.staged, t.paused == nil, t.blackLooks < 10,
             window?.occlusionState.contains(.visible) == true,
             let s = (directTile === t ? directLast?.0 : nil) ?? t.layer.contents as? IOSurface
         else { return }
+        s.incrementUseCount()
         DispatchQueue.global(qos: .utility).async { [weak self, weak t] in
-            s.lock(options: .readOnly, seed: nil)
-            let black = VideoPart.blackBox(
-                s.baseAddress.assumingMemoryBound(to: UInt8.self), s.width, s.height, s.bytesPerRow)
+            defer { s.decrementUseCount() }
+            guard s.lock(options: .readOnly, seed: nil) == kIOReturnSuccess else { return }
+            let w = s.width
+            let h = s.height
+            let bpr = s.bytesPerRow
+            let black: Bool
+            if w >= 16, h >= 16, s.pixelFormat == kCVPixelFormatType_32BGRA, bpr >= w * 4 {
+                black = VideoPart.blackBox(s.baseAddress.assumingMemoryBound(to: UInt8.self), w, h, bpr)
+            } else {
+                black = false
+            }
             s.unlock(options: .readOnly, seed: nil)
             DispatchQueue.main.async {
-                guard let self, let t, self.tiles[t.id] === t, t.blackLooks < 10 else { return }
-                t.blackLooks = black ? t.blackLooks + 1 : 0
-                if t.blackLooks >= CanvasView.protectedBlackChecks {
+                guard let self, let t, !Tile.quitting, self.tiles[t.id] === t, t.media == .audio, t.blackLooks < 10
+                else { return }
+                let now = CACurrentMediaTime()
+                if t.blackLooks == 0 { t.blackSince = now }
+                t.blackLooks = black ? min(t.blackLooks + 1, 9) : 0
+                if CanvasView.isProtected(looks: t.blackLooks, black: now - t.blackSince) {
                     t.blackLooks = 10  // Sentinel: rescued/prompted once for this playback session
                     log("protected: window \(t.id) plays sound over a black box")
                     if Settings.shared.bool("autoRescueDRM") {
@@ -456,7 +485,8 @@ extension CanvasView {
             return
         }
         let toCheck = snapshot.filter { !$0.1.pendingOffer }
-        guard !toCheck.isEmpty else { return }
+        let key = ObjectIdentifier(self)
+        guard !toCheck.isEmpty, !Tile.quitting, Self.drmWatchBusy.insert(key).inserted else { return }
         let prefixes = BrowserRegistry.shared.audioBundlePrefixes(
             for: Set(toCheck.compactMap { $0.1.bundleID }).union(BrowserRegistry.shared.enabledBundleIDs))
         mediaQueue.async { [weak self] in
@@ -482,7 +512,8 @@ extension CanvasView {
                 }
             }
             DispatchQueue.main.async {
-                guard let self else { return }
+                Self.drmWatchBusy.remove(key)
+                guard let self, !Tile.quitting else { return }
                 let ts = CACurrentMediaTime()
                 let vis = self.window?.occlusionState.contains(.visible) == true
                 for (id, _, _) in toCheck {

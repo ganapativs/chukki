@@ -31,16 +31,20 @@ extension CanvasView {
 
     /// Locked: says so and returns false. A change the lock holds asks here first.
     func free(_ part: Lock) -> Bool {
-        guard lock.contains(part) else { return true }
-        lockedTry(part)
+        guard !lock.isDisjoint(with: part) else { return true }
+        lockedTry(lock.intersection(part))
         return false
     }
     func setLock(_ l: Lock) {
         let was = lockNow
         // Capture the locked canvas scale & framing when Pan or Zoom first locks so exiting a focused tile returns
-        // straight back to this exact view.
+        // straight back to this exact view. When locked while in Focus/Split, use the overview camera.
         if !l.isDisjoint(with: .view), was.isDisjoint(with: .view) || lockHome == nil {
-            lockHome = fly?.to ?? steering?.to ?? cam
+            if full != nil || splitPair != nil {
+                lockHome = lookout ?? splitPair?.returnCam ?? allWindows() ?? cam
+            } else {
+                lockHome = fly?.to ?? steering?.to ?? cam
+            }
         }
         if l.isDisjoint(with: .view) { lockHome = nil }
         lockNow = l

@@ -3,6 +3,7 @@
 // Toast.swift. A placeholder is a Tile with id 0 and no window: it counts for free spots and is never in `tiles`.
 // Every animation is added once and runs in the render server.
 import AppKit
+import ScreenCaptureKit
 
 extension CanvasView {
     /// Centres of every tile and placeholder (but x): a new tile lies over none of them.
@@ -53,9 +54,10 @@ extension CanvasView {
     /// blocks hold still that long first (failLoader: after its shake).
     func blocks(_ t: Tile, reveal: Bool, delay: Double = 0) {
         let b = t.layer.bounds
+        guard b.width > 0, b.height > 0, cam.scale > 0 else { return }
         let c = max(Tokens.blockSize / cam.scale, (b.width * b.height / Tokens.blockMost).squareRoot())
-        let cols = Int((b.width / c).rounded(.up))
-        let rows = Int((b.height / c).rounded(.up))
+        let cols = max(1, Int((b.width / c).rounded(.up)))
+        let rows = max(1, Int((b.height / c).rounded(.up)))
         let (sweep, each) = reveal ? Tokens.blockIn : Tokens.blockOut
         let step = sweep / Double(cols + rows)
         let cell = CALayer()
@@ -94,12 +96,13 @@ extension CanvasView {
         mask.addSublayer(across)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        CATransaction.setCompletionBlock {
+        CATransaction.setCompletionBlock { [weak t] in
+            guard let t else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             if t.layer.mask === mask {
                 t.layer.mask = nil
-                if !reveal { t.layer.opacity = 0 }
+                if !reveal, t.closing { t.layer.opacity = 0 }
             }
             CATransaction.commit()
         }  // no implicit fade: the picture would pop back, then fade
@@ -157,14 +160,25 @@ extension CanvasView {
         if let from, t.note != from { return }
         if fly != nil || steering != nil || drag != nil {
             let now = t.note
-            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.note(t, s, from: now) }
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak t] in
+                guard let self, let t, !Tile.quitting else { return }
+                self.note(t, s, from: now)
+            }
         }
         t.note = s
         name(t)
     }
-    /// After s seconds, while t is still a placeholder.
+    /// After s seconds, while t is still a placeholder. Behind the lock screen macOS shows no app its windows, so
+    /// that time does not count, here and for the places of the last run (launchWaiting).
     func whileWaiting(_ s: Double, _ t: Tile, _ f: @escaping () -> Void) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + s) { if self.loaders.contains(where: { $0 === t }) { f() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self, weak t] in
+            guard let self, let t, !Tile.quitting, self.loaders.contains(where: { $0 === t }) else { return }
+            if screenLocked() {
+                self.savedAt = Date()
+                return self.whileWaiting(max(s, 1), t, f)
+            }
+            f()
+        }
     }
 
     /// A placeholder tile at c, `strip` in its name strip, coming in with tile.appear. Its face is made once,
@@ -178,6 +192,7 @@ extension CanvasView {
         let t = Tile(id: 0, window: nil, size: s, origin: CGPoint(x: c.x - s.width / 2, y: c.y - s.height / 2))
         t.note = strip
         t.label.foregroundColor = ink.withAlphaComponent(Tokens.inkSecondary).cgColor
+        halo(t.label, Settings.shared.theme)
         typealias Sk = Tokens.Skeleton
         let light = Settings.shared.theme.light
         let k = NSColor(white: light ? 0 : 1, alpha: 1)
@@ -303,7 +318,10 @@ extension CanvasView {
         if let from, t.says?.string as? String != from { return }
         if fly != nil || steering != nil || drag != nil {
             let now = t.says?.string as? String
-            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.say(t, s, from: now) }
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak t] in
+                guard let self, let t, !Tile.quitting else { return }
+                self.say(t, s, from: now)
+            }
         }
         t.says?.string = s
     }
@@ -343,6 +361,8 @@ extension CanvasView {
         if let up = l?.superlayer, up !== t.layer { l = up }
         l?.removeFromSuperlayer()
         t.says = nil
+        t.sneak?.removeFromSuperlayer()
+        t.sneak = nil
     }  // a moved-out card stands in a layer of its own (openMark)
 
     /// 12 s, or Chrome refused: the shimmer stops, the tile shakes (3 times, 6 points, 300 ms), closes
@@ -386,7 +406,8 @@ extension CanvasView {
     func viewBack(_ t: Tile, after s: Double) {
         guard let a = askedFrom, a.tile === t else { return }
         askedFrom = nil
-        DispatchQueue.main.asyncAfter(deadline: .now() + s) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self] in
+            guard let self, !Tile.quitting else { return }
             if self.fly == nil, self.steering == nil, self.modal == nil, self.cam.near(a.to) {
                 self.glide(to: a.from)
                 log("open: no window came, the view goes back to where you asked from")
@@ -415,6 +436,11 @@ extension CanvasView {
             t.layer.addSublayer(s)
             t.shimmer = s
         }
+        if let s = ph.sneak {
+            t.layer.addSublayer(s)
+            t.sneak = s
+            fitSneak(t)
+        }
         dropLayers(ph)
         CATransaction.commit()
         t.unveil = true
@@ -438,8 +464,91 @@ extension CanvasView {
         }
     }
 
+    /// Launch: a picture of each window over its placeholder, a moment after the start. The live one comes 4 to 5 s
+    /// later: the hidden displays may not come up while your canvas goes full screen (docs/development.md, the freeze).
+    /// It fades into this one. A window on Stage Manager's shelf has the size of a thumbnail until Stage Manager is off
+    /// (done at launch): those are asked for once more.
+    private func sneakPictures(again: Bool = false) {
+        guard !hooks, CGPreflightScreenCaptureAccess() else { return }
+        let t0 = CACurrentMediaTime()
+        let px = cam.scale * (window?.backingScaleFactor ?? 2)
+        if !again {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.sneakPictures(again: true) }
+        }
+        let due = sneakDue().map { (id: $0.expect, tile: $0, size: $0.layer.bounds.size) }
+        SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) { [weak self] c, _ in
+            for d in due {
+                // the number may be another app's window by now
+                guard let w = c?.windows.first(where: { $0.windowID == d.id }), !onShelf(w.frame.size),
+                    let app = w.owningApplication?.bundleIdentifier,
+                    BrowserRegistry.shared.isBrowserEnabled(BrowserRegistry.shared.hostBrowser(of: app) ?? app)
+                else {
+                    log("launch: window \(d.id) is on the shelf, gone or not a browser's")
+                    continue
+                }
+                let k = min(2, max(d.size.width / w.frame.width, d.size.height / w.frame.height) * px)
+                let cfg = SCStreamConfiguration()
+                cfg.width = max(8, Int((w.frame.width * k).rounded()))
+                cfg.height = max(8, Int((w.frame.height * k).rounded()))
+                cfg.showsCursor = false
+                cfg.ignoreShadowsSingleWindow = true
+                SCScreenshotManager.captureImage(
+                    contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: cfg
+                ) { img, err in
+                    guard let img else {
+                        return log("launch: no picture of window \(d.id): \(err?.localizedDescription ?? "?")")
+                    }
+                    DispatchQueue.main.async {
+                        guard let self, !Tile.quitting, self.loaders.contains(where: { $0 === d.tile }),
+                            d.tile.sneak == nil
+                        else { return }
+                        self.sneak(img, over: d.tile)
+                        log("launch: window \(d.id) shown after \(Int((CACurrentMediaTime() - t0) * 1000)) ms")
+                    }
+                }
+            }
+        }
+    }
+    /// 12 at most, as macOS takes only so many pictures at once; those in your view first. The canvas may not have its
+    /// full size yet, so the others are not left out.
+    func sneakDue() -> [Tile] {
+        let seen = { (t: Tile) in self.cam.toView(t.layer.frame).intersects(self.bounds) }
+        let all = loaders.filter { $0.expect != 0 && $0.sneak == nil }
+        return Array((all.filter(seen) + all.filter { !seen($0) }).prefix(12))
+    }
+    /// Cut to fill the tile from its top left, never stretched: the window may have had another shape on your desktop.
+    func sneak(_ img: CGImage, over t: Tile) {
+        let l = CALayer()
+        l.contents = img
+        l.cornerRadius = t.layer.cornerRadius
+        l.masksToBounds = true
+        l.staysSharpWhenSmaller()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        t.layer.addSublayer(l)
+        t.sneak = l
+        fitSneak(t)
+        CATransaction.commit()
+        if !calm {
+            let a = CABasicAnimation(keyPath: "opacity")
+            a.fromValue = 0
+            a.duration = 0.12
+            a.timingFunction = easeOut
+            l.add(a, forKey: "sneak")
+        }
+        stopShimmer(t)
+    }
+
+    /// Each time the tile takes another size: the real window's is often not the saved one, and the part cut for the
+    /// old size was stretched over the new one.
+    func fitSneak(_ t: Tile) {
+        guard let l = t.sneak, let p = asCGImage(l.contents) else { return }
+        l.frame = t.layer.bounds
+        l.contentsRect = fillPart(CGSize(width: p.width, height: p.height), into: l.bounds.size)
+    }
+
     /// Launch: every saved tile shows at once as a placeholder with its saved name at its saved place; windows
-    /// fill them in as they are found (refresh). 8 s with no window: "No longer open in Chrome"
+    /// fill them in as they are found (refresh). 8 s with no window: "No longer open"
     /// (Copy.Strip.notFound), then it fades after 2 s.
     func showSaved() {
         // tiles from earlier runs: the first-tile ring is long past
@@ -455,26 +564,38 @@ extension CanvasView {
                 face.setAffineTransform(CGAffineTransform(scaleX: p[3], y: p[3]))
                 setSize(t, size: CGSize(width: min(p[4], cap.width), height: min(p[5], cap.height)), zoom: p[3])
             }
-            whileWaiting(8, t) {
+            whileWaiting(8, t) { [weak self, weak t] in
+                guard let self, let t else { return }
                 if self.chrome != nil {
                     self.note(t, Copy.Strip.notFound)
                     self.say(t, Copy.Strip.notFound)
                 }  // no Chrome yet: the state card says so, the window is not gone
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                    guard self.loaders.contains(where: { $0 === t }) else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, weak t] in
+                    guard let self, let t, !Tile.quitting, self.loaders.contains(where: { $0 === t }) else { return }
                     self.loaders.removeAll { $0 === t }
-                    self.vanish(t) { self.dropLayers(t) }
+                    self.vanish(t) { [weak self] in self?.dropLayers(t) }
                     log("launch: window \(id) not found, its placeholder went")
+                    // When the last saved placeholder expires and the restored camera points at empty space, fit live tiles into view.
+                    if self.loaders.isEmpty, self.viewHome == nil, self.drag == nil, self.fly == nil,
+                        self.focus == nil, !self.tiles.isEmpty
+                    {
+                        let v = self.cam
+                        let visibleFrames = self.tiles.values.filter { !$0.closing }.map { v.toView($0.layer.frame) }
+                        if !hasVisibleTile(frames: visibleFrames, view: self.bounds),
+                            let all = self.fanView() ?? self.allWindows()
+                        {
+                            log("launch: saved view held no live windows, fitting all windows")
+                            self.glide(to: all)
+                        }
+                    }
                 }
             }
         }
         guard !loaders.isEmpty else { return }
-        if let v = UserDefaults.standard.array(forKey: "view") as? [Double], v.count == 3, v[0] >= 0.06, v[0] <= 1 {
-            cam.scale = CGFloat(v[0])
-            cam.offset = CGPoint(x: v[1], y: v[2])
-            apply()
-        }
-        log("launch: \(loaders.count) placeholders at their saved places")
+        defer { sneakPictures() }
+        launchView()
+        let seen = loaders.filter { cam.toView($0.layer.frame).intersects(bounds) }.count
+        log("launch: \(loaders.count) placeholders at their saved places, \(seen) in view at \(Int(cam.scale * 100))%")
     }
 
     /// Optimistic close: the tile goes at once (tile.close). If its window is still there after 1.5 s (Chrome
@@ -482,7 +603,12 @@ extension CanvasView {
     func closeLook(_ t: Tile, pressed: Bool = true) {
         guard !t.closing else { return }
         t.closing = true
+        // Always release the pointer and direct presenter immediately when the active tile closes
+        // (including tab merge-back or Cmd-W when sibling tiles remain visible) so neither can strand.
+        if inside === t { leaveTile(why: "closed") }
+        if directTile === t { endDirect(keep: false) }
         if hovered === t { hover(nil) }
+        if nearShaded?.id == t.id { hideNearShade() }
         vanish(t, extra: focus === t ? [ring] : [])
         if pressed { closeCheck(t) }
         let v = fly?.to ?? steering?.to ?? cam
@@ -491,7 +617,6 @@ extension CanvasView {
             leavesBlank(v.toView(t.layer.frame), others: rest.map { v.toView($0.layer.frame) }, view: bounds),
             let all = fanView() ?? allWindows()
         {
-            if inside === t { leaveTile(why: "closed") }
             log("close: window \(t.id) filled the view, to all windows")
             if let f = full, f.id == t.id {
                 t.fullWas = f.was
@@ -512,8 +637,8 @@ extension CanvasView {
     /// Chrome takes a window off the screen and drops it seconds later; 31 of those tiles came back and the
     /// view flew to each. A window that asks is on the screen; one on no screen is asked for up to 12 s.
     func closeCheck(_ t: Tile, look: Int = 1) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            guard self.tiles[t.id] === t, t.closing else { return }  // the window went: refresh took the tile away
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self, weak t] in
+            guard let self, let t, !Tile.quitting, self.tiles[t.id] === t, t.closing else { return }
             if liveFrame(t.id) == nil { return self.refresh() }  // gone: the window list takes the tile away
             // a tile still here at 3 s comes back: a "Leave site?" must not sit unseen on the stage
             if look < (onScreen(t.id) ? 2 : 8) { return self.closeCheck(t, look: look + 1) }
@@ -521,7 +646,11 @@ extension CanvasView {
             t.setLidded(false)  // chromeClosedWindow froze its picture: it comes back live
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            for l in [t.layer, t.shadow, t.strip, self.ring] { l.opacity = 1 }
+            t.layer.mask = nil
+            for l in [t.layer, t.shadow, t.strip, self.ring] {
+                l.removeAnimation(forKey: "close")
+                l.opacity = 1
+            }
             t.strip.isHidden = self.isUnder(t)
             CATransaction.commit()
             self.appear(t)
@@ -532,7 +661,10 @@ extension CanvasView {
             }
             let why = Copy.Strip.closeAsked
             self.note(t, why)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { self.note(t, nil, from: why) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self, weak t] in
+                guard let self, let t, !Tile.quitting else { return }
+                self.note(t, nil, from: why)
+            }
             log("close: window \(t.id) is still there after \(look * 3 / 2) s, Chrome asks first: the tile is back")
         }
     }
@@ -564,7 +696,8 @@ extension CanvasView {
             }
         }
         // a new window that never sent a picture: the paused look, not the skeleton under it
-        if kind != nil { dropFace(t) }
+        // One that only waits for its turn keeps its launch picture until it has a real one (firstPicture).
+        if kind != nil, kind != .shared || t.sneak == nil || t.layer.contents != nil { dropFace(t) }
         let v =
             t.veil
             ?? {
@@ -639,16 +772,25 @@ extension CanvasView {
             Tile.held = false
             for s in tiles.values where s.paused == .stale {
                 s.restreams = 0
-                if s.lod.res > 0, s.lod.fps > 0 { s.setLOD(s.lod, fresh: true) }
+                let target = (s.lod.res > 0 && s.lod.fps > 0) ? s.lod : s.wanted
+                if target.res > 0, target.fps > 0 { s.setLOD(target, fresh: true) }
                 if lids[s.id] != nil { setPaused(s, nil) }
             }
-            pip.map { if $0.lod.res > 0, $0.lod.fps > 0 { $0.setLOD($0.lod, fresh: true) } }
+            if let p = pip {
+                let target = (p.lod.res > 0 && p.lod.fps > 0) ? p.lod : p.wanted
+                if target.res > 0, target.fps > 0 { p.setLOD(target, fresh: true) }
+            }
             // res 0: a window that came while capture was stopped (heldLooks), updateLOD gives it its
             // first stream. Under a lid (out of the view) a tile shows no picture by design, so none
             // would end its Stale look
             updateLOD(force: true)
         case .stale:
-            if t.lod.res > 0, t.lod.fps > 0 { t.setLOD(t.lod, fresh: true) }
+            let target = (t.lod.res > 0 && t.lod.fps > 0) ? t.lod : t.wanted
+            if target.res > 0, target.fps > 0 {
+                t.setLOD(target, fresh: true)
+            } else {
+                updateLOD(force: true)
+            }
         case .minimized:
             t.staged = false
             stageIt(t)
@@ -662,7 +804,8 @@ extension CanvasView {
     /// then a click restarts it.
     func watchStale(_ t: Tile) {
         let at = CACurrentMediaTime()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak t] in
+            guard let self, let t, !Tile.quitting else { return }
             Tile.lock.lock()
             let seen = t.lastPicture
             Tile.lock.unlock()
@@ -680,10 +823,14 @@ extension CanvasView {
     /// until clicked, one click per tile. Now one more comes every 10 s while it is Stale, and at once on wake
     /// and unlock (CanvasView init). A picture ends the Stale look (setPaused nil) and the loop.
     func restreamStale(_ t: Tile, after s: Double) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + s) {
-            guard self.tiles[t.id] === t, t.paused == .stale else { return }
-            guard t.lod.res > 0, t.lod.fps > 0 else { return }
-            t.setLOD(t.lod, fresh: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self, weak t] in
+            guard let self, let t, !Tile.quitting, self.tiles[t.id] === t, t.paused == .stale else { return }
+            let target = (t.lod.res > 0 && t.lod.fps > 0) ? t.lod : t.wanted
+            if target.res > 0, target.fps > 0 {
+                t.setLOD(target, fresh: true)
+            } else {
+                self.updateLOD(force: true)
+            }
             log("paused: window \(t.id), one more stream")
             if t.restreams < 30 {
                 t.restreams += 1
@@ -722,4 +869,19 @@ extension CanvasView {
         r.add(g, forKey: nil)
         CATransaction.commit()
     }
+}
+
+/// Stage Manager's shelf shows a window at some 130 points wide; a browser's own windows start at 500 (a web app's 200).
+func onShelf(_ s: CGSize) -> Bool { s.width < 190 || s.height < 100 }
+
+/// The part of a picture that fills a box with no stretch: all of its width or all of its height, from the top left.
+/// 0...1 from the bottom left, as a layer counts.
+func fillPart(_ pic: CGSize, into box: CGSize) -> CGRect {
+    guard pic.width > 0, pic.height > 0, box.width > 0, box.height > 0 else {
+        return CGRect(x: 0, y: 0, width: 1, height: 1)
+    }
+    let k = max(box.width / pic.width, box.height / pic.height)
+    let w = box.width / (pic.width * k)
+    let h = box.height / (pic.height * k)
+    return CGRect(x: 0, y: 1 - h, width: w, height: h)
 }

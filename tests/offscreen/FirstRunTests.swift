@@ -4,6 +4,8 @@
 import SwiftUI
 
 var drawSolid = false  // offscreen.sh puts it into solidMaterials
+var testAway = false  // and this into outOfSight
+var testSlide = false  // and this into slidingIn
 func renderFirstRun() {
     let dir = ProcessInfo.processInfo.environment["STACK_OUT"]!
     func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "first run:", s) }
@@ -18,7 +20,12 @@ func renderFirstRun() {
         v.ink = th.ink
         v.shadowRest = th.shadow
         let win = NSWindow(contentRect: v.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        win.isReleasedWhenClosed = false
         win.contentView = v  // never shown
+        defer {
+            win.contentView = nil
+            win.close()
+        }
         guard let card = act(v) else { return ok("\(name): there is a card", false) }
         card.alphaValue = 1
         v.layoutSubtreeIfNeeded()
@@ -85,18 +92,6 @@ func renderFirstRun() {
             return v.stateView
         }
     }
-    // Render Report Issue sheet previews in dark and light modes and assert zero overlapping controls.
-    for dark in [true, false] {
-        if let img = IssueReporter.renderPreview(dark: dark), let tiff = img.tiffRepresentation,
-            let rep = NSBitmapImageRep(data: tiff)
-        {
-            try? rep.representation(using: .png, properties: [:])?.write(
-                to: URL(fileURLWithPath: "\(dir)/report-issue-\(dark ? "dark" : "light").png"))
-            ok("report issue \(dark ? "dark" : "light") renders", img.size.width == 640 && img.size.height == 500)
-        } else {
-            ok("report issue \(dark ? "dark" : "light") renders", false)
-        }
-    }
     scene("2-closed-early", card(.firstRun))
     scene("3-reopen", card(.reopen))
     scene("4-no-chrome", card(.noChrome))
@@ -150,6 +145,10 @@ func renderSettings() {
         w.isReleasedWhenClosed = false
         w.contentView = h
         w.appearance = h.appearance
+        defer {
+            w.contentView = nil
+            w.close()
+        }
         h.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         guard let r = h.bitmapImageRepForCachingDisplay(in: h.bounds) else {
@@ -207,6 +206,10 @@ func renderSettings() {
         w.isReleasedWhenClosed = false
         w.contentView = h
         w.appearance = h.appearance
+        defer {
+            w.contentView = nil
+            w.close()
+        }
         h.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.4))  // never shown
         h.frame.size = h.fittingSize
@@ -220,8 +223,38 @@ func renderSettings() {
             "settings: \(name) draws, \(Int(h.bounds.width))x\(Int(h.bounds.height))")
     }
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+    renderSettingsWindow()
     renderOnboarding()
     clickTour()
+}
+
+/// The window's own panes, with all that the window puts around them. Its lines were once nearly white, and the pictures
+/// of the bare panes did not show it.
+func renderSettingsWindow() {
+    let dir = ProcessInfo.processInfo.environment["STACK_OUT"]!
+    let w = SettingsWindow.make()
+    defer { w.close() }
+    w.appearance = NSAppearance(named: .darkAqua)
+    for (name, item) in zip(SettingsWindow.paneNames, (w.contentViewController as! NSTabViewController).tabViewItems) {
+        let h = item.viewController!.view
+        h.appearance = w.appearance
+        h.frame = CGRect(x: 0, y: 0, width: 660, height: 660)
+        h.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        guard let r = h.bitmapImageRepForCachingDisplay(in: h.bounds) else { continue }
+        h.cacheDisplay(in: h.bounds, to: r)
+        try! r.representation(using: .png, properties: [:])!.write(
+            to: URL(fileURLWithPath: "\(dir)/settings-window-\(name).png"))
+        // a whitish line across the pane: most of a row of pixels. The blue edge of a chosen card is none.
+        let xs = Array(stride(from: r.pixelsWide / 10, to: r.pixelsWide * 9 / 10, by: 7))
+        func white(_ x: Int, _ y: Int) -> Bool {
+            guard let c = r.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+            return min(c.redComponent, c.greenComponent, c.blueComponent) > 0.4
+        }
+        let harsh = (0..<r.pixelsHigh).filter { y in xs.filter { white($0, y) }.count > xs.count * 8 / 10 }
+        print(
+            harsh.isEmpty ? "PASS" : "FAIL", "settings: the lines of the \(name) pane are quiet (\(harsh.count) harsh)")
+    }
 }
 
 /// A press in the tour's card stays with the card, only one beside it closes it; the hot keys are the tour's.
@@ -229,7 +262,12 @@ func clickTour() {
     func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "tour:", s) }
     let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
     let win = NSWindow(contentRect: v.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+    win.isReleasedWhenClosed = false
     win.contentView = v  // never shown
+    defer {
+        win.contentView = nil
+        win.close()
+    }
     v.openOnboarding()
     guard let m = v.modal, let tour = v.tour else { return ok("opens", false) }
     // In a window on the screen AppKit hands the backdrop every press the card did not take. This window is never
@@ -296,18 +334,6 @@ func renderOnboarding() {
             png(
                 OnboardingTour.renderOnboardingPreview(chapter: ch, dark: d),
                 "tour-\(ch + 1)-\(d ? "dark" : "light")\(motion ? "" : "-calm")")
-        }
-    }
-    // Render Report Issue sheet previews in dark and light modes and assert zero overlapping controls.
-    for dark in [true, false] {
-        if let img = IssueReporter.renderPreview(dark: dark), let tiff = img.tiffRepresentation,
-            let rep = NSBitmapImageRep(data: tiff)
-        {
-            try? rep.representation(using: .png, properties: [:])?.write(
-                to: URL(fileURLWithPath: "\(dir)/report-issue-\(dark ? "dark" : "light").png"))
-            ok("report issue \(dark ? "dark" : "light") renders", img.size.width == 640 && img.size.height == 500)
-        } else {
-            ok("report issue \(dark ? "dark" : "light") renders", false)
         }
     }
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
@@ -397,6 +423,10 @@ func renderOnboarding() {
             w.isReleasedWhenClosed = false
             w.contentView = h
             w.appearance = h.appearance
+            defer {
+                w.contentView = nil
+                w.close()
+            }
             h.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.3))
             h.frame.size = h.fittingSize
@@ -432,7 +462,6 @@ func renderOnboarding() {
             print(
                 "INFO onboarding: pane \(name) \(dark ? "dark" : "light") natural size \(Int(h.bounds.width))x\(Int(h.bounds.height))"
             )
-            w.contentView = nil
         }
     }
     // Render Report Issue sheet previews in dark and light modes and assert zero overlapping controls.

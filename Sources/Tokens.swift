@@ -5,8 +5,8 @@ import AppKit
 /// a laid over b at strength t, in sRGB (NSColor.blended mixes in a calibrated space: 10% off on dark teal,
 /// measured by the contrast check).
 func mix(_ a: NSColor, over b: NSColor, _ t: CGFloat) -> NSColor {
-    let x = a.usingColorSpace(.sRGB)!
-    let y = b.usingColorSpace(.sRGB)!
+    let x = a.usingColorSpace(.sRGB) ?? NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+    let y = b.usingColorSpace(.sRGB) ?? NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
     return NSColor(
         srgbRed: x.redComponent * t + y.redComponent * (1 - t),
         green: x.greenComponent * t + y.greenComponent * (1 - t), blue: x.blueComponent * t + y.blueComponent * (1 - t),
@@ -133,6 +133,10 @@ enum Tokens {
     /// between, 1 of 40 with it running. Zoom outs: 9 of 29 late with the link paused before, 2 of 30 with it
     /// held.
     static let linkHold = 4.5
+    /// The canvas left the screen: its streams slow down and the lids come on after this long.
+    static let awayWait = 1.5
+    /// A window with a new size or place stays uncovered on the hidden display this long: Chrome paints it.
+    static let paintWait = 3.0
     // blocks: a window comes in and goes as square blocks in a diagonal wave (Loader.swift, blocks). In: 0.18 s
     // sweep + 0.12 s per block. Out: 0.12 + 0.08. A block is blockSize screen points at any zoom, a tile has at
     // most blockMost blocks; more than blockRuns reveals at once, or a tile off the screen, fade in (calmFade).
@@ -160,6 +164,10 @@ enum Tokens {
     static var stripChange: Double { time(0.16) }  // a new name or colour on the strip
     static var fanDimIn: Double { time(0.14) }  // the windows outside an open stack
     static var fanDimOut: Double { time(0.2) }
+    // a page's full screen (PageFilm.swift): the film grows and goes back, black comes round it, still turns into moving
+    static var filmGrow: Double { time(0.34) }
+    static var filmBlack: Double { time(0.16) }
+    static var filmFade: Double { time(0.25) }
     // the pour does not run with motion off; peekWait: the stack peek, a wait and no motion
     static let pour = 0.36, peekWait = 0.25
     /// The ripple of a click on the empty canvas (DESIGN.md 12, item 7): the mesh within `radius` points cut
@@ -228,8 +236,8 @@ func contrast(_ ink: NSColor, _ a: CGFloat, on bg: NSColor) -> CGFloat {
         let l = c.map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
         return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
     }
-    let f = ink.usingColorSpace(.sRGB)!
-    let b = bg.usingColorSpace(.sRGB)!
+    let f = ink.usingColorSpace(.sRGB) ?? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+    let b = bg.usingColorSpace(.sRGB) ?? NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
     let back = [b.redComponent, b.greenComponent, b.blueComponent]
     let fore = [f.redComponent, f.greenComponent, f.blueComponent].enumerated().map { $1 * a + back[$0] * (1 - a) }
     let x = lum(fore)

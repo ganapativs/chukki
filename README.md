@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/tour.gif" width="960" alt="Chrome, Firefox, Brave, Edge and Safari windows on one canvas: going into one with a four-finger tap, then moving, resizing and stacking them, opening the launcher, and changing the world behind them">
+  <img src="assets/screenshots/tour.gif" width="960" alt="Chrome, Firefox, Brave, Edge and Safari windows on one canvas: going into one with a four-finger tap, then moving, resizing, stacking and swapping them, opening the launcher, and changing the world behind them">
 </p>
 
 Chukki is a Mac app for people who keep a lot of browser windows open. It lays out Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia on one canvas you can pan and zoom. Every window stays live, and you can click, type and scroll in any of them right there.
@@ -70,17 +70,17 @@ The other keys worth learning first:
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>1</kbd> to <kbd>9</kbd> | Jump to a window |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>G</kbd> | Arrange everything in a grid |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>L</kbd> | Lock pan, zoom, or arrange independently |
-| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>Z</kbd> | Zen Mode: collapse the bottom chrome into one pill |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>Z</kbd> | Zen Mode: fold the toolbar, map and playing bar into one pill |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>Return</kbd> | Focus: one window, edge to edge |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>/</kbd> | Show [every shortcut](assets/screenshots/shortcuts.png) |
 
-Drag one window onto another to stack them. Open a stack and it lays its windows out for you.
+Drag one window onto another and both choices show on it. Let go on its left half to stack them, or on its right half to swap their places and sizes. Open a stack and it lays its windows out for you.
 
 ![An open stack with three windows](assets/screenshots/stack.png)
 
 ## Built for deep work
 
-- **Zen Mode (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>Z</kbd>):** folds the toolbar, map, and playing bar into one quiet capsule at the bottom center. Click it to bring everything back.
+- **Zen Mode (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>Z</kbd>):** folds the toolbar, map, and playing bar into one quiet capsule. Click it to bring everything back.
 - **Always-Live windows:** pin up to `liveWindows - 1` windows from the title bar so a video or dashboard never pauses when you work elsewhere.
 - **Split lock controls (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>L</kbd>):** lock pan, zoom, and arrange independently. Lock the canvas at your preferred scale and still use a four-finger tap to jump into any window.
 - **Zero-flicker Focus Mode:** transitions directly between mobile/tablet and desktop sizes without flashing the wrong layout. The Command Pill defaults to top-center (or Left in `Settings > Canvas > Toolbar position`), the Focus Bar reveals along the top edge after `0.20 s`, and the bottom edge stays open for the macOS Dock.
@@ -114,11 +114,11 @@ Some other things it does:
 - Keeps a playing video in the corner when you move away from it.
 - Moves a window out to your desktop, and back in. Shows a one-click Rescue toast when protected video goes black, with an opt-in auto-rescue setting in `Settings > Canvas > Smart rules`.
 - Defaults haptic feedback to Snaps only, adds short acoustic cues timed to your actions, and includes a 5-chapter interactive tour (`Help > Interactive Tour…`).
-- Comes with 24 worlds across Minimal, Craft, 3D Worlds, and Light categories, with category filters, subtle 3D parallax, 8 layout variants per world, and light-angle tuning.
-- Keeps scrolling and zooming responsive with lightweight change checks, downsampled background snapshots, and automatic cleanup of idle hidden displays.
+- Comes with 18 worlds to put behind your windows, one of them your own Mac desktop picture, and takes up to 50 images of your own.
+- Takes its hidden display away while you close the lid, on MacBooks with a lid angle sensor, and has it back about 3 seconds after you open it.
 
 <p align="center">
-  <img src="assets/screenshots/themes.png" width="560" alt="The world picker in Settings, showing all 24 worlds">
+  <img src="assets/screenshots/themes.png" width="560" alt="The world picker in Settings, showing all 18 worlds and a place to add your own images">
 </p>
 
 ## How it works
@@ -136,15 +136,11 @@ Measured on one Apple silicon MacBook with a 120 Hz display. Expect other number
 
 | What | Measured |
 | --- | --- |
-| Chukki's memory | 105 MB with 3 windows, 112 MB flat across 30 live windows |
-| WindowServer RSS | 628 MB at 30 live windows across 6 browsers |
-| Chukki's CPU when idle | 0.1% of one core |
-| Idle wakeups | 0 to 1 per second |
-| System power | 4.6 to 8.2 W idle, 40.0 W loading heavy sites |
-| Cold launch | 0 s canvas, 3 s stage, 4 s Retina |
-| Graceful quit | 9.1 s to restore windows and retire hidden displays |
+| From launch until the hidden display is ready | about 5 seconds |
+| Quit | off your screen in under a second, then about 6 seconds in the background |
+| First full-screen video | about 3 seconds to open |
 
-The extra memory is the cost of the hidden display. It belongs to macOS's WindowServer process, so you won't see it next to Chukki in Activity Monitor. In Settings > Canvas you can choose how many windows stay live. The others get a new picture every 15 to 60 seconds.
+Your live windows share one hidden display, which keeps swipes between desktops smooth. That display costs memory. It belongs to macOS's WindowServer process, so you won't see it next to Chukki in Activity Monitor. In Settings > Canvas you can choose how many windows stay live. The others get a new picture every 15 to 60 seconds.
 
 ## Limitations
 
@@ -155,7 +151,8 @@ The extra memory is the cost of the hidden display. It belongs to macOS's Window
 - Tab indexing works across Chromium, WebKit, and Gecko browsers, though deep Accessibility tab trees still vary by browser version.
 - Stage Manager is turned off while Chukki runs and restored when you quit.
 - Intel Macs get a build, but nobody has tested it on one.
-- After you quit, Chukki takes about 8 seconds in the background to remove its hidden displays one by one. Let it finish rather than force quitting, because macOS can end your session when several displays vanish at once.
+- While a video plays in full screen, the other windows on the canvas pause.
+- After you quit, Chukki takes about 6 seconds in the background to remove its hidden display. Let it finish rather than force quitting, because macOS can end your session when a display vanishes in the middle of another change.
 
 ## Build it yourself
 

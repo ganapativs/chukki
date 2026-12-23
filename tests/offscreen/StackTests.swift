@@ -161,6 +161,43 @@ func renderStacks() {
             )
         }
         print(v.loaders.count == 3 ? "PASS" : "FAIL", "a start shows all 3 windows")
+        // Quit inside a window that is small on the canvas: the view was nearer than a start takes, and the start showed
+        // an empty part of the canvas until the live windows came.
+        let kept = UserDefaults.standard.array(forKey: "view")
+        let inSight = { v.loaders.filter { v.bounds.contains(v.cam.toView($0.layer.frame)) }.count }
+        for (view, why) in [
+            ([1.516, -6252, -1738], "quit inside a window"), ([0.5, 90000, 90000], "a view of nothing"),
+        ] as [([Double], String)] {
+            UserDefaults.standard.set(view, forKey: "view")
+            v.cam = Camera()
+            v.launchView()
+            print(inSight() == 3 ? "PASS" : "FAIL", "\(why): a start shows all windows, \(inSight()) of 3 in view")
+        }
+        v.setFrameSize(CGSize(width: 1512, height: 900))
+        print(inSight() == 3 ? "PASS" : "FAIL", "and still when the canvas gets its full size")
+        v.setFrameSize(CGSize(width: 1728, height: 1117))
+        UserDefaults.standard.set([0.3, -2000, -800], forKey: "view")
+        v.launchView()
+        print(
+            v.cam.scale == 0.3 && v.cam.offset == CGPoint(x: -2000, y: -800) ? "PASS" : "FAIL",
+            "a view you left that shows a window comes back as it was")
+        UserDefaults.standard.set(kept, forKey: "view")
+        // A start behind the lock screen: nothing is given up before you unlock.
+        let real = screenLocked
+        screenLocked = { true }
+        v.savedAt = Date().addingTimeInterval(-600)
+        print(v.launchWaiting().count == 3 ? "PASS" : "FAIL", "10 minutes locked: the 3 places are still kept")
+        var gaveUp = false
+        v.whileWaiting(0.05, v.loaders[0]) { gaveUp = true }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        print(!gaveUp ? "PASS" : "FAIL", "locked: a placeholder goes on waiting")
+        screenLocked = { false }
+        print(v.launchWaiting().count == 3 ? "PASS" : "FAIL", "unlocked: the 60 s start now, the places are kept")
+        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        print(gaveUp ? "PASS" : "FAIL", "unlocked: the wait goes on to its end")
+        v.savedAt = Date().addingTimeInterval(-61)
+        print(v.launchWaiting().isEmpty ? "PASS" : "FAIL", "unlocked for 60 s: windows that did not come are forgotten")
+        screenLocked = real
         Tile.quitting = true
         let t = v.add(id: 9, window: nil2(), size: CGSize(width: 1704, height: 1041), centre: .zero)
         t.staged = true
@@ -974,10 +1011,13 @@ func renderColours() {
     UserDefaults().removePersistentDomain(forName: suite)
     defer { UserDefaults().removePersistentDomain(forName: suite) }
     let s = Settings(UserDefaults(suiteName: suite)!)
-    let with = Theme.all.filter { !$0.colours.isEmpty }
+    let with = Theme.all.filter(\.supportsColourWells)
+    let without = Set(["Dusk", "Glass", "Desktop", "Void", "Thar", "Taj", "Borealis", "Spiti"])
     ok(
         "themes with colours: \(with.map(\.name))",
-        with.count == Theme.all.count - 3 && !with.contains { ["Dusk", "Glass", "Void"].contains($0.name) })
+        with.count == 10 && with.allSatisfy { !$0.colours.isEmpty }
+            && !with.contains { without.contains($0.name) }
+            && Theme.all.filter { !$0.supportsColourWells }.allSatisfy { without.contains($0.name) })
     for t in with {
         let key = Settings.tintKey(t)
         let n = t.colours.count

@@ -126,12 +126,22 @@ extension CanvasView {
         return draggingUpdated(s)
     }
     override func draggingExited(_ s: NSDraggingInfo?) { dropAt = nil }
+    override func draggingEnded(_ s: NSDraggingInfo) {
+        dropAt = nil
+        if NSEvent.pressedMouseButtons == 0 { dropping = false }
+    }
     override func draggingUpdated(_ s: NSDraggingInfo) -> NSDragOperation {
         let p = convert(s.draggingLocation, from: nil)
         let now = CACurrentMediaTime()
-        guard s.draggingSource == nil, inside == nil, bounds.insetBy(dx: 8, dy: 8).contains(p), let t = tile(at: p),
-            t.paused == nil
+        guard s.draggingSource == nil, inside == nil, modal == nil, newWindowPopover == nil,
+            bounds.insetBy(dx: 8, dy: 8).contains(p),
+            let rawT = underPointer(p).1
         else {
+            dropAt = nil
+            return []
+        }
+        let t = isUnder(rawT) ? (pile(rawT)?.first ?? rawT) : rawT
+        guard t.staged, t.paused == nil else {
             dropAt = nil
             return []
         }
@@ -142,6 +152,7 @@ extension CanvasView {
         guard now - d.since >= 0.15 else { return [] }
         dropAt = nil
         let r = cam.toView(t.layer.frame)
+        guard r.width > 0, r.height > 0 else { return [] }
         log("drop: a drag from another app came onto window \(t.id), going in")
         goIn(t, u: (p.x - r.minX) / r.width, v: (r.maxY - p.y) / r.height, click: false, fly: false)
         dropping = inside === t
@@ -179,6 +190,11 @@ extension CanvasView {
         c.post(tap: .cghidEventTap)
     }
     override func scrollWheel(with e: NSEvent) {
+        if e.phase == .ended || e.phase == .cancelled {
+            held = false
+            rawL = nil
+        }
+        guard modal == nil else { return }
         // The coast of an earlier fling must not end a jump's flight; the keys already went to
         // that tile
         if fly != nil, !e.momentumPhase.isEmpty { return }
@@ -260,6 +276,11 @@ extension CanvasView {
         }  // else when the steering (or the coast after it) ends: tick
     }
     override func magnify(with e: NSEvent) {
+        if e.phase == .ended || e.phase == .cancelled {
+            held = false
+            rawL = nil
+        }
+        guard modal == nil else { return }
         let p = convert(e.locationInWindow, from: nil)
         if let pop = newWindowPopover {
             if !pop.frame.contains(p), e.phase == .began { closeNewWindowPopover(animated: true) }
@@ -300,7 +321,6 @@ extension CanvasView {
         if let pop = newWindowPopover, !pop.frame.contains(convert(downAt, from: nil)) {
             closeNewWindowPopover(animated: true)
             onBar = true
-            onMap = true
             dragTile = nil
             return
         }
@@ -310,7 +330,6 @@ extension CanvasView {
             // under(): the map's padding too, never the tile under it
             || (underPointer(convert(downAt, from: nil)).0 == .bar && mapPoint(e) == nil)
         if onBar {
-            onMap = true
             dragTile = nil
             return endRename(commit: true)
             // the toolbar's padding, the toast's text, the coach line: the press is theirs (mouseUp and
@@ -351,7 +370,6 @@ extension CanvasView {
         {  // outside the open stack: it closes, and the press is spent on that, as a click beside a menu
             hold = holdStep(hold, .clickOutside)
             gather()
-            onMap = true
             onBar = true
             dragTile = nil
             return
@@ -387,7 +405,10 @@ extension CanvasView {
         for (part, l) in [
             ("close", t.closer), ("more", t.moreMark), ("focus", t.focusMark),
             ("key", t.keyCap), ("state", t.stateMark), ("icon", t.browserMark), ("mono", t.mono),
-        ] where !l.isHidden && x >= l.frame.minX - 2 && x <= l.frame.maxX + 2 { return part }
+        ] where !l.isHidden && l.opacity > 0.05 && x >= l.frame.minX - 2 && x <= l.frame.maxX + 2 {
+            if part == "state", !isPinnedLive(t) { continue }
+            return part
+        }
         return "title"
     }
     /// Tile overflow menu (`⋯`), anchored under its mark.
@@ -463,7 +484,7 @@ extension CanvasView {
         if resizing != nil { return resizeBy(convert(p, from: nil)) }
         let d = CGPoint(x: p.x - lastDrag.x, y: p.y - lastDrag.y)
         lastDrag = p
-        dragBy(d, free: NSEvent.modifierFlags.contains(.command))
+        dragBy(d, free: NSEvent.modifierFlags.contains(.command), hand: convert(p, from: nil))
     }
     /// A drag of a tile, a corner or the map whose mouse-up never came (the app or the Space changed mid-drag)
     /// ends as the up would end it. Without this, every hot key was refused until the next press, no full
@@ -471,6 +492,7 @@ extension CanvasView {
     /// second.
     /// Single cleanup path for any active pointer press (drag, resize, selection box, map, opener, or locked hold).
     func clearActivePress() {
+        _ = lockedUp()
         if let ph = markDown {
             markDown = nil
             pressMark(ph, false)
@@ -643,9 +665,47 @@ extension CanvasView {
             if Int(e.keyCode) == kVK_Delete, e.modifierFlags.contains(.command) { return closeAll(picks) }
         }
         if fanKey(Int(e.keyCode)) { return }  // Stacks.swift: arrows, Return and Escape while a fan is open, only
+        if splitPair != nil, Int(e.keyCode) == kVK_Escape {
+            endSplitPair()
+            return
+        }
         // no plain letters as commands: a dictation tool types into the front app (the menus carry the
         // keys)
+        if holdKey(e) { return }
         super.keyDown(with: e)
+    }
+    /// The keyboard is on its way to a window (the view flies there, or its app comes to the front), and this app still
+    /// has it: what you type meanwhile waits and goes to that window. It was lost before.
+    func holdKey(_ e: NSEvent) -> Bool {
+        guard let t = focus, afterFlight != nil || raising > 0, heldKeys.count < 64, Int(e.keyCode) != kVK_Escape,
+            e.modifierFlags.intersection([.command, .control]).isEmpty,
+            !e.isARepeat || !heldKeys.isEmpty,  // a Return you still hold from the switcher is not typed
+            let key = e.cgEvent?.copy()
+        else { return false }
+        if heldFor !== t {  // you went on to another window: only what you type for that one
+            heldKeys = []
+            heldFor = t
+        }
+        heldKeys.append(key)
+        guard heldKeys.count == 1 else { return true }
+        whenFocused(t, keys: true) { [weak self] ready in
+            guard let self, self.heldFor === t else { return }
+            self.heldFor = nil
+            let keys = self.heldKeys
+            self.heldKeys = []
+            guard ready, self.focus === t, let pid = t.pid else {
+                return log(
+                    "keys: \(keys.count) typed on the way to window \(t.id) dropped, it did not get the keyboard")
+            }
+            for down in keys {
+                down.postToPid(pid)
+                let up = down.copy()
+                up?.type = .keyUp
+                up?.postToPid(pid)
+            }
+            log("keys: \(keys.count) typed on the way went to window \(t.id)")
+        }
+        return true
     }
 
     // Double-click empty canvas: choose whose window opens there. It is a normal Chrome window, so tabs,
@@ -661,7 +721,7 @@ extension CanvasView {
         // Settings > Windows: one profile for every new window, so no menu
         let fixed = Settings.shared.string(.newWindowProfile)
         if !fixed.isEmpty, BrowserRegistry.shared.isBrowserEnabled(chromeID) {  // it is a profile of Chrome
-            log("menu: none, new windows open with profile \(fixed)")
+            log("menu: none, new windows open with the profile from Settings")
             return openWindow(browserID: chromeID, profile: fixed, incognito: false, at: menuSpot)
         }
         let browsers = BrowserRegistry.shared.installedBrowsers()
@@ -723,7 +783,9 @@ extension CanvasView {
         guard let pop = newWindowPopover else { return }
         newWindowPopover = nil
         pop.dismiss(animated: animated) { [weak self] in
-            if self?.modal == nil, self?.newWindowPopover == nil { self?.window?.makeFirstResponder(self) }
+            if self?.modal == nil, self?.newWindowPopover == nil, self?.renaming == nil {
+                self?.window?.makeFirstResponder(self)
+            }
         }
     }
     /// Context-menu version grouped by every installed enabled browser, plus Web Apps. menuSpot must be set.
@@ -805,8 +867,8 @@ extension CanvasView {
     @objc func pick(_ i: NSMenuItem) {
         guard let a = i.representedObject as? [Any], a.count == 3, let bid = a[0] as? String,
             let name = a[1] as? String, let incognito = a[2] as? Bool
-        else { return log("menu: \(i.title) has no profile to open") }
-        log("menu: picked \(i.title) (\(bid))")
+        else { return log("menu: an item has no profile to open") }
+        log("menu: picked a profile (\(bid))")
         openWindow(browserID: bid, profile: name.isEmpty ? nil : name, incognito: incognito, at: menuSpot)
     }
 
@@ -824,7 +886,7 @@ extension CanvasView {
         if let t = tiles.values.filter({ $0.window?.owningApplication?.bundleIdentifier == id }).max(by: {
             $0.used < $1.used
         }) {
-            log("open: \(name) has a window here, going there")
+            log("open: the app has a window here, going there")
             leaveTile()
             return jump(to: t)
         }
@@ -838,13 +900,13 @@ extension CanvasView {
         pendingAfter = lastMaxID
         pendingTaken = nil
         pollFast = CACurrentMediaTime() + 20
-        log("open: app \(name) at \(Int(spot.x)),\(Int(spot.y))")
+        log("open: an app at \(Int(spot.x)),\(Int(spot.y))")
         let cfg = NSWorkspace.OpenConfiguration()
         cfg.activates = false
         NSWorkspace.shared.openApplication(at: url, configuration: cfg) { app, err in
             DispatchQueue.main.async {
                 guard let app else {
-                    log("open: \(name) did not start: \(err?.localizedDescription ?? "?")")
+                    log("open: the app did not start: \(err?.localizedDescription ?? "?")")
                     return self.failLoader(ph)
                 }
                 guard self.asking === ph else { return }
@@ -1091,7 +1153,7 @@ extension CanvasView {
                 else { return DispatchQueue.main.async { new() } }
                 // Another profile than Chrome's active one: Chrome first shows a window of it, or
                 // makes one. Then New window is that profile's.
-                log("open: Profiles menu > \(name) | Chrome in front: \(inFront)")
+                log("open: Profiles menu | Chrome in front: \(inFront)")
                 AXUIElementPerformAction(p.item, kAXPressAction as CFString)
                 func look(_ n: Int) {  // every 0.2 s, at most 21 looks
                     axQueue.asyncAfter(deadline: .now() + 0.2) {

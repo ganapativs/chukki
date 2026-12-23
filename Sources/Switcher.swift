@@ -101,7 +101,7 @@ func switcherFirstPick(rows: Int, query: String, topIsFocus: Bool) -> Int {
     query.isEmpty && topIsFocus && rows > 1 ? 1 : 0
 }
 
-enum ModalKind { case switcher, scenes, sheet, issue, firstRun }
+enum ModalKind { case switcher, scenes, sheet, tour, issue, firstRun }
 
 /// The blur under a modal panel, over the whole window: the full-screen material, dimmed (black 0.30, Paper 0.10),
 /// so the panel's glass is not glass on grey glass. A click on it closes the panel; scroll and pinch stop here, so
@@ -131,7 +131,10 @@ final class Backdrop: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
     // the blur inside takes no clicks of its own
-    override func hitTest(_ p: NSPoint) -> NSView? { frame.contains(p) ? self : nil }
+    override func hitTest(_ p: NSPoint) -> NSView? {
+        guard onClick != nil, alphaValue >= 0.05 else { return nil }
+        return frame.contains(p) ? self : nil
+    }
     // AppKit hands a press that no view of the panel takes to the view behind it, this one, and SwiftUI hands on
     // every press, those on its buttons too: only one beside the panel closes it
     private func press(_ e: NSEvent) {
@@ -166,8 +169,12 @@ final class SwitcherRow: NSView {
                     rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
         }
     }
-    override func mouseEntered(with e: NSEvent) { if !picked { tint(layer!, ink, 0.06, Tokens.hoverIn) } }
-    override func mouseExited(with e: NSEvent) { if !picked { tint(layer!, ink, 0, Tokens.hoverOut) } }
+    override func mouseEntered(with e: NSEvent) {
+        if !picked, let l = layer { tint(l, ink, 0.06, Tokens.hoverIn) }
+    }
+    override func mouseExited(with e: NSEvent) {
+        if !picked, let l = layer { tint(l, ink, 0, Tokens.hoverOut) }
+    }
 }
 /// The rows: a scroll moves the pick one row per 12 points, so a list longer than 7 rows can be read with the hand too.
 final class SwitcherRows: NSView {
@@ -325,6 +332,7 @@ final class ScopePillView: NSView {
             let active = i == idx
             let fg = active ? onAccent : ink.withAlphaComponent(0.78)
             b.contentTintColor = fg
+            b.setAccessibilitySelected(active)
             b.attributedTitle = NSAttributedString(
                 string: SwitcherScope.allCases[i].rawValue,
                 attributes: [
@@ -396,13 +404,13 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         previewCaption = textLabel("", Tokens.caption, ink.withAlphaComponent(Tokens.inkSecondary))
         previewCaption.alignment = .center
         hintBar = textLabel(
-            "\u{21A9} Open \u{00B7} \u{21E7}\u{21A9} Focus \u{00B7} Tab Scope \u{00B7} \u{2318}\u{232B} Close",
+            "\u{21A9} Open \u{00B7} \u{21E7}\u{21A9} Focus \u{00B7} \u{21E5} Filter \u{00B7} \u{2318}\u{232B} Close",
             Tokens.caption, ink.withAlphaComponent(Tokens.inkTertiary))
         hintBar.alignment = .center
         scopePill = ScopePillView(frame: NSRect(x: 16, y: H - 88, width: 196, height: 24), ink: ink, initial: scope)
         super.init()
-        scopePill.onSelect = { [unowned self] next in self.setScope(next) }
-        rows.onStep = { [unowned self] d in self.move(d) }
+        scopePill.onSelect = { [weak self] next in self?.setScope(next) }
+        rows.onStep = { [weak self] d in self?.move(d) }
         let searchIcon = NSImageView(frame: NSRect(x: 18, y: H - 41, width: 18, height: 18))
         searchIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
@@ -433,6 +441,10 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             previewWrap.shadowOpacity = Settings.shared.theme.light ? 0.16 : 0.42
             previewWrap.shadowRadius = 14
             previewWrap.shadowOffset = CGSize(width: 0, height: -4)
+            // without a path each new live picture made the shadow anew
+            previewWrap.shadowPath = CGPath(
+                roundedRect: previewWrap.bounds, cornerWidth: Tokens.Radius.tile, cornerHeight: Tokens.Radius.tile,
+                transform: nil)
         }
         preview.frame = previewWrap.bounds
         preview.contentsGravity = .resizeAspect
@@ -511,13 +523,14 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         let gen = indexGen
         let targets = v.ordered.filter { !$0.isWeb && $0.ax != nil && $0.pid != nil }.prefix(24).map {
             (
-                tile: $0, id: $0.id, title: $0.window?.title ?? "", winName: byID[$0.id]?.name ?? "", ax: $0.ax,
-                pid: $0.pid!, bundle: $0.app?.bundleIdentifier
+                id: $0.id, title: $0.window?.title ?? "", winName: byID[$0.id]?.name ?? "", ax: $0.ax,
+                pid: $0.pid!, bundle: $0.app?.bundleIdentifier, used: $0.used
             )
         }
         guard !targets.isEmpty else { return }
         axQueue.async { [weak self] in
-            var collected: [SwitcherItem] = []
+            var collected:
+                [(id: CGWindowID, tab: BrowserTab, winName: String, detail: String, text: String, used: Double)] = []
             for entry in targets {
                 let tabs = BrowserRegistry.shared.tabs(
                     for: entry.id, windowTitle: entry.title, ax: entry.ax, pid: entry.pid, bundleID: entry.bundle)
@@ -527,15 +540,21 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                     let detail = parts.joined(separator: " \u{00B7} ")
                     let text = "\(tab.title) \(dom) \(entry.winName) \(tab.audible ? "audio playing" : "")"
                     collected.append(
-                        .tab(
-                            tile: entry.tile, tab: tab, windowName: entry.winName, detail: detail, text: text,
-                            used: entry.tile.used - (tab.active ? 0 : 0.01)))
+                        (
+                            id: entry.id, tab: tab, winName: entry.winName, detail: detail, text: text,
+                            used: entry.used - (tab.active ? 0 : 0.01)
+                        ))
                 }
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.indexGen == gen, self.v.switcher === self else { return }
-                let alive = Set(self.windowItems.map(\.tile.id))
-                self.tabItems = collected.filter { alive.contains($0.tile.id) }
+                let alive = Dictionary(uniqueKeysWithValues: self.windowItems.map { ($0.tile.id, $0.tile) })
+                self.tabItems = collected.compactMap { row in
+                    guard let tile = alive[row.id] else { return nil }
+                    return .tab(
+                        tile: tile, tab: row.tab, windowName: row.winName, detail: row.detail, text: row.text,
+                        used: row.used)
+                }
                 self.filter()
             }
         }
@@ -564,16 +583,33 @@ final class Switcher: NSObject, NSTextFieldDelegate {
     }
 
     func filter() {
+        let prevID: String? = currentItem.map { item in
+            switch item {
+            case .window(let t, _, _, _, _): return "w:\(t.id)"
+            case .tab(let t, let tab, _, _, _, _): return "t:\(t.id):\(tab.id)"
+            }
+        }
         let q = field.stringValue
         let pool = candidateItems()
         let order = switcherOrder(pool.map { (text: $0.searchText, used: $0.used) }, q)
         shownItems = order.map { pool[$0] }
-        let topIsFocus =
-            shownItems.first.map {
-                if case .window(let t, _, _, _, _) = $0 { return t === v.focus }
-                return false
-            } ?? false
-        pick = switcherFirstPick(rows: shownItems.count, query: q, topIsFocus: topIsFocus)
+        if let prevID,
+            let kept = shownItems.firstIndex(where: { item in
+                switch item {
+                case .window(let t, _, _, _, _): return "w:\(t.id)" == prevID
+                case .tab(let t, let tab, _, _, _, _): return "t:\(t.id):\(tab.id)" == prevID
+                }
+            })
+        {
+            pick = kept
+        } else {
+            let topIsFocus =
+                shownItems.first.map {
+                    if case .window(let t, _, _, _, _) = $0 { return t === v.focus }
+                    return false
+                } ?? false
+            pick = switcherFirstPick(rows: shownItems.count, query: q, topIsFocus: topIsFocus)
+        }
         show()
         let said =
             currentItem.map { [$0.name, $0.detail].filter { !$0.isEmpty }.joined(separator: ", ") }
@@ -612,7 +648,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         for (n, item) in shownItems.enumerated().dropFirst(start).prefix(fit) {
             let on = n == pick
             let t = item.tile
-            let fg = on ? NSColor.alternateSelectedControlTextColor : ink
+            let fg: NSColor = on ? (NSColor(cgColor: Tokens.onAccent(v)) ?? .alternateSelectedControlTextColor) : ink
             let r = SwitcherRow(
                 frame: NSRect(x: 0, y: rows.bounds.height - CGFloat(n - start + 1) * 44, width: 324, height: 44))
             r.wantsLayer = true
@@ -621,7 +657,8 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             r.layer!.backgroundColor = on ? Tokens.accentFill(v) : nil
             r.ink = fg
             r.picked = on
-            r.onClick = { [unowned self] in
+            r.onClick = { [weak self] in
+                guard let self else { return }
                 withExtendedLifetime(self) {
                     self.pick = n
                     self.go()
@@ -708,13 +745,15 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             !shownItems.isEmpty
             ? ""
             : scope == .tabs && tabItems.isEmpty
-                ? "No open browser tabs indexed yet"
+                ? "No open tabs found."
                 : field.stringValue.isEmpty ? Copy.State.emptyTitle : Copy.Switcher.noMatch(field.stringValue)
         position.stringValue = shownItems.count > fit ? Copy.Switcher.position(pick + 1, shownItems.count) : ""
         previewWrap.isHidden = currentItem == nil
         preview.isHidden = currentItem == nil
-        preview.contents = current?.layer.contents
-        preview.contentsRect = current?.layer.contentsRect ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+        preview.contents = (v.directTile === current ? v.directLast?.0 : nil) ?? current?.layer.contents
+        preview.contentsRect =
+            (v.directTile === current ? v.directLast?.1 : nil) ?? current?.layer.contentsRect
+            ?? CGRect(x: 0, y: 0, width: 1, height: 1)
         if case .tab(_, let tab, let winName, _, _, _) = currentItem {
             let cap = tab.domain.isEmpty ? "in \(winName)" : "\(tab.domain) \u{00B7} in \(winName)"
             previewCaption.stringValue = cap
@@ -828,6 +867,8 @@ extension CanvasView {
         leavePip()
         hideNearShade()
         motion = .rest  // locked: the blur is over still content
+        held = false
+        rawL = nil
         leaveTile()
         endRename(commit: true)
         peekAt(nil)
@@ -905,6 +946,8 @@ extension CanvasView {
             firstRunAsked = false
             grantViews = []
         }
+        // Clear backdrop click handler immediately so clicking a fading backdrop cannot dismiss a new modal.
+        m.backdrop.onClick = nil
         window?.makeFirstResponder(self)
         let views: [NSView] = [m.backdrop, m.panel]
         if animated, m.kind != .switcher {

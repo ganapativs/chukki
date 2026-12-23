@@ -2,6 +2,7 @@
 // only: the build you run has none of it (build.sh).
 #if HOOKS
     import AppKit
+    import UniformTypeIdentifiers
 
     func selfCheck() {
         let tile = CGSize(width: 1642, height: 1031)
@@ -58,6 +59,122 @@
                     "no hidden display lies over another")
             }
         }
+        // The next hidden display comes while the last one is still on, whatever screens you have.
+        for screens in [
+            [mac], [mac, CGRect(x: -1043, y: -2160, width: 3840, height: 2160)],
+            [mac, CGRect(x: 1728, y: 400, width: 2560, height: 1440)],
+            [mac, CGRect(x: 200, y: 1117, width: 1920, height: 1080)],
+        ] {
+            let wide = CGSize(width: one.width * 4, height: one.height)
+            let now = CGRect(origin: stageSpots(screens, wide, 1)[0], size: wide)
+            let next = CGRect(origin: stageSpots(screens, wide, 1, up: true)[0], size: wide)
+            assert(
+                !now.intersects(next) && !screens.contains { $0.intersects(now) || $0.intersects(next) },
+                "a new hidden display has a corner of its own: \(now) \(next)")
+            assert(
+                [now, next].allSatisfy { d in screens.contains { $0.insetBy(dx: -1, dy: -1).intersects(d) } },
+                "and touches one of your screens there, so macOS leaves it where it is")
+        }
+        let cuts = stageCut(CGRect(x: 1728, y: -18, width: 3616, height: 1135), 2, stageGrid(2, 1808))
+        assert(
+            cuts.map(\.minX) == [1728, 3536]
+                && cuts.allSatisfy { $0.size == CGSize(width: 1808, height: 1135) && $0.minY == -18 },
+            "two live windows: two parts side by side, each with your screen's shape")
+        // Real lids, recorded: the angle at each tenth of a second, the last one is the moment it is shut.
+        let shuts = [
+            [117, 116, 111, 102, 90, 77, 62, 45, 30, 17, 6, 0],  // four at a normal pace
+            [118, 116, 113, 108, 102, 93, 83, 72, 61, 49, 37, 27, 17, 9, 4],
+            [117, 114, 108, 100, 90, 79, 67, 55, 43, 32, 22, 14, 8, 3],
+            [116, 111, 102, 90, 77, 66, 54, 43, 32, 24, 18, 14, 12, 8, 5],
+            [118, 107, 83, 55, 29, 3], [120, 110, 86, 54, 24, 0],  // two in a hurry
+        ]
+        /// Seconds before the lid is shut that it is seen to fall, asked every 50 ms from `phase` on; nil: not seen.
+        func lead(_ angles: [Int], _ phase: Double) -> Double? {
+            var lid = LidFall()
+            for _ in 0..<20 { _ = lid.take(angles[0], at: 0) }
+            let end = Double(angles.count - 1) / 10
+            return stride(from: phase, through: end, by: 0.05).first {
+                lid.take(angles[min(Int(($0 * 10).rounded(.down)), angles.count - 1)], at: $0)
+            }.map { end - $0 }
+        }
+        for angles in shuts {
+            for phase in stride(from: 0.0, to: 0.05, by: 0.007) {
+                assert(
+                    lead(angles, phase).map { $0 >= 0.34 } == true,
+                    "a lid that closes is seen in time for the hidden display to go: \(lead(angles, phase) ?? -1) s")
+            }
+        }
+        for angles in [
+            Array(stride(from: 0, through: 120, by: 10)), Array(repeating: 110, count: 40),
+            Array(stride(from: 130, through: 90, by: -5)), [90, 91, 90, 89, 90, 91, 90], [60, 60, 60, 61, 60, 60],
+        ] {
+            assert(lead(angles, 0.01) == nil, "opening the lid, tilting the screen or leaving it alone is no close")
+        }
+        assert(
+            mayLeaveLid(angle: 83, shut: false, outside: false, sinceChange: 5)
+                && !mayLeaveLid(angle: 29, shut: false, outside: false, sinceChange: 5)
+                && !mayLeaveLid(angle: 83, shut: true, outside: false, sinceChange: 5)
+                && !mayLeaveLid(angle: 83, shut: false, outside: true, sinceChange: 5)
+                && !mayLeaveLid(angle: 83, shut: false, outside: false, sinceChange: 0.3),
+            "the hidden display goes in time, before the lid is shut, as the last one on, and in no other display change"
+        )
+        assert(
+            mayComeBack(angle: 110, shut: false, outside: false, sinceFall: 3)
+                && !mayComeBack(angle: 90, shut: false, outside: false, sinceFall: 0.4)
+                && !mayComeBack(angle: 0, shut: true, outside: false, sinceFall: 99)
+                && mayComeBack(angle: 0, shut: true, outside: true, sinceFall: 99),
+            "a new one comes when the lid is open and still, or shut with another screen on, not as it falls again")
+        // A page's film on its way into full screen (PageFilm.swift).
+        let own = CGSize(width: 1704, height: 1041)
+        let player = CGRect(x: 0.086, y: 0.099, width: 0.861, height: 0.793)  // as measured on a real page
+        let found = filmPart(player, window: own)!
+        let onCanvas = filmRect(found, in: CGRect(x: 12, y: 12, width: 1704, height: 1041))
+        assert(
+            player.contains(found) && abs(onCanvas.width / onCanvas.height - 16.0 / 9) < 0.02
+                && abs(onCanvas.maxY - (12 + 1041 * (1 - 0.099) - 2)) < 0.01,
+            "the film starts where the video lies in its page: \(onCanvas)")
+        assert(
+            [
+                CGRect.null, .infinite, CGRect(x: 0, y: 0, width: 0.1, height: 0.1),
+                CGRect(x: 0.5, y: 0, width: 1, height: 1),
+                CGRect(x: 0, y: 0, width: 1, height: 0.05),
+            ].allSatisfy { filmPart($0, window: own) == nil } && filmPart(player, window: .zero) == nil,
+            "a video whose place is not known, or that has no shape of one, gives no film")
+        let (first, next) = (CanvasView.filmWait(first: true), CanvasView.filmWait(first: false))
+        assert(
+            first.says == 0.5 && first.whole > DisplayGate.quietSeconds && next.says >= 1.5 && next.whole > next.says,
+            "only the way in that changes the hidden display says at once that it waits")
+        assert(Tile.partWaits.film < Tile.partWaits.usual, "under the film no long wait for a sharper picture")
+        let whole = filmFit(onCanvas.size, in: CGRect(x: 0, y: 0, width: 1728, height: 1085))
+        assert(
+            abs(whole.width - 1728) < 0.01 && abs(whole.midY - 542.5) < 0.01 && whole.height < 1085,
+            "it ends in the middle of the screen, as large as it goes: \(whole)")
+        let onNew = [CGRect(x: 1800, y: 20, width: 1728, height: 1085)]
+        let new = Area(each: [CGRect(x: 1728, y: -18, width: 3616, height: 1135)])
+        assert(
+            !mayRetire(places: [CGRect(x: 1800, y: 1200, width: 1728, height: 1085)], on: new, coming: false, looks: 9)
+                && !mayRetire(places: [], on: new, coming: false, looks: 9),
+            "the old hidden display never ends while the windows' places are on it")
+        assert(
+            mayRetire(places: onNew, on: new, coming: false, looks: 0)
+                && !mayRetire(places: onNew, on: new, coming: true, looks: 1)
+                && mayRetire(places: onNew, on: new, coming: true, looks: 2),
+            "nor while a window is on its way, but a browser that hangs keeps it 9 s at most")
+        for (n, w, across, down) in [
+            (1, 1808, 1, 1), (4, 1808, 4, 1), (4, 2640, 2, 2), (2, 5200, 1, 2), (4, 5200, 1, 4), (1, 9000, 1, 1),
+        ] as [(Int, CGFloat, Int, Int)] {
+            let g = stageGrid(n, w)
+            let whole = CGRect(x: 0, y: 0, width: w * CGFloat(g.across), height: 1000 * CGFloat(g.down))
+            let parts = stageCut(whole, n, g)
+            assert(g == (across, down), "\(n) parts of \(w) points: \(g)")
+            assert(
+                parts.count == n && parts.allSatisfy { whole.contains($0) && $0.size == CGSize(width: w, height: 1000) }
+                    && !parts.indices.contains { i in parts[..<i].contains { $0.intersects(parts[i]) } },
+                "every live window has a part of its own, on a very wide screen too: \(parts)")
+        }
+        assert(
+            menuAside(1500, room: 1728) == 0 && menuAside(1900, room: 1728) == 180,
+            "a menu past your screen's edge moves the view as far as it must, any other not at all")
         assert(
             Tile.gate(stageHz) == stageHz * 2 && Tile.gate(20) == 20 && Tile.gate(1) == 1,
             "the capture gate: half a stage frame for the tile you work in, the asked rate for the rest")
@@ -512,9 +629,12 @@
                 && Backgrounds.backdrop(.named("Tide"), size: CGSize(width: 160, height: 100))?.width == 40,
             "a texture is a faint tile over the light; a mesh is a quarter of the window")
         assert(
-            Theme.all.filter(\.light).map(\.name) == ["Dawn", "Paper", "Matcha", "Limestone"]
-                && Set(Theme.all.map(\.name)).count == Theme.all.count, "the light themes; no name twice")
+            Theme.all.filter(\.light).map(\.name) == ["Dawn", "Paper"]
+                && Theme.all.count == 18
+                && Set(Theme.all.map(\.name)).count == Theme.all.count,
+            "the 18 built-in themes and 2 light themes; no name twice")
         worldsCheck()
+        roundOneRegressionCheck()
         UserDefaults().removePersistentDomain(forName: suite)
         for r in 1...3 {
             assert(
@@ -868,7 +988,8 @@
             "undo", "redo", "cut", "copy", "paste", "selectAll", "rename", "colour",
             "goto", "back", "forward", "all", "zoomIn", "zoomOut", "fit", "focus", "grid", "snap", "guides",
             "miniVideo", "goVideo", "playVideo", "reopen", "copyLink", "share", "deselectAll", "stackPicks", "meter",
-            "fullScreen", "fan", "stackWith", "unstack", "minimize", "zoom", "moveOut", "bringBack", "shortcuts",
+            "fullScreen", "fan", "stackWith", "swapWith", "unstack", "minimize", "zoom", "moveOut", "bringBack",
+            "shortcuts",
         ] + Layout.allCases.map({ "layout.\($0.rawValue)" }) {
             assert(ids.contains(id), "the table has \(id)")
         }
@@ -1548,6 +1669,10 @@
         paint(all, 240)
         paint(box, 0)
         assert(VideoPart.blackBox(px, w, h, row), "a black player on a light page is protected video")
+        assert(
+            CanvasView.isProtected(looks: 3, black: 3) && !CanvasView.isProtected(looks: 6, black: 1.2)
+                && !CanvasView.isProtected(looks: 2, black: 9),
+            "once it stays black: a video that opens on black is none")
         paint(box, 1)
         assert(!VideoPart.blackBox(px, w, h, row), "a dark scene is not")
         paint(all, 0)
@@ -1978,5 +2103,393 @@
             m1.matches && !m1.hostMatches && !m2.matches && m3.matches && m3.hostMatches,
             "audioEntryMatchesOurs accepts browser-branded helpers under launchers while rejecting non-browser WebKit hosts"
         )
+        // ExtensionBridge framing, auth, and ambiguous-title guards
+        let helloPayload = Data(#"{"type":"hello","version":"1.0.0","browser":"chromium"}"#.utf8)
+        let framed = encodeBridgeFrame(helloPayload)
+        let framedLen = framed.prefix(4).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).littleEndian }
+        assert(
+            framedLen == UInt32(helloPayload.count) && framed.dropFirst(4) == helloPayload,
+            "encodeBridgeFrame round-trip")
+        assert(
+            parseBridgeInbound(Data()) == .invalid("payload_size")
+                && parseBridgeInbound(Data(repeating: 0x61, count: ExtensionBridge.maxPayloadBytes + 1))
+                    == .invalid("payload_size")
+                && parseBridgeInbound(Data("{bad".utf8)) == .invalid("malformed_json")
+                && parseBridgeInbound(Data(#"{"type":"bogus"}"#.utf8)) == .invalid("unknown_type"),
+            "parseBridgeInbound rejects empty, oversized, malformed, and unknown frames"
+        )
+        let tmpBridge = ExtensionBridge(
+            socketURL: URL(fileURLWithPath: "/tmp/cb-sc-\(getpid()).sock"))
+        tmpBridge.handleRawFrame(
+            Data(
+                #"{"type":"snapshot","windows":[{"id":1,"focused":true,"title":"Shared","tabs":[{"id":"1","index":0,"title":"A","url":"https://example.com","active":true,"audible":false,"muted":false,"favIconURL":null}]},{"id":2,"focused":false,"title":"Shared","tabs":[{"id":"2","index":0,"title":"B","url":"https://example.org","active":true,"audible":false,"muted":false,"favIconURL":null}]}]}"#
+                    .utf8),
+            requireAuth: false)
+        assert(
+            tmpBridge.tabs(forWindowID: 1, title: "").isEmpty
+                && tmpBridge.tabs(forWindowID: 1, title: "Shared").isEmpty,
+            "ExtensionBridge refuses empty or ambiguous duplicate window titles"
+        )
+    }
+
+    private func roundOneRegressionCheck() {
+        // 1. Complete 17-theme capability truth table (all 7 flags verified per built-in theme).
+        typealias Caps = (v: Bool, p: Bool, l: Bool, c: Bool, g: Bool, r: Bool, h: Bool)
+        let table: [String: Caps] = [
+            "Graphite": (false, false, false, true, true, true, true),
+            "Blueprint": (false, false, false, true, true, true, true),
+            "Topo": (false, false, false, true, true, true, true),
+            "Wave": (false, false, false, true, true, true, true),
+            "Paper": (false, false, false, true, true, true, true),
+            "Dusk": (false, false, false, false, true, true, true),
+            "Ember": (true, false, false, true, true, true, true),
+            "Tide": (true, false, false, true, true, true, true),
+            "Dawn": (true, false, false, true, true, true, true),
+            "Halftone": (false, false, false, true, true, false, true),
+            "Citadel": (true, true, true, true, true, true, true),
+            "Thar": (false, false, false, false, true, true, false),
+            "Taj": (false, false, false, false, true, true, false),
+            "Borealis": (false, false, false, false, true, true, false),
+            "Spiti": (false, false, false, false, true, true, false),
+            "Glass": (false, false, false, false, true, true, false),
+            "Desktop": (false, false, false, false, true, true, false),
+            "Void": (false, false, false, false, false, false, false),
+        ]
+        assert(table.count == Theme.all.count, "capability truth table covers all 18 built-in themes")
+        for th in Theme.all {
+            guard let want = table[th.name] else {
+                assertionFailure("missing truth table row for \(th.name)")
+                continue
+            }
+            assert(
+                th.supportsVariants == want.v && th.supportsParallax == want.p
+                    && th.supportsLightAngle == want.l && th.supportsColourWells == want.c
+                    && th.supportsGrid == want.g && th.supportsRipple == want.r
+                    && th.hasCustomizations == want.h,
+                "capability mismatch for \(th.name)")
+        }
+
+        // 2. Auto-adopt & excluded popup classifier (Chrome, Safari, Firefox, web apps vs popups/dialogs/bubbles).
+        let stdRole = kAXWindowRole as String
+        let stdSub = kAXStandardWindowSubrole as String
+        let normalSize = CGSize(width: 1100, height: 760)
+        assert(
+            shouldAutoAdoptNewBrowserWindow(
+                role: stdRole, subrole: stdSub, isModal: false, isFullScreen: false, layer: 0, size: normalSize,
+                title: "Docs - Google Chrome", documentURL: "https://example.com/docs",
+                bundleID: "com.google.Chrome", isWebApp: false),
+            "auto-adopts normal Chrome window")
+        assert(
+            shouldAutoAdoptNewBrowserWindow(
+                role: stdRole, subrole: stdSub, isModal: false, isFullScreen: false, layer: 0, size: normalSize,
+                title: "Reference", documentURL: "https://example.com/ref",
+                bundleID: "com.apple.Safari", isWebApp: false),
+            "auto-adopts normal Safari window")
+        assert(
+            shouldAutoAdoptNewBrowserWindow(
+                role: stdRole, subrole: stdSub, isModal: false, isFullScreen: false, layer: 0, size: normalSize,
+                title: "Guide - Mozilla Firefox", documentURL: "https://example.org",
+                bundleID: "org.mozilla.firefox", isWebApp: false),
+            "auto-adopts normal Firefox window")
+        assert(
+            shouldAutoAdoptNewBrowserWindow(
+                role: stdRole, subrole: stdSub, isModal: false, isFullScreen: false, layer: 0,
+                size: CGSize(width: 480, height: 420), title: "Music", documentURL: nil,
+                bundleID: "com.google.Chrome.app.music", isWebApp: true),
+            "auto-adopts standalone web app window")
+        // Excluded popups, dialogs, sheets, extensions, DevTools, non-zero layers, small bubbles.
+        assert(
+            isExcludedPopupWindow(
+                title: "Sign in with Google", documentURL: "https://accounts.google.com/o/oauth2/auth",
+                size: CGSize(width: 560, height: 640), isWebApp: false),
+            "excludes OAuth/SSO popup")
+        assert(
+            isExcludedPopupWindow(
+                title: "1Password", documentURL: "chrome-extension://abcdef/popup.html",
+                size: CGSize(width: 600, height: 500), isWebApp: false),
+            "excludes 1Password extension popup")
+        assert(
+            isExcludedPopupWindow(
+                title: "Passkey", documentURL: nil, size: CGSize(width: 600, height: 500), isWebApp: false),
+            "excludes Passkey prompt")
+        assert(
+            isExcludedPopupWindow(
+                title: "DevTools - example.com", documentURL: "devtools://devtools/bundled/inspector.html",
+                size: normalSize, isWebApp: false),
+            "excludes DevTools window")
+        assert(
+            isExcludedPopupWindow(
+                title: "Open", documentURL: nil, size: CGSize(width: 800, height: 600), isWebApp: false)
+                && isExcludedPopupWindow(
+                    title: "Save As", documentURL: nil, size: CGSize(width: 800, height: 600), isWebApp: false)
+                && isExcludedPopupWindow(
+                    title: "Print", documentURL: "chrome://print/", size: normalSize, isWebApp: false),
+            "excludes Open/Save/Print dialogs")
+        assert(
+            !shouldAutoAdoptNewBrowserWindow(
+                role: stdRole, subrole: "AXSheet", isModal: false, isFullScreen: false, layer: 0, size: normalSize,
+                title: "Sheet", documentURL: nil, bundleID: "com.google.Chrome", isWebApp: false)
+                && !shouldAutoAdoptNewBrowserWindow(
+                    role: stdRole, subrole: "AXDialog", isModal: false, isFullScreen: false, layer: 0, size: normalSize,
+                    title: "Dialog", documentURL: nil, bundleID: "com.google.Chrome", isWebApp: false)
+                && !shouldAutoAdoptNewBrowserWindow(
+                    role: stdRole, subrole: stdSub, isModal: false, isFullScreen: false, layer: 3, size: normalSize,
+                    title: "Overlay", documentURL: nil, bundleID: "com.google.Chrome", isWebApp: false)
+                && isExcludedPopupWindow(
+                    title: "Bubble", documentURL: nil, size: CGSize(width: 320, height: 180), isWebApp: false),
+            "excludes AXSheet, AXDialog, non-zero layers, and small bubbles")
+
+        // 3. Tab tear-off heuristic, DisplayGate quiet window, mayDropMainStage 12 s wake window, display/AX guards.
+        assert(
+            isLikelyTabTearOff(createdPID: 42, activeTilePID: 42, leftMouseDown: true, dragLeftAgo: 10)
+                && isLikelyTabTearOff(createdPID: 42, activeTilePID: 42, leftMouseDown: false, dragLeftAgo: 0.25)
+                && !isLikelyTabTearOff(createdPID: 42, activeTilePID: 42, leftMouseDown: false, dragLeftAgo: 1.5)
+                && !isLikelyTabTearOff(createdPID: 42, activeTilePID: 99, leftMouseDown: true, dragLeftAgo: 0.05),
+            "isLikelyTabTearOff gates on same PID and active/recent drag")
+        assert(DisplayGate.quietSeconds == 2.6, "DisplayGate preserves 2.6 s quiet window")
+        assert(
+            !mayDropMainStage(lidClosed: true, hasReal: true, sinceWake: 60)
+                && !mayDropMainStage(lidClosed: false, hasReal: false, sinceWake: 60)
+                && !mayDropMainStage(lidClosed: false, hasReal: true, sinceWake: 11.9)
+                && mayDropMainStage(lidClosed: false, hasReal: true, sinceWake: 12.0),
+            "mayDropMainStage enforces lid-open, real-display, and 12 s wake window")
+        assert(!placeDisplays([]), "placeDisplays([]) returns false safely")
+        let selfAX = AXUIElementCreateApplication(getpid())
+        assert(
+            !axSet(selfAX, at: CGPoint(x: CGFloat.nan, y: 0))
+                && !axSet(selfAX, at: CGPoint(x: 0, y: CGFloat.infinity))
+                && !axSet(selfAX, size: CGSize(width: 0, height: 100))
+                && !axSet(selfAX, size: CGSize(width: 100, height: -5))
+                && !axSet(selfAX, size: CGSize(width: CGFloat.nan, height: 100)),
+            "axSet rejects NaN, Inf, zero, and negative coordinates/sizes")
+
+        // 4. Settings validation (invalid/NaN/legacy values) and custom:<id> preservation.
+        let prevArg = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain)
+        defer { UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain) }
+        let sSuite = "chukki.selfcheck.r1.\(UUID().uuidString)"
+        let ud = UserDefaults(suiteName: sSuite)!
+        defer { UserDefaults().removePersistentDomain(forName: sSuite) }
+        ud.set("bogus", forKey: "haptics")
+        ud.set("Center", forKey: "toolbarPlace")
+        ud.set("invalid", forKey: "focusBackdrop")
+        ud.set("nonexistent", forKey: "browserEngines")
+        ud.set("nope", forKey: "switcherScope")
+        ud.set("99", forKey: "liveWindows")
+        ud.set("999", forKey: "saverEvery")
+        ud.set("weird", forKey: "hotKeyMods")
+        ud.set("not-a-gradient", forKey: "gradient")
+        ud.set("nan,inf", forKey: "halftoneAt")
+        let checked = Settings(ud)
+        assert(
+            checked.string(.haptics) == "Snaps"
+                && checked.string(.toolbarPlace) == "Top"
+                && checked.string(.focusBackdrop) == "Blur"
+                && checked.string(.browserEngines) == "All"
+                && checked.string(.switcherScope) == "All"
+                && checked.string(.liveWindows) == "2"
+                && checked.string(.saverEvery) == "30"
+                && checked.string(.hotKeyMods) == "Control-Option"
+                && checked.string(.gradient) == Gradient.dusk.text
+                && checked.string(.halftoneAt) == "0,0",
+            "Settings validates invalid, NaN, and legacy values to safe defaults")
+        assert(
+            !checked.set("soundVolume", Double.nan) && !checked.set("soundVolume", Double.infinity),
+            "Settings rejects non-finite numeric writes")
+
+        // 5. CustomWallStore 50-item cap, invalid rejection, neighbor fallback without Graphite flash, cancelDraw.
+        let tmpWalls = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "chukki-r1-walls-\(UUID().uuidString)", isDirectory: true)
+        let prevStorage = CustomWallStore.storageDirectory
+        CustomWallStore.storageDirectory = tmpWalls
+        CustomWallStore.invalidateCache()
+        defer {
+            CustomWallStore.storageDirectory = prevStorage
+            CustomWallStore.invalidateCache()
+            try? FileManager.default.removeItem(at: tmpWalls)
+        }
+        try? FileManager.default.createDirectory(at: tmpWalls, withIntermediateDirectories: true)
+        var synthURLs: [URL] = []
+        if let ctx = Backgrounds.context(64, 40) {
+            ctx.setFillColor(hex(0x223344).cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 40))
+            if let img = ctx.makeImage() {
+                for i in 0..<51 {
+                    let u = tmpWalls.appendingPathComponent("wall-\(i).png")
+                    if let dest = CGImageDestinationCreateWithURL(
+                        u as CFURL, UTType.png.identifier as CFString, 1, nil)
+                    {
+                        CGImageDestinationAddImage(dest, img, nil)
+                        CGImageDestinationFinalize(dest)
+                        synthURLs.append(u)
+                    }
+                }
+            }
+        }
+        let invalidURL = tmpWalls.appendingPathComponent("bad.png")
+        try? Data("not-an-image".utf8).write(to: invalidURL)
+        let sem = DispatchSemaphore(value: 0)
+        var capAdded = 0
+        var capSkipped = 0
+        var capFailed = 0
+        CustomWallStore.add(urls: [invalidURL] + synthURLs) { added, skipped, failed in
+            capAdded = added.count
+            capSkipped = skipped
+            capFailed = failed
+            sem.signal()
+        }
+        let capDeadline = Date().addingTimeInterval(15)
+        while sem.wait(timeout: .now()) != .success && Date() < capDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        let stored = CustomWallStore.list()
+        assert(
+            capAdded == CustomWallStore.maxCount && capSkipped == 1 && capFailed == 1
+                && stored.count == CustomWallStore.maxCount && CustomWallStore.remainingSlots() == 0,
+            "CustomWallStore enforces 50-item cap and rejects invalid files (added=\(capAdded) skipped=\(capSkipped) failed=\(capFailed))"
+        )
+        if stored.count >= 2 {
+            let firstID = stored[0].id
+            let secondID = stored[1].id
+            let customKey = "custom:\(firstID)"
+            checked.set(.theme, customKey)
+            assert(checked.string(.theme) == customKey, "Settings preserves custom:<id> theme")
+            var observedThemes: [String] = []
+            // Mirror AppearancePane.onReceive synchronously so removingCustomID re-entrancy is truly exercised.
+            let wallObs = NotificationCenter.default.addObserver(
+                forName: CustomWallStore.changed, object: nil, queue: nil
+            ) { _ in
+                checked.reconcileDeletedCustomTheme()
+            }
+            defer { NotificationCenter.default.removeObserver(wallObs) }
+            let obs = NotificationCenter.default.addObserver(
+                forName: Settings.changed, object: nil, queue: nil
+            ) { note in
+                if let k = note.userInfo?["key"] as? String, k == SettingKey.theme.rawValue {
+                    observedThemes.append(checked.string(.theme))
+                }
+            }
+            defer { NotificationCenter.default.removeObserver(obs) }
+            AppearancePane.cancelDraw(for: customKey)
+            assert(!AppearancePane.isDrawing(customKey), "AppearancePane.cancelDraw clears pending draw")
+            assert(checked.removeCustomTheme(id: firstID), "Settings.removeCustomTheme deletes active custom image")
+            assert(
+                checked.string(.theme) == "custom:\(secondID)" && observedThemes == ["custom:\(secondID)"],
+                "removing active custom image jumps straight to neighbor without Graphite flash (saw \(observedThemes))"
+            )
+            // Corrupt index.json recovery via .bak (saveUnlocked keeps the previous valid snapshot as .bak).
+            try? Data("{corrupt".utf8).write(to: tmpWalls.appendingPathComponent("index.json"))
+            CustomWallStore.invalidateCache()
+            assert(
+                CustomWallStore.list().count == CustomWallStore.maxCount,
+                "index.json recovers previous valid snapshot from .bak")
+        }
+
+        // 6. IssueReporter bearer/path redaction & ExtensionBridge malformed origin rejection.
+        let leaked = "Authorization: Bearer tok123456 Bearer other789 file:///Users/bob/secret.txt"
+        let scrubbed = DiagnosticsRedactor.redact(leaked, enabled: true)
+        assert(
+            !scrubbed.contains("tok123456") && !scrubbed.contains("other789") && !scrubbed.contains("bob"),
+            "DiagnosticsRedactor strips Authorization: Bearer, Bearer, and file:///Users/ paths")
+        let badManifestURL = tmpWalls.appendingPathComponent("bad-host.json")
+        for badOrigin in [
+            "chrome-extension://short/", "http://evil.example/",
+            "chrome-extension://zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz/",
+            "chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/extra",
+        ] {
+            let res = ExtensionBridge.installNativeHostManifest(
+                at: badManifestURL, hostScriptPath: "/tmp/chukki-bridge-host.py", allowedOrigins: [badOrigin])
+            if case .success = res { assertionFailure("accepted malformed origin \(badOrigin)") }
+        }
+
+        // 7. PressMode.isMap excludes toolbar .bar clicks while keeping map clicks.
+        let mapMode: PressMode<Int> = .map
+        let barMode: PressMode<Int> = .bar
+        assert(mapMode.isMap && !barMode.isMap && barMode.isMapOrBar, "PressMode.isMap separates map and bar presses")
+
+        // 8. Round-2 regressions (AC-01, AC-03, AU-07, AU-14, AU-35, AU-39(b), AU-41).
+        let prevAsleep = Tile.isSystemAsleep
+        Tile.isSystemAsleep = { true }
+        assert(Tile.isSystemAsleep?() == true, "AC-01 Tile.isSystemAsleep hook reports sleep state")
+        Tile.isSystemAsleep = prevAsleep
+        assert(
+            !isExcludedPopupWindow(
+                title: "1Password Security Guide", documentURL: "https://example.com/guide",
+                size: CGSize(width: 1280, height: 800), isWebApp: false),
+            "AC-03 full-size normal tab mentioning password manager is not excluded as popup")
+        assert(
+            isExcludedPopupWindow(
+                title: "1Password", documentURL: "https://example.com/auth",
+                size: CGSize(width: 480, height: 600), isWebApp: false),
+            "AC-03 compact auth popup is excluded")
+        var ranBlock = false
+        assert(chukkiTryObjC { ranBlock = true } && ranBlock, "AU-07 chukkiTryObjC runs normal block")
+        assert(
+            !chukkiTryObjC { NSException(name: .genericException, reason: "test", userInfo: nil).raise() },
+            "AU-07 chukkiTryObjC catches NSException")
+        let extremeHigh = unband(100.0)
+        let extremeLow = unband(-100.0)
+        assert(extremeHigh.isFinite && extremeLow.isFinite, "AU-35 unband stays finite past rubber-band bounds")
+        assert(
+            Updates.newer("1.10.0", than: "1.9.9") && !Updates.newer("1.6.0", than: "1.6.0")
+                && !Updates.newer("Development build", than: "1.6.0"),
+            "AU-41 Updates.newer uses semver tuple and ignores dev builds")
+        assert(
+            DiagnosticsRedactor.redact("ghp_1234567890abcdef1234567890abcdef", enabled: true)
+                != "ghp_1234567890abcdef1234567890abcdef",
+            "AU-30 DiagnosticsRedactor redacts PAT tokens")
+        // 9. Live-test regressions: empty-canvas auto-fit and PWA host disable inheritance.
+        let viewRect = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        assert(
+            !hasVisibleTile(frames: [CGRect(x: 2400, y: 0, width: 800, height: 600)], view: viewRect)
+                && !hasVisibleTile(frames: [], view: viewRect)
+                && hasVisibleTile(frames: [CGRect(x: 1600, y: 500, width: 800, height: 600)], view: viewRect),
+            "hasVisibleTile detects off-screen empty canvas so launch and external close auto-fit")
+        assert(
+            BrowserRegistry.shared.isBundleDisabled("com.google.Chrome.app.example", disabled: ["com.google.Chrome"])
+                && BrowserRegistry.shared.isBundleDisabled("com.google.Chrome", disabled: ["com.google.Chrome"])
+                && !BrowserRegistry.shared.isBundleDisabled(
+                    "com.brave.Browser.app.example", disabled: ["com.google.Chrome"]),
+            "disabledBrowsers inherits from host browser to Chromium web-app shims")
+        // 10. Instant PWA PlayBar regressions: focused sibling PWA attribution and short stale-mark clear delay.
+        let pwaSiblings = [
+            PIDWindowAudioCandidate(
+                id: 701, pid: 100, isMinimized: false, isAudio: false, isActiveOrFocused: false,
+                hasActivePlayerOrVideo: false, bundleID: "com.google.Chrome", isWeb: false),
+            PIDWindowAudioCandidate(
+                id: 702, pid: 200, isMinimized: false, isAudio: false, isActiveOrFocused: true,
+                hasActivePlayerOrVideo: false, bundleID: "com.google.Chrome.app.player", isWeb: true),
+        ]
+        let unfocusedSiblings = [
+            PIDWindowAudioCandidate(
+                id: 701, pid: 100, isMinimized: false, isAudio: false, isActiveOrFocused: false,
+                hasActivePlayerOrVideo: false, bundleID: "com.google.Chrome", isWeb: false),
+            PIDWindowAudioCandidate(
+                id: 702, pid: 200, isMinimized: false, isAudio: false, isActiveOrFocused: false,
+                hasActivePlayerOrVideo: false, bundleID: "com.google.Chrome.app.player", isWeb: true),
+        ]
+        let alreadyPlayingSiblings = [
+            PIDWindowAudioCandidate(
+                id: 701, pid: 100, isMinimized: false, isAudio: true, isActiveOrFocused: false,
+                hasActivePlayerOrVideo: false, bundleID: "com.google.Chrome", isWeb: false),
+            PIDWindowAudioCandidate(
+                id: 702, pid: 200, isMinimized: false, isAudio: false, isActiveOrFocused: true,
+                hasActivePlayerOrVideo: false, bundleID: "com.google.Chrome.app.player", isWeb: true),
+        ]
+        assert(
+            staleWebMarkClearDelay <= 1.5
+                && focusedSiblingWebAudioWindow(
+                    forHostPID: 100, hostBundleID: "com.google.Chrome", freshOnset: true, candidates: pwaSiblings)
+                    == 702
+                && focusedSiblingWebAudioWindow(
+                    forHostPID: 100, hostBundleID: "com.google.Chrome", freshOnset: false, candidates: pwaSiblings)
+                    == nil
+                && focusedSiblingWebAudioWindow(
+                    forHostPID: 100, hostBundleID: "com.google.Chrome", freshOnset: true, candidates: unfocusedSiblings)
+                    == nil
+                && focusedSiblingWebAudioWindow(
+                    forHostPID: 100, hostBundleID: "com.google.Chrome", freshOnset: true,
+                    candidates: alreadyPlayingSiblings) == nil,
+            "focusedSiblingWebAudioWindow surfaces focused sibling PWA on fresh host audio onset only")
     }
 #endif

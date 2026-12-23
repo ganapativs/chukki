@@ -2,6 +2,7 @@
 // Open-source apps that use the same classes: DeskPad, BetterDisplay. No SIP change, no entitlement.
 #import <Cocoa/Cocoa.h>
 #import <libproc.h>
+#include <zlib.h>
 
 @class CGVirtualDisplay;
 
@@ -41,3 +42,12 @@
 @property unsigned int contextId;
 @end
 extern unsigned int CGSMainConnectionID(void);
+
+static inline BOOL chukkiTryObjC(void (^_Nonnull block)(void)) {
+    @try {
+        block();
+        return YES;
+    } @catch (NSException *exception) {
+        return NO;
+    }
+}

@@ -181,6 +181,7 @@ func holdStep<W: Equatable>(_ s: Hold<W>, _ e: HoldEvent<W>) -> Hold<W> {
 func frontAllowed(own: Bool, now: pid_t?, then: pid_t?) -> Bool { own || then != nil && now == then }
 let exitWhys: Set<String> = [
     "overview", "no stage", "off the stage", "own window", "bar", "drag", "top", "screenshot", "edge", "system key",
+    "pinch",
     "fingers", "space", "other app", "closed", "minimized",
     "hotKey", "smartMagnify", "reached", "openModal", "goHistory", "run", "request", "jumpItem", "fanItem",
     "unstackItem", "renameFocus",
@@ -213,6 +214,10 @@ enum PressMode<W> {
 
     var isBar: Bool {
         if case .bar = self { return true }
+        return false
+    }
+    var isMap: Bool {
+        if case .map = self { return true }
         return false
     }
     var isMapOrBar: Bool {
@@ -381,6 +386,8 @@ func unband(_ y: CGFloat) -> CGFloat {
     let d = Tokens.Flight.band
     let k = Tokens.Flight.bandGive
     let hard = { (o: CGFloat) in o * d / (k * max(d - o, 1e-6)) }
+    if y >= hi + d { return hi }
+    if y <= lo - d { return lo }
     return y > hi ? hi + hard(min(y - hi, d * 0.999)) : y < lo ? lo - hard(min(lo - y, d * 0.999)) : y
 }
 /// See CanvasView+LOD.swift:5. A stream's size or rate changes only while the view rests (or in the last 5% of a
@@ -496,6 +503,11 @@ func leavesBlank(_ gone: CGRect, others: [CGRect], view: CGRect) -> Bool {
     }
     return share(gone) >= 0.5 && !others.contains { share($0) >= 0.25 }
 }
+
+/// True when none of the live tiles appear inside `view` (used to auto-fit instead of stranding the user on an empty canvas).
+func hasVisibleTile(frames: [CGRect], view: CGRect) -> Bool {
+    frames.contains { !$0.intersection(view).isNull }
+}
 /// The part of the stage a tile's picture shows while Chrome's menus reach past its window: the place r grown to
 /// take them in, 8 points more, inside the stage. Before, the picture slid to show a submenu and the layout kept
 /// shifting. Now the window never moves: the picture grows and the stream shows only Chrome's windows, so the grown
@@ -555,7 +567,27 @@ func fewest(_ slots: [Int], places n: Int) -> Int {
     for i in 1..<n where counts[i] < counts[best] { best = i }
     return best
 }
-/// The hidden displays: one for each live window.
+/// How the parts of the hidden display lie, n of width w: side by side, and in more rows where one would be wider than
+/// 8192 points (16384 pixels, the widest picture Metal takes): 2 on a 5120 point screen, 4 on a 2560 point one.
+func stageGrid(_ n: Int, _ w: CGFloat) -> (across: Int, down: Int) {
+    let most = max(1, Int(8192 / max(w, 1)))
+    let down = (max(n, 1) + most - 1) / most
+    return ((max(n, 1) + down - 1) / down, down)
+}
+/// The hidden display b in n equal parts, one for each live window.
+func stageCut(_ b: CGRect, _ n: Int, _ grid: (across: Int, down: Int)) -> [CGRect] {
+    let s = CGSize(width: b.width / CGFloat(grid.across), height: b.height / CGFloat(grid.down))
+    return (0..<n).map { i in
+        CGRect(
+            x: b.minX + s.width * CGFloat(i % grid.across), y: b.minY + s.height * CGFloat(i / grid.across),
+            width: s.width, height: s.height)
+    }
+}
+/// How far the view moves aside, in points of the canvas, so that a menu past the window's right edge is on your
+/// screen. The window's own display ends there only for the last part (stageCut); at any other macOS sees no edge and
+/// opens the menu to the right. at: the menu's right end on the canvas, room: the canvas's width.
+func menuAside(_ at: CGFloat, room: CGFloat) -> CGFloat { max(0, at + 8 - room) }
+/// The hidden display.
 struct Area {
     var each: [CGRect] = []
     var isEmpty: Bool { each.isEmpty }
@@ -563,17 +595,18 @@ struct Area {
     func contains(_ p: CGPoint) -> Bool { at(p) != nil }
     func contains(_ r: CGRect) -> Bool { each.contains { $0.contains(r) } }
 }
-/// A hidden display for a window of size s: 80 points wider, and the shape of your screen, so a page's full screen
-/// on it fills yours edge to edge. Its menu bar fits above the window (42 points at 1728x1085).
+/// One part of the hidden display, for a window of size s: 80 points wider, and the shape of your screen, so a page's
+/// full screen on it fills yours edge to edge. Its menu bar fits above the window (42 points at 1728x1085).
 func stageSize(_ s: CGSize) -> CGSize {
     CGSize(width: s.width + 80, height: ((s.width + 80) * s.height / s.width).rounded())
 }
 /// The top-left points of n hidden displays of size s: the first at the outer corner of the real ones, each next
 /// one at the last one's top right corner. Two of them touch at one point only, and not at a bottom right corner,
 /// where a hand pushes most. Where a real display is in the way, at the bottom right corner: past the outer corner
-/// there is none.
-func stageSpots(_ real: [CGRect], _ s: CGSize, _ n: Int) -> [CGPoint] {
-    guard var p = outerCorner(real) else { return [] }
+/// there is none. up: from the top right corner, where a new one waits until the one before it has ended.
+func stageSpots(_ real: [CGRect], _ s: CGSize, _ n: Int, up: Bool = false) -> [CGPoint] {
+    let top = real.max { $0.maxX - $0.minY < $1.maxX - $1.minY }.map { CGPoint(x: $0.maxX, y: $0.minY - s.height) }
+    guard var p = up ? top : outerCorner(real) else { return [] }
     var out = [p]
     while out.count < n {
         let up = CGPoint(x: p.x + s.width, y: p.y - s.height)

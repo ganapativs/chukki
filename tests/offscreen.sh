@@ -6,22 +6,25 @@
 W=${0:A:h}/..
 D=$(mktemp -d)
 OUT=${1:-$D/out}
-/bin/mkdir -p $OUT
-trap '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "${D:A}/Chukki.app" 2>/dev/null; defaults delete app.chukki.offscreen 2>/dev/null; /bin/rm -rf "$D"' EXIT
-/bin/cp -R $W/Sources $W/assets $W/scripts $W/VERSION $D/
-/bin/cp $W/tests/offscreen/StackTests.swift $W/tests/offscreen/CardTests.swift $W/tests/offscreen/FirstRunTests.swift $W/tests/offscreen/ShortcutTests.swift $W/tests/offscreen/NextGenTests.swift $D/Sources/
-cd $D
-python3 $W/tests/offscreen/prepare.py || exit 2
+/bin/mkdir -p "$OUT"
+trap '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "${D:A}/Chukki.app" 2>/dev/null; defaults delete app.chukki.offscreen 2>/dev/null; /bin/rm -rf "$D" "$HOME/Library/Application Support/ChukkiOffscreen"' EXIT
+/bin/cp -R "$W/Sources" "$W/assets" "$W/scripts" "$W/VERSION" "$D/"
+if [[ -d "$W/extension" ]]; then
+  /bin/cp -R "$W/extension" "$D/"
+fi
+/bin/cp "$W/tests/offscreen/StackTests.swift" "$W/tests/offscreen/CardTests.swift" "$W/tests/offscreen/FirstRunTests.swift" "$W/tests/offscreen/ShortcutTests.swift" "$W/tests/offscreen/NextGenTests.swift" "$D/Sources/"
+cd "$D"
+python3 "$W/tests/offscreen/prepare.py" || exit 2
 HOOKS=1 QUICK=${QUICK:-} sh scripts/build.sh >build.log 2>&1 || {
   grep -E 'error:|Assert|Fatal' build.log | head; exit 2
 }
-STACK_OUT=$OUT ./Chukki.app/Contents/MacOS/Chukki --selfcheck >out.txt 2>&1
+STACK_OUT="$OUT" ./Chukki.app/Contents/MacOS/Chukki --selfcheck >out.txt 2>&1
 E=$?
 ((E == 0)) || {
   grep 'Fatal error' out.txt || tail -5 out.txt
   print "FAIL the test copy did not reach its end (exit $E; 143: a screen test ends every Chukki): the rows are not all here" >>out.txt
 }
-/bin/cp -f out.txt $OUT/rows.txt
+/bin/cp -f out.txt "$OUT/rows.txt"
 grep FAIL out.txt
 print "off screen: $(grep -c PASS out.txt) pass, $(grep -c FAIL out.txt) fail"
 [[ $(grep -c PASS out.txt) -gt 100 && $(grep -c FAIL out.txt) == 0 ]]

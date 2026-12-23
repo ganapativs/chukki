@@ -65,14 +65,16 @@ extension CanvasView {
             tiles[old]?.canvasSnap = nil
             tiles[old]?.focusSnap = nil
         }
+        trimTileSnapBudget(keep: t)
     }
     func captureTileSnap(_ t: Tile) -> TileSnap? {
         guard t.sizing == nil, t.morphHold == nil else { return nil }
         let src: Any? = directTile === t ? directLast?.0 : t.layer.contents
         let rect = directTile === t ? directLast?.1 ?? CGRect(x: 0, y: 0, width: 1, height: 1) : t.layer.contentsRect
-        guard let img = snapshotSurface(src, contentsRect: rect) else { return nil }
+        guard let (img, w, h) = copyPicture(src, contentsRect: rect) else { return nil }
         let snap = TileSnap(
-            image: img, size: t.size, title: t.tabTitle ?? "", appName: t.appName, at: CACurrentMediaTime())
+            image: img, px: (w, h), size: t.size, title: t.tabTitle ?? "", appName: t.appName,
+            at: CACurrentMediaTime())
         snapOrder.removeAll { $0 == t.id }
         snapOrder.append(t.id)
         while snapOrder.count > 4 {
@@ -99,34 +101,24 @@ extension CanvasView {
         let snapTitle = t.tabTitle ?? ""
         let snapApp = t.appName
         let id = t.id
-        // Already a bounded CGImage with full contentsRect: zero pixel copy, record immediately.
-        if !(src is IOSurface), let cg = asCGImage(src), cg.width <= 1280, cg.height <= 1280,
-            rect == CGRect(x: 0, y: 0, width: 1, height: 1)
-        {
-            let snap = TileSnap(image: cg, size: snapSize, title: snapTitle, appName: snapApp, at: now)
-            recordTileSnap(snap, for: id, forFocus: forFocus)
-            return
-        }
         let key = (UInt64(id) << 1) | (forFocus ? 1 : 0)
         guard Self.snapInFlight.insert(key).inserted else { return }
         let surf = src as? IOSurface
         surf?.incrementUseCount()
         let copyWork = { [weak self] in
-            let img = snapshotSurface(src, contentsRect: rect)
+            let copy = copyPicture(src, contentsRect: rect)
             surf?.decrementUseCount()
             DispatchQueue.main.async {
                 Self.snapInFlight.remove(key)
-                guard let self, let img, let tile = self.tiles[id], tile === t else { return }
+                guard let self, let (img, w, h) = copy, let tile = self.tiles[id], tile === t else { return }
                 let snap = TileSnap(
-                    image: img, size: snapSize, title: snapTitle, appName: snapApp, at: CACurrentMediaTime())
+                    image: img, px: (w, h), size: snapSize, title: snapTitle, appName: snapApp,
+                    at: CACurrentMediaTime())
                 self.recordTileSnap(snap, for: id, forFocus: forFocus)
             }
         }
-        if fly != nil || steering != nil {
-            Backgrounds.queue.asyncAfter(deadline: .now() + 0.28, execute: copyWork)
-        } else {
-            Backgrounds.queue.async(execute: copyWork)
-        }
+        // after the flight, also the one that this call begins (fly is not set yet at enterFull and endFull)
+        Backgrounds.queue.asyncAfter(deadline: .now() + 0.35, execute: copyWork)
     }
     func dropTileSnaps(_ id: CGWindowID) {
         Self.snapInFlight.remove(UInt64(id) << 1)
@@ -144,14 +136,16 @@ extension CanvasView {
         }
         snapOrder.removeAll()
     }
-    private func snapMatches(_ snap: TileSnap, target: CGSize, tile t: Tile) -> Bool {
+    func snapMatches(_ snap: TileSnap, target: CGSize, tile t: Tile) -> Bool {
         guard abs(snap.size.width - target.width) < 6, abs(snap.size.height - target.height) < 6,
-            CACurrentMediaTime() - snap.at < 180
+            CACurrentMediaTime() - snap.at < 180,
+            // as many pixels as the real picture will have, or it is a blur until that one comes
+            CGFloat(snap.px.w) >= target.width * 2 * 0.95
         else { return false }
         if let app = t.appName, snap.appName == app { return true }
         return !snap.title.isEmpty && snap.title == (t.tabTitle ?? "")
     }
-    private func startOptimisticMorph(_ t: Tile, target: CGSize, snap: TileSnap) {
+    func startOptimisticMorph(_ t: Tile, target: CGSize, snap: TileSnap) {
         let old = t.size
         let isLarge =
             max(target.width / max(old.width, 1), old.width / max(target.width, 1)) > 1.25
@@ -161,7 +155,8 @@ extension CanvasView {
         let gen = t.morphGen
         let expanding = target.width >= old.width
         t.morphHold = MorphHold(
-            gen: gen, target: target, snap: snap.image, expanding: expanding, firstSig: nil, at: CACurrentMediaTime())
+            gen: gen, target: target, snap: snap.image, expanding: expanding, firstSig: nil, at: CACurrentMediaTime(),
+            last: t.morphHold?.last ?? (directTile === t ? directLast?.0 : t.layer.contents))
         let a = t.layer.presentation()?.frame ?? t.layer.frame
         let c = t.layer.position
         let n = CGSize(width: (target.width * t.zoom).rounded(), height: (target.height * t.zoom).rounded())
@@ -199,15 +194,86 @@ extension CanvasView {
             fadeIn.timingFunction = easeOut
             t.layer.add(fadeIn, forKey: "morphIn")
         }
-        // Liveness ceiling: release the optimistic hold if Chrome never sends a matching resize.
+        // Liveness ceiling: wait past flight + deferred AX + reflow before releasing the optimistic hold,
+        // and never discard a pending `t.sizing` frame without committing it via `sized(t, late: true)`.
+        func checkHold() {
+            guard self.tiles[t.id] === t, t.morphHold?.gen == gen else { return }
+            if self.fly != nil || self.steering != nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                    guard let self, self.tiles[t.id] === t, t.morphHold?.gen == gen else { return }
+                    self.releaseMorphHold(t, gen: gen)
+                }
+                return
+            }
+            self.releaseMorphHold(t, gen: gen)
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
-            guard let self, self.tiles[t.id] === t, t.morphHold?.gen == gen else { return }
-            t.morphHold = nil
-            t.sizing = nil
-            self.setSize(t, centre: t.layer.position)
+            guard self != nil else { return }
+            checkHold()
         }
     }
+    /// Ends a hold before its answer: the way back out began, or another shape is wanted.
+    func dropHold(_ t: Tile) {
+        guard let hold = t.morphHold else { return }
+        t.morphHold = nil
+        t.morphGen += 1
+        t.layer.removeAnimation(forKey: "morphSize")
+        t.layer.removeAnimation(forKey: "morphIn")
+        t.shadow.removeAnimation(forKey: "morphSize")
+        if t.sizing == nil {
+            if let whole = hold.whole { t.layer.contentsRect = whole }
+            backToReal(t, hold)
+        }
+    }
+    /// The tile takes its new frame now with the part of its old picture that fits it, and keeps that until the window
+    /// has answered.
+    func holdPart(_ t: Tile, _ target: CGSize) {
+        guard t.want != nil, let p = t.morphHold?.snap ?? (directTile === t ? directLast?.0 : t.layer.contents) else {
+            return
+        }
+        let was = t.morphHold?.whole ?? (directTile === t ? directLast?.1 : nil) ?? t.layer.contentsRect
+        startOptimisticMorph(
+            t, target: target, snap: TileSnap(image: p, px: (0, 0), size: target, title: "", appName: nil, at: 0))
+        guard t.morphHold?.target == target else { return }
+        t.morphHold?.whole = was
+        let f = fillPart(t.size, into: target)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        t.layer.contentsRect = CGRect(
+            x: was.minX + f.minX * was.width, y: was.minY + f.minY * was.height, width: f.width * was.width,
+            height: f.height * was.height)
+        CATransaction.commit()
+    }
+    private func releaseMorphHold(_ t: Tile, gen: Int) {
+        guard tiles[t.id] === t, let hold = t.morphHold, hold.gen == gen else { return }
+        // the page still lays itself out: its size is not known, and a guess would show its old shape stretched
+        if t.want != nil, t.sizing == nil, CACurrentMediaTime() - hold.at < 2 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                self?.releaseMorphHold(t, gen: gen)
+            }
+            return
+        }
+        t.morphHold = nil
+        if let w = t.sizing {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            sized(t, late: true)
+            if let p = w.last { show(t, p) }
+            CATransaction.commit()
+        } else {
+            backToReal(t, hold)
+        }
+    }
+    /// No picture of the new size came: the tile has its real size and its newest real picture again, in one commit.
+    private func backToReal(_ t: Tile, _ hold: MorphHold) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        setSize(t, centre: t.layer.position)
+        if let p = hold.last { show(t, p) }
+        CATransaction.commit()
+    }
     func enterFull(_ t: Tile) {
+        endRename(commit: true)
         if splitPair != nil { endSplitPair(animated: false) }
         endFull()
         hideNearShade()
@@ -248,13 +314,7 @@ extension CanvasView {
                 askPageOut(t)
             } else {
                 // Cancel an in-flight entry morph before reversing so rapid double-taps smoothly morph back.
-                if t.morphHold != nil {
-                    t.morphHold = nil
-                    t.morphGen += 1
-                    t.layer.removeAnimation(forKey: "morphSize")
-                    t.layer.removeAnimation(forKey: "morphIn")
-                    t.shadow.removeAnimation(forKey: "morphSize")
-                }
+                dropHold(t)
                 scheduleTileSnap(t, forFocus: true)
                 if let snap = t.canvasSnap, snapMatches(snap, target: f.was, tile: t) {
                     startOptimisticMorph(t, target: f.was, snap: snap)
@@ -266,7 +326,11 @@ extension CanvasView {
     }
     /// The size to keep for the next start: not the screen's, when the window is in focus or was until a moment ago.
     func sizeKept(_ t: Tile) -> CGSize {
-        full.flatMap { $0.id == t.id ? $0.was : nil } ?? page.flatMap { $0.id == t.id ? $0.was : nil }
+        if let sp = splitPair {
+            if sp.left == t.id { return sp.leftWas }
+            if sp.right == t.id { return sp.rightWas }
+        }
+        return full.flatMap { $0.id == t.id ? $0.was : nil } ?? page.flatMap { $0.id == t.id ? $0.was : nil }
             ?? (resizing?.tile === t ? shrunk : nil) ?? t.want ?? t.size
     }
     /// Resizes Chrome for focus entry/exit. When `immediate` is true, starts on axQueue right away so Chrome
@@ -376,8 +440,7 @@ extension CanvasView {
         layer?.backgroundColor = on ? .black : nil
         for t in tiles.values {
             let kept =
-                t === focus
-                || splitPair.map { t.id == $0.left || t.id == $0.right } == true
+                splitPair.map { t.id == $0.left || t.id == $0.right } ?? (t === focus)
             let other = on && !kept
             if other {
                 t.layer.isHidden = true
@@ -413,7 +476,8 @@ extension CanvasView {
         let now = CACurrentMediaTime()
         barsAt = now
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
-            guard let s = self, s.barsAt == now, s.inside != nil, let w = s.window else { return }
+            guard let s = self, s.barsAt == now, s.inside != nil, s.immersed || s.headUp || s.barsUp, let w = s.window
+            else { return }
             let y = mainTop() - w.frame.minY - seenAt.y
             if y >= 24 { s.hideBars() }
             if y < s.bounds.maxY - 8 { s.hideHead() }
@@ -423,13 +487,18 @@ extension CanvasView {
     /// The window's title, out of the top edge, for as long as the pointer is on it.
     func showHead(_ t: Tile) {
         guard !headUp, immersed, focus === t else { return }
-        let bar = focusBar ?? headView(t)  // on its way back into the edge: the same one turns round
+        // Rebuild the Focus Bar if a stale exiting bar belonged to a different tile.
+        let reuse = focusBarTileID == t.id ? focusBar : nil
+        if let old = focusBar, reuse == nil { old.removeFromSuperview() }
+        let bar = reuse ?? headView(t)
+        focusBarTileID = t.id
         if bar.superview == nil {
             bar.alphaValue = 0
             addSubview(bar)
             focusBar = bar
         }
         headUp = true
+        headGenState &+= 1
         log("title: over the page")
         slide(bar, in: true, by: bounds.maxY - bar.frame.minY)
         linger()
@@ -437,11 +506,15 @@ extension CanvasView {
     func hideHead() {
         guard headUp, let b = focusBar else { return }
         headUp = false
+        headGenState &+= 1
+        let gen = headGenState
         log("title: gone")
         slide(b, in: false, by: bounds.maxY - b.frame.minY) { [weak self] in
-            if self?.headUp == false {
+            if self?.headGenState == gen, self?.headUp == false, self?.focusBar === b {
+                b.layer?.removeAnimation(forKey: "edge")
                 b.removeFromSuperview()
-                if self?.focusBar === b { self?.focusBar = nil }
+                self?.focusBar = nil
+                self?.focusBarTileID = 0
             }
         }
     }
@@ -449,7 +522,7 @@ extension CanvasView {
     /// change of mind half way turns it round. by: how far off it starts (up is positive). Reduce Motion: the
     /// fade only.
     func slide(_ v: NSView, in show: Bool, by: CGFloat, then: @escaping () -> Void = {}) {
-        if calm {
+        if calm || abs(by) < 0.01 {
             v.layer?.removeAnimation(forKey: "edge")
         } else if let l = v.layer {
             let seen = l.presentation()
@@ -465,7 +538,7 @@ extension CanvasView {
                 a.timingFunction = easeOut
                 a.fillMode = .forwards
                 a.isRemovedOnCompletion = false
-            }  // it stays off until it is gone: no last frame back in its place
+            }  // it stays off until the fade completion removes it cleanly (no stuck presentation override)
             l.add(a, forKey: "edge")
         }
         NSAnimationContext.runAnimationGroup(
@@ -473,7 +546,11 @@ extension CanvasView {
                 $0.duration = show ? Tokens.hoverOut : Tokens.panelClose
                 $0.timingFunction = easeOut
                 v.animator().alphaValue = show ? 1 : 0
-            }, completionHandler: then)
+            },
+            completionHandler: {
+                if !show, v.alphaValue < 0.01 { v.layer?.removeAnimation(forKey: "edge") }
+                then()
+            })
     }
     /// The title and the rim around it up to the screen's edge. The page's tabs on both sides of it stay yours.
     var headZone: CGRect? {
@@ -572,14 +649,22 @@ extension CanvasView {
         }
         if let pb = playBar {
             rx -= audioW
-            let playingNow = pb.track.on
+            var playingNow = pb.track.on
+            weak var weakBtn: Press?
             let pbBtn = button(
-                rx, audioW, pb.track.title.isEmpty ? Copy.Tip.nowPlaying : "\(pb.track.title) — \(Copy.Tip.nowPlaying)",
+                rx, audioW, pb.track.title.isEmpty ? Copy.Tip.nowPlaying : "\(pb.track.title) - \(Copy.Tip.nowPlaying)",
                 playingNow ? "pause.fill" : "play.fill"
             ) { [weak self] in
                 guard let s = self, let pb = s.playBar else { return }
                 s.playPause(pb.track)
+                playingNow.toggle()
+                weakBtn?.image = NSImage(
+                    systemSymbolName: playingNow ? "pause.fill" : "play.fill",
+                    accessibilityDescription: Copy.Tip.nowPlaying)?
+                    .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
+                weakBtn?.contentTintColor = playingNow ? Tokens.accent : s.ink
             }
+            weakBtn = pbBtn
             pbBtn.contentTintColor = playingNow ? Tokens.accent : ink
         }
         // With no camera notch the Mac's menu bar comes down over the canvas's top while the pointer is

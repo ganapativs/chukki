@@ -7,7 +7,7 @@
 3. ScreenCaptureKit delivers a live picture of each window. The canvas shows it as a tile.
 4. When the pointer enters a tile, the real pointer jumps to the same point of the real window. Chrome handles everything from there. Chukki draws a pointer of its own on the canvas so that you see where you are.
 
-Chukki doesn't patch Chrome, use an extension, tap events or read Chrome's data folder. It turns Stage Manager off at launch, because Stage Manager takes windows off the hidden display, and turns it on again at quit.
+Chukki doesn't patch Chrome, require an extension (an optional companion bridge lives in `extension/`), tap events or read Chrome's data folder. It turns Stage Manager off at launch, because Stage Manager takes windows off the hidden display, and turns it on again at quit.
 
 ## Source map
 
@@ -15,7 +15,7 @@ Chukki doesn't patch Chrome, use an extension, tap events or read Chrome's data 
 | --- | --- |
 | Launch, menus, hot keys, quit | `main`, `AppDelegate`, `Support`, `SystemHooks`, `Quit` |
 | Canvas, camera, input | `CanvasView` and its `+` files, `Geometry`, `Hand` |
-| Live pictures, hidden display, browsers | `Tile`, `Presenter`, `HiddenDisplay`, `ChromeAX`, `BrowserAdapter`, `Saver` |
+| Live pictures, hidden display, browsers | `Tile`, `Presenter`, `HiddenDisplay`, `Lid`, `ChromeAX`, `BrowserAdapter`, `Saver` |
 | Look, worlds, copy, sound | `Tokens`, `Themes`, `Backgrounds`, `TileChrome`, `Copy`, `SoundFX` |
 | Arranging | `Guides`, `Layouts`, `Stacks`, `Sizes`, `Picks`, `Lock`, `SmartRules` |
 | Getting around | `Switcher`, `FocusMode`, `SplitFocus`, `ZenMode`, `PageFull`, `MoveOut`, `Links`, `Scenes` |
@@ -30,13 +30,23 @@ Breaking one of these costs frames or stability, so measure before you change th
 - Don't change a capture stream while the view moves. Each change stretches 3 to 6 frames, so `fly.near` waits until landing +1 frame.
 - While the view moves, only set the position, transform and opacity of layers that already exist. `Backgrounds.applyParallax` updates pre-baked plane matrices only, and `bgParallax` changes route straight to `layoutDepth()` without re-baking bitmaps.
 - Keep `Tile` frame comparison on the 64-band full-point-density digest (512 bytes per tile) instead of retaining a second `IOSurface`, and downsample `.shared` snapshots immediately when a tile leaves live slots.
+- Keep `Tile.pool` at 8 pictures for a stream at the display's rate. The queue, the Presenter and the screen can hold 5 at once, and macOS drops a frame without a word when none is free.
+- A saved picture for the way into focus (`TileSnap`) has every pixel of the window or is not used. A smaller one is a blur until the live picture comes.
+- Trilinear filtering makes smaller copies of each new picture. On a live window that cost 2 ms of the GPU a frame, so `Tile.pickFilter` uses it only below 60% of the picture's size, where it shows.
+- Take no screenshot and open no window during a swipe between desktops (`Tokens.awayWait`, `wallDue`). One screen-sized screenshot held up the window server for 80 to 170 ms.
+- Leave a window uncovered for 3 seconds after its size changes (`painted`). Chrome stops painting when it is covered, and half of the page stayed white.
+- macOS sends no notice for `kAudioProcessPropertyIsRunningOutput`. `SoundWatch` listens to the process's running state and devices, which change within 5 ms.
 - Don't throttle live visible 120 Hz streams to 4 Hz or walk `AXWebArea` / call `askOpen` on quiet multi-tab Chromium windows.
 - Cap `lidPool` to `max(1, places.count)` at rest and retire spare virtual displays safely 3 s apart via `DisplayGate`.
 - The display link sleeps at rest. Anything that `tick` moves must call `wake()` when it starts.
 - Don't call another process from the main thread on every pass.
 - ScreenCaptureKit doesn't retain `backgroundColor`. Use `CGColor.clear`, never a temporary colour.
+- One hidden display for all live windows (`stageCut`). Each display more costs frames in every swipe between desktops, whatever is on it. It gets narrow under a page's full screen (`narrowStage`) and never grows: the grown part gives no pictures, so a new one takes over (`setLive`).
+- The hidden display goes before the lid is shut (`Lid.swift`). Left alone behind a shut lid, macOS makes it the main display, and the window server hung in that change in 3 of 22 lid closes. Without it a lid close changes no display at all.
 - Remove the hidden display rarely and at rest. See [Hidden displays can freeze the Mac](development.md#hidden-displays-can-freeze-the-mac).
 - `SettingsDispatch.swift` is the single owner for canvas setting notifications; `AppDelegate.swift` handles app-level keys (`fullScreen`, `hotKeyMods`, `extensionBridge`).
+- At launch the windows become tiles once the hidden display has its place (about 3 s: `DisplayGate` keeps its 2.6 s quiet time after the full screen change). Until then each saved tile shows one screenshot of its window (`sneakPictures`). Live pictures of a window at its desktop size were tried and looked stretched.
+- Photo worlds (`Thar`, `Taj`, `Borealis`, `Spiti`) bake as single-plane 1:1 Retina bitmaps (`<= 40 MB`, zero persistent VRAM after one-shot MetalFX upscaling); `Citadel` stays a 3-stratum procedural world under the 96 MB cache cap. `CustomWallStore` manages up to 50 user images with 304x202 swatch thumbnails, Rec.709 polarity detection, and `.bak` recovery.
 
 ## Pressing a player's buttons
 

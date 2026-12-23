@@ -161,7 +161,9 @@ final class OnboardingHostView: NSView {
         case kVK_Escape where !model.query.isEmpty: model.query = ""
         case kVK_Space where !model.query.isEmpty: model.query += " "
         default:
-            guard let c = e.characters, !c.isEmpty, c.allSatisfy(\.isLetter), model.query.count < 24 else {
+            guard let c = e.characters, !c.isEmpty,
+                c.allSatisfy({ $0.isLetter || $0.isNumber }), model.query.count < 24
+            else {
                 return false
             }
             model.query += c
@@ -171,6 +173,10 @@ final class OnboardingHostView: NSView {
 
     override func keyDown(with e: NSEvent) {
         if searchKey(e) { return }
+        guard e.modifierFlags.intersection([.command, .control, .option]).isEmpty else {
+            super.keyDown(with: e)
+            return
+        }
         switch Int(e.keyCode) {
         case kVK_Escape:
             model.skip()
@@ -203,8 +209,9 @@ extension CanvasView {
     func openOnboarding(chapter: OnboardingChapter = .fourDots) {
         SoundFX.warm()
         if AppearancePane.cache.isEmpty {
-            let warm = ["Graphite", "Taj", "Thar", "Borealis", "Citadel", "Matcha"].compactMap { Theme.find($0) }
-            AppearancePane.draw(warm.isEmpty ? Array(Theme.all.filter { $0.name != "Glass" }.prefix(6)) : warm)
+            let warm = ["Graphite", "Taj", "Thar", "Borealis", "Citadel", "Dawn"].compactMap { Theme.find($0) }
+            AppearancePane.draw(
+                warm.isEmpty ? Array(Theme.all.filter { $0.name != "Glass" && !$0.isDesktop }.prefix(6)) : warm)
         }
         let size = NSSize(width: 740, height: 520)
         let model = OnboardingModel(initial: chapter)
@@ -214,13 +221,14 @@ extension CanvasView {
         let (panel, content) = glass(size, radius: Tokens.Radius.tour)
         let host = OnboardingHostView(frame: content.bounds, model: model)
         host.autoresizingMask = [.width, .height]
-        let swiftUIView = NSHostingView(rootView: OnboardingTourView(model: model))
+        let swiftUIView = NSHostingView(
+            rootView: OnboardingTourView(model: model).onGlass())
         swiftUIView.frame = host.bounds
         swiftUIView.autoresizingMask = [.width, .height]
         host.addSubview(swiftUIView)
         content.addSubview(host)
 
-        openModal(.sheet, panel)
+        openModal(.tour, panel)
         tour = model
         modal?.backdrop.onClick = { [weak self] in
             Settings.shared.set(.introSeen, true)
@@ -243,7 +251,7 @@ enum OnboardingTour {
     ) -> NSImage? {
         let ch = OnboardingChapter(rawValue: min(max(chapter, 0), OnboardingChapter.allCases.count - 1)) ?? .fourDots
         let model = OnboardingModel(initial: ch)
-        let root = OnboardingTourView(model: model)
+        let root = OnboardingTourView(model: model).onGlass()
             .frame(width: size.width, height: size.height)
             .background(Color(nsColor: Tokens.solid(light: !dark)))
         let host = NSHostingView(rootView: root)
@@ -285,6 +293,7 @@ struct OnboardingTourView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Chapter \(ch.rawValue + 1): \(ch.title)")
+                        .accessibilityAddTraits(active ? .isSelected : [])
                     }
                 }
                 Spacer()
@@ -372,19 +381,10 @@ struct OnboardingTourView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 7)
-                        .background(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(Color.primary.opacity(0.07))
-                        )
+                        .background(Capsule().fill(Color.primary.opacity(0.07)))
                     }
                     .buttonStyle(.plain)
                 }
-
-                Spacer()
-
-                Text("\(model.chapter.rawValue + 1) of \(OnboardingChapter.allCases.count)")
-                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.secondary)
 
                 Spacer()
 
@@ -401,10 +401,7 @@ struct OnboardingTourView: View {
                     .foregroundStyle(Color.chukkiOnAccent)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(Color.chukkiAccentFill)
-                    )
+                    .background(Capsule().fill(Color.chukkiAccentFill))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(model.chapter == .tuned ? Copy.Tour.finish : Copy.Tour.next)
@@ -469,19 +466,19 @@ private struct FourDotsStageView: View {
                 // 4 miniature browser windows converging into spatial order around the 4-dot touch mark
                 let spots: [(CGPoint, CGPoint, String, String, Color)] = [
                     (
-                        CGPoint(x: -206, y: -44), CGPoint(x: -26, y: -12),
+                        CGPoint(x: -206, y: -48), CGPoint(x: -26, y: -12),
                         "Design System", "Chrome", .blue
                     ),
                     (
-                        CGPoint(x: 206, y: -44), CGPoint(x: 22, y: -8),
+                        CGPoint(x: 206, y: -48), CGPoint(x: 22, y: -8),
                         "API Reference", "Safari", .cyan
                     ),
                     (
-                        CGPoint(x: -206, y: 44), CGPoint(x: -14, y: 10),
+                        CGPoint(x: -206, y: 48), CGPoint(x: -14, y: 10),
                         "Pull Request #42", "Firefox", .orange
                     ),
                     (
-                        CGPoint(x: 206, y: 44), CGPoint(x: 28, y: 8),
+                        CGPoint(x: 206, y: 48), CGPoint(x: 28, y: 8),
                         "Release Notes", "Chrome", .mint
                     ),
                 ]
@@ -502,7 +499,7 @@ private struct FourDotsStageView: View {
                         Circle()
                             .stroke(Color.accentColor.opacity(0.38), lineWidth: 1.5)
                             .frame(width: 84, height: 84)
-                            .scaleEffect(pulse ? 1.25 : 0.8)
+                            .scaleEffect(1.25)
                     }
                     Circle()
                         .fill(.ultraThinMaterial)
@@ -554,7 +551,10 @@ private struct FourDotsStageView: View {
                     Spacer()
                     Text(limitWarning ? Copy.Pref.browsersKeepOne : "Smart default: all installed browsers ready")
                         .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(limitWarning ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                        .foregroundStyle(
+                            limitWarning
+                                ? AnyShapeStyle(Color(nsColor: .systemOrange).opacity(0.95)) : AnyShapeStyle(.secondary)
+                        )
                 }
 
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -979,6 +979,14 @@ private struct StackSplitSnapStageView: View {
                                     }
                                 : nil
                         )
+                        .onChange(of: formation) { _, _ in
+                            dragOffset = .zero
+                            snappedGuide = false
+                        }
+                        .onDisappear {
+                            dragOffset = .zero
+                            snappedGuide = false
+                        }
                         .onTapGesture {
                             if formation == .stacked {
                                 haptic(.change)
@@ -1296,6 +1304,7 @@ private struct TabsAndMusicStageView: View {
                                     top: abs(to.height) > 30 ? to.height < 0 : pipCorner == 0 || pipCorner == 3)
                             }
                     )
+                    .onDisappear { pipDrag = .zero }
                     .onTapGesture { nextCorner() }
                     .accessibilityElement(children: .ignore)
                     .accessibilityAddTraits(.isButton)
@@ -1393,7 +1402,7 @@ private struct TabsAndMusicStageView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onReceive(model.input) { take($0) }
-        .onChange(of: model.query) { pickedRow = 0 }
+        .onChange(of: model.query) { _, _ in pickedRow = 0 }
     }
 
     private func nextCorner() {
@@ -1435,7 +1444,7 @@ private struct TunedForMacStageView: View {
     @State private var swatches: [String: NSImage] = AppearancePane.cache
 
     private var samplerThemes: [Theme] {
-        let preferred = ["Graphite", "Taj", "Thar", "Borealis", "Citadel", "Matcha"]
+        let preferred = ["Graphite", "Taj", "Thar", "Borealis", "Citadel", "Dawn"]
         var picked = preferred.compactMap { name in Theme.all.first { $0.name == name } }
         for t in Theme.all where picked.count < 6 && !picked.contains(where: { $0.name == t.name }) {
             picked.append(t)
@@ -1540,7 +1549,7 @@ private struct TunedForMacStageView: View {
                     }
                 }
                 .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .fill(Color.primary.opacity(0.05))
@@ -1594,11 +1603,13 @@ private struct TunedForMacStageView: View {
                 }
                 .padding(10)
                 .frame(width: 224, alignment: .leading)
+                .frame(maxHeight: .infinity, alignment: .top)
                 .background(
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .fill(Color.primary.opacity(0.05))
                 )
             }
+            .fixedSize(horizontal: false, vertical: true)  // two boxes, one height
         }
         .onReceive(input) { i in
             guard let name = i.name else { return }
@@ -1606,7 +1617,9 @@ private struct TunedForMacStageView: View {
             tourAnimate(response: 0.2, damping: 0.92) { tried = name }
         }
         .onAppear {
-            AppearancePane.draw(samplerThemes) { made in
+            let missing = samplerThemes.filter { swatches[$0.name] == nil }
+            guard !missing.isEmpty else { return }
+            AppearancePane.draw(missing) { made in
                 swatches.merge(made) { $1 }
             }
         }
@@ -1755,6 +1768,7 @@ private struct TourFoleyPad: View {
                 Image(systemName: symbol)
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
+                    .frame(height: 16)  // each symbol has its own height
                 Text(title)
                     .font(.system(size: 10.5, weight: .medium))
             }

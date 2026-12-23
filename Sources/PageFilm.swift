@@ -1,0 +1,265 @@
+// A page's way into full screen and back, as you see it. Under it the window, the view, the picture and the first time
+// the hidden display change one after the other (PageFull.swift): 0.5 to 3 s of old and stretched pictures. Over it all
+// lies this: the video's last picture grows from its place in the page to the full screen, on black, until the page plays
+// there; on the way out it goes back to its place.
+import AppKit
+
+/// Size s in the middle of r, as large as it goes.
+func filmFit(_ s: CGSize, in r: CGRect) -> CGRect {
+    guard s.width > 0, s.height > 0 else { return r }
+    let k = min(r.width / s.width, r.height / s.height)
+    return CGRect(
+        x: r.midX - s.width * k / 2, y: r.midY - s.height * k / 2, width: s.width * k, height: s.height * k)
+}
+/// Where the video lies in its window (parts of 1, y down; VideoPart.swift), if that can be one: large enough, inside,
+/// and with the shape of a film. 2 points in from its sides, or a light page shows as a line round it. nil: black alone.
+func filmPart(_ p: CGRect, window s: CGSize) -> CGRect? {
+    guard !p.isNull, !p.isInfinite, p.width * p.height >= 0.04,
+        CGRect(x: -0.01, y: -0.01, width: 1.02, height: 1.02).contains(p), s.width > 0, s.height > 0
+    else { return nil }
+    return (0.4...3).contains(p.width * s.width / (p.height * s.height))
+        ? p.insetBy(dx: 2 / s.width, dy: 2 / s.height) : nil
+}
+/// That part on the canvas, for a window drawn at v (y up).
+func filmRect(_ p: CGRect, in v: CGRect) -> CGRect {
+    CGRect(
+        x: v.minX + p.minX * v.width, y: v.maxY - p.maxY * v.height, width: p.width * v.width,
+        height: p.height * v.height)
+}
+
+extension CanvasView {
+    /// The film's place in full screen: as the page has it, in the middle of the hidden display's shape.
+    private func filmFull(_ film: CGSize) -> CGRect {
+        filmFit(film, in: filmFit(stageSize(CanvasView.tileSize), in: bounds))
+    }
+    /// The picture a tile shows now, to lie still in a film. A window that is black or white all over is none.
+    private func still(_ t: Tile) -> IOSurface? {
+        guard let s = t.layer.contents as? IOSurface, let low = surfaceSignature(s).min(),
+            let high = surfaceSignature(s).max(), high - low > 8
+        else { return nil }
+        return s
+    }
+    /// After how long the film says that it waits, and how long the whole way in takes.
+    static func filmWait(first: Bool) -> (says: Double, whole: Double) {
+        first ? (0.5, DisplayGate.quietSeconds + 1.2) : (1.5, 3)
+    }
+    /// The way in, before the view and the window change.
+    func openFilm(_ t: Tile) {
+        pageCover?.removeFromSuperview()
+        let c = PageCover(frame: bounds)
+        film = nil
+        if let s = still(t), let part = filmPart(t.videoPart, window: t.size) {
+            let size = CGSize(width: part.width * t.size.width, height: part.height * t.size.height)
+            film = (part, size)
+            c.show(
+                s, miniContentsRect(videoPart: part, tileContentsRect: t.layer.contentsRect),
+                at: filmRect(part, in: cam.toView(t.layer.frame)))
+        }
+        pageCover = c
+        addSubview(c)
+        c.open(to: film.map { filmFull($0.size) })
+        // The first time: 2.6 s after the page's own change (narrowStage), then the hidden display's. Else it takes about
+        // a second, and a line that comes and goes in that time is only unrest.
+        let (says, whole) = Self.filmWait(first: stageParts > 1)
+        DispatchQueue.main.asyncAfter(deadline: .now() + says) { [weak c] in c?.wait(whole - says) }
+        // whatever keeps the window from its size: no wait without an end
+        DispatchQueue.main.asyncAfter(deadline: .now() + 9) { [weak self, weak c] in
+            guard let self, let c, self.pageCover === c else { return }
+            log("full screen: nothing to show after 9 s, the film ends")
+            self.uncoverPage()
+        }
+    }
+    /// The window has its full size: the film ends when the page plays there. A paused video sends no pictures: 1.5 s at
+    /// most.
+    func filmPlays(_ t: Tile) {
+        let end = CACurrentMediaTime() + 1.5
+        whenCalm(t, until: end) { [weak self] t in
+            self?.stageRect(t).map { abs($0.width - t.size.width) < 3 && abs($0.height - t.size.height) < 3 } == true
+        } then: { [weak self] in
+            log(
+                "full screen: window \(t.id) shown after \(Int((self?.pageCover?.age ?? 0) * 1000)) ms\(CACurrentMediaTime() < end ? "" : ", with no new picture yet")\(t.shown == nil ? ", from the window alone" : "")"
+            )
+            self?.uncoverPage()
+        }
+    }
+    /// The way out, before the window and the view change: the film lies still in full screen until the window is at its
+    /// place again, then goes back to its place in the page.
+    func closeFilm(_ t: Tile) {
+        guard pageCover == nil, let film, let s = still(t) else { return }
+        let v = cam.toView(t.layer.frame)
+        let full = filmFull(film.size).intersection(v)
+        guard full.width > 1, full.height > 1 else { return }
+        let part = CGRect(
+            x: (full.minX - v.minX) / v.width, y: (v.maxY - full.maxY) / v.height, width: full.width / v.width,
+            height: full.height / v.height)
+        let c = PageCover(frame: bounds)
+        c.show(s, miniContentsRect(videoPart: part, tileContentsRect: t.layer.contentsRect), at: full)
+        c.black.opacity = 1
+        pageCover = c
+        addSubview(c)
+        whenCalm(t, until: CACurrentMediaTime() + 1.4) {
+            $0.staged
+        } then: { [weak self, weak t] in
+            guard let self, let t else { return }
+            self.pageCover = nil
+            c.close(to: filmRect(film.part, in: self.cam.toView(t.layer.frame)))
+        }
+    }
+    /// The film ends here: the page plays under it, or something else came in between.
+    func uncoverPage() {
+        guard let c = pageCover else { return }
+        pageCover = nil
+        c.uncover()
+    }
+    /// The page under the film moves and lies still in its frame: 4 new pictures, seen at 50 ms steps, with the view at
+    /// rest and no change of size open.
+    private func whenCalm(
+        _ t: Tile, _ seen: Int = 0, _ last: Double = 0, until end: Double, _ ready: @escaping (Tile) -> Bool,
+        then: @escaping () -> Void
+    ) {
+        let c = pageCover
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak t] in
+            guard let self, let c, self.pageCover === c else { return }
+            guard let t, self.tiles[t.id] === t else { return self.uncoverPage() }  // the window closed under it
+            Tile.lock.lock()
+            let (at, open) = (t.lastPicture, mach_absolute_time() >= t.holdTill)
+            Tile.lock.unlock()
+            let calm = open && t.sizing == nil && self.fly == nil && ready(t)
+            let n = !calm ? 0 : at != last ? seen + 1 : seen
+            guard n < 4, CACurrentMediaTime() < end else { return then() }
+            self.whenCalm(t, n, at, until: end, ready, then: then)
+        }
+    }
+}
+
+/// The film and what lies round it. Every press goes through.
+final class PageCover: NSView {
+    let black = CALayer(), film = CALayer()
+    private let dim = CALayer(), track = CALayer(), fill = CALayer(), words = CATextLayer()
+    private var held: IOSurface?, opened = 0.0, waits = false
+    var age: Double { CACurrentMediaTime() - opened }
+    private static let long: CGFloat = 160
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        autoresizingMask = [.width, .height]
+        wantsLayer = true
+        let still = Chrome.still("bounds", "position", "opacity", "contents", "contentsRect", "hidden")
+        for l in [black, film, dim, track, fill] {
+            l.actions = still
+            if l !== fill { layer?.addSublayer(l) }
+        }
+        [black, dim].forEach {
+            $0.backgroundColor = .black
+            $0.frame = bounds
+            $0.opacity = 0
+            $0.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        }
+        // the app's own look of a wait: a thin line, as at the foot of a new window (Loader.swift)
+        track.frame = CGRect(x: bounds.midX - Self.long / 2, y: bounds.midY - 12, width: Self.long, height: 2)
+        track.backgroundColor = NSColor(white: 1, alpha: 0.22).cgColor
+        track.cornerRadius = 1
+        track.masksToBounds = true
+        track.opacity = 0
+        fill.backgroundColor = NSColor(white: 1, alpha: 0.92).cgColor
+        fill.anchorPoint = .zero
+        fill.frame = CGRect(x: 0, y: 0, width: 0, height: 2)
+        track.addSublayer(fill)
+        words.actions = still
+        words.string = NSAttributedString(
+            string: Copy.Toast.pageGrows,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: .medium),
+                .foregroundColor: NSColor(white: 1, alpha: Tokens.inkPrimary),
+            ])
+        words.alignmentMode = .center
+        words.contentsScale = NSScreen.main?.backingScaleFactor ?? 2
+        words.frame = CGRect(x: bounds.midX - 200, y: bounds.midY + 2, width: 400, height: 18)
+        words.opacity = 0
+        [track, words].forEach {
+            $0.autoresizingMask = [.layerMinXMargin, .layerMaxXMargin, .layerMinYMargin, .layerMaxYMargin]
+        }
+        layer?.addSublayer(words)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    deinit { held?.decrementUseCount() }
+    override func hitTest(_ p: NSPoint) -> NSView? { nil }
+    /// picture: held, so that the stream does not draw the next one into it.
+    func show(_ picture: Any, _ part: CGRect, at r: CGRect) {
+        if let s = picture as? IOSurface {
+            s.incrementUseCount()
+            held?.decrementUseCount()
+            held = s
+        }
+        film.contents = picture
+        film.contentsRect = part
+        film.frame = r
+    }
+    /// The film grows to r, and all round it goes black. With no film: black alone.
+    func open(to r: CGRect?) {
+        opened = CACurrentMediaTime()
+        fade(black, to: 1, Tokens.filmBlack)
+        if let r { go(to: r) }
+    }
+    /// It takes longer than a blink: a line that fills in the time it takes. The film stands still, so it is dimmed.
+    func wait(_ seconds: Double) {
+        guard superview != nil, !waits else { return }
+        waits = true
+        fade(dim, to: 0.6, Tokens.filmFade)
+        fade(track, to: 1, Tokens.filmFade)
+        fade(words, to: 1, Tokens.filmFade)
+        fillLine(to: 0.92, seconds, .init(name: .linear))
+        NSAccessibility.post(
+            element: self, notification: .announcementRequested, userInfo: [.announcement: Copy.Toast.pageGrows])
+    }
+    /// The page plays under it at the same place: the line is full, and the still picture turns into the moving one.
+    func uncover() {
+        let rest = max(0, opened + Tokens.filmGrow - CACurrentMediaTime())  // it grows to its end first
+        DispatchQueue.main.asyncAfter(deadline: .now() + rest) { [self] in
+            if waits { fillLine(to: 1, Tokens.filmBlack, easeOut) }
+            leave(Tokens.filmFade, after: waits ? Tokens.filmBlack : 0)
+        }
+    }
+    /// Back to its place in the page, the black going with it.
+    func close(to r: CGRect) {
+        go(to: r)
+        fade(black, to: 0, Tokens.filmGrow)
+        leave(Tokens.filmBlack, after: Tokens.filmGrow)
+    }
+    private func leave(_ seconds: Double, after: Double) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + after) { [self] in
+            guard let l = layer else { return removeFromSuperview() }
+            fade(l, to: 0, seconds)
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [self] in removeFromSuperview() }
+        }
+    }
+    private func go(to r: CGRect) {
+        let from = film.presentation() ?? film
+        for (key, a, b) in [
+            ("position", NSValue(point: from.position), NSValue(point: CGPoint(x: r.midX, y: r.midY))),
+            ("bounds.size", NSValue(size: from.bounds.size), NSValue(size: r.size)),
+        ] {
+            let m = CABasicAnimation(keyPath: key)
+            (m.fromValue, m.toValue, m.duration, m.timingFunction) = (a, b, Tokens.filmGrow, Self.curve)
+            film.add(m, forKey: key)
+        }
+        film.frame = r
+    }
+    /// Quick to leave, long to settle, as a sheet of the system.
+    private static let curve = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1)
+    private func fade(_ l: CALayer, to o: Float, _ seconds: Double) {
+        let m = CABasicAnimation(keyPath: "opacity")
+        (m.fromValue, m.toValue, m.duration, m.timingFunction) = (
+            (l.presentation() ?? l).opacity, o, seconds, easeOut
+        )
+        l.add(m, forKey: "opacity")
+        l.opacity = o
+    }
+    private func fillLine(to part: CGFloat, _ seconds: Double, _ curve: CAMediaTimingFunction) {
+        let m = CABasicAnimation(keyPath: "bounds.size.width")
+        (m.fromValue, m.toValue, m.duration, m.timingFunction) = (
+            (fill.presentation() ?? fill).bounds.width, Self.long * part, seconds, curve
+        )
+        fill.add(m, forKey: "width")
+        fill.bounds.size.width = Self.long * part
+    }
+}

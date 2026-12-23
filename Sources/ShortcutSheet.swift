@@ -5,7 +5,13 @@ import SwiftUI
 
 /// The heads and the gestures use the theme's second ink. The system's grey was 3.2:1 on Ember's glass (measured on
 /// screen).
-private var quiet: Color { Color(nsColor: .textColor).opacity(Tokens.inkSecondary) }
+var quiet: Color { Color(nsColor: .textColor).opacity(Tokens.inkSecondary) }
+/// The level under it: the system draws lines and button fills from it. Left out, they take the text's colour.
+var hair: Color { Color(nsColor: .textColor).opacity(0.07) }
+extension View {
+    /// What the tour and the report put on their glass; their test pictures have it too.
+    func onGlass() -> some View { foregroundStyle(.primary, quiet, hair).buttonBorderShape(.capsule) }
+}
 
 /// The groups of Copy.groups in `columns` columns, each row a command and its key cap, or a gesture and its symbol.
 /// The caps follow Settings > Shortcuts.
@@ -82,16 +88,29 @@ extension CanvasView {
         if modal?.kind == .sheet { return closeModal() }
         // 840: each of the 3 columns gets 242 points, room for the longest row ("New Incognito Window" and
         // its cap) without a cut. Height: the list's own.
+        let sheetW = min(840, max(360, bounds.width - 48))
         let list = NSHostingView(
             rootView: VStack(alignment: .leading, spacing: 20) {
                 Text(Copy.Sheet.title).font(Font(Tokens.font(Tokens.sheetTitle))).tracking(Tokens.sheetTitle.tracking)
-                ShortcutList(columns: 3)
-            }.padding(28).frame(width: 840, alignment: .topLeading))
-        let (panel, content) = glass(
-            NSSize(width: 840, height: list.fittingSize.height.rounded(.up)), radius: Tokens.Radius.sheet)
-        list.frame = content.bounds
-        list.autoresizingMask = [.width, .height]
-        content.addSubview(list)
+                ShortcutList(columns: sheetW >= 720 ? 3 : 2)
+            }.padding(28).frame(width: sheetW, alignment: .topLeading))
+        let fitH = list.fittingSize.height.rounded(.up)
+        let maxH = max(280, bounds.height - 48)
+        let sheetH = min(fitH, maxH)
+        let (panel, content) = glass(NSSize(width: sheetW, height: sheetH), radius: Tokens.Radius.sheet)
+        if fitH > maxH {
+            let scroll = NSScrollView(frame: content.bounds)
+            scroll.hasVerticalScroller = true
+            scroll.drawsBackground = false
+            scroll.autoresizingMask = [.width, .height]
+            list.frame = NSRect(x: 0, y: 0, width: sheetW, height: fitH)
+            scroll.documentView = list
+            content.addSubview(scroll)
+        } else {
+            list.frame = content.bounds
+            list.autoresizingMask = [.width, .height]
+            content.addSubview(list)
+        }
         openModal(.sheet, panel)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)

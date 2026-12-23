@@ -48,7 +48,7 @@ func pileCard(_ depth: Int, _ s: CGSize, under top: CGSize, step: CGFloat, snug:
     offset: CGPoint, fit: CGFloat, degrees: CGFloat
 ) {
     let r = pileRest(depth, step: step * snug)
-    let k = min(1, top.width / s.width, top.height / s.height)
+    let k = min(1, top.width / max(s.width, 1), top.height / max(s.height, 1))
     return (
         CGPoint(x: r.offset.x + (top.width - s.width * k) / 2, y: r.offset.y - (top.height - s.height * k) / 2), k,
         r.degrees * snug
@@ -75,7 +75,9 @@ func pileSnug(_ top: CGRect, reach: CGSize, others: [CGRect]) -> CGFloat {
         x: top.minX, y: top.minY - reach.height - gap, width: top.width + reach.width + gap,
         height: top.height + reach.height + gap)
     return others.filter { $0.intersects(all) && !$0.intersects(top) }.reduce(1) {
-        min($0, max(0.2, ($1.minX - top.maxX - gap) / reach.width, (top.minY - $1.maxY - gap) / reach.height))
+        let rx = reach.width > 0.001 ? ($1.minX - top.maxX - gap) / reach.width : 1
+        let ry = reach.height > 0.001 ? (top.minY - $1.maxY - gap) / reach.height : 1
+        return min($0, max(0.2, rx, ry))
     }
 }
 /// An open stack's places in the view (y up), by the same plan as Fill Screen.
@@ -87,8 +89,9 @@ func fanPlan(_ sizes: [CGSize], in room: CGRect) -> [CGRect]? {
 /// The view an open stack is laid out for: the one you have. It zooms only so far that every card's scale stays in
 /// `scales`.
 func fanHome(_ c: Camera, _ plan: [CGRect], _ sizes: [CGSize], view: CGSize) -> Camera {
-    let k = zip(plan, sizes).map { $0.width / $1.width }
-    let s = max(min(c.scale, k.min()! / scales.lowerBound), k.max()! / scales.upperBound)
+    let k = zip(plan, sizes).compactMap { p, s in s.width > 0 ? p.width / s.width : nil }
+    guard let lo = k.min(), let hi = k.max() else { return c }
+    let s = max(min(c.scale, lo / scales.lowerBound), hi / scales.upperBound)
     var h = c
     if s != c.scale { h.zoom(about: CGPoint(x: view.width / 2, y: view.height / 2), to: s) }
     return h
@@ -115,7 +118,7 @@ extension CanvasView {
     func isUnder(_ t: Tile) -> Bool {
         if pileLookup.isEmpty, !piles.isEmpty { rebuildPileLookup() }
         guard let info = pileLookup[t.id], info.depth > 0, info.pile < piles.count else { return false }
-        if fanned(t.id) { return false }
+        if fanned(t.id) || splitPair.map({ t.id == $0.left || t.id == $0.right }) == true { return false }
         // Confirm at least one live card sits above it in the pile
         let p = piles[info.pile]
         for i in 0..<info.depth where tiles[p[i]] != nil { return true }
@@ -298,7 +301,7 @@ extension CanvasView {
         let text = CATextLayer()
         for l in [b, icon, text] {
             l.actions = Chrome.still("position", "bounds", "hidden", "contents", "string")
-            l.contentsScale = 2
+            l.contentsScale = max(window?.backingScaleFactor ?? 2, 1)
         }
         b.cornerRadius = radius
         b.cornerCurve = .continuous
@@ -414,10 +417,10 @@ extension CanvasView {
     }
     /// The stack whose handle is at view point p.
     func opener(at p: CGPoint) -> Tile? {
-        fan != nil
+        fan != nil || splitPair != nil || full != nil
             ? nil
             : piles.lazy.compactMap { $0.lazy.compactMap { self.tiles[$0] }.first }.first { t in
-                t.opener?.isHidden == false && t.strip.opacity > 0
+                !t.strip.isHidden && t.opener?.isHidden == false && t.strip.opacity > 0
                     && self.openerRect(t)?.insetBy(dx: -4, dy: -4).contains(p) == true && self.underPointer(p).0 != .bar
                     && self.tile(at: p).map { f in self.pile(t)?.contains { $0 === f } == true } ?? true
             }
@@ -434,7 +437,8 @@ extension CanvasView {
                 let used =
                     inside === t || v.contains(p) && !r.insetBy(dx: -24, dy: -24).contains(p) && tile(at: p) === t
                 t.opener?.blend(
-                    hidden: fan != nil || used || v.width < 64 || cam.scale > tileView(t).scale * 0.9 || target === t,
+                    hidden: fan != nil || splitPair != nil || full != nil || t.strip.isHidden || used
+                        || v.width < 64 || cam.scale > tileView(t).scale * 0.9 || target === t,
                     used ? Tokens.hoverIn : Tokens.hoverOut)
             }
         }
@@ -477,14 +481,15 @@ extension CanvasView {
         layoutRing()
         CATransaction.commit()
     }
-    /// While a tile is dragged: the tile it covers by over 40% (of that tile) becomes the stack target, with
-    /// the ring and a scale of 0.98 (120 ms). Sets a transform and the ring's frame on a change of target only.
+    /// While a tile is dragged: the tile it covers by over 40% (of the smaller of the two, so a small window can
+    /// take the place of a large one) becomes the target of a stack or a swap, with the ring and a scale of 0.98 (120 ms). Sets a transform and the ring's frame on a change of target only.
     func aim(_ f: CGRect?, skip: [Tile]) {
         let hit = f.flatMap { f in
             stacked.last { u in
                 guard !skip.contains(where: { $0 === u }), !isUnder(u), !fanned(u.id) else { return false }
                 let i = u.layer.frame.intersection(f)
-                return !i.isNull && i.width * i.height > 0.4 * u.layer.bounds.width * u.layer.bounds.height
+                let of = u.layer.bounds
+                return !i.isNull && i.width * i.height > 0.4 * min(of.width * of.height, f.width * f.height)
             }
         }
         guard hit !== target else { return }
@@ -556,6 +561,7 @@ extension CanvasView {
             $0.registerUndo(withTarget: self) { v in
                 let now = v.piles
                 let c = v.centres()
+                if v.splitPair != nil { v.endSplitPair(animated: false) }
                 if v.fan != nil {
                     v.fan = nil
                     v.showPick(nil)
@@ -592,6 +598,7 @@ extension CanvasView {
         guard fan == nil, let cards = pile(t) else { return }
         haptic(.change)
         if inside != nil { leaveTile() }
+        if splitPair != nil { endSplitPair(animated: false) }
         endFull()
         let sizes = cards.map { $0.want ?? $0.size }
         guard let plan = fanPlan(sizes, in: clearRoom(Tokens.fanAir)) else {
@@ -724,6 +731,7 @@ extension CanvasView {
     private func placeShade(
         below target: CALayer, mid: CGPoint, scale: CGFloat = 1, alpha: CGFloat? = nil, reveal: Bool = true
     ) {
+        backdropState.shadeGen += 1
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if shade.sublayers == nil {
@@ -731,6 +739,7 @@ extension CanvasView {
                 l.actions = Chrome.still("position", "bounds", "contents", "hidden", "backgroundColor")
             }
             shade.isHidden = true
+            shade.allowsGroupOpacity = false  // as one group its fade drew the whole screen twice in each frame
             shade.addSublayer(haze)
             shade.addSublayer(tint)
         }
@@ -762,7 +771,11 @@ extension CanvasView {
             if revealShade, valid() { shade.blend(hidden: false, Tokens.fanDimIn) }
             return
         }
-        DispatchQueue.global(qos: .userInitiated).async {
+        let gen = backdropState.shadeGen
+        let heldSurfaces = shots.compactMap { $0.picture as? IOSurface }
+        for s in heldSurfaces { s.incrementUseCount() }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            defer { for s in heldSurfaces { s.decrementUseCount() } }
             let k = min(scale / 6, 320 / max(box.width, box.height))
             let px = CGRect(x: 0, y: 0, width: (box.width * k).rounded(.up), height: (box.height * k).rounded(.up))
             let all = shots.reduce(CIImage.empty()) { under, s in
@@ -771,6 +784,7 @@ extension CanvasView {
                 let c = CGRect(
                     x: s.part.minX * e.width, y: s.part.minY * e.height, width: s.part.width * e.width,
                     height: s.part.height * e.height)
+                guard c.width > 0.001, c.height > 0.001 else { return under }
                 let m = CGAffineTransform(translationX: -c.minX, y: -c.minY).concatenating(
                     CGAffineTransform(scaleX: s.at.width * k / c.width, y: s.at.height * k / c.height)
                 ).concatenating(
@@ -780,7 +794,7 @@ extension CanvasView {
             let soft = Backgrounds.ci.createCGImage(
                 all.applyingGaussianBlur(sigma: Double(Tokens.shadeBlur / scale * k)), from: px)
             DispatchQueue.main.async {
-                guard valid(), self.haze.contents == nil else { return }
+                guard let self, self.backdropState.shadeGen == gen, valid(), self.haze.contents == nil else { return }
                 if let soft {
                     CATransaction.begin()
                     CATransaction.setDisableActions(true)
@@ -813,8 +827,11 @@ extension CanvasView {
     }
     /// It goes with the cards or Near-Full, from what you see now; its picture is let go when it is gone.
     func hideShade() {
+        backdropState.shadeGen += 1
+        let gen = backdropState.shadeGen
         shade.blend(hidden: true, Tokens.fanDimOut)
-        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.fanDimOut + 0.1) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.fanDimOut + 0.1) { [weak self] in
+            guard let self, self.backdropState.shadeGen == gen else { return }
             if self.fan == nil && self.nearShaded == nil {
                 self.shade.removeFromSuperlayer()
                 self.haze.contents = nil
@@ -830,7 +847,7 @@ extension CanvasView {
                 && v.toView(o.layer.frame).intersects(bounds)
         }
     }
-    /// Target tile and camera for Near-Full backdrop — activates immediately at flight start so the shade eases in
+    /// Target tile and camera for Near-Full backdrop: activates immediately at flight start so the shade eases in
     /// alongside the camera instead of popping after landing.
     private func nearBackdropTarget() -> (tile: Tile, view: Camera)? {
         if let f = fly {
@@ -862,28 +879,18 @@ extension CanvasView {
         raise(t)
         let solid = solidMaterials || highContrast || !blur
         let mid = v.toWorld(CGPoint(x: bounds.midX, y: bounds.midY))
-        // Reveal the lightweight tinted shade immediately with the flight; defer Core Image neighbor blur until
-        // after landing so no GPU blur or competing top-level commit stalls the 120 Hz camera flight.
+        // The shade and the blur come in with the flight, one change. The blur after the landing was a second one, and
+        // you saw it. It costs a flight nothing: a picture of 320 pixels, made off the main thread.
         placeShade(below: t.shadow, mid: mid, scale: v.scale, alpha: nearShadeAlpha(blur: blur), reveal: true)
         guard !solid else { return }
-        let enqueueHaze = { [weak self, weak t] in
-            guard let self, let t, self.nearShaded?.id == id, self.nearShaded?.mode == "Blur", self.fan == nil else {
-                return
-            }
-            let viewBox = self.bounds.insetBy(dx: -80, dy: -80)
-            let shots = self.stacked.filter { o in
-                o !== t && !self.isUnder(o) && v.toView(o.layer.frame).intersects(viewBox)
-            }.compactMap { o in
-                o.layer.contents.map { (picture: $0, part: o.layer.contentsRect, at: o.layer.frame) }
-            }
-            self.renderHaze(shots: shots, scale: v.scale, revealShade: false) {
-                self.nearShaded?.id == id && self.nearShaded?.mode == "Blur" && self.fan == nil
-            }
+        let viewBox = bounds.insetBy(dx: -80, dy: -80)
+        let shots = stacked.filter { o in
+            o !== t && !isUnder(o) && v.toView(o.layer.frame).intersects(viewBox)
+        }.compactMap { o in
+            o.layer.contents.map { (picture: $0, part: o.layer.contentsRect, at: o.layer.frame) }
         }
-        if fly != nil || steering != nil {
-            landed { enqueueHaze() }
-        } else {
-            enqueueHaze()
+        renderHaze(shots: shots, scale: v.scale) {
+            self.nearShaded?.id == id && self.nearShaded?.mode == "Blur" && self.fan == nil
         }
     }
     func hideNearShade() {
@@ -906,7 +913,9 @@ extension CanvasView {
         guard t !== peekFor else { return }
         peekFor = t
         guard let t else { return peek(nil) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.peekWait) { if self.peekFor === t { self.peek(t) } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.peekWait) { [weak self] in
+            if let self, self.peekFor === t { self.peek(t) }
+        }
     }
     /// The peek look on (t: the top card of a pile) or off (nil). Positions and transforms of layers that
     /// exist, on render-server springs.
@@ -944,7 +953,7 @@ extension CanvasView {
         let over = pick ?? focus
         fan = nil
         showPick(nil)
-        if let over, f.pile.contains(over.id) { piles = onTop(piles, over.id) }
+        if let over, !over.closing, f.pile.contains(over.id) { piles = onTop(piles, over.id) }
         if let top = piles.first(where: { !Set($0).isDisjoint(with: f.pile) })?.lazy.compactMap({ self.tiles[$0] })
             .first ?? f.pile.lazy.compactMap({ self.tiles[$0] }).first
         {  // the last one left goes back to the pile's place too
@@ -975,9 +984,10 @@ extension CanvasView {
             } else if let t = tiles[f.pile[f.pick]],
                 let n = neighbour(
                     of: t.layer.position, CGPoint(x: 0, y: code == kVK_UpArrow ? 1 : -1),
-                    f.pile.compactMap { tiles[$0] }.filter { $0 !== t })
+                    f.pile.compactMap { tiles[$0] }.filter { $0 !== t }),
+                let idx = f.pile.firstIndex(of: n.id)
             {
-                f.pick = f.pile.firstIndex(of: n.id)!
+                f.pick = idx
             }
             fan = f
             showPick(tiles[f.pile[f.pick]])
@@ -996,26 +1006,32 @@ extension CanvasView {
     /// leaves the pile and lifts, the rest closes at the pile's place. In the middle of the drag: positions,
     /// transforms and hidden only (layPiles). The text follows at the release.
     func tearOff(_ t: Tile, anchor a: CGPoint) {
+        guard free(.arrange) else { return }
         let rest = (fan.map { $0.pile.compactMap { tiles[$0] } } ?? pile(t) ?? []).filter { $0 !== t }
         fan = nil
         showPick(nil)
         piles = without(piles, [t.id])
         lift(t, true)
         CATransaction.begin()
+        defer {
+            CATransaction.commit()
+            layPiles()
+            haptic(.change)
+            log("stack: window \(t.id) torn off its pile, \(rest.count) left at \(Int(a.x)),\(Int(a.y))")
+        }
         CATransaction.setDisableActions(true)
         if fitted[t.id] != nil, let g = drag, let w = window {  // it takes its own size about the point you hold it by
             let h = cam.toWorld(convert(w.mouseLocationOutsideOfEventStream, from: nil))
             let was = t.layer.bounds.size
             let n = ownSize(t)
-            let free = CGPoint(
-                x: h.x - (h.x - g.free.x) * n.width / was.width, y: h.y - (h.y - g.free.y) * n.height / was.height)
-            drag?.free = free
-            rideHome(t, to: CGPoint(x: free.x + n.width / 2, y: free.y + n.height / 2), Tokens.pileGather)
+            if was.width > 0, was.height > 0 {
+                let free = CGPoint(
+                    x: h.x - (h.x - g.free.x) * n.width / was.width,
+                    y: h.y - (h.y - g.free.y) * n.height / was.height)
+                drag?.free = free
+                rideHome(t, to: CGPoint(x: free.x + n.width / 2, y: free.y + n.height / 2), Tokens.pileGather)
+            }
         }
         if let top = rest.first { rideHome(top, to: a, Tokens.pileGather) }
-        CATransaction.commit()
-        layPiles()
-        haptic(.change)
-        log("stack: window \(t.id) torn off its pile, \(rest.count) left at \(Int(a.x)),\(Int(a.y))")
     }
 }

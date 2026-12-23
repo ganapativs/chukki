@@ -126,7 +126,7 @@ extension CanvasView {
     /// them, and the way out. Symbols alone where the words have no room.
     func layoutPickBar() {
         defer { layoutClock() }  // it gives way to this bar
-        guard !chosen.isEmpty else {
+        guard !chosen.isEmpty, !immersed, splitPair == nil, !zenMode else {
             if let b = pickBar {
                 pickBar = nil
                 pickBarState = nil
@@ -141,9 +141,10 @@ extension CanvasView {
         let right = bounds.maxX - Shelf.edge - rightDockClearance() - (playBar == nil ? 0 : PlayBar.least + Shelf.gap)
         let room = right - left - 32
         let isMulti = n > 1
+        let isPair = n == 2
         let isUnstack = pickedStack != nil
         let sig =
-            "\(isMulti)-\(isUnstack)-\(Int((room / 40).rounded()))-\(Settings.shared.theme.name)-\(solidMaterials)"
+            "\(isMulti)-\(isPair)-\(isUnstack)-\(Int((room / 40).rounded()))-\(Settings.shared.theme.name)-\(solidMaterials)"
         // Zero-churn fast path: when marquee-selecting across many tiles, update the count in-place instead of
         // tearing down and recreating the NSGlassEffectView on every tile entered.
         if let bar = old, let state = pickBarState, state.sig == sig {
@@ -255,11 +256,7 @@ extension CanvasView {
         done.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
         done.setFrameOrigin(NSPoint(x: x, y: 4))
         content.addSubview(done)
-        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
-        let px =
-            isTop
-            ? ((bounds.width - r.width) / 2).rounded()
-            : max(min(((bounds.width - r.width) / 2).rounded(), right - 8 - r.width), left + 8)
+        let px = max(min(((bounds.width - r.width) / 2).rounded(), right - 8 - r.width), left + 8)
         let py: CGFloat = 16
         panel.setFrameOrigin(NSPoint(x: px, y: py))
         panel.autoresizingMask = [.minXMargin, .maxXMargin]

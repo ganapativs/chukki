@@ -97,7 +97,11 @@ final class Ears: NSObject, SCStreamOutput, SCStreamDelegate {
         let failed = { [weak self] (why: String) in
             log("eq: no sound, \(why)")
             DispatchQueue.main.async {
-                if let s = self, s.run == mine {
+                guard let s = self else { return }
+                Tile.lock.lock()
+                let sameRun = s.run == mine
+                Tile.lock.unlock()
+                if sameRun {
                     s.stop()
                     s.notBefore = CACurrentMediaTime() + 30
                 }
@@ -179,7 +183,8 @@ final class Ears: NSObject, SCStreamOutput, SCStreamDelegate {
             lock.lock()
             defer { lock.unlock() }
             for i in 0..<Int(b.mDataByteSize) / 4 {
-                ring[head] = p[i]
+                let sample = p[i]
+                ring[head] = sample.isFinite ? sample : 0
                 head = (head + 1) % Spectrum.size
             }
             fresh = true
@@ -330,6 +335,7 @@ final class Paint {
     }
     /// part: how much is played, 0 to 1.
     func colour(_ c: [NSColor], _ dim: NSColor, part p: CGFloat) {
+        guard c.count >= 3 else { return }
         let at = { (t: CGFloat) -> CGColor in
             (t < 0.5 ? mix(c[1], over: c[0], t * 2) : mix(c[2], over: c[1], t * 2 - 1)).cgColor
         }
@@ -476,7 +482,7 @@ final class Equalizer: NSObject {
         old = [[CGFloat]](repeating: [CGFloat](repeating: 0, count: Spectrum.bands), count: Look.ridges.strands.count),
         aged: CGFloat = 0
     private var tall: [CALayer] = [], caps: [CALayer] = [], small: [CALayer] = [], paint: Paint?, smallPaint: Paint?,
-        link: CADisplayLink?, last = 0.0, since: Float = 0, time: CGFloat = 0, goes = false
+        link: CADisplayLink?, stopWork: DispatchWorkItem?, last = 0.0, since: Float = 0, time: CGFloat = 0, goes = false
     private(set) var look = Look.lamps, smallLook = SmallLook.bars
     // no sound for 1.2 s: a break, a page without sound, a capture that failed
     private(set) var colours: [NSColor] = [], quiet = false
@@ -659,12 +665,22 @@ final class Equalizer: NSObject {
             CGRect(origin: .zero, size: CGSize(width: smallLook == .halo ? 36 : max(glass.width, 1), height: 36)))
         hole.frame = CGRect(x: disc.position.x - 2.5, y: disc.position.y - 2.5, width: 5, height: 5)
         hole.opacity = smallLook == .record && Equalizer.isOn ? Float(max(0, 1 - o / 0.2)) : 0
-        if seen { draw() }
+        if seen {
+            link?.preferredFrameRateRange = Equalizer.pace(o)
+            draw()
+        }
+    }
+    /// Its bars stand in glass, which the window server blurs anew at each change under or in it, for as long as a song
+    /// plays: at 120 a second that was a blur in every frame. 30 is enough for the five small bars, 60 for the open card.
+    static func pace(_ open: CGFloat) -> CAFrameRateRange {
+        open > 0
+            ? CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            : CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
     }
     /// One column of colour, 2 pixels a point. cut: round lamps 5 wide and 3 high with a dark line between.
     private static func column(_ h: CGFloat, _ c: [NSColor], cut: Bool) -> CGImage? {
         let n = Int(h * 2)
-        guard
+        guard n > 1, c.count >= 2,
             let g = CGContext(
                 data: nil, width: cut ? 10 : 1, height: n, bitsPerComponent: 8, bytesPerRow: 0,
                 space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
@@ -691,6 +707,8 @@ final class Equalizer: NSObject {
     /// a moment does not start a new one.
     func set(_ on: Bool, _ apps: Set<String>) {
         if on {
+            stopWork?.cancel()
+            stopWork = nil
             ears.start(apps)
         } else if link == nil {
             let was = part
@@ -698,24 +716,32 @@ final class Equalizer: NSObject {
             if part != was { draw() }
         }  // another song, or none moves
         guard on != goes else { return }
-        goes = on
         log("eq: \(on ? "on" : "off")")
         if on {
             if link == nil {
                 last = 0
                 link = view?.displayLink(target: self, selector: #selector(tick(_:)))
-                link?.preferredFrameRateRange = CAFrameRateRange(minimum: 120, maximum: 120, preferred: 120)
+                link?.preferredFrameRateRange = Equalizer.pace(open)
                 link?.add(to: .main, forMode: .common)
             }
+            goes = link != nil
         } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-                if let s = self, !s.goes { s.ears.stop() }
+            goes = false
+            stopWork?.cancel()
+            let item = DispatchWorkItem { [weak self] in
+                guard let s = self, !s.goes else { return }
+                s.stopWork = nil
+                s.ears.stop()
             }
+            stopWork = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: item)
         }
     }
     /// At once: the bar leaves, or the app quits. The clock holds this object, so it must be ended.
     func end() {
         goes = false
+        stopWork?.cancel()
+        stopWork = nil
         link?.invalidate()
         link = nil
         ears.stop()
@@ -736,6 +762,7 @@ final class Equalizer: NSObject {
     }
     /// One frame. new: heard holds new sound.
     func move(_ dt: Float, new: Bool) {
+        guard dt.isFinite, dt > 0 else { return }
         since += dt
         time += CGFloat(dt)
         if time > 3600 { time = 0 }

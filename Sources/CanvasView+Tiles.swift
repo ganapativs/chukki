@@ -117,7 +117,7 @@ extension CanvasView {
     /// it, CanvasView+Map.swift).
     func name(_ t: Tile) {
         let m = letter(t) ?? ""
-        // Custom name replaces the page title directly — no redundant second pill.
+        // Custom name replaces the page title directly: no redundant second pill.
         let s = t.note ?? tileNames[String(t.id)] ?? title(t, profile: m.isEmpty)
         if t.label.string as? String != s {
             t.label.string = s
@@ -164,6 +164,7 @@ extension CanvasView {
         }
     }
     private func openName(_ t: Tile) {
+        if inside != nil { leaveTile(why: "renameFocus") }
         endRename(commit: true)
         // In the strip, clear of the focus ring (3.5 points out of the tile):
         let s = t.want ?? t.size
@@ -220,7 +221,7 @@ extension CanvasView {
             tileNames[String(f.tag)] = n.isEmpty ? nil : n
             UserDefaults.standard.set(tileNames, forKey: "names")
         }
-        window?.makeFirstResponder(self)
+        if modal == nil, newWindowPopover == nil { window?.makeFirstResponder(self) }
         f.isEnabled = false
         sink(f, Tokens.hoverIn, to: 0)
         if let t = tiles[CGWindowID(f.tag)] {
@@ -380,22 +381,39 @@ extension CanvasView {
         if let v = tileTitles.removeValue(forKey: old) { tileTitles[new] = v }
     }
     func launchWaiting() -> Set<String> {
-        if !launchIDs.isEmpty, Date().timeIntervalSince(savedAt) > 60 {
+        if !launchIDs.isEmpty, Date().timeIntervalSince(savedAt) > 60, !screenLocked() {
             launchIDs = []
             log("launch: 60 s, the windows of the last run that did not come back are forgotten")
         }
         return launchIDs
     }
     func saveView() {
-        if !tiles.isEmpty {
-            UserDefaults.standard.set([Double(cam.scale), Double(cam.offset.x), Double(cam.offset.y)], forKey: "view")
-        }
+        guard !tiles.isEmpty else { return }
+        // inside a window that is small on the canvas the view is nearer than any start takes: the one behind it
+        let c = cam.scale > 1 ? allWindows() ?? cam : cam
+        UserDefaults.standard.set([Double(c.scale), Double(c.offset.x), Double(c.offset.y)], forKey: "view")
+    }
+    /// The view you left, if a start can take it and it shows one of these windows. Else the start showed an empty part of
+    /// the canvas for 5 s.
+    func savedView(showing frames: [CGRect]) -> Camera? {
+        guard let v = UserDefaults.standard.array(forKey: "view") as? [Double], v.count == 3, v[0] >= 0.06, v[0] <= 1
+        else { return nil }
+        var c = cam
+        c.scale = CGFloat(v[0])
+        c.offset = CGPoint(x: v[1], y: v[2])
+        return hasVisibleTile(frames: frames.map(c.toView), view: bounds) ? c : nil
+    }
+    /// A start, before the windows are there: their marks as the windows will lie, so nothing moves when they come.
+    func launchView() {
+        let frames = loaders.map(\.layer.frame)
+        guard !seeded, tiles.isEmpty, let first = frames.first else { return }
+        cam = savedView(showing: frames) ?? allView(frames.reduce(first) { $0.union($1) })
+        apply()
     }
     func restoreView() {  // the first look at the workbench: the view you left, or all windows
         guard !tiles.isEmpty else { return }
-        if let v = UserDefaults.standard.array(forKey: "view") as? [Double], v.count == 3, v[0] >= 0.06, v[0] <= 1 {
-            cam.scale = CGFloat(v[0])
-            cam.offset = CGPoint(x: v[1], y: v[2])
+        if let c = savedView(showing: tiles.values.map(\.layer.frame)) {
+            cam = c
             apply()
         } else {
             fitAll()
@@ -414,8 +432,8 @@ extension CanvasView {
         // back). Now the tile takes the window's part of every grown picture (show), so it is never older
         // than the spill.
         if g == nil, spillOf === t {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                if t.reach == nil, self.spillOf === t { self.hideSpill() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self, weak t] in
+                if let self, let t, t.reach == nil, self.spillOf === t { self.hideSpill() }
             }
             // The spill goes with the first picture of the window alone (show); this covers a still
             // page that sends none.
@@ -437,7 +455,10 @@ extension CanvasView {
     func show(_ t: Tile, _ surface: Any) {
         let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
         // Hold the optimistic target-size snapshot crisp until Chrome starts sending the resized layout.
-        if t.morphHold != nil, t.sizing == nil { return }
+        if t.morphHold != nil, t.sizing == nil {
+            t.morphHold?.last = surface
+            return
+        }
         // a new window size (takeSize): the old size's pictures wait, the first real reflowed picture comes with
         // the new frame (rejecting Chrome's pre-reflow gutter frame on expand and cropped-desktop frame on shrink).
         if var w = t.sizing, let s = surface as? IOSurface {
@@ -468,6 +489,8 @@ extension CanvasView {
             t.morphHold = nil
             sized(t)  // the caller's commit (showPictures): frame and picture on the same frame of your screen
         }
+        // the new one takes its place in the same commit
+        if t.heldPicture != nil { t.heldPicture = t.lidded ? surface as? IOSurface : nil }
         guard let s = surface as? IOSurface, let g = t.grown(s.width, s.height) else {
             // Tile.markPart: the window's part of a picture that holds its small windows too, in pixels
             // with y down; a layer's unit space has y up
@@ -547,6 +570,7 @@ extension CanvasView {
         tiles[id] = t
         // the theme's ink (Backgrounds.swift paintInk)
         t.label.foregroundColor = ink.withAlphaComponent(Tokens.inkSecondary).cgColor
+        halo(t.label, Settings.shared.theme)
         dress(t)  // TileChrome.swift: shadow, tile, strip into the world
         layoutLabel(t)
         // tile.appear (Loader.swift). Not when it takes over a placeholder: that one already came in

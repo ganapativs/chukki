@@ -55,7 +55,7 @@ enum Chrome {
     private static var swatchCache: [String: NSImage] = [:]
     /// The dot of a colour in a menu; None is an empty ring.
     static func swatch(_ c: NSColor?, key: String? = nil) -> NSImage {
-        let k = key ?? (c == nil ? "None" : c!.description)
+        let k = key ?? c?.description ?? "None"
         if let hit = swatchCache[k] { return hit }
         let img = NSImage(size: NSSize(width: 12, height: 12), flipped: false) { r in
             let p = NSBezierPath(ovalIn: r.insetBy(dx: 1.5, dy: 1.5))
@@ -113,14 +113,15 @@ extension CanvasView {
         t.keyText.font = Tokens.font(Tokens.keyCap)
         t.keyText.fontSize = Tokens.keyCap.size
         t.keyText.alignmentMode = .center
-        t.keyText.contentsScale = 2
+        let scale = max(window?.backingScaleFactor ?? 2, 1)
+        t.keyText.contentsScale = scale
         t.keyCap.addSublayer(t.keyText)
         t.dot.cornerRadius = 4
         // The strip's parts sit on y 16, 2 points over the strip's middle: 7 points of air to the tile, 3.5
         // clear of the focus ring (taste-apple 9).
         t.label.font = Tokens.font(Tokens.nameStrip)
         t.label.fontSize = Tokens.nameStrip.size
-        t.label.contentsScale = 2
+        t.label.contentsScale = scale
         t.label.truncationMode = .end
         t.label.anchorPoint = .zero
         t.label.bounds = CGRect(x: 0, y: 0, width: 260, height: 16)
@@ -129,7 +130,7 @@ extension CanvasView {
         t.closer.bounds = CGRect(x: 0, y: 0, width: 16, height: 16)
         t.closer.position.y = 8
         t.closer.contentsGravity = .center
-        t.closer.contentsScale = 2
+        t.closer.contentsScale = scale
         t.closer.contents = closeMark
         t.closer.opacity = 0
         t.mono.cornerRadius = 8
@@ -140,7 +141,7 @@ extension CanvasView {
             m.bounds = CGRect(x: 0, y: 0, width: 18, height: 16)
             m.position.y = 8
             m.contentsGravity = .center
-            m.contentsScale = 2
+            m.contentsScale = scale
         }
         t.stateMark.bounds.size.width = 16
         t.stateMark.isHidden = true
@@ -148,8 +149,8 @@ extension CanvasView {
         t.browserMark.bounds = CGRect(x: 0, y: 0, width: 16, height: 16)
         t.browserMark.position.y = 8
         t.browserMark.contentsGravity = .resizeAspect
-        t.browserMark.minificationFilter = .trilinear
-        t.browserMark.contentsScale = 2
+        t.browserMark.staysSharpWhenSmaller()
+        t.browserMark.contentsScale = scale
         t.browserMark.isHidden = true
         t.focusMark.contents = headMarks["focus"]
         t.moreMark.contents = headMarks["more"]
@@ -157,7 +158,7 @@ extension CanvasView {
         t.monoText.font = Tokens.font(Tokens.monoLetter)
         t.monoText.fontSize = Tokens.monoLetter.size
         t.monoText.alignmentMode = .center
-        t.monoText.contentsScale = 2
+        t.monoText.contentsScale = scale
         let clip = CALayer()
         clip.anchorPoint = .zero
         clip.masksToBounds = true
@@ -199,9 +200,11 @@ extension CanvasView {
             if animate && wasHidden {
                 t.stateMark.blend(hidden: false, Tokens.focusRingFade)
             } else {
+                t.stateMark.removeAnimation(forKey: "blend")
                 t.stateMark.isHidden = false
             }
         } else {
+            t.stateMark.removeAnimation(forKey: "blend")
             t.stateMark.isHidden = true
         }
         if wasHidden != t.stateMark.isHidden { layoutStrip(t) }
@@ -331,7 +334,7 @@ extension CanvasView {
         ring.add(a, forKey: "in")
     }
     func layoutRing(moving: Bool = false) {
-        let s = cam.scale
+        let s = max(cam.scale, 0.01)
         for (r, t) in [(pickRing, picked), (halo, haloed), (ring, focus)] {
             guard let t, r.superlayer != nil else { continue }
             let w = r === ring && t.edgeWidth > 1 ? Tokens.colourRing : ringWidth
@@ -430,7 +433,7 @@ extension CanvasView {
         // selected: its line is the colour too
         t.mark?.paint(c ?? Tokens.accent, tick: c.map(Chrome.onColour) ?? .white)
         t.layer.tint(edge?.cgColor, d)
-        t.layer.borderWidth = edge == nil ? 0 : t.edgeWidth / cam.scale
+        t.layer.borderWidth = edge == nil ? 0 : t.edgeWidth / max(cam.scale, 0.01)
         mapBlocks[t.id]?.backgroundColor =
             (c?.withAlphaComponent(Tokens.mapColour) ?? ink.withAlphaComponent(Chrome.mapBlock)).cgColor
         CATransaction.commit()
@@ -448,6 +451,11 @@ extension CanvasView {
         }
     }
     override func mouseMoved(with e: NSEvent) {
+        guard modal == nil, newWindowPopover == nil else {
+            cornerCursor(nil)
+            if toolTip != nil { toolTip = nil }
+            return
+        }
         let p = convert(e.locationInWindow, from: nil)
         let t = headerTile(at: p)
         let part = t.map { headerPart($0, p) }
@@ -502,7 +510,7 @@ extension CanvasView {
                 ?? (inside == nil
                     ? underPointer(p).1.flatMap { $0.window != nil && !view.near(tileView($0)) ? $0 : nil }
                     : nil))
-        // Any window not already centered at its near-full view can be hovered and tapped — including narrow
+        // Any window not already centered at its near-full view can be hovered and tapped, including narrow
         // mobile/tablet windows in a 2-card fan whose height already sits at 100% scale.
     }
     func hover(_ to: Tile?) {
@@ -526,8 +534,9 @@ extension CanvasView {
             CATransaction.begin()
             CATransaction.setAnimationDuration(on ? Tokens.hoverIn : Tokens.hoverOut)
             CATransaction.setAnimationTimingFunction(easeOut)
+            let named = tileNames[String(u.id)] != nil
             u.label.ink(
-                ink.withAlphaComponent(on || focus === u ? Tokens.inkPrimary : Tokens.inkSecondary).cgColor,
+                ink.withAlphaComponent(on || focus === u || named ? Tokens.inkPrimary : Tokens.inkSecondary).cgColor,
                 on ? Tokens.hoverIn : Tokens.hoverOut)
             // The centre mark hides too, like the other responsive buttons.
             for m in [u.closer, u.moreMark, u.focusMark] { m.opacity = on ? 1 : 0 }
@@ -699,6 +708,10 @@ extension CanvasView {
             stackItems(for: t).forEach(ss.addItem)
             item(Copy.Strip.stackWith, "stackWith", nil, ss)
             m.items.last?.isEnabled = !ss.items.isEmpty
+            let sw = NSMenu(title: Copy.Strip.swapWith)
+            stackItems(for: t, #selector(swapWithItem(_:))).forEach(sw.addItem)
+            item(Copy.Strip.swapWith, "swapWith", nil, sw)
+            m.items.last?.isEnabled = !sw.items.isEmpty
             if pile(t) != nil { item(Copy.Strip.unstack, "unstack", #selector(unstackItem(_:)), keyId: "unstack") }
         }
         m.addItem(.separator())
@@ -709,9 +722,9 @@ extension CanvasView {
         item(Copy.Strip.close(n), "closeWindow", #selector(closeItem(_:)), keyId: n == 1 ? "closeWindow" : nil)
         return m
     }
-    /// Stack With: recent windows first, with a "More Windows" overflow submenu past 12 items so right-clicking
+    /// Stack With and Swap With: recent windows first, with a "More Windows" overflow submenu past 12 items so right-clicking
     /// stays sub-millisecond even with 500 open Chrome windows.
-    func stackItems(for t: Tile) -> [NSMenuItem] {
+    func stackItems(for t: Tile, _ act: Selector = #selector(stackWithItem(_:))) -> [NSMenuItem] {
         let mine = Set((pile(t) ?? [t]).map(\.id))
         let others = ordered.filter { !mine.contains($0.id) }.sorted { a, b in
             a.used != b.used ? a.used > b.used : a.id < b.id
@@ -719,7 +732,7 @@ extension CanvasView {
         func row(_ o: Tile) -> NSMenuItem {
             let i = NSMenuItem(
                 title: baseName(o).isEmpty ? Copy.Strip.fallback(o.number) : String(baseName(o).prefix(70)),
-                action: #selector(stackWithItem(_:)), keyEquivalent: "")
+                action: act, keyEquivalent: "")
             i.target = self
             i.tag = Int(t.id)
             i.representedObject = o.id
@@ -777,6 +790,7 @@ extension CanvasView {
         if let p = (i.representedObject as? NSValue)?.pointValue { askNewWindow(at: p) }
     }
     @objc func layoutItem(_ i: NSMenuItem) {
+        guard Layout.allCases.indices.contains(i.tag) else { return }
         leaveTile()
         arrange(Layout.allCases[i.tag])
     }
@@ -831,5 +845,28 @@ extension CanvasView {
         if let t = tiles[CGWindowID(i.tag)], let n = i.representedObject as? String {
             targets(t).forEach { setColour($0, n) }
         }
+    }
+}
+
+extension CALayer {
+    /// A picture shown smaller than it is. Trilinear mixes in the next smaller copy of the picture, half its size, from
+    /// the first step under 100%: a page kept half its sharpness (measured: 3288 of 7083 at 40%). 0.75 of a step later
+    /// it stays sharp down to 60% of its size, and small text still does not sparkle while it moves.
+    func staysSharpWhenSmaller() {
+        minificationFilter = .trilinear
+        minificationFilterBias = -0.75
+    }
+}
+
+extension Tile {
+    /// At 60% of the picture's own pixels or more, trilinear reads the full picture alone (the bias above), so linear
+    /// gives the same pixels. But trilinear makes the smaller copies of each new picture first: 2 ms of the GPU for a
+    /// full screen window, in each frame of a zoom out of it (measured: 3.4 ms a frame against 1.3).
+    /// pixels: the screen's pixels for each point of the canvas.
+    func pickFilter(_ pixels: CGFloat) {
+        let s = layer.contents as? IOSurface
+        let full = s.map { layer.frame.width * pixels >= 0.6 * CGFloat($0.width) * layer.contentsRect.width } ?? false
+        let want: CALayerContentsFilter = full ? .linear : .trilinear
+        if layer.minificationFilter != want { layer.minificationFilter = want }
     }
 }

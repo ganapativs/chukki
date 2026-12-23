@@ -17,6 +17,7 @@ func handsOff(since t: Double) -> Bool {
 }
 var fingersAt = 0.0  // main thread: the last time 3 or more fingers moved on a trackpad (a swipe between desktops)
 var onFingers: ((Int32) -> Void)?
+var onPinch: (() -> Void)?  // four or more fingers close together: macOS opens Spotlight or the apps
 var fingers: Int32 = 0
 var touchDevices: [AnyObject] = []  // ponytail: turn three-finger drag on and it leaves the tile too
 /// A tap of four fingers = "all my windows"; works where the pointer is in a window, where a pinch is Chrome's page
@@ -35,6 +36,22 @@ var tapMost: Int32 = 0
 var tapMoved: Float = 0
 var tapAt: [Int32: (x: Float, y: Float)] = [:]
 var swipeSent = false  // under tapLock: each trackpad calls on its own thread
+var pinchSent = false  // under tapLock
+var pinchFrom: (n: Int, wide: Float) = (0, 0)  // under tapLock: the widest hand since the finger count changed
+var pinchMid: (x: Float, y: Float) = (0, 0)  // under tapLock: the middle of the hand when it was that wide
+/// Four or more fingers came a tenth closer together: a pinch. In a swipe they come closer too, but the whole hand goes
+/// much farther than that. Taken for a pinch, 10 of 16 swipes moved the keyboard to this app in the middle of the swipe.
+func pinches(_ at: [(x: Float, y: Float)]) -> Bool {
+    guard at.count >= 4 else { return false }
+    let n = Float(at.count)
+    let mid = (x: at.reduce(0) { $0 + $1.x } / n, y: at.reduce(0) { $0 + $1.y } / n)
+    let wide = at.reduce(0) { $0 + hypot($1.x - mid.x, $1.y - mid.y) } / n
+    if pinchFrom.n != at.count || wide > pinchFrom.wide * 1.001 {
+        pinchFrom = (at.count, wide)
+        pinchMid = mid
+    }
+    return wide < pinchFrom.wide * 0.9 && hypot(mid.x - pinchMid.x, mid.y - pinchMid.y) < 3 * (pinchFrom.wide - wide)
+}
 // a finger that went this far (parts of the trackpad's width, about 2 mm) is moving; a resting thumb is not.
 // ponytail: tune if a slow swipe is missed
 let swipeMove: Float = 0.015
@@ -69,6 +86,7 @@ func swipeFingersNeeded(_ p: UserDefaults?) -> Int32 {
 }
 let swipeFingers = swipeFingersNeeded(UserDefaults(suiteName: "com.apple.AppleMultitouchTrackpad"))
 func watchFingers() {
+    guard touchDevices.isEmpty else { return }
     typealias Frame = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, Int32, Double, Int32) -> Int32
     guard let h = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_NOW),
         let list = dlsym(h, "MTDeviceCreateList"), let reg = dlsym(h, "MTRegisterContactFrameCallback"),
@@ -95,6 +113,8 @@ func watchFingers() {
                 tapMoved = 0
                 tapAt = [:]
                 swipeSent = false
+                pinchSent = false
+                pinchFrom = (0, 0)
             }
             tapMost = max(tapMost, n)
             // One touch is 96 bytes: its number at byte 16, its position at 32 and 36 (0...1). The
@@ -103,20 +123,22 @@ func watchFingers() {
             // short buffer of another layout is never read past its end.
             if n > 5 { tapMoved = 9 }
             var moving: Int32 = 0
+            var spots: [(x: Float, y: Float)] = []
             for i in 0..<min(Int(n), 5) {
                 guard let f = touches.map({ $0 + i * 96 }) else {
                     tapMoved = 9
                     break
                 }
-                let id = f.load(fromByteOffset: 16, as: Int32.self)
-                let x = f.load(fromByteOffset: 32, as: Float.self)
-                let y = f.load(fromByteOffset: 36, as: Float.self)
+                let id = f.loadUnaligned(fromByteOffset: 16, as: Int32.self)
+                let x = f.loadUnaligned(fromByteOffset: 32, as: Float.self)
+                let y = f.loadUnaligned(fromByteOffset: 36, as: Float.self)
                 guard (0...1).contains(x), (0...1).contains(y) else {
                     tapMoved = 9
                     break
                 }
                 if let s = tapAt[id] { tapMoved = max(tapMoved, hypot(x - s.x, y - s.y)) } else { tapAt[id] = (x, y) }
                 if swipeMoved(pad: pad, n: n, id: id, x: x, y: y) { moving += 1 }
+                spots.append((x, y))
             }
             // A thumb or palm resting on the trackpad during a two-finger scroll counted as 3 fingers
             // and took the pointer out of the window. Now only 3 fingers that move leave the window: a
@@ -124,6 +146,10 @@ func watchFingers() {
             if fingersLeave(moving), !swipeSent {
                 swipeSent = true
                 DispatchQueue.main.async { onFingers?(moving) }
+            }
+            if !pinchSent, pinches(spots) {
+                pinchSent = true
+                DispatchQueue.main.async { onPinch?() }
             }
             // all fingers up after 4 or more: a row in the log each time, so a tap that did nothing can
             // be explained
@@ -241,7 +267,7 @@ extension CanvasView {
             showToast(Copy.Toast.stageManager, action: Copy.Toast.turnOff) {
                 (NSApp.delegate as? AppDelegate)?.takeStageManager()
             }
-        } else {
+        } else if toast?.accessibilityIdentifier() == "stageManager" {
             hideToast()
         }
     }

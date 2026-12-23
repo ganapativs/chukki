@@ -13,34 +13,46 @@ import UniformTypeIdentifiers
 // MARK: - Privacy Redactor
 
 enum DiagnosticsRedactor {
-    private static let userPathRegex = try? NSRegularExpression(pattern: #"/Users/[^/\s"'(),:\[\]]+"#)
+    private static let userPathRegex = try? NSRegularExpression(
+        pattern: #"(/Users/|file:///Users/)[^/\n\r"'(),:\[\]]+"#, options: [.caseInsensitive])
     private static let emailRegex = try? NSRegularExpression(
         pattern: #"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#)
     private static let urlRegex = try? NSRegularExpression(pattern: #"https?://[^\s"'<>\])},;]+"#)
-    private static let tokenRegex = try? NSRegularExpression(pattern: #"\b[0-9a-fA-F]{32,}\b"#)
+    private static let tokenRegex = try? NSRegularExpression(
+        pattern:
+            #"\b(?:[0-9a-fA-F]{32,}|eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b"#
+    )
+    private static let bearerRegex = try? NSRegularExpression(
+        pattern:
+            #"(?i)(?:["']?(?:authorization|token|api[_-]?key|access[_-]?token|secret)["']?\s*[:=]\s*["']?(?:bearer\s+)?|bearer\s+)[^\s"'&,;}]+"#
+    )
     private static let quotedTitleRegex = try? NSRegularExpression(
         pattern: #"(?:title|name|tab|window)=("([^"\\]|\\.)*"|'([^'\\]|\\.)*')"#,
         options: [.caseInsensitive])
+    private static let logNamedLineRegex = try? NSRegularExpression(
+        pattern: #"(?i)\b(scene|profile|song|track|artist|renamed)\s*[:=]\s*[^\n\r,;]+"#)
 
     static func redact(_ text: String, enabled: Bool) -> String {
         guard enabled, !text.isEmpty else { return text }
         var out = text
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         if !home.isEmpty && home != "/" {
-            out = out.replacingOccurrences(of: home, with: "~")
+            out = out.replacingOccurrences(of: home, with: "~", options: .caseInsensitive)
         }
         let user = NSUserName()
         if user.count >= 2 && user != "root" {
-            out = out.replacingOccurrences(of: "/Users/\(user)", with: "/Users/<user>")
+            out = out.replacingOccurrences(of: "/Users/\(user)", with: "/Users/<user>", options: .caseInsensitive)
         }
         let fullName = NSFullUserName()
         if fullName.count >= 3 && fullName != user {
-            out = out.replacingOccurrences(of: fullName, with: "<user>")
+            out = out.replacingOccurrences(of: fullName, with: "<user>", options: .caseInsensitive)
         }
         out = replace(userPathRegex, in: out, with: "/Users/<user>")
         out = replace(emailRegex, in: out, with: "<redacted-email>")
         out = replace(urlRegex, in: out, with: "<redacted-url>")
+        out = replace(bearerRegex, in: out, with: "<redacted-token>")
         out = replace(quotedTitleRegex, in: out, with: "title=\"<redacted>\"")
+        out = replace(logNamedLineRegex, in: out, with: "$1=<redacted>")
         out = replace(tokenRegex, in: out, with: "<redacted-token>")
         return out
     }
@@ -64,13 +76,21 @@ enum DiagnosticsRedactor {
                     } else {
                         out[k] = redactJSONObject(v, enabled: true)
                     }
-                } else if lk == "title" || lk == "customname" || lk == "name" || lk == "profile"
+                } else if lk == "title" || lk == "customname" || lk == "name" || lk == "appname" || lk == "profile"
                     || lk == "domainhint" || lk == "domain" || lk == "host" || lk == "titletokens"
+                    || lk == "url" || lk == "href" || lk == "faviconurl" || lk == "path" || lk == "filepath"
+                    || lk == "email"
                 {
                     if v is String {
                         if lk.contains("domain") || lk == "host" {
                             out[k] = "domain-\(domainIdx).example"
                             domainIdx += 1
+                        } else if lk == "url" || lk == "href" || lk == "faviconurl" {
+                            out[k] = "<redacted-url>"
+                        } else if lk == "path" || lk == "filepath" {
+                            out[k] = "<redacted-path>"
+                        } else if lk == "email" {
+                            out[k] = "<redacted-email>"
                         } else if lk == "profile" {
                             out[k] = "Profile-\(titleIdx)"
                             titleIdx += 1
@@ -222,7 +242,7 @@ enum ZipArchiveBuilder {
     private static func dosTimestamp(_ date: Date) -> (UInt16, UInt16) {
         let cal = Calendar(identifier: .gregorian)
         let c = cal.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
-        let year = max(0, (c.year ?? 2026) - 1980)
+        let year = min(max(0, (c.year ?? 2026) - 1980), 127)
         let time = UInt16(((c.hour ?? 0) << 11) | ((c.minute ?? 0) << 5) | ((c.second ?? 0) / 2))
         let day = UInt16((year << 9) | ((c.month ?? 1) << 5) | (c.day ?? 1))
         return (time, day)
@@ -266,10 +286,9 @@ enum IssueReporter {
 
     static func hardwareModel() -> String {
         var size = 0
-        sysctlbyname("hw.model", nil, &size, nil, 0)
-        guard size > 0 else { return "Mac" }
+        guard sysctlbyname("hw.model", nil, &size, nil, 0) == 0, size > 0 else { return "Mac" }
         var buf = [CChar](repeating: 0, count: size)
-        sysctlbyname("hw.model", &buf, &size, nil, 0)
+        guard sysctlbyname("hw.model", &buf, &size, nil, 0) == 0 else { return "Mac" }
         return String(cString: buf)
     }
 
@@ -418,17 +437,12 @@ enum IssueReporter {
         }
 
         // Running browser count summary (no window titles).
+        let knownBrowsers = Set(BrowserRegistry.shared.installedBrowsers().map(\.bundleID))
         let runningBrowsers =
             runningBrowsersSnapshot
             ?? NSWorkspace.shared.runningApplications
             .compactMap(\.bundleIdentifier)
-            .filter { id in
-                [
-                    "com.google.Chrome", "com.apple.Safari", "com.apple.SafariTechnologyPreview",
-                    "org.mozilla.firefox", "com.brave.Browser", "com.microsoft.edgemac", "company.thebrowser.dia",
-                ]
-                .contains(id)
-            }
+            .filter { knownBrowsers.contains($0) }
             .sorted()
 
         let isoStamp = ISO8601DateFormatter().string(from: Date())
@@ -537,8 +551,14 @@ enum IssueReporter {
 
         let zipData = ZipArchiveBuilder.build(entries)
         let zipURL = workDir.appendingPathComponent("Chukki-Diagnostics-\(fileStamp).zip")
-        try? zipData.write(to: zipURL, options: .atomic)
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: zipURL.path)
+        do {
+            try zipData.write(to: zipURL, options: .atomic)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: zipURL.path)
+        } catch {
+            if existingDir == nil { try? fm.removeItem(at: workDir) }
+            log("diagnostics: failed to write zip: \(error.localizedDescription)")
+            return nil
+        }
 
         return DiagnosticBundle(
             tempDir: workDir, zipURL: zipURL, zipSizeBytes: zipData.count,
@@ -565,13 +585,14 @@ enum IssueReporter {
 
     #if HOOKS
         static func selfCheck() {
-            // 1. Privacy redaction removes home path, username, email, URL, quoted titles, and long tokens.
+            // 1. Privacy redaction removes home path, username, email, URL, quoted titles, bearer tokens, and long hex tokens.
             let sample =
-                "user=/Users/alice/docs mail=alice@example.org url=https://private.test/secret title=\"My Bank\" tok=0123456789abcdef0123456789abcdef"
+                "user=/Users/alice/docs mail=alice@example.org url=https://private.test/secret title=\"My Bank\" tok=0123456789abcdef0123456789abcdef Authorization: Bearer secretjwt123 Bearer anotherjwt456"
             let clean = DiagnosticsRedactor.redact(sample, enabled: true)
             assert(
                 !clean.contains("alice") && !clean.contains("private.test") && !clean.contains("My Bank")
-                    && !clean.contains("0123456789abcdef"),
+                    && !clean.contains("0123456789abcdef") && !clean.contains("secretjwt123")
+                    && !clean.contains("anotherjwt456"),
                 "DiagnosticsRedactor strips personal info: \(clean)")
             assert(DiagnosticsRedactor.redact(sample, enabled: false) == sample, "redactor off preserves raw text")
 
@@ -614,13 +635,20 @@ final class IssueReportSession: ObservableObject {
     @Published var redactPersonalInfo = true
     @Published private(set) var bundle: DiagnosticBundle?
     @Published private(set) var preparing = true
+    @Published private(set) var failed = false
     @Published var statusBadge: String?
+    @Published var statusIsError = false
 
     let canvasSnap: CanvasDiagSnapshot
+    private let stateLock = NSLock()
     private var tempDir: URL?
+    private var stagedDirs: [URL] = []
     private var workItem: DispatchWorkItem?
     private var cleaned = false
     private var rebuildGen = 0
+    private var madeRedacted = true
+    /// The report to send. Not one with your names in it while the one without is still being made.
+    var ready: DiagnosticBundle? { madeRedacted || !redactPersonalInfo ? bundle : nil }
     private let queue = DispatchQueue(label: "chukki.diagnostics", qos: .userInitiated)
     var onDismiss: (() -> Void)?
 
@@ -642,7 +670,7 @@ final class IssueReportSession: ObservableObject {
     }
 
     deinit {
-        cleanup()
+        cleanup(clearPublished: false)
     }
 
     func scheduleRebuild() {
@@ -652,51 +680,81 @@ final class IssueReportSession: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: item)
     }
 
+    private func isCleaned() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return cleaned
+    }
+
     func rebuild() {
-        guard !cleaned else { return }
+        guard !isCleaned() else { return }
         rebuildGen += 1
         let gen = rebuildGen
         let currentNote = note
         let currentRedact = redactPersonalInfo
-        let dir = tempDir
         let snap = canvasSnap
         let displaysSnap = IssueReporter.displaySummary()
         let settingsSnap = IssueReporter.nonDefaultSettings()
+        let knownBrowsers = Set(BrowserRegistry.shared.installedBrowsers().map(\.bundleID))
         let browsersSnap = NSWorkspace.shared.runningApplications
             .compactMap(\.bundleIdentifier)
-            .filter { id in
-                [
-                    "com.google.Chrome", "com.apple.Safari", "com.apple.SafariTechnologyPreview",
-                    "org.mozilla.firefox", "com.brave.Browser", "com.microsoft.edgemac", "company.thebrowser.dia",
-                ]
-                .contains(id)
-            }
+            .filter { knownBrowsers.contains($0) }
             .sorted()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(IssueReporter.tempPrefix)\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        stateLock.lock()
+        let isNowCleaned = cleaned
+        if !isNowCleaned { stagedDirs.append(dir) }
+        stateLock.unlock()
+        guard !isNowCleaned else {
+            try? FileManager.default.removeItem(at: dir)
+            return
+        }
         preparing = true
+        failed = false
         queue.async { [weak self] in
+            guard let self, !self.isCleaned() else {
+                try? FileManager.default.removeItem(at: dir)
+                return
+            }
             let made = IssueReporter.collectBundle(
                 note: currentNote, redact: currentRedact, canvasSnap: snap, existingDir: dir,
                 displaysSnapshot: displaysSnap, settingsSnapshot: settingsSnap,
                 runningBrowsersSnapshot: browsersSnap)
-            DispatchQueue.main.async {
+            if self.isCleaned() {
+                try? FileManager.default.removeItem(at: made?.tempDir ?? dir)
+                return
+            }
+            DispatchQueue.main.async { [weak self] in
                 guard let self else {
                     if let d = made?.tempDir { try? FileManager.default.removeItem(at: d) }
                     return
                 }
-                if self.cleaned {
+                if self.isCleaned() {
                     if let d = made?.tempDir { try? FileManager.default.removeItem(at: d) }
                     return
                 }
-                guard self.rebuildGen == gen else { return }
-                self.tempDir = made?.tempDir
+                guard self.rebuildGen == gen else {
+                    if let d = made?.tempDir, d != self.bundle?.tempDir {
+                        try? FileManager.default.removeItem(at: d)
+                    }
+                    return
+                }
+                self.stateLock.lock()
+                self.tempDir = made?.tempDir ?? self.tempDir
+                self.stateLock.unlock()
                 self.bundle = made
+                self.madeRedacted = currentRedact
+                self.failed = made == nil
                 self.preparing = false
             }
         }
     }
 
     func copySummary() {
-        guard let text = bundle?.summaryMarkdown else { return }
+        guard let text = ready?.summaryMarkdown else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         haptic(.press)
@@ -704,8 +762,8 @@ final class IssueReportSession: ObservableObject {
     }
 
     func saveZip() {
-        guard let src = bundle?.zipURL, let zipBytes = try? Data(contentsOf: src), !zipBytes.isEmpty else {
-            flashStatus("Save failed")
+        guard let src = ready?.zipURL, let zipBytes = try? Data(contentsOf: src), !zipBytes.isEmpty else {
+            flashStatus("Save failed", isError: true)
             return
         }
         let panel = NSSavePanel()
@@ -722,7 +780,7 @@ final class IssueReportSession: ObservableObject {
                 log("diagnostics: saved zip (\(dst.lastPathComponent))")
             } catch {
                 log("diagnostics: save failed: \(error.localizedDescription)")
-                DispatchQueue.main.async { self?.flashStatus("Save failed") }
+                DispatchQueue.main.async { self?.flashStatus("Save failed", isError: true) }
             }
         }
         if let win = NSApp.keyWindow ?? NSApp.mainWindow {
@@ -733,29 +791,39 @@ final class IssueReportSession: ObservableObject {
     }
 
     func openGitHubIssue() {
-        guard let md = bundle?.summaryMarkdown, let url = IssueReporter.githubIssueURL(summary: md) else { return }
+        guard let md = ready?.summaryMarkdown, let url = IssueReporter.githubIssueURL(summary: md) else { return }
         haptic(.press)
         NSWorkspace.shared.open(url)
     }
 
     func share(from anchor: NSView) {
-        guard let b = bundle else { return }
+        guard let b = ready else { return }
         haptic(.press)
         let picker = NSSharingServicePicker(items: [b.zipURL, b.summaryMarkdown])
         picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
     }
 
-    func cleanup() {
-        guard !cleaned else { return }
+    func cleanup(clearPublished: Bool = true) {
+        stateLock.lock()
+        guard !cleaned else {
+            stateLock.unlock()
+            return
+        }
         cleaned = true
+        let dir = tempDir
+        let extras = stagedDirs
+        tempDir = nil
+        stagedDirs = []
+        stateLock.unlock()
         workItem?.cancel()
         workItem = nil
-        if let dir = tempDir {
-            try? FileManager.default.removeItem(at: dir)
-            tempDir = nil
-            log("diagnostics: cleaned temporary bundle")
+        var removedAny = false
+        for d in Set(([dir].compactMap { $0 }) + extras) {
+            try? FileManager.default.removeItem(at: d)
+            removedAny = true
         }
-        bundle = nil
+        if removedAny { log("diagnostics: cleaned temporary bundle") }
+        if clearPublished && Thread.isMainThread { bundle = nil }
     }
 
     static func cleanupAllTempDirs(forceAll: Bool) {
@@ -777,11 +845,17 @@ final class IssueReportSession: ObservableObject {
         }
     }
 
-    private func flashStatus(_ text: String) {
-        withAnimation(calm ? nil : .easeOut(duration: 0.14)) { statusBadge = text }
+    private func flashStatus(_ text: String, isError: Bool = false) {
+        withAnimation(calm ? nil : .easeOut(duration: 0.14)) {
+            statusBadge = text
+            statusIsError = isError
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
             if self?.statusBadge == text {
-                withAnimation(calm ? nil : .easeOut(duration: 0.18)) { self?.statusBadge = nil }
+                withAnimation(calm ? nil : .easeOut(duration: 0.18)) {
+                    self?.statusBadge = nil
+                    self?.statusIsError = false
+                }
             }
         }
     }
@@ -799,6 +873,10 @@ private struct ShareButtonBridge: NSViewRepresentable {
         b.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)
         b.imagePosition = .imageLeading
         b.controlSize = .regular
+        // as its neighbours, which SwiftUI draws
+        b.font = .systemFont(ofSize: 12, weight: .medium)
+        b.symbolConfiguration = .init(pointSize: 12, weight: .medium)
+        if #available(macOS 26.0, *) { b.borderShape = .capsule }
         return b
     }
 
@@ -855,10 +933,17 @@ struct ReportIssueView: View {
             }
 
             // Optional user note
-            TextField(Copy.Issue.notePlaceholder, text: $session.note, axis: .vertical)
+            TextField("", text: $session.note, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5))
                 .lineLimit(2...3)
+                .accessibilityLabel(Copy.Issue.notePlaceholder)
+                .overlay(alignment: .topLeading) {  // the field's own hint is as bright as what you type
+                    if session.note.isEmpty {
+                        Text(Copy.Issue.notePlaceholder).font(.system(size: 12.5)).foregroundStyle(quiet)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
                 .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -886,6 +971,15 @@ struct ReportIssueView: View {
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
                             .background(Color.primary.opacity(0.07), in: Capsule())
+                    } else if session.failed {
+                        HStack(spacing: 6) {
+                            Text("Could not prepare diagnostic bundle.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(
+                                    colorScheme == .light ? Color(red: 0.72, green: 0.25, blue: 0.05) : Color.orange)
+                            Button("Retry") { session.rebuild() }
+                                .font(.system(size: 11, weight: .medium))
+                        }
                     } else {
                         Text(Copy.Issue.preparing)
                             .font(.system(size: 11))
@@ -928,23 +1022,28 @@ struct ReportIssueView: View {
                     Label(Copy.Issue.github, systemImage: "arrow.up.right.square")
                         .font(.system(size: 12, weight: .medium))
                 }
-                .disabled(session.bundle == nil)
+                .disabled(session.ready == nil)
 
                 ShareButtonBridge(title: Copy.Issue.share) { anchor in
                     session.share(from: anchor)
                 }
                 .fixedSize()
-                .disabled(session.bundle == nil)
+                .disabled(session.ready == nil)
 
                 Spacer()
 
                 if let badge = session.statusBadge {
                     HStack(spacing: 4) {
-                        Image(systemName: "checkmark.circle.fill")
+                        Image(
+                            systemName: session.statusIsError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
                         Text(badge)
                     }
                     .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Color.green)
+                    .foregroundStyle(
+                        session.statusIsError
+                            ? (colorScheme == .light ? Color(red: 0.72, green: 0.25, blue: 0.05) : Color.orange)
+                            : (colorScheme == .light ? Color(red: 0.08, green: 0.48, blue: 0.22) : Color.green)
+                    )
                     .transition(.opacity.combined(with: .scale(scale: 0.94)))
                 }
 
@@ -957,19 +1056,19 @@ struct ReportIssueView: View {
                     )
                     .font(.system(size: 12, weight: .medium))
                 }
-                .disabled(session.bundle == nil)
+                .disabled(session.ready == nil)
 
                 Button {
                     session.saveZip()
                 } label: {
                     Label(
                         session.statusBadge == Copy.Issue.saved ? Copy.Issue.saved : Copy.Issue.saveZip,
-                        systemImage: session.statusBadge == Copy.Issue.saved ? "checkmark" : "arrow.down.doc.fill"
+                        systemImage: session.statusBadge == Copy.Issue.saved ? "checkmark" : "arrow.down.doc"
                     )
                     .font(.system(size: 12, weight: .semibold))
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(session.bundle == nil)
+                .disabled(session.ready == nil)
             }
         }
         .padding(20)
@@ -1030,7 +1129,7 @@ extension CanvasView {
 
         let size = NSSize(width: 640, height: 500)
         let (panel, content) = glass(size, radius: Tokens.Radius.tour)
-        let host = NSHostingView(rootView: ReportIssueView(session: session))
+        let host = NSHostingView(rootView: ReportIssueView(session: session).onGlass())
         host.frame = content.bounds
         host.autoresizingMask = [.width, .height]
         content.addSubview(host)
@@ -1057,7 +1156,7 @@ extension IssueReporter {
         while session.preparing && Date() < deadline {
             RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
         }
-        let root = ReportIssueView(session: session)
+        let root = ReportIssueView(session: session).onGlass()
             .frame(width: size.width, height: size.height)
             .background(Color(nsColor: Tokens.solid(light: !dark)))
         let host = NSHostingView(rootView: root)

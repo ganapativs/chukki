@@ -8,6 +8,7 @@ final class Clock {
     // digits clip a rolling digit at their own edge, so it never crosses the date
     private let digits = CALayer(), period = CATextLayer()
     private var cells: [CATextLayer] = [], shown = "", weightKey = highContrast, timer: Timer?
+    private var envObservers: [NSObjectProtocol] = []
     // light goes faint on Halftone and Glass at thin
     private var font: NSFont { .monospacedDigitSystemFont(ofSize: 28, weight: highContrast ? .regular : .light) }
     // "AM" and the date: one size, as one line
@@ -23,12 +24,12 @@ final class Clock {
         layer.zPosition = 0
         date.font = small
         date.fontSize = 13
-        date.contentsScale = 2
+        date.contentsScale = max(NSScreen.main?.backingScaleFactor ?? 2, 1)
         date.anchorPoint = .zero
         date.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
         period.font = small
         period.fontSize = 13
-        period.contentsScale = 2
+        period.contentsScale = max(NSScreen.main?.backingScaleFactor ?? 2, 1)
         period.anchorPoint = .zero
         period.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
         digits.anchorPoint = .zero
@@ -38,8 +39,38 @@ final class Clock {
         layer.addSublayer(period)
         layer.addSublayer(digits)
     }
+    deinit {
+        timer?.invalidate()
+        envObservers.forEach {
+            NotificationCenter.default.removeObserver($0)
+            NSWorkspace.shared.notificationCenter.removeObserver($0)
+        }
+    }
+    func setBackingScale(_ scale: CGFloat) {
+        let s = max(scale, 1)
+        date.contentsScale = s
+        period.contentsScale = s
+        for c in cells { c.contentsScale = s }
+    }
     /// Every minute on the minute; the first at the next one.
     func start(ink: NSColor) {
+        timer?.invalidate()
+        if envObservers.isEmpty {
+            let refresh: (Notification) -> Void = { [weak self] _ in
+                guard let self else { return }
+                self.time.setLocalizedDateFormatFromTemplate("jmm")
+                self.day.setLocalizedDateFormatFromTemplate("EEEEdMMMM")
+                self.shown = ""
+                self.tick(animated: false)
+            }
+            for name in [NSLocale.currentLocaleDidChangeNotification, Notification.Name.NSSystemTimeZoneDidChange] {
+                envObservers.append(
+                    NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main, using: refresh))
+            }
+            envObservers.append(
+                NSWorkspace.shared.notificationCenter.addObserver(
+                    forName: NSWorkspace.didWakeNotification, object: nil, queue: .main, using: refresh))
+        }
         paint(ink)
         tick(animated: false)
         let next = ceil(Date().timeIntervalSinceReferenceDate / 60) * 60
@@ -160,11 +191,11 @@ final class Clock {
             y.toValue = to
             g.animations!.append(y)
         }
-        g.duration = calm ? Tokens.calmFade : 0.36
+        g.duration = calm ? Tokens.calmFade : 0.28
         g.timingFunction = easeOut
         g.beginTime = CACurrentMediaTime() + (calm ? 0 : delay)
-        g.fillMode = .both
-        g.isRemovedOnCompletion = false
+        g.fillMode = .backwards
+        g.isRemovedOnCompletion = true
         l.opacity = fade.1
         l.add(g, forKey: "roll")
         CATransaction.commit()
@@ -201,7 +232,7 @@ extension CanvasView {
         let isTop = Settings.shared.string(.toolbarPlace) != "Left"
         let at =
             isTop
-            ? CGPoint(x: Shelf.edge, y: bounds.height - topSafeInset() - 28)
+            ? CGPoint(x: Shelf.edge + leftDockClearance(), y: bounds.height - topSafeInset() - 36)
             : CGPoint(x: bar.frame.maxX + 16, y: bar.frame.minY)
         let end = at.x + l.bounds.width + 24
         if l.position != at { l.position = at }

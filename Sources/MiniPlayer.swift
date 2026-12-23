@@ -45,7 +45,7 @@ final class MiniPlayer: NSView {
         picture.borderWidth = highContrast ? 1 : Tokens.hairline
         picture.borderColor = NSColor(white: 1, alpha: highContrast ? 0.6 : 0.22).cgColor
         picture.contentsGravity = .resizeAspect
-        picture.minificationFilter = .trilinear
+        picture.staysSharpWhenSmaller()
         picture.actions = Chrome.still("contents", "contentsRect", "bounds", "position")
         layer!.addSublayer(picture)
         controls.wantsLayer = true
@@ -274,7 +274,8 @@ final class MiniPlayer: NSView {
         let edge = MiniPlayer.edge - 2
         let nearTop = local.y >= pic.maxY - 36
         let onEdge =
-            pic.contains(local) && (local.x < edge || local.x > pic.maxX - edge || local.y < edge)
+            pic.contains(local)
+            && (local.x < edge || local.x > pic.maxX - edge || local.y < edge || local.y > pic.maxY - edge)
         let inBar = pipBar.frame.insetBy(dx: -4, dy: -4).contains(local)
         setPipBar(nearTop || onEdge || inBar)
         if pic.contains(local), !inBar, !onEdge, !e.modifierFlags.contains(.option), let sv = superview {
@@ -362,9 +363,11 @@ final class MiniPlayer: NSView {
         let wide = max(
             g.x == 0 ? -.infinity : g.frame.width + g.x * d.x,
             g.y == 0 ? -.infinity : (picH + g.y * d.y) * g.frame.width / picH)
+        let tileW = max(tile.size.width, 1)
+        let frameShape = g.frame.width / max(g.frame.height, 1)
         c.miniWide =
             tile === c.pip
-            ? 400 * wide / tile.size.width : MiniPlayer.wide(of: wide, shape: g.frame.width / g.frame.height)
+            ? 400 * wide / tileW : MiniPlayer.wide(of: wide, shape: frameShape)
         let s = c.miniFrame(self).size
         frame = NSRect(
             x: g.x < 0 ? g.frame.maxX - s.width : g.frame.minX, y: g.y < 0 ? g.frame.maxY - s.height : g.frame.minY,
@@ -383,6 +386,7 @@ final class MiniPlayer: NSView {
                 if !wasOnBar, pic.contains(p), pic.width > 0, pic.height > 0 {
                     c.pipClick(p.x / pic.width, 1 - p.y / pic.height)
                 }
+                if frame.origin != placed.origin { settle(.zero) }  // caught on its way, and not dragged
             } else {
                 go()
             }
@@ -447,11 +451,17 @@ final class MiniPlayer: NSView {
         }
     }
     /// The size is kept as the width of a 16:9 picture of the same area, so a tall video does not fill the screen.
-    static func wide(of width: CGFloat, shape k: CGFloat) -> CGFloat { width / (k * 9 / 16).squareRoot() }
+    static func wide(of width: CGFloat, shape k: CGFloat) -> CGFloat {
+        let safeK = k.isFinite && k > 0.05 ? k : 16.0 / 9.0
+        return width / (safeK * 9 / 16).squareRoot()
+    }
     static func size(_ wide: CGFloat, shape k: CGFloat, in b: CGSize) -> CGSize {
-        let w = min(max(wide, 240), b.width * 0.6) * (k * 9 / 16).squareRoot()
-        let h = min(w / k, b.height * 0.7)
-        return CGSize(width: (h * k).rounded(), height: h.rounded())
+        let safeK = k.isFinite && k > 0.05 ? k : 16.0 / 9.0
+        let maxW = b.width > 0 ? max(240, b.width * 0.6) : max(wide, 240)
+        let w = min(max(wide, 240), maxW) * (safeK * 9 / 16).squareRoot()
+        let maxH = b.height > 0 ? b.height * 0.7 : w / safeK
+        let h = max(1, min(w / safeK, maxH))
+        return CGSize(width: max(1, (h * safeK).rounded()), height: h.rounded())
     }
     func go() {
         guard let c = canvas else { return }
@@ -481,12 +491,35 @@ final class MiniPlayer: NSView {
     }
 }
 
+/// Composes a window-normalized crop `videoPart` (0...1, y down) into `CALayer.contentsRect` space (0...1, y up),
+/// preserving the tile's own `contentsRect` when the capture surface includes stage padding or a status bubble.
+func miniContentsRect(videoPart r: CGRect, tileContentsRect cr: CGRect) -> CGRect {
+    let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+    let base: CGRect = {
+        let hit = cr.intersection(unit)
+        return hit.isNull || hit.width < 0.05 || hit.height < 0.05 ? unit : hit
+    }()
+    let rx = min(max(r.minX, 0), 1)
+    let ry = min(max(r.minY, 0), 1)
+    let rw = min(max(r.width, 0), 1 - rx)
+    let rh = min(max(r.height, 0), 1 - ry)
+    let yUp = 1 - (ry + rh)
+    return CGRect(
+        x: base.minX + rx * base.width,
+        y: base.minY + yUp * base.height,
+        width: rw * base.width,
+        height: rh * base.height
+    )
+}
+
 extension CanvasView {
     /// The part of the tile that is in the view, 0...1: at the landing when the view flies.
     private func inView(_ t: Tile) -> CGFloat {
         let r = (fly?.to ?? cam).toView(t.layer.frame)
+        let area = r.width * r.height
+        guard area > 0 else { return 0 }
         let s = r.intersection(bounds)
-        return s.isNull ? 0 : s.width * s.height / (r.width * r.height)
+        return s.isNull ? 0 : s.width * s.height / area
     }
     /// Once a second, on the main thread (report). Remembers which window shows a moving picture while you see
     /// it (sound alone is music) and where in the window it moves (VideoPart.swift).
@@ -496,7 +529,10 @@ extension CanvasView {
             Tile.lock.lock()
             let v = t.video
             t.watched = t.media == .audio
-            if t.media == .quiet, now - t.quietAt > 10, t !== mini?.tile { t.video = VideoPart() }
+            if t.media == .quiet, now - t.quietAt > 10, t !== mini?.tile {
+                t.video = VideoPart()
+                t.videoGen &+= 1
+            }
             Tile.lock.unlock()
             if inView(t) >= 0.35 {
                 miniClosed.remove(t.id)
@@ -530,8 +566,11 @@ extension CanvasView {
         let now = CACurrentMediaTime()
         // A pause leaves the picture for 10 s (Chrome takes the sound mark off the tab); a pause by its own
         // button, until you close it. Never show a recording call tab as an uncropped full-window mini player.
+        let curMini = mini
         let can = tiles.values.filter { t in
-            t.videoAt > 0 && (t.media == .audio || t === mini?.tile && (mini!.pausedHere || now - t.quietAt < 10))
+            t.videoAt > 0
+                && (t.media == .audio
+                    || (curMini != nil && t === curMini?.tile && (curMini!.pausedHere || now - t.quietAt < 10)))
                 && (t.media != .recording || !t.videoPart.isNull)
                 && !miniClosed.contains(t.id) && t.window != nil && t.staged && !t.closing && t.paused == nil
                 && inView(t) < 0.35
@@ -561,8 +600,9 @@ extension CanvasView {
             mini!.showState()
         }
         let m = mini!
-        // a layer's units go up
-        m.picture.contentsRect = CGRect(x: r.minX, y: 1 - r.maxY, width: r.width, height: r.height)
+        // Compose the window-normalized video crop with the tile's own contentsRect so stage padding or Chrome
+        // status bubbles never bleed into MiniPlayer or clobber a PiP frame's partKey crop.
+        m.picture.contentsRect = miniContentsRect(videoPart: r, tileContentsRect: t.layer.contentsRect)
         let f = miniFrame(m)
         if m.placed != f, !m.held {
             m.placed = f
@@ -580,42 +620,54 @@ extension CanvasView {
             if miniNow == 0 { miniNow = UserDefaults.standard.double(forKey: "miniWide") }
             return miniNow > 0 ? miniNow : 400
         }
-        set { miniNow = min(max(newValue, 240), bounds.width * 0.6) }
+        set {
+            let cap = bounds.width > 0 ? max(240, bounds.width * 0.6) : max(newValue, 240)
+            miniNow = min(max(newValue, 240), cap)
+        }
     }
     // when you let go, not at each step
     func saveMini() { UserDefaults.standard.set(Double(miniWide), forKey: "miniWide") }
     /// In the corner you left it in (bit 0: right, bit 1: top), clear of the toolbar, the map and the frame-rate box.
     func miniFrame(_ m: MiniPlayer) -> CGRect {
         let r = miniPart(m.tile)
-        let k = min(miniWide / 400, bounds.height * 0.7 / m.tile.size.height)
+        let tw = max(m.tile.size.width, 1)
+        let th = max(m.tile.size.height, 1)
+        let k = min(miniWide / 400, max(bounds.height * 0.7, 120) / th)
         let s =
             m.tile === pip
             ? CGSize(
-                width: (m.tile.size.width * k).rounded(),
-                height: (m.tile.size.height * k).rounded() + MiniPlayer.pipHeader)
+                width: max(1, (tw * k).rounded()),
+                height: max(1, (th * k).rounded()) + MiniPlayer.pipHeader)
             : MiniPlayer.size(
-                miniWide, shape: r.width * m.tile.size.width / (r.height * m.tile.size.height), in: bounds.size)
+                miniWide, shape: (r.width * tw) / max(r.height * th, 1), in: bounds.size)
         let c = UserDefaults.standard.object(forKey: "miniCorner") as? Int ?? 3
         let right = c & 1 == 1
         let up = c & 2 == 2
         let full = immersed
         let none = full && !barsUp
         let box: CGFloat = full && right && fpsBox != nil ? 40 : 0
+        let barBottom =
+            playBar.map { !$0.isHidden && $0.alphaValue > 0.01 ? $0.frame.maxY + 12 : 16 } ?? 16
         let low =
-            (right ? (map.map { $0.isHidden || none ? 16 : shelfTop + 12 } ?? 16) : none ? 16 : CanvasView.aboveBar)
+            (right
+                ? (none ? 16 : max(barBottom, map.map { !$0.isHidden ? shelfTop + 12 : 16 } ?? 16))
+                : none ? 16 : CanvasView.aboveBar)
             + box
+        let rightClear = rightDockClearance()
         let top: CGFloat =
             // the title bar's buttons
             right && fpsBox != nil && !full ? 52 : window?.styleMask.contains(.fullScreen) == true ? 16 : 40
         m.autoresizingMask = [right ? .minXMargin : .maxXMargin, up ? .minYMargin : .maxYMargin]
         return CGRect(
-            origin: CGPoint(x: right ? bounds.width - s.width - 16 : 16, y: up ? bounds.height - s.height - top : low),
+            origin: CGPoint(
+                x: right ? bounds.width - s.width - 16 - rightClear : 16,
+                y: up ? bounds.height - s.height - top : low),
             size: s)
     }
     /// The rate and the sharpness its tile needs.
     func miniLOD(_ t: Tile) -> LOD {
         LOD(
-            res: LOD.pick(zoom: (mini?.frame.width ?? 400) / (miniPart(t).width * t.size.width), visible: 1).res,
+            res: LOD.pick(zoom: (mini?.frame.width ?? 400) / max(miniPart(t).width * t.size.width, 1), visible: 1).res,
             fps: min(stageHz, 60))
         // No video has more than 60 pictures a second; a page that draws 120 beside it cost the window
         // server a second full stream (800 Mpx/s).

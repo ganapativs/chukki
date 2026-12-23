@@ -58,7 +58,7 @@ Motion off (Settings > Appearance > Animations, or the Mac's own Reduce Motion; 
 
 ## 2. Themes and depth
 
-A theme sets palette and background. Grids move with the canvas (today's replicator); backdrops are one layer fixed to the window.
+A theme sets palette and background. Grids move with the canvas (today's replicator); backdrops are one layer fixed to the window. Eighteen built-in themes ship across Minimal, Craft, 3D Worlds (single-plane 1:1 4K photo worlds `Thar`, `Taj`, `Borealis`, `Spiti`, plus the 3-stratum procedural 3D `Citadel`), and Light (`Dawn`, `Paper`). Seven legacy themes migrate cleanly through `Theme.renamed` (15 aliases total). `CustomWallStore` stores up to 50 user-imported wallpapers under `Your Images` (`custom:<id>`) with EXIF-aware sizing capped at 3840x2160 (never upscaling), 304x202 thumbnails, Rec.709 light/dark polarity, and atomic `index.json` + `.bak` recovery. Settings > Appearance drives every control strictly from `Theme`'s capability flags (`supportsVariants`, `supportsParallax`, `supportsLightAngle`, `supportsColourWells`, `supportsGrid`, `supportsRipple`, `hasCustomizations`), hiding unusable controls on photo worlds, custom images, and `Void`.
 
 | Theme | Recipe | Tunable |
 | --- | --- | --- |
@@ -72,6 +72,7 @@ A theme sets palette and background. Grids move with the canvas (today's replica
 | Wave | seigaiha on red lacquer: #1C070C, radial #3E101A from the upper right; fans of radius 32 pt, 4 rings each, #F0B08C at 0.16, a 256 x 128 pt tile; grid off | colours, grid style |
 | Halftone | warm print: one bitmap at 1 pixel per cell, nearest filter; Bayer 8x8 dither of #3A352E cells on #0A0A0A, coverage 0.6 x (1 - d / 0.8)^1.2 from the top left corner, or from the last click on the canvas (section 12, item 7); ink #F2EEE6; grid off by default | cell size (Small 1 pt, the default; Medium 2; Large 3), colours, grid style |
 | Glass | desktop picture (`NSWorkspace.desktopImageURL`) blurred once (radius 60, saturation 1.4), cached; black dim whose opacity follows zoom, 0.20 overview to 0.50 at 100%; dots 0.10 | grid style |
+| Desktop | your desktop picture at the screen's own pixels, the part that lies under the window, so the canvas looks like the Mac's desktop; no blur, no dim, no vignette; taken again when the wallpaper changes, or after half an hour, and never during a swipe between desktops, kept in Application Support for a full screen Space (it has no desktop picture of its own); text #1D1D1F on a light picture, white on a dark one; grid off | grid style |
 | Void | lights off: #000000, no grid, light or shadow; every window gets a 1 pt hairline of white 0.10 | none |
 | Paper (light) | #F2F1ED, radial #FAFAF8; dots black 0.14; ink #1D1D1F; `.aqua`; every window a 1 pt hairline of the ink at 0.10, shadow 0.24 | colours, grid style |
 
@@ -85,7 +86,7 @@ Grid spacing 40 pt (world). Radial themes (Graphite, Blueprint, Paper) have a se
 
 1. Toolbar and map: system glass, the only live blur over moving content (about 1% of the screen). If the tour shows late frames, go solid while moving.
 2. Modal backdrop (switcher, shortcut sheet, first-run card): full-window `NSVisualEffectView` (`.fullScreenUI`) under the modal veil. While it shows, the camera is locked and tiles drop to 1 picture a second: blur over still content.
-3. Settings window: system material over a canvas you are not moving. Glass theme: a static bitmap.
+3. Settings window: system material over a canvas you are not moving. Glass theme: a static bitmap. Its lines, notes and button fills are the system's own levels: never set a text colour for a whole pane, the lines take it. Buttons are capsules; a row of choices is at the large size, where the system rounds it fully. On the glass of the tour and the report: `onGlass()`.
 4. Depth effect: a radial vignette under the world (black 0 to 0.45 at the corners), opacity follows zoom (0 at 100%, 1 at 20%). On a long jump (over 1.2 view widths), other tiles fade to 0.72 and back to 1 over 300 ms from 95% of the way (`camera.dim`): render-server animations, each from the value shown now. Tiles at rest stay at 1, pixel sharp.
 5. Lens: a layer above the world that modal surfaces scale to 0.985; the camera never sets it.
 
@@ -120,7 +121,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 | Dragged | scale 1.015, shadow 0.75 |
 | Stale (no picture for 3 s) | black 0.35; strip "Not updating. Click to make it live."; retry after 2 s, then click to restart |
 | Minimized in Chrome | black 0.5; "Minimized in Chrome. Click to bring it back." |
-| Shared place | its last picture and its own title, a small leaf in the strip: "Saving power. New picture every 30 seconds. Click the window to make it live." Chrome draws it again for each new picture |
+| Shared place | its last picture and its own title, a small leaf in the strip: "Saving power. Click the window to make it live." Chrome draws it again for each new picture |
 
 **Loader.** Frame 0: placeholder at `freeSpot` (fill #1A1A1D, Paper #E4E3DF; text white 0.62, Paper black 0.62), strip "New window · <profile>" for the whole wait, `tile.appear`, flight. Its face is the window to come, made once: title band 38 pt (0.04) with 3 dots of 12 pt (0.14), toolbar band 38 pt (0.025) with an address field (x 132, 0.42 wide, 24 tall, 0.06), a 2 pt progress track at its foot; in the middle the profile's letter in a 56 pt circle (incognito `eyeglasses`), the profile name (22 semibold; none: "New window") and one line (13 regular). 150 ms: the sweep (an accent gradient 0.3 of the width runs along the track every 1.2 s) and "Opening a new window in Chrome…". 3 s: "Chrome is slow to answer. Still waiting." 12 s or a refusal: the sweep stops, tile shakes (3 times, 6 pt, 300 ms), `tile.close`, toast, and the view goes back to where you asked from (unless you moved it). On arrival: the face and sweep move to the real window, and its first picture fades in over them (180 ms). Reduce Motion: no sweep.
 
@@ -130,7 +131,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 
 ## 5. Stacks
 
-- Form: drag a tile over 40% of another; the target rings and scales to 0.98. Release: `pile.gather`.
+- Form: drag a tile over 40% of another; the target rings and scales to 0.98 and offers Stack or Swap (below). Release on Stack: `pile.gather`.
 - Rest: top card flat and sharp; up to 3 below, rotated -2, +1.5, -2.6 degrees. Each is shown no larger than the top card and its bottom right corner lies one step past the card above, so a stack has one outline whatever sizes its windows have, and a stack of 30 is no larger than one of 4. The step is 24 world points at 50% zoom and closer and doubles per halving below that (at most 192), laid again at rest. Beside a near window the step and the turn shrink (to 0.2 at least) so that 24 points stay free. Hidden cards: 1 picture a second.
 - Your own scale: what a stack shows a window at is lent (`fitted`, `ownZoom`). Places, undo, the size menu and the way out of the stack use your own.
 - Badge: `square.stack` and the count. Strip: the top card's own name; VoiceOver adds "stack of 3" and the action "Fan Out Stack". Cards under the top: a 1 pt edge of the ink at 0.22 (a colour's own edge wins).
@@ -141,6 +142,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 - An open stack is a canvas of its own: the ring under the pointer, a click, the four-finger tap (back to this view), the strip's marks, a side (the window's real size; the scale is the layout's, so no corner), ⌃⌥ arrows from card to card. It stays open while you work in a card. A press outside, Escape, ⌃⌥S or going to another window closes it; arrows and Return close it with that card on top. Command-click selection is off in it.
 - Arrange: Fill Screen gives a stack its whole cell, spread and all; Grid, Around and Recent move it with its cards.
 - Tear off: drag a card out of the fan, or Option-drag the pile's strip. Past 64 screen points the card lifts and the pile closes.
+- Swap or stack: a window held over 40% of another (of the smaller of the two) shows a solid capsule on the other's middle: Stack, Swap. The side of that window your hand is on picks one; 6 points of rest at the middle. An accent plate slides under the choice (`hoverOut`, one tick), and for Swap a frame shows where the other window goes and how large. Release: `tile.arrange`, undo "Swap". Each window fits whole into the other's place, titles in line, never past its real size; a second swap puts both back. Command held: no choice, it lies where you put it. A card torn out of a stack can only stack.
 - Move: drag the strip, all cards follow. Jump arrows treat a pile as one tile; a jump key for a hidden card brings it on top. Key `stacks`.
 
 ## 6. Teleport
@@ -154,21 +156,21 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 
 ## 7. Settings
 
-⌘, or `gearshape`. Standard Settings window, 5 toolbar panes, live changes (Live windows too: each new hidden display takes about 3 s). 26 controls, and one stored point with no control.
+⌘, or `gearshape`. Standard Settings window, 5 toolbar panes, live changes (Live windows too, after about 6 s: a hidden display of the new width takes over). 26 controls, and one stored point with no control.
 
 | Pane | Control | Default | Key |
 | --- | --- | --- | --- |
-| Appearance | World (24 swatches, 4 columns, category filter pills: All, Minimal, Craft, 3D Worlds, Light) | Graphite | `theme` |
-| Appearance | World variant (1 to 8, plus Shuffle) | 0 | `bgVariant` |
-| Appearance | 3D parallax strength (0 to 100%) | 60 | `bgParallax` |
-| Appearance | Light angle (0 to 360°, shown for multi-plane worlds) | per world (`""`) | `bgLightAngle` |
+| Appearance | World (18 built-in swatches plus up to 50 imported images in Your Images, 4 columns, category filter pills: All, Minimal, Craft, 3D Worlds, Light, Your Images; single-plane 1:1 4K photo worlds: Thar, Taj, Borealis, Spiti; raymarched 3-stratum 3D world: Citadel) | Graphite | `theme` |
+| Appearance | World variant (1 to 8, plus Shuffle; shown only when `supportsVariants`: Ember, Tide, Dawn, Citadel) | 0 | `bgVariant` |
+| Appearance | 3D parallax strength (0 to 100%; shown only when `supportsParallax`: Citadel) | 60 | `bgParallax` |
+| Appearance | Light angle (0 to 360°; shown only when `supportsLightAngle`: Citadel) | per world (`""`) | `bgLightAngle` |
 | Appearance | Halftone cell size: Small, Medium, Large (Halftone only) | Small | `halftoneCell` |
 | Appearance | Gradient: 3 colour wells, angle (shown for Dusk only) | Dusk values | `gradient` |
-| Appearance | Colours: the theme's own in wells (the base, the light, the lines; a mesh: its 4 spots; Halftone: the base and the cells), and Reset once you changed one. Each theme keeps its own. Not for Dusk (its gradient), Glass, Void. A colour that text cannot be read on goes towards black (a light theme: white) until it can | the theme's | `themeColours<Theme>` |
-| Appearance | Grid: Dots, Lines, Off | per theme | `gridStyle` |
+| Appearance | Colours: the theme's own in wells (10 themes with `supportsColourWells`; hidden for Dusk, Glass, Desktop, Void, photo worlds, and Your Images), and Reset once you changed one. Each theme keeps its own. A colour that text cannot be read on goes towards black (a light theme: white) until it can | the theme's | `themeColours<Theme>` |
+| Appearance | Grid: Dots, Lines, Off (hidden when `!supportsGrid`: Void) | per theme | `gridStyle` |
 | Appearance | Animations (off and greyed while the Mac's Reduce Motion is on) | on | `motion` |
 | Appearance | Depth effect | on | `depth` |
-| Appearance | Ripple on click (a click on the empty canvas moves the mesh; greyed with animations off, with no grid, and in Halftone, where a click moves the light) | on | `ripple` |
+| Appearance | Ripple on click (hidden when `!supportsRipple`: Void and Halftone; greyed with animations off or grid off) | on | `ripple` |
 | (none) | Halftone's light: "x,y" in 0...1 of the view from the top left, set by a click on the canvas | `0,0` (the corner) | `halftoneAt` |
 | Canvas | Supported browser engines (default `All`: Chrome, Safari, Firefox, Brave, Edge, Dia, Safari Tech Preview) | All | `browserEngines` |
 | Canvas | Snap to grid | on | `snapGrid` |
@@ -177,7 +179,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 | Canvas | Profile for new windows: Ask each time, or a profile | Ask each time | `newWindowProfile` |
 | General | Sound effects: All, Snaps, Off | Snaps | `soundFX` |
 | General | Sound volume (0 to 100%) | 70 | `soundVolume` |
-| General | Show the canvas in full screen | on | `fullScreen` |
+| General | Show the canvas in full screen: it fills the screen at once, with no growing window and no message | on | `fullScreen` |
 | General | Haptic feedback: All, Snaps (guides, sizes, limits), Off; a change plays a sample | Snaps | `haptics` |
 | Canvas | Auto-rescue protected video (`autoRescueDRM`) | off | `autoRescueDRM` |
 | Canvas | A click opens the window in focus | off | `clickFocus` |
@@ -187,7 +189,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 | Canvas | Near-full backdrop: Blur, Dim, Canvas | Blur | `focusBackdrop` |
 | Canvas | Clock when you zoom out | on | `clock` |
 | Canvas | Save battery ("On battery, windows you are not using update at half speed.") | on | `batterySaver` |
-| Canvas | Live windows: 1, 2 or 4 that update at the same time; one hidden display each | 2 | `liveWindows` |
+| Canvas | Live windows: 1, 2 or 4 that update at the same time, together on one hidden display | 2 | `liveWindows` |
 | Canvas | New picture for the others: 15 seconds, 30 seconds, 1 minute | 30 seconds | `saverEvery` |
 | Music | Show what plays | on | `playBar` |
 | Music | Equalizer | on | `equalizer` |
@@ -236,7 +238,7 @@ Top-center (default; optional bottom-left via `toolbarPlace`), compact 7-icon gl
 | Chrome not installed | "Google Chrome isn't installed." | "Get Chrome" | none |
 | Hidden display failed | "Chukki couldn't start." "Your windows are safe in Chrome. Reopen to try again." | "Reopen Chukki" | one retry after 2 s |
 | Zero windows | a placeholder tile with its shadow; "No Chrome windows yet." "Double-click anywhere to open one." | "New Window" | none |
-| Launch | saved tiles show at once as placeholders with saved names (key `titles`), then fill in | none | 8 s: "No longer open in Chrome", fades after 2 s |
+| Launch | saved tiles show at once as placeholders with saved names (key `titles`), then fill in | none | 8 s: "No longer open", fades after 2 s |
 | Stream stopped | section 4 | click | 2 s retry |
 
 Every card but first run: a ghost window (280 pt wide, placeholder fill, shadow) with the state's symbol (28 pt, 0.58: `plus`, `power`, `arrow.down.circle`, `arrow.clockwise`, `exclamationmark.triangle`), 28 pt, title, 6, body, 20, the button, which is the default (accent; Return presses it). It comes as the toast does; one card in place of another swaps with no motion.
@@ -248,7 +250,7 @@ Toast: above the toolbar, glass, 6 s (10 s with a button), newest wins. A cross 
 | Action | First frame | Waits for | Chrome says no |
 | --- | --- | --- | --- |
 | New window | placeholder, flight | window, picture | shake, close, toast (12 s) |
-| Close | `tile.close` | window gone, 1.5 s | tile returns, focused; "Chrome is asking before it closes this window." |
+| Close | `tile.close` | window gone, 1.5 s | tile returns, focused; "The browser is asking before it closes this window." |
 | Jump | flight, ring | focus | 0.9 s, asked twice: "Keys did not reach that window. Click it once." |
 | Move, stack, rename, colour, theme | full result | nothing | none |
 
@@ -299,8 +301,9 @@ Rules for both:
 - A scroll is the page's; the canvas does not move while a window is locked.
 - Focus stays while you go from window to window by key, and after the overview when you come back by Option-Tab.
 - Another app's panel that opens on the hidden display (a clipboard shelf, a launcher) comes to your screen at once, at the same place there, no wider than it.
-- Each live window has a hidden display of its own and sits in its bottom-right corner, so Chrome flips its menus at the edge as on a real screen.
-- A quit takes the app off the screen and Chrome's windows home at once; the hidden displays then end one at a time, 2.6 s apart, and the process 2.6 s after the last (two live windows: about 8 s). Opened again in that time, the same process comes back with its canvas.
+- The live windows sit side by side on one hidden display, each in the bottom-right corner of its part. At the last part's right edge Chrome flips its menus as on a real screen. A menu that opens past any other window's right edge shows over the canvas; where your screen ends there, the view moves aside as far as it must and goes back when the menu closes.
+- The lid closes: the hidden display goes before it is shut, and the windows keep their last picture. The browsers are hidden meanwhile, so no window shows on the desktop, and the canvas is in front again if it was. About 3 s after you open the lid, behind the lock screen, they are live again at their places.
+- A quit takes the app off the screen and Chrome's windows home at once; the hidden display ends 2.6 s after that, and the process 2.6 s later (about 6 s). Opened again in that time, the same process comes back with its canvas.
 - A start shows each window where it was and as big as it was, however close you set them.
 - The handle of a stack stands on the bottom edge of its top card, and above the bars when they would cover it.
 - Each player has its own row with its own bars and its own stop and play. Stop, play and next press the page's own button, so they reach that player and no other. Whether it plays is what that button says, not the speaker mark in its title, which Chrome leaves standing. Pages of one browser share one sound, so their bars move alike.
@@ -309,7 +312,7 @@ Rules for both:
 - Moved out to the desktop, a window leaves its mark on the canvas at its spot; a click there, or Bring Back Window in the menus and the Dock's menu, brings it back to that spot.
 - Chrome's small window of a page (Google Meet's) shows on the canvas over any window; a click in it is a click in the real one.
 - Another app's drag (a screenshot's picture) passes over a window and goes in only where it rests for 0.15 s. From there it comes out at the window's edge and the screen's, so it can go on to another app or desktop.
-- A page's full screen (a video's f) fills that hidden display, and the view goes to it as in focus. Escape, or any way out of focus, ends it: the window gets its own size and place back. The canvas's own full screen never changes while a page is in full screen; if Chrome keeps it, a toast says so. Within 2.6 s of another display change it waits for the rest of that time, with a toast; a quit does not wait.
+- A page's full screen (a video's f) fills your screen, and the view goes to it as in focus. The video's last picture grows from its place in the page to its place on the screen (340 ms, curve 0.32 0.72 0 1) while black comes round it (160 ms), and turns into the moving video when that plays at its full size (250 ms), so no old or stretched picture shows. With no video found it is black alone. On the way out the film goes back the same way. The first time takes about 3 s, because the hidden display gets one window wide under the page: after 0.5 s the film dims to 40% with "Opening full screen…" (13 medium, white 0.92) over a 160 x 2 pt line that fills in the time it takes. The next times take about 0.4 s, with the still picture alone; the line comes only after 1.5 s. It never stays longer than 9 s. Reduce Motion or Animations off: no growing, only the change. Until a minute after the last one only the window you work in is live; then, with the pointer in no window, a wide display takes over. Escape, or any way out of focus, ends it: the window gets its own size and place back. The canvas's own full screen never changes while a page is in full screen; if Chrome keeps it, a toast says so. Within 2.6 s of another display change it waits for the rest of that time, with a toast; a quit does not wait.
 - With the title out the page's tabs beside it stay the page's. One more move up goes to the Mac's menu bar.
 - Nothing pops: what comes or goes fades and moves from what you see now, and can turn round half way. The clock is part of the zoom. Not blended, on purpose: the switcher (keys, many times a day) and a window's new page layout over 10% (a stretched page looks worse).
 - Reduce Motion: the same steps as fades.

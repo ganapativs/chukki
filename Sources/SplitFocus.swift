@@ -25,10 +25,12 @@ enum SplitRatio: CGFloat, CaseIterable {
 struct SplitPair: Equatable {
     var left: CGWindowID
     var right: CGWindowID
-    let leftWas: CGSize
-    let rightWas: CGSize
-    let leftPos: CGPoint
-    let rightPos: CGPoint
+    var leftWas: CGSize
+    var rightWas: CGSize
+    var leftPos: CGPoint
+    var rightPos: CGPoint
+    var leftZoom: CGFloat
+    var rightZoom: CGFloat
     var ratio: SplitRatio
     let returnCam: Camera
 }
@@ -140,14 +142,32 @@ final class SplitSeamView: NSView {
         return convert(r, to: view)
     }
 
+    func paintTheme() {
+        let light = Settings.shared.theme.light
+        let ink = Settings.shared.theme.ink
+        bar.backgroundColor = (light ? NSColor(white: 0.92, alpha: 0.85) : NSColor(white: 0.04, alpha: 0.92)).cgColor
+        grip.backgroundColor = ink.withAlphaComponent(hovering || dragging ? 0.72 : 0.36).cgColor
+        pill.layer?.backgroundColor =
+            (light ? NSColor(white: 0.98, alpha: 0.94) : NSColor(white: 0.13, alpha: 0.94)).cgColor
+        pill.layer?.borderColor = ink.withAlphaComponent(light ? 0.14 : 0.18).cgColor
+        pill.layer?.shadowOpacity = light ? 0.16 : 0.42
+        ratioBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
+        ratioBtn.hoverInk = ink
+        swapBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
+        swapBtn.hoverInk = ink
+        exitBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
+        exitBtn.hoverInk = ink
+        setRatio(ratio)
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if trackingAreas.isEmpty {
-            let strip = NSRect(x: bounds.midX - 14, y: 0, width: 28, height: bounds.height)
-            addTrackingArea(
-                NSTrackingArea(
-                    rect: strip, options: [.mouseEnteredAndExited, .activeAlways], owner: self))
-        }
+        for a in trackingAreas { removeTrackingArea(a) }
+        let strip = NSRect(x: bounds.midX - 14, y: 0, width: 28, height: bounds.height)
+        let zone = (!pill.isHidden && pill.alphaValue > 0.05) ? strip.union(pill.frame) : strip
+        addTrackingArea(
+            NSTrackingArea(
+                rect: zone, options: [.mouseEnteredAndExited, .activeAlways], owner: self))
     }
 
     override func mouseEntered(with e: NSEvent) {
@@ -231,6 +251,7 @@ final class SplitSeamView: NSView {
     private func updateChrome() {
         let show = hovering || dragging
         if show { pill.isHidden = false }
+        updateTrackingAreas()
         grip.backgroundColor = Settings.shared.theme.ink.withAlphaComponent(show ? 0.72 : 0.36).cgColor
         NSAnimationContext.runAnimationGroup({
             $0.duration = show ? Tokens.hoverIn : Tokens.hoverOut
@@ -239,6 +260,7 @@ final class SplitSeamView: NSView {
         }) { [weak self] in
             guard let self, !self.hovering, !self.dragging else { return }
             self.pill.isHidden = true
+            self.updateTrackingAreas()
         }
     }
 }
@@ -274,8 +296,18 @@ extension CanvasView {
         guard let (a, b) = resolveSplitCandidates() else {
             return showToast("Need at least two open windows for Split Focus")
         }
+        guard page?.id != a.id, page?.id != b.id else {
+            return showToast(Copy.Toast.pageStays)
+        }
+        guard free(.positions), free(.sizes), free(.view) else { return }
+        endRename(commit: true)
+        hideNearShade()
         if full != nil { endFull() }
         if fan != nil { gather(follow: false) }
+        if isUnder(a) { bringTop(a) }
+        if isUnder(b) { bringTop(b) }
+        if let f = fitted.removeValue(forKey: a.id) { setSize(a, zoom: f.own, centre: a.layer.position) }
+        if let f = fitted.removeValue(forKey: b.id) { setSize(b, zoom: f.own, centre: b.layer.position) }
         if !chosen.isEmpty { choose([]) }
         leaveTile()
         let savedCam = fly?.to ?? cam
@@ -283,8 +315,10 @@ extension CanvasView {
             left: a.id, right: b.id,
             leftWas: a.want ?? a.size, rightWas: b.want ?? b.size,
             leftPos: a.layer.position, rightPos: b.layer.position,
+            leftZoom: ownZoom(a), rightZoom: ownZoom(b),
             ratio: ratio, returnCam: savedCam)
         splitPair = pair
+        focus = a
         raise(a)
         raise(b)
         layoutSplitPair(pair, animated: true)
@@ -308,9 +342,10 @@ extension CanvasView {
 
     func swapSplitPair() {
         guard var pair = splitPair else { return }
-        let tmp = pair.left
-        pair.left = pair.right
-        pair.right = tmp
+        swap(&pair.left, &pair.right)
+        swap(&pair.leftWas, &pair.rightWas)
+        swap(&pair.leftPos, &pair.rightPos)
+        swap(&pair.leftZoom, &pair.rightZoom)
         splitPair = pair
         layoutSplitPair(pair, animated: true)
         haptic(.change)
@@ -326,13 +361,16 @@ extension CanvasView {
         CATransaction.begin()
         CATransaction.setDisableActions(!animated || calm)
         if let lt = tiles[pair.left] {
-            // Queue the browser resize before setSize updates t.size so sizeLanded still sees the delta.
+            dropHold(lt)
+            lt.strip.isHidden = isUnder(lt)
             sizeLanded(lt, pair.leftWas, immediate: true)
-            setSize(lt, size: pair.leftWas, zoom: ownZoom(lt), centre: pair.leftPos, moving: false)
+            setSize(lt, zoom: pair.leftZoom, centre: pair.leftPos, moving: false)
         }
         if let rt = tiles[pair.right] {
+            dropHold(rt)
+            rt.strip.isHidden = isUnder(rt)
             sizeLanded(rt, pair.rightWas, immediate: true)
-            setSize(rt, size: pair.rightWas, zoom: ownZoom(rt), centre: pair.rightPos, moving: false)
+            setSize(rt, zoom: pair.rightZoom, centre: pair.rightPos, moving: false)
         }
         CATransaction.commit()
         if animated {
@@ -362,7 +400,10 @@ extension CanvasView {
         let leftCentre = CGPoint(x: worldOrigin.x + leftW / 2, y: worldOrigin.y + totalH / 2)
         let rightCentre = CGPoint(x: worldOrigin.x + leftW + gap + rightW / 2, y: worldOrigin.y + totalH / 2)
 
-        // Queue the real browser resizes before setSize overwrites lt.size/rt.size (sizeLanded guards on delta).
+        // The window's size comes with the first picture of that size (takeSize). Until then each half shows the old
+        // picture cut to fit, not stretched (holdPart).
+        dropHold(lt)
+        dropHold(rt)
         sizeLanded(lt, leftSize, immediate: true)
         sizeLanded(rt, rightSize, immediate: true)
         CATransaction.begin()
@@ -372,12 +413,20 @@ extension CanvasView {
         lt.layer.isHidden = false
         lt.shadow.isHidden = false
         lt.strip.isHidden = true
+        lt.tilt = 0
+        lt.layer.transform = CATransform3DIdentity
+        lt.shadow.transform = CATransform3DIdentity
         rt.layer.isHidden = false
         rt.shadow.isHidden = false
         rt.strip.isHidden = true
-        setSize(lt, size: leftSize, zoom: 1, centre: leftCentre, moving: animated)
-        setSize(rt, size: rightSize, zoom: 1, centre: rightCentre, moving: animated)
+        rt.tilt = 0
+        rt.layer.transform = CATransform3DIdentity
+        rt.shadow.transform = CATransform3DIdentity
+        setSize(lt, zoom: 1, centre: leftCentre, moving: animated)
+        setSize(rt, zoom: 1, centre: rightCentre, moving: animated)
         CATransaction.commit()
+        holdPart(lt, leftSize)
+        holdPart(rt, rightSize)
 
         var c = Camera(scale: 1, offset: .zero)
         c.offset = CGPoint(x: 0, y: 0)

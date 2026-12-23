@@ -27,6 +27,8 @@ func appState(_ f: AppFacts) -> AppState {
 }
 
 private var autoTourShownThisRun = false
+private var openChromeGen = 0
+private var firstRunDismissGen = 0
 private let stateCacheLock = NSLock()
 private var cachedScreenOK = false
 private var cachedAccessOK = false
@@ -54,6 +56,10 @@ extension CanvasView {
     /// True when the interactive first-run story tour should open automatically after permissions are granted.
     /// Skipped during --selfcheck, test hooks, and off-screen snapshot runs unless invoked explicitly via openOnboarding().
     var shouldAutoOpenTour: Bool {
+        shouldAutoOpenTour(screen: CGPreflightScreenCaptureAccess(), access: AXIsProcessTrusted())
+    }
+    /// Reuses cached permission flags from `checkState()` so the 1 s timer avoids synchronous TCC IPC on main.
+    func shouldAutoOpenTour(screen: Bool, access: Bool) -> Bool {
         guard !autoTourShownThisRun,
             !hooks,
             !CommandLine.arguments.contains("--selfcheck"),
@@ -61,8 +67,8 @@ extension CanvasView {
             forcedState == nil,
             modal == nil,
             !Settings.shared.bool(.introSeen),
-            CGPreflightScreenCaptureAccess(),
-            AXIsProcessTrusted(),
+            screen,
+            access,
             screenAtLaunch,
             !stageFailed
         else { return false }
@@ -132,7 +138,7 @@ extension CanvasView {
         let s = forcedState ?? appState(f)
         if modal?.kind == .firstRun { updateGrants() }  // the check marks: asked once a second while the card shows
         if s == .firstRun, modal == nil, !firstRunClosed { openFirstRun() }
-        if s != .firstRun, s != .reopen, s != .noDisplay, shouldAutoOpenTour {
+        if s != .firstRun, s != .reopen, s != .noDisplay, shouldAutoOpenTour(screen: screen, access: access) {
             autoTourShownThisRun = true
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.modal == nil, !Settings.shared.bool(.introSeen) else { return }
@@ -169,13 +175,16 @@ extension CanvasView {
         // The grants came: the check mark shows for a moment, then the card goes (a card you opened from
         // Settings stays until you close it) and the interactive tour follows if unseen.
         if s != .firstRun, modal?.kind == .firstRun, !firstRunAsked {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                if self.modal?.kind == .firstRun, !self.firstRunAsked {
-                    self.closeModal()
-                    if self.shouldAutoOpenTour {
-                        autoTourShownThisRun = true
-                        self.openOnboarding()
-                    }
+            firstRunDismissGen += 1
+            let gen = firstRunDismissGen
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                guard let self, gen == firstRunDismissGen, self.modal?.kind == .firstRun, !self.firstRunAsked else {
+                    return
+                }
+                self.closeModal()
+                if self.shouldAutoOpenTour {
+                    autoTourShownThisRun = true
+                    self.openOnboarding()
                 }
             }
         }
@@ -214,7 +223,7 @@ extension CanvasView {
         case .notInstalled:
             (title, button, symbol, act) = (
                 c.notInstalled, c.getChrome, "arrow.down.circle",
-                { NSWorkspace.shared.open(URL(string: "https://www.google.com/chrome/")!) }
+                { if let url = URL(string: "https://www.google.com/chrome/") { NSWorkspace.shared.open(url) } }
             )
         case .noChrome:
             (title, body, button) =
@@ -295,7 +304,7 @@ extension CanvasView {
             Tokens.placeholderInk(light: light).withAlphaComponent(Tokens.stateIcon), symbol, title, size: 28,
             weight: .regular)
         g.addSublayer(icon)
-        for l in [sh, g] { v.layer!.addSublayer(l) }
+        for l in [sh, g] { v.layer?.addSublayer(l) }
         v.addSubview(t)
         v.addSubview(b)
         v.setAccessibilityElement(true)
@@ -341,9 +350,11 @@ extension CanvasView {
             let mid = h - 206 - CGFloat(i) * 48
             let well = NSView(frame: NSRect(x: 32, y: mid - 16, width: 32, height: 32))
             well.wantsLayer = true
-            well.layer!.cornerRadius = Tokens.Radius.button
-            well.layer!.cornerCurve = .continuous
-            well.layer!.backgroundColor = ink.withAlphaComponent(Tokens.well).cgColor
+            if let wl = well.layer {
+                wl.cornerRadius = Tokens.Radius.button
+                wl.cornerCurve = .continuous
+                wl.backgroundColor = ink.withAlphaComponent(Tokens.well).cgColor
+            }
             let sym = NSImageView(frame: well.bounds)
             sym.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             sym.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 16, weight: .regular)
@@ -430,7 +441,10 @@ extension CanvasView {
         cfg.activates = false
         NSWorkspace.shared.openApplication(at: url, configuration: cfg)
         log("state: Open Chrome pressed")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+        openChromeGen += 1
+        let gen = openChromeGen
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self, gen == openChromeGen, !Tile.quitting else { return }
             if self.chrome == nil && !BrowserRegistry.shared.anyEnabledBrowserRunning {
                 self.chromeLate = true
                 log("state: Chrome did not start in 10 s")
@@ -463,5 +477,8 @@ func startAgain() {
 var granted: Bool { CGPreflightScreenCaptureAccess() && AXIsProcessTrusted() }
 /// A pane of System Settings > Privacy & Security.
 func openPrivacy(_ pane: String) {
-    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!)
+    guard pane.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }),
+        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")
+    else { return }
+    NSWorkspace.shared.open(url)
 }

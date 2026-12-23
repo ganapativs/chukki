@@ -157,8 +157,9 @@ import ScreenCaptureKit
             }
             if canvasOnTop(p) {
                 let foreign = ui { () -> Tile? in
+                    guard let win = self.v.window else { return nil }
                     let vp = self.v.convert(
-                        self.v.window!.convertPoint(fromScreen: NSPoint(x: p.x, y: self.top - p.y)), from: nil)
+                        win.convertPoint(fromScreen: NSPoint(x: p.x, y: self.top - p.y)), from: nil)
                     return self.v.tile(at: vp).flatMap { t in self.mine.contains { $0 === t } ? nil : t }
                 }
                 if foreign == nil { return true }
@@ -174,9 +175,11 @@ import ScreenCaptureKit
             guard !aborted else { return false }
             if NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() { return true }
             let id = focusedID() ?? 0
-            if chromeFront, ui({ self.mine.contains { $0.id == id } && self.v.window!.isOnActiveSpace }) { return true }
+            if chromeFront, ui({ self.mine.contains { $0.id == id } && self.v.window?.isOnActiveSpace == true }) {
+                return true
+            }
             stop(
-                "keys would go to \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?") window \(id), canvas on this Space \(ui { self.v.window!.isOnActiveSpace })"
+                "keys would go to \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?") window \(id), canvas on this Space \(ui { self.v.window?.isOnActiveSpace == true })"
             )
             return false
         }
@@ -208,9 +211,10 @@ import ScreenCaptureKit
             ui {
                 var b: CFTypeRef?
                 guard let e = self.v.axOf(t),
-                    AXUIElementCopyAttributeValue(e, kAXCloseButtonAttribute as CFString, &b) == .success
+                    AXUIElementCopyAttributeValue(e, kAXCloseButtonAttribute as CFString, &b) == .success,
+                    let btn = b, CFGetTypeID(btn) == AXUIElementGetTypeID()
                 else { return false }
-                return AXUIElementPerformAction(b as! AXUIElement, kAXPressAction as CFString) == .success
+                return AXUIElementPerformAction(btn as! AXUIElement, kAXPressAction as CFString) == .success
             }
         }
         func proof(_ name: String) {  // picture of the real screen, taken by the app
@@ -248,7 +252,10 @@ import ScreenCaptureKit
                 if let t = ui({ self.v.tiles.first { $0.key > after }?.value }) { mine.append(t) }
                 return nil
             }
-            let t = ui { self.v.tiles.filter { $0.key > after }.min { $0.key < $1.key }!.value }
+            guard let t = ui({ self.v.tiles.filter { $0.key > after }.min { $0.key < $1.key }?.value }) else {
+                check("\(label): tile remained available after appearing", false)
+                return nil
+            }
             mine.append(t)
             pause(0.8)
             let c = world(t)
@@ -691,7 +698,10 @@ import ScreenCaptureKit
                 let pressed = !aborted && wait(3) { self.focusedID() == sib.id } && file(.reopenClosed)
                 if pressed, wait(25, { self.v.tiles.contains { $0.key > after && $0.value.staged } }) {
                     pause(2.5)
-                    let r = ui { self.v.tiles.filter { $0.key > after }.min { $0.key < $1.key }!.value }
+                    guard let r = ui({ self.v.tiles.filter { $0.key > after }.min { $0.key < $1.key }?.value }) else {
+                        check("D: File > Re-open closed kept the tile alive", false)
+                        break reopen
+                    }
                     mine.append(r)
                     let now = world(r)
                     let f = ui { liveFrame(r.id) ?? .zero }
@@ -796,13 +806,16 @@ import ScreenCaptureKit
                         ["New Tab", "Untitled", "fps=", "chukki reopen", "New Incognito"].contains(where: ttl.hasPrefix)
                     else { continue }
                     var b: CFTypeRef?
-                    if ui({ AXUIElementCopyAttributeValue(e, kAXCloseButtonAttribute as CFString, &b) }) == .success {
+                    if ui({ AXUIElementCopyAttributeValue(e, kAXCloseButtonAttribute as CFString, &b) }) == .success,
+                        let btn = b, CFGetTypeID(btn) == AXUIElementGetTypeID()
+                    {
                         log(
-                            "E2E note: closed stray test window \(id): \(ui { AXUIElementPerformAction(b as! AXUIElement, kAXPressAction as CFString) } == .success)"
+                            "E2E note: closed stray test window \(id): \(ui { AXUIElementPerformAction(btn as! AXUIElement, kAXPressAction as CFString) } == .success)"
                         )
                     }
                 }
             }
+            try? FileManager.default.removeItem(at: outDir.appendingPathComponent("e2e-page.html"))
             pause(1)
             let now = chromeWindows().filter { $0 > startMax }
             check(

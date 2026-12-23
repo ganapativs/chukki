@@ -213,6 +213,10 @@ private final class LauncherHitView: NSView {
         onHoverChange?(true)
     }
     override func mouseExited(with e: NSEvent) {
+        if let l = layer {
+            l.removeAnimation(forKey: "press")
+            l.opacity = 1
+        }
         CATransaction.begin()
         CATransaction.setAnimationDuration(Tokens.hoverOut)
         layer?.backgroundColor = restingFill
@@ -261,6 +265,13 @@ private final class LauncherHitView: NSView {
         } else {
             haptic(.press)
             onClick?(e.modifierFlags)
+        }
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil, let l = layer {
+            l.removeAnimation(forKey: "press")
+            l.opacity = 1
         }
     }
     override func accessibilityPerformPress() -> Bool {
@@ -439,8 +450,19 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         l.add(scale, forKey: "scaleIn")
     }
 
+    private var dismissing = false
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !dismissing else { return nil }
+        return super.hitTest(point)
+    }
+
     func dismiss(animated: Bool = true, done: @escaping () -> Void = {}) {
+        dismissing = true
+        onPick = nil
+        onDismiss = nil
         guard animated, !calm, let l = layer else {
+            layer?.removeAllAnimations()
             removeFromSuperview()
             done()
             return
@@ -455,6 +477,8 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         scale.toValue = NSValue(caTransform3D: edgeScaleTransform(0.97))
         scale.duration = 0.11
         scale.timingFunction = easeOut
+        l.removeAnimation(forKey: "fadeIn")
+        l.removeAnimation(forKey: "scaleIn")
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak self] in
             self?.removeFromSuperview()
@@ -695,9 +719,12 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
                         frame: NSRect(x: row.bounds.width - altW - 6, y: 8, width: altW, height: 20))
                     alt.wantsLayer = true
                     alt.layer!.cornerRadius = 10
-                    alt.restingFill = ink.withAlphaComponent(light ? 0.06 : 0.07).cgColor
-                    alt.hoverFill = privateAccent.withAlphaComponent(light ? 0.16 : 0.24).cgColor
+                    alt.restingFill =
+                        ink.withAlphaComponent(picked ? (light ? 0.11 : 0.11) : (light ? 0.06 : 0.07)).cgColor
+                    alt.hoverFill = privateAccent.withAlphaComponent(light ? 0.18 : 0.26).cgColor
                     alt.layer!.backgroundColor = alt.restingFill
+                    alt.layer!.borderWidth = Tokens.hairline
+                    alt.layer!.borderColor = ink.withAlphaComponent(light ? 0.14 : 0.12).cgColor
                     let al = textLabel(
                         altLabel, (10, .medium, 0), ink.withAlphaComponent(Tokens.inkSecondary), align: .center)
                     al.frame = NSRect(x: 0, y: 3, width: altW, height: 13)
@@ -710,6 +737,9 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
                     alt.onClick = { [weak self] _ in
                         self?.onPick?(.browser(bundleID: bid, profile: prof, incognito: true))
                     }
+                    alt.setAccessibilityElement(true)
+                    alt.setAccessibilityRole(.button)
+                    alt.setAccessibilityLabel("New \(altLabel) Window for \(entry.title)")
                     row.addSubview(alt)
                 } else if isSearching {
                     let chipLabel = entry.incognito ? entry.privateLabel : entry.browserShortName
@@ -746,12 +776,12 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
                     titleLabel.stringValue = entry.title
                 }
                 let hasSub = isSearching || !entry.subtitle.isEmpty
-                titleLabel.frame = NSRect(x: 40, y: hasSub ? 15 : 8, width: textW, height: 16)
+                titleLabel.frame = NSRect(x: 40, y: hasSub ? 17 : 10, width: textW, height: 16)
                 row.addSubview(titleLabel)
                 if hasSub {
                     let sub = textLabel(entry.subtitle, (10.5, .regular, 0), ink.withAlphaComponent(Tokens.inkTertiary))
                     sub.lineBreakMode = .byTruncatingTail
-                    sub.frame = NSRect(x: 40, y: 3, width: textW, height: 13)
+                    sub.frame = NSRect(x: 40, y: 2.5, width: textW, height: 13)
                     row.addSubview(sub)
                 }
                 row.setAccessibilityElement(true)
@@ -808,6 +838,9 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
                     cv.addSubview(dot)
                 }
                 cv.onClick = { [weak self] _ in self?.onPick?(chip.target) }
+                cv.setAccessibilityElement(true)
+                cv.setAccessibilityRole(.button)
+                cv.setAccessibilityLabel("\(chip.title), \(chip.subtitle)")
                 bodyContainer.addSubview(cv)
             }
             cursorY -= 6
@@ -829,6 +862,17 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         rebuildBody()
     }
 
+    /// The keyboard stays in the field, so VoiceOver hears of a pick only when it is told.
+    private func say(_ s: String) {
+        NSAccessibility.post(
+            element: self, notification: .announcementRequested,
+            userInfo: [.announcement: s, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+    private func sayPick() {
+        guard visibleEntries.indices.contains(pickIndex) else { return }
+        let e = visibleEntries[pickIndex]
+        say([e.title, e.subtitle].filter { !$0.isEmpty }.joined(separator: ", "))
+    }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
         case #selector(NSResponder.cancelOperation(_:)):
@@ -842,12 +886,14 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             if !visibleEntries.isEmpty {
                 pickIndex = min(visibleEntries.count - 1, pickIndex + 1)
                 rebuildBody()
+                sayPick()
             }
             return true
         case #selector(NSResponder.moveUp(_:)):
             if !visibleEntries.isEmpty {
                 pickIndex = max(0, pickIndex - 1)
                 rebuildBody()
+                sayPick()
             }
             return true
         case #selector(NSResponder.moveLeft(_:)), #selector(NSResponder.moveRight(_:)):
@@ -856,6 +902,7 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             let step = selector == #selector(NSResponder.moveRight(_:)) ? 1 : -1
             let next = (cur + step + model.browsers.count) % model.browsers.count
             selectBrowser(model.browsers[next].bundleID)
+            say(model.browsers[next].fullName)
             return true
         case #selector(NSResponder.insertNewline(_:)),
             #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):

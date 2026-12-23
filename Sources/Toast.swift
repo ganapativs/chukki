@@ -366,6 +366,7 @@ final class Press: NSButton {
         self.act = act
         target = self
         action = #selector(fire)
+        if #available(macOS 26.0, *) { borderShape = .capsule }  // as round as every other button of the app
     }
     @objc func fire() {
         haptic(.press)
@@ -485,18 +486,23 @@ extension CanvasView {
             b.contentTintColor = NSColor(cgColor: Tokens.onAccent(self))
             b.hoverInk = ink
             if enter { b.keyEquivalent = "\r" }  // Return: Try Again
-            b.live = { [weak self] in self?.modal == nil }
+            b.live = { [weak self] in
+                self?.modal == nil && self?.fan == nil && self?.newWindowPopover == nil
+            }
             b.press = true
             b.wantsLayer = true  // Try Again answers the press like the toolbar's buttons
             return b
         }
         let lw = label.fittingSize.width.rounded(.up)
         let bw = buttons.map { $0.fittingSize.width.rounded(.up) + 20 }
-        let w = 16 + lw + bw.reduce(0) { $0 + 12 + $1 } + (close == nil ? 16 : 8 + 24 + 6)
+        let rawW = 16 + lw + bw.reduce(0) { $0 + 12 + $1 } + (close == nil ? 16 : 8 + 24 + 6)
+        let maxW = bounds.width > 0 ? max(180, bounds.width - 32 - rightDockClearance()) : rawW
+        let w = min(rawW, maxW)
+        let shownLW = max(40, lw - max(0, rawW - w))
         let (panel, content) = glass(NSSize(width: w, height: 36), radius: Tokens.Radius.toolbar)
-        label.frame = NSRect(x: 16, y: 9, width: lw, height: 18)
+        label.frame = NSRect(x: 16, y: 9, width: shownLW, height: 18)
         content.addSubview(label)
-        var x = 16 + lw
+        var x = 16 + shownLW
         for (b, w) in zip(buttons, bw) {
             b.frame = NSRect(x: x + 12, y: 6, width: w, height: 24)
             b.ground = NSColor(cgColor: Tokens.accentFill(self))
@@ -561,20 +567,24 @@ extension CanvasView {
         NSAccessibility.post(
             element: p, notification: .announcementRequested,
             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
-        log("toast: \(text)")
+        log("toast: \(unnamed(text))")
         // The pointer resting on the toast keeps it (Try Again is 10 s to reach, and a hand on the button
-        // must not lose it): look again each second.
-        func expire() {
-            guard toast === p else { return }
-            if stageManagerCame
-                || p.frame.contains(convert(window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil))
+        // must not lose it): look again each second. Sticky applies per toast (e.g. Stage Manager).
+        let isSticky = text == Copy.Toast.stageManager
+        if isSticky { p.setAccessibilityIdentifier("stageManager") }
+        scheduleToastExpire(p, delay: action == nil ? 6 : 10, sticky: isSticky)
+    }
+    private func scheduleToastExpire(_ p: NSView, delay: TimeInterval, sticky: Bool = false) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak p] in
+            guard let self, let p, self.toast === p else { return }
+            if (sticky && self.stageManagerCame)
+                || p.frame.contains(self.convert(self.window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil))
             {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { expire() }
+                self.scheduleToastExpire(p, delay: 1, sticky: sticky)
             } else {
-                hideToast()
+                self.hideToast()
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + (action == nil ? 6 : 10)) { expire() }
     }
     func hideToast(replaced: Bool = false) {
         guard let p = toast else { return }
@@ -638,7 +648,8 @@ extension CanvasView {
         let from = coach?.alphaValue ?? 0
         coach?.removeFromSuperview()  // made again (a new ink, new keys): it goes on from what you see
         let p = pill(Copy.coach())
-        p.setFrameOrigin(NSPoint(x: 16, y: CanvasView.aboveBar))
+        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
+        p.setFrameOrigin(NSPoint(x: 16, y: isTop ? 16 : CanvasView.aboveBar))
         p.alphaValue = from
         p.isHidden = shownState != .ok  // a state card says what to do first
         addSubview(p, positioned: .below, relativeTo: toolbar)  // under a modal's blur too
@@ -666,3 +677,6 @@ extension CanvasView {
         }) { c.removeFromSuperview() }
     }
 }
+
+/// A toast for the log: what it quotes is a name you gave or a page's title, and a log goes into a report.
+func unnamed(_ text: String) -> String { String(text.prefix { !"\"\u{201C}".contains($0) }) }

@@ -38,13 +38,28 @@ func peekSpot(_ size: CGSize, place: CGRect, stage: CGRect, out: CGFloat = 24) -
     return stage.contains(r) ? r.origin : nil
 }
 
+private var compactingTiles = Set<CGWindowID>()  // main thread: deduplicates concurrent .shared compactions
+
 extension CanvasView {
+    /// Its real window has a new size or place. Chrome needs a moment on top to paint the new part and stops when the
+    /// window is covered: a picture taken then stayed for half a minute with a white strip at its right. So no lid for
+    /// `paintWait`, and a new picture soon if another window came over it (halfPainted).
+    func newShape(_ t: Tile) {
+        t.shapedAt = CACurrentMediaTime()
+        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.paintWait + 0.1) { [weak self] in
+            guard let self, self.painted(t) else { return }  // a drag of its side: only the last size counts
+            self.settled = false
+            self.wake()
+        }
+    }
+    func painted(_ t: Tile) -> Bool { CACurrentMediaTime() - t.shapedAt >= Tokens.paintWait }
     /// The leaf in the strip: on while the window saves power.
     func setSaver(_ t: Tile, _ on: Bool) {
         let wasOn = !t.stateMark.isHidden && t.media == .quiet && !isPinnedLive(t)
         guard wasOn != on else { return }
         if on {
             t.peekAt = CACurrentMediaTime()
+            t.halfPainted = t.peekAt - t.shapedAt < Tokens.paintWait
             let c = t.layer.contents
             let w = (c as? IOSurface)?.width ?? asCGImage(c)?.width ?? 0
             t.peekRes = CGFloat(w) * t.layer.contentsRect.width / (2 * max(t.size.width, 1))
@@ -66,9 +81,13 @@ extension CanvasView {
         else { return }
         let now = CACurrentMediaTime()
         let waiting = tiles.values.filter { $0.paused == .shared }
-        func res(_ t: Tile) -> CGFloat { saverRes(waiting: max(waiting.count, 1), wanted: t.wanted.res, compact: true) }
-        func soft(_ t: Tile) -> Bool { t.peekRes < res(t) * 0.95 }
         func seen(_ t: Tile) -> Bool { cam.toView(t.layer.frame).intersects(bounds) }
+        func res(_ t: Tile) -> CGFloat {
+            let base = saverRes(waiting: max(waiting.count, 1), wanted: t.wanted.res, compact: true)
+            if seen(t) { return min(0.75, max(base, waiting.count <= 6 ? 0.75 : 0.5)) }
+            return min(base, 0.25)
+        }
+        func soft(_ t: Tile) -> Bool { t.halfPainted || t.peekRes < res(t) * 0.95 }
         guard
             let t = waiting.filter({
                 $0.staged && !$0.closing && !isUnder($0)
@@ -85,24 +104,29 @@ extension CanvasView {
         let captureK: CGFloat = (t.media == .audio || t.song?.cover != nil) ? 1.0 : k
         t.peekAt = now
         t.peekRes = k
+        t.halfPainted = false
         peeking = t.id  // set before it is taken: one that fails is tried again after 30 s, not at each look
         axQueue.async { axSet(ax, at: p) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self else { return }
             if self.peeking == t.id, t.peekAt == now { self.peekEnd(t, ax) }
         }  // the capture never answered
         // Chrome paints it again some 0.1 to 0.5 s after it shows
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self else { return }
+            guard self.peeking == t.id, t.peekAt == now else { return }
             guard self.tiles[t.id] === t, t.paused == .shared else { return self.peekEnd(t, ax) }
             let cfg = SCStreamConfiguration()
-            cfg.width = Int(t.size.width * 2 * captureK)
-            cfg.height = Int(t.size.height * 2 * captureK)
+            cfg.width = max(64, Int((t.size.width * 2 * captureK).rounded()))
+            cfg.height = max(64, Int((t.size.height * 2 * captureK).rounded()))
             cfg.showsCursor = false
             cfg.ignoreShadowsSingleWindow = true
             SCScreenshotManager.captureImage(
                 contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: cfg
-            ) { img, err in
+            ) { [weak self] img, _ in
                 DispatchQueue.main.async {
-                    self.peekEnd(t, ax)
+                    guard let self else { return }
+                    if self.peeking == t.id, t.peekAt == now { self.peekEnd(t, ax) }
                     guard let img, self.tiles[t.id] === t, t.paused == .shared else { return }
                     self.takeCover(t, img, fromStageRegion: t.part != nil)
                     CATransaction.begin()
@@ -123,28 +147,44 @@ extension CanvasView {
         guard forceLow || waiting >= 1 || t.paused == .shared, let c = t.layer.contents else { return }
         let isSurface = c is IOSurface
         let srcW = (c as? IOSurface)?.width ?? asCGImage(c)?.width ?? 0
+        let visible = cam.toView(t.layer.frame).intersects(bounds)
         let baseRes =
             forceLow
             ? CGFloat(0.125)
             : saverRes(waiting: max(waiting, 1), wanted: t.wanted.res, compact: true)
-        let res =
-            !forceLow && waiting <= 2 && (t === focus || t.id == fullBefore)
-            ? max(0.75, baseRes)
-            : baseRes
+        // Keep visible .shared tiles crisp (0.5x-0.75x) while aggressively compacting off-screen .shared tiles
+        // (<= 0.25x, or 0.125x under memory pressure) so WindowServer reclaims IOSurface RAM immediately.
+        let res: CGFloat
+        if forceLow {
+            res = 0.125
+        } else if visible {
+            // a flight into it shows this picture until its stream is back
+            if !forceLow, isSurface, t === focus || t.id == fullBefore { return }
+            let floor: CGFloat = (waiting <= 6 || t === focus || t.id == fullBefore) ? 0.75 : 0.5
+            res = min(0.75, max(baseRes, floor))
+        } else {
+            res = min(baseRes, 0.25)
+        }
         let targetW = max(96, Int((t.size.width * 2 * res).rounded()))
         let targetH = max(64, Int((t.size.height * 2 * res).rounded()))
-        guard isSurface || srcW > targetW + targetW / 3 else { return }
-        let crop = t.layer.contentsRect
+        guard isSurface || srcW > targetW + 64 else { return }
         let id = t.id
+        guard compactingTiles.insert(id).inserted else { return }
+        let crop = t.layer.contentsRect
+        let srcObj = c as AnyObject
         let surf = c as? IOSurface
         surf?.incrementUseCount()
         let work = { [weak self, weak t] in
-            let maxDim = CGFloat(max(targetW, targetH))
-            let img = snapshotSurface(c, contentsRect: crop, maxDim: maxDim)
-            surf?.decrementUseCount()
-            guard let img else { return }
+            let img: CGImage? = autoreleasepool {
+                defer { surf?.decrementUseCount() }
+                let maxDim = CGFloat(max(targetW, targetH))
+                return snapshotSurface(c, contentsRect: crop, maxDim: maxDim)
+            }
             DispatchQueue.main.async {
-                guard let self, let t, self.tiles[id] === t, t.paused == .shared else { return }
+                compactingTiles.remove(id)
+                guard let self, let t, let img, self.tiles[id] === t, t.paused == .shared,
+                    t.layer.contents as AnyObject === srcObj
+                else { return }
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 t.layer.contents = img
@@ -161,10 +201,11 @@ extension CanvasView {
     }
     /// Back to its place, also when you clicked it meanwhile. Not a window that left the canvas.
     func peekEnd(_ t: Tile, _ ax: AXUIElement) {
-        guard tiles[t.id] === t, let r = place(t) else {
-            peeking = nil
+        let id = t.id
+        guard tiles[id] === t, let r = place(t) else {
+            if peeking == id { peeking = nil }
             return
         }
-        move(ax, to: r) { self.peeking = nil }
+        move(ax, to: r) { [weak self] in if self?.peeking == id { self?.peeking = nil } }
     }
 }

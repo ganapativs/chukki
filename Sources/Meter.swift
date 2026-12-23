@@ -6,7 +6,8 @@ import ScreenCaptureKit
 extension CanvasView {
     /// A point of the view in CG's screen points.
     func cgPoint(_ p: CGPoint) -> CGPoint {
-        let s = window!.convertPoint(toScreen: convert(p, to: nil))
+        guard let w = window else { return .zero }
+        let s = w.convertPoint(toScreen: convert(p, to: nil))
         return CGPoint(x: s.x, y: mainTop() - s.y)
     }
     @objc func toggleMeter() {
@@ -50,9 +51,11 @@ extension CanvasView {
         settled = false  // the mini player makes room
         // Your whole canvas but the strip with this box. ponytail: the rectangle of now; turn it off and on
         // after you move the canvas to another screen
-        let top = cgPoint(CGPoint(x: 0, y: bounds.height))
-        NativeMeter.shared.start(
-            CGRect(x: top.x, y: top.y + 44, width: bounds.width, height: bounds.height - 44), label: "")
+        if window != nil, bounds.width > 0, bounds.height > 44 {
+            let top = cgPoint(CGPoint(x: 0, y: bounds.height))
+            NativeMeter.shared.start(
+                CGRect(x: top.x, y: top.y + 44, width: bounds.width, height: bounds.height - 44), label: "")
+        }
         log("meter: on")
         fpsShow(chrome: 0, canvas: 0, delay: nil)
     }
@@ -87,9 +90,9 @@ extension CanvasView {
     /// Once a second (report). chrome: new pictures Chrome drew on the hidden display; canvas: those this app
     /// put on its canvas; the display's: those the window server showed on your screen.
     func fpsShow(chrome: Int, canvas: Int, delay: Double?) {
-        guard fpsBox != nil else { return }
+        guard let box = fpsBox, fpsText.count >= 2 else { return }
         let d = NativeMeter.shared.take()
-        let gap = Double(d.longest + 1) * NativeMeter.shared.period
+        let gap = Double(d.longest + 1) * NativeMeter.shared.currentPeriod
         // the last 10 seconds in which the page really moved
         if chrome > 60 { fpsLows = (fpsLows + [d.new]).suffix(10) }
         // the fault to look for: Chrome draws them, your screen does not show them
@@ -106,7 +109,7 @@ extension CanvasView {
         let l = fpsText[1]
         l.sizeToFit()
         // on the right margin: "9 ms" is shorter than "999 ms"
-        l.setFrameOrigin(NSPoint(x: fpsBox!.bounds.width - 14 - l.frame.width, y: l.frame.minY))
+        l.setFrameOrigin(NSPoint(x: box.bounds.width - 14 - l.frame.width, y: l.frame.minY))
         if d.new > 1 {
             log(
                 "meter: chrome=\(chrome) canvas=\(canvas) display=\(d.new) idle=\(d.idle) unseen=\(d.skipped) gap=\(Int(gap))ms delay=\(delay.map { String(format: "%.1f", $0) } ?? "-")ms"
@@ -126,23 +129,25 @@ struct HeadWatch {
     private var was: [UInt32] = [], n = 0, changed = 0, moved = 0, lo = Int.max, hi = -1, at = 0.0,
         places: [String] = [], saved = 0, old: Data?
     mutating func look(_ s: IOSurface, _ what: String, place: String = "") {
-        s.lock(options: .readOnly, seed: nil)
-        defer { s.unlock(options: .readOnly, seed: nil) }
         let w = s.width
         let h = s.height
         let row = s.bytesPerRow
-        let p = s.baseAddress
         // full size, 2 pixels a point: the window from its top, or the strip of your screen over it
-        guard w > 1000, h >= 118 else { return }
+        guard w > 1000, h >= 118, row >= w * 4,
+            s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241 || s.bytesPerElement == 4,
+            s.lock(options: .readOnly, seed: nil) == kIOReturnSuccess
+        else { return }
+        defer { s.unlock(options: .readOnly, seed: nil) }
+        let p = s.baseAddress
         var px: [UInt32] = []
         px.reserveCapacity(20000)
         for y in stride(from: 10, to: 88, by: 3) {
             for x in stride(from: w / 10, to: w * 98 / 100, by: 5) {
-                px.append(p.load(fromByteOffset: y * row + x * 4, as: UInt32.self))
+                px.append(p.loadUnaligned(fromByteOffset: y * row + x * 4, as: UInt32.self))
             }
         }
-        let x = w * 995 / 1000
-        let c = { (y: Int) in p.load(fromByteOffset: y * row + x * 4, as: UInt32.self) }
+        let x = min(w - 1, w * 995 / 1000)
+        let c = { (y: Int) in p.loadUnaligned(fromByteOffset: y * row + x * 4, as: UInt32.self) }
         let top = c(41)
         let far = { (a: UInt32, b: UInt32) in
             (0..<3).reduce(0) { $0 + abs(Int(a >> (UInt32($1) * 8) & 255) - Int(b >> (UInt32($1) * 8) & 255)) } > 30
@@ -205,15 +210,24 @@ struct HeadWatch {
 /// new, idle and not sent frames, and the longest stretch with no new picture.
 final class NativeMeter: NSObject, SCStreamOutput {
     static let shared = NativeMeter()
+    private static let meterQueue = DispatchQueue(label: "native.meter")
     var stream: SCStream?, timer: Timer?, period = 1000.0 / 120
     let lock = NSLock()
     var complete = 0, idle = 0, skipped = 0, stretch = 0, longest = 0, last: UInt64 = 0, label = "native"
     private var head = HeadWatch()
+    var currentPeriod: Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return period
+    }
 
     var run = 0  // under Tile.lock: a stream that comes after stop is never started
     func start(_ rect: CGRect, label: String = "native") {
         stop()  // do=meter on after do=native on: one stream only, or the counts double
+        guard rect.width > 0, rect.height > 0 else { return }
+        Tile.lock.lock()
         let mine = run
+        Tile.lock.unlock()
         self.label = label
         lock.lock()
         last = 0
@@ -223,7 +237,8 @@ final class NativeMeter: NSObject, SCStreamOutput {
         skipped = 0
         longest = 0
         lock.unlock()  // The first native row once held the canvas meter's last 0.46 s (170 frames in 1 s).
-        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { c, _ in
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] c, _ in
+            guard let self else { return }
             guard
                 let d = c?.displays.first(where: {
                     CGDisplayBounds($0.displayID).contains(CGPoint(x: rect.midX, y: rect.midY))
@@ -233,23 +248,26 @@ final class NativeMeter: NSObject, SCStreamOutput {
             // Half size, not 2x: new or idle comes from the window server's damage, not from the
             // pixels, and a 2x meter is a second 726 Mpx/s stream beside the tile's 826 Mpx/s.
             // ponytail: if a still page reads new frames, go back to 2x.
-            cfg.width = Int(rect.width / 2)
-            cfg.height = Int(rect.height / 2)
+            cfg.width = max(64, Int(rect.width / 2))
+            cfg.height = max(64, Int(rect.height / 2))
             if headWatch {
-                cfg.width = Int(rect.width * 2)
-                cfg.height = Int(rect.height * 2)
+                cfg.width = max(64, Int(rect.width * 2))
+                cfg.height = max(64, Int(rect.height * 2))
             }
             cfg.sourceRect = rect.offsetBy(
                 dx: -CGDisplayBounds(d.displayID).minX, dy: -CGDisplayBounds(d.displayID).minY)
             cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(Tile.gate(120)))
-            cfg.queueDepth = 6
+            cfg.queueDepth = 3
             cfg.showsCursor = false
             cfg.pixelFormat = kCVPixelFormatType_32BGRA
             let hz = CGDisplayCopyDisplayMode(d.displayID)?.refreshRate ?? 0
-            self.period = 1000.0 / (hz > 0 ? hz.rounded() : 120)  // a ProMotion screen may say 0
+            let periodMs = 1000.0 / (hz > 0 ? hz.rounded() : 120)  // a ProMotion screen may say 0
+            self.lock.lock()
+            self.period = periodMs
+            self.lock.unlock()
             let s = SCStream(
                 filter: SCContentFilter(display: d, excludingWindows: []), configuration: cfg, delegate: nil)
-            try? s.addStreamOutput(self, type: .screen, sampleHandlerQueue: DispatchQueue(label: "native.meter"))
+            try? s.addStreamOutput(self, type: .screen, sampleHandlerQueue: NativeMeter.meterQueue)
             // with the tiles' starts and stops, in order: a stop comes after its start, and a quit
             // waits for both (applicationWillTerminate)
             Tile.setup.async {
@@ -257,22 +275,37 @@ final class NativeMeter: NSObject, SCStreamOutput {
                 let ok = !Tile.quitting && mine == self.run
                 if ok { self.stream = s }
                 Tile.lock.unlock()
-                guard ok else { return }
+                guard ok else {
+                    try? s.removeStreamOutput(self, type: .screen)
+                    return
+                }
                 let up = DispatchSemaphore(value: 0)
                 s.startCapture { e in
-                    if let e { log("native: capture error \(e.localizedDescription)") }
+                    if let e {
+                        log("native: capture error \(e.localizedDescription)")
+                        Tile.lock.lock()
+                        if self.stream === s { self.stream = nil }
+                        Tile.lock.unlock()
+                        try? s.removeStreamOutput(self, type: .screen)
+                    }
                     up.signal()
                 }
                 _ = up.wait(timeout: .now() + 1)
             }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
                 // the frame-rate box takes the counts itself (take)
-                guard mine == self.run, !label.isEmpty else { return }
+                Tile.lock.lock()
+                let stillMine = mine == self.run
+                Tile.lock.unlock()
+                guard stillMine, !label.isEmpty else { return }
                 self.timer?.invalidate()
-                self.timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+                self.timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                    guard let self else { return }
                     let n = self.take()
+                    let p = self.currentPeriod
                     log(
-                        "\(self.label): [screen frames: \(n.new) new, \(n.idle) idle, \(n.skipped) not sent; longest stretch without a new picture \(n.longest)] at \(Int(1000 / self.period)) Hz"
+                        "\(label): [screen frames: \(n.new) new, \(n.idle) idle, \(n.skipped) not sent; longest stretch without a new picture \(n.longest)] at \(Int(1000 / p)) Hz"
                     )
                 }
             }
@@ -298,7 +331,7 @@ final class NativeMeter: NSObject, SCStreamOutput {
         let s = stream
         stream = nil
         Tile.lock.unlock()
-        if let s { Tile.setup.async { Tile.end(s) } }
+        if let s { Tile.setup.async { Tile.end(s, output: self) } }
     }
 
     func stream(_ s: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {

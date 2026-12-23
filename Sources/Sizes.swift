@@ -100,9 +100,46 @@ func fillPlan(_ sizes: [CGSize], in room: CGSize, gap: CGFloat, header: CGFloat,
 /// A picture of `w` x `h` pixels is of the stream's size `px`: 2 pixels of give (Tile.grown uses it too).
 func pictureFits(_ w: Int, _ h: Int, _ px: (w: Int, h: Int)) -> Bool { abs(w - px.w) <= 2 && abs(h - px.h) <= 2 }
 
+/// A layer's picture as it is, at its full size, for the way into and out of focus. An IOSurface is copied into
+/// another one (31 MB for a whole screen, about 3 ms: not on the main thread), so the layer takes it with no upload in
+/// the frame that shows it. It was cut down to 1280 pixels before and stretched over a screen of 3456: the blur you
+/// saw in some zooms.
+func copyPicture(_ picture: Any?, contentsRect r: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)) -> (Any, Int, Int)?
+{
+    guard let s = picture as? IOSurface else {
+        return snapshotSurface(picture, contentsRect: r, maxDim: .greatestFiniteMagnitude).map {
+            ($0, $0.width, $0.height)
+        }
+    }
+    guard s.width > 0, s.height > 0, s.pixelFormat == kCVPixelFormatType_32BGRA else { return nil }
+    let cut = CGRect(
+        x: (r.minX * CGFloat(s.width)).rounded(), y: ((1 - r.maxY) * CGFloat(s.height)).rounded(),
+        width: (r.width * CGFloat(s.width)).rounded(), height: (r.height * CGFloat(s.height)).rounded()
+    ).intersection(CGRect(x: 0, y: 0, width: s.width, height: s.height))
+    guard cut.width >= 1, cut.height >= 1,
+        let to = IOSurface(properties: [
+            .width: Int(cut.width), .height: Int(cut.height), .bytesPerElement: 4, .pixelFormat: s.pixelFormat,
+        ]),
+        s.lock(options: .readOnly, seed: nil) == kIOReturnSuccess
+    else { return nil }
+    defer { s.unlock(options: .readOnly, seed: nil) }
+    guard s.bytesPerRow >= s.width * 4, to.lock(options: [], seed: nil) == kIOReturnSuccess else { return nil }
+    for y in 0..<to.height {
+        memcpy(
+            to.baseAddress + y * to.bytesPerRow,
+            s.baseAddress + (Int(cut.minY) + y) * s.bytesPerRow + Int(cut.minX) * 4, to.width * 4)
+    }
+    to.unlock(options: [], seed: nil)
+    let ref = unsafeBitCast(s, to: IOSurfaceRef.self)
+    if let space = IOSurfaceCopyValue(ref, kIOSurfaceColorSpace) {
+        IOSurfaceSetValue(unsafeBitCast(to, to: IOSurfaceRef.self), kIOSurfaceColorSpace, space)
+    }
+    return (to, to.width, to.height)
+}
+
 private let snapSRGB = CGColorSpace(name: CGColorSpace.sRGB)!
 
-/// Captures a bounded crisp CGImage snapshot from an IOSurface or CGImage for optimistic Focus morphs.
+/// Captures a bounded crisp CGImage snapshot from an IOSurface or CGImage (Saver.swift's small pictures).
 /// Uses a zero-copy CGDataProvider wrap while the IOSurface is read-locked so only the final downscaled buffer is allocated.
 func snapshotSurface(
     _ surface: Any?, contentsRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1), maxDim: CGFloat = 1280
@@ -146,6 +183,7 @@ func snapshotSurface(
     defer { IOSurfaceUnlock(s, .readOnly, nil) }
     let base = IOSurfaceGetBaseAddress(s)
     let bpr = IOSurfaceGetBytesPerRow(s)
+    guard bpr >= w * 4, bpr * h > 0 else { return nil }
     guard
         let provider = CGDataProvider(dataInfo: nil, data: base, size: bpr * h, releaseData: { _, _, _ in }),
         let wrapped = CGImage(
@@ -184,11 +222,14 @@ func isGutterFrame(_ s: IOSurface, oldSize: CGSize, newSize: CGSize) -> Bool {
     guard newSize.width > oldSize.width * 1.25 || newSize.height > oldSize.height * 1.25 else { return false }
     let w = s.width
     let h = s.height
-    guard w > 32, h > 32, newSize.width > 1, newSize.height > 1 else { return false }
+    guard w > 32, h > 32, newSize.width > 1, newSize.height > 1,
+        s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241
+    else { return false }
     guard IOSurfaceLock(s, .readOnly, nil) == kIOReturnSuccess else { return false }
     defer { IOSurfaceUnlock(s, .readOnly, nil) }
     let ptr = IOSurfaceGetBaseAddress(s).assumingMemoryBound(to: UInt8.self)
     let bpr = IOSurfaceGetBytesPerRow(s)
+    guard bpr >= w * 4 else { return false }
     let sx = Double(w) / Double(newSize.width)
     let sy = Double(h) / Double(newSize.height)
     let wide = newSize.width > oldSize.width * 1.25
@@ -227,11 +268,12 @@ func isGutterFrame(_ s: IOSurface, oldSize: CGSize, newSize: CGSize) -> Bool {
 func surfaceSignature(_ s: IOSurface) -> [UInt8] {
     let w = s.width
     let h = s.height
-    guard w > 16, h > 16 else { return [] }
+    guard w > 16, h > 16, s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241 else { return [] }
     guard IOSurfaceLock(s, .readOnly, nil) == kIOReturnSuccess else { return [] }
     defer { IOSurfaceUnlock(s, .readOnly, nil) }
     let ptr = IOSurfaceGetBaseAddress(s).assumingMemoryBound(to: UInt8.self)
     let bpr = IOSurfaceGetBytesPerRow(s)
+    guard bpr >= w * 4 else { return [] }
     var sig: [UInt8] = []
     sig.reserveCapacity(48)
     for gy in 0..<4 {
@@ -367,6 +409,7 @@ extension CanvasView {
         t.shadow.bounds = t.layer.bounds.insetBy(dx: -Chrome.margin, dy: -Chrome.margin)
         t.shadow.position = t.layer.position
         for l in t.layer.sublayers ?? [] { l.frame = t.layer.bounds }  // the veil, a placeholder's face
+        fitSneak(t)
         layoutLabel(t, moving: moving)
         layoutRing(moving: moving)
         CATransaction.commit()
@@ -431,7 +474,9 @@ extension CanvasView {
         a.window.initialFirstResponder = f
         a.window.preventsApplicationTerminationWhenModal = false  // Command-Q works while it asks
         guard a.runModal() == .alertFirstButtonReturn else { return }
-        let n = f.stringValue.split { !$0.isNumber }.compactMap { Double($0) }  // any separator: x, × or a space
+        guard tiles[t.id] === t else { return }
+        let n = f.stringValue.split { $0 == "x" || $0 == "X" || $0 == "\u{00D7}" || $0 == "," || $0.isWhitespace }
+            .compactMap { Double($0) }  // any separator: x, ×, comma or space (supports decimals)
         guard n.count == 2, n[0] >= 200, n[1] >= 200 else {
             return showToast(Copy.Strip.badSize, action: Copy.Toast.tryAgain) { [weak self] in self?.customSizeItem(i) }
         }
@@ -446,10 +491,13 @@ extension CanvasView {
         endFull()
         jump(to: t)
     }
+    /// In focus, alone or as one of two: its window may be as high as your screen. With the size of a window under a
+    /// title, both halves of a split came back 44 points short.
+    private func whole(_ t: Tile) -> Bool { fills(t) || splitPair.map { [$0.left, $0.right].contains(t.id) } == true }
     /// The real window gets `want` (cut to its place on the stage), at its place's top-left. The tile takes the
     /// size Chrome really gave it.
     func resizeWindow(_ t: Tile, to want: CGSize) {
-        let cap = full?.id == t.id ? CanvasView.tileSize : CanvasView.workSize
+        let cap = whole(t) ? CanvasView.tileSize : CanvasView.workSize
         let s = CGSize(width: min(want.width, cap.width).rounded(), height: min(want.height, cap.height).rounded())
         guard page?.id != t.id else { return }  // the whole hidden display is its size until its page is out (pageEnd)
         guard let ax = t.ax, !places.isEmpty else { return showToast(Copy.Toast.stillOpening) }
@@ -475,7 +523,7 @@ extension CanvasView {
     func takeSize(_ t: Tile, _ got: CGSize) {
         let cap =
             page?.id == t.id
-            ? stageRect(t)?.size ?? t.size : full?.id == t.id ? CanvasView.tileSize : CanvasView.workSize
+            ? stageRect(t)?.size ?? t.size : whole(t) ? CanvasView.tileSize : CanvasView.workSize
         // 64: a 0 size from Accessibility gave Int(inf) in a stream size, a trap (BREAK-IT 15)
         let s = CGSize(width: min(max(got.width, 64), cap.width), height: min(max(got.height, 64), cap.height))
         let old = t.size
@@ -487,6 +535,7 @@ extension CanvasView {
             max(s.width / max(old.width, 1), old.width / max(s.width, 1)) > 1.25
             || max(s.height / max(old.height, 1), old.height / max(s.height, 1)) > 1.25
         let at = CACurrentMediaTime()
+        newShape(t)
         t.sizing = (at, nil, old, t.morphHold?.firstSig)
         // a part of the stage: the new size's part, before the stream changes below
         if let r = t.region { t.region = CGRect(origin: r.origin, size: s) }
@@ -581,9 +630,8 @@ extension CanvasView {
                 for anim in [fadeOut, scaleOut] {
                     anim.duration = 0.18
                     anim.timingFunction = easeOut
-                    anim.fillMode = .forwards
-                    anim.isRemovedOnCompletion = false
                 }
+                ghost.opacity = 0
                 ghost.add(fadeOut, forKey: "morphOut")
                 ghost.add(scaleOut, forKey: "morphScaleOut")
                 let fadeIn = CABasicAnimation(keyPath: "opacity")
@@ -665,6 +713,10 @@ extension CanvasView {
     /// 0); on an edge its guide shows, a new edge gives a tap. Command held: no pull (Guides.swift).
     func resizeBy(_ p: CGPoint) {
         guard let r = resizing, tiles[r.tile.id] === r.tile else {
+            if let old = resizing?.tile {
+                sizeOutline(nil, old)
+                sideDragOrigin.removeValue(forKey: old.id)
+            }
             resizing = nil
             shrunk = nil
             return
@@ -686,12 +738,22 @@ extension CanvasView {
         let seen = CGRect(
             origin: cam.toWorld(.zero), size: CGSize(width: bounds.width / cam.scale, height: bounds.height / cam.scale)
         )
-        let edges =
-            NSEvent.modifierFlags.contains(.command)
-            ? []
-            : tiles.values.filter { $0 !== t && !$0.closing && $0.window != nil }.map(\.layer.frame).filter {
-                $0.intersects(seen)
+        let cmdOff = NSEvent.modifierFlags.contains(.command)
+        var edges: [CGRect] = []
+        var xs: [CGFloat] = []
+        var ys: [CGFloat] = []
+        if !cmdOff {
+            for u in tiles.values where u !== t && !u.closing && u.window != nil {
+                let ef = u.layer.frame
+                if ef.intersects(seen) {
+                    edges.append(ef)
+                    xs.append(ef.minX)
+                    xs.append(ef.maxX)
+                    ys.append(ef.minY)
+                    ys.append(ef.maxY)
+                }
             }
+        }
         let ex = a.x + r.dx * s.width * z
         let ey = a.y + r.dy * s.height * z
         func pull(_ v: CGFloat, _ es: [CGFloat]) -> (v: CGFloat, e: CGFloat, on: Bool)? {
@@ -700,10 +762,10 @@ extension CanvasView {
             return (e + (v > e ? 1 : -1) * d * d / near, e, d < near / 4)
         }
         var edge: CGPoint?
-        if r.dx != 0, let q = pull(ex, edges.flatMap { [$0.minX, $0.maxX] }) {
+        if r.dx != 0, let q = pull(ex, xs) {
             z = abs(q.v - a.x) / s.width
             if q.on { edge = CGPoint(x: q.e, y: .infinity) }
-        } else if r.dy != 0, let q = pull(ey, edges.flatMap { [$0.minY, $0.maxY] }) {
+        } else if r.dy != 0, let q = pull(ey, ys) {
             z = abs(q.v - a.y) / s.height
             if q.on { edge = CGPoint(x: .infinity, y: q.e) }
         }
@@ -746,6 +808,15 @@ extension CanvasView {
     }
     func resizeEnd() {
         guard let r = resizing else { return }
+        guard tiles[r.tile.id] === r.tile else {
+            sizeOutline(nil, r.tile)
+            sideDragOrigin.removeValue(forKey: r.tile.id)
+            resizing = nil
+            shrunk = nil
+            resizeEdge = nil
+            showGuides([])
+            return
+        }
         if r.dx == 0 || r.dy == 0 {  // a side: the real window takes the outline's size, its other side in place
             let orig = sideDragOrigin.removeValue(forKey: r.tile.id) ?? (r.tile.size, r.tile.layer.position)
             resizing = nil
@@ -889,6 +960,8 @@ extension CanvasView {
     /// The windows fill the screen at 100% zoom, each scaled (never past its real size). Too many for that:
     /// Grid, sizes as they are.
     func fillScreen() {
+        if splitPair != nil { endSplitPair(animated: false) }
+        endFull()
         gather(follow: false)
         let few = chosen.count > 1
         let o = (few ? picks : ordered).filter { !isUnder($0) }
@@ -931,8 +1004,9 @@ extension CanvasView {
         // the cards under a top ride the same spring at the same time
         layPiles(Tokens.arrange, step: pileOffset(1), after: morph(to))
         registerUndo("Arrange", before, zooms: z)
+        let roomArea = Int(max(room.width * room.height, 1))
         log(
-            "arrange: fill screen, \(o.count) windows, \(plan.reduce(0) { $0 + Int($1.width * $1.height) } * 100 / Int(room.width * room.height))% of the screen"
+            "arrange: fill screen, \(o.count) windows, \(plan.reduce(0) { $0 + Int($1.width * $1.height) } * 100 / roomArea)% of the screen"
         )
         if lastLayout != .fill {
             lastLayout = .fill

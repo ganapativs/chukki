@@ -133,17 +133,39 @@ final class SceneStore {
         load()
     }
 
+    private static func sanitize(_ scene: CanvasScene) -> CanvasScene {
+        let camScale =
+            scene.camera.scale.isFinite
+            ? min(max(scene.camera.scale, Double(Camera.minScale)), Double(Camera.maxScale)) : 1.0
+        let camX = scene.camera.offsetX.isFinite ? scene.camera.offsetX : 0.0
+        let camY = scene.camera.offsetY.isFinite ? scene.camera.offsetY : 0.0
+        let safeUpdated = scene.updatedAt.isFinite ? scene.updatedAt : 0.0
+        let safeTiles = scene.tiles.compactMap { st -> SceneTile? in
+            guard st.x.isFinite, st.y.isFinite, st.zoom.isFinite, st.width.isFinite, st.height.isFinite,
+                st.width > 0, st.height > 0
+            else { return nil }
+            let clampedZoom = min(max(st.zoom, 0.1), 2.0)
+            return SceneTile(
+                fingerprint: st.fingerprint, x: st.x, y: st.y, zoom: clampedZoom, width: st.width,
+                height: st.height, colour: st.colour, customName: st.customName, pinnedLive: st.pinnedLive,
+                stackGroup: st.stackGroup)
+        }
+        return CanvasScene(
+            id: scene.id, name: scene.name, icon: scene.icon, updatedAt: safeUpdated,
+            camera: SavedCamera(scale: camScale, offsetX: camX, offsetY: camY), tiles: safeTiles)
+    }
+
     func load() {
         if let data = try? Data(contentsOf: url),
             let decoded = try? JSONDecoder().decode([CanvasScene].self, from: data)
         {
-            scenes = decoded
+            scenes = decoded.map(Self.sanitize)
             return
         }
         guard let bakData = try? Data(contentsOf: backupURL),
             let recovered = try? JSONDecoder().decode([CanvasScene].self, from: bakData)
         else { return }
-        scenes = recovered
+        scenes = recovered.map(Self.sanitize)
         log("scenes: recovered \(recovered.count) scene(s) from .bak fallback")
         try? bakData.write(to: url, options: .atomic)
     }
@@ -209,6 +231,9 @@ final class SceneMiniMapView: NSView {
         var minX = CGFloat.greatestFiniteMagnitude, minY = CGFloat.greatestFiniteMagnitude
         var maxX = -CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
         for st in scene.tiles {
+            guard st.width.isFinite, st.height.isFinite, st.zoom.isFinite, st.x.isFinite, st.y.isFinite,
+                st.width > 0, st.height > 0, st.zoom > 0
+            else { continue }
             let hw = CGFloat(st.width * st.zoom) / 2
             let hh = CGFloat(st.height * st.zoom) / 2
             minX = min(minX, CGFloat(st.x) - hw)
@@ -216,6 +241,7 @@ final class SceneMiniMapView: NSView {
             minY = min(minY, CGFloat(st.y) - hh)
             maxY = max(maxY, CGFloat(st.y) + hh)
         }
+        guard minX.isFinite, minY.isFinite, maxX.isFinite, maxY.isFinite else { return }
         let spanW = max(1, maxX - minX)
         let spanH = max(1, maxY - minY)
         let pad: CGFloat = 5
@@ -250,7 +276,7 @@ private func tileColourPalette(_ name: String) -> NSColor? {
 /// Spotlight-style glass gallery modal for saving, previewing, updating, and restoring Scenes (`⌃⌥J`).
 final class ScenesPanel: NSObject, NSTextFieldDelegate {
     static let iconChoices = [
-        "sparkles", "chevron.left.forwardslash.chevron.right", "book", "music.note", "rectangle.3.group",
+        "sparkles", "chevron.left.forwardslash.chevron.right", "book", "music.note", "briefcase",
     ]
     unowned let v: CanvasView
     let store: SceneStore
@@ -272,7 +298,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         rows = SwitcherRows(frame: NSRect(x: 12, y: 34, width: 616, height: 58 * n))
         let emptyWrap = NSView(frame: NSRect(x: 40, y: 34, width: 560, height: 58 * n))
         let emptyIcon = NSImageView(frame: NSRect(x: (560 - 28) / 2, y: (58 * n) / 2 + 12, width: 28, height: 28))
-        emptyIcon.image = NSImage(systemSymbolName: "rectangle.stack", accessibilityDescription: nil)?
+        emptyIcon.image = Copy.icon("scenes")?
             .withSymbolConfiguration(.init(pointSize: 22, weight: .light))
         emptyIcon.contentTintColor = ink.withAlphaComponent(0.32)
         let emptyTitle = textLabel(
@@ -291,10 +317,10 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
             Tokens.caption, ink.withAlphaComponent(Tokens.inkTertiary))
         hintBar.alignment = .center
         super.init()
-        rows.onStep = { [unowned self] d in self.move(d) }
+        rows.onStep = { [weak self] d in self?.move(d) }
 
         let icon = NSImageView(frame: NSRect(x: 18, y: H - 42, width: 20, height: 20))
-        icon.image = NSImage(systemSymbolName: "rectangle.stack.badge.plus", accessibilityDescription: nil)?
+        icon.image = Copy.icon("scenes")?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
         icon.imageScaling = .scaleNone
         icon.imageAlignment = .alignCenter
@@ -445,7 +471,8 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
             row.layer!.backgroundColor = on ? Tokens.accentFill(v) : ink.withAlphaComponent(0.03).cgColor
             row.ink = fg
             row.picked = on
-            row.onClick = { [unowned self] in
+            row.onClick = { [weak self] in
+                guard let self else { return }
                 withExtendedLifetime(self) {
                     self.pick = i
                     self.applySelected()
@@ -592,11 +619,12 @@ extension CanvasView {
         store.upsert(scene)
         haptic(.snap)
         showToast("Saved scene \"\(name)\"")
-        log("scenes: saved \(name) (\(savedTiles.count) tiles)")
+        log("scenes: saved one (\(savedTiles.count) tiles)")
         return scene
     }
 
     @discardableResult func applyScene(_ scene: CanvasScene) -> Int {
+        guard free(.positions), free(.sizes), free(.arrange), free(.view) else { return 0 }
         let liveTiles = Array(tiles.values)
         let matches = matchSceneTiles(scene.tiles, to: liveTiles, fingerprints: currentFingerprints())
         guard !matches.isEmpty else {
@@ -608,13 +636,20 @@ extension CanvasView {
         if fan != nil { gather(follow: false) }
         let beforePos = centres()
         let beforeZoom = zooms()
+        let beforePiles = piles
+        let beforeColours = tileColours
+        let beforeNames = tileNames
+        let beforePins = pinnedLive
+        let beforeCam = fly?.to ?? cam
         var targets: [CGWindowID: (CGPoint, CGFloat)] = [:]
         var groups: [Int: [CGWindowID]] = [:]
+        let matchedIDs = Set(matches.map { $0.1.id })
         let maxPins = max(0, liveWanted - 1)
-        var newPins: [CGWindowID] = []
+        var newPins = pinnedLive.filter { !matchedIDs.contains($0) }
 
         for (st, lt) in matches {
-            targets[lt.id] = (CGPoint(x: st.x, y: st.y), CGFloat(st.zoom))
+            guard st.x.isFinite, st.y.isFinite, st.zoom.isFinite else { continue }
+            targets[lt.id] = (CGPoint(x: st.x, y: st.y), CGFloat(max(0.1, min(2.0, st.zoom))))
             if let cname = st.colour {
                 tileColours[String(lt.id)] = cname
             }
@@ -626,23 +661,83 @@ extension CanvasView {
             paintColour(lt)
             name(lt)
         }
+        let changedPinIDs = Set(beforePins).symmetricDifference(newPins)
         pinnedLive = newPins
-        piles = groups.keys.sorted().compactMap { g in
+        for id in changedPinIDs {
+            if let t = tiles[id] { updateStateMark(t) }
+        }
+        var keptPiles = piles.map { $0.filter { !matchedIDs.contains($0) } }.filter { $0.count > 1 }
+        let scenePiles = groups.keys.sorted().compactMap { g -> [CGWindowID]? in
             let ids = groups[g] ?? []
             return ids.count > 1 ? ids : nil
         }
+        keptPiles.append(contentsOf: scenePiles)
+        piles = keptPiles
+        UserDefaults.standard.set(tileColours, forKey: "colours")
+        UserDefaults.standard.set(tileNames, forKey: "names")
         morph(targets)
         settlePiles(Tokens.arrange)
-        registerUndo("Scene: \(scene.name)", beforePos, zooms: beforeZoom)
-        let camTo = Camera(
-            scale: CGFloat(max(Camera.minScale, min(Camera.maxScale, scene.camera.scale))),
-            offset: CGPoint(x: scene.camera.offsetX, y: scene.camera.offsetY))
+        registerSceneUndo(
+            "Scene: \(scene.name)", pos: beforePos, zoom: beforeZoom, piles: beforePiles, colours: beforeColours,
+            names: beforeNames, pins: beforePins, cam: beforeCam)
+        let safeScale =
+            scene.camera.scale.isFinite
+            ? max(Camera.minScale, min(Camera.maxScale, CGFloat(scene.camera.scale))) : cam.scale
+        let safeX = scene.camera.offsetX.isFinite ? CGFloat(scene.camera.offsetX) : cam.offset.x
+        let safeY = scene.camera.offsetY.isFinite ? CGFloat(scene.camera.offsetY) : cam.offset.y
+        let camTo = Camera(scale: safeScale, offset: CGPoint(x: safeX, y: safeY))
         glide(to: camTo)
         savePlaces()
         layoutMap()
         haptic(.snap)
         showToast("Restored \"\(scene.name)\" (\(matches.count) of \(scene.tiles.count) windows)")
         return matches.count
+    }
+
+    private func registerSceneUndo(
+        _ actionName: String,
+        pos: [CGWindowID: CGPoint],
+        zoom: [CGWindowID: CGFloat],
+        piles snapPiles: [[CGWindowID]],
+        colours snapColours: [String: String],
+        names snapNames: [String: String],
+        pins snapPins: [CGWindowID],
+        cam snapCam: Camera
+    ) {
+        undoStep(actionName) {
+            $0.registerUndo(withTarget: self) { v in
+                let curPos = v.centres()
+                let curZoom = v.zooms()
+                let curPiles = v.piles
+                let curColours = v.tileColours
+                let curNames = v.tileNames
+                let curPins = v.pinnedLive
+                let curCam = v.fly?.to ?? v.cam
+                v.piles = snapPiles
+                v.tileColours = snapColours
+                v.tileNames = snapNames
+                UserDefaults.standard.set(v.tileColours, forKey: "colours")
+                UserDefaults.standard.set(v.tileNames, forKey: "names")
+                v.pinnedLive = snapPins
+                var targets: [CGWindowID: (CGPoint, CGFloat)] = [:]
+                for (id, c) in pos where v.tiles[id] != nil {
+                    targets[id] = (c, zoom[id] ?? v.tiles[id]!.zoom)
+                }
+                if !targets.isEmpty { v.morph(targets) }
+                for t in v.tiles.values {
+                    v.paintColour(t)
+                    v.name(t)
+                    v.updateStateMark(t)
+                }
+                v.settlePiles(Tokens.arrange)
+                v.glide(to: snapCam)
+                v.savePlaces()
+                v.layoutMap()
+                v.registerSceneUndo(
+                    actionName, pos: curPos, zoom: curZoom, piles: curPiles, colours: curColours,
+                    names: curNames, pins: curPins, cam: curCam)
+            }
+        }
     }
 
     func deleteScene(id: String, store: SceneStore = .shared) {

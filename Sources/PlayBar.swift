@@ -58,19 +58,21 @@ final class PlayBar: NSView {
     private let badge = CALayer(), head = CALayer()  // the app on its cover; where the song is, to take hold of
     // how far it is open, as the map's; the width its words have at rest
     private(set) var part: CGFloat = 0, want: CGFloat = 0, words: CGFloat = 0, wordsWant: CGFloat = 0
-    private var speed: CGFloat = 0, wordsSpeed: CGFloat = 0, due = false
+    private var speed: CGFloat = 0, wordsSpeed: CGFloat = 0, wordsLate = false, due = false,
+        hoverWork: DispatchWorkItem?
     /// up: 1 while it plays: the cover at its full size, the small bars in their place. live: 1 the equalizer,
     /// 0 the thin line.
     private var up: CGFloat = 1, upSpeed: CGFloat = 0, live: CGFloat = 0, liveWant: CGFloat = 0, liveSpeed: CGFloat = 0,
-        clock: Timer?
+        clock: Timer?, powerObserver: NSObjectProtocol?
     private let wash = CAGradientLayer(), times = [CATextLayer(), CATextLayer()]
     static var least: CGFloat { barsIn ? 88 : 72 }  // the cover, the bars if they are there, and the key
     // the other small looks take no place of their own
     static var barsIn: Bool { Equalizer.isOn && Settings.shared.string(.eqSmall) == SmallLook.bars.rawValue }
     private(set) var eq: Equalizer!
     var small: Bool { wordsWant == 0 }
-    var moving: Bool {
-        part != want || words != wordsWant || up != upWant || live != liveWant || high != rowsHigh || e != eWant
+    var moving: Bool { words != wordsWant || movingButWords }
+    private var movingButWords: Bool {
+        part != want || up != upWant || live != liveWant || high != rowsHigh || e != eWant
             || rows.contains { $0.e != 0 }
     }
     /// What the items take at rest over the 124 points of one open player; less when all are rows.
@@ -153,7 +155,7 @@ final class PlayBar: NSView {
         art.cornerCurve = .continuous
         art.masksToBounds = true
         art.contentsGravity = .resizeAspectFill
-        art.minificationFilter = .trilinear
+        art.staysSharpWhenSmaller()
         for (l, f, a) in [
             (name, Tokens.pill, Tokens.inkPrimary), (by, Tokens.caption, Tokens.inkSecondary),
             (times[0], Tokens.caption, Tokens.inkSecondary), (times[1], Tokens.caption, Tokens.inkSecondary),
@@ -182,7 +184,7 @@ final class PlayBar: NSView {
             l.actions = Chrome.still("bounds", "position", "contents", "opacity", "hidden", "backgroundColor")
         }
         badge.contentsGravity = .resizeAspect
-        badge.minificationFilter = .trilinear
+        badge.staysSharpWhenSmaller()
         head.cornerCurve = .continuous
         head.backgroundColor = c.ink.cgColor
         for (icon, tip, act) in [
@@ -219,9 +221,28 @@ final class PlayBar: NSView {
                         return true
                     }
                 })
+        powerObserver = NotificationCenter.default.addObserver(
+            forName: NSNotification.Name.NSProcessInfoPowerStateDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.hear()
+        }
         show(t)
     }
     required init?(coder: NSCoder) { nil }
+    deinit { stop() }
+
+    /// Immediately cancels timers, delayed hover work, and equalizer capture when PlayBar is dismissed or detached.
+    func stop() {
+        hoverWork?.cancel()
+        hoverWork = nil
+        clock?.invalidate()
+        clock = nil
+        if let powerObserver {
+            NotificationCenter.default.removeObserver(powerObserver)
+            self.powerObserver = nil
+        }
+        eq?.end()
+    }
 
     /// A new track: its words and picture dissolve over the old ones (not when only play or pause changed).
     func show(_ t: Track) {
@@ -326,6 +347,8 @@ final class PlayBar: NSView {
         picture()
         dressKey()
         setAccessibilityLabel(Copy.Play.label(track.title, track.by))
+        // Another song, or switched player: refresh equalizer state immediately.
+        eq.tell()
         changed()
         place()
         hear()
@@ -376,14 +399,32 @@ final class PlayBar: NSView {
     /// when the bars come or go.
     func hear() {
         let sound = Equalizer.isOn && !Tile.held && !calm && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        // Track on-canvas presence separately from window occlusion so transient occlusion (and offscreen windows)
+        // pauses timers and the equalizer without collapsing an open card mid-interaction.
+        let shownOnCanvas =
+            !isHidden && alphaValue > 0 && superview != nil && canvas?.playBar === self
+            && canvas?.systemAsleep != true
+        let visible = shownOnCanvas && window?.occlusionState.contains(.visible) == true
         let moves = sound && track.on
         let heard = part > 0 || want > 0 ? rows.map(\.track).filter(\.on) : []
-        let on =
-            (moves || sound && !heard.isEmpty) && alphaValue > 0 && superview != nil && canvas?.playBar === self
-            && window?.occlusionState.contains(.visible) == true
+        let on = (moves || sound && !heard.isEmpty) && visible
+        if !visible {
+            clock?.invalidate()
+            clock = nil
+        }
+        if !shownOnCanvas {
+            hoverWork?.cancel()
+            hoverWork = nil
+            if want != 0 || due {
+                due = false
+                want = 0
+                eWant = 1
+                over = false
+            }
+        }
         liveWant = moves && !eq.quiet ? 1 : 0
         if live != liveWant || up != upWant {
-            if calm || alphaValue < 0.01 || superview == nil {
+            if calm || !visible {
                 live = liveWant
                 up = upWant
                 shape()
@@ -392,6 +433,10 @@ final class PlayBar: NSView {
             }
         }
         tellTime()
+        if !sound || !visible {
+            eq.end()
+            return
+        }
         let apps = ((track.on ? [track] : []) + (track.on ? [] : heard)).map { t in
             t.tile == nil ? t.app : t.tile.flatMap { canvas?.tiles[$0]?.app?.bundleIdentifier } ?? chromeID
         }  // ponytail: while this one plays the rows' bars move with it, also those of another program
@@ -510,20 +555,18 @@ final class PlayBar: NSView {
     @objc private func musicSettings() { SettingsWindow.show(pane: SettingsWindow.paneNames.firstIndex(of: "music")) }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil {
-            eq.end()
-            clock?.invalidate()
-            clock = nil
-        }
+        if window == nil { stop() }
     }
     /// With a window in the middle, or a selection's bar, only the cover and the key.
     func place() {
-        guard let c = canvas, let bar = c.toolbar else { return }
+        guard let c = canvas else { return }
         let w =
             [(track.title, Tokens.pill), (track.by, Tokens.caption)].map {
                 ($0.0 as NSString).size(withAttributes: [.font: Tokens.font($0.1)]).width
             }.max()!.rounded(.up) + 2
-        let leftClear: CGFloat = Settings.shared.string(.toolbarPlace) == "Left" ? bar.frame.maxX : c.bounds.midX + 120
+        let leftClear: CGFloat =
+            Settings.shared.string(.toolbarPlace) == "Left"
+            ? (c.toolbar?.frame.maxX ?? (Shelf.edge + 262)) : c.bounds.midX + 120
         let room = c.bounds.maxX - Shelf.edge - c.rightDockClearance() - leftClear - 2 * Shelf.gap - PlayBar.least - 10
         wordsWant = c.playSmall || room < 48 ? 0 : min(w, 168, room)
         if calm || alphaValue < 0.01 || superview == nil {
@@ -556,7 +599,8 @@ final class PlayBar: NSView {
                 x: r.minX + (a.minX - b.minX) * o, y: r.minY + (a.minY - b.minY) * o + y,
                 width: max(r.width + (a.width - b.width) * o, 0), height: r.height + (a.height - b.height) * o)
         }  // r: where it is on the card that is open so far; a, b: the item now, and open
-        setFrameSize(p.glass)
+        // whole pixels: the end of a spring is many steps under one, and each laid the glass out again
+        setFrameSize(CGSize(width: (p.glass.width * 2).rounded() / 2, height: (p.glass.height * 2).rounded() / 2))
         canvas?.layoutShelf()
         panel.frame = bounds
         if #available(macOS 26.0, *), let g = panel as? NSGlassEffectView {
@@ -643,8 +687,18 @@ final class PlayBar: NSView {
     }
     func step(_ dt: CGFloat) {
         if moving {
+            // Not while the view flies: each new width lays the glass out again, 3 to 5 ms of a frame of 8.3
+            // (measured: 129 of 163 samples of a flight's pointer step). The words fold once the view has landed.
+            // And in one step then: your pointer and keys go into the page in that moment.
+            let flying = canvas?.fly != nil
+            if flying {
+                wordsLate = wordsLate || words != wordsWant
+            } else if wordsLate {
+                (words, wordsSpeed, wordsLate) = (wordsWant, 0, false)
+            }
+            if flying, !movingButWords { return }
             springStep(&part, &speed, to: want, dt)
-            springStep(&words, &wordsSpeed, to: wordsWant, dt, done: 0.5)
+            if !flying { springStep(&words, &wordsSpeed, to: wordsWant, dt, done: 0.5) }
             springStep(&up, &upSpeed, to: upWant, dt)
             springStep(&live, &liveSpeed, to: liveWant, dt)
             springStep(&high, &highSpeed, to: rowsHigh, dt, done: 0.5)
@@ -672,9 +726,14 @@ final class PlayBar: NSView {
     /// As the map: a hand on its way past opens nothing.
     private func hover(_ on: Bool) {
         due = on
+        hoverWork?.cancel()
+        hoverWork = nil
         if !on, drag != nil { return }  // your hand holds the song
-        DispatchQueue.main.asyncAfter(deadline: .now() + (on ? 0.05 : 0.2)) { [weak self] in
-            guard let s = self, s.due == on, s.want != (on ? 1 : 0) else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let s = self, s.due == on, s.superview != nil, s.canvas?.playBar === s, s.want != (on ? 1 : 0) else {
+                return
+            }
+            s.hoverWork = nil
             if on, s.part == 0 {
                 s.canvas?.layoutPlay()
                 guard s.superview != nil, s.canvas?.playBar === s else { return }
@@ -705,6 +764,8 @@ final class PlayBar: NSView {
                 s.canvas?.wake()
             }
         }
+        hoverWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + (on ? 0.05 : 0.2), execute: work)
     }
     override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
     override func hitTest(_ p: NSPoint) -> NSView? {
@@ -802,7 +863,7 @@ final class PlayRow: NSView {
         }
         for l in [back, art, badge, name, by, line, bars] {
             l.actions = still
-            l.minificationFilter = .trilinear
+            l.staysSharpWhenSmaller()
             layer!.addSublayer(l)
         }
         for act in [
@@ -872,7 +933,7 @@ final class PlayRow: NSView {
         back.frame = CGRect(x: 8, y: 4, width: to.width - 16, height: it.high - 8)
         keys[0].frame = it.keys[1]
         keys[1].frame = it.keys[2]
-        let size = ((13 + 7 * e) * 2).rounded() / 2
+        let size: CGFloat = e >= 0.5 ? 20 : 13
         if size != glyph {
             glyph = size
             keys[0].symbolConfiguration = .init(pointSize: size, weight: .semibold)
@@ -929,6 +990,12 @@ private func letters(_ l: CATextLayer, _ small: Tokens.Face, _ big: Tokens.Face,
 /// The ground of an item under the pointer, or under a press.
 func tint(_ l: CALayer, _ ink: NSColor, _ a: CGFloat, _ d: Double) {
     let to = ink.withAlphaComponent(a).cgColor
+    // Never pass duration 0 to CABasicAnimation: CoreAnimation treats 0 as 0.25 s.
+    if d <= 0 || calm {
+        l.removeAnimation(forKey: "tint")
+        l.backgroundColor = to
+        return
+    }
     let f = CABasicAnimation(keyPath: "backgroundColor")
     f.fromValue = l.presentation()?.backgroundColor ?? l.backgroundColor
     f.toValue = to
@@ -985,13 +1052,16 @@ func matchNowPlayingTileID(
 extension CanvasView {
     /// Called once, at the start.
     // at once: by default an app that is not in front gets these messages when it comes to the front
+    func watchSound() { soundWatch = SoundWatch { [weak self] in self?.lookMedia(force: true) } }
     func hearMusic() {
+        guard !mediaState.musicHeard else { return }
+        mediaState.musicHeard = true
         for n in ["com.apple.Music.playerInfo", "com.spotify.client.PlaybackStateChanged"] {
             DistributedNotificationCenter.default().addObserver(
                 self, selector: #selector(heardMusic(_:)), name: .init(n), object: nil,
                 suspensionBehavior: .deliverImmediately)
         }
-        NSWorkspace.shared.notificationCenter.addObserver(
+        mediaState.terminateObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main
         ) { [weak self] n in  // one that crashed says no "Stopped"
             guard let id = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
@@ -1053,8 +1123,25 @@ extension CanvasView {
     /// across YouTube Music, Spotify, Music, Safari, Safari TP, Firefox, Brave, Edge, Dia, and any Chromium PWA/tab.
     func applyNowPlaying(_ snap: NowPlayingSnapshot) {
         guard !Tile.quitting else { return }
+        // Cleared MediaRemote snapshot (title disappeared): drop stale browser Now Playing pin.
+        if snap.title.isEmpty {
+            if let oldID = nowPlayingTileID, let oldTile = tiles[oldID], oldTile.media == .audio {
+                nowPlayingOn = false
+                nowPlayingTileID = nil
+                setMedia(oldTile, .quiet)
+                layoutPlay()
+            } else if nowPlayingOn || nowPlayingTileID != nil {
+                nowPlayingOn = false
+                nowPlayingTileID = nil
+                layoutPlay()
+            }
+            return
+        }
         // Route native macOS Music and Spotify snapshots strictly to their own appTracks slots without touching tiles.
         if let bid = snap.bundleID, NativeMusicBridge.supportedApps.contains(bid) {
+            nowPlayingOn = false
+            nowPlayingTileID = nil
+            NativeMusicBridge.shared.noteExternalUpdate(for: bid)
             let was = appTracks[bid]
             let titleChanged = was?.title != snap.title
             if snap.duration > 1 {
@@ -1111,6 +1198,8 @@ extension CanvasView {
             }
         }
         if let art = snap.art, let sq = NativeMusicBridge.squareCover(from: art) ?? Optional(art) {
+            mediaState.artGen[t.id] = (mediaState.artGen[t.id] ?? 0) &+ 1
+            mediaState.artRank[t.id] = 2
             t.art = sq
             t.artOf = snap.title
             playBar?.newPicture(of: t.id)
@@ -1126,13 +1215,13 @@ extension CanvasView {
         if snap.isPlaying {
             setMedia(t, .audio)
         } else if t.media == .audio {
-            playHeld.insert(t.id)
             setMedia(t, .quiet)
         }
         layoutPlay()
     }
     @objc private func heardMusic(_ n: Notification) {
         let app = n.name.rawValue.hasPrefix("com.apple") ? "com.apple.Music" : "com.spotify.client"
+        NativeMusicBridge.shared.noteExternalUpdate(for: app)
         let info = n.userInfo ?? [:]
         let was = appTracks[app]
         guard let s = trackSaid(info) else {
@@ -1161,11 +1250,28 @@ extension CanvasView {
         }
         layoutPlay()
     }
+    /// A page's title without the count of what is new: "Inbox (1)" and "Inbox (2)" are one page.
+    func pageName(_ t: Tile) -> String {
+        BrowserRegistry.shared.cleanTitle(
+            t.tabTitle ?? t.window?.title ?? "", bundleID: t.app?.bundleIdentifier
+        ).replacingOccurrences(of: #"\s*\(\d+\+?\)\s*"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
+    /// What stopped in t can still be shown: it has a song's name, or its page is the one in front. A video had stopped,
+    /// another tab came to the front, and the player showed that tab's title: a mailbox that never made a sound.
+    func standsThere(_ t: Tile) -> Bool {
+        guard t.media != .audio, !t.isWeb, t.soundOf == nil, let page = t.playedOn, (t.song?.title ?? "").isEmpty
+        else { return true }
+        return pageName(t) == page
+    }
     /// Everything that plays or stopped a moment ago, the newest first.
     var playing: [Track] {
         let now = CACurrentMediaTime()
         var all = Array(appTracks.values)
-        for t in tiles.values where !t.closing && t.window != nil && (t.media == .audio || playHeld.contains(t.id)) {
+        for t in tiles.values
+        where !t.closing && t.window != nil
+            && (t.media == .audio && (t.counts || soundCounts(t)) || playHeld.contains(t.id) && standsThere(t))
+        {
             // Chrome's sound mark follows a press 2 to 4 s later
             let asked = playAsk[t.id].flatMap { now - $0.at < 5 ? $0.on : nil }
             let page = t.tabTitle ?? t.window?.title ?? ""
@@ -1222,8 +1328,10 @@ extension CanvasView {
             }).max(by: { $0.value.at < $1.value.at })
         else { return }
         // Chrome's sound mark of a page that did stop is gone by then
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-            guard let self, t.media == .audio, let w = self.tiles[id], w.media == .audio, !w.deaf else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self, weak t] in
+            guard let self, let t, self.tiles[t.id] === t, t.media == .audio, let w = self.tiles[id],
+                w.media == .audio, !w.deaf
+            else { return }
             w.deaf = true
             self.playAsk[id] = nil
             mediaKey(16)
@@ -1234,9 +1342,16 @@ extension CanvasView {
     /// The bar shows what plays now, or goes. Called when something changes and at each look for sound (2 s);
     /// the same track costs a comparison.
     func layoutPlay() {
+        for t in tiles.values where t.media == .audio && !t.counts { t.counts = soundCounts(t) }
+        for t in tiles.values where t.media == .audio && t.counts && t.playedOn == nil { t.playedOn = pageName(t) }
         playHeld.formIntersection(tiles.keys)
         playAsk = playAsk.filter { tiles[$0.key] != nil }
         sought = sought.filter { tiles[$0.key] != nil }
+        mediaState.artGen = mediaState.artGen.filter { tiles[$0.key] != nil }
+        mediaState.artRank = mediaState.artRank.filter { tiles[$0.key] != nil }
+        mediaState.onsetGen = mediaState.onsetGen.filter { tiles[$0.key] != nil }
+        mediaState.videoCutGen = mediaState.videoCutGen.filter { tiles[$0.key] != nil }
+        mediaState.videoCutPending.formIntersection(tiles.keys)
         for k in songSpots.keys { if let id = CGWindowID(k), tiles[id] == nil { songSpots[k] = nil } }
         let all = playing
         // under your hand the card keeps its song: paused, it would change places with the next, and a
@@ -1251,21 +1366,34 @@ extension CanvasView {
             playBar?.hear()
             syncZenStatus()
         }
-        guard t != playBar?.track || (t == nil) != (playBar == nil) else { return }
+        guard t != playBar?.track || (t == nil) != (playBar == nil) else {
+            if let b = playBar, !zenMode, b.isHidden || b.layer?.animation(forKey: "zenCollapse") != nil {
+                b.isHidden = false
+                b.layer?.removeAnimation(forKey: "zenCollapse")
+                b.layer?.transform = CATransform3DIdentity
+                layoutShelf()
+                fadeBars()
+            }
+            return
+        }
         guard let t else {
             let b = playBar
             playBar = nil
             keyClock?.invalidate()
             keyClock = nil
             log("play: gone")
-            if let b { sink(b, Tokens.panelClose) }
+            if let b {
+                b.stop()
+                sink(b, Tokens.panelClose)
+            }
             if pickBar != nil { layoutPickBar() }
             return
         }
         if let b = playBar {
-            if !zenMode && b.isHidden {
+            if !zenMode && (b.isHidden || b.layer?.animation(forKey: "zenCollapse") != nil) {
                 b.isHidden = false
                 b.layer?.removeAnimation(forKey: "zenCollapse")
+                b.layer?.transform = CATransform3DIdentity
                 layoutShelf()
                 fadeBars()
             }
@@ -1353,11 +1481,12 @@ extension CanvasView {
         }
         let known = w.songKeys
         let web = w.isWeb
+        let pid = w.pid
         let sounds = web || soundsInFront(w)
         // the browser's own mark is on the tab in front, not a guess from the sound alone
         let sure = web || soundSaid(title: w.tabTitle ?? w.window?.title ?? "", tabs: []) != nil
         let part = w.videoPart
-        CanvasView.playerKeys.async {
+        CanvasView.playerKeys.async { [weak self, weak w] in
             var keys = known
             var b = keys[k]
             var done: (done: Bool, ms: Int)?
@@ -1369,7 +1498,7 @@ extension CanvasView {
             if let x = b { done = push(x, pageOf(x), want: want) }
             let till = CACurrentMediaTime() + 2.5
             var thin = true
-            while done == nil, thin, sounds || b != nil, let page = pageIn(ax) ?? w.pid.flatMap({ wakePage($0, ax) })
+            while done == nil, thin, sounds || b != nil, let page = pageIn(ax) ?? pid.flatMap({ wakePage($0, ax) })
             // not looked for yet, or the page made new ones. A page that shows nothing yet gets 2.5 s:
             // before, its key went grey at once
             {
@@ -1386,13 +1515,13 @@ extension CanvasView {
                 where keys[1] == nil { keys = keysIn(page, playing: playing) }
                 if let x = keys[k] { done = push(x, pageOf(x), want: want) }
                 thin = p.map { thinPage($0.name, $0.slider, keys, $0.asked) } == true && CACurrentMediaTime() < till
-                if thin, let pid = w.pid {
+                if thin, let pid {
                     askOpen(pid)
                     usleep(200_000)
                 }
             }
             DispatchQueue.main.async {
-                guard self.tiles[w.id] === w else { return }
+                guard let self, let w, self.tiles[w.id] === w else { return }
                 if let done {
                     w.songKeys = keys
                     mediaQueue.async {
@@ -1404,7 +1533,7 @@ extension CanvasView {
                         "play: window \(w.id) \(want == nil ? "took the press" : done.done ? want! ? "plays" : "stands" : "did not answer the press"), \(done.ms) ms"
                     )
                     for s in want == nil ? [0.3, 1.2] : [0, 1.2] {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + s) { self.lookMedia() }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self] in self?.lookMedia() }
                     }  // the next song at once, not at the next look
                     return
                 }
@@ -1452,7 +1581,7 @@ extension CanvasView {
         }  // two at once pulled the slider to two places
         // a page that is painted says at once where it is
         if lids[w.id] != nil { lid(Set(lids.keys).subtracting([w.id])) }
-        CanvasView.seeks.async {
+        CanvasView.seeks.async { [weak self, weak w] in
             var ok = moveSlider(bar, to: Double(f), while: still)
             var new: AXUIElement?
             if !ok, still(), let ax, let b = playerIn(ax).slider ?? pageIn(ax).flatMap(lineIn), !CFEqual(b, bar) {
@@ -1460,7 +1589,7 @@ extension CanvasView {
                 ok = moveSlider(b, to: Double(f), while: still)
             }  // the page made a new slider, with a new song or a new size
             DispatchQueue.main.async {
-                guard still() else { return }
+                guard let self, let w, still() else { return }
                 if let new {
                     w.songSlider = new
                     mediaQueue.async { w.songBar = new }
@@ -1468,8 +1597,8 @@ extension CanvasView {
                 log(
                     "play: window \(w.id) \(ok ? "is" : "would not go") at \(Int(f * 100))% of the song, from \(Int(was.part(now) * 100))%\(new != nil ? ", with a new slider" : ""), \(Int((CACurrentMediaTime() - now) * 1000)) ms"
                 )
-                mediaQueue.asyncAfter(deadline: .now() + 2) {
-                    if still(), let s = w.songBar.flatMap(sliderSpot) {
+                mediaQueue.asyncAfter(deadline: .now() + 2) { [weak w] in
+                    if still(), let w, let s = w.songBar.flatMap(sliderSpot) {
                         log(
                             "play: window \(w.id) 2 s later its player says \(Int(s.at)) of \(Int(s.of)) s, asked for \(Int(Double(f) * s.of))"
                         )
@@ -1523,19 +1652,22 @@ extension CanvasView {
         guard w.song?.cover == nil, w.videoAt > 0, w.blackLooks == 0, !v.isNull else {
             return appPicture(t)
         }
-        let cacheKey = "\(t.title)|\(v.minX.rounded())"
+        let cacheKey =
+            "\(t.title)|\(Int((v.minX * 100).rounded())),\(Int((v.minY * 100).rounded())),\(Int((v.width * 100).rounded())),\(Int((v.height * 100).rounded()))"
         if let cached = w.art, w.artOf == cacheKey {
             return (cached, false)
         }
-        guard !mediaState.videoCutPending.contains(w.id),
+        let wid = w.id
+        guard !mediaState.videoCutPending.contains(wid),
             let surf = (directTile === w ? directLast?.0 : nil) ?? (w.layer.contents as? IOSurface)
         else {
-            return (w.art, w.art == nil)
+            return w.art.map { ($0, false) } ?? appPicture(t)
         }
-        let contentsRect = w.layer.contentsRect
+        let contentsRect = directTile === w ? (directLast?.1 ?? w.layer.contentsRect) : w.layer.contentsRect
         let outPx = CGFloat(retinaCoverPixels)
-        let title = t.title
-        mediaState.videoCutPending.insert(w.id)
+        let cutGen = (mediaState.videoCutGen[wid] ?? 0) &+ 1
+        mediaState.videoCutGen[wid] = cutGen
+        mediaState.videoCutPending.insert(wid)
         surf.incrementUseCount()
         Backgrounds.queue.async { [weak self, weak w] in
             defer { surf.decrementUseCount() }
@@ -1550,11 +1682,13 @@ extension CanvasView {
             }()
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.mediaState.videoCutPending.remove(w?.id ?? 0)
-                guard let w, self.tiles[w.id] === w, let cut, w.song?.cover == nil else { return }
+                self.mediaState.videoCutPending.remove(wid)
+                guard !Tile.quitting, self.mediaState.videoCutGen[wid] == cutGen, let w, self.tiles[wid] === w,
+                    let cut, w.song?.cover == nil
+                else { return }
                 w.art = cut
-                w.artOf = "\(title)|\(v.minX.rounded())"
-                self.playBar?.newPicture(of: w.id)
+                w.artOf = cacheKey
+                self.playBar?.newPicture(of: wid)
             }
         }
         if let prev = w.art { return (prev, false) }

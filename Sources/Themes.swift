@@ -1,5 +1,6 @@
-// Themes: 24 studio-grade recipes across Minimal, Craft, 3D Worlds, and Light categories.
-// A theme sets the palette (ink, grid, surfaces) and the procedural backdrop recipe drawn by Backgrounds.swift.
+// Themes: 18 built-in studio canvases across Minimal, Craft, 3D Worlds, and Light categories, plus user-imported
+// custom images (`ThemeCategory.custom`). Each theme exposes an explicit capability truth table so Settings never
+// shows controls that do not apply to static photographs or custom images.
 import AppKit
 
 enum GridStyle: String, CaseIterable {
@@ -14,6 +15,7 @@ enum ThemeCategory: String, CaseIterable, Equatable {
     case craft
     case spatial3D
     case light
+    case custom = "Your Images"
 
     var displayName: String {
         switch self {
@@ -21,30 +23,36 @@ enum ThemeCategory: String, CaseIterable, Equatable {
         case .craft: return "Craft"
         case .spatial3D: return "3D Worlds"
         case .light: return "Light"
+        case .custom: return rawValue
         }
     }
 }
 
-/// Each studio world renders from either a bundled MetalFX-upscaled 4K cinema plate or an analytical 4K 3D shader.
+/// Persisted metadata for one user-imported custom background stored by `CustomWallStore`.
+struct CustomWallEntry: Codable, Equatable, Identifiable {
+    let id: String
+    let name: String
+    let light: Bool
+    let baseHex: String
+    let createdAt: Double
+    let pixelWidth: Int
+    let pixelHeight: Int
+}
+
+/// Studio worlds: 4 native photographic plates (`thar`, `taj`, `borealis`, `spiti`) and 1 procedural 3D Metal
+/// multi-plane world (`citadel`).
 enum WorldKind: String, CaseIterable, Equatable {
     case thar
     case taj
-    case khadi
-    case kolar
-    case kintsugi
     case borealis
-    case horizon
     case spiti
     case citadel
-    case caustic
-    case matcha
-    case limestone
 
     var assetID: String { rawValue.lowercased() }
 }
 
-/// Parameters of a handcrafted multi-plane procedural world. `toneAlpha` and `accentAlpha` cap the maximum surface
-/// blend weights so every world and user colour tint passes WCAG AA 4.5:1 ink contrast and 3:1 tile-colour contrast.
+/// Parameters of a studio world. `toneAlpha` and `accentAlpha` cap the maximum surface blend weights so every
+/// colourable world passes WCAG AA 4.5:1 ink contrast and 3:1 tile-colour contrast.
 struct WorldRecipe: Equatable {
     let kind: WorldKind
     var tone: NSColor
@@ -78,11 +86,13 @@ struct Gradient: Equatable {
     static func parse(_ text: String) -> Gradient? {
         let p = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         let c = p.prefix(3).compactMap(colour)
-        guard c.count == 3, p.count == 4, let a = Double(p[3]) else { return nil }
-        return Gradient(colors: c, angle: CGFloat(a).truncatingRemainder(dividingBy: 360))
+        guard c.count == 3, p.count == 4, let a = Double(p[3]), a.isFinite else { return nil }
+        let wrapped = CGFloat(a).truncatingRemainder(dividingBy: 360)
+        return Gradient(colors: c, angle: wrapped < 0 ? wrapped + 360 : wrapped)
     }
     var text: String {
-        colors.map(hexText).joined(separator: ",") + ",\(Int(angle.rounded()))"
+        let deg = angle.isFinite ? Int(angle.rounded()) : 135
+        return colors.map(hexText).joined(separator: ",") + ",\(deg)"
     }
     /// As it is drawn: colours that Dusk's white text cannot be read on go towards black in steps of a tenth
     /// (Theme.wearing). The wells show your own.
@@ -145,7 +155,8 @@ struct Blob {
 struct Theme {
     /// The light under the grid. radial: a CAGradientLayer from `light` at start to the base, its radii end -
     /// start (points y-up, in parts of the window). axial: the Dusk gradient of Settings. mesh: blobs of colour
-    /// at a strength, a small picture stretched over the window. world: multi-plane 3D procedural backdrop.
+    /// at a strength, a small picture stretched over the window. world: photographic plate or 3D Citadel world.
+    /// custom: user-imported image stored in `CustomWallStore`.
     enum Backdrop {
         case solid
         case radial(NSColor, start: CGPoint, end: CGPoint)
@@ -153,9 +164,14 @@ struct Theme {
         case mesh([Blob], CGFloat)
         case halftone(NSColor)
         case glass
+        case desktop
         case world(WorldRecipe)
+        case custom(String)
     }
+    /// Stable persisted identifier (`"Graphite"`, `"Taj"`, or `"custom:<id>"` for user images).
     let name: String
+    /// Human-readable label shown in UI swatches and headers (equals `name` for built-in themes).
+    let displayName: String
     let category: ThemeCategory
     var base: NSColor, backdrop: Backdrop
     let ink: NSColor  // text and icons of the name strips, HUD, toolbar and map, at the Tokens ink strengths
@@ -169,11 +185,10 @@ struct Theme {
     var edge: CGFloat = 0, shadow: Float = 0.6
     var texture: (kind: Texture, color: NSColor, alpha: CGFloat)?
     var light = false
-    /// Deterministic seed 0...7 shifting dune ridges, gold veins, aurora curtains, starfields, kintsugi fractures,
-    /// monolith slabs, caustic arcs, paper fibers, travertine strata, and mesh blob layouts.
+    /// Deterministic seed 0...7 shifting procedural Citadel architecture and mesh blob layouts.
     var variant: Int = 0
     /// Per-theme parallax depth response multiplier in 0...1, combined with the user's parallax slider.
-    var parallaxStrength: CGFloat = 0.75
+    var parallaxStrength: CGFloat = 0
 
     /// Directional studio or sun azimuth in degrees (0 = up, 90 = right), read from the world recipe or radial axis.
     var lightAngle: CGFloat {
@@ -187,6 +202,7 @@ struct Theme {
             }
         }
         set {
+            guard newValue.isFinite else { return }
             let norm = newValue.truncatingRemainder(dividingBy: 360)
             let wrapped = norm < 0 ? norm + 360 : norm
             if case .world(var w) = backdrop {
@@ -198,6 +214,7 @@ struct Theme {
 
     init(
         name: String,
+        displayName: String? = nil,
         category: ThemeCategory,
         base: NSColor,
         backdrop: Backdrop,
@@ -214,6 +231,7 @@ struct Theme {
         parallaxStrength: CGFloat? = nil
     ) {
         self.name = name
+        self.displayName = displayName ?? name
         self.category = category
         self.base = base
         self.backdrop = backdrop
@@ -229,21 +247,77 @@ struct Theme {
         self.variant = min(max(variant, 0), 7)
         if let parallaxStrength {
             self.parallaxStrength = min(max(parallaxStrength, 0), 1)
-        } else if case .world(let w) = backdrop {
+        } else if case .world(let w) = backdrop, w.kind == .citadel {
             self.parallaxStrength = min(max(w.parallaxStrength, 0), 1)
-        } else if case .mesh = backdrop {
-            self.parallaxStrength = 0.55
         } else {
             self.parallaxStrength = 0
         }
     }
 
-    /// True when Backgrounds pre-bakes 2 to 3 depth planes (far, mid, near) that shift via CATransform3D.
+    // MARK: Explicit Capability Truth Table
+
+    var isAxial: Bool {
+        if case .axial = backdrop { return true }
+        return false
+    }
+
+    var isHalftone: Bool {
+        if case .halftone = backdrop { return true }
+        return false
+    }
+
+    var isCustom: Bool {
+        if case .custom = backdrop { return true }
+        return false
+    }
+
+    /// Your own desktop picture, sharp and in its place: the canvas looks like the Mac's desktop.
+    var isDesktop: Bool {
+        if case .desktop = backdrop { return true }
+        return false
+    }
+
+    var customID: String? {
+        if case .custom(let id) = backdrop { return id }
+        return nil
+    }
+
+    /// True for the 4 single-plane photographic worlds (`Thar`, `Taj`, `Borealis`, `Spiti`).
+    var isPhotoWorld: Bool {
+        if case .world(let w) = backdrop { return w.kind != .citadel }
+        return false
+    }
+
+    /// True only for procedural 3D multi-plane worlds (`Citadel`) that shift pre-baked strata via CATransform3D.
     var multiPlane: Bool {
+        if case .world(let w) = backdrop { return w.kind == .citadel }
+        return false
+    }
+
+    /// True only for `.mesh` (`Ember`, `Tide`, `Dawn`) and procedural 3D `Citadel`.
+    var supportsVariants: Bool {
         switch backdrop {
-        case .world: return true
+        case .mesh: return true
+        case .world(let w): return w.kind == .citadel
         default: return false
         }
+    }
+
+    /// True only for procedural 3D multi-plane worlds (`Citadel`).
+    var supportsParallax: Bool { multiPlane }
+
+    /// True only for procedural 3D worlds with directional shadows (`Citadel`).
+    var supportsLightAngle: Bool { multiPlane }
+
+    /// True only for themes with editable colour wells (excludes static photos, custom images, Dusk, Glass, Void).
+    var supportsColourWells: Bool { !colours.isEmpty }
+
+    var supportsGrid: Bool { name != "Void" }
+
+    var supportsRipple: Bool { name != "Void" && !isHalftone }
+
+    var hasCustomizations: Bool {
+        supportsVariants || supportsParallax || supportsLightAngle || supportsColourWells || isAxial || isHalftone
     }
 
     /// The theme has a picture made off the main thread (Backgrounds.backdrop): the backdrop's own, or a
@@ -251,10 +325,11 @@ struct Theme {
     var bitmap: Bool {
         if texture != nil { return true }
         switch backdrop {
-        case .mesh, .halftone, .glass, .world: return true
+        case .mesh, .halftone, .glass, .desktop, .world, .custom: return true
         default: return false
         }
     }
+
     /// The colours text may sit on (selfCheck: every ink strength is 4.5:1 on each). Glass is a desktop
     /// picture: no colour is known, so Graphite's (its fallback).
     var surfaces: [NSColor] {
@@ -265,7 +340,7 @@ struct Theme {
         case .mesh(let blobs, let a): plain = [base] + blobs.map { mix($0.color, over: base, a) }
         case .halftone(let lit): plain = [base, lit]
         case .glass: plain = Theme.all[0].surfaces
-        case .solid: plain = [base]
+        case .solid, .custom, .desktop: plain = [base]
         case .world(let w):
             let mid = mix(w.tone, over: base, w.toneAlpha)
             let litBase = mix(w.accent, over: base, w.accentAlpha)
@@ -276,18 +351,19 @@ struct Theme {
     }
 
     /// The colours you can choose in Settings, in the order of their wells: the base, the light and the lines
-    /// (Topo, Wave: the texture's; else the grid's); a mesh: its spots; Halftone: the base and the cells; a
-    /// procedural world: its base, mid surface tone, and accent highlight. Dusk has its gradient
-    /// (Settings.gradient); Glass is your desktop picture and Void is lights off: none.
+    /// (Topo, Wave: the texture's; else the grid's); a mesh: its spots; Halftone: the base and the cells; Citadel:
+    /// its base, mid concrete tone, and accent highlight. Static photos, custom images, Dusk, Glass, and Void expose
+    /// no colour wells.
     var colours: [NSColor] {
         switch backdrop {
         case .radial(let l, _, _): return [base, l, texture?.color ?? gridColor]
         case .mesh(let b, _): return b.map(\.color)
         case .halftone(let lit): return [base, lit]
-        case .world(let w): return [base, w.tone, w.accent]
+        case .world(let w) where w.kind == .citadel: return [base, w.tone, w.accent]
         default: return []
         }
     }
+
     /// This theme in colours `c`. Its ink stays, so colours that text cannot be read on go towards black (a
     /// light theme: white) in steps of a tenth, until every ink strength has 4.5:1 on each surface.
     func wearing(_ c: [NSColor]) -> Theme {
@@ -299,7 +375,12 @@ struct Theme {
             case .radial(_, let a, let b):
                 t.base = d[0]
                 t.backdrop = .radial(d[1], start: a, end: b)
-                if texture != nil { t.texture!.color = d[2] } else { t.gridColor = c[2] }
+                if var tex = t.texture {
+                    tex.color = d[2]
+                    t.texture = tex
+                } else {
+                    t.gridColor = c[2]
+                }
             case .mesh(let b, let s):
                 t.backdrop = .mesh(
                     zip(b, d).map {
@@ -310,7 +391,7 @@ struct Theme {
             case .halftone:
                 t.base = d[0]
                 t.backdrop = .halftone(d[1])
-            case .world(var w):
+            case .world(var w) where w.kind == .citadel:
                 t.base = d[0]
                 w.tone = d[1]
                 w.accent = d[2]
@@ -327,12 +408,39 @@ struct Theme {
     var shade: NSColor { light ? base : mix(.black, over: base, 0.45) }
 
     static let white = NSColor.white, black = NSColor.black
-    /// 24 distinct worlds: the 12 classic canvases followed by 12 native-Retina Metal procedural worlds spanning
-    /// desert dunes, the Taj Mahal across the misty Yamuna, hand-spun indigo khadi, gold-veined hornblende slate,
-    /// urushi kintsugi lacquer, volumetric polar aurora curtains, raymarched elevation horizons, Himalayan snow
-    /// arêtes under the Milky Way, brutalist concrete sanctuaries, chromatic optical caustics, Kyoto celadon
-    /// karesansui sand waves, and sculpted Roman travertine terraces.
-    /// Drafting (like Blueprint) and Aurora (like Dusk) were removed; `renamed` keeps old saved ids working.
+
+    /// Builds a `Theme` backed by a user-imported custom image entry (`name == "custom:<id>"`, `displayName == entry.name`).
+    static func customTheme(for entry: CustomWallEntry) -> Theme {
+        let baseColor = colour(entry.baseHex) ?? (entry.light ? hex(0xF2F1ED) : hex(0x0D0E10))
+        let inkColor = entry.light ? hex(0x1D1D1F) : white
+        let gridColor = entry.light ? black : white
+        return Theme(
+            name: "custom:\(entry.id)",
+            displayName: entry.name,
+            category: .custom,
+            base: baseColor,
+            backdrop: .custom(entry.id),
+            ink: inkColor,
+            gridColor: gridColor,
+            minor: entry.light ? 0.12 : 0.09,
+            major: entry.light ? 0.16 : 0.18,
+            grid: .off,
+            edge: 0.10,
+            shadow: entry.light ? 0.32 : 0.6,
+            light: entry.light,
+            parallaxStrength: 0)
+    }
+
+    /// Desktop's text is dark on a light desktop picture and white on a dark one (Settings.theme).
+    static func desktop(light: Bool) -> Theme {
+        Theme(
+            name: "Desktop", category: .minimal, base: light ? hex(0xF2F1ED) : hex(0x0C0C0E), backdrop: .desktop,
+            ink: light ? hex(0x1D1D1F) : white, gridColor: light ? black : white, minor: 0.14, major: 0.18, grid: .off,
+            edge: 0.12, light: light)
+    }
+
+    /// 18 built-in studio themes: 13 classic canvases + 4 crisp photographic worlds (`Thar`, `Taj`, `Borealis`,
+    /// `Spiti`) + 1 procedural 3D multi-plane world (`Citadel`). Removed worlds map cleanly via `renamed`.
     static let all: [Theme] = [
         Theme(
             name: "Graphite", category: .minimal, base: hex(0x0D0E10),
@@ -383,6 +491,7 @@ struct Theme {
         Theme(
             name: "Glass", category: .minimal, base: hex(0x0C0C0E), backdrop: .glass, ink: white, gridColor: white,
             minor: 0.10, major: 0.10, grid: .dots, edge: 0.12),
+        desktop(light: false),
         Theme(
             name: "Void", category: .minimal, base: hex(0x000000), backdrop: .solid, ink: white, gridColor: white,
             minor: 0, major: 0, grid: .off, edge: 0.10, shadow: 0),
@@ -392,63 +501,35 @@ struct Theme {
             ink: hex(0x1D1D1F), gridColor: black, minor: 0.14, major: 0.14, grid: .dots, edge: 0.10, shadow: 0.32,
             light: true),
 
-        // MARK: 12 Studio 4K Metal Procedural Worlds
+        // MARK: 4 Photographic Worlds + 1 Procedural 3D World
 
         Theme(
             name: "Thar", category: .spatial3D, base: hex(0x0A080B),
             backdrop: .world(
                 WorldRecipe(
                     kind: .thar, tone: hex(0x23150C), accent: hex(0xD49442),
-                    toneAlpha: 0.85, accentAlpha: 0.14, lightAngle: 288, parallaxStrength: 1.0)),
+                    toneAlpha: 0.85, accentAlpha: 0.14, lightAngle: 288, parallaxStrength: 0)),
             ink: hex(0xF5EFE6), gridColor: hex(0xF5EFE6), minor: 0.09, major: 0.18, grid: .off, edge: 0.10),
         Theme(
             name: "Taj", category: .spatial3D, base: hex(0x070C14),
             backdrop: .world(
                 WorldRecipe(
                     kind: .taj, tone: hex(0x132133), accent: hex(0xD18347),
-                    toneAlpha: 0.85, accentAlpha: 0.14, lightAngle: 74, parallaxStrength: 0.92)),
+                    toneAlpha: 0.85, accentAlpha: 0.14, lightAngle: 74, parallaxStrength: 0)),
             ink: hex(0xEAF0F6), gridColor: hex(0xEAF0F6), minor: 0.09, major: 0.18, grid: .off, edge: 0.10),
-        Theme(
-            name: "Khadi", category: .craft, base: hex(0x080B12),
-            backdrop: .world(
-                WorldRecipe(
-                    kind: .khadi, tone: hex(0x131C2D), accent: hex(0x6A85B5),
-                    toneAlpha: 0.85, accentAlpha: 0.15, lightAngle: 318, parallaxStrength: 0.55)),
-            ink: hex(0xEBF0F7), gridColor: hex(0x9BB2D6), minor: 0.09, major: 0.17, grid: .off, edge: 0.11),
-        Theme(
-            name: "Kolar", category: .craft, base: hex(0x08090C),
-            backdrop: .world(
-                WorldRecipe(
-                    kind: .kolar, tone: hex(0x151920), accent: hex(0xDCA938),
-                    toneAlpha: 0.85, accentAlpha: 0.13, lightAngle: 325, parallaxStrength: 0.80)),
-            ink: hex(0xF2EFE9), gridColor: hex(0xE2C777), minor: 0.08, major: 0.16, grid: .off, edge: 0.10),
-        Theme(
-            name: "Kintsugi", category: .craft, base: hex(0x09080A),
-            backdrop: .world(
-                WorldRecipe(
-                    kind: .kintsugi, tone: hex(0x17141A), accent: hex(0xE0AC50),
-                    toneAlpha: 0.85, accentAlpha: 0.13, lightAngle: 42, parallaxStrength: 0.78)),
-            ink: hex(0xF4EFEA), gridColor: hex(0xE5BE73), minor: 0.08, major: 0.16, grid: .off, edge: 0.10),
         Theme(
             name: "Borealis", category: .spatial3D, base: hex(0x030711),
             backdrop: .world(
                 WorldRecipe(
                     kind: .borealis, tone: hex(0x0C1E33), accent: hex(0x20C986),
-                    toneAlpha: 0.85, accentAlpha: 0.16, lightAngle: 24, parallaxStrength: 1.0)),
+                    toneAlpha: 0.85, accentAlpha: 0.16, lightAngle: 24, parallaxStrength: 0)),
             ink: hex(0xE8F4F2), gridColor: hex(0x6EE0B4), minor: 0.09, major: 0.18, grid: .off, edge: 0.10),
-        Theme(
-            name: "Horizon", category: .spatial3D, base: hex(0x05080E),
-            backdrop: .world(
-                WorldRecipe(
-                    kind: .horizon, tone: hex(0x0E1B2B), accent: hex(0x4AA8EB),
-                    toneAlpha: 0.85, accentAlpha: 0.15, lightAngle: 0, parallaxStrength: 0.95)),
-            ink: hex(0xE6F0FA), gridColor: hex(0x52AEE8), minor: 0.08, major: 0.16, grid: .off, edge: 0.10),
         Theme(
             name: "Spiti", category: .spatial3D, base: hex(0x04070D),
             backdrop: .world(
                 WorldRecipe(
                     kind: .spiti, tone: hex(0x0F1B2C), accent: hex(0xA0C5EC),
-                    toneAlpha: 0.85, accentAlpha: 0.14, lightAngle: 332, parallaxStrength: 1.0)),
+                    toneAlpha: 0.85, accentAlpha: 0.14, lightAngle: 332, parallaxStrength: 0)),
             ink: hex(0xEAF0F8), gridColor: hex(0xB8D0EA), minor: 0.08, major: 0.16, grid: .off, edge: 0.10),
         Theme(
             name: "Citadel", category: .spatial3D, base: hex(0x090A0D),
@@ -457,42 +538,33 @@ struct Theme {
                     kind: .citadel, tone: hex(0x181C23), accent: hex(0x7D899E),
                     toneAlpha: 0.85, accentAlpha: 0.14, lightAngle: 305, parallaxStrength: 0.90)),
             ink: hex(0xEEF0F4), gridColor: hex(0xC5CBD6), minor: 0.09, major: 0.18, grid: .off, edge: 0.10),
-        Theme(
-            name: "Caustic", category: .spatial3D, base: hex(0x05060A),
-            backdrop: .world(
-                WorldRecipe(
-                    kind: .caustic, tone: hex(0x111C36), accent: hex(0xC96646),
-                    toneAlpha: 0.85, accentAlpha: 0.15, lightAngle: 52, parallaxStrength: 0.95)),
-            ink: hex(0xF2F2F7), gridColor: hex(0xD8DCE8), minor: 0.08, major: 0.16, grid: .off, edge: 0.10),
-        Theme(
-            name: "Matcha", category: .light, base: hex(0xEAF5E9),
-            backdrop: .world(
-                WorldRecipe(
-                    kind: .matcha, tone: hex(0xF4FAF3), accent: hex(0xB8D8B5),
-                    toneAlpha: 0.85, accentAlpha: 0.12, lightAngle: 320, parallaxStrength: 0.60)),
-            ink: hex(0x141D15), gridColor: hex(0x141D15), minor: 0.12, major: 0.16, grid: .off, edge: 0.10,
-            shadow: 0.30, light: true),
-        Theme(
-            name: "Limestone", category: .light, base: hex(0xF3F0E8),
-            backdrop: .world(
-                WorldRecipe(
-                    kind: .limestone, tone: hex(0xFAF8F3), accent: hex(0xC8C1B2),
-                    toneAlpha: 0.85, accentAlpha: 0.11, lightAngle: 295, parallaxStrength: 0.65)),
-            ink: hex(0x18181A), gridColor: hex(0x18181A), minor: 0.12, major: 0.16, grid: .off, edge: 0.10,
-            shadow: 0.30, light: true),
     ]
+
     /// Saved theme ids that went, and the survivor each one loads as (lower case).
     static let renamed = [
         "drafting": "Blueprint", "aurora": "Dusk",
         "yamuna": "Taj", "mehtab": "Taj", "taj mahal": "Taj",
-        "gridline": "Horizon", "monolith": "Citadel", "prism": "Caustic",
+        "monolith": "Citadel",
+        "kolar": "Graphite", "khadi": "Graphite", "kintsugi": "Graphite",
+        "horizon": "Spiti", "gridline": "Spiti",
+        "caustic": "Borealis", "prism": "Borealis",
+        "matcha": "Paper", "limestone": "Paper",
     ]
-    /// A theme by name in any case; a removed one by its survivor. nil: no such theme.
+
+    /// A theme by name in any case, a custom image by `"custom:<id>"`, or a removed theme by its survivor.
+    /// nil: no such theme (or deleted custom image).
     static func find(_ s: String?) -> Theme? {
-        let k = s?.lowercased() ?? ""
+        guard let raw = s, !raw.isEmpty else { return nil }
+        if raw.hasPrefix("custom:") {
+            let id = String(raw.dropFirst("custom:".count))
+            guard !id.isEmpty, let entry = CustomWallStore.entry(id: id) else { return nil }
+            return customTheme(for: entry)
+        }
+        let k = raw.lowercased()
         return all.first { $0.name.lowercased() == (renamed[k]?.lowercased() ?? k) }
     }
     static func named(_ s: String?) -> Theme { find(s) ?? all[0] }
+
     /// The grid this theme shows for a stored style (nil = the theme's own). Void has no grid.
     func gridStyle(_ stored: String?) -> GridStyle {
         name == "Void"

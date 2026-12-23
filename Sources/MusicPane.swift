@@ -18,9 +18,11 @@ struct MusicPane: View {
                     Text(Copy.Pref.equalizer)
                     Text(Copy.Pref.eqNote)
                 }.disabled(!s.bool(.playBar))
-                Picker(Copy.Pref.eqColours, selection: s.pick("eqColours")) {
+                Picker(selection: s.pick("eqColours")) {
                     ForEach(Inks.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
-                }.pickerStyle(.segmented).disabled(!on)
+                } label: {
+                    Text(Copy.Pref.eqColours).besideChoices()
+                }.choices().disabled(!on)
             }
             Section(Copy.Pref.eqSmall) {
                 HStack(spacing: 10) {
@@ -64,19 +66,22 @@ struct LookCard: View {
             pick()
         }) {
             VStack(spacing: 4) {
-                LookPicture(look: look, small: small, key: key, plays: over && !calm)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: height)
-                    .background(Color(nsColor: Tokens.solid(light: Settings.shared.theme.light)))
-                    .clipShape(shape)
-                    .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: Tokens.hairline))
-                    .padding(3)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Tokens.Radius.swatch + 3, style: .continuous).strokeBorder(
-                            focused && NSApp.isFullKeyboardAccessEnabled
-                                ? Color.primary.opacity(0.75)
-                                : picked ? Color.accentColor : Color.primary.opacity(over ? 0.25 : 0),
-                            lineWidth: 2))
+                LookPicture(
+                    look: look, small: small, key: key,
+                    plays: over && !calm && !ProcessInfo.processInfo.isLowPowerModeEnabled
+                )
+                .frame(maxWidth: .infinity)
+                .frame(height: height)
+                .background(Color(nsColor: Tokens.solid(light: Settings.shared.theme.light)))
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: Tokens.hairline))
+                .padding(3)
+                .overlay(
+                    RoundedRectangle(cornerRadius: Tokens.Radius.swatch + 3, style: .continuous).strokeBorder(
+                        focused && NSApp.isFullKeyboardAccessEnabled
+                            ? Color.primary.opacity(0.75)
+                            : picked ? Color.accentColor : Color.primary.opacity(over ? 0.25 : 0),
+                        lineWidth: 2))
                 Text(name)
                     .font(.system(size: Tokens.caption.size, weight: .medium))
                     .foregroundStyle(picked ? .primary : .secondary)
@@ -87,8 +92,16 @@ struct LookCard: View {
         .focusEffectDisabled()
         .focused($focused)
         .onHover { o in withAnimation(.easeOut(duration: o ? Tokens.hoverIn : Tokens.hoverOut)) { over = o } }
-        // the window is kept, and no exit comes
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in over = false }
+        // the window is kept, and no exit comes on close, resign-key, or app switch
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            if (note.object as? NSWindow) === SettingsWindow.window { over = false }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            if (note.object as? NSWindow) === SettingsWindow.window { over = false }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            over = false
+        }
         .accessibilityLabel("\(name), \(small == nil ? Copy.Pref.eqLook : Copy.Pref.eqSmall)")
         .accessibilityAddTraits(picked ? .isSelected : [])
     }
@@ -120,6 +133,7 @@ final class LookView: NSView {
             last = 0
             if plays {
                 link = displayLink(target: self, selector: #selector(tick(_:)))
+                link?.preferredFrameRateRange = Equalizer.pace(1)
                 link?.add(to: .main, forMode: .common)
             }
         }
@@ -133,6 +147,10 @@ final class LookView: NSView {
         setAccessibilityElement(false)
     }
     required init?(coder: NSCoder) { nil }
+    deinit {
+        link?.invalidate()
+        eq?.end()
+    }
     @objc private func tick(_ l: CADisplayLink) {
         eq?.move(Float(last == 0 ? 1.0 / 120 : min(l.timestamp - last, 0.1)), new: false)
         last = l.timestamp
@@ -149,6 +167,7 @@ final class LookView: NSView {
         stage.sublayers?.forEach { $0.removeFromSuperlayer() }
         let light = Settings.shared.theme.light
         let ink = NSColor(white: light ? 0 : 1, alpha: 1)
+        eq?.end()
         let e = Equalizer(nil, disc, ink: ink)
         eq = e
         let cover = [5, 7, 1].compactMap { Tokens.tileColours[$0].color }

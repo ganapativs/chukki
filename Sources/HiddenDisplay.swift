@@ -24,7 +24,8 @@ func canvasScreen() -> NSScreen? {
 }
 /// A display with no hardware, w x h points, Retina, one mode at stageHz. It exists while the returned object is alive.
 let stageName = "Chukki stage"  // the hidden display's name
-func makeHiddenDisplay(_ w: Int, _ h: Int, _ i: Int) -> CGVirtualDisplay? {  // i: the how manieth, from 0
+func makeHiddenDisplay(_ w: Int, _ h: Int, _ i: Int) -> CGVirtualDisplay? {  // i: which one, a few numbers from 0
+    guard w > 0, h > 0, i >= 0 else { return nil }
     let desc = CGVirtualDisplayDescriptor()
     desc.queue = DispatchQueue.main
     desc.name = stageName
@@ -41,8 +42,8 @@ func makeHiddenDisplay(_ w: Int, _ h: Int, _ i: Int) -> CGVirtualDisplay? {  // 
     return ok ? d : nil
 }
 /// One mode, w x h points, Retina, at stageHz. One only: given several, macOS started the stage at the biggest
-/// (13840x6550 pixels for 3480x1145) and the shrink moved every Chrome window. It never changes while the app runs:
-/// a grow left the grown part with no pictures.
+/// (13840x6550 pixels for 3480x1145) and the shrink moved every Chrome window. It only ever gets smaller while the app
+/// runs (narrowStage): a grow left the grown part with no pictures.
 func stageMode(_ w: Int, _ h: Int) -> CGVirtualDisplaySettings {
     let s = CGVirtualDisplaySettings()
     s.hiDPI = 1
@@ -52,16 +53,47 @@ func stageMode(_ w: Int, _ h: Int) -> CGVirtualDisplaySettings {
 /// The Mac's lid, as the power manager sees it. A Mac with no lid: false.
 func lidClosed() -> Bool {
     let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+    guard root != 0 else { return false }
     defer { IOObjectRelease(root) }
     return IORegistryEntryCreateCFProperty(root, "AppleClamshellState" as CFString, nil, 0)?.takeRetainedValue()
         as? Bool ?? false
+}
+/// The lock screen is up. A var: the tests lock no screen.
+var screenLocked: () -> Bool = {
+    (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
 }
 /// Single owner of the 2.6 s WindowServer quiet window: macOS display and full-screen transitions must stay at
 /// least 2.6 s apart so WindowServer never deadlocks.
 enum DisplayGate {
     static let quietSeconds: Double = 2.6
-    static var lastChange: Double = 0
-    static func markChanged(at now: Double = CACurrentMediaTime()) { lastChange = max(lastChange, now) }
+    private static let lock = NSLock()
+    private static var _lastChange: Double = 0
+    static var lastChange: Double {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _lastChange
+        }
+        set {
+            lock.lock()
+            _lastChange = newValue
+            lock.unlock()
+        }
+    }
+    /// The last change of a display or of full screen that was one: macOS sends the same notice at each step of a
+    /// brightness fade (screenChanged), and with those counted the hidden display stayed as the lid closed.
+    private static var _lastReal: Double = -99
+    static var lastReal: Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return _lastReal
+    }
+    static func markChanged(at now: Double = CACurrentMediaTime(), real: Bool = true) {
+        lock.lock()
+        _lastChange = max(_lastChange, now)
+        if real { _lastReal = max(_lastReal, now) }
+        lock.unlock()
+    }
     static func elapsed(at now: Double = CACurrentMediaTime()) -> Double { now - lastChange }
     static func remaining(at now: Double = CACurrentMediaTime()) -> Double { max(0, quietSeconds - elapsed(at: now)) }
     static func isQuiet(at now: Double = CACurrentMediaTime()) -> Bool { elapsed(at: now) > quietSeconds }
@@ -98,6 +130,11 @@ func hasRealDisplay(not stages: [CGDirectDisplayID]) -> Bool {
     CGGetActiveDisplayList(16, &ids, &n)
     return ids.prefix(Int(n)).contains { !stages.contains($0) && CGDisplayVendorNumber($0) != 0x7AB }
 }
+/// The hidden display before this one may end: the windows' places are all on the new one, and no window is on its way
+/// (coming), or it was waited for at 3 looks.
+func mayRetire(places: [CGRect], on new: Area, coming: Bool, looks n: Int) -> Bool {
+    !places.isEmpty && places.allSatisfy(new.contains) && (!coming || n >= 2)
+}
 /// Only allow dropping a stage that became the main display when the lid is open, at least one real
 /// hardware display is already online, and the Mac is not in the 12 s wake window while panels re-attach.
 func mayDropMainStage(lidClosed: Bool, hasReal: Bool, sinceWake: Double) -> Bool {
@@ -109,23 +146,36 @@ func stageShape(_ id: CGDirectDisplayID) -> CGRect {
         origin: CGDisplayBounds(id).origin,
         size: CGSize(width: CGDisplayPixelsWide(id), height: CGDisplayPixelsHigh(id)))
 }
+/// Every active display with its shape.
+func displayShapes() -> [CGDirectDisplayID: CGRect] {
+    var n: UInt32 = 0
+    var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+    CGGetActiveDisplayList(16, &ids, &n)
+    return Dictionary(uniqueKeysWithValues: Set(ids.prefix(Int(n))).map { ($0, stageShape($0)) })
+}
 /// Your displays: every active one but the hidden ones. With none (lid closed) the main one, whatever it is.
 func realDisplays(not stages: [CGDirectDisplayID]) -> [CGRect] {
     var n: UInt32 = 0
     CGGetActiveDisplayList(0, nil, &n)
+    guard n > 0 else { return [CGDisplayBounds(CGMainDisplayID())] }
     var ids = [CGDirectDisplayID](repeating: 0, count: Int(n))
     CGGetActiveDisplayList(n, &ids, &n)
-    let real = ids.prefix(Int(n)).filter { !stages.contains($0) }
+    let real = ids.prefix(Int(n)).filter { !stages.contains($0) && CGDisplayVendorNumber($0) != 0x7AB }
     return (real.isEmpty ? [CGMainDisplayID()] : real).map { CGDisplayBounds($0) }
 }
 /// Puts displays at the given top-left points, for this app's lifetime only. Corner to corner, so the pointer
 /// cannot wander from one to the next.
 @discardableResult func placeDisplays(_ at: [(CGDirectDisplayID, CGPoint)]) -> Bool {
+    guard !at.isEmpty else { return false }
     var cfg: CGDisplayConfigRef?
-    CGBeginDisplayConfiguration(&cfg)
+    guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { return false }
     for (id, p) in at {
+        guard p.x.isFinite, p.y.isFinite else {
+            CGCancelDisplayConfiguration(cfg)
+            return false
+        }
         CGConfigureDisplayMirrorOfDisplay(cfg, id, kCGNullDirectDisplay)
-        CGConfigureDisplayOrigin(cfg, id, Int32(p.x), Int32(p.y))
+        CGConfigureDisplayOrigin(cfg, id, Int32(clamping: Int(p.x.rounded())), Int32(clamping: Int(p.y.rounded())))
     }
     return CGCompleteDisplayConfiguration(cfg, .forAppOnly) == .success
 }

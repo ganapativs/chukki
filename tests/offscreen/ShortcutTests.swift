@@ -3,6 +3,7 @@
 // tests/offscreen.sh builds and runs it; it is never part of the app.
 import AppKit
 import Carbon.HIToolbox
+import CoreAudio
 import CoreVideo
 import IOSurface
 
@@ -841,6 +842,12 @@ private func renderVisualAudit(in dir: String) {
         host.render(in: c)
         v.world.removeFromSuperlayer()
         v.lens.addSublayer(v.world)
+        if !v.dropBar.isHidden {  // Stack or Swap, above the canvas
+            c.saveGState()
+            c.translateBy(x: v.dropBar.frame.minX, y: v.dropBar.frame.minY)
+            v.dropBar.render(in: c)
+            c.restoreGState()
+        }
         // Composite visible AppKit chrome subviews (toolbar, map, Zen pill, PickBar, Switcher modal).
         for sub in v.subviews
         where !sub.isHidden && sub.alphaValue > 0.01 && sub.bounds.width > 0 && sub.bounds.height > 0 {
@@ -907,6 +914,36 @@ private func renderVisualAudit(in dir: String) {
         v.fadeBars()
         snap(v, "\(dir)/ui-canvas-\(tag).png")
 
+        // A window held over another: Stack or Swap
+        for (name, side) in [("stack", -60.0), ("swap", 60.0)] {
+            let sv = CanvasView(frame: v.frame)
+            sv.wantsLayer = true
+            sv.piles = []
+            var pair: [Tile] = []
+            for (i, r) in [
+                CGRect(x: 0, y: 0, width: 1080, height: 760), CGRect(x: 1104, y: 392, width: 560, height: 368),
+                CGRect(x: 1104, y: 0, width: 560, height: 368),
+            ].enumerated() {
+                let t = sv.add(
+                    id: CGWindowID(300 + i), window: nil2(), size: r.size, centre: CGPoint(x: r.midX, y: r.midY),
+                    appearing: false)
+                t.tabTitle = ["Docs", "Notes", "Player"][i]
+                t.layer.contents = mockup(i, r.size)
+                t.layer.backgroundColor = nil
+                t.staged = true
+                sv.name(t)
+                pair.append(t)
+            }
+            sv.cam = sv.allView()!
+            sv.apply()
+            let mid = sv.cam.toView(CGRect(origin: pair[0].layer.position, size: .zero)).origin
+            sv.dragBegin(pair[1])
+            sv.dragBy(
+                CGPoint(x: -760 * sv.cam.scale, y: -260 * sv.cam.scale), free: false,
+                hand: CGPoint(x: mid.x + side, y: mid.y))
+            snap(sv, "\(dir)/ui-drop-\(name)-\(tag).png")
+        }
+
         // Zen Mode idle capsule
         v.setZen(true, animated: false)
         snap(v, "\(dir)/ui-zen-idle-\(tag).png")
@@ -946,6 +983,19 @@ private func renderVisualAudit(in dir: String) {
         v.openSwitcher()
         snap(v, "\(dir)/ui-switcher-\(tag).png")
         v.closeModal(animated: false)
+
+        // Close-up 1:1 Tile chrome strip (focus ring, browser mark, monogram, badge, hover buttons)
+        let stripTile = tiles[2]
+        v.cam = Camera(
+            scale: 1.0, offset: CGPoint(x: 40 - stripTile.layer.frame.minX, y: 40 - stripTile.layer.frame.minY))
+        v.apply()
+        v.focus = stripTile
+        v.hover(stripTile)
+        v.name(stripTile)
+        v.layoutStrip(stripTile)
+        v.layoutLabel(stripTile)
+        v.layoutRing()
+        snap(v, "\(dir)/ui-tile-chrome-\(tag).png")
         win.contentView = nil
     }
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
@@ -1155,4 +1205,780 @@ func renderSwitches() {
     _ = vFlight.stepStreams(now: CACurrentMediaTime(), most: 6)
     ok("stepStreams reconciles stream after landing (fly == nil)", Tile.reconfigs >= 1)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+
+    // Pictures: as sharp as the window, and every frame of the stream.
+    ok(
+        "a fast stream has the pictures for a full queue, a still one has one on the screen and one to draw into",
+        Tile.pool(stageHz) >= 6 && Tile.pool(20) == 3 && Tile.pool(1) == 2)
+    ok(
+        "a tile and the backdrop stay sharp when they are shown smaller",
+        mt.layer.minificationFilterBias == -0.75 && vMorph.backdrop.minificationFilterBias == -0.75)
+    func paper(_ w: Int, _ h: Int, _ ink: [CGRect]) -> IOSurface {
+        let s = IOSurface(properties: [
+            .width: w, .height: h, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+        ])!
+        s.lock(options: [], seed: nil)
+        memset(s.baseAddress, 0xFF, s.allocationSize)
+        for r in ink {
+            for y in Int(r.minY)..<Int(r.maxY) {
+                memset(s.baseAddress + y * s.bytesPerRow + Int(r.minX) * 4, 0, Int(r.width) * 4)
+            }
+        }
+        s.unlock(options: [], seed: nil)
+        return s
+    }
+    var missed = 0
+    for y in 1000..<1064 {  // an underline 1 point high
+        _ = mt.testDigestChange(paper(3456, 2234, []))
+        if mt.testDigestChange(paper(3456, 2234, [CGRect(x: 400, y: y, width: 300, height: 2)])) == nil { missed += 1 }
+    }
+    ok("a line 1 point high is a change at each of 64 heights", missed == 0)
+    missed = 0
+    for x in stride(from: 100, to: 700, by: 25) {  // a caret that moved
+        for by in [32, 64, 96] {
+            _ = mt.testDigestChange(paper(1200, 900, [CGRect(x: x, y: 300, width: 2, height: 36)]))
+            if mt.testDigestChange(paper(1200, 900, [CGRect(x: x + by, y: 300, width: 2, height: 36)])) == nil {
+                missed += 1
+            }
+        }
+    }
+    ok("a caret that moved sideways is a change", missed == 0)
+    let full = paper(3456, 2160, [CGRect(x: 1728, y: 1080, width: 2, height: 2)])
+    if let (copy, w, h) = copyPicture(full, contentsRect: CGRect(x: 0.5, y: 0, width: 0.5, height: 0.5)),
+        let c = copy as? IOSurface
+    {
+        c.lock(options: .readOnly, seed: nil)
+        let ink = c.baseAddress.load(as: UInt32.self)
+        let white = c.baseAddress.load(fromByteOffset: 8, as: UInt32.self)
+        c.unlock(options: .readOnly, seed: nil)
+        ok("a saved picture keeps every pixel of its part", w == 1728 && h == 1080 && ink == 0 && white == .max)
+    } else {
+        ok("a saved picture keeps every pixel of its part", false)
+    }
+    let big = CGSize(width: 1200, height: 800)
+    mt.tabTitle = "Page"
+    func snapOf(_ w: Int) -> TileSnap {
+        TileSnap(image: blankImg, px: (w, w * 2 / 3), size: big, title: "Page", appName: nil, at: CACurrentMediaTime())
+    }
+    ok(
+        "a saved picture with fewer pixels than the window is not stretched over it",
+        !vMorph.snapMatches(snapOf(1280), target: big, tile: mt)
+            && vMorph.snapMatches(snapOf(2400), target: big, tile: mt))
+
+    // A page that has not answered keeps its hold; one ended early goes back to its real shape.
+    let real = mt.size
+    vMorph.fly = nil
+    mt.layer.contents = blankImg
+    mt.want = big
+    vMorph.startOptimisticMorph(mt, target: big, snap: snapOf(2400))
+    RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+    ok("a page still at work keeps the hold, and its size is not guessed", mt.morphHold != nil && mt.size == real)
+    vMorph.full = (mt.id, real)
+    vMorph.endFull()
+    ok(
+        "a focus ended early puts the frame back to the window's own shape",
+        mt.morphHold == nil && abs(mt.layer.bounds.width - (real.width * mt.zoom).rounded()) <= 1)
+    mt.want = nil
+
+    // The window a tap takes you back to is sharp in the overview.
+    let vMany = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+    for i in 0..<9 {
+        let t = vMany.add(
+            id: CGWindowID(970 + i), window: nil2(), size: big,
+            centre: CGPoint(x: CGFloat(i % 3) * 1300, y: CGFloat(i / 3) * 900))
+        t.lod = LOD(res: 0.25, fps: 10)
+    }
+    vMany.focus = vMany.tiles[970]
+    vMany.cam = vMany.allView()!
+    vMany.updateLOD(force: true)
+    ok(
+        "the window you go back to keeps every pixel in the overview, the others do not",
+        vMany.tiles[970]?.wanted.res == 1 && (vMany.tiles[974]?.wanted.res ?? 1) < 1)
+
+    // Keys typed while the keyboard is on its way wait for it.
+    func key(_ c: String, _ m: NSEvent.ModifierFlags = []) -> NSEvent {
+        NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: m, timestamp: 0, windowNumber: 0, context: nil,
+            characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: 0)!
+    }
+    ok("a key with no flight is not held", !vMany.holdKey(key("a")))
+    vMany.afterFlight = {}
+    ok(
+        "a key typed in the flight is held, a command is not",
+        vMany.holdKey(key("a")) && !vMany.holdKey(key("a", .command)))
+    vMany.focus = vMany.tiles[971]
+    let heldA = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!
+    vMany.heldKeys = [heldA]
+    vMany.heldFor = vMany.tiles[970]
+    let repeated = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+        characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: true, keyCode: 36)!
+    _ = vMany.holdKey(key("b"))
+    ok("keys for the window before do not go to the next one", !vMany.heldKeys.contains { $0 === heldA })
+    vMany.heldKeys = []
+    ok("a Return still held down is not typed into the page", !vMany.holdKey(repeated))
+    vMany.afterFlight = nil
+    ok(
+        "a refused stream is asked for again 3 times, not for ever",
+        (0...5).map(Tile.mayAskAgain(refused:))
+            == [false, true, true, true, false, false])
+
+    // Parallax: a move keeps the pointer's place, and the spring that writes the old camera stops.
+    vMany.depthPointer = CGPoint(x: 0.9, y: 0.1)
+    vMany.backdrop.addSublayer(CALayer())
+    vMany.steering = (vMany.cam, vMany.cam, 0, 0)
+    vMany.layoutDepth()
+    ok(
+        "a pan does not put the backdrop back to the middle",
+        vMany.depthPointer == CGPoint(x: 0.9, y: 0.1) && !Backgrounds.isParallaxSpringRunning)
+    vMany.steering = nil
+
+    // The small player is looked for only where a window can be one.
+    func listed(_ layer: Int, _ w: Int, _ h: Int) -> [String: Any] {
+        [
+            kCGWindowLayer as String: layer, kCGWindowOwnerPID as String: pid_t(77),
+            kCGWindowBounds as String: ["X": 0, "Y": 0, "Width": w, "Height": h],
+        ]
+    }
+    ok(
+        "only a floating window of a small player's size asks more",
+        pipOwner(listed(3, 480, 270)) == 77 && pipOwner(listed(0, 480, 270)) == nil
+            && pipOwner(listed(3, 1600, 1000)) == nil)
+
+    ok(
+        "a paused player with an old mark shows no pill, one whose button plays does",
+        !earlyPill(own: nil, newMark: false) && !earlyPill(own: false, newMark: true)
+            && earlyPill(own: true, newMark: false) && earlyPill(own: nil, newMark: true))
+    ok(
+        "a toast's names stay out of the log",
+        unnamed("Saved scene \"Private\"") == "Saved scene " && unnamed("Copied") == "Copied")
+
+    // Desktop: your own desktop picture, each pixel where it is on the screen.
+    let screen = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+    ok(
+        "a full screen canvas shows the whole desktop picture, a window its own part",
+        Backgrounds.deskPart(screen, screen: screen) == CGRect(x: 0, y: 0, width: 1, height: 1)
+            && Backgrounds.deskPart(CGRect(x: 432, y: 0, width: 864, height: 1117), screen: screen)
+                == CGRect(x: 0.25, y: 0, width: 0.5, height: 1)
+    )
+    ok(
+        "Desktop has dark text on a light picture and white on a dark one",
+        Theme.named("Desktop").isDesktop && Theme.desktop(light: true).light && !Theme.desktop(light: false).light
+            && contrast(Theme.desktop(light: true).ink, 1, on: Theme.desktop(light: true).base) > 4.5)
+    // red, with blue at the top right
+    let two = CGContext(
+        data: nil, width: 200, height: 100, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    two.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+    two.fill(CGRect(x: 0, y: 0, width: 200, height: 100))
+    two.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+    two.fill(CGRect(x: 100, y: 50, width: 100, height: 50))
+    let see = CALayer()
+    see.frame = CGRect(x: 0, y: 0, width: 100, height: 50)
+    see.contents = two.makeImage()
+    see.contentsRect = Backgrounds.deskPart(
+        CGRect(x: 100, y: 50, width: 100, height: 50), screen: CGRect(x: 0, y: 0, width: 200, height: 100))
+    let shot = CGContext(
+        data: nil, width: 100, height: 50, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    see.render(in: shot)
+    let px = shot.data!.assumingMemoryBound(to: UInt8.self) + 25 * shot.bytesPerRow + 50 * 4
+    ok("a window at the top right shows the top right of the picture", px[2] > 200 && px[0] < 50)
+
+    // Launch: the window's own picture stands in for it until the live one comes.
+    ok(
+        "a launch picture fills the tile from its top left with no stretch",
+        fillPart(CGSize(width: 1000, height: 500), into: CGSize(width: 500, height: 500))
+            == CGRect(x: 0, y: 0, width: 0.5, height: 1)
+            && fillPart(CGSize(width: 500, height: 1000), into: CGSize(width: 500, height: 500))
+                == CGRect(x: 0, y: 0.5, width: 1, height: 0.5)
+    )
+    for i in 0..<50 {
+        let far = vMany.placeholder(at: CGPoint(x: i % 2 == 0 ? 0 : 90_000, y: 0), "Page", title: "Page")
+        far.expect = CGWindowID(5000 + i)
+        if !vMany.loaders.contains(where: { $0 === far }) { vMany.loaders.append(far) }
+    }
+    let due = vMany.sneakDue()
+    ok(
+        "50 saved windows: at most 12 pictures, only of those in view",
+        due.count == 12 && due.allSatisfy { $0.expect % 2 == 0 })
+    vMany.loaders.first { $0.expect == 5000 }?.sneak = CALayer()
+    ok(
+        "a window that has its picture is not asked for again, one on Stage Manager's shelf is",
+        !vMany.sneakDue().contains { $0.expect == 5000 } && onShelf(CGSize(width: 132, height: 176))
+            && !onShelf(CGSize(width: 1570, height: 1041)))
+    vMany.loaders.forEach(vMany.dropLayers)
+    vMany.loaders = []
+    let ph = vMany.placeholder(at: .zero, "Page", title: "Page")
+    vMany.sneak(blankImg, over: ph)
+    let taker = vMany.add(id: 990, window: nil2(), size: big, centre: .zero)
+    let sneaked = ph.sneak
+    vMany.takeOver(ph, by: taker)
+    ok(
+        "it moves to the real tile at that tile's size",
+        sneaked != nil && taker.sneak === sneaked && sneaked?.superlayer === taker.layer
+            && sneaked?.frame == taker.layer.bounds)
+    vMany.firstPicture(taker)
+    ok("and goes with the first live picture", taker.sneak == nil && sneaked?.superlayer == nil)
+
+    ok(
+        "Desktop takes the picture of the Space you see only when the canvas is on it",
+        deskIsHere(active: true, full: false) && deskIsHere(active: false, full: true)
+            && !deskIsHere(active: false, full: false))
+    let text = CALayer()
+    vMany.halo(text, .desktop(light: false))
+    let shaded = text.shadowOpacity > 0.5 && text.shouldRasterize
+    vMany.halo(text, .named("Paper"))
+    ok("text stands on a shade on your own picture, and on no other theme", shaded && text.shadowOpacity == 0)
+
+    // An update that fails at any step leaves a whole app, and opens it.
+    func update(failing: Int) -> (app: String, opened: Bool) {
+        let fm = FileManager.default
+        let d = fm.temporaryDirectory.appendingPathComponent("chukki-swap-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: d) }
+        for (n, v) in [("bin", ""), ("app/Contents", "old"), ("stage/new/Contents", "new")] {
+            try? fm.createDirectory(at: d.appendingPathComponent(n), withIntermediateDirectories: true)
+            if !v.isEmpty {
+                try? v.write(to: d.appendingPathComponent(n + "/v"), atomically: true, encoding: .utf8)
+            }
+        }
+        let bin = [
+            "ditto":
+                "n=$(cat \(d.path)/n 2>/dev/null || echo 0); n=$((n + 1)); echo $n >\(d.path)/n; [ $n = \(failing) ] && exit 1; cp -R \"$1\" \"$2\"",
+            "codesign": "for a; do :; done; [ -f \"$a/Contents/v\" ] && [ ! -e \"$a/Contents.new\" ]", "sleep": ":",
+            "open": "touch \(d.path)/opened",
+        ]
+        for (n, v) in bin {
+            let f = d.appendingPathComponent("bin/" + n)
+            try? ("#!/bin/sh\n" + v + "\n").write(to: f, atomically: true, encoding: .utf8)
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: f.path)
+        }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.environment = ["PATH": d.path + "/bin:/usr/bin:/bin"]
+        p.arguments =
+            ["-c", Updates.swapScript, "update", "99999999"] + ["/stage/new", "/app", "/stage"].map { d.path + $0 }
+        try? p.run()
+        p.waitUntilExit()
+        let v = try? String(contentsOf: d.appendingPathComponent("app/Contents/v"), encoding: .utf8)
+        return (v ?? "none", fm.fileExists(atPath: d.path + "/opened"))
+    }
+    let runs = (0...2).map { update(failing: $0) }
+    ok(
+        "an update with a full disk leaves the old app and opens it (\(runs.map(\.app)))",
+        runs.map(\.app) == ["new", "old", "old"] && runs.allSatisfy(\.opened))
+
+    // A calm Mac: nothing heavy on a Desktop swipe, no wait for a player, no picture of a wrong shape.
+    ok(
+        "a sound is heard from the call macOS makes at its start, not from the one it never makes",
+        SoundWatch.told.contains { $0.mSelector == kAudioProcessPropertyIsRunning }
+            && !SoundWatch.told.contains { $0.mSelector == kAudioProcessPropertyIsRunningOutput })
+    let w1 = URL(fileURLWithPath: "/a.heic")
+    ok(
+        "a swipe takes no new picture of the wallpaper, another wallpaper or half an hour does",
+        !wallDue(seen: w1, now: w1, age: 60) && wallDue(seen: w1, now: URL(fileURLWithPath: "/b.heic"), age: 60)
+            && wallDue(seen: w1, now: w1, age: 1801) && wallDue(seen: nil, now: w1, age: 0))
+    ok(
+        "the small bars move at 30 a second, the open card's at 60",
+        Equalizer.pace(0).maximum == 30 && Equalizer.pace(1).maximum == 60)
+
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "focusBackdrop": "Blur"], forName: UserDefaults.argumentDomain)
+    let vc = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+    let near = vc.add(id: 9601, window: nil2(), size: CGSize(width: 420, height: 700), centre: .zero)
+    let beside = vc.add(
+        id: 9602, window: nil2(), size: CGSize(width: 420, height: 700), centre: CGPoint(x: 500, y: 0))
+    near.layer.contents = blankImg
+    beside.layer.contents = blankImg
+    vc.focus = near
+    vc.cam = vc.allView()!
+    vc.haze.contents = nil
+    vc.glide(to: vc.tileView(near))
+    let until = Date().addingTimeInterval(2)
+    while vc.haze.contents == nil, Date() < until { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    ok("the window beside is blurred on the way in, not after the landing", vc.haze.contents != nil && vc.fly != nil)
+    vc.fly = nil
+
+    // The launch picture keeps its shape while its tile grows into the window's real size.
+    let saved = vc.add(id: 9603, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 0, y: 900))
+    vc.sneak(blankImg, over: saved)
+    vc.frameTile(saved, CGRect(x: 0, y: 900, width: 900, height: 300))
+    let sn = saved.sneak!
+    let shape =
+        sn.contentsRect.width * CGFloat(blankImg.width) / (sn.contentsRect.height * CGFloat(blankImg.height))
+    ok(
+        "a launch picture is cut again for a new size, never stretched",
+        sn.frame == saved.layer.bounds && abs(shape - 3) < 0.05)
+
+    // A window whose size changed paints before anything covers it.
+    ok("a window at rest may be covered", vc.painted(near))
+    vc.newShape(near)
+    ok("one that just changed its size may not", !vc.painted(near))
+    near.shapedAt = 0
+    vc.setSaver(near, true)
+    ok("a picture from a painted window stands", !near.halfPainted)
+    vc.setSaver(near, false)
+    near.shapedAt = CACurrentMediaTime()
+    vc.setSaver(near, true)
+    ok("one from a half painted window is taken again", near.halfPainted)
+
+    // A video stopped and another tab came to the front: its title is not what played.
+    let clip = vc.add(id: 9605, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 0, y: 2400))
+    clip.tabTitle = "A clip (1)"
+    vc.setMedia(clip, .audio)
+    clip.soundAt = CACurrentMediaTime() - 9
+    vc.layoutPlay()
+    vc.setMedia(clip, .quiet)
+    vc.playHeld.insert(clip.id)
+    func shows() -> Bool { vc.playing.contains { $0.tile == clip.id } }
+    ok("a video that stopped stays in the player", shows() && clip.playedOn == "A clip")
+    clip.tabTitle = "Inbox (1) - a mailbox"
+    ok("another tab in front does not take its place there", !shows())
+    clip.tabTitle = "A clip (2)"
+    ok("back on its page it is there again", shows())
+    clip.tabTitle = "Inbox (1) - a mailbox"
+    clip.soundOf = "A clip"
+    ok("a tab that sounds behind the one in front keeps its own name", shows())
+    vc.playHeld.remove(clip.id)
+
+    // A browser that a script started with no window is none of yours.
+    let ghost = Process()
+    ghost.executableURL = URL(fileURLWithPath: "/bin/sh")
+    ghost.arguments = ["-c", "sleep 5", "--headless=new"]
+    try? ghost.run()
+    ok(
+        "a headless browser is known by how it was started",
+        startedHeadless(ghost.processIdentifier) && !startedHeadless(getpid()) && !startedHeadless(1))
+    ghost.terminate()
+
+    // A ping is no music.
+    let rings = vc.add(id: 9604, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 0, y: 1800))
+    rings.tabTitle = "Chat"
+    vc.setMedia(rings, .audio)
+    ok("a ping is not in the player", rings.media == .audio && !vc.playing.contains { $0.tile == rings.id })
+    vc.setMedia(rings, .quiet)
+    ok("and is not held there as a paused song", !vc.playHeld.contains(rings.id))
+    vc.setMedia(rings, .audio)
+    rings.soundAt = CACurrentMediaTime() - 6
+    ok("a page that sounds for 5 seconds is", vc.playing.contains { $0.tile == rings.id })
+    vc.setMedia(rings, .quiet)
+    rings.soundAt = 0
+    vc.setMedia(rings, .audio)
+    rings.keyOn = true
+    ok("a page with its own Pause button is at once", vc.playing.contains { $0.tile == rings.id })
+
+    // Smaller copies of a picture are made only where they are seen.
+    let sheet = IOSurface(properties: [
+        .width: 840, .height: 1400, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+    ])!
+    beside.layer.contents = sheet
+    let filters = [2, 1.21, 1.1, 0.5].map { k in
+        beside.pickFilter(k)
+        return beside.layer.minificationFilter
+    }
+    ok("no smaller copies above 60% of a picture's size", filters == [.linear, .linear, .trilinear, .trilinear])
+    beside.pickFilter(2)
+    beside.layer.contents = blankImg
+    beside.pickFilter(2)
+    ok("a saved picture keeps them", beside.layer.minificationFilter == .trilinear)
+
+    // Two windows change places and sizes, or stack: the hand picks while it holds one over the other.
+    let sc = CanvasView(frame: NSRect(x: 0, y: 0, width: 1440, height: 900))
+    let desk = NSWindow(contentRect: sc.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    desk.isReleasedWhenClosed = false
+    desk.contentView = sc
+    sc.piles = []
+    let areas = [
+        CGRect(x: 0, y: 0, width: 1080, height: 760), CGRect(x: 1104, y: 392, width: 560, height: 368),
+        CGRect(x: 1104, y: 0, width: 560, height: 368),
+    ]
+    let trio = areas.enumerated().map { i, r in
+        let t = sc.add(
+            id: CGWindowID(9700 + i), window: nil2(), size: CGSize(width: 1200, height: 800),
+            centre: CGPoint(x: r.midX, y: r.midY), appearing: false)
+        let (c, k) = seat(t.size, in: r, zoom: 1)
+        sc.setSize(t, zoom: k, centre: c)
+        return t
+    }
+    sc.cam = sc.allView()!
+    sc.apply()
+    func at(_ p: CGPoint) -> CGPoint { sc.cam.toView(CGRect(origin: p, size: .zero)).origin }
+    func places() -> [CGRect] {
+        trio.map { t in
+            let (p, s) = (t.layer.position, t.layer.bounds.size)
+            return CGRect(x: p.x - s.width / 2, y: p.y - s.height / 2, width: s.width, height: s.height)
+        }
+    }
+    func same(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) < 2 && abs(a.minY - b.minY) < 2 && abs(a.width - b.width) < 2
+            && abs(a.height - b.height) < 2
+    }
+    /// The small window held over the large one, the hand `x` points from the large one's middle.
+    func hold(_ x: CGFloat, free off: Bool = false) {
+        let (a, b) = (trio[1].layer.position, trio[0].layer.position)
+        let mid = at(b)
+        sc.dragBegin(trio[1])
+        sc.dragBy(
+            CGPoint(x: (b.x - a.x) * sc.cam.scale, y: (b.y - a.y) * sc.cam.scale), free: off,
+            hand: CGPoint(x: mid.x + x, y: mid.y))
+    }
+    let was = places()
+    let view = sc.cam
+    hold(100)
+    ok(
+        "a small window over a large one offers Stack and Swap, the hand on the right picks Swap",
+        sc.target === trio[0] && !sc.dropBar.isHidden && sc.dropBar.swaps && !sc.swapGhost.isHidden)
+    ok("the frame shows where the large one goes", was[1].insetBy(dx: -2, dy: -2).contains(sc.swapGhost.frame))
+    sc.offer(CGPoint(x: at(trio[0].layer.position).x - 3, y: 0))
+    ok("a hand that rests at the middle changes nothing", sc.dropBar.swaps)
+    sc.offer(CGPoint(x: at(trio[0].layer.position).x - 30, y: 0))
+    ok("the left half picks Stack, and the frame goes", !sc.dropBar.swaps && sc.swapGhost.isHidden)
+    sc.offer(CGPoint(x: at(trio[0].layer.position).x + 30, y: 0))
+    sc.dragEnd(free: false)
+    let now = places()
+    ok(
+        "Swap: each has the other's place and size, no stack, the same view",
+        same(now[0], was[1]) && same(now[1], was[0]) && same(now[2], was[2]) && sc.piles.isEmpty && sc.cam == view
+            && sc.dropBar.isHidden && sc.swapGhost.isHidden && sc.target == nil)
+    sc.exchange(trio[0], trio[1])
+    ok("a second swap puts both back", zip(places(), was).allSatisfy(same))
+    sc.exchange(trio[0], trio[1])
+    desk.undoManager?.undo()
+    ok("and so does Undo", zip(places(), was).allSatisfy(same))
+
+    trio[2].size = CGSize(width: 400, height: 900)
+    let tall = seat(trio[2].size, in: was[2], zoom: 1)
+    sc.setSize(trio[2], zoom: tall.zoom, centre: tall.centre)
+    let odd = places()
+    sc.exchange(trio[0], trio[2])
+    let turned = places()
+    ok(
+        "windows of other shapes fit whole into the place",
+        turned[2].height <= odd[0].height + 2 && odd[0].insetBy(dx: -2, dy: -2).contains(turned[2])
+            && odd[2].insetBy(dx: -2, dy: -2).contains(turned[0]))
+    sc.exchange(trio[0], trio[2])
+    ok("and go back to where they were", zip(places(), odd).allSatisfy(same))
+    ok(
+        "never past the real size, where text blurs",
+        seat(CGSize(width: 400, height: 300), in: areas[0], zoom: 0.5).zoom == 1)
+
+    hold(100, free: true)
+    ok("Command held: no offer", sc.target == nil && sc.dropBar.isHidden)
+    sc.dragEnd(free: true)
+    ok("the window lies where you put it", sc.piles.isEmpty && same(places()[0], was[0]))
+    desk.undoManager?.undo()
+    sc.setLock([.arrange])
+    hold(100)
+    ok("a locked layout offers nothing", sc.target == nil && sc.dropBar.isHidden)
+    sc.dragEnd(free: false)
+    sc.setLock([])
+    desk.undoManager?.undo()
+    ok("and the move can be undone", same(places()[1], odd[1]))
+    hold(-100)
+    sc.dragEnd(free: false)
+    ok("Stack still stacks", sc.piles == [[trio[1].id, trio[0].id]])
+    let top = trio[1]
+    sc.exchange(top, trio[2])
+    ok(
+        "a stack swaps as one, its cards with it",
+        sc.piles == [[top.id, trio[0].id]] && same(places()[2], was[0]) == false
+            && hypot(trio[0].layer.position.x - top.layer.position.x, trio[0].layer.position.y - top.layer.position.y)
+                < 200
+    )
+    let names = sc.stackItems(for: top, #selector(CanvasView.swapWithItem(_:)))
+    ok(
+        "Swap With lists the other windows for the keyboard",
+        names.count == 1 && names[0].action == #selector(CanvasView.swapWithItem(_:)))
+
+    // Swap With while you work in a window: the view goes with it.
+    sc.unstack(top)
+    sc.cam = sc.tileView(trio[2])
+    let pick = sc.stackItems(for: trio[2], #selector(CanvasView.swapWithItem(_:)))[0]
+    sc.swapWithItem(pick)
+    let goal = sc.steering?.to ?? sc.fly?.to ?? sc.cam
+    ok("Swap With takes the view along", goal.near(sc.tileView(trio[2])))
+
+    // A window that waits for its first live picture keeps its launch picture, cut for each new size.
+    let wait = vc.add(id: 9605, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 0, y: 2700))
+    vc.sneak(blankImg, over: wait)
+    vc.setPaused(wait, .shared)
+    ok("a waiting window keeps its launch picture", wait.sneak != nil)
+    vc.setPaused(wait, .stale)
+    ok("one that stopped does not", wait.sneak == nil)
+
+    // One picture, one meaning: only names of the same thing share a symbol.
+    let sameThing: [Set<String>] = [
+        ["stack", "stackWith", "stackPicks"], ["lock.view", "lock.pan"], ["arrange", "lock.arrange"],
+        ["lock.sizes", "videoSize"],
+    ]
+    let twice = Dictionary(grouping: Copy.icons.keys) { Copy.icons[$0]! }.values.map(Set.init)
+        .filter { ids in ids.count > 1 && !sameThing.contains { ids.isSubset(of: $0) } }
+    ok("no two commands share an icon (\(twice.map { $0.sorted() }))", twice.isEmpty)
+    ok(
+        "a scene's icon is no command's",
+        Set(ScenesPanel.iconChoices).isDisjoint(with: Copy.icons.values)
+            && ScenesPanel.iconChoices.allSatisfy {
+                NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil
+            })
+
+    do {
+        // Spotlight by a pinch: a hand that closes, and no swipe.
+        let hand: [(x: Float, y: Float)] = [(0.3, 0.7), (0.4, 0.8), (0.5, 0.82), (0.6, 0.75), (0.35, 0.4)]
+        func closed(_ k: Float) -> [(x: Float, y: Float)] {
+            hand.map { (0.45 + ($0.x - 0.45) * k, 0.65 + ($0.y - 0.65) * k) }
+        }
+        pinchFrom = (0, 0)
+        ok("a hand that rests is no pinch", !pinches(hand) && !pinches(closed(0.97)))
+        ok("a five-finger swipe is no pinch", !pinches(hand.map { ($0.x + 0.3, $0.y - 0.1) }))
+        ok("five fingers that close are a pinch", pinches(closed(0.85)))
+        ok("a finger that lifts starts the hand again", !pinches(Array(closed(0.85).prefix(4))))
+        ok("four fingers that close are a pinch", pinches(Array(closed(0.6).prefix(4))))
+        ok("three fingers never are", !pinches(Array(closed(0.2).prefix(3))))
+        // A swipe between desktops as a hand does it: it goes across the trackpad and closes a little on the way.
+        for n in [4, 5] {
+            pinchFrom = (0, 0)
+            let swipe = (0...10).map { i in
+                pinches(closed(1 - 0.02 * Float(i)).prefix(n).map { ($0.x + 0.025 * Float(i), $0.y) })
+            }
+            ok("a \(n)-finger swipe that closes a little is no pinch", !swipe.contains(true))
+        }
+        do {  // the work after a swipe waits for its end, whoever asks for it
+            let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+            v.wantsLayer = true
+            let t = v.add(
+                id: 1, window: nil2(), size: CGSize(width: 900, height: 700), centre: .zero, appearing: false)
+            t.lod = LOD(res: 1, fps: 120)
+            t.wanted = t.lod
+            testAway = true
+            defer { testAway = false }
+            v.updateLOD(force: true)
+            v.updateLOD()
+            ok("a swipe away changes no stream while it moves", t.wanted.fps == 120 && v.awayAt > 0)
+            v.awayAt -= Tokens.awayWait
+            v.updateLOD(force: true)
+            ok("after it the window gets 1 picture a second", t.wanted.fps == 1)
+            testAway = false
+            v.updateLOD(force: true)
+            ok("back in sight the next swipe waits again", v.awayAt == 0)
+            // a swipe back in, long after you left: its Space is not the active one before the swipe has ended
+            t.wanted = LOD(res: 1, fps: 120)
+            testAway = true
+            v.awayAt = CACurrentMediaTime() - 60
+            testSlide = true
+            v.updateLOD(force: true)
+            testSlide = false
+            ok("nothing is covered or slowed while the canvas slides in", t.wanted.fps == 120)
+            // The screen's HDR level stays as it is when the canvas comes in; at plain white nothing is held.
+            v.steadyLight(now: 1, lowPower: false)
+            ok("a plain screen gets no HDR speck", v.light == nil)
+            v.steadyLight(now: 1.2, lowPower: false)
+            if #available(macOS 26.0, *), Presenter.device != nil {
+                ok(
+                    "a screen above white keeps its level",
+                    v.light?.layer.superlayer === v.layer && v.light?.layer.isHidden == false
+                        && v.light?.layer.contentsHeadroom == 1.2 && (v.light?.layer.opacity ?? 1) < 0.03)
+                v.steadyLight(now: 1.2, lowPower: true)
+                ok("not in Low Power Mode", v.light?.layer.isHidden == true)
+            }
+            // The grey box: macOS drew the cover of the window into the picture that you still saw.
+            let page = IOSurface(properties: [
+                .width: 64, .height: 64, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+            ])!
+            let next = IOSurface(properties: [
+                .width: 64, .height: 64, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+            ])!
+            v.show(t, page)
+            let free = page.localUseCount
+            t.setLidded(true)
+            ok("a covered window's picture is held", page.localUseCount == free + 1)
+            t.setLidded(false)
+            v.show(t, next)
+            ok("and let go when the page's next one comes", page.localUseCount == free && t.heldPicture == nil)
+        }
+        // Another app's popover at the bottom of the hidden display, over the window: left there only if you see it.
+        let stageRect = CGRect(x: 2000, y: 0, width: 1700, height: 1000)
+        let glass = CGRect(x: 0, y: 0, width: 1700, height: 1000)
+        let pill = CGRect(x: 2680, y: 860, width: 340, height: 114)
+        let whole = HandMap(r: stageRect, v: glass, b: glass, k: 1, whole: false, stage: stageRect)
+        let near = HandMap(
+            r: stageRect, v: CGRect(x: 0, y: -1000, width: 3400, height: 2000), b: glass, k: 2, whole: false,
+            stage: stageRect)
+        ok("a popover in a window you see whole stays in it", whole.shows(pill))
+        ok("zoomed in to the top, a popover at the bottom comes to your screen", !near.shows(pill))
+        ok("a popover past the window's edge comes to your screen", !whole.shows(pill.offsetBy(dx: 0, dy: 60)))
+        // Left in the window, it must be in the window's picture: each change asks for the pass that changes the stream.
+        let over = vc.add(id: 9611, window: nil2(), size: CGSize(width: 600, height: 400), centre: .zero)
+        func asks(_ change: () -> Void) -> Bool {
+            vc.streamsCheckDue = false
+            change()
+            return vc.streamsCheckDue
+        }
+        ok("another app's panel over the page asks for a new picture", asks { vc.setWide(over, true, foreign: true) })
+        ok("a panel that stays asks for nothing more", !asks { vc.setWide(over, true, foreign: true) })
+        ok("a panel that goes asks for the window alone again", asks { vc.setWide(over, false) })
+        over.wide = true
+        ok("a panel over a page with a menu open asks too", asks { vc.setWide(over, true, foreign: true) })
+        over.region = stageRect.offsetBy(dx: 0, dy: 12)
+        ok(
+            "a window back at its place: its picture follows",
+            asks { vc.followFrame(over, stageRect, stageRect, menus: true) })
+        sharedStage(vc, over, ok)
+        lidTuck(vc, over, ok)
+    }
+}
+
+/// One hidden display for two live windows (stageCut), and one window wide under a page's full screen (narrowStage).
+private func sharedStage(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Void) {
+    let old = (v.places, v.stageBounds, v.stageParts, v.bounds.size, a.slot, a.size, v.cam, v.focus)
+    defer {
+        (v.places, v.stageBounds, v.stageParts, a.slot, a.size, v.cam, v.focus) = (
+            old.0, old.1, old.2, old.4, old.5, old.6, old.7
+        )
+        v.page = nil
+        v.fly = nil
+    }
+    let whole = CGRect(x: 4000, y: 1000, width: 3616, height: 1135)
+    v.stageBounds = Area(each: [whole])
+    v.stageParts = 2
+    v.places = v.stageCuts.map { CGRect(x: $0.maxX - 1736, y: $0.maxY - 1093, width: 1728, height: 1085) }
+    a.slot = 0
+    let left = v.stageRect(a)
+    a.slot = 1
+    let right = v.stageRect(a)
+    ok(
+        "two live windows share one hidden display, a half each",
+        left == CGRect(x: 4000, y: 1000, width: 1808, height: 1135) && right == left?.offsetBy(dx: 1808, dy: 0))
+    ok("a window lies in its own half", right.map { h in v.place(a).map(h.contains) == true } == true)
+    v.stageParts = 1
+    v.stageBounds = Area(each: [CGRect(x: 4000, y: 1000, width: 1808, height: 1135)])
+    // a page with a video in it, half dark and half light
+    let shot = IOSurface(properties: [
+        .width: 64, .height: 64, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+    ])!
+    shot.lock(options: [], seed: nil)
+    memset(shot.baseAddress, 200, shot.bytesPerRow * 32)
+    shot.unlock(options: [], seed: nil)
+    let (was, part) = (a.layer.contents, a.videoPart)
+    a.layer.contents = shot
+    a.videoPart = CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
+    let free = shot.localUseCount
+    let start = v.cam.toView(a.layer.frame)
+    v.pageStart(a)
+    let c = v.pageCover
+    ok("a page on its way into full screen: a film over the old and stretched pictures", c?.superview === v)
+    ok(
+        "it grows from the video's place to the middle of the canvas",
+        c.map {
+            abs($0.film.frame.midX - v.bounds.midX) < 1 && v.bounds.insetBy(dx: -1, dy: -1).contains($0.film.frame)
+        }
+            == true && c?.film.animation(forKey: "position") != nil && start.width > 0)
+    ok("and its picture stays its own", shot.localUseCount == free + 1)
+    ok("and every click goes through it", v.pageCover?.hitTest(CGPoint(x: 9, y: 9)) == nil)
+    v.page = nil
+    ok("the page is out again: no black stays", v.pageCover == nil)
+    c?.removeFromSuperview()
+    a.videoPart = .null
+    v.full = nil
+    v.pageStart(a)
+    ok("with no video found: black alone", v.pageCover != nil && v.pageCover?.film.contents == nil)
+    v.pageCover?.removeFromSuperview()
+    v.page = nil
+    a.layer.contents = was
+    a.videoPart = part
+    // a click on a window that is on its way to its place
+    a.staged = false
+    v.goIn(a, u: 0.5, v: 0.5)
+    ok("a click on a window on its way is kept, with no message", v.goInSoon?.id == a.id)
+    v.cam.offset.x += 300
+    v.goInNow(a)
+    ok("but not once you moved the view", v.goInSoon == nil && v.focus !== a)
+    v.cam.offset.x -= 300
+    v.goInSoon = nil
+    v.full = nil
+    v.page = (a.id, a.size, false)
+    ok("a page's full screen has all of the narrow one, before the places follow", v.place(a) == v.stageBounds.each[0])
+    v.page = nil
+
+    // The left window's menu opens over the right half: macOS sees no edge there.
+    a.slot = 0
+    a.size = CGSize(width: v.bounds.width, height: v.bounds.height - 60)
+    v.focus = a
+    v.hold = holdStep(v.hold, .enter(a))
+    v.fly = nil
+    v.cam = v.tileView(a)
+    let edge = v.cam.toView(a.layer.frame).maxX
+    v.setAside(a, 250)
+    let to = v.fly?.to ?? v.cam
+    let k = to.scale * a.zoom
+    let end = to.toView(a.layer.frame).maxX + 250 * k
+    ok("a menu past the screen's edge: the view moves aside until all of it shows", end <= v.bounds.width && end > edge)
+    ok("and stays the view of that window", to.near(v.tileView(a)))
+    v.setAside(a, 0)
+    ok("the menu closes: the view goes back", abs((v.fly?.to ?? v.cam).toView(a.layer.frame).maxX - edge) < 1)
+    v.setAside(a, 250)
+    v.hold = holdStep(v.hold, .end)
+    ok(
+        "the pointer leaves with the menu open: the view goes back at once",
+        v.menuPast == 0 && abs((v.fly?.to ?? v.cam).toView(a.layer.frame).maxX - edge) < 1)
+    v.fly = nil
+    v.cam = v.tileView(a)
+    v.cam.scale /= 3
+    let far = v.cam
+    v.hold = holdStep(v.hold, .enter(a))
+    v.setAside(a, 250)
+    v.hold = holdStep(v.hold, .end)
+    ok("a menu of a window you see small: the view stays where it is", v.fly == nil && v.cam.near(far))
+}
+
+/// After a lid close the browsers stay hidden until the last window is at its place (Lid.swift).
+private func lidTuck(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Void) {
+    let old = (v.places, a.staged, a.ownerPid)
+    defer { (v.places, a.staged, a.ownerPid, v.tucked, v.lidAway) = (old.0, old.1, old.2, [], false) }
+    a.ownerPid = 99_999_999  // no such process: nothing real is hidden or shown
+    let its = a.pid ?? 0
+    v.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1085)]
+    v.tucked = [its]
+    v.picturesKept = true
+    a.staged = false
+    v.untuckWhenPlaced()
+    ok("a browser with a window on its way stays hidden", v.tucked == [its])
+    a.staged = true
+    v.lidAway = true
+    v.untuckWhenPlaced()
+    ok("with no hidden display yet, too", v.tucked == [its])
+    ok("and no picture stream starts before there is one", v.streamsRest)
+    v.lidAway = false
+    v.untuckWhenPlaced()
+    ok("all windows at their places: it shows again", v.tucked.isEmpty && !v.streamsRest && !v.picturesKept)
+    // new places after a lid close
+    ok("a window whose place is another one goes there", v.mustMove(a, from: .zero))
+    ok("one whose place stayed does not move", !v.mustMove(a, from: v.place(a)?.origin))
+    a.paused = .minimized
+    ok("a minimized window is not opened to go to its place", !v.mustMove(a, from: .zero))
+    a.paused = nil
+    a.staged = false
+    ok(
+        "a window that is not at its place goes there when there are places again",
+        v.mustMove(a, from: v.place(a)?.origin))
+    v.places = []
+    v.stageIt(a)
+    let first = a.stageAsk
+    v.stageIt(a)
+    a.stageAt = 0
+    v.stageIt(a, of: first)
+    ok(
+        "only the newest ask for a window goes on, with no hidden display too",
+        a.stageAsk == first + 1 && a.stageAt == 0)
+    // macOS's notice at each step of a brightness fade: no display changed
+    v.noteDisplays()
+    let (real, any) = (DisplayGate.lastReal, DisplayGate.lastChange)
+    usleep(2000)
+    v.noteDisplays()
+    ok(
+        "a notice with every display as it was is no display change",
+        DisplayGate.lastReal == real
+            && DisplayGate.lastChange > any)
+    v.displaysSeen = [:]
+    v.noteDisplays()
+    ok("a display that came or went is one", DisplayGate.lastReal > real)
 }

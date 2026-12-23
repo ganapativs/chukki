@@ -82,6 +82,7 @@ extension CanvasView {
     func arrange(_ kind: Layout = .grid) {
         guard free(.arrange) else { return }  // Lock.swift
         haptic(.land)
+        if splitPair != nil { endSplitPair(animated: false) }
         endFull()
         if kind == .fill { return fillScreen() }
         gather(follow: false)
@@ -228,6 +229,7 @@ extension CanvasView {
     /// Undo and redo: every tile back where it was. It registers its own way back as it runs, which is the redo.
     func putBack(_ c: [CGWindowID: CGPoint], _ name: String, zooms z: [CGWindowID: CGFloat]? = nil) {
         registerUndo(name, centres(), zooms: z.map { _ in zooms() })
+        if splitPair != nil { endSplitPair(animated: false) }
         gather(follow: false)  // an open stack closes: the places are those of the canvas
         // a card under a top goes with it (layPiles)
         for t in tiles.values where isUnder(t) { if let k = z?[t.id] { fitted[t.id] = (k, t.zoom) } }

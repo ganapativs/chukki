@@ -70,10 +70,25 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     }
     // True when mouseDown began on PlayBar/mini/toolbar so shrinking bars never fire clickOutside.
     var barPressed = false
+    weak var lastActiveInside: Tile?
+    weak var lastActiveHovered: Tile?
+    var focusBarTileID: CGWindowID = 0
+    var headGenState: UInt64 = 0
+    var mapFadeGenState: UInt64 = 0
+    var mapHiddenForEmpty = false
+    private var ownedTimers: [Timer] = []
+    private var ownedMonitors: [Any] = []
+    private var ownedNCObservers: [NSObjectProtocol] = []
+    private var ownedWSObservers: [NSObjectProtocol] = []
+    private var ownedDistObservers: [NSObjectProtocol] = []
+    private var frameTimerMade = false
+    private var lastStrangerCheck = 0.0
+    private var lastStrangerResult = false
     // Feature state structs own related fields together; forwarding properties keep extension sites concise.
     struct ZenState {
         var pill: ZenPillView?
         var active = false
+        var gen = 0
     }
     struct SplitState {
         var pair: SplitPair?
@@ -90,6 +105,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     }
     struct BackdropState {
         var nearShaded: (id: CGWindowID, mode: String)?
+        var shadeGen = 0
     }
     struct LivePinState {
         var ids: [CGWindowID] = []
@@ -124,7 +140,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // Bottom-left vertical-tabs overshoot grace so bumping Chrome's `+` never flashes Chukki's toolbar over it.
     var toolbarDelay: DispatchWorkItem?, toolbarDeferred = false
     var ticks = 0, worstTick = 0.0, worstNow = 0.0, lastTick = 0.0, cursorSeen = Int32(0), cursorLost = false,
-        cursorReading = false
+        cursorReading = false, cursorHasArtwork = false
     // per second: ms from the stage frame (its displayTime) to the screen frame that shows it
     var lagSum = 0.0, lagN = 0, lagMax = 0.0
     var fpsBox: NSView?, fpsText: [NSTextField] = [], fpsLows: [Int] = []  // Meter.swift
@@ -151,7 +167,6 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var denied = false, deniedAt = 0.0, refreshing = false, refreshN = 0, seeded = false,
         // Main: per-browser cached profiles from AX menus (bundleID -> profile names)
         browserProfiles: [String: [String]] = [:], browserProfilesAt = 0.0,
-        placeWait = Set<CGWindowID>(),
         wakePending = false,
         // On-screen windows front to back, from refresh off the main thread.
         zOrder: [CGWindowID] = []
@@ -223,8 +238,20 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         else { return }  // the next look, at most 2 s on: the list costs late frames. Out of sight no flight lands
         // behind a closed lid the hidden display lies elsewhere, so no window is at its place
         if stageIDs.contains(CGMainDisplayID()) { return }
-        // another app is active on the stage: it can open a window there with no notice
-        let stranger = !NSApp.isActive && !familyFront && barOn(stageIDs) == "stage"
+        // another app is active on the stage: it can open a window there with no notice.
+        // Cache `barOn` for 5 s so WindowServer IPC (up to 6 ms) does not run on every 2 s idle tick.
+        let now = CACurrentMediaTime()
+        let stranger: Bool
+        if !NSApp.isActive && !familyFront {
+            if now - lastStrangerCheck > 5 {
+                lastStrangerCheck = now
+                lastStrangerResult = barOn(stageIDs) == "stage"
+            }
+            stranger = lastStrangerResult
+        } else {
+            lastStrangerResult = false
+            stranger = false
+        }
         let staleWait = window?.isOnActiveSpace == false ? 30.0 : 9.5
         if lookDue || stranger || !seeded || !watchMissed.isEmpty || CACurrentMediaTime() - lookedAt > staleWait
             || tiles.values.contains(where: { !$0.staged })
@@ -242,9 +269,19 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // covered, so they keep painting.
     var windClock: Timer?  // the hidden displays end behind a quit (Quit.swift)
     var systemAsleep = false, wokeAt = -99.0
-    var growing = false  // setLive waits to make one more hidden display
+    var growing = false  // setLive waits for its moment
+    // Lid.swift. lidAway: no hidden display, the lid falls or is shut; fellAt: when it last fell
+    // lidPage, lidFront: as it fell, a page was in full screen, the canvas was in front; tucked: the browsers it hides;
+    // picturesKept: the tiles hold their pictures for it, not for a page's full screen
+    var lidWatch: LidWatch?, lidAway = false, fellAt = -99.0, lidPage = false, lidFront = false, picturesKept = false,
+        tuckedOnce = false,
+        tucked: Set<pid_t> = []
+    // the hidden display's parts, one for each live window (stageCut); which corner and number the newest one has; when
+    // the last page left its full screen
+    var stageParts = 1, stageTurn = true, pageOutAt = -99.0
+    var stageAt = -99.0  // when this app last changed a hidden display; a quit waits for it
     var dying: [CGVirtualDisplay] = []  // hidden displays on their way out (dropStage)
-    // one of each per live window, in the same order. floors: each covers its display's desktop (layoutStage)
+    // stages: one, or none. floors: each covers its display's desktop (layoutStage)
     // Always-Live pinned window IDs (FIFO order). Always capped at max(0, liveWanted - 1) so the last live slot
     // can never be exhausted.
     var pinnedLive: [CGWindowID] {
@@ -339,13 +376,20 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 setWide(o, false)
                 wideTill = 0
             }
-            if old !== inside { popups = [] }  // the 0.2 s look's list is of the tile you were in
+            if old !== inside {
+                popups = []  // the 0.2 s look's list is of the tile you were in
+                if let a = aside, let o = old {
+                    (menuPast, aside) = (0, nil)
+                    if (fly?.to ?? cam).near(a) { glide(to: tileView(o)) }
+                }
+            }
         }
     }
     var inside: Tile? { hold.inside }
     var frameDue = false  // a frame waits for its 4 ms (tick)
     weak var bare: Tile?  // the window the view is in at about 100%: no ring and no edge (layoutRing)
     lazy var frameTimer: DispatchSourceTimer = {  // each frame's work, 4 ms after the display link (tick)
+        frameTimerMade = true
         let t = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
         t.setEventHandler { [weak self] in
             guard let s = self, s.frameDue, let l = s.link else { return }
@@ -448,6 +492,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     let awake = CALayer()  // stir()
     // restAt: when the view came to rest (tick's hold)
     var link: CADisplayLink?, idle = 0, restAt = 0.0, lastCPU = clock(), hideGen = 0
+    var light: SteadyLight?  // Presenter.swift
+    var awayAt = 0.0  // since when nobody sees the canvas; 0: you see it (updateLOD)
     var energy: EnergyTracker {
         get { energyState.tracker }
         set { energyState.tracker = newValue }
@@ -489,10 +535,23 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // one observer per Chromium-family process; closeWatched: tiles whose window tells us when it goes
     var watchers: [pid_t: AXObserver] = [:], closeWatched: Set<CGWindowID> = []
     // Chrome's windows that are not tiles, from the 0.2 s look while the pointer is in a tile
-    var popups: [(frame: CGRect, layer: Int)] = []
+    var popups: [(frame: CGRect, layer: Int)] = [], menuPast: CGFloat = 0, aside: Camera?  // the last two: setAside
+    // you clicked a window on its way to its place, with the view as it was
+    var goInSoon: (id: CGWindowID, u: CGFloat, v: CGFloat, at: Double, cam: Camera)?
+    var displaysSeen: [CGDirectDisplayID: CGRect] = [:]  // at the last notice (noteDisplays)
     var stageShapeSeen: [CGRect] = []  // each hidden display's bounds and pixel size at the last restreamStage
     // PageFull.swift: the window whose page is in full screen on the hidden display
-    var page: (id: CGWindowID, was: CGSize, mine: Bool)?
+    var page: (id: CGWindowID, was: CGSize, mine: Bool)? {
+        didSet {
+            if page == nil { uncoverPage() }
+            Tile.lock.lock()
+            if let o = oldValue { tiles[o.id]?.partWait = Tile.partWaits.usual }
+            if let p = page { tiles[p.id]?.partWait = Tile.partWaits.film }
+            Tile.lock.unlock()
+        }
+    }
+    // PageFilm.swift: the film over a page's way into full screen; where its video lies in the window, and its size there
+    var pageCover: PageCover?, film: (part: CGRect, size: CGSize)?
     // outs, outAt: who waits for every page to be out of full screen (pagesOut), and when the last wait
     // ended well
     var outs: [(quick: Bool, done: (Bool) -> Void)] = [], outAt = 0.0
@@ -542,6 +601,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // Raises on their way to Chrome: one that came in the middle of a click lost the click, so a click waits
     // for them (whenFocused).
     var raising = 0
+    weak var heldFor: Tile?
+    var heldKeys: [CGEvent] = []  // typed on the way to a window (holdKey)
+    var depthPointer = CGPoint(x: 0.5, y: 0.5)  // where the pointer was at rest, 0...1 (layoutDepth)
     // a click in a window while the view still flew: sent at the landing (goIn)
     var flightClick: (t: Tile, u: CGFloat, v: CGFloat, at: Double)?
     func ownsTile(_ a: NSRunningApplication?) -> Bool {
@@ -606,7 +668,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         Tile.show = { [weak self] in self?.showPictures() }
         cursor.isHidden = true
         cursor.zPosition = 10
-        cursor.contentsScale = 2
+        let backing = window?.backingScaleFactor ?? 2
+        cursor.contentsScale = backing
         spill.isHidden = true
         spill.zPosition = 100
         spill.actions = Chrome.still("contents", "hidden", "position", "bounds")
@@ -618,30 +681,32 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             self?.wake()
         }
         if let h = hand {
-            h.layer.contentsScale = 2
+            h.layer.contentsScale = backing
             h.layer.actions = cursor.actions
             cursor.addSublayer(h.host)
         } else {
             log("pointer: no layer context of its own, the main thread draws it")
         }
         armRest()
-        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.report() }.tolerance = 0.2
+        let reportTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.report() }
+        reportTimer.tolerance = 0.2
+        ownedTimers.append(reportTimer)
         pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
         pressure?.setEventHandler { [weak self] in self?.relieve() }
         pressure?.resume()  // macOS asks every app for memory: relieve
         #if HOOKS
             if hooks {
                 hookMenus()
-                RunLoop.main.add(
-                    Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.readRequests() }, forMode: .common
-                )
+                let reqTimer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.readRequests() }
+                RunLoop.main.add(reqTimer, forMode: .common)
+                ownedTimers.append(reqTimer)
             }  // tests only (readRequests, WebTest.swift)
         #endif
         // between them lookKeys, while the bar is there
-        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.lookMedia() }.tolerance = 0.4
-        soundWatch = SoundWatch { [weak self] in
-            self?.lookMedia(force: true)
-        }  // armMediaOnsetBursts owns follow-up probes after sound begins
+        let mediaTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.lookMedia() }
+        mediaTimer.tolerance = 0.4
+        ownedTimers.append(mediaTimer)
+        watchSound()  // armMediaOnsetBursts owns follow-up probes after sound begins
         // The stage's rate is fixed for the run (HiddenDisplay.swift:12). If a 120 Hz screen comes later (a
         // lid opened after a 60 Hz launch), offer a restart once, and only where it can be seen (an undock
         // wakes to the lock screen). Asked at launch, on a screen change and when the canvas comes into
@@ -655,47 +720,56 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             log("stage: the canvas screen does \(hz) Hz, the stage stays at 60 until a restart")
             s.showToast(Copy.Toast.stage60, action: Copy.Toast.restart) { [weak s] in s?.reopenApp() }
         }
-        NotificationCenter.default.addObserver(
-            forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main
-        ) { [weak self] n in
-            // not the lids or the stage's floor
-            guard let s = self, (n.object as? NSWindow) === s.window else { return }
-            let visible = s.window?.occlusionState.contains(.visible) != false
-            log(
-                "canvas: \(visible ? "in sight" : "out of sight, tiles at 1 picture a second")"
-            )
-            s.pipsHome()
-            s.hideGen += 1
-            if visible {
-                s.updateLOD(force: true)
-            } else {
-                let gen = s.hideGen
-                // Wait past the Space swipe animation before adding lids or dropping capture streams.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak s] in
-                    guard let s, s.hideGen == gen, s.window?.occlusionState.contains(.visible) == false else { return }
+        ownedNCObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main
+            ) { [weak self] n in
+                // not the lids or the stage's floor
+                guard let s = self, (n.object as? NSWindow) === s.window else { return }
+                let visible = s.window?.occlusionState.contains(.visible) != false
+                log(
+                    "canvas: \(visible ? "in sight" : "out of sight, tiles at 1 picture a second")"
+                )
+                s.pipsHome()
+                s.hideGen += 1
+                if visible {
+                    s.steadyLight(now: s.window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1)
+                    // Coming in on a swipe: the Space observer below does it when the swipe has ended.
+                    if s.window?.isOnActiveSpace != false { s.updateLOD(force: true) }
+                } else {
+                    log(
+                        String(
+                            format: "light: %.2f times white as the canvas leaves",
+                            s.window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1))
+                    s.awayAt = CACurrentMediaTime()  // from here again in a row of swipes
                     s.updateLOD(force: true)
                 }
-            }
-            offerRate()
-            s.playBar?.hear()
-        }
-        NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] n in
-            self?.settingChanged(n.userInfo?["key"] as? String ?? "")
-        }
+                offerRate()
+                s.playBar?.hear()
+            })
+        ownedNCObservers.append(
+            NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) {
+                [weak self] n in
+                self?.settingChanged(n.userInfo?["key"] as? String ?? "")
+            })
         // Reduce Motion, Increase Contrast, Reduce Transparency: the vignette, the solid materials and
         // Glass's fallback follow at once.
-        NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            self?.applyTheme()
-            self?.playBar?.hear()
-        }
-        NotificationCenter.default.addObserver(
-            forName: NSColor.systemColorsDidChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.paintInk(Settings.shared.theme) }  // another accent colour: the lock, the key cap
+        ownedWSObservers.append(
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                self?.applyTheme()
+                self?.playBar?.hear()
+            })
+        // another accent colour: the lock, the key cap
+        ownedNCObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: NSColor.systemColorsDidChangeNotification, object: nil, queue: .main
+            ) { [weak self] _ in self?.paintInk(Settings.shared.theme) })
         Tile.onSlotStateChange = { [weak self] in self?.invalidateSlotCache() }
+        Tile.isSystemAsleep = { [weak self] in self?.streamsRest ?? false }
         Tile.onStreamSlotFreed = { [weak self] in
-            guard let self else { return }
+            guard let self, !self.systemAsleep else { return }
             self.streamsCheckDue = true
             self.wake()
         }
@@ -714,28 +788,31 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         // Sleep handler: stop the display link and every SCStream before macOS tears down hardware displays
         // so zero streams run against a virtual main display while the Mac sleeps.
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
-            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) {
-                [weak self] n in
-                guard let self else { return }
-                self.systemAsleep = true
-                DisplayGate.markChanged()
-                self.link?.isPaused = true
-                Tile.lock.lock()
-                Tile.asleep = true
-                Tile.lock.unlock()
-                self.tiles.values.forEach { $0.rest() }
-                self.pip?.rest()
-                log("sleep: \(n.name.rawValue), rested \(self.tiles.count) stream(s)")
-            }
+            ownedWSObservers.append(
+                NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) {
+                    [weak self] n in
+                    guard let self else { return }
+                    self.systemAsleep = true
+                    DisplayGate.markChanged()
+                    self.link?.isPaused = true
+                    Tile.lock.lock()
+                    Tile.asleep = true
+                    Tile.lock.unlock()
+                    self.tiles.values.forEach { $0.rest() }
+                    self.pip?.rest()
+                    self.playBar?.eq.end()
+                    log("sleep: \(n.name.rawValue), rested \(self.tiles.count) stream(s)")
+                })
         }
         // No observer of wake or unlock existed, so Stale tiles waited for a click. 1 s after either, each
         // gets a new stream, and again at 4 s: after a sleep a tile is Stale only 3 s after its stream
         // stopped, so the 1 s pass found none.
         let wakeUp: (Notification) -> Void = { [weak self] n in
             guard let self else { return }
+            // the first of up to 4 is the screen coming on; the unlock and the repeats change no display
+            DisplayGate.markChanged(real: self.systemAsleep)
             self.systemAsleep = false
             self.wokeAt = CACurrentMediaTime()
-            DisplayGate.markChanged()
             guard !self.wakePending else { return }  // an unlock sends up to 4 of these: one pass (review)
             self.wakePending = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -750,12 +827,27 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                             return log(
                                 "wake: \(n.name.rawValue), deferred until a real display is back (lid=\(lidClosed()))")
                         }
-                        let stale = self.tiles.values.filter { $0.paused == .stale }
-                        log("wake: \(n.name.rawValue), new streams for \(stale.count) stale windows")
-                        stale.forEach {
-                            $0.restreams = 0
-                            if $0.lod.res > 0, $0.lod.fps > 0 { $0.setLOD($0.lod, fresh: true) }
+                        let toWake = self.tiles.values.filter {
+                            $0.paused == .stale || $0.shown == nil || $0.lod.res == 0
                         }
+                        log("wake: \(n.name.rawValue), new streams for \(toWake.count) stale/rested windows")
+                        toWake.forEach {
+                            $0.restreams = 0
+                            let target = $0.lod.res > 0 && $0.lod.fps > 0 ? $0.lod : $0.wanted
+                            if target.res > 0, target.fps > 0 { $0.setLOD(target, fresh: true) }
+                        }
+                        if let p = self.pip, p.shown == nil || p.lod.res == 0,
+                            !self.miniClosed.contains(p.id), self.mini?.tile === p
+                        {
+                            p.restreams = 0
+                            let target =
+                                p.lod.res > 0 && p.lod.fps > 0
+                                ? p.lod : LOD(res: self.miniLOD(p).res, fps: min(stageHz, 60))
+                            if target.res > 0, target.fps > 0 { p.setLOD(target, fresh: true) }
+                        }
+                        self.updateLOD(force: true)
+                        self.streamsCheckDue = true
+                        self.wake()
                     }
                 }
             }
@@ -763,9 +855,14 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         for name in [
             NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification,
             NSWorkspace.sessionDidBecomeActiveNotification,
-        ] { NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main, using: wakeUp) }
-        DistributedNotificationCenter.default().addObserver(
-            forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main, using: wakeUp)
+        ] {
+            ownedWSObservers.append(
+                NSWorkspace.shared.notificationCenter.addObserver(
+                    forName: name, object: nil, queue: .main, using: wakeUp))
+        }
+        ownedDistObservers.append(
+            DistributedNotificationCenter.default().addObserver(
+                forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main, using: wakeUp))
         Tile.silent = { [weak self] in
             // Out of sight (a lock, another app) the lids stop Chrome's paint; a toast nobody sees
             // would spend `told` for the run.
@@ -791,20 +888,23 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         recoverSavedLayoutIfNeeded()
         if granted { showSaved() }
         makeStage()
-        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+        let winTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             if !Tile.quitting {
                 self?.lookWindows()
                 self?.peekSaver()
             }
-        }.tolerance = 0.4
+        }
+        winTimer.tolerance = 0.4
+        ownedTimers.append(winTimer)
         for name in [
             NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification,
             NSWorkspace.didActivateApplicationNotification, NSWorkspace.didHideApplicationNotification,
             NSWorkspace.activeSpaceDidChangeNotification,
         ] {
-            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) {
-                [weak self] _ in self?.lookDue = true
-            }
+            ownedWSObservers.append(
+                NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) {
+                    [weak self] _ in self?.lookDue = true
+                })
         }
         // The pointer is watched everywhere: inside a tile it is on the hidden display, where this app has
         // no window. Also drags and modifier changes, so the display link may sleep while the pointer rests
@@ -814,26 +914,32 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         // hand every zoom had late frames (127 to 161 in 24 zooms; 6 without). followHand reads where the
         // pointer is (0.01 ms).
         lookTimer = startLooks()
-        NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .leftMouseUp, .flagsChanged]) {
-            [weak self] e in self?.pointer(e)
+        if let m = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .leftMouseUp, .flagsChanged],
+            handler: { [weak self] e in self?.pointer(e) }
+        ) {
+            ownedMonitors.append(m)
         }
         // The same events while this app is the active one: a global monitor never gets them then (row 18
         // of review code-3: a failed focus left Command unseen).
-        NSEvent.addLocalMonitorForEvents(matching: [
-            .mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseUp, .leftMouseDragged, .flagsChanged,
-        ]) { [weak self] e in
-            if hooks, e.type == .leftMouseDown {
-                log(
-                    "press: to \(e.window.map { "\(type(of: $0))" } ?? "no window") view \(e.window?.contentView?.superview?.hitTest(e.locationInWindow).map { "\(type(of: $0))" } ?? "none") at y \(Int(e.locationInWindow.y))"
-                )
-            }  // tests only: a press that never reached the canvas
-            self?.pointer(e, mine: true)
-            if e.type == .leftMouseUp { DispatchQueue.main.async { self?.endPress() } }
-            return e
+        if let m = NSEvent.addLocalMonitorForEvents(
+            matching: [.mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseUp, .leftMouseDragged, .flagsChanged],
+            handler: { [weak self] e in
+                if hooks, e.type == .leftMouseDown {
+                    log(
+                        "press: to \(e.window.map { "\(type(of: $0))" } ?? "no window") view \(e.window?.contentView?.superview?.hitTest(e.locationInWindow).map { "\(type(of: $0))" } ?? "none") at y \(Int(e.locationInWindow.y))"
+                    )
+                }  // tests only: a press that never reached the canvas
+                self?.pointer(e, mine: true)
+                if e.type == .leftMouseUp { DispatchQueue.main.async { self?.endPress() } }
+                return e
+            }
+        ) {
+            ownedMonitors.append(m)
         }
-        NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil) {
-            [weak self] _ in DispatchQueue.main.async { self?.endPress() }
-        }  // after its command ran
+        ownedNCObservers.append(
+            NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil)
+            { [weak self] _ in DispatchQueue.main.async { self?.endPress() } })  // after its command ran
         // A finger gesture ends the window as yours, also when the pointer is already past its edge or out
         // for a moment (away, resume): no hover goes back in. Touches of 3 or 4 fingers that were no tap
         // took the pointer out and ended the window's hold (away), so the next scroll moved the canvas. The
@@ -850,6 +956,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             }
             log("touch: \(n) fingers in window \(t.id), menu bar on \(barOn(s.stageIDs))")
             s.goOut(t, p, why: "fingers")
+        }
+        // Spotlight by a pinch. onFingers has the pointer out by then, but the keyboard is still in the window.
+        onPinch = { [weak self] in
+            guard let s = self, !Tile.quitting, NSEvent.pressedMouseButtons == 0, let t = s.keysTile else { return }
+            log("touch: a pinch with the keyboard in window \(t.id), Spotlight comes to your screen")
+            s.systemPanelHere("pinch")
         }
         onTap4 = { [weak self] in
             if Tile.quitting { return }
@@ -870,79 +982,143 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         // Dock click): the pointer leaves the tile, only when the canvas left the screen. A video's own
         // full screen made a Space on the hidden display; the canvas stayed, yet the pointer came out and
         // the next scroll moved the whole canvas.
-        NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            log(
-                "space: changed, canvas \(self?.window?.isOnActiveSpace == true ? "shown" : "away"), menu bar on \(barOn(self?.stageIDs ?? [])), front app \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none")"
-            )
-            if let s = self, s.window?.isOnActiveSpace == false, let t = s.inside,
-                let p = CGEvent(source: nil)?.location
-            {
-                s.noteDrag()
-                s.goOut(t, p, why: "space")
-            }
-            if let s = self {
-                s.closeNewWindowPopover(animated: false)
-                s.hideGen += 1
-                if s.window?.isOnActiveSpace == false {
-                    let gen = s.hideGen
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { s.handOver() }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak s] in
-                        guard let s, s.hideGen == gen, s.window?.isOnActiveSpace == false else { return }
+        ownedWSObservers.append(
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                logBar(
+                    "space: changed, canvas \(self?.window?.isOnActiveSpace == true ? "shown" : "away"), front app \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none"),",
+                    self?.stageIDs ?? [])
+                if let s = self, s.window?.isOnActiveSpace == false, let t = s.inside,
+                    let p = CGEvent(source: nil)?.location
+                {
+                    s.noteDrag()
+                    s.goOut(t, p, why: "space")
+                }
+                if let s = self {
+                    s.closeNewWindowPopover(animated: false)
+                    s.hideGen += 1
+                    if s.window?.isOnActiveSpace == false {
+                        s.awayAt = CACurrentMediaTime()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { s.handOver() }
+                        s.updateLOD(force: true)
+                    } else if !s.lids.isEmpty || s.tiles.values.contains(where: { $0.lod.fps <= 1 && $0.lod.res > 0 }) {
                         s.updateLOD(force: true)
                     }
-                } else if !s.lids.isEmpty || s.tiles.values.contains(where: { $0.lod.fps <= 1 && $0.lod.res > 0 }) {
-                    s.updateLOD(force: true)
                 }
-            }
-            self?.resumeTile()  // back on the canvas's Space: the window you were taken out of
-            self?.quitHeld()
-            // A new window born beside one of your own on the desktop takes the screen there. This is
-            // the only path back after a new window's Space change: it comes back on the change itself.
-            if let s = self, let f = s.freshAt, let t = s.tiles[f.id], CACurrentMediaTime() - f.at < 3,
-                s.window?.isOnActiveSpace == false
-            {
-                log(
-                    "stage: the canvas left the screen \(Int((CACurrentMediaTime() - f.at) * 1000)) ms after window \(t.id) opened, coming back at once"
-                )
-                s.freshAt = nil  // once per window: a Space change you make yourself in those 3 s is yours
-                (NSApp.delegate as? AppDelegate)?.back()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { if s.tiles[t.id] === t { s.focusOn(t) } }
-            }
-            self?.glassAgain()  // Glass: that Space's wallpaper (Backgrounds.swift)
+                self?.resumeTile()  // back on the canvas's Space: the window you were taken out of
+                self?.quitHeld()
+                // A new window born beside one of your own on the desktop takes the screen there. This is
+                // the only path back after a new window's Space change: it comes back on the change itself.
+                if let s = self, let f = s.freshAt, let t = s.tiles[f.id], CACurrentMediaTime() - f.at < 3,
+                    s.window?.isOnActiveSpace == false
+                {
+                    log(
+                        "stage: the canvas left the screen \(Int((CACurrentMediaTime() - f.at) * 1000)) ms after window \(t.id) opened, coming back at once"
+                    )
+                    s.freshAt = nil  // once per window: a Space change you make yourself in those 3 s is yours
+                    (NSApp.delegate as? AppDelegate)?.back()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { if s.tiles[t.id] === t { s.focusOn(t) } }
+                }
+                self?.glassAgain()  // Glass and Desktop: that Space's wallpaper (Backgrounds.swift)
+            })
+        for n in [NSWindow.didMoveNotification, NSWindow.didChangeScreenNotification] {
+            ownedNCObservers.append(
+                NotificationCenter.default.addObserver(forName: n, object: nil, queue: .main) { [weak self] e in
+                    guard let self, e.object as? NSWindow === self.window else { return }
+                    self.layoutDesk()
+                    if n == NSWindow.didChangeScreenNotification, Settings.shared.theme.isDesktop, !self.systemAsleep,
+                        !lidClosed(), !self.stageIDs.contains(CGMainDisplayID())
+                    {
+                        self.applyTheme()
+                    }
+                })
         }
         // Tests only: which app came to the front, in order.
         if hooks {
-            NSWorkspace.shared.notificationCenter.addObserver(
-                forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-            ) { [weak self] n in
-                let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-                log(
-                    "front: \(app?.localizedName ?? "?"), canvas on this Space \(self?.window?.isOnActiveSpace == true)"
-                )
-            }
+            ownedWSObservers.append(
+                NSWorkspace.shared.notificationCenter.addObserver(
+                    forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+                ) { [weak self] n in
+                    let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                    log(
+                        "front: \(app?.localizedName ?? "?"), canvas on this Space \(self?.window?.isOnActiveSpace == true)"
+                    )
+                })
         }
-        NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            guard let s = self else { return }
-            // This comes for many changes that leave the stage as it was (25 in one group); new streams
-            // only when the stage itself changed and a real hardware display is online.
-            s.screenChanged()
-            if !s.stages.isEmpty, !s.systemAsleep, !lidClosed(), !s.stageIDs.contains(CGMainDisplayID()),
-                hasRealDisplay(not: s.stageIDs), s.stageIDs.map(stageShape) != s.stageShapeSeen
-            {
-                s.restreamStage()
-            }
-            offerRate()
-        }
+        ownedNCObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                guard let s = self else { return }
+                // This comes for many changes that leave the stage as it was (25 in one group); new streams
+                // only when the stage itself changed and a real hardware display is online.
+                s.updateBackingScale()
+                s.screenChanged()
+                if !s.stages.isEmpty, !s.systemAsleep, !lidClosed(), !s.stageIDs.contains(CGMainDisplayID()),
+                    hasRealDisplay(not: s.stageIDs), s.stageIDs.map(stageShape) != s.stageShapeSeen
+                {
+                    s.restreamStage()
+                }
+                offerRate()
+            })
         // a drop from another app onto a tile (draggingEntered)
         registerForDraggedTypes([.fileURL, .URL, .string, .png, .tiff])
         refresh()
         offerRate()
     }
     required init?(coder: NSCoder) { fatalError() }
+    deinit {
+        ownedTimers.forEach { $0.invalidate() }
+        restTimer?.invalidate()
+        fastTimer?.invalidate()
+        lookTimer?.invalidate()
+        keyClock?.invalidate()
+        windClock?.invalidate()
+        toolbarDelay?.cancel()
+        link?.invalidate()
+        if frameTimerMade { frameTimer.cancel() }
+        pressure?.cancel()
+        hand?.stop()
+        ownedMonitors.forEach { NSEvent.removeMonitor($0) }
+        ownedNCObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        ownedWSObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+        ownedDistObservers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
+        if let o = mediaState.terminateObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(o)
+        }
+        if mediaState.musicHeard {
+            DistributedNotificationCenter.default().removeObserver(self)
+            NowPlayingBridge.shared.stop()
+        }
+        for observer in watchers.values {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        }
+    }
+    func updateBackingScale() {
+        let scale = max(window?.backingScaleFactor ?? 2, 1)
+        cursor.contentsScale = scale
+        hand?.setBackingScale(scale)
+        timeClock.setBackingScale(scale)
+        mapTitle.contentsScale = scale
+        mapZoom.contentsScale = scale
+        for l in guideLabels { l.contentsScale = scale }
+        for t in tiles.values {
+            t.keyText.contentsScale = scale
+            t.label.contentsScale = scale
+            t.closer.contentsScale = scale
+            t.focusMark.contentsScale = scale
+            t.moreMark.contentsScale = scale
+            t.stateMark.contentsScale = scale
+            t.browserMark.contentsScale = scale
+            t.monoText.contentsScale = scale
+            t.badge?.contentsScale = scale
+            t.badge?.sublayers?.forEach { $0.contentsScale = scale }
+            t.opener?.contentsScale = scale
+            t.opener?.sublayers?.forEach { $0.contentsScale = scale }
+        }
+        invalidateCursorShapeCache()
+    }
     override var acceptsFirstResponder: Bool { true }
     // Chrome is often the active app: a click on the canvas must still count. macOS brings this app to the
     // front about 38 ms after the press (26 ms of main thread); shouldDelayWindowOrdering with
@@ -958,7 +1134,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // The theme (Backgrounds.swift): the background group, a bitmap theme's picture and its size key, Glass's
     // dim, the depth vignette, the ink of the app's text.
     let bg = CALayer(), backdrop = CALayer(), dim = CALayer(), vignette = CAGradientLayer()
-    var picture: CGImage?, picKey: String?, picWanted: String?, wallStale = true, shownLook: String?,
+    var picture: CGImage?, picKey: String?, picWanted: String?, wallStale = true, wallGen = 0,
+        wallSeen: (url: URL?, at: Double, look: NSAppearance.Name?) = (nil, 0, nil),
+        shownLook: String?,
         ink = NSColor.white, dipped = false, pourAt: CGPoint?, tileEdge: CGFloat = 0
     // P4 (Guides, Layouts, TileChrome): the drag going on, the strip under the pointer, the focus ring, the
     // guide overlay and its pool, tile colours, the shadow's strength.
@@ -1014,6 +1192,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // An open fan owns the stage (Stacks.swift)
     var fan: Fan? { didSet { if (fan == nil) != (oldValue == nil) { dimOthers(fan) } } }
     // the peek of a stack (Stacks.swift)
+    let dropBar = DropBar(), swapGhost = CALayer()
+    var cells: [CGWindowID: (cell: CGRect, at: CGRect)] = [:]  // the places the last swaps gave (Swap.swift)
     var target: Tile?, picked: Tile?, stackMark: Any?, peekFor: Tile?, peeked: Tile?
     // a window a stack shows at another scale than its own: your scale, and the one it was shown at (ownZoom)
     var fitted: [CGWindowID: (own: CGFloat, fit: CGFloat)] = [:]

@@ -14,7 +14,10 @@ struct SongSpot: Equatable {
     var at: Double, of: Double, read: Double
     var timed: Bool { of != 100 }  // a slider of 0 to 100 says a part, no time
     // a part does not grow by 1 a second: Wikimedia's line ran 20 s ahead of its film
-    func part(_ now: Double) -> CGFloat { CGFloat(min(max(at + (timed ? max(now - read, 0) : 0), 0) / of, 1)) }
+    func part(_ now: Double) -> CGFloat {
+        guard of.isFinite, of > 0, at.isFinite, read.isFinite, now.isFinite else { return 0 }
+        return CGFloat(min(max(at + (timed ? max(now - read, 0) : 0), 0) / of, 1))
+    }
     /// A player says whole seconds: one that is as expected is not taken, so the line never steps back.
     func after(_ old: SongSpot?) -> SongSpot {
         old.map { $0.of == of && abs($0.at + read - $0.read - at) < 1.5 } == true ? old! : self
@@ -78,7 +81,7 @@ func spotSaid(_ u: [AnyHashable: Any], new: Bool) -> SongSpot? {
 
 struct Song: Equatable { var title = "", by = "", cover: CGRect? }  // cover: of the window, 0 to 1, y down
 
-/// Preserves a real song (e.g. "Shiva") when a transient AX walk returns no player name and the window title is
+/// Preserves a real song title when a transient AX walk returns no player name and the window title is
 /// only the bare app name (e.g. "YouTube Music" or "Spotify - Web Player...").
 func shouldKeepKnownSong(known: Song, fallback: Song, app: String) -> Bool {
     guard !known.title.isEmpty else { return false }
@@ -119,17 +122,22 @@ final class NowPlayingBridge {
     private let queue = DispatchQueue(label: "chukki.mediaremote", qos: .utility)
     private var started = false
     private var fetchPending = false
+    private var fetchGen: UInt64 = 0
     private var lastArtHash = 0
+    private var lastArtBytes = 0
     private var lastArtImage: CGImage?
+    private var observers: [NSObjectProtocol] = []
     private var onUpdate: ((NowPlayingSnapshot) -> Void)?
 
     private typealias RegFn = @convention(c) (DispatchQueue) -> Void
+    private typealias UnregFn = @convention(c) () -> Void
     private typealias InfoFn = @convention(c) (DispatchQueue, @escaping ([String: Any]) -> Void) -> Void
     private typealias ClientFn = @convention(c) (DispatchQueue, @escaping (AnyObject?) -> Void) -> Void
     private typealias PidFn = @convention(c) (AnyObject) -> Int32
     private typealias BundleFn = @convention(c) (AnyObject) -> CFString?
 
     private var regFn: RegFn?
+    private var unregFn: UnregFn?
     private var infoFn: InfoFn?
     private var clientFn: ClientFn?
     private var pidFn: PidFn?
@@ -141,6 +149,9 @@ final class NowPlayingBridge {
         }
         if let s = dlsym(h, "MRMediaRemoteRegisterForNowPlayingNotifications") {
             regFn = unsafeBitCast(s, to: RegFn.self)
+        }
+        if let s = dlsym(h, "MRMediaRemoteUnregisterForNowPlayingNotifications") {
+            unregFn = unsafeBitCast(s, to: UnregFn.self)
         }
         if let s = dlsym(h, "MRMediaRemoteGetNowPlayingInfo") { infoFn = unsafeBitCast(s, to: InfoFn.self) }
         if let s = dlsym(h, "MRMediaRemoteGetNowPlayingClient") { clientFn = unsafeBitCast(s, to: ClientFn.self) }
@@ -159,11 +170,29 @@ final class NowPlayingBridge {
             "kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification",
             "kMRMediaRemoteNowPlayingApplicationDidChangeNotification",
         ] {
-            nc.addObserver(forName: Notification.Name(name), object: nil, queue: nil) { [weak self] _ in
+            let token = nc.addObserver(forName: Notification.Name(name), object: nil, queue: nil) { [weak self] _ in
                 self?.scheduleFetch()
             }
+            observers.append(token)
         }
         fetch()
+    }
+
+    func stop() {
+        let nc = NotificationCenter.default
+        for token in observers { nc.removeObserver(token) }
+        observers.removeAll()
+        if started { unregFn?() }
+        onUpdate = nil
+        started = false
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.fetchPending = false
+            self.fetchGen &+= 1
+            self.lastArtHash = 0
+            self.lastArtBytes = 0
+            self.lastArtImage = nil
+        }
     }
 
     /// Coalesces rapid bursts of MediaRemote notifications during track transitions into a single IPC fetch.
@@ -174,39 +203,57 @@ final class NowPlayingBridge {
             self.queue.asyncAfter(deadline: .now() + 0.03) { [weak self] in
                 guard let self else { return }
                 self.fetchPending = false
-                self.fetch()
+                self.fetchOnQueue()
             }
         }
     }
 
     func fetch() {
+        queue.async { [weak self] in self?.fetchOnQueue() }
+    }
+
+    private func fetchOnQueue() {
         guard let infoFn, let clientFn else { return }
+        fetchGen &+= 1
+        let gen = fetchGen
         clientFn(queue) { [weak self] client in
-            guard let self, let client else { return }
+            guard let self, self.fetchGen == gen, let client else { return }
             let pid = self.pidFn?(client) ?? 0
             let bundle = (self.bundleFn?(client) as String?)
             infoFn(self.queue) { [weak self] info in
-                guard let self else { return }
-                guard let title = info["kMRMediaRemoteNowPlayingInfoTitle"] as? String, !title.isEmpty else { return }
+                guard let self, self.fetchGen == gen else { return }
+                guard let title = info["kMRMediaRemoteNowPlayingInfoTitle"] as? String, !title.isEmpty else {
+                    let cleared = NowPlayingSnapshot(
+                        pid: pid, bundleID: bundle, title: "", artist: "", duration: 0, elapsed: 0, rate: 0,
+                        isPlaying: false, artHash: 0, art: nil, receivedAt: CACurrentMediaTime())
+                    DispatchQueue.main.async { [weak self] in self?.onUpdate?(cleared) }
+                    return
+                }
                 let artist = (info["kMRMediaRemoteNowPlayingInfoArtist"] as? String) ?? ""
-                let duration = (info["kMRMediaRemoteNowPlayingInfoDuration"] as? NSNumber)?.doubleValue ?? 0
+                let rawDuration = (info["kMRMediaRemoteNowPlayingInfoDuration"] as? NSNumber)?.doubleValue ?? 0
                 let rawElapsed = (info["kMRMediaRemoteNowPlayingInfoElapsedTime"] as? NSNumber)?.doubleValue ?? 0
-                let rate = (info["kMRMediaRemoteNowPlayingInfoPlaybackRate"] as? NSNumber)?.doubleValue ?? 0
-                var elapsed = rawElapsed
+                let rawRate = (info["kMRMediaRemoteNowPlayingInfoPlaybackRate"] as? NSNumber)?.doubleValue ?? 0
+                let duration = rawDuration.isFinite && rawDuration > 0 ? rawDuration : 0
+                var elapsed = rawElapsed.isFinite && rawElapsed >= 0 ? rawElapsed : 0
+                let rate = rawRate.isFinite && rawRate >= 0 ? rawRate : 0
                 if rate > 0, let ts = info["kMRMediaRemoteNowPlayingInfoTimestamp"] as? Date {
                     let dt = Date().timeIntervalSince(ts)
-                    if dt > 0, dt < 3600 { elapsed += dt * rate }
+                    if dt.isFinite, dt > 0, dt < 3600 { elapsed += dt * rate }
                 }
                 if duration > 0 { elapsed = min(max(elapsed, 0), duration) }
                 let artData = info["kMRMediaRemoteNowPlayingInfoArtworkData"] as? Data
                 let artHash = artData?.hashValue ?? 0
+                let artBytes = artData?.count ?? 0
                 let art: CGImage?
-                if artHash != 0, artHash == self.lastArtHash, let cached = self.lastArtImage {
+                if artHash != 0, artHash == self.lastArtHash, artBytes == self.lastArtBytes,
+                    let cached = self.lastArtImage
+                {
                     art = cached
                 } else if let data = artData, let src = CGImageSourceCreateWithData(data as CFData, nil),
                     let img = CGImageSourceCreateImageAtIndex(src, 0, nil)
                 {
                     self.lastArtHash = artHash
+                    self.lastArtBytes = artBytes
                     self.lastArtImage = img
                     art = img
                 } else {
@@ -216,7 +263,10 @@ final class NowPlayingBridge {
                     pid: pid, bundleID: bundle, title: title, artist: artist, duration: duration, elapsed: elapsed,
                     rate: rate, isPlaying: rate > 0.01, artHash: artHash, art: art,
                     receivedAt: CACurrentMediaTime())
-                DispatchQueue.main.async { self.onUpdate?(snap) }
+                DispatchQueue.main.async {
+                    guard !Tile.quitting else { return }
+                    self.onUpdate?(snap)
+                }
             }
         }
     }
@@ -429,16 +479,17 @@ private func askOpenLocked(_ pid: pid_t) -> Bool {
     return true
 }
 private var cleanedBrowserPIDs: Set<pid_t> = []
-/// Clears any stale AXEnhancedUserInterface flag once per non-web Chromium browser PID so macOS window animations
-/// and full-page Blink accessibility never linger across multi-tab browser windows.
+/// Clears any stale AXEnhancedUserInterface flag once per non-web Chromium browser PID only when it is
+/// actually set to `true`, guaranteeing zero AXEnhancedUserInterface writes on clean quiet/focused browsers.
 func ensureBrowserAXClean(_ pid: pid_t, isWeb: Bool) {
     guard !isWeb, pid > 1 else { return }
     openLock.lock()
-    let shouldClean = opened[pid] == nil && cleanedBrowserPIDs.insert(pid).inserted
+    let shouldCheck = opened[pid] == nil && cleanedBrowserPIDs.insert(pid).inserted
     openLock.unlock()
-    guard shouldClean else { return }
-    AXUIElementSetAttributeValue(
-        AXUIElementCreateApplication(pid), "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
+    guard shouldCheck else { return }
+    let app = AXUIElementCreateApplication(pid)
+    guard axBool(app, "AXEnhancedUserInterface") else { return }
+    AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
 }
 func closeKeys() {
     openLock.lock()
@@ -606,7 +657,9 @@ func playerIn(_ w: AXUIElement) -> (
         mediaQueue.async {
             if s != songless {
                 songless = s
-                log("song: \(i) elements, name \(n), in the strip of \(Int(f.width)) x \(Int(f.height)): \(s)")
+                log(
+                    "song: \(i) elements, name \(n), in the strip of \(Int(f.width)) x \(Int(f.height)): \(hooks ? s : "")"
+                )
             }
         }  // asked from three queues
     }
@@ -756,7 +809,7 @@ func playerAround(_ slider: AXUIElement, _ r: CGRect, _ f: CGRect) -> (
             let a = r.width * 0.9
             let g = CGRect(x: r.midX - a / 2, y: w.r.minY - 26 - a, width: a, height: a)
             return g.minY > f.minY + 40 ? g : nil
-        }()  // ponytail: its place in the page of 2026-12 where the page does not tell it; coverBox finds the edges
+        }()  // ponytail: its place in the page where the page does not tell it; coverBox finds the edges
     log(
         "song: a player that fills its page, \(i) elements, \(lines.count) lines, cover \(cover != nil ? "told by the page" : c != nil ? "by its usual place" : "not found"), keys \(keys.map { $0 == nil ? "-" : "+" }.joined())"
     )
@@ -1197,12 +1250,19 @@ struct AudioProcessEntry {
 /// Watches CoreAudio `kAudioHardwarePropertyProcessObjectList` and per-process output/input listeners so Chukki knows
 /// the exact browser or native-player PID outputting or recording audio within < 15 ms, before any tab title updates.
 final class SoundWatch {
-    private struct ListenerPair {
-        let outBlock: AudioObjectPropertyListenerBlock
-        let inBlock: AudioObjectPropertyListenerBlock
-    }
-    private var listeners: [AudioObjectID: ListenerPair] = [:]
+    private var listeners: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
+    /// macOS sends no notice when kAudioProcessPropertyIsRunningOutput changes: it can only be read. These change with
+    /// it within 5 ms: IsRunning, and the devices, for a start of sound in a process that already hears the microphone.
+    static let told: [AudioObjectPropertyAddress] = {
+        guard #available(macOS 14.2, *) else { return [] }
+        return [
+            (kAudioProcessPropertyIsRunning, kAudioObjectPropertyScopeGlobal),
+            (kAudioProcessPropertyDevices, kAudioObjectPropertyScopeOutput),
+            (kAudioProcessPropertyDevices, kAudioObjectPropertyScopeInput),
+        ].map { AudioObjectPropertyAddress(mSelector: $0.0, mScope: $0.1, mElement: kAudioObjectPropertyElementMain) }
+    }()
     private var sysBlock: AudioObjectPropertyListenerBlock?
+    private var stopped = false
     private let queue = DispatchQueue(label: "chukki.sound", qos: .userInteractive)
     private let tell: () -> Void
     private var sayPending = false
@@ -1217,29 +1277,43 @@ final class SoundWatch {
             self?.look()
             self?.say()
         }
-        self.sysBlock = block
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &list, queue, block)
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &list, queue, block) == noErr {
+            self.sysBlock = block
+        }
         queue.async { [weak self] in
             self?.look()
         }
     }
 
+    /// Another browser was turned on: its audio process may be there already.
+    func lookAgain() {
+        guard #available(macOS 14.2, *) else { return }
+        queue.async { [weak self] in self?.look() }
+    }
+    func stop() {
+        guard #available(macOS 14.2, *) else { return }
+        queue.async { [weak self] in
+            self?.removeAllListenersOnQueue()
+        }
+    }
+
+    @available(macOS 14.2, *) private func removeAllListenersOnQueue() {
+        guard !stopped else { return }
+        stopped = true
+        sayPending = false
+        if let sysBlock {
+            AudioObjectRemovePropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject), &list, queue, sysBlock)
+            self.sysBlock = nil
+        }
+        for (id, block) in listeners { unhear(id, block) }
+        listeners.removeAll()
+    }
+
     deinit {
         if #available(macOS 14.2, *) {
-            if let sysBlock {
-                AudioObjectRemovePropertyListenerBlock(
-                    AudioObjectID(kAudioObjectSystemObject), &list, queue, sysBlock)
-            }
-            for (id, pair) in listeners {
-                var outAddr = AudioObjectPropertyAddress(
-                    mSelector: kAudioProcessPropertyIsRunningOutput, mScope: kAudioObjectPropertyScopeGlobal,
-                    mElement: kAudioObjectPropertyElementMain)
-                var inAddr = AudioObjectPropertyAddress(
-                    mSelector: kAudioProcessPropertyIsRunningInput, mScope: kAudioObjectPropertyScopeGlobal,
-                    mElement: kAudioObjectPropertyElementMain)
-                AudioObjectRemovePropertyListenerBlock(id, &outAddr, queue, pair.outBlock)
-                AudioObjectRemovePropertyListenerBlock(id, &inAddr, queue, pair.inBlock)
-            }
+            // Safe in deinit: no other strong references exist; remove any listeners not already torn down by stop().
+            removeAllListenersOnQueue()
         }
     }
 
@@ -1250,44 +1324,42 @@ final class SoundWatch {
     }
 
     @available(macOS 14.2, *) private func look() {
+        guard !stopped else { return }
         let now = Set(audioProcesses())
         let stale = Set(listeners.keys).subtracting(now)
         for id in stale {
-            if let pair = listeners.removeValue(forKey: id) {
-                var outAddr = AudioObjectPropertyAddress(
-                    mSelector: kAudioProcessPropertyIsRunningOutput, mScope: kAudioObjectPropertyScopeGlobal,
-                    mElement: kAudioObjectPropertyElementMain)
-                var inAddr = AudioObjectPropertyAddress(
-                    mSelector: kAudioProcessPropertyIsRunningInput, mScope: kAudioObjectPropertyScopeGlobal,
-                    mElement: kAudioObjectPropertyElementMain)
-                AudioObjectRemovePropertyListenerBlock(id, &outAddr, queue, pair.outBlock)
-                AudioObjectRemovePropertyListenerBlock(id, &inAddr, queue, pair.inBlock)
-            }
+            if let block = listeners.removeValue(forKey: id) { unhear(id, block) }
         }
+        let relevantPIDs: Set<pid_t> = {
+            let tracked = Set(NativeMusicBridge.supportedApps).union(BrowserRegistry.shared.enabledBundleIDs)
+            return Set(
+                NSWorkspace.shared.runningApplications.compactMap { app -> pid_t? in
+                    guard let bid = app.bundleIdentifier,
+                        tracked.contains(where: { bid == $0 || bid.hasPrefix($0 + ".") })
+                    else { return nil }
+                    return app.processIdentifier
+                })
+        }()
         for id in now where listeners[id] == nil {
-            var outAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioProcessPropertyIsRunningOutput, mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain)
-            var inAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioProcessPropertyIsRunningInput, mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain)
-            let outBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                self?.say()
+            if let entry = readAudioProcessEntry(id), !relevantPIDs.isEmpty,
+                !relevantPIDs.contains(entry.pid), !relevantPIDs.contains(entry.hostPID)
+            {
+                continue
             }
-            let inBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                self?.say()
-            }
-            AudioObjectAddPropertyListenerBlock(id, &outAddr, queue, outBlock)
-            AudioObjectAddPropertyListenerBlock(id, &inAddr, queue, inBlock)
-            listeners[id] = ListenerPair(outBlock: outBlock, inBlock: inBlock)
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.say() }
+            for var a in Self.told { AudioObjectAddPropertyListenerBlock(id, &a, queue, block) }
+            listeners[id] = block
         }
+    }
+    private func unhear(_ id: AudioObjectID, _ block: @escaping AudioObjectPropertyListenerBlock) {
+        for var a in Self.told { AudioObjectRemovePropertyListenerBlock(id, &a, queue, block) }
     }
 
     private func say() {
-        guard !sayPending else { return }
+        guard !stopped, !sayPending else { return }
         sayPending = true
         queue.asyncAfter(deadline: .now() + 0.04) { [weak self] in
-            guard let self else { return }
+            guard let self, !self.stopped else { return }
             self.sayPending = false
             DispatchQueue.main.async(execute: self.tell)
         }
@@ -1367,6 +1439,33 @@ final class NativeMusicBridge {
     private let cacheLock = NSLock()
     private var artCache: [String: CGImage] = [:]
     private var latestTitleByApp: [String: String] = [:]
+    private var externalGen: [String: UInt64] = [:]
+    private var artGen: [String: UInt64] = [:]
+    private var probingApps: Set<String> = []
+
+    /// Advances both metadata and artwork generations whenever a faster source (DistributedNotification or MediaRemote)
+    /// delivers a track update, so slower in-flight AX or screenshot probes drop stale results.
+    func noteExternalUpdate(for app: String) {
+        cacheLock.lock()
+        externalGen[app] = (externalGen[app] ?? 0) &+ 1
+        artGen[app] = (artGen[app] ?? 0) &+ 1
+        cacheLock.unlock()
+    }
+
+    private func currentExternalGen(for app: String) -> UInt64 {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return externalGen[app] ?? 0
+    }
+
+    private func bumpArtGen(for app: String, title: String) -> UInt64 {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        let next = (artGen[app] ?? 0) &+ 1
+        artGen[app] = next
+        latestTitleByApp[app] = title
+        return next
+    }
 
     static func squareCover(from img: CGImage) -> CGImage? {
         let side = min(img.width, img.height)
@@ -1404,17 +1503,33 @@ final class NativeMusicBridge {
         guard !missing.isEmpty else { return }
         queue.async { [weak self] in
             guard let self else { return }
+            Tile.lock.lock()
+            let blocked = Tile.held || Tile.quitting
+            Tile.lock.unlock()
+            guard !blocked else { return }
             let running = NSWorkspace.shared.runningApplications.filter {
                 guard let id = $0.bundleIdentifier else { return false }
                 return missing.contains(id) && !$0.isTerminated
             }
             for app in running {
                 guard let bid = app.bundleIdentifier else { continue }
+                self.cacheLock.lock()
+                let alreadyProbing = !self.probingApps.insert(bid).inserted
+                self.cacheLock.unlock()
+                if alreadyProbing { continue }
+                defer {
+                    self.cacheLock.lock()
+                    self.probingApps.remove(bid)
+                    self.cacheLock.unlock()
+                }
                 let pid = app.processIdentifier
+                let startGen = self.currentExternalGen(for: bid)
                 guard let parsed = self.inspectNativePlayerAX(pid: pid, bundleID: bid, audioOutputting: true) else {
                     continue
                 }
+                guard self.currentExternalGen(for: bid) == startGen else { continue }
                 DispatchQueue.main.async {
+                    guard self.currentExternalGen(for: bid) == startGen else { return }
                     deliver(
                         NativeMusicUpdate(
                             app: bid, title: parsed.title, artist: parsed.artist, isPlaying: parsed.isPlaying,
@@ -1448,13 +1563,16 @@ final class NativeMusicBridge {
             for app in running {
                 guard let bid = app.bundleIdentifier else { continue }
                 let pid = app.processIdentifier
+                let startGen = self.currentExternalGen(for: bid)
                 let outputting = entries.contains {
                     $0.output && ($0.pid == pid || $0.hostPID == pid || $0.bundleID == bid || $0.hostBundleID == bid)
                 }
                 guard let parsed = self.inspectNativePlayerAX(pid: pid, bundleID: bid, audioOutputting: outputting)
                 else { continue }
+                guard self.currentExternalGen(for: bid) == startGen else { continue }
                 // Surface immediately with track metadata, then deliver crisp local artwork separately.
                 DispatchQueue.main.async {
+                    guard self.currentExternalGen(for: bid) == startGen else { return }
                     deliver(
                         NativeMusicUpdate(
                             app: bid, title: parsed.title, artist: parsed.artist, isPlaying: parsed.isPlaying,
@@ -1494,21 +1612,19 @@ final class NativeMusicBridge {
                 return
             }
             // Retry capture briefly so rapid track skips don't permanently cache the previous song's artwork.
-            self.cacheLock.lock()
-            self.latestTitleByApp[app] = cleanTitle
-            self.cacheLock.unlock()
+            let myArtGen = self.bumpArtGen(for: app, title: cleanTitle)
             for delay in [0.35, 1.2] {
                 self.queue.asyncAfter(deadline: .now() + delay) { [weak self] in
                     guard let self else { return }
                     self.cacheLock.lock()
-                    let stillCurrent = self.latestTitleByApp[app] == cleanTitle
+                    let stillCurrent = self.artGen[app] == myArtGen && self.latestTitleByApp[app] == cleanTitle
                     self.cacheLock.unlock()
                     guard stillCurrent else { return }
                     self.captureNativeWindowCover(app: app, pidHint: pidHint, coverHint: coverHint) {
                         [weak self] winArt in
                         guard let self, let winArt else { return }
                         self.cacheLock.lock()
-                        let stillCurrentAfter = self.latestTitleByApp[app] == cleanTitle
+                        let stillCurrentAfter = self.artGen[app] == myArtGen && self.latestTitleByApp[app] == cleanTitle
                         self.cacheLock.unlock()
                         guard stillCurrentAfter else { return }
                         self.storeAndDeliver(winArt, key: cacheKey, app: app, title: title, deliver)
@@ -1675,17 +1791,18 @@ final class NativeMusicBridge {
             done(nil)
             return
         }
-        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { content, _ in
-            guard
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self] content, _ in
+            guard let self,
                 let win = content?.windows.first(where: {
                     $0.owningApplication?.processID == pid && $0.windowLayer == 0
                         && (targetWinID == nil || $0.windowID == targetWinID)
                         && $0.frame.width > 120 && $0.frame.height > 60
                 })
-                    ?? content?.windows.first(where: {
-                        $0.owningApplication?.processID == pid && $0.windowLayer == 0
-                            && $0.frame.width > 120 && $0.frame.height > 60
-                    })
+                    ?? (targetWinID == nil
+                        ? content?.windows.first(where: {
+                            $0.owningApplication?.processID == pid && $0.windowLayer == 0
+                                && $0.frame.width > 120 && $0.frame.height > 60
+                        }) : nil)
             else {
                 done(nil)
                 return
@@ -1699,12 +1816,15 @@ final class NativeMusicBridge {
             cfg.ignoreShadowsSingleWindow = true
             SCScreenshotManager.captureImage(
                 contentFilter: SCContentFilter(desktopIndependentWindow: win), configuration: cfg
-            ) { img, _ in
-                guard let img, let cut = coverOf(img, coverRect) else {
+            ) { [weak self] img, _ in
+                guard let self, let img else {
                     done(nil)
                     return
                 }
-                done(cut)
+                // Run CPU pixel analysis off ScreenCaptureKit's shared callback queue.
+                self.queue.async {
+                    done(coverOf(img, coverRect))
+                }
             }
         }
     }
@@ -1729,8 +1849,8 @@ func webSounds(title: String, old: String?, moved: Bool) -> Bool { title != old 
             "a web app's window title"
         )
         assert(
-            songIn("YouTube Music - Atma Rama | YouTube Music", app: "YouTube Music") == Song(title: "Atma Rama")
-                && songIn("Atma Rama | YouTube Music", app: "YouTube Music") == Song(title: "Atma Rama"),
+            songIn("YouTube Music - Sample Track | YouTube Music", app: "YouTube Music") == Song(title: "Sample Track")
+                && songIn("Sample Track | YouTube Music", app: "YouTube Music") == Song(title: "Sample Track"),
             "the app's name at the end too")
         assert(
             spotOf("1:24/3:45", 225_000, 0) == SongSpot(at: 84, of: 225, read: 0)
@@ -1753,12 +1873,12 @@ func webSounds(title: String, old: String?, moved: Bool) -> Bool { title != old 
         let title = CGRect(x: 32, y: 535, width: 118, height: 30)
         let art = CGRect(x: 50, y: 110, width: 398, height: 398)
         let large = [
-            (r: title, s: "Gulabi Sadi"), (r: CGRect(x: 32, y: 573, width: 120, height: 22), s: "Sanju Rathod"),
-            (r: CGRect(x: 152, y: 573, width: 60, height: 22), s: "& G - SPXRK"),
+            (r: title, s: "Night Drive"), (r: CGRect(x: 32, y: 573, width: 120, height: 22), s: "Alex Rivera"),
+            (r: CGRect(x: 152, y: 573, width: 60, height: 22), s: "& Studio Band"),
             (r: CGRect(x: 32, y: 634, width: 24, height: 16), s: "0:07"),
         ]
         assert(
-            songLines(large, gap: 40).map { $0.at == 0 && $0.by == "Sanju Rathod & G - SPXRK" } == true
+            songLines(large, gap: 40).map { $0.at == 0 && $0.by == "Alex Rivera & Studio Band" } == true
                 && coverOver(
                     title, rail, page,
                     [(page, false), (art, false), (CGRect(x: 60, y: 120, width: 30, height: 30), true)])
@@ -2041,5 +2161,72 @@ func webSounds(title: String, old: String?, moved: Bool) -> Bool { title != old 
                 && isPipTitle("Bild-in-Bild")
                 && CanvasView.protectedBlackChecks == 3,
             "PiP subrole/layer hardening and ~1.2 s (3-check) DRM rescue")
+
+        // Class 6 browser isolation, zero-ghost chimes, PWA PID attribution, symmetric PiP, and MiniPlayer crop.
+        assert(
+            !canInspectBrowserDOM(
+                isWeb: false, isAudio: false, inFront: true, isFocusedWindow: false, isFocusedBrowserProcess: false)
+                && !canInspectBrowserDOM(
+                    isWeb: false, isAudio: true, inFront: true, isFocusedWindow: true, isFocusedBrowserProcess: false)
+                && !canInspectBrowserDOM(
+                    isWeb: false, isAudio: true, inFront: true, isFocusedWindow: false, isFocusedBrowserProcess: true)
+                && canInspectBrowserDOM(
+                    isWeb: false, isAudio: true, inFront: true, isFocusedWindow: false, isFocusedBrowserProcess: false)
+                && canInspectBrowserDOM(
+                    isWeb: true, isAudio: true, inFront: false, isFocusedWindow: true, isFocusedBrowserProcess: true),
+            "canInspectBrowserDOM blocks DOM walks on quiet and focused multi-tab browsers")
+        assert(
+            !shouldHoldPausedTrack(
+                playedDuration: 0.8, hasUserPlayAsk: false, hasPlayerKey: true, isNowPlaying: true, videoRounds: 2,
+                frontAudio: true, isDeaf: false)
+                && shouldHoldPausedTrack(
+                    playedDuration: 0.5, hasUserPlayAsk: true, hasPlayerKey: false, isNowPlaying: false, videoRounds: 0,
+                    frontAudio: false, isDeaf: false)
+                && shouldHoldPausedTrack(
+                    playedDuration: 3.5, hasUserPlayAsk: false, hasPlayerKey: false, isNowPlaying: false,
+                    videoRounds: 0, frontAudio: true, isDeaf: false)
+                && !shouldHoldPausedTrack(
+                    playedDuration: 10.0, hasUserPlayAsk: true, hasPlayerKey: true, isNowPlaying: true, videoRounds: 2,
+                    frontAudio: true, isDeaf: true),
+            "shouldHoldPausedTrack rejects < 3 s notification chimes while preserving real paused players")
+        let solePWA = [
+            PIDWindowAudioCandidate(
+                id: 501, pid: 901, isMinimized: false, isAudio: false, isActiveOrFocused: false,
+                hasActivePlayerOrVideo: false, bundleID: "com.google.Chrome.app.music", isWeb: true)
+        ]
+        assert(
+            instantPIDAudioWindow(for: 901, freshOnset: true, candidates: solePWA) == 501,
+            "standalone PWA outputting on its own PID is not self-blocked by sibling-web guard")
+        assert(
+            isFloatingPipCandidate(
+                layer: 3, frame: CGRect(x: 0, y: 0, width: 420, height: 260),
+                subrole: kAXFloatingWindowSubrole as String, title: "Meet - xyz", intersectsNormalWindow: false)
+                && !isFloatingPipCandidate(
+                    layer: 3, frame: CGRect(x: 0, y: 0, width: 420, height: 260),
+                    subrole: kAXFloatingWindowSubrole as String, title: "Meet - xyz", intersectsNormalWindow: true)
+                && !isFloatingPipCandidate(
+                    layer: 3, frame: CGRect(x: 0, y: 0, width: 1280, height: 960),
+                    subrole: kAXStandardWindowSubrole as String, title: "Meet - xyz", intersectsNormalWindow: false)
+                && !shouldAdoptPipWindow(
+                    onStage: true, isOnScreen: true, seen: true, inFullScreen: true, title: "Picture-in-Picture",
+                    alreadyTriedDesktop: false)
+                && shouldAdoptPipWindow(
+                    onStage: true, isOnScreen: true, seen: true, inFullScreen: true, title: "Picture-in-Picture",
+                    alreadyTriedDesktop: true)
+                && shouldAdoptPipWindow(
+                    onStage: false, isOnScreen: false, seen: true, inFullScreen: true, title: "Meet - xyz",
+                    alreadyTriedDesktop: false),
+            "symmetric PiP candidate and adoption predicates prevent create/destroy loops")
+        let composedCrop = miniContentsRect(
+            videoPart: CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.4),
+            tileContentsRect: CGRect(x: 0, y: 0.1, width: 1, height: 0.9))
+        assert(
+            abs(composedCrop.minX - 0.1) < 0.001 && abs(composedCrop.minY - 0.46) < 0.001
+                && abs(composedCrop.width - 0.5) < 0.001 && abs(composedCrop.height - 0.36) < 0.001,
+            "miniContentsRect composes window-normalized video crop with tile contentsRect: \(composedCrop)")
+        assert(
+            SongSpot(at: 5, of: 0, read: 0).part(10) == 0
+                && !VideoPart.blackBox([UInt8](repeating: 0, count: 64), 4, 4, 16),
+            "SongSpot and VideoPart guard zero/undersized inputs safely")
     }
 #endif

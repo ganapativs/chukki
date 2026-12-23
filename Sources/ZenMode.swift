@@ -181,6 +181,7 @@ final class ZenPillView: NSView {
             a.duration = durs[i]
             a.repeatCount = .infinity
             a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            a.preferredFrameRateRange = Equalizer.pace(0)
             b.add(a, forKey: "pulse")
         }
     }
@@ -225,6 +226,9 @@ extension CanvasView {
     func setZen(_ on: Bool, animated: Bool = true) {
         guard zenActive != on else { return }
         zenActive = on
+        zenState.gen += 1
+        let gen = zenState.gen
+        endRename(commit: true)
         haptic(.change)
         log("zen: \(on ? "on" : "off")")
         let centerX = bounds.midX
@@ -240,7 +244,8 @@ extension CanvasView {
             pill.update(music: playing.contains(where: \.on), locked: !lock.isEmpty, theme: Settings.shared.theme)
             layoutZen()
             pill.isHidden = false
-            let showNow = !immersed || barsUp
+            let hideChrome = immersed || splitPair != nil
+            let showNow = !hideChrome || barsUp
             if animated, !calm {
                 for v in bottomViews where !v.isHidden && v.alphaValue > 0.01 {
                     let dx = centerX - v.frame.midX
@@ -251,7 +256,7 @@ extension CanvasView {
                             CATransform3DMakeScale(0.86, 0.86, 1),
                             CATransform3DMakeTranslation(
                                 dx * 0.45, Settings.shared.string(.toolbarPlace) == "Left" ? -4 : 6, 0))
-                        move.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
+                        move.fromValue = NSValue(caTransform3D: l.presentation()?.transform ?? CATransform3DIdentity)
                         move.toValue = NSValue(caTransform3D: toT)
                         move.duration = Tokens.panelClose
                         move.timingFunction = easeOut
@@ -264,7 +269,9 @@ extension CanvasView {
                         $0.timingFunction = easeOut
                         v.animator().alphaValue = 0
                     }) { [weak v, weak self] in
-                        if self?.zenActive == true { v?.isHidden = true }
+                        guard let self, self.zenState.gen == gen, self.zenActive else { return }
+                        v?.isHidden = true
+                        v?.layer?.removeAnimation(forKey: "zenCollapse")
                     }
                 }
                 if showNow {
@@ -283,17 +290,24 @@ extension CanvasView {
                 } else {
                     pill.alphaValue = 0
                 }
+                if !showNow { pill.stopPulse() }
             } else {
                 for v in bottomViews {
+                    v.layer?.removeAnimation(forKey: "zenCollapse")
+                    v.layer?.removeAnimation(forKey: "zenExpand")
+                    v.layer?.removeAnimation(forKey: "edge")
+                    v.layer?.transform = CATransform3DIdentity
                     v.alphaValue = 0
                     v.isHidden = true
                 }
                 pill.alphaValue = showNow ? 1 : 0
+                if !showNow { pill.stopPulse() }
             }
             fadeBars()
         } else {
             if let pill = zenPillView {
                 pill.layer?.removeAnimation(forKey: "edge")
+                pill.layer?.removeAnimation(forKey: "zenIn")
                 pill.stopPulse()
                 if animated, !calm, pill.alphaValue > 0.01 {
                     NSAnimationContext.runAnimationGroup({
@@ -301,7 +315,8 @@ extension CanvasView {
                         $0.timingFunction = easeOut
                         pill.animator().alphaValue = 0
                     }) { [weak self] in
-                        if self?.zenActive == false { pill.isHidden = true }
+                        guard let self, self.zenState.gen == gen, !self.zenActive else { return }
+                        pill.isHidden = true
                     }
                 } else {
                     pill.alphaValue = 0
@@ -312,6 +327,8 @@ extension CanvasView {
                 let fromNow = v.layer?.presentation()?.transform
                 let wasCollapsing = v.layer?.animation(forKey: "zenCollapse") != nil
                 v.layer?.removeAnimation(forKey: "zenCollapse")
+                v.layer?.removeAnimation(forKey: "edge")
+                v.layer?.transform = CATransform3DIdentity
                 let shouldShow: Bool
                 if v === map {
                     shouldShow = Settings.shared.bool(.showMap) && !tiles.isEmpty
@@ -320,7 +337,8 @@ extension CanvasView {
                 }
                 guard shouldShow else { continue }
                 v.isHidden = false
-                if !immersed || barsUp {
+                let hideChrome = immersed || splitPair != nil
+                if !hideChrome || barsUp {
                     if animated, !calm, let l = v.layer {
                         let dx = centerX - v.frame.midX
                         let expand = Tokens.spring("transform", Tokens.panelOpen)
@@ -377,7 +395,7 @@ extension CanvasView {
 
     func syncZenStatus() {
         guard zenActive, let pill = zenPillView else { return }
-        pill.update(music: playing.contains(where: \.on), locked: !lock.isEmpty, theme: Settings.shared.theme)
         layoutZen()
+        if pill.alphaValue < 0.01 { pill.stopPulse() }
     }
 }

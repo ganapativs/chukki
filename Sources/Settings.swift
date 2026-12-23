@@ -51,7 +51,7 @@ final class Settings: ObservableObject {
     static func tintKey(_ t: Theme) -> String { tints + t.name }
     static let feels = ["All", "Snaps", "Off"]  // haptics and soundFX
     static let mods = ["Control-Option", "Control-Option-Command"]
-    // liveWindows: one hidden display each; each costs WindowServer about 240 MB, a change takes effect at once
+    // liveWindows: the parts of the hidden display; each costs WindowServer about 240 MB, a change takes some seconds
     // (setLive)
     static let lives = ["1", "2", "4"]
     static let everies = ["15", "30", "60"]  // saverEvery: seconds
@@ -65,7 +65,9 @@ final class Settings: ObservableObject {
     static let looks: [String: [String]] = [
         "halftoneCell": ["Small", "Medium", "Large"], "eqLook": Look.allCases.map(\.rawValue),
         "eqSmall": SmallLook.allCases.map(\.rawValue), "eqColours": Inks.allCases.map(\.rawValue),
-        "soundFX": feels,
+        "soundFX": feels, "haptics": feels, "toolbarPlace": toolbarPlaces, "focusBackdrop": focusBackdrops,
+        "browserEngines": browserEngineOptions, "switcherScope": switcherScopes, "liveWindows": lives,
+        "saverEvery": everies, "hotKeyMods": mods,
     ]
     let d: UserDefaults
     @Published var loginError = ""  // the system's answer when Open at login could not be set; shown under the control
@@ -75,14 +77,21 @@ final class Settings: ObservableObject {
         self.d = d
         d.register(defaults: Settings.defaults)
     }
-    // theme is read many times a frame: made again only when its name or colours change
+    // theme is read from main and background queues: guard worn cache against concurrent mutation
+    private let wornLock = NSLock()
     private var worn = (key: "", theme: Theme.all[0])
+    private var removingCustomID: String?
 
+    /// The desktop picture is a light one: kept, so the text is right before the picture is there at the next start.
+    static let deskLight = "desktopIsLight"
     var theme: Theme {
         let t = Theme.named(d.string(forKey: "theme"))
+        if t.isDesktop { return Theme.desktop(light: d.bool(forKey: Settings.deskLight)) }
         let c = string(Settings.tintKey(t))
         let key = t.name + c
         if c.isEmpty { return t }
+        wornLock.lock()
+        defer { wornLock.unlock() }
         if worn.key != key { worn = (key, wear(t)) }
         return worn.theme
     }
@@ -131,10 +140,15 @@ final class Settings: ObservableObject {
             if s.isEmpty { return "" }
             if let n = Int(s), (0...360).contains(n), s == String(n) { return s }
             return ""
+        case "gradient":
+            return Gradient.parse(s)?.text ?? (Settings.defaults[k] as? String ?? Gradient.dusk.text)
+        case "halftoneAt":
+            return Settings.unit(s).map { String(format: "%.3f,%.3f", $0.x, $0.y) } ?? "0,0"
         default: break
         }
+        // "theme" intentionally passes through `"custom:<id>"` intact; `Theme.find` falls back to Graphite if deleted.
         guard let all = Settings.looks[k], !all.contains(s) else { return s }
-        // a look that went with an update (Wave, Strings, Bubbles): the standard one
+        // Legacy or corrupt values fall back to the default option.
         return Settings.defaults[k] as? String ?? ""
     }
     func string(_ k: SettingKey) -> String { string(k.rawValue) }
@@ -165,6 +179,7 @@ final class Settings: ObservableObject {
             guard let s = text ?? numericText else { return refuse(key, value) }
             switch key {
             case "theme":
+                // Accepts built-in names, legacy aliases, and existing `"custom:<id>"` keys via `Theme.find`.
                 guard let t = Theme.find(s) else { return refuse(key, value) }
                 v = t.name
             case "gridStyle":
@@ -216,16 +231,25 @@ final class Settings: ObservableObject {
                 }
                 v = f
             case "soundVolume", "bgParallax":
+                if let num = value as? NSNumber, !(value is Bool), !num.doubleValue.isFinite {
+                    return refuse(key, value)
+                }
                 guard let n = Int(s), (0...100).contains(n), s == String(n) else {
                     return refuse(key, value)
                 }
                 v = String(n)
             case "bgVariant":
+                if let num = value as? NSNumber, !(value is Bool), !num.doubleValue.isFinite {
+                    return refuse(key, value)
+                }
                 guard let n = Int(s), (0...7).contains(n), s == String(n) else {
                     return refuse(key, value)
                 }
                 v = String(n)
             case "bgLightAngle":
+                if let num = value as? NSNumber, !(value is Bool), !num.doubleValue.isFinite {
+                    return refuse(key, value)
+                }
                 if s.isEmpty {
                     v = ""
                 } else {
@@ -277,6 +301,39 @@ final class Settings: ObservableObject {
         return false
     }
 
+    /// Deletes a user-imported custom background and, when it was the active theme, switches cleanly to a neighbor
+    /// custom image or Graphite so the canvas updates immediately through `SettingsDispatch`.
+    @discardableResult func removeCustomTheme(id: String) -> Bool {
+        let before = CustomWallStore.list()
+        let removedIndex = before.firstIndex { $0.id == id }
+        let key = "custom:\(id)"
+        let wasActive = string(.theme) == key
+        // Suppress re-entrant `reconcileDeletedCustomTheme` during `CustomWallStore.changed` so deleting an active
+        // custom image transitions straight to its neighbor without briefly flashing Graphite.
+        removingCustomID = id
+        defer { removingCustomID = nil }
+        guard CustomWallStore.remove(id: id) else { return false }
+        if wasActive {
+            let remaining = CustomWallStore.list()
+            let fallback: String
+            if let idx = removedIndex, !remaining.isEmpty {
+                fallback = "custom:\(remaining[min(idx, remaining.count - 1)].id)"
+            } else {
+                fallback = Theme.all[0].name
+            }
+            set(.theme, fallback)
+        }
+        return true
+    }
+
+    /// If the stored theme references a deleted custom image, persists the Graphite fallback and notifies listeners.
+    func reconcileDeletedCustomTheme() {
+        let raw = string(.theme)
+        if let removing = removingCustomID, raw == "custom:\(removing)" { return }
+        guard raw.hasPrefix("custom:"), Theme.find(raw) == nil else { return }
+        set(.theme, Theme.all[0].name)
+    }
+
     /// One line of settings.request: key=value. openAtLogin is refused here: a login item is a lasting change
     /// to the Mac, set in the Settings window only.
     @discardableResult func apply(line: String) -> Bool {
@@ -306,7 +363,8 @@ final class Settings: ObservableObject {
             loginError = on && s.status == .requiresApproval ? Copy.Pref.loginApproval : ""
         } catch {
             loginError = error.localizedDescription
-            if on { d.set(false, forKey: "openAtLogin") }
+            objectWillChange.send()
+            d.set(!on, forKey: "openAtLogin")
             log("settings: open at login \(on ? "on" : "off") refused: \(error.localizedDescription)")
         }
     }

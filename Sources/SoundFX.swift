@@ -1,6 +1,7 @@
 // Procedural zero-bloat UI foley engine: synthesizes ultra-short (12 to 85 ms) tactile acoustic buffers in memory off
 // the main thread so Chukki carries 0 KB of bundled audio files, triggers in under 2 ms, respects volume and system
 // mute, and pauses CoreAudio automatically at rest for zero idle wakeups.
+import AppKit
 import AVFoundation
 import AudioToolbox
 import Foundation
@@ -57,14 +58,28 @@ enum SoundFX {
         guard !isHeadlessRun, volume > 0.001 else { return }
         let clamped = min(max(volume, 0), 1)
         queue.async {
-            guard !isSystemOutputMuted() else { return }
+            guard !isSystemOutputMuted(), hasValidOutputRoute() else { return }
             ensureBuffers()
-            guard let buf = buffers[feel], ensureEngineRunning() else { return }
+            guard let buf = buffers[feel], ensureEngineRunning(), !players.isEmpty else { return }
             let node = players[voiceIndex % players.count]
             voiceIndex = (voiceIndex + 1) % players.count
+            // Re-verify running engine and valid output format immediately before AVAudioPlayerNode playback.
+            guard let eng = engine, eng.isRunning, node.engine === eng,
+                eng.outputNode.outputFormat(forBus: 0).channelCount > 0,
+                eng.outputNode.outputFormat(forBus: 0).sampleRate > 0,
+                eng.mainMixerNode.outputFormat(forBus: 0).channelCount > 0
+            else { return }
             node.volume = clamped
-            if !node.isPlaying { node.play() }
-            node.scheduleBuffer(buf, at: nil, options: .interrupts, completionHandler: nil)
+            let played = chukkiTryObjC {
+                if !node.isPlaying { node.play() }
+                if eng.isRunning, node.engine === eng {
+                    node.scheduleBuffer(buf, at: nil, options: .interrupts, completionHandler: nil)
+                }
+            }
+            guard played else {
+                teardownEngine()
+                return
+            }
             armIdlePause()
         }
     }
@@ -93,11 +108,67 @@ enum SoundFX {
         }
     }
 
+    private static func teardownEngine() {
+        idleWork?.cancel()
+        idleWork = nil
+        players.forEach { $0.stop() }
+        engine?.stop()
+        engine?.reset()
+        engine = nil
+        players = []
+    }
+
+    private static func hasValidOutputRoute() -> Bool {
+        var deviceID = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        let status = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &deviceID)
+        guard status == noErr, deviceID != kAudioObjectUnknown else { return false }
+        var streamAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreams,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain)
+        var streamSize: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(deviceID, &streamAddr, 0, nil, &streamSize) == noErr,
+            streamSize > 0
+        else { return false }
+        return true
+    }
+
     private static func ensureEngineRunning() -> Bool {
         guard let fmt = format else { return false }
+        if !observingConfig {
+            observingConfig = true
+            NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange, object: nil, queue: nil
+            ) { _ in
+                queue.async { teardownEngine() }
+            }
+            for sleepName in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+                NSWorkspace.shared.notificationCenter.addObserver(
+                    forName: sleepName, object: nil, queue: nil
+                ) { _ in
+                    queue.async { teardownEngine() }
+                }
+            }
+        }
+        if let eng = engine {
+            let outFmt = eng.outputNode.outputFormat(forBus: 0)
+            let mixFmt = eng.mainMixerNode.outputFormat(forBus: 0)
+            if outFmt.channelCount == 0 || outFmt.sampleRate <= 0 || mixFmt.channelCount == 0 {
+                // Bluetooth or HDMI route dropped mid-session: tear down and rebuild on the validated route.
+                teardownEngine()
+            }
+        }
         if engine == nil {
             let eng = AVAudioEngine()
-            guard eng.outputNode.outputFormat(forBus: 0).channelCount > 0 else { return false }
+            let outFmt = eng.outputNode.outputFormat(forBus: 0)
+            let mixFmt = eng.mainMixerNode.outputFormat(forBus: 0)
+            guard outFmt.channelCount > 0, outFmt.sampleRate > 0, mixFmt.channelCount > 0 else { return false }
             var pool: [AVAudioPlayerNode] = []
             for _ in 0..<4 {
                 let node = AVAudioPlayerNode()
@@ -108,31 +179,13 @@ enum SoundFX {
             eng.mainMixerNode.outputVolume = 1.0
             engine = eng
             players = pool
-            if !observingConfig {
-                observingConfig = true
-                NotificationCenter.default.addObserver(
-                    forName: .AVAudioEngineConfigurationChange, object: nil, queue: nil
-                ) { _ in
-                    queue.async {
-                        idleWork?.cancel()
-                        idleWork = nil
-                        players.forEach { $0.stop() }
-                        engine?.stop()
-                        engine = nil
-                        players = []
-                    }
-                }
-            }
         }
         guard let eng = engine else { return false }
         if !eng.isRunning {
             do {
                 try eng.start()
             } catch {
-                players.forEach { $0.stop() }
-                eng.stop()
-                engine = nil
-                players = []
+                teardownEngine()
                 return false
             }
         }

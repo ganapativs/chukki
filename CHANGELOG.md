@@ -1,5 +1,46 @@
 # Changelog
 
+## 1.7.0
+
+### Your Mac stays safe and smooth
+
+- Closing the lid with Chukki open could freeze the whole Mac. On MacBooks with a lid angle sensor, the hidden display that macOS got stuck on now goes while the lid is still closing. You come back to the canvas, and your windows are live again about 3 seconds after you open the lid
+- Swipes between desktops lose far fewer frames (about 2% late, over 5% before), because your live windows share one hidden display
+- Swipes in and out of the canvas no longer start a brightness fade on XDR screens, and no window is covered or slowed down before a swipe has ended
+- Zooms are smoother and sharper: windows keep their detail when they are small, the window you go into is at full resolution from the first frame, and nothing is stretched
+- Less memory: photo backgrounds, window covers and saved pictures take a fraction of what they did
+- Under heavy load, Chukki slows down the windows you are not using, not the one you are in
+
+### New
+
+- Swap two windows: drag one over another and choose Stack or Swap. Hold Command to let it lie on top. Also in a window's menu and in Arrange
+- Your Images: up to 50 pictures of your own as backgrounds
+- New theme "Desktop": your Mac's own wallpaper behind your windows. There are 18 themes now; the 7 that looked soft are gone
+- New windows and torn-off tabs go straight to the canvas. Sign-in windows stay on your desktop
+
+### Better
+
+- At launch each window's own picture is there within a moment, in place of a grey card
+- What you type right after you zoom into a window arrives in that window
+- The playing bar shows Spotify and other players as soon as they play. A notification sound, a mailbox or a chat no longer shows as music
+- Spotlight by a pinch, and another app's popover such as dictation, open where you can see them while you work in a window
+- Settings, Report Issue, the tour and the first-run card have clearer texts, readable buttons and one shape for all of them. Each icon has one meaning
+- A right-click menu near the edge of a window shows in full
+- A video grows from its place in the page to the full screen, and goes back the same way, with no stretched picture. The first one takes about 3 seconds and shows how far it is. While it plays, your other windows pause
+- A click on a window that is still on its way takes you in as soon as it is there
+
+### Fixed
+
+- No grey box when you come back to the canvas after a while, and no white strip beside a window that just changed its size
+- Quit while you work in a window, and the next start shows all your windows at once. Before, the canvas stayed empty for about 5 seconds
+- A video that only starts on black no longer brings the message about protected video
+- Started behind the lock screen, Chukki waits for you to unlock and finds all your windows
+- A quit just after a screen changed its size puts every window back in its right place
+- A browser that you turned off in Settings stays off for its web apps too
+- An invisible browser that a script starts no longer appears as a grey window
+- Private names stay out of the log, and out of a report once Redact is on
+- Updates keep the Screen Recording and Accessibility permissions when files were removed from the app
+
 ## 1.6.0
 
 - Sub-10 ms typing & interaction responsiveness: eliminates quiet-browser AX poisoning and PWA-to-host audio spillover, removes 4 Hz `SCStream` downshifts (`queueDepth = 5` on live 120 Hz streams), upgrades `Tile` frame detection to full-point-density 64-band digests (64/64 `2×12 px` caret detection on `3456×2234`, avg `0.78 ms`), presents the newest frame immediately on wake, caches steady-state TCC/LaunchServices checks off-main (`0.095 ms`), quantizes `PlayBar` symbol morphs, and isolates parallax springs

@@ -26,7 +26,11 @@ def swap_all(paths, old, new, min_count=1):
 
 
 sources = glob.glob("Sources/*.swift")
-tests = "renderStacks(); renderKeys(); renderSwitches(); renderCard(); renderFirstRun(); renderSettings(); renderNextGen()"
+# A pool for each group: with one for all, every picture stayed until the end, 5 to 8 GB. Keys has none: it makes an
+# AppDelegate, whose signal source traps when it is freed before the app has started.
+groups = ["Stacks", "Switches", "Card", "FirstRun", "Settings", "NextGen"]
+tests = "; ".join(f"autoreleasepool {{ render{g}() }}" for g in groups).replace("; ", "; renderKeys(); ", 1)
+tests = "screenLocked = { false }; " + tests  # the same waits on a locked Mac
 offscreen = 'ProcessInfo.processInfo.environment["STACK_OUT"] != nil'
 
 # The self-check runs the tests and ends there. The canvas has no window, no display link and no Chrome.
@@ -45,6 +49,11 @@ swap_all(
 )
 swap_all(sources, r"(\bt|\$0|\bu)\.window != nil", r"\1.id > 0", min_count=38)
 swap("Sources/Stacks.swift", r"private func sayOpener", "func sayOpener")
+swap(
+    "Sources/SettingsWindow.swift",
+    r"@State private var categoryFilter: ThemeCategory\? = nil",
+    "static var testInitialCategory: ThemeCategory? = nil\n    @State private var categoryFilter: ThemeCategory? = AppearancePane.testInitialCategory",
+)
 # A window that is never shown is on no Space.
 swap("Sources/CanvasView+Input.swift", r"guard window\?\.isOnActiveSpace == true else \{ return \}\n(\s*hotNow = true)", r"\1")
 
@@ -53,13 +62,21 @@ swap("Sources/main.swift", r"( +)signal\(SIGTRAP\)", r"\1setvbuf(stdout, nil, _I
 
 # Its own settings, and nothing on the screen: no Dock icon, no window in front, never the active app.
 swap("scripts/build.sh", r"app\.chukki\.mac", "app.chukki.offscreen")
+# Its own files too: with the app's folder it could write your layout and show your images in the test pictures.
+swap_all(sources, r"\"Chukki/", '"ChukkiOffscreen/', min_count=5)
 swap("scripts/build.sh", r"<key>NSHighResolutionCapable</key><true/>", r"\g<0><key>LSUIElement</key><true/>")
 swap_all(sources, r"makeKeyAndOrderFront\(nil\)", "displayIfNeeded()", min_count=13)
 swap_all(sources, r"NSApp\.activate\(ignoringOtherApps: true\)", "()", min_count=15)
 swap("Sources/AppStates.swift", r"\(\)\n\s*window\?\.displayIfNeeded\(\)\n\s*window\?\.makeFirstResponder\(self\)\n", "\n")
 # Glass needs the screen, so it is drawn in its solid look.
-swap("Sources/Tokens.swift", r"accessibilityDisplayShouldReduceTransparency \}", "accessibilityDisplayShouldReduceTransparency || drawSolid }")
-# The same answers on every Mac, GitHub's small virtual screens with Reduce Motion on included.
+swap("Sources/Tokens.swift", r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceTransparency \}", "drawSolid }")
+# The same answers on every Mac, GitHub's small virtual screen with Reduce Motion and Reduce Transparency on included:
+# the window of the tests is wider than that screen, and the part past its edge counted as a Dock.
+swap("Sources/Tokens.swift", r"NSWorkspace\.shared\.accessibilityDisplayShouldIncreaseContrast \}", "false }")
+# a canvas that nobody sees, without a swipe on the Mac
+swap("Sources/CanvasView+LOD.swift", r"var outOfSight: Bool \{\n", "var outOfSight: Bool { testAway ||\n")
+swap("Sources/CanvasView+LOD.swift", r"var slidingIn: Bool \{\n", "var slidingIn: Bool { testSlide ||\n")
+swap_all(["Sources/Shelf.swift"], r"window\?\.screen,", "NSScreen?.none,", min_count=2)
 swap_all(sources, r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceMotion", "false", min_count=3)
 swap(
     "Sources/CanvasView.swift",
