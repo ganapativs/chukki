@@ -60,6 +60,13 @@ KEEP=players.log tests/players.sh   # keep the app's log
 
 Some rows of `real` always fail: Mixcloud has no Pause button to press, and YouTube and Vimeo don't play in an automated browser.
 
+The website in `site/` has its own check. It needs no screen and not the app: no words on a window, nothing cut off, at nine screen sizes.
+
+```sh
+npm i --no-save playwright-core && npx playwright-core install chromium
+node tests/site.mjs
+```
+
 ## Screen tests
 
 These use real clicks and keys on incognito windows that they open and close themselves. They take over the Mac, so read the next section first and run them only when nobody is using it.

@@ -12,3 +12,4 @@ dist/
 # on this Mac only: the signing key, and launch media made once
 /signing-private/
 /promo/
+node_modules/
