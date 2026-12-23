@@ -1739,6 +1739,18 @@ func renderSwitches() {
             v.updateLOD(force: true)
             testSlide = false
             ok("nothing is covered or slowed while the canvas slides in", t.wanted.fps == 120)
+            // The screen's HDR level stays as it is when the canvas comes in; at plain white nothing is held.
+            v.steadyLight(now: 1, lowPower: false)
+            ok("a plain screen gets no HDR speck", v.light == nil)
+            v.steadyLight(now: 1.2, lowPower: false)
+            if #available(macOS 26.0, *), Presenter.device != nil {
+                ok(
+                    "a screen above white keeps its level",
+                    v.light?.layer.superlayer === v.layer && v.light?.layer.isHidden == false
+                        && v.light?.layer.contentsHeadroom == 1.2 && (v.light?.layer.opacity ?? 1) < 0.03)
+                v.steadyLight(now: 1.2, lowPower: true)
+                ok("not in Low Power Mode", v.light?.layer.isHidden == true)
+            }
             // The grey box: macOS drew the cover of the window into the picture that you still saw.
             let page = IOSurface(properties: [
                 .width: 64, .height: 64, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,

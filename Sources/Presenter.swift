@@ -152,7 +152,50 @@ final class Presenter {
     }
 }
 
+/// A speck that nobody sees (black, 2%), marked as 1.2 times white. An XDR screen that shows something above white, as
+/// macOS and many apps do, fades its brightness for 2 to 3 seconds when that leaves the screen or comes back. A canvas
+/// with nothing above white made that fade at each swipe in and out, and the window server dropped 3 to 4 times the
+/// frames in it (measured). With the speck the level stays as it is.
+final class SteadyLight {
+    static let level: CGFloat = 1.2
+    let layer = CAMetalLayer()
+    /// now: the level the screen has as the canvas comes into sight. At plain white nothing fades, and nothing is held.
+    static func holds(now: CGFloat, lowPower: Bool) -> Bool { !lowPower && now > 1.01 }
+    init?() {
+        guard #available(macOS 26.0, *), let device = Presenter.device, let queue = Presenter.queue else { return nil }
+        layer.device = device
+        layer.pixelFormat = .rgba16Float
+        layer.colorspace = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)
+        layer.wantsExtendedDynamicRangeContent = true
+        layer.preferredDynamicRange = .high
+        layer.contentsHeadroom = Self.level
+        layer.drawableSize = CGSize(width: 4, height: 4)
+        layer.frame = CGRect(x: 4, y: 4, width: 2, height: 2)
+        layer.zPosition = 9999
+        layer.opacity = 0.02
+        layer.actions = Chrome.still("hidden", "contents")
+        guard let d = layer.nextDrawable(), let b = queue.makeCommandBuffer() else { return nil }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = d.texture
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        b.makeRenderCommandEncoder(descriptor: pass)?.endEncoding()
+        b.present(d)
+        b.commit()
+    }
+}
+
 extension CanvasView {
+    /// The canvas comes into sight. `now`: the screen's level.
+    func steadyLight(now: CGFloat, lowPower: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled) {
+        let on = SteadyLight.holds(now: now, lowPower: lowPower)
+        if on, light == nil, let l = SteadyLight() {
+            light = l
+            layer?.addSublayer(l.layer)
+        }
+        light?.layer.isHidden = !on
+    }
     /// True: the picture goes straight to your screen, and the layer's contents follow once a second (report)
     /// and when this ends: the switcher and a closing tile read them. False: the caller sets the contents
     /// (another tile, a small one, a size change, the first pictures, no Metal). Only while the page moves: it

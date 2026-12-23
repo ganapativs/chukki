@@ -477,6 +477,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     let awake = CALayer()  // stir()
     // restAt: when the view came to rest (tick's hold)
     var link: CADisplayLink?, idle = 0, restAt = 0.0, lastCPU = clock(), hideGen = 0
+    var light: SteadyLight?  // Presenter.swift
     var awayAt = 0.0  // since when nobody sees the canvas; 0: you see it (updateLOD)
     var energy: EnergyTracker {
         get { energyState.tracker }
@@ -704,6 +705,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 s.pipsHome()
                 s.hideGen += 1
                 if visible {
+                    s.steadyLight(now: s.window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1)
                     // Coming in on a swipe: the Space observer below does it when the swipe has ended.
                     if s.window?.isOnActiveSpace != false { s.updateLOD(force: true) }
                 } else {
