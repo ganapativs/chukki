@@ -386,15 +386,25 @@ extension CanvasView {
     }
 
     static let protectedBlackChecks = 3
+    /// Protected video stays black. One that opens on black or still loads is black too, for a moment: it had the
+    /// message within 1.2 s of its first sound.
+    static let protectedBlackSeconds = 3.0
+    static func isProtected(looks: Int, black: Double) -> Bool {
+        looks >= protectedBlackChecks && black >= protectedBlackSeconds
+    }
     static let protectedToastText = "Protected video needs your desktop screen"
     static let protectedToastAction = "Watch on Desktop"
 
     private static var drmWatchBusy = Set<ObjectIdentifier>()
 
-    /// Fast (~1.2 s) protected-video detection: 3 checks after audio onset where the video rect is pure uniform
-    /// `#000000` while audio plays. Respects `Settings.shared.bool("autoRescueDRM")` when enabled, or shows an
+    /// Protected-video detection: the video rect is pure uniform `#000000` for 3 s in a row while audio plays. Not
+    /// while a page goes in or out of full screen: its picture is black on the way. Respects `Settings.shared.bool("autoRescueDRM")` when enabled, or shows an
     /// actionable toast ("Watch on Desktop" [Return]) and offers a 1-click return when playback pauses or finishes.
     func lookProtected(_ t: Tile) {
+        guard pageCover == nil, !held(t) else {
+            if t.blackLooks < 10 { t.blackLooks = 0 }
+            return
+        }
         guard t.media == .audio, t.staged, t.paused == nil, t.blackLooks < 10,
             window?.occlusionState.contains(.visible) == true,
             let s = (directTile === t ? directLast?.0 : nil) ?? t.layer.contents as? IOSurface
@@ -416,8 +426,10 @@ extension CanvasView {
             DispatchQueue.main.async {
                 guard let self, let t, !Tile.quitting, self.tiles[t.id] === t, t.media == .audio, t.blackLooks < 10
                 else { return }
-                t.blackLooks = black ? t.blackLooks + 1 : 0
-                if t.blackLooks >= CanvasView.protectedBlackChecks {
+                let now = CACurrentMediaTime()
+                if t.blackLooks == 0 { t.blackSince = now }
+                t.blackLooks = black ? min(t.blackLooks + 1, 9) : 0
+                if CanvasView.isProtected(looks: t.blackLooks, black: now - t.blackSince) {
                     t.blackLooks = 10  // Sentinel: rescued/prompted once for this playback session
                     log("protected: window \(t.id) plays sound over a black box")
                     if Settings.shared.bool("autoRescueDRM") {

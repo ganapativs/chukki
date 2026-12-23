@@ -1078,7 +1078,7 @@ extension CanvasView {
                 }
             }
         }
-        // Three fast DRM black-video checks (~1.15 s total) right after audio onset.
+        // The first looks for protected video right after audio onset; watchMini goes on once a second.
         for delay in [0.35, 0.75, 1.15] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak t] in
                 guard let self, let t, !Tile.quitting, self.mediaState.onsetGen[t.id] == gen,

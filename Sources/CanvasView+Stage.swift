@@ -895,12 +895,22 @@ extension CanvasView {
         let c = counts[slot] ?? 0
         return t.staged ? c > 1 : c > 0
     }
+    /// You clicked this window while it was on its way (goIn): in now, if you did nothing else since.
+    func goInNow(_ t: Tile) {
+        guard let w = goInSoon, w.id == t.id else { return }
+        goInSoon = nil
+        guard CACurrentMediaTime() - w.at < 6, cam.near(w.cam), inside == nil, modal == nil,
+            window?.isOnActiveSpace == true
+        else { return }
+        DispatchQueue.main.async { [weak self] in self?.goIn(t, u: w.u, v: w.v, click: false) }
+    }
     /// The window is at its place: the end of a stage look, on the main thread.
     func reached(_ t: Tile, _ r: CGRect, _ tries: Int) {
         guard tiles[t.id] === t else { return }
         guard place(t) == r else { return stageIt(t, tries: tries + 1) }  // the places changed while Chrome answered
         t.staged = true
         untuckWhenPlaced()  // Lid.swift
+        goInNow(t)
         newShape(t)
         streamsCheckDue = true
         note(t, nil, from: Copy.Strip.fullScreen)

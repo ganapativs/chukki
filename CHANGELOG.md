@@ -26,11 +26,13 @@
 - Spotlight by a pinch, and another app's popover such as dictation, open where you can see them while you work in a window
 - Settings, Report Issue, the tour and the first-run card have clearer texts, readable buttons and one shape for all of them. Each icon has one meaning
 - A right-click menu near the edge of a window shows in full
-- A full-screen video opens behind a calm black screen, with no stretched picture. The first one takes about 3 seconds. While it plays, your other windows pause
+- A video grows from its place in the page to the full screen, and goes back the same way, with no stretched picture. The first one takes about 3 seconds and shows how far it is. While it plays, your other windows pause
+- A click on a window that is still on its way takes you in as soon as it is there
 
 ### Fixed
 
 - No grey box when you come back to the canvas after a while, and no white strip beside a window that just changed its size
+- A video that only starts on black no longer brings the message about protected video
 - Started behind the lock screen, Chukki waits for you to unlock and finds all your windows
 - A quit just after a screen changed its size puts every window back in its right place
 - A browser that you turned off in Settings stays off for its web apps too

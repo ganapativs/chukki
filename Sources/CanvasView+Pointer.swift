@@ -256,9 +256,17 @@ extension CanvasView {
     func goIn(_ t: Tile, u: CGFloat, v: CGFloat, click allowed: Bool = true, fly: Bool = true) {
         guard t.staged, let r = place(t) else {
             log("in: window \(t.id) is not at its place on the stage yet: no way in")
-            if t.window != nil, CACurrentMediaTime() - t.stageAt > 1 { stageIt(t) }
-            return showToast(Copy.Toast.stillOpening)
+            guard t.window != nil else { return showToast(Copy.Toast.stillOpening) }
+            // you go in as soon as it is there (reached): after a lid close that is a moment. Only a longer wait says so
+            let now = CACurrentMediaTime()
+            goInSoon = (t.id, u, v, now, cam)
+            if now - t.stageAt > 1 { stageIt(t) }
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self, let w = self.goInSoon, w.at == now else { return }
+                self.showToast(Copy.Toast.stillOpening)
+            }
         }
+        goInSoon = nil
         coachStep("coachClicked")  // Toast.swift
         // At any zoom a click is a click in the page, and the view stays. The title, a key, the map and the
         // focus mark fly. In the last 5% of a flight (fly.near) it is a click too: the flight lands, and

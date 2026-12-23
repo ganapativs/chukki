@@ -259,7 +259,7 @@ enum Copy {
         static let tryAgain = "Try Again", dismiss = "Dismiss"
         static let noKeyboard = "Keys didn't reach that window. Click it once."
         static let stillOpening = "That window is still opening. Try again in a moment."
-        static let pageGrows = "Making room for full screen\u{2026}"
+        static let pageGrows = "Opening full screen\u{2026}"
         static let pageStays = "A browser window is still in full screen. Exit full screen there, then try again."
         static let
             protected = "Protected video shows black here. Move the window to your desktop to watch it.",

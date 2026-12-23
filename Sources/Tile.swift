@@ -412,7 +412,7 @@ final class Tile: NSObject, SCStreamOutput {
     // it
     var card = CGSize.zero, markItem: AXItem?
     // MoveOut.swift: looks in a row with a black box in its picture while it plays sound; 10: you were told
-    var blackLooks = 0
+    var blackLooks = 0, blackSince = 0.0
     var media = Media.quiet  // from the tab strip (CanvasView+Stage.swift, lookMedia)
     var tabStrip: AXUIElement?  // the window's tab list, found once
     var number = 0  // 1...9: control-option-number jumps to it

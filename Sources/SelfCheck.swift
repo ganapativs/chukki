@@ -124,6 +124,26 @@
                 && !mayComeBack(angle: 0, shut: true, outside: false, sinceFall: 99)
                 && mayComeBack(angle: 0, shut: true, outside: true, sinceFall: 99),
             "a new one comes when the lid is open and still, or shut with another screen on, not as it falls again")
+        // A page's film on its way into full screen (PageFilm.swift).
+        let own = CGSize(width: 1704, height: 1041)
+        let player = CGRect(x: 0.086, y: 0.099, width: 0.861, height: 0.793)  // as measured on a real page
+        let found = filmPart(player, window: own)!
+        let onCanvas = filmRect(found, in: CGRect(x: 12, y: 12, width: 1704, height: 1041))
+        assert(
+            player.contains(found) && abs(onCanvas.width / onCanvas.height - 16.0 / 9) < 0.02
+                && abs(onCanvas.maxY - (12 + 1041 * (1 - 0.099) - 2)) < 0.01,
+            "the film starts where the video lies in its page: \(onCanvas)")
+        assert(
+            [
+                CGRect.null, .infinite, CGRect(x: 0, y: 0, width: 0.1, height: 0.1),
+                CGRect(x: 0.5, y: 0, width: 1, height: 1),
+                CGRect(x: 0, y: 0, width: 1, height: 0.05),
+            ].allSatisfy { filmPart($0, window: own) == nil } && filmPart(player, window: .zero) == nil,
+            "a video whose place is not known, or that has no shape of one, gives no film")
+        let whole = filmFit(onCanvas.size, in: CGRect(x: 0, y: 0, width: 1728, height: 1085))
+        assert(
+            abs(whole.width - 1728) < 0.01 && abs(whole.midY - 542.5) < 0.01 && whole.height < 1085,
+            "it ends in the middle of the screen, as large as it goes: \(whole)")
         let onNew = [CGRect(x: 1800, y: 20, width: 1728, height: 1085)]
         let new = Area(each: [CGRect(x: 1728, y: -18, width: 3616, height: 1135)])
         assert(
@@ -1644,6 +1664,10 @@
         paint(all, 240)
         paint(box, 0)
         assert(VideoPart.blackBox(px, w, h, row), "a black player on a light page is protected video")
+        assert(
+            CanvasView.isProtected(looks: 3, black: 3) && !CanvasView.isProtected(looks: 6, black: 1.2)
+                && !CanvasView.isProtected(looks: 2, black: 9),
+            "once it stays black: a video that opens on black is none")
         paint(box, 1)
         assert(!VideoPart.blackBox(px, w, h, row), "a dark scene is not")
         paint(all, 0)

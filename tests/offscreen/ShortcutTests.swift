@@ -1851,11 +1851,49 @@ private func sharedStage(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Voi
     ok("a window lies in its own half", right.map { h in v.place(a).map(h.contains) == true } == true)
     v.stageParts = 1
     v.stageBounds = Area(each: [CGRect(x: 4000, y: 1000, width: 1808, height: 1135)])
+    // a page with a video in it, half dark and half light
+    let shot = IOSurface(properties: [
+        .width: 64, .height: 64, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+    ])!
+    shot.lock(options: [], seed: nil)
+    memset(shot.baseAddress, 200, shot.bytesPerRow * 32)
+    shot.unlock(options: [], seed: nil)
+    let (was, part) = (a.layer.contents, a.videoPart)
+    a.layer.contents = shot
+    a.videoPart = CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
+    let free = shot.localUseCount
+    let start = v.cam.toView(a.layer.frame)
     v.pageStart(a)
-    ok("a page on its way into full screen: black over the old and stretched pictures", v.pageCover?.superview === v)
+    let c = v.pageCover
+    ok("a page on its way into full screen: a film over the old and stretched pictures", c?.superview === v)
+    ok(
+        "it grows from the video's place to the middle of the canvas",
+        c.map {
+            abs($0.film.frame.midX - v.bounds.midX) < 1 && v.bounds.insetBy(dx: -1, dy: -1).contains($0.film.frame)
+        }
+            == true && c?.film.animation(forKey: "position") != nil && start.width > 0)
+    ok("and its picture stays its own", shot.localUseCount == free + 1)
     ok("and every click goes through it", v.pageCover?.hitTest(CGPoint(x: 9, y: 9)) == nil)
     v.page = nil
     ok("the page is out again: no black stays", v.pageCover == nil)
+    c?.removeFromSuperview()
+    a.videoPart = .null
+    v.full = nil
+    v.pageStart(a)
+    ok("with no video found: black alone", v.pageCover != nil && v.pageCover?.film.contents == nil)
+    v.pageCover?.removeFromSuperview()
+    v.page = nil
+    a.layer.contents = was
+    a.videoPart = part
+    // a click on a window that is on its way to its place
+    a.staged = false
+    v.goIn(a, u: 0.5, v: 0.5)
+    ok("a click on a window on its way is kept, with no message", v.goInSoon?.id == a.id)
+    v.cam.offset.x += 300
+    v.goInNow(a)
+    ok("but not once you moved the view", v.goInSoon == nil && v.focus !== a)
+    v.cam.offset.x -= 300
+    v.goInSoon = nil
     v.full = nil
     v.page = (a.id, a.size, false)
     ok("a page's full screen has all of the narrow one, before the places follow", v.place(a) == v.stageBounds.each[0])
