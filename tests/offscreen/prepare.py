@@ -76,7 +76,7 @@ swap("Sources/Tokens.swift", r"NSWorkspace\.shared\.accessibilityDisplayShouldIn
 # a canvas that nobody sees, without a swipe on the Mac
 swap("Sources/CanvasView+LOD.swift", r"var outOfSight: Bool \{\n", "var outOfSight: Bool { testAway ||\n")
 swap("Sources/CanvasView+LOD.swift", r"var slidingIn: Bool \{\n", "var slidingIn: Bool { testSlide ||\n")
-swap_all(["Sources/Shelf.swift"], r"window\?\.screen,", "NSScreen?.none,", min_count=2)
+swap_all(["Sources/Shelf.swift"], r"(?:win|window\?)\.screen(?=\s*(?:,|else))", "NSScreen?.none", min_count=2)
 swap_all(sources, r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceMotion", "false", min_count=3)
 swap(
     "Sources/CanvasView.swift",

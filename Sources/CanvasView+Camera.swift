@@ -917,7 +917,10 @@ extension CanvasView {
             }
         }
         if fly == nil {
-            if steering == nil { drainCameraLandingCallbacks() }
+            if steering == nil {
+                drainCameraLandingCallbacks()
+                drainLandingCallbacks()
+            }
             let into = steering == nil ? flightLog.flatMap { l in away.flatMap { $0.id == l.id ? $0 : nil } } : nil
             let c = flightClick
             flightClick = nil

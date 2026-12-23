@@ -1268,8 +1268,8 @@ final class SoundWatch {
     private var stopped = false
     private let queue = DispatchQueue(label: "chukki.sound", qos: .utility)
     private static let pidCacheLock = NSLock()
-    fileprivate static var pidCache:
-        [pid_t: (hostPID: pid_t, bundleID: String?, hostBundleID: String?, at: Double)] = [:]
+    fileprivate static var pidCache: [pid_t: (hostPID: pid_t, bundleID: String?, hostBundleID: String?, at: Double)] =
+        [:]
     private let tell: () -> Void
     private var sayPending = false
     private var list = AudioObjectPropertyAddress(

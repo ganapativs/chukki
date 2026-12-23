@@ -1643,8 +1643,8 @@ private struct BrowserSelectorSection: View {
         .onAppear {
             installed = BrowserRegistry.shared.allInstalledBrowsers()
         }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification))
-        { _ in
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) {
+            _ in
             installed = BrowserRegistry.shared.allInstalledBrowsers()
         }
         .onReceive(

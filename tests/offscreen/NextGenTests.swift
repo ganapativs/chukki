@@ -1746,6 +1746,91 @@ func renderNextGen() {
                     selectYourImages: true)
         )
     }
+    // MARK: 120 FPS performance invariants
+    do {
+        ok(
+            "Tile.gate(60) == 66, Tile.gate(120) == 240, Tile.gate(0) == 1",
+            Tile.gate(60) == 66 && Tile.gate(120) == 240 && Tile.gate(0) == 1)
+        ok(
+            "Tile.pool sizes match 120/60/15/1 fps budgets",
+            Tile.pool(120) == 8 && Tile.pool(60) == 5 && Tile.pool(15) == 3 && Tile.pool(1) == 2)
+
+        let hadClock = UserDefaults.standard.object(forKey: "clock")
+        defer {
+            if let hadClock {
+                UserDefaults.standard.set(hadClock, forKey: "clock")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "clock")
+            }
+            HotSettings.shared.refresh()
+        }
+        UserDefaults.standard.set(false, forKey: "clock")
+        let clockOff = !HotSettings.shared.clock
+        UserDefaults.standard.set(true, forKey: "clock")
+        let clockOn = HotSettings.shared.clock
+        ok("HotSettings.shared updates synchronously on setting change", clockOff && clockOn)
+
+        SystemPressure.resetForTesting()
+        defer { SystemPressure.resetForTesting() }
+        SystemPressure.recordCaptureHealth(focusedSkips: 10, now: 100.0)
+        let afterOneSkip = SystemPressure.isContentionActive(now: 100.5)
+        SystemPressure.recordCaptureHealth(focusedSkips: 10, now: 101.0)
+        let afterTwoSkips = SystemPressure.isContentionActive(now: 101.5)
+        ok(
+            "SystemPressure contention activates on 2 consecutive bad capture seconds",
+            !afterOneSkip && afterTwoSkips
+                && SystemPressure.shedFPS(60, focused: false, hovered: false, underPressure: true) <= 5
+                && SystemPressure.shedRes(1.0, focused: false, hovered: false, underPressure: true) <= 0.5
+                && SystemPressure.shedFPS(120, focused: true, hovered: false, underPressure: true) == 120
+                && SystemPressure.shedRes(1.0, focused: true, hovered: false, underPressure: true) == 1.0)
+        SystemPressure.resetForTesting()
+        SystemPressure.recordTickHealth(worstTickMs: 20.0, now: 200.0)
+        let afterOneTick = SystemPressure.isContentionActive(now: 200.5)
+        SystemPressure.recordTickHealth(worstTickMs: 20.0, now: 201.0)
+        let afterTwoTicks = SystemPressure.isContentionActive(now: 201.5)
+        ok("SystemPressure contention activates on 2 consecutive slow ticks", !afterOneTick && afterTwoTicks)
+
+        let (swWin, swView, _) = makeCanvas(theme: "Graphite")
+        let switcher = Switcher(swView)
+        switcher.show()
+        let initialRowIDs = switcher.rows.subviews.map(ObjectIdentifier.init)
+        switcher.field.stringValue = "a"
+        switcher.filter()
+        switcher.pick = 0
+        switcher.show()
+        switcher.field.stringValue = ""
+        switcher.filter()
+        switcher.pick = min(1, max(0, switcher.shownItems.count - 1))
+        switcher.show()
+        let afterRowIDs = switcher.rows.subviews.map(ObjectIdentifier.init)
+        ok(
+            "Switcher pools 7 row views across repeated queries and moves",
+            initialRowIDs.count == 7 && afterRowIDs == initialRowIDs)
+        swWin.contentView = nil
+
+        var settled = true
+        for _ in 0..<240 {
+            if !Backgrounds.stepParallax(dt: 1.0 / 120.0) {
+                settled = true
+                break
+            }
+            settled = false
+        }
+        ok("Backgrounds.stepParallax settles cleanly to false", settled && !Backgrounds.isParallaxSpringRunning)
+
+        var fall = LidFall()
+        let start = fall.take(120, at: 0.0)
+        let gentle = fall.take(118, at: 0.12)
+        let fast = fall.take(108, at: 0.24)
+        var reopened = LidFall()
+        _ = reopened.take(68, at: 0.0)
+        let lowDrop = reopened.take(65, at: 0.12)
+        let rise = reopened.take(75, at: 0.24)
+        ok(
+            "LidFall distinguishes aborted/gentle movement from real close",
+            !start && !gentle && fast && lowDrop && !rise)
+    }
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)

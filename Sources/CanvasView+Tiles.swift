@@ -486,15 +486,16 @@ extension CanvasView {
                 t.sizing?.last = surface
                 return
             }
+            let probe = t.takeReflowProbe()
             let expanding = t.size.width > w.oldSize.width * 1.25 || t.size.height > w.oldSize.height * 1.25
             let shrinking = t.size.width < w.oldSize.width * 0.80 || t.size.height < w.oldSize.height * 0.80
-            if expanding, SurfaceProbe.isGutterFrame(s, oldSize: w.oldSize, newSize: t.size) {
+            if expanding, probe?.isGutter ?? SurfaceProbe.isGutterFrame(s, oldSize: w.oldSize, newSize: t.size) {
                 Self.lastProbedSurface[t.id] = (surfID, surfSeed)
                 t.sizing?.last = surface
                 return
             }
             if shrinking {
-                let sig = SurfaceProbe.surfaceSignature(s)
+                let sig = probe?.signature ?? SurfaceProbe.surfaceSignature(s)
                 if let first = w.firstSig {
                     if SurfaceProbe.signatureDelta(first, sig) <= 12 {
                         Self.lastProbedSurface[t.id] = (surfID, surfSeed)

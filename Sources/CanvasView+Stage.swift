@@ -50,7 +50,9 @@ extension CanvasView {
     private static var lastPlacesDigest: [ObjectIdentifier: UInt64] = [:]
     private static var recoveredLayouts = Set<ObjectIdentifier>()
     private static var stageScreensWaiting = Set<ObjectIdentifier>()
-    private static var pendingTearOffs: [CGWindowID: PendingTearOff] = [:]
+    private static var pendingTearOffs: [CGWindowID: PendingTearOff] = [:] {
+        didSet { CanvasView.ignoredOverlapIDs = Set(pendingTearOffs.keys) }
+    }
     private static var pendingTearOffInspecting: [pid_t: Int] = [:]
     private static var tearOffSpots: [CGWindowID: (point: CGPoint, at: Double)] = [:]
     private static var autoStagingIDs: [CGWindowID: (slot: Int, dest: CGRect, at: CFTimeInterval)] = [:]
@@ -2247,8 +2249,7 @@ extension CanvasView {
                     if ![
                         kAXTitleChangedNotification, kAXMenuOpenedNotification, kAXMenuClosedNotification,
                         kAXUIElementDestroyedNotification, kAXWindowCreatedNotification,
-                    ].contains(nameStr), nameStr != kAXMovedNotification || v.peeking == nil
-                    {
+                    ].contains(nameStr), nameStr != kAXMovedNotification || v.peeking == nil {
                         v.lookDue = true
                         // these change no window (or handle lookDue selectively in their handlers)
                     }
