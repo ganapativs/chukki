@@ -92,11 +92,11 @@ extension CanvasView {
     // No stream changes while the view moves: each size or rate change stretches 3 to 6 frames (Instruments: 26
     // to 39 late frames in 15 s with a pass a second mid-motion, 0 without). Only two passes run: one at a
     // flight's start (raises, lowers nothing) and one full pass at rest.
-    /// True iff any eligible tile still needs a stream rate, sharpness, deferred size, or filter update.
+    /// True iff any eligible tile still needs a stream rate, sharpness, or filter update.
     func needsStreamWork() -> Bool {
         tiles.values.contains { t in
             !Tile.held && t.paused != .shared && (t.want == nil || t.slow || t.lod.res == 0) && t.wanted.fps > 0
-                && (t.wanted != t.lod || t.part != t.shown || t.filterDue || t.sizeDeferred)
+                && (t.wanted != t.lod || t.part != t.shown || t.filterDue)
         }
     }
 
@@ -315,19 +315,12 @@ extension CanvasView {
         }
         // a modal panel's first 2 s: no lids, so the switcher's previews of windows out of view are fresh
         if full { lid(modal != nil ? [] : covered) }
-        // At landing/rest (`fly == nil && steering == nil`), reconcile immediately without waiting 0.15 s for
-        // `lastMove`: promote focused landed tiles to full 1.0 Retina in <= 1 frame and flush any `size.didSet`
-        // stream reconfigs that were deferred during motion.
-        if full, !Tile.held {
-            if let f = focus, f.paused != .shared, f.wanted.fps > 0,
-                (f.wanted.res >= 1.0 && f.lod.res < 1.0) || f.sizeDeferred
-            {
-                f.setLOD(f.wanted)
-            }
-            for t in tiles.values
-            where t !== focus && t.paused != .shared && t.lod.fps > 0 && t.lod.res > 0 && t.sizeDeferred {
-                t.setLOD(t.wanted.fps > 0 && t.wanted.res > 0 ? t.wanted : t.lod)
-            }
+        // At landing/rest (`fly == nil && steering == nil`), promote focused landed tiles to full 1.0 Retina
+        // immediately without waiting 0.15 s for `lastMove`.
+        if full, !Tile.held, let f = focus, f.paused != .shared, f.wanted.fps > 0,
+            f.wanted.res >= 1.0 && f.lod.res < 1.0
+        {
+            f.setLOD(f.wanted)
         }
         let streamWork = needsStreamWork()
         if streamWork { streamsCheckDue = true }

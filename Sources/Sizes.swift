@@ -321,7 +321,7 @@ extension CanvasView {
                             self.wake()
                             return
                         }
-                        if self.fly != nil || self.steering != nil,
+                        if self.fly.map({ !$0.near }) == true,
                             self.window?.occlusionState.contains(.visible) == true
                         {
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.016, execute: applyFinishedResize)

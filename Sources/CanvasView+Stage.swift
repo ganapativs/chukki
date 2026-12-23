@@ -536,19 +536,10 @@ extension CanvasView {
         log(
             "stage: \(stageBounds.each.map { "\(Int($0.width))x\(Int($0.height))@\(Int($0.minX)),\(Int($0.minY))" }.joined(separator: " ")) | \(places.count) places of \(Int(s.width))x\(Int(s.height))"
         )
-        for t in tiles.values where page?.id != t.id {
-            if t.staged {
-                if was[t.id] != place(t)?.origin {
-                    t.staged = false
-                    stageIt(t)
-                }
-            } else if t.window != nil, t.paused != .minimized {
-                // Pre-adopted launch tiles (streaming via desktopIndependentWindow) stage immediately once places exist.
-                placeWait.remove(t.id)
-                Self.placeWaitTokens[t.id, default: 0] &+= 1
-                stageIt(t)
-            }
-        }
+        for t in tiles.values where page?.id != t.id && t.staged && was[t.id] != place(t)?.origin {
+            t.staged = false
+            stageIt(t)
+        }  // a window whose place did not change stays put
         for t in tiles.values where t.staged && page?.id != t.id {
             t.region = focus !== t && sharesPlace(t) ? nil : place(t)
         }  // alone at its place now: its picture is that part of the display again
@@ -1461,16 +1452,15 @@ extension CanvasView {
                         self.movedOut = self.movedOut.filter { there.contains($0.key) }
                         // one you closed on the desktop
                         self.comingBack = self.comingBack.filter { there.contains($0.key) }
-                        // Adopt existing browser windows immediately at launch even while `places.isEmpty`, streaming
-                        // via window-alone SCStream (`part == nil`) so live Retina tiles appear in < 0.4 s instead of
-                        // waiting 5.65 s for virtual displays to initialize.
                         let wins = chromeWins.filter { w in
                             if self.movedOut[w.windowID] != nil { return false }
                             if self.tiles[w.windowID] != nil { return true }
                             // Do not adopt a mid-drag detached tab window until mouse-up confirms it wasn't merged back.
                             if Self.pendingTearOffs[w.windowID] != nil { return false }
                             if Self.excludedPopups[w.windowID] != nil { return false }
-                            guard
+                            // Wait until the hidden stage exists so tiles never open unstaged, stretch desktop frames,
+                            // and rebuild streams when the stage arrives.
+                            guard !self.places.isEmpty,
                                 (w.title?.isEmpty == false || titles[w.windowID]?.isEmpty == false
                                     || w.windowID == asked),
                                 known[w.windowID] != nil

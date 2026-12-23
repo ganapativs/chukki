@@ -98,6 +98,24 @@ func instantPIDAudioWindow(
     return nil
 }
 
+let staleWebMarkClearDelay: Double = 1.2
+
+/// When a host browser's CoreAudio helper PID outputs freshly while a sibling Chrome PWA is open, attributes the
+/// onset to the focused, non-minimized sibling web app instead of waiting for Chrome's tab title marker.
+func focusedSiblingWebAudioWindow(
+    forHostPID pid: pid_t, hostBundleID: String?, freshOnset: Bool, candidates: [PIDWindowAudioCandidate]
+) -> CGWindowID? {
+    guard freshOnset, pid > 1, !candidates.contains(where: \.isAudio) else { return nil }
+    let host = hostBundleID.map { BrowserRegistry.shared.hostBrowser(of: $0) ?? $0 }
+    guard let host else { return nil }
+    let matches = candidates.filter { c in
+        guard c.isWeb, c.isActiveOrFocused, !c.isMinimized, let bid = c.bundleID else { return false }
+        let cHost = BrowserRegistry.shared.hostBrowser(of: bid) ?? bid
+        return cHost == host
+    }
+    return matches.count == 1 ? matches[0].id : nil
+}
+
 extension CanvasView {
     /// Returns true only when no other window or playing track could steal a system media key.
     /// last: it began or stopped after every other player, so macOS gives it a play too.
@@ -257,6 +275,8 @@ extension CanvasView {
                 $0.videoAt > 0
             )
         }
+        let usedByID = Dictionary(uniqueKeysWithValues: all.map { ($0.0.id, $0.0.used) })
+        let wasAudioIDs = Set(all.filter { $0.3 }.map { $0.0.id })
         let shown = all.contains { $0.3 }
         let canvasVisible = window?.occlusionState.contains(.visible) != false && window?.isOnActiveSpace != false
         let sweep =
@@ -398,6 +418,8 @@ extension CanvasView {
                     || (call && on.inputPIDs.contains($0.7))
             }.map { ($0.0, $0.1, $0.2, $0.4, $0.5, $0.6, $0.7, $0.9) }
             var old: [Tile] = []
+            let recentInputForMark =
+                CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput) < 3.0
             let pages = ws.compactMap { w -> AXUIElement? in
                 guard w.4 != nil || (!w.7 && !focusedBrowserPIDs.contains(w.6)) else { return nil }
                 return w.0.songPage
@@ -511,8 +533,11 @@ extension CanvasView {
                     }
                     // a mark that stood there before this app looked, of a song that does not move on
                     if stands, t.songOld == nil { t.songOld = title }
-                    if webSounds(title: title, old: t.songOld, moved: moved) {
-                        if t.songOld != nil || moved {
+                    let activeUserPlay =
+                        t.songOld != nil && on.output && recentInputForMark
+                        && (isFocused || asked - (usedByID[t.id] ?? -99) < 3.0)
+                    if activeUserPlay || webSounds(title: title, old: t.songOld, moved: moved) {
+                        if t.songOld != nil || moved || activeUserPlay {
                             t.songNew = true
                             t.songAtSec = -1
                         }
@@ -541,6 +566,12 @@ extension CanvasView {
                         t.songBar = lineIn(page)
                         t.songSlides = t.songBar.map(canSlide) ?? false
                     }
+                }
+                // Surface PlayBar immediately on a fresh web-app onset before a cold AX songOf() walk blocks ~2 s.
+                if m == .audio, let web, !wasAudioIDs.contains(t.id),
+                    t.songName == nil || t.songKeysHeard[1] == nil
+                {
+                    self.surfaceEarlyWebAudio(t, title: resolvedOf ?? title, appName: web.0)
                 }
                 let song =
                     m == .audio ? web.map { self.songOf(t, ax, pid: pid, resolvedOf ?? title, $0.0, $0.1) } : nil
@@ -587,9 +618,12 @@ extension CanvasView {
                 for pid in on.outputPIDs where pid > 1 {
                     let freshOnset =
                         (newlyStartedPIDs.contains(pid) || asked - soundOnAtSnapshot < 1.2) && recentUserInput
-                    guard
-                        let hitID = instantPIDAudioWindow(
-                            for: pid, freshOnset: freshOnset, candidates: pidCandidates),
+                    let hostBid: String? = all.first(where: { $0.7 == pid })?.6 ?? nil
+                    let directHit = instantPIDAudioWindow(
+                        for: pid, freshOnset: freshOnset, candidates: pidCandidates)
+                    let siblingHit = focusedSiblingWebAudioWindow(
+                        forHostPID: pid, hostBundleID: hostBid, freshOnset: freshOnset, candidates: pidCandidates)
+                    guard let hitID = directHit ?? siblingHit,
                         let idx = found.firstIndex(where: { $0.0.id == hitID }),
                         found[idx].6 != false
                     else { continue }
@@ -597,6 +631,11 @@ extension CanvasView {
                     let bid = ws[idx].5
                     let clean = BrowserRegistry.shared.cleanTitle(rawTitle, bundleID: bid)
                     let webInfo = ws[idx].4
+                    if let webInfo, !wasAudioIDs.contains(hitID),
+                        found[idx].0.songName == nil || found[idx].0.songKeysHeard[1] == nil
+                    {
+                        self.surfaceEarlyWebAudio(found[idx].0, title: clean, appName: webInfo.0)
+                    }
                     let resolvedSong =
                         found[idx].4
                         ?? (webInfo.map { self.songOf(found[idx].0, ws[idx].1, pid: ws[idx].6, clean, $0.0, $0.1) }
@@ -643,12 +682,14 @@ extension CanvasView {
                     )
                 }
             }
-            // The sound goes on and nothing has had it for 12 s: one with an old mark plays again, read
-            // at the next look. Counted from the last window that had it: Chrome's sound ends some
-            // seconds after a pause.
+            // The sound goes on and nothing has had it for `staleWebMarkClearDelay`: clear stale pre-launch marks
+            // and re-look immediately instead of pinning PlayBar hidden for 12 s.
             if on.output, found.contains(where: { $0.1 == .audio }) { self.soundFrom = asked }
-            if let from = self.soundFrom, asked - from > 12, !found.contains(where: { $0.1 == .audio }) {
+            if let from = self.soundFrom, asked - from > staleWebMarkClearDelay,
+                !found.contains(where: { $0.1 == .audio }), !old.isEmpty
+            {
                 old.forEach { $0.songOld = nil }
+                DispatchQueue.main.async { [weak self] in self?.lookMedia(force: true) }
             }
             DispatchQueue.main.async {
                 for (t, m, s, of, song, spot, says, inFront, keysHeard, slidesHeard, barHeard, _) in found
@@ -725,6 +766,17 @@ extension CanvasView {
             pids.insert(frontPID)
         }
         return pids
+    }
+
+    /// Surfaces PlayBar immediately on a fresh web-app onset before a cold AX `songOf()` walk blocks ~2 s.
+    private func surfaceEarlyWebAudio(_ t: Tile, title: String, appName: String) {
+        let earlySong = songIn(title, app: appName)
+        DispatchQueue.main.async { [weak self, weak t] in
+            guard let self, let t, !Tile.quitting, self.tiles[t.id] === t, t.media == .quiet else { return }
+            if t.song == nil, !earlySong.title.isEmpty { t.song = earlySong }
+            self.setMedia(t, .audio)
+            self.layoutPlay()
+        }
     }
 
     /// Twice a second while the bar is there: does a player's own button say something else than before? Then

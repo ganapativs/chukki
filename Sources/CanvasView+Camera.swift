@@ -671,12 +671,11 @@ extension CanvasView {
         let moving = drag != nil || steering != nil
         let restStill = !moving && now - lastMove > 0.15
         let swap = { (t: Tile) in
-            t.sizeDeferred
-                || (t.part == t.shown
-                    ? t.filterDue
-                    : t.part != nil
-                        ? t.shown != nil || !moving
-                        : (restStill || (!moving && t === self.focus)) && (t.staged || now - t.offAt > 1))
+            t.part == t.shown
+                ? t.filterDue
+                : t.part != nil
+                    ? t.shown != nil || !moving
+                    : (restStill || (!moving && t === self.focus)) && (t.staged || now - t.offAt > 1)
         }
         var pendingMore = false
         for visibleFirst in [true, false] {

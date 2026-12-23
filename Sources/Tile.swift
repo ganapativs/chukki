@@ -53,10 +53,6 @@ final class Tile: NSObject, SCStreamOutput {
     static var activeStreams = 0  // under Tile.lock: streams currently running across all tiles
     static var onStreamSlotFreed: (() -> Void)?  // main thread: wakes deferred tiles when a live stream ends
     static var isSystemAsleep: (() -> Bool)?  // main thread: blocks stream churn while entering sleep
-    /// Main thread: true while a camera flight or gesture is active so `size.didSet` defers stream reconfigs
-    /// to landing + 1 frame instead of stalling mid-flight.
-    static var inMotion: (() -> Bool)?
-    static var onDeferredSize: (() -> Void)?
     var stripDirty = false  // viewport-culled zoom skipped this tile's strip; reconciled on pan-in or rest
     var closed = false  // under Tile.lock: the window is gone, no stream may start for it
     var offSpaceSlow = false  // main thread
@@ -82,19 +78,9 @@ final class Tile: NSObject, SCStreamOutput {
     var window: SCWindow?  // nil = a placeholder (Loader.swift)
     let id: CGWindowID
     /// The real window's size in points: a size preset (Desktop, Tablet, Mobile) changes it and Chrome lays the
-    /// page out again. A size change updates the stream at once at rest, or defers to landing + 1 frame while a
-    /// camera flight or gesture is in motion so SCStream reconfigs never drop mid-flight frames.
-    var size: CGSize {
-        didSet {
-            guard size != oldValue, lodAt > 0, lod.fps > 0, lod.res > 0 else { return }
-            if Tile.inMotion?() == true {
-                sizeDeferred = true
-                Tile.onDeferredSize?()
-            } else {
-                setLOD(lod)
-            }
-        }
-    }
+    /// page out again. A size change updates the stream at once so Chrome's new aspect ratio lands in the same
+    /// commit as `sized(t)` instead of stretching the previous picture.
+    var size: CGSize { didSet { if size != oldValue, lodAt > 0, lod.fps > 0, lod.res > 0 { setLOD(lod) } } }
     // the size asked of Chrome and not answered yet: the view flies to that one (tileView)
     var want: CGSize? { didSet { slow = false } }
     var slow = false  // Chrome has not answered in 0.3 s: the stream no longer waits for it (tick)
@@ -182,7 +168,7 @@ final class Tile: NSObject, SCStreamOutput {
     var got = 0
     // when lod was last set; the width a new stream was already made for; the window size the stream was set
     // for
-    var lodAt = 0.0, healed = 0, streamSize = CGSize.zero, sizeDeferred = false
+    var lodAt = 0.0, healed = 0, streamSize = CGSize.zero
     private var lodGen = 0  // main thread: guards async overCap deferral reset against stale overwrites
     private var offSpaceDesired = false  // under Tile.lock: tracks intended off-space 0.2 fps state across setup hops
     static var repairs = 0
@@ -485,7 +471,6 @@ final class Tile: NSObject, SCStreamOutput {
         let gen = lodGen
         lodAt = CACurrentMediaTime()
         streamSize = size
-        sizeDeferred = false
         // No gap is counted across a stream change. The waiting pictures go only at a new rate: a menu's
         // grow or a heal kept them, and dropping them showed 1 to 2 repeats. The newest stays: on a page
         // that went still it may be the last one sent.
@@ -643,15 +628,7 @@ final class Tile: NSObject, SCStreamOutput {
             // gone, and 22 new streams for such windows failed to start. macOS's capture service keeps
             // 9 pipes for each until it restarts; at about 25 no app can capture. Every caller comes
             // through here.
-            if lost, !onScreen(self.id) {
-                log("stream: window \(self.id) is on no screen, no new stream")
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.lodGen == gen else { return }
-                    self.lod = LOD(res: 0, fps: 0)
-                    self.shown = nil
-                }
-                return
-            }
+            if lost, !onScreen(self.id) { return log("stream: window \(self.id) is on no screen, no new stream") }
             // First stream, or the tile got or lost the keyboard (window alone <-> part of the stage):
             // a new stream. The old stream keeps the tile's picture alive until the new one has its
             // first picture, so the tile never freezes.

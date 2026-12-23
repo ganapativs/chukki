@@ -2505,16 +2505,6 @@ extension CanvasView {
         layer?.insertSublayer(bg, at: 0)
         Backgrounds.syncParallaxSettings()
         installBackgroundHooks()
-        // Wire mid-flight motion guard from frame 0 so Tile.size.didSet never reconfigures SCStreams during flights.
-        Tile.inMotion = { [weak self] in
-            guard let self else { return false }
-            return self.fly != nil || self.steering != nil
-        }
-        Tile.onDeferredSize = { [weak self] in
-            guard let self else { return }
-            self.streamsCheckDue = true
-            self.wake()
-        }
     }
 
     private func installDitherLayer() {
@@ -3674,21 +3664,6 @@ extension CanvasView {
         assert(
             LOD.crispRes(zoom: 0.60) == 1.0 && LOD.crispRes(zoom: 0.35) == 0.75 && LOD.crispRes(zoom: 0.20) == 0.5,
             "LOD.crispRes keeps crisp 1.0/0.75/0.5 thresholds")
-        let prevInMotion = Tile.inMotion
-        let prevDeferred = Tile.onDeferredSize
-        var deferredCalled = false
-        Tile.inMotion = { true }
-        Tile.onDeferredSize = { deferredCalled = true }
-        let motionTile = Tile(id: 99_991, window: nil, size: CGSize(width: 400, height: 300), origin: .zero)
-        motionTile.lod = LOD(res: 0.5, fps: 20)
-        motionTile.lodAt = 1.0
-        Tile.reconfigs = 0
-        motionTile.size = CGSize(width: 800, height: 600)
-        assert(
-            deferredCalled && motionTile.sizeDeferred && Tile.reconfigs == 0,
-            "Tile.size.didSet defers SCStream reconfig while inMotion")
-        Tile.inMotion = prevInMotion
-        Tile.onDeferredSize = prevDeferred
 
         // 6. 17-theme switch memory soak at full-bleed Retina resolution: photo worlds <= 40 MB, Citadel <= 96 MB,
         // cachedWorldCount <= 1, zero runaway accumulation across all theme switches.

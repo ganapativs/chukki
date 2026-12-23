@@ -2329,5 +2329,45 @@
                 && !BrowserRegistry.shared.isBundleDisabled(
                     "com.brave.Browser.app.example", disabled: ["com.google.Chrome"]),
             "disabledBrowsers inherits from host browser to Chromium web-app shims")
+        // 10. Instant PWA PlayBar regressions: focused sibling PWA attribution and short stale-mark clear delay.
+        let pwaSiblings = [
+            PIDWindowAudioCandidate(
+                id: 701, pid: 100, isMinimized: false, isAudio: false, isActiveOrFocused: false,
+                hasActivePlayerOrVideo: false, bundleID: "com.google.Chrome", isWeb: false),
+            PIDWindowAudioCandidate(
+                id: 702, pid: 200, isMinimized: false, isAudio: false, isActiveOrFocused: true,
+                hasActivePlayerOrVideo: false, bundleID: "com.google.Chrome.app.player", isWeb: true),
+        ]
+        let unfocusedSiblings = [
+            PIDWindowAudioCandidate(
+                id: 701, pid: 100, isMinimized: false, isAudio: false, isActiveOrFocused: false,
+                hasActivePlayerOrVideo: false, bundleID: "com.google.Chrome", isWeb: false),
+            PIDWindowAudioCandidate(
+                id: 702, pid: 200, isMinimized: false, isAudio: false, isActiveOrFocused: false,
+                hasActivePlayerOrVideo: false, bundleID: "com.google.Chrome.app.player", isWeb: true),
+        ]
+        let alreadyPlayingSiblings = [
+            PIDWindowAudioCandidate(
+                id: 701, pid: 100, isMinimized: false, isAudio: true, isActiveOrFocused: false,
+                hasActivePlayerOrVideo: false, bundleID: "com.google.Chrome", isWeb: false),
+            PIDWindowAudioCandidate(
+                id: 702, pid: 200, isMinimized: false, isAudio: false, isActiveOrFocused: true,
+                hasActivePlayerOrVideo: false, bundleID: "com.google.Chrome.app.player", isWeb: true),
+        ]
+        assert(
+            staleWebMarkClearDelay <= 1.5
+                && focusedSiblingWebAudioWindow(
+                    forHostPID: 100, hostBundleID: "com.google.Chrome", freshOnset: true, candidates: pwaSiblings)
+                    == 702
+                && focusedSiblingWebAudioWindow(
+                    forHostPID: 100, hostBundleID: "com.google.Chrome", freshOnset: false, candidates: pwaSiblings)
+                    == nil
+                && focusedSiblingWebAudioWindow(
+                    forHostPID: 100, hostBundleID: "com.google.Chrome", freshOnset: true, candidates: unfocusedSiblings)
+                    == nil
+                && focusedSiblingWebAudioWindow(
+                    forHostPID: 100, hostBundleID: "com.google.Chrome", freshOnset: true,
+                    candidates: alreadyPlayingSiblings) == nil,
+            "focusedSiblingWebAudioWindow surfaces focused sibling PWA on fresh host audio onset only")
     }
 #endif
