@@ -1365,6 +1365,11 @@ func renderSwitches() {
     ok(
         "50 saved windows: at most 12 pictures, only of those in view",
         due.count == 12 && due.allSatisfy { $0.expect % 2 == 0 })
+    vMany.loaders.first { $0.expect == 5000 }?.sneak = CALayer()
+    ok(
+        "a window that has its picture is not asked for again, one on Stage Manager's shelf is",
+        !vMany.sneakDue().contains { $0.expect == 5000 } && onShelf(CGSize(width: 132, height: 176))
+            && !onShelf(CGSize(width: 1570, height: 1041)))
     vMany.loaders.forEach(vMany.dropLayers)
     vMany.loaders = []
     let ph = vMany.placeholder(at: .zero, "Page", title: "Page")

@@ -461,19 +461,26 @@ extension CanvasView {
 
     /// Launch: a picture of each window over its placeholder, a moment after the start. The live one comes 4 to 5 s
     /// later: the hidden displays may not come up while your canvas goes full screen (docs/development.md, the freeze).
-    /// It fades into this one.
-    private func sneakPictures() {
+    /// It fades into this one. A window on Stage Manager's shelf has the size of a thumbnail until Stage Manager is off
+    /// (done at launch): those are asked for once more.
+    private func sneakPictures(again: Bool = false) {
         guard !hooks, CGPreflightScreenCaptureAccess() else { return }
         let t0 = CACurrentMediaTime()
         let px = cam.scale * (window?.backingScaleFactor ?? 2)
+        if !again {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.sneakPictures(again: true) }
+        }
         let due = sneakDue().map { (id: $0.expect, tile: $0, size: $0.layer.bounds.size) }
         SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) { [weak self] c, _ in
             for d in due {
                 // the number may be another app's window by now
-                guard let w = c?.windows.first(where: { $0.windowID == d.id }), w.frame.width > 1, w.frame.height > 1,
+                guard let w = c?.windows.first(where: { $0.windowID == d.id }), !onShelf(w.frame.size),
                     let app = w.owningApplication?.bundleIdentifier,
                     BrowserRegistry.shared.isBrowserEnabled(BrowserRegistry.shared.hostBrowser(of: app) ?? app)
-                else { continue }
+                else {
+                    log("launch: window \(d.id) is on the shelf, gone or not a browser's")
+                    continue
+                }
                 let k = min(2, max(d.size.width / w.frame.width, d.size.height / w.frame.height) * px)
                 let cfg = SCStreamConfiguration()
                 cfg.width = max(8, Int((w.frame.width * k).rounded()))
@@ -482,10 +489,14 @@ extension CanvasView {
                 cfg.ignoreShadowsSingleWindow = true
                 SCScreenshotManager.captureImage(
                     contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: cfg
-                ) { img, _ in
-                    guard let img else { return }
+                ) { img, err in
+                    guard let img else {
+                        return log("launch: no picture of window \(d.id): \(err?.localizedDescription ?? "?")")
+                    }
                     DispatchQueue.main.async {
-                        guard let self, !Tile.quitting, self.loaders.contains(where: { $0 === d.tile }) else { return }
+                        guard let self, !Tile.quitting, self.loaders.contains(where: { $0 === d.tile }),
+                            d.tile.sneak == nil
+                        else { return }
                         self.sneak(img, over: d.tile)
                         log("launch: window \(d.id) shown after \(Int((CACurrentMediaTime() - t0) * 1000)) ms")
                     }
@@ -493,9 +504,12 @@ extension CanvasView {
             }
         }
     }
-    /// The saved windows in your view, 12 at most: macOS takes only so many pictures at once.
+    /// 12 at most, as macOS takes only so many pictures at once; those in your view first. The canvas may not have its
+    /// full size yet, so the others are not left out.
     func sneakDue() -> [Tile] {
-        Array(loaders.filter { $0.expect != 0 && cam.toView($0.layer.frame).intersects(bounds) }.prefix(12))
+        let seen = { (t: Tile) in self.cam.toView(t.layer.frame).intersects(self.bounds) }
+        let all = loaders.filter { $0.expect != 0 && $0.sneak == nil }
+        return Array((all.filter(seen) + all.filter { !seen($0) }).prefix(12))
     }
     /// Cut to fill the tile from its top left, never stretched: the window may have had another shape on your desktop.
     func sneak(_ img: CGImage, over t: Tile) {
@@ -847,6 +861,9 @@ extension CanvasView {
         CATransaction.commit()
     }
 }
+
+/// Stage Manager's shelf shows a window at some 130 points wide; a browser's own windows start at 500 (a web app's 200).
+func onShelf(_ s: CGSize) -> Bool { s.width < 190 || s.height < 100 }
 
 /// The part of a picture that fills a box with no stretch: all of its width or all of its height, from the top left.
 /// 0...1 from the bottom left, as a layer counts.

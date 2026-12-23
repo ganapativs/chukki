@@ -77,9 +77,9 @@ final class Tile: NSObject, SCStreamOutput {
     static func mayAskAgain(refused: Int) -> Bool { (1...3).contains(refused) }
     /// How many pictures a stream may have out at once; with none free, macOS drops the frame and says nothing. At the
     /// stage's rate: 2 wait in the paced queue, 2 in the Presenter, 1 is on the screen, 1 is looked at (digestChange),
-    /// and macOS draws into the rest. With 3, 14% of the frames never came (2285 of 16355 in a day's log), and typing
-    /// and a text selection stuttered. Slower: 1 waits, 1 is on the screen, 1 is drawn. ponytail: at 1 picture a second
-    /// 1 is enough, and it is 15 to 30 MB less for each window you do not look at.
+    /// and macOS draws into the rest. Slower: 1 waits, 1 is on the screen, 1 is drawn. ponytail: at 1 picture a second
+    /// 1 is enough, and it is 15 to 30 MB less for each window you do not look at. "not sent" in the log does not show
+    /// a pool that is too small: macOS also skips frames of a page that stands still.
     static func pool(_ fps: Int) -> Int { fps >= stageHz ? 8 : fps > 1 ? 3 : 1 }
     /// The gate of every other stream: half a stage frame at the stage's rate (setLOD), the asked rate below it.
     static func gate(_ fps: Int) -> Int {
