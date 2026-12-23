@@ -248,9 +248,8 @@ extension CanvasView {
             return
         }
         deepSleepGen = -1
-        for t in tiles.values where t.offSpaceSlow {
-            t.offSpaceSlow = false
-            if t.lod.fps == 1 && t.lod.res > 0 { t.applyOffSpaceRate(slow: false) }
+        if let dt = directTile, dt !== focus || dt === mini?.tile || fly != nil || steering != nil || drag != nil {
+            _ = dt.clearDirectFeed()
         }
         if full, fly == nil, steering == nil, hovered != nil, let w = window {
             hover(at: convert(w.mouseLocationOutsideOfEventStream, from: nil))
@@ -262,13 +261,52 @@ extension CanvasView {
         // full size, 3 new streams in the tail (3 of 8 zooms late with that pass, 0 of 9 without).
         let views = window?.isVisible == false ? [] : fly.map { $0.near ? [$0.to] : [cam, $0.to] } ?? [cam]
         let around = bounds.insetBy(dx: -bounds.width, dy: -bounds.height)
-        // Battery saver & system RAM/thermal pressure: asked once per pass at rest, never per frame.
+        // Battery saver & system RAM/thermal/contention pressure: asked once per pass at rest, never per frame.
         let saver = full && Settings.shared.bool(.batterySaver) && onBattery()
         let underPressure = SystemPressure.isActive()
+        let now = CACurrentMediaTime()
         if full, modal == nil { updateMini() }  // not over an open panel
         var covered = Set<CGWindowID>()
         for t in tiles.values {
             t.setPointerActive(t === inside || t === hovered)
+            t.setSkipVideoLook(page?.id == t.id || (immersed && t === focus))
+            // Hover dwell (130 ms) prevents SCStream reconfig storms during fast overview cursor sweeps;
+            // cooldown (300 ms) avoids stepping down and immediately back up on brief cursor jitters.
+            if t === inside {
+                t.hoverLeaveAt = 0
+                t.hoverWarmed = true
+            } else if t === hovered {
+                t.hoverLeaveAt = 0
+                if t.hoverEnterAt == 0 { t.hoverEnterAt = now }
+                if now - t.hoverEnterAt >= 0.13 {
+                    t.hoverWarmed = true
+                } else if !t.hoverWarmed {
+                    let entered = t.hoverEnterAt
+                    let delay = max(0.01, 0.135 - (now - entered))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak t] in
+                        guard let self, let t, self.hovered === t, t.hoverEnterAt == entered else { return }
+                        self.settled = false
+                    }
+                }
+            } else {
+                t.hoverEnterAt = 0
+                if t.hoverWarmed {
+                    if t.hoverLeaveAt == 0 {
+                        t.hoverLeaveAt = now
+                        let left = now
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.305) { [weak self, weak t] in
+                            guard let self, let t, self.hovered !== t, self.inside !== t, t.hoverLeaveAt == left
+                            else { return }
+                            t.hoverWarmed = false
+                            t.hoverLeaveAt = 0
+                            self.settled = false
+                        }
+                    } else if now - t.hoverLeaveAt >= 0.30 {
+                        t.hoverWarmed = false
+                        t.hoverLeaveAt = 0
+                    }
+                }
+            }
             var part: CGFloat = 0
             var best = LOD(res: 0.125, fps: 1)
             for c in views {
@@ -298,12 +336,16 @@ extension CanvasView {
             } else if part >= 0.5, cam.scale * t.zoom >= 0.3, !saver, moving(t) || t.media == .audio {
                 best.fps = LOD.rate(zoom: cam.scale * t.zoom)
             }
-            if t === hovered || t === inside, part > 0, let w = warmth(t) {
+            let warmEligible =
+                t === inside || t === hovered || (t.hoverWarmed && t.hoverLeaveAt > 0 && now - t.hoverLeaveAt < 0.30)
+            if warmEligible, part > 0, let w = warmth(t) {
                 best = LOD(res: max(best.res, w.res), fps: w.fps)
-            }  // hover() asks for this pass; the tile the pointer left goes back down in it
+            }  // hover() asks for this pass; dwell/cooldown prevents reconfig thrashing
+            let isMini = t === mini?.tile
+            let protectFromShed = t === hovered || t === inside || isMini
             best.fps = SystemPressure.shedFPS(
-                best.fps, focused: t === focus, hovered: t === hovered || t === inside, underPressure: underPressure)
-            if t === mini?.tile {
+                best.fps, focused: t === focus, hovered: protectFromShed, underPressure: underPressure)
+            if isMini {
                 let m = miniLOD(t)
                 best = LOD(res: max(best.res, m.res), fps: m.fps)
             }
@@ -314,9 +356,11 @@ extension CanvasView {
             if tiles.count <= 8, part > 0 {
                 best.res = max(best.res, 0.5)
             }
+            best.res = SystemPressure.shedRes(
+                best.res, focused: t === focus, hovered: protectFromShed, underPressure: underPressure)
             // The window a tap or a key takes you back to keeps every pixel in the overview: a flight changes no
             // stream, so at 0.5 or 0.75 it was a blur until after the landing. Nor does its stream change twice a trip.
-            if t === focus || t.id == fullBefore, part > 0 { best.res = 1.0 }
+            if t === focus || (!underPressure && t.id == fullBefore), part > 0 { best.res = 1.0 }
             if full || t.lod.res == 0 {
                 t.wanted = best
             }  // at rest, and a tile with no stream yet
@@ -329,6 +373,14 @@ extension CanvasView {
             // a stream change too, 3 to 6 stretched frames). Asked now, set at 95% (tick).
             else if force, part > 0, best.res > t.wanted.res {
                 t.wanted = LOD(res: best.res, fps: t.wanted.fps)
+            }
+            // Space-return: only restore 0.2 -> 1 fps in place for tiles staying at 1 fps; tiles ramping up
+            // get a single setLOD(t.wanted) call instead of two back-to-back updateConfiguration IPCs.
+            if t.offSpaceSlow {
+                t.offSpaceSlow = false
+                if t.wanted.fps == 1 && t.lod.fps == 1 && t.lod.res > 0 {
+                    t.applyOffSpaceRate(slow: false)
+                }
             }
             if full, part == 0, t !== focus, t !== mini?.tile, t.staged, t.window != nil, painted(t),
                 mayCover(t.media, known: mediaKnown && mediaAt > lastMove)
@@ -542,14 +594,18 @@ extension CanvasView {
         t.lod.fps >= stageHz ? t.rate >= 12 : t.lod.fps >= 5 && t.rate * 5 >= t.lod.fps * 4
     }
     /// Flights in from 45% had commits of 4.4 to 40.3 ms because the stream went to the landing's size in the
-    /// first frame. Now the tile under the pointer gets the landing's size and every picture at rest, so a
-    /// click on its title flies with no stream change. It keeps them while you work in it, so there is no
-    /// stream change at the way in or out. ponytail: every tile the pointer crosses under 50% is warmed, at
-    /// rest; add a dwell if a sweep over many tiles shows hitches.
+    /// first frame. Now the tile under the pointer gets the landing's size and every picture at rest after a
+    /// 130 ms hover dwell (and keeps it for a 300 ms cooldown on leave), so sweeping across overview tiles never
+    /// triggers SCStream reconfig storms while a deliberate hover flies with no stream change.
     func warmth(_ t: Tile) -> LOD? {
         guard cam.scale * t.zoom < 0.85, inside == nil || inside === t, modal == nil, t.window != nil, t.lod.res > 0
         else {
             return nil
+        }
+        if inside !== t {
+            let now = CACurrentMediaTime()
+            if t.hoverEnterAt > 0, !t.hoverWarmed, now - t.hoverEnterAt < 0.13 { return nil }
+            if t.hoverLeaveAt > 0, now - t.hoverLeaveAt >= 0.30 { return nil }
         }
         return LOD(
             res: 1.0,

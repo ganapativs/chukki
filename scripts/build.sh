@@ -42,7 +42,7 @@ else
   trap cleanup_check EXIT # the same source, unoptimised, only to run the self-check
   ARCHS=$(uname -m) compile "$CHECK/Chukki" -Onone -D HOOKS &
   CHECK_PID=$!
-  compile "$APP/Contents/MacOS/Chukki" -Osize -wmo -Xlinker -dead_strip
+  compile "$APP/Contents/MacOS/Chukki" -O -wmo -Xlinker -dead_strip
   wait "$CHECK_PID"
   CHECK_PID=""
 fi
@@ -75,6 +75,8 @@ cat >"$APP/Contents/Info.plist" <<'EOF'
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSSupportsAutomaticTermination</key><false/>
+  <key>NSSupportsSuddenTermination</key><false/>
 </dict></plist>
 EOF
 # Verify bundle completeness before signing so missing worlds, icons, or extension files fail fast.

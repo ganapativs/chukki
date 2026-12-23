@@ -72,14 +72,19 @@ extension CanvasView {
         CATransaction.commit()
     }
     /// Every 2 s: a window whose picture is too small for the view, else the one that waited longest, if you
-    /// can see it. One at a time, so 30 windows cost no more than 3: each then waits longer.
+    /// can see it. One at a time, and never while video plays, right after a gesture, or under system pressure,
+    /// because SCScreenshotManager stalls WindowServer for 80-170 ms.
     func peekSaver() {
+        let now = CACurrentMediaTime()
         guard peeking == nil, inside == nil, window?.occlusionState.contains(.visible) == true, fly == nil,
             steering == nil, drag == nil, resizing == nil, modal == nil, !Tile.held, page == nil,
+            directTile == nil, mini == nil, now - lastMove > 3.0, !SystemPressure.isActive(),
             !popups.contains(where: { $0.layer == 101 }), NSEvent.pressedMouseButtons == 0,
-            !(Settings.shared.bool(.batterySaver) && onBattery())
+            !(Settings.shared.bool(.batterySaver) && onBattery()),
+            !tiles.values.contains(where: {
+                $0.lod.fps >= 30 && moving($0) && cam.toView($0.layer.frame).intersects(bounds)
+            })
         else { return }
-        let now = CACurrentMediaTime()
         let waiting = tiles.values.filter { $0.paused == .shared }
         func seen(_ t: Tile) -> Bool { cam.toView(t.layer.frame).intersects(bounds) }
         func res(_ t: Tile) -> CGFloat {

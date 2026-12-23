@@ -25,13 +25,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     // "kill" must also put Stage Manager back
     let onTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
 
-    /// No App Nap: macOS may slow the timers of an app that is out of sight, and the first frames after you
-    /// come back with them. The link and the timers sleep at rest by themselves (Tokens.linkHold, restTimer).
-    /// Not measured.
+    /// Dynamic `.latencyCritical` + `.userInitiatedAllowingIdleSystemSleep` activity token held strictly while the
+    /// canvas window is visible on the active Space (and released when occluded, off-Space, asleep, or quitting) so
+    /// macOS does not demote Chukki's capture, display link, and Metal commits to non-focal throttling while Chrome
+    /// holds keyboard focus.
     var awake: NSObjectProtocol?
+    private var activityAsleep = false
+    private var activityObservers: [NSObjectProtocol] = []
+    private func updateActivityToken(asleep: Bool? = nil) {
+        if let asleep { activityAsleep = asleep }
+        let active =
+            !gone && !leaving && !activityAsleep && window != nil && window.isVisible
+            && window.occlusionState.contains(.visible) && window.isOnActiveSpace
+        if active {
+            if awake == nil {
+                awake = ProcessInfo.processInfo.beginActivity(
+                    options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+                    reason: "live 120 Hz windows on the canvas")
+            }
+        } else if let token = awake {
+            ProcessInfo.processInfo.endActivity(token)
+            awake = nil
+        }
+    }
     func applicationDidFinishLaunching(_ n: Notification) {
-        awake = ProcessInfo.processInfo.beginActivity(
-            options: [.userInitiatedAllowingIdleSystemSleep], reason: "live windows on the canvas")
         // The log starts fresh where logURL is first read (Support.swift): a delete here was a no-op, or
         // dropped any row written before it
         log("start: screen recording=\(CGPreflightScreenCaptureAccess()) accessibility=\(AXIsProcessTrusted())")
@@ -60,22 +77,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             RunLoop.main.perform(inModes: [.common]) { NSApp.terminate(nil) }
         }
         onTerm.resume()
-        // The standard Mac menus. Titles, keys and modifiers come from Copy.keys, which the shortcut sheet
-        // and tooltips read too. In a tile the keys are Chrome's. The hot-key items show the modifiers from
-        // Settings > Shortcuts; the Carbon hot keys do the work. Settings' theme swatches are drawn 2 s
-        // after launch (at swatch size only, no 4K MetalFX upscale) so its first open is complete.
-        // Not Glass: it may read the desktop picture's file, and macOS may ask about that folder.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+        // Defer theme swatch prewarming to a .utility queue after initial staging settles (~5 s) and never take a
+        // desktop screenshot (80-170 ms WindowServer stall) unless Desktop is the active theme.
+        let prewarmSwatches: () -> Void = { [weak self] in
             guard let self, !self.gone, !self.leaving, !args.contains("--selfcheck") else { return }
             let draw = { AppearancePane.draw(Theme.all.filter { $0.name != "Glass" }) }
-            // Desktop's swatch needs one picture of your desktop: taken once
-            guard !hooks, !FileManager.default.fileExists(atPath: Backgrounds.deskFile.path),
+            guard !hooks, Settings.shared.theme.name == "Desktop",
+                !FileManager.default.fileExists(atPath: Backgrounds.deskFile.path),
                 let id = self.canvas?.window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")]
                     as? CGDirectDisplayID
-            else { return draw() }
-            Backgrounds.queue.async {
-                _ = Backgrounds.desk(shoot: CGDisplayBounds(id))
-                Backgrounds.queue.async { DispatchQueue.main.async(execute: draw) }  // after the copy is written
+            else {
+                DispatchQueue.global(qos: .utility).async {
+                    DispatchQueue.main.async(execute: draw)
+                }
+                return
+            }
+            let screenBounds = CGDisplayBounds(id)
+            DispatchQueue.global(qos: .utility).async {
+                _ = Backgrounds.desk(shoot: screenBounds)
+                DispatchQueue.main.async(execute: draw)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self, !self.gone, !self.leaving else { return }
+            if self.canvas?.fly != nil || self.canvas?.steering != nil || self.canvas?.settled == false {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: prewarmSwatches)
+            } else {
+                prewarmSwatches()
             }
         }
         // DESIGN.md section 8: tooltips after 500 ms, in this app only
@@ -227,6 +255,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(window.contentView)
         NSApp.activate(ignoringOtherApps: true)
+        updateActivityToken()
+        activityObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+            ) { [weak self] _ in self?.updateActivityToken() })
+        activityObservers.append(
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+            ) { [weak self] _ in self?.updateActivityToken() })
+        activityObservers.append(
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+            ) { [weak self] _ in self?.updateActivityToken(asleep: true) })
+        activityObservers.append(
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+            ) { [weak self] _ in self?.updateActivityToken(asleep: false) })
         // Full screen by default; --windowed, or Settings > Windows > Open in full screen off, starts as a
         // window. With "Displays have separate Spaces" off, a full-screen Space would leave the stage's
         // windows on the desktop Space, out of capture's sight, so the canvas starts as a window then.
@@ -547,6 +592,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     /// macOS takes a click on the icon to the copy that still runs.
     private func vanish() {
         NSApp.windows.forEach { $0.orderOut(nil) }
+        updateActivityToken()
         canvas?.clearStage()
         NSApp.setActivationPolicy(.accessory)
         onFront?(nil)
@@ -582,6 +628,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(c)
         NSApp.activate(ignoringOtherApps: true)
+        updateActivityToken(asleep: false)
         onFront?(NSRunningApplication.current)
         let has = c.comeBack()
         log("open: back before the end, \(c.stages.isEmpty ? "no" : "the") hidden display still here")
@@ -758,6 +805,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         if stageGuard == nil { stageGuard = guardStageManager() }
     }
     func applicationWillTerminate(_ n: Notification) {
+        updateActivityToken(asleep: true)
         ExtensionBridge.shared.stop()
         IssueReportSession.cleanupAllTempDirs(forceAll: true)
         defer { flushLog() }  // coalesced repeats + quit rows reach run.log before the process ends

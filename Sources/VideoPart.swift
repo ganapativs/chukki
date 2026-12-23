@@ -8,6 +8,17 @@ import IOSurface
 
 struct VideoPart {
     static let cols = 96, rows = 60, round = 8  // looks in a round: 1 s
+    /// Off-capture utility queue so BFS and edge-grow scans never stall a tile's capture callback.
+    static let queue = DispatchQueue(label: "chukki.videopart", qos: .utility)
+
+    /// Reusable per-tile scratch buffers so 8 Hz video-region scans allocate zero heap memory per frame.
+    final class Scratch {
+        var now = [UInt8](repeating: 0, count: VideoPart.cols * VideoPart.rows)
+        var seen = [Bool](repeating: false, count: VideoPart.cols * VideoPart.rows)
+        var bfs: [Int] = []
+        init() { bfs.reserveCapacity(VideoPart.cols * VideoPart.rows) }
+    }
+
     private(set) var part = CGRect.null  // units, y down. Null: a video whose edges were not found
     private(set) var rounds = 0  // rounds in a row with a moving patch: 2 make a video
     private(set) var sampleSeq = 0  // monotonic frame counter so onset scans never clobber newer capture reads
@@ -16,34 +27,50 @@ struct VideoPart {
 
     /// What changed because you scrolled is not a video.
     mutating func skip() {
-        was = []
+        was.removeAll(keepingCapacity: true)
         n = 0
-        hits = [UInt8](repeating: 0, count: hits.count)
+        hits.withUnsafeMutableBufferPointer { $0.initialize(repeating: 0) }
     }
     /// p: BGRA.
-    mutating func look(_ p: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ row: Int) {
+    mutating func look(_ p: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ row: Int, scratch: Scratch? = nil) {
         guard w >= 16, h >= 16, row >= w * 4 else { return }
         sampleSeq &+= 1
         if size != (w, h) {
             skip()
             size = (w, h)
         }
-        var now = [UInt8](repeating: 0, count: hits.count)
-        for y in 0..<VideoPart.rows {
-            for x in 0..<VideoPart.cols {
-                now[y * VideoPart.cols + x] =
-                    p[(2 * y + 1) * h / (2 * VideoPart.rows) * row + (2 * x + 1) * w / (2 * VideoPart.cols) * 4 + 1]
+        let s = scratch ?? Scratch()
+        let count = VideoPart.cols * VideoPart.rows
+        if s.now.count != count { s.now = [UInt8](repeating: 0, count: count) }
+        s.now.withUnsafeMutableBufferPointer { dst in
+            for y in 0..<VideoPart.rows {
+                let rowBase = (2 * y + 1) * h / (2 * VideoPart.rows) * row
+                let outBase = y * VideoPart.cols
+                for x in 0..<VideoPart.cols {
+                    dst[outBase + x] = p[rowBase + (2 * x + 1) * w / (2 * VideoPart.cols) * 4 + 1]
+                }
             }
         }
-        if !was.isEmpty {
-            for i in now.indices where abs(Int(now[i]) - Int(was[i])) > 6 { hits[i] += 1 }
+        if was.count == count {
+            s.now.withUnsafeBufferPointer { cur in
+                was.withUnsafeMutableBufferPointer { prev in
+                    hits.withUnsafeMutableBufferPointer { hbuf in
+                        for i in 0..<count {
+                            let c = cur[i]
+                            if abs(Int(c) - Int(prev[i])) > 6 { hbuf[i] &+= 1 }
+                            prev[i] = c
+                        }
+                    }
+                }
+            }
             n += 1
+        } else {
+            was = s.now
         }
-        was = now
         guard n == VideoPart.round else { return }
-        let m = biggest()
+        let m = biggest(scratch: s)
         n = 0
-        hits = [UInt8](repeating: 0, count: hits.count)
+        hits.withUnsafeMutableBufferPointer { $0.initialize(repeating: 0) }
         guard let m else {
             rounds = 0
             next = .null
@@ -83,9 +110,12 @@ struct VideoPart {
     }
     /// The box, in cells, of the biggest patch of cells that changed in 2 looks or more; nil under 1.5% of the
     /// window (a progress bar, an equaliser, a blinking mark).
-    private func biggest() -> CGRect? {
-        VideoPart.patch(hits.map { $0 < 2 }).flatMap {
-            $0.1.width * $0.1.height >= 0.015 * CGFloat(hits.count) ? $0.1 : nil
+    private func biggest(scratch: Scratch) -> CGRect? {
+        let count = hits.count
+        if scratch.seen.count != count { scratch.seen = [Bool](repeating: false, count: count) }
+        for i in 0..<count { scratch.seen[i] = hits[i] < 2 }
+        return VideoPart.patch(seen: &scratch.seen, queue: &scratch.bfs).flatMap {
+            $0.1.width * $0.1.height >= 0.015 * CGFloat(count) ? $0.1 : nil
         }
     }
     /// Protected video: macOS leaves it out of every picture, so there is a box of exact black, a fifth of the
@@ -93,35 +123,76 @@ struct VideoPart {
     /// box.
     static func blackBox(_ p: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ row: Int) -> Bool {
         guard w >= 16, h >= 16, row >= w * 4 else { return false }
-        let lit = (0..<rows * cols).map { i -> Bool in
-            let at = (2 * (i / cols) + 1) * h / (2 * rows) * row + (2 * (i % cols) + 1) * w / (2 * cols) * 4
-            return p[at] | p[at + 1] | p[at + 2] != 0
+        let count = rows * cols
+        var lit = [Bool](repeating: false, count: count)
+        for y in 0..<rows {
+            let rowBase = (2 * y + 1) * h / (2 * rows) * row
+            let outBase = y * cols
+            for x in 0..<cols {
+                let at = rowBase + (2 * x + 1) * w / (2 * cols) * 4
+                lit[outBase + x] = p[at] | p[at + 1] | p[at + 2] != 0
+            }
         }
-        guard let (n, box) = patch(lit) else { return false }
-        return n * 5 >= lit.count && CGFloat(n) >= 0.9 * box.width * box.height
+        var bfs: [Int] = []
+        bfs.reserveCapacity(256)
+        guard let (n, box) = patch(seen: &lit, queue: &bfs) else { return false }
+        return n * 5 >= count && CGFloat(n) >= 0.9 * box.width * box.height
             && box.width / CGFloat(cols) * CGFloat(w) > box.height / CGFloat(rows) * CGFloat(h)
     }
-    /// The biggest patch of cells that are not `off`: how many, and its box in cells.
-    private static func patch(_ off: [Bool]) -> (Int, CGRect)? {
-        var seen = off
+    /// The biggest patch of cells that are not `off` (`seen[i] == false`): how many, and its box in cells.
+    private static func patch(seen: inout [Bool], queue: inout [Int]) -> (Int, CGRect)? {
         var best: (Int, CGRect)?
+        let cols = VideoPart.cols
+        let rows = VideoPart.rows
         for s in seen.indices where !seen[s] {
-            var q = [s]
+            queue.removeAll(keepingCapacity: true)
+            queue.append(s)
             var k = 0
-            var box = CGRect.null
+            var minX = s % cols
+            var maxX = minX
+            var minY = s / cols
+            var maxY = minY
             seen[s] = true
-            while let i = q.popLast() {
-                let x = i % VideoPart.cols
-                let y = i / VideoPart.cols
+            while let i = queue.popLast() {
+                let x = i % cols
+                let y = i / cols
                 k += 1
-                box = box.union(CGRect(x: x, y: y, width: 1, height: 1))
-                for (u, v) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]
-                where u >= 0 && u < VideoPart.cols && v >= 0 && v < VideoPart.rows && !seen[v * VideoPart.cols + u] {
-                    seen[v * VideoPart.cols + u] = true
-                    q.append(v * VideoPart.cols + u)
+                if x < minX { minX = x }
+                if x > maxX { maxX = x }
+                if y < minY { minY = y }
+                if y > maxY { maxY = y }
+                if x > 0 {
+                    let n = i - 1
+                    if !seen[n] {
+                        seen[n] = true
+                        queue.append(n)
+                    }
+                }
+                if x + 1 < cols {
+                    let n = i + 1
+                    if !seen[n] {
+                        seen[n] = true
+                        queue.append(n)
+                    }
+                }
+                if y > 0 {
+                    let n = i - cols
+                    if !seen[n] {
+                        seen[n] = true
+                        queue.append(n)
+                    }
+                }
+                if y + 1 < rows {
+                    let n = i + cols
+                    if !seen[n] {
+                        seen[n] = true
+                        queue.append(n)
+                    }
                 }
             }
-            if k > best?.0 ?? 0 { best = (k, box) }
+            if k > best?.0 ?? 0 {
+                best = (k, CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1))
+            }
         }
         return best
     }

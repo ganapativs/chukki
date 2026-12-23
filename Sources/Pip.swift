@@ -156,7 +156,7 @@ extension CanvasView {
             if sizeChanged || p.part != p.shown {
                 p.size = f.w.frame.size
                 if !miniClosed.contains(p.id), mini?.tile === p {
-                    p.setLOD(LOD(res: miniLOD(p).res, fps: min(stageHz, 60)), fresh: sizeChanged)
+                    p.setLOD(LOD(res: miniLOD(p).res, fps: min(stageHz, 60)), fresh: p.part != p.shown)
                     settled = false
                     wake()
                 }
@@ -227,7 +227,7 @@ extension CanvasView {
                     t.region = onStage ? landed : nil
                     t.staged = onStage
                     if !self.miniClosed.contains(t.id), self.mini?.tile === t {
-                        t.setLOD(LOD(res: self.miniLOD(t).res, fps: min(stageHz, 60)), fresh: true)
+                        t.setLOD(LOD(res: self.miniLOD(t).res, fps: min(stageHz, 60)), fresh: t.part != t.shown)
                     }
                     self.settled = false
                     self.wake()
