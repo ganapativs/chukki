@@ -1716,5 +1716,21 @@ func renderSwitches() {
         ok("a popover in a window you see whole stays in it", whole.shows(pill))
         ok("zoomed in to the top, a popover at the bottom comes to your screen", !near.shows(pill))
         ok("a popover past the window's edge comes to your screen", !whole.shows(pill.offsetBy(dx: 0, dy: 60)))
+        // Left in the window, it must be in the window's picture: each change asks for the pass that changes the stream.
+        let over = vc.add(id: 9611, window: nil2(), size: CGSize(width: 600, height: 400), centre: .zero)
+        func asks(_ change: () -> Void) -> Bool {
+            vc.streamsCheckDue = false
+            change()
+            return vc.streamsCheckDue
+        }
+        ok("another app's panel over the page asks for a new picture", asks { vc.setWide(over, true, foreign: true) })
+        ok("a panel that stays asks for nothing more", !asks { vc.setWide(over, true, foreign: true) })
+        ok("a panel that goes asks for the window alone again", asks { vc.setWide(over, false) })
+        over.wide = true
+        ok("a panel over a page with a menu open asks too", asks { vc.setWide(over, true, foreign: true) })
+        over.region = stageRect.offsetBy(dx: 0, dy: 12)
+        ok(
+            "a window back at its place: its picture follows",
+            asks { vc.followFrame(over, stageRect, stageRect, menus: true) })
     }
 }

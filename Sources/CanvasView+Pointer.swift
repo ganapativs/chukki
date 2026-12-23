@@ -989,10 +989,12 @@ extension CanvasView {
             t.foreign = false
         } else if foreign, !t.foreign {
             t.foreign = true
+            streamsCheckDue = true  // without it a dictation popover lay over the page and its picture never showed it
             wake()
         }
         guard t.wide != w else { return }
         t.wide = w
+        streamsCheckDue = true
         wake()
         log("capture: window \(t.id) \(w ? "part of the stage, over it: \(Set(why).sorted())" : "its own surface")")
     }
@@ -1025,6 +1027,7 @@ extension CanvasView {
         else {
             if o != r, f.map({ near($0, r) }) ?? true {
                 t.region = r
+                streamsCheckDue = true
                 wake()
             }  // back at its place
             return
@@ -1035,6 +1038,7 @@ extension CanvasView {
                 "stage: window \(t.id) is \(Int(f.minX - r.minX)),\(Int(f.minY - r.minY)) off its place, its stage picture follows it"
             )
             t.region = g
+            streamsCheckDue = true
             wake()
         }
         guard !menus, NSEvent.pressedMouseButtons == 0, let ax = t.ax, CACurrentMediaTime() > homeAt else { return }
