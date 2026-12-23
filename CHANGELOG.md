@@ -15,6 +15,7 @@
 - Spotlight by a four or five-finger pinch, and another app's popover (dictation, for example), open on your screen while you work in a window, no longer unseen on the hidden display
 - Chukki started behind the lock screen waits for you to unlock, no longer gives up on your windows after 10 seconds
 - Another app's popover over the window you work in is always in its picture; sometimes it was there and you could not see it
+- Windows go back to their right place when you quit just after a screen changed size
 - Each icon has one meaning: Scenes, the last icon of a scene, Swap With and two locks looked like other commands
 - The windows beside a narrow window blur as you zoom in, not after you land
 - A window whose size just changed no longer shows a white strip at its right

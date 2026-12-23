@@ -211,7 +211,9 @@ extension CanvasView {
     /// 3 to 9 s after the quit, and the next start found it there again and kept no home for it either.
     var wayBack: [(id: String, ax: AXUIElement, to: CGRect, minimized: Bool)] {
         let all = kept
-        let screens = NSScreen.screens.filter { $0.localizedName != stageName }.map { flipY($0.frame) }
+        // Frames and height from one source: NSScreen keeps the old frames for a moment after a display change, and
+        // with the new height the windows went back to the wrong place.
+        let screens = realDisplays(not: hiddenIDs)
         return
             (tiles.values.compactMap { t in t.ax.map { (t.id, $0, t.staged ? t.size : nil) } }
             + (pip.flatMap { p in p.staged ? p.ax.map { (p.id, $0, p.size) } : nil }.map { [$0] } ?? [])

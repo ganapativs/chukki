@@ -957,9 +957,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
             ) { [weak self] _ in
-                log(
-                    "space: changed, canvas \(self?.window?.isOnActiveSpace == true ? "shown" : "away"), menu bar on \(barOn(self?.stageIDs ?? [])), front app \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none")"
-                )
+                logBar(
+                    "space: changed, canvas \(self?.window?.isOnActiveSpace == true ? "shown" : "away"), front app \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none"),",
+                    self?.stageIDs ?? [])
                 if let s = self, s.window?.isOnActiveSpace == false, let t = s.inside,
                     let p = CGEvent(source: nil)?.location
                 {
