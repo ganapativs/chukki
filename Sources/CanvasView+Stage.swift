@@ -259,9 +259,9 @@ extension CanvasView {
                 stageFailed = true
                 checkState()
             } else {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
                     // another display can have come or gone meanwhile
-                    DisplayGate.whenQuiet { [weak self] in
+                    DisplayGate.whenQuiet {
                         guard let self, self.stages.isEmpty, !Tile.quitting else { return }
                         self.makeStage(retry: true)
                     }
@@ -493,7 +493,7 @@ extension CanvasView {
             }
             // a page in full screen on it: out first, however long that takes
             guard !pageUp else {
-                return pagesOut { _ in DisplayGate.whenQuiet { [weak self] in self?.layoutStage(settled: true) } }
+                return pagesOut { [weak self] _ in DisplayGate.whenQuiet { self?.layoutStage(settled: true) } }
             }
             // Re-check after any async pagesOut wait so a lid-close or wake overlap cannot remove the last display.
             guard
@@ -523,7 +523,7 @@ extension CanvasView {
             let moved = ids.map { CGDisplayBounds($0).origin } != at
             if moved, pageUp {
                 whereStages()
-                return pagesOut { ok in DisplayGate.whenQuiet { [weak self] in self?.layoutStage(move: ok) } }
+                return pagesOut { [weak self] ok in DisplayGate.whenQuiet { self?.layoutStage(move: ok) } }
                 // no display moves under a page's full screen: out first. Chrome keeps it there:
                 // they stay where they are, and the app takes that as their place
             }
