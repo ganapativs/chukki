@@ -470,12 +470,13 @@ extension CanvasView {
     /// (done at launch): those are asked for once more.
     private func sneakPictures(again: Bool = false) {
         guard !hooks, CGPreflightScreenCaptureAccess() else { return }
+        let due = sneakDue().map { (id: $0.expect, tile: $0, size: $0.layer.bounds.size) }
+        guard !due.isEmpty else { return }
         let t0 = CACurrentMediaTime()
         let px = cam.scale * (window?.backingScaleFactor ?? 2)
         if !again {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.sneakPictures(again: true) }
         }
-        let due = sneakDue().map { (id: $0.expect, tile: $0, size: $0.layer.bounds.size) }
         SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) { [weak self] c, _ in
             for d in due {
                 // the number may be another app's window by now
@@ -631,41 +632,118 @@ extension CanvasView {
             glide(to: all)  // nil: its end (refresh) does not send the view into the next window
         }
     }
+    private static var closeCheckPending: [ObjectIdentifier: [CGWindowID: (look: Int, dueAt: Double)]] = [:]
+    private static var closeCheckArmed = Set<ObjectIdentifier>()
+
     /// A busy Chrome (13 windows, heavy tabs) closed the window after 1.5 s, and the tile came back as a ghost,
-    /// flew in, and went again. So the window server is asked first: a window that is gone waits for the window
-    /// list; one still there is asked again at 3 s, then the tile comes back. With 56 windows closed at once,
-    /// Chrome takes a window off the screen and drops it seconds later; 31 of those tiles came back and the
-    /// view flew to each. A window that asks is on the screen; one on no screen is asked for up to 12 s.
+    /// flew in, and went again. So the window server is asked off the main thread in one batched query across all
+    /// closing tiles: a window that is gone waits for the window list; one still there is asked again at 3 s, then
+    /// the tile comes back. With 56 windows closed at once, Chrome takes a window off the screen and drops it
+    /// seconds later; 31 of those tiles came back and the view flew to each. A window that asks is on the screen;
+    /// one on no screen is asked for up to 12 s.
     func closeCheck(_ t: Tile, look: Int = 1) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self, weak t] in
-            guard let self, let t, !Tile.quitting, self.tiles[t.id] === t, t.closing else { return }
-            if liveFrame(t.id) == nil { return self.refresh() }  // gone: the window list takes the tile away
-            // a tile still here at 3 s comes back: a "Leave site?" must not sit unseen on the stage
-            if look < (onScreen(t.id) ? 2 : 8) { return self.closeCheck(t, look: look + 1) }
-            t.closing = false
-            t.setLidded(false)  // chromeClosedWindow froze its picture: it comes back live
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            t.layer.mask = nil
-            for l in [t.layer, t.shadow, t.strip, self.ring] {
-                l.removeAnimation(forKey: "close")
-                l.opacity = 1
+        let key = ObjectIdentifier(self)
+        let dueAt = CACurrentMediaTime() + 1.5
+        var pending = Self.closeCheckPending[key] ?? [:]
+        pending[t.id] = (look: look, dueAt: dueAt)
+        Self.closeCheckPending[key] = pending
+        scheduleCloseCheckBatch()
+    }
+
+    private func scheduleCloseCheckBatch() {
+        let key = ObjectIdentifier(self)
+        guard !Self.closeCheckArmed.contains(key), let pending = Self.closeCheckPending[key], !pending.isEmpty else {
+            return
+        }
+        Self.closeCheckArmed.insert(key)
+        let earliest = pending.values.map(\.dueAt).min() ?? CACurrentMediaTime()
+        let delay = max(0.02, earliest - CACurrentMediaTime())
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            Self.closeCheckArmed.remove(key)
+            guard let self, !Tile.quitting else {
+                Self.closeCheckPending.removeValue(forKey: key)
+                return
             }
-            t.strip.isHidden = self.isHiddenCard(t)
-            CATransaction.commit()
-            self.appear(t)
-            self.jump(to: t)
-            if let s = t.fullWas {
-                t.fullWas = nil
-                self.sizeLanded(t, s)
+            let now = CACurrentMediaTime()
+            var pending = Self.closeCheckPending[key] ?? [:]
+            var due: [(id: CGWindowID, look: Int)] = []
+            for (id, entry) in pending {
+                guard let t = self.tiles[id], t.closing else {
+                    pending.removeValue(forKey: id)
+                    continue
+                }
+                if entry.dueAt <= now + 0.05 {
+                    due.append((id: id, look: entry.look))
+                    pending.removeValue(forKey: id)
+                }
             }
-            let why = Copy.Strip.closeAsked
-            self.note(t, why)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self, weak t] in
-                guard let self, let t, !Tile.quitting else { return }
-                self.note(t, nil, from: why)
+            Self.closeCheckPending[key] = pending.isEmpty ? nil : pending
+            if !pending.isEmpty { self.scheduleCloseCheckBatch() }
+            guard !due.isEmpty else { return }
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                var status: [CGWindowID: (exists: Bool, onScreen: Bool)] = Dictionary(minimumCapacity: due.count)
+                if due.count == 1 {
+                    let id = due[0].id
+                    let row = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first
+                    let exists = row.flatMap(wsFrame) != nil
+                    let onscreen = (row?[kCGWindowIsOnscreen as String] as? Bool) == true
+                    status[id] = (exists, onscreen)
+                } else {
+                    let list = (CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]]) ?? []
+                    let wanted = Set(due.map(\.id))
+                    for row in list {
+                        guard let id = row[kCGWindowNumber as String] as? CGWindowID, wanted.contains(id) else {
+                            continue
+                        }
+                        let exists = wsFrame(row) != nil
+                        let onscreen = (row[kCGWindowIsOnscreen as String] as? Bool) == true
+                        status[id] = (exists, onscreen)
+                    }
+                }
+                DispatchQueue.main.async {
+                    guard let self, !Tile.quitting else { return }
+                    var needsRefresh = false
+                    for item in due {
+                        guard let t = self.tiles[item.id], t.closing else { continue }
+                        let info = status[item.id] ?? (exists: false, onScreen: false)
+                        if !info.exists {
+                            needsRefresh = true
+                            continue
+                        }
+                        if item.look < (info.onScreen ? 2 : 8) {
+                            self.closeCheck(t, look: item.look + 1)
+                            continue
+                        }
+                        t.closing = false
+                        t.setLidded(false)  // chromeClosedWindow froze its picture: it comes back live
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        t.layer.mask = nil
+                        for l in [t.layer, t.shadow, t.strip, self.ring] {
+                            l.removeAnimation(forKey: "close")
+                            l.opacity = 1
+                        }
+                        t.strip.isHidden = self.isHiddenCard(t)
+                        CATransaction.commit()
+                        self.appear(t)
+                        self.jump(to: t)
+                        if let s = t.fullWas {
+                            t.fullWas = nil
+                            self.sizeLanded(t, s)
+                        }
+                        let why = Copy.Strip.closeAsked
+                        self.note(t, why)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self, weak t] in
+                            guard let self, let t, !Tile.quitting else { return }
+                            self.note(t, nil, from: why)
+                        }
+                        log(
+                            "close: window \(t.id) is still there after \(item.look * 3 / 2) s, Chrome asks first: the tile is back"
+                        )
+                    }
+                    if needsRefresh { self.refresh() }
+                }
             }
-            log("close: window \(t.id) is still there after \(look * 3 / 2) s, Chrome asks first: the tile is back")
         }
     }
 

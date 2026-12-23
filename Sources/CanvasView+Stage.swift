@@ -35,6 +35,8 @@ private struct PendingTearOff {
     let startedAt: Double
     let bundleID: String?
     let isWebApp: Bool
+    var startWorldPoint: CGPoint?
+    var lastWorldPoint: CGPoint?
     var settling = false
 }
 
@@ -49,13 +51,29 @@ extension CanvasView {
     private static var recoveredLayouts = Set<ObjectIdentifier>()
     private static var stageScreensWaiting = Set<ObjectIdentifier>()
     private static var pendingTearOffs: [CGWindowID: PendingTearOff] = [:]
+    private static var pendingTearOffInspecting: [pid_t: Int] = [:]
     private static var tearOffSpots: [CGWindowID: (point: CGPoint, at: Double)] = [:]
-    private static var autoStagingIDs: [CGWindowID: Double] = [:]
+    private static var autoStagingIDs: [CGWindowID: (slot: Int, dest: CGRect, at: CFTimeInterval)] = [:]
     private static var excludedPopups: [CGWindowID: Double] = [:]
     private static var dropPageRetries: [ObjectIdentifier: Int] = [:]
     private static var watchRetryGen: [pid_t: Int] = [:]
+    private static var landingFallbackArmed = Set<ObjectIdentifier>()
+    private static let pidQueueLock = NSLock()
+    private static var pidAXQueues: [pid_t: DispatchQueue] = [:]
     private static let iconCacheLock = NSLock()
     private static var appIconCache: [String: CachedAppIcon] = [:]
+
+    /// Per-PID serial AX queue so multi-browser launch staging and window moves run concurrently across browsers
+    /// while preserving strict per-browser operation ordering.
+    private static func pidAXQueue(for pid: pid_t) -> DispatchQueue {
+        guard pid > 0 else { return axQueue }
+        pidQueueLock.lock()
+        defer { pidQueueLock.unlock() }
+        if let q = pidAXQueues[pid] { return q }
+        let q = DispatchQueue(label: "chukki.ax.pid.\(pid)", qos: .userInitiated)
+        pidAXQueues[pid] = q
+        return q
+    }
 
     private static func cachedAppIcon(for app: NSRunningApplication) -> CachedAppIcon? {
         let key = app.bundleIdentifier ?? "pid:\(app.processIdentifier)"
@@ -267,6 +285,7 @@ extension CanvasView {
             lidWatch = LidWatch { [weak self] in self?.lidFalls() }
             log("lid: \(lidWatch == nil ? "no angle sensor in this Mac" : "watching its angle")")
         }
+        lidWatch?.setPaused(stages.isEmpty || systemAsleep)
         // Pointer() puts a pointer that wanders onto the stage back, also before layoutStage
         // runs
         whereStages()
@@ -709,6 +728,7 @@ extension CanvasView {
                     return
                 }
                 Tile.stages = d
+                self.lastRestreamStageAt = CACurrentMediaTime()
                 // Not a tile whose level is not applied yet (rate 0), nor a paused one: Stale,
                 // minimized and shared wake only by their own path.
                 for t in self.tiles.values where t.window != nil && t.lod.res > 0 && t.lod.fps > 0 && t.paused == nil {
@@ -729,9 +749,14 @@ extension CanvasView {
     /// Tests only (group p0menus): room to the right of the window, for the rows about menus that go past its
     /// edge. 0 in the app you use.
     var testRoom: CGFloat { hooks && UserDefaults.standard.bool(forKey: "noCorner") ? 400 : 0 }
-    /// The hidden display's parts, one for each place.
+    /// The hidden display's parts, one for each place. Cached until `stageBounds`/`stageParts` changes so
+    /// `stageRect(t)` allocates zero `[CGRect]` arrays per frame.
     var stageCuts: [CGRect] {
-        stageBounds.each.flatMap { stageCut($0, stageParts, stageGrid(stageParts, stagePart.width)) }
+        let room = testRoom
+        if let cached = stageCutsCache, cached.room == room { return cached.cuts }
+        let cuts = stageBounds.each.flatMap { stageCut($0, stageParts, stageGrid(stageParts, stagePart.width)) }
+        stageCutsCache = (room, cuts)
+        return cuts
     }
     /// The part of the hidden display the tile's window is on: the whole of it with one live window.
     func stageRect(_ t: Tile) -> CGRect? {
@@ -815,7 +840,7 @@ extension CanvasView {
         let isChromiumBrowser =
             !isWeb
             && (t.app?.bundleIdentifier).flatMap { BrowserRegistry.shared.anyAdapter(for: $0)?.engine } == .chromium
-        axQueue.async { [weak self, weak t] in
+        Self.pidAXQueue(for: pid).async { [weak self, weak t] in
             // Only clear AXEnhancedUserInterface if the browser currently has it stuck true: zero writes on clean browsers.
             if isChromiumBrowser, axBool(AXUIElementCreateApplication(pid), "AXEnhancedUserInterface") {
                 ensureBrowserAXClean(pid, isWeb: false)
@@ -928,6 +953,11 @@ extension CanvasView {
         }
         // tick gives the streams their new part of the stage; a sleeping link kept the old one until the
         // next refresh (row 11 of review code-3)
+        if t.lod.res == 0 && t.wanted.fps == 0 {
+            settled = false
+            updateLOD()
+            deferUnstagedLaunchStreams()
+        }
         wake()
         log("stage: window \(t.id) is at place \(t.slot % places.count) after \(tries) looks")
         // a new window is Chrome's front window: it gets the keyboard, and the view goes to it when you
@@ -1001,6 +1031,27 @@ extension CanvasView {
             self.stageIt(t)
         }
     }
+    /// Drains all callbacks registered via `landed(_:)` once flight and steering reach rest.
+    func drainLandingCallbacks() {
+        guard !landingCallbacks.isEmpty else { return }
+        guard (fly == nil && steering == nil) || window?.occlusionState.contains(.visible) != true else { return }
+        let callbacks = landingCallbacks
+        landingCallbacks.removeAll(keepingCapacity: true)
+        for go in callbacks { go() }
+    }
+
+    private func scheduleLandingDrainFallback() {
+        let key = ObjectIdentifier(self)
+        guard !Self.landingFallbackArmed.contains(key), !landingCallbacks.isEmpty else { return }
+        Self.landingFallbackArmed.insert(key)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            Self.landingFallbackArmed.remove(key)
+            guard let self, !Tile.quitting else { return }
+            self.drainLandingCallbacks()
+            if !self.landingCallbacks.isEmpty { self.scheduleLandingDrainFallback() }
+        }
+    }
+
     /// On the main thread, when no flight runs. Out of sight no tick lands one: at once.
     func landed(_ go: @escaping () -> Void) {
         DispatchQueue.main.async { [weak self] in
@@ -1008,7 +1059,35 @@ extension CanvasView {
             if (self.fly == nil && self.steering == nil) || self.window?.occlusionState.contains(.visible) != true {
                 go()
             } else {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in self?.landed(go) }
+                let wasEmpty = self.landingCallbacks.isEmpty
+                self.landingCallbacks.append(go)
+                if wasEmpty { self.scheduleLandingDrainFallback() }
+            }
+        }
+    }
+
+    /// Defers throwaway `desktopIndependentWindow` stream starts for `< 0.8 s` on launch/new tiles that still show
+    /// a placeholder or sneak screenshot while moving to the stage, so they boot directly into their final stage-part
+    /// stream once `reached()` runs.
+    func deferUnstagedLaunchStreams() {
+        guard !places.isEmpty else { return }
+        let now = CACurrentMediaTime()
+        var anyDeferred = false
+        for t in tiles.values
+        where !t.staged && t.lod.res == 0 && (t.sneak != nil || t.unveil) && now - t.born < 0.8 {
+            if t.wanted.fps > 0 {
+                t.wanted = LOD(res: 0, fps: 0)
+                anyDeferred = true
+            }
+        }
+        if anyDeferred {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.82) { [weak self] in
+                guard let self, !Tile.quitting else { return }
+                if self.tiles.values.contains(where: { $0.lod.res == 0 && $0.window != nil && $0.paused != .shared }) {
+                    self.settled = false
+                    self.streamsCheckDue = true
+                    self.wake()
+                }
             }
         }
     }
@@ -1097,6 +1176,7 @@ extension CanvasView {
         fadeBars()
         pausedLooks()  // clear `.shared` on the newly raised tile BEFORE LOD evaluates stream work
         updateLOD(force: true)
+        deferUnstagedLaunchStreams()
     }
 
     /// The keyboard may still go to t: you have not gone to another window, app or Space since, and no panel or
@@ -1165,11 +1245,16 @@ extension CanvasView {
         // no first look before both permissions: the saved places come first (begin), and the ask comes
         // with its button on the first-run card
         guard seeded || granted, !denied, !refreshing, !systemAsleep, !lidAway else { return }
+        // Skip wasted SCK/AX scans while initial launch waits on DisplayGate or NSScreen stage readiness:
+        // every window would be discarded until `layoutStage()` sets `places` and triggers `refresh()`.
+        if places.isEmpty && (AppDelegate.deferStageForFullScreenLaunch || !stages.isEmpty) { return }
         if stages.isEmpty, !hasRealDisplay(not: []) { return }
         refreshing = true
         refreshN += 1
         lookDue = false
-        lookedAt = CACurrentMediaTime()
+        let nowRefresh = CACurrentMediaTime()
+        lookedAt = nowRefresh
+        let refreshQoS: DispatchQoS.QoSClass = nowRefresh < pollFast ? .userInitiated : .utility
         // BREAK-IT 3: a look whose answer never comes left `refreshing` set for the whole run, and no
         // window became a tile again
         let n = refreshN
@@ -1190,14 +1275,15 @@ extension CanvasView {
         let inFullScreen = window?.styleMask.contains(.fullScreen) == true
         let returning = comingBack  // read here: main thread
         let adoptedPipID = pip?.id
-        let refreshStart = CACurrentMediaTime()
-        // Off the main thread: it stalled it 15 to 70 ms (measured).
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        let refreshStart = nowRefresh
+        // Off the main thread: it stalled it 15 to 70 ms (measured). Runs at `.utility` when not `pollFast`
+        // so background discovery never competes with 120 FPS capture/setup threads.
+        DispatchQueue.global(qos: refreshQoS).async { [weak self] in
             SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { content, err in
                 // Off the thread that brings the list: it brings every stream's start and stop too,
                 // and they waited behind the questions to Chrome below (7 answers held for 0.4 s at
                 // a quit).
-                DispatchQueue.global(qos: .userInitiated).async {
+                DispatchQueue.global(qos: refreshQoS).async {
                     guard let self else { return }
                     Tile.lock.lock()
                     let quitting = Tile.quitting
@@ -1233,10 +1319,29 @@ extension CanvasView {
                             \.processIdentifier))
                     var ax: [CGWindowID: AXUIElement] = [:]
                     var owner: [CGWindowID: pid_t] = [:]
-                    for p in pids.sorted(by: { $0 == cpid && $1 != cpid }) {
-                        for (id, e) in axMap(p) {
-                            ax[id] = e
-                            owner[id] = p
+                    let orderedPIDs = pids.sorted(by: { $0 == cpid && $1 != cpid })
+                    if orderedPIDs.count <= 1 {
+                        for p in orderedPIDs {
+                            for (id, e) in axMap(p) {
+                                ax[id] = e
+                                owner[id] = p
+                            }
+                        }
+                    } else {
+                        // Run per-PID `axMap` concurrently so a slow browser never stalls discovery of other browsers.
+                        let mapLock = NSLock()
+                        var perPID = [[CGWindowID: AXUIElement]](repeating: [:], count: orderedPIDs.count)
+                        DispatchQueue.concurrentPerform(iterations: orderedPIDs.count) { idx in
+                            let m = axMap(orderedPIDs[idx])
+                            mapLock.lock()
+                            perPID[idx] = m
+                            mapLock.unlock()
+                        }
+                        for (idx, p) in orderedPIDs.enumerated() {
+                            for (id, e) in perPID[idx] {
+                                ax[id] = e
+                                owner[id] = p
+                            }
                         }
                     }  // Chrome first: a web app's own process wins a window both list
                     // Kept for web apps: every open window of one comes onto the canvas. Not
@@ -1267,7 +1372,12 @@ extension CanvasView {
                         elsewhere[pid, default: []].insert(w.windowID)
                     }
                     if !elsewhere.isEmpty {
-                        for (id, e) in otherDesktopWindows(elsewhere) where ax[id] == nil {
+                        // Read cached off-Space hits non-blockingly while any 5,000-token scan runs independently
+                        // on `otherDesktopQueue` and marks `lookDue = true` on hits.
+                        let cachedOther = otherDesktopWindowsAsync(elsewhere) { [weak self] in
+                            DispatchQueue.main.async { self?.lookDue = true }
+                        }
+                        for (id, e) in cachedOther where ax[id] == nil {
                             ax[id] = e
                             owner[id] = elsewhere.first { $0.value.contains(id) }?.key
                         }
@@ -1382,19 +1492,44 @@ extension CanvasView {
                             }
                         }
                     }
-                    // One round trip per window for its 6 answers (7 questions
-                    // each, about 280 a second to Chrome's main thread with 12 windows while it
-                    // polls fast).
+                    // One round trip per window for its 6 answers, parallelized per browser PID so one busy browser
+                    // never stalls reading other browsers' windows.
                     let readAt = CACurrentMediaTime()
-                    let info = ax.mapValues {
-                        axValues(
-                            $0,
-                            [
-                                kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute, "AXFullScreen",
-                                kAXMinimizedAttribute, kAXTitleAttribute,
-                            ])
+                    let axAttrs = [
+                        kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute, "AXFullScreen",
+                        kAXMinimizedAttribute, kAXTitleAttribute,
+                    ]
+                    var byPID: [pid_t: [(CGWindowID, AXUIElement)]] = [:]
+                    for (id, e) in ax {
+                        byPID[owner[id] ?? -1, default: []].append((id, e))
                     }
-                    .filter { $0.value[0] as? String == "AXStandardWindow" }
+                    let pidBuckets = Array(byPID.values)
+                    let info: [CGWindowID: [Any?]]
+                    if pidBuckets.count <= 1 {
+                        var out: [CGWindowID: [Any?]] = Dictionary(minimumCapacity: ax.count)
+                        for (id, e) in ax {
+                            let v = axValues(e, axAttrs)
+                            if v[0] as? String == "AXStandardWindow" { out[id] = v }
+                        }
+                        info = out
+                    } else {
+                        let infoLock = NSLock()
+                        var out: [CGWindowID: [Any?]] = Dictionary(minimumCapacity: ax.count)
+                        DispatchQueue.concurrentPerform(iterations: pidBuckets.count) { idx in
+                            var local: [(CGWindowID, [Any?])] = []
+                            local.reserveCapacity(pidBuckets[idx].count)
+                            for (id, e) in pidBuckets[idx] {
+                                let v = axValues(e, axAttrs)
+                                if v[0] as? String == "AXStandardWindow" { local.append((id, v)) }
+                            }
+                            if !local.isEmpty {
+                                infoLock.lock()
+                                for (id, v) in local { out[id] = v }
+                                infoLock.unlock()
+                            }
+                        }
+                        info = out
+                    }
                     let known = ax.filter { info[$0.key] != nil }
                     let frames = info.compactMapValues { axRect($0[1], $0[2]) }
                     let full = Set(info.filter { $0.value[3] as? Bool == true }.keys)
@@ -1524,7 +1659,7 @@ extension CanvasView {
                         self.pipLook(pips)
                         pipKeep(there)
                         Self.autoStagingIDs = Self.autoStagingIDs.filter {
-                            there.contains($0.key) || $0.value >= refreshStart
+                            there.contains($0.key) || $0.value.at >= refreshStart
                         }
                         Self.tearOffSpots = Self.tearOffSpots.filter {
                             there.contains($0.key) || $0.value.at >= refreshStart
@@ -1542,12 +1677,25 @@ extension CanvasView {
                         self.movedOut = self.movedOut.filter { there.contains($0.key) }
                         // one you closed on the desktop
                         self.comingBack = self.comingBack.filter { there.contains($0.key) }
+                        let activeTilePID = (self.inside ?? self.focus)?.pid
+                        let leftMouseDown = (NSEvent.pressedMouseButtons & 1) != 0
                         let wins = chromeWins.filter { w in
                             if self.movedOut[w.windowID] != nil { return false }
                             if self.tiles[w.windowID] != nil { return true }
                             // Do not adopt a mid-drag detached tab window until mouse-up confirms it wasn't merged back.
                             if Self.pendingTearOffs[w.windowID] != nil { return false }
                             if Self.excludedPopups[w.windowID] != nil { return false }
+                            // Gate `chromeMadeWindow` vs `refresh()` race: never adopt a newly created transient
+                            // window while the left button is down (or tear-off inspection is in flight) for the
+                            // active tile's PID.
+                            if w.windowID != asked, Self.tearOffSpots[w.windowID] == nil,
+                                Self.autoStagingIDs[w.windowID] == nil, w.windowID > self.lastMaxID,
+                                let pid = owner[w.windowID],
+                                (Self.pendingTearOffInspecting[pid] ?? 0) > 0
+                                    || (leftMouseDown && activeTilePID == pid)
+                            {
+                                return false
+                            }
                             // Wait until the hidden stage exists so tiles never open unstaged, stretch desktop frames,
                             // and rebuild streams when the stage arrives.
                             guard !self.places.isEmpty,
@@ -1706,7 +1854,7 @@ extension CanvasView {
                                 }
                                 continue
                             }
-                            Self.autoStagingIDs.removeValue(forKey: w.windowID)
+                            let preStaged = Self.autoStagingIDs.removeValue(forKey: w.windowID)
                             titleOrMetaChanged = true
                             var centre = CGPoint.zero
                             let mine = w.windowID == asked
@@ -1826,13 +1974,35 @@ extension CanvasView {
                                                 .suffix(19)) + [Int(w.windowID)], forKey: "hookWindows")
                                 }  // tests: do=close <id> may close it later
                             #endif
-                            t.slot = self.freeSlot(not: t)
+                            let alreadyAtPreStaged: (slot: Int, dest: CGRect)? = {
+                                guard let pre = preStaged, !self.places.isEmpty, pre.slot < self.places.count,
+                                    self.places[pre.slot].origin == pre.dest.origin, t.size == pre.dest.size,
+                                    !mini.contains(w.windowID), !full.contains(w.windowID),
+                                    let frame = frames[w.windowID], near(frame, pre.dest)
+                                else { return nil }
+                                return (pre.slot, pre.dest)
+                            }()
+                            if let pre = preStaged, !self.places.isEmpty, pre.slot < self.places.count {
+                                t.slot = pre.slot
+                            } else {
+                                t.slot = self.freeSlot(not: t)
+                            }
                             self.name(t)
                             if t.appIcon != nil { self.layoutStrip(t) }
                             log(
-                                "new: window \(w.windowID) \(mine ? "asked" : tearSpot != nil ? "torn-off tab" : "from \(t.appName ?? "Chrome")")\(hooks ? " \"\(w.title ?? "")\"" : "") -> place \(t.slot)"
+                                "new: window \(w.windowID) \(mine ? "asked" : tearSpot != nil ? "torn-off tab" : "from \(t.appName ?? "Chrome")")\(hooks ? " \"\(w.title ?? "")\"" : "") -> place \(t.slot)\(alreadyAtPreStaged != nil ? " (pre-staged)" : "")"
                             )
-                            if mine || tearSpot != nil { self.stageIt(t) } else { self.dropped(t) }
+                            if let settled = alreadyAtPreStaged {
+                                // Window already settled at its pre-staged destination: adopt directly as staged
+                                // with zero duplicate `stageIt` and zero throwaway `desktopIndependentWindow` stream.
+                                t.staged = true
+                                t.region = settled.dest
+                                self.reached(t, settled.dest, 0)
+                            } else if mine || tearSpot != nil {
+                                self.stageIt(t)
+                            } else {
+                                self.dropped(t)
+                            }
                         }
                         slow("refresh, up to the new windows", t0)
                         // Review: Chrome or a web app came to the front before it had a
@@ -1948,9 +2118,15 @@ extension CanvasView {
             || tiles.values.contains { $0.lod.res == 0 }
             || stagedChanged || miniChanged
         if changed || !settled {
+            // Skip redundant layoutMap/updateLOD commits while full-screen video or direct Presenter is active
+            // and nothing in the window list, focus, metadata, or staging state changed.
+            if (page != nil || directTile != nil) && !changed && !metaChanged {
+                return
+            }
             settled = false
             // a full pass now when the view rests, else at the next rest; new tiles get their stream at once
             updateLOD()
+            deferUnstagedLaunchStreams()
             layoutMap()
         }
     }
@@ -1963,6 +2139,7 @@ extension CanvasView {
             setLive()
             if p.mine, full?.id == t.id { full = nil }
         }  // the focus it brought goes with it
+        if lidPageWas?.id == t.id { lidPageWas = nil }
         t.stop()
         if let w = lids.removeValue(forKey: t.id) {
             t.setLidded(false)
@@ -1995,22 +2172,32 @@ extension CanvasView {
     /// A floating window that does not show over the full-screen canvas goes back to the stage. Meet's small
     /// window lay on the desktop behind the canvas, and Chrome opens the next one where the last one was: on
     /// the desktop, so macOS left the canvas for it. A window that does show over the canvas stays; so does one
-    /// on the desktop you are on.
+    /// on the desktop you are on. Queries WindowServer off the main thread.
     func pipsHome() {
-        guard window?.occlusionState.contains(.visible) == true else { return }
-        for (id, pip) in pipsOut {
-            guard let i = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first else {
-                pipsOut[id] = nil
-                continue
-            }  // closed
-            guard i[kCGWindowIsOnscreen as String] as? Bool != true else { continue }
-            pipsOut[id] = nil
-            axQueue.async { [weak self] in
+        guard window?.occlusionState.contains(.visible) == true, !pipsOut.isEmpty else { return }
+        let snapshot = pipsOut
+        axQueue.async { [weak self] in
+            var dropIDs: [CGWindowID] = []
+            var movedAny = false
+            for (id, pip) in snapshot {
+                guard let i = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first
+                else {
+                    dropIDs.append(id)
+                    continue
+                }  // closed
+                guard i[kCGWindowIsOnscreen as String] as? Bool != true else { continue }
+                dropIDs.append(id)
                 let ok = axSet(pip.e, at: pip.home)
+                if ok { movedAny = true }
                 log(
                     "pip: floating window \(id) does not show over the canvas, \(ok ? "back on the stage" : "could not go back to the stage")"
                 )
-                DispatchQueue.main.async { self?.lookDue = true }  // it is drawn on the canvas now (Pip.swift)
+            }
+            guard !dropIDs.isEmpty || movedAny else { return }
+            DispatchQueue.main.async {
+                guard let self, !Tile.quitting else { return }
+                for id in dropIDs { self.pipsOut[id] = nil }
+                if movedAny { self.lookDue = true }  // it is drawn on the canvas now (Pip.swift)
             }
         }
     }
@@ -2056,14 +2243,16 @@ extension CanvasView {
                 pid,
                 { _, e, n, me in
                     let v = Unmanaged<CanvasView>.fromOpaque(me!).takeUnretainedValue()
-                    if ![kAXTitleChangedNotification, kAXMenuOpenedNotification, kAXMenuClosedNotification].contains(
-                        n as String), n as String != kAXMovedNotification || v.peeking == nil
+                    let nameStr = n as String
+                    if ![
+                        kAXTitleChangedNotification, kAXMenuOpenedNotification, kAXMenuClosedNotification,
+                        kAXUIElementDestroyedNotification, kAXWindowCreatedNotification,
+                    ].contains(nameStr), nameStr != kAXMovedNotification || v.peeking == nil
                     {
                         v.lookDue = true
-                        // these three change no window; a move while one steps out for its
-                        // picture is that step (Saver.swift)
+                        // these change no window (or handle lookDue selectively in their handlers)
                     }
-                    switch n as String {
+                    switch nameStr {
                     case kAXUIElementDestroyedNotification: v.chromeClosedWindow(e)
                     case kAXTitleChangedNotification: v.chromeRetitled(e)
                     case kAXResizedNotification: v.chromeResized(e)
@@ -2071,10 +2260,7 @@ extension CanvasView {
                     // poll stays for menus that do not say so
                     case kAXMenuOpenedNotification, kAXMenuClosedNotification: v.lookMenus()
                     case kAXWindowCreatedNotification:
-                        v.pollFast = max(v.pollFast, CACurrentMediaTime() + 1.5)
                         v.chromeMadeWindow(e)
-                        // a look right now may find it with no title yet and pass it over
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak v] in v?.lookDue = true }
                     default: break  // moved, to the Dock, back from it: the next look
                     }
                 }, &o) == .success, let o
@@ -2120,6 +2306,10 @@ extension CanvasView {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .commonModes)
             watchers[p] = nil
             Self.watchRetryGen[p] = nil
+            Self.pendingTearOffInspecting[p] = nil
+            Self.pidQueueLock.lock()
+            Self.pidAXQueues[p] = nil
+            Self.pidQueueLock.unlock()
             let goneIDs = tiles.values.filter { $0.pid == p }.map(\.id)
             closeWatched.subtract(goneIDs)
             Self.watchedAXWindows.subtract(goneIDs)
@@ -2247,19 +2437,59 @@ extension CanvasView {
     }
     /// A Chrome window was destroyed (Cmd-W, close button, last-tab close, or tab merge-back): its tile keeps
     /// its last picture and leaves immediately, releasing any live pointer/direct presenter without stranding.
+    /// Unknown elements (popups, tooltips, bubbles) resolve `axWindowID` off the main thread and never trigger
+    /// wasted `pollFast`/`refresh()` passes when they were not a tracked tile or PiP.
     func chromeClosedWindow(_ e: AXUIElement) {
-        // the local match first: no round trip to Chrome while it closes the window
-        let id =
-            tiles.values.first { $0.ax.map { CFEqual($0, e) } == true }?.id
-            ?? Self.pendingTearOffs.first { CFEqual($0.value.ax, e) }?.key
-            ?? axWindowID(e)
-        if let id {
-            Self.pendingTearOffs.removeValue(forKey: id)
-            Self.tearOffSpots.removeValue(forKey: id)
-            Self.autoStagingIDs.removeValue(forKey: id)
-            Self.excludedPopups.removeValue(forKey: id)
+        // Check local references first with zero cross-process AX IPC on the main thread.
+        if let t = tiles.values.first(where: { $0.ax.map { CFEqual($0, e) } == true }) {
+            handleKnownClosedWindow(id: t.id, element: e)
+            return
         }
-        if let p = pip, p.ax.map({ CFEqual($0, e) }) == true || (id != nil && p.id == id) {
+        if let p = pip, p.ax.map({ CFEqual($0, e) }) == true {
+            handleKnownClosedWindow(id: p.id, element: e)
+            return
+        }
+        if let tearID = Self.pendingTearOffs.first(where: { CFEqual($0.value.ax, e) })?.key {
+            dropPendingTearOffState(id: tearID)
+            return
+        }
+        // Unknown element (tooltip, bubble, transient popup, or uncached window): resolve ID off-main.
+        axQueue.async { [weak self] in
+            guard let id = axWindowID(e) else { return }
+            DispatchQueue.main.async {
+                guard let self, !Tile.quitting else { return }
+                if self.tiles[id] != nil || self.pip?.id == id || self.movedOut[id] != nil
+                    || self.comingBack[id] != nil
+                {
+                    self.handleKnownClosedWindow(id: id, element: e)
+                } else if Self.pendingTearOffs[id] != nil || Self.tearOffSpots[id] != nil
+                    || Self.autoStagingIDs[id] != nil || Self.excludedPopups[id] != nil
+                {
+                    self.dropPendingTearOffState(id: id)
+                }
+            }
+        }
+    }
+
+    private func dropPendingTearOffState(id: CGWindowID) {
+        Self.pendingTearOffs.removeValue(forKey: id)
+        Self.tearOffSpots.removeValue(forKey: id)
+        Self.autoStagingIDs.removeValue(forKey: id)
+        Self.excludedPopups.removeValue(forKey: id)
+        if let ph = loaders.first(where: { $0.expect == id }) {
+            loaders.removeAll { $0 === ph }
+            dropLayers(ph)
+        }
+    }
+
+    private func handleKnownClosedWindow(id: CGWindowID, element e: AXUIElement) {
+        Self.pendingTearOffs.removeValue(forKey: id)
+        Self.tearOffSpots.removeValue(forKey: id)
+        Self.autoStagingIDs.removeValue(forKey: id)
+        Self.excludedPopups.removeValue(forKey: id)
+        var tracked = movedOut[id] != nil || comingBack[id] != nil
+        if let p = pip, p.ax.map({ CFEqual($0, e) }) == true || p.id == id {
+            tracked = true
             if let pid = p.pid, let o = watchers[pid], let ax = p.ax {
                 axQueue.async {
                     AXObserverRemoveNotification(o, ax, kAXUIElementDestroyedNotification as CFString)
@@ -2276,18 +2506,25 @@ extension CanvasView {
             wake()
             log("pip: window \(p.id) closed, browser said so")
         }
-        if let id, let t = tiles[id], !t.closing {
-            t.setLidded(true)
-            closeLook(t)
-            log("closed: window \(id), Chrome said so")
+        if let t = tiles[id] {
+            tracked = true
+            if !t.closing {
+                t.setLidded(true)
+                closeLook(t)
+                log("closed: window \(id), Chrome said so")
+            }
         }
+        guard tracked else { return }
+        lookDue = true
         pollFast = max(pollFast, CACurrentMediaTime() + 3)
         refresh()
     }
     /// Puts a real window at `r`. Chrome does the move on its own main thread and the order waits for it, so
-    /// the order is given off this app's main thread.
+    /// the order is given off this app's main thread on the target browser's per-PID serial queue.
     func move(_ e: AXUIElement, to r: CGRect, then: @escaping () -> Void) {
-        axQueue.async {
+        var pid: pid_t = 0
+        AXUIElementGetPid(e, &pid)
+        Self.pidAXQueue(for: pid).async {
             Tile.lock.lock()
             let quitting = Tile.quitting
             Tile.lock.unlock()
@@ -2302,9 +2539,30 @@ extension CanvasView {
         }
     }
 
-    /// Computes where a torn-off tab tile should spawn: right beside its source tile, or at the canvas drop point
-    /// if the pointer exited onto the canvas during the drag.
-    private func tearOffDropSpot(sourceTileID: CGWindowID?) -> CGPoint {
+    /// Samples the user's current pointer position in canvas world coordinates during a tab tear-off drag
+    /// (mapping from the hidden stage back to canvas view coordinates while `inside` is held).
+    private func currentTearOffWorldPoint(sourceTileID: CGWindowID?) -> CGPoint? {
+        if let t = inside, tiles[t.id] === t, let r = place(t) {
+            let at = drawnPointer(t, r)
+            return cam.toWorld(at)
+        }
+        if let p = CGEvent(source: nil)?.location, !stageBounds.contains(p) {
+            let vp = viewPoint(p)
+            if bounds.contains(vp) { return cam.toWorld(vp) }
+        }
+        if inside == nil, window?.isOnActiveSpace == true {
+            let vp = viewPoint(seenAt)
+            if bounds.contains(vp) { return cam.toWorld(vp) }
+        }
+        if let sid = sourceTileID, let src = tiles[sid] {
+            return src.layer.position
+        }
+        return nil
+    }
+
+    /// Computes where a torn-off tab tile should spawn: at the canvas drop point if dragged onto canvas, or
+    /// cleanly in the user's drag direction / visible side beside the source tile instead of dumping off-screen.
+    private func tearOffDropSpot(pending: PendingTearOff) -> CGPoint {
         let s = CanvasView.workSize
         if inside == nil, window?.isOnActiveSpace == true {
             let vp = viewPoint(seenAt)
@@ -2312,18 +2570,46 @@ extension CanvasView {
                 return cam.toWorld(vp)
             }
         }
-        if let sid = sourceTileID, let src = tiles[sid] {
-            return CGPoint(x: src.layer.frame.midX + s.width + 120, y: src.layer.frame.midY)
+        let endPt = currentTearOffWorldPoint(sourceTileID: pending.sourceTileID) ?? pending.lastWorldPoint
+        if let sid = pending.sourceTileID, let src = tiles[sid] {
+            let srcFrame = src.layer.frame
+            if let endPt, !srcFrame.insetBy(dx: -24, dy: -24).contains(endPt) {
+                return endPt
+            }
+            let gap: CGFloat = 48
+            let stepX = (srcFrame.width + s.width) / 2 + gap
+            let stepY = (srcFrame.height + s.height) / 2 + gap
+            let rightSpot = CGPoint(x: srcFrame.midX + stepX, y: srcFrame.midY)
+            let leftSpot = CGPoint(x: srcFrame.midX - stepX, y: srcFrame.midY)
+            if let startPt = pending.startWorldPoint, let endPt {
+                let dx = endPt.x - startPt.x
+                let dy = endPt.y - startPt.y
+                if hypot(dx, dy) > 28 {
+                    if abs(dx) >= abs(dy) {
+                        return dx < 0 ? leftSpot : rightSpot
+                    } else {
+                        return CGPoint(x: srcFrame.midX, y: srcFrame.midY + (dy < 0 ? -stepY : stepY))
+                    }
+                }
+            }
+            // No clear drag direction: prefer the side of the source tile that has more room in the current view.
+            let viewWorldRect = viewWorld
+            let rightRoom = viewWorldRect.maxX - srcFrame.maxX
+            let leftRoom = srcFrame.minX - viewWorldRect.minX
+            return leftRoom > rightRoom + 80 ? leftSpot : rightSpot
         }
-        return besideFocus()
+        return endPt ?? besideFocus()
     }
 
     /// Polls at 25 ms while the user drags a detached browser tab so Chromium/WebKit/Gecko `TabDragController`
-    /// stays coherent mid-drag (allowing merge-back). On mouse-up, marks `settling = true` (keeping the ID held out
-    /// of `refresh()` until `axQueue` finishes evaluating merge-back vs popup exclusion) and uses non-blocking
-    /// `axQueue.asyncAfter` retries instead of `usleep`.
+    /// stays coherent mid-drag (allowing merge-back) while tracking the drag vector for accurate drop placement.
     private func watchTearOffDrop(id: CGWindowID) {
         guard !Tile.quitting, var pending = Self.pendingTearOffs[id], !pending.settling else { return }
+        if let pt = currentTearOffWorldPoint(sourceTileID: pending.sourceTileID) {
+            if pending.startWorldPoint == nil { pending.startWorldPoint = pt }
+            pending.lastWorldPoint = pt
+            Self.pendingTearOffs[id] = pending
+        }
         let held =
             (NSEvent.pressedMouseButtons & 1 != 0)
             || CGEventSource.buttonState(.combinedSessionState, button: .left)
@@ -2335,7 +2621,7 @@ extension CanvasView {
         }
         pending.settling = true
         Self.pendingTearOffs[id] = pending
-        let dropSpot = tearOffDropSpot(sourceTileID: pending.sourceTileID)
+        let dropSpot = tearOffDropSpot(pending: pending)
         let stageNow = stageBounds
         settleTearOffWindow(id: id, pending: pending, dropSpot: dropSpot, stageNow: stageNow, attempt: 0)
     }
@@ -2344,7 +2630,7 @@ extension CanvasView {
         id: CGWindowID, pending: PendingTearOff, dropSpot: CGPoint, stageNow: Area, attempt: Int
     ) {
         let delay: Double = attempt == 0 ? 0 : 0.025
-        axQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
+        Self.pidAXQueue(for: pending.pid).asyncAfter(deadline: .now() + delay) { [weak self] in
             let releasePending = {
                 DispatchQueue.main.async { Self.pendingTearOffs.removeValue(forKey: id) }
             }
@@ -2387,6 +2673,7 @@ extension CanvasView {
                 releasePending()
                 return
             }
+            let cleanTitle = BrowserRegistry.shared.cleanTitle(title ?? "", bundleID: pending.bundleID)
             recordDesktopHome(id: id, pid: pending.pid, frame: frame, minimized: false, stageBounds: stageNow)
             DispatchQueue.main.async {
                 Self.pendingTearOffs.removeValue(forKey: id)
@@ -2398,11 +2685,25 @@ extension CanvasView {
                     (NSApp.delegate as? AppDelegate)?.back()
                 }
                 let now = CACurrentMediaTime()
-                Self.tearOffSpots[id] = (dropSpot, now)
-                Self.autoStagingIDs[id] = now
+                let settledSpot = freeSpot(near: dropSpot, among: self.occupied(), size: self.spotSize)
+                Self.tearOffSpots[id] = (settledSpot, now)
                 let slot = self.freeSlot()
                 let dest = CGRect(origin: self.places[slot].origin, size: CanvasView.workSize)
+                Self.autoStagingIDs[id] = (slot: slot, dest: dest, at: now)
+                // Spawn an instant lightweight placeholder on mouse-up while `move()` + `refresh()` complete so
+                // there is zero 400–800 ms visual dead gap after dropping the tab.
+                if !self.loaders.contains(where: { $0.expect == id }) {
+                    let label = cleanTitle.isEmpty ? Copy.Strip.newWindow(nil) : cleanTitle
+                    let ph = self.placeholder(at: settledSpot, label, title: label)
+                    ph.expect = id
+                    self.whileWaiting(4, ph) { [weak self, weak ph] in
+                        guard let self, let ph else { return }
+                        self.loaders.removeAll { $0 === ph }
+                        self.vanish(ph) { [weak self] in self?.dropLayers(ph) }
+                    }
+                }
                 self.landing(at: dest.origin)
+                self.pollFast = max(self.pollFast, now + 2)
                 self.move(pending.ax, to: dest) { [weak self] in
                     guard let self, !Tile.quitting else { return }
                     log("tear-off: staged detached tab window \(id) directly to place \(slot)")
@@ -2437,9 +2738,9 @@ extension CanvasView {
                     self.movedOut[id] == nil, self.pendingTaken != id,
                     Self.pendingTearOffs[id] == nil, Self.autoStagingIDs[id] == nil
                 else { return }
-                Self.autoStagingIDs[id] = CACurrentMediaTime()
                 let slot = self.freeSlot()
                 let dest = CGRect(origin: self.places[slot].origin, size: CanvasView.workSize)
+                Self.autoStagingIDs[id] = (slot: slot, dest: dest, at: CACurrentMediaTime())
                 self.landing(at: dest.origin)
                 self.move(e, to: dest) { [weak self] in
                     guard let self, !Tile.quitting else { return }
@@ -2453,7 +2754,7 @@ extension CanvasView {
             evaluate(initialTitle, initialDocURL, initialFrame)
             return
         }
-        axQueue.asyncAfter(deadline: .now() + 0.025) { [weak self] in
+        Self.pidAXQueue(for: pid).asyncAfter(deadline: .now() + 0.025) { [weak self] in
             guard let self, !Tile.quitting, axWindowID(e) == id else { return }
             let retry = axValues(
                 e, [kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXDocumentAttribute])
@@ -2493,7 +2794,9 @@ extension CanvasView {
             }
             self.pendingTaken = id
             let asked = self.pollFast - 20
-            let dest = CGRect(origin: self.places[self.freeSlot()].origin, size: CanvasView.workSize)
+            let slot = self.freeSlot()
+            let dest = CGRect(origin: self.places[slot].origin, size: CanvasView.workSize)
+            Self.autoStagingIDs[id] = (slot: slot, dest: dest, at: CACurrentMediaTime())
             self.landing(at: dest.origin)
             self.move(e, to: dest) { [weak self] in
                 guard let self, !Tile.quitting else { return }
@@ -2511,8 +2814,10 @@ extension CanvasView {
 
         // Case A: Explicit new window requested from Chukki (`openWindow` / `pendingSpot != nil`).
         if pendingSpot != nil, pendingTaken == nil, pid == pendingPid, !places.isEmpty {
+            lookDue = true
+            pollFast = max(pollFast, CACurrentMediaTime() + 1.5)
             let byTitle = pendingProfiles > 1
-            axQueue.async { [weak self] in
+            Self.pidAXQueue(for: pid).async { [weak self] in
                 guard let self, let id = axWindowID(e), axString(e, kAXSubroleAttribute) == "AXStandardWindow",
                     !axBool(e, "AXFullScreen")
                 else { return }
@@ -2523,7 +2828,10 @@ extension CanvasView {
 
         // Cases B, C, D: Unsolicited browser window created (`pendingSpot == nil` or another browser PID):
         // floating Document PiP, tab tear-off, or direct-in-Chukki Cmd-N / target=_blank / external link.
-        guard !places.isEmpty else { return }
+        guard !places.isEmpty else {
+            lookDue = true
+            return
+        }
         let app = NSRunningApplication(processIdentifier: pid)
         guard isChromiumApp(app) else { return }
         let bid = app?.bundleIdentifier
@@ -2541,9 +2849,30 @@ extension CanvasView {
         let maybeTearOff = isLikelyTabTearOff(
             createdPID: pid, activeTilePID: activeTile?.pid, leftMouseDown: leftDown, dragLeftAgo: dragAgo)
         let sourceTileID = activeTile?.id
+        let startWorldPoint = maybeTearOff ? currentTearOffWorldPoint(sourceTileID: sourceTileID) : nil
 
-        axQueue.async { [weak self] in
-            guard let id = axWindowID(e) else { return }
+        // Track mid-drag tear-off inspection synchronously BEFORE hopping off main so `refresh()` cannot
+        // prematurely adopt the transient window while `axQueue` inspects it.
+        if maybeTearOff {
+            Self.pendingTearOffInspecting[pid, default: 0] += 1
+        } else {
+            lookDue = true
+            pollFast = max(pollFast, CACurrentMediaTime() + 1.5)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.lookDue = true }
+        }
+
+        Self.pidAXQueue(for: pid).async { [weak self] in
+            let finishInspect = {
+                guard maybeTearOff else { return }
+                DispatchQueue.main.async {
+                    let rem = (Self.pendingTearOffInspecting[pid] ?? 1) - 1
+                    Self.pendingTearOffInspecting[pid] = rem > 0 ? rem : nil
+                }
+            }
+            guard let id = axWindowID(e) else {
+                finishInspect()
+                return
+            }
             let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first
             let layer = (info?[kCGWindowLayer as String] as? Int) ?? 0
             let vals = axValues(
@@ -2587,24 +2916,29 @@ extension CanvasView {
                     )
                     DispatchQueue.main.async { self?.lookDue = true }
                 }
+                finishInspect()
                 return
             }
 
             // Case C: Tab tear-off detected while dragging out of an active tile — keep drag coherent until mouse-up.
             if maybeTearOff, layer == 0, role == kAXWindowRole as String, !isModal, !isFull {
                 DispatchQueue.main.async {
+                    let rem = (Self.pendingTearOffInspecting[pid] ?? 1) - 1
+                    Self.pendingTearOffInspecting[pid] = rem > 0 ? rem : nil
                     guard let self, !Tile.quitting, self.tiles[id] == nil, self.movedOut[id] == nil,
                         Self.pendingTearOffs[id] == nil
                     else { return }
                     Self.pendingTearOffs[id] = PendingTearOff(
                         sourceTileID: sourceTileID, pid: pid, ax: e, startedAt: CACurrentMediaTime(),
-                        bundleID: bid, isWebApp: isWeb)
+                        bundleID: bid, isWebApp: isWeb, startWorldPoint: startWorldPoint,
+                        lastWorldPoint: startWorldPoint)
                     log("tear-off: tracking detached tab window \(id) until drop")
                     self.watchTearOffDrop(id: id)
                 }
                 return
             }
 
+            finishInspect()
             // Case D: Direct-in-Chukki new standard browser window (Cmd-N, Cmd-Shift-N, target=_blank, external link).
             guard role == kAXWindowRole as String, subrole == kAXStandardWindowSubrole as String,
                 !isModal, !isFull, layer == 0

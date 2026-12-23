@@ -159,6 +159,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         guard restTimer == nil else { return }
         restTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] t in
             self?.updateLOD()
+            self?.deferUnstagedLaunchStreams()
+            self?.drainLandingCallbacks()
             if self?.settled != false {
                 t.invalidate()
                 self?.restTimer = nil
@@ -234,11 +236,11 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     /// questions to Chrome every 2 s, also in the middle of a scroll.
     var lookDue = true, lookedAt = 0.0
     func lookWindows() {
-        resumeTile()  // the screenshot case: no app comes to the front when it ends
         guard
             window?.occlusionState.contains(.visible) != true
                 || (fly == nil && steering == nil && drag == nil && resizing == nil)
         else { return }  // the next look, at most 2 s on: the list costs late frames. Out of sight no flight lands
+        resumeTile()  // the screenshot case: no app comes to the front when it ends
         // behind a closed lid the hidden display lies elsewhere, so no window is at its place
         if stageIDs.contains(CGMainDisplayID()) { return }
         // another app is active on the stage: it can open a window there with no notice.
@@ -271,17 +273,24 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // The stage: a display you cannot see. The real Chrome windows live there, each at its own place, never
     // covered, so they keep painting.
     var windClock: Timer?  // the hidden displays end behind a quit (Quit.swift)
-    var systemAsleep = false, wokeAt = -99.0
+    var systemAsleep = false { didSet { lidWatch?.setPaused(stages.isEmpty || systemAsleep) } }
+    var wokeAt = -99.0
+    var lastRestreamStageAt = -99.0
+    private var screenWasLocked = false
+    private var themeDeferredUntilWindow = false
     var growing = false  // setLive waits for its moment
     // Lid.swift. lidAway: no hidden display, the lid falls or is shut; fellAt: when it last fell
     // lidPage, lidFront: as it fell, a page was in full screen, the canvas was in front; tucked: the browsers it hides;
     // picturesKept: the tiles hold their pictures for it, not for a page's full screen
     var lidWatch: LidWatch?, lidAway = false, fellAt = -99.0, lidPage = false, lidFront = false, picturesKept = false,
         tuckedOnce = false,
-        tucked: Set<pid_t> = []
+        tucked: Set<pid_t> = [],
+        lidPageWas: (id: CGWindowID, size: CGSize)?,
+        lidBackGen = 0
     // the hidden display's parts, one for each live window (stageCut); which corner and number the newest one has; when
     // the last page left its full screen
-    var stageParts = 1, stageTurn = true, pageOutAt = -99.0
+    var stageParts = 1 { didSet { if stageParts != oldValue { invalidateStageCuts() } } }
+    var stageTurn = true, pageOutAt = -99.0
     var stageAt = -99.0  // when this app last changed a hidden display; a quit waits for it
     var dying: [CGVirtualDisplay] = []  // hidden displays on their way out (dropStage)
     // stages: one, or none. floors: each covers its display's desktop (layoutStage)
@@ -291,7 +300,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         get { livePinState.ids }
         set { livePinState.ids = newValue }
     }
-    var stages: [CGVirtualDisplay] = [], stageBounds = Area(), floors: [NSWindow] = []
+    var stages: [CGVirtualDisplay] = [] { didSet { lidWatch?.setPaused(stages.isEmpty || systemAsleep) } }
+    var stageBounds = Area() { didSet { invalidateStageCuts() } }
+    var floors: [NSWindow] = []
+    var stageCutsCache: (room: CGFloat, cuts: [CGRect])?
+    func invalidateStageCuts() { stageCutsCache = nil }
+    var landingCallbacks: [() -> Void] = []
     var places: [CGRect] = [] { didSet { invalidateSlotCache() } }
     var stageIDs: [CGDirectDisplayID] { stages.map(\.displayID) }
     /// Every hidden display that is on, those on their way out too: none of them is a screen of yours.
@@ -778,7 +792,14 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             self.wake()
         }
         rebuildPileLookup()
-        applyTheme(animated: false)
+        // Defer Desktop/Glass theme baking until viewDidMoveToWindow so we never bake a 0x0@2x wallpaper at init.
+        let initialTheme = Settings.shared.theme
+        if window == nil && (initialTheme.isDesktop || initialTheme.name == "Glass") {
+            themeDeferredUntilWindow = true
+            ink = initialTheme.ink
+        } else {
+            applyTheme(animated: false)
+        }
         makeMap()
         paintInk(Settings.shared.theme)  // the map and the toolbar exist now
         startCoach()  // Toast.swift
@@ -808,18 +829,26 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     log("sleep: \(n.name.rawValue), rested \(self.tiles.count) stream(s)")
                 })
         }
-        // No observer of wake or unlock existed, so Stale tiles waited for a click. 1 s after either, each
-        // gets a new stream, and again at 4 s: after a sleep a tile is Stale only 3 s after its stream
-        // stopped, so the 1 s pass found none.
+        // No observer of wake or unlock existed, so Stale tiles waited for a click. On plain screen unlock (no sleep),
+        // avoid bumping DisplayGate/wokeAt so recovery is instant; on real sleep/display wake keep the 2.6 s / 12 s
+        // invariants intact. Run `updateLOD(force: true)` before starting `fresh: true` streams so tiles boot directly
+        // at their live rate once instead of starting at stale 1 FPS and immediately reconfiguring.
         let wakeUp: (Notification) -> Void = { [weak self] n in
             guard let self else { return }
-            // the first of up to 4 is the screen coming on; the unlock and the repeats change no display
-            DisplayGate.markChanged(real: self.systemAsleep)
-            self.systemAsleep = false
-            self.wokeAt = CACurrentMediaTime()
+            let isPlainUnlock = n.name.rawValue == "com.apple.screenIsUnlocked" && !self.systemAsleep
+            if !isPlainUnlock {
+                // the first of up to 4 is the screen coming on; the unlock and the repeats change no display
+                DisplayGate.markChanged(real: self.systemAsleep)
+                self.systemAsleep = false
+                self.wokeAt = CACurrentMediaTime()
+            }
+            self.screenWasLocked = false
+            if self.lidAway { self.nudgeLidBack() }
             guard !self.wakePending else { return }  // an unlock sends up to 4 of these: one pass (review)
             self.wakePending = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            let initialDelay: Double = isPlainUnlock ? 0.08 : 1.0
+            let wakeStartedAt = CACurrentMediaTime()
+            DispatchQueue.main.asyncAfter(deadline: .now() + initialDelay) {
                 self.wakePending = false
                 told = false
                 silentAt = []
@@ -831,13 +860,35 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                             return log(
                                 "wake: \(n.name.rawValue), deferred until a real display is back (lid=\(lidClosed()))")
                         }
-                        let toWake = self.tiles.values.filter {
-                            $0.paused == .stale || $0.shown == nil || $0.lod.res == 0
+                        // Skip redundant restreaming when `restreamStage` already refreshed streams moments ago.
+                        if CACurrentMediaTime() - self.lastRestreamStageAt < 1.5 {
+                            self.updateLOD(force: true)
+                            self.streamsCheckDue = true
+                            self.wake()
+                            return
                         }
-                        log("wake: \(n.name.rawValue), new streams for \(toWake.count) stale/rested windows")
+                        // Compute live `wanted` LODs (e.g. 120 FPS) BEFORE starting fresh streams so tiles boot once
+                        // directly at their target rate instead of starting at stale 1 FPS and reconfiguring twice.
+                        self.updateLOD(force: true)
+                        let toWake = self.tiles.values.filter { t in
+                            guard t.window != nil, t.paused != .shared else { return false }
+                            if d > 0 {
+                                Tile.lock.lock()
+                                let seen = t.lastPicture
+                                Tile.lock.unlock()
+                                // Skip the +3 s retry for tiles already delivering fresh frames since wake.
+                                if seen >= wakeStartedAt && t.shown != nil && t.lod.res > 0 && t.paused != .stale {
+                                    return false
+                                }
+                            }
+                            return t.paused == .stale || t.shown == nil || t.lod.res == 0
+                        }
+                        if !toWake.isEmpty {
+                            log("wake: \(n.name.rawValue), new streams for \(toWake.count) stale/rested windows")
+                        }
                         toWake.forEach {
                             $0.restreams = 0
-                            let target = $0.lod.res > 0 && $0.lod.fps > 0 ? $0.lod : $0.wanted
+                            let target = $0.wanted.res > 0 && $0.wanted.fps > 0 ? $0.wanted : $0.lod
                             if target.res > 0, target.fps > 0 { $0.setLOD(target, fresh: true) }
                         }
                         if let p = self.pip, p.shown == nil || p.lod.res == 0,
@@ -849,7 +900,6 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                                 ? p.lod : LOD(res: self.miniLOD(p).res, fps: min(stageHz, 60))
                             if target.res > 0, target.fps > 0 { p.setLOD(target, fresh: true) }
                         }
-                        self.updateLOD(force: true)
                         self.streamsCheckDue = true
                         self.wake()
                     }
@@ -864,6 +914,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 NSWorkspace.shared.notificationCenter.addObserver(
                     forName: name, object: nil, queue: .main, using: wakeUp))
         }
+        ownedDistObservers.append(
+            DistributedNotificationCenter.default().addObserver(
+                forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main
+            ) { [weak self] _ in
+                self?.screenWasLocked = true
+            })
         ownedDistObservers.append(
             DistributedNotificationCenter.default().addObserver(
                 forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main, using: wakeUp))
@@ -1059,6 +1115,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 // only when the stage itself changed and a real hardware display is online.
                 s.updateBackingScale()
                 s.screenChanged()
+                if s.lidAway { s.nudgeLidBack() }
                 if !s.stages.isEmpty, !s.systemAsleep, !lidClosed(), !s.stageIDs.contains(CGMainDisplayID()),
                     hasRealDisplay(not: s.stageIDs), s.stageIDs.map(stageShape) != s.stageShapeSeen
                 {
@@ -1098,6 +1155,15 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         for observer in watchers.values {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
         }
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        if themeDeferredUntilWindow {
+            themeDeferredUntilWindow = false
+            applyTheme(animated: false)
+        }
+        updateBackingScale()
     }
     func updateBackingScale() {
         let scale = max(window?.backingScaleFactor ?? 2, 1)

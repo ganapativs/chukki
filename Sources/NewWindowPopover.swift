@@ -286,18 +286,137 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
     static let maxHeight: CGFloat = 580
     static let lastBrowserKey = "lastNewWindowBrowser"
 
+    private static let sharedIconCache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 128
+        return c
+    }()
+    private static var resolvedSymlinkCache: [String: String] = [:]
+
+    private final class DockTileSlot {
+        let view = LauncherHitView()
+        let iconView = NSImageView()
+        let nameLabel: NSTextField
+        let dot = NSView()
+        init(ink: NSColor) {
+            view.wantsLayer = true
+            view.layer!.cornerRadius = 11
+            view.layer!.cornerCurve = .continuous
+            iconView.imageScaling = .scaleProportionallyUpOrDown
+            view.addSubview(iconView)
+            nameLabel = textLabel("", (9.5, .medium, 0), ink.withAlphaComponent(Tokens.inkSecondary), align: .center)
+            nameLabel.lineBreakMode = .byTruncatingTail
+            view.addSubview(nameLabel)
+            dot.wantsLayer = true
+            dot.layer!.cornerRadius = 2
+            dot.layer!.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.9).cgColor
+            view.addSubview(dot)
+        }
+    }
+
+    private final class EntryRowSlot {
+        let row = LauncherHitView()
+        let appIconView = NSImageView()
+        let badge = NSView()
+        let badgeIcon = NSImageView()
+        let badgeMono: NSTextField
+        let titleLabel: NSTextField
+        let subLabel: NSTextField
+        let altButton = LauncherHitView()
+        let altLabel: NSTextField
+        let tagView = NSView()
+        let tagLabel: NSTextField
+        var entryIndex = -1
+        var entryIncognito = false
+        var hasAltButton = false
+
+        init(ink: NSColor) {
+            row.wantsLayer = true
+            row.layer!.cornerRadius = 9
+            row.layer!.cornerCurve = .continuous
+            row.addSubview(appIconView)
+
+            badge.wantsLayer = true
+            badge.layer!.cornerRadius = 12
+            badgeIcon.imageScaling = .scaleNone
+            badgeIcon.imageAlignment = .alignCenter
+            badge.addSubview(badgeIcon)
+            badgeMono = textLabel(
+                "", (10.5, .semibold, 0), ink.withAlphaComponent(Tokens.inkPrimary), align: .center)
+            badgeMono.frame = NSRect(x: 0, y: 5, width: 24, height: 14)
+            badge.addSubview(badgeMono)
+            row.addSubview(badge)
+
+            titleLabel = textLabel("", (13, .medium, 0), ink.withAlphaComponent(Tokens.inkPrimary))
+            titleLabel.lineBreakMode = .byTruncatingTail
+            row.addSubview(titleLabel)
+
+            subLabel = textLabel("", (10.5, .regular, 0), ink.withAlphaComponent(Tokens.inkTertiary))
+            subLabel.lineBreakMode = .byTruncatingTail
+            row.addSubview(subLabel)
+
+            altButton.wantsLayer = true
+            altButton.layer!.cornerRadius = 10
+            altButton.layer!.borderWidth = Tokens.hairline
+            altLabel = textLabel("", (10, .medium, 0), ink.withAlphaComponent(Tokens.inkSecondary), align: .center)
+            altButton.addSubview(altLabel)
+            row.addSubview(altButton)
+
+            tagView.wantsLayer = true
+            tagView.layer!.cornerRadius = 6
+            tagLabel = textLabel("", (9.5, .semibold, 0), ink.withAlphaComponent(Tokens.inkSecondary), align: .center)
+            tagView.addSubview(tagLabel)
+            row.addSubview(tagView)
+        }
+    }
+
+    private final class WebChipSlot {
+        let view = LauncherHitView()
+        let iconView = NSImageView(frame: NSRect(x: 7, y: 5, width: 16, height: 16))
+        let label: NSTextField
+        let dot = NSView()
+        init(ink: NSColor) {
+            view.wantsLayer = true
+            view.layer!.cornerRadius = 8
+            view.layer!.cornerCurve = .continuous
+            view.addSubview(iconView)
+            label = textLabel("", (11.5, .medium, 0), ink.withAlphaComponent(Tokens.inkPrimary))
+            label.lineBreakMode = .byTruncatingTail
+            view.addSubview(label)
+            dot.wantsLayer = true
+            dot.layer!.cornerRadius = 2.5
+            dot.layer!.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.9).cgColor
+            view.addSubview(dot)
+        }
+    }
+
     private let ink: NSColor
     private let light: Bool
     private let privateAccent: NSColor
     private var model: NewWindowLauncherModel
     private var pickIndex = 0
+    private var visibleTop = 0
+    private var visibleMaxRows = 5
     private var visibleEntries: [NewWindowEntry] = []
     private var glassPanel: NSView!
     private let searchField = NSTextField()
     private let bodyContainer = NSView()
     private let opensDown: Bool
     private let anchorPoint: CGPoint
-    private let iconCache = NSCache<NSString, NSImage>()
+    private let lensIcon = NSImageView()
+    private let topDivider = NSView()
+    private let dockDivider = NSView()
+    private let sectionHead: NSTextField
+    private let statusLabel: NSTextField
+    private let statusDot = NSView()
+    private let emptyLabel: NSTextField
+    private let chipsDivider = NSView()
+    private let chipsHead: NSTextField
+    private let footerDivider = NSView()
+    private let footerHint: NSTextField
+    private var dockSlots: [DockTileSlot] = []
+    private var rowSlots: [EntryRowSlot] = []
+    private var chipSlots: [WebChipSlot] = []
     var onPick: ((NewWindowTarget) -> Void)?
     var onDismiss: (() -> Void)?
 
@@ -313,6 +432,11 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         self.privateAccent = light ? hex(0x4537B8) : hex(0x9A8FFF)
         self.anchorPoint = anchor
         self.opensDown = opensDown
+        self.sectionHead = textLabel("", Tokens.sheetHead, ink.withAlphaComponent(Tokens.inkSecondary))
+        self.statusLabel = textLabel("", (10, .medium, 0), ink.withAlphaComponent(Tokens.inkSecondary), align: .right)
+        self.emptyLabel = textLabel("", Tokens.body, ink.withAlphaComponent(Tokens.inkTertiary), align: .center)
+        self.chipsHead = textLabel("Web Apps", Tokens.sheetHead, ink.withAlphaComponent(Tokens.inkSecondary))
+        self.footerHint = textLabel("", (10, .medium, 0.1), ink.withAlphaComponent(Tokens.inkTertiary), align: .center)
         super.init(frame: NSRect(x: 0, y: 0, width: Self.popoverWidth, height: 320))
         wantsLayer = true
         setAccessibilityElement(true)
@@ -324,11 +448,19 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     private func appIcon(for url: URL, size: CGFloat) -> NSImage {
-        // Resolve macOS cryptex symlinks (e.g. /Applications/Safari.app) so Safari renders without an alias arrow.
-        let resolved = url.resolvingSymlinksInPath()
-        let key = "\(resolved.path)#\(Int(size))" as NSString
-        if let hit = iconCache.object(forKey: key) { return hit }
-        let src = NSWorkspace.shared.icon(forFile: resolved.path)
+        // Resolve macOS cryptex symlinks once per path (e.g. /Applications/Safari.app) so Safari renders without an alias arrow.
+        let rawPath = url.path
+        let resolvedPath: String
+        if let hit = Self.resolvedSymlinkCache[rawPath] {
+            resolvedPath = hit
+        } else {
+            let r = url.resolvingSymlinksInPath().path
+            Self.resolvedSymlinkCache[rawPath] = r
+            resolvedPath = r
+        }
+        let key = "\(resolvedPath)#\(Int(size))" as NSString
+        if let hit = Self.sharedIconCache.object(forKey: key) { return hit }
+        let src = NSWorkspace.shared.icon(forFile: resolvedPath)
         let target = NSSize(width: size, height: size)
         let px = Int(size * 2)
         // Bake synchronously into a concrete @2x bitmap so first-frame off-screen renders never draw blank icons.
@@ -343,12 +475,12 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             NSGraphicsContext.restoreGraphicsState()
             let baked = NSImage(size: target)
             baked.addRepresentation(rep)
-            iconCache.setObject(baked, forKey: key)
+            Self.sharedIconCache.setObject(baked, forKey: key)
             return baked
         }
         let img = src.copy() as? NSImage ?? src
         img.size = target
-        iconCache.setObject(img, forKey: key)
+        Self.sharedIconCache.setObject(img, forKey: key)
         return img
     }
 
@@ -369,6 +501,26 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         searchField.setAccessibilityLabel("Filter browsers, profiles, and apps")
         content.addSubview(bodyContainer)
         content.addSubview(searchField)  // over the body, which fills the panel and would take its clicks
+
+        lensIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 12.5, weight: .medium))
+        lensIcon.imageScaling = .scaleNone
+        lensIcon.imageAlignment = .alignCenter
+        lensIcon.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
+        bodyContainer.addSubview(lensIcon)
+
+        let divColor = ink.withAlphaComponent(0.10).cgColor
+        for d in [topDivider, dockDivider, chipsDivider, footerDivider] {
+            d.wantsLayer = true
+            d.layer!.backgroundColor = divColor
+            bodyContainer.addSubview(d)
+        }
+        statusDot.wantsLayer = true
+        statusDot.layer!.cornerRadius = 2.5
+        statusDot.layer!.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.9).cgColor
+        for v in [sectionHead, statusLabel, statusDot, emptyLabel, chipsHead, footerHint] as [NSView] {
+            bodyContainer.addSubview(v)
+        }
     }
 
     func updateProfiles(_ profiles: [String: [String]]) {
@@ -490,15 +642,27 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         CATransaction.commit()
     }
 
-    private func divider(y: CGFloat, inset: CGFloat = 12) -> NSView {
-        let d = NSView(frame: NSRect(x: inset, y: y, width: Self.popoverWidth - inset * 2, height: Tokens.hairline))
-        d.wantsLayer = true
-        d.layer!.backgroundColor = ink.withAlphaComponent(0.10).cgColor
-        return d
+    private func updateSelectionHighlights() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for slot in rowSlots where !slot.row.isHidden {
+            let picked = slot.entryIndex == pickIndex
+            let pickFill =
+                slot.entryIncognito
+                ? privateAccent.withAlphaComponent(light ? 0.14 : 0.22).cgColor
+                : ink.withAlphaComponent(light ? 0.08 : 0.13).cgColor
+            slot.row.restingFill = picked ? pickFill : nil
+            slot.row.layer!.backgroundColor = slot.row.restingFill
+            if slot.hasAltButton {
+                slot.altButton.restingFill =
+                    ink.withAlphaComponent(picked ? (light ? 0.11 : 0.11) : (light ? 0.06 : 0.07)).cgColor
+                slot.altButton.layer!.backgroundColor = slot.altButton.restingFill
+            }
+        }
+        CATransaction.commit()
     }
 
     private func rebuildBody() {
-        bodyContainer.subviews.forEach { $0.removeFromSuperview() }
         let W = Self.popoverWidth
         let pad: CGFloat = 12
         let isSearching = !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -511,6 +675,7 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         let sectionHeadH: CGFloat = isSearching ? 0 : 26
         let rowH: CGFloat = 40
         let maxRows = isSearching ? min(visibleEntries.count, 7) : min(visibleEntries.count, 5)
+        visibleMaxRows = max(maxRows, 1)
         let rowsH: CGFloat = visibleEntries.isEmpty ? 48 : CGFloat(maxRows) * rowH
         let shownChips = Array(webChips.prefix(10))
         let chipRows = shownChips.isEmpty ? 0 : (shownChips.count + 1) / 2
@@ -524,22 +689,15 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         // Re-pin the anchored edge immediately so switching browsers or filtering causes zero vertical shift.
         if let sup = superview { position(in: sup.bounds) }
 
-        // 1. Header: full-width search field (no redundant Normal/Private toggle)
+        // 1. Header: full-width search field (reused in place)
         let topY = totalH - headerH
-        let lensIcon = NSImageView(frame: NSRect(x: pad + 3, y: topY + (headerH - 16) / 2, width: 16, height: 16))
-        lensIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 12.5, weight: .medium))
-        lensIcon.imageScaling = .scaleNone
-        lensIcon.imageAlignment = .alignCenter
-        lensIcon.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
-        bodyContainer.addSubview(lensIcon)
-
+        lensIcon.frame = NSRect(x: pad + 3, y: topY + (headerH - 16) / 2, width: 16, height: 16)
         searchField.frame = NSRect(x: pad + 24, y: topY, width: W - pad * 2 - 28, height: headerH)
-        bodyContainer.addSubview(divider(y: topY, inset: 0))
+        topDivider.frame = NSRect(x: 0, y: topY, width: W, height: Tokens.hairline)
 
         var cursorY = topY
 
-        // 2. Browser Dock Strip (hidden while searching or only 1 browser installed)
+        // 2. Browser Dock Strip (reused tiles, hidden while searching or only 1 browser installed)
         if dockH > 0 {
             cursorY -= dockH
             let count = min(model.browsers.count, 7)
@@ -549,163 +707,166 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             let totalDockW = CGFloat(count) * tileW + CGFloat(count - 1) * tileGap
             let startX = ((W - totalDockW) / 2).rounded()
 
+            while dockSlots.count < count {
+                let slot = DockTileSlot(ink: ink)
+                bodyContainer.addSubview(slot.view)
+                dockSlots.append(slot)
+            }
+            let selColor = ink.withAlphaComponent(light ? 0.08 : 0.14).cgColor
             for (i, b) in model.browsers.prefix(count).enumerated() {
+                let slot = dockSlots[i]
                 let selected = b.bundleID == model.selectedBrowser?.bundleID
-                let tile = LauncherHitView(
-                    frame: NSRect(x: startX + CGFloat(i) * (tileW + tileGap), y: cursorY + 7, width: tileW, height: 64))
-                tile.wantsLayer = true
-                tile.layer!.cornerRadius = 11
-                tile.layer!.cornerCurve = .continuous
-                let selColor = ink.withAlphaComponent(light ? 0.08 : 0.14).cgColor
-                tile.restingFill = selected ? selColor : nil
-                tile.hoverFill = selected ? selColor : ink.withAlphaComponent(0.06).cgColor
-                tile.layer!.backgroundColor = tile.restingFill
-                if selected {
-                    tile.layer!.borderWidth = 1
-                    tile.layer!.borderColor = ink.withAlphaComponent(0.18).cgColor
-                }
-                let iv = NSImageView(frame: NSRect(x: ((tileW - 30) / 2).rounded(), y: 26, width: 30, height: 30))
-                iv.image = appIcon(for: b.url, size: 30)
-                iv.imageScaling = .scaleProportionallyUpOrDown
-                tile.addSubview(iv)
+                slot.view.isHidden = false
+                slot.view.frame = NSRect(
+                    x: startX + CGFloat(i) * (tileW + tileGap), y: cursorY + 7, width: tileW, height: 64)
+                slot.view.restingFill = selected ? selColor : nil
+                slot.view.hoverFill = selected ? selColor : ink.withAlphaComponent(0.06).cgColor
+                slot.view.layer!.backgroundColor = slot.view.restingFill
+                slot.view.layer!.borderWidth = selected ? 1 : 0
+                slot.view.layer!.borderColor = selected ? ink.withAlphaComponent(0.18).cgColor : nil
 
-                let name = textLabel(
-                    b.shortName, (9.5, selected ? .semibold : .medium, 0),
-                    ink.withAlphaComponent(selected ? Tokens.inkPrimary : Tokens.inkSecondary), align: .center)
-                name.lineBreakMode = .byTruncatingTail
-                name.frame = NSRect(x: 1, y: 11, width: tileW - 2, height: 13)
-                tile.addSubview(name)
+                slot.iconView.frame = NSRect(x: ((tileW - 30) / 2).rounded(), y: 26, width: 30, height: 30)
+                slot.iconView.image = appIcon(for: b.url, size: 30)
 
-                if b.isRunning {
-                    let dot = NSView(frame: NSRect(x: (tileW - 4) / 2, y: 4.5, width: 4, height: 4))
-                    dot.wantsLayer = true
-                    dot.layer!.cornerRadius = 2
-                    dot.layer!.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.9).cgColor
-                    tile.addSubview(dot)
-                }
-                tile.toolTip = "\(b.fullName) (\u{2318}\(i + 1)) \u{00B7} Double-click to open"
-                tile.setAccessibilityElement(true)
-                tile.setAccessibilityRole(.button)
-                tile.setAccessibilityLabel("\(b.fullName)\(b.isRunning ? ", running" : "")")
-                tile.onClick = { [weak self] mods in
+                slot.nameLabel.stringValue = b.shortName
+                slot.nameLabel.font = Tokens.font((9.5, selected ? .semibold : .medium, 0))
+                slot.nameLabel.textColor = ink.withAlphaComponent(selected ? Tokens.inkPrimary : Tokens.inkSecondary)
+                slot.nameLabel.frame = NSRect(x: 1, y: 11, width: tileW - 2, height: 13)
+
+                slot.dot.isHidden = !b.isRunning
+                slot.dot.frame = NSRect(x: (tileW - 4) / 2, y: 4.5, width: 4, height: 4)
+
+                slot.view.toolTip = "\(b.fullName) (\u{2318}\(i + 1)) \u{00B7} Double-click to open"
+                slot.view.setAccessibilityElement(true)
+                slot.view.setAccessibilityRole(.button)
+                slot.view.setAccessibilityLabel("\(b.fullName)\(b.isRunning ? ", running" : "")")
+                slot.view.onClick = { [weak self] mods in
                     if mods.contains(.option) {
                         self?.onPick?(.browser(bundleID: b.bundleID, profile: nil, incognito: true))
                     } else {
                         self?.selectBrowser(b.bundleID)
                     }
                 }
-                tile.onDoubleClick = { [weak self] in
+                slot.view.onDoubleClick = { [weak self] in
                     self?.onPick?(.browser(bundleID: b.bundleID, profile: nil, incognito: false))
                 }
-                bodyContainer.addSubview(tile)
             }
-            bodyContainer.addSubview(divider(y: cursorY, inset: pad))
+            for i in count..<dockSlots.count { dockSlots[i].view.isHidden = true }
+            dockDivider.isHidden = false
+            dockDivider.frame = NSRect(x: pad, y: cursorY, width: W - pad * 2, height: Tokens.hairline)
+        } else {
+            for slot in dockSlots { slot.view.isHidden = true }
+            dockDivider.isHidden = true
         }
 
         // 3. Section header for selected browser
         if !isSearching, let b = model.selectedBrowser {
             cursorY -= sectionHeadH
-            let head = textLabel(b.fullName, Tokens.sheetHead, ink.withAlphaComponent(Tokens.inkSecondary))
-            head.frame = NSRect(x: pad + 4, y: cursorY + 3, width: 220, height: 15)
-            bodyContainer.addSubview(head)
-
+            sectionHead.isHidden = false
+            sectionHead.stringValue = b.fullName
+            sectionHead.frame = NSRect(x: pad + 4, y: cursorY + 3, width: 220, height: 15)
+            statusLabel.isHidden = false
             if b.isRunning {
-                let status = textLabel(
-                    "Running", (10, .medium, 0), ink.withAlphaComponent(Tokens.inkSecondary), align: .right)
-                let labelW = ceil(status.intrinsicContentSize.width) + 5
-                status.frame = NSRect(x: W - pad - labelW - 4, y: cursorY + 4, width: labelW, height: 13)
-                bodyContainer.addSubview(status)
-                let dot = NSView(frame: NSRect(x: status.frame.minX - 9, y: cursorY + 8, width: 5, height: 5))
-                dot.wantsLayer = true
-                dot.layer!.cornerRadius = 2.5
-                dot.layer!.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.9).cgColor
-                bodyContainer.addSubview(dot)
+                statusLabel.stringValue = "Running"
+                statusLabel.textColor = ink.withAlphaComponent(Tokens.inkSecondary)
+                let labelW = ceil(statusLabel.intrinsicContentSize.width) + 5
+                statusLabel.frame = NSRect(x: W - pad - labelW - 4, y: cursorY + 4, width: labelW, height: 13)
+                statusDot.isHidden = false
+                statusDot.frame = NSRect(x: statusLabel.frame.minX - 9, y: cursorY + 8, width: 5, height: 5)
             } else {
-                let status = textLabel(
-                    "Will launch", (10, .medium, 0), ink.withAlphaComponent(Tokens.inkTertiary), align: .right)
-                status.frame = NSRect(x: W - pad - 88, y: cursorY + 4, width: 84, height: 13)
-                bodyContainer.addSubview(status)
+                statusLabel.stringValue = "Will launch"
+                statusLabel.textColor = ink.withAlphaComponent(Tokens.inkTertiary)
+                statusLabel.frame = NSRect(x: W - pad - 88, y: cursorY + 4, width: 84, height: 13)
+                statusDot.isHidden = true
             }
+        } else {
+            sectionHead.isHidden = true
+            statusLabel.isHidden = true
+            statusDot.isHidden = true
         }
 
-        // 4. Action / Profile / Search Result rows
+        // 4. Action / Profile / Search Result rows (pooled & reused across arrow keys and typing)
         if visibleEntries.isEmpty {
             cursorY -= 48
-            let empty = textLabel(
-                "No matches for \u{201C}\(model.query)\u{201D}", Tokens.body,
-                ink.withAlphaComponent(Tokens.inkTertiary), align: .center)
-            empty.frame = NSRect(x: pad, y: cursorY + 14, width: W - pad * 2, height: 18)
-            bodyContainer.addSubview(empty)
+            emptyLabel.isHidden = false
+            emptyLabel.stringValue = "No matches for \u{201C}\(model.query)\u{201D}"
+            emptyLabel.frame = NSRect(x: pad, y: cursorY + 14, width: W - pad * 2, height: 18)
+            for slot in rowSlots { slot.row.isHidden = true }
+            visibleTop = 0
         } else {
+            emptyLabel.isHidden = true
             let boldFont = Tokens.font((13, .semibold, 0))
             let regFont = Tokens.font((13, .medium, 0))
-            // the rows that hold the picked one: the arrow keys go past the last row that fits
             let top = max(0, pickIndex - maxRows + 1)
-            for (i, entry) in visibleEntries.enumerated().dropFirst(top).prefix(maxRows) {
+            visibleTop = top
+            let slice = Array(visibleEntries.enumerated().dropFirst(top).prefix(maxRows))
+            while rowSlots.count < slice.count {
+                let slot = EntryRowSlot(ink: ink)
+                bodyContainer.addSubview(slot.row)
+                rowSlots.append(slot)
+            }
+            for (slotIdx, (i, entry)) in slice.enumerated() {
                 cursorY -= rowH
+                let slot = rowSlots[slotIdx]
                 let picked = i == pickIndex
-                let row = LauncherHitView(frame: NSRect(x: 8, y: cursorY + 2, width: W - 16, height: rowH - 4))
-                row.wantsLayer = true
-                row.layer!.cornerRadius = 9
-                row.layer!.cornerCurve = .continuous
+                slot.entryIndex = i
+                slot.entryIncognito = entry.incognito
+                slot.row.isHidden = false
+                slot.row.frame = NSRect(x: 8, y: cursorY + 2, width: W - 16, height: rowH - 4)
                 let pickFill =
                     entry.incognito
                     ? privateAccent.withAlphaComponent(light ? 0.14 : 0.22).cgColor
                     : ink.withAlphaComponent(light ? 0.08 : 0.13).cgColor
-                row.restingFill = picked ? pickFill : nil
-                row.hoverFill =
+                slot.row.restingFill = picked ? pickFill : nil
+                slot.row.hoverFill =
                     entry.incognito
                     ? privateAccent.withAlphaComponent(0.18).cgColor : ink.withAlphaComponent(0.08).cgColor
-                row.layer!.backgroundColor = row.restingFill
+                slot.row.layer!.backgroundColor = slot.row.restingFill
 
                 // Leading badge: app icon (for web apps or search) or monogram / eyeglasses circle
                 let iconRect = NSRect(x: 8, y: 6, width: 24, height: 24)
                 if case .webApp(let url, _) = entry.target {
-                    let iv = NSImageView(frame: iconRect.insetBy(dx: 2, dy: 2))
-                    iv.image = appIcon(for: url, size: 20)
-                    row.addSubview(iv)
+                    slot.badge.isHidden = true
+                    slot.appIconView.isHidden = false
+                    slot.appIconView.frame = iconRect.insetBy(dx: 2, dy: 2)
+                    slot.appIconView.image = appIcon(for: url, size: 20)
                 } else if isSearching, let bid = entry.browserID,
                     let b = model.browsers.first(where: { $0.bundleID == bid })
                 {
-                    let iv = NSImageView(frame: iconRect.insetBy(dx: 1, dy: 1))
-                    iv.image = appIcon(for: b.url, size: 22)
-                    row.addSubview(iv)
+                    slot.badge.isHidden = true
+                    slot.appIconView.isHidden = false
+                    slot.appIconView.frame = iconRect.insetBy(dx: 1, dy: 1)
+                    slot.appIconView.image = appIcon(for: b.url, size: 22)
                 } else {
-                    let badge = NSView(frame: iconRect)
-                    badge.wantsLayer = true
-                    badge.layer!.cornerRadius = 12
-                    badge.layer!.backgroundColor =
+                    slot.appIconView.isHidden = true
+                    slot.badge.isHidden = false
+                    slot.badge.frame = iconRect
+                    slot.badge.layer!.backgroundColor =
                         entry.incognito
                         ? privateAccent.withAlphaComponent(0.24).cgColor
                         : ink.withAlphaComponent(Tokens.monogram).cgColor
                     if entry.incognito {
-                        let iv = NSImageView(frame: NSRect(x: 4, y: 4, width: 16, height: 16))
-                        iv.image = NSImage(systemSymbolName: "eyeglasses", accessibilityDescription: nil)?
+                        slot.badgeMono.isHidden = true
+                        slot.badgeIcon.isHidden = false
+                        slot.badgeIcon.frame = NSRect(x: 4, y: 4, width: 16, height: 16)
+                        slot.badgeIcon.image = NSImage(systemSymbolName: "eyeglasses", accessibilityDescription: nil)?
                             .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
-                        iv.imageScaling = .scaleNone
-                        iv.imageAlignment = .alignCenter
-                        iv.contentTintColor = privateAccent
-                        badge.addSubview(iv)
+                        slot.badgeIcon.contentTintColor = privateAccent
                     } else if let prof = entry.profile, !prof.isEmpty {
-                        let m = textLabel(
-                            monogram(prof) ?? String(prof.prefix(1)).uppercased(), (10.5, .semibold, 0),
-                            ink.withAlphaComponent(Tokens.inkPrimary), align: .center)
-                        m.frame = NSRect(x: 0, y: 5, width: 24, height: 14)
-                        badge.addSubview(m)
+                        slot.badgeIcon.isHidden = true
+                        slot.badgeMono.isHidden = false
+                        slot.badgeMono.stringValue = monogram(prof) ?? String(prof.prefix(1)).uppercased()
                     } else {
-                        let iv = NSImageView(frame: NSRect(x: 5, y: 5, width: 14, height: 14))
-                        iv.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)?
+                        slot.badgeMono.isHidden = true
+                        slot.badgeIcon.isHidden = false
+                        slot.badgeIcon.frame = NSRect(x: 5, y: 5, width: 14, height: 14)
+                        slot.badgeIcon.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)?
                             .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
-                        iv.imageScaling = .scaleNone
-                        iv.imageAlignment = .alignCenter
-                        iv.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
-                        badge.addSubview(iv)
+                        slot.badgeIcon.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
                     }
-                    row.addSubview(badge)
                 }
 
-                // Multi-profile rows get a single quiet Private pill (brightens on hover); single-profile browsers
-                // already show an explicit "New <PrivateLabel> Window" row so no pill is drawn there.
+                // Trailing Private pill (multi-profile) or search badge
                 var trailingW: CGFloat = 0
                 if case .browser(let bid, let prof, false) = entry.target, !isSearching,
                     (model.profiles[bid]?.count ?? 0) > 1
@@ -715,32 +876,29 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
                         52,
                         (altLabel as NSString).size(withAttributes: [.font: Tokens.font((10, .medium, 0))]).width + 16)
                     trailingW = altW + 8
-                    let alt = LauncherHitView(
-                        frame: NSRect(x: row.bounds.width - altW - 6, y: 8, width: altW, height: 20))
-                    alt.wantsLayer = true
-                    alt.layer!.cornerRadius = 10
-                    alt.restingFill =
+                    slot.hasAltButton = true
+                    slot.tagView.isHidden = true
+                    slot.altButton.isHidden = false
+                    slot.altButton.frame = NSRect(x: slot.row.bounds.width - altW - 6, y: 8, width: altW, height: 20)
+                    slot.altButton.restingFill =
                         ink.withAlphaComponent(picked ? (light ? 0.11 : 0.11) : (light ? 0.06 : 0.07)).cgColor
-                    alt.hoverFill = privateAccent.withAlphaComponent(light ? 0.18 : 0.26).cgColor
-                    alt.layer!.backgroundColor = alt.restingFill
-                    alt.layer!.borderWidth = Tokens.hairline
-                    alt.layer!.borderColor = ink.withAlphaComponent(light ? 0.14 : 0.12).cgColor
-                    let al = textLabel(
-                        altLabel, (10, .medium, 0), ink.withAlphaComponent(Tokens.inkSecondary), align: .center)
-                    al.frame = NSRect(x: 0, y: 3, width: altW, height: 13)
-                    alt.addSubview(al)
-                    alt.onHoverChange = { [weak self] over in
-                        guard let self else { return }
+                    slot.altButton.hoverFill = privateAccent.withAlphaComponent(light ? 0.18 : 0.26).cgColor
+                    slot.altButton.layer!.backgroundColor = slot.altButton.restingFill
+                    slot.altButton.layer!.borderColor = ink.withAlphaComponent(light ? 0.14 : 0.12).cgColor
+                    slot.altLabel.stringValue = altLabel
+                    slot.altLabel.textColor = ink.withAlphaComponent(Tokens.inkSecondary)
+                    slot.altLabel.frame = NSRect(x: 0, y: 3, width: altW, height: 13)
+                    slot.altButton.onHoverChange = { [weak self, weak al = slot.altLabel] over in
+                        guard let self, let al else { return }
                         al.textColor =
                             over ? self.privateAccent : self.ink.withAlphaComponent(Tokens.inkSecondary)
                     }
-                    alt.onClick = { [weak self] _ in
+                    slot.altButton.onClick = { [weak self] _ in
                         self?.onPick?(.browser(bundleID: bid, profile: prof, incognito: true))
                     }
-                    alt.setAccessibilityElement(true)
-                    alt.setAccessibilityRole(.button)
-                    alt.setAccessibilityLabel("New \(altLabel) Window for \(entry.title)")
-                    row.addSubview(alt)
+                    slot.altButton.setAccessibilityElement(true)
+                    slot.altButton.setAccessibilityRole(.button)
+                    slot.altButton.setAccessibilityLabel("New \(altLabel) Window for \(entry.title)")
                 } else if isSearching {
                     let chipLabel = entry.incognito ? entry.privateLabel : entry.browserShortName
                     let cw = max(
@@ -748,46 +906,47 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
                         (chipLabel as NSString).size(withAttributes: [.font: Tokens.font((9.5, .semibold, 0))]).width
                             + 12)
                     trailingW = cw + 10
-                    let tag = NSView(frame: NSRect(x: row.bounds.width - cw - 8, y: 8, width: cw, height: 18))
-                    tag.wantsLayer = true
-                    tag.layer!.cornerRadius = 6
-                    tag.layer!.backgroundColor =
+                    slot.hasAltButton = false
+                    slot.altButton.isHidden = true
+                    slot.tagView.isHidden = false
+                    slot.tagView.frame = NSRect(x: slot.row.bounds.width - cw - 8, y: 8, width: cw, height: 18)
+                    slot.tagView.layer!.backgroundColor =
                         entry.incognito
                         ? privateAccent.withAlphaComponent(0.18).cgColor
                         : ink.withAlphaComponent(0.08).cgColor
-                    let tl = textLabel(
-                        chipLabel, (9.5, .semibold, 0),
-                        entry.incognito ? privateAccent : ink.withAlphaComponent(Tokens.inkSecondary), align: .center)
-                    tl.frame = NSRect(x: 0, y: 2.5, width: cw, height: 13)
-                    tag.addSubview(tl)
-                    row.addSubview(tag)
+                    slot.tagLabel.stringValue = chipLabel
+                    slot.tagLabel.textColor =
+                        entry.incognito ? privateAccent : ink.withAlphaComponent(Tokens.inkSecondary)
+                    slot.tagLabel.frame = NSRect(x: 0, y: 2.5, width: cw, height: 13)
+                } else {
+                    slot.hasAltButton = false
+                    slot.altButton.isHidden = true
+                    slot.tagView.isHidden = true
                 }
 
-                let textW = row.bounds.width - 44 - trailingW - 8
-                let titleLabel = textLabel("", (13, .medium, 0), ink.withAlphaComponent(Tokens.inkPrimary))
-                titleLabel.lineBreakMode = .byTruncatingTail
+                let textW = slot.row.bounds.width - 44 - trailingW - 8
                 if isSearching {
-                    titleLabel.attributedStringValue = highlightedTitle(
+                    slot.titleLabel.attributedStringValue = highlightedTitle(
                         entry.title, query: model.query,
                         base: ink.withAlphaComponent(Tokens.inkSecondary),
                         match: ink.withAlphaComponent(Tokens.inkPrimary),
                         font: regFont, boldFont: boldFont)
                 } else {
-                    titleLabel.stringValue = entry.title
+                    slot.titleLabel.font = regFont
+                    slot.titleLabel.textColor = ink.withAlphaComponent(Tokens.inkPrimary)
+                    slot.titleLabel.stringValue = entry.title
                 }
                 let hasSub = isSearching || !entry.subtitle.isEmpty
-                titleLabel.frame = NSRect(x: 40, y: hasSub ? 17 : 10, width: textW, height: 16)
-                row.addSubview(titleLabel)
+                slot.titleLabel.frame = NSRect(x: 40, y: hasSub ? 17 : 10, width: textW, height: 16)
+                slot.subLabel.isHidden = !hasSub
                 if hasSub {
-                    let sub = textLabel(entry.subtitle, (10.5, .regular, 0), ink.withAlphaComponent(Tokens.inkTertiary))
-                    sub.lineBreakMode = .byTruncatingTail
-                    sub.frame = NSRect(x: 40, y: 2.5, width: textW, height: 13)
-                    row.addSubview(sub)
+                    slot.subLabel.stringValue = entry.subtitle
+                    slot.subLabel.frame = NSRect(x: 40, y: 2.5, width: textW, height: 13)
                 }
-                row.setAccessibilityElement(true)
-                row.setAccessibilityRole(.button)
-                row.setAccessibilityLabel("\(entry.title), \(entry.subtitle)")
-                row.onClick = { [weak self] mods in
+                slot.row.setAccessibilityElement(true)
+                slot.row.setAccessibilityRole(.button)
+                slot.row.setAccessibilityLabel("\(entry.title), \(entry.subtitle)")
+                slot.row.onClick = { [weak self] mods in
                     guard let self else { return }
                     let forcePriv = mods.contains(.option)
                     if forcePriv, case .browser(let bid, let prof, _) = entry.target {
@@ -796,63 +955,65 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
                         self.onPick?(entry.target)
                     }
                 }
-                bodyContainer.addSubview(row)
             }
+            for idx in slice.count..<rowSlots.count { rowSlots[idx].row.isHidden = true }
         }
 
-        // 5. Compact 2-column Web Apps grid (when viewing a Chromium browser with no query)
+        // 5. Compact 2-column Web Apps grid (pooled & reused when viewing a Chromium browser with no query)
         if !shownChips.isEmpty {
-            bodyContainer.addSubview(divider(y: cursorY - 2, inset: pad))
+            chipsDivider.isHidden = false
+            chipsDivider.frame = NSRect(x: pad, y: cursorY - 2, width: W - pad * 2, height: Tokens.hairline)
             cursorY -= 24
-            let head = textLabel("Web Apps", Tokens.sheetHead, ink.withAlphaComponent(Tokens.inkSecondary))
-            head.frame = NSRect(x: pad + 4, y: cursorY + 2, width: 120, height: 14)
-            bodyContainer.addSubview(head)
+            chipsHead.isHidden = false
+            chipsHead.frame = NSRect(x: pad + 4, y: cursorY + 2, width: 120, height: 14)
 
+            while chipSlots.count < shownChips.count {
+                let slot = WebChipSlot(ink: ink)
+                bodyContainer.addSubview(slot.view)
+                chipSlots.append(slot)
+            }
             let gap: CGFloat = 6
             let chipW = ((W - pad * 2 - gap) / 2).rounded(.down)
+            let restFill = ink.withAlphaComponent(light ? 0.05 : 0.07).cgColor
+            let hoverFill = ink.withAlphaComponent(light ? 0.10 : 0.14).cgColor
             for (idx, chip) in shownChips.enumerated() {
                 let col = idx % 2
                 if col == 0 { cursorY -= 32 }
                 let cx = pad + CGFloat(col) * (chipW + gap)
-                let cv = LauncherHitView(frame: NSRect(x: cx, y: cursorY + 4, width: chipW, height: 26))
-                cv.wantsLayer = true
-                cv.layer!.cornerRadius = 8
-                cv.layer!.cornerCurve = .continuous
-                cv.restingFill = ink.withAlphaComponent(light ? 0.05 : 0.07).cgColor
-                cv.hoverFill = ink.withAlphaComponent(light ? 0.10 : 0.14).cgColor
-                cv.layer!.backgroundColor = cv.restingFill
+                let slot = chipSlots[idx]
+                slot.view.isHidden = false
+                slot.view.frame = NSRect(x: cx, y: cursorY + 4, width: chipW, height: 26)
+                slot.view.restingFill = restFill
+                slot.view.hoverFill = hoverFill
+                slot.view.layer!.backgroundColor = restFill
                 if case .webApp(let url, _) = chip.target {
-                    let iv = NSImageView(frame: NSRect(x: 7, y: 5, width: 16, height: 16))
-                    iv.image = appIcon(for: url, size: 16)
-                    cv.addSubview(iv)
+                    slot.iconView.isHidden = false
+                    slot.iconView.image = appIcon(for: url, size: 16)
+                } else {
+                    slot.iconView.isHidden = true
                 }
-                let lbl = textLabel(chip.title, (11.5, .medium, 0), ink.withAlphaComponent(Tokens.inkPrimary))
-                lbl.lineBreakMode = .byTruncatingTail
-                lbl.frame = NSRect(x: 28, y: 6, width: chipW - (chip.isOpenOnCanvas ? 42 : 34), height: 15)
-                cv.addSubview(lbl)
-                if chip.isOpenOnCanvas {
-                    let dot = NSView(frame: NSRect(x: chipW - 12, y: 10.5, width: 5, height: 5))
-                    dot.wantsLayer = true
-                    dot.layer!.cornerRadius = 2.5
-                    dot.layer!.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.9).cgColor
-                    cv.addSubview(dot)
-                }
-                cv.onClick = { [weak self] _ in self?.onPick?(chip.target) }
-                cv.setAccessibilityElement(true)
-                cv.setAccessibilityRole(.button)
-                cv.setAccessibilityLabel("\(chip.title), \(chip.subtitle)")
-                bodyContainer.addSubview(cv)
+                slot.label.stringValue = chip.title
+                slot.label.frame = NSRect(x: 28, y: 6, width: chipW - (chip.isOpenOnCanvas ? 42 : 34), height: 15)
+                slot.dot.isHidden = !chip.isOpenOnCanvas
+                slot.dot.frame = NSRect(x: chipW - 12, y: 10.5, width: 5, height: 5)
+                slot.view.onClick = { [weak self] _ in self?.onPick?(chip.target) }
+                slot.view.setAccessibilityElement(true)
+                slot.view.setAccessibilityRole(.button)
+                slot.view.setAccessibilityLabel("\(chip.title), \(chip.subtitle)")
             }
+            for idx in shownChips.count..<chipSlots.count { chipSlots[idx].view.isHidden = true }
             cursorY -= 6
+        } else {
+            chipsDivider.isHidden = true
+            chipsHead.isHidden = true
+            for slot in chipSlots { slot.view.isHidden = true }
         }
 
         // 6. Footer keyboard legend
-        bodyContainer.addSubview(divider(y: footerH, inset: 0))
-        let hint = textLabel(
-            "\u{21B5} Open   \u{00B7}   \u{2325}\u{21B5} Private   \u{00B7}   \u{2190}\u{2192} Browser   \u{00B7}   \u{2318}1\u{2013}\(min(max(model.browsers.count, 1), 7)) Jump",
-            (10, .medium, 0.1), ink.withAlphaComponent(Tokens.inkTertiary), align: .center)
-        hint.frame = NSRect(x: 8, y: 7, width: W - 16, height: 14)
-        bodyContainer.addSubview(hint)
+        footerDivider.frame = NSRect(x: 0, y: footerH, width: W, height: Tokens.hairline)
+        footerHint.stringValue =
+            "\u{21B5} Open   \u{00B7}   \u{2325}\u{21B5} Private   \u{00B7}   \u{2190}\u{2192} Browser   \u{00B7}   \u{2318}1\u{2013}\(min(max(model.browsers.count, 1), 7)) Jump"
+        footerHint.frame = NSRect(x: 8, y: 7, width: W - 16, height: 14)
     }
 
     // MARK: NSTextFieldDelegate (search + keyboard navigation)
@@ -884,16 +1045,30 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             return true
         case #selector(NSResponder.moveDown(_:)):
             if !visibleEntries.isEmpty {
-                pickIndex = min(visibleEntries.count - 1, pickIndex + 1)
-                rebuildBody()
-                sayPick()
+                let next = min(visibleEntries.count - 1, pickIndex + 1)
+                if next != pickIndex {
+                    pickIndex = next
+                    if max(0, pickIndex - visibleMaxRows + 1) == visibleTop {
+                        updateSelectionHighlights()
+                    } else {
+                        rebuildBody()
+                    }
+                    sayPick()
+                }
             }
             return true
         case #selector(NSResponder.moveUp(_:)):
             if !visibleEntries.isEmpty {
-                pickIndex = max(0, pickIndex - 1)
-                rebuildBody()
-                sayPick()
+                let next = max(0, pickIndex - 1)
+                if next != pickIndex {
+                    pickIndex = next
+                    if max(0, pickIndex - visibleMaxRows + 1) == visibleTop {
+                        updateSelectionHighlights()
+                    } else {
+                        rebuildBody()
+                    }
+                    sayPick()
+                }
             }
             return true
         case #selector(NSResponder.moveLeft(_:)), #selector(NSResponder.moveRight(_:)):

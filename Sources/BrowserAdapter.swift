@@ -392,10 +392,14 @@ private func performSemanticFileAction(
 }
 
 /// Finds the right File or History menu item across all 7 browsers regardless of system display language.
+/// Short-circuits immediately on the highest-priority tier-1 shortcut match (Cmd+N, Cmd+T, Shift+Cmd+N, Shift+Cmd+T)
+/// to avoid ~20 sequential AX IPCs when opening a new window.
 func semanticFileItem(
     _ item: FileItem, in items: [AXUIElement], isHistoryMenu: Bool = false, engine: BrowserEngine? = nil
 ) -> AXUIElement? {
-    let descriptors = items.map { el -> MenuItemDescriptor in
+    var descriptors: [MenuItemDescriptor] = []
+    descriptors.reserveCapacity(items.count)
+    for el in items {
         let v = axValues(
             el,
             [
@@ -407,8 +411,24 @@ func semanticFileItem(
         let cmdChar = v[2] as? String
         let mods = (v[3] as? NSNumber)?.intValue ?? 0
         let enabled = (v[4] as? Bool) ?? true
-        return MenuItemDescriptor(
-            title: title, identifier: id, cmdChar: cmdChar, cmdModifiers: mods, enabled: enabled)
+        if enabled {
+            let ch = (cmdChar ?? "").trimmingCharacters(in: .whitespaces).uppercased()
+            switch item {
+            case .newTab where !isHistoryMenu && ch == "T" && mods == 0:
+                return el
+            case .newWindow where !isHistoryMenu && ch == "N" && mods == 0:
+                return el
+            case .newIncognito where !isHistoryMenu && ch == "N" && mods == 1:
+                return el
+            case .reopenClosed where ch == "T" && mods == 1:
+                return el
+            default:
+                break
+            }
+        }
+        descriptors.append(
+            MenuItemDescriptor(
+                title: title, identifier: id, cmdChar: cmdChar, cmdModifiers: mods, enabled: enabled))
     }
     guard
         let idx = matchSemanticFileItemIndex(
@@ -453,15 +473,27 @@ func isProfileName(_ line: String) -> Bool {
         && !["edit", "add", "manage", "customize", "sync", "create"].contains(first)
 }
 private func menuProfile(_ el: AXUIElement) -> (item: AXUIElement, name: String, current: Bool) {
-    (
-        el, (axString(el, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespaces),
-        !(axString(el, "AXMenuItemMarkChar") ?? "").isEmpty
+    let v = axValues(el, [kAXTitleAttribute, "AXMenuItemMarkChar"])
+    return (
+        el, ((v[0] as? String) ?? "").trimmingCharacters(in: .whitespaces),
+        !((v[1] as? String) ?? "").isEmpty
     )
 }
 /// The profiles in a Profiles menu: its lines before the first separator.
 private func menuProfiles(_ items: [AXUIElement]) -> [(item: AXUIElement, name: String, current: Bool)] {
-    items.map(menuProfile).prefix { !$0.name.isEmpty }.filter { isProfileName($0.name) }
+    var out: [(item: AXUIElement, name: String, current: Bool)] = []
+    for el in items {
+        let p = menuProfile(el)
+        if p.name.isEmpty { break }
+        if isProfileName(p.name) { out.append(p) }
+    }
+    return out
 }
+
+/// Short-lived per-PID cache of Chromium profile menu items so repeated `chromeProfiles(pid)` calls
+/// (e.g., `openWindow` when `profile == nil` or polling active checkmark) skip re-walking the menu bar.
+private let profileMenuCacheLock = NSLock()
+private var profileMenuCache: [pid_t: (items: [(item: AXUIElement, name: String)], at: Double)] = [:]
 
 /// Dia & Arc adapter: custom SwiftUI/AppKit chrome over Chromium web views, supporting sidebar/toolbar tab
 /// indexing and AX marker detection for pre-existing Private/Incognito windows that omit "Incognito" from titles.
@@ -472,7 +504,9 @@ struct DiaAdapter: BrowserAdapter {
     let bundleIDs: Set<String> = ["company.thebrowser.dia", "company.thebrowser.Browser"]
 
     private static let cacheLock = NSLock()
+    private static let inspectQueue = DispatchQueue(label: "chukki.dia.inspect", qos: .utility)
     private static var privateByWindowID: [CGWindowID: (title: String, isPrivate: Bool, at: Double)] = [:]
+    private static var inspectingIDs = Set<CGWindowID>()
 
     static func ownsBundle(_ bundleID: String) -> Bool {
         bundleID == "company.thebrowser.dia" || bundleID == "company.thebrowser.Browser"
@@ -560,20 +594,31 @@ struct DiaAdapter: BrowserAdapter {
     }
 
     static func recordWindowAX(id: CGWindowID, element: AXUIElement) {
-        let title = axString(element, kAXTitleAttribute) ?? ""
-        let priv = inspectPrivateWindow(element, title: title)
-        let now = CACurrentMediaTime()
+        // Defer the 90-node AX BFS off `axMap`/`refresh()` onto a background `.utility` queue so window discovery
+        // never blocks on inspecting Dia/Arc chrome trees.
         cacheLock.lock()
-        privateByWindowID[id] = (title, priv, now)
-        if privateByWindowID.count > 128 {
-            privateByWindowID = privateByWindowID.filter { now - $0.value.at < 3600 }
-        }
+        let alreadyKnown = privateByWindowID[id] != nil
+        let shouldInspect = !alreadyKnown && inspectingIDs.insert(id).inserted
         cacheLock.unlock()
+        guard shouldInspect else { return }
+        inspectQueue.async {
+            let title = axString(element, kAXTitleAttribute) ?? ""
+            let priv = inspectPrivateWindow(element, title: title)
+            let now = CACurrentMediaTime()
+            cacheLock.lock()
+            inspectingIDs.remove(id)
+            privateByWindowID[id] = (title, priv, now)
+            if privateByWindowID.count > 128 {
+                privateByWindowID = privateByWindowID.filter { now - $0.value.at < 3600 }
+            }
+            cacheLock.unlock()
+        }
     }
 
     static func prune(keeping alive: Set<CGWindowID>) {
         cacheLock.lock()
         privateByWindowID = privateByWindowID.filter { alive.contains($0.key) }
+        inspectingIDs.formIntersection(alive)
         cacheLock.unlock()
     }
 
@@ -773,13 +818,34 @@ struct ChromiumAdapter: BrowserAdapter {
         return nil
     }
     func profiles(pid: pid_t) -> [(item: AXUIElement, name: String, current: Bool)] {
+        let now = CACurrentMediaTime()
+        profileMenuCacheLock.lock()
+        let cached = profileMenuCache[pid].flatMap { now - $0.at < 15 ? $0.items : nil }
+        profileMenuCacheLock.unlock()
+        if let cached, !cached.isEmpty {
+            var valid = true
+            var refreshed: [(item: AXUIElement, name: String, current: Bool)] = []
+            refreshed.reserveCapacity(cached.count)
+            for entry in cached {
+                let v = axValues(entry.item, [kAXTitleAttribute, "AXMenuItemMarkChar"])
+                guard let liveTitle = (v[0] as? String)?.trimmingCharacters(in: .whitespaces), !liveTitle.isEmpty else {
+                    valid = false
+                    break
+                }
+                refreshed.append((entry.item, liveTitle, !((v[1] as? String) ?? "").isEmpty))
+            }
+            if valid { return refreshed }
+        }
         let items = chromeMenu(pid, "Profiles")
         let tagged = items.filter { axString($0, kAXIdentifierAttribute) == "switchToProfileFromMenu:" }
-        if !tagged.isEmpty {
-            return tagged.map(menuProfile)
+        let result = !tagged.isEmpty ? tagged.map(menuProfile) : menuProfiles(items)
+        profileMenuCacheLock.lock()
+        profileMenuCache = profileMenuCache.filter { kill($0.key, 0) == 0 }
+        if !result.isEmpty {
+            profileMenuCache[pid] = (result.map { ($0.item, $0.name) }, now)
         }
-        // Forks like Brave/Edge/Dia omit Chrome's private menu identifier
-        return menuProfiles(items)
+        profileMenuCacheLock.unlock()
+        return result
     }
     func tabs(for windowID: CGWindowID, windowTitle: String, ax: AXUIElement?, pid: pid_t) -> [BrowserTab] {
         if let bridged = BrowserRegistry.externalTabsProvider?(windowID, windowTitle), !bridged.isEmpty {
@@ -1003,15 +1069,9 @@ struct FirefoxAdapter: BrowserAdapter {
     func performFileAction(_ item: FileItem, pid: pid_t) -> Bool {
         // Gecko drops AXPress on New Window / New Private Window while inactive, and has no File item that reopens a
         // window; activate and post its native shortcut directly to Firefox's PID (Cmd+Shift+P for Private, Cmd+N
-        // for New Window, Cmd+Shift+N for the window closed last).
+        // for New Window, Cmd+Shift+N for the window closed last). Uses non-blocking `asyncAfter` so `axQueue` is
+        // never stalled by `usleep`.
         if item != .newTab {
-            let app = NSRunningApplication(processIdentifier: pid)
-            app?.activate()
-            AXUIElementSetAttributeValue(
-                AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-            for _ in 0..<10 where NSRunningApplication(processIdentifier: pid)?.isActive != true {
-                usleep(25_000)
-            }
             let key: CGKeyCode = item == .newIncognito ? 0x23 : 0x2D  // ANSI P / N
             let flags: CGEventFlags = item == .newWindow ? [.maskCommand] : [.maskCommand, .maskShift]
             guard let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
@@ -1021,9 +1081,24 @@ struct FirefoxAdapter: BrowserAdapter {
             }
             down.flags = flags
             up.flags = flags
-            down.postToPid(pid)
-            usleep(15_000)
-            up.postToPid(pid)
+            let app = NSRunningApplication(processIdentifier: pid)
+            app?.activate()
+            AXUIElementSetAttributeValue(
+                AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            let postQueue = DispatchQueue.global(qos: .userInitiated)
+            func waitAndPost(_ attempt: Int) {
+                if NSRunningApplication(processIdentifier: pid)?.isActive == true || attempt >= 10 {
+                    down.postToPid(pid)
+                    postQueue.asyncAfter(deadline: .now() + 0.015) {
+                        up.postToPid(pid)
+                    }
+                    return
+                }
+                postQueue.asyncAfter(deadline: .now() + 0.025) {
+                    waitAndPost(attempt + 1)
+                }
+            }
+            waitAndPost(0)
             return true
         }
         return performSemanticFileAction(item, pid: pid, byPlace: false, engine: .gecko)
@@ -1201,6 +1276,130 @@ final class BrowserRegistry {
         let a = adapter(for: bundleID) ?? BrowserRegistry.chromiumAdapter
         return a.activateTab(tab, ax: ax, pid: pid)
     }
+    private let discoveryLock = NSLock()
+    private let discoveryQueue = DispatchQueue(label: "chukki.browser.discovery", qos: .utility)
+    private var appURLCache: [String: URL] = [:]
+    private var appURLCacheReady = false
+    private var appURLCacheAt = 0.0
+    private var appURLRefreshing = false
+    private var webAppsCache: [URL] = []
+    private var webAppsCacheReady = false
+    private var webAppsCacheAt = 0.0
+    private var webAppsRefreshing = false
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private static let discoveryTTL: Double = 30.0
+
+    init() {
+        let nc = NSWorkspace.shared.notificationCenter
+        for name in [
+            NSWorkspace.didLaunchApplicationNotification,
+            NSWorkspace.didTerminateApplicationNotification,
+        ] {
+            workspaceObservers.append(
+                nc.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                    self?.invalidateDiscoveryCache()
+                })
+        }
+        prewarmDiscovery()
+    }
+
+    func invalidateDiscoveryCache() {
+        discoveryLock.lock()
+        appURLCacheAt = 0
+        webAppsCacheAt = 0
+        discoveryLock.unlock()
+        prewarmDiscovery()
+    }
+
+    func prewarmDiscovery() {
+        refreshAppURLsAsync()
+        refreshWebAppsAsync()
+    }
+
+    private func scanAllInstalledURLs() -> [String: URL] {
+        let allIDs = BrowserRegistry.allAdapters.reduce(into: Set<String>()) { $0.formUnion($1.bundleIDs) }
+        var found: [String: URL] = Dictionary(minimumCapacity: allIDs.count)
+        for id in allIDs {
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+                found[id] = url
+            }
+        }
+        return found
+    }
+
+    private func refreshAppURLsAsync() {
+        discoveryLock.lock()
+        guard !appURLRefreshing else {
+            discoveryLock.unlock()
+            return
+        }
+        appURLRefreshing = true
+        discoveryLock.unlock()
+        discoveryQueue.async { [weak self] in
+            guard let self else { return }
+            let scanned = self.scanAllInstalledURLs()
+            let now = CACurrentMediaTime()
+            self.discoveryLock.lock()
+            self.appURLCache = scanned
+            self.appURLCacheReady = true
+            self.appURLCacheAt = now
+            self.appURLRefreshing = false
+            self.discoveryLock.unlock()
+        }
+    }
+
+    private func cachedAppURLs() -> [String: URL] {
+        let now = CACurrentMediaTime()
+        discoveryLock.lock()
+        let ready = appURLCacheReady
+        let stale = now - appURLCacheAt > Self.discoveryTTL
+        let snapshot = appURLCache
+        discoveryLock.unlock()
+        if ready {
+            if stale { refreshAppURLsAsync() }
+            return snapshot
+        }
+        let scanned = scanAllInstalledURLs()
+        discoveryLock.lock()
+        appURLCache = scanned
+        appURLCacheReady = true
+        appURLCacheAt = CACurrentMediaTime()
+        discoveryLock.unlock()
+        return scanned
+    }
+
+    private func scanWebAppURLs() -> [URL] {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
+        let shims = ((try? fm.contentsOfDirectory(at: home, includingPropertiesForKeys: nil)) ?? []).filter {
+            $0.pathExtension == "localized"
+        }
+        .flatMap { (try? fm.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? [] }
+        .filter { Bundle(url: $0)?.object(forInfoDictionaryKey: "CrAppModeShortcutID") != nil }
+        return shims.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    private func refreshWebAppsAsync() {
+        discoveryLock.lock()
+        guard !webAppsRefreshing else {
+            discoveryLock.unlock()
+            return
+        }
+        webAppsRefreshing = true
+        discoveryLock.unlock()
+        discoveryQueue.async { [weak self] in
+            guard let self else { return }
+            let scanned = self.scanWebAppURLs()
+            let now = CACurrentMediaTime()
+            self.discoveryLock.lock()
+            self.webAppsCache = scanned
+            self.webAppsCacheReady = true
+            self.webAppsCacheAt = now
+            self.webAppsRefreshing = false
+            self.discoveryLock.unlock()
+        }
+    }
+
     /// Every installed enabled browser in curated order, with live running state.
     func installedBrowsers() -> [BrowserDescriptor] {
         installedBrowsers(matching: enabledBundleIDs)
@@ -1211,6 +1410,7 @@ final class BrowserRegistry {
         return installedBrowsers(matching: allIDs)
     }
     private func installedBrowsers(matching allowed: Set<String>) -> [BrowserDescriptor] {
+        let urlsByID = cachedAppURLs()
         let runningByID = Dictionary(
             NSWorkspace.shared.runningApplications.compactMap { app -> (String, NSRunningApplication)? in
                 guard let id = app.bundleIdentifier, allowed.contains(id) else { return nil }
@@ -1221,7 +1421,7 @@ final class BrowserRegistry {
         var out: [BrowserDescriptor] = []
         func appendDescriptor(bundleID: String, shortName: String, fullName: String) {
             guard allowed.contains(bundleID), seen.insert(bundleID).inserted,
-                let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID),
+                let url = urlsByID[bundleID],
                 let a = anyAdapter(for: bundleID)
             else { return }
             let app = runningByID[bundleID]
@@ -1235,7 +1435,7 @@ final class BrowserRegistry {
             appendDescriptor(bundleID: item.bundleID, shortName: item.shortName, fullName: item.fullName)
         }
         for id in allowed.sorted() where !seen.contains(id) {
-            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { continue }
+            guard let url = urlsByID[id] else { continue }
             let name = url.deletingPathExtension().lastPathComponent
             appendDescriptor(bundleID: id, shortName: name, fullName: name)
         }
@@ -1278,22 +1478,32 @@ final class BrowserRegistry {
         Settings.shared.set(.disabledBrowsers, "")
         Settings.shared.set(.browserEngines, "All")
     }
-    /// Chromium web app shims installed under ~/Applications/<Browser> Apps.localized.
+    /// Chromium web app shims installed under ~/Applications/<Browser> Apps.localized (cached off-main with 30 s TTL).
     func webAppURLs() -> [URL] {
-        let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
-        let shims = ((try? fm.contentsOfDirectory(at: home, includingPropertiesForKeys: nil)) ?? []).filter {
-            $0.pathExtension == "localized"
+        let now = CACurrentMediaTime()
+        discoveryLock.lock()
+        let ready = webAppsCacheReady
+        let stale = now - webAppsCacheAt > Self.discoveryTTL
+        let snapshot = webAppsCache
+        discoveryLock.unlock()
+        if ready {
+            if stale { refreshWebAppsAsync() }
+            return snapshot
         }
-        .flatMap { (try? fm.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? [] }
-        .filter { Bundle(url: $0)?.object(forInfoDictionaryKey: "CrAppModeShortcutID") != nil }
-        return shims.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let scanned = scanWebAppURLs()
+        discoveryLock.lock()
+        webAppsCache = scanned
+        webAppsCacheReady = true
+        webAppsCacheAt = CACurrentMediaTime()
+        discoveryLock.unlock()
+        return scanned
     }
     var anyEnabledBrowserRunning: Bool {
         // by name: a look through every running app, once a second with no browser open, cost 20 times as much
         enabledBundleIDs.contains { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty }
     }
     var anyEnabledBrowserInstalled: Bool {
-        enabledBundleIDs.contains { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
+        let urls = cachedAppURLs()
+        return enabledBundleIDs.contains { urls[$0] != nil }
     }
 }

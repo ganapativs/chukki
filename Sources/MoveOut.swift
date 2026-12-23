@@ -449,10 +449,14 @@ extension CanvasView {
     static let protectedToastAction = "Watch on Desktop"
 
     private static var drmWatchBusy = Set<ObjectIdentifier>()
+    private static var protectedCheckState:
+        [CGWindowID: (soundAt: Double, title: String, liveHits: Int, lastAt: Double)] = [:]
 
     /// Protected-video detection: the video rect is pure uniform `#000000` for 3 s in a row while audio plays. Not
     /// while a page goes in or out of full screen: its picture is black on the way. Respects `Settings.shared.bool("autoRescueDRM")` when enabled, or shows an
     /// actionable toast ("Watch on Desktop" [Return]) and offers a 1-click return when playback pauses or finishes.
+    /// Once live non-black video motion is confirmed on the current playback session, skips pinning 8-slot pool
+    /// IOSurfaces during active/focused video and samples non-focused video at most once every 5 s.
     func lookProtected(_ t: Tile) {
         guard pageCover == nil, !held(t) else {
             if t.blackLooks < 10 { t.blackLooks = 0 }
@@ -462,6 +466,22 @@ extension CanvasView {
             window?.occlusionState.contains(.visible) == true,
             let s = (directTile === t ? directLast?.0 : nil) ?? t.layer.contents as? IOSurface
         else { return }
+        let now = CACurrentMediaTime()
+        let title = t.tabTitle ?? t.window?.title ?? ""
+        let soundAt = t.soundAt
+        if Self.protectedCheckState.count > 64 {
+            Self.protectedCheckState = Self.protectedCheckState.filter { tiles[$0.key] != nil }
+        }
+        if var st = Self.protectedCheckState[t.id], st.soundAt == soundAt, st.title == title {
+            if st.liveHits >= 2 {
+                if (page?.id == t.id || directTile === t || focus === t) && moving(t) { return }
+                guard now - st.lastAt >= 5.0 else { return }
+            }
+            st.lastAt = now
+            Self.protectedCheckState[t.id] = st
+        } else {
+            Self.protectedCheckState[t.id] = (soundAt: soundAt, title: title, liveHits: 0, lastAt: now)
+        }
         s.incrementUseCount()
         DispatchQueue.global(qos: .utility).async { [weak self, weak t] in
             defer { s.decrementUseCount() }
@@ -482,8 +502,13 @@ extension CanvasView {
                 let now = CACurrentMediaTime()
                 if t.blackLooks == 0 { t.blackSince = now }
                 t.blackLooks = black ? min(t.blackLooks + 1, 9) : 0
+                if var st = Self.protectedCheckState[t.id], st.soundAt == soundAt, st.title == title {
+                    st.liveHits = black ? 0 : min(st.liveHits + 1, 2)
+                    Self.protectedCheckState[t.id] = st
+                }
                 if CanvasView.isProtected(looks: t.blackLooks, black: now - t.blackSince) {
                     t.blackLooks = 10  // Sentinel: rescued/prompted once for this playback session
+                    Self.protectedCheckState.removeValue(forKey: t.id)
                     log("protected: window \(t.id) plays sound over a black box")
                     if Settings.shared.bool("autoRescueDRM") {
                         self.rescueProtectedToDesktop(t, auto: true)

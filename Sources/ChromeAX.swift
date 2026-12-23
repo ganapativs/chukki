@@ -452,8 +452,78 @@ private var otherScanAt = 0.0
 private var otherMissed: [CGWindowID: (at: Double, n: Int)] = [:]
 private var otherScanning = false
 private let otherLock = NSLock()
+private let otherDesktopQueue = DispatchQueue(label: "chukki.other.desktops", qos: .utility)
 /// Seconds before a window missed n scans in a row is looked for again.
 func missWait(_ n: Int) -> Double { 60 * Double(1 << min(max(n - 1, 0), 5)) }
+/// Non-blocking cache lookup that kicks off the 5,000-token scan on an independent `.utility` queue when due,
+/// calling `onFound` if any new off-Space windows are discovered so `refresh()` never stalls on the scan.
+func otherDesktopWindowsAsync(
+    _ wanted: [pid_t: Set<CGWindowID>], onFound: @escaping () -> Void
+) -> [CGWindowID: AXUIElement] {
+    let want = Set(wanted.values.joined())
+    let now = CACurrentMediaTime()
+    Tile.lock.lock()
+    let rest = Tile.asleep
+    Tile.lock.unlock()
+
+    otherLock.lock()
+    otherDesktops = otherDesktops.filter { want.contains($0.key) }
+    otherMissed = otherMissed.filter { want.contains($0.key) || now - $0.value.at < 60 }
+    let due = want.subtracting(otherDesktops.keys).filter { m in
+        otherMissed[m].map { now - $0.at >= missWait($0.n) + (rest ? 0 : 60) } ?? true
+    }
+    let snapshot = otherDesktops
+    guard !due.isEmpty, !otherScanning, now - otherScanAt > 10 else {
+        otherLock.unlock()
+        return snapshot
+    }
+    otherScanAt = now
+    otherScanning = true
+    otherLock.unlock()
+
+    otherDesktopQueue.async {
+        let t0 = CACurrentMediaTime()
+        var tried = 0
+        var found: [CGWindowID: AXUIElement] = [:]
+        var notFound: [CGWindowID] = []
+        for (pid, ids) in wanted {
+            var missing = due.intersection(ids)
+            guard !missing.isEmpty else { continue }
+            var token = Data(count: 20)
+            token.replaceSubrange(0..<4, with: withUnsafeBytes(of: pid) { Data($0) })
+            token.replaceSubrange(8..<12, with: withUnsafeBytes(of: Int32(0x636f_636f)) { Data($0) })
+            let isDiaLike =
+                NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map(DiaAdapter.ownsBundle) == true
+            for n in UInt64(0)..<5000 where !missing.isEmpty {
+                tried += 1
+                token.replaceSubrange(12..<20, with: withUnsafeBytes(of: n) { Data($0) })
+                guard let e = _AXUIElementCreateWithRemoteToken(token as CFData)?.takeRetainedValue(),
+                    axString(e, kAXRoleAttribute) == kAXWindowRole as String,
+                    let id = axWindowID(e), missing.contains(id)
+                else { continue }
+                found[id] = e
+                if isDiaLike { DiaAdapter.recordWindowAX(id: id, element: e) }
+                missing.remove(id)
+            }
+            notFound += missing
+        }
+        let finishedAt = CACurrentMediaTime()
+        otherLock.lock()
+        for (id, e) in found {
+            otherDesktops[id] = e
+            otherMissed[id] = nil
+        }
+        for id in notFound { otherMissed[id] = (finishedAt, (otherMissed[id]?.n ?? 0) + 1) }
+        otherScanning = false
+        let totalCount = otherDesktops.count
+        otherLock.unlock()
+        log(
+            "chrome: \(totalCount) window(s) on other desktops found in \(tried) tries, \(Int((finishedAt - t0) * 1000)) ms\(notFound.isEmpty ? "" : ", not found: \(notFound.sorted())")"
+        )
+        if !found.isEmpty { onFound() }
+    }
+    return snapshot
+}
 /// wanted: per process (Chrome, a web app, another browser), its windows to find. One call per refresh: the cache
 /// and the 10 s gate are shared, so a call per process would drop the first one's windows and never scan the
 /// second. Releases `otherLock` during cross-process AX IPC so readers never stall behind a 5000-token scan.
