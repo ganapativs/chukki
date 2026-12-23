@@ -96,7 +96,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         // the view you came from; the split's middle and its scale on the canvas; the newest way in
         var from = Camera(), mid = CGPoint.zero, zoom: CGFloat = 1, gen = 0
     }
-    var pulled = CGWindowID(0)  // the window you drag by its browser's header (followFrame)
+    // the window you drag by its browser's header (followFrame), and where you pressed it (grabHeader)
+    var pulled = CGWindowID(0), grab: (id: CGWindowID, at: CGPoint)?
     struct EnergyState {
         var tracker = EnergyTracker()
         var logAt = 0.0
@@ -457,7 +458,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         set { if newValue { pressMode = .aborted } else if pressMode.isAborted { pressMode = .idle } }
     }
     var realClicks = 0
-    var barsNear = false, barsUp = false, headUp = false, barsAt = 0.0, dwellAt = 0.0, pageDown: CGPoint?,
+    var barsNear = false, barsUp = false, headUp = false, barsAt = 0.0, dwellAt = 0.0,
+        // your press in a window, and where the window was then
+        pageDown: (at: CGPoint, frame: CGRect)?,
         // FocusMode.swift. focusBar: also while it goes back into the edge
         edgePast: CGFloat = 0, edgeWaits = false, focusBar: NSView?
     // CanvasView+Input.swift: where another app's drag rests; it is in a window

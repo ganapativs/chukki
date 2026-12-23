@@ -1703,6 +1703,8 @@ func renderSwitches() {
     let goal = sc.steering?.to ?? sc.fly?.to ?? sc.cam
     ok("Swap With takes the view along", goal.near(sc.tileView(trio[2])))
 
+    headerDrag(sc, trio[1], ok)
+
     // A window that waits for its first live picture keeps its launch picture, cut for each new size.
     let wait = vc.add(id: 9605, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 0, y: 2700))
     vc.sneak(blankImg, over: wait)
@@ -1830,6 +1832,102 @@ func renderSwitches() {
         sharedStage(vc, over, ok)
         lidTuck(vc, over, ok)
     }
+}
+
+/// A drag of the browser's own header moves the tile, as a drag of its name strip does.
+private func headerDrag(_ v: CanvasView, _ t: Tile, _ ok: (String, Bool) -> Void) {
+    let home = CGRect(x: 4000, y: 1042, width: 1200, height: 800)
+    let press = CGPoint(x: 4300, y: 1060)
+    func goes(_ window: CGPoint, _ hand: CGPoint, size: CGFloat = 0) -> Bool {
+        goesWithHand(
+            CGRect(x: 4000 + window.x, y: 1042 + window.y, width: 1200 + size, height: 800), from: home, press: press,
+            hand: CGPoint(x: press.x + hand.x, y: press.y + hand.y))
+    }
+    ok("the window goes with the hand: a header drag", goes(CGPoint(x: 30, y: -12), CGPoint(x: 34, y: -12)))
+    ok(
+        "so is a slow one, and one the menu bar stops",
+        goes(CGPoint(x: 4, y: 0), CGPoint(x: 4, y: 0))
+            && goes(CGPoint(x: 0, y: -18), CGPoint(x: 0, y: -66)))
+    ok("a tab or a selection: the window stays, the drag is the browser's", !goes(.zero, CGPoint(x: 200, y: 40)))
+    ok("the address list moves the window, not the hand", !goes(CGPoint(x: 0, y: 12), CGPoint(x: 0, y: 1)))
+    ok("a window that goes the other way is not in your hand", !goes(CGPoint(x: -30, y: 0), CGPoint(x: 30, y: 0)))
+    ok("a drag of its edge is a new size, no move", !goes(CGPoint(x: 30, y: 0), CGPoint(x: 30, y: 0), size: -30))
+
+    v.pageDown = (press, home)
+    let list = home.offsetBy(dx: 0, dy: 12)
+    ok(
+        "a selection in the address bar under its list stays one, wherever the hand drifts",
+        !v.handTakes(list, hand: CGPoint(x: press.x + 2, y: press.y))
+            && !v.handTakes(list, hand: CGPoint(x: press.x + 100, y: press.y + 9)))
+    ok(
+        "and a window that goes along after that is dragged",
+        v.handTakes(list.offsetBy(dx: 40, dy: 0), hand: CGPoint(x: press.x + 44, y: press.y)))
+    v.pageDown = nil
+
+    let old = (v.cam, v.hold, v.piles, t.layer.position)
+    defer {
+        testFinger = false
+        (v.cam, v.hold, v.piles) = (old.0, old.1, old.2)
+        v.pressMode = .idle
+        v.dragged = false
+    }
+    v.piles = []
+    v.cam = v.allView()!
+    v.apply()
+    v.fly = nil
+    testFinger = true
+    v.hold = .inside(t)
+    v.grab = (t.id, press)
+    v.goOut(t, press, why: "edge")
+    ok("a fast hand past the edge waits for the browser's mouse-up", v.inside === t)
+    v.grab = nil
+    v.hold = .away(t, nil)  // as goOut leaves it
+    let was = t.layer.position
+    let f = v.cam.toView(t.layer.frame)
+    let from = CGPoint(x: f.midX, y: f.maxY - 6)
+    testFinger = true
+    v.carry(t, from: from)
+    ok(
+        "the canvas takes the drag over, and the window has not moved yet",
+        v.drag?.tile === t && v.drag?.carried == true && t.layer.position == was)
+    ok("a window you carry takes no pointer in", !v.backIn(t, .zero) && v.away === t)
+    let free = CGPoint(x: from.x - 7, y: from.y + 400)
+    v.pull(to: v.convert(free, to: nil))
+    let hang = v.cam.toView(t.layer.frame)
+    ok(
+        "it hangs at the point you took it by, or at a guide 8 points away",
+        abs(hang.minX - f.minX + 7) <= 8.5 && abs(hang.minY - f.minY - 400) <= 8.5)
+    v.endLostPress()
+    ok("no button down for macOS, but your finger is: the drag goes on", v.drag?.carried == true)
+    testFinger = false
+    v.endLostPress()
+    let now = t.layer.position
+    ok("you let go: it lies there, the window still yours", v.drag == nil && now != was && v.away === t)
+    v.endLostPress()
+    ok("and the end comes once", t.layer.position == now)
+    v.undoManager?.undo()
+    ok("Undo puts it back", hypot(t.layer.position.x - was.x, t.layer.position.y - was.y) < 1)
+
+    // Held over another window it offers the same three choices.
+    let over = v.tiles.values.first { $0 !== t && $0.layer.bounds.width > 100 }!
+    let to = v.cam.toView(over.layer.frame)
+    let g = v.cam.toView(t.layer.frame)
+    testFinger = true
+    v.carry(t, from: CGPoint(x: g.midX, y: g.midY))
+    v.pull(to: v.convert(CGPoint(x: to.midX, y: to.midY), to: nil))
+    ok("over another window it offers Stack, Split and Swap", v.target != nil && !v.dropBar.isHidden)
+    v.pull(to: v.convert(CGPoint(x: g.midX, y: g.midY), to: nil))
+    testFinger = false
+    v.endLostPress()
+    ok("a word for the way out", exitWhys.contains("header"))
+
+    v.setLock([.positions])
+    v.grab = nil
+    v.grabHeader(t, home, pressed: press, hand: press)
+    ok("with positions locked the browser's drag is left alone", v.drag == nil && v.grab?.id == t.id)
+    v.setLock([])
+    v.grab = nil
+    v.pulled = 0
 }
 
 /// One hidden display for two live windows (stageCut), and one window wide under a page's full screen (narrowStage).
