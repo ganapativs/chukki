@@ -140,6 +140,11 @@
                 CGRect(x: 0, y: 0, width: 1, height: 0.05),
             ].allSatisfy { filmPart($0, window: own) == nil } && filmPart(player, window: .zero) == nil,
             "a video whose place is not known, or that has no shape of one, gives no film")
+        let (first, next) = (CanvasView.filmWait(first: true), CanvasView.filmWait(first: false))
+        assert(
+            first.says == 0.5 && first.whole > DisplayGate.quietSeconds && next.says >= 1.5 && next.whole > next.says,
+            "only the way in that changes the hidden display says at once that it waits")
+        assert(Tile.partWaits.film < Tile.partWaits.usual, "under the film no long wait for a sharper picture")
         let whole = filmFit(onCanvas.size, in: CGRect(x: 0, y: 0, width: 1728, height: 1085))
         assert(
             abs(whole.width - 1728) < 0.01 && abs(whole.midY - 542.5) < 0.01 && whole.height < 1085,

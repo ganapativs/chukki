@@ -1033,6 +1033,10 @@ final class Tile: NSObject, SCStreamOutput {
 
     // capture queue: the content geometry the window's part was found for, and that part in pixels
     private var partFor = "", part0: CGRect?, parted = false, holdFrom = 0.0
+    /// How long a picture drawn smaller waits for a sharp one (markPart). Under Tile.lock. Short while the film of a page's
+    /// full screen lies over it (PageFilm.swift): Chrome's own small window makes each of them wait.
+    var partWait = Tile.partWaits.usual
+    static let partWaits = (usual: 0.4, film: 0.1)
     static let partKey = "chukki.part" as CFString
     static var poked: ((Tile) -> Void)?  // the canvas: look now for Chrome's windows over this tile (markPart)
     /// The window's own picture also holds its small windows (the address bar's list 15 pt above it, the link
@@ -1090,10 +1094,13 @@ final class Tile: NSObject, SCStreamOutput {
             holdFrom = now
             DispatchQueue.main.async { Tile.poked?(self) }
         }
-        if now - holdFrom < 0.4 { return false }
+        Tile.lock.lock()
+        let wait = partWait
+        Tile.lock.unlock()
+        if now - holdFrom < wait { return false }
         if holdFrom > 0 {
             holdFrom = -1
-            log("frame: window \(id) no picture of the stage in 0.4 s, its part stretched")
+            log("frame: window \(id) no picture of the stage in \(wait) s, its part stretched")
         }
         return true
     }

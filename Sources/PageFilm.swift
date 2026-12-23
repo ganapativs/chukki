@@ -39,6 +39,10 @@ extension CanvasView {
         else { return nil }
         return s
     }
+    /// After how long the film says that it waits, and how long the whole way in takes.
+    static func filmWait(first: Bool) -> (says: Double, whole: Double) {
+        first ? (0.5, DisplayGate.quietSeconds + 1.2) : (1.5, 3)
+    }
     /// The way in, before the view and the window change.
     func openFilm(_ t: Tile) {
         pageCover?.removeFromSuperview()
@@ -54,9 +58,10 @@ extension CanvasView {
         pageCover = c
         addSubview(c)
         c.open(to: film.map { filmFull($0.size) })
-        // the first time: 2.6 s after the page's own change (narrowStage), then the hidden display's
-        let whole = stageParts > 1 ? DisplayGate.quietSeconds + 1.2 : 1.5
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak c] in c?.wait(whole - 0.5) }
+        // The first time: 2.6 s after the page's own change (narrowStage), then the hidden display's. Else it takes about
+        // a second, and a line that comes and goes in that time is only unrest.
+        let (says, whole) = Self.filmWait(first: stageParts > 1)
+        DispatchQueue.main.asyncAfter(deadline: .now() + says) { [weak c] in c?.wait(whole - says) }
         // whatever keeps the window from its size: no wait without an end
         DispatchQueue.main.asyncAfter(deadline: .now() + 9) { [weak self, weak c] in
             guard let self, let c, self.pageCover === c else { return }
@@ -67,10 +72,13 @@ extension CanvasView {
     /// The window has its full size: the film ends when the page plays there. A paused video sends no pictures: 1.5 s at
     /// most.
     func filmPlays(_ t: Tile) {
-        whenCalm(t, until: CACurrentMediaTime() + 1.5) { [weak self] t in
-            t.shown != nil && t.shown == self?.stageRect(t)
+        let end = CACurrentMediaTime() + 1.5
+        whenCalm(t, until: end) { [weak self] t in
+            self?.stageRect(t).map { abs($0.width - t.size.width) < 3 && abs($0.height - t.size.height) < 3 } == true
         } then: { [weak self] in
-            log("full screen: window \(t.id) shown")
+            log(
+                "full screen: window \(t.id) shown after \(Int((self?.pageCover?.age ?? 0) * 1000)) ms\(CACurrentMediaTime() < end ? "" : ", with no new picture yet")\(t.shown == nil ? ", from the window alone" : "")"
+            )
             self?.uncoverPage()
         }
     }
@@ -106,7 +114,7 @@ extension CanvasView {
     /// The page under the film moves and lies still in its frame: 4 new pictures, seen at 50 ms steps, with the view at
     /// rest and no change of size open.
     private func whenCalm(
-        _ t: Tile, _ seen: Int = 0, _ last: UInt64 = 0, until end: Double, _ ready: @escaping (Tile) -> Bool,
+        _ t: Tile, _ seen: Int = 0, _ last: Double = 0, until end: Double, _ ready: @escaping (Tile) -> Bool,
         then: @escaping () -> Void
     ) {
         let c = pageCover
@@ -114,7 +122,7 @@ extension CanvasView {
             guard let self, let c, self.pageCover === c else { return }
             guard let t, self.tiles[t.id] === t else { return self.uncoverPage() }  // the window closed under it
             Tile.lock.lock()
-            let (at, open) = (t.pictureStageTime, mach_absolute_time() >= t.holdTill)
+            let (at, open) = (t.lastPicture, mach_absolute_time() >= t.holdTill)
             Tile.lock.unlock()
             let calm = open && t.sizing == nil && self.fly == nil && ready(t)
             let n = !calm ? 0 : at != last ? seen + 1 : seen
@@ -129,6 +137,7 @@ final class PageCover: NSView {
     let black = CALayer(), film = CALayer()
     private let dim = CALayer(), track = CALayer(), fill = CALayer(), words = CATextLayer()
     private var held: IOSurface?, opened = 0.0, waits = false
+    var age: Double { CACurrentMediaTime() - opened }
     private static let long: CGFloat = 160
     override init(frame: NSRect) {
         super.init(frame: frame)

@@ -541,7 +541,15 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var displaysSeen: [CGDirectDisplayID: CGRect] = [:]  // at the last notice (noteDisplays)
     var stageShapeSeen: [CGRect] = []  // each hidden display's bounds and pixel size at the last restreamStage
     // PageFull.swift: the window whose page is in full screen on the hidden display
-    var page: (id: CGWindowID, was: CGSize, mine: Bool)? { didSet { if page == nil { uncoverPage() } } }
+    var page: (id: CGWindowID, was: CGSize, mine: Bool)? {
+        didSet {
+            if page == nil { uncoverPage() }
+            Tile.lock.lock()
+            if let o = oldValue { tiles[o.id]?.partWait = Tile.partWaits.usual }
+            if let p = page { tiles[p.id]?.partWait = Tile.partWaits.film }
+            Tile.lock.unlock()
+        }
+    }
     // PageFilm.swift: the film over a page's way into full screen; where its video lies in the window, and its size there
     var pageCover: PageCover?, film: (part: CGRect, size: CGSize)?
     // outs, outAt: who waits for every page to be out of full screen (pagesOut), and when the last wait
