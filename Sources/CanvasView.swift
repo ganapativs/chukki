@@ -535,6 +535,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var watchers: [pid_t: AXObserver] = [:], closeWatched: Set<CGWindowID> = []
     // Chrome's windows that are not tiles, from the 0.2 s look while the pointer is in a tile
     var popups: [(frame: CGRect, layer: Int)] = [], menuPast: CGFloat = 0, aside: Camera?  // the last two: setAside
+    var displaysSeen: [CGDirectDisplayID: CGRect] = [:]  // at the last notice (noteDisplays)
     var stageShapeSeen: [CGRect] = []  // each hidden display's bounds and pixel size at the last restreamStage
     // PageFull.swift: the window whose page is in full screen on the hidden display
     var page: (id: CGWindowID, was: CGSize, mine: Bool)?

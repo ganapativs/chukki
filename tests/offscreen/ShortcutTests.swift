@@ -1905,4 +1905,16 @@ private func lidTuck(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Void) {
     v.lidAway = false
     v.untuckWhenPlaced()
     ok("all windows at their places: it shows again", v.tucked.isEmpty && !v.streamsRest)
+    // macOS's notice at each step of a brightness fade: no display changed
+    v.noteDisplays()
+    let (real, any) = (DisplayGate.lastReal, DisplayGate.lastChange)
+    usleep(2000)
+    v.noteDisplays()
+    ok(
+        "a notice with every display as it was is no display change",
+        DisplayGate.lastReal == real
+            && DisplayGate.lastChange > any)
+    v.displaysSeen = [:]
+    v.noteDisplays()
+    ok("a display that came or went is one", DisplayGate.lastReal > real)
 }

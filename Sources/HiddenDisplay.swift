@@ -80,9 +80,18 @@ enum DisplayGate {
             lock.unlock()
         }
     }
-    static func markChanged(at now: Double = CACurrentMediaTime()) {
+    /// The last change of a display or of full screen that was one: macOS sends the same notice at each step of a
+    /// brightness fade (screenChanged), and with those counted the hidden display stayed as the lid closed.
+    private static var _lastReal: Double = -99
+    static var lastReal: Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return _lastReal
+    }
+    static func markChanged(at now: Double = CACurrentMediaTime(), real: Bool = true) {
         lock.lock()
         _lastChange = max(_lastChange, now)
+        if real { _lastReal = max(_lastReal, now) }
         lock.unlock()
     }
     static func elapsed(at now: Double = CACurrentMediaTime()) -> Double { now - lastChange }
@@ -136,6 +145,13 @@ func stageShape(_ id: CGDirectDisplayID) -> CGRect {
     CGRect(
         origin: CGDisplayBounds(id).origin,
         size: CGSize(width: CGDisplayPixelsWide(id), height: CGDisplayPixelsHigh(id)))
+}
+/// Every active display with its shape.
+func displayShapes() -> [CGDirectDisplayID: CGRect] {
+    var n: UInt32 = 0
+    var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+    CGGetActiveDisplayList(16, &ids, &n)
+    return Dictionary(uniqueKeysWithValues: Set(ids.prefix(Int(n))).map { ($0, stageShape($0)) })
 }
 /// Your displays: every active one but the hidden ones. With none (lid closed) the main one, whatever it is.
 func realDisplays(not stages: [CGDirectDisplayID]) -> [CGRect] {

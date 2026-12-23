@@ -625,10 +625,16 @@ extension CanvasView {
         if !dying.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.dropStage() } }
     }
 
+    /// A notice of macOS that the screens changed: did a display come, go, move or change its size?
+    func noteDisplays() {
+        let now = displayShapes()
+        DisplayGate.markChanged(real: now != displaysSeen)
+        displaysSeen = now
+    }
     /// A display change (wake, a display added): the stage back in its corner, its places laid out again.
     func screenChanged() {
         lookDue = true
-        DisplayGate.markChanged()
+        noteDisplays()
         guard !Tile.quitting else { return }
         // The stage was dropped (lid closed). Make it again only while a real display is the
         // main one (the stage's vendor is 0x7AB), else the new stage becomes main, is dropped, and the loop

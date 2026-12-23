@@ -92,17 +92,23 @@ extension CanvasView {
     func lidFalls() {
         fellAt = CACurrentMediaTime()
         guard !lidAway, let display = stages.first, let lid = lidWatch else { return }
+        var why = ""
         let ready = {
-            mayLeaveLid(
-                angle: lid.angle, shut: lidClosed(), outside: realDisplays(not: self.hiddenIDs).count > 1,
-                sinceChange: DisplayGate.elapsed())
+            let (angle, shut) = (lid.angle, lidClosed())
+            let (screens, since) = (
+                realDisplays(not: self.hiddenIDs).count, CACurrentMediaTime() - DisplayGate.lastReal
+            )
+            why = String(
+                format: "%d degrees, shut %d, %d screens, last change %.1f s ago", angle, shut ? 1 : 0, screens, since)
+            return mayLeaveLid(angle: angle, shut: shut, outside: screens > 1, sinceChange: since)
         }
         // two at once (setLive changes them) is a risk of its own
         guard dying.isEmpty, ready() else {
-            return log("lid: it falls, at \(lid.angle) degrees, the hidden display stays")
+            return log(
+                "lid: it falls, the hidden display stays (\(why)\(dying.isEmpty ? "" : ", another one is ending"))")
         }
         lidAway = true
-        log("lid: it falls, at \(lid.angle) degrees, the hidden display goes")
+        log("lid: it falls, the hidden display goes (\(why))")
         lidPage = page != nil
         tuckedOnce = false
         lidFront = window?.isOnActiveSpace == true && (NSApp.isActive || familyFront)
@@ -137,7 +143,7 @@ extension CanvasView {
                 self.lidAway = false
                 self.whereStages()
                 self.tiles.values.forEach { if $0.staged { $0.hold(0) } }
-                log("lid: too late at \(lid.angle) degrees, the hidden display stays")
+                log("lid: too late, the hidden display stays (\(why))")
                 // a lid that stops halfway changes no display, and nothing else lays out the places again
                 return DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
                     guard let self, !self.lidAway else { return }
