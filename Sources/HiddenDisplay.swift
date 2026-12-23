@@ -58,6 +58,10 @@ func lidClosed() -> Bool {
     return IORegistryEntryCreateCFProperty(root, "AppleClamshellState" as CFString, nil, 0)?.takeRetainedValue()
         as? Bool ?? false
 }
+/// The lock screen is up. A var: the tests lock no screen.
+var screenLocked: () -> Bool = {
+    (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
+}
 /// Single owner of the 2.6 s WindowServer quiet window: macOS display and full-screen transitions must stay at
 /// least 2.6 s apart so WindowServer never deadlocks.
 enum DisplayGate {

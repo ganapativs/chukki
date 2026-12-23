@@ -168,10 +168,15 @@ extension CanvasView {
         t.note = s
         name(t)
     }
-    /// After s seconds, while t is still a placeholder.
+    /// After s seconds, while t is still a placeholder. Behind the lock screen macOS shows no app its windows, so
+    /// that time does not count, here and for the places of the last run (launchWaiting).
     func whileWaiting(_ s: Double, _ t: Tile, _ f: @escaping () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self, weak t] in
             guard let self, let t, !Tile.quitting, self.loaders.contains(where: { $0 === t }) else { return }
+            if screenLocked() {
+                self.savedAt = Date()
+                return self.whileWaiting(max(s, 1), t, f)
+            }
             f()
         }
     }

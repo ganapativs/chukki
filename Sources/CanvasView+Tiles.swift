@@ -381,7 +381,7 @@ extension CanvasView {
         if let v = tileTitles.removeValue(forKey: old) { tileTitles[new] = v }
     }
     func launchWaiting() -> Set<String> {
-        if !launchIDs.isEmpty, Date().timeIntervalSince(savedAt) > 60 {
+        if !launchIDs.isEmpty, Date().timeIntervalSince(savedAt) > 60, !screenLocked() {
             launchIDs = []
             log("launch: 60 s, the windows of the last run that did not come back are forgotten")
         }

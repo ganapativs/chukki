@@ -161,6 +161,22 @@ func renderStacks() {
             )
         }
         print(v.loaders.count == 3 ? "PASS" : "FAIL", "a start shows all 3 windows")
+        // A start behind the lock screen: nothing is given up before you unlock.
+        let real = screenLocked
+        screenLocked = { true }
+        v.savedAt = Date().addingTimeInterval(-600)
+        print(v.launchWaiting().count == 3 ? "PASS" : "FAIL", "10 minutes locked: the 3 places are still kept")
+        var gaveUp = false
+        v.whileWaiting(0.05, v.loaders[0]) { gaveUp = true }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        print(!gaveUp ? "PASS" : "FAIL", "locked: a placeholder goes on waiting")
+        screenLocked = { false }
+        print(v.launchWaiting().count == 3 ? "PASS" : "FAIL", "unlocked: the 60 s start now, the places are kept")
+        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        print(gaveUp ? "PASS" : "FAIL", "unlocked: the wait goes on to its end")
+        v.savedAt = Date().addingTimeInterval(-61)
+        print(v.launchWaiting().isEmpty ? "PASS" : "FAIL", "unlocked for 60 s: windows that did not come are forgotten")
+        screenLocked = real
         Tile.quitting = true
         let t = v.add(id: 9, window: nil2(), size: CGSize(width: 1704, height: 1041), centre: .zero)
         t.staged = true

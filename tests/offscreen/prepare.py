@@ -30,6 +30,7 @@ sources = glob.glob("Sources/*.swift")
 # AppDelegate, whose signal source traps when it is freed before the app has started.
 groups = ["Stacks", "Switches", "Card", "FirstRun", "Settings", "NextGen"]
 tests = "; ".join(f"autoreleasepool {{ render{g}() }}" for g in groups).replace("; ", "; renderKeys(); ", 1)
+tests = "screenLocked = { false }; " + tests  # the same waits on a locked Mac
 offscreen = 'ProcessInfo.processInfo.environment["STACK_OUT"] != nil'
 
 # The self-check runs the tests and ends there. The canvas has no window, no display link and no Chrome.
