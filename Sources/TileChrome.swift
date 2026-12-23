@@ -149,7 +149,7 @@ extension CanvasView {
         t.browserMark.bounds = CGRect(x: 0, y: 0, width: 16, height: 16)
         t.browserMark.position.y = 8
         t.browserMark.contentsGravity = .resizeAspect
-        t.browserMark.minificationFilter = .trilinear
+        t.browserMark.staysSharpWhenSmaller()
         t.browserMark.contentsScale = scale
         t.browserMark.isHidden = true
         t.focusMark.contents = headMarks["focus"]
@@ -841,5 +841,15 @@ extension CanvasView {
         if let t = tiles[CGWindowID(i.tag)], let n = i.representedObject as? String {
             targets(t).forEach { setColour($0, n) }
         }
+    }
+}
+
+extension CALayer {
+    /// A picture shown smaller than it is. Trilinear mixes in the next smaller copy of the picture, half its size, from
+    /// the first step under 100%: a page kept half its sharpness (measured: 3288 of 7083 at 40%). 0.75 of a step later
+    /// it stays sharp down to 60% of its size, and small text still does not sparkle while it moves.
+    func staysSharpWhenSmaller() {
+        minificationFilter = .trilinear
+        minificationFilterBias = -0.75
     }
 }

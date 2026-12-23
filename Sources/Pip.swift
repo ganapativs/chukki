@@ -55,6 +55,23 @@ func isFloatingPipFrame(_ frame: CGRect) -> Bool {
     frame.width >= 160 && frame.height >= 90 && frame.width <= 1100 && frame.height <= 900
 }
 
+/// The running browsers that have a window of a small player's size and level now. Any thread but the main one. The
+/// window list costs one call and no permission, so the slow questions are asked only when it names a window.
+func pipHosts() -> Set<pid_t> {
+    let list =
+        (CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+    let owners = Set(list.compactMap { pipOwner($0) })
+    return owners.filter { isChromiumApp(NSRunningApplication(processIdentifier: $0)) }
+}
+/// The app of a window that can be a small player by its size and level alone. Its title is not read: without one, a
+/// menu's level (101) stays in, and the full check decides.
+func pipOwner(_ w: [String: Any]) -> pid_t? {
+    guard let layer = w[kCGWindowLayer as String] as? Int, (1...1001).contains(layer), let r = wsFrame(w),
+        isFloatingPipFrame(r)
+    else { return nil }
+    return w[kCGWindowOwnerPID as String] as? pid_t
+}
+
 /// True when `frame` lies on a hidden stage display (checked consistently by midpoint with origin fallback).
 func isPipOnStage(_ frame: CGRect, stage: Area) -> Bool {
     stage.contains(CGPoint(x: frame.midX, y: frame.midY)) || stage.contains(frame.origin)
@@ -242,12 +259,24 @@ extension CanvasView {
         let inFullScreen = window?.styleMask.contains(.fullScreen) == true
         let stageNow = stageBounds
         guard seen, !stageNow.isEmpty else { return }
-        let pids = Set(NSWorkspace.shared.runningApplications.filter(isChromiumApp).map(\.processIdentifier))
-        guard !pids.isEmpty else { return }
         mediaState.pipProbing = true
         mediaState.pipProbeAt = now
         mediaState.pipProbeGen &+= 1
         let probeGen = mediaState.pipProbeGen
+        // Off the main thread: each app's executableURL is a round trip to LaunchServices, 7 to 29 ms for all of them
+        // (measured), every second pass. ScreenCaptureKit is asked only when the window list has a likely window.
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let pids = pipHosts()
+            guard !pids.isEmpty else {
+                DispatchQueue.main.async { self?.mediaState.pipProbing = false }
+                return
+            }
+            self?.findPip(pids, gen: probeGen, stage: stageNow, seen: seen, inFullScreen: inFullScreen)
+        }
+    }
+
+    private func findPip(_ pids: Set<pid_t>, gen probeGen: UInt64, stage stageNow: Area, seen: Bool, inFullScreen: Bool)
+    {
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self] content, _ in
             guard let self else { return }
             let candidates = (content?.windows ?? []).filter { w in

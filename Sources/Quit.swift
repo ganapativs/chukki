@@ -400,6 +400,8 @@ extension CanvasView {
         Tile.quitting = false
         Tile.lock.unlock()
         refreshing = false
+        watchSound()  // letGo stopped both
+        if mediaState.musicHeard { NowPlayingBridge.shared.start { [weak self] snap in self?.applyNowPlaying(snap) } }
         lookDue = true
         places = []
         settled = false

@@ -571,6 +571,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // Raises on their way to Chrome: one that came in the middle of a click lost the click, so a click waits
     // for them (whenFocused).
     var raising = 0
+    weak var heldFor: Tile?
+    var heldKeys: [CGEvent] = []  // typed on the way to a window (holdKey)
+    var depthPointer = CGPoint(x: 0.5, y: 0.5)  // where the pointer was at rest, 0...1 (layoutDepth)
     // a click in a window while the view still flew: sent at the landing (goIn)
     var flightClick: (t: Tile, u: CGFloat, v: CGFloat, at: Double)?
     func ownsTile(_ a: NSRunningApplication?) -> Bool {
@@ -673,9 +676,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         let mediaTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.lookMedia() }
         mediaTimer.tolerance = 0.4
         ownedTimers.append(mediaTimer)
-        soundWatch = SoundWatch { [weak self] in
-            self?.lookMedia(force: true)
-        }  // armMediaOnsetBursts owns follow-up probes after sound begins
+        watchSound()  // armMediaOnsetBursts owns follow-up probes after sound begins
         // The stage's rate is fixed for the run (HiddenDisplay.swift:12). If a 120 Hz screen comes later (a
         // lid opened after a 60 Hz launch), offer a restart once, and only where it can be seen (an undock
         // wakes to the lock screen). Asked at launch, on a screen change and when the canvas comes into
@@ -985,8 +986,20 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     (NSApp.delegate as? AppDelegate)?.back()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { if s.tiles[t.id] === t { s.focusOn(t) } }
                 }
-                self?.glassAgain()  // Glass: that Space's wallpaper (Backgrounds.swift)
+                self?.glassAgain()  // Glass and Desktop: that Space's wallpaper (Backgrounds.swift)
             })
+        for n in [NSWindow.didMoveNotification, NSWindow.didChangeScreenNotification] {
+            ownedNCObservers.append(
+                NotificationCenter.default.addObserver(forName: n, object: nil, queue: .main) { [weak self] e in
+                    guard let self, e.object as? NSWindow === self.window else { return }
+                    self.layoutDesk()
+                    if n == NSWindow.didChangeScreenNotification, Settings.shared.theme.isDesktop, !self.systemAsleep,
+                        !lidClosed(), !self.stageIDs.contains(CGMainDisplayID())
+                    {
+                        self.applyTheme()
+                    }
+                })
+        }
         // Tests only: which app came to the front, in order.
         if hooks {
             ownedWSObservers.append(
@@ -1087,7 +1100,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // The theme (Backgrounds.swift): the background group, a bitmap theme's picture and its size key, Glass's
     // dim, the depth vignette, the ink of the app's text.
     let bg = CALayer(), backdrop = CALayer(), dim = CALayer(), vignette = CAGradientLayer()
-    var picture: CGImage?, picKey: String?, picWanted: String?, wallStale = true, shownLook: String?,
+    var picture: CGImage?, picKey: String?, picWanted: String?, wallStale = true, deskAt = 0.0, shownLook: String?,
         ink = NSColor.white, dipped = false, pourAt: CGPoint?, tileEdge: CGFloat = 0
     // P4 (Guides, Layouts, TileChrome): the drag going on, the strip under the pointer, the focus ring, the
     // guide overlay and its pool, tile colours, the shadow's strength.

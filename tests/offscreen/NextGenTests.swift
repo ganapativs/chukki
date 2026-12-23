@@ -113,12 +113,14 @@ func renderNextGen() {
             }
             return out
         }
-        var outLen: UInt32 = 0
-        if let hdr = readExact(cfd, count: 4) {
-            outLen = Data(hdr).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).littleEndian }
+        func frame() -> String {
+            guard let hdr = readExact(cfd, count: 4) else { return "" }
+            let n = Data(hdr).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).littleEndian }
+            let body = n > 0 && n < 4096 ? readExact(cfd, count: Int(n)) : nil
+            return body.flatMap { String(bytes: $0, encoding: .utf8) } ?? ""
         }
-        let body = outLen > 0 && outLen < 4096 ? readExact(cfd, count: Int(outLen)) : nil
-        let cmdText = body.flatMap { String(bytes: $0, encoding: .utf8) } ?? ""
+        ok("a hello is answered, so the extension's next wait is short again", frame().contains("ping"))
+        let cmdText = frame()
         ok("Client received valid activateTab JSON frame", cmdText.contains("activateTab") && cmdText.contains("43"))
         // Second unauthenticated connection must not evict the authenticated client.
         let cfd2 = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -450,7 +452,27 @@ func renderNextGen() {
     ok(
         "SplitFocus captures each half at its new size, not the old part stretched",
         spTiles[0].region?.size == spTiles[0].size && spTiles[1].region?.size == spTiles[1].size)
+    let halves = [spTiles[0], spTiles[1]].map(\.layer.frame)
+    // the picture's points across and down for a point of the tile: the same, or it is stretched
+    let shape = { (t: Tile) in
+        let r = t.layer.contentsRect
+        return (r.width * t.size.width / t.layer.bounds.width) / (r.height * t.size.height / t.layer.bounds.height)
+    }
+    ok(
+        "until the browsers answer, the halves do not overlap and no picture is stretched",
+        halves[0].intersection(halves[1]).width < 1 && abs(shape(spTiles[0]) - 1) < 0.02
+            && abs(shape(spTiles[1]) - 1) < 0.02)
     snap(spView, "\(dir)/nextgen-split-5050-dark.png")
+    let (earlyWin, early, earlyTiles) = makeCanvas(theme: "Graphite")
+    early.choose([earlyTiles[0].id, earlyTiles[1].id])
+    early.focusSplitPair(.even)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    early.endSplitPair(animated: false)
+    ok(
+        "a split ended before the browsers answer goes back unstretched",
+        earlyTiles[0].morphHold == nil && earlyTiles[1].morphHold == nil && abs(shape(earlyTiles[0]) - 1) < 0.02
+            && abs(shape(earlyTiles[1]) - 1) < 0.02)
+    earlyWin.contentView = nil
     let beforeSwapLeft = spView.splitPair?.left
     spView.swapSplitPair()
     ok("SplitFocus swap flips left and right tiles", spView.splitPair?.right == beforeSwapLeft)
@@ -1019,6 +1041,21 @@ func renderNextGen() {
         ok(
             "PlayBar.place computes positive wordsWant against canvas bounds (got \(Int(pb.wordsWant)))",
             pb.wordsWant > 40)
+        pb.alphaValue = 1
+        let wide = pbView.bounds
+        pbView.bounds.size.width = 480  // no room for the words: they fold
+        pb.place()
+        let wordsAt = pb.words
+        pbView.fly = Fly(from: pbView.cam, to: pbView.cam, view: pbView.bounds.size, at: CACurrentMediaTime())
+        pb.step(1 / 120)
+        let held = pb.words == wordsAt
+        pbView.fly = nil
+        pb.step(1 / 120)
+        ok(
+            "the song's words do not fold while the view flies, and do after (\(wordsAt), \(pb.words), \(pb.wordsWant))",
+            held && pb.words != wordsAt)
+        pbView.bounds = wide
+        pb.place()
         pbView.setZen(false, animated: false)
         pbView.fadeBars()
         ok("PlayBar unhides cleanly after exiting Zen Mode", !pb.isHidden)

@@ -114,11 +114,11 @@ Some other things it does:
 - Keeps a playing video in the corner when you move away from it.
 - Moves a window out to your desktop, and back in. Shows a one-click Rescue toast when protected video goes black, with an opt-in auto-rescue setting in `Settings > Canvas > Smart rules`.
 - Defaults haptic feedback to Snaps only, adds short acoustic cues timed to your actions, and includes a 5-chapter interactive tour (`Help > Interactive Tour…`).
-- Comes with 24 worlds across Minimal, Craft, 3D Worlds, and Light categories, with category filters, subtle 3D parallax, 8 layout variants per world, and light-angle tuning.
+- Comes with 18 worlds, one of them your own Mac desktop picture, across Minimal, Craft, 3D Worlds, and Light categories, with category filters, subtle 3D parallax, 8 layout variants per world, and light-angle tuning.
 - Keeps scrolling and zooming responsive with lightweight change checks, downsampled background snapshots, and automatic cleanup of idle hidden displays.
 
 <p align="center">
-  <img src="assets/screenshots/themes.png" width="560" alt="The world picker in Settings, showing all 24 worlds">
+  <img src="assets/screenshots/themes.png" width="560" alt="The world picker in Settings, showing all 18 worlds">
 </p>
 
 ## How it works

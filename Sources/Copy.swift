@@ -428,7 +428,7 @@ enum Copy {
             motionSystem = "Controlled by Reduce Motion in macOS System Settings.",
             depthCalm = "Paused while animations are off."
         static let glassFallback =
-            "Showing Graphite because Chukki couldn't read your desktop picture. Pick Glass again to retry."
+            "Showing Graphite because Chukki couldn't read your desktop picture. Pick the theme again to retry."
         static func colour(_ i: Int) -> String { "Colour \(i)" }
         static func themeLabel(_ name: String) -> String { "\(name) theme" }
         static let snap = "Snap to grid", guides = "Alignment guides", video = "Float playing video in corner",

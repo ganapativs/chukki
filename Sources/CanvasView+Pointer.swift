@@ -543,8 +543,8 @@ extension CanvasView {
                 pill.isHidden = false
                 backBar(pill, over: full || pages.contains { barHidden($0, bar: pill.frame) })
                 let to: CGFloat = (full ? !barsUp : barHidden(tile, bar: pill.frame) && !barsNear) ? 0 : 1
+                if to == 0 { pill.stopPulse() }  // each update starts it again
                 if pill.alphaValue != to {
-                    if to == 0 { pill.stopPulse() }
                     slide(pill, in: to == 1, by: isTopBar ? 12 : -12) { [weak self] in
                         guard let self else { return }
                         if to == 1, !calm, !ProcessInfo.processInfo.isLowPowerModeEnabled {

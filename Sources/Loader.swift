@@ -3,6 +3,7 @@
 // Toast.swift. A placeholder is a Tile with id 0 and no window: it counts for free spots and is never in `tiles`.
 // Every animation is added once and runs in the render server.
 import AppKit
+import ScreenCaptureKit
 
 extension CanvasView {
     /// Centres of every tile and placeholder (but x): a new tile lies over none of them.
@@ -186,6 +187,7 @@ extension CanvasView {
         let t = Tile(id: 0, window: nil, size: s, origin: CGPoint(x: c.x - s.width / 2, y: c.y - s.height / 2))
         t.note = strip
         t.label.foregroundColor = ink.withAlphaComponent(Tokens.inkSecondary).cgColor
+        halo(t.label, Settings.shared.theme)
         typealias Sk = Tokens.Skeleton
         let light = Settings.shared.theme.light
         let k = NSColor(white: light ? 0 : 1, alpha: 1)
@@ -354,6 +356,8 @@ extension CanvasView {
         if let up = l?.superlayer, up !== t.layer { l = up }
         l?.removeFromSuperlayer()
         t.says = nil
+        t.sneak?.removeFromSuperlayer()
+        t.sneak = nil
     }  // a moved-out card stands in a layer of its own (openMark)
 
     /// 12 s, or Chrome refused: the shimmer stops, the tile shakes (3 times, 6 points, 300 ms), closes
@@ -427,6 +431,11 @@ extension CanvasView {
             t.layer.addSublayer(s)
             t.shimmer = s
         }
+        if let s = ph.sneak {
+            s.frame = t.layer.bounds
+            t.layer.addSublayer(s)
+            t.sneak = s
+        }
         dropLayers(ph)
         CATransaction.commit()
         t.unveil = true
@@ -448,6 +457,69 @@ extension CanvasView {
             setPaused(t, nil)
             log("paused: window \(t.id) has pictures again")
         }
+    }
+
+    /// Launch: a picture of each window over its placeholder, a moment after the start. The live one comes 4 to 5 s
+    /// later: the hidden displays may not come up while your canvas goes full screen (docs/development.md, the freeze).
+    /// It fades into this one.
+    private func sneakPictures() {
+        guard !hooks, CGPreflightScreenCaptureAccess() else { return }
+        let t0 = CACurrentMediaTime()
+        let px = cam.scale * (window?.backingScaleFactor ?? 2)
+        let due = sneakDue().map { (id: $0.expect, tile: $0, size: $0.layer.bounds.size) }
+        SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) { [weak self] c, _ in
+            for d in due {
+                // the number may be another app's window by now
+                guard let w = c?.windows.first(where: { $0.windowID == d.id }), w.frame.width > 1, w.frame.height > 1,
+                    let app = w.owningApplication?.bundleIdentifier,
+                    BrowserRegistry.shared.isBrowserEnabled(BrowserRegistry.shared.hostBrowser(of: app) ?? app)
+                else { continue }
+                let k = min(2, max(d.size.width / w.frame.width, d.size.height / w.frame.height) * px)
+                let cfg = SCStreamConfiguration()
+                cfg.width = max(8, Int((w.frame.width * k).rounded()))
+                cfg.height = max(8, Int((w.frame.height * k).rounded()))
+                cfg.showsCursor = false
+                cfg.ignoreShadowsSingleWindow = true
+                SCScreenshotManager.captureImage(
+                    contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: cfg
+                ) { img, _ in
+                    guard let img else { return }
+                    DispatchQueue.main.async {
+                        guard let self, !Tile.quitting, self.loaders.contains(where: { $0 === d.tile }) else { return }
+                        self.sneak(img, over: d.tile)
+                        log("launch: window \(d.id) shown after \(Int((CACurrentMediaTime() - t0) * 1000)) ms")
+                    }
+                }
+            }
+        }
+    }
+    /// The saved windows in your view, 12 at most: macOS takes only so many pictures at once.
+    func sneakDue() -> [Tile] {
+        Array(loaders.filter { $0.expect != 0 && cam.toView($0.layer.frame).intersects(bounds) }.prefix(12))
+    }
+    /// Cut to fill the tile from its top left, never stretched: the window may have had another shape on your desktop.
+    func sneak(_ img: CGImage, over t: Tile) {
+        let l = CALayer()
+        l.frame = t.layer.bounds
+        l.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        l.contents = img
+        l.contentsRect = fillPart(CGSize(width: img.width, height: img.height), into: l.bounds.size)
+        l.cornerRadius = t.layer.cornerRadius
+        l.masksToBounds = true
+        l.staysSharpWhenSmaller()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        t.layer.addSublayer(l)
+        t.sneak = l
+        CATransaction.commit()
+        if !calm {
+            let a = CABasicAnimation(keyPath: "opacity")
+            a.fromValue = 0
+            a.duration = 0.12
+            a.timingFunction = easeOut
+            l.add(a, forKey: "sneak")
+        }
+        stopShimmer(t)
     }
 
     /// Launch: every saved tile shows at once as a placeholder with its saved name at its saved place; windows
@@ -495,6 +567,7 @@ extension CanvasView {
             }
         }
         guard !loaders.isEmpty else { return }
+        defer { sneakPictures() }
         if let v = UserDefaults.standard.array(forKey: "view") as? [Double], v.count == 3, v[0] >= 0.06, v[0] <= 1 {
             cam.scale = CGFloat(v[0])
             cam.offset = CGPoint(x: v[1], y: v[2])
@@ -773,4 +846,16 @@ extension CanvasView {
         r.add(g, forKey: nil)
         CATransaction.commit()
     }
+}
+
+/// The part of a picture that fills a box with no stretch: all of its width or all of its height, from the top left.
+/// 0...1 from the bottom left, as a layer counts.
+func fillPart(_ pic: CGSize, into box: CGSize) -> CGRect {
+    guard pic.width > 0, pic.height > 0, box.width > 0, box.height > 0 else {
+        return CGRect(x: 0, y: 0, width: 1, height: 1)
+    }
+    let k = max(box.width / pic.width, box.height / pic.height)
+    let w = box.width / (pic.width * k)
+    let h = box.height / (pic.height * k)
+    return CGRect(x: 0, y: 1 - h, width: w, height: h)
 }

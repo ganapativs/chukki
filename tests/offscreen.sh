@@ -7,7 +7,7 @@ W=${0:A:h}/..
 D=$(mktemp -d)
 OUT=${1:-$D/out}
 /bin/mkdir -p "$OUT"
-trap '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "${D:A}/Chukki.app" 2>/dev/null; defaults delete app.chukki.offscreen 2>/dev/null; /bin/rm -rf "$D"' EXIT
+trap '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "${D:A}/Chukki.app" 2>/dev/null; defaults delete app.chukki.offscreen 2>/dev/null; /bin/rm -rf "$D" "$HOME/Library/Application Support/ChukkiOffscreen"' EXIT
 /bin/cp -R "$W/Sources" "$W/assets" "$W/scripts" "$W/VERSION" "$D/"
 if [[ -d "$W/extension" ]]; then
   /bin/cp -R "$W/extension" "$D/"

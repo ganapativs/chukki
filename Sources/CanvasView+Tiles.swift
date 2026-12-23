@@ -438,7 +438,10 @@ extension CanvasView {
     func show(_ t: Tile, _ surface: Any) {
         let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
         // Hold the optimistic target-size snapshot crisp until Chrome starts sending the resized layout.
-        if t.morphHold != nil, t.sizing == nil { return }
+        if t.morphHold != nil, t.sizing == nil {
+            t.morphHold?.last = surface
+            return
+        }
         // a new window size (takeSize): the old size's pictures wait, the first real reflowed picture comes with
         // the new frame (rejecting Chrome's pre-reflow gutter frame on expand and cropped-desktop frame on shrink).
         if var w = t.sizing, let s = surface as? IOSurface {
@@ -548,6 +551,7 @@ extension CanvasView {
         tiles[id] = t
         // the theme's ink (Backgrounds.swift paintInk)
         t.label.foregroundColor = ink.withAlphaComponent(Tokens.inkSecondary).cgColor
+        halo(t.label, Settings.shared.theme)
         dress(t)  // TileChrome.swift: shadow, tile, strip into the world
         layoutLabel(t)
         // tile.appear (Loader.swift). Not when it takes over a placeholder: that one already came in

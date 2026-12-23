@@ -210,7 +210,8 @@ extension CanvasView {
         SoundFX.warm()
         if AppearancePane.cache.isEmpty {
             let warm = ["Graphite", "Taj", "Thar", "Borealis", "Citadel", "Dawn"].compactMap { Theme.find($0) }
-            AppearancePane.draw(warm.isEmpty ? Array(Theme.all.filter { $0.name != "Glass" }.prefix(6)) : warm)
+            AppearancePane.draw(
+                warm.isEmpty ? Array(Theme.all.filter { $0.name != "Glass" && !$0.isDesktop }.prefix(6)) : warm)
         }
         let size = NSSize(width: 740, height: 520)
         let model = OnboardingModel(initial: chapter)

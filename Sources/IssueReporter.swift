@@ -646,6 +646,9 @@ final class IssueReportSession: ObservableObject {
     private var workItem: DispatchWorkItem?
     private var cleaned = false
     private var rebuildGen = 0
+    private var madeRedacted = true
+    /// The report to send. Not one with your names in it while the one without is still being made.
+    var ready: DiagnosticBundle? { madeRedacted || !redactPersonalInfo ? bundle : nil }
     private let queue = DispatchQueue(label: "chukki.diagnostics", qos: .userInitiated)
     var onDismiss: (() -> Void)?
 
@@ -743,6 +746,7 @@ final class IssueReportSession: ObservableObject {
                 self.tempDir = made?.tempDir ?? self.tempDir
                 self.stateLock.unlock()
                 self.bundle = made
+                self.madeRedacted = currentRedact
                 self.failed = made == nil
                 self.preparing = false
             }
@@ -750,7 +754,7 @@ final class IssueReportSession: ObservableObject {
     }
 
     func copySummary() {
-        guard let text = bundle?.summaryMarkdown else { return }
+        guard let text = ready?.summaryMarkdown else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         haptic(.press)
@@ -758,7 +762,7 @@ final class IssueReportSession: ObservableObject {
     }
 
     func saveZip() {
-        guard let src = bundle?.zipURL, let zipBytes = try? Data(contentsOf: src), !zipBytes.isEmpty else {
+        guard let src = ready?.zipURL, let zipBytes = try? Data(contentsOf: src), !zipBytes.isEmpty else {
             flashStatus("Save failed", isError: true)
             return
         }
@@ -787,13 +791,13 @@ final class IssueReportSession: ObservableObject {
     }
 
     func openGitHubIssue() {
-        guard let md = bundle?.summaryMarkdown, let url = IssueReporter.githubIssueURL(summary: md) else { return }
+        guard let md = ready?.summaryMarkdown, let url = IssueReporter.githubIssueURL(summary: md) else { return }
         haptic(.press)
         NSWorkspace.shared.open(url)
     }
 
     func share(from anchor: NSView) {
-        guard let b = bundle else { return }
+        guard let b = ready else { return }
         haptic(.press)
         let picker = NSSharingServicePicker(items: [b.zipURL, b.summaryMarkdown])
         picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
@@ -1007,13 +1011,13 @@ struct ReportIssueView: View {
                     Label(Copy.Issue.github, systemImage: "arrow.up.right.square")
                         .font(.system(size: 12, weight: .medium))
                 }
-                .disabled(session.bundle == nil)
+                .disabled(session.ready == nil)
 
                 ShareButtonBridge(title: Copy.Issue.share) { anchor in
                     session.share(from: anchor)
                 }
                 .fixedSize()
-                .disabled(session.bundle == nil)
+                .disabled(session.ready == nil)
 
                 Spacer()
 
@@ -1041,7 +1045,7 @@ struct ReportIssueView: View {
                     )
                     .font(.system(size: 12, weight: .medium))
                 }
-                .disabled(session.bundle == nil)
+                .disabled(session.ready == nil)
 
                 Button {
                     session.saveZip()
@@ -1053,7 +1057,7 @@ struct ReportIssueView: View {
                     .font(.system(size: 12, weight: .semibold))
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(session.bundle == nil)
+                .disabled(session.ready == nil)
             }
         }
         .padding(20)

@@ -124,6 +124,7 @@ extension CanvasView {
             }
             if newWindowPopover != nil { closeNewWindowPopover(animated: false) }
             lookDue = true
+            soundWatch?.lookAgain()
             browserProfilesAt = 0
             askAllBrowserProfiles()
             refresh()

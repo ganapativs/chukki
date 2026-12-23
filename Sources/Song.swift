@@ -657,7 +657,9 @@ func playerIn(_ w: AXUIElement) -> (
         mediaQueue.async {
             if s != songless {
                 songless = s
-                log("song: \(i) elements, name \(n), in the strip of \(Int(f.width)) x \(Int(f.height)): \(s)")
+                log(
+                    "song: \(i) elements, name \(n), in the strip of \(Int(f.width)) x \(Int(f.height)): \(hooks ? s : "")"
+                )
             }
         }  // asked from three queues
     }
@@ -1277,6 +1279,11 @@ final class SoundWatch {
         }
     }
 
+    /// Another browser was turned on: its audio process may be there already.
+    func lookAgain() {
+        guard #available(macOS 14.2, *) else { return }
+        queue.async { [weak self] in self?.look() }
+    }
     func stop() {
         guard #available(macOS 14.2, *) else { return }
         queue.async { [weak self] in

@@ -98,7 +98,11 @@ func instantPIDAudioWindow(
     return nil
 }
 
-let staleWebMarkClearDelay: Double = 1.2
+/// A web app shows in the bar before its page is read (0.15 to 2.3 s): only when its own button says that it plays, or
+/// its mark is new. An old mark is what Chrome leaves in the title after a pause: a paused player flashed a pill.
+func earlyPill(own: Bool?, newMark: Bool) -> Bool { own == true || own == nil && newMark }
+
+let staleWebMarkClearDelay: Double = 1.0  // under the last look of a start, at 1.10 s
 
 /// When a host browser's CoreAudio helper PID outputs freshly while a sibling Chrome PWA is open, attributes the
 /// onset to the focused, non-minimized sibling web app instead of waiting for Chrome's tab title marker.
@@ -295,7 +299,7 @@ extension CanvasView {
                 for t in tiles.values {
                     let wt = t.tabTitle ?? t.window?.title ?? ""
                     let bridgeTabs = BrowserRegistry.shared.bridgeTabs(forWindowID: t.id, title: wt)
-                    if let playing = bridgeTabs.first(where: \.audible) {
+                    if let playing = bridgeTabs.first(where: { $0.audible && !$0.muted }) {
                         if t.media == .quiet { setMedia(t, .audio) }
                         t.soundOf = playing.title
                     }
@@ -484,6 +488,24 @@ extension CanvasView {
                     inFront = titlesMatch(title, npSong)  // macOS says which app plays, not which tab
                     resolvedOf = resolvedOf ?? BrowserRegistry.shared.cleanTitle(title, bundleID: bundleID)
                 }
+                // A web app whose button is not known yet: one that says Pause proves that it plays, 1 to 4 s before
+                // Chrome marks the title, and whatever an old mark says. Only near a start of sound.
+                if on.output, web != nil, m != .recording, t.songKeysHeard[1] == nil,
+                    m == .audio || asked - soundOnAtSnapshot < 5,
+                    !isFocused  // never the page you type in
+                        || CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) > 1,
+                    let page = t.songPage ?? pageIn(ax)
+                {
+                    stirPage(page)
+                    usleep(25_000)
+                    let keys = keysIn(page)
+                    if keys[1] != nil {
+                        t.songKeysHeard = keys
+                        t.songPage = page
+                        t.keyGuessed = true
+                    }
+                }
+                if resolvedOf != nil { t.keyGuessed = false }
                 let key = m == .recording ? nil : t.songKeysHeard[1]
                 let own = key.flatMap(keyPlays)  // the page's own word goes before the browser's mark
                 if let key, own == nil, axString(key, kAXRoleAttribute) == nil {
@@ -497,7 +519,7 @@ extension CanvasView {
                     }
                 }  // the page made a new button: the player is read again (songOf), or went
                 if own == false, t.keyWas == true { t.stoodAt = asked }
-                if own == true, t.keyWas == false { t.playedAt = asked }
+                if own == true, t.keyWas != true { t.playedAt = asked }
                 if own != nil {
                     t.keyWas = own
                     t.keySaid = own
@@ -515,7 +537,11 @@ extension CanvasView {
                     // Chrome's mark comes up to 2 s after the key changed. Later, muted: it
                     // plays, and nothing sounds. A page that names no song can have a Pause for
                     // something else
-                    if web == nil || t.songName == nil, says == true, resolvedOf == nil, asked - t.playedAt > 4 {
+                    // keyGuessed: a player muted here, or that plays on your phone, says Pause too. Chrome marks one
+                    // that sounds in 2 to 4 s; without the mark it was not this one.
+                    if web == nil || t.songName == nil || t.keyGuessed, says == true, resolvedOf == nil,
+                        asked - t.playedAt > (t.keyGuessed ? 6 : 4)
+                    {
                         m = .quiet
                     }
                 } else if m == .audio, web != nil {  // not read while its old mark says nothing
@@ -544,7 +570,7 @@ extension CanvasView {
                         t.songOld = nil
                     } else {
                         m = .quiet
-                        old.append(t)
+                        if !stands { old.append(t) }  // its slider stood for 2 s: it does not play
                     }
                 } else if web != nil {
                     t.songOld = nil
@@ -568,7 +594,7 @@ extension CanvasView {
                     }
                 }
                 // Surface PlayBar immediately on a fresh web-app onset before a cold AX songOf() walk blocks ~2 s.
-                if m == .audio, let web, !wasAudioIDs.contains(t.id),
+                if m == .audio, earlyPill(own: own, newMark: t.songNew), let web, !wasAudioIDs.contains(t.id),
                     t.songName == nil || t.songKeysHeard[1] == nil
                 {
                     self.surfaceEarlyWebAudio(t, title: resolvedOf ?? title, appName: web.0)
@@ -618,14 +644,18 @@ extension CanvasView {
                 for pid in on.outputPIDs where pid > 1 {
                     let freshOnset =
                         (newlyStartedPIDs.contains(pid) || asked - soundOnAtSnapshot < 1.2) && recentUserInput
-                    let hostBid: String? = all.first(where: { $0.7 == pid })?.6 ?? nil
+                    let hostBid =
+                        all.first(where: { $0.7 == pid })?.6
+                        ?? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
                     let directHit = instantPIDAudioWindow(
                         for: pid, freshOnset: freshOnset, candidates: pidCandidates)
                     let siblingHit = focusedSiblingWebAudioWindow(
                         forHostPID: pid, hostBundleID: hostBid, freshOnset: freshOnset, candidates: pidCandidates)
                     guard let hitID = directHit ?? siblingHit,
                         let idx = found.firstIndex(where: { $0.0.id == hitID }),
-                        found[idx].6 != false
+                        found[idx].6 != false,
+                        // a guess, only while its page cannot be asked: a page that shows no Pause does not play
+                        directHit != nil || pageIn(ws[idx].1) == nil
                     else { continue }
                     let rawTitle = axString(ws[idx].1, kAXTitleAttribute) ?? ws[idx].3
                     let bid = ws[idx].5
@@ -691,10 +721,12 @@ extension CanvasView {
                 old.forEach { $0.songOld = nil }
                 DispatchQueue.main.async { [weak self] in self?.lookMedia(force: true) }
             }
+            let guessed = Set(found.filter { $0.0.keyGuessed }.map(\.0.id))
             DispatchQueue.main.async {
                 for (t, m, s, of, song, spot, says, inFront, keysHeard, slidesHeard, barHeard, _) in found
                 where self.tiles[t.id] === t {
                     t.tabStrip = s
+                    t.playGuessed = guessed.contains(t.id)
                     if let song, song != t.song {
                         let sameTitle = song.title == t.song?.title
                         // Never replace a known real song with a bare app name (e.g. "YouTube Music").
@@ -853,7 +885,7 @@ extension CanvasView {
         t.songBlanks = p.name == nil ? t.songBlanks + 1 : 0
         t.songThin = thinPage(p.name, p.slider, p.keys, p.asked)
         if t.songThin, pid > 1 { askOpen(pid) }
-        if let b = p.keys[1] { _ = openKey(b) }
+        if let b = p.keys[1] { DispatchQueue.global(qos: .utility).async { _ = openKey(b) } }  // up to 4 s
         t.songPage = pageOf(p.keys[1] ?? p.slider ?? p.name)
         t.songSure = p.words == t.songSaid
         t.songAt = now
@@ -1070,7 +1102,7 @@ extension CanvasView {
         let heldEligible = shouldHoldPausedTrack(
             playedDuration: t.soundAt > 0 ? now - t.soundAt : 0,
             hasUserPlayAsk: playAsk[t.id] != nil,
-            hasPlayerKey: t.songKeys[1] != nil,
+            hasPlayerKey: t.songKeys[1] != nil && !t.playGuessed,
             isNowPlaying: nowPlayingTileID == t.id,
             videoRounds: videoRounds,
             frontAudio: t.frontAudio,

@@ -58,6 +58,8 @@ swap("Sources/main.swift", r"( +)signal\(SIGTRAP\)", r"\1setvbuf(stdout, nil, _I
 
 # Its own settings, and nothing on the screen: no Dock icon, no window in front, never the active app.
 swap("scripts/build.sh", r"app\.chukki\.mac", "app.chukki.offscreen")
+# Its own files too: with the app's folder it could write your layout and show your images in the test pictures.
+swap_all(sources, r"\"Chukki/", '"ChukkiOffscreen/', min_count=5)
 swap("scripts/build.sh", r"<key>NSHighResolutionCapable</key><true/>", r"\g<0><key>LSUIElement</key><true/>")
 swap_all(sources, r"makeKeyAndOrderFront\(nil\)", "displayIfNeeded()", min_count=13)
 swap_all(sources, r"NSApp\.activate\(ignoringOtherApps: true\)", "()", min_count=15)

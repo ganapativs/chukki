@@ -514,9 +514,9 @@
             "a texture is a faint tile over the light; a mesh is a quarter of the window")
         assert(
             Theme.all.filter(\.light).map(\.name) == ["Dawn", "Paper"]
-                && Theme.all.count == 17
+                && Theme.all.count == 18
                 && Set(Theme.all.map(\.name)).count == Theme.all.count,
-            "the 17 built-in themes and 2 light themes; no name twice")
+            "the 18 built-in themes and 2 light themes; no name twice")
         worldsCheck()
         roundOneRegressionCheck()
         UserDefaults().removePersistentDomain(forName: suite)
@@ -2031,9 +2031,10 @@
             "Borealis": (false, false, false, false, true, true, false),
             "Spiti": (false, false, false, false, true, true, false),
             "Glass": (false, false, false, false, true, true, false),
+            "Desktop": (false, false, false, false, true, true, false),
             "Void": (false, false, false, false, false, false, false),
         ]
-        assert(table.count == Theme.all.count, "capability truth table covers all 17 built-in themes")
+        assert(table.count == Theme.all.count, "capability truth table covers all 18 built-in themes")
         for th in Theme.all {
             guard let want = table[th.name] else {
                 assertionFailure("missing truth table row for \(th.name)")

@@ -394,7 +394,7 @@ extension CanvasView {
 
     func syncZenStatus() {
         guard zenActive, let pill = zenPillView else { return }
-        pill.update(music: playing.contains(where: \.on), locked: !lock.isEmpty, theme: Settings.shared.theme)
         layoutZen()
+        if pill.alphaValue < 0.01 { pill.stopPulse() }
     }
 }

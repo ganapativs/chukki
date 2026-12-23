@@ -2,6 +2,7 @@
 // Open-source apps that use the same classes: DeskPad, BetterDisplay. No SIP change, no entitlement.
 #import <Cocoa/Cocoa.h>
 #import <libproc.h>
+#include <zlib.h>
 
 @class CGVirtualDisplay;
 

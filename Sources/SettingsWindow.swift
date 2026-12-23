@@ -352,7 +352,7 @@ struct AppearancePane: View {
                     .transition(calm ? .identity : .opacity)
                 }
 
-                if th.name == "Glass", !s.glassNote.isEmpty {
+                if th.name == "Glass" || th.isDesktop, !s.glassNote.isEmpty {
                     Text(s.glassNote).font(.callout).foregroundStyle(.secondary)
                 }
             } header: {

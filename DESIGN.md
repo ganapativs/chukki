@@ -58,7 +58,7 @@ Motion off (Settings > Appearance > Animations, or the Mac's own Reduce Motion; 
 
 ## 2. Themes and depth
 
-A theme sets palette and background. Grids move with the canvas (today's replicator); backdrops are one layer fixed to the window. Seventeen built-in themes ship across Minimal, Craft, 3D Worlds (single-plane 1:1 4K photo worlds `Thar`, `Taj`, `Borealis`, `Spiti`, plus the 3-stratum procedural 3D `Citadel`), and Light (`Dawn`, `Paper`). Seven legacy themes migrate cleanly through `Theme.renamed` (15 aliases total). `CustomWallStore` stores up to 50 user-imported wallpapers under `Your Images` (`custom:<id>`) with EXIF-aware sizing capped at 3840x2160 (never upscaling), 304x202 thumbnails, Rec.709 light/dark polarity, and atomic `index.json` + `.bak` recovery. Settings > Appearance drives every control strictly from `Theme`'s capability flags (`supportsVariants`, `supportsParallax`, `supportsLightAngle`, `supportsColourWells`, `supportsGrid`, `supportsRipple`, `hasCustomizations`), hiding unusable controls on photo worlds, custom images, and `Void`.
+A theme sets palette and background. Grids move with the canvas (today's replicator); backdrops are one layer fixed to the window. Eighteen built-in themes ship across Minimal, Craft, 3D Worlds (single-plane 1:1 4K photo worlds `Thar`, `Taj`, `Borealis`, `Spiti`, plus the 3-stratum procedural 3D `Citadel`), and Light (`Dawn`, `Paper`). Seven legacy themes migrate cleanly through `Theme.renamed` (15 aliases total). `CustomWallStore` stores up to 50 user-imported wallpapers under `Your Images` (`custom:<id>`) with EXIF-aware sizing capped at 3840x2160 (never upscaling), 304x202 thumbnails, Rec.709 light/dark polarity, and atomic `index.json` + `.bak` recovery. Settings > Appearance drives every control strictly from `Theme`'s capability flags (`supportsVariants`, `supportsParallax`, `supportsLightAngle`, `supportsColourWells`, `supportsGrid`, `supportsRipple`, `hasCustomizations`), hiding unusable controls on photo worlds, custom images, and `Void`.
 
 | Theme | Recipe | Tunable |
 | --- | --- | --- |
@@ -72,6 +72,7 @@ A theme sets palette and background. Grids move with the canvas (today's replica
 | Wave | seigaiha on red lacquer: #1C070C, radial #3E101A from the upper right; fans of radius 32 pt, 4 rings each, #F0B08C at 0.16, a 256 x 128 pt tile; grid off | colours, grid style |
 | Halftone | warm print: one bitmap at 1 pixel per cell, nearest filter; Bayer 8x8 dither of #3A352E cells on #0A0A0A, coverage 0.6 x (1 - d / 0.8)^1.2 from the top left corner, or from the last click on the canvas (section 12, item 7); ink #F2EEE6; grid off by default | cell size (Small 1 pt, the default; Medium 2; Large 3), colours, grid style |
 | Glass | desktop picture (`NSWorkspace.desktopImageURL`) blurred once (radius 60, saturation 1.4), cached; black dim whose opacity follows zoom, 0.20 overview to 0.50 at 100%; dots 0.10 | grid style |
+| Desktop | your desktop picture at the screen's own pixels, the part that lies under the window, so the canvas looks like the Mac's desktop; no blur, no dim, no vignette; taken again on a Space change, kept in Application Support for a full screen Space (it has no desktop picture of its own); text #1D1D1F on a light picture, white on a dark one; grid off | grid style |
 | Void | lights off: #000000, no grid, light or shadow; every window gets a 1 pt hairline of white 0.10 | none |
 | Paper (light) | #F2F1ED, radial #FAFAF8; dots black 0.14; ink #1D1D1F; `.aqua`; every window a 1 pt hairline of the ink at 0.10, shadow 0.24 | colours, grid style |
 
@@ -158,13 +159,13 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 
 | Pane | Control | Default | Key |
 | --- | --- | --- | --- |
-| Appearance | World (17 built-in swatches plus up to 50 imported images in Your Images, 4 columns, category filter pills: All, Minimal, Craft, 3D Worlds, Light, Your Images; single-plane 1:1 4K photo worlds: Thar, Taj, Borealis, Spiti; raymarched 3-stratum 3D world: Citadel) | Graphite | `theme` |
+| Appearance | World (18 built-in swatches plus up to 50 imported images in Your Images, 4 columns, category filter pills: All, Minimal, Craft, 3D Worlds, Light, Your Images; single-plane 1:1 4K photo worlds: Thar, Taj, Borealis, Spiti; raymarched 3-stratum 3D world: Citadel) | Graphite | `theme` |
 | Appearance | World variant (1 to 8, plus Shuffle; shown only when `supportsVariants`: Ember, Tide, Dawn, Citadel) | 0 | `bgVariant` |
 | Appearance | 3D parallax strength (0 to 100%; shown only when `supportsParallax`: Citadel) | 60 | `bgParallax` |
 | Appearance | Light angle (0 to 360°; shown only when `supportsLightAngle`: Citadel) | per world (`""`) | `bgLightAngle` |
 | Appearance | Halftone cell size: Small, Medium, Large (Halftone only) | Small | `halftoneCell` |
 | Appearance | Gradient: 3 colour wells, angle (shown for Dusk only) | Dusk values | `gradient` |
-| Appearance | Colours: the theme's own in wells (10 themes with `supportsColourWells`; hidden for Dusk, Glass, Void, photo worlds, and Your Images), and Reset once you changed one. Each theme keeps its own. A colour that text cannot be read on goes towards black (a light theme: white) until it can | the theme's | `themeColours<Theme>` |
+| Appearance | Colours: the theme's own in wells (10 themes with `supportsColourWells`; hidden for Dusk, Glass, Desktop, Void, photo worlds, and Your Images), and Reset once you changed one. Each theme keeps its own. A colour that text cannot be read on goes towards black (a light theme: white) until it can | the theme's | `themeColours<Theme>` |
 | Appearance | Grid: Dots, Lines, Off (hidden when `!supportsGrid`: Void) | per theme | `gridStyle` |
 | Appearance | Animations (off and greyed while the Mac's Reduce Motion is on) | on | `motion` |
 | Appearance | Depth effect | on | `depth` |

@@ -45,7 +45,7 @@ final class MiniPlayer: NSView {
         picture.borderWidth = highContrast ? 1 : Tokens.hairline
         picture.borderColor = NSColor(white: 1, alpha: highContrast ? 0.6 : 0.22).cgColor
         picture.contentsGravity = .resizeAspect
-        picture.minificationFilter = .trilinear
+        picture.staysSharpWhenSmaller()
         picture.actions = Chrome.still("contents", "contentsRect", "bounds", "position")
         layer!.addSublayer(picture)
         controls.wantsLayer = true
@@ -386,6 +386,7 @@ final class MiniPlayer: NSView {
                 if !wasOnBar, pic.contains(p), pic.width > 0, pic.height > 0 {
                     c.pipClick(p.x / pic.width, 1 - p.y / pic.height)
                 }
+                if frame.origin != placed.origin { settle(.zero) }  // caught on its way, and not dragged
             } else {
                 go()
             }

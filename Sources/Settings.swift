@@ -82,8 +82,11 @@ final class Settings: ObservableObject {
     private var worn = (key: "", theme: Theme.all[0])
     private var removingCustomID: String?
 
+    /// The desktop picture is a light one: kept, so the text is right before the picture is there at the next start.
+    static let deskLight = "desktopIsLight"
     var theme: Theme {
         let t = Theme.named(d.string(forKey: "theme"))
+        if t.isDesktop { return Theme.desktop(light: d.bool(forKey: Settings.deskLight)) }
         let c = string(Settings.tintKey(t))
         let key = t.name + c
         if c.isEmpty { return t }

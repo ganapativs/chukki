@@ -566,7 +566,7 @@ extension CanvasView {
         NSAccessibility.post(
             element: p, notification: .announcementRequested,
             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
-        log("toast: \(text)")
+        log("toast: \(unnamed(text))")
         // The pointer resting on the toast keeps it (Try Again is 10 s to reach, and a hand on the button
         // must not lose it): look again each second. Sticky applies per toast (e.g. Stage Manager).
         let isSticky = text == Copy.Toast.stageManager
@@ -676,3 +676,6 @@ extension CanvasView {
         }) { c.removeFromSuperview() }
     }
 }
+
+/// A toast for the log: what it quotes is a name you gave or a page's title, and a log goes into a report.
+func unnamed(_ text: String) -> String { String(text.prefix { !"\"\u{201C}".contains($0) }) }

@@ -163,7 +163,7 @@ extension CanvasView {
         pic.frame = CGRect(x: 12, y: 12, width: 28, height: 28)
         pic.contents = icon?.layerContents(forContentsScale: 2)
         pic.contentsGravity = .resizeAspect
-        pic.minificationFilter = .trilinear
+        pic.staysSharpWhenSmaller()
         out.frame = CGRect(x: 29, y: 8, width: 16, height: 16)
         out.cornerRadius = 8
         out.backgroundColor = k.cgColor
@@ -260,7 +260,7 @@ extension CanvasView {
         l.contentsRect = t.layer.contentsRect
         l.contentsGravity = t.layer.contentsGravity
         l.cornerRadius = t.layer.cornerRadius
-        l.minificationFilter = .trilinear
+        l.staysSharpWhenSmaller()
         l.backgroundColor = t.layer.backgroundColor
         return l
     }

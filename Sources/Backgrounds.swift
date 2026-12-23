@@ -31,6 +31,8 @@ enum Backgrounds {
         (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
         ?? FileManager.default.temporaryDirectory)
         .appendingPathComponent("Chukki/wallpaper.jpg")
+    /// The desktop picture at the screen's own pixels: Desktop's, when none can be taken (a full screen Space has none).
+    static let deskFile = wallFile.deletingLastPathComponent().appendingPathComponent("desktop.jpg")
 
     /// One pre-baked depth stratum of a procedural world. `unitRect` is in normalized bottom-up canvas coordinates
     /// (`y = 0` bottom, `y = 1` top), letting transparent sky rows stay unallocated while preserving 1:1 Retina pixels.
@@ -381,7 +383,7 @@ enum Backgrounds {
                 let l = CALayer()
                 l.actions = stillActions
                 l.magnificationFilter = .linear
-                l.minificationFilter = .trilinear
+                l.staysSharpWhenSmaller()
                 host.addSublayer(l)
                 return l
             }
@@ -956,6 +958,7 @@ enum Backgrounds {
             return c.makeImage() ?? raw
         case .glass:
             return glass(CGSize(width: size.width / 2, height: size.height / 2), shoot: shoot)
+        case .desktop: return desk(shoot: shoot)
         case .custom(let id):
             return CustomWallStore.fullImage(id: id, maxSize: size, scale: scale)
         case .world(let recipe):
@@ -1027,6 +1030,15 @@ enum Backgrounds {
                 c.interpolationQuality = .high
                 c.draw(pic, in: all)
             } else {
+                c.setFillColor(th.base.cgColor)
+                c.fill(all)
+            }
+        } else if case .desktop = th.backdrop {
+            let pic = desk(small: Int(max(pw, ph)) * 2)
+            c.interpolationQuality = .high
+            if let pic = pic.flatMap({ aspectFillCrop($0, width: pw, height: ph) }) {
+                c.draw(pic, in: all)
+            } else {  // none taken yet
                 c.setFillColor(th.base.cgColor)
                 c.fill(all)
             }
@@ -1368,31 +1380,61 @@ enum Backgrounds {
             .cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
         return ci.createCGImage(img, from: img.extent)
     }
-    static func shootWall(on r: CGRect, until end: DispatchTime) -> CIImage? {
+    /// Desktop: the picture as it is on the screen, not blurred. `shoot`: take it now. `small`: from the kept copy, at
+    /// most this many pixels wide.
+    static func desk(shoot: CGRect? = nil, small: Int? = nil) -> CGImage? {
+        if let r = shoot, let img = shootWall(on: r, until: DispatchTime.now() + 2, sharp: true) { return img.cgImage }
+        guard let src = CGImageSourceCreateWithURL(deskFile as CFURL, nil) else { return nil }
+        guard let small else {
+            return CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        }
+        return CGImageSourceCreateThumbnailAtIndex(
+            src, 0,
+            [
+                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: small,
+            ] as CFDictionary)
+    }
+    /// The part of the screen's picture that lies under a window: 0...1 from the bottom left, as a layer counts.
+    static func deskPart(_ w: CGRect, screen s: CGRect) -> CGRect {
+        guard s.width > 0, s.height > 0, w.width > 0, w.height > 0 else {
+            return CGRect(x: 0, y: 0, width: 1, height: 1)
+        }
+        return CGRect(
+            x: (w.minX - s.minX) / s.width, y: (w.minY - s.minY) / s.height, width: w.width / s.width,
+            height: w.height / s.height)
+    }
+    /// `sharp`: every pixel (Desktop), else 1280 wide (Glass blurs it). A full screen Space has no desktop picture of
+    /// its own on the screen: sharp takes the copy it has, and only without one a picture of another Space.
+    static func shootWall(on r: CGRect, until end: DispatchTime, sharp: Bool = false) -> CIImage? {
+        guard CGPreflightScreenCaptureAccess() else {  // never asks: a background is no reason for a system dialog
+            why = "no permission to record the screen"
+            return nil
+        }
         let gotLock = NSLock()
         var got: CGImage?
         let done = DispatchSemaphore(value: 0)
-        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { c, _ in
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: !sharp) { c, _ in
             let area = { (w: SCWindow) -> CGFloat in
                 let i = w.frame.intersection(r)
                 return i.isNull ? 0 : i.width * i.height
             }
-            guard
-                let w = c?.windows.filter({
-                    $0.windowLayer < 0 && $0.title?.hasPrefix("Wallpaper") == true && area($0) > 0
-                }).max(by: { area($0) < area($1) }),
-                w.frame.width > 0
+            let walls = (c?.windows ?? []).filter {
+                $0.windowLayer < 0 && $0.title?.hasPrefix("Wallpaper") == true && area($0) > 0
+            }
+            let shown = walls.filter(\.isOnScreen)
+            let kept = sharp && shown.isEmpty && FileManager.default.fileExists(atPath: deskFile.path)
+            guard !kept, let w = (shown.isEmpty ? walls : shown).max(by: { area($0) < area($1) }), w.frame.width > 0
             else {
                 done.signal()
                 return
             }
             let cfg = SCStreamConfiguration()
-            cfg.width = 1280
-            cfg.height = max(8, Int(1280 * w.frame.height / w.frame.width))
+            let filter = SCContentFilter(desktopIndependentWindow: w)
+            let wide = sharp ? (w.frame.width * CGFloat(filter.pointPixelScale)).rounded() : 1280
+            cfg.width = Int(wide)
+            cfg.height = max(8, Int((wide * w.frame.height / w.frame.width).rounded()))
             cfg.showsCursor = false
-            SCScreenshotManager.captureImage(
-                contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: cfg
-            ) { img, _ in
+            SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) { img, _ in
                 gotLock.lock()
                 got = img
                 gotLock.unlock()
@@ -1410,6 +1452,17 @@ enum Backgrounds {
         let img = CIImage(cgImage: captured)
         try? FileManager.default.createDirectory(
             at: wallFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if sharp {  // the picture first, its copy after
+            queue.async {
+                try? ci.jpegRepresentation(
+                    of: img, colorSpace: sRGBSpace,
+                    options: [
+                        CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.9
+                    ]
+                )?.write(to: deskFile, options: .atomic)
+            }
+            return img
+        }
         try? ci.jpegRepresentation(of: img, colorSpace: sRGBSpace, options: [:])?.write(
             to: wallFile, options: .atomic)
         return img
@@ -1928,7 +1981,7 @@ enum CustomWallStore {
     }
 
     /// Computes Rec.709 average luminance and a WCAG >= 4.5:1 base hex color from a small thumbnail.
-    private static func analyzePolarity(_ thumb: CGImage) -> (light: Bool, baseHex: String) {
+    static func analyzePolarity(_ thumb: CGImage) -> (light: Bool, baseHex: String) {
         let w = min(thumb.width, 160)
         let h = min(thumb.height, 108)
         guard w > 0, h > 0, let ctx = Backgrounds.context(w, h), let ptr = ctx.data?.assumingMemoryBound(to: UInt8.self)
@@ -2529,7 +2582,9 @@ extension CanvasView {
 
     private func updateDitherLayer(for th: Theme, backing: CGFloat) {
         guard let entry = ditherHosts[ObjectIdentifier(bg)] else { return }
-        let want = th.name != "Void" && th.name != "Halftone" && !th.multiPlane && !th.isPhotoWorld && !th.isCustom
+        let want =
+            th.name != "Void" && th.name != "Halftone" && !th.multiPlane && !th.isPhotoWorld && !th.isCustom
+            && !th.isDesktop
         entry.host.isHidden = !want
         guard want, bounds.width > 0, bounds.height > 0, let img = Backgrounds.ditherTile() else { return }
         let ptSide = CGFloat(img.width) / max(backing, 1)
@@ -2606,6 +2661,9 @@ extension CanvasView {
                 key =
                     "\(th.name) \(tint) v\(variant) a\(Int(lightAngle.rounded())) "
                     + "\(Int(envSize.width))x\(Int(envSize.height))@\(Int(backing))x"
+            } else if th.isDesktop {  // the whole screen's picture: the window's size and place only choose the part
+                let f = window?.screen?.frame ?? .zero
+                key = "Desktop \(Int(f.minX)),\(Int(f.minY)),\(Int(f.width))x\(Int(f.height))@\(Int(backing))x"
             } else {
                 let vTag = variant == 0 ? "" : " v\(variant)"
                 key =
@@ -2640,7 +2698,7 @@ extension CanvasView {
                 let screen = window?.screen ?? NSScreen.main
                 let t = th
                 let shoot =
-                    th.name == "Glass" && wallStale
+                    th.isDesktop || th.name == "Glass" && wallStale
                     ? (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID).map(
                         CGDisplayBounds) : nil
                 if shoot != nil { wallStale = false }
@@ -2673,6 +2731,7 @@ extension CanvasView {
                         let img = Backgrounds.backdrop(
                             t, size: size, shoot: shoot, at: at, cell: cell,
                             scale: backing, variant: variant, lightAngle: lightAngle)
+                        let light = t.isDesktop ? img.map { CustomWallStore.analyzePolarity($0).light } : nil
                         let ms = Int((CACurrentMediaTime() - t0) * 1000)
                         let why = Backgrounds.why
                         DispatchQueue.main.async {
@@ -2684,8 +2743,15 @@ extension CanvasView {
                             worldPlanesReady = nil
                             self.picKey = key
                             self.picture = img
-                            if t.name == "Glass" {
+                            if t.name == "Glass" || t.isDesktop {
                                 Settings.shared.glassNote = img == nil ? Copy.Pref.glassFallback : ""
+                            }
+                            if let light {
+                                self.deskAt = CACurrentMediaTime()
+                                if light != t.light {
+                                    UserDefaults.standard.set(light, forKey: Settings.deskLight)
+                                    return self.settingChanged(.theme)  // the text turns dark or white
+                                }
                             }
                             self.applyTheme(animated: animated)
                         }
@@ -2723,7 +2789,7 @@ extension CanvasView {
             f.contents = picture
             f.contentsScale = backing
             f.magnificationFilter = .linear
-            f.minificationFilter = .trilinear
+            f.staysSharpWhenSmaller()
             let b = f.bounds
             let p = CGPoint(x: s.halftoneAt.x * b.width, y: (1 - s.halftoneAt.y) * b.height)
             let r =
@@ -2762,7 +2828,7 @@ extension CanvasView {
         layer?.backgroundColor = th.base.cgColor
         glow.isHidden = false
         glow.locations = nil
-        vignette.isHidden = !s.bool(.depth) || calm
+        vignette.isHidden = !s.bool(.depth) || calm || th.isDesktop
         var wide = false
         switch th.backdrop {
         case .radial(let light, let a, let b):
@@ -2806,10 +2872,11 @@ extension CanvasView {
         } else {
             Backgrounds.detachParallaxPlanes(from: backdrop)
             if spreads.isEmpty { backdrop.contents = th.bitmap && th.texture == nil ? picture : nil }
-            backdrop.contentsScale = (th.name == "Halftone" || th.isPhotoWorld || th.isCustom) ? backing : 1
-            backdrop.isOpaque = th.isPhotoWorld || th.isCustom
+            backdrop.contentsScale =
+                (th.name == "Halftone" || th.isPhotoWorld || th.isCustom || th.isDesktop) ? backing : 1
+            backdrop.isOpaque = th.isPhotoWorld || th.isCustom || th.isDesktop
             backdrop.magnificationFilter = .linear
-            backdrop.minificationFilter = .trilinear
+            backdrop.staysSharpWhenSmaller()
             if !th.multiPlane {
                 worldPlanesReady = nil
                 if !th.bitmap {
@@ -2823,6 +2890,7 @@ extension CanvasView {
             }
         }
 
+        layoutDesk()
         putTexture(th)
         updateDitherLayer(for: th, backing: backing)
         dim.isHidden = th.name != "Glass"
@@ -2838,7 +2906,7 @@ extension CanvasView {
             if style != .off { prewarmGridPictures(look: g, backing: backing) }
         }
         gridRows.isHidden = style == .off
-        let ik = (th.name, highContrast, solidMaterials)
+        let ik = (th.name + (th.light ? " light" : ""), highContrast, solidMaterials)
         if !moved, ik != inkLook {
             inkLook = ik
             paintInk(th)
@@ -2879,7 +2947,7 @@ extension CanvasView {
         cell.contentsScale = Texture.scale
         cell.opacity = Float(t.alpha)
         cell.magnificationFilter = .linear
-        cell.minificationFilter = .trilinear
+        cell.staysSharpWhenSmaller()
         row.instanceCount = Int((bounds.width / size.width).rounded(.up))
         row.instanceTransform = CATransform3DMakeTranslation(size.width, 0, 0)
         rows.instanceCount = Int((bounds.height / size.height).rounded(.up))
@@ -2916,6 +2984,7 @@ extension CanvasView {
                     copy.transform = pl.transform
                     copy.magnificationFilter = pl.magnificationFilter
                     copy.minificationFilter = pl.minificationFilter
+                    copy.minificationFilterBias = pl.minificationFilterBias
                     c.addSublayer(copy)
                 }
             } else if let g = l as? CAGradientLayer {
@@ -2929,6 +2998,7 @@ extension CanvasView {
             } else {
                 c = CALayer()
                 c.contents = l.contents
+                c.contentsRect = l.contentsRect
                 c.magnificationFilter = l.magnificationFilter
                 c.backgroundColor = l.backgroundColor
             }
@@ -3063,6 +3133,17 @@ extension CanvasView {
         gridHost.mask = nil
     }
 
+    /// Text on a picture of your own: one ink cannot be read on all of it (white on mid grey is 3.7:1), so it stands on
+    /// a soft shade of the theme's base. Drawn once and kept, so a moving canvas does not blur it anew each frame.
+    func halo(_ l: CALayer, _ th: Theme) {
+        let on = th.isDesktop || th.isCustom
+        l.shadowOpacity = on ? 0.9 : 0
+        l.shadowColor = th.base.cgColor
+        l.shadowRadius = 3
+        l.shadowOffset = .zero
+        l.shouldRasterize = on
+        l.rasterizationScale = 2
+    }
     func paintInk(_ th: Theme) {
         ink = th.ink
         shadowRest = th.shadow
@@ -3091,6 +3172,7 @@ extension CanvasView {
         splitSeam?.paintTheme()
         for t in tiles.values {
             t.label.foregroundColor = th.ink(t === hovered ? Tokens.inkPrimary : Tokens.inkSecondary).cgColor
+            halo(t.label, th)
             t.closer.contents = closeMark
             t.focusMark.contents = headMarks["focus"]
             t.moreMark.contents = headMarks["more"]
@@ -3102,7 +3184,11 @@ extension CanvasView {
             paintColour(t)
         }
         paintShade()
-        for t in loaders { t.label.foregroundColor = th.ink(Tokens.inkSecondary).cgColor }
+        for t in loaders {
+            t.label.foregroundColor = th.ink(Tokens.inkSecondary).cgColor
+            halo(t.label, th)
+        }
+        halo(timeClock.layer, th)
         repaintMarks()
         mapTitle.foregroundColor = th.ink(Tokens.inkPrimary).cgColor
         mapZoom.foregroundColor = th.ink(Tokens.inkPrimary).cgColor
@@ -3260,14 +3346,14 @@ extension CanvasView {
                     gridCell.contents = gridPictures[i]
                     gridCell.contentsScale = backing
                     gridCell.magnificationFilter = .linear
-                    gridCell.minificationFilter = .trilinear
+                    gridCell.staysSharpWhenSmaller()
                 }
             } else {
                 gridStep = i
                 gridCell.contents = gridPictures[i]
                 gridCell.contentsScale = backing
                 gridCell.magnificationFilter = .linear
-                gridCell.minificationFilter = .trilinear
+                gridCell.staysSharpWhenSmaller()
             }
         }
         if abs(gridP - p) > 0.001 {
@@ -3294,17 +3380,17 @@ extension CanvasView {
         if backdrop.sublayers?.isEmpty == false {
             let depthOn = Backgrounds.cachedDepthEnabled && !calm
             let inMotion = fly != nil || steering != nil
+            if inMotion || drag != nil { Backgrounds.stopParallaxSpring() }  // it writes the camera it began with
             let rawPtr = (!inMotion && window != nil && bounds.width > 1) ? viewPoint(seenAt) : nil
-            let ptr =
-                rawPtr.map {
-                    CGPoint(
-                        x: min(max($0.x / max(bounds.width, 1), 0), 1),
-                        y: min(max($0.y / max(bounds.height, 1), 0), 1))
-                } ?? CGPoint(x: 0.5, y: 0.5)
+            // a move keeps the place it had at rest: back to the middle was a jump of up to 9 points in one frame
+            if let p = rawPtr {
+                depthPointer = CGPoint(
+                    x: min(max(p.x / max(bounds.width, 1), 0), 1), y: min(max(p.y / max(bounds.height, 1), 0), 1))
+            }
             let strength = depthOn ? Backgrounds.cachedParallaxStrength : 0
             Backgrounds.applyParallax(
                 in: backdrop, cameraOffset: cam.offset, scale: cam.scale,
-                pointer: ptr, intensity: strength, calm: !depthOn, snapToPixels: !inMotion)
+                pointer: depthPointer, intensity: strength, calm: !depthOn, snapToPixels: !inMotion)
         }
     }
 
@@ -3367,6 +3453,7 @@ extension CanvasView {
             Backgrounds.resizeParallaxPlanes(in: backdrop, bounds: bounds)
         }
         if Settings.shared.theme.texture != nil { putTexture(Settings.shared.theme) }
+        layoutDesk()
         if !inLiveResize, Settings.shared.theme.bitmap, !systemAsleep, !lidClosed(),
             !stageIDs.contains(CGMainDisplayID())
         {
@@ -3392,8 +3479,29 @@ extension CanvasView {
         }
     }
 
+    /// Desktop: the part of the picture that lies under the window, pixel for pixel, so it looks like glass.
+    func layoutDesk() {
+        let all = CGRect(x: 0, y: 0, width: 1, height: 1)
+        var part = all
+        if Settings.shared.theme.isDesktop, picture != nil, let w = window, let s = w.screen {
+            part = Backgrounds.deskPart(w.convertToScreen(convert(bounds, to: nil)), screen: s.frame)
+        }
+        guard backdrop.contentsRect != part else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        backdrop.contentsRect = part
+        CATransaction.commit()
+    }
+
     func glassAgain() {
-        guard Settings.shared.theme.name == "Glass", !solidMaterials else { return }
+        let th = Settings.shared.theme
+        // the canvas is on another Space than the one you see: that Space's picture is not the one behind it
+        guard
+            !th.isDesktop
+                || deskIsHere(
+                    active: window?.isOnActiveSpace != false, full: window?.styleMask.contains(.fullScreen) == true)
+        else { return }
+        guard th.isDesktop && CACurrentMediaTime() - deskAt > 5 || th.name == "Glass" && !solidMaterials else { return }
         guard fly == nil, steering == nil, drag == nil else {
             return DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.glassAgain() }
         }
@@ -3404,16 +3512,19 @@ extension CanvasView {
     }
 }
 
+/// Does the desktop picture you see now belong behind the canvas? A full screen Space has none of its own.
+func deskIsHere(active: Bool, full: Bool) -> Bool { active || full }
+
 #if HOOKS
     func worldsCheck() {
-        // 1. All 17 built-in themes, backward-compatible renamed aliases, categories, and capability truth table.
-        assert(Theme.all.count == 17, "17 built-in themes: got \(Theme.all.count)")
+        // 1. All 18 built-in themes, backward-compatible renamed aliases, categories, and capability truth table.
+        assert(Theme.all.count == 18, "18 built-in themes: got \(Theme.all.count)")
         let expectedNames = [
             "Graphite", "Blueprint", "Dusk", "Ember", "Tide", "Dawn",
-            "Topo", "Wave", "Halftone", "Glass", "Void", "Paper",
+            "Topo", "Wave", "Halftone", "Glass", "Desktop", "Void", "Paper",
             "Thar", "Taj", "Borealis", "Spiti", "Citadel",
         ]
-        assert(Theme.all.map(\.name) == expectedNames, "all 17 built-in themes present in canonical order")
+        assert(Theme.all.map(\.name) == expectedNames, "all 18 built-in themes present in canonical order")
         for (legacy, modern) in [
             ("drafting", "Blueprint"), ("aurora", "Dusk"),
             ("yamuna", "Taj"), ("mehtab", "Taj"), ("taj mahal", "Taj"),
@@ -3541,7 +3652,7 @@ extension CanvasView {
             assertionFailure("Citadel backdrop images were not generated")
         }
 
-        // All 17 built-in themes render crisp 2x swatches without populating activeWorld or invoking 4K MetalFX.
+        // All 18 built-in themes render crisp 2x swatches without populating activeWorld or invoking 4K MetalFX.
         Backgrounds.clearCache()
         for th in Theme.all {
             let sw = Backgrounds.swatch(
@@ -3691,7 +3802,7 @@ extension CanvasView {
                 assert(
                     Backgrounds.cachedWorldCount == 1 && bytes <= 40 * 1024 * 1024,
                     "\(th.name) photo world stays <= 40 MB (got \(bytes / 1_048_576) MB)")
-            } else if th.bitmap && th.name != "Glass" {
+            } else if th.bitmap && th.name != "Glass" && !th.isDesktop {
                 _ = Backgrounds.backdrop(th, size: CGSize(width: 600, height: 400), scale: 2, variant: 0)
                 assert(Backgrounds.cachedWorldCount <= 1, "classic bitmap theme never accumulates worlds")
             }

@@ -46,7 +46,7 @@ final class Presenter {
         layer.maximumDrawableCount = 2  // Not 3: the same 120 of 120 pictures while scrolling, 167 MB for 194.
         layer.allowsNextDrawableTimeout = true
         if let space { layer.colorspace = space }
-        layer.minificationFilter = .trilinear
+        layer.staysSharpWhenSmaller()
         layer.actions = Chrome.still("contents", "bounds", "position", "hidden")
     }
     /// Main thread. Stops pending draws, releases any queued IOSurface use count, detaches the layer immediately,

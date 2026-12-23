@@ -288,12 +288,9 @@ extension CanvasView {
             if tiles.count <= 8, part > 0 {
                 best.res = max(best.res, 0.5)
             }
-            if tiles.count <= 6, (t === focus || t.id == fullBefore), part > 0 {
-                best.res = max(best.res, 0.75)
-            }
-            if t === focus, part > 0, full, fills(t) || cam.near(tileView(t)) {
-                best.res = 1.0
-            }
+            // The window a tap or a key takes you back to keeps every pixel in the overview: a flight changes no
+            // stream, so at 0.5 or 0.75 it was a blur until after the landing. Nor does its stream change twice a trip.
+            if t === focus || t.id == fullBefore, part > 0 { best.res = 1.0 }
             if full || t.lod.res == 0 {
                 t.wanted = best
             }  // at rest, and a tile with no stream yet
@@ -485,10 +482,10 @@ extension CanvasView {
         if fly == nil, steering == nil { updateLOD(force: true) }
     }
 
-    /// Caps total retained `canvasSnap`/`focusSnap` raster bytes across all tiles to 16 MB at rest by evicting
-    /// non-focus snapshots first so Focus morph caches never contribute to CG Raster memory bloat.
-    private func trimTileSnapBudget(maxBytes: Int = 16 * 1024 * 1024) {
-        func snapBytes(_ s: TileSnap?) -> Int { s.map { $0.image.bytesPerRow * $0.image.height } ?? 0 }
+    /// The saved pictures for the way into and out of focus: 64 MB, the two of one window on a 16 inch screen. The
+    /// oldest go first, never those of the window in focus or `keep`.
+    func trimTileSnapBudget(maxBytes: Int = 64 * 1024 * 1024, keep: Tile? = nil) {
+        func snapBytes(_ s: TileSnap?) -> Int { s.map { $0.px.w * $0.px.h * 4 } ?? 0 }
         var total = 0
         for t in tiles.values { total += snapBytes(t.canvasSnap) + snapBytes(t.focusSnap) }
         guard total > maxBytes else { return }
@@ -498,7 +495,7 @@ extension CanvasView {
             return (p0, $0.used) < (p1, $1.used)
         }
         for t in ordered where total > maxBytes {
-            if t === focus || fills(t) { continue }
+            if t === focus || t === keep || fills(t) { continue }
             let freed = snapBytes(t.canvasSnap) + snapBytes(t.focusSnap)
             if freed > 0 {
                 t.canvasSnap = nil

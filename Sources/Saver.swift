@@ -144,6 +144,8 @@ extension CanvasView {
         if forceLow {
             res = 0.125
         } else if visible {
+            // a flight into it shows this picture until its stream is back
+            if !forceLow, isSurface, t === focus || t.id == fullBefore { return }
             let floor: CGFloat = (waiting <= 6 || t === focus || t.id == fullBefore) ? 0.75 : 0.5
             res = min(0.75, max(baseRes, floor))
         } else {

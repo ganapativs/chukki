@@ -67,7 +67,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // Not Glass: it may read the desktop picture's file, and macOS may ask about that folder.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             guard let self, !self.gone, !self.leaving, !args.contains("--selfcheck") else { return }
-            AppearancePane.draw(Theme.all.filter { $0.name != "Glass" })
+            let draw = { AppearancePane.draw(Theme.all.filter { $0.name != "Glass" }) }
+            // Desktop's swatch needs one picture of your desktop: taken once
+            guard !hooks, !FileManager.default.fileExists(atPath: Backgrounds.deskFile.path),
+                let id = self.canvas?.window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")]
+                    as? CGDirectDisplayID
+            else { return draw() }
+            Backgrounds.queue.async {
+                _ = Backgrounds.desk(shoot: CGDisplayBounds(id))
+                Backgrounds.queue.async { DispatchQueue.main.async(execute: draw) }  // after the copy is written
+            }
         }
         // DESIGN.md section 8: tooltips after 500 ms, in this app only
         UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 500])

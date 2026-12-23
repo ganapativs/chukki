@@ -5,6 +5,7 @@ const HOST_NAME = "app.chukki.bridge";
 let port = null;
 let pushTimer = null;
 let retryTimer = null;
+let retryMs = 5000; // doubles while Chukki is closed, to 25 s: each try starts a process, and Chrome stops an idle worker at 30 s
 let lastConnectAttempt = 0;
 
 function schedulePush() {
@@ -75,6 +76,7 @@ async function sendSnapshot() {
 }
 
 async function handleCommand(msg) {
+  retryMs = 5000;
   if (!msg || typeof msg !== "object") return;
   const id = String(msg.id || "");
   try {
@@ -170,14 +172,16 @@ function connect() {
         pushTimer = null;
       }
       if (retryTimer) clearTimeout(retryTimer);
-      retryTimer = setTimeout(connect, 5000);
+      retryTimer = setTimeout(connect, retryMs);
+      retryMs = Math.min(retryMs * 2, 25000);
     });
     port.postMessage({ type: "hello", version: "1.0.0", browser: "chromium" });
     sendSnapshot();
   } catch (_err) {
     port = null;
     if (retryTimer) clearTimeout(retryTimer);
-    retryTimer = setTimeout(connect, 5000);
+    retryTimer = setTimeout(connect, retryMs);
+    retryMs = Math.min(retryMs * 2, 25000);
   }
 }
 

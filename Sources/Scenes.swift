@@ -619,7 +619,7 @@ extension CanvasView {
         store.upsert(scene)
         haptic(.snap)
         showToast("Saved scene \"\(name)\"")
-        log("scenes: saved \(name) (\(savedTiles.count) tiles)")
+        log("scenes: saved one (\(savedTiles.count) tiles)")
         return scene
     }
 

@@ -396,6 +396,13 @@ final class ExtensionBridge: ObservableObject {
             if requireAuth { clientAuthenticated = true }
             connectedFlag = true
             stateLock.unlock()
+            // The extension learns that the app is here, and its next wait is short again. Not on this queue: send waits
+            // for it.
+            if requireAuth {
+                DispatchQueue.global(qos: .utility).async { [weak self] in
+                    if let self { _ = self.send(.ping(id: self.nextID())) }
+                }
+            }
             publish(
                 running: serverFD >= 0, connected: true, count: nil, status: "Connected (\(browser) \(version))")
         case .snapshot(let wins):

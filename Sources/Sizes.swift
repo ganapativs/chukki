@@ -100,9 +100,46 @@ func fillPlan(_ sizes: [CGSize], in room: CGSize, gap: CGFloat, header: CGFloat,
 /// A picture of `w` x `h` pixels is of the stream's size `px`: 2 pixels of give (Tile.grown uses it too).
 func pictureFits(_ w: Int, _ h: Int, _ px: (w: Int, h: Int)) -> Bool { abs(w - px.w) <= 2 && abs(h - px.h) <= 2 }
 
+/// A layer's picture as it is, at its full size, for the way into and out of focus. An IOSurface is copied into
+/// another one (31 MB for a whole screen, about 3 ms: not on the main thread), so the layer takes it with no upload in
+/// the frame that shows it. It was cut down to 1280 pixels before and stretched over a screen of 3456: the blur you
+/// saw in some zooms.
+func copyPicture(_ picture: Any?, contentsRect r: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)) -> (Any, Int, Int)?
+{
+    guard let s = picture as? IOSurface else {
+        return snapshotSurface(picture, contentsRect: r, maxDim: .greatestFiniteMagnitude).map {
+            ($0, $0.width, $0.height)
+        }
+    }
+    guard s.width > 0, s.height > 0, s.pixelFormat == kCVPixelFormatType_32BGRA else { return nil }
+    let cut = CGRect(
+        x: (r.minX * CGFloat(s.width)).rounded(), y: ((1 - r.maxY) * CGFloat(s.height)).rounded(),
+        width: (r.width * CGFloat(s.width)).rounded(), height: (r.height * CGFloat(s.height)).rounded()
+    ).intersection(CGRect(x: 0, y: 0, width: s.width, height: s.height))
+    guard cut.width >= 1, cut.height >= 1,
+        let to = IOSurface(properties: [
+            .width: Int(cut.width), .height: Int(cut.height), .bytesPerElement: 4, .pixelFormat: s.pixelFormat,
+        ]),
+        s.lock(options: .readOnly, seed: nil) == kIOReturnSuccess
+    else { return nil }
+    defer { s.unlock(options: .readOnly, seed: nil) }
+    guard s.bytesPerRow >= s.width * 4, to.lock(options: [], seed: nil) == kIOReturnSuccess else { return nil }
+    for y in 0..<to.height {
+        memcpy(
+            to.baseAddress + y * to.bytesPerRow,
+            s.baseAddress + (Int(cut.minY) + y) * s.bytesPerRow + Int(cut.minX) * 4, to.width * 4)
+    }
+    to.unlock(options: [], seed: nil)
+    let ref = unsafeBitCast(s, to: IOSurfaceRef.self)
+    if let space = IOSurfaceCopyValue(ref, kIOSurfaceColorSpace) {
+        IOSurfaceSetValue(unsafeBitCast(to, to: IOSurfaceRef.self), kIOSurfaceColorSpace, space)
+    }
+    return (to, to.width, to.height)
+}
+
 private let snapSRGB = CGColorSpace(name: CGColorSpace.sRGB)!
 
-/// Captures a bounded crisp CGImage snapshot from an IOSurface or CGImage for optimistic Focus morphs.
+/// Captures a bounded crisp CGImage snapshot from an IOSurface or CGImage (Saver.swift's small pictures).
 /// Uses a zero-copy CGDataProvider wrap while the IOSurface is read-locked so only the final downscaled buffer is allocated.
 func snapshotSurface(
     _ surface: Any?, contentsRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1), maxDim: CGFloat = 1280
@@ -453,10 +490,13 @@ extension CanvasView {
         endFull()
         jump(to: t)
     }
+    /// In focus, alone or as one of two: its window may be as high as your screen. With the size of a window under a
+    /// title, both halves of a split came back 44 points short.
+    private func whole(_ t: Tile) -> Bool { fills(t) || splitPair.map { [$0.left, $0.right].contains(t.id) } == true }
     /// The real window gets `want` (cut to its place on the stage), at its place's top-left. The tile takes the
     /// size Chrome really gave it.
     func resizeWindow(_ t: Tile, to want: CGSize) {
-        let cap = full?.id == t.id ? CanvasView.tileSize : CanvasView.workSize
+        let cap = whole(t) ? CanvasView.tileSize : CanvasView.workSize
         let s = CGSize(width: min(want.width, cap.width).rounded(), height: min(want.height, cap.height).rounded())
         guard page?.id != t.id else { return }  // the whole hidden display is its size until its page is out (pageEnd)
         guard let ax = t.ax, !places.isEmpty else { return showToast(Copy.Toast.stillOpening) }
@@ -482,7 +522,7 @@ extension CanvasView {
     func takeSize(_ t: Tile, _ got: CGSize) {
         let cap =
             page?.id == t.id
-            ? stageRect(t)?.size ?? t.size : full?.id == t.id ? CanvasView.tileSize : CanvasView.workSize
+            ? stageRect(t)?.size ?? t.size : whole(t) ? CanvasView.tileSize : CanvasView.workSize
         // 64: a 0 size from Accessibility gave Int(inf) in a stream size, a trap (BREAK-IT 15)
         let s = CGSize(width: min(max(got.width, 64), cap.width), height: min(max(got.height, 64), cap.height))
         let old = t.size

@@ -135,6 +135,35 @@ import Security
         return SecStaticCodeCheckValidity(
             code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate), need) == errSecSuccess
     }
+    /// $1 the app's process, $2 the new app, $3 the app, $4 the folder to clear. The kept copy goes only when the app is
+    /// whole.
+    nonisolated static let swapScript = """
+        n=0
+        while kill -0 "$1" 2>/dev/null; do
+          n=$((n + 1)); [ $n -gt 300 ] && { rm -rf "$4"; exit 1; }
+          sleep 0.2
+        done
+        sleep 3
+        if ditto "$3" "$2.old"; then
+          if rm -rf "$3/Contents.new" && ditto "$2/Contents" "$3/Contents.new" && rm -rf "$3/Contents" &&
+            mv "$3/Contents.new" "$3/Contents" && codesign --verify --strict "$3"; then
+            rm -rf "$2.old" "$4"
+            open "$3"
+          else
+            rm -rf "$3/Contents.new"
+            if codesign --verify --strict "$3"; then
+              rm -rf "$2.old" "$4"
+            else
+              rm -rf "$3/Contents"
+              ditto "$2.old/Contents" "$3/Contents" && rm -rf "$2.old" "$4"
+            fi
+            open "$3"
+          fi
+        else
+          rm -rf "$2.old" "$4"
+          open "$3"
+        fi
+        """
     /// A script that outlives the app: waits for its end (8 s of hidden displays, 60 s at most), copies over the bundle
     /// in place (a bundle moved away loses Accessibility) and opens it. A copy that went wrong is taken back.
     nonisolated static func swap(_ new: URL, into app: URL, after pid: pid_t) throws {
@@ -143,28 +172,8 @@ import Security
             throw Refused.place
         }
         let stageDir = new.deletingLastPathComponent().path
-        let script = """
-            n=0
-            while kill -0 "$1" 2>/dev/null; do
-              n=$((n + 1)); [ $n -gt 300 ] && { rm -rf "$4"; exit 1; }
-              sleep 0.2
-            done
-            sleep 3
-            if ditto "$3" "$2.old"; then
-              if rm -rf "$3/Contents" && ditto "$2/Contents" "$3/Contents" && codesign --verify --strict "$3"; then
-                rm -rf "$2.old" "$4"
-                open "$3"
-              else
-                rm -rf "$3/Contents" && ditto "$2.old/Contents" "$3/Contents"
-                rm -rf "$2.old" "$4"
-                open "$3"
-              fi
-            else
-              rm -rf "$4"
-            fi
-            """
         try Process.run(
             URL(fileURLWithPath: "/bin/sh"),
-            arguments: ["-c", script, "update", String(pid), new.path, app.path, stageDir])
+            arguments: ["-c", swapScript, "update", String(pid), new.path, app.path, stageDir])
     }
 }

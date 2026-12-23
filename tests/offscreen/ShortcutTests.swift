@@ -1168,4 +1168,261 @@ func renderSwitches() {
     _ = vFlight.stepStreams(now: CACurrentMediaTime(), most: 6)
     ok("stepStreams reconciles stream after landing (fly == nil)", Tile.reconfigs >= 1)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+
+    // Pictures: as sharp as the window, and every frame of the stream.
+    ok(
+        "a fast stream has the pictures for a full queue, a still one costs one",
+        Tile.pool(stageHz) >= 6 && Tile.pool(20) == 3 && Tile.pool(1) == 1)
+    ok(
+        "a tile and the backdrop stay sharp when they are shown smaller",
+        mt.layer.minificationFilterBias == -0.75 && vMorph.backdrop.minificationFilterBias == -0.75)
+    func paper(_ w: Int, _ h: Int, _ ink: [CGRect]) -> IOSurface {
+        let s = IOSurface(properties: [
+            .width: w, .height: h, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+        ])!
+        s.lock(options: [], seed: nil)
+        memset(s.baseAddress, 0xFF, s.allocationSize)
+        for r in ink {
+            for y in Int(r.minY)..<Int(r.maxY) {
+                memset(s.baseAddress + y * s.bytesPerRow + Int(r.minX) * 4, 0, Int(r.width) * 4)
+            }
+        }
+        s.unlock(options: [], seed: nil)
+        return s
+    }
+    var missed = 0
+    for y in 1000..<1064 {  // an underline 1 point high
+        _ = mt.testDigestChange(paper(3456, 2234, []))
+        if mt.testDigestChange(paper(3456, 2234, [CGRect(x: 400, y: y, width: 300, height: 2)])) == nil { missed += 1 }
+    }
+    ok("a line 1 point high is a change at each of 64 heights", missed == 0)
+    missed = 0
+    for x in stride(from: 100, to: 700, by: 25) {  // a caret that moved
+        for by in [32, 64, 96] {
+            _ = mt.testDigestChange(paper(1200, 900, [CGRect(x: x, y: 300, width: 2, height: 36)]))
+            if mt.testDigestChange(paper(1200, 900, [CGRect(x: x + by, y: 300, width: 2, height: 36)])) == nil {
+                missed += 1
+            }
+        }
+    }
+    ok("a caret that moved sideways is a change", missed == 0)
+    let full = paper(3456, 2160, [CGRect(x: 1728, y: 1080, width: 2, height: 2)])
+    if let (copy, w, h) = copyPicture(full, contentsRect: CGRect(x: 0.5, y: 0, width: 0.5, height: 0.5)),
+        let c = copy as? IOSurface
+    {
+        c.lock(options: .readOnly, seed: nil)
+        let ink = c.baseAddress.load(as: UInt32.self)
+        let white = c.baseAddress.load(fromByteOffset: 8, as: UInt32.self)
+        c.unlock(options: .readOnly, seed: nil)
+        ok("a saved picture keeps every pixel of its part", w == 1728 && h == 1080 && ink == 0 && white == .max)
+    } else {
+        ok("a saved picture keeps every pixel of its part", false)
+    }
+    let big = CGSize(width: 1200, height: 800)
+    mt.tabTitle = "Page"
+    func snapOf(_ w: Int) -> TileSnap {
+        TileSnap(image: blankImg, px: (w, w * 2 / 3), size: big, title: "Page", appName: nil, at: CACurrentMediaTime())
+    }
+    ok(
+        "a saved picture with fewer pixels than the window is not stretched over it",
+        !vMorph.snapMatches(snapOf(1280), target: big, tile: mt)
+            && vMorph.snapMatches(snapOf(2400), target: big, tile: mt))
+
+    // A page that has not answered keeps its hold; one ended early goes back to its real shape.
+    let real = mt.size
+    vMorph.fly = nil
+    mt.layer.contents = blankImg
+    mt.want = big
+    vMorph.startOptimisticMorph(mt, target: big, snap: snapOf(2400))
+    RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+    ok("a page still at work keeps the hold, and its size is not guessed", mt.morphHold != nil && mt.size == real)
+    vMorph.full = (mt.id, real)
+    vMorph.endFull()
+    ok(
+        "a focus ended early puts the frame back to the window's own shape",
+        mt.morphHold == nil && abs(mt.layer.bounds.width - (real.width * mt.zoom).rounded()) <= 1)
+    mt.want = nil
+
+    // The window a tap takes you back to is sharp in the overview.
+    let vMany = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+    for i in 0..<9 {
+        let t = vMany.add(
+            id: CGWindowID(970 + i), window: nil2(), size: big,
+            centre: CGPoint(x: CGFloat(i % 3) * 1300, y: CGFloat(i / 3) * 900))
+        t.lod = LOD(res: 0.25, fps: 10)
+    }
+    vMany.focus = vMany.tiles[970]
+    vMany.cam = vMany.allView()!
+    vMany.updateLOD(force: true)
+    ok(
+        "the window you go back to keeps every pixel in the overview, the others do not",
+        vMany.tiles[970]?.wanted.res == 1 && (vMany.tiles[974]?.wanted.res ?? 1) < 1)
+
+    // Keys typed while the keyboard is on its way wait for it.
+    func key(_ c: String, _ m: NSEvent.ModifierFlags = []) -> NSEvent {
+        NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: m, timestamp: 0, windowNumber: 0, context: nil,
+            characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: 0)!
+    }
+    ok("a key with no flight is not held", !vMany.holdKey(key("a")))
+    vMany.afterFlight = {}
+    ok(
+        "a key typed in the flight is held, a command is not",
+        vMany.holdKey(key("a")) && !vMany.holdKey(key("a", .command)))
+    vMany.focus = vMany.tiles[971]
+    let heldA = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!
+    vMany.heldKeys = [heldA]
+    vMany.heldFor = vMany.tiles[970]
+    let repeated = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+        characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: true, keyCode: 36)!
+    _ = vMany.holdKey(key("b"))
+    ok("keys for the window before do not go to the next one", !vMany.heldKeys.contains { $0 === heldA })
+    vMany.heldKeys = []
+    ok("a Return still held down is not typed into the page", !vMany.holdKey(repeated))
+    vMany.afterFlight = nil
+    ok(
+        "a refused stream is asked for again 3 times, not for ever",
+        (0...5).map(Tile.mayAskAgain(refused:))
+            == [false, true, true, true, false, false])
+
+    // Parallax: a move keeps the pointer's place, and the spring that writes the old camera stops.
+    vMany.depthPointer = CGPoint(x: 0.9, y: 0.1)
+    vMany.backdrop.addSublayer(CALayer())
+    vMany.steering = (vMany.cam, vMany.cam, 0, 0)
+    vMany.layoutDepth()
+    ok(
+        "a pan does not put the backdrop back to the middle",
+        vMany.depthPointer == CGPoint(x: 0.9, y: 0.1) && !Backgrounds.isParallaxSpringRunning)
+    vMany.steering = nil
+
+    // The small player is looked for only where a window can be one.
+    func listed(_ layer: Int, _ w: Int, _ h: Int) -> [String: Any] {
+        [
+            kCGWindowLayer as String: layer, kCGWindowOwnerPID as String: pid_t(77),
+            kCGWindowBounds as String: ["X": 0, "Y": 0, "Width": w, "Height": h],
+        ]
+    }
+    ok(
+        "only a floating window of a small player's size asks more",
+        pipOwner(listed(3, 480, 270)) == 77 && pipOwner(listed(0, 480, 270)) == nil
+            && pipOwner(listed(3, 1600, 1000)) == nil)
+
+    ok(
+        "a paused player with an old mark shows no pill, one whose button plays does",
+        !earlyPill(own: nil, newMark: false) && !earlyPill(own: false, newMark: true)
+            && earlyPill(own: true, newMark: false) && earlyPill(own: nil, newMark: true))
+    ok(
+        "a toast's names stay out of the log",
+        unnamed("Saved scene \"Private\"") == "Saved scene " && unnamed("Copied") == "Copied")
+
+    // Desktop: your own desktop picture, each pixel where it is on the screen.
+    let screen = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+    ok(
+        "a full screen canvas shows the whole desktop picture, a window its own part",
+        Backgrounds.deskPart(screen, screen: screen) == CGRect(x: 0, y: 0, width: 1, height: 1)
+            && Backgrounds.deskPart(CGRect(x: 432, y: 0, width: 864, height: 1117), screen: screen)
+                == CGRect(x: 0.25, y: 0, width: 0.5, height: 1)
+    )
+    ok(
+        "Desktop has dark text on a light picture and white on a dark one",
+        Theme.named("Desktop").isDesktop && Theme.desktop(light: true).light && !Theme.desktop(light: false).light
+            && contrast(Theme.desktop(light: true).ink, 1, on: Theme.desktop(light: true).base) > 4.5)
+    // red, with blue at the top right
+    let two = CGContext(
+        data: nil, width: 200, height: 100, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    two.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+    two.fill(CGRect(x: 0, y: 0, width: 200, height: 100))
+    two.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+    two.fill(CGRect(x: 100, y: 50, width: 100, height: 50))
+    let see = CALayer()
+    see.frame = CGRect(x: 0, y: 0, width: 100, height: 50)
+    see.contents = two.makeImage()
+    see.contentsRect = Backgrounds.deskPart(
+        CGRect(x: 100, y: 50, width: 100, height: 50), screen: CGRect(x: 0, y: 0, width: 200, height: 100))
+    let shot = CGContext(
+        data: nil, width: 100, height: 50, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    see.render(in: shot)
+    let px = shot.data!.assumingMemoryBound(to: UInt8.self) + 25 * shot.bytesPerRow + 50 * 4
+    ok("a window at the top right shows the top right of the picture", px[2] > 200 && px[0] < 50)
+
+    // Launch: the window's own picture stands in for it until the live one comes.
+    ok(
+        "a launch picture fills the tile from its top left with no stretch",
+        fillPart(CGSize(width: 1000, height: 500), into: CGSize(width: 500, height: 500))
+            == CGRect(x: 0, y: 0, width: 0.5, height: 1)
+            && fillPart(CGSize(width: 500, height: 1000), into: CGSize(width: 500, height: 500))
+                == CGRect(x: 0, y: 0.5, width: 1, height: 0.5)
+    )
+    for i in 0..<50 {
+        let far = vMany.placeholder(at: CGPoint(x: i % 2 == 0 ? 0 : 90_000, y: 0), "Page", title: "Page")
+        far.expect = CGWindowID(5000 + i)
+        if !vMany.loaders.contains(where: { $0 === far }) { vMany.loaders.append(far) }
+    }
+    let due = vMany.sneakDue()
+    ok(
+        "50 saved windows: at most 12 pictures, only of those in view",
+        due.count == 12 && due.allSatisfy { $0.expect % 2 == 0 })
+    vMany.loaders.forEach(vMany.dropLayers)
+    vMany.loaders = []
+    let ph = vMany.placeholder(at: .zero, "Page", title: "Page")
+    vMany.sneak(blankImg, over: ph)
+    let taker = vMany.add(id: 990, window: nil2(), size: big, centre: .zero)
+    let sneaked = ph.sneak
+    vMany.takeOver(ph, by: taker)
+    ok(
+        "it moves to the real tile at that tile's size",
+        sneaked != nil && taker.sneak === sneaked && sneaked?.superlayer === taker.layer
+            && sneaked?.frame == taker.layer.bounds)
+    vMany.firstPicture(taker)
+    ok("and goes with the first live picture", taker.sneak == nil && sneaked?.superlayer == nil)
+
+    ok(
+        "Desktop takes the picture of the Space you see only when the canvas is on it",
+        deskIsHere(active: true, full: false) && deskIsHere(active: false, full: true)
+            && !deskIsHere(active: false, full: false))
+    let text = CALayer()
+    vMany.halo(text, .desktop(light: false))
+    let shaded = text.shadowOpacity > 0.5 && text.shouldRasterize
+    vMany.halo(text, .named("Paper"))
+    ok("text stands on a shade on your own picture, and on no other theme", shaded && text.shadowOpacity == 0)
+
+    // An update that fails at any step leaves a whole app, and opens it.
+    func update(failing: Int) -> (app: String, opened: Bool) {
+        let fm = FileManager.default
+        let d = fm.temporaryDirectory.appendingPathComponent("chukki-swap-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: d) }
+        for (n, v) in [("bin", ""), ("app/Contents", "old"), ("stage/new/Contents", "new")] {
+            try? fm.createDirectory(at: d.appendingPathComponent(n), withIntermediateDirectories: true)
+            if !v.isEmpty {
+                try? v.write(to: d.appendingPathComponent(n + "/v"), atomically: true, encoding: .utf8)
+            }
+        }
+        let bin = [
+            "ditto":
+                "n=$(cat \(d.path)/n 2>/dev/null || echo 0); n=$((n + 1)); echo $n >\(d.path)/n; [ $n = \(failing) ] && exit 1; cp -R \"$1\" \"$2\"",
+            "codesign": "for a; do :; done; [ -f \"$a/Contents/v\" ] && [ ! -e \"$a/Contents.new\" ]", "sleep": ":",
+            "open": "touch \(d.path)/opened",
+        ]
+        for (n, v) in bin {
+            let f = d.appendingPathComponent("bin/" + n)
+            try? ("#!/bin/sh\n" + v + "\n").write(to: f, atomically: true, encoding: .utf8)
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: f.path)
+        }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.environment = ["PATH": d.path + "/bin:/usr/bin:/bin"]
+        p.arguments =
+            ["-c", Updates.swapScript, "update", "99999999"] + ["/stage/new", "/app", "/stage"].map { d.path + $0 }
+        try? p.run()
+        p.waitUntilExit()
+        let v = try? String(contentsOf: d.appendingPathComponent("app/Contents/v"), encoding: .utf8)
+        return (v ?? "none", fm.fileExists(atPath: d.path + "/opened"))
+    }
+    let runs = (0...2).map { update(failing: $0) }
+    ok(
+        "an update with a full disk leaves the old app and opens it (\(runs.map(\.app)))",
+        runs.map(\.app) == ["new", "old", "old"] && runs.allSatisfy(\.opened))
 }

@@ -1,4 +1,4 @@
-// Themes: 17 built-in studio canvases across Minimal, Craft, 3D Worlds, and Light categories, plus user-imported
+// Themes: 18 built-in studio canvases across Minimal, Craft, 3D Worlds, and Light categories, plus user-imported
 // custom images (`ThemeCategory.custom`). Each theme exposes an explicit capability truth table so Settings never
 // shows controls that do not apply to static photographs or custom images.
 import AppKit
@@ -164,6 +164,7 @@ struct Theme {
         case mesh([Blob], CGFloat)
         case halftone(NSColor)
         case glass
+        case desktop
         case world(WorldRecipe)
         case custom(String)
     }
@@ -270,6 +271,12 @@ struct Theme {
         return false
     }
 
+    /// Your own desktop picture, sharp and in its place: the canvas looks like the Mac's desktop.
+    var isDesktop: Bool {
+        if case .desktop = backdrop { return true }
+        return false
+    }
+
     var customID: String? {
         if case .custom(let id) = backdrop { return id }
         return nil
@@ -318,7 +325,7 @@ struct Theme {
     var bitmap: Bool {
         if texture != nil { return true }
         switch backdrop {
-        case .mesh, .halftone, .glass, .world, .custom: return true
+        case .mesh, .halftone, .glass, .desktop, .world, .custom: return true
         default: return false
         }
     }
@@ -333,7 +340,7 @@ struct Theme {
         case .mesh(let blobs, let a): plain = [base] + blobs.map { mix($0.color, over: base, a) }
         case .halftone(let lit): plain = [base, lit]
         case .glass: plain = Theme.all[0].surfaces
-        case .solid, .custom: plain = [base]
+        case .solid, .custom, .desktop: plain = [base]
         case .world(let w):
             let mid = mix(w.tone, over: base, w.toneAlpha)
             let litBase = mix(w.accent, over: base, w.accentAlpha)
@@ -424,7 +431,15 @@ struct Theme {
             parallaxStrength: 0)
     }
 
-    /// 17 built-in studio themes: 12 classic canvases + 4 crisp photographic worlds (`Thar`, `Taj`, `Borealis`,
+    /// Desktop's text is dark on a light desktop picture and white on a dark one (Settings.theme).
+    static func desktop(light: Bool) -> Theme {
+        Theme(
+            name: "Desktop", category: .minimal, base: light ? hex(0xF2F1ED) : hex(0x0C0C0E), backdrop: .desktop,
+            ink: light ? hex(0x1D1D1F) : white, gridColor: light ? black : white, minor: 0.14, major: 0.18, grid: .off,
+            edge: 0.12, light: light)
+    }
+
+    /// 18 built-in studio themes: 13 classic canvases + 4 crisp photographic worlds (`Thar`, `Taj`, `Borealis`,
     /// `Spiti`) + 1 procedural 3D multi-plane world (`Citadel`). Removed worlds map cleanly via `renamed`.
     static let all: [Theme] = [
         Theme(
@@ -476,6 +491,7 @@ struct Theme {
         Theme(
             name: "Glass", category: .minimal, base: hex(0x0C0C0E), backdrop: .glass, ink: white, gridColor: white,
             minor: 0.10, major: 0.10, grid: .dots, edge: 0.12),
+        desktop(light: false),
         Theme(
             name: "Void", category: .minimal, base: hex(0x000000), backdrop: .solid, ink: white, gridColor: white,
             minor: 0, major: 0, grid: .off, edge: 0.10, shadow: 0),

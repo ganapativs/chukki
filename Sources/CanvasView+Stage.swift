@@ -388,7 +388,8 @@ extension CanvasView {
         }
         Self.retireStageWaits[meKey] = nil
         guard stages.count < want else { return }
-        guard dying.isEmpty, !lidClosed(), DisplayGate.isQuiet() else { return later(0.5) }
+        if lidClosed() { return later(5) }  // it can stay closed for hours
+        guard dying.isEmpty, DisplayGate.isQuiet() else { return later(0.5) }
         let s = CGDisplayBounds(stages[0].displayID).size
         guard let d = makeHiddenDisplay(Int(s.width), Int(s.height), stages.count) else {
             return log("stage: no more hidden displays, \(stages.count) of \(want) live windows")
@@ -523,6 +524,9 @@ extension CanvasView {
         }
         guard new != places else { return }
         let was = Dictionary(uniqueKeysWithValues: tiles.values.map { ($0.id, place($0)?.origin) })
+        if places.isEmpty {  // the first places of this run: your windows now, not at the next 2 s look
+            DispatchQueue.main.async { [weak self] in self?.refresh() }
+        }
         places = new
         lid([])  // drop lids placed against old stage coordinates; the next rest pass re-places them safely
         // Windows that got slots before the places were known can share one: each window
@@ -614,8 +618,8 @@ extension CanvasView {
         stageMoves = home || stageIDs.contains(CGMainDisplayID()) ? 0 : stageMoves + 1
         layoutStage(move: !home && stageMoves <= 3)
         if !systemAsleep, !lidClosed(), hasRealDisplay(not: stageIDs), !stageIDs.contains(CGMainDisplayID()),
-            tiles.values.contains(where: { $0.shown == nil && $0.paused == nil && $0.lod.res > 0 })
-        {
+            tiles.values.contains(where: { $0.shown == nil && $0.paused == nil && $0.window != nil })
+        {  // not lod.res: rest() set it to 0
             settled = false
             streamsCheckDue = true
             wake()
@@ -999,8 +1003,11 @@ extension CanvasView {
             give()
         }
         // Another window shares t's place: raise t's now (no activation), so a press during the flight with
-        // the pointer already on the stage (goIn) is t's.
-        if fly != nil, sharesPlace(t) { focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) } }
+        // the pointer already on the stage (goIn) is t's. Also when its app has the keyboard already: what you type in
+        // the flight is then t's, and no activation is needed.
+        if fly != nil, sharesPlace(t) || frontThen != nil && frontThen == t.pid {
+            focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) }
+        }
         t.region = r
         // T's window is raised over theirs at this place
         for u in tiles.values where u !== t && samePlace(u, t) { u.region = nil }
@@ -1023,7 +1030,8 @@ extension CanvasView {
     /// Runs `then` when the tile's window is Chrome's focused window and Chrome is active (asked every 10 ms,
     /// raised again each 4 looks). A click sent earlier only focuses the window, and a menu command goes to the
     /// window focused before, maybe one of your own.
-    func whenFocused(_ t: Tile, _ then: @escaping (Bool) -> Void) {
+    /// `keys`: for what you typed meanwhile, which waits only for the window; a click waits for all of the raise too.
+    func whenFocused(_ t: Tile, keys: Bool = false, _ then: @escaping (Bool) -> Void) {
         guard let pid = t.pid else { return then(false) }
         let id = t.id
         let t0 = CACurrentMediaTime()
@@ -1037,7 +1045,7 @@ extension CanvasView {
                 DispatchQueue.main.async {
                     guard let self, let t, !Tile.quitting, self.tiles[id] === t else { return then(false) }
                     let ready =
-                        focused && self.raising == 0
+                        focused && (keys || self.raising == 0)
                         // the tile's own app: Chrome, or X's own process
                         && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
                     if ready || CACurrentMediaTime() - t0 > 2 {  // time, not looks: a slow Chrome makes each look long
@@ -2139,7 +2147,9 @@ extension CanvasView {
                         if priv != t.incognito { t.incognito = priv }
                     }
                     self.name(t)
-                    if t.media != .quiet || soundSaid(title: page, tabs: []) != nil || self.mediaOn && t.isWeb,
+                    if t.media == .quiet, soundSaid(title: s, tabs: []) != nil {
+                        self.lookMedia(force: true)  // a new mark: never lost to the look of 0.5 s ago
+                    } else if t.media != .quiet || self.mediaOn && t.isWeb,
                         // A title that scrolls
                         CACurrentMediaTime() - self.mediaAt > 0.5
                     {
@@ -2391,7 +2401,7 @@ extension CanvasView {
                     bundleID: self.lastAsk?.browserID ?? chromeID)
             else {
                 return log(
-                    "new: window \(id)\(hooks ? " \"\(title ?? "")\"" : "") is not the asked one yet (profile \(self.pendingProfile ?? "-"), incognito \(self.pendingIncognito)), left where it is"
+                    "new: window \(id)\(hooks ? " \"\(title ?? "")\"" : "") is not the asked one yet (profile \(self.pendingProfile == nil ? "any" : "asked"), incognito \(self.pendingIncognito)), left where it is"
                 )
             }
             self.pendingTaken = id

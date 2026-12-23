@@ -69,8 +69,9 @@ final class PlayBar: NSView {
     static var barsIn: Bool { Equalizer.isOn && Settings.shared.string(.eqSmall) == SmallLook.bars.rawValue }
     private(set) var eq: Equalizer!
     var small: Bool { wordsWant == 0 }
-    var moving: Bool {
-        part != want || words != wordsWant || up != upWant || live != liveWant || high != rowsHigh || e != eWant
+    var moving: Bool { words != wordsWant || movingButWords }
+    private var movingButWords: Bool {
+        part != want || up != upWant || live != liveWant || high != rowsHigh || e != eWant
             || rows.contains { $0.e != 0 }
     }
     /// What the items take at rest over the 124 points of one open player; less when all are rows.
@@ -153,7 +154,7 @@ final class PlayBar: NSView {
         art.cornerCurve = .continuous
         art.masksToBounds = true
         art.contentsGravity = .resizeAspectFill
-        art.minificationFilter = .trilinear
+        art.staysSharpWhenSmaller()
         for (l, f, a) in [
             (name, Tokens.pill, Tokens.inkPrimary), (by, Tokens.caption, Tokens.inkSecondary),
             (times[0], Tokens.caption, Tokens.inkSecondary), (times[1], Tokens.caption, Tokens.inkSecondary),
@@ -182,7 +183,7 @@ final class PlayBar: NSView {
             l.actions = Chrome.still("bounds", "position", "contents", "opacity", "hidden", "backgroundColor")
         }
         badge.contentsGravity = .resizeAspect
-        badge.minificationFilter = .trilinear
+        badge.staysSharpWhenSmaller()
         head.cornerCurve = .continuous
         head.backgroundColor = c.ink.cgColor
         for (icon, tip, act) in [
@@ -597,7 +598,8 @@ final class PlayBar: NSView {
                 x: r.minX + (a.minX - b.minX) * o, y: r.minY + (a.minY - b.minY) * o + y,
                 width: max(r.width + (a.width - b.width) * o, 0), height: r.height + (a.height - b.height) * o)
         }  // r: where it is on the card that is open so far; a, b: the item now, and open
-        setFrameSize(p.glass)
+        // whole pixels: the end of a spring is many steps under one, and each laid the glass out again
+        setFrameSize(CGSize(width: (p.glass.width * 2).rounded() / 2, height: (p.glass.height * 2).rounded() / 2))
         canvas?.layoutShelf()
         panel.frame = bounds
         if #available(macOS 26.0, *), let g = panel as? NSGlassEffectView {
@@ -684,8 +686,12 @@ final class PlayBar: NSView {
     }
     func step(_ dt: CGFloat) {
         if moving {
+            // Not while the view flies: each new width lays the glass out again, 3 to 5 ms of a frame of 8.3
+            // (measured: 129 of 163 samples of a flight's pointer step). The words fold once the view has landed.
+            let flying = canvas?.fly != nil
+            if flying, !movingButWords { return }
             springStep(&part, &speed, to: want, dt)
-            springStep(&words, &wordsSpeed, to: wordsWant, dt, done: 0.5)
+            if !flying { springStep(&words, &wordsSpeed, to: wordsWant, dt, done: 0.5) }
             springStep(&up, &upSpeed, to: upWant, dt)
             springStep(&live, &liveSpeed, to: liveWant, dt)
             springStep(&high, &highSpeed, to: rowsHigh, dt, done: 0.5)
@@ -850,7 +856,7 @@ final class PlayRow: NSView {
         }
         for l in [back, art, badge, name, by, line, bars] {
             l.actions = still
-            l.minificationFilter = .trilinear
+            l.staysSharpWhenSmaller()
             layer!.addSublayer(l)
         }
         for act in [
@@ -1039,6 +1045,7 @@ func matchNowPlayingTileID(
 extension CanvasView {
     /// Called once, at the start.
     // at once: by default an app that is not in front gets these messages when it comes to the front
+    func watchSound() { soundWatch = SoundWatch { [weak self] in self?.lookMedia(force: true) } }
     func hearMusic() {
         guard !mediaState.musicHeard else { return }
         mediaState.musicHeard = true

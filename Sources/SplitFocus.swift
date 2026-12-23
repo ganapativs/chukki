@@ -361,15 +361,16 @@ extension CanvasView {
         CATransaction.begin()
         CATransaction.setDisableActions(!animated || calm)
         if let lt = tiles[pair.left] {
-            // Queue the browser resize before setSize updates t.size so sizeLanded still sees the delta.
+            dropHold(lt)
             lt.strip.isHidden = isUnder(lt)
             sizeLanded(lt, pair.leftWas, immediate: true)
-            setSize(lt, size: pair.leftWas, zoom: pair.leftZoom, centre: pair.leftPos, moving: false)
+            setSize(lt, zoom: pair.leftZoom, centre: pair.leftPos, moving: false)
         }
         if let rt = tiles[pair.right] {
+            dropHold(rt)
             rt.strip.isHidden = isUnder(rt)
             sizeLanded(rt, pair.rightWas, immediate: true)
-            setSize(rt, size: pair.rightWas, zoom: pair.rightZoom, centre: pair.rightPos, moving: false)
+            setSize(rt, zoom: pair.rightZoom, centre: pair.rightPos, moving: false)
         }
         CATransaction.commit()
         if animated {
@@ -399,7 +400,10 @@ extension CanvasView {
         let leftCentre = CGPoint(x: worldOrigin.x + leftW / 2, y: worldOrigin.y + totalH / 2)
         let rightCentre = CGPoint(x: worldOrigin.x + leftW + gap + rightW / 2, y: worldOrigin.y + totalH / 2)
 
-        // Queue the real browser resizes before setSize overwrites lt.size/rt.size (sizeLanded guards on delta).
+        // The window's size comes with the first picture of that size (takeSize). Until then each half shows the old
+        // picture cut to fit, not stretched (holdPart).
+        dropHold(lt)
+        dropHold(rt)
         sizeLanded(lt, leftSize, immediate: true)
         sizeLanded(rt, rightSize, immediate: true)
         CATransaction.begin()
@@ -418,9 +422,11 @@ extension CanvasView {
         rt.tilt = 0
         rt.layer.transform = CATransform3DIdentity
         rt.shadow.transform = CATransform3DIdentity
-        setSize(lt, size: leftSize, zoom: 1, centre: leftCentre, moving: animated)
-        setSize(rt, size: rightSize, zoom: 1, centre: rightCentre, moving: animated)
+        setSize(lt, zoom: 1, centre: leftCentre, moving: animated)
+        setSize(rt, zoom: 1, centre: rightCentre, moving: animated)
         CATransaction.commit()
+        holdPart(lt, leftSize)
+        holdPart(rt, rightSize)
 
         var c = Camera(scale: 1, offset: .zero)
         c.offset = CGPoint(x: 0, y: 0)
