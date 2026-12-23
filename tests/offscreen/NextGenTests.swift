@@ -99,6 +99,16 @@ func renderNextGen() {
         ok(
             "ExtensionBridge never matches by Chrome window id: id 1 with another title gives no tabs",
             bridge.tabs(forWindowID: 1, title: "Completely Different Window").isEmpty)
+        let provider = BrowserRegistry.externalTabsProvider
+        BrowserRegistry.externalTabsProvider = { bridge.tabs(forWindowID: $0, title: $1) }
+        let asked = { (app: String?) in
+            BrowserRegistry.shared.bridgeTabs(forWindowID: 99, title: "Code Review", bundleID: app).count
+        }
+        ok(
+            "the extension's tabs go to a Chromium window only, never to Safari or Firefox with the same title",
+            asked("com.google.Chrome") == 2 && asked("com.brave.Browser") == 2 && asked("com.apple.Safari") == 0
+                && asked("org.mozilla.firefox") == 0)
+        BrowserRegistry.externalTabsProvider = provider
         ok("ExtensionBridge audibleTabs finds playing tab", bridge.audibleTabs().first?.title == "Ambient Mix")
         ok("ExtensionBridge sends activateTab command back to client", bridge.activateTab("43"))
         func readExact(_ fd: Int32, count: Int) -> [UInt8]? {

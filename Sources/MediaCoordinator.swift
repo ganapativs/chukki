@@ -298,7 +298,8 @@ extension CanvasView {
             if !audible.isEmpty {
                 for t in tiles.values {
                     let wt = t.tabTitle ?? t.window?.title ?? ""
-                    let bridgeTabs = BrowserRegistry.shared.bridgeTabs(forWindowID: t.id, title: wt)
+                    let bridgeTabs = BrowserRegistry.shared.bridgeTabs(
+                        forWindowID: t.id, title: wt, bundleID: t.app?.bundleIdentifier)
                     if let playing = bridgeTabs.first(where: { $0.audible && !$0.muted }) {
                         if t.media == .quiet { setMedia(t, .audio) }
                         t.soundOf = playing.title

@@ -24,6 +24,7 @@ struct SavedLayoutSnapshot: Codable, Equatable {
     var colours: [String: String]
     var stacks: [[UInt32]]
     var view: [Double]?
+    var splits: [[Double]]?  // SplitPair.saved; a file from before has none
 }
 
 private let layoutSnapshotQueue = DispatchQueue(label: "chukki.layout.snapshot", qos: .utility)
@@ -139,6 +140,7 @@ extension CanvasView {
         if piles.isEmpty, !snap.stacks.isEmpty {
             piles = snap.stacks.map { $0.map { CGWindowID($0) } }.filter { $0.count > 1 }
             UserDefaults.standard.set(snap.stacks, forKey: "stacks")
+            splits = (snap.splits ?? []).compactMap(SplitPair.init(saved:)).filter { piles.contains($0.pile) }
         }
         if UserDefaults.standard.array(forKey: "view") == nil, let v = snap.view, v.count == 3 {
             UserDefaults.standard.set(v, forKey: "view")
@@ -188,6 +190,7 @@ extension CanvasView {
             mix(0xff01)
             for id in p { mix(UInt64(id)) }
         }
+        for v in splits.flatMap(\.saved) { mix(v.bitPattern) }
         return h
     }
 
@@ -209,7 +212,8 @@ extension CanvasView {
             names: tileNames,
             colours: tileColours,
             stacks: piles.map { $0.map { UInt32($0) } },
-            view: !tiles.isEmpty ? [Double(cam.scale), Double(cam.offset.x), Double(cam.offset.y)] : nil)
+            view: !tiles.isEmpty ? [Double(cam.scale), Double(cam.offset.x), Double(cam.offset.y)] : nil,
+            splits: splits.map(\.saved))
         let url = Self.defaultLayoutSnapshotURL
         if force {
             layoutSnapshotQueue.sync {
@@ -255,9 +259,12 @@ extension CanvasView {
                 stageFailed = true
                 checkState()
             } else {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-                    guard let self, self.stages.isEmpty, !Tile.quitting else { return }
-                    self.makeStage(retry: true)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    // another display can have come or gone meanwhile
+                    DisplayGate.whenQuiet { [weak self] in
+                        guard let self, self.stages.isEmpty, !Tile.quitting else { return }
+                        self.makeStage(retry: true)
+                    }
                 }
             }
             return
@@ -485,7 +492,9 @@ extension CanvasView {
                 )
             }
             // a page in full screen on it: out first, however long that takes
-            guard !pageUp else { return pagesOut { [weak self] _ in self?.layoutStage(settled: true) } }
+            guard !pageUp else {
+                return pagesOut { _ in DisplayGate.whenQuiet { [weak self] in self?.layoutStage(settled: true) } }
+            }
             // Re-check after any async pagesOut wait so a lid-close or wake overlap cannot remove the last display.
             guard
                 mayDropMainStage(
@@ -514,7 +523,7 @@ extension CanvasView {
             let moved = ids.map { CGDisplayBounds($0).origin } != at
             if moved, pageUp {
                 whereStages()
-                return pagesOut { [weak self] ok in self?.layoutStage(move: ok) }
+                return pagesOut { ok in DisplayGate.whenQuiet { [weak self] in self?.layoutStage(move: ok) } }
                 // no display moves under a page's full screen: out first. Chrome keeps it there:
                 // they stay where they are, and the app takes that as their place
             }

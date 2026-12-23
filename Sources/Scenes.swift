@@ -585,7 +585,9 @@ extension CanvasView {
             if BrowserRegistry.shared.isBridgeConnected {
                 let title = t.tabTitle ?? t.window?.title ?? ""
                 dom =
-                    BrowserRegistry.shared.bridgeTabs(forWindowID: t.id, title: title)
+                    BrowserRegistry.shared.bridgeTabs(
+                        forWindowID: t.id, title: title, bundleID: t.app?.bundleIdentifier
+                    )
                     .first(where: \.active)?.domain
             }
             out[t.id] = makeFingerprint(for: t, customName: tileNames[String(t.id)], domainHint: dom)
