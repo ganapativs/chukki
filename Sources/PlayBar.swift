@@ -58,7 +58,8 @@ final class PlayBar: NSView {
     private let badge = CALayer(), head = CALayer()  // the app on its cover; where the song is, to take hold of
     // how far it is open, as the map's; the width its words have at rest
     private(set) var part: CGFloat = 0, want: CGFloat = 0, words: CGFloat = 0, wordsWant: CGFloat = 0
-    private var speed: CGFloat = 0, wordsSpeed: CGFloat = 0, due = false, hoverWork: DispatchWorkItem?
+    private var speed: CGFloat = 0, wordsSpeed: CGFloat = 0, wordsLate = false, due = false,
+        hoverWork: DispatchWorkItem?
     /// up: 1 while it plays: the cover at its full size, the small bars in their place. live: 1 the equalizer,
     /// 0 the thin line.
     private var up: CGFloat = 1, upSpeed: CGFloat = 0, live: CGFloat = 0, liveWant: CGFloat = 0, liveSpeed: CGFloat = 0,
@@ -688,7 +689,13 @@ final class PlayBar: NSView {
         if moving {
             // Not while the view flies: each new width lays the glass out again, 3 to 5 ms of a frame of 8.3
             // (measured: 129 of 163 samples of a flight's pointer step). The words fold once the view has landed.
+            // And in one step then: your pointer and keys go into the page in that moment.
             let flying = canvas?.fly != nil
+            if flying {
+                wordsLate = wordsLate || words != wordsWant
+            } else if wordsLate {
+                (words, wordsSpeed, wordsLate) = (wordsWant, 0, false)
+            }
             if flying, !movingButWords { return }
             springStep(&part, &speed, to: want, dt)
             if !flying { springStep(&words, &wordsSpeed, to: wordsWant, dt, done: 0.5) }
@@ -1247,7 +1254,10 @@ extension CanvasView {
     var playing: [Track] {
         let now = CACurrentMediaTime()
         var all = Array(appTracks.values)
-        for t in tiles.values where !t.closing && t.window != nil && (t.media == .audio || playHeld.contains(t.id)) {
+        for t in tiles.values
+        where !t.closing && t.window != nil
+            && (t.media == .audio && (t.counts || soundCounts(t)) || playHeld.contains(t.id))
+        {
             // Chrome's sound mark follows a press 2 to 4 s later
             let asked = playAsk[t.id].flatMap { now - $0.at < 5 ? $0.on : nil }
             let page = t.tabTitle ?? t.window?.title ?? ""
@@ -1318,6 +1328,7 @@ extension CanvasView {
     /// The bar shows what plays now, or goes. Called when something changes and at each look for sound (2 s);
     /// the same track costs a comparison.
     func layoutPlay() {
+        for t in tiles.values where t.media == .audio && !t.counts { t.counts = soundCounts(t) }
         playHeld.formIntersection(tiles.keys)
         playAsk = playAsk.filter { tiles[$0.key] != nil }
         sought = sought.filter { tiles[$0.key] != nil }

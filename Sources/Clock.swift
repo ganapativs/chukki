@@ -191,7 +191,7 @@ final class Clock {
             y.toValue = to
             g.animations!.append(y)
         }
-        g.duration = calm ? Tokens.calmFade : 0.36
+        g.duration = calm ? Tokens.calmFade : 0.28
         g.timingFunction = easeOut
         g.beginTime = CACurrentMediaTime() + (calm ? 0 : delay)
         g.fillMode = .backwards

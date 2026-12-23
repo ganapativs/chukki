@@ -208,6 +208,7 @@ extension CanvasView {
             guard let t = tiles[id] else { continue }
             if t.unveil || t.paused == .stale { firstPicture(t) }
             show(t, surface)
+            t.pickFilter(cam.scale * (window?.backingScaleFactor ?? 2))
         }  // Loader.swift: once per tile
         if let s = switcher, let t = s.current, Self.pendingSwap[t.id] != nil {
             if t === directTile { keepDirect() }
@@ -347,6 +348,7 @@ extension CanvasView {
             for t in tiles.values where t.window != nil {
                 if t.layer.frame.intersects(vis) {
                     layoutLabel(t, moving: true)
+                    t.pickFilter(cam.scale * (window?.backingScaleFactor ?? 2))
                 } else {
                     t.stripDirty = true
                     hasDirtyStrips = true

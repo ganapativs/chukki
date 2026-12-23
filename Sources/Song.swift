@@ -1250,11 +1250,17 @@ struct AudioProcessEntry {
 /// Watches CoreAudio `kAudioHardwarePropertyProcessObjectList` and per-process output/input listeners so Chukki knows
 /// the exact browser or native-player PID outputting or recording audio within < 15 ms, before any tab title updates.
 final class SoundWatch {
-    private struct ListenerPair {
-        let outBlock: AudioObjectPropertyListenerBlock?
-        let inBlock: AudioObjectPropertyListenerBlock?
-    }
-    private var listeners: [AudioObjectID: ListenerPair] = [:]
+    private var listeners: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
+    /// macOS sends no notice when kAudioProcessPropertyIsRunningOutput changes: it can only be read. These change with
+    /// it within 5 ms: IsRunning, and the devices, for a start of sound in a process that already hears the microphone.
+    static let told: [AudioObjectPropertyAddress] = {
+        guard #available(macOS 14.2, *) else { return [] }
+        return [
+            (kAudioProcessPropertyIsRunning, kAudioObjectPropertyScopeGlobal),
+            (kAudioProcessPropertyDevices, kAudioObjectPropertyScopeOutput),
+            (kAudioProcessPropertyDevices, kAudioObjectPropertyScopeInput),
+        ].map { AudioObjectPropertyAddress(mSelector: $0.0, mScope: $0.1, mElement: kAudioObjectPropertyElementMain) }
+    }()
     private var sysBlock: AudioObjectPropertyListenerBlock?
     private var stopped = false
     private let queue = DispatchQueue(label: "chukki.sound", qos: .userInteractive)
@@ -1300,20 +1306,7 @@ final class SoundWatch {
                 AudioObjectID(kAudioObjectSystemObject), &list, queue, sysBlock)
             self.sysBlock = nil
         }
-        for (id, pair) in listeners {
-            if let outBlock = pair.outBlock {
-                var outAddr = AudioObjectPropertyAddress(
-                    mSelector: kAudioProcessPropertyIsRunningOutput, mScope: kAudioObjectPropertyScopeGlobal,
-                    mElement: kAudioObjectPropertyElementMain)
-                AudioObjectRemovePropertyListenerBlock(id, &outAddr, queue, outBlock)
-            }
-            if let inBlock = pair.inBlock {
-                var inAddr = AudioObjectPropertyAddress(
-                    mSelector: kAudioProcessPropertyIsRunningInput, mScope: kAudioObjectPropertyScopeGlobal,
-                    mElement: kAudioObjectPropertyElementMain)
-                AudioObjectRemovePropertyListenerBlock(id, &inAddr, queue, inBlock)
-            }
-        }
+        for (id, block) in listeners { unhear(id, block) }
         listeners.removeAll()
     }
 
@@ -1335,20 +1328,7 @@ final class SoundWatch {
         let now = Set(audioProcesses())
         let stale = Set(listeners.keys).subtracting(now)
         for id in stale {
-            if let pair = listeners.removeValue(forKey: id) {
-                if let outBlock = pair.outBlock {
-                    var outAddr = AudioObjectPropertyAddress(
-                        mSelector: kAudioProcessPropertyIsRunningOutput, mScope: kAudioObjectPropertyScopeGlobal,
-                        mElement: kAudioObjectPropertyElementMain)
-                    AudioObjectRemovePropertyListenerBlock(id, &outAddr, queue, outBlock)
-                }
-                if let inBlock = pair.inBlock {
-                    var inAddr = AudioObjectPropertyAddress(
-                        mSelector: kAudioProcessPropertyIsRunningInput, mScope: kAudioObjectPropertyScopeGlobal,
-                        mElement: kAudioObjectPropertyElementMain)
-                    AudioObjectRemovePropertyListenerBlock(id, &inAddr, queue, inBlock)
-                }
-            }
+            if let block = listeners.removeValue(forKey: id) { unhear(id, block) }
         }
         let relevantPIDs: Set<pid_t> = {
             let tracked = Set(NativeMusicBridge.supportedApps).union(BrowserRegistry.shared.enabledBundleIDs)
@@ -1366,24 +1346,13 @@ final class SoundWatch {
             {
                 continue
             }
-            var outAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioProcessPropertyIsRunningOutput, mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain)
-            var inAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioProcessPropertyIsRunningInput, mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain)
-            let outBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                self?.say()
-            }
-            let inBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                self?.say()
-            }
-            let outOK = AudioObjectAddPropertyListenerBlock(id, &outAddr, queue, outBlock) == noErr
-            let inOK = AudioObjectAddPropertyListenerBlock(id, &inAddr, queue, inBlock) == noErr
-            if outOK || inOK {
-                listeners[id] = ListenerPair(outBlock: outOK ? outBlock : nil, inBlock: inOK ? inBlock : nil)
-            }
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.say() }
+            for var a in Self.told { AudioObjectAddPropertyListenerBlock(id, &a, queue, block) }
+            listeners[id] = block
         }
+    }
+    private func unhear(_ id: AudioObjectID, _ block: @escaping AudioObjectPropertyListenerBlock) {
+        for var a in Self.told { AudioObjectRemovePropertyListenerBlock(id, &a, queue, block) }
     }
 
     private func say() {

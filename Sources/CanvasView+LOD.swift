@@ -196,7 +196,11 @@ extension CanvasView {
                 if t.lod.res > 0 { t.wanted = LOD(res: t.lod.res, fps: 1) }
             }
             // nobody sees the canvas: every window is covered
-            if full { lid(modal != nil ? [] : Set(tiles.values.filter { $0.staged && $0.window != nil }.map(\.id))) }
+            if full {
+                lid(
+                    modal != nil
+                        ? [] : Set(tiles.values.filter { $0.staged && $0.window != nil && painted($0) }.map(\.id)))
+            }
             if modal == nil, deepSleepGen != hideGen {
                 deepSleepGen = hideGen
                 let gen = hideGen
@@ -304,7 +308,7 @@ extension CanvasView {
             else if force, part > 0, best.res > t.wanted.res {
                 t.wanted = LOD(res: best.res, fps: t.wanted.fps)
             }
-            if full, part == 0, t !== focus, t !== mini?.tile, t.staged, t.window != nil,
+            if full, part == 0, t !== focus, t !== mini?.tile, t.staged, t.window != nil, painted(t),
                 mayCover(t.media, known: mediaKnown && mediaAt > lastMove)
             {
                 covered.insert(t.id)

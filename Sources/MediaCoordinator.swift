@@ -727,6 +727,7 @@ extension CanvasView {
                 where self.tiles[t.id] === t {
                     t.tabStrip = s
                     t.playGuessed = guessed.contains(t.id)
+                    t.keyOn = says == true && !t.playGuessed
                     if let song, song != t.song {
                         let sameTitle = song.title == t.song?.title
                         // Never replace a known real song with a bare app name (e.g. "YouTube Music").
@@ -1093,6 +1094,16 @@ extension CanvasView {
         }
     }
 
+    /// A message's ping is a sound too, and Chrome marks its tab for 2 to 4 s: a chat stood in the player as a song.
+    /// So a page counts once something says that it plays (its own Pause button, a song with an artist or a place in it,
+    /// a video that moves, macOS, a press of yours in a web app), and any other after 5 s of sound.
+    func soundCounts(_ t: Tile) -> Bool {
+        t.keyOn || t.songSlider != nil || !(t.song?.by ?? "").isEmpty || t.videoAt > 0 || nowPlayingTileID == t.id
+            || playAsk[t.id]?.on == true || CACurrentMediaTime() - t.soundAt >= 5
+            || t.isWeb && (t === inside || t === focus)
+                && CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseUp) < 3
+    }
+
     func setMedia(_ t: Tile, _ m: Media) {
         guard t.media != m else { return }
         let now = CACurrentMediaTime()
@@ -1107,13 +1118,14 @@ extension CanvasView {
             videoRounds: videoRounds,
             frontAudio: t.frontAudio,
             isDeaf: t.deaf)
-        if t.media == .audio, m == .quiet, heldEligible {
+        if t.media == .audio, m == .quiet, heldEligible, t.counts || soundCounts(t) {
             playHeld.insert(t.id)
         } else if m == .quiet && !playHeld.contains(t.id) {
             t.soundOf = nil
         }
         if t.media == .quiet, m == .audio {
             t.soundOf = nil
+            t.counts = playHeld.contains(t.id)
         }
         if playAsk[t.id].map({ $0.on == (m == .audio) && now - $0.at < 5 }) != true {
             t.soundAt = now

@@ -131,6 +131,7 @@ final class LookView: NSView {
             last = 0
             if plays {
                 link = displayLink(target: self, selector: #selector(tick(_:)))
+                link?.preferredFrameRateRange = Equalizer.pace(1)
                 link?.add(to: .main, forMode: .common)
             }
         }

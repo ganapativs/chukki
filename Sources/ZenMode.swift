@@ -181,6 +181,7 @@ final class ZenPillView: NSView {
             a.duration = durs[i]
             a.repeatCount = .infinity
             a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            a.preferredFrameRateRange = Equalizer.pace(0)
             b.add(a, forKey: "pulse")
         }
     }

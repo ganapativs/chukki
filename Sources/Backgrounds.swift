@@ -25,6 +25,7 @@ enum Backgrounds {
     static let queue = DispatchQueue(label: "chukki.backgrounds", qos: .userInitiated)
     static let ci = CIContext(options: [.cacheIntermediates: false])
     static var why = ""  // queue only: why the last Glass picture was not made
+    static var shot = false  // queue only: the last look for the wallpaper took a new picture of it
     // queue only: the last wallpaper ScreenCaptureKit gave (or its cached copy, for a swatch): Glass's only source
     static var wall: CIImage?
     static let wallFile =
@@ -1449,6 +1450,7 @@ enum Backgrounds {
             why = "no wallpaper window to take a picture of"
             return nil
         }
+        shot = true
         let img = CIImage(cgImage: captured)
         try? FileManager.default.createDirectory(
             at: wallFile.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -2701,7 +2703,13 @@ extension CanvasView {
                     th.isDesktop || th.name == "Glass" && wallStale
                     ? (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID).map(
                         CGDisplayBounds) : nil
-                if shoot != nil { wallStale = false }
+                if shoot != nil {
+                    wallStale = false
+                    wallSeen = (
+                        screen.flatMap(NSWorkspace.shared.desktopImageURL), CACurrentMediaTime(),
+                        NSApp.effectiveAppearance.name
+                    )
+                }
                 let bleed = Backgrounds.parallaxBleed(for: bounds)
                 let renderSize =
                     t.multiPlane
@@ -2728,14 +2736,19 @@ extension CanvasView {
                             self.applyTheme(animated: animated)
                         }
                     } else {
+                        Backgrounds.shot = false
                         let img = Backgrounds.backdrop(
                             t, size: size, shoot: shoot, at: at, cell: cell,
                             scale: backing, variant: variant, lightAngle: lightAngle)
                         let light = t.isDesktop ? img.map { CustomWallStore.analyzePolarity($0).light } : nil
                         let ms = Int((CACurrentMediaTime() - t0) * 1000)
                         let why = Backgrounds.why
+                        let shot = Backgrounds.shot
                         DispatchQueue.main.async {
-                            guard let self, self.picWanted == key else { return }
+                            guard let self else { return }
+                            // none taken (a full screen Space has no wallpaper): the next Space is asked again
+                            if shoot != nil, !shot { self.wallSeen.url = nil }
+                            guard self.picWanted == key else { return }
                             let logName = t.isCustom ? "Custom" : t.name
                             log(
                                 "theme: \(logName) background \(img.map { "\($0.width)x\($0.height) px" } ?? "not made") in \(ms) ms off the main thread"
@@ -2747,7 +2760,6 @@ extension CanvasView {
                                 Settings.shared.glassNote = img == nil ? Copy.Pref.glassFallback : ""
                             }
                             if let light {
-                                self.deskAt = CACurrentMediaTime()
                                 if light != t.light {
                                     UserDefaults.standard.set(light, forKey: Settings.deskLight)
                                     return self.settingChanged(.theme)  // the text turns dark or white
@@ -3493,18 +3505,32 @@ extension CanvasView {
         CATransaction.commit()
     }
 
+    /// You came to another Space. Its wallpaper is taken only if it is another one, a second after you got there: a
+    /// picture of the whole screen in the middle of a swipe (80 to 170 ms, each time) made the swipe stutter.
     func glassAgain() {
+        wallGen += 1
+        let gen = wallGen
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            if let self, self.wallGen == gen { self.takeWall() }
+        }
+    }
+    private func takeWall() {
         let th = Settings.shared.theme
+        guard th.isDesktop || th.name == "Glass" && !solidMaterials else { return }
         // the canvas is on another Space than the one you see: that Space's picture is not the one behind it
         guard
             !th.isDesktop
                 || deskIsHere(
                     active: window?.isOnActiveSpace != false, full: window?.styleMask.contains(.fullScreen) == true)
         else { return }
-        guard th.isDesktop && CACurrentMediaTime() - deskAt > 5 || th.name == "Glass" && !solidMaterials else { return }
-        guard fly == nil, steering == nil, drag == nil else {
-            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.glassAgain() }
-        }
+        guard
+            // one wallpaper file can hold a light and a dark picture
+            wallSeen.look != NSApp.effectiveAppearance.name
+                || wallDue(
+                    seen: wallSeen.url, now: (window?.screen).flatMap(NSWorkspace.shared.desktopImageURL),
+                    age: CACurrentMediaTime() - wallSeen.at)
+        else { return }
+        guard fly == nil, steering == nil, drag == nil else { return glassAgain() }
         wallStale = true
         picKey = nil
         picWanted = nil
@@ -3514,6 +3540,8 @@ extension CanvasView {
 
 /// Does the desktop picture you see now belong behind the canvas? A full screen Space has none of its own.
 func deskIsHere(active: Bool, full: Bool) -> Bool { active || full }
+/// Another wallpaper, or one taken half an hour ago: some change with the time of day under the same name.
+func wallDue(seen: URL?, now: URL?, age: Double) -> Bool { now != seen || age > 1800 }
 
 #if HOOKS
     func worldsCheck() {

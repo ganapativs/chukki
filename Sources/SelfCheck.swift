@@ -872,7 +872,8 @@
             "undo", "redo", "cut", "copy", "paste", "selectAll", "rename", "colour",
             "goto", "back", "forward", "all", "zoomIn", "zoomOut", "fit", "focus", "grid", "snap", "guides",
             "miniVideo", "goVideo", "playVideo", "reopen", "copyLink", "share", "deselectAll", "stackPicks", "meter",
-            "fullScreen", "fan", "stackWith", "unstack", "minimize", "zoom", "moveOut", "bringBack", "shortcuts",
+            "fullScreen", "fan", "stackWith", "swapWith", "unstack", "minimize", "zoom", "moveOut", "bringBack",
+            "shortcuts",
         ] + Layout.allCases.map({ "layout.\($0.rawValue)" }) {
             assert(ids.contains(id), "the table has \(id)")
         }

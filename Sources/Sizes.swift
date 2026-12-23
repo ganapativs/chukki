@@ -409,6 +409,7 @@ extension CanvasView {
         t.shadow.bounds = t.layer.bounds.insetBy(dx: -Chrome.margin, dy: -Chrome.margin)
         t.shadow.position = t.layer.position
         for l in t.layer.sublayers ?? [] { l.frame = t.layer.bounds }  // the veil, a placeholder's face
+        fitSneak(t)
         layoutLabel(t, moving: moving)
         layoutRing(moving: moving)
         CATransaction.commit()
@@ -534,6 +535,7 @@ extension CanvasView {
             max(s.width / max(old.width, 1), old.width / max(s.width, 1)) > 1.25
             || max(s.height / max(old.height, 1), old.height / max(s.height, 1)) > 1.25
         let at = CACurrentMediaTime()
+        newShape(t)
         t.sizing = (at, nil, old, t.morphHold?.firstSig)
         // a part of the stage: the new size's part, before the stream changes below
         if let r = t.region { t.region = CGRect(origin: r.origin, size: s) }

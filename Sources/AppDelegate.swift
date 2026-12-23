@@ -156,6 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             Copy.Menu.arrange,
             Layout.allCases.map { it("layout.\($0.rawValue)", #selector(arrangeItem(_:))) } + [
                 nil, it("fan", #selector(fanItem)), it("stackPicks", #selector(stackPicks)), it("stackWith", nil),
+                it("swapWith", nil),
                 it("unstack", #selector(unstackItem)), it("applyRules", #selector(applySmartRulesItem)), nil,
                 it("lock", #selector(lockItem)),
             ])  // Stacks.swift; Lock.swift
@@ -164,6 +165,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         stackWith.delegate = self
         // the keyboard's way to stack: filled for the window with the keyboard
         am.items.first { $0.representedObject as? String == "stackWith" }?.submenu = stackWith
+        let swapWith = NSMenu(title: Copy.Strip.swapWith)
+        swapWith.delegate = self
+        am.items.first { $0.representedObject as? String == "swapWith" }?.submenu = swapWith
         let sizes = NSMenuItem(title: Copy.Strip.sizes, action: nil, keyEquivalent: "")
         sizes.submenu = NSMenu(title: Copy.Strip.sizes)  // critique 6: filled for the window with the keyboard
         let wm = sub(
@@ -556,7 +560,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         NSApp.setActivationPolicy(.regular)
         window.alphaValue = 1
         if let fallback = canvasScreen() ?? NSScreen.main ?? NSScreen.screens.first {
-            window.setFrame(fallback.visibleFrame, display: true)
+            window.setFrame(fillsAtStart ? fallback.frame : fallback.visibleFrame, display: true)
         }
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(c)
@@ -595,7 +599,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             log(
                 "launch: canvas window was on \(window.screen?.localizedName ?? "no screen"), back to \(s.localizedName)"
             )
-            window.setFrame(s.visibleFrame, display: true)
+            window.setFrame(s.frame, display: true)
         }
         window.toggleFullScreen(nil)
     }
@@ -677,14 +681,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         _ window: NSWindow, startCustomAnimationToEnterFullScreenOn screen: NSScreen,
         withDuration duration: TimeInterval
     ) {
-        let target = screen.frame
-        let fast = min(duration, calm ? 0.05 : Self.fastFullScreenDuration)
+        // At once: every step between the two sizes laid the whole canvas out again, and a step that came late showed
+        // the last one stretched. Your windows keep their place and size on the canvas, so nothing jumps.
         window.alphaValue = 1
-        NSAnimationContext.runAnimationGroup {
-            $0.duration = fast
-            $0.timingFunction = easeOut
-            window.animator().setFrame(target, display: true)
-        }
+        window.setFrame(screen.frame, display: true)
     }
     func customWindowsToExitFullScreen(for window: NSWindow) -> [NSWindow]? {
         window === self.window ? [window] : nil
@@ -692,13 +692,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     func window(_ window: NSWindow, startCustomAnimationToExitFullScreenWithDuration duration: TimeInterval) {
         let target =
             (window.screen ?? canvasScreen() ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? window.frame
-        let fast = min(duration, calm ? 0.05 : Self.fastFullScreenDuration)
-        let fadingOut = leaving
-        NSAnimationContext.runAnimationGroup {
-            $0.duration = fast
+        guard leaving else { return window.setFrame(target, display: true) }
+        NSAnimationContext.runAnimationGroup {  // a quit: it only fades
+            $0.duration = min(duration, calm ? 0.05 : Self.fastFullScreenDuration)
             $0.timingFunction = easeOut
-            window.animator().setFrame(target, display: true)
-            if fadingOut { window.animator().alphaValue = 0 }
+            window.animator().alphaValue = 0
         }
     }
 
@@ -1019,10 +1017,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case Copy.Menu.colour:
             m.removeAllItems()
             canvas.map { v in v.colourItems(for: subjects.first).forEach(m.addItem) }
-        case Copy.Strip.stackWith:
+        case Copy.Strip.stackWith, Copy.Strip.swapWith:
             m.removeAllItems()
+            let act =
+                m.title == Copy.Strip.swapWith
+                ? #selector(CanvasView.swapWithItem(_:)) : #selector(CanvasView.stackWithItem(_:))
             // no window with the keyboard: "No Window"
-            canvas.map { v in v.focus.map(v.stackItems) ?? v.colourItems(for: nil) }?.forEach(m.addItem)
+            canvas.map { v in v.focus.map { v.stackItems(for: $0, act) } ?? v.colourItems(for: nil) }?
+                .forEach(m.addItem)
         default:  // Window
             let none = NSMenu(title: Copy.Strip.sizes)
             canvas?.colourItems(for: nil).forEach(none.addItem)  // no window with the keyboard: "No Window"

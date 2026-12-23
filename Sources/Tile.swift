@@ -190,6 +190,9 @@ final class Tile: NSObject, SCStreamOutput {
     /// its last picture, and `last` holds the newest picture of the old size (CanvasView.show).
     var px = (w: 0, h: 0), sizing: (at: Double, last: Any?, oldSize: CGSize, firstSig: [UInt8]?)?
     var playGuessed = false  // main thread's copy of keyGuessed (setMedia)
+    var keyOn = false  // its own button said "Pause" at the last look
+    var counts = true  // its sound is no ping: the player shows it (CanvasView.soundCounts)
+    var shapedAt = -99.0, halfPainted = false  // Saver.swift, newShape
     var canvasSnap: TileSnap?, focusSnap: TileSnap?, morphHold: MorphHold?, morphGen = 0
 
     // the probe's alive=, for the leak test: every tile made and not yet freed. Main thread makes them, the
@@ -859,10 +862,6 @@ final class Tile: NSObject, SCStreamOutput {
         // macOS 27.4 marks every stage frame of every window complete and all of it dirty (a still page
         // gave 120 "new" pictures a second), so still windows kept the full rate, drew and woke this app
         // 120 times a second. Where the system says all of it changed, the picture itself is asked (same).
-        // Each row is read from memory twice, 120 times a second: 0.88 ms of processor a frame at every 8th
-        // row, 0.16 ms at every 64th (measured at 3456x2168; smaller pictures look closer, see step). So
-        // every 64th once the page was still for half a second and no key, click, scroll or pointer move
-        // came for half a second; your next input brings every 8th back before the page can answer it.
         if headWatch, mine, cur, quick, let a {
             head.look(
                 unsafeBitCast(surface, to: IOSurface.self), "window \(id) from macOS",
@@ -875,8 +874,6 @@ final class Tile: NSObject, SCStreamOutput {
                 CGRect(dictionaryRepresentation: $0 as CFDictionary)
             }
             let all = r.map { Tile.whole($0.size, CVPixelBufferGetWidth(pb), CVPixelBufferGetHeight(pb)) } ?? false
-            phase = (phase + 27) % 64
-            if quiet > stageHz / 2 { moved = [] }
             let now = CACurrentMediaTime()
             if now - inputCheckAt > 0.008 {
                 inputCheckAt = now
@@ -905,13 +902,9 @@ final class Tile: NSObject, SCStreamOutput {
                 digestValid = false
                 row = 0
             } else {
-                row = digestChange(surface, phase: phase, rest: false, near: [])
+                row = digestChange(surface)
             }
             let still = row == nil
-            if let row, row > 0 {
-                moved.removeAll { abs($0 - row) < 64 }
-                moved = moved.suffix(3) + [row]
-            }
             quiet = still ? quiet + 1 : 0
             Tile.lock.lock()
             if still {
@@ -1123,14 +1116,14 @@ final class Tile: NSObject, SCStreamOutput {
     private var digestValid = false
     private var digestShape = (w: 0, h: 0, bpr: 0)
     private var lastChangedBand = 32
-    private var phase = 0, quiet = 0, moved: [Int] = []
+    private var quiet = 0
     static let anyInput = CGEventType(rawValue: ~0)!  // kCGAnyInputEventType
 
     /// The picture in 64 bands, a checksum each: the first band that changed, nil for none. Every second row (a point
     /// of a Retina page), and every byte of it: a line 1 point high or a caret that moved sideways is a change too.
     /// The system's crc32 runs on the processor's own instruction: 0.6 ms for 3456 x 2234 (measured), in an
     /// unoptimised build too.
-    private func digestChange(_ s: IOSurface, phase: Int, rest: Bool, near: [Int]) -> Int? {
+    private func digestChange(_ s: IOSurface) -> Int? {
         let w = s.width
         let h = s.height
         let bpr = s.bytesPerRow
@@ -1175,7 +1168,7 @@ final class Tile: NSObject, SCStreamOutput {
     }
     #if HOOKS
         func testDigestChange(_ s: IOSurface, phase: Int = 0, rest: Bool = false) -> Int? {
-            digestChange(s, phase: phase, rest: rest, near: [])
+            digestChange(s)
         }
     #endif
     /// All of a w x h picture changed, says the system. By area: a picture keeps the window's shape, so at 5 of

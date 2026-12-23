@@ -481,14 +481,15 @@ extension CanvasView {
         layoutRing()
         CATransaction.commit()
     }
-    /// While a tile is dragged: the tile it covers by over 40% (of that tile) becomes the stack target, with
-    /// the ring and a scale of 0.98 (120 ms). Sets a transform and the ring's frame on a change of target only.
+    /// While a tile is dragged: the tile it covers by over 40% (of the smaller of the two, so a small window can
+    /// take the place of a large one) becomes the target of a stack or a swap, with the ring and a scale of 0.98 (120 ms). Sets a transform and the ring's frame on a change of target only.
     func aim(_ f: CGRect?, skip: [Tile]) {
         let hit = f.flatMap { f in
             stacked.last { u in
                 guard !skip.contains(where: { $0 === u }), !isUnder(u), !fanned(u.id) else { return false }
                 let i = u.layer.frame.intersection(f)
-                return !i.isNull && i.width * i.height > 0.4 * u.layer.bounds.width * u.layer.bounds.height
+                let of = u.layer.bounds
+                return !i.isNull && i.width * i.height > 0.4 * min(of.width * of.height, f.width * f.height)
             }
         }
         guard hit !== target else { return }
@@ -738,6 +739,7 @@ extension CanvasView {
                 l.actions = Chrome.still("position", "bounds", "contents", "hidden", "backgroundColor")
             }
             shade.isHidden = true
+            shade.allowsGroupOpacity = false  // as one group its fade drew the whole screen twice in each frame
             shade.addSublayer(haze)
             shade.addSublayer(tint)
         }
@@ -877,28 +879,18 @@ extension CanvasView {
         raise(t)
         let solid = solidMaterials || highContrast || !blur
         let mid = v.toWorld(CGPoint(x: bounds.midX, y: bounds.midY))
-        // Reveal the lightweight tinted shade immediately with the flight; defer Core Image neighbor blur until
-        // after landing so no GPU blur or competing top-level commit stalls the 120 Hz camera flight.
+        // The shade and the blur come in with the flight, one change. The blur after the landing was a second one, and
+        // you saw it. It costs a flight nothing: a picture of 320 pixels, made off the main thread.
         placeShade(below: t.shadow, mid: mid, scale: v.scale, alpha: nearShadeAlpha(blur: blur), reveal: true)
         guard !solid else { return }
-        let enqueueHaze = { [weak self, weak t] in
-            guard let self, let t, self.nearShaded?.id == id, self.nearShaded?.mode == "Blur", self.fan == nil else {
-                return
-            }
-            let viewBox = self.bounds.insetBy(dx: -80, dy: -80)
-            let shots = self.stacked.filter { o in
-                o !== t && !self.isUnder(o) && v.toView(o.layer.frame).intersects(viewBox)
-            }.compactMap { o in
-                o.layer.contents.map { (picture: $0, part: o.layer.contentsRect, at: o.layer.frame) }
-            }
-            self.renderHaze(shots: shots, scale: v.scale, revealShade: false) {
-                self.nearShaded?.id == id && self.nearShaded?.mode == "Blur" && self.fan == nil
-            }
+        let viewBox = bounds.insetBy(dx: -80, dy: -80)
+        let shots = stacked.filter { o in
+            o !== t && !isUnder(o) && v.toView(o.layer.frame).intersects(viewBox)
+        }.compactMap { o in
+            o.layer.contents.map { (picture: $0, part: o.layer.contentsRect, at: o.layer.frame) }
         }
-        if fly != nil || steering != nil {
-            landed { enqueueHaze() }
-        } else {
-            enqueueHaze()
+        renderHaze(shots: shots, scale: v.scale) {
+            self.nearShaded?.id == id && self.nearShaded?.mode == "Blur" && self.fan == nil
         }
     }
     func hideNearShade() {

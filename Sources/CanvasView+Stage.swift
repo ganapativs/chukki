@@ -835,6 +835,7 @@ extension CanvasView {
         guard tiles[t.id] === t else { return }
         guard place(t) == r else { return stageIt(t, tries: tries + 1) }  // the places changed while Chrome answered
         t.staged = true
+        newShape(t)
         streamsCheckDue = true
         note(t, nil, from: Copy.Strip.fullScreen)
         if held(t) { t.hold(0.4) }

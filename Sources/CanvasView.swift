@@ -703,11 +703,13 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 s.pipsHome()
                 s.hideGen += 1
                 if visible {
-                    s.updateLOD(force: true)
+                    // Coming in on a swipe: the Space observer below does it when the swipe has ended.
+                    if s.window?.isOnActiveSpace != false { s.updateLOD(force: true) }
                 } else {
                     let gen = s.hideGen
-                    // Wait past the Space swipe animation before adding lids or dropping capture streams.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak s] in
+                    // Past the swipe, and past the next one of a row of them: lids and new streams are work for the
+                    // window server, and a swipe showed it.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.awayWait) { [weak s] in
                         guard let s, s.hideGen == gen, s.window?.occlusionState.contains(.visible) == false else {
                             return
                         }
@@ -964,7 +966,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     if s.window?.isOnActiveSpace == false {
                         let gen = s.hideGen
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { s.handOver() }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak s] in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.awayWait) { [weak s] in
                             guard let s, s.hideGen == gen, s.window?.isOnActiveSpace == false else { return }
                             s.updateLOD(force: true)
                         }
@@ -1100,7 +1102,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // The theme (Backgrounds.swift): the background group, a bitmap theme's picture and its size key, Glass's
     // dim, the depth vignette, the ink of the app's text.
     let bg = CALayer(), backdrop = CALayer(), dim = CALayer(), vignette = CAGradientLayer()
-    var picture: CGImage?, picKey: String?, picWanted: String?, wallStale = true, deskAt = 0.0, shownLook: String?,
+    var picture: CGImage?, picKey: String?, picWanted: String?, wallStale = true, wallGen = 0,
+        wallSeen: (url: URL?, at: Double, look: NSAppearance.Name?) = (nil, 0, nil),
+        shownLook: String?,
         ink = NSColor.white, dipped = false, pourAt: CGPoint?, tileEdge: CGFloat = 0
     // P4 (Guides, Layouts, TileChrome): the drag going on, the strip under the pointer, the focus ring, the
     // guide overlay and its pool, tile colours, the shadow's strength.
@@ -1156,6 +1160,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // An open fan owns the stage (Stacks.swift)
     var fan: Fan? { didSet { if (fan == nil) != (oldValue == nil) { dimOthers(fan) } } }
     // the peek of a stack (Stacks.swift)
+    let dropBar = DropBar(), swapGhost = CALayer()
+    var cells: [CGWindowID: (cell: CGRect, at: CGRect)] = [:]  // the places the last swaps gave (Swap.swift)
     var target: Tile?, picked: Tile?, stackMark: Any?, peekFor: Tile?, peeked: Tile?
     // a window a stack shows at another scale than its own: your scale, and the one it was shown at (ownZoom)
     var fitted: [CGWindowID: (own: CGFloat, fit: CGFloat)] = [:]

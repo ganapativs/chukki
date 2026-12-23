@@ -484,7 +484,7 @@ extension CanvasView {
         if resizing != nil { return resizeBy(convert(p, from: nil)) }
         let d = CGPoint(x: p.x - lastDrag.x, y: p.y - lastDrag.y)
         lastDrag = p
-        dragBy(d, free: NSEvent.modifierFlags.contains(.command))
+        dragBy(d, free: NSEvent.modifierFlags.contains(.command), hand: convert(p, from: nil))
     }
     /// A drag of a tile, a corner or the map whose mouse-up never came (the app or the Space changed mid-drag)
     /// ends as the up would end it. Without this, every hot key was refused until the next press, no full

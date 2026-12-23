@@ -74,7 +74,7 @@ The other keys worth learning first:
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>Return</kbd> | Focus: one window, edge to edge |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>/</kbd> | Show [every shortcut](assets/screenshots/shortcuts.png) |
 
-Drag one window onto another to stack them. Open a stack and it lays its windows out for you.
+Drag one window onto another and choose Stack or Swap: they lie on each other, or change places and sizes. Open a stack and it lays its windows out for you.
 
 ![An open stack with three windows](assets/screenshots/stack.png)
 

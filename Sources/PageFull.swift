@@ -214,7 +214,6 @@ class CanvasWindow: NSWindow {
         }
     }
     private func toggleWhenQuiet(_ sender: Any?) {
-        (contentView as? CanvasView)?.showToast(Copy.Toast.fullScreenSoon)
         guard !waiting else { return }
         waiting = true
         let full = styleMask.contains(.fullScreen)

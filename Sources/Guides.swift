@@ -154,7 +154,8 @@ extension CanvasView {
         if !tear { lift(t, true) }
     }
     /// One drag event: d in screen points. Sets positions and the guide lines' frames only (frame rule).
-    func dragBy(_ d: CGPoint, free off: Bool) {
+    /// hand: your pointer in the view, which picks between Stack and Swap (Swap.swift).
+    func dragBy(_ d: CGPoint, free off: Bool, hand: CGPoint? = nil) {
         guard var g = drag else { return }
         let t = g.tile
         let s = cam.scale
@@ -201,8 +202,12 @@ extension CanvasView {
         CATransaction.commit()
         hideStrips(under: t, skip: skip)
         if tearNow { tearOff(t, anchor: fan?.anchor ?? g.home) }  // Stacks.swift: the card lifts, the pile closes
-        // over 40% of another tile: a stack forms on release
-        if !g.group, !g.tear || g.torn { aim(CGRect(origin: out.origin, size: size), skip: skip) }
+        // over 40% of another tile: a stack or a swap on release. Command held, or a locked layout: it
+        // lies where you put it
+        if !g.group, !g.tear || g.torn {
+            aim(off || lock.contains(.arrange) ? nil : CGRect(origin: out.origin, size: size), skip: skip)
+            offer(hand)
+        }
         // Update only dragged tiles' map blocks in O(1) while they stay inside the current map frame,
         // falling back to a full layoutMap() only when a tile pushes the world bounds outward.
         if let map, !map.isHidden, mapK > 0 {
@@ -238,7 +243,9 @@ extension CanvasView {
     /// whole points, and the move can be undone.
     func dragEnd(free off: Bool) {
         guard let g = drag else { return }
+        let swaps = !dropBar.isHidden && dropBar.swaps
         drag = nil
+        offer(nil)
         CATransaction.begin()
         CATransaction.setAnimationDuration(Tokens.stripHide)
         CATransaction.setAnimationTimingFunction(easeOut)
@@ -257,6 +264,7 @@ extension CanvasView {
             CATransaction.setDisableActions(true)
             showGuides([])
             CATransaction.commit()
+            if swaps { return exchange(t, tg, home: g.home, before: g.before) }
             return stack([t] + g.mates.map(\.0), onto: tg, before: g.before, was: g.piles)
         }
         if g.tear, !g.torn {  // let go before 64 points: the card goes back to its spot in the pile or the fan

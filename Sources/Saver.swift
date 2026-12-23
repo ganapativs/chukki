@@ -41,12 +41,25 @@ func peekSpot(_ size: CGSize, place: CGRect, stage: CGRect, out: CGFloat = 24) -
 private var compactingTiles = Set<CGWindowID>()  // main thread: deduplicates concurrent .shared compactions
 
 extension CanvasView {
+    /// Its real window has a new size or place. Chrome needs a moment on top to paint the new part and stops when the
+    /// window is covered: a picture taken then stayed for half a minute with a white strip at its right. So no lid for
+    /// `paintWait`, and a new picture soon if another window came over it (halfPainted).
+    func newShape(_ t: Tile) {
+        t.shapedAt = CACurrentMediaTime()
+        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.paintWait + 0.1) { [weak self] in
+            guard let self, self.painted(t) else { return }  // a drag of its side: only the last size counts
+            self.settled = false
+            self.wake()
+        }
+    }
+    func painted(_ t: Tile) -> Bool { CACurrentMediaTime() - t.shapedAt >= Tokens.paintWait }
     /// The leaf in the strip: on while the window saves power.
     func setSaver(_ t: Tile, _ on: Bool) {
         let wasOn = !t.stateMark.isHidden && t.media == .quiet && !isPinnedLive(t)
         guard wasOn != on else { return }
         if on {
             t.peekAt = CACurrentMediaTime()
+            t.halfPainted = t.peekAt - t.shapedAt < Tokens.paintWait
             let c = t.layer.contents
             let w = (c as? IOSurface)?.width ?? asCGImage(c)?.width ?? 0
             t.peekRes = CGFloat(w) * t.layer.contentsRect.width / (2 * max(t.size.width, 1))
@@ -74,7 +87,7 @@ extension CanvasView {
             if seen(t) { return min(0.75, max(base, waiting.count <= 6 ? 0.75 : 0.5)) }
             return min(base, 0.25)
         }
-        func soft(_ t: Tile) -> Bool { t.peekRes < res(t) * 0.95 }
+        func soft(_ t: Tile) -> Bool { t.halfPainted || t.peekRes < res(t) * 0.95 }
         guard
             let t = waiting.filter({
                 $0.staged && !$0.closing && !isUnder($0)
@@ -91,6 +104,7 @@ extension CanvasView {
         let captureK: CGFloat = (t.media == .audio || t.song?.cover != nil) ? 1.0 : k
         t.peekAt = now
         t.peekRes = k
+        t.halfPainted = false
         peeking = t.id  // set before it is taken: one that fails is tried again after 30 s, not at each look
         axQueue.async { axSet(ax, at: p) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in

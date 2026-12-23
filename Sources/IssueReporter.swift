@@ -1118,7 +1118,7 @@ extension CanvasView {
 
         let size = NSSize(width: 640, height: 500)
         let (panel, content) = glass(size, radius: Tokens.Radius.tour)
-        let host = NSHostingView(rootView: ReportIssueView(session: session))
+        let host = NSHostingView(rootView: ReportIssueView(session: session).foregroundStyle(.primary, quiet))
         host.frame = content.bounds
         host.autoresizingMask = [.width, .height]
         content.addSubview(host)

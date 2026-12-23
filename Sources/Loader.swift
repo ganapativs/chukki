@@ -432,9 +432,9 @@ extension CanvasView {
             t.shimmer = s
         }
         if let s = ph.sneak {
-            s.frame = t.layer.bounds
             t.layer.addSublayer(s)
             t.sneak = s
+            fitSneak(t)
         }
         dropLayers(ph)
         CATransaction.commit()
@@ -514,10 +514,7 @@ extension CanvasView {
     /// Cut to fill the tile from its top left, never stretched: the window may have had another shape on your desktop.
     func sneak(_ img: CGImage, over t: Tile) {
         let l = CALayer()
-        l.frame = t.layer.bounds
-        l.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         l.contents = img
-        l.contentsRect = fillPart(CGSize(width: img.width, height: img.height), into: l.bounds.size)
         l.cornerRadius = t.layer.cornerRadius
         l.masksToBounds = true
         l.staysSharpWhenSmaller()
@@ -525,6 +522,7 @@ extension CanvasView {
         CATransaction.setDisableActions(true)
         t.layer.addSublayer(l)
         t.sneak = l
+        fitSneak(t)
         CATransaction.commit()
         if !calm {
             let a = CABasicAnimation(keyPath: "opacity")
@@ -536,8 +534,16 @@ extension CanvasView {
         stopShimmer(t)
     }
 
+    /// Each time the tile takes another size: the real window's is often not the saved one, and the part cut for the
+    /// old size was stretched over the new one.
+    func fitSneak(_ t: Tile) {
+        guard let l = t.sneak, let p = asCGImage(l.contents) else { return }
+        l.frame = t.layer.bounds
+        l.contentsRect = fillPart(CGSize(width: p.width, height: p.height), into: l.bounds.size)
+    }
+
     /// Launch: every saved tile shows at once as a placeholder with its saved name at its saved place; windows
-    /// fill them in as they are found (refresh). 8 s with no window: "No longer open in Chrome"
+    /// fill them in as they are found (refresh). 8 s with no window: "No longer open"
     /// (Copy.Strip.notFound), then it fades after 2 s.
     func showSaved() {
         // tiles from earlier runs: the first-tile ring is long past
@@ -688,7 +694,8 @@ extension CanvasView {
             }
         }
         // a new window that never sent a picture: the paused look, not the skeleton under it
-        if kind != nil { dropFace(t) }
+        // One that only waits for its turn keeps its launch picture until it has a real one (firstPicture).
+        if kind != nil, kind != .shared || t.sneak == nil || t.layer.contents != nil { dropFace(t) }
         let v =
             t.veil
             ?? {

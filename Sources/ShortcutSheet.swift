@@ -5,7 +5,7 @@ import SwiftUI
 
 /// The heads and the gestures use the theme's second ink. The system's grey was 3.2:1 on Ember's glass (measured on
 /// screen).
-private var quiet: Color { Color(nsColor: .textColor).opacity(Tokens.inkSecondary) }
+var quiet: Color { Color(nsColor: .textColor).opacity(Tokens.inkSecondary) }
 
 /// The groups of Copy.groups in `columns` columns, each row a command and its key cap, or a gesture and its symbol.
 /// The caps follow Settings > Shortcuts.

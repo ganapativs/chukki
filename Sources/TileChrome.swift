@@ -708,6 +708,10 @@ extension CanvasView {
             stackItems(for: t).forEach(ss.addItem)
             item(Copy.Strip.stackWith, "stackWith", nil, ss)
             m.items.last?.isEnabled = !ss.items.isEmpty
+            let sw = NSMenu(title: Copy.Strip.swapWith)
+            stackItems(for: t, #selector(swapWithItem(_:))).forEach(sw.addItem)
+            item(Copy.Strip.swapWith, "swapWith", nil, sw)
+            m.items.last?.isEnabled = !sw.items.isEmpty
             if pile(t) != nil { item(Copy.Strip.unstack, "unstack", #selector(unstackItem(_:)), keyId: "unstack") }
         }
         m.addItem(.separator())
@@ -718,9 +722,9 @@ extension CanvasView {
         item(Copy.Strip.close(n), "closeWindow", #selector(closeItem(_:)), keyId: n == 1 ? "closeWindow" : nil)
         return m
     }
-    /// Stack With: recent windows first, with a "More Windows" overflow submenu past 12 items so right-clicking
+    /// Stack With and Swap With: recent windows first, with a "More Windows" overflow submenu past 12 items so right-clicking
     /// stays sub-millisecond even with 500 open Chrome windows.
-    func stackItems(for t: Tile) -> [NSMenuItem] {
+    func stackItems(for t: Tile, _ act: Selector = #selector(stackWithItem(_:))) -> [NSMenuItem] {
         let mine = Set((pile(t) ?? [t]).map(\.id))
         let others = ordered.filter { !mine.contains($0.id) }.sorted { a, b in
             a.used != b.used ? a.used > b.used : a.id < b.id
@@ -728,7 +732,7 @@ extension CanvasView {
         func row(_ o: Tile) -> NSMenuItem {
             let i = NSMenuItem(
                 title: baseName(o).isEmpty ? Copy.Strip.fallback(o.number) : String(baseName(o).prefix(70)),
-                action: #selector(stackWithItem(_:)), keyEquivalent: "")
+                action: act, keyEquivalent: "")
             i.target = self
             i.tag = Int(t.id)
             i.representedObject = o.id
@@ -851,5 +855,18 @@ extension CALayer {
     func staysSharpWhenSmaller() {
         minificationFilter = .trilinear
         minificationFilterBias = -0.75
+    }
+}
+
+extension Tile {
+    /// At 60% of the picture's own pixels or more, trilinear reads the full picture alone (the bias above), so linear
+    /// gives the same pixels. But trilinear makes the smaller copies of each new picture first: 2 ms of the GPU for a
+    /// full screen window, in each frame of a zoom out of it (measured: 3.4 ms a frame against 1.3).
+    /// pixels: the screen's pixels for each point of the canvas.
+    func pickFilter(_ pixels: CGFloat) {
+        let s = layer.contents as? IOSurface
+        let full = s.map { layer.frame.width * pixels >= 0.6 * CGFloat($0.width) * layer.contentsRect.width } ?? false
+        let want: CALayerContentsFilter = full ? .linear : .trilinear
+        if layer.minificationFilter != want { layer.minificationFilter = want }
     }
 }

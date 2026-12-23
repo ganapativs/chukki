@@ -133,6 +133,10 @@ enum Tokens {
     /// between, 1 of 40 with it running. Zoom outs: 9 of 29 late with the link paused before, 2 of 30 with it
     /// held.
     static let linkHold = 4.5
+    /// The canvas left the screen: its streams slow down and the lids come on after this long.
+    static let awayWait = 1.5
+    /// A window with a new size or place stays uncovered on the hidden display this long: Chrome paints it.
+    static let paintWait = 3.0
     // blocks: a window comes in and goes as square blocks in a diagonal wave (Loader.swift, blocks). In: 0.18 s
     // sweep + 0.12 s per block. Out: 0.12 + 0.08. A block is blockSize screen points at any zoom, a tile has at
     // most blockMost blocks; more than blockRuns reveals at once, or a tile off the screen, fade in (calmFade).

@@ -72,7 +72,7 @@ A theme sets palette and background. Grids move with the canvas (today's replica
 | Wave | seigaiha on red lacquer: #1C070C, radial #3E101A from the upper right; fans of radius 32 pt, 4 rings each, #F0B08C at 0.16, a 256 x 128 pt tile; grid off | colours, grid style |
 | Halftone | warm print: one bitmap at 1 pixel per cell, nearest filter; Bayer 8x8 dither of #3A352E cells on #0A0A0A, coverage 0.6 x (1 - d / 0.8)^1.2 from the top left corner, or from the last click on the canvas (section 12, item 7); ink #F2EEE6; grid off by default | cell size (Small 1 pt, the default; Medium 2; Large 3), colours, grid style |
 | Glass | desktop picture (`NSWorkspace.desktopImageURL`) blurred once (radius 60, saturation 1.4), cached; black dim whose opacity follows zoom, 0.20 overview to 0.50 at 100%; dots 0.10 | grid style |
-| Desktop | your desktop picture at the screen's own pixels, the part that lies under the window, so the canvas looks like the Mac's desktop; no blur, no dim, no vignette; taken again on a Space change, kept in Application Support for a full screen Space (it has no desktop picture of its own); text #1D1D1F on a light picture, white on a dark one; grid off | grid style |
+| Desktop | your desktop picture at the screen's own pixels, the part that lies under the window, so the canvas looks like the Mac's desktop; no blur, no dim, no vignette; taken again when the wallpaper changes, or after half an hour, and never during a swipe between desktops, kept in Application Support for a full screen Space (it has no desktop picture of its own); text #1D1D1F on a light picture, white on a dark one; grid off | grid style |
 | Void | lights off: #000000, no grid, light or shadow; every window gets a 1 pt hairline of white 0.10 | none |
 | Paper (light) | #F2F1ED, radial #FAFAF8; dots black 0.14; ink #1D1D1F; `.aqua`; every window a 1 pt hairline of the ink at 0.10, shadow 0.24 | colours, grid style |
 
@@ -121,7 +121,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 | Dragged | scale 1.015, shadow 0.75 |
 | Stale (no picture for 3 s) | black 0.35; strip "Not updating. Click to make it live."; retry after 2 s, then click to restart |
 | Minimized in Chrome | black 0.5; "Minimized in Chrome. Click to bring it back." |
-| Shared place | its last picture and its own title, a small leaf in the strip: "Saving power. New picture every 30 seconds. Click the window to make it live." Chrome draws it again for each new picture |
+| Shared place | its last picture and its own title, a small leaf in the strip: "Saving power. Click the window to make it live." Chrome draws it again for each new picture |
 
 **Loader.** Frame 0: placeholder at `freeSpot` (fill #1A1A1D, Paper #E4E3DF; text white 0.62, Paper black 0.62), strip "New window · <profile>" for the whole wait, `tile.appear`, flight. Its face is the window to come, made once: title band 38 pt (0.04) with 3 dots of 12 pt (0.14), toolbar band 38 pt (0.025) with an address field (x 132, 0.42 wide, 24 tall, 0.06), a 2 pt progress track at its foot; in the middle the profile's letter in a 56 pt circle (incognito `eyeglasses`), the profile name (22 semibold; none: "New window") and one line (13 regular). 150 ms: the sweep (an accent gradient 0.3 of the width runs along the track every 1.2 s) and "Opening a new window in Chrome…". 3 s: "Chrome is slow to answer. Still waiting." 12 s or a refusal: the sweep stops, tile shakes (3 times, 6 pt, 300 ms), `tile.close`, toast, and the view goes back to where you asked from (unless you moved it). On arrival: the face and sweep move to the real window, and its first picture fades in over them (180 ms). Reduce Motion: no sweep.
 
@@ -131,7 +131,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 
 ## 5. Stacks
 
-- Form: drag a tile over 40% of another; the target rings and scales to 0.98. Release: `pile.gather`.
+- Form: drag a tile over 40% of another; the target rings and scales to 0.98 and offers Stack or Swap (below). Release on Stack: `pile.gather`.
 - Rest: top card flat and sharp; up to 3 below, rotated -2, +1.5, -2.6 degrees. Each is shown no larger than the top card and its bottom right corner lies one step past the card above, so a stack has one outline whatever sizes its windows have, and a stack of 30 is no larger than one of 4. The step is 24 world points at 50% zoom and closer and doubles per halving below that (at most 192), laid again at rest. Beside a near window the step and the turn shrink (to 0.2 at least) so that 24 points stay free. Hidden cards: 1 picture a second.
 - Your own scale: what a stack shows a window at is lent (`fitted`, `ownZoom`). Places, undo, the size menu and the way out of the stack use your own.
 - Badge: `square.stack` and the count. Strip: the top card's own name; VoiceOver adds "stack of 3" and the action "Fan Out Stack". Cards under the top: a 1 pt edge of the ink at 0.22 (a colour's own edge wins).
@@ -142,6 +142,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 - An open stack is a canvas of its own: the ring under the pointer, a click, the four-finger tap (back to this view), the strip's marks, a side (the window's real size; the scale is the layout's, so no corner), ⌃⌥ arrows from card to card. It stays open while you work in a card. A press outside, Escape, ⌃⌥S or going to another window closes it; arrows and Return close it with that card on top. Command-click selection is off in it.
 - Arrange: Fill Screen gives a stack its whole cell, spread and all; Grid, Around and Recent move it with its cards.
 - Tear off: drag a card out of the fan, or Option-drag the pile's strip. Past 64 screen points the card lifts and the pile closes.
+- Swap or stack: a window held over 40% of another (of the smaller of the two) shows a solid capsule on the other's middle: Stack, Swap. The side of that window your hand is on picks one; 6 points of rest at the middle. An accent plate slides under the choice (`hoverOut`, one tick), and for Swap a frame shows where the other window goes and how large. Release: `tile.arrange`, undo "Swap". Each window fits whole into the other's place, titles in line, never past its real size; a second swap puts both back. Command held: no choice, it lies where you put it. A card torn out of a stack can only stack.
 - Move: drag the strip, all cards follow. Jump arrows treat a pile as one tile; a jump key for a hidden card brings it on top. Key `stacks`.
 
 ## 6. Teleport
@@ -178,7 +179,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 | Canvas | Profile for new windows: Ask each time, or a profile | Ask each time | `newWindowProfile` |
 | General | Sound effects: All, Snaps, Off | Snaps | `soundFX` |
 | General | Sound volume (0 to 100%) | 70 | `soundVolume` |
-| General | Show the canvas in full screen | on | `fullScreen` |
+| General | Show the canvas in full screen: it fills the screen at once, with no growing window and no message | on | `fullScreen` |
 | General | Haptic feedback: All, Snaps (guides, sizes, limits), Off; a change plays a sample | Snaps | `haptics` |
 | Canvas | Auto-rescue protected video (`autoRescueDRM`) | off | `autoRescueDRM` |
 | Canvas | A click opens the window in focus | off | `clickFocus` |
@@ -237,7 +238,7 @@ Top-center (default; optional bottom-left via `toolbarPlace`), compact 7-icon gl
 | Chrome not installed | "Google Chrome isn't installed." | "Get Chrome" | none |
 | Hidden display failed | "Chukki couldn't start." "Your windows are safe in Chrome. Reopen to try again." | "Reopen Chukki" | one retry after 2 s |
 | Zero windows | a placeholder tile with its shadow; "No Chrome windows yet." "Double-click anywhere to open one." | "New Window" | none |
-| Launch | saved tiles show at once as placeholders with saved names (key `titles`), then fill in | none | 8 s: "No longer open in Chrome", fades after 2 s |
+| Launch | saved tiles show at once as placeholders with saved names (key `titles`), then fill in | none | 8 s: "No longer open", fades after 2 s |
 | Stream stopped | section 4 | click | 2 s retry |
 
 Every card but first run: a ghost window (280 pt wide, placeholder fill, shadow) with the state's symbol (28 pt, 0.58: `plus`, `power`, `arrow.down.circle`, `arrow.clockwise`, `exclamationmark.triangle`), 28 pt, title, 6, body, 20, the button, which is the default (accent; Return presses it). It comes as the toast does; one card in place of another swaps with no motion.
@@ -249,7 +250,7 @@ Toast: above the toolbar, glass, 6 s (10 s with a button), newest wins. A cross 
 | Action | First frame | Waits for | Chrome says no |
 | --- | --- | --- | --- |
 | New window | placeholder, flight | window, picture | shake, close, toast (12 s) |
-| Close | `tile.close` | window gone, 1.5 s | tile returns, focused; "Chrome is asking before it closes this window." |
+| Close | `tile.close` | window gone, 1.5 s | tile returns, focused; "The browser is asking before it closes this window." |
 | Jump | flight, ring | focus | 0.9 s, asked twice: "Keys did not reach that window. Click it once." |
 | Move, stack, rename, colour, theme | full result | nothing | none |
 

@@ -25,7 +25,7 @@ enum SettingsWindow {
         ]
         for (title, icon, pane) in panes {
             let h = NSHostingController(
-                rootView: SettingsScrollWrap(content: pane.formStyle(.grouped)))
+                rootView: SettingsScrollWrap(content: pane.formStyle(.grouped)).foregroundStyle(.primary, quiet))
             h.title = title
             let item = NSTabViewItem(viewController: h)
             item.label = title
@@ -1393,7 +1393,7 @@ struct CanvasPane: View {
                 }
                 if showBridge {
                     Toggle(isOn: s.on("extensionBridge")) {
-                        Text(Copy.Pref.extBridge)
+                        Text("Use the extension")
                         Text(
                             bridge.lastStatus.isEmpty
                                 ? Copy.Pref.extBridgeNote : "\(bridge.lastStatus) \u{00B7} \(Copy.Pref.extBridgeNote)")

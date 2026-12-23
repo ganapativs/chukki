@@ -665,7 +665,17 @@ final class Equalizer: NSObject {
             CGRect(origin: .zero, size: CGSize(width: smallLook == .halo ? 36 : max(glass.width, 1), height: 36)))
         hole.frame = CGRect(x: disc.position.x - 2.5, y: disc.position.y - 2.5, width: 5, height: 5)
         hole.opacity = smallLook == .record && Equalizer.isOn ? Float(max(0, 1 - o / 0.2)) : 0
-        if seen { draw() }
+        if seen {
+            link?.preferredFrameRateRange = Equalizer.pace(o)
+            draw()
+        }
+    }
+    /// Its bars stand in glass, which the window server blurs anew at each change under or in it, for as long as a song
+    /// plays: at 120 a second that was a blur in every frame. 30 is enough for the five small bars, 60 for the open card.
+    static func pace(_ open: CGFloat) -> CAFrameRateRange {
+        open > 0
+            ? CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            : CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
     }
     /// One column of colour, 2 pixels a point. cut: round lamps 5 wide and 3 high with a dark line between.
     private static func column(_ h: CGFloat, _ c: [NSColor], cut: Bool) -> CGImage? {
@@ -711,7 +721,7 @@ final class Equalizer: NSObject {
             if link == nil {
                 last = 0
                 link = view?.displayLink(target: self, selector: #selector(tick(_:)))
-                link?.preferredFrameRateRange = CAFrameRateRange(minimum: 120, maximum: 120, preferred: 120)
+                link?.preferredFrameRateRange = Equalizer.pace(open)
                 link?.add(to: .main, forMode: .common)
             }
             goes = link != nil

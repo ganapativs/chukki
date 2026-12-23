@@ -65,6 +65,7 @@ enum Copy {
         k("layout.recent", "By Last Use", "t", .hot, arrange), k("layout.fill", "Fill Screen", "r", .hot, arrange),
         k("lock", "Lock Layout", "l", .hot, arrange), k("fan", "Fan Out Stack", "s", .hot, stacks),
         k("stackPicks", "Stack Selected Windows", "m", .hot, stacks), k("stackWith", Strip.stackWith),
+        k("swapWith", Strip.swapWith),
         k("unstack", "Unstack", "u", .hot, stacks), k("applyRules", "Apply Smart Rules"),
         // Window, Help
         k("minimize", "Minimize", "m", .cmd(.command), app), k("zoom", "Zoom"),
@@ -91,7 +92,7 @@ enum Copy {
         g("g.rename", "Rename", "Double-click name", "cursorarrow.click.2", windows),
         g("g.drag", "Move Window", "Drag name", "hand.draw", arrange),
         g("g.free", "No Snapping", "Command-drag", "command", arrange),
-        g("g.stack", "Stack", "Drag onto another", "square.stack", stacks),
+        g("g.stack", "Stack or Swap", "Drag onto another", "square.stack", stacks),
         g("g.tear", "Tear Off", "Option-drag name", "option", stacks),
     ]
     static func key(_ id: String) -> Key { keys.first { $0.id == id }! }  // selfCheck lists every id the code asks for
@@ -136,6 +137,7 @@ enum Copy {
         "moveOut": "arrow.up.forward.square", "bringBack": "arrow.down.backward.square", "rename": "pencil",
         "size": "macbook.and.iphone", "colour": "paintpalette",
         "arrange": "wand.and.rays", "stack": "square.stack", "stackWith": "square.stack",
+        "swapWith": "arrow.left.arrow.right",
         "unstack": "square.3.layers.3d.down.right.slash", "fan": "rectangle.on.rectangle.angled",
         "lock": "lock", "unlock": "lock.open", "lock.view": "hand.draw", "lock.pan": "hand.draw",
         "lock.zoom": "magnifyingglass", "lock.positions": "macwindow",
@@ -183,7 +185,7 @@ enum Copy {
     /// The name strip of a window: its menu, the field that renames it, and what it says while it waits.
     enum Strip {
         static let rename = "Rename\u{2026}", colour = "Colour", stackWith = "Stack With", unstack = "Unstack",
-            stack = "Stack", noWindow = "No Window", incognito = "Incognito"
+            stack = "Stack", swap = "Swap", swapWith = "Swap With", noWindow = "No Window", incognito = "Incognito"
         static func close(_ n: Int) -> String { n == 1 ? "Close Window" : "Close \(n) Windows" }
         static func moveOut(_ n: Int) -> String { n == 1 ? "Move Out of Chukki" : "Move \(n) Windows Out of Chukki" }
         static func bringBackNamed(_ s: String) -> String {
@@ -218,12 +220,12 @@ enum Copy {
         static func newWindow(_ who: String?) -> String { "New window" + (who.map { " \u{00B7} " + $0 } ?? "") }
         static func opening(_ browser: String) -> String { "Opening a new window in \(browser)\u{2026}" }
         static func slow(_ browser: String) -> String { "\(browser) is slow to answer. Still waiting." }
-        static let notFound = "No longer open in Chrome"
-        static let closeAsked = "Chrome is asking before it closes this window."
+        static let notFound = "No longer open"
+        static let closeAsked = "The browser is asking before it closes this window."
         static let fullScreen = "Full screen in browser. Exit full screen there to see it here."
         static let paused = "Not updating. Click to make it live.",
             minimized = "Minimized in browser. Click to bring it back.",
-            saver = "Saving power. Refreshes every 30 seconds.\nClick the window to make it live.",
+            saver = "Saving power. Click the window to make it live.",
             pinTip = "Always Live. Click to unpin.",
             audioPinTip = "Playing audio \u{00B7} Always Live",
             stopLive = "Stop Keeping Live",
@@ -261,7 +263,6 @@ enum Copy {
         static let
             protected = "Protected video shows black here. Move the window to your desktop to watch it.",
             moveOut = "Move Out"
-        static let fullScreenSoon = "Full screen changes in a moment."
         static let nothingClosed = "Nothing closed to reopen."
         static let noLink = "This page has no web address to copy."
         static func copied(_ n: Int) -> String { n == 1 ? "Link copied." : "\(n) links copied." }
@@ -327,13 +328,13 @@ enum Copy {
                 "Tap with four fingers or press Option-Tab to zoom between the whole desk and any window, or go edge-to-edge with Focus."
         static let ch3Title = "Stack, split, and snap.",
             ch3Body =
-                "Drag one window onto another to stack them, fan a stack open in place, or snap a pair side by side. The shortcuts work here too."
+                "Drag one window onto another to stack or swap them, fan a stack open in place, or snap a pair side by side. The shortcuts work here too."
         static let ch4Title = "Every tab and song in reach.",
             ch4Body =
                 "Jump straight to any open tab across your browsers, control playing music from the corner, and float active video."
         static let ch5Title = "Tuned for your Mac.",
             ch5Body =
-                "Pick a world, audition trackpad and sound feedback, and start with every shortcut ready under Control-Option."
+                "Pick a world, try trackpad and sound feedback, and start with every shortcut ready under Control-Option."
     }
     enum Switcher {
         static let placeholder = "Search windows or tabs"
@@ -388,7 +389,7 @@ enum Copy {
             variant = "World variant", meshVariant = "Variant", shuffle = "Shuffle", parallax = "3D parallax",
             lightAngle = "Light angle", filterAll = "All",
             parallaxCalm = "Paused while animations are off."
-        static let addImage = "Add Image", uploadImages = "Upload\u{2026}", removeImage = "Remove Image",
+        static let addImage = "Add Image", uploadImages = "Add Images\u{2026}", removeImage = "Remove Image",
             dropImagesHint = "Drop images here",
             customEmptyTitle = "Bring your own studio wallpaper",
             customEmptyBody =
@@ -442,7 +443,7 @@ enum Copy {
             soundFX = "Sound effects",
             soundFXNote = "Short acoustic taps and glides timed to match your actions.",
             soundVolume = "Sound volume",
-            testFeedback = "Audition feel",
+            testFeedback = "Try the feedback",
             feels = ["All", "Snaps", "Off"]  // in the order of Settings.feels
         static let clickFocus = "Click inside a window to focus it",
             clickFocusNote = "Zooms a window to fit your screen whenever you click inside its page."
@@ -460,7 +461,7 @@ enum Copy {
             browsersKeepOne = "Keep at least one browser enabled.",
             enableAll = "Enable All",
             extBridge = "Browser extension bridge",
-            extBridgeNote = "Local socket for instant tab titles, addresses, and audio state.",
+            extBridgeNote = "Gets tab titles, addresses and sound state faster.",
             extInstall = "Install Native Host", extReveal = "Show Extension Folder",
             extInstalled = "Native host manifest installed.",
             switcherTabs = "Search open browser tabs",

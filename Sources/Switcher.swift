@@ -332,6 +332,7 @@ final class ScopePillView: NSView {
             let active = i == idx
             let fg = active ? onAccent : ink.withAlphaComponent(0.78)
             b.contentTintColor = fg
+            b.setAccessibilitySelected(active)
             b.attributedTitle = NSAttributedString(
                 string: SwitcherScope.allCases[i].rawValue,
                 attributes: [
@@ -403,7 +404,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         previewCaption = textLabel("", Tokens.caption, ink.withAlphaComponent(Tokens.inkSecondary))
         previewCaption.alignment = .center
         hintBar = textLabel(
-            "\u{21A9} Open \u{00B7} \u{21E7}\u{21A9} Focus \u{00B7} Tab Scope \u{00B7} \u{2318}\u{232B} Close",
+            "\u{21A9} Open \u{00B7} \u{21E7}\u{21A9} Focus \u{00B7} \u{21E5} Filter \u{00B7} \u{2318}\u{232B} Close",
             Tokens.caption, ink.withAlphaComponent(Tokens.inkTertiary))
         hintBar.alignment = .center
         scopePill = ScopePillView(frame: NSRect(x: 16, y: H - 88, width: 196, height: 24), ink: ink, initial: scope)
@@ -440,6 +441,10 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             previewWrap.shadowOpacity = Settings.shared.theme.light ? 0.16 : 0.42
             previewWrap.shadowRadius = 14
             previewWrap.shadowOffset = CGSize(width: 0, height: -4)
+            // without a path each new live picture made the shadow anew
+            previewWrap.shadowPath = CGPath(
+                roundedRect: previewWrap.bounds, cornerWidth: Tokens.Radius.tile, cornerHeight: Tokens.Radius.tile,
+                transform: nil)
         }
         preview.frame = previewWrap.bounds
         preview.contentsGravity = .resizeAspect
@@ -740,7 +745,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             !shownItems.isEmpty
             ? ""
             : scope == .tabs && tabItems.isEmpty
-                ? "No open browser tabs indexed yet"
+                ? "No open tabs found."
                 : field.stringValue.isEmpty ? Copy.State.emptyTitle : Copy.Switcher.noMatch(field.stringValue)
         position.stringValue = shownItems.count > fit ? Copy.Switcher.position(pick + 1, shownItems.count) : ""
         previewWrap.isHidden = currentItem == nil

@@ -221,7 +221,8 @@ extension CanvasView {
         let (panel, content) = glass(size, radius: Tokens.Radius.tour)
         let host = OnboardingHostView(frame: content.bounds, model: model)
         host.autoresizingMask = [.width, .height]
-        let swiftUIView = NSHostingView(rootView: OnboardingTourView(model: model))
+        let swiftUIView = NSHostingView(
+            rootView: OnboardingTourView(model: model).foregroundStyle(.primary, quiet))
         swiftUIView.frame = host.bounds
         swiftUIView.autoresizingMask = [.width, .height]
         host.addSubview(swiftUIView)
@@ -387,12 +388,6 @@ struct OnboardingTourView: View {
                     }
                     .buttonStyle(.plain)
                 }
-
-                Spacer()
-
-                Text("\(model.chapter.rawValue + 1) of \(OnboardingChapter.allCases.count)")
-                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.secondary)
 
                 Spacer()
 
@@ -1777,6 +1772,7 @@ private struct TourFoleyPad: View {
                 Image(systemName: symbol)
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
+                    .frame(height: 16)  // each symbol has its own height
                 Text(title)
                     .font(.system(size: 10.5, weight: .medium))
             }

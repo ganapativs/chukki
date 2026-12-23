@@ -7,7 +7,13 @@
 - Smoother: the search for a browser's small video window no longer holds the app for 7 to 29 ms every 2 seconds, a fast window has enough picture buffers for all the places that hold one, the song's name in the playing bar folds after a zoom and not in the middle of it, and the app no longer copies a picture in the first frame of a zoom
 - Sharper: windows shown smaller than they are keep their detail, the window you zoom back into is at full resolution from the first frame, and Focus Mode and Split Focus never show a small saved picture or a stretched one
 - What you type right after you zoom into a window arrives in that window
-- The playing bar shows a web app such as Spotify as soon as its page says that it plays. It waited for the browser to mark the window's title, up to 12 seconds
+- The playing bar shows Spotify and other players as soon as they play. It waited up to 12 seconds, because macOS never sends the notice it listened for
+- A chat app's notification sound no longer shows as music
+- The Mac stays smooth with Chukki open: no screenshot of the wallpaper on each swipe between desktops, less drawing while a live window zooms, and fewer frames for the playing bar's equalizer
+- Full screen starts at once, with no stretched pictures and no message
+- Swap two windows: drag one over another and both choices show on it. Let go on its left half to stack, on its right half to swap: each takes the other's place and size. Hold Command to let it lie on top. Also Swap With in a window's menu and in Arrange
+- The windows beside a narrow window blur as you zoom in, not after you land
+- A window whose size just changed no longer shows a white strip at its right
 - At launch each window's own picture is there within a moment, in place of a grey card for 4 to 5 seconds
 - New theme "Desktop": your own Mac desktop picture behind your windows, sharp and in its place, in a window and in full screen
 - Private names stay out of the log, and a report with your names can no longer be sent after you ticked Redact again

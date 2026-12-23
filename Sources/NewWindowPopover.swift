@@ -862,6 +862,17 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         rebuildBody()
     }
 
+    /// The keyboard stays in the field, so VoiceOver hears of a pick only when it is told.
+    private func say(_ s: String) {
+        NSAccessibility.post(
+            element: self, notification: .announcementRequested,
+            userInfo: [.announcement: s, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+    private func sayPick() {
+        guard visibleEntries.indices.contains(pickIndex) else { return }
+        let e = visibleEntries[pickIndex]
+        say([e.title, e.subtitle].filter { !$0.isEmpty }.joined(separator: ", "))
+    }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
         case #selector(NSResponder.cancelOperation(_:)):
@@ -875,12 +886,14 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             if !visibleEntries.isEmpty {
                 pickIndex = min(visibleEntries.count - 1, pickIndex + 1)
                 rebuildBody()
+                sayPick()
             }
             return true
         case #selector(NSResponder.moveUp(_:)):
             if !visibleEntries.isEmpty {
                 pickIndex = max(0, pickIndex - 1)
                 rebuildBody()
+                sayPick()
             }
             return true
         case #selector(NSResponder.moveLeft(_:)), #selector(NSResponder.moveRight(_:)):
@@ -889,6 +902,7 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             let step = selector == #selector(NSResponder.moveRight(_:)) ? 1 : -1
             let next = (cur + step + model.browsers.count) % model.browsers.count
             selectBrowser(model.browsers[next].bundleID)
+            say(model.browsers[next].fullName)
             return true
         case #selector(NSResponder.insertNewline(_:)),
             #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
