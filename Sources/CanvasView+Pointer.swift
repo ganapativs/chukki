@@ -1042,10 +1042,10 @@ extension CanvasView {
             // the bare hidden display beside it
             if let f, !near(f, r), t.staged, !held(t), NSEvent.pressedMouseButtons & 1 == 1 {
                 t.lookAway()
-                away = t.id
-            } else if away == t.id, f.map({ near($0, r) }) == true {
+                pulled = t.id
+            } else if pulled == t.id, f.map({ near($0, r) }) == true {
                 t.lookBack()
-                away = 0
+                pulled = 0
             }
             if o != r, f.map({ near($0, r) }) ?? true {
                 t.region = r

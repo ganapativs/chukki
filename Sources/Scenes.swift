@@ -680,7 +680,8 @@ extension CanvasView {
         morph(targets)
         settlePiles(Tokens.arrange)
         registerSceneUndo(
-            "Scene: \(scene.name)", pos: beforePos, zoom: beforeZoom, piles: beforePiles, splits: beforeSplits, colours: beforeColours,
+            "Scene: \(scene.name)", pos: beforePos, zoom: beforeZoom, piles: beforePiles, splits: beforeSplits,
+            colours: beforeColours,
             names: beforeNames, pins: beforePins, cam: beforeCam)
         let safeScale =
             scene.camera.scale.isFinite

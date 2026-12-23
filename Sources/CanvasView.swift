@@ -96,9 +96,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         // the view you came from; the split's middle and its scale on the canvas; the newest way in
         var from = Camera(), mid = CGPoint.zero, zoom: CGFloat = 1, gen = 0
     }
-    var away = CGWindowID(0)  // the window you drag by its browser's header (followFrame)
-    struct Unused {
-    }
+    var pulled = CGWindowID(0)  // the window you drag by its browser's header (followFrame)
     struct EnergyState {
         var tracker = EnergyTracker()
         var logAt = 0.0

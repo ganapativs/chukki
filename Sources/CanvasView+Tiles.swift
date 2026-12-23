@@ -379,7 +379,9 @@ extension CanvasView {
             UserDefaults.standard.set(tileColours, forKey: "colours")
         }
         if let v = tileTitles.removeValue(forKey: old) { tileTitles[new] = v }
-        guard let o = CGWindowID(old), let n = CGWindowID(new), piles.contains(where: { $0.contains(o) }) else { return }
+        guard let o = CGWindowID(old), let n = CGWindowID(new), piles.contains(where: { $0.contains(o) }) else {
+            return
+        }
         let id = { $0 == o ? n : $0 }
         piles = piles.map { $0.map(id) }
         splits = splits.map { p in

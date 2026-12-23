@@ -484,7 +484,7 @@ func renderNextGen() {
     let beforeSwapLeft = spView.splitPair?.left
     spView.swapSplitPair()
     ok("SplitFocus swap flips left and right tiles", spView.splitPair?.right == beforeSwapLeft)
-    spView.cycleSplitRatio()
+    spView.setSplitRatio(.wideLeft)
     ok("SplitFocus cycles ratio to 65/35", spView.splitPair?.ratio == .wideLeft)
     spView.forget(spTiles[0])
     ok("SplitFocus exits cleanly when one split tile closes", spView.splitPair == nil && spView.splitSeam == nil)
@@ -742,9 +742,87 @@ func renderNextGen() {
         ok("what is saved comes back the same", SplitPair(saved: p.saved) == p)
         ok(
             "and nonsense does not",
-            SplitPair(saved: [1, 2, 0.5]) == nil && SplitPair(saved: [-1, 2, 0.5, 800, 600, 800, 600]) == nil
-                && SplitPair(saved: [1, 2, 0.4, 800, 600, 800, 600]) == nil
-                && SplitPair(saved: [1, 2, 0.5, .nan, 600, 800, 600]) == nil)
+            SplitPair(saved: [1, 2, 0.5]) == nil && SplitPair(saved: [-1, 2, 0.5, 800, 600, 800, 600, 1, 1]) == nil
+                && SplitPair(saved: [1, 2, 0.4, 800, 600, 800, 600, 1, 1]) == nil
+                && SplitPair(saved: [1, 2, 0.5, .nan, 600, 800, 600, 1, 1]) == nil
+                && SplitPair(saved: [1, 2, 0.5, 800, 600, 800, 600, 1, 1]) != nil)
+        win.contentView = nil
+    }
+    do {  // windows with scales of their own, and every way out of an open split
+        let (win, v, ts) = makeCanvas(theme: "Graphite")
+        let (a, b, c, d) = (ts[0], ts[1], ts[2], ts[3])
+        v.setSize(a, zoom: 0.5, centre: a.layer.position)
+        v.setSize(b, zoom: 0.8, centre: b.layer.position)
+        let wait = { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+        func make() -> SplitPair {
+            _ = v.makeSplit(a, b, mid: a.layer.position)
+            answer(v, [a, b])
+            return v.splits[0]
+        }
+        func scales(_ x: CGFloat, _ y: CGFloat) -> Bool {
+            abs(v.ownZoom(a) - x) < 0.01 && abs(v.ownZoom(b) - y) < 0.01
+        }
+        var p = make()
+        ok("both halves show at one scale", scales(0.5, 0.5) && a.zoom == b.zoom)
+        v.openSplit(p, on: a)
+        wait()
+        v.fanOut(a)
+        v.endSplitPair(animated: false)
+        ok("Fan Out in an open split keeps the scale it goes back to", scales(0.5, 0.5) && a.zoom == 0.5)
+        v.unstack(a)
+        answer(v, [a, b])
+        ok("Unstack gives each window its own scale back", scales(0.5, 0.8))
+
+        p = make()
+        v.openSplit(p, on: a)
+        wait()
+        v.setSplitRatio(.wideLeft)
+        v.swapSplitPair()
+        v.endSplitPair(animated: false)
+        v.unstack(b)
+        answer(v, [a, b])
+        ok("also after a swap of the halves", scales(0.5, 0.8))
+
+        p = make()
+        v.openSplit(p, on: a)
+        wait()
+        v.tiles[b.id] = nil
+        v.endSplitPair(animated: false)
+        ok("a half that closes leaves the other at its scale", abs(v.ownZoom(a) - 0.5) < 0.01)
+        v.tiles[b.id] = b
+        v.piles = []
+        v.settlePiles()
+        answer(v, [a, b])
+        ok("and then its own size", v.splits.isEmpty && scales(0.5, 0.8) && a.size.width == 1200)
+
+        p = make()
+        v.openSplit(p, on: a)
+        wait()
+        v.focusWindow(a)
+        ok("the focus key in an open split goes out of it", v.splitPair == nil && v.full == nil && v.splits.count == 1)
+        v.openSplit(p, on: a)
+        wait()
+        v.glide(to: v.tileView(c))
+        ok("a view that goes to another window ends it", v.splitPair == nil && v.splitSeam == nil && !v.bg.isHidden)
+        _ = v.makeSplit(c, d, mid: c.layer.position)
+        answer(v, [c, d])
+        v.openSplit(p, on: a)
+        wait()
+        v.jump(to: d)
+        wait()
+        ok(
+            "from one split to another: the first is whole on the canvas, the second is open",
+            v.splitPair?.has(d.id) == true && v.splitSeam != nil && a.zoom == 0.5
+                && beside(a.layer.frame, b.layer.frame)
+                && v.subviews.filter { $0 is SplitSeamView }.count == 1)
+        v.endSplitPair(animated: false)
+
+        let before = (v.piles, v.splits)
+        v.rekey(String(a.id), to: "777")
+        ok(
+            "a browser that started again: its window has its place in the split",
+            v.piles.contains([777, b.id]) && v.splits.contains { $0.left == 777 && $0.right == b.id })
+        (v.piles, v.splits) = before
         win.contentView = nil
     }
     ok(

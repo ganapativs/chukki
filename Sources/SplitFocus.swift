@@ -51,9 +51,10 @@ extension SplitPair {
     }
     /// nil: a value nothing here wrote.
     init?(saved v: [Double]) {
-        guard v.count == 9, v.allSatisfy(\.isFinite), let l = CGWindowID(exactly: v[0]), let r = CGWindowID(exactly: v[1]),
+        guard v.count == 9, v.allSatisfy(\.isFinite), let l = CGWindowID(exactly: v[0]),
+            let r = CGWindowID(exactly: v[1]),
             let ratio = SplitRatio(rawValue: v[2]), v[3..<7].allSatisfy({ $0 >= 64 && $0 < 20_000 }),
-            v[7...].allSatisfy(scales.contains)
+            v[7...].allSatisfy({ scales.contains(CGFloat($0)) })
         else { return nil }
         self.init(
             left: l, right: r, leftWas: CGSize(width: v[3], height: v[4]), rightWas: CGSize(width: v[5], height: v[6]),

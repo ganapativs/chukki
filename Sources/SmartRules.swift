@@ -296,7 +296,8 @@ extension CanvasView {
             settlePiles()
         }
         registerSmartUndo(
-            "Smart Rules", pos: beforePos, zoom: beforeZoom, piles: beforePiles, splits: beforeSplits, colours: beforeColours,
+            "Smart Rules", pos: beforePos, zoom: beforeZoom, piles: beforePiles, splits: beforeSplits,
+            colours: beforeColours,
             pins: beforePins)
         savePlaces()
         layoutMap()
@@ -351,7 +352,8 @@ extension CanvasView {
                 v.savePlaces()
                 v.layoutMap()
                 v.registerSmartUndo(
-                    actionName, pos: curPos, zoom: curZoom, piles: curPiles, splits: curSplits, colours: curColours, pins: curPins)
+                    actionName, pos: curPos, zoom: curZoom, piles: curPiles, splits: curSplits, colours: curColours,
+                    pins: curPins)
             }
         }
     }
