@@ -18,7 +18,7 @@
 - The player shows what played: a mailbox or chat you open after a video no longer takes the video's place there
 - An invisible browser that a script starts to test a page no longer appears as a grey window
 - Swipes in and out of the canvas no longer start a brightness fade on XDR screens, and the frames that were lost in it are back
-- Closing the lid with Chukki open could freeze the whole Mac. The hidden display that macOS got stuck on now goes while the lid is still closing (on MacBooks with a lid angle sensor), and comes back about 3 seconds after you unlock
+- Closing the lid with Chukki open could freeze the whole Mac. The hidden display that macOS got stuck on now goes while the lid is still closing (on MacBooks with a lid angle sensor), and is back by the time you have unlocked, or a moment later
 - Swipes between desktops lose far fewer frames (about 2% late, over 5% before): your live windows share one hidden display, where each had its own. The first full-screen video now takes about 3 seconds to open, and the other windows pause while it plays
 - Swipes between desktops are smoother: a swipe is no longer taken for a Spotlight pinch, and no window is covered or slowed down before the swipe has ended
 - Coming back to the canvas after a while shows your windows at once, no longer a grey box first

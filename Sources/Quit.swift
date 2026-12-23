@@ -235,6 +235,7 @@ extension CanvasView {
     func letGo() {
         guard !Tile.quitting else { return }
         askedAt = CACurrentMediaTime()
+        untuck()
         leavePip()
         leaveTile()  // the pointer is not left on a display that goes away
         saveView()

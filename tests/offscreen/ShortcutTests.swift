@@ -1823,6 +1823,7 @@ func renderSwitches() {
             "a window back at its place: its picture follows",
             asks { vc.followFrame(over, stageRect, stageRect, menus: true) })
         sharedStage(vc, over, ok)
+        lidTuck(vc, over, ok)
     }
 }
 
@@ -1883,4 +1884,25 @@ private func sharedStage(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Voi
     v.setAside(a, 250)
     v.hold = holdStep(v.hold, .end)
     ok("a menu of a window you see small: the view stays where it is", v.fly == nil && v.cam.near(far))
+}
+
+/// After a lid close the browsers stay hidden until the last window is at its place (Lid.swift).
+private func lidTuck(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Void) {
+    let old = (v.places, a.staged, a.ownerPid)
+    defer { (v.places, a.staged, a.ownerPid, v.tucked, v.lidAway) = (old.0, old.1, old.2, [], false) }
+    a.ownerPid = 99_999_999  // no such process: nothing real is hidden or shown
+    let its = a.pid ?? 0
+    v.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1085)]
+    v.tucked = [its]
+    a.staged = false
+    v.untuckWhenPlaced()
+    ok("a browser with a window on its way stays hidden", v.tucked == [its])
+    a.staged = true
+    v.lidAway = true
+    v.untuckWhenPlaced()
+    ok("with no hidden display yet, too", v.tucked == [its])
+    ok("and no picture stream starts before there is one", v.streamsRest)
+    v.lidAway = false
+    v.untuckWhenPlaced()
+    ok("all windows at their places: it shows again", v.tucked.isEmpty && !v.streamsRest)
 }

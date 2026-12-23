@@ -893,6 +893,7 @@ extension CanvasView {
         guard tiles[t.id] === t else { return }
         guard place(t) == r else { return stageIt(t, tries: tries + 1) }  // the places changed while Chrome answered
         t.staged = true
+        untuckWhenPlaced()  // Lid.swift
         newShape(t)
         streamsCheckDue = true
         note(t, nil, from: Copy.Strip.fullScreen)
@@ -1906,7 +1907,9 @@ extension CanvasView {
         // while you look at the canvas, and only an app with a tile (an Edge you hid stays hidden).
         if NSApp.isActive {
             for c in apps
-            where c.isHidden && tiles.values.contains(where: { $0.pid == c.processIdentifier }) {
+            where c.isHidden && !tucked.contains(c.processIdentifier)
+                && tiles.values.contains(where: { $0.pid == c.processIdentifier })
+            {
                 log("chrome: \(c.localizedName ?? "?") was hidden, the tiles would be blank: unhide")
                 c.unhide()
             }
