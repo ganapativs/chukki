@@ -276,7 +276,7 @@ private func tileColourPalette(_ name: String) -> NSColor? {
 /// Spotlight-style glass gallery modal for saving, previewing, updating, and restoring Scenes (`⌃⌥J`).
 final class ScenesPanel: NSObject, NSTextFieldDelegate {
     static let iconChoices = [
-        "sparkles", "chevron.left.forwardslash.chevron.right", "book", "music.note", "rectangle.3.group",
+        "sparkles", "chevron.left.forwardslash.chevron.right", "book", "music.note", "briefcase",
     ]
     unowned let v: CanvasView
     let store: SceneStore
@@ -298,7 +298,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         rows = SwitcherRows(frame: NSRect(x: 12, y: 34, width: 616, height: 58 * n))
         let emptyWrap = NSView(frame: NSRect(x: 40, y: 34, width: 560, height: 58 * n))
         let emptyIcon = NSImageView(frame: NSRect(x: (560 - 28) / 2, y: (58 * n) / 2 + 12, width: 28, height: 28))
-        emptyIcon.image = NSImage(systemSymbolName: "rectangle.stack", accessibilityDescription: nil)?
+        emptyIcon.image = Copy.icon("scenes")?
             .withSymbolConfiguration(.init(pointSize: 22, weight: .light))
         emptyIcon.contentTintColor = ink.withAlphaComponent(0.32)
         let emptyTitle = textLabel(
@@ -320,7 +320,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         rows.onStep = { [weak self] d in self?.move(d) }
 
         let icon = NSImageView(frame: NSRect(x: 18, y: H - 42, width: 20, height: 20))
-        icon.image = NSImage(systemSymbolName: "rectangle.stack.badge.plus", accessibilityDescription: nil)?
+        icon.image = Copy.icon("scenes")?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
         icon.imageScaling = .scaleNone
         icon.imageAlignment = .alignCenter

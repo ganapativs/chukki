@@ -54,10 +54,10 @@ final class DropBar: CALayer {
         backgroundColor = Tokens.solid(light: th.light).cgColor
         borderColor = th.ink.withAlphaComponent(highContrast ? 0.5 : 0.18).cgColor
         plate.backgroundColor = Tokens.accentFill(v)
-        for (i, symbol) in ["square.stack", "arrow.left.arrow.right"].enumerated() {
+        for (i, id) in ["stack", "swapWith"].enumerated() {
             let lit = (i == 1) == swaps
             let c = lit ? Tokens.onAccent(v) : th.ink.withAlphaComponent(Tokens.inkPrimary).cgColor
-            marks[i].contents = Chrome.mark(NSColor(cgColor: c) ?? th.ink, symbol, "")
+            marks[i].contents = Chrome.mark(NSColor(cgColor: c) ?? th.ink, Copy.icons[id]!, "")
             texts[i].foregroundColor = c
             texts[i].contentsScale = scale
         }

@@ -1676,4 +1676,19 @@ func renderSwitches() {
     ok("a waiting window keeps its launch picture", wait.sneak != nil)
     vc.setPaused(wait, .stale)
     ok("one that stopped does not", wait.sneak == nil)
+
+    // One picture, one meaning: only names of the same thing share a symbol.
+    let sameThing: [Set<String>] = [
+        ["stack", "stackWith", "stackPicks"], ["lock.view", "lock.pan"], ["arrange", "lock.arrange"],
+        ["lock.sizes", "videoSize"],
+    ]
+    let twice = Dictionary(grouping: Copy.icons.keys) { Copy.icons[$0]! }.values.map(Set.init)
+        .filter { ids in ids.count > 1 && !sameThing.contains { ids.isSubset(of: $0) } }
+    ok("no two commands share an icon (\(twice.map { $0.sorted() }))", twice.isEmpty)
+    ok(
+        "a scene's icon is no command's",
+        Set(ScenesPanel.iconChoices).isDisjoint(with: Copy.icons.values)
+            && ScenesPanel.iconChoices.allSatisfy {
+                NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil
+            })
 }

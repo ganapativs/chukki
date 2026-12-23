@@ -1290,10 +1290,8 @@ final class BrowserRegistry {
         return shims.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
     var anyEnabledBrowserRunning: Bool {
-        let ids = enabledBundleIDs
-        return NSWorkspace.shared.runningApplications.contains { app in
-            app.bundleIdentifier.map(ids.contains) == true
-        }
+        // by name: a look through every running app, once a second with no browser open, cost 20 times as much
+        enabledBundleIDs.contains { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty }
     }
     var anyEnabledBrowserInstalled: Bool {
         enabledBundleIDs.contains { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }

@@ -121,9 +121,12 @@ import AppKit
         seedAppStateCacheForTest(screen: true, access: true, installed: true)
         cv.shownState = .ok
         cv.checkState()
-        let cs0 = CACurrentMediaTime()
-        cv.checkState()
-        let csMs = (CACurrentMediaTime() - cs0) * 1000.0
+        // the quickest of five: one alone also counts the moments a busy build machine gave to something else
+        let csMs = (0..<5).map { _ in
+            let cs0 = CACurrentMediaTime()
+            cv.checkState()
+            return (CACurrentMediaTime() - cs0) * 1000.0
+        }.min()!
         seedAppStateCacheForTest(screen: false, access: false, installed: false)
         assert(csMs < 2.0, String(format: "steady-state checkState %.2f ms exceeded 2 ms", csMs))
         print(String(format: "perf: steady-state checkState %.3f ms", csMs))
