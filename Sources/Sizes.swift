@@ -216,86 +216,103 @@ func snapshotSurface(
     return dst.makeImage()
 }
 
+/// Pure thread-safe IOSurface reflow probes callable from both capture queues (`Tile.swift`) and main thread.
+enum SurfaceProbe {
+    static func isGutterFrame(_ s: IOSurface, oldSize: CGSize, newSize: CGSize) -> Bool {
+        guard newSize.width > oldSize.width * 1.25 || newSize.height > oldSize.height * 1.25 else { return false }
+        let w = s.width
+        let h = s.height
+        guard w > 32, h > 32, newSize.width > 1, newSize.height > 1,
+            s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241
+        else { return false }
+        guard IOSurfaceLock(s, .readOnly, nil) == kIOReturnSuccess else { return false }
+        defer { IOSurfaceUnlock(s, .readOnly, nil) }
+        let ptr = IOSurfaceGetBaseAddress(s).assumingMemoryBound(to: UInt8.self)
+        let bpr = IOSurfaceGetBytesPerRow(s)
+        guard bpr >= w * 4 else { return false }
+        let sx = Double(w) / Double(newSize.width)
+        let sy = Double(h) / Double(newSize.height)
+        let wide = newSize.width > oldSize.width * 1.25
+        let x0 = wide ? min(max(0, Int((oldSize.width + 24) * sx)), w - 2) : Int(Double(w) * 0.15)
+        let x1 = wide ? min(max(x0 + 1, Int((newSize.width - 24) * sx)), w - 1) : Int(Double(w) * 0.85)
+        let y0 = wide ? min(max(0, Int(120 * sy)), h - 2) : min(max(0, Int((oldSize.height + 24) * sy)), h - 2)
+        let y1 =
+            wide
+            ? min(max(y0 + 1, Int((newSize.height - 60) * sy)), h - 1)
+            : min(max(y0 + 1, Int((newSize.height - 24) * sy)), h - 1)
+        guard x1 > x0, y1 > y0 else { return false }
+        var minB: UInt8 = 255, maxB: UInt8 = 0
+        var minG: UInt8 = 255, maxG: UInt8 = 0
+        var minR: UInt8 = 255, maxR: UInt8 = 0
+        for gy in 0..<4 {
+            let py = y0 + (y1 - y0) * gy / 3
+            let row = ptr + py * bpr
+            for gx in 0..<4 {
+                let px = x0 + (x1 - x0) * gx / 3
+                let off = px * 4
+                let b = row[off]
+                let g = row[off + 1]
+                let r = row[off + 2]
+                if b < minB { minB = b }
+                if b > maxB { maxB = b }
+                if g < minG { minG = g }
+                if g > maxG { maxG = g }
+                if r < minR { minR = r }
+                if r > maxR { maxR = r }
+            }
+        }
+        return Int(maxR - minR) <= 3 && Int(maxG - minG) <= 3 && Int(maxB - minB) <= 3
+    }
+
+    static func surfaceSignature(_ s: IOSurface) -> [UInt8] {
+        let w = s.width
+        let h = s.height
+        guard w > 16, h > 16, s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241 else {
+            return []
+        }
+        guard IOSurfaceLock(s, .readOnly, nil) == kIOReturnSuccess else { return [] }
+        defer { IOSurfaceUnlock(s, .readOnly, nil) }
+        let ptr = IOSurfaceGetBaseAddress(s).assumingMemoryBound(to: UInt8.self)
+        let bpr = IOSurfaceGetBytesPerRow(s)
+        guard bpr >= w * 4 else { return [] }
+        var sig: [UInt8] = []
+        sig.reserveCapacity(48)
+        for gy in 0..<4 {
+            let py = Int(Double(h) * (0.15 + 0.70 * Double(gy) / 3.0))
+            let row = ptr + min(max(0, py), h - 1) * bpr
+            for gx in 0..<4 {
+                let px = Int(Double(w) * (0.15 + 0.70 * Double(gx) / 3.0))
+                let off = min(max(0, px), w - 1) * 4
+                sig.append(row[off + 2])
+                sig.append(row[off + 1])
+                sig.append(row[off])
+            }
+        }
+        return sig
+    }
+
+    static func signatureDelta(_ a: [UInt8], _ b: [UInt8]) -> Int {
+        guard a.count == b.count, !a.isEmpty else { return 255 }
+        var total = 0
+        for i in a.indices { total += abs(Int(a[i]) - Int(b[i])) }
+        return total / a.count
+    }
+}
+
 /// Detects Chrome's pre-reflow gutter frame when expanding a narrow mobile/tablet window into desktop/Focus size:
 /// the newly exposed right-hand region is a flat uniform void until Blink commits the wider layout.
 func isGutterFrame(_ s: IOSurface, oldSize: CGSize, newSize: CGSize) -> Bool {
-    guard newSize.width > oldSize.width * 1.25 || newSize.height > oldSize.height * 1.25 else { return false }
-    let w = s.width
-    let h = s.height
-    guard w > 32, h > 32, newSize.width > 1, newSize.height > 1,
-        s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241
-    else { return false }
-    guard IOSurfaceLock(s, .readOnly, nil) == kIOReturnSuccess else { return false }
-    defer { IOSurfaceUnlock(s, .readOnly, nil) }
-    let ptr = IOSurfaceGetBaseAddress(s).assumingMemoryBound(to: UInt8.self)
-    let bpr = IOSurfaceGetBytesPerRow(s)
-    guard bpr >= w * 4 else { return false }
-    let sx = Double(w) / Double(newSize.width)
-    let sy = Double(h) / Double(newSize.height)
-    let wide = newSize.width > oldSize.width * 1.25
-    let x0 = wide ? min(max(0, Int((oldSize.width + 24) * sx)), w - 2) : Int(Double(w) * 0.15)
-    let x1 = wide ? min(max(x0 + 1, Int((newSize.width - 24) * sx)), w - 1) : Int(Double(w) * 0.85)
-    let y0 = wide ? min(max(0, Int(120 * sy)), h - 2) : min(max(0, Int((oldSize.height + 24) * sy)), h - 2)
-    let y1 =
-        wide
-        ? min(max(y0 + 1, Int((newSize.height - 60) * sy)), h - 1)
-        : min(max(y0 + 1, Int((newSize.height - 24) * sy)), h - 1)
-    guard x1 > x0, y1 > y0 else { return false }
-    var minB: UInt8 = 255, maxB: UInt8 = 0
-    var minG: UInt8 = 255, maxG: UInt8 = 0
-    var minR: UInt8 = 255, maxR: UInt8 = 0
-    for gy in 0..<4 {
-        let py = y0 + (y1 - y0) * gy / 3
-        let row = ptr + py * bpr
-        for gx in 0..<4 {
-            let px = x0 + (x1 - x0) * gx / 3
-            let off = px * 4
-            let b = row[off]
-            let g = row[off + 1]
-            let r = row[off + 2]
-            if b < minB { minB = b }
-            if b > maxB { maxB = b }
-            if g < minG { minG = g }
-            if g > maxG { maxG = g }
-            if r < minR { minR = r }
-            if r > maxR { maxR = r }
-        }
-    }
-    return Int(maxR - minR) <= 3 && Int(maxG - minG) <= 3 && Int(maxB - minB) <= 3
+    SurfaceProbe.isGutterFrame(s, oldSize: oldSize, newSize: newSize)
 }
 
 /// Samples a compact 16-point RGB fingerprint across the window body to detect Blink's post-shrink reflow commit.
 func surfaceSignature(_ s: IOSurface) -> [UInt8] {
-    let w = s.width
-    let h = s.height
-    guard w > 16, h > 16, s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241 else { return [] }
-    guard IOSurfaceLock(s, .readOnly, nil) == kIOReturnSuccess else { return [] }
-    defer { IOSurfaceUnlock(s, .readOnly, nil) }
-    let ptr = IOSurfaceGetBaseAddress(s).assumingMemoryBound(to: UInt8.self)
-    let bpr = IOSurfaceGetBytesPerRow(s)
-    guard bpr >= w * 4 else { return [] }
-    var sig: [UInt8] = []
-    sig.reserveCapacity(48)
-    for gy in 0..<4 {
-        let py = Int(Double(h) * (0.15 + 0.70 * Double(gy) / 3.0))
-        let row = ptr + min(max(0, py), h - 1) * bpr
-        for gx in 0..<4 {
-            let px = Int(Double(w) * (0.15 + 0.70 * Double(gx) / 3.0))
-            let off = min(max(0, px), w - 1) * 4
-            sig.append(row[off + 2])
-            sig.append(row[off + 1])
-            sig.append(row[off])
-        }
-    }
-    return sig
+    SurfaceProbe.surfaceSignature(s)
 }
 
 /// Mean per-channel RGB delta between two surface signatures.
 func signatureDelta(_ a: [UInt8], _ b: [UInt8]) -> Int {
-    guard a.count == b.count, !a.isEmpty else { return 255 }
-    var total = 0
-    for i in a.indices { total += abs(Int(a[i]) - Int(b[i])) }
-    return total / a.count
+    SurfaceProbe.signatureDelta(a, b)
 }
 
 /// Per-tile coalesced AX resize state: guarantees at most 1 in-flight `axSet(size:)` per tile on `axQueue`
@@ -715,16 +732,26 @@ extension CanvasView {
         }
         return nil
     }
+    private static var cornerCursorKind = 0
+    /// Tracks resize direction kind (0 = none, 1..7 = edge/corner, 9 = fallback) so `NSCursor.set()` fires only on transitions.
     func cornerCursor(_ c: (tile: Tile, anchor: CGPoint, dx: CGFloat, dy: CGFloat)?) {
         guard let c else {
-            if cornerShown {
+            if cornerShown || Self.cornerCursorKind != 0 {
                 cornerShown = false
+                Self.cornerCursorKind = 0
                 NSCursor.arrow.set()
             }
             return
         }
         cornerShown = true
         if #available(macOS 15, *) {
+            let kind =
+                c.dy == 0
+                ? (c.dx > 0 ? 1 : 2)
+                : c.dx == 0
+                    ? 3 : c.dy > 0 ? (c.dx > 0 ? 4 : 5) : (c.dx > 0 ? 6 : 7)
+            guard kind != Self.cornerCursorKind else { return }
+            Self.cornerCursorKind = kind
             let side: NSCursor.FrameResizePosition =
                 c.dy == 0
                 ? (c.dx > 0 ? .right : .left)
@@ -732,6 +759,8 @@ extension CanvasView {
                     ? .bottom : c.dy > 0 ? (c.dx > 0 ? .topRight : .topLeft) : (c.dx > 0 ? .bottomRight : .bottomLeft)
             NSCursor.frameResize(position: side, directions: .all).set()
         } else {
+            guard Self.cornerCursorKind != 9 else { return }
+            Self.cornerCursorKind = 9
             NSCursor.crosshair.set()
         }
     }
@@ -1137,10 +1166,10 @@ extension CanvasView {
     }
     /// The part of the view clear of the Command Pill (and top-right Minimap when enabled).
     func clearRoom(_ air: CGFloat) -> CGRect {
-        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
+        let isTop = HotSettings.shared.toolbarPlace != "Left"
         let topBar = isTop ? (toolbar.map { !$0.isHidden ? bounds.height - $0.frame.minY + 8 : 0 } ?? 0) : 0
         let topMap =
-            (Settings.shared.bool(.showMap)
+            (HotSettings.shared.showMap
                 ? map.map { !$0.isHidden ? bounds.height - $0.frame.minY + 8 : 0 } : nil) ?? 0
         let top = max(air, topBar, topMap)
         let bottom =

@@ -292,15 +292,50 @@ final class SplitSeamView: NSView {
     }
 }
 
+private final class SplitLookupEntry {
+    weak var owner: CanvasView?
+    var splits: [SplitPair] = []
+    var byTile: [CGWindowID: Int] = [:]
+    init(owner: CanvasView) { self.owner = owner }
+}
+private var splitLookupCache: [ObjectIdentifier: SplitLookupEntry] = [:]
+
 extension CanvasView {
-    // MARK: what is a split
-    /// The split t is a half of, open or on the canvas: while its two windows are a stack of their own.
-    func split(of t: Tile) -> SplitPair? {
-        splits.isEmpty
-            ? nil
-            : splits.first {
-                $0.has(t.id) && tiles[$0.left] != nil && tiles[$0.right] != nil && piles.contains($0.pile)
+    private func splitIndex(for id: CGWindowID) -> Int? {
+        guard !splits.isEmpty else { return nil }
+        let key = ObjectIdentifier(self)
+        let entry: SplitLookupEntry
+        if let hit = splitLookupCache[key], hit.owner === self {
+            entry = hit
+        } else {
+            splitLookupCache = splitLookupCache.filter { $0.value.owner != nil }
+            let fresh = SplitLookupEntry(owner: self)
+            splitLookupCache[key] = fresh
+            entry = fresh
+        }
+        if entry.splits != splits {
+            entry.splits = splits
+            var map: [CGWindowID: Int] = Dictionary(minimumCapacity: splits.count * 2)
+            for (i, p) in splits.enumerated() {
+                map[p.left] = i
+                map[p.right] = i
             }
+            entry.byTile = map
+        }
+        return entry.byTile[id]
+    }
+
+    // MARK: what is a split
+    /// The split t is a half of, open or on the canvas: while its two windows are a stack of their own. O(1) lookup.
+    func split(of t: Tile) -> SplitPair? {
+        guard let idx = splitIndex(for: t.id), idx < splits.count else { return nil }
+        let p = splits[idx]
+        guard tiles[p.left] != nil, tiles[p.right] != nil else { return nil }
+        if pileLookup.isEmpty, !piles.isEmpty { rebuildPileLookup() }
+        guard let info = pileLookup[p.left], info.depth == 0, info.pile < piles.count,
+            piles[info.pile].count == 2, piles[info.pile][0] == p.left, piles[info.pile][1] == p.right
+        else { return nil }
+        return p
     }
     /// t is a half of the split that is open.
     func inSplit(_ t: Tile) -> Bool { splitPair?.has(t.id) == true }
@@ -514,7 +549,7 @@ extension CanvasView {
         endRename(commit: true)
         hideNearShade()
         let home = lookout ?? fly?.to ?? steering?.to ?? cam
-        endFull()
+        endFull(skipNearShade: true)
         gather(follow: false)
         choose([])
         leaveTile()
@@ -529,14 +564,17 @@ extension CanvasView {
         let other = t === a ? b : a
         // on top at its place, before the other half takes the keyboard: a browser keeps one front window for both
         if let ax = other.ax { focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) } }
-        glide(to: splitView(a))
+        glide(to: splitView(a), deferLOD: true)
         splitPair = p  // after its own flight: any later one ends it (glide)
         lookout = home  // a tap goes back to the view you came from
         focusOn(t)
         focus = t  // also while its window is not at its place yet
-        pausedLooks()
-        fadeBars()
-        landed { [weak self] in
+        if !t.staged || t.ax == nil || t.app == nil {
+            pausedLooks()
+            fadeBars()
+            updateLOD(force: true)
+        }
+        enqueueOnLanded { [weak self] in
             // the pair as it is now: you may have swapped it on the way
             guard let self, self.splitState.gen == gen, let p = self.splitPair else { return }
             self.layoutSplitPair(p, animated: false)

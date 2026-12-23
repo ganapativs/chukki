@@ -3,6 +3,9 @@ import AppKit
 import ScreenCaptureKit
 
 extension CanvasView {
+    /// Tracks last rejected IOSurface (id, seed) during `t.sizing != nil` so unchanged frames skip `IOSurfaceLock`.
+    private static var lastProbedSurface: [CGWindowID: (id: IOSurfaceID, seed: UInt32)] = [:]
+
     /// The strip above a tile (TileChrome.swift): a constant 28 points on the screen at any zoom, one layer
     /// group moved and scaled whole. `moving` is true on every frame the view moves. Redrawing the text at each
     /// change of the name's width cost ticks of 15 to 23 ms, so mid-motion the clip (the label's superlayer)
@@ -158,7 +161,8 @@ extension CanvasView {
         namingSoon = true  // the landing does not give the keyboard to Chrome
         // the field sits on the name strip, so the first click's flight lands first. Not if you went
         // elsewhere meanwhile
-        landed {
+        enqueueOnLanded { [weak self] in
+            guard let self else { return }
             self.namingSoon = false
             if self.modal == nil, self.tiles[t.id] === t, self.cam.near(self.tileView(t)) { self.openName(t) }
         }
@@ -476,26 +480,36 @@ extension CanvasView {
                 t.sizing?.last = surface
                 return
             }
+            let surfID = IOSurfaceGetID(s)
+            let surfSeed = IOSurfaceGetSeed(s)
+            if let prev = Self.lastProbedSurface[t.id], prev.id == surfID, prev.seed == surfSeed {
+                t.sizing?.last = surface
+                return
+            }
             let expanding = t.size.width > w.oldSize.width * 1.25 || t.size.height > w.oldSize.height * 1.25
             let shrinking = t.size.width < w.oldSize.width * 0.80 || t.size.height < w.oldSize.height * 0.80
-            if expanding, isGutterFrame(s, oldSize: w.oldSize, newSize: t.size) {
+            if expanding, SurfaceProbe.isGutterFrame(s, oldSize: w.oldSize, newSize: t.size) {
+                Self.lastProbedSurface[t.id] = (surfID, surfSeed)
                 t.sizing?.last = surface
                 return
             }
             if shrinking {
-                let sig = surfaceSignature(s)
+                let sig = SurfaceProbe.surfaceSignature(s)
                 if let first = w.firstSig {
-                    if signatureDelta(first, sig) <= 12 {
+                    if SurfaceProbe.signatureDelta(first, sig) <= 12 {
+                        Self.lastProbedSurface[t.id] = (surfID, surfSeed)
                         t.sizing?.last = surface
                         return
                     }
                 } else {
+                    Self.lastProbedSurface[t.id] = (surfID, surfSeed)
                     w.firstSig = sig
                     w.last = surface
                     t.sizing = w
                     return
                 }
             }
+            Self.lastProbedSurface.removeValue(forKey: t.id)
             t.morphHold = nil
             sized(t)  // the caller's commit (showPictures): frame and picture on the same frame of your screen
         }

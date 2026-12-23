@@ -336,8 +336,7 @@ enum Backgrounds {
     private static var hosts: [ObjectIdentifier: HostState] = [:]
     private static var primaryHostID: ObjectIdentifier?
     private static var spring = SpringState()
-    private static var springLink: CADisplayLink?
-    private static let springDriver = SpringDriver()
+    private static var springActive = false
 
     /// Conservative bleed margin guaranteeing zero exposed border seams under maximum parallel displacement
     /// (±34 pt camera + ±16 pt pointer = ±50 pt) across every screen aspect ratio.
@@ -565,7 +564,7 @@ enum Backgrounds {
 
         parallaxLock.withLock {
             hosts[id]?.lastSignature = sig
-            if springLink == nil {
+            if !springActive {
                 spring.curCam = cameraOffset
                 spring.targetCam = cameraOffset
                 spring.velCam = .zero
@@ -579,7 +578,8 @@ enum Backgrounds {
     }
 
     /// Drives critically-damped physical spring inertia (`response = 0.30 s, damping = 1.0`) for pointer parallax on
-    /// the primary canvas window. Automatically invalidates the display link at rest for 0.0% idle CPU & 0 wakeups/s.
+    /// the primary canvas window, stepped inside `CanvasView.frame(_:)`'s single per-frame CATransaction (no competing
+    /// CADisplayLink). Automatically stops at rest for 0.0% idle CPU & 0 wakeups/s.
     static func steerParallax(
         in host: CALayer,
         view: NSView,
@@ -591,7 +591,7 @@ enum Backgrounds {
     ) {
         let clamped = CGPoint(x: min(max(pointer.x, 0), 1), y: min(max(pointer.y, 0), 1))
         if calm || intensity <= 0.0005 {
-            stopSpringLink()
+            stopParallaxSpring()
             parallaxLock.withLock {
                 spring.curPtr = clamped
                 spring.targetPtr = clamped
@@ -610,119 +610,105 @@ enum Backgrounds {
             return
         }
 
-        let needStart = parallaxLock.withLock { () -> Bool in
+        let activate = view.window != nil
+        parallaxLock.withLock {
             spring.targetPtr = clamped
             spring.targetCam = cameraOffset
             spring.targetScale = scale
             spring.intensity = intensity
             spring.calm = false
-            return springLink == nil
+            if activate { springActive = true }
         }
-        if needStart, view.window != nil {
-            parallaxLock.withLock { spring.lastTick = CACurrentMediaTime() }
-            let link = view.displayLink(target: springDriver, selector: #selector(SpringDriver.step(_:)))
-            link.add(to: .main, forMode: .common)
-            let replaced = parallaxLock.withLock { () -> CADisplayLink? in
-                let old = springLink
-                springLink = link
-                return old
-            }
-            replaced?.invalidate()
+        if activate {
+            (view as? CanvasView)?.wake()
         }
     }
 
     static var isParallaxSpringRunning: Bool {
-        parallaxLock.withLock { springLink != nil }
+        parallaxLock.withLock { springActive }
     }
 
     static func stopParallaxSpring() {
-        stopSpringLink()
+        parallaxLock.withLock { springActive = false }
     }
 
     private static func stopSpringLink() {
-        let old = parallaxLock.withLock { () -> CADisplayLink? in
-            let current = springLink
-            springLink = nil
-            return current
-        }
-        old?.invalidate()
+        stopParallaxSpring()
     }
 
-    private final class SpringDriver: NSObject {
-        @objc func step(_ link: CADisplayLink) {
-            let now = link.timestamp
-            let omega: CGFloat = (2 * .pi) / 0.30  // critically damped 0.30 s response
-            let (dt, targetPtr, curPtr, velPtr, targetCam, curCam, velCam, curScale, targetScale, intensity, isCalm) =
-                parallaxLock.withLock {
-                    let raw = spring.lastTick > 0 ? now - spring.lastTick : 1.0 / 120.0
-                    spring.lastTick = now
-                    return (
-                        CGFloat(min(max(raw, 0.001), 0.034)),
-                        spring.targetPtr, spring.curPtr, spring.velPtr,
-                        spring.targetCam, spring.curCam, spring.velCam,
-                        spring.curScale, spring.targetScale,
-                        spring.intensity, spring.calm
-                    )
-                }
-
-            func advance(_ x: CGFloat, _ v: CGFloat, _ to: CGFloat) -> (CGFloat, CGFloat) {
-                let d = x - to
-                let c = v + omega * d
-                let e = exp(-omega * dt)
-                return (to + (d + c * dt) * e, (v - omega * c * dt) * e)
+    /// Advances pointer parallax spring by `dt` inside `CanvasView.frame(_:)`'s single per-frame CATransaction.
+    /// Returns true while the spring is still settling so `CanvasView.link` stays awake until rest.
+    @discardableResult
+    static func stepParallax(dt rawDt: CFTimeInterval) -> Bool {
+        let state:
+            (
+                active: Bool, targetPtr: CGPoint, curPtr: CGPoint, velPtr: CGPoint,
+                targetCam: CGPoint, curCam: CGPoint, velCam: CGPoint,
+                curScale: CGFloat, targetScale: CGFloat, intensity: CGFloat, isCalm: Bool
+            ) = parallaxLock.withLock {
+                (
+                    springActive,
+                    spring.targetPtr, spring.curPtr, spring.velPtr,
+                    spring.targetCam, spring.curCam, spring.velCam,
+                    spring.curScale, spring.targetScale,
+                    spring.intensity, spring.calm
+                )
             }
+        guard state.active else { return false }
 
-            if isCalm || calm || !cachedDepthEnabled || intensity <= 0.0005 {
-                stopSpringLink()
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                applyParallax(
-                    cameraOffset: targetCam, scale: targetScale, pointer: targetPtr,
-                    intensity: 0, calm: true, snapToPixels: true)
-                CATransaction.commit()
-                return
-            }
-
-            let (nx, nvx) = advance(curPtr.x, velPtr.x, targetPtr.x)
-            let (ny, nvy) = advance(curPtr.y, velPtr.y, targetPtr.y)
-            let (cx, cvx) = advance(curCam.x, velCam.x, targetCam.x)
-            let (cy, cvy) = advance(curCam.y, velCam.y, targetCam.y)
-            let ns = curScale + (targetScale - curScale) * min(1, omega * dt)
-
-            let ptrErr = hypot(nx - targetPtr.x, ny - targetPtr.y)
-            let ptrVel = hypot(nvx, nvy)
-            let camErr = hypot(cx - targetCam.x, cy - targetCam.y)
-            let settled = ptrErr < 0.0004 && ptrVel < 0.002 && camErr < 0.4 && abs(ns - targetScale) < 0.0005
-
-            parallaxLock.withLock {
-                if settled {
-                    spring.curPtr = targetPtr
-                    spring.velPtr = .zero
-                    spring.curCam = targetCam
-                    spring.velCam = .zero
-                    spring.curScale = targetScale
-                } else {
-                    spring.curPtr = CGPoint(x: nx, y: ny)
-                    spring.velPtr = CGPoint(x: nvx, y: nvy)
-                    spring.curCam = CGPoint(x: cx, y: cy)
-                    spring.velCam = CGPoint(x: cvx, y: cvy)
-                    spring.curScale = ns
-                }
-            }
-
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
+        if state.isCalm || calm || !cachedDepthEnabled || state.intensity <= 0.0005 {
+            stopParallaxSpring()
             applyParallax(
-                cameraOffset: settled ? targetCam : CGPoint(x: cx, y: cy),
-                scale: settled ? targetScale : ns,
-                pointer: settled ? targetPtr : CGPoint(x: nx, y: ny),
-                intensity: intensity,
-                calm: false,
-                snapToPixels: settled)
-            CATransaction.commit()
-
-            if settled { stopSpringLink() }
+                cameraOffset: state.targetCam, scale: state.targetScale, pointer: state.targetPtr,
+                intensity: 0, calm: true, snapToPixels: true)
+            return false
         }
+
+        let dt = CGFloat(min(max(rawDt, 0.001), 0.034))
+        let omega: CGFloat = (2 * .pi) / 0.30  // critically damped 0.30 s response
+        func advance(_ x: CGFloat, _ v: CGFloat, _ to: CGFloat) -> (CGFloat, CGFloat) {
+            let d = x - to
+            let c = v + omega * d
+            let e = exp(-omega * dt)
+            return (to + (d + c * dt) * e, (v - omega * c * dt) * e)
+        }
+
+        let (nx, nvx) = advance(state.curPtr.x, state.velPtr.x, state.targetPtr.x)
+        let (ny, nvy) = advance(state.curPtr.y, state.velPtr.y, state.targetPtr.y)
+        let (cx, cvx) = advance(state.curCam.x, state.velCam.x, state.targetCam.x)
+        let (cy, cvy) = advance(state.curCam.y, state.velCam.y, state.targetCam.y)
+        let ns = state.curScale + (state.targetScale - state.curScale) * min(1, omega * dt)
+
+        let ptrErr = hypot(nx - state.targetPtr.x, ny - state.targetPtr.y)
+        let ptrVel = hypot(nvx, nvy)
+        let camErr = hypot(cx - state.targetCam.x, cy - state.targetCam.y)
+        let settled = ptrErr < 0.0004 && ptrVel < 0.002 && camErr < 0.4 && abs(ns - state.targetScale) < 0.0005
+
+        parallaxLock.withLock {
+            if settled {
+                spring.curPtr = state.targetPtr
+                spring.velPtr = .zero
+                spring.curCam = state.targetCam
+                spring.velCam = .zero
+                spring.curScale = state.targetScale
+                springActive = false
+            } else {
+                spring.curPtr = CGPoint(x: nx, y: ny)
+                spring.velPtr = CGPoint(x: nvx, y: nvy)
+                spring.curCam = CGPoint(x: cx, y: cy)
+                spring.velCam = CGPoint(x: cvx, y: cvy)
+                spring.curScale = ns
+            }
+        }
+
+        applyParallax(
+            cameraOffset: settled ? state.targetCam : CGPoint(x: cx, y: cy),
+            scale: settled ? state.targetScale : ns,
+            pointer: settled ? state.targetPtr : CGPoint(x: nx, y: ny),
+            intensity: state.intensity,
+            calm: false,
+            snapToPixels: settled)
+        return !settled
     }
 
     // MARK: Backdrop, Native-Retina Multi-Stratum Baker & Swatches
@@ -2526,13 +2512,15 @@ private var bgPointerMonitor: Any?
 private var worldPlanesReady: (key: String, planes: [Backgrounds.ParallaxPlane])?
 private struct DitherHostEntry {
     weak var bg: CALayer?
-    let host: CAReplicatorLayer
-    let row: CAReplicatorLayer
-    let cell: CALayer
+    let layer: CALayer
+    var backing: CGFloat = 0
 }
 private var ditherHosts: [ObjectIdentifier: DitherHostEntry] = [:]
+private var wideGlowFlags: [ObjectIdentifier: Bool] = [:]
+private var gridLayoutBounds: [ObjectIdentifier: CGSize] = [:]
 private var lastGridScale: CGFloat = 0
 private var gridGen = 0
+private var rippleGen = 0
 
 extension CanvasView {
     /// Built once in init. Under the world: base colour, gradients, multi-plane Retina world or texture, Glass dim,
@@ -2550,6 +2538,9 @@ extension CanvasView {
         }
         installDitherLayer()
         Backgrounds.registerPrimaryParallaxHost(backdrop)
+        var gridActions = gridRows.actions ?? [:]
+        gridActions["transform"] = NSNull()
+        gridRows.actions = gridActions
         gridHost.addSublayer(gridRows)
         dim.backgroundColor = NSColor.black.cgColor
         vignette.type = .radial
@@ -2566,38 +2557,31 @@ extension CanvasView {
         ditherHosts = ditherHosts.filter { $0.value.bg != nil }
         let id = ObjectIdentifier(bg)
         guard ditherHosts[id] == nil else { return }
-        let still = Chrome.still("position", "bounds", "contents", "opacity", "hidden", "transform")
-        let rows = CAReplicatorLayer()
-        let row = CAReplicatorLayer()
-        let cell = CALayer()
-        for l in [rows, row, cell] {
-            l.anchorPoint = .zero
-            l.actions = still
-        }
-        rows.frame = bounds
-        rows.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-        rows.addSublayer(row)
-        row.addSublayer(cell)
-        bg.insertSublayer(rows, below: gridHost)
-        ditherHosts[id] = DitherHostEntry(bg: bg, host: rows, row: row, cell: cell)
+        let l = CALayer()
+        l.frame = bounds
+        l.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        l.actions = Chrome.still("position", "bounds", "contents", "opacity", "hidden", "backgroundColor")
+        bg.insertSublayer(l, below: gridHost)
+        ditherHosts[id] = DitherHostEntry(bg: bg, layer: l)
     }
 
     private func updateDitherLayer(for th: Theme, backing: CGFloat) {
-        guard let entry = ditherHosts[ObjectIdentifier(bg)] else { return }
+        let id = ObjectIdentifier(bg)
+        guard var entry = ditherHosts[id] else { return }
         let want =
             th.name != "Void" && th.name != "Halftone" && !th.multiPlane && !th.isPhotoWorld && !th.isCustom
             && !th.isDesktop
-        entry.host.isHidden = !want
+        entry.layer.isHidden = !want
         guard want, bounds.width > 0, bounds.height > 0, let img = Backgrounds.ditherTile() else { return }
-        let ptSide = CGFloat(img.width) / max(backing, 1)
-        entry.cell.bounds = CGRect(origin: .zero, size: CGSize(width: ptSide, height: ptSide))
-        entry.cell.contents = img
-        entry.cell.contentsScale = backing
-        entry.cell.magnificationFilter = .nearest
-        entry.row.instanceCount = Int((bounds.width / ptSide).rounded(.up)) + 1
-        entry.row.instanceTransform = CATransform3DMakeTranslation(ptSide, 0, 0)
-        entry.host.instanceCount = Int((bounds.height / ptSide).rounded(.up)) + 1
-        entry.host.instanceTransform = CATransform3DMakeTranslation(0, ptSide, 0)
+        if entry.layer.frame != bounds { entry.layer.frame = bounds }
+        if abs(entry.backing - backing) > 0.01 || entry.layer.backgroundColor == nil {
+            let ptSide = CGFloat(img.width) / max(backing, 1)
+            let pattern = NSImage(cgImage: img, size: NSSize(width: ptSide, height: ptSide))
+            entry.layer.backgroundColor = NSColor(patternImage: pattern).cgColor
+            entry.layer.contentsScale = backing
+            entry.backing = backing
+            ditherHosts[id] = entry
+        }
     }
 
     /// Event-driven critically-damped pointer parallax without polling or touching sibling files.
@@ -2861,8 +2845,10 @@ extension CanvasView {
             (glow.startPoint, glow.endPoint) = g.points
         default: glow.isHidden = true
         }
-        wideGlow.isHidden = !wide || glow.isHidden || vignette.isHidden
-        if wideGlow.isHidden { glow.opacity = 1 }
+        let hasWide = wide && !glow.isHidden && !vignette.isHidden
+        wideGlowFlags[ObjectIdentifier(bg)] = hasWide
+        wideGlow.isHidden = !hasWide
+        if !hasWide { glow.opacity = 1 }
         backdrop.isHidden = !th.bitmap || th.texture != nil
 
         if th.multiPlane {
@@ -3083,60 +3069,74 @@ extension CanvasView {
         let R = Tokens.Ripple.self
         let k = window?.backingScaleFactor ?? 2
         let p = CGPoint(x: (p.x * k).rounded() / k, y: (p.y * k).rounded() / k)
-        guard Settings.shared.bool(.ripple), !calm, !gridRows.isHidden, let cell = gridPictures[gridStep],
-            let c = Backgrounds.context(Int(2 * R.radius * k), Int(2 * R.radius * k))
-        else { return }
-        c.scaleBy(x: k, y: k)
-        c.translateBy(x: R.radius - p.x, y: R.radius - p.y)
-        c.draw(cell, in: CGRect(origin: gridRows.position, size: gridCell.bounds.size), byTiling: true)
-        guard let patch = c.makeImage() else { return }
-        let host = CALayer()
-        let w = R.radius / CGFloat(R.rings)
-        let now = CACurrentMediaTime()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        CATransaction.setCompletionBlock { [weak self] in if self?.rippleHost === host { self?.endRipple() } }
-        for i in 0..<R.rings {
-            let out = CGFloat(i + 1) * w
-            let l = CALayer()
-            let m = CAShapeLayer()
-            let ring = CGMutablePath()
-            l.frame = CGRect(x: p.x - out, y: p.y - out, width: 2 * out, height: 2 * out)
-            l.contents = patch
-            l.contentsRect = CGRect(
-                x: 0.5 - out / (2 * R.radius), y: 0.5 - out / (2 * R.radius), width: out / R.radius,
-                height: out / R.radius)
-            ring.addEllipse(in: l.bounds)
-            if i > 0 { ring.addEllipse(in: l.bounds.insetBy(dx: w, dy: w)) }
-            m.path = ring
-            m.fillRule = .evenOdd
-            l.mask = m
-            l.shouldRasterize = true
-            l.rasterizationScale = k
-            let push = min(R.push * (1 - CGFloat(i) / CGFloat(R.rings - 1)), R.stretch * out) / out
-            let a = CAKeyframeAnimation(keyPath: "transform.scale")
-            let inOut = CAMediaTimingFunction(name: .easeInEaseOut)
-            a.values = [1, 1 + push, 1 - push * 0.35, 1]
-            a.keyTimes = [0, 0.3, 0.68, 1]
-            a.timingFunctions = [inOut, inOut, easeOut]
-            a.duration = R.ring
-            a.beginTime = now + Double(i) * R.gap
-            l.add(a, forKey: "ripple")
-            host.addSublayer(l)
+        guard HotSettings.shared.ripple, !calm, !gridRows.isHidden, let cell = gridPictures[gridStep] else { return }
+        let gridOrigin = gridRows.position
+        let tileSide = 8 * (gridP > 0 ? gridP : 20)
+        let snapCam = cam
+        let snapBounds = bounds
+        rippleGen &+= 1
+        let gen = rippleGen
+        let pxSide = Int(2 * R.radius * k)
+        Backgrounds.queue.async { [weak self] in
+            guard let c = Backgrounds.context(pxSide, pxSide) else { return }
+            c.scaleBy(x: k, y: k)
+            c.translateBy(x: R.radius - p.x, y: R.radius - p.y)
+            c.draw(
+                cell, in: CGRect(origin: gridOrigin, size: CGSize(width: tileSide, height: tileSide)), byTiling: true)
+            guard let patch = c.makeImage() else { return }
+            DispatchQueue.main.async {
+                guard let self, rippleGen == gen, self.cam == snapCam, !self.gridRows.isHidden,
+                    !calm, self.modal == nil, self.inside == nil
+                else { return }
+                let host = CALayer()
+                let w = R.radius / CGFloat(R.rings)
+                let now = CACurrentMediaTime()
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                CATransaction.setCompletionBlock { [weak self] in if self?.rippleHost === host { self?.endRipple() } }
+                for i in 0..<R.rings {
+                    let out = CGFloat(i + 1) * w
+                    let l = CALayer()
+                    let m = CAShapeLayer()
+                    let ring = CGMutablePath()
+                    l.frame = CGRect(x: p.x - out, y: p.y - out, width: 2 * out, height: 2 * out)
+                    l.contents = patch
+                    l.contentsRect = CGRect(
+                        x: 0.5 - out / (2 * R.radius), y: 0.5 - out / (2 * R.radius), width: out / R.radius,
+                        height: out / R.radius)
+                    ring.addEllipse(in: l.bounds)
+                    if i > 0 { ring.addEllipse(in: l.bounds.insetBy(dx: w, dy: w)) }
+                    m.path = ring
+                    m.fillRule = .evenOdd
+                    l.mask = m
+                    let push = min(R.push * (1 - CGFloat(i) / CGFloat(R.rings - 1)), R.stretch * out) / out
+                    let a = CAKeyframeAnimation(keyPath: "transform.scale")
+                    let inOut = CAMediaTimingFunction(name: .easeInEaseOut)
+                    a.values = [1, 1 + push, 1 - push * 0.35, 1]
+                    a.keyTimes = [0, 0.3, 0.68, 1]
+                    a.timingFunctions = [inOut, inOut, easeOut]
+                    a.duration = R.ring
+                    a.beginTime = now + Double(i) * R.gap
+                    l.add(a, forKey: "ripple")
+                    host.addSublayer(l)
+                }
+                let hole = CAShapeLayer()
+                let h = CGMutablePath()
+                h.addRect(snapBounds)
+                h.addEllipse(
+                    in: CGRect(x: p.x - R.radius, y: p.y - R.radius, width: 2 * R.radius, height: 2 * R.radius))
+                hole.path = h
+                hole.fillRule = .evenOdd
+                self.gridHost.mask = hole
+                self.bg.insertSublayer(host, above: self.gridHost)
+                self.rippleHost = host
+                self.rippleCam = snapCam
+                CATransaction.commit()
+            }
         }
-        let hole = CAShapeLayer()
-        let h = CGMutablePath()
-        h.addRect(bounds)
-        h.addEllipse(in: CGRect(x: p.x - R.radius, y: p.y - R.radius, width: 2 * R.radius, height: 2 * R.radius))
-        hole.path = h
-        hole.fillRule = .evenOdd
-        gridHost.mask = hole
-        bg.insertSublayer(host, above: gridHost)
-        rippleHost = host
-        rippleCam = cam
-        CATransaction.commit()
     }
     func endRipple() {
+        rippleGen &+= 1
         guard let h = rippleHost else { return }
         rippleHost = nil
         h.removeFromSuperlayer()
@@ -3327,7 +3327,8 @@ extension CanvasView {
         }
     }
 
-    // Crisp Retina grid: baked at `backing` scale with `contentsScale = backing` and trilinear filtering.
+    // GPU-only Retina grid: fixed 160 pt replicator tile scaled smoothly via `gridRows.transform` on zoom frames
+    // with `.linear` filtering (8 pre-baked octave buckets avoid aliasing without trilinear mipmap rebuilds).
     func layoutGrid() {
         guard bounds.width > 0, !gridRows.isHidden else { return }
         let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
@@ -3335,6 +3336,7 @@ extension CanvasView {
         while p < 20 { p *= 2 }
         while p >= 40 { p /= 2 }
         let side = 8 * p
+        let baseSide: CGFloat = 160
         let i = min(7, max(0, Int(log2(p / 20) * 8)))
         if i != gridStep || abs(lastGridScale - backing) > 0.01 {
             if abs(lastGridScale - backing) > 0.01 {
@@ -3350,6 +3352,8 @@ extension CanvasView {
                     // warmed bucket until off-main prewarm or landing completes.
                     gridCell.contents = fallback
                     gridCell.contentsScale = backing
+                    gridCell.minificationFilter = .linear
+                    gridCell.magnificationFilter = .linear
                 } else {
                     gridStep = i
                     let g = gridLook
@@ -3358,23 +3362,29 @@ extension CanvasView {
                     gridCell.contents = gridPictures[i]
                     gridCell.contentsScale = backing
                     gridCell.magnificationFilter = .linear
-                    gridCell.staysSharpWhenSmaller()
+                    gridCell.minificationFilter = .linear
                 }
             } else {
                 gridStep = i
                 gridCell.contents = gridPictures[i]
                 gridCell.contentsScale = backing
                 gridCell.magnificationFilter = .linear
-                gridCell.staysSharpWhenSmaller()
+                gridCell.minificationFilter = .linear
             }
+        }
+        let bgID = ObjectIdentifier(bg)
+        if gridLayoutBounds[bgID] != bounds.size || gridP < 0 {
+            gridLayoutBounds[bgID] = bounds.size
+            gridCell.bounds.size = CGSize(width: baseSide, height: baseSide)
+            gridRow.instanceCount = Int(((bounds.width + baseSide) / baseSide).rounded(.up)) + 1
+            gridRow.instanceTransform = CATransform3DMakeTranslation(baseSide, 0, 0)
+            gridRows.instanceCount = Int(((bounds.height + baseSide) / baseSide).rounded(.up)) + 1
+            gridRows.instanceTransform = CATransform3DMakeTranslation(0, baseSide, 0)
         }
         if abs(gridP - p) > 0.001 {
             gridP = p
-            gridCell.bounds.size = CGSize(width: side, height: side)
-            gridRow.instanceCount = Int(((bounds.width + side) / side).rounded(.up)) + 1
-            gridRow.instanceTransform = CATransform3DMakeTranslation(side, 0, 0)
-            gridRows.instanceCount = Int(((bounds.height + side) / side).rounded(.up)) + 1
-            gridRows.instanceTransform = CATransform3DMakeTranslation(0, side, 0)
+            let k = p / 20
+            gridRows.transform = CATransform3DMakeScale(k, k, 1)
         }
         func start(_ o: CGFloat) -> CGFloat {
             let m = o.truncatingRemainder(dividingBy: side)
@@ -3386,7 +3396,13 @@ extension CanvasView {
     func layoutDepth() {
         let u = Float(min(max(log(cam.scale / 0.2) / log(5), 0), 1))
         if !vignette.isHidden, abs(vignette.opacity - (1 - u)) > 0.004 { vignette.opacity = 1 - u }
-        if !wideGlow.isHidden, abs(glow.opacity - u) > 0.004 { glow.opacity = u }
+        if wideGlowFlags[ObjectIdentifier(bg)] == true {
+            let hideGlow = u <= 0.004
+            let hideWide = u >= 0.996
+            if glow.isHidden != hideGlow { glow.isHidden = hideGlow }
+            if wideGlow.isHidden != hideWide { wideGlow.isHidden = hideWide }
+            if !hideGlow, abs(glow.opacity - u) > 0.004 { glow.opacity = u }
+        }
         if !dim.isHidden, abs(dim.opacity - (0.2 + 0.3 * u)) > 0.004 { dim.opacity = 0.2 + 0.3 * u }
 
         if backdrop.sublayers?.isEmpty == false {
@@ -3407,7 +3423,7 @@ extension CanvasView {
     }
 
     func depthDip(except t: Tile) {
-        guard Settings.shared.bool(.depth), !calm, fly?.long == true || dipped else { return }
+        guard HotSettings.shared.depth, !calm, fly?.long == true || dipped else { return }
         let F = Tokens.Flight.self
         for o in tiles.values {
             for l in [o.layer, o.strip] { depth(l, to: o === t ? 0 : -F.dim, o === t ? F.dimOut : F.dimIn) }

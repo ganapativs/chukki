@@ -350,7 +350,7 @@ extension CanvasView {
                 r.borderWidth = w / s
                 r.cornerRadius = Chrome.radius * t.zoom + out
                 if r === ring {
-                    let glow = !solidMaterials && !highContrast && !Settings.shared.theme.light
+                    let glow = !solidMaterials && !highContrast && !HotSettings.shared.themeLight
                     r.shadowOpacity = glow ? 0.30 : 0
                     r.shadowRadius = glow ? 8 / s : 0
                     r.shadowOffset = .zero
@@ -472,12 +472,14 @@ extension CanvasView {
         // What is under the pointer half way through a zoom means nothing, and the marks, the ring and the
         // tip cost a frame there (9 of 24 zooms).
         guard fly == nil else { return }
-        hover(at: p)
+        // Single zero-allocation hit-test shared across hover, outMark, showOpeners, and corner.
+        let (underKind, hitTile) = underPointer(p)
+        hover(at: p, header: t, hitTile: hitTile)
         layoutHover()
         showPlate(t, part)
-        let out = t == nil && underPointer(p).0 != .bar ? outMark(at: p) : nil
+        let out = t == nil && underKind != .bar ? outMark(at: p) : nil
         hoverMark(out, cross: out.map { onCross($0, p) } == true)
-        showOpeners(p)
+        showOpeners(p, underKind: underKind, hitTile: .some(hitTile))
         peekAt(openerOn ?? t.flatMap { onBadge($0, p) ? $0 : nil })  // the peek of a stack (Stacks.swift)
         // The strip's tooltips: the view's own, there only while the pointer is on that part (headerPart,
         // as in mouseUp). The title's is the whole title.
@@ -512,11 +514,14 @@ extension CanvasView {
         showOpeners(CGPoint(x: -1e4, y: -1e4))
     }
     func hover(at p: CGPoint) {
+        hover(at: p, header: headerTile(at: p), hitTile: inside == nil ? underPointer(p).1 : nil)
+    }
+    func hover(at p: CGPoint, header: Tile?, hitTile: Tile?) {
         let view = fly?.to ?? steering?.to ?? cam
         hover(
-            headerTile(at: p) ?? mapTile
+            header ?? mapTile
                 ?? (inside == nil
-                    ? underPointer(p).1.flatMap { $0.window != nil && !view.near(tileView($0)) ? $0 : nil }
+                    ? hitTile.flatMap { $0.window != nil && !view.near(tileView($0)) ? $0 : nil }
                     : nil))
         // Any window not already centered at its near-full view can be hovered and tapped, including narrow
         // mobile/tablet windows in a 2-card fan whose height already sits at 100% scale.

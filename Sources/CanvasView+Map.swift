@@ -14,6 +14,11 @@ final class AXItem: NSAccessibilityElement {
 }
 
 extension CanvasView {
+    private static var mapMorphCache:
+        (
+            owner: ObjectIdentifier, box: CGRect, under: [CGWindowID: (top: Tile, depth: Int)]
+        )?
+
     func makeMap() {
         mapWant = Settings.shared.bool(.mapOpen) ? 1 : 0
         mapPart = mapWant
@@ -307,7 +312,7 @@ extension CanvasView {
             p.flatMap { p in
                 map.map { !$0.isHidden && $0.alphaValue > 0.5 && $0.frame.insetBy(dx: -4, dy: -4).contains(p) }
             } ?? false
-        let want = on || pressMode.isMap || Settings.shared.bool(.mapOpen)
+        let want = on || pressMode.isMap || HotSettings.shared.mapOpen
         let t =
             on && mapPart > 0.5
             ? p.flatMap(mapPoint(at:)).flatMap { w in
@@ -327,6 +332,7 @@ extension CanvasView {
     func openMap(_ on: Bool) {
         guard mapWant != (on ? 1 : 0) else { return }
         mapWant = on ? 1 : 0
+        Self.mapMorphCache = nil
         log("map: \(on ? "open" : "a pill again")")
         if calm {
             mapPart = mapWant
@@ -334,12 +340,16 @@ extension CanvasView {
             shapeMap()
             layoutMap()
         } else {
+            if let box = allTiles {
+                Self.mapMorphCache = (ObjectIdentifier(self), box, piles.isEmpty ? [:] : pileDepths())
+            }
             wake()
         }
         mini?.makeRoom()
     }
     /// A frame of the way there: a spring from where it is, with the speed it has, so a hand that turns back
-    /// turns the map round. Critically damped (Tokens.panelOpen).
+    /// turns the map round. Critically damped (Tokens.panelOpen). Reuses cached `allTiles` + `pileDepths` across
+    /// morph frames so 120 Hz open/close avoids recomputing tile bounds/piles/labels/a11y per frame.
     func stepMap(_ dt: CGFloat) {
         guard mapPart != mapWant else { return }
         #if HOOKS
@@ -355,21 +365,46 @@ extension CanvasView {
         #endif
         springStep(&mapPart, &mapSpeed, to: mapWant, dt)  // PlayBar.swift
         shapeMap()
-        layoutMap()
+        if mapPart == mapWant {
+            Self.mapMorphCache = nil
+            layoutMap()
+        } else if let cache = Self.mapMorphCache, cache.owner == ObjectIdentifier(self), HotSettings.shared.showMap,
+            let map, !map.isHidden
+        {
+            layoutMapMorph(box: cache.box, under: cache.under)
+        } else {
+            layoutMap()
+        }
+    }
+
+    private func layoutMapMorph(box: CGRect, under: [CGWindowID: (top: Tile, depth: Int)]) {
+        let area = mapBox.bounds
+        guard area.width > 0, area.height > 0 else { return }
+        mapK = min(area.width / box.width, area.height / box.height, 0.05 * area.height / 84)
+        mapO = CGPoint(x: area.midX - box.midX * mapK, y: area.midY - box.midY * mapK)
+        let fine = min(area.height / 84, 1)
+        let gap = 0.25 + 0.5 * fine
+        let radius = Tokens.Radius.mapBlock * (0.5 + 0.5 * fine)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (id, l) in mapBlocks {
+            guard let t = tiles[id] else { continue }
+            let d = under[id].map { CGFloat(min($0.depth, 3)) } ?? 0
+            l.frame = mapRect((under[id]?.top ?? t).layer.frame).insetBy(dx: gap, dy: gap).offsetBy(
+                dx: 2 * d * fine, dy: -2 * d * fine)
+            l.cornerRadius = radius
+            if l.animationKeys() != nil { l.removeAllAnimations() }
+        }
+        if mapRing.animationKeys() != nil { mapRing.removeAllAnimations() }
+        mapRing.frame = viewRing()
+        CATransaction.commit()
     }
 
     /// ringOnly: per frame of a camera move, the view's ring and the readout's 10% steps; the
     /// blocks, the count and the exact zoom follow at rest (updateLOD's pass).
     func layoutMap(ringOnly: Bool = false) {
-        guard let map else { return }
-        if !Settings.shared.bool(.showMap) {
-            map.isHidden = true
-            map.alphaValue = 0
-            return
-        }
-        let morph = mapPart != mapWant  // on its way open or closed: whoever asks, nothing eases on its own
         if ringOnly {
-            guard !map.isHidden, mapK > 0 else { return }
+            guard HotSettings.shared.showMap, let map, !map.isHidden, mapK > 0 else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             if mapRing.animationKeys() != nil { mapRing.removeAllAnimations() }  // still on its way from the last rest
@@ -377,6 +412,13 @@ extension CanvasView {
             zoomText()
             return CATransaction.commit()
         }
+        guard let map else { return }
+        if !HotSettings.shared.showMap {
+            map.isHidden = true
+            map.alphaValue = 0
+            return
+        }
+        let morph = mapPart != mapWant  // on its way open or closed: whoever asks, nothing eases on its own
         let real = tiles.values.filter { $0.window != nil }
         let shouldShow = !real.isEmpty && !zenMode && !immersed && splitPair == nil
         guard let box = allTiles, shouldShow else {

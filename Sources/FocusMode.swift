@@ -23,8 +23,11 @@ extension CanvasView {
     /// The window in focus; the rest of the canvas is not seen.
     func fills(_ t: Tile) -> Bool { full?.id == t.id }
     /// It has your screen's size by now, and the view lies on it: the pointer's way to its edges (edgeOut).
+    /// Allows `safeAreaInsets.top` on notched MacBooks where `t.size.height` sits below the notch while full-screen
+    /// `CanvasView.bounds.height` spans the entire display.
     func edgeToEdge(_ t: Tile) -> Bool {
-        fills(t) && t.size.width >= bounds.width - 2 && t.size.height >= bounds.height - 2 && immersed
+        let notch = window?.screen?.safeAreaInsets.top ?? 0
+        return fills(t) && t.size.width >= bounds.width - 2 && t.size.height >= bounds.height - notch - 2 && immersed
     }
     /// The window the view is locked to, judged by where the view is going: no scroll moves the canvas until
     /// you leave it.
@@ -36,7 +39,7 @@ extension CanvasView {
     /// The focus mark, Control-Option-Return, the menus. Again: near full, as a click on the title.
     func focusWindow(_ t: Tile) {
         if fills(t) {
-            endFull()
+            endFull(skipNearShade: true)
             return jump(to: t)
         }
         if inSplit(t) { return endSplitPair() }
@@ -49,7 +52,7 @@ extension CanvasView {
     /// Settings > Canvas > "A click opens the window in focus" (off by default). The page has had the click by
     /// now. false: nothing to do, the caller goes on as usual.
     @discardableResult func clickFocus(_ t: Tile) -> Bool {
-        guard Settings.shared.bool(.clickFocus), t.staged, t.window != nil, !places.isEmpty, !fills(t), page == nil,
+        guard HotSettings.shared.clickFocus, t.staged, t.window != nil, !places.isEmpty, !fills(t), page == nil,
             modal == nil, tiles[t.id] === t, inLockedView(t), !inSplit(t)
         else { return false }
         log("focus: by a click on window \(t.id)")
@@ -274,7 +277,7 @@ extension CanvasView {
     func enterFull(_ t: Tile) {
         endRename(commit: true)
         if splitPair != nil { endSplitPair(animated: false) }
-        endFull()
+        endFull(skipNearShade: true)
         hideNearShade()
         // still on its way out of a page's full screen: resizeWindow refuses it, and its want would stay
         // for good
@@ -297,8 +300,9 @@ extension CanvasView {
         sizeLanded(t, target, immediate: true)
     }
     /// Focus is over, whatever ended it: the window gets its own size back immediately so it morphs with the
-    /// exit flight instead of snapping after landing.
-    func endFull() {
+    /// exit flight instead of snapping after landing. `skipNearShade` skips a wasted blur when the caller immediately
+    /// calls `glide(to:)` or `jump(to:)`.
+    func endFull(skipNearShade: Bool = false) {
         guard let f = full else { return }
         full = nil
         dwellAt = 0
@@ -306,7 +310,7 @@ extension CanvasView {
         hideBars()
         hideHead()
         solid(false)
-        updateNearShade()
+        if !skipNearShade { updateNearShade() }
         if let t = tiles[f.id] {
             if page?.id == f.id {
                 page?.was = f.was
@@ -448,7 +452,7 @@ extension CanvasView {
                 t.strip.isHidden = under
             }
             t.layer.backgroundColor =
-                on && kept ? .black : Tokens.placeholder(light: Settings.shared.theme.light).cgColor
+                on && kept ? .black : Tokens.placeholder(light: HotSettings.shared.themeLight).cgColor
         }
         layoutRing()
     }

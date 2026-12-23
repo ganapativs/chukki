@@ -275,7 +275,7 @@ extension CanvasView {
         }
         let p = convert(e.locationInWindow, from: nil)
         let k: CGFloat = e.hasPreciseScrollingDeltas ? 1 : 12
-        steer(e.timestamp) { c in
+        steer(e.timestamp, momentum: e.momentumPhase == .changed) { c in
             if e.modifierFlags.contains(.command) {
                 bandZoom(&c, about: p, by: exp(e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 0.006 : 0.06)))
             } else {
@@ -458,7 +458,14 @@ extension CanvasView {
             dragged = true
             boxBegin(convert(downAt, from: nil), adds: adds, flips: e.modifierFlags.contains(.command))
         }
-        if box != nil { return boxTo(convert(p, from: nil)) }
+        if box != nil {
+            if window == nil {
+                boxTo(convert(p, from: nil))
+            } else {
+                wake()
+            }
+            return
+        }
         // a drag of the strip is no close
         if let t = dragTile, onHeader, t.closer.opacity == 0.5 { t.closer.opacity = 1 }
         pressPlate(false)
@@ -489,13 +496,14 @@ extension CanvasView {
     /// let go. Once per mouse event it moved between frames, and with one move each only 67 of 96 frames moved
     /// it.
     func pull(to at: CGPoint? = nil) {
-        guard resizing != nil || drag != nil, let p = at ?? window?.mouseLocationOutsideOfEventStream,
+        guard resizing != nil || drag != nil || box != nil, let p = at ?? window?.mouseLocationOutsideOfEventStream,
             at != nil || p != lastPull
         else { return }
         lastPull = p
         #if HOOKS
             defer { if at == nil { steps.add(p) } }
         #endif
+        if box != nil { return boxTo(convert(p, from: nil)) }
         if resizing != nil { return resizeBy(convert(p, from: nil)) }
         let d = CGPoint(x: p.x - lastDrag.x, y: p.y - lastDrag.y)
         lastDrag = p
@@ -583,6 +591,7 @@ extension CanvasView {
             onHeader = false
         }
         if box != nil {
+            boxTo(convert(e.locationInWindow, from: nil))
             boxEnd()
             settled = false
             return updateLOD()

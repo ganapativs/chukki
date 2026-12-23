@@ -103,6 +103,9 @@ final class Hand: NSObject {
     // map, pace, quiet, moves: under lock; link, rest, restTap, was, still: this thread's
     private var map: HandMap?, loop: CFRunLoop?, link: CADisplayLink!, rest: Timer!
     private var restTap: CFMachPort?, restingNow = false
+    // Dedicated serial queue for put() so usleep and CGEvent polling never block the main thread.
+    private let putQueue = DispatchQueue(label: "chukki.hand.put", qos: .userInteractive)
+    private var putGen: UInt64 = 0
     // quiet: until then nothing is added (a click this app makes); sentAt: the last addition; taken: macOS was
     // seen to take one; misses: those it did not, before that; putting: true while put() sleeps outside lock
     private var pace: Pace?, quiet = 0.0, moves = HIDMoves(), sentAt = 0.0, taken = false, misses = 0, putting = false
@@ -193,6 +196,7 @@ final class Hand: NSObject {
         let l = loop
         loop = nil
         map = nil
+        putGen &+= 1
         lock.unlock()
         guard let l else { return }
         CFRunLoopPerformBlock(l, CFRunLoopMode.commonModes.rawValue) { [weak self] in
@@ -218,6 +222,7 @@ final class Hand: NSObject {
         if m == nil {
             at = nil
             pace = nil
+            putGen &+= 1
         }
         lock.unlock()
         if begins, let l {
@@ -284,32 +289,88 @@ final class Hand: NSObject {
         }
         CFRunLoopWakeUp(l)
     }
+    /// Current generation token for cancelling queued put() calls when leaving a tile.
+    func currentPutGeneration() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return putGen
+    }
+    func cancelPendingPuts() {
+        lock.lock()
+        putGen &+= 1
+        lock.unlock()
+    }
     /// An event this app sends at a place p of the hidden display, and with it the real pointer. The one you
     /// see stays in your hand, and what your hand does meanwhile counts. shown: it goes to p too (the tests'
-    /// mouse). Sleeps run outside `lock` with `putting` set so the main thread never stalls and `beat()`
-    /// cannot `take()` the warped target before `pace?.due` updates.
+    /// mouse). Runs `usleep` and `CGEvent` polling completely off the main thread on `putQueue` with an atomic
+    /// generation token so clicks into tiles never stall the main thread.
+    func putAsync(_ p: CGPoint, shown: Bool = false, generation: UInt64? = nil, _ post: @escaping () -> Void) {
+        let expected = generation ?? currentPutGeneration()
+        putQueue.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            guard self.putGen == expected else {
+                self.lock.unlock()
+                return
+            }
+            let waitBefore = self.sentAt
+            self.lock.unlock()
+            let now0 = CACurrentMediaTime()
+            // an addition on its way lands first, or it reads as your hand going back
+            if now0 - waitBefore < 0.0015 { usleep(1500) }
+            self.lock.lock()
+            guard self.putGen == expected else {
+                self.lock.unlock()
+                return
+            }
+            self.putting = true
+            let k = self.map?.k ?? 1
+            let now = CACurrentMediaTime()
+            if self.pace != nil, let q = CGEvent(source: nil)?.location { self.pace!.take(q, k) }
+            self.quiet = now + 0.06
+            post()
+            self.lock.unlock()
+            while let q = CGEvent(source: nil)?.location, hypot(q.x - p.x, q.y - p.y) > 2,
+                CACurrentMediaTime() - now < 0.003
+            {
+                usleep(100)
+            }  // until it is there
+            self.lock.lock()
+            if shown { self.pace = nil } else { self.pace?.due = p }
+            self.putting = false
+            self.lock.unlock()
+        }
+    }
+    /// Synchronous caller compatibility (`WebTest`, unit tests): invokes `post()` immediately and moves any
+    /// settle wait off the main thread onto `putQueue` when aimed at a tile.
     func put(_ p: CGPoint, shown: Bool = false, _ post: () -> Void) {
         lock.lock()
-        let waitBefore = sentAt
-        lock.unlock()
-        let now0 = CACurrentMediaTime()
-        // an addition on its way lands first, or it reads as your hand going back
-        if now0 - waitBefore < 0.0015 { usleep(1500) }
-        lock.lock()
+        let hasMap = map != nil
         putting = true
         let k = map?.k ?? 1
         let now = CACurrentMediaTime()
         if pace != nil, let q = CGEvent(source: nil)?.location { pace!.take(q, k) }
         quiet = now + 0.06
         post()
+        if !hasMap {
+            if shown { pace = nil } else { pace?.due = p }
+            putting = false
+            lock.unlock()
+            return
+        }
         lock.unlock()
-        while let q = CGEvent(source: nil)?.location, hypot(q.x - p.x, q.y - p.y) > 2,
-            CACurrentMediaTime() - now < 0.003
-        { usleep(100) }  // until it is there
-        lock.lock()
-        if shown { pace = nil } else { pace?.due = p }
-        putting = false
-        lock.unlock()
+        putQueue.async { [weak self] in
+            guard let self else { return }
+            while let q = CGEvent(source: nil)?.location, hypot(q.x - p.x, q.y - p.y) > 2,
+                CACurrentMediaTime() - now < 0.003
+            {
+                usleep(100)
+            }
+            self.lock.lock()
+            if shown { self.pace = nil } else { self.pace?.due = p }
+            self.putting = false
+            self.lock.unlock()
+        }
     }
     private func wakeFromTap() {
         guard restingNow else { return }
