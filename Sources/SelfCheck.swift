@@ -80,6 +80,50 @@
             cuts.map(\.minX) == [1728, 3536]
                 && cuts.allSatisfy { $0.size == CGSize(width: 1808, height: 1135) && $0.minY == -18 },
             "two live windows: two parts side by side, each with your screen's shape")
+        // Real lids, recorded: the angle at each tenth of a second, the last one is the moment it is shut.
+        let shuts = [
+            [117, 116, 111, 102, 90, 77, 62, 45, 30, 17, 6, 0],  // four at a normal pace
+            [118, 116, 113, 108, 102, 93, 83, 72, 61, 49, 37, 27, 17, 9, 4],
+            [117, 114, 108, 100, 90, 79, 67, 55, 43, 32, 22, 14, 8, 3],
+            [116, 111, 102, 90, 77, 66, 54, 43, 32, 24, 18, 14, 12, 8, 5],
+            [118, 107, 83, 55, 29, 3], [120, 110, 86, 54, 24, 0],  // two in a hurry
+        ]
+        /// Seconds before the lid is shut that it is seen to fall, asked every 50 ms from `phase` on; nil: not seen.
+        func lead(_ angles: [Int], _ phase: Double) -> Double? {
+            var lid = LidFall()
+            for _ in 0..<20 { _ = lid.take(angles[0], at: 0) }
+            let end = Double(angles.count - 1) / 10
+            return stride(from: phase, through: end, by: 0.05).first {
+                lid.take(angles[min(Int(($0 * 10).rounded(.down)), angles.count - 1)], at: $0)
+            }.map { end - $0 }
+        }
+        for angles in shuts {
+            for phase in stride(from: 0.0, to: 0.05, by: 0.007) {
+                assert(
+                    lead(angles, phase).map { $0 >= 0.34 } == true,
+                    "a lid that closes is seen in time for the hidden display to go: \(lead(angles, phase) ?? -1) s")
+            }
+        }
+        for angles in [
+            Array(stride(from: 0, through: 120, by: 10)), Array(repeating: 110, count: 40),
+            Array(stride(from: 130, through: 90, by: -5)), [90, 91, 90, 89, 90, 91, 90], [60, 60, 60, 61, 60, 60],
+        ] {
+            assert(lead(angles, 0.01) == nil, "opening the lid, tilting the screen or leaving it alone is no close")
+        }
+        assert(
+            mayLeaveLid(angle: 83, shut: false, outside: false, sinceChange: 5)
+                && !mayLeaveLid(angle: 29, shut: false, outside: false, sinceChange: 5)
+                && !mayLeaveLid(angle: 83, shut: true, outside: false, sinceChange: 5)
+                && !mayLeaveLid(angle: 83, shut: false, outside: true, sinceChange: 5)
+                && !mayLeaveLid(angle: 83, shut: false, outside: false, sinceChange: 0.3),
+            "the hidden display goes in time, before the lid is shut, as the last one on, and in no other display change"
+        )
+        assert(
+            mayComeBack(angle: 110, shut: false, outside: false, sinceFall: 3)
+                && !mayComeBack(angle: 90, shut: false, outside: false, sinceFall: 0.4)
+                && !mayComeBack(angle: 0, shut: true, outside: false, sinceFall: 99)
+                && mayComeBack(angle: 0, shut: true, outside: true, sinceFall: 99),
+            "a new one comes when the lid is open and still, or shut with another screen on, not as it falls again")
         let onNew = [CGRect(x: 1800, y: 20, width: 1728, height: 1085)]
         let new = Area(each: [CGRect(x: 1728, y: -18, width: 3616, height: 1135)])
         assert(

@@ -271,6 +271,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var windClock: Timer?  // the hidden displays end behind a quit (Quit.swift)
     var systemAsleep = false, wokeAt = -99.0
     var growing = false  // setLive waits for its moment
+    // Lid.swift. lidAway: no hidden display, the lid falls or is shut; fellAt: when it last fell
+    var lidWatch: LidWatch?, lidAway = false, fellAt = -99.0
     // the hidden display's parts, one for each live window (stageCut); which corner and number the newest one has; when
     // the last page left its full screen
     var stageParts = 1, stageTurn = true, pageOutAt = -99.0
@@ -749,7 +751,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 forName: NSColor.systemColorsDidChangeNotification, object: nil, queue: .main
             ) { [weak self] _ in self?.paintInk(Settings.shared.theme) })
         Tile.onSlotStateChange = { [weak self] in self?.invalidateSlotCache() }
-        Tile.isSystemAsleep = { [weak self] in self?.systemAsleep ?? false }
+        // no stream starts for a hidden display that goes, either (Lid.swift)
+        Tile.isSystemAsleep = { [weak self] in self.map { $0.systemAsleep || $0.lidAway } ?? false }
         Tile.onStreamSlotFreed = { [weak self] in
             guard let self, !self.systemAsleep else { return }
             self.streamsCheckDue = true

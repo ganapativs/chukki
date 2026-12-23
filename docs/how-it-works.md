@@ -15,7 +15,7 @@ Chukki doesn't patch Chrome, require an extension (an optional companion bridge 
 | --- | --- |
 | Launch, menus, hot keys, quit | `main`, `AppDelegate`, `Support`, `SystemHooks`, `Quit` |
 | Canvas, camera, input | `CanvasView` and its `+` files, `Geometry`, `Hand` |
-| Live pictures, hidden display, browsers | `Tile`, `Presenter`, `HiddenDisplay`, `ChromeAX`, `BrowserAdapter`, `Saver` |
+| Live pictures, hidden display, browsers | `Tile`, `Presenter`, `HiddenDisplay`, `Lid`, `ChromeAX`, `BrowserAdapter`, `Saver` |
 | Look, worlds, copy, sound | `Tokens`, `Themes`, `Backgrounds`, `TileChrome`, `Copy`, `SoundFX` |
 | Arranging | `Guides`, `Layouts`, `Stacks`, `Sizes`, `Picks`, `Lock`, `SmartRules` |
 | Getting around | `Switcher`, `FocusMode`, `SplitFocus`, `ZenMode`, `PageFull`, `MoveOut`, `Links`, `Scenes` |
@@ -42,6 +42,7 @@ Breaking one of these costs frames or stability, so measure before you change th
 - Don't call another process from the main thread on every pass.
 - ScreenCaptureKit doesn't retain `backgroundColor`. Use `CGColor.clear`, never a temporary colour.
 - One hidden display for all live windows (`stageCut`). Each display more costs frames in every swipe between desktops, whatever is on it. It gets narrow under a page's full screen (`narrowStage`) and never grows: the grown part gives no pictures, so a new one takes over (`setLive`).
+- The hidden display goes before the lid is shut (`Lid.swift`). Left alone behind a shut lid, macOS makes it the main display, and the window server hung in that change in 3 of 22 lid closes. Without it a lid close changes no display at all.
 - Remove the hidden display rarely and at rest. See [Hidden displays can freeze the Mac](development.md#hidden-displays-can-freeze-the-mac).
 - `SettingsDispatch.swift` is the single owner for canvas setting notifications; `AppDelegate.swift` handles app-level keys (`fullScreen`, `hotKeyMods`, `extensionBridge`).
 - At launch the windows become tiles once the hidden display has its place (about 3 s: `DisplayGate` keeps its 2.6 s quiet time after the full screen change). Until then each saved tile shows one screenshot of its window (`sneakPictures`). Live pictures of a window at its desktop size were tried and looked stretched.

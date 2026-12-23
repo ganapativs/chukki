@@ -201,7 +201,7 @@ extension CanvasView {
     }
     /// At rest (updateMini): out of the place you work in.
     func parkPip() {
-        guard let t = pip, let e = t.ax,
+        guard !places.isEmpty, let t = pip, let e = t.ax,
             let p = pipSpot(t.size, places: places, busy: (inside ?? focus).map { $0.slot % places.count }), p != pipAt
         else { return }
         pipAt = p

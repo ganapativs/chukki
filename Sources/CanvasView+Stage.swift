@@ -234,6 +234,7 @@ extension CanvasView {
             return log("stage: deferred until full-screen launch completes and DisplayGate is quiet")
         }
         guard stages.isEmpty else { return }
+        guard !lidAway else { return log("stage: none while the lid closes") }  // lidBack makes it
         // One hidden display for all live windows, side by side (stageCut). Each display more costs frames in every
         // swipe between desktops, whatever is on it: 1.4% late with one, 5.4% with two, 1.5% with one that is wide
         // enough for two (measured). A page's full screen (YouTube's f) needs your screen's shape, so the display gets
@@ -263,6 +264,10 @@ extension CanvasView {
             return
         }
         stageFailed = false
+        if lidWatch == nil {
+            lidWatch = LidWatch { [weak self] in self?.lidFalls() }
+            log("lid: \(lidWatch == nil ? "no angle sensor in this Mac" : "watching its angle")")
+        }
         // Pointer() puts a pointer that wanders onto the stage back, also before layoutStage
         // runs
         whereStages()
@@ -1136,7 +1141,7 @@ extension CanvasView {
         resumeTile()  // the screenshot case: no app comes to the front when it ends
         // no first look before both permissions: the saved places come first (begin), and the ask comes
         // with its button on the first-run card
-        guard seeded || granted, !denied, !refreshing, !systemAsleep else { return }
+        guard seeded || granted, !denied, !refreshing, !systemAsleep, !lidAway else { return }
         if stages.isEmpty, !hasRealDisplay(not: []) { return }
         refreshing = true
         refreshN += 1
@@ -2178,7 +2183,9 @@ extension CanvasView {
     /// size (a zoom fills the stage). Before, this waited for the 2 s list. Not on the way out: the size is
     /// then its own from before this app (letGo), and a canvas opened again kept it.
     func chromeSized(_ id: CGWindowID, _ size: CGSize) {
-        guard !Tile.quitting, let t = tiles[id], t.window != nil, t.staged, t.id != nativeTestID, !held(t),
+        // no places: macOS threw it onto your screen as the hidden display went
+        guard !Tile.quitting, !places.isEmpty, let t = tiles[id], t.window != nil, t.staged, t.id != nativeTestID,
+            !held(t),
             page?.id != id, abs(size.width - t.size.width) > 2 || abs(size.height - t.size.height) > 2
         else { return }
         log("size: window \(id) sized by Chrome to \(Int(size.width))x\(Int(size.height))")
