@@ -5,10 +5,15 @@
 import AppKit
 import Security
 
+private let bundleSignLock = NSLock()
+private nonisolated(unsafe) var cachedCurrentBundleSigned: Bool?
+
 @MainActor final class Updates: ObservableObject {
     static let shared = Updates()
     enum State: Equatable { case idle, checking, newest, noAnswer, found(String), updating, failed }
     @Published private(set) var state = State.idle
+    @Published private(set) var currentBundleSigned: Bool?
+    private static var signCheckStarted = false
     nonisolated static let page = URL(string: "https://github.com/ganapativs/chukki/releases/latest")!
     /// Who may sign an update. A new certificate needs one release signed with the old one that names both.
     nonisolated static let rule =
@@ -19,6 +24,7 @@ import Security
     /// Once a day, 30 s after a start at the earliest. The switch is read each time.
     func start() {
         let d = UserDefaults.standard
+        warmSignatureCheck()
         let now = Copy.Pref.versionNumber
         // 1.1.0 kept no version, only the time it asked
         let was = d.string(forKey: "ranVersion") ?? (d.object(forKey: "updatesAt") == nil ? now : "1.1.0")
@@ -122,8 +128,35 @@ import Security
         return app
     }
     enum Refused: Error { case noFile, signature, version, place }
-    /// Cached signature status for the running bundle so SwiftUI bodies avoid spawning codesign verification repeatedly.
-    nonisolated static let isCurrentBundleSigned: Bool = signed(Bundle.main.bundleURL)
+    /// Cached signature status for the running bundle, computed asynchronously off the main thread so Settings >
+    /// General never stalls on `SecStaticCodeCheckValidity`.
+    nonisolated static var isCurrentBundleSigned: Bool {
+        bundleSignLock.lock()
+        defer { bundleSignLock.unlock() }
+        return cachedCurrentBundleSigned ?? false
+    }
+    /// Computes the running bundle's code signature off the main thread once and publishes the result.
+    func warmSignatureCheck() {
+        bundleSignLock.lock()
+        if let cached = cachedCurrentBundleSigned {
+            bundleSignLock.unlock()
+            if currentBundleSigned != cached { currentBundleSigned = cached }
+            return
+        }
+        bundleSignLock.unlock()
+        guard !Self.signCheckStarted else { return }
+        Self.signCheckStarted = true
+        let appURL = Bundle.main.bundleURL
+        DispatchQueue.global(qos: .utility).async {
+            let ok = Updates.signed(appURL)
+            bundleSignLock.lock()
+            cachedCurrentBundleSigned = ok
+            bundleSignLock.unlock()
+            DispatchQueue.main.async {
+                Updates.shared.currentBundleSigned = ok
+            }
+        }
+    }
     /// Whole, and signed with Chukki's certificate.
     nonisolated static func signed(_ app: URL) -> Bool {
         var code: SecStaticCode?

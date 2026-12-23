@@ -175,6 +175,12 @@ final class PlayBar: NSView {
         eq = Equalizer(self, art, ink: c.ink)
         eq.progress = { [weak self] in self?.played }
         eq.fades = { [weak self] in self?.hear() }
+        eq.onCoverColours = { [weak self] in self?.washes() }
+        eq.suspend = { [weak c] in
+            guard let c else { return false }
+            return c.fly != nil || c.drag != nil || c.page != nil
+                || c.window?.occlusionState.contains(.visible) == false
+        }
         [wash, back, line, eq.mini, art, eq.hole, badge, name, by, bars, song].forEach(content.layer!.addSublayer)
         [eq.card, eq.rail, times[0], times[1], head].forEach(song.addSublayer)
         back.cornerRadius = Tokens.Radius.tile
@@ -265,13 +271,14 @@ final class PlayBar: NSView {
         hear()
     }
     /// Its key, and the others, do what they say for this player alone, or are off.
-    private func dressKey() {
-        let can = canvas?.reaches(track) ?? false
+    private func dressKey(can: Bool? = nil) {
+        let allowed = can ?? (canvas?.reaches(track) ?? false)
         keys[1].dress(
-            track.on ? "pause.fill" : "play.fill", !can ? Copy.Play.deaf : track.on ? Copy.Mini.pause : Copy.Mini.play)
-        keys[1].isEnabled = can
-        keys[1].alphaValue = can ? 1 : 0.35
-        deaf = !can
+            track.on ? "pause.fill" : "play.fill",
+            !allowed ? Copy.Play.deaf : track.on ? Copy.Mini.pause : Copy.Mini.play)
+        keys[1].isEnabled = allowed
+        keys[1].alphaValue = allowed ? 1 : 0.35
+        deaf = !allowed
     }
     private var deaf = false
     private func skip(_ k: Int) { canvas?.press(track, k) }
@@ -281,7 +288,7 @@ final class PlayBar: NSView {
         let now = all.filter { $0.key != track.key }.sorted { $0.key < $1.key }.prefix(3)
         let keys = [track.key] + now.map(\.key)
         let was = deaf
-        dressKey()
+        dressKey(can: canvas?.reaches(track, in: all) ?? false)
         if was != deaf { shape() }
         let next = part == 0 ? keys : order.filter(keys.contains) + keys.filter { !order.contains($0) }
         if next != order || now.map(\.key) != rows.map(\.track.key) {
@@ -298,7 +305,7 @@ final class PlayBar: NSView {
             shape()
             if want == 1 { canvas?.mini?.makeRoom() }
         }
-        for (r, t) in zip(rows, now) { r.show(t) }
+        for (r, t) in zip(rows, now) { r.show(t, can: canvas?.reaches(t, in: all) ?? false) }
     }
     private func settle() {
         high = rowsHigh
@@ -672,7 +679,7 @@ final class PlayBar: NSView {
                 b.isHidden = b.alphaValue == 0 || deaf
             }
         }  // a hidden key takes no press
-        if panel.frame.size != lastPanelSize {
+        if !moving, panel.frame.size != lastPanelSize {
             lastPanelSize = panel.frame.size
             panel.layoutSubtreeIfNeeded()
         }
@@ -893,9 +900,9 @@ final class PlayRow: NSView {
             })
     }
     required init?(coder: NSCoder) { nil }
-    func show(_ t: Track) {
+    func show(_ t: Track, can: Bool? = nil) {
         let new = t.title != track.title || name.string == nil
-        let can = canvas?.reaches(t) ?? false
+        let allowed = can ?? (canvas?.reaches(t) ?? false)
         track = t
         name.string = t.title
         by.string = t.by
@@ -903,10 +910,11 @@ final class PlayRow: NSView {
         if new { picture() }
         bars.isHidden = !t.on || !Equalizer.isOn
         keys[0].dress(
-            t.on ? "pause.fill" : "play.fill", !can ? Copy.Play.deaf : t.on ? Copy.Mini.pause : Copy.Mini.play)
-        keys[0].isEnabled = can
-        keys[0].alphaValue = can ? 1 : 0.35
-        keys[1].isHidden = !can
+            t.on ? "pause.fill" : "play.fill",
+            !allowed ? Copy.Play.deaf : t.on ? Copy.Mini.pause : Copy.Mini.play)
+        keys[0].isEnabled = allowed
+        keys[0].alphaValue = allowed ? 1 : 0.35
+        keys[1].isHidden = !allowed
         if frame.width > 0 { lay(frame.minY, first: line.isHidden) }
     }
     /// Its parts for e, on the foot y of the card.
@@ -977,14 +985,13 @@ final class PlayRow: NSView {
         if was == .cover { canvas?.go(to: track) } else { canvas?.playBar?.open(self) }
     }
 }
-/// The words of an item between a row's (e 0) and the open player's: the size goes with it, the weight changes half
-/// way.
+/// Snaps item text to its small/big endpoint faces so spring frames avoid re-rasterizing intermediate glyph sizes.
 private func letters(_ l: CATextLayer, _ small: Tokens.Face, _ big: Tokens.Face, _ e: CGFloat) {
     let f = e < 0.5 ? small : big
-    let size = ((small.size + (big.size - small.size) * e) * 4).rounded() / 4
-    if l.fontSize != size || (l.font as? NSFont) != Tokens.font(f) {
-        l.font = Tokens.font(f)
-        l.fontSize = size
+    let font = Tokens.font(f)
+    if l.fontSize != f.size || (l.font as? NSFont) != font {
+        l.font = font
+        l.fontSize = f.size
     }
 }
 /// The ground of an item under the pointer, or under a press.
@@ -1152,8 +1159,8 @@ extension CanvasView {
             appTracks[bid] = Track(
                 title: snap.title, by: by, app: bid, on: snap.isPlaying,
                 at: was?.on == snap.isPlaying && was != nil ? was!.at : snap.receivedAt)
-            if let art = snap.art, let sq = NativeMusicBridge.squareCover(from: art) {
-                mediaState.appArt[bid] = (snap.title, sq)
+            if let art = snap.art {
+                mediaState.appArt[bid] = (snap.title, art)
                 playBar?.newAppPicture(of: bid)
             } else if titleChanged || mediaState.appArt[bid]?.title != snap.title {
                 NativeMusicBridge.shared.resolveArtwork(
@@ -1197,10 +1204,10 @@ extension CanvasView {
                 t.songHeard = newSong
             }
         }
-        if let art = snap.art, let sq = NativeMusicBridge.squareCover(from: art) ?? Optional(art) {
+        if let art = snap.art {
             mediaState.artGen[t.id] = (mediaState.artGen[t.id] ?? 0) &+ 1
             mediaState.artRank[t.id] = 2
-            t.art = sq
+            t.art = art
             t.artOf = snap.title
             playBar?.newPicture(of: t.id)
         } else if titleChanged, t.song?.cover != nil {
@@ -1250,11 +1257,18 @@ extension CanvasView {
         }
         layoutPlay()
     }
+    private static let countInTitleRegex = try? NSRegularExpression(pattern: #"\s*\(\d+\+?\)\s*"#)
+    private static var appIconCache: [String: CGImage] = [:]
+
     /// A page's title without the count of what is new: "Inbox (1)" and "Inbox (2)" are one page.
     func pageName(_ t: Tile) -> String {
-        BrowserRegistry.shared.cleanTitle(
-            t.tabTitle ?? t.window?.title ?? "", bundleID: t.app?.bundleIdentifier
-        ).replacingOccurrences(of: #"\s*\(\d+\+?\)\s*"#, with: " ", options: .regularExpression)
+        let cleaned = BrowserRegistry.shared.cleanTitle(
+            t.tabTitle ?? t.window?.title ?? "", bundleID: t.app?.bundleIdentifier)
+        guard let re = Self.countInTitleRegex else {
+            return cleaned.trimmingCharacters(in: .whitespaces)
+        }
+        let range = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
+        return re.stringByReplacingMatches(in: cleaned, range: range, withTemplate: " ")
             .trimmingCharacters(in: .whitespaces)
     }
     /// What stopped in t can still be shown: it has a song's name, or its page is the one in front. A video had stopped,
@@ -1344,15 +1358,22 @@ extension CanvasView {
     func layoutPlay() {
         for t in tiles.values where t.media == .audio && !t.counts { t.counts = soundCounts(t) }
         for t in tiles.values where t.media == .audio && t.counts && t.playedOn == nil { t.playedOn = pageName(t) }
-        playHeld.formIntersection(tiles.keys)
-        playAsk = playAsk.filter { tiles[$0.key] != nil }
-        sought = sought.filter { tiles[$0.key] != nil }
-        mediaState.artGen = mediaState.artGen.filter { tiles[$0.key] != nil }
-        mediaState.artRank = mediaState.artRank.filter { tiles[$0.key] != nil }
-        mediaState.onsetGen = mediaState.onsetGen.filter { tiles[$0.key] != nil }
-        mediaState.videoCutGen = mediaState.videoCutGen.filter { tiles[$0.key] != nil }
-        mediaState.videoCutPending.formIntersection(tiles.keys)
-        for k in songSpots.keys { if let id = CGWindowID(k), tiles[id] == nil { songSpots[k] = nil } }
+        if tiles.count != mediaState.lastPrunedTileCount || playHeld.count > tiles.count
+            || playAsk.count > tiles.count || sought.count > tiles.count
+            || mediaState.artGen.count > tiles.count || mediaState.artRank.count > tiles.count
+            || mediaState.onsetGen.count > tiles.count || mediaState.videoCutGen.count > tiles.count
+        {
+            mediaState.lastPrunedTileCount = tiles.count
+            playHeld.formIntersection(tiles.keys)
+            playAsk = playAsk.filter { tiles[$0.key] != nil }
+            sought = sought.filter { tiles[$0.key] != nil }
+            mediaState.artGen = mediaState.artGen.filter { tiles[$0.key] != nil }
+            mediaState.artRank = mediaState.artRank.filter { tiles[$0.key] != nil }
+            mediaState.onsetGen = mediaState.onsetGen.filter { tiles[$0.key] != nil }
+            mediaState.videoCutGen = mediaState.videoCutGen.filter { tiles[$0.key] != nil }
+            mediaState.videoCutPending.formIntersection(tiles.keys)
+            for k in songSpots.keys { if let id = CGWindowID(k), tiles[id] == nil { songSpots[k] = nil } }
+        }
         let all = playing
         // under your hand the card keeps its song: paused, it would change places with the next, and a
         // second press stopped that one
@@ -1434,12 +1455,15 @@ extension CanvasView {
     /// Whether a key here does something for t alone: a web app has its own buttons (playerIn); for the rest
     /// there is the Mac's media key, which goes to the one that began or stopped last.
     func reaches(_ t: Track) -> Bool {
+        reaches(t, in: playing)
+    }
+    func reaches(_ t: Track, in all: [Track]) -> Bool {
         if t.deaf { return false }
         guard let w = t.tile.flatMap({ tiles[$0] }) else {
-            return canSendTilelessMediaKey(trackKey: t.key, playing: playing)
+            return canSendTilelessMediaKey(trackKey: t.key, playing: all)
         }
         return w.isWeb || w.songKeys[1] != nil || soundsInFront(w)
-            || playing.max { $0.at < $1.at }?.key == t.key
+            || all.max { $0.at < $1.at }?.key == t.key
     }
     /// With two players on, each is independent: stopping Spotify must not start YouTube Music. A player plays
     /// only on its own action.
@@ -1623,15 +1647,21 @@ extension CanvasView {
         badge.contents = p.icon ? nil : appPicture(t).image
         return p.image
     }
-    /// The picture of the app that plays.
+    /// The picture of the app that plays, cached by bundle identifier.
     func appPicture(_ t: Track) -> (image: CGImage?, icon: Bool) {
+        let bid = t.tile.flatMap { tiles[$0]?.app?.bundleIdentifier } ?? t.app
+        if !bid.isEmpty, let cached = Self.appIconCache[bid] {
+            return (cached, true)
+        }
         let i =
             t.tile.map { id in tiles[id].flatMap { $0.appIcon ?? $0.app?.icon } }
             ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: t.app).map {
                 NSWorkspace.shared.icon(forFile: $0.path)
             }
         var r = CGRect(x: 0, y: 0, width: 128, height: 128)
-        return (i?.cgImage(forProposedRect: &r, context: nil, hints: nil), true)
+        let cg = i?.cgImage(forProposedRect: &r, context: nil, hints: nil)
+        if !bid.isEmpty, let cg { Self.appIconCache[bid] = cg }
+        return (cg, true)
     }
     /// A web app's or native player's cover (160x160 2x Retina), the last cover for up to 3 s during track fade-in,
     /// a video's live frame mapped accurately through `contentsRect`, else the app's icon.

@@ -935,6 +935,7 @@ struct AppearancePane: View {
         drawGenByTheme.removeValue(forKey: key)
         inFlightDraws.remove(key)
     }
+    private static let swatchQueue = DispatchQueue(label: "chukki.swatches", qos: .utility)
     static func cancelStaleCustomDraws(keeping liveKeys: Set<String>) {
         for key in drawGenByTheme.keys where key.hasPrefix("custom:") && !liveKeys.contains(key) {
             drawGenByTheme.removeValue(forKey: key)
@@ -983,7 +984,7 @@ struct AppearancePane: View {
             inFlightDraws.insert(t.name)
             expected[t.name] = next
         }
-        Backgrounds.queue.async {
+        swatchQueue.async {
             var made: [String: NSImage] = [:]
             for t in themes {
                 let grid = t.gridStyle(t.name == current && !stored.isEmpty ? stored : nil)
@@ -1609,9 +1610,9 @@ private struct SettingsExpandRow<Trailing: View>: View {
 private struct BrowserSelectorSection: View {
     @ObservedObject var s: Settings
     @Binding var limitNote: Bool
+    @State private var installed: [BrowserDescriptor] = BrowserRegistry.shared.allInstalledBrowsers()
 
     var body: some View {
-        let installed = BrowserRegistry.shared.allInstalledBrowsers()
         let enabledSet = BrowserRegistry.shared.enabledBundleIDs
         VStack(alignment: .leading, spacing: 8) {
             LazyVGrid(
@@ -1639,8 +1640,22 @@ private struct BrowserSelectorSection: View {
                 .foregroundStyle(limitNote ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
         }
         .padding(.vertical, 2)
+        .onAppear {
+            installed = BrowserRegistry.shared.allInstalledBrowsers()
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification))
+        { _ in
+            installed = BrowserRegistry.shared.allInstalledBrowsers()
+        }
+        .onReceive(
+            NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)
+        ) { _ in
+            installed = BrowserRegistry.shared.allInstalledBrowsers()
+        }
     }
 }
+
+private var browserIconCache: [String: NSImage] = [:]
 
 private struct BrowserToggleCard: View {
     let browser: BrowserDescriptor
@@ -1656,8 +1671,15 @@ private struct BrowserToggleCard: View {
         }
     }
 
+    private func cachedIcon() -> NSImage {
+        if let hit = browserIconCache[browser.bundleID] { return hit }
+        let img = NSWorkspace.shared.icon(forFile: browser.url.path)
+        browserIconCache[browser.bundleID] = img
+        return img
+    }
+
     var body: some View {
-        let icon = NSWorkspace.shared.icon(forFile: browser.url.path)
+        let icon = cachedIcon()
         HStack(spacing: 9) {
             Image(nsImage: icon)
                 .resizable()
@@ -1965,12 +1987,13 @@ struct UpdateRow: View {
             switch u.state {
             case .newest: Text(Copy.Update.newest)
             case .noAnswer: Text(Copy.Update.noAnswer)
-            case .found: Text(Updates.isCurrentBundleSigned ? Copy.Update.note : Copy.Update.ownBuild)
+            case .found: Text((u.currentBundleSigned ?? false) ? Copy.Update.note : Copy.Update.ownBuild)
             case .updating: Text(Copy.Update.note)
             case .failed: Text(Copy.Update.failed)
             default: EmptyView()
             }
         }
+        .onAppear { u.warmSignatureCheck() }
         .onChange(of: u.state) { _, _ in Panes.refit() }
     }
 }

@@ -13,6 +13,7 @@ final class MiniPlayer: NSView {
     var letGoAt = 0.0  // when a drag of it ended (endPress)
     private var grab: (at: CGPoint, frame: CGRect, x: CGFloat, y: CGFloat)?, dragged = false, onPipBar = false,
         trail: [(t: Double, p: CGPoint)] = []  // x, y: the edge in the hand, -1, 0 or 1
+    private var lastPipShadowSize = CGSize.zero, lastShadowPicRect = CGRect.null
     var placed = CGRect.null  // where it belongs; a drag and its way back are the hand's
     var held: Bool { grab != nil }
     var pausedHere = false  // paused by its own button: it stays until you close it
@@ -189,10 +190,17 @@ final class MiniPlayer: NSView {
             pipBar.frame = NSRect(
                 x: ((bounds.width - bs.width) / 2).rounded(), y: bounds.height - bs.height, width: bs.width,
                 height: bs.height)
-            pipBar.layer?.shadowPath = CGPath(
-                roundedRect: pipBar.bounds, cornerWidth: bs.height / 2, cornerHeight: bs.height / 2, transform: nil)
+            if (pipBarShown || pipBar.alphaValue > 0.01), pipBar.bounds.size != lastPipShadowSize {
+                lastPipShadowSize = pipBar.bounds.size
+                pipBar.layer?.shadowPath = CGPath(
+                    roundedRect: pipBar.bounds, cornerWidth: bs.height / 2, cornerHeight: bs.height / 2, transform: nil
+                )
+            }
         }
-        layer!.shadowPath = CGPath(roundedRect: pic, cornerWidth: r, cornerHeight: r, transform: nil)
+        if pic != lastShadowPicRect {
+            lastShadowPicRect = pic
+            layer!.shadowPath = CGPath(roundedRect: pic, cornerWidth: r, cornerHeight: r, transform: nil)
+        }
         CATransaction.commit()
         if isPip, canvas?.pipInside == true { canvas?.syncPipHand(in: self) }
         if !held { window?.invalidateCursorRects(for: self) }
@@ -260,6 +268,12 @@ final class MiniPlayer: NSView {
     func setPipBar(_ show: Bool) {
         guard pipBar.superview === self, show != pipBarShown else { return }
         pipBarShown = show
+        if show, pipBar.bounds.size != lastPipShadowSize {
+            let bs = MiniPlayer.pipBarSize
+            lastPipShadowSize = pipBar.bounds.size
+            pipBar.layer?.shadowPath = CGPath(
+                roundedRect: pipBar.bounds, cornerWidth: bs.height / 2, cornerHeight: bs.height / 2, transform: nil)
+        }
         window?.invalidateCursorRects(for: self)
         NSAnimationContext.runAnimationGroup {
             $0.duration = show ? Tokens.hoverIn : Tokens.hoverOut
@@ -525,10 +539,12 @@ extension CanvasView {
     /// it (sound alone is music) and where in the window it moves (VideoPart.swift).
     func watchMini() {
         let now = CACurrentMediaTime()
+        let busy = fly != nil || drag != nil || window?.occlusionState.contains(.visible) == false
         for t in tiles.values {
+            let fullVideo = page?.id == t.id
             Tile.lock.lock()
             let v = t.video
-            t.watched = t.media == .audio
+            t.watched = t.media == .audio && !fullVideo
             if t.media == .quiet, now - t.quietAt > 10, t !== mini?.tile {
                 t.video = VideoPart()
                 t.videoGen &+= 1
@@ -536,7 +552,7 @@ extension CanvasView {
             Tile.lock.unlock()
             if inView(t) >= 0.35 {
                 miniClosed.remove(t.id)
-                lookProtected(t)
+                if !busy { lookProtected(t) }
             }
             if t.media == .audio, v.rounds > 1 || (v.rounds >= 1 && !v.part.isNull) {
                 if t.videoAt == 0 { log("mini: window \(t.id) plays a video") }
@@ -555,8 +571,10 @@ extension CanvasView {
                 if t === mini?.tile { settled = false }
             }
         }
-        discoverFloatingPipIfNeeded()
-        watchProtectedDesktopReturn()
+        if !busy {
+            discoverFloatingPipIfNeeded()
+            watchProtectedDesktopReturn()
+        }
         mini?.showState()
         if pickMini() !== mini?.tile { settled = false }  // the pass at rest changes it (updateLOD)
     }
