@@ -1,8 +1,38 @@
 // Move out: a window leaves the canvas and is a plain Chrome window on your desktop again, until you bring it back
-// or Chukki opens again. macOS gives every capture a black picture of protected video, so only the real window can
-// show it, and moving out is the way to watch it.
+// or Chukki opens again. macOS leaves protected video out of every capture, so only the real window can show it, and
+// moving out is the way to watch it.
 import AppKit
 import IOSurface
+
+/// Where a page has its videos (units of the window, y down): one question. Chromium has no word for a video, but it
+/// answers the one for pictures with the videos too, and only those are plain groups (IsImageOrVideo, Chrome 159).
+/// WebKit gives pictures alone: none are found there.
+func videosOn(_ page: AXUIElement, _ window: AXUIElement) -> [CGRect] {
+    var v: CFTypeRef?
+    let ask: [String: Any] = [
+        "AXSearchKey": "AXGraphicSearchKey", "AXDirection": "AXDirectionNext", "AXResultsLimit": 200,
+        "AXVisibleOnly": true, "AXImmediateDescendantsOnly": false,
+    ]
+    AXUIElementCopyParameterizedAttributeValue(
+        page, "AXUIElementsForSearchPredicate" as CFString, ask as CFDictionary, &v)
+    let found = (v as? [AXUIElement] ?? []).compactMap { e -> (on: Bool, r: CGRect)? in
+        let a = axValues(e, [kAXRoleAttribute, kAXEnabledAttribute, kAXPositionAttribute, kAXSizeAttribute])
+        guard a[0] as? String == kAXGroupRole, let r = axRect(a[2], a[3]) else { return nil }
+        return (a[1] as? Bool ?? false, r)
+    }
+    guard let f = axFrame(window), let p = axFrame(page) else { return [] }
+    return videoBoxes(found, page: p, window: f)
+}
+/// The ones in sight and large enough to watch (as miniPart). on: false for a video that has nothing to play.
+func videoBoxes(_ found: [(on: Bool, r: CGRect)], page: CGRect, window f: CGRect) -> [CGRect] {
+    found.compactMap {
+        let r = $0.r.intersection(page).intersection(f)
+        guard $0.on, !r.isNull, r.width >= 240, r.height >= 135 else { return nil }
+        return CGRect(
+            x: (r.minX - f.minX) / f.width, y: (r.minY - f.minY) / f.height, width: r.width / f.width,
+            height: r.height / f.height)
+    }
+}
 
 /// Tracks a DRM-protected video window moved out to the desktop so Chukki can offer a 1-click return when paused or finished.
 struct DRMOutWatch {
@@ -397,7 +427,36 @@ extension CanvasView {
 
     private static var drmWatchBusy = Set<ObjectIdentifier>()
 
-    /// Protected-video detection: the video rect is pure uniform `#000000` for 3 s in a row while audio plays. Not
+    /// Can a video of one flat colour be the one you hear? Not while something moves in the window (that is the one that
+    /// plays), nor while a video floats in its own window: its place in the page is empty then.
+    static func canBeBlank(_ m: Media, videos: Int, rounds: Int, floats: Bool) -> Bool {
+        m == .audio && videos > 0 && rounds == 0 && !floats
+    }
+    /// Asks the page where its videos are: every 5 s, and at every look once one is blank, as a scroll moves it. Only
+    /// where a page may be asked at all (canInspectBrowserDOM).
+    private func askVideos(_ t: Tile) {
+        guard let ax = t.ax,
+            canInspectBrowserDOM(
+                isWeb: t.isWeb, isAudio: t.media == .audio, inFront: t.frontAudio,
+                isFocusedWindow: t === inside || t === focus,
+                isFocusedBrowserProcess: focusedMultiTabBrowserPIDs().contains(t.pid ?? 0))
+        else {
+            t.videoBoxes = []
+            return
+        }
+        let now = CACurrentMediaTime()
+        guard now - t.videoBoxesAt > (t.blackLooks == 0 ? 5 : 0.3) else { return }
+        t.videoBoxesAt = now
+        mediaQueue.async { [weak t] in
+            guard let t, !Tile.quitting else { return }
+            // a browser's window may show another tab since its player was found
+            let boxes = ((t.isWeb ? t.songPage : nil) ?? pageIn(ax)).map { videosOn($0, ax) } ?? []
+            DispatchQueue.main.async { t.videoBoxes = boxes }
+        }
+    }
+
+    /// Protected-video detection: for 3 s in a row while audio plays, the video rect is pure uniform `#000000`, or every
+    /// video the page has in sight is one flat colour (Spotify's is dark grey) and nothing else moves. Not
     /// while a page goes in or out of full screen: its picture is black on the way. Respects `Settings.shared.bool("autoRescueDRM")` when enabled, or shows an
     /// actionable toast ("Watch on Desktop" [Return]) and offers a 1-click return when playback pauses or finishes.
     func lookProtected(_ t: Tile) {
@@ -409,6 +468,17 @@ extension CanvasView {
             window?.occlusionState.contains(.visible) == true,
             let s = (directTile === t ? directLast?.0 : nil) ?? t.layer.contents as? IOSurface
         else { return }
+        Tile.lock.lock()
+        let v = t.video
+        Tile.lock.unlock()
+        // no new picture since the last look: nothing moves, and nothing would count its rounds down
+        let rounds = v.sampleSeq == t.videoSeq ? 0 : v.rounds
+        t.videoSeq = v.sampleSeq
+        if rounds == 0 { askVideos(t) }
+        let boxes =
+            CanvasView.canBeBlank(
+                t.media, videos: t.videoBoxes.count, rounds: rounds, floats: pip != nil || !pipsOut.isEmpty)
+            ? t.videoBoxes.map { miniContentsRect(videoPart: $0, tileContentsRect: t.layer.contentsRect) } : []
         s.incrementUseCount()
         DispatchQueue.global(qos: .utility).async { [weak self, weak t] in
             defer { s.decrementUseCount() }
@@ -418,7 +488,17 @@ extension CanvasView {
             let bpr = s.bytesPerRow
             let black: Bool
             if w >= 16, h >= 16, s.pixelFormat == kCVPixelFormatType_32BGRA, bpr >= w * 4 {
-                black = VideoPart.blackBox(s.baseAddress.assumingMemoryBound(to: UInt8.self), w, h, bpr)
+                let p = s.baseAddress.assumingMemoryBound(to: UInt8.self)
+                black =
+                    VideoPart.blackBox(p, w, h, bpr)
+                    || !boxes.isEmpty
+                        && boxes.allSatisfy {
+                            VideoPart.blank(
+                                p, w, h, bpr,
+                                in: CGRect(
+                                    x: $0.minX * CGFloat(w), y: (1 - $0.maxY) * CGFloat(h),
+                                    width: $0.width * CGFloat(w), height: $0.height * CGFloat(h)))
+                        }
             } else {
                 black = false
             }
@@ -431,7 +511,7 @@ extension CanvasView {
                 t.blackLooks = black ? min(t.blackLooks + 1, 9) : 0
                 if CanvasView.isProtected(looks: t.blackLooks, black: now - t.blackSince) {
                     t.blackLooks = 10  // Sentinel: rescued/prompted once for this playback session
-                    log("protected: window \(t.id) plays sound over a black box")
+                    log("protected: window \(t.id) plays sound over a blank video")
                     if Settings.shared.bool("autoRescueDRM") {
                         self.rescueProtectedToDesktop(t, auto: true)
                     } else {
