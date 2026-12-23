@@ -26,7 +26,10 @@ def swap_all(paths, old, new, min_count=1):
 
 
 sources = glob.glob("Sources/*.swift")
-tests = "renderStacks(); renderKeys(); renderSwitches(); renderCard(); renderFirstRun(); renderSettings(); renderNextGen()"
+# A pool for each group: with one for all, every picture stayed until the end, 5 to 8 GB. Keys has none: it makes an
+# AppDelegate, whose signal source traps when it is freed before the app has started.
+groups = ["Stacks", "Switches", "Card", "FirstRun", "Settings", "NextGen"]
+tests = "; ".join(f"autoreleasepool {{ render{g}() }}" for g in groups).replace("; ", "; renderKeys(); ", 1)
 offscreen = 'ProcessInfo.processInfo.environment["STACK_OUT"] != nil'
 
 # The self-check runs the tests and ends there. The canvas has no window, no display link and no Chrome.
