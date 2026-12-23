@@ -54,7 +54,24 @@ func isSystemAuthApp(_ app: NSRunningApplication?) -> Bool {
         || app.executableURL?.lastPathComponent.lowercased() == "coreautha"
 }
 func isChromiumApp(_ a: NSRunningApplication?) -> Bool {
-    a.map { isChromium($0.bundleIdentifier, exe: $0.executableURL?.lastPathComponent) } ?? false
+    a.map {
+        isChromium($0.bundleIdentifier, exe: $0.executableURL?.lastPathComponent)
+            && !startedHeadless($0.processIdentifier)
+    } ?? false
+}
+/// A browser that a script started with no window (--headless) to test a page or take a picture of it. macOS still lists
+/// its window, and it stood on the canvas as a grey tile until the script was done.
+func startedHeadless(_ pid: pid_t) -> Bool {
+    var mib = [CTL_KERN, KERN_PROCARGS2, pid]
+    var size = 0
+    guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return false }
+    var raw = [UInt8](repeating: 0, count: size)
+    guard sysctl(&mib, 3, &raw, &size, nil, 0) == 0, size > 4 else { return false }
+    // how many words, the program's path, the words; then its environment, which is not looked at
+    let words = raw.withUnsafeBytes { Int($0.loadUnaligned(as: Int32.self)) }
+    return raw[4..<size].split(separator: 0).prefix(max(words, 0) + 1).contains {
+        String(decoding: $0, as: UTF8.self).hasPrefix("--headless")
+    }
 }
 // Accessibility helpers (public API): find and move the real Chrome window.
 func axFrame(_ e: AXUIElement) -> CGRect? {

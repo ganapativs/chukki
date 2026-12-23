@@ -709,6 +709,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     // Coming in on a swipe: the Space observer below does it when the swipe has ended.
                     if s.window?.isOnActiveSpace != false { s.updateLOD(force: true) }
                 } else {
+                    log(
+                        String(
+                            format: "light: %.2f times white as the canvas leaves",
+                            s.window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1))
                     s.awayAt = CACurrentMediaTime()  // from here again in a row of swipes
                     s.updateLOD(force: true)
                 }

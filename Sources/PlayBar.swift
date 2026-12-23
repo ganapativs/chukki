@@ -1250,13 +1250,27 @@ extension CanvasView {
         }
         layoutPlay()
     }
+    /// A page's title without the count of what is new: "Inbox (1)" and "Inbox (2)" are one page.
+    func pageName(_ t: Tile) -> String {
+        BrowserRegistry.shared.cleanTitle(
+            t.tabTitle ?? t.window?.title ?? "", bundleID: t.app?.bundleIdentifier
+        ).replacingOccurrences(of: #"\s*\(\d+\+?\)\s*"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
+    /// What stopped in t can still be shown: it has a song's name, or its page is the one in front. A video had stopped,
+    /// another tab came to the front, and the player showed that tab's title: a mailbox that never made a sound.
+    func standsThere(_ t: Tile) -> Bool {
+        guard t.media != .audio, !t.isWeb, t.soundOf == nil, let page = t.playedOn, (t.song?.title ?? "").isEmpty
+        else { return true }
+        return pageName(t) == page
+    }
     /// Everything that plays or stopped a moment ago, the newest first.
     var playing: [Track] {
         let now = CACurrentMediaTime()
         var all = Array(appTracks.values)
         for t in tiles.values
         where !t.closing && t.window != nil
-            && (t.media == .audio && (t.counts || soundCounts(t)) || playHeld.contains(t.id))
+            && (t.media == .audio && (t.counts || soundCounts(t)) || playHeld.contains(t.id) && standsThere(t))
         {
             // Chrome's sound mark follows a press 2 to 4 s later
             let asked = playAsk[t.id].flatMap { now - $0.at < 5 ? $0.on : nil }
@@ -1329,6 +1343,7 @@ extension CanvasView {
     /// the same track costs a comparison.
     func layoutPlay() {
         for t in tiles.values where t.media == .audio && !t.counts { t.counts = soundCounts(t) }
+        for t in tiles.values where t.media == .audio && t.counts && t.playedOn == nil { t.playedOn = pageName(t) }
         playHeld.formIntersection(tiles.keys)
         playAsk = playAsk.filter { tiles[$0.key] != nil }
         sought = sought.filter { tiles[$0.key] != nil }

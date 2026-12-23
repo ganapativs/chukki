@@ -15,6 +15,8 @@
 - Spotlight by a four or five-finger pinch, and another app's popover (dictation, for example), open on your screen while you work in a window, no longer unseen on the hidden display
 - Chukki started behind the lock screen waits for you to unlock, no longer gives up on your windows after 10 seconds
 - Another app's popover over the window you work in is always in its picture; sometimes it was there and you could not see it
+- The player shows what played: a mailbox or chat you open after a video no longer takes the video's place there
+- An invisible browser that a script starts to test a page no longer appears as a grey window
 - Swipes in and out of the canvas no longer start a brightness fade on XDR screens, and the frames that were lost in it are back
 - Swipes between desktops are smoother: a swipe is no longer taken for a Spotlight pinch, and no window is covered or slowed down before the swipe has ended
 - Coming back to the canvas after a while shows your windows at once, no longer a grey box first

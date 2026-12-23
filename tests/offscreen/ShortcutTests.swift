@@ -1522,6 +1522,35 @@ func renderSwitches() {
     vc.setSaver(near, true)
     ok("one from a half painted window is taken again", near.halfPainted)
 
+    // A video stopped and another tab came to the front: its title is not what played.
+    let clip = vc.add(id: 9605, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 0, y: 2400))
+    clip.tabTitle = "A clip (1)"
+    vc.setMedia(clip, .audio)
+    clip.soundAt = CACurrentMediaTime() - 9
+    vc.layoutPlay()
+    vc.setMedia(clip, .quiet)
+    vc.playHeld.insert(clip.id)
+    func shows() -> Bool { vc.playing.contains { $0.tile == clip.id } }
+    ok("a video that stopped stays in the player", shows() && clip.playedOn == "A clip")
+    clip.tabTitle = "Inbox (1) - a mailbox"
+    ok("another tab in front does not take its place there", !shows())
+    clip.tabTitle = "A clip (2)"
+    ok("back on its page it is there again", shows())
+    clip.tabTitle = "Inbox (1) - a mailbox"
+    clip.soundOf = "A clip"
+    ok("a tab that sounds behind the one in front keeps its own name", shows())
+    vc.playHeld.remove(clip.id)
+
+    // A browser that a script started with no window is none of yours.
+    let ghost = Process()
+    ghost.executableURL = URL(fileURLWithPath: "/bin/sh")
+    ghost.arguments = ["-c", "sleep 5", "--headless=new"]
+    try? ghost.run()
+    ok(
+        "a headless browser is known by how it was started",
+        startedHeadless(ghost.processIdentifier) && !startedHeadless(getpid()) && !startedHeadless(1))
+    ghost.terminate()
+
     // A ping is no music.
     let rings = vc.add(id: 9604, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 0, y: 1800))
     rings.tabTitle = "Chat"

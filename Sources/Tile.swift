@@ -404,6 +404,7 @@ final class Tile: NSObject, SCStreamOutput {
         // main thread: the player's own buttons and slider (nil: it cannot be moved), its cover and the
         // song that is from
         songSince = 0.0
+    var playedOn: String?  // the page that made the sound (CanvasView.standsThere)
     var soundOf: String?, soundAt = 0.0  // PlayBar.swift: the title of the tab that sounds, and since when
     var frontAudio = false  // main thread: true when this window's active tab outputs audio (toolbar/page/MediaRemote)
     // MoveOut.swift: the mark of a window you moved out, its size in screen points, and VoiceOver's button for

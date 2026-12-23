@@ -1125,6 +1125,7 @@ extension CanvasView {
         }
         if t.media == .quiet, m == .audio {
             t.soundOf = nil
+            t.playedOn = nil
             t.counts = playHeld.contains(t.id)
         }
         if playAsk[t.id].map({ $0.on == (m == .audio) && now - $0.at < 5 }) != true {

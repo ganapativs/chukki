@@ -162,7 +162,7 @@ final class SteadyLight {
     /// now: the level the screen has as the canvas comes into sight. At plain white nothing fades, and nothing is held.
     static func holds(now: CGFloat, lowPower: Bool) -> Bool { !lowPower && now > 1.01 }
     init?() {
-        guard #available(macOS 26.0, *), let device = Presenter.device, let queue = Presenter.queue else { return nil }
+        guard #available(macOS 26.0, *), let device = Presenter.device, Presenter.queue != nil else { return nil }
         layer.device = device
         layer.pixelFormat = .rgba16Float
         layer.colorspace = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)
@@ -170,11 +170,16 @@ final class SteadyLight {
         layer.preferredDynamicRange = .high
         layer.contentsHeadroom = Self.level
         layer.drawableSize = CGSize(width: 4, height: 4)
-        layer.frame = CGRect(x: 4, y: 4, width: 2, height: 2)
+        layer.frame = CGRect(x: 40, y: 40, width: 2, height: 2)
         layer.zPosition = 9999
         layer.opacity = 0.02
         layer.actions = Chrome.still("hidden", "contents")
-        guard let d = layer.nextDrawable(), let b = queue.makeCommandBuffer() else { return nil }
+    }
+    /// Once, with the layer in the window: macOS drops the picture of a layer that is in none, and an empty one holds
+    /// nothing.
+    func draw() {
+        CATransaction.flush()
+        guard let d = layer.nextDrawable(), let b = Presenter.queue?.makeCommandBuffer() else { return }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = d.texture
         pass.colorAttachments[0].loadAction = .clear
@@ -193,8 +198,10 @@ extension CanvasView {
         if on, light == nil, let l = SteadyLight() {
             light = l
             layer?.addSublayer(l.layer)
+            l.draw()
         }
         light?.layer.isHidden = !on
+        log(String(format: "light: the screen is at %.2f times white, %@", now, on ? "held" : "not held"))
     }
     /// True: the picture goes straight to your screen, and the layer's contents follow once a second (report)
     /// and when this ends: the switcher and a closing tile read them. False: the caller sets the contents
