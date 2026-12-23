@@ -10,7 +10,7 @@ import IOSurface
 func videosOn(_ page: AXUIElement, _ window: AXUIElement) -> [CGRect] {
     var v: CFTypeRef?
     let ask: [String: Any] = [
-        "AXSearchKey": "AXGraphicSearchKey", "AXDirection": "AXDirectionNext", "AXResultsLimit": 200,
+        "AXSearchKey": "AXGraphicSearchKey", "AXDirection": "AXDirectionNext", "AXResultsLimit": 50,
         "AXVisibleOnly": true, "AXImmediateDescendantsOnly": false,
     ]
     AXUIElementCopyParameterizedAttributeValue(
@@ -485,7 +485,7 @@ extension CanvasView {
     static func canBeBlank(_ m: Media, videos: Int, rounds: Int, floats: Bool) -> Bool {
         m == .audio && videos > 0 && rounds == 0 && !floats
     }
-    /// Asks the page where its videos are: every 5 s, and at every look once one is blank, as a scroll moves it. Only
+    /// Asks the page where its videos are: every 5 s, and every 1.5 s once one is blank, as a scroll moves it. Only
     /// where a page may be asked at all (canInspectBrowserDOM).
     private func askVideos(_ t: Tile) {
         guard let ax = t.ax,
@@ -498,7 +498,7 @@ extension CanvasView {
             return
         }
         let now = CACurrentMediaTime()
-        guard now - t.videoBoxesAt > (t.blackLooks == 0 ? 5 : 0.3) else { return }
+        guard now - t.videoBoxesAt > (t.blackLooks == 0 ? 5 : 1.5) else { return }
         t.videoBoxesAt = now
         mediaQueue.async { [weak t] in
             guard let t, !Tile.quitting else { return }
@@ -539,11 +539,13 @@ extension CanvasView {
             let w = s.width
             let h = s.height
             let bpr = s.bytesPerRow
+            var pure = false
             let black: Bool
             if w >= 16, h >= 16, s.pixelFormat == kCVPixelFormatType_32BGRA, bpr >= w * 4 {
                 let p = s.baseAddress.assumingMemoryBound(to: UInt8.self)
+                pure = VideoPart.blackBox(p, w, h, bpr)
                 black =
-                    VideoPart.blackBox(p, w, h, bpr)
+                    pure
                     || !boxes.isEmpty
                         && boxes.allSatisfy {
                             VideoPart.blank(
@@ -565,7 +567,9 @@ extension CanvasView {
                 if CanvasView.isProtected(looks: t.blackLooks, black: now - t.blackSince) {
                     t.blackLooks = 10  // Sentinel: rescued/prompted once for this playback session
                     log("protected: window \(t.id) plays sound over a blank video")
-                    if Settings.shared.bool("autoRescueDRM") {
+                    // by itself only from pure black: another flat colour can be a title card, and that is no reason to take
+                    // the window away
+                    if pure, Settings.shared.bool(.autoRescueDRM) {
                         self.rescueProtectedToDesktop(t, auto: true)
                     } else {
                         self.showToast(

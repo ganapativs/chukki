@@ -779,7 +779,9 @@ extension CanvasView {
                     closeNewWindowPopover(animated: true)
                 }
                 // the end of a drag by the browser's header is no click outside, whoever saw it first (endLostPress)
-                if !onMap, !wasBar, !pressOver, drag?.carried != true, !onBars(pt), mini?.frame.contains(pt) != true {
+                if !onMap, !wasBar, e.type == .rightMouseDown || !pressOver, drag?.carried != true, !onBars(pt),
+                    mini?.frame.contains(pt) != true
+                {
                     hold = holdStep(hold, .clickOutside)
                     // a click on the canvas outside the window: it is no longer yours, and no 2 s look
                     // takes you back. Not a click in another app, on another desktop, or on the PlayBar
@@ -1098,8 +1100,8 @@ extension CanvasView {
         return false
     }
     /// You drag the browser's window by its own header: from here on you drag the tile. The window's own move says so,
-    /// not what lies under the press: the browser knows best which parts of its header are for dragging, and a tab or a
-    /// selection never moves the window. The browser gets a mouse-up, so its drag ends some points from the window's
+    /// not what lies under the press: the browser knows best which parts of its header are for dragging, and a tab among
+    /// others or a selection never moves the window. The browser gets a mouse-up, so its drag ends some points from the window's
     /// place; pointer() sees that mouse-up, brings the window home and calls carry. If it never comes, the window goes
     /// home at your own mouse-up. Following the browser's drag to its end does not work: 42 points above the window the
     /// hidden display ends, and with it the way up.

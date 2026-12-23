@@ -262,7 +262,10 @@ extension CanvasView {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
                     // another display can have come or gone meanwhile
                     DisplayGate.whenQuiet {
-                        guard let self, self.stages.isEmpty, !Tile.quitting else { return }
+                        // behind a shut lid it would be the only display; a screen that comes back makes it (screenChanged)
+                        guard let self, self.stages.isEmpty, !Tile.quitting, !lidClosed() || outsideScreen() else {
+                            return
+                        }
                         self.makeStage(retry: true)
                     }
                 }

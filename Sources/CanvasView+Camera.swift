@@ -781,7 +781,8 @@ extension CanvasView {
             hand?.aim(nil)
             if !cursor.isHidden { cursor.isHidden = true }
         }
-        if dragged, dragHeld { pull() }
+        // a carried one also in the frame that sees you let go: it ends where your hand is
+        if dragged, dragHeld || drag?.carried == true { pull() }
         if drag?.carried == true {
             wake()
             endLostPress()
