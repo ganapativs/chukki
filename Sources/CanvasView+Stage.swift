@@ -52,7 +52,6 @@ extension CanvasView {
     private static var tearOffSpots: [CGWindowID: (point: CGPoint, at: Double)] = [:]
     private static var autoStagingIDs: [CGWindowID: Double] = [:]
     private static var excludedPopups: [CGWindowID: Double] = [:]
-    private static var placeWaitTokens: [CGWindowID: Int] = [:]
     private static var dropPageRetries: [ObjectIdentifier: Int] = [:]
     private static var watchRetryGen: [pid_t: Int] = [:]
     private static let iconCacheLock = NSLock()
@@ -592,10 +591,11 @@ extension CanvasView {
         }  // alone at its place now: its picture is that part of the display again
     }
 
-    /// Its place is another one than `was`. Not a minimized window: stageIt opens it, and it goes to its place when
-    /// you bring it back (refresh).
+    /// It goes to its place: it is not there yet, or its place is another one than `was`. Not a minimized window that was
+    /// there: stageIt opens it, and it goes to its place when you bring it back (refresh).
     func mustMove(_ t: Tile, from was: CGPoint?) -> Bool {
-        page?.id != t.id && t.staged && t.paused != .minimized && was != place(t)?.origin
+        guard page?.id != t.id else { return false }
+        return t.staged ? t.paused != .minimized && was != place(t)?.origin : t.window != nil
     }
     /// The hidden displays end one at a time, 3 s apart: each end is a display change, and one inside another
     /// stopped the window server. Strictly requires `DisplayGate.isQuiet()` and `mayDropMainStage`.
@@ -764,33 +764,27 @@ extension CanvasView {
     }
 
     // Brings a window to its place. A new window can still be opening, full screen, or mid-move: look again
-    // every 0.4 s until its frame is right.
-    func stageIt(_ t: Tile, tries: Int = 0) {
+    // every 0.4 s until its frame is right. of: the ask that a later look belongs to. The newest ask goes on alone, so
+    // anyone may ask at any time.
+    func stageIt(_ t: Tile, tries: Int = 0, of ask: Int? = nil) {
         let t0 = CACurrentMediaTime()
         defer { slow("stage look", t0) }
         // quitting: the windows are on their way back to you (Quit.swift). page: it is where it belongs,
         // pageEnd looks again
-        guard tiles[t.id] === t, !Tile.quitting, page?.id != t.id else { return }
-        // BREAK-IT 9: with no stage (a lid closing while a window opened) the look ended for good and the
-        // tile said "still opening" for the whole run.
-        // one wait per tile (review: each caller that unstages a tile added its own loop)
-        guard let r = place(t) else {
-            guard placeWait.insert(t.id).inserted else { return }
-            Self.placeWaitTokens[t.id, default: 0] &+= 1
-            let tok = Self.placeWaitTokens[t.id] ?? 0
-            return DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak t] in
-                guard let self, let t, !Tile.quitting, Self.placeWaitTokens[t.id] == tok else { return }
-                self.placeWait.remove(t.id)
-                if !t.staged { self.stageIt(t, tries: tries) }
-            }
-        }
+        guard tiles[t.id] === t, !Tile.quitting, page?.id != t.id, ask == nil || ask == t.stageAsk else { return }
+        if ask == nil { t.stageAsk += 1 }
+        let ask = t.stageAsk
+        t.stageAt = t0
+        // no hidden display (the lid): layoutStage asks for every window as soon as there is one. A wait of its own for
+        // each window got lost once, and the tile said "still opening" for the rest of the run
+        guard let r = place(t) else { return }
         // Chrome hung or the Mac slept through the looks. No path re-stages an unstaged tile, so this one
         // tries again (row 9 of review code-3)
         guard tries < 50 else {
             log("stage: window \(t.id) did not reach its place, again in 5 s")
             return DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self, weak t] in
                 guard let self, let t, !Tile.quitting else { return }
-                if !t.staged { self.stageIt(t, tries: 30) }
+                if !t.staged { self.stageIt(t, tries: 30, of: ask) }
             }
         }
         if tries == 0 {
@@ -803,7 +797,7 @@ extension CanvasView {
         let again = { [weak self, weak t] in
             DispatchQueue.main.asyncAfter(deadline: .now() + (tries < 3 ? 0.04 : tries < 10 ? 0.1 : 0.4)) {
                 guard let self, let t, !Tile.quitting else { return }
-                self.stageIt(t, tries: tries + 1)
+                self.stageIt(t, tries: tries + 1, of: ask)
             }
         }  // any thread: it only books the next look
         guard let pid = t.pid else { return again() }
@@ -871,7 +865,7 @@ extension CanvasView {
                     guard let self, let t, self.tiles[id] === t else { return }
                     log("stage: window \(id) keeps \(Int(f.width))x\(Int(f.height)), Chrome's own size")
                     self.takeSize(t, f.size)
-                    self.stageIt(t, tries: tries + 1)
+                    self.stageIt(t, tries: tries + 1, of: ask)
                 }
             }
             // it keeps its frame, so the frame above still holds
@@ -1680,6 +1674,13 @@ extension CanvasView {
                                 {
                                     self.lookDue = true
                                 }  // an old answer moves nothing, but it asks again
+                                // Its looks come 5 s apart at most (stageIt). None for longer: they got lost.
+                                if !t.staged, !t.closing, t0 - t.stageAt > 8, self.place(t) != nil,
+                                    !mini.contains(w.windowID)
+                                {
+                                    log("stage: nobody looked for window \(t.id) any more, again")
+                                    self.stageIt(t)
+                                }
                                 if t.staged, t0 - readAt < 0.1, w.windowID != nativeTestID, w.windowID != self.peeking,
                                     NSEvent.pressedMouseButtons == 0, let r = self.place(t), !mini.contains(w.windowID),
                                     full.contains(w.windowID) || !(frames[w.windowID].map { near($0, r) } ?? true)
@@ -1966,7 +1967,6 @@ extension CanvasView {
         Self.tearOffSpots.removeValue(forKey: t.id)
         Self.autoStagingIDs.removeValue(forKey: t.id)
         Self.excludedPopups.removeValue(forKey: t.id)
-        Self.placeWaitTokens.removeValue(forKey: t.id)
         miniClosed.remove(t.id)
         hold = holdStep(hold, .gone(t))  // not yours any more, and its last picture (about 27.6 MB) is let go
         // the metal layer's 2 drawables (54 MB) and its hold on the tile go now, not at the next report
@@ -2243,7 +2243,6 @@ extension CanvasView {
             Self.tearOffSpots.removeValue(forKey: id)
             Self.autoStagingIDs.removeValue(forKey: id)
             Self.excludedPopups.removeValue(forKey: id)
-            Self.placeWaitTokens.removeValue(forKey: id)
         }
         if let p = pip, p.ax.map({ CFEqual($0, e) }) == true || (id != nil && p.id == id) {
             if let pid = p.pid, let o = watchers[pid], let ax = p.ax {

@@ -26,7 +26,7 @@
 - Spotlight by a pinch, and another app's popover such as dictation, open where you can see them while you work in a window
 - Settings, Report Issue, the tour and the first-run card have clearer texts, readable buttons and one shape for all of them. Each icon has one meaning
 - A right-click menu near the edge of a window shows in full
-- The first full-screen video takes about 3 seconds to open. While it plays, your other windows pause
+- A full-screen video opens behind a calm black screen, with no stretched picture. The first one takes about 3 seconds. While it plays, your other windows pause
 
 ### Fixed
 

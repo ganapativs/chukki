@@ -36,6 +36,9 @@ enum Tokens {
     static var inkTertiary: CGFloat { inks(light: Settings.shared.theme.light).tertiary }
     static var keyCapFill: CGFloat { highContrast ? 0.22 : 0.10 }  // of the ink
     static let scrim = NSColor(white: 0, alpha: 0.35)
+    // black before a page's full screen, in and out (PageFull.swift)
+    static var pageCover: Double { time(0.12) }
+    static var pageShown: Double { time(0.25) }
     /// A window that has no picture yet (placeholder, state card ghost, a tile before its first picture), and
     /// the text on it: dark on the dark themes, light on Paper.
     static func placeholder(light: Bool) -> NSColor { light ? hex(0xE4E3DF) : hex(0x1A1A1D) }

@@ -1851,6 +1851,12 @@ private func sharedStage(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Voi
     ok("a window lies in its own half", right.map { h in v.place(a).map(h.contains) == true } == true)
     v.stageParts = 1
     v.stageBounds = Area(each: [CGRect(x: 4000, y: 1000, width: 1808, height: 1135)])
+    v.pageStart(a)
+    ok("a page on its way into full screen: black over the old and stretched pictures", v.pageCover?.superview === v)
+    ok("and every click goes through it", v.pageCover?.hitTest(CGPoint(x: 9, y: 9)) == nil)
+    v.page = nil
+    ok("the page is out again: no black stays", v.pageCover == nil)
+    v.full = nil
     v.page = (a.id, a.size, false)
     ok("a page's full screen has all of the narrow one, before the places follow", v.place(a) == v.stageBounds.each[0])
     v.page = nil
@@ -1912,6 +1918,19 @@ private func lidTuck(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Void) {
     a.paused = .minimized
     ok("a minimized window is not opened to go to its place", !v.mustMove(a, from: .zero))
     a.paused = nil
+    a.staged = false
+    ok(
+        "a window that is not at its place goes there when there are places again",
+        v.mustMove(a, from: v.place(a)?.origin))
+    v.places = []
+    v.stageIt(a)
+    let first = a.stageAsk
+    v.stageIt(a)
+    a.stageAt = 0
+    v.stageIt(a, of: first)
+    ok(
+        "only the newest ask for a window goes on, with no hidden display too",
+        a.stageAsk == first + 1 && a.stageAt == 0)
     // macOS's notice at each step of a brightness fade: no display changed
     v.noteDisplays()
     let (real, any) = (DisplayGate.lastReal, DisplayGate.lastChange)

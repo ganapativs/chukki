@@ -122,6 +122,7 @@ final class Tile: NSObject, SCStreamOutput {
             if staged != oldValue { Tile.onSlotStateChange?() }
         }
     }  // whether the window has reached it
+    var stageAsk = 0, stageAt = 0.0  // stageIt: the newest ask for its place, the last look
     // under Tile.lock: in a part of the stage of this size in pixels, a point just inside each corner of the
     // window (parts of 1)
     var edges: (w: Int, h: Int, at: [CGPoint])?

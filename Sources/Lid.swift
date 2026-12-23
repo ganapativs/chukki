@@ -181,8 +181,10 @@ extension CanvasView {
             // a page still in full screen: out first, a change of its own
             if self.lidPage {
                 self.lidPage = false
+                let asked = CACurrentMediaTime()
                 return self.pagesOut { [weak self] _ in
-                    DisplayGate.markChanged()
+                    // out since the display went (its answer comes after 0.7 s then): no change now, so no wait for one
+                    if CACurrentMediaTime() - asked > 1 { DisplayGate.markChanged() }
                     self?.lidBack()
                 }
             }

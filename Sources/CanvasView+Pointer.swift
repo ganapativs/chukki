@@ -256,6 +256,7 @@ extension CanvasView {
     func goIn(_ t: Tile, u: CGFloat, v: CGFloat, click allowed: Bool = true, fly: Bool = true) {
         guard t.staged, let r = place(t) else {
             log("in: window \(t.id) is not at its place on the stage yet: no way in")
+            if t.window != nil, CACurrentMediaTime() - t.stageAt > 1 { stageIt(t) }
             return showToast(Copy.Toast.stillOpening)
         }
         coachStep("coachClicked")  // Toast.swift

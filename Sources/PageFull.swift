@@ -29,9 +29,9 @@ extension CanvasView {
         t.want = nil
         t.region = d
         log("full screen: window \(t.id) stays, on a hidden display of \(Int(d.width))x\(Int(d.height))")
+        coverPage()
         glide(to: tileView(t))
         if stageParts > 1 {
-            showToast(Copy.Toast.pageGrows)
             narrowStage(t)  // then pageLook
         } else {
             pageLook(t)
@@ -61,13 +61,47 @@ extension CanvasView {
                 if self.focus === t { self.glide(to: self.tileView(t)) }
                 self.fadeBars()
                 self.wake()
+                self.pagePlays(t, until: CACurrentMediaTime() + 1.5)
             }
+        }
+    }
+    /// The way in is a change of the window's size, of the view and of the picture, one after the other, and the first
+    /// time the hidden display changes too: 3 s of old and stretched pictures. Black lies over it all, as before a film.
+    private func coverPage() {
+        guard pageCover == nil else { return }
+        let c = PageCover(frame: bounds)
+        pageCover = c
+        addSubview(c)
+        c.fade(to: 1, Tokens.pageCover)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak c] in c?.wait() }
+    }
+    func uncoverPage() {
+        guard let c = pageCover else { return }
+        pageCover = nil
+        c.fade(to: 0, Tokens.pageShown) { c.removeFromSuperview() }
+    }
+    /// The cover goes when the page moves at its full size: 4 new pictures of its part of the hidden display, seen at 50
+    /// ms steps, with the view at rest. A paused video sends none: 1.5 s at most.
+    private func pagePlays(_ t: Tile, _ seen: Int = 0, _ last: UInt64 = 0, until end: Double) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak t] in
+            guard let self, let t, self.page?.id == t.id, self.pageCover != nil else { return }
+            Tile.lock.lock()
+            let at = t.pictureStageTime
+            Tile.lock.unlock()
+            let calm = t.shown != nil && t.shown == self.stageRect(t) && t.sizing == nil && self.fly == nil
+            let n = !calm ? 0 : at != last ? seen + 1 : seen
+            if n >= 4 || CACurrentMediaTime() > end {
+                log("full screen: window \(t.id) shown\(n >= 4 ? "" : ", with no new picture yet")")
+                return self.uncoverPage()
+            }
+            self.pagePlays(t, n, at, until: end)
         }
     }
     /// Focus ended (the view left the window, another window): the page goes out of full screen too. pageEnd
     /// follows on Chrome's word.
     func askPageOut(_ t: Tile) {
         log("full screen: window \(t.id) asked out, focus is over")
+        uncoverPage()
         t.hold(nil)
         pagesOut(quick: true) { [weak self, weak t] ok in
             guard let self, let t, self.page?.id == t.id else { return }
@@ -187,6 +221,53 @@ extension CanvasView {
         stageIt(t)
         fadeBars()
         wake()
+    }
+}
+
+/// Black over the whole canvas on a page's way into full screen (coverPage), with a spinner when it takes longer.
+final class PageCover: NSView {
+    private let spinner = NSProgressIndicator(), label = NSTextField(labelWithString: Copy.Toast.pageGrows)
+    private let both = NSStackView()
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        autoresizingMask = [.width, .height]
+        appearance = NSAppearance(named: .darkAqua)
+        wantsLayer = true
+        layer?.backgroundColor = .black
+        alphaValue = 0
+        spinner.style = .spinning
+        spinner.isIndeterminate = true
+        label.font = .systemFont(ofSize: 13)
+        label.textColor = .secondaryLabelColor
+        both.orientation = .vertical
+        both.spacing = 12
+        both.setViews([spinner, label], in: .center)
+        both.alphaValue = 0
+        both.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(both)
+        NSLayoutConstraint.activate([
+            both.centerXAnchor.constraint(equalTo: centerXAnchor),
+            both.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func hitTest(_ p: NSPoint) -> NSView? { nil }
+    func fade(to a: CGFloat, _ seconds: Double, then: (() -> Void)? = nil) {
+        NSAnimationContext.runAnimationGroup {
+            $0.duration = seconds
+            animator().alphaValue = a
+        } completionHandler: {
+            then?()
+        }
+    }
+    /// It takes longer than a blink: say so.
+    func wait() {
+        guard superview != nil else { return }
+        spinner.startAnimation(nil)
+        NSAnimationContext.runAnimationGroup {
+            $0.duration = Tokens.pageShown
+            both.animator().alphaValue = 1
+        }
     }
 }
 
