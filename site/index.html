@@ -64,28 +64,19 @@ a{color:inherit}
 .fingers i{position:absolute;width:23%;aspect-ratio:1;border-radius:50%;background:var(--mint)}
 .fingers i::after{content:"";position:absolute;inset:0;border-radius:50%;border:2px solid var(--mint);opacity:0}
 .fingers i:nth-child(1){left:0;top:27%;width:24%}.fingers i:nth-child(2){left:27.5%;top:0;width:26%}.fingers i:nth-child(3){left:56%;top:8%;width:23%}.fingers i:nth-child(4){left:81%;top:47%;width:18%}
-#quiet{background:var(--blush);color:var(--blush-ink);display:flex;flex-direction:column;justify-content:center;padding:clamp(28px,4.6vw,84px) clamp(28px,11vw,200px)}
-#quiet p{color:inherit;margin-top:clamp(18px,2vw,32px);font-size:clamp(17px,1.45vw,23px);line-height:1.4;max-width:25em}
-#craft{background:var(--page);color:var(--ink);display:flex;flex-direction:column;justify-content:center;gap:clamp(14px,2.2vw,28px);padding:clamp(24px,4vw,64px) clamp(24px,4.6vw,76px)}
-#craft .head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px 28px}
-#craft .head p{font-size:clamp(14px,1.15vw,19px);max-width:30em}
-#craft .pair{display:grid;grid-template-columns:1fr 1fr;gap:clamp(12px,1.8vw,24px);min-height:0}
-#craft .shotcard{margin:0;background:transparent;box-shadow:none;display:flex;flex-direction:column;gap:8px}
-#craft .shotcard img{width:100%;height:auto;aspect-ratio:16/10;object-fit:cover;display:block;border-radius:10px;border:1px solid var(--line)}
-#craft .shotcard figcaption{padding:2px 2px 0;font-size:clamp(11.5px,.92vw,13.5px);color:var(--soft);display:flex;justify-content:space-between;gap:12px;line-height:1.45}
-#craft .specs{display:grid;grid-template-columns:repeat(4,1fr);gap:clamp(12px,1.6vw,24px);padding-top:14px;border-top:1px solid var(--line)}
-#craft .specs div strong{display:block;font-size:clamp(12px,.95vw,15px);font-weight:600;color:var(--ink);letter-spacing:-.015em;line-height:1.35}
-#craft .specs div span{display:block;font-size:clamp(11.5px,.88vw,13px);color:var(--soft);line-height:1.5;margin-top:4px}
-#nextgen{background:var(--page);color:var(--ink);display:flex;flex-direction:column;justify-content:center;gap:clamp(14px,2.2vw,26px);padding:clamp(24px,4vw,64px) clamp(24px,4.6vw,76px)}
-#nextgen .head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px 28px}
-#nextgen .head p{font-size:clamp(14px,1.15vw,19px);max-width:32em}
-#nextgen .trio{display:grid;grid-template-columns:repeat(3,1fr);gap:clamp(12px,1.5vw,20px);min-height:0}
-#nextgen .shotcard{margin:0;background:transparent;box-shadow:none;display:flex;flex-direction:column;gap:8px}
-#nextgen .shotcard img{width:100%;height:auto;aspect-ratio:16/10;object-fit:cover;display:block;border-radius:10px;border:1px solid var(--line)}
-#nextgen .shotcard figcaption{padding:2px 2px 0;font-size:clamp(11.5px,.9vw,13px);color:var(--soft);display:flex;justify-content:space-between;gap:10px;line-height:1.45}
-#nextgen .specs{display:grid;grid-template-columns:repeat(3,1fr);gap:clamp(12px,1.6vw,24px);padding-top:14px;border-top:1px solid var(--line)}
-#nextgen .specs div strong{display:block;font-size:clamp(12px,.95vw,15px);font-weight:600;color:var(--ink);letter-spacing:-.015em;line-height:1.35}
-#nextgen .specs div span{display:block;font-size:clamp(11.5px,.88vw,13px);color:var(--soft);line-height:1.5;margin-top:4px}
+#more{background:var(--page);display:flex;flex-direction:column;justify-content:center;gap:clamp(16px,2.6vh,30px);padding:clamp(24px,4.4vh,56px) clamp(20px,4.6vw,76px)}
+#more .head p{font-size:clamp(16px,1.25vw,20px);margin-top:10px;max-width:46em}
+#more .bento{flex:0 1 min(620px,42vw);min-height:0;display:grid;grid-template:1fr 1fr/1.2fr 1fr 1fr;gap:clamp(12px,1.5vw,22px)}
+#more figure{margin:0;min-height:0;min-width:0;display:flex;flex-direction:column;gap:8px}
+#more figure:first-child{grid-row:span 2}
+#more figure img{flex:1;min-height:0;width:100%;height:0;object-fit:cover;border-radius:12px;background:var(--bar)}
+#more figcaption{display:flex;justify-content:space-between;gap:12px;font-size:14px;line-height:1.4;color:var(--ink)}
+#more kbd{font:inherit;color:var(--soft);white-space:nowrap}
+#more .private{background:var(--blush);color:var(--blush-ink);border-radius:12px;padding:clamp(14px,1.5vw,24px);display:flex;flex-direction:column;justify-content:flex-end;gap:8px;min-height:0;overflow:hidden}
+#more .private h3{font-size:clamp(20px,1.8vw,28px);line-height:1.08;letter-spacing:-.028em;font-weight:700;text-wrap:balance}
+#more .private p{color:inherit;font-size:14px;line-height:1.4}
+#more ul{list-style:none;padding:0;display:grid;grid-template-columns:repeat(5,1fr);gap:clamp(12px,1.5vw,22px);font-size:14px;line-height:1.42;color:var(--soft)}
+#more strong{display:block;font-weight:600;color:var(--ink)}
 
 .pic{overflow:hidden;background:var(--bar)}
 .pic img{width:100%;height:auto}
@@ -106,13 +97,14 @@ a{color:inherit}
 html:not(.fly) #home{min-height:100svh}
 html:not(.fly) :is(#all,#film,#stack,#end){max-width:1180px;margin:0 auto;padding:clamp(80px,11vw,150px) 24px}
 html:not(.fly) .cap p{margin-top:14px;max-width:34em;font-size:19px}
-html:not(.fly) #pics{max-width:1180px;margin:0 auto;padding:0 24px clamp(60px,9vw,130px);columns:2;column-gap:20px}
+html:not(.fly) #pics{max-width:1180px;margin:0 auto;padding:0 24px clamp(60px,9vw,130px);columns:3;column-gap:20px}
 html:not(.fly) .pic{break-inside:avoid;margin-bottom:20px;border-radius:12px;box-shadow:var(--shadow)}
 html:not(.fly) .bar{height:30px;font-size:13px}
-html:not(.fly) #tap{min-height:100svh}html:not(.fly) :is(#craft,#nextgen){max-width:1180px;margin:0 auto;border-radius:20px;box-shadow:var(--shadow)}html:not(.fly) #quiet{min-height:82svh}html:not(.fly) #stack .cap{margin-top:-60px}
+html:not(.fly) #tap{min-height:100svh}
+html:not(.fly) #more{max-width:1180px;margin:0 auto;border-radius:20px;box-shadow:var(--shadow)}html:not(.fly) #more .bento{flex:none;height:560px}html:not(.fly) #stack{padding-top:0}
 html:not(.fly) .reel{border-radius:14px;box-shadow:var(--shadow);margin-bottom:34px;width:100%;height:auto}
 html:not(.fly) #end{display:flex;flex-wrap:wrap;align-items:center;gap:60px 90px}
-html:not(.fly) #icon{display:none}
+html:not(.fly) :is(#icon,.flying){display:none}
 html:not(.fly) #end::before{content:"";width:min(340px,70vw);aspect-ratio:1;background:url(assets/chukki.svg) center/contain}
 html:not(.fly) #endtext{flex:1 1 300px;min-width:0;max-width:460px}
 
@@ -139,42 +131,52 @@ html:not(.fly) #endtext{flex:1 1 300px;min-width:0;max-width:460px}
 /* The backdrop too: without this Chrome painted all of it again in every frame, and the windows waited for that. */
 .fly #backdrop,.fly .moving :is(#world,.tile,.over){will-change:transform}
 .fly .dim .tile:not(.trip),.fly .alone .tile:not(#reel){opacity:0}
-.fly .cap{width:min(560px,calc(var(--W) - 40px));opacity:0;transition:opacity .28s var(--out);pointer-events:none}
+.fly .cap{width:min(560px,calc(var(--W) - 40px));opacity:0;transition:opacity .14s var(--out);pointer-events:none}
 .fly #all{width:min(var(--capw),calc(var(--W) - 40px))}
 .fly #filmcap h2{white-space:nowrap}
 .fly .cap p{margin:10px 0 0;max-width:31em;font-size:clamp(17px,1.2vw,21px)}
-.fly .cap.on{opacity:1;transition-duration:.6s}
+.fly .cap.on{opacity:1;transition-duration:.4s}
 .fly #icon{pointer-events:none;will-change:transform,opacity}
 .fly #icon canvas{display:block;width:100%;height:100%}
 .fly #icon picture{display:none}
-.fly #endtext{width:min(460px,calc(var(--W) - 48px),max(42vw,340px));opacity:0;transition:opacity .3s var(--out);cursor:auto}
+.fly #endtext{width:min(460px,calc(var(--W) - 48px),max(42vw,340px));opacity:0;transition:opacity .14s var(--out);cursor:auto}
 .fly #endtext.on{opacity:1;transition:opacity .3s var(--out)}
 .fly #map{display:block;position:fixed;right:18px;bottom:18px;width:clamp(100px,10.2vw,148px);aspect-ratio:1.48;border-radius:16px;cursor:pointer;background:var(--glass);border:1px solid var(--glass-edge);
   -webkit-backdrop-filter:blur(20px) saturate(1.7);backdrop-filter:blur(20px) saturate(1.7);box-shadow:0 8px 28px rgb(70 20 45/.14);opacity:0;transform:scale(.94);transform-origin:100% 100%;pointer-events:none;transition:opacity .25s var(--out),transform .25s var(--out)}
 .fly #map.on{opacity:1;transform:none;pointer-events:auto}
 @media (prefers-reduced-transparency:reduce){.fly #map{background:var(--page);-webkit-backdrop-filter:none;backdrop-filter:none}}
-.fly #tap.on .fingers i{animation:tap .62s .5s var(--out) backwards}
-.fly #tap.on .fingers i::after{animation:ring 1s .72s var(--out)}
-.fly #tap.on i:nth-child(1){animation-delay:.53s}.fly #tap.on i:nth-child(3){animation-delay:.52s}.fly #tap.on i:nth-child(4){animation-delay:.58s}
+.fly #tap.on .fingers i{animation:tap .5s .26s var(--out) backwards}
+.fly #tap.on .fingers i::after{animation:ring .8s .44s var(--out)}
+.fly #tap.on i:nth-child(1){animation-delay:.29s}.fly #tap.on i:nth-child(3){animation-delay:.28s}.fly #tap.on i:nth-child(4){animation-delay:.34s}
+/* Which window you would go into, as in the app. */
+@media (hover:hover) and (pointer:fine){.fly .tile:not(.here):hover{outline:calc(var(--r)*.4) solid var(--rasp)}}
+/* Press the page about the tap: the four fingers go down with yours. */
+.fly #tap .fingers i{transition:transform .22s var(--out)}
+.fly #tap.here:active .fingers i{transform:scale(.88);transition-duration:.09s}
 @keyframes tap{0%{transform:translateY(-26%) scale(1.14);opacity:.35}45%{transform:scale(.88);opacity:1}100%{transform:none}}
 @keyframes ring{0%{opacity:.9;transform:none}100%{opacity:0;transform:scale(1.75)}}
 .shot *{transition:none!important;animation:none!important}
 
 @media (max-width:700px){
   h1,.big{font-size:clamp(46px,14.6vw,66px)}
-  #tap .big{font-size:8.6vw}#quiet{padding:28px}
+  #tap .big{font-size:8.6vw}
   .fly #filmcap h2{white-space:normal}
   .fingers{width:82%;right:9%;top:13%}
   .fly .cap p,.fly #endtext p{font-size:16px}
   .fly #endtext>*+*{margin-top:15px}
-  #craft .pair{grid-template-columns:1fr}
-  #craft .specs{grid-template-columns:1fr 1fr}
-  #nextgen{gap:10px;padding:28px 34px}
-  #nextgen .trio{grid-template-columns:1fr 1fr;gap:10px}
-  #nextgen .trio .shotcard:first-child{grid-column:1 / -1}
-  #nextgen .specs{grid-template-columns:1fr;gap:8px;padding-top:10px}
-  html:not(.fly) #pics{columns:1}
+  #tap{padding-bottom:48px}
+  #more{padding:54px 34px}
+  #more .bento{flex-basis:620px;grid-template:1.35fr 1fr auto/1fr 1fr}
+  #more figure:first-child,#more .private{grid-column:1/-1;grid-row:auto}
+  #more figure:nth-child(4){display:none}
+  #more ul{grid-template-columns:1fr 1fr;gap:4px 14px}
+  .fly #more li span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)} /* no room, but a screen reader still gets it */
+  html:not(.fly) #pics{columns:2;column-gap:12px}
+  html:not(.fly) .pic{margin-bottom:12px}
 }
+@media (max-width:700px) and (max-height:700px){.fly #more ul{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}}
+/* A phone has no Terminal, and no first launch to get past. */
+@media (max-width:700px) and (pointer:coarse){.mac{display:none!important}}
 </style>
 </head>
 <body>
@@ -195,21 +197,21 @@ html:not(.fly) #endtext{flex:1 1 300px;min-width:0;max-width:460px}
 
   <section id="all" class="cap">
     <h2>Oh, there it is.</h2>
-    <p>Chukki lays your browser windows (Chrome, Safari, Safari Technology Preview, Firefox, Brave, Edge, and Dia, all enabled by default) out on one big canvas, all of them live. Leave them in a mess if you like. You can see where everything is.</p>
+    <p>Chukki lays your browser windows out on one big canvas, all of them live. Leave them in a mess if you like. You can see where everything is.</p>
   </section>
 
   <div id="pics">
-    <figure class="tile pic" id="earth"><div class="bar" aria-hidden="true">earth.nullschool.net</div><img src="assets/earth-1280.webp" srcset="assets/earth-1280.webp 1280w, assets/earth.webp 2250w" sizes="(max-width:700px) 90vw, 34vw" width="900" height="860" decoding="async" alt="A globe with the wind drawn on it"></figure>
-    <figure class="tile pic" id="gumroad"><div class="bar" aria-hidden="true">gumroad.com</div><img src="assets/gumroad-1280.webp" srcset="assets/gumroad-1280.webp 1280w, assets/gumroad.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="800" decoding="async" alt="Gumroad's home page, with big pink coins"></figure>
-    <figure class="tile pic trip" id="hampimap"><div class="bar" aria-hidden="true">openstreetmap.org</div><img src="assets/hampimap-1280.webp" srcset="assets/hampimap-1280.webp 1280w, assets/hampimap.webp 2500w" sizes="(max-width:700px) 90vw, 34vw" width="1000" height="800" decoding="async" alt="OpenStreetMap, open on Hampi"></figure>
-    <figure class="tile pic trip" id="hampiwiki"><div class="bar" aria-hidden="true">en.wikipedia.org</div><img src="assets/hampiwiki-1280.webp" srcset="assets/hampiwiki-1280.webp 1280w, assets/hampiwiki.webp 2240w" sizes="(max-width:700px) 90vw, 34vw" width="1120" height="800" decoding="async" alt="Wikipedia's article on Hampi"></figure>
-    <figure class="tile pic" id="monterey"><div class="bar" aria-hidden="true">montereybayaquarium.org</div><img src="assets/monterey-1280.webp" srcset="assets/monterey-1280.webp 1280w, assets/monterey.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="800" decoding="async" alt="A jellyfish on the Monterey Bay Aquarium's home page"></figure>
-    <figure class="tile pic" id="sarmaya"><div class="bar" aria-hidden="true">sarmaya.in</div><img src="assets/sarmaya-1280.webp" srcset="assets/sarmaya-1280.webp 1280w, assets/sarmaya.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="800" decoding="async" alt="Sarmaya, a Mumbai museum, showing an old botanical drawing"></figure>
-    <figure class="tile pic" id="ultra"><div class="bar" aria-hidden="true">ultraviolette.com</div><img src="assets/ultra-1280.webp" srcset="assets/ultra-1280.webp 1280w, assets/ultra.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="800" decoding="async" alt="A yellow Ultraviolette electric motorbike in a hangar"></figure>
-    <figure class="tile pic" id="ektype"><div class="bar" aria-hidden="true">ektype.in</div><img src="assets/ektype-1280.webp" srcset="assets/ektype-1280.webp 1280w, assets/ektype.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="800" decoding="async" alt="Ek Type, a type foundry, with posters in Indian scripts"></figure>
-    <figure class="tile pic" id="playdate"><div class="bar" aria-hidden="true">play.date</div><img src="assets/playdate-1280.webp" srcset="assets/playdate-1280.webp 1280w, assets/playdate.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="800" decoding="async" alt="The Playdate, a small yellow game console with a crank"></figure>
-    <figure class="tile pic trip" id="hampi"><div class="bar" aria-hidden="true">incredibleindia.gov.in</div><img src="assets/hampi-1280.webp" srcset="assets/hampi-1280.webp 1280w, assets/hampi.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="800" decoding="async" alt="Incredible India's page on Hampi, looking out between stone pillars"></figure>
-    <figure class="tile pic" id="paperboat"><div class="bar" aria-hidden="true">paperboatdrinks.com</div><img src="assets/paperboat-1280.webp" srcset="assets/paperboat-1280.webp 1280w, assets/paperboat.webp 3200w" sizes="(max-width:700px) 90vw, 34vw" width="1280" height="740" decoding="async" alt="Paper Boat's home page, a cartoon of two children with a cart of drinks"></figure>
+    <figure class="tile pic" id="earth"><div class="bar" aria-hidden="true">earth.nullschool.net</div><img src="assets/earth-1280.webp" srcset="assets/earth-1280.webp 1280w, assets/earth.webp 2250w" sizes="(max-width:700px) 90vw, 600px" width="900" height="860" decoding="async" alt="A globe with the wind drawn on it"></figure>
+    <figure class="tile pic" id="gumroad"><div class="bar" aria-hidden="true">gumroad.com</div><img src="assets/gumroad-1280.webp" srcset="assets/gumroad-1280.webp 1280w, assets/gumroad.webp 3200w" sizes="(max-width:700px) 90vw, 600px" width="1280" height="800" decoding="async" alt="Gumroad's home page, with big pink coins"></figure>
+    <figure class="tile pic trip" id="hampimap"><div class="bar" aria-hidden="true">openstreetmap.org</div><img src="assets/hampimap-1280.webp" srcset="assets/hampimap-1280.webp 1280w, assets/hampimap.webp 2500w" sizes="(max-width:700px) 90vw, 600px" width="1000" height="800" decoding="async" alt="OpenStreetMap, open on Hampi"></figure>
+    <figure class="tile pic trip" id="hampiwiki"><div class="bar" aria-hidden="true">en.wikipedia.org</div><img src="assets/hampiwiki-1280.webp" srcset="assets/hampiwiki-1280.webp 1280w, assets/hampiwiki.webp 2240w" sizes="(max-width:700px) 90vw, 600px" width="1120" height="800" decoding="async" alt="Wikipedia's article on Hampi"></figure>
+    <figure class="tile pic" id="monterey"><div class="bar" aria-hidden="true">montereybayaquarium.org</div><img src="assets/monterey-1280.webp" srcset="assets/monterey-1280.webp 1280w, assets/monterey.webp 3200w" sizes="(max-width:700px) 90vw, 600px" width="1280" height="800" decoding="async" alt="A jellyfish on the Monterey Bay Aquarium's home page"></figure>
+    <figure class="tile pic" id="sarmaya"><div class="bar" aria-hidden="true">sarmaya.in</div><img src="assets/sarmaya-1280.webp" srcset="assets/sarmaya-1280.webp 1280w, assets/sarmaya.webp 3200w" sizes="(max-width:700px) 90vw, 600px" width="1280" height="800" decoding="async" alt="Sarmaya, a Mumbai museum, showing an old botanical drawing"></figure>
+    <figure class="tile pic" id="ultra"><div class="bar" aria-hidden="true">ultraviolette.com</div><img src="assets/ultra-1280.webp" srcset="assets/ultra-1280.webp 1280w, assets/ultra.webp 3200w" sizes="(max-width:700px) 90vw, 600px" width="1280" height="800" decoding="async" alt="A yellow Ultraviolette electric motorbike in a hangar"></figure>
+    <figure class="tile pic" id="ektype"><div class="bar" aria-hidden="true">ektype.in</div><img src="assets/ektype-1280.webp" srcset="assets/ektype-1280.webp 1280w, assets/ektype.webp 3200w" sizes="(max-width:700px) 90vw, 600px" width="1280" height="800" decoding="async" alt="Ek Type, a type foundry, with posters in Indian scripts"></figure>
+    <figure class="tile pic" id="playdate"><div class="bar" aria-hidden="true">play.date</div><img src="assets/playdate-1280.webp" srcset="assets/playdate-1280.webp 1280w, assets/playdate.webp 3200w" sizes="(max-width:700px) 90vw, 600px" width="1280" height="800" decoding="async" alt="The Playdate, a small yellow game console with a crank"></figure>
+    <figure class="tile pic trip" id="hampi"><div class="bar" aria-hidden="true">incredibleindia.gov.in</div><img src="assets/hampi-1280.webp" srcset="assets/hampi-1280.webp 1280w, assets/hampi.webp 3200w" sizes="(max-width:700px) 90vw, 600px" width="1280" height="800" decoding="async" alt="Incredible India's page on Hampi, looking out between stone pillars"></figure>
+    <figure class="tile pic" id="paperboat"><div class="bar" aria-hidden="true">paperboatdrinks.com</div><img src="assets/paperboat-1280.webp" srcset="assets/paperboat-1280.webp 1280w, assets/paperboat.webp 3200w" sizes="(max-width:700px) 90vw, 600px" width="1280" height="740" decoding="async" alt="Paper Boat's home page, a cartoon of two children with a cart of drinks"></figure>
   </div>
 
   <section id="tap" class="tile page">
@@ -228,71 +230,41 @@ html:not(.fly) #endtext{flex:1 1 300px;min-width:0;max-width:460px}
 
   <section id="stack"><div class="cap" id="stackcap">
     <h2>Pile up the ones that go together.</h2>
-    <p>This one's a trip to Hampi. Open it when you need something, and drag the rest wherever you like. Drop a window on the right half of another and they swap places instead.</p>
+    <p><span class="flying">This one's a trip to Hampi. </span>Open a stack when you need something, and drag the rest wherever you like. Drop a window on the right half of another and they swap places instead.</p>
   </div></section>
 
-  <section id="craft" class="tile page">
-    <div class="head">
-      <h2>Built for deep work.</h2>
-      <p>Quiet chrome when you want focus, zero-flicker reflow, and live controls that stay out of your way.</p>
-    </div>
-    <div class="pair">
-      <figure class="shotcard">
-        <img src="assets/zen-1280.webp" srcset="assets/zen-1280.webp 1280w, assets/zen.webp 2560w" sizes="(max-width:700px) 88vw, 44vw" width="1280" height="800" decoding="async" alt="Zen Mode folding the chrome away over windows from Chrome, Firefox, Brave, Edge, and Safari">
-        <figcaption><span>Zen Mode</span><span>⌃⌥Z</span></figcaption>
-      </figure>
-      <figure class="shotcard">
-        <img src="assets/launcher-1280.webp" srcset="assets/launcher-1280.webp 1280w, assets/launcher.webp 1500w" sizes="(max-width:700px) 88vw, 44vw" width="1280" height="800" decoding="async" alt="The + launcher listing Chrome, Safari, Safari Technology Preview, Firefox, Brave, Edge, and Dia, over windows from several browsers">
-        <figcaption><span>Seven browsers, one + button</span><span>⌘N</span></figcaption>
-      </figure>
-    </div>
-    <div class="specs">
-      <div><strong>Zen Mode</strong><span>Folds toolbar, map, and music bar into one centered pill.</span></div>
-      <div><strong>Always-Live Pins</strong><span>Keep key videos or dashboards live while others rest.</span></div>
-      <div><strong>Split Lock</strong><span>Lock pan, zoom, and arrange while keeping tap-to-focus.</span></div>
-      <div><strong>18 Worlds, or Yours</strong><span>Pick what lies behind your windows, or add up to 50 images of your own.</span></div>
-    </div>
-  </section>
-
-  <section id="nextgen" class="tile page">
+  <section id="more" class="tile page">
     <div class="head">
       <h2>Jump anywhere. Pair anything.</h2>
-      <p>Search individual tabs, save full workspace scenes, and focus two windows side by side with an interactive seam.</p>
+      <p>Search individual tabs, save a whole layout as a scene, and put two windows side by side.</p>
     </div>
-    <div class="trio">
-      <figure class="shotcard">
-        <img src="assets/switcher-tabs-1280.webp" srcset="assets/switcher-tabs-1280.webp 1280w, assets/switcher-tabs.webp 2560w" sizes="(max-width:700px) 90vw, 30vw" width="1280" height="800" decoding="async" alt="Tab-scoped Spotlight switcher finding the Hampi window in Safari and a tab in Edge">
-        <figcaption><span>Tab Switcher</span><span>⌃⌥K</span></figcaption>
-      </figure>
-      <figure class="shotcard">
-        <img src="assets/scenes-1280.webp" srcset="assets/scenes-1280.webp 1280w, assets/scenes.webp 2560w" sizes="(max-width:700px) 44vw, 30vw" width="1280" height="800" decoding="async" alt="Scenes panel with three saved workspace snapshots and their mini-maps">
-        <figcaption><span>Scenes</span><span>⌃⌥J</span></figcaption>
-      </figure>
-      <figure class="shotcard">
-        <img src="assets/split-focus-1280.webp" srcset="assets/split-focus-1280.webp 1280w, assets/split-focus.webp 2560w" sizes="(max-width:700px) 44vw, 30vw" width="1280" height="800" decoding="async" alt="Quick Split-View Pair Focus showing OpenStreetMap in Chrome and Hampi in Safari side by side">
-        <figcaption><span>Split-View Focus</span><span>⌃⌥D</span></figcaption>
-      </figure>
+    <div class="bento">
+      <figure><img src="assets/split-focus-1280.webp" width="1280" height="800" fetchpriority="low" alt="OpenStreetMap in Chrome and Wikipedia's article on Hampi in Safari, side by side with a seam you can drag"><figcaption>Split-View Focus<kbd>⌃⌥D</kbd></figcaption></figure>
+      <figure><img src="assets/switcher-tabs.webp" width="1200" height="800" fetchpriority="low" alt="The tab switcher, finding Hampi in windows and tabs of several browsers"><figcaption>Tab Switcher<kbd>⌃⌥K</kbd></figcaption></figure>
+      <figure><img src="assets/launcher.webp" width="680" height="500" fetchpriority="low" alt="The launcher, with Chrome, Safari, Safari Technology Preview, Firefox, Brave, Edge and Dia"><figcaption>Launcher<kbd>⌘N</kbd></figcaption></figure>
+      <figure><img src="assets/scenes.webp" width="1340" height="930" fetchpriority="low" alt="Three saved scenes: Evening, Research and Reading"><figcaption>Scenes<kbd>⌃⌥J</kbd></figcaption></figure>
+      <div class="private">
+        <h3>It has no idea who you are.</h3>
+        <p>No telemetry, no account. Even the optional browser bridge stays on your Mac.</p>
+      </div>
     </div>
-    <div class="specs">
-      <div><strong>Smart Rules</strong><span>Opt-in auto-stacking by media or domain, plus profile colour rules.</span></div>
-      <div><strong>Multi-Browser &amp; + Launcher</strong><span>Chrome, Safari, Safari TP, Firefox, Brave, Edge, and Dia: profiles, private windows, and web apps in one launcher.</span></div>
-      <div><strong>Local Extension Bridge</strong><span>Optional MV3 companion over an owner-only Unix socket (0600).</span></div>
-    </div>
-  </section>
-
-  <section id="quiet" class="tile page">
-    <h2 class="big">It has no idea<br>who you are.</h2>
-    <p>No telemetry, no account, and even the optional browser bridge speaks only over a local Unix socket on your Mac. The source is on GitHub.</p>
+    <ul>
+      <li><strong>Zen Mode</strong><span>Folds the toolbar, map and music bar into one pill.</span></li>
+      <li><strong>Always-Live Pins</strong><span>Keep a video or a dashboard live while the others rest.</span></li>
+      <li><strong>Split Lock</strong><span>Locks pan, zoom and arrange. You can still tap to go in.</span></li>
+      <li><strong>Smart Rules</strong><span>Stack windows by media or domain, if you turn it on.</span></li>
+      <li><strong>18 worlds, or yours</strong><span>Pick what lies behind your windows, or add up to 50 images.</span></li>
+    </ul>
   </section>
 
   <section id="end"><div id="endtext">
     <h2>It's free, and yours to take apart.</h2>
-    <p>Chukki means dot in Kannada and Telugu. You tap with four fingers to zoom into a window and back out, so the icon has four dots, one for each fingertip. The dot lives in both the icon and the name.</p>
+    <p>Chukki means dot in Kannada and Telugu. You tap with four fingers to go into a window and back out, so the icon has four dots, one for each fingertip.</p>
     <div class="cta"><a class="btn" href="https://github.com/ganapativs/chukki/releases/latest/download/Chukki.dmg">Download for Mac</a><a class="quietlink" href="https://github.com/ganapativs/chukki">GitHub</a></div>
-    <p class="or">Or paste this into Terminal and skip the warning below:</p>
-    <div class="copy"><code id="cmd">curl -fsSL https://raw.githubusercontent.com/ganapativs/chukki/main/install.sh | sh</code><button type="button" id="copy" aria-label="Copy the install command"><span aria-live="polite">Copy</span></button></div>
-    <small>macOS stops the first launch of a downloaded copy, because Apple hasn't checked it. Click Open Anyway in System Settings, under Privacy &amp; Security.</small>
-    <small>Needs macOS 14 or later. MIT licensed, and not affiliated with any browser vendor or the sites in the pictures.</small>
+    <p class="or mac">Or paste this into Terminal and skip the warning below:</p>
+    <div class="copy mac"><code id="cmd">curl -fsSL https://raw.githubusercontent.com/ganapativs/chukki/main/install.sh | sh</code><button type="button" id="copy" aria-label="Copy the install command"><span aria-live="polite">Copy</span></button></div>
+    <small class="mac">macOS stops the first launch of a downloaded copy, because Apple hasn't checked it. Click Open Anyway in System Settings, under Privacy &amp; Security.</small>
+    <small>Works with Chrome, Safari, Safari Technology Preview, Firefox, Brave, Edge and Dia, on macOS 14 or later. MIT licensed, and not affiliated with any browser vendor or the sites in the pictures.</small>
   </div></section>
 </div></main>
 <canvas id="map" aria-hidden="true"></canvas>
@@ -310,20 +282,20 @@ if(root.classList.contains('fly'))fly()
 
 function fly(){
   const stage=$('#stage'), world=$('#world'), map=$('#map'), reel=$('#reel'), back=$('#backdrop'), icon=$('#icon'), endtext=$('#endtext')
-  const LAST=8, clamp=(v,a,b)=>Math.min(b,Math.max(a,v)), mix=(a,b,t)=>a+(b-a)*t
+  const LAST=6, clamp=(v,a,b)=>Math.min(b,Math.max(a,v)), mix=(a,b,t)=>a+(b-a)*t
   const ease=t=>t*t*(3-2*t)
 
   /* Where each thing lies, in pixels of the overview on a 1440 x 900 (or 390 x 844) screen:
      centre x, centre y, width. O is how far out the overview is: the home window is 1/O of the screen there. */
   const WIDE={ref:[1440,900],O:3.4,lean:1.2,tiles:{home:[0,0],sarmaya:[-566,-322,272],ektype:[-290,-338,244],tap:[-52,-296,208],ultra:[216,-318,300],monterey:[538,-300,314],
-      hampi:[-580,-118,250],hampiwiki:[-338,-92,190],hampimap:[-590,72,222],earth:[-352,86,196],paperboat:[-566,292,270],gumroad:[-318,312,188],
-      reel:[490,20,416],playdate:[382,262,236],craft:[-82,366,184],nextgen:[130,366,184],quiet:[602,254,186]},
-    all:158, capw:490, film:2.05, stack:{at:[-470,0],zoom:2.6,w:186,fan:[[-146,14,-8],[0,0,0],[146,14,8]],pile:[[-5,4,-5],[0,0,2],[5,-3,-1]],cap:114,left:-212,up:40},
+      hampi:[-580,-118,250],hampiwiki:[-338,-92,190],hampimap:[-590,72,222],earth:[-352,86,196],paperboat:[-566,292,270],gumroad:[-326,312,180],
+      reel:[490,20,416],playdate:[382,262,236],more:[602,254,186]},
+    all:158, capw:440, film:2.05, stack:{at:[-470,0],zoom:2.6,w:186,fan:[[-146,14,-8],[0,0,0],[146,14,8]],pile:[[-5,4,-5],[0,0,2],[5,-3,-1]],cap:114,left:-212,up:40},
     icon:{fit:.35,size:()=>Math.min(W*.42,H*.74),at:[-.225,0],text:[.235,0]}, map:[1840,1000]}
   const TALL={ref:[390,844],O:2.9,lean:1.1,tiles:{home:[0,-16],paperboat:[20,-386,92],tap:[20,-262,78],sarmaya:[-113,-366,156],ultra:[-113,-252,156],hampi:[-131,-148,118],hampimap:[-131,-58,112],
-      hampiwiki:[-131,40,112],ektype:[-131,127,112],monterey:[133,-378,118],earth:[133,-279,100],playdate:[131,-179,118],gumroad:[131,-91,118],reel:[131,-5,118],craft:[-46,368,44],nextgen:[46,368,44],quiet:[131,104,56]},
-    all:178, left:-176, capw:345, film:3.07, stack:{at:[-131,0],zoom:1.9,w:152,fan:[[-10,-74,-7],[6,-8,3],[-6,62,-3]],pile:[[-4,4,-6],[0,0,3],[4,-3,-2]],cap:140,left:-82,up:58},
-    icon:{fit:.54,size:()=>Math.min(W*.78,H*.4),at:[0,-.265],text:[0,.215]}, map:[560,860]}
+      hampiwiki:[-131,40,112],ektype:[-131,127,112],monterey:[133,-378,118],earth:[133,-279,100],playdate:[131,-179,118],gumroad:[131,-91,118],reel:[131,-5,118],more:[131,104,56]},
+    all:192, capw:345, film:3.07, stack:{at:[-131,0],zoom:1.9,w:152,fan:[[-10,-74,-7],[6,-8,3],[-6,62,-3]],pile:[[-4,4,-6],[0,0,3],[4,-3,-2]],cap:140,up:58},
+    icon:{fit:.54,size:()=>Math.min(W*.78,H*.34),at:[0,-.27],text:[0,.215]}, map:[560,860]}
   // Every window has the shape its page was photographed in (plus the bar), so nothing is cut off.
   const SIZE={earth:[900,900],gumroad:[1280,840],hampimap:[1000,840],hampiwiki:[1120,840],monterey:[1280,840],sarmaya:[1280,840],ultra:[1280,840],ektype:[1280,840],playdate:[1280,840],hampi:[1280,840],paperboat:[1280,780],reel:[1062,666]}
   // The mess behind the home window: which edges each one sticks out of, its width, its tilt.
@@ -335,11 +307,11 @@ function fly(){
   function layout(){
     W=innerWidth; H=svh()
     L=W/H<.8?TALL:WIDE
-    k=Math.min(W/L.ref[0],H/L.ref[1]); seg=H*1.1
+    k=Math.min(W/L.ref[0],H/L.ref[1]); seg=H*.6
     root.style.setProperty('--W',W+'px'); root.style.setProperty('--H',H+'px'); root.style.setProperty('--capw',L.capw*k+'px')
     $('#track').style.height=`calc(${LAST*seg}px + 100lvh)`
-    // On a screen wider than the drawing the columns move apart, and on a wide one the windows grow a little with them.
-    const u=k*L.O, ux=W/L.ref[0]*L.O, uw=u*Math.min(L==WIDE?1.1:1,ux/u)
+    // On a screen wider than the drawing the columns move apart. The windows keep their size: the rows would touch.
+    const u=k*L.O, ux=W/L.ref[0]*L.O, uw=Math.min(u,ux)
     for(const [id,[x,y,w]] of Object.entries(L.tiles)){
       const el=$('#'+id), page=el.classList.contains('page'), [bw,bh]=page?[W,H]:SIZE[id]
       const s=w?w*uw/bw:1
@@ -354,7 +326,7 @@ function fly(){
       const spread=[t.x,t.y,t.s,0], [ex,ey,mw,mr]=MESS[id], ms=mw*W/t.bw
       const mess=[tiles.home.x+ex*(W*(L.lean*.485-mw/2)),tiles.home.y+ey*(H*L.lean*.485-t.bh*ms/2),ms,mr]
       const out=[mess[0]+ex*.03*W,mess[1]+ey*.03*W,ms,mr*.4]
-      return {t,out,w:8-i*.25,at:cards[i]?.at||[...mess],v:cards[i]?.v||[0,0,0,0],mess,spread,pile:n<0?spread:to(S.pile[n]),fan:n<0?spread:to(S.fan[n])}
+      return {t,out,w:13-i*.35,at:cards[i]?.at||[...mess],v:cards[i]?.v||[0,0,0,0],mess,spread,pile:n<0?spread:to(S.pile[n]),fan:n<0?spread:to(S.fan[n])}
     })
     // A page fills the screen with its round corners just outside it.
     const fill=id=>{const t=tiles[id];return {x:t.x,y:t.y,w:t.s*(1-.62*(6*u/t.s)/Math.min(W,H))}}
@@ -364,12 +336,17 @@ function fly(){
     const icx=ic.at[0]*W, icy=ic.at[1]*H, [ox,oy]=unrot(icx+(L==TALL?200:222)*q,icy+92*q)
     const home=tiles.home
     stops=[{x:home.x,y:home.y,w:L.lean},{x:home.x,y:home.y,w:L.O},fill('tap'),
-      {x:f.x,y:f.y+(L==TALL?22:34)*u,w:fw},{x:sx,y:sy+S.up*u,w:sw},fill('craft'),fill('nextgen'),
-      {x:tiles.quiet.x,y:tiles.quiet.y,w:tiles.quiet.s*1.13},{x:-ox,y:-oy,w:we,r:TILT}].map(s=>[s.x,s.y,s.w,s.r||0])
+      {x:f.x,y:f.y+(L==TALL?22:34)*u,w:fw},{x:sx,y:sy+S.up*u,w:sw},fill('more'),
+      {x:-ox,y:-oy,w:we,r:TILT}].map(s=>[s.x,s.y,s.w,s.r||0])
+    const edge=20-W/2 // on a phone every caption starts at the same margin
     over=[]; const put=(el,x,y,s,r,anchor)=>over.push({el,x,y,s,r,anchor})
-    put($('#all'),L==WIDE?-W/2:L.left*ux,L.all*u+(L==WIDE?(H-900*k)/2:0),L.O,0,'0,0')
-    put($('#filmcap'),f.x-f.s*531,f.y+f.s*333+24*fw,fw,0,'0,0')
-    put($('#stackcap'),sx+S.left*u,sy+S.cap*u,sw,0,'0,0')
+    put($('#all'),L==WIDE?-W/2:edge*L.O,L.all*u+(L==WIDE?(H-900*k)/2:0),L.O,0,'0,0')
+    put($('#filmcap'),L==WIDE?f.x-f.s*531:f.x+edge*fw,f.y+f.s*333+24*fw,fw,0,'0,0')
+    put($('#stackcap'),L==WIDE?sx+S.left*u:sx+edge*sw,sy+S.cap*u,sw,0,'0,0')
+    // On a low screen the words below a picture would run off it: the camera goes down by as much.
+    for(const [i,cap] of [[3,over[1]],[4,over[2]]]){
+      const low=H/2+(cap.y-stops[i][1])/stops[i][2]+cap.el.offsetHeight+28-H; if(low>0)stops[i][1]+=low*stops[i][2]
+    }
     let [a,b]=unrot(icx,icy); put(icon,a-ox,b-oy,we,-TILT,'-50%,-50%'); icon.style.width=icon.style.height=size+'px'; iconSize=size; paintIcon()
     ;[a,b]=unrot(ic.text[0]*W,ic.text[1]*H); put(endtext,a-ox,b-oy,we,-TILT,'-50%,-50%')
     const d=devicePixelRatio; map.width=map.clientWidth*d; map.height=map.clientHeight*d
@@ -385,7 +362,7 @@ function fly(){
   }
   // The address bar of a phone comes and goes: lay out for the small screen, once.
   function svh(){const p=document.createElement('i');p.style.cssText='position:fixed;height:100svh';document.body.append(p);const h=p.offsetHeight;p.remove();return h||innerHeight}
-  const place=t=>t.el.style.transform=`translate(${t.x}px,${t.y}px) rotate(${t.r}deg) scale(${t.s}) translate(-50%,-50%)`
+  const place=t=>{const to=`translate(${t.x}px,${t.y}px) rotate(${t.r}deg) scale(${t.s}) translate(-50%,-50%)`;if(to!=t.css)t.el.style.transform=t.css=to}
 
   /* The camera is [x, y, w, tilt]: the world point in the middle of the screen, and world pixels per screen pixel.
      Between two stops x and y follow w, which is a zoom around one fixed point of the screen. */
@@ -393,7 +370,7 @@ function fly(){
     t=clamp(t,0,LAST); const i=Math.min(LAST-1,Math.floor(t)), a=stops[i], b=stops[i+1], e=ease(t-i)
     let w=Math.exp(mix(Math.log(a[2]),Math.log(b[2]),e))
     const g=Math.abs(b[2]/a[2]-1)>.25?(w-a[2])/(b[2]-a[2]):e
-    if(i>1&&i<7)w*=1+4*e*(1-e)*(.62*L.O/Math.sqrt(a[2]*b[2])-1+.35) // out and in again
+    if(i>1&&i<LAST-1)w*=1+4*e*(1-e)*(.62*L.O/Math.sqrt(a[2]*b[2])-1+.35) // out and in again
     return [mix(a[0],b[0],g),mix(a[1],b[1],g),w,mix(a[3],b[3],e)]
   }
 
@@ -407,24 +384,26 @@ function fly(){
   function frame(now){
     const dt=Math.min(.034,Math.max(.001,(now-last)/1000)); last=now
     ;[tau,tauV]=spring(tau,tauV,t,chase,dt)
-    const p=path(tau); let busy=Math.abs(tau-t)+Math.abs(tauV)>.0004
+    // Windows are soft while they move and sharp when they stop, so stop as soon as nobody can see the difference.
+    let busy=Math.abs(tau-t)>.006||Math.abs(tauV)>.08; if(!busy){tau=t;tauV=0}
+    const p=path(tau)
     for(let i=0;i<4;i++){
       const to=free?free[i]-p[i]:0
       ;[off[i],offV[i]]=spring(off[i],offV[i],to,hold,dt)
+      if(Math.abs(off[i]-to)>(i<2?.3*cam[2]:i<3?.0006*cam[2]:.0004))busy=true; else if(!free)off[i]=0
       const next=p[i]+off[i]; camV[i]=(next-cam[i])/dt; cam[i]=next
-      busy||=Math.abs(off[i]-to)>(i<2?.1*cam[2]:.0004)
     }
     cam[2]=Math.max(.3,cam[2])
     const mode=modeAt()
     for(const c of cards){
       const to=mode=='mess'&&c.t.el==peek?c.out:c[mode]
-      for(let i=0;i<4;i++){[c.at[i],c.v[i]]=spring(c.at[i],c.v[i],to[i],c.w,dt);busy||=Math.abs(c.at[i]-to[i])>.003*(i<2?100:1)}
+      for(let i=0;i<4;i++){[c.at[i],c.v[i]]=spring(c.at[i],c.v[i],to[i],c.w,dt);busy||=Math.abs(c.at[i]-to[i])>(i<2?.3*cam[2]:i<3?.001*to[2]:.02)}
       const a=c.at; c.t.x=a[0];c.t.y=a[1];c.t.s=a[2];c.t.r=a[3]; place(c.t)
     }
     mark(); draw()
     if(busy)raf=requestAnimationFrame(frame); else {
       raf=0;stage.classList.remove('moving')
-      if(stop>0&&stop<LAST)reel.play().catch(()=>{}); else reel.pause()
+      if(stop==3)reel.play().catch(()=>{}); else reel.pause()
     }
   }
   function wake(){if(!raf){stage.classList.add('moving');last=performance.now();raf=requestAnimationFrame(frame)}}
@@ -441,7 +420,7 @@ function fly(){
       o.el.classList.toggle('near',near)
       if(near)o.el.style.transform=`translate(${W/2+c*dx-n*dy}px,${H/2+n*dx+c*dy}px) rotate(${r+o.r}rad) scale(${z}) translate(${o.anchor})`
     }
-    drawMap()
+    if(stop==1||stop==3||stop==4)drawMap()
   }
   const ctx=map.getContext('2d'), dark=matchMedia('(prefers-color-scheme:dark)')
   const mapScale=()=>map.clientWidth/(L.map[0]*W/L.ref[0]*L.O)
@@ -459,22 +438,23 @@ function fly(){
     ctx.beginPath(); ctx.roundRect(clamp(cam[0]*m-vw/2,-w/2+3,w/2-9),clamp(cam[1]*m-vh/2,-h/2+3,h/2-9),Math.min(vw,w-6),Math.min(vh,h-6),4); ctx.stroke()
   }
   function mark(){
-    const n=Math.round(tau), s=n+(freeTile||'')+(free?'f':'')
+    const n=Math.round(tau), here=Math.abs(tau-n)<.1, s=n+(freeTile||'')+(free?'f':'')+here
     if(s==state)return; state=s; stop=n
     const on=(el,v)=>$(el).classList.toggle('on',!!v)
-    on('#all',n==1&&!freeTile); on('#tap',n==2); on('#filmcap',n==3); on('#stackcap',n==4&&!free); on('#craft',n==5); on('#nextgen',n==6); on('#endtext',n==8)
+    // Words are for a camera that has arrived: in flight they would lie over the windows.
+    on('#all',n==1&&!free&&here); on('#tap',n==2); on('#filmcap',n==3&&here); on('#stackcap',n==4&&!free&&here); on('#endtext',n==LAST&&here)
     on('#map',L==WIDE&&(n==1||n==3||n==4))
-    if(n==6)reel.pause() // out of sight soon, and each new picture of it costs time in the longest zoom
+    if(n!=3)reel.pause(); if(n>1)reel.preload='auto'
     world.classList.toggle('alone',n==3&&!free)
     world.classList.toggle('dim',n==4&&!free)
     for(const id in tiles)tiles[id].el.classList.toggle('here',id==current())
   }
-  const PAGES={home:0,tap:2,reel:3,craft:5,nextgen:6,quiet:7}
-  const current=()=>freeTile||(free?null:['home',,'tap','reel',,'craft','nextgen','quiet'][Math.round(t)])
+  const PAGES={home:0,tap:2,reel:3,more:5}
+  const current=()=>freeTile||(free?null:['home',,'tap','reel',,'more'][Math.round(t)])
 
   // Fly to a stop of the path. The scroll position goes along, so the next scroll starts here.
   function go(n){
-    touched=true; n=clamp(n,0,LAST); free=freeTile=null; chase=n==1&&tau<1?6.2:7; hold=7
+    touched=true; n=clamp(n,0,LAST); free=freeTile=null; chase=n==1&&tau<1?8:9; hold=9
     if(Math.abs(n-tau)>1.02){const p=path(n);off=cam.map((v,i)=>v-p[i]);offV=[...camV];tau=n;tauV=0}
     t=gesture=raw0=n; locked=true; clearTimeout(idle); scrollTo(0,expect=Math.round(n*seg)); wake()
   }
@@ -553,7 +533,7 @@ function fly(){
   let drag=null, dragged=false
   stage.addEventListener('pointerdown',e=>{
     dragged=false
-    if(e.pointerType!='mouse'||e.button||e.target.closest('a,button,code')||stop==0||stop==6)return
+    if(e.pointerType!='mouse'||e.button||e.target.closest('a,button,code')||stop==0||stop==LAST)return
     drag={x:e.clientX,y:e.clientY,vx:0,vy:0,t:e.timeStamp}
   })
   addEventListener('pointermove',e=>{
@@ -599,7 +579,7 @@ function fly(){
 
   let rw=0
   addEventListener('resize',()=>{if(innerWidth==rw&&matchMedia('(pointer:coarse)').matches)return;rw=innerWidth;innerHeight<481?location.reload():relayout()})
-  function relayout(){layout();if(!free){off=[0,0,0,0];offV=[0,0,0,0]}wake()}
+  function relayout(){layout();state='';if(!free){off=[0,0,0,0];offV=[0,0,0,0]}wake()}
   dark.addEventListener('change',()=>draw())
 
   reel.controls=false; history.scrollRestoration='manual'; rw=innerWidth
