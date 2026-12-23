@@ -59,6 +59,8 @@ extension CanvasView {
     /// only catches a coast. Reduce Motion: a cut under a 120 ms crossfade (Tokens.calmFade).
     func glide(to c: Camera, about: CGPoint? = nil, response: CGFloat? = nil, coast: CGFloat? = nil) {
         guard modal == nil, !viewHeld(c) else { return }  // Lock.swift: pan and zoom locked, the view stays
+        // a new window, one that comes back, a page's full screen: the view goes elsewhere, so the split is over
+        if splitPair != nil { endSplitPair(stay: true) }
         lookout =
             (Array(tiles.values) + loaders).contains { c.near(tileView($0)) }
             ? lookout ?? fly?.to ?? steering?.to ?? cam : nil
@@ -420,8 +422,10 @@ extension CanvasView {
         guard tiles[t.id] === t else { return }
         // Lock.swift: pan lock keeps jumps within the locked view.
         guard inLockedView(t) else { return lockedTry(.pan) }
-        // Exiting Split Focus before jumping prevents flying to a tile hidden by solid(true).
-        if splitPair != nil { endSplitPair(animated: false) }
+        // a split is one place to go to; in it, only the keyboard goes to the other half
+        if let p = split(of: t) { return openSplit(p, on: t) }
+        // Exiting Split Focus before jumping prevents flying to a tile hidden by solid(true). From the picture you see.
+        if splitPair != nil { endSplitPair(stay: true) }
         // focus is a mode: it stays while you go from window to window, and ends when you leave it
         if full != nil, full?.id != t.id { enterFull(t) }
         fullBefore = nil
@@ -478,7 +482,7 @@ extension CanvasView {
     /// focus when you came out of focus to look around; with none, all windows, and again: back to the window
     /// you worked in.
     func goPointed() {
-        guard let t = pointed() else { return overview() }
+        guard splitPair == nil, let t = pointed() else { return overview() }
         log("go: to window \(t.id), under the pointer")
         let wantFull = fullBefore != nil || Settings.shared.bool(.clickFocus)
         leaveTile(why: "overview")

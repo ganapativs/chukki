@@ -90,7 +90,7 @@ extension CanvasView {
         func soft(_ t: Tile) -> Bool { t.halfPainted || t.peekRes < res(t) * 0.95 }
         guard
             let t = waiting.filter({
-                $0.staged && !$0.closing && !isUnder($0)
+                $0.staged && !$0.closing && !isHiddenCard($0)
                     && mayPeek(soft: soft($0), visible: seen($0), waited: now - $0.peekAt, every: saverEvery)
             }).min(by: {
                 (soft($0) ? 0 : 1, seen($0) ? 0 : 1, $0.peekAt) < (soft($1) ? 0 : 1, seen($1) ? 0 : 1, $1.peekAt)

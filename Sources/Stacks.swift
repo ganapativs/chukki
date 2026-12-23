@@ -129,7 +129,7 @@ extension CanvasView {
         var r: [CGWindowID: (top: Tile, depth: Int)] = [:]
         for p in piles where !fanned(p[0]) {
             let c = p.compactMap { tiles[$0] }
-            guard c.count > 1 else { continue }
+            guard c.count > 1, split(of: c[0]) == nil else { continue }
             for (d, m) in c.enumerated().dropFirst() { r[m.id] = (c[0], d) }
         }
         return r
@@ -176,6 +176,7 @@ extension CanvasView {
 
     /// Where the cards of a pile lie (top first) with its top card where it is now.
     func pileLook(_ c: [Tile], step: CGFloat) -> [(tile: Tile, at: CGPoint, zoom: CGFloat, degrees: CGFloat)] {
+        if let r = split(of: c[0]).flatMap(besideLeft) { return [(c[1], r.at, r.zoom, 0)] }
         let tl = c[0].layer
         let top = CGRect(
             x: tl.position.x - tl.bounds.width / 2, y: tl.position.y - tl.bounds.height / 2, width: tl.bounds.width,
@@ -229,30 +230,34 @@ extension CanvasView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         pileStep = step ?? pileOffset(cam.scale)
-        for t in tiles.values where fitted[t.id] != nil && !isUnder(t) && !fanned(t.id) {
+        if drag == nil { setSplits(splits) }  // a split whose stack changed is over; not in the middle of a tear-off
+        for t in tiles.values where fitted[t.id] != nil && !isUnder(t) && !fanned(t.id) && !inSplit(t) {
             rideHome(t, to: t.layer.position, s)
         }  // first: the cards under a top are fitted to it
         for p in piles where !fanned(p[0]) {
             let c = p.compactMap { tiles[$0] }
-            guard c.count > 1 else { continue }
+            guard c.count > 1, !inSplit(c[0]) else { continue }
+            let halves = split(of: c[0]) != nil
             for (i, (m, at, zoom, degrees)) in pileLook(c, step: pileStep).enumerated() {
+                // on whole points, a point off is in its place: a half that waits for its new size keeps its shape
+                if halves, m.tilt == 0, !misplaced(m.layer.position, m.zoom, at, zoom, cam.scale) { continue }
                 let d = i + 1
                 let delay = after.map { $0[c[0].id] ?? 0 } ?? Tokens.stagger(d, c.count, Tokens.staggerGather)
                 let own = ownZoom(m)
                 if hypot(at.x - m.layer.position.x, at.y - m.layer.position.y) > 0.5 || abs(zoom - m.zoom) > 0.001 {
                     ride(m, to: at, zoom: zoom, s, delay: delay)
                 }
-                fitted[m.id] = own == m.zoom ? nil : (own, m.zoom)
+                fitted[m.id] = halves || own == m.zoom ? nil : (own, m.zoom)
                 turn(m, degrees, s, delay: delay)
-                tuck(m, under: c[d - 1])
+                if halves { raise(m) } else { tuck(m, under: c[d - 1]) }
                 let hide = d > 3
                 m.layer.blend(hidden: hide, s.response)
                 m.shadow.blend(hidden: hide, s.response)  // under the pile by the time it is gone
             }
         }
         for t in tiles.values where t.window != nil {
-            let under = isUnder(t)
-            let hide = under || t.closing
+            let under = isHiddenCard(t)
+            let hide = under || t.closing || inSplit(t)
             t.strip.blend(hidden: hide)
             if !under {
                 t.layer.blend(hidden: false)
@@ -273,7 +278,10 @@ extension CanvasView {
         CATransaction.setDisableActions(true)
         for t in tiles.values where t.window != nil {
             let n = fan == nil ? (pile(t).map { $0[0] === t ? $0.count : 0 } ?? 0) : 0
-            if n > 1 {
+            if split(of: t) != nil {
+                t.badge?.blend(hidden: true)
+                if n > 1 { opener(t, 0) }  // 0: a split
+            } else if n > 1 {
                 badge(t, n)
                 opener(t, n)
             }
@@ -364,6 +372,7 @@ extension CanvasView {
             }()
         if o.value(forKey: "n") as? Int != n {
             o.setValue(n, forKey: "n")
+            paintOpener(t)
             sayOpener(t, openerOn === t)
         }
     }
@@ -373,18 +382,22 @@ extension CanvasView {
         o.backgroundColor = Tokens.solid(light: th.light).cgColor
         o.borderColor = th.ink.withAlphaComponent(highContrast ? 0.5 : 0.18).cgColor
         o.sublayers?.first?.contents = Chrome.mark(
-            th.ink.withAlphaComponent(Tokens.inkPrimary), "square.stack", Copy.Strip.stackMark)
+            th.ink.withAlphaComponent(Tokens.inkPrimary),
+            split(of: t) == nil ? "square.stack" : Copy.icons["splitWith"]!, Copy.Strip.stackMark)
         (o.sublayers?.last as? CATextLayer)?.foregroundColor = th.ink.withAlphaComponent(Tokens.inkPrimary).cgColor
     }
     /// The handle's words and the width for them.
     private func sayOpener(_ t: Tile, _ on: Bool) {
         guard let o = t.opener, let n = o.value(forKey: "n") as? Int, let text = o.sublayers?.last as? CATextLayer
         else { return }
-        let s = on ? Copy.Strip.showAll(n) : "\(n)"
-        let w = (s as NSString).size(withAttributes: [.font: Tokens.font(Tokens.keyCap)]).width.rounded(.up) + 2
+        // 0: a split, whose mark says it at rest
+        let s = n == 0 ? (on ? Copy.Strip.openSplit : "") : on ? Copy.Strip.showAll(n) : "\(n)"
+        let w =
+            s.isEmpty
+            ? -6 : (s as NSString).size(withAttributes: [.font: Tokens.font(Tokens.keyCap)]).width.rounded(.up) + 2
         let was = o.presentation()?.bounds.width ?? 0
         text.string = s
-        text.frame = CGRect(x: 28, y: 2.5, width: w, height: 16)
+        text.frame = CGRect(x: 28, y: 2.5, width: max(w, 0), height: 16)
         // 2.5: text draws from the top; this puts its middle on the capsule's
         o.bounds = CGRect(x: 0, y: 0, width: 28 + w + 10, height: 24)
         guard !calm, !o.isHidden, was > 0 else { return }
@@ -402,7 +415,7 @@ extension CanvasView {
     /// Where t's handle is on the screen.
     func openerRect(_ t: Tile) -> CGRect? {
         guard let o = t.opener, pile(t)?.first === t else { return nil }
-        let v = cam.toView(t.layer.frame)
+        let v = cam.toView(block(t))
         return CGRect(
             x: v.midX - o.bounds.width / 2, y: openerY(v, o.bounds.width) - 12, width: o.bounds.width, height: 24)
     }
@@ -433,9 +446,12 @@ extension CanvasView {
         let p = p ?? window.map { convert($0.mouseLocationOutsideOfEventStream, from: nil) } ?? .zero
         for q in piles {
             if let t = q.lazy.compactMap({ self.tiles[$0] }).first, let r = openerRect(t) {
-                let v = cam.toView(t.layer.frame)
+                let v = cam.toView(block(t))
+                let near = r.insetBy(dx: -24, dy: -24).contains(p)
                 let used =
-                    inside === t || v.contains(p) && !r.insetBy(dx: -24, dy: -24).contains(p) && tile(at: p) === t
+                    pile(t)?.contains { $0 === inside } == true && (inside === t || split(of: t) != nil)
+                    || v.contains(p) && !near
+                        && tile(at: p).map { $0 === t || split(of: $0)?.has(t.id) == true } == true
                 t.opener?.blend(
                     hidden: fan != nil || splitPair != nil || full != nil || t.strip.isHidden || used
                         || v.width < 64 || cam.scale > tileView(t).scale * 0.9 || target === t,
@@ -486,7 +502,8 @@ extension CanvasView {
     func aim(_ f: CGRect?, skip: [Tile]) {
         let hit = f.flatMap { f in
             stacked.last { u in
-                guard !skip.contains(where: { $0 === u }), !isUnder(u), !fanned(u.id) else { return false }
+                guard !skip.contains(where: { $0 === u }), !isUnder(u), !fanned(u.id), split(of: u) == nil
+                else { return false }  // a split takes no third window
                 let i = u.layer.frame.intersection(f)
                 let of = u.layer.bounds
                 return !i.isNull && i.width * i.height > 0.4 * min(of.width * of.height, f.width * f.height)
@@ -511,6 +528,7 @@ extension CanvasView {
         if fan != nil { gather() }
         let b = before ?? centres()
         let p0 = was ?? piles
+        let s0 = splits
         let anchor = (pile(o)?.first ?? o).layer.position
         piles = joined(piles, cards.map(\.id), onto: o.id)
         guard let top = cards.first, pile(top) != nil else { return }
@@ -525,7 +543,7 @@ extension CanvasView {
             badge.add(a, forKey: "pop")
         }  // Nothing grows from half size.
         haptic(.land)
-        undoPiles("Stack", p0, b)
+        undoPiles("Stack", p0, b, s0)
         savePlaces()
         log("stack: \(cards.map(\.id)) on window \(o.id), pile now \(pile(top)!.map(\.id))")
     }
@@ -534,50 +552,62 @@ extension CanvasView {
     func unstack(_ t: Tile) {
         guard free(.arrange) else { return }  // Lock.swift
         if fan != nil { gather() }
+        if splitPair != nil { endSplitPair() }
         guard let cards = pile(t) else { return }
         choose([])
         let b = centres()
         let p0 = piles
+        let s0 = splits
         let a = cards[0].layer.position
-        let step = cards.map { ownSize($0).width }.max()! + 120
+        // the halves of a split get their own sizes back, and need the room for them
+        let pair = split(of: t)
+        let size = { (c: Tile) -> CGSize in
+            guard let p = pair else { return self.ownSize(c) }
+            return CGSize(width: p.was(c.id).width * p.zoom(c.id), height: p.was(c.id).height * p.zoom(c.id))
+        }
+        let step = cards.map { size($0).width }.max()! + 120
         piles = piles.filter { !$0.contains(t.id) }
         var taken = occupied().filter { p in !cards.contains { $0.layer.position == p } } + [a]
         var to = [cards[0].id: a]
         for (i, c) in cards.enumerated().dropFirst() {
-            let p = freeSpot(near: CGPoint(x: a.x + CGFloat(i) * step, y: a.y), among: taken, size: ownSize(c))
+            let p = freeSpot(near: CGPoint(x: a.x + CGFloat(i) * step, y: a.y), among: taken, size: size(c))
             to[c.id] = p
             taken.append(p)
         }
         glideTiles(to, from: a)
         settlePiles(Tokens.arrange)
-        undoPiles("Unstack", p0, b)
+        undoPiles("Unstack", p0, b, s0)
         savePlaces()
         log("stack: unstacked \(cards.map(\.id))")
     }
     /// Undo and redo of a change of piles: the piles and every tile's centre as they were. It registers its own
     /// way back as it runs.
-    func undoPiles(_ name: String, _ before: [[CGWindowID]], _ at: [CGWindowID: CGPoint]) {
+    func undoPiles(
+        _ name: String, _ before: [[CGWindowID]], _ at: [CGWindowID: CGPoint], _ halves: [SplitPair]
+    ) {
         undoStep(name) {
             $0.registerUndo(withTarget: self) { v in
+                if v.splitPair != nil { v.endSplitPair(animated: false) }
                 let now = v.piles
                 let c = v.centres()
-                if v.splitPair != nil { v.endSplitPair(animated: false) }
+                let s = v.splits
                 if v.fan != nil {
                     v.fan = nil
                     v.showPick(nil)
                 }
                 v.piles = before
+                v.setSplits(halves)
                 v.glideTiles(at, from: nil)
                 v.settlePiles()
                 v.savePlaces()
-                v.undoPiles(name, now, c)
+                v.undoPiles(name, now, c, s)
                 log("undo: \(name.lowercased()), \(before.count) piles as they were")
             }
         }  // the Edit menu reads "Undo Stack" or "Undo Unstack"
     }
     /// A hidden card is wanted (a jump key, the map, the Window menu): it comes on top at the pile's place.
     func bringTop(_ t: Tile) {
-        guard let cards = pile(t), cards[0] !== t else { return }
+        guard let cards = pile(t), cards[0] !== t, split(of: t) == nil else { return }
         let a = cards[0].layer.position
         piles = onTop(piles, t.id)
         CATransaction.begin()
@@ -595,6 +625,7 @@ extension CanvasView {
     /// drawn per frame. Chukki takes the keyboard for the arrows, Return and Escape.
     func fanOut(_ t: Tile) {
         peekAt(nil)
+        if let p = split(of: t) { return openSplit(p, on: t) }
         guard fan == nil, let cards = pile(t) else { return }
         haptic(.change)
         if inside != nil { leaveTile() }
@@ -843,7 +874,7 @@ extension CanvasView {
     func hasVisibleNeighbor(beside t: Tile, in view: Camera? = nil) -> Bool {
         let v = view ?? cam
         return tiles.values.contains { o in
-            o !== t && !o.closing && !o.layer.isHidden && !isUnder(o)
+            o !== t && !o.closing && !o.layer.isHidden && !isHiddenCard(o)
                 && v.toView(o.layer.frame).intersects(bounds)
         }
     }
@@ -885,7 +916,7 @@ extension CanvasView {
         guard !solid else { return }
         let viewBox = bounds.insetBy(dx: -80, dy: -80)
         let shots = stacked.filter { o in
-            o !== t && !isUnder(o) && v.toView(o.layer.frame).intersects(viewBox)
+            o !== t && !isHiddenCard(o) && v.toView(o.layer.frame).intersects(viewBox)
         }.compactMap { o in
             o.layer.contents.map { (picture: $0, part: o.layer.contentsRect, at: o.layer.frame) }
         }

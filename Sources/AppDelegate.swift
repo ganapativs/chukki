@@ -156,18 +156,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             Copy.Menu.arrange,
             Layout.allCases.map { it("layout.\($0.rawValue)", #selector(arrangeItem(_:))) } + [
                 nil, it("fan", #selector(fanItem)), it("stackPicks", #selector(stackPicks)), it("stackWith", nil),
-                it("swapWith", nil),
+                it("splitWith", nil), it("swapWith", nil),
                 it("unstack", #selector(unstackItem)), it("applyRules", #selector(applySmartRulesItem)), nil,
                 it("lock", #selector(lockItem)),
             ])  // Stacks.swift; Lock.swift
         for (i, item) in am.items.enumerated() { item.tag = i }
-        let stackWith = NSMenu(title: Copy.Strip.stackWith)
-        stackWith.delegate = self
-        // the keyboard's way to stack: filled for the window with the keyboard
-        am.items.first { $0.representedObject as? String == "stackWith" }?.submenu = stackWith
-        let swapWith = NSMenu(title: Copy.Strip.swapWith)
-        swapWith.delegate = self
-        am.items.first { $0.representedObject as? String == "swapWith" }?.submenu = swapWith
+        // the keyboard's way to what a drop offers: each is filled for the window with the keyboard
+        for (id, title) in [
+            ("stackWith", Copy.Strip.stackWith), ("splitWith", Copy.Strip.splitWith), ("swapWith", Copy.Strip.swapWith),
+        ] {
+            let m = NSMenu(title: title)
+            m.delegate = self
+            am.items.first { $0.representedObject as? String == id }?.submenu = m
+        }
         let sizes = NSMenuItem(title: Copy.Strip.sizes, action: nil, keyEquivalent: "")
         sizes.submenu = NSMenu(title: Copy.Strip.sizes)  // critique 6: filled for the window with the keyboard
         let wm = sub(
@@ -287,7 +288,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             }
             // a tile's app in front (Chrome, X): the hot keys stay, the pointer stays in the tile. Edge
             // or Brave with no tile: their keys are theirs (BREAK-IT 2)
-            let ours = !self.gone && (app?.processIdentifier == getpid() || self.canvas?.ownsTile(app) == true)
+            // The app of a window you moved out has them too: one of them brings it back.
+            let ours =
+                !self.gone
+                && (app?.processIdentifier == getpid() || self.canvas?.ownsTile(app) == true
+                    || app.map { self.canvas?.hasOut($0.processIdentifier) == true } == true)
             if ours, self.hotKeys.isEmpty {
                 // Settings > Shortcuts: control-option, or control-option-command for people whose
                 // VoiceOver owns control-option. Option-tab stays.
@@ -864,12 +869,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         guard let c = canvas, !c.movedOut.isEmpty else { return nil }
         let m = NSMenu()
-        for ph in c.outMarks where c.movedOut[ph.expect] != nil {
+        for id in c.movedOut.keys.sorted() {  // also one whose card you closed
             let i = m.addItem(
-                withTitle: Copy.Strip.bringBackNamed(ph.note ?? ""), action: #selector(bringBack(_:)), keyEquivalent: ""
+                withTitle: Copy.Strip.bringBackNamed(c.outName(id)), action: #selector(bringBack(_:)), keyEquivalent: ""
             )
             i.target = self
-            i.tag = Int(ph.expect)
+            i.tag = Int(id)
         }
         return m
     }
@@ -1029,11 +1034,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case Copy.Menu.colour:
             m.removeAllItems()
             canvas.map { v in v.colourItems(for: subjects.first).forEach(m.addItem) }
-        case Copy.Strip.stackWith, Copy.Strip.swapWith:
+        case Copy.Strip.stackWith, Copy.Strip.splitWith, Copy.Strip.swapWith:
             m.removeAllItems()
             let act =
                 m.title == Copy.Strip.swapWith
-                ? #selector(CanvasView.swapWithItem(_:)) : #selector(CanvasView.stackWithItem(_:))
+                ? #selector(CanvasView.swapWithItem(_:))
+                : m.title == Copy.Strip.splitWith
+                    ? #selector(CanvasView.splitWithItem(_:)) : #selector(CanvasView.stackWithItem(_:))
             // no window with the keyboard: "No Window"
             canvas.map { v in v.focus.map { v.stackItems(for: $0, act) } ?? v.colourItems(for: nil) }?
                 .forEach(m.addItem)

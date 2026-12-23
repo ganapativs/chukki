@@ -637,6 +637,7 @@ extension CanvasView {
         let beforePos = centres()
         let beforeZoom = zooms()
         let beforePiles = piles
+        let beforeSplits = splits
         let beforeColours = tileColours
         let beforeNames = tileNames
         let beforePins = pinnedLive
@@ -673,12 +674,14 @@ extension CanvasView {
         }
         keptPiles.append(contentsOf: scenePiles)
         piles = keptPiles
+        setSplits(splits)  // a split the scene takes apart gets its own scales back before the scene sets them
         UserDefaults.standard.set(tileColours, forKey: "colours")
         UserDefaults.standard.set(tileNames, forKey: "names")
         morph(targets)
         settlePiles(Tokens.arrange)
         registerSceneUndo(
-            "Scene: \(scene.name)", pos: beforePos, zoom: beforeZoom, piles: beforePiles, colours: beforeColours,
+            "Scene: \(scene.name)", pos: beforePos, zoom: beforeZoom, piles: beforePiles, splits: beforeSplits,
+            colours: beforeColours,
             names: beforeNames, pins: beforePins, cam: beforeCam)
         let safeScale =
             scene.camera.scale.isFinite
@@ -699,6 +702,7 @@ extension CanvasView {
         pos: [CGWindowID: CGPoint],
         zoom: [CGWindowID: CGFloat],
         piles snapPiles: [[CGWindowID]],
+        splits snapSplits: [SplitPair],
         colours snapColours: [String: String],
         names snapNames: [String: String],
         pins snapPins: [CGWindowID],
@@ -709,11 +713,13 @@ extension CanvasView {
                 let curPos = v.centres()
                 let curZoom = v.zooms()
                 let curPiles = v.piles
+                let curSplits = v.splits
                 let curColours = v.tileColours
                 let curNames = v.tileNames
                 let curPins = v.pinnedLive
                 let curCam = v.fly?.to ?? v.cam
                 v.piles = snapPiles
+                v.setSplits(snapSplits)
                 v.tileColours = snapColours
                 v.tileNames = snapNames
                 UserDefaults.standard.set(v.tileColours, forKey: "colours")
@@ -734,7 +740,7 @@ extension CanvasView {
                 v.savePlaces()
                 v.layoutMap()
                 v.registerSceneUndo(
-                    actionName, pos: curPos, zoom: curZoom, piles: curPiles, colours: curColours,
+                    actionName, pos: curPos, zoom: curZoom, piles: curPiles, splits: curSplits, colours: curColours,
                     names: curNames, pins: curPins, cam: curCam)
             }
         }
