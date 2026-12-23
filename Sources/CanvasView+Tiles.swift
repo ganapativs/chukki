@@ -472,6 +472,8 @@ extension CanvasView {
             t.morphHold = nil
             sized(t)  // the caller's commit (showPictures): frame and picture on the same frame of your screen
         }
+        // the new one takes its place in the same commit
+        if t.heldPicture != nil { t.heldPicture = t.lidded ? surface as? IOSurface : nil }
         guard let s = surface as? IOSurface, let g = t.grown(s.width, s.height) else {
             // Tile.markPart: the window's part of a picture that holds its small windows too, in pixels
             // with y down; a layer's unit space has y up

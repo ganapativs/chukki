@@ -104,6 +104,10 @@ extension CanvasView {
     var outOfSight: Bool {
         window?.occlusionState.contains(.visible) == false || window?.isOnActiveSpace == false
     }
+    /// A swipe brings it in: you see it, and its Space is not the active one yet.
+    var slidingIn: Bool {
+        window?.occlusionState.contains(.visible) == true && window?.isOnActiveSpace == false
+    }
     func updateLOD(force: Bool = false) {
         // The canvas just left your screen: covers and new streams are work for the window server, and the swipe is still
         // on. Here and not at the callers: a page that stopped moving, or another app that came to the front, asked for
@@ -111,7 +115,7 @@ extension CanvasView {
         if !outOfSight {
             awayAt = 0
         } else {
-            if awayAt == 0 { awayAt = CACurrentMediaTime() }
+            if awayAt == 0 || slidingIn { awayAt = CACurrentMediaTime() }
             if CACurrentMediaTime() - awayAt < Tokens.awayWait {
                 settled = false  // its timer asks again
                 return

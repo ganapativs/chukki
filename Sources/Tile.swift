@@ -77,10 +77,10 @@ final class Tile: NSObject, SCStreamOutput {
     static func mayAskAgain(refused: Int) -> Bool { (1...3).contains(refused) }
     /// How many pictures a stream may have out at once; with none free, macOS drops the frame and says nothing. At the
     /// stage's rate: 2 wait in the paced queue, 2 in the Presenter, 1 is on the screen, 1 is looked at (digestChange),
-    /// and macOS draws into the rest. Slower: 1 waits, 1 is on the screen, 1 is drawn. ponytail: at 1 picture a second
-    /// 1 is enough, and it is 15 to 30 MB less for each window you do not look at. "not sent" in the log does not show
-    /// a pool that is too small: macOS also skips frames of a page that stands still.
-    static func pool(_ fps: Int) -> Int { fps >= stageHz ? 8 : fps > 1 ? 3 : 1 }
+    /// and macOS draws into the rest. Slower: 1 waits, 1 is on the screen, 1 is drawn. At 1 picture a second 1 is on
+    /// the screen and 1 is drawn: with 1 in all, macOS drew into the one you see, or sent no picture at all. "not sent"
+    /// in the log does not show a pool that is too small: macOS also skips frames of a page that stands still.
+    static func pool(_ fps: Int) -> Int { fps >= stageHz ? 8 : fps > 1 ? 3 : 2 }
     /// The gate of every other stream: half a stage frame at the stage's rate (setLOD), the asked rate below it.
     static func gate(_ fps: Int) -> Int {
         // Never return 0: CMTime(value: 1, timescale: 0) is kCMTimeInvalid (uncapped 120+ Hz capture).
@@ -159,7 +159,16 @@ final class Tile: NSObject, SCStreamOutput {
     // (CanvasView+LOD.swift) the stream sees the lid, not the page: none of it is shown, nor any from before
     // the lid came off (2 stage frames of lag); the tile keeps the page's last picture.
     var lidded = false, unlidAt: UInt64 = 0
+    /// The picture on the tile, held while its window is covered. With no hold macOS takes it for free, draws the cover
+    /// into it, and you come back to a grey box until the page paints. Main thread.
+    var heldPicture: IOSurface? {
+        didSet {
+            heldPicture?.incrementUseCount()
+            oldValue?.decrementUseCount()
+        }
+    }
     func setLidded(_ on: Bool) {
+        if on, heldPicture == nil { heldPicture = layer.contents as? IOSurface }
         Tile.lock.lock()
         lidded = on
         if !on { unlidAt = mach_absolute_time() + UInt64(2.0 / Double(stageHz) * Double(Tile.second)) }
@@ -199,6 +208,7 @@ final class Tile: NSObject, SCStreamOutput {
     // last owner frees them: under Tile.lock
     static var alive = 0
     deinit {
+        heldPicture?.decrementUseCount()
         Tile.lock.lock()
         Tile.alive -= 1
         Tile.lock.unlock()
@@ -844,7 +854,7 @@ final class Tile: NSObject, SCStreamOutput {
         // pictureStageTime: this picture's stage frame (0 for a stream that does not say: then only the lid
         // counts)
         let lid = lidded || (pictureStageTime > 0 && pictureStageTime < unlidAt) || mach_absolute_time() < holdTill
-        let justOpen = !lid && unlidAt > 0 && mach_absolute_time() < unlidAt + Tile.second
+        let justOpen = !lid && unlidAt > 0 && mach_absolute_time() < unlidAt + 3 * Tile.second
         let old = s === stream ? retiring : nil
         let mine = (s === stream || s === retiring) && !lid
         let quick = fast
@@ -853,7 +863,7 @@ final class Tile: NSObject, SCStreamOutput {
         if old != nil { retiring = nil }  // the new stream has its first picture: the old one can go
         Tile.lock.unlock()
         // Mission Control shows the canvas 1 to 5 s before the Space changes, the lids come off, and
-        // Chrome's window is blank until it paints again. In the second after a lid comes off, a picture of
+        // Chrome's window is blank until it paints again. In the 3 seconds after a lid comes off, a picture of
         // one flat colour is that blank window, so the tile keeps the last picture (a page has a tab strip
         // and toolbar: never one colour).
         Tile.end(old, output: self)
@@ -966,7 +976,7 @@ final class Tile: NSObject, SCStreamOutput {
             Tile.lock.unlock()
             guard valid, let base = self.lastCfg else { return }
             let interval = slow ? CMTime(value: 5, timescale: 1) : CMTime(value: 1, timescale: 1)
-            let updated = Tile.copyStreamCfg(base, interval: interval, queueDepth: slow ? 1 : base.queueDepth)
+            let updated = Tile.copyStreamCfg(base, interval: interval)
             self.lastCfg = updated
             cur.updateConfiguration(updated) { err in
                 if let err { log("off-space throttle error \(self.id): \(err.localizedDescription)") }
@@ -975,7 +985,7 @@ final class Tile: NSObject, SCStreamOutput {
     }
 
     private static func copyStreamCfg(
-        _ base: SCStreamConfiguration, interval: CMTime, queueDepth: Int? = nil
+        _ base: SCStreamConfiguration, interval: CMTime
     ) -> SCStreamConfiguration {
         let c = SCStreamConfiguration()
         c.width = base.width
@@ -986,7 +996,7 @@ final class Tile: NSObject, SCStreamOutput {
         c.scalesToFit = base.scalesToFit
         c.showsCursor = base.showsCursor
         c.pixelFormat = base.pixelFormat
-        c.queueDepth = queueDepth ?? base.queueDepth
+        c.queueDepth = base.queueDepth
         if base.sourceRect != .zero { c.sourceRect = base.sourceRect }
         c.minimumFrameInterval = interval
         return c

@@ -1208,8 +1208,8 @@ func renderSwitches() {
 
     // Pictures: as sharp as the window, and every frame of the stream.
     ok(
-        "a fast stream has the pictures for a full queue, a still one costs one",
-        Tile.pool(stageHz) >= 6 && Tile.pool(20) == 3 && Tile.pool(1) == 1)
+        "a fast stream has the pictures for a full queue, a still one has one on the screen and one to draw into",
+        Tile.pool(stageHz) >= 6 && Tile.pool(20) == 3 && Tile.pool(1) == 2)
     ok(
         "a tile and the backdrop stay sharp when they are shown smaller",
         mt.layer.minificationFilterBias == -0.75 && vMorph.backdrop.minificationFilterBias == -0.75)
@@ -1731,6 +1731,28 @@ func renderSwitches() {
             testAway = false
             v.updateLOD(force: true)
             ok("back in sight the next swipe waits again", v.awayAt == 0)
+            // a swipe back in, long after you left: its Space is not the active one before the swipe has ended
+            t.wanted = LOD(res: 1, fps: 120)
+            testAway = true
+            v.awayAt = CACurrentMediaTime() - 60
+            testSlide = true
+            v.updateLOD(force: true)
+            testSlide = false
+            ok("nothing is covered or slowed while the canvas slides in", t.wanted.fps == 120)
+            // The grey box: macOS drew the cover of the window into the picture that you still saw.
+            let page = IOSurface(properties: [
+                .width: 64, .height: 64, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+            ])!
+            let next = IOSurface(properties: [
+                .width: 64, .height: 64, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+            ])!
+            v.show(t, page)
+            let free = page.localUseCount
+            t.setLidded(true)
+            ok("a covered window's picture is held", page.localUseCount == free + 1)
+            t.setLidded(false)
+            v.show(t, next)
+            ok("and let go when the page's next one comes", page.localUseCount == free && t.heldPicture == nil)
         }
         // Another app's popover at the bottom of the hidden display, over the window: left there only if you see it.
         let stageRect = CGRect(x: 2000, y: 0, width: 1700, height: 1000)
