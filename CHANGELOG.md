@@ -12,6 +12,7 @@
 - The Mac stays smooth with Chukki open: no screenshot of the wallpaper on each swipe between desktops, less drawing while a live window zooms, and fewer frames for the playing bar's equalizer
 - Full screen starts at once, with no stretched pictures and no message
 - Swap two windows: drag one over another and both choices show on it. Let go on its left half to stack, on its right half to swap: each takes the other's place and size. Hold Command to let it lie on top. Also Swap With in a window's menu and in Arrange
+- Spotlight by a four or five-finger pinch, and another app's popover (dictation, for example), open on your screen while you work in a window, no longer unseen on the hidden display
 - Each icon has one meaning: Scenes, the last icon of a scene, Swap With and two locks looked like other commands
 - The windows beside a narrow window blur as you zoom in, not after you land
 - A window whose size just changed no longer shows a white strip at its right

@@ -702,15 +702,26 @@ extension CanvasView {
         return budget
     }
 
+    /// The window that has the keyboard, wherever the pointer is; nil when the keyboard is this app's or another's.
+    var keysTile: Tile? {
+        inside ?? (!NSApp.isActive && familyFront && window?.isOnActiveSpace == true ? focus : nil)
+    }
+    /// macOS is about to show a panel of its own (Spotlight, the app switcher). With Chrome active its window makes
+    /// the stage the active display (log: "menu bar on stage") and the panel opens there, unseen. This app becomes
+    /// the active one, so it opens on your screen, and a command-tab back lands on the canvas.
+    func systemPanelHere(_ why: String) {
+        if let t = inside, let p = CGEvent(source: nil)?.location { goOut(t, p, why: why) }
+        if pipInside { leavePip() }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     private func stepPointerOverlay() -> (keysIn: Tile?, mods: Bool) {
         // Your pointer in a tile, drawn at the same point of the picture from the pointer's current
         // position (one picture behind your hand). Keys also go to a tile with the pointer parked on the
         // canvas, because Chrome is the active app and its menu bar is on the stage. Modifiers are checked
         // first: the app asks only while Command or Control is down.
         let mods = !NSEvent.modifierFlags.intersection([.command, .control]).isEmpty
-        let keysIn =
-            inside
-            ?? (mods && focus != nil && !NSApp.isActive && familyFront && window?.isOnActiveSpace == true ? focus : nil)
+        let keysIn = inside ?? (mods ? keysTile : nil)
         // One action per press: activate is not immediate, so for a few ticks the keys still count through
         // focus. Cleared when the keys go up.
         let keysHit = keysIn != nil && systemKeysDown()
@@ -720,12 +731,7 @@ extension CanvasView {
             )
             // control-arrow is a swipe by key: the canvas does not come back after it (AppDelegate, byHand)
             if NSEvent.modifierFlags.contains(.control) { fingersAt = CACurrentMediaTime() }
-            if inside != nil, let p = CGEvent(source: nil)?.location { goOut(t, p, why: "system key") }
-            if pipInside { leavePip() }
-            // With Chrome active its window makes the stage the active display (log: "menu bar on stage") and
-            // the system draws the switcher there, unseen. This app becomes the active one, so a command-tab
-            // back lands on the canvas.
-            NSApp.activate(ignoringOtherApps: true)
+            systemPanelHere("system key")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                 log(
                     "keys: 150 ms later, menu bar on \(barOn(self.stageIDs)), active app \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")"

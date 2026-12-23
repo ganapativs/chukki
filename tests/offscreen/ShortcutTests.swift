@@ -1691,4 +1691,30 @@ func renderSwitches() {
             && ScenesPanel.iconChoices.allSatisfy {
                 NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil
             })
+
+    do {
+        // Spotlight by a pinch: a hand that closes, and no swipe.
+        let hand: [(x: Float, y: Float)] = [(0.3, 0.7), (0.4, 0.8), (0.5, 0.82), (0.6, 0.75), (0.35, 0.4)]
+        func closed(_ k: Float) -> [(x: Float, y: Float)] {
+            hand.map { (0.45 + ($0.x - 0.45) * k, 0.65 + ($0.y - 0.65) * k) }
+        }
+        pinchFrom = (0, 0)
+        ok("a hand that rests is no pinch", !pinches(hand) && !pinches(closed(0.97)))
+        ok("a five-finger swipe is no pinch", !pinches(hand.map { ($0.x + 0.3, $0.y - 0.1) }))
+        ok("five fingers that close are a pinch", pinches(closed(0.85)))
+        ok("a finger that lifts starts the hand again", !pinches(Array(closed(0.85).prefix(4))))
+        ok("four fingers that close are a pinch", pinches(Array(closed(0.6).prefix(4))))
+        ok("three fingers never are", !pinches(Array(closed(0.2).prefix(3))))
+        // Another app's popover at the bottom of the hidden display, over the window: left there only if you see it.
+        let stageRect = CGRect(x: 2000, y: 0, width: 1700, height: 1000)
+        let glass = CGRect(x: 0, y: 0, width: 1700, height: 1000)
+        let pill = CGRect(x: 2680, y: 860, width: 340, height: 114)
+        let whole = HandMap(r: stageRect, v: glass, b: glass, k: 1, whole: false, stage: stageRect)
+        let near = HandMap(
+            r: stageRect, v: CGRect(x: 0, y: -1000, width: 3400, height: 2000), b: glass, k: 2, whole: false,
+            stage: stageRect)
+        ok("a popover in a window you see whole stays in it", whole.shows(pill))
+        ok("zoomed in to the top, a popover at the bottom comes to your screen", !near.shows(pill))
+        ok("a popover past the window's edge comes to your screen", !whole.shows(pill.offsetBy(dx: 0, dy: 60)))
+    }
 }

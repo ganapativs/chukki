@@ -1114,7 +1114,8 @@ extension CanvasView {
                 else { return nil }
                 return b
             }
-            let strays = list.compactMap { w -> (id: CGWindowID, pid: pid_t, frame: CGRect, name: String)? in
+            let strays = list.compactMap {
+                w -> (id: CGWindowID, pid: pid_t, frame: CGRect, name: String, auth: Bool)? in
                 guard let n = w[kCGWindowNumber as String] as? CGWindowID,
                     let o = w[kCGWindowOwnerPID as String] as? pid_t, o != me, !pids.contains(o),
                     let l = w[kCGWindowLayer as String] as? Int,
@@ -1129,12 +1130,11 @@ extension CanvasView {
                 if isAuth {
                     guard (0...2000).contains(l) else { return nil }
                 } else {
-                    guard (1...101).contains(l), !r.insetBy(dx: -2, dy: -2).contains(b),
-                        let path = ownerApp.bundleURL?.path, !path.hasPrefix("/System/"),
+                    guard (1...101).contains(l), let path = ownerApp.bundleURL?.path, !path.hasPrefix("/System/"),
                         !path.contains("/Input Methods/")
                     else { return nil }
                 }
-                return (n, o, b, name)
+                return (n, o, b, name, isAuth)
             }
             DispatchQueue.main.async {
                 self.looking = false
@@ -1148,7 +1148,10 @@ extension CanvasView {
                 self.capWas = cap
                 self.keysWas = keys
                 self.strayAt = self.strayAt.filter { $0.value > CACurrentMediaTime() }
-                for s in strays where CACurrentMediaTime() > self.strayAt[s.id] ?? 0 {
+                for s in strays
+                where CACurrentMediaTime() > self.strayAt[s.id] ?? 0
+                    && (s.auth || self.inside !== t || !self.handMap(t, r).shows(s.frame))
+                {
                     self.strayAt[s.id] = CACurrentMediaTime() + 0.5
                     self.bringHome(s.id, s.pid, s.frame, s.name)
                 }

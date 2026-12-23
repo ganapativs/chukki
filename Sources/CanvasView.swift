@@ -928,6 +928,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             log("touch: \(n) fingers in window \(t.id), menu bar on \(barOn(s.stageIDs))")
             s.goOut(t, p, why: "fingers")
         }
+        // Spotlight by a pinch. onFingers has the pointer out by then, but the keyboard is still in the window.
+        onPinch = { [weak self] in
+            guard let s = self, !Tile.quitting, NSEvent.pressedMouseButtons == 0, let t = s.keysTile else { return }
+            log("touch: a pinch with the keyboard in window \(t.id), Spotlight comes to your screen")
+            s.systemPanelHere("pinch")
+        }
         onTap4 = { [weak self] in
             if Tile.quitting { return }
             if let s = self, !NSWorkspace.shared.isVoiceOverEnabled {

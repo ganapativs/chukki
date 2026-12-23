@@ -181,6 +181,7 @@ func holdStep<W: Equatable>(_ s: Hold<W>, _ e: HoldEvent<W>) -> Hold<W> {
 func frontAllowed(own: Bool, now: pid_t?, then: pid_t?) -> Bool { own || then != nil && now == then }
 let exitWhys: Set<String> = [
     "overview", "no stage", "off the stage", "own window", "bar", "drag", "top", "screenshot", "edge", "system key",
+    "pinch",
     "fingers", "space", "other app", "closed", "minimized",
     "hotKey", "smartMagnify", "reached", "openModal", "goHistory", "run", "request", "jumpItem", "fanItem",
     "unstackItem", "renameFocus",

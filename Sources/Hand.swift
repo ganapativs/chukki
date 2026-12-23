@@ -13,6 +13,12 @@ struct HandMap: Equatable {
         return CGPoint(
             x: v.minX + (whole ? edgeOut(x, r.width) : x) * k, y: v.maxY - (whole ? edgeOut(y, r.height) : y) * k)
     }
+    /// Another app's panel at f on the hidden display lies in the window, and you see all of it there. Zoomed in you
+    /// see a part of the window, and a popover at its bottom is in the part you do not see.
+    func shows(_ f: CGRect) -> Bool {
+        r.insetBy(dx: -2, dy: -2).contains(f)
+            && [f.origin, CGPoint(x: f.maxX, y: f.maxY)].allSatisfy { b.insetBy(dx: -2, dy: -2).contains(drawn($0)) }
+    }
     /// A push at the screen's edge runs the real one past it until warp() has it back: you see it stay at the edge.
     // on the hidden display, past your screen's bottom right corner
     func holds(_ p: CGPoint) -> Bool { p.x >= stage.minX && p.y >= stage.minY }
