@@ -410,8 +410,10 @@ final class Tile: NSObject, SCStreamOutput {
     // MoveOut.swift: the mark of a window you moved out, its size in screen points, and VoiceOver's button for
     // it
     var card = CGSize.zero, markItem: AXItem?
-    // MoveOut.swift: looks in a row with a black box in its picture while it plays sound; 10: you were told
+    // MoveOut.swift: looks in a row with a blank video in its picture while it plays sound; 10: you were told
     var blackLooks = 0, blackSince = 0.0
+    // MoveOut.swift: where the page said its videos are (units, y down), and when it was asked
+    var videoBoxes: [CGRect] = [], videoBoxesAt = -99.0, videoSeq = -1  // videoSeq: the last picture looked at
     var media = Media.quiet  // from the tab strip (CanvasView+Stage.swift, lookMedia)
     var tabStrip: AXUIElement?  // the window's tab list, found once
     var number = 0  // 1...9: control-option-number jumps to it
