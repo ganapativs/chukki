@@ -89,12 +89,12 @@ Afterwards, remove the test copy from macOS's list of apps:
 
 Removing a hidden display at the same moment as another display change can stop macOS's WindowServer. Every open app closes when that happens.
 
-- Make one change at a time. A full-screen change, a new display and a removed display must be at least 2.6 seconds apart. `DisplayGate.whenQuiet`, `Quit.swift` and `setLive` take care of this.
+- Make one change at a time. A full-screen change, a new display, a display of another size and a removed display must be at least 2.6 seconds apart. `DisplayGate.whenQuiet`, `Quit.swift`, `setLive` and `narrowStage` take care of this.
 - Use one launch and one quit for a whole test run.
 - Compare `pgrep -x WindowServer` before and after. If the number changed, WindowServer restarted: stop.
 - Never use `kill -9` on Chukki. All its displays would go at once.
 
-This is also why a quit takes time. The window and the Dock icon go at once and Chrome's windows go home, but the process stays for about 8 seconds to remove its displays one by one. If you open Chukki again in that time, the same process comes back.
+This is also why a quit takes time. The window and the Dock icon go at once and Chrome's windows go home, but the process stays for about 6 seconds to remove its hidden display. If you open Chukki again in that time, the same process comes back.
 
 ## Icon
 

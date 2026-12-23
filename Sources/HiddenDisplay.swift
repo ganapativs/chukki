@@ -24,7 +24,7 @@ func canvasScreen() -> NSScreen? {
 }
 /// A display with no hardware, w x h points, Retina, one mode at stageHz. It exists while the returned object is alive.
 let stageName = "Chukki stage"  // the hidden display's name
-func makeHiddenDisplay(_ w: Int, _ h: Int, _ i: Int) -> CGVirtualDisplay? {  // i: the how manieth, from 0
+func makeHiddenDisplay(_ w: Int, _ h: Int, _ i: Int) -> CGVirtualDisplay? {  // i: which one, a few numbers from 0
     guard w > 0, h > 0, i >= 0 else { return nil }
     let desc = CGVirtualDisplayDescriptor()
     desc.queue = DispatchQueue.main
@@ -42,8 +42,8 @@ func makeHiddenDisplay(_ w: Int, _ h: Int, _ i: Int) -> CGVirtualDisplay? {  // 
     return ok ? d : nil
 }
 /// One mode, w x h points, Retina, at stageHz. One only: given several, macOS started the stage at the biggest
-/// (13840x6550 pixels for 3480x1145) and the shrink moved every Chrome window. It never changes while the app runs:
-/// a grow left the grown part with no pictures.
+/// (13840x6550 pixels for 3480x1145) and the shrink moved every Chrome window. It only ever gets smaller while the app
+/// runs (narrowStage): a grow left the grown part with no pictures.
 func stageMode(_ w: Int, _ h: Int) -> CGVirtualDisplaySettings {
     let s = CGVirtualDisplaySettings()
     s.hiDPI = 1
@@ -120,6 +120,11 @@ func hasRealDisplay(not stages: [CGDirectDisplayID]) -> Bool {
     var ids = [CGDirectDisplayID](repeating: 0, count: 16)
     CGGetActiveDisplayList(16, &ids, &n)
     return ids.prefix(Int(n)).contains { !stages.contains($0) && CGDisplayVendorNumber($0) != 0x7AB }
+}
+/// The hidden display before this one may end: the windows' places are all on the new one, and no window is on its way
+/// (coming), or it was waited for at 3 looks.
+func mayRetire(places: [CGRect], on new: Area, coming: Bool, looks n: Int) -> Bool {
+    !places.isEmpty && places.allSatisfy(new.contains) && (!coming || n >= 2)
 }
 /// Only allow dropping a stage that became the main display when the lid is open, at least one real
 /// hardware display is already online, and the Mac is not in the 12 s wake window while panels re-attach.

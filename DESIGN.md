@@ -156,7 +156,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 
 ## 7. Settings
 
-⌘, or `gearshape`. Standard Settings window, 5 toolbar panes, live changes (Live windows too: each new hidden display takes about 3 s). 26 controls, and one stored point with no control.
+⌘, or `gearshape`. Standard Settings window, 5 toolbar panes, live changes (Live windows too, after about 6 s: a hidden display of the new width takes over). 26 controls, and one stored point with no control.
 
 | Pane | Control | Default | Key |
 | --- | --- | --- | --- |
@@ -189,7 +189,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 | Canvas | Near-full backdrop: Blur, Dim, Canvas | Blur | `focusBackdrop` |
 | Canvas | Clock when you zoom out | on | `clock` |
 | Canvas | Save battery ("On battery, windows you are not using update at half speed.") | on | `batterySaver` |
-| Canvas | Live windows: 1, 2 or 4 that update at the same time; one hidden display each | 2 | `liveWindows` |
+| Canvas | Live windows: 1, 2 or 4 that update at the same time, side by side on one hidden display (3 at most on a 2560 point screen) | 2 | `liveWindows` |
 | Canvas | New picture for the others: 15 seconds, 30 seconds, 1 minute | 30 seconds | `saverEvery` |
 | Music | Show what plays | on | `playBar` |
 | Music | Equalizer | on | `equalizer` |
@@ -301,8 +301,8 @@ Rules for both:
 - A scroll is the page's; the canvas does not move while a window is locked.
 - Focus stays while you go from window to window by key, and after the overview when you come back by Option-Tab.
 - Another app's panel that opens on the hidden display (a clipboard shelf, a launcher) comes to your screen at once, at the same place there, no wider than it.
-- Each live window has a hidden display of its own and sits in its bottom-right corner, so Chrome flips its menus at the edge as on a real screen.
-- A quit takes the app off the screen and Chrome's windows home at once; the hidden displays then end one at a time, 2.6 s apart, and the process 2.6 s after the last (two live windows: about 8 s). Opened again in that time, the same process comes back with its canvas.
+- The live windows sit side by side on one hidden display, each in the bottom-right corner of its part. At the last part's right edge Chrome flips its menus as on a real screen. A menu that opens past any other window's right edge shows over the canvas; where your screen ends there, the view moves aside as far as it must and goes back when the menu closes.
+- A quit takes the app off the screen and Chrome's windows home at once; the hidden display ends 2.6 s after that, and the process 2.6 s later (about 6 s). Opened again in that time, the same process comes back with its canvas.
 - A start shows each window where it was and as big as it was, however close you set them.
 - The handle of a stack stands on the bottom edge of its top card, and above the bars when they would cover it.
 - Each player has its own row with its own bars and its own stop and play. Stop, play and next press the page's own button, so they reach that player and no other. Whether it plays is what that button says, not the speaker mark in its title, which Chrome leaves standing. Pages of one browser share one sound, so their bars move alike.
@@ -311,7 +311,7 @@ Rules for both:
 - Moved out to the desktop, a window leaves its mark on the canvas at its spot; a click there, or Bring Back Window in the menus and the Dock's menu, brings it back to that spot.
 - Chrome's small window of a page (Google Meet's) shows on the canvas over any window; a click in it is a click in the real one.
 - Another app's drag (a screenshot's picture) passes over a window and goes in only where it rests for 0.15 s. From there it comes out at the window's edge and the screen's, so it can go on to another app or desktop.
-- A page's full screen (a video's f) fills that hidden display, and the view goes to it as in focus. Escape, or any way out of focus, ends it: the window gets its own size and place back. The canvas's own full screen never changes while a page is in full screen; if Chrome keeps it, a toast says so. Within 2.6 s of another display change it waits for the rest of that time, with a toast; a quit does not wait.
+- A page's full screen (a video's f) fills your screen, and the view goes to it as in focus. The first time takes about 3 s, with the toast "Making room for full screen…", because the hidden display gets one window wide under the page. The next times are instant. Until a minute after the last one only the window you work in is live; then, with the pointer in no window, a wide display takes over. Escape, or any way out of focus, ends it: the window gets its own size and place back. The canvas's own full screen never changes while a page is in full screen; if Chrome keeps it, a toast says so. Within 2.6 s of another display change it waits for the rest of that time, with a toast; a quit does not wait.
 - With the title out the page's tabs beside it stay the page's. One more move up goes to the Mac's menu bar.
 - Nothing pops: what comes or goes fades and moves from what you see now, and can turn round half way. The clock is part of the zoom. Not blended, on purpose: the switcher (keys, many times a day) and a window's new page layout over 10% (a stretched page looks worse).
 - Reduce Motion: the same steps as fades.

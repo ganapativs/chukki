@@ -59,6 +59,44 @@
                     "no hidden display lies over another")
             }
         }
+        // The next hidden display comes while the last one is still on, whatever screens you have.
+        for screens in [
+            [mac], [mac, CGRect(x: -1043, y: -2160, width: 3840, height: 2160)],
+            [mac, CGRect(x: 1728, y: 400, width: 2560, height: 1440)],
+            [mac, CGRect(x: 200, y: 1117, width: 1920, height: 1080)],
+        ] {
+            let wide = CGSize(width: one.width * 4, height: one.height)
+            let now = CGRect(origin: stageSpots(screens, wide, 1)[0], size: wide)
+            let next = CGRect(origin: stageSpots(screens, wide, 1, up: true)[0], size: wide)
+            assert(
+                !now.intersects(next) && !screens.contains { $0.intersects(now) || $0.intersects(next) },
+                "a new hidden display has a corner of its own: \(now) \(next)")
+            assert(
+                [now, next].allSatisfy { d in screens.contains { $0.insetBy(dx: -1, dy: -1).intersects(d) } },
+                "and touches one of your screens there, so macOS leaves it where it is")
+        }
+        let cuts = stageCut(CGRect(x: 1728, y: -18, width: 3616, height: 1135), 2)
+        assert(
+            cuts.map(\.minX) == [1728, 3536]
+                && cuts.allSatisfy { $0.size == CGSize(width: 1808, height: 1135) && $0.minY == -18 },
+            "two live windows: two parts side by side, each with your screen's shape")
+        let onNew = [CGRect(x: 1800, y: 20, width: 1728, height: 1085)]
+        let new = Area(each: [CGRect(x: 1728, y: -18, width: 3616, height: 1135)])
+        assert(
+            !mayRetire(places: [CGRect(x: 1800, y: 1200, width: 1728, height: 1085)], on: new, coming: false, looks: 9)
+                && !mayRetire(places: [], on: new, coming: false, looks: 9),
+            "the old hidden display never ends while the windows' places are on it")
+        assert(
+            mayRetire(places: onNew, on: new, coming: false, looks: 0)
+                && !mayRetire(places: onNew, on: new, coming: true, looks: 1)
+                && mayRetire(places: onNew, on: new, coming: true, looks: 2),
+            "nor while a window is on its way, but a browser that hangs keeps it 9 s at most")
+        assert(
+            [stageRoom(4, 1808), stageRoom(4, 2640), stageRoom(2, 3920), stageRoom(1, 9000)] == [4, 3, 2, 1],
+            "the hidden display stays within the widest picture, and always holds one window")
+        assert(
+            menuAside(1500, room: 1728) == 0 && menuAside(1900, room: 1728) == 180,
+            "a menu past your screen's edge moves the view as far as it must, any other not at all")
         assert(
             Tile.gate(stageHz) == stageHz * 2 && Tile.gate(20) == 20 && Tile.gate(1) == 1,
             "the capture gate: half a stage frame for the tile you work in, the asked rate for the rest")

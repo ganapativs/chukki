@@ -155,7 +155,7 @@ The extra memory is the cost of the hidden display. It belongs to macOS's Window
 - Tab indexing works across Chromium, WebKit, and Gecko browsers, though deep Accessibility tab trees still vary by browser version.
 - Stage Manager is turned off while Chukki runs and restored when you quit.
 - Intel Macs get a build, but nobody has tested it on one.
-- After you quit, Chukki takes about 8 seconds in the background to remove its hidden displays one by one. Let it finish rather than force quitting, because macOS can end your session when several displays vanish at once.
+- After you quit, Chukki takes about 6 seconds in the background to remove its hidden display. Let it finish rather than force quitting, because macOS can end your session when a display vanishes in the middle of another change.
 
 ## Build it yourself
 

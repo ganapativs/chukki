@@ -270,9 +270,13 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // covered, so they keep painting.
     var windClock: Timer?  // the hidden displays end behind a quit (Quit.swift)
     var systemAsleep = false, wokeAt = -99.0
-    var growing = false  // setLive waits to make one more hidden display
+    var growing = false  // setLive waits for its moment
+    // the hidden display's parts, one for each live window (stageCut); which corner and number the newest one has; when
+    // the last page left its full screen
+    var stageParts = 1, stageTurn = true, pageOutAt = -99.0
+    var stageAt = -99.0  // when this app last changed a hidden display; a quit waits for it
     var dying: [CGVirtualDisplay] = []  // hidden displays on their way out (dropStage)
-    // one of each per live window, in the same order. floors: each covers its display's desktop (layoutStage)
+    // stages: one, or none. floors: each covers its display's desktop (layoutStage)
     // Always-Live pinned window IDs (FIFO order). Always capped at max(0, liveWanted - 1) so the last live slot
     // can never be exhausted.
     var pinnedLive: [CGWindowID] {
@@ -367,7 +371,13 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 setWide(o, false)
                 wideTill = 0
             }
-            if old !== inside { popups = [] }  // the 0.2 s look's list is of the tile you were in
+            if old !== inside {
+                popups = []  // the 0.2 s look's list is of the tile you were in
+                if let a = aside, let o = old {
+                    (menuPast, aside) = (0, nil)
+                    if (fly?.to ?? cam).near(a) { glide(to: tileView(o)) }
+                }
+            }
         }
     }
     var inside: Tile? { hold.inside }
@@ -520,7 +530,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // one observer per Chromium-family process; closeWatched: tiles whose window tells us when it goes
     var watchers: [pid_t: AXObserver] = [:], closeWatched: Set<CGWindowID> = []
     // Chrome's windows that are not tiles, from the 0.2 s look while the pointer is in a tile
-    var popups: [(frame: CGRect, layer: Int)] = []
+    var popups: [(frame: CGRect, layer: Int)] = [], menuPast: CGFloat = 0, aside: Camera?  // the last two: setAside
     var stageShapeSeen: [CGRect] = []  // each hidden display's bounds and pixel size at the last restreamStage
     // PageFull.swift: the window whose page is in full screen on the hidden display
     var page: (id: CGWindowID, was: CGSize, mine: Bool)?

@@ -404,6 +404,9 @@ extension CanvasView {
             c.scale = k > 0.99 / t.zoom ? 1 / t.zoom : k
             c.offset = CGPoint(x: room.midX - f.midX * c.scale, y: room.midY - f.midY * c.scale)
         }
+        if t === inside, menuPast > 0 {  // setAside
+            c.offset.x -= menuAside(c.toView(f).maxX + menuPast * c.scale * t.zoom, room: bounds.width)
+        }
         c.pin(f)  // The tile's edge on a whole point
         return c
     }

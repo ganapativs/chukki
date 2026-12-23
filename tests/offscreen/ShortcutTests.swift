@@ -1822,5 +1822,65 @@ func renderSwitches() {
         ok(
             "a window back at its place: its picture follows",
             asks { vc.followFrame(over, stageRect, stageRect, menus: true) })
+        sharedStage(vc, over, ok)
     }
+}
+
+/// One hidden display for two live windows (stageCut), and one window wide under a page's full screen (narrowStage).
+private func sharedStage(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Void) {
+    let old = (v.places, v.stageBounds, v.stageParts, v.bounds.size, a.slot, a.size, v.cam, v.focus)
+    defer {
+        (v.places, v.stageBounds, v.stageParts, a.slot, a.size, v.cam, v.focus) = (
+            old.0, old.1, old.2, old.4, old.5, old.6, old.7
+        )
+        v.page = nil
+        v.fly = nil
+    }
+    let whole = CGRect(x: 4000, y: 1000, width: 3616, height: 1135)
+    v.stageBounds = Area(each: [whole])
+    v.stageParts = 2
+    v.places = v.stageCuts.map { CGRect(x: $0.maxX - 1736, y: $0.maxY - 1093, width: 1728, height: 1085) }
+    a.slot = 0
+    let left = v.stageRect(a)
+    a.slot = 1
+    let right = v.stageRect(a)
+    ok(
+        "two live windows share one hidden display, a half each",
+        left == CGRect(x: 4000, y: 1000, width: 1808, height: 1135) && right == left?.offsetBy(dx: 1808, dy: 0))
+    ok("a window lies in its own half", right.map { h in v.place(a).map(h.contains) == true } == true)
+    v.stageParts = 1
+    v.stageBounds = Area(each: [CGRect(x: 4000, y: 1000, width: 1808, height: 1135)])
+    v.page = (a.id, a.size, false)
+    ok("a page's full screen has all of the narrow one, before the places follow", v.place(a) == v.stageBounds.each[0])
+    v.page = nil
+
+    // The left window's menu opens over the right half: macOS sees no edge there.
+    a.slot = 0
+    a.size = CGSize(width: v.bounds.width, height: v.bounds.height - 60)
+    v.focus = a
+    v.hold = holdStep(v.hold, .enter(a))
+    v.fly = nil
+    v.cam = v.tileView(a)
+    let edge = v.cam.toView(a.layer.frame).maxX
+    v.setAside(a, 250)
+    let to = v.fly?.to ?? v.cam
+    let k = to.scale * a.zoom
+    let end = to.toView(a.layer.frame).maxX + 250 * k
+    ok("a menu past the screen's edge: the view moves aside until all of it shows", end <= v.bounds.width && end > edge)
+    ok("and stays the view of that window", to.near(v.tileView(a)))
+    v.setAside(a, 0)
+    ok("the menu closes: the view goes back", abs((v.fly?.to ?? v.cam).toView(a.layer.frame).maxX - edge) < 1)
+    v.setAside(a, 250)
+    v.hold = holdStep(v.hold, .end)
+    ok(
+        "the pointer leaves with the menu open: the view goes back at once",
+        v.menuPast == 0 && abs((v.fly?.to ?? v.cam).toView(a.layer.frame).maxX - edge) < 1)
+    v.fly = nil
+    v.cam = v.tileView(a)
+    v.cam.scale /= 3
+    let far = v.cam
+    v.hold = holdStep(v.hold, .enter(a))
+    v.setAside(a, 250)
+    v.hold = holdStep(v.hold, .end)
+    ok("a menu of a window you see small: the view stays where it is", v.fly == nil && v.cam.near(far))
 }

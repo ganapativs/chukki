@@ -481,7 +481,7 @@ extension CanvasView {
     func handMap(_ t: Tile, _ r: CGRect) -> HandMap {
         HandMap(
             r: r, v: cam.toView(t.layer.frame), b: bounds, k: cam.scale * t.zoom, whole: edgeToEdge(t),
-            stage: stageRect(t) ?? .zero)
+            stage: stageRect(t).map { d in t.reach?.union(d) ?? d } ?? .zero)
     }
     /// The pointer at stage point p, drawn at `at`, is past the part of the window that is Chrome's.
     func pastEdge(_ t: Tile, _ p: CGPoint, _ r: CGRect, _ at: CGPoint) -> Bool {
@@ -679,9 +679,13 @@ extension CanvasView {
             endInside(why: "no stage")
             return
         }
-        // over the one point where two hidden displays meet: back to the corner of its own. Right after a
+        // over the line where two windows' parts of the hidden display meet: back to its own. Right after a
         // jump it is the old place, and the next move says the new one
-        if let i = inside, let d = stageRect(i), !d.contains(p), stageBounds.contains(p) {
+        // a menu of this window reaches over the next part: the pointer goes along
+        let onMenu = popups.contains { $0.frame.insetBy(dx: -8, dy: -8).contains(p) }
+        let part = inside.flatMap(stageRect)
+        let room = onMenu ? part.flatMap { stageBounds.at(CGPoint(x: $0.midX, y: $0.midY)) } : part
+        if let i = inside, let d = room, !d.contains(p), stageBounds.contains(p) {
             // a drag from another app sends no move that ends the jump
             if jumped, e.type != .leftMouseDragged || t0 - inAt < 0.3 { return }
             p = CGPoint(x: min(max(p.x, d.minX + 1), d.maxX - 2), y: min(max(p.y, d.minY + 1), d.maxY - 2))
@@ -689,7 +693,7 @@ extension CanvasView {
             lastWarp = 0
             // not a jump: the next crossing, in a drag too, comes back at once
             hand?.aim(place(i).map { handMap(i, $0) })
-        } else if let d = inside.flatMap(stageRect), p.x >= d.minX, p.y >= d.minY {
+        } else if let d = room, p.x >= d.minX, p.y >= d.minY {
             p = CGPoint(x: min(p.x, d.maxX - 1), y: min(p.y, d.maxY - 1))
         }  // past its outer edges lies no display: a hand that pushes there is at the edge
         // Live pointer inside a floating browser PiP (Google Meet): map 1:1 to canvas cursor and let macOS
@@ -1045,6 +1049,16 @@ extension CanvasView {
         homeAt = CACurrentMediaTime() + 2
         move(ax, to: r) {}
     }
+    /// Chrome's menus reach `past` points past the window's right edge: the view you work in moves aside as far as it
+    /// must to show them (tileView), and back when they close.
+    func setAside(_ t: Tile, _ past: CGFloat) {
+        guard abs(past - menuPast) > 1 else { return }
+        let there = (fly?.to ?? cam).near(tileView(t))
+        menuPast = there ? past : 0  // you look at the canvas, not at this window: its menu shows there as it is
+        let to = tileView(t)
+        aside = menuPast > 0 ? to : nil
+        if there, !(fly?.to ?? cam).near(to) { glide(to: to) }
+    }
     /// One look at a time, off the main thread.
     func lookMenus() {
         if looking {
@@ -1056,8 +1070,9 @@ extension CanvasView {
         let pid = t.pid
         let pids = Set(tiles.values.compactMap(\.pid))
         let ids = Set(tiles.keys)
-        let stage = stageRect(t) ?? r
         let hidden = stageBounds
+        // all of it, not its own part: a menu at the line to the next part opens over that one
+        let stage = hidden.at(CGPoint(x: r.midX, y: r.midY)) ?? r
         let tid = t.id
         // the menus of the tile's own process: Chrome's, or X's
         let here = window?.screen.map { flipY($0.frame) } ?? .zero
@@ -1089,6 +1104,9 @@ extension CanvasView {
                 ? menuReach(
                     place: r, popups: mine.map(\.frame), stage: stage,
                     ahead: mine.filter { $0.layer == 101 && $0.frame.intersects(r) }.map(\.frame)) : nil
+            let past = g.map { g in
+                (mine.filter { $0.frame.intersects(g) }.map(\.frame.maxX).max() ?? r.maxX) - r.maxX
+            }
             let gone = own == nil
             // What lies over the window and is not in its own surface: Chrome's menus and lists,
             // another app's window (an input method's list). Not this app's (the floor, the lids), not
@@ -1168,6 +1186,7 @@ extension CanvasView {
                 guard self.inside === t else { return }
                 self.popups = mine  // pointer() reads this, not a window list of its own on every move
                 self.followFrame(t, real, r, menus: !mine.isEmpty)
+                self.setAside(t, max(0, past ?? 0))
                 // Command-W in a tile; the tile goes within 0.3 s, not at the next 2 s
                 // look
                 if gone { self.pollFast = max(self.pollFast, CACurrentMediaTime() + 1) }

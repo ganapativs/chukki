@@ -47,7 +47,6 @@ extension CanvasView {
     private static var watchedAXWindows = Set<CGWindowID>()
     private static var lastPlacesDigest: [ObjectIdentifier: UInt64] = [:]
     private static var recoveredLayouts = Set<ObjectIdentifier>()
-    private static var retireStageWaits: [ObjectIdentifier: Int] = [:]
     private static var stageScreensWaiting = Set<ObjectIdentifier>()
     private static var pendingTearOffs: [CGWindowID: PendingTearOff] = [:]
     private static var tearOffSpots: [CGWindowID: (point: CGPoint, at: Double)] = [:]
@@ -235,27 +234,20 @@ extension CanvasView {
             return log("stage: deferred until full-screen launch completes and DisplayGate is quiet")
         }
         guard stages.isEmpty else { return }
-        // One hidden display per live window: a page's full screen (YouTube's f) then has a display of its
-        // own with your screen's shape, beside the other window's. One display for all was a strip,
-        // 3576x1205 points. The corner of each is its window's corner, so Chrome flips its menus at the
-        // edges of your screen as on any Mac. Full size from the start: a stage that grew gave no pictures
-        // in its grown part. WindowServer must stay small (limit 1.8 GB). It keeps about 24 bytes per
-        // hidden pixel: 12 places cost about 2.3 GB, 4 (2 x 2) about 0.9 GB (2577 MB open, 964 closed), 2
-        // (2 x 1) about 0.4 GB (2040 to 2125 MB open). Live windows in Settings: 1, 2 (default) or 4; a
-        // window past them shares a place and pauses (Loader.swift). A change while the app runs: setLive.
-        let live = liveWanted
-        var s = stageSize(CanvasView.tileSize)
-        s.width += testRoom
-        stages = (0..<live).compactMap { makeHiddenDisplay(Int(s.width), Int(s.height), $0) }
+        // One hidden display for all live windows, side by side (stageCut). Each display more costs frames in every
+        // swipe between desktops, whatever is on it: 1.4% late with one, 5.4% with two, 1.5% with one that is wide
+        // enough for two (measured). A page's full screen (YouTube's f) needs your screen's shape, so the display gets
+        // narrow under it (narrowStage). Full size from the start: a stage that grew gave no pictures in its grown
+        // part. WindowServer must stay small: it keeps about 24 bytes per hidden pixel, about 0.2 GB for each live
+        // window. Live windows in Settings: 1, 2 (default) or 4; a window past them shares a place and pauses
+        // (Loader.swift). A change while the app runs: setLive.
+        newStage()
         if !stages.isEmpty {
             stageGen += 1
-            // in their corners before the canvas goes full screen: a display change in the middle of
+            // in its corner before the canvas goes full screen: a display change in the middle of
             // that took the canvas off the screen for 0.5 to 0.8 s
-            placeDisplays(Array(zip(stageIDs, stageSpots(realDisplays(not: stageIDs), s, stages.count))))
+            placeDisplays(Array(zip(stageIDs, stageHomes)))
             stageShapeSeen = stageIDs.map(stageShape)  // the streams start on these shapes
-            log(
-                "stage: \(Int(s.width))x\(Int(s.height)) points, \(stages.count) places, \(stageHz) Hz\(stages.count < live ? ", NOT the \(live) asked" : "")"
-            )
         }
         guard !stages.isEmpty else {
             log("stage: could not be made\(retry ? " again, the card says so" : ", one more try in 2 s")")
@@ -273,11 +265,28 @@ extension CanvasView {
         stageFailed = false
         // Pointer() puts a pointer that wanders onto the stage back, also before layoutStage
         // runs
-        stageBounds = Area(each: stageIDs.map { CGDisplayBounds($0) })
+        whereStages()
         let ids = stageIDs
         let gen = stageGen
         Self.stageScreensWaiting.insert(ObjectIdentifier(self))
         waitForStageScreens(ids: ids, gen: gen, attempt: 0)
+    }
+
+    /// A new hidden display for the live windows, in `stages`. Another number than the one before it has: both are on
+    /// for some seconds in setLive, and macOS keeps a display's place by its number.
+    private func newStage() {
+        let s = stagePart
+        for n in Set([liveWanted, 1]).sorted(by: >) {  // too wide for this Mac: one window
+            guard let d = makeHiddenDisplay(Int(s.width) * n, Int(s.height), n * 2 + (stageTurn ? 0 : 1)) else {
+                continue
+            }
+            stages = [d]
+            stageTurn.toggle()
+            stageParts = n
+            return log(
+                "stage: \(Int(s.width) * n)x\(Int(s.height)) points, \(n) places, \(stageHz) Hz\(n < liveWanted ? ", NOT the \(liveWanted) asked" : "")"
+            )
+        }
     }
 
     /// Fast 50 ms `NSScreen` readiness probe (also woken immediately by `didChangeScreenParametersNotification`),
@@ -295,6 +304,7 @@ extension CanvasView {
         if ids.allSatisfy(available.contains) || attempt >= 30 {
             Self.stageScreensWaiting.remove(key)
             layoutStage(move: true)
+            if !dying.isEmpty { restreamStage() }  // it took over from another one (setLive)
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
@@ -323,14 +333,17 @@ extension CanvasView {
         }
     }
 
-    var liveWanted: Int { Int(Settings.shared.string(.liveWindows)) ?? 2 }
-    /// Live windows changed in Settings: it takes effect now. Fewer: the windows relocate onto the remaining
-    /// active places first, and spare virtual displays move into `dying` to retire 3.0 s apart via `dropStage()`
-    /// once `DisplayGate.isQuiet()` and `mayDropMainStage` hold (reclaiming ~250-400 MB WindowServer RAM each).
-    /// More: one new display at a time, each after 2.6 s with no display change, never under a page's full screen
-    /// or behind a closed lid.
+    var liveWanted: Int {
+        stageRoom(Int(Settings.shared.string(.liveWindows)) ?? 2, stageSize(CanvasView.tileSize).width)
+    }
+    /// The hidden display in the shape it should have: Live windows changed in Settings, or a page's full screen made
+    /// it narrow (narrowStage). It cannot grow (stageMode), so a new one comes at the other corner of your screens, the
+    /// windows go over, and the old one ends after that: two changes, at least 2.6 s apart. Never under a page's full
+    /// screen, behind a closed lid or with the pointer in a window.
     func setLive() {
         guard !stages.isEmpty, !growing, !Tile.quitting else { return }  // no stage: makeStage reads the setting
+        trimPinnedLive()
+        guard stageParts != liveWanted else { return }
         let later = { [weak self] (s: Double) in
             guard let self else { return }
             self.growing = true
@@ -340,65 +353,93 @@ extension CanvasView {
                 self.setLive()
             }
         }
-        // a page in full screen fills its own display: no window changes places under it
-        guard !pageUp else { return later(0.5) }
-        trimPinnedLive()
-        layoutStage()
-        let want = max(1, liveWanted)
-        let meKey = ObjectIdentifier(self)
-        if stages.count > want {
-            let ids = stageIDs
-            let hidden = hiddenIDs
-            guard !systemAsleep, !ids.contains(CGMainDisplayID()),
-                mayDropMainStage(
-                    lidClosed: lidClosed(), hasReal: hasRealDisplay(not: hidden),
-                    sinceWake: CACurrentMediaTime() - wokeAt),
-                DisplayGate.isQuiet()
-            else { return later(0.5) }
-            let relocating = tiles.values.contains { !$0.staged && $0.window != nil && $0.paused != .minimized }
-            let waited = Self.retireStageWaits[meKey] ?? 0
-            if relocating, waited < 4 {
-                Self.retireStageWaits[meKey] = waited + 1
-                return later(0.5)
+        if systemAsleep || lidClosed() { return later(5) }  // it can stay closed for hours
+        // you often go back into a video's full screen: a minute with none
+        let rest = 60 - (CACurrentMediaTime() - pageOutAt)
+        if rest > 0 { return later(rest) }
+        guard inside == nil, page == nil, fly == nil, steering == nil, drag == nil else { return later(1) }
+        guard dying.isEmpty, DisplayGate.isQuiet(), !stageIDs.contains(CGMainDisplayID()), !pageUp,
+            mayDropMainStage(
+                lidClosed: false, hasReal: hasRealDisplay(not: hiddenIDs), sinceWake: CACurrentMediaTime() - wokeAt)
+        else { return later(0.5) }
+        let old = stages
+        let was = stageParts
+        newStage()
+        // no new one: the old one goes on as it is
+        guard stages.first !== old.first else {
+            return log("stage: no new hidden display, \(was) of \(liveWanted) live")
+        }
+        dying = old
+        stageAt = CACurrentMediaTime()
+        stageGen += 1
+        placeDisplays(Array(zip(stageIDs, stageHomes)))
+        DisplayGate.markChanged()
+        log("stage: a new hidden display takes over, \(was) to \(stageParts) live windows")
+        whereStages()
+        Self.stageScreensWaiting.insert(ObjectIdentifier(self))
+        waitForStageScreens(ids: stageIDs, gen: stageGen, attempt: 0)
+        retire()
+    }
+    /// The old hidden display ends when no window is on its way any more: macOS puts a window that is still on it on
+    /// your screen. One that does not come (a browser that hangs) is waited for 9 s, the places on the new one for ever.
+    private func retire(_ n: Int = 0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, !Tile.quitting, !self.dying.isEmpty else { return }
+            let coming = self.tiles.values.contains { !$0.staged && $0.window != nil && $0.paused != .minimized }
+            guard mayRetire(places: self.places, on: self.stageBounds, coming: coming, looks: n) else {
+                return self.retire(n + 1)
             }
-            Self.retireStageWaits[meKey] = nil
-            let hadPip = pip != nil
-            if hadPip { parkPip() }
-            while floors.count > want { floors.removeLast().close() }
-            let spare = Array(stages[want...])
-            let spareIDs = Set(spare.map(\.displayID))
-            for t in tiles.values where t.filterOn.map(spareIDs.contains) == true { t.rest() }
-            if let p = pip, p.filterOn.map(spareIDs.contains) == true { p.rest() }
-            stages.removeSubrange(want...)
-            whereStages()
-            let keepIDs = Set(stageIDs)
-            Tile.stages.removeAll { !keepIDs.contains($0.displayID) }
-            let startDrop = dying.isEmpty
-            dying.append(contentsOf: spare)
-            log("stage: retiring \(spare.count) spare hidden display(s), \(stages.count) active")
-            if startDrop {
-                if hadPip {
-                    later(0.5)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.dropStage() }
-                } else {
-                    dropStage()
+            self.parkPip()  // it needs a moment to go over
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self, !Tile.quitting else { return }
+                let gone = Set(self.dying.map(\.displayID))
+                for t in Array(self.tiles.values) + (self.pip.map { [$0] } ?? [])
+                where t.filterOn.map(gone.contains) == true { t.rest() }
+                self.settled = false
+                self.wake()
+                self.dropStage()
+            }
+        }
+    }
+    /// A page's full screen takes the shape of its display, and the one the windows share is 3 to 1 or wider. So it
+    /// becomes one window wide under the page: a single display change, 2.6 s after the page's own. The page follows
+    /// it, and nothing has to press f again. The other windows share that one place until setLive has a wide one.
+    func narrowStage(_ t: Tile) {
+        let again = { [weak self, weak t] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if let t { self?.narrowStage(t) } }
+        }
+        DisplayGate.whenQuiet { [weak self, weak t] in
+            guard let self, let t, self.page?.id == t.id, let ax = t.ax else { return }
+            // Chrome says so now: an Escape a moment ago is a change of its own
+            axQueue.async { [weak self, weak t] in
+                let on = axFull(ax)
+                DispatchQueue.main.async {
+                    guard let self, let t, !Tile.quitting, self.page?.id == t.id, self.tiles[t.id] === t,
+                        self.stageParts > 1
+                    else { return }
+                    if on == false { return self.pageCheck(t) }
+                    guard on == true, DisplayGate.isQuiet(), self.outs.isEmpty, !self.systemAsleep,
+                        mayDropMainStage(
+                            lidClosed: lidClosed(), hasReal: hasRealDisplay(not: self.hiddenIDs),
+                            sinceWake: CACurrentMediaTime() - self.wokeAt), let d = self.stages.first,
+                        d.displayID != CGMainDisplayID(), let b = self.stageBounds.each.first
+                    else { return again() }
+                    let s = self.stagePart
+                    self.lid([])  // as before any change of the display
+                    guard d.apply(stageMode(Int(s.width), Int(s.height))) else {
+                        log("stage: it stays wide under the page's full screen")
+                        return self.askPageOut(t)
+                    }
+                    DisplayGate.markChanged()
+                    self.stageAt = CACurrentMediaTime()
+                    log("stage: \(Int(b.width)) to \(Int(s.width)) points wide for a page's full screen")
+                    self.stageParts = 1
+                    // said now, not when macOS says so: the page counts as there only once it has the new size
+                    self.stageBounds = Area(each: [CGRect(origin: b.origin, size: s)])
+                    self.pageLook(t)
                 }
             }
-            return
         }
-        Self.retireStageWaits[meKey] = nil
-        guard stages.count < want else { return }
-        if lidClosed() { return later(5) }  // it can stay closed for hours
-        guard dying.isEmpty, DisplayGate.isQuiet() else { return later(0.5) }
-        let s = CGDisplayBounds(stages[0].displayID).size
-        guard let d = makeHiddenDisplay(Int(s.width), Int(s.height), stages.count) else {
-            return log("stage: no more hidden displays, \(stages.count) of \(want) live windows")
-        }
-        stages.append(d)
-        placeDisplays(Array(zip(stageIDs, stageHomes)))
-        DisplayGate.markChanged()  // screenChanged then lays out the places, and every tile gets a new stream
-        log("stage: one hidden display more, \(stages.count) of \(want)")
-        later(3)
     }
 
     /// Where the hidden displays are now: without it a pointer on one that macOS moved counts as off the stage,
@@ -514,14 +555,16 @@ extension CanvasView {
             w.setFrame(f.frame, display: false)
             w.orderFront(nil)
         }
-        // Each place is its display's bottom right corner, 8 points free: the way out and the push for the
+        // Each place is the bottom right corner of its part, 8 points free: the way out and the push for the
         // bars are seen past the window's edge. Never under the menu bar: Chrome's window would not go
         // there.
-        let new = zip(stageBounds.each, screens).prefix(liveWanted).map { b, f in
+        let bar = screens.first.map { flipY($0.visibleFrame).minY } ?? 0
+        let new = stageCuts.map { b in
             CGRect(
-                x: b.maxX - s.width - 8 - testRoom, y: max(b.maxY - s.height - 8, flipY(f.visibleFrame).minY),
-                width: s.width, height: s.height)
+                x: b.maxX - s.width - 8 - testRoom, y: max(b.maxY - s.height - 8, bar), width: s.width,
+                height: s.height)
         }
+        if let p = page, let t = tiles[p.id] { t.region = stageRect(t) }
         guard new != places else { return }
         let was = Dictionary(uniqueKeysWithValues: tiles.values.map { ($0.id, place($0)?.origin) })
         if places.isEmpty {  // the first places of this run: your windows now, not at the next 2 s look
@@ -571,6 +614,7 @@ extension CanvasView {
         } else if DisplayGate.isQuiet() {
             autoreleasepool { _ = dying.removeFirst() }
             DisplayGate.markChanged()
+            stageAt = CACurrentMediaTime()
             log("stage: one hidden display removed, \(dying.count) to go")
         }
         if !dying.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.dropStage() } }
@@ -607,6 +651,7 @@ extension CanvasView {
             if stageIDs.allSatisfy(available.contains) {
                 Self.stageScreensWaiting.remove(key)
                 layoutStage(move: true)
+                if !dying.isEmpty { restreamStage() }
                 return
             }
         }
@@ -673,16 +718,24 @@ extension CanvasView {
     /// Tests only (group p0menus): room to the right of the window, for the rows about menus that go past its
     /// edge. 0 in the app you use.
     var testRoom: CGFloat { hooks && UserDefaults.standard.bool(forKey: "noCorner") ? 400 : 0 }
-    /// The whole hidden display the tile's window is on.
+    /// The hidden display's parts, one for each place.
+    var stageCuts: [CGRect] { stageBounds.each.flatMap { stageCut($0, stageParts) } }
+    /// The part of the hidden display the tile's window is on: the whole of it with one live window.
     func stageRect(_ t: Tile) -> CGRect? {
-        places.isEmpty || stageBounds.each.count < places.count ? nil : stageBounds.each[t.slot % places.count]
+        let all = stageCuts
+        return places.isEmpty || all.isEmpty ? nil : all[t.slot % places.count % all.count]
     }
-    /// The corners of the hidden displays. One on its way out is no screen of yours: counted as one, it moved the
-    /// displays that stay to its far corner, and back when it was gone.
+    /// The corner of the hidden display. Each new one takes the other corner of your screens (stageTurn), so it never
+    /// moves when the one before it ends: a move in that moment is a second display change.
     var stageHomes: [CGPoint] {
         stageSpots(
-            realDisplays(not: hiddenIDs), stages.first.map { CGDisplayBounds($0.displayID).size } ?? .zero, stages.count
-        )
+            realDisplays(not: hiddenIDs),
+            CGSize(width: stagePart.width * CGFloat(stageParts), height: stagePart.height), stages.count, up: stageTurn)
+    }
+    /// One window's part of the hidden display.
+    private var stagePart: CGSize {
+        let s = stageSize(CanvasView.tileSize)
+        return CGSize(width: s.width + testRoom, height: s.height)
     }
     func samePlace(_ a: Tile, _ b: Tile) -> Bool { !places.isEmpty && a.slot % places.count == b.slot % places.count }
 
@@ -1869,6 +1922,8 @@ extension CanvasView {
     func forget(_ t: Tile) {
         if let p = page, p.id == t.id {
             page = nil
+            pageOutAt = CACurrentMediaTime()
+            setLive()
             if p.mine, full?.id == t.id { full = nil }
         }  // the focus it brought goes with it
         t.stop()

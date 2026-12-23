@@ -18,6 +18,7 @@
 - The player shows what played: a mailbox or chat you open after a video no longer takes the video's place there
 - An invisible browser that a script starts to test a page no longer appears as a grey window
 - Swipes in and out of the canvas no longer start a brightness fade on XDR screens, and the frames that were lost in it are back
+- Swipes between desktops lose far fewer frames (about 2% late, over 5% before): your live windows share one hidden display, where each had its own. The first full-screen video now takes about 3 seconds to open, and the other windows pause while it plays
 - Swipes between desktops are smoother: a swipe is no longer taken for a Spotlight pinch, and no window is covered or slowed down before the swipe has ended
 - Coming back to the canvas after a while shows your windows at once, no longer a grey box first
 - Settings: quiet lines and readable buttons again (they were nearly white), and choices and buttons in the rounded shape of today's macOS

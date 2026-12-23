@@ -41,9 +41,10 @@ Breaking one of these costs frames or stability, so measure before you change th
 - The display link sleeps at rest. Anything that `tick` moves must call `wake()` when it starts.
 - Don't call another process from the main thread on every pass.
 - ScreenCaptureKit doesn't retain `backgroundColor`. Use `CGColor.clear`, never a temporary colour.
+- One hidden display for all live windows (`stageCut`). Each display more costs frames in every swipe between desktops, whatever is on it. It gets narrow under a page's full screen (`narrowStage`) and never grows: the grown part gives no pictures, so a new one takes over (`setLive`).
 - Remove the hidden display rarely and at rest. See [Hidden displays can freeze the Mac](development.md#hidden-displays-can-freeze-the-mac).
 - `SettingsDispatch.swift` is the single owner for canvas setting notifications; `AppDelegate.swift` handles app-level keys (`fullScreen`, `hotKeyMods`, `extensionBridge`).
-- At launch the windows become tiles once the hidden displays have their places (about 3 s: `DisplayGate` keeps its 2.6 s quiet time after the full screen change). Until then each saved tile shows one screenshot of its window (`sneakPictures`). Live pictures of a window at its desktop size were tried and looked stretched.
+- At launch the windows become tiles once the hidden display has its place (about 3 s: `DisplayGate` keeps its 2.6 s quiet time after the full screen change). Until then each saved tile shows one screenshot of its window (`sneakPictures`). Live pictures of a window at its desktop size were tried and looked stretched.
 - Photo worlds (`Thar`, `Taj`, `Borealis`, `Spiti`) bake as single-plane 1:1 Retina bitmaps (`<= 40 MB`, zero persistent VRAM after one-shot MetalFX upscaling); `Citadel` stays a 3-stratum procedural world under the 96 MB cache cap. `CustomWallStore` manages up to 50 user images with 304x202 swatch thumbnails, Rec.709 polarity detection, and `.bak` recovery.
 
 ## Pressing a player's buttons

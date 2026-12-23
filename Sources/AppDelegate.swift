@@ -495,9 +495,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             case .leaveFullScreen:
                 canvas?.letGo()
                 canvas?.homeFirst()
-                leftAt = CACurrentMediaTime()
-                window.toggleFullScreen(nil)
-                leaveTimeout()
+                // Never in the moment after a hidden display came, went or changed its size: both at once stopped the
+                // window server. Any other quit goes at once.
+                let wait = DisplayGate.quietSeconds + 0.05 - (CACurrentMediaTime() - (canvas?.stageAt ?? -99))
+                let go = { [weak self] in
+                    guard let self, self.leaving else { return }
+                    self.leftAt = CACurrentMediaTime()
+                    self.window.toggleFullScreen(nil)
+                    self.leaveTimeout()
+                }
+                guard wait > 0 else {
+                    go()
+                    continue
+                }
+                log("quit: waits \(Int(wait * 1000)) ms for the hidden display's change")
+                RunLoop.main.add(Timer(timeInterval: wait, repeats: false) { _ in go() }, forMode: .common)
             case .vanish:
                 canvas?.letGo()
                 vanish()
@@ -553,7 +565,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         leaveTimer?.invalidate()
         leaveTimer = nil
         leaveRetries = 0
-        let needStageWait = c.stages.count < c.liveWanted
+        let needStageWait = c.stages.isEmpty
         quitPhase = .active
         quitBy = ""
         quitAt = 0
@@ -567,7 +579,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         NSApp.activate(ignoringOtherApps: true)
         onFront?(NSRunningApplication.current)
         let has = c.comeBack()
-        log("open: back before the end, \(c.stages.count) of \(c.liveWanted) hidden displays still here")
+        log("open: back before the end, \(c.stages.isEmpty ? "no" : "the") hidden display still here")
         // as at a launch: the displays first, then full screen (respecting DisplayGate's 2.6 s quiet window)
         let resume = { [weak self, weak c] in
             guard let self, let c, !self.gone, !self.leaving else { return }

@@ -51,7 +51,7 @@ final class Settings: ObservableObject {
     static func tintKey(_ t: Theme) -> String { tints + t.name }
     static let feels = ["All", "Snaps", "Off"]  // haptics and soundFX
     static let mods = ["Control-Option", "Control-Option-Command"]
-    // liveWindows: one hidden display each; each costs WindowServer about 240 MB, a change takes effect at once
+    // liveWindows: the parts of the hidden display; each costs WindowServer about 240 MB, a change takes some seconds
     // (setLive)
     static let lives = ["1", "2", "4"]
     static let everies = ["15", "30", "60"]  // saverEvery: seconds

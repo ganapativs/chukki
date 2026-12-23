@@ -28,12 +28,17 @@ extension CanvasView {
         DisplayGate.markChanged()
         t.want = nil
         t.region = d
-        log("full screen: window \(t.id) stays, on the whole hidden display \(Int(d.width))x\(Int(d.height))")
+        log("full screen: window \(t.id) stays, on a hidden display of \(Int(d.width))x\(Int(d.height))")
         glide(to: tileView(t))
-        pageLook(t)
+        if stageParts > 1 {
+            showToast(Copy.Toast.pageGrows)
+            narrowStage(t)  // then pageLook
+        } else {
+            pageLook(t)
+        }
     }
     /// Every 50 ms until the window fills the display, at most 3 s: the tile takes that size and the new pictures.
-    private func pageLook(_ t: Tile, _ n: Int = 0) {
+    func pageLook(_ t: Tile, _ n: Int = 0) {
         guard !Tile.quitting, page?.id == t.id, tiles[t.id] === t, let ax = t.ax, let to = stageRect(t) else { return }
         let at = CACurrentMediaTime()
         axQueue.async { [weak self, weak t] in
@@ -163,6 +168,8 @@ extension CanvasView {
         // you
         let there = focus === t && (fly?.to ?? cam).near(tileView(t))
         page = nil
+        pageOutAt = CACurrentMediaTime()
+        setLive()  // the wide display again, a minute from now
         DisplayGate.markChanged()
         t.hold(nil)
         log("full screen: window \(t.id) is out, back to its place")
