@@ -69,8 +69,11 @@ swap_all(sources, r"makeKeyAndOrderFront\(nil\)", "displayIfNeeded()", min_count
 swap_all(sources, r"NSApp\.activate\(ignoringOtherApps: true\)", "()", min_count=15)
 swap("Sources/AppStates.swift", r"\(\)\n\s*window\?\.displayIfNeeded\(\)\n\s*window\?\.makeFirstResponder\(self\)\n", "\n")
 # Glass needs the screen, so it is drawn in its solid look.
-swap("Sources/Tokens.swift", r"accessibilityDisplayShouldReduceTransparency \}", "accessibilityDisplayShouldReduceTransparency || drawSolid }")
-# The same answers on every Mac, GitHub's small virtual screens with Reduce Motion on included.
+swap("Sources/Tokens.swift", r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceTransparency \}", "drawSolid }")
+# The same answers on every Mac, GitHub's small virtual screen with Reduce Motion and Reduce Transparency on included:
+# the window of the tests is wider than that screen, and the part past its edge counted as a Dock.
+swap("Sources/Tokens.swift", r"NSWorkspace\.shared\.accessibilityDisplayShouldIncreaseContrast \}", "false }")
+swap_all(["Sources/Shelf.swift"], r"window\?\.screen,", "NSScreen?.none,", min_count=2)
 swap_all(sources, r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceMotion", "false", min_count=3)
 swap(
     "Sources/CanvasView.swift",
