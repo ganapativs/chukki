@@ -220,6 +220,12 @@ func renderNextGen() {
         host.render(in: c)
         v.world.removeFromSuperlayer()
         v.lens.addSublayer(v.world)
+        if !v.dropBar.isHidden {  // Stack, Split or Swap, above the canvas
+            c.saveGState()
+            c.translateBy(x: v.dropBar.frame.minX, y: v.dropBar.frame.minY)
+            v.dropBar.render(in: c)
+            c.restoreGState()
+        }
         for sub in v.subviews
         where !sub.isHidden && sub.alphaValue > 0.01 && sub.bounds.width > 0 && sub.bounds.height > 0 {
             guard
@@ -263,6 +269,8 @@ func renderNextGen() {
                 "Spotify", false
             ),
         ]
+        v.splits = []  // what an earlier canvas of this run saved
+        v.piles = []
         var made: [Tile] = []
         for (i, sp) in specs.enumerated() {
             let t = v.add(id: sp.0, window: nil2(), size: sp.1, centre: sp.2, appearing: false)
@@ -476,7 +484,7 @@ func renderNextGen() {
     let beforeSwapLeft = spView.splitPair?.left
     spView.swapSplitPair()
     ok("SplitFocus swap flips left and right tiles", spView.splitPair?.right == beforeSwapLeft)
-    spView.cycleSplitRatio()
+    spView.setSplitRatio(.wideLeft)
     ok("SplitFocus cycles ratio to 65/35", spView.splitPair?.ratio == .wideLeft)
     spView.forget(spTiles[0])
     ok("SplitFocus exits cleanly when one split tile closes", spView.splitPair == nil && spView.splitSeam == nil)
@@ -490,6 +498,376 @@ func renderNextGen() {
     snap(spLView, "\(dir)/nextgen-split-6535-light.png")
     spLView.endSplitPair(animated: false)
     spLWin.contentView = nil
+
+    // MARK: 7b. A split is a stack of two that lie side by side (SplitFocus.swift)
+    func half(_ v: CanvasView) -> (CGSize, CGSize) { (v.halves(.even).left, v.halves(.even).right) }
+    func beside(_ a: CGRect, _ b: CGRect) -> Bool {
+        b.minX >= a.maxX - 1 && b.minX - a.maxX < 12 && abs(a.maxY - b.maxY) < 2
+    }
+    /// What the browsers would answer: each window takes the size it was asked for, and sends no picture of it.
+    func answer(_ v: CanvasView, _ ts: [Tile]) {
+        for t in ts {
+            guard let s = t.want else { continue }
+            t.want = nil
+            t.morphHold = nil
+            t.sizing = nil
+            v.setSize(t, size: s, centre: t.layer.position)
+            v.fitPicture(t)
+        }
+        v.layPiles()
+    }
+    for theme in ["Graphite", "Paper"] {
+        let tag = theme == "Graphite" ? "dark" : "light"
+        let (win, v, ts) = makeCanvas(theme: theme)
+        win.undoManager?.removeAllActions()
+        let (a, b, c) = (ts[0], ts[1], ts[2])
+        let at = v.centres()
+        let view = v.cam
+        // the left one held over the right one, the hand in the middle
+        v.dragBegin(a)
+        v.dragBy(
+            CGPoint(x: (b.layer.position.x - a.layer.position.x) * v.cam.scale, y: 0), free: false,
+            hand: v.cam.toView(b.layer.frame).applying(.init(translationX: b.layer.frame.width * v.cam.scale / 2, y: 0))
+                .origin)
+        ok("\(tag): a window held over another offers Split", v.target === b && v.dropBar.choice == .split)
+        snap(v, "\(dir)/split-1-offer-\(tag).png")
+        let frame = v.swapGhost.frame
+        let over = v.cam.toView(b.layer.frame)
+        for (d, name) in [(-over.width, "stack"), (over.width, "swap"), (0, "split")] {
+            v.offer(CGPoint(x: over.midX + d, y: over.midY))
+            if name != "split" { snap(v, "\(dir)/split-1-offer-\(name)-\(tag).png") }
+        }
+        v.dragEnd(free: false)
+        ok(
+            "\(tag): the drop makes one split, each window on its side, the view stays",
+            v.piles == [[a.id, b.id]] && v.splits.count == 1 && v.splitPair == nil && v.cam == view)
+        ok("\(tag): both are asked for half of the screen", a.want == half(v).0 && b.want == half(v).1)
+        answer(v, [a, b])
+        ok(
+            "\(tag): where the frame said",
+            abs(frame.midX - v.block(a).midX) < 3 && abs(frame.width - v.block(a).width) < 3)
+        ok("\(tag): they lie side by side, tops in line", beside(a.layer.frame, b.layer.frame))
+        ok(
+            "\(tag): you see both, each with its name, and one handle",
+            !b.layer.isHidden && !a.strip.isHidden && !b.strip.isHidden && b.opener?.isHidden != false
+                && a.badge?.isHidden != false && a.opener != nil && !v.isHiddenCard(b))
+        ok("\(tag): no window lies under it", !v.block(a).intersects(c.layer.frame))
+        ok(
+            "\(tag): no half's shadow falls on the other",
+            [a, b].allSatisfy { t in
+                let i = { (l: CALayer) in v.world.sublayers?.firstIndex { $0 === l } ?? -1 }
+                return max(i(a.shadow), i(b.shadow)) < i(t.layer)
+            })
+        v.showOpeners(CGPoint(x: -1e4, y: -1e4))
+        snap(v, "\(dir)/split-2-rest-\(tag).png")
+        v.hover(b)
+        v.layoutHover()
+        ok("\(tag): pointed at, the ring is round both", v.halo.frame.contains(v.block(a)))
+        snap(v, "\(dir)/split-3-hover-\(tag).png")
+        v.hover(nil)
+
+        let rest = [a.layer.frame, b.layer.frame]
+        v.jump(to: b)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        ok(
+            "\(tag): a tap on either half opens the split, that half has the keyboard",
+            v.splitPair != nil && v.splitSeam != nil && v.focus === b)
+        ok("\(tag): going in asks the browsers for nothing", a.want == nil && b.want == nil)
+        let open = [a, b].map { v.cam.toView($0.layer.frame) }
+        ok(
+            "\(tag): open, it fills the screen at the windows' own size",
+            open[0].minX == 0 && open[1].maxX == v.bounds.width && open[0].height == v.bounds.height && v.cam.scale == 1
+                && a.zoom == 1)
+        ok(
+            "\(tag): what is kept while it is open is its place on the canvas",
+            v.centres().filter { [a.id, b.id].contains($0.key) }.allSatisfy { k, p in
+                let r = k == a.id ? rest[0] : rest[1]
+                return abs(p.x - r.midX) < 2 && abs(p.y - r.midY) < 2
+            })
+        snap(v, "\(dir)/split-4-open-\(tag).png")
+        let locked = v.cam
+        if let e = CGEvent(
+            scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 60, wheel2: 60, wheel3: 0
+        )
+        .flatMap(NSEvent.init(cgEvent:)) {
+            v.scrollWheel(with: e)
+        }
+        ok("\(tag): a scroll moves nothing in an open split", (v.steering?.to ?? v.cam) == locked && v.splitPair != nil)
+        v.jump(to: a)
+        ok("\(tag): the other half takes the keyboard, the split stays", v.splitPair != nil && v.focus === a)
+        v.endSplitPair(stay: true)
+        let out = [a, b].map { v.cam.toView($0.layer.frame) }
+        ok(
+            "\(tag): the way out starts from the same picture",
+            zip(open, out).allSatisfy { abs($0.minX - $1.minX) < 3 && abs($0.width - $1.width) < 3 })
+        ok(
+            "\(tag): put back it is one thing at its place, not two windows",
+            v.piles == [[a.id, b.id]] && v.splits.count == 1
+                && zip(rest, [a, b]).allSatisfy {
+                    abs($0.midX - $1.layer.position.x) < 2 && abs($0.width - $1.layer.frame.width) < 2
+                })
+        v.cam = v.allView()!
+        v.apply()
+
+        let p0 = [a, b].map(\.layer.position)
+        v.dragBegin(b)
+        v.dragBy(CGPoint(x: 0, y: -600 * v.cam.scale), free: true)
+        v.dragEnd(free: true)
+        ok(
+            "\(tag): dragged by either half, both go",
+            zip(p0, [a, b]).allSatisfy { abs($0.y - 600 - $1.layer.position.y) < 2 }
+                && beside(a.layer.frame, b.layer.frame))
+        v.dragBegin(ts[3])
+        v.aim(b.layer.frame, skip: [ts[3]])
+        ok("\(tag): a split takes no third window", v.target == nil)
+        v.dragEnd(free: true)
+        for (kind, name) in [(Layout.grid, "grid"), (.fill, "fill"), (.around, "around")] {
+            v.arrange(kind)
+            v.layPiles()
+            let boxes = [v.block(a), c.layer.frame, ts[3].layer.frame]
+            ok(
+                "\(tag): \(name) places it as one window",
+                beside(a.layer.frame, b.layer.frame) && !boxes[0].insetBy(dx: 2, dy: 2).intersects(boxes[1])
+                    && !boxes[0].insetBy(dx: 2, dy: 2).intersects(boxes[2]))
+            if kind == .fill {
+                ok("\(tag): Fill Screen gives both halves one scale", abs(v.ownZoom(a) - v.ownZoom(b)) < 0.01)
+            }
+            v.fly = nil
+            v.cam = v.allView()!
+            v.apply()
+            snap(v, "\(dir)/split-5-\(name)-\(tag).png")
+        }
+
+        v.unstack(a)
+        ok(
+            "\(tag): Unstack gives two windows and their own sizes",
+            v.piles.isEmpty && v.splits.isEmpty && a.want == CGSize(width: 1200, height: 780)
+                && b.want == CGSize(width: 1200, height: 780))
+        answer(v, [a, b])
+        ok("\(tag): and room for them", !a.layer.frame.intersects(b.layer.frame))
+        v.cam = v.allView()!
+        v.apply()
+        snap(v, "\(dir)/split-6-unstacked-\(tag).png")
+        win.undoManager?.undo()
+        ok(
+            "\(tag): Undo makes the split again",
+            v.splits.count == 1 && v.piles == [[a.id, b.id]] && a.want == half(v).0)
+        answer(v, [a, b])
+        ok("\(tag): side by side again", beside(a.layer.frame, b.layer.frame))
+        while win.undoManager?.canUndo == true { win.undoManager?.undo() }
+        answer(v, [a, b])
+        ok(
+            "\(tag): and Undo to the start leaves every window where it was",
+            v.splits.isEmpty && v.piles.isEmpty
+                && at.allSatisfy { id, p in
+                    v.tiles[id].map { hypot($0.layer.position.x - p.x, $0.layer.position.y - p.y) < 3 } == true
+                })
+
+        // a third card, a card torn off and a closed window all end it
+        _ = v.makeSplit(a, b, mid: a.layer.position)
+        answer(v, [a, b])
+        v.stack([c], onto: a)
+        ok(
+            "\(tag): with a third card it is a stack, not a split",
+            v.splits.isEmpty && v.piles.first?.count == 3 && a.want?.width == 1200)
+        v.unstack(c)
+        answer(v, ts)
+        _ = v.makeSplit(a, b, mid: a.layer.position)
+        answer(v, [a, b])
+        v.dragBegin(b, tear: true)
+        v.dragBy(CGPoint(x: 400, y: -400), free: true)
+        v.dragEnd(free: true)
+        ok(
+            "\(tag): a half pulled out ends it",
+            v.splits.isEmpty && v.piles.isEmpty && a.want?.width == 1200 && b.want?.width == 1200)
+        win.contentView = nil
+    }
+    do {  // the crop, the live places, what is saved
+        let (win, v, ts) = makeCanvas(theme: "Graphite")
+        let (a, b) = (ts[0], ts[1])
+        let big = a.layer.contents
+        // the picture's own pixels across and down for a point of the tile: the same, or it is stretched
+        let shape = { (t: Tile) -> CGFloat in
+            let (r, i) = (t.layer.contentsRect, t.layer.contents as! CGImage)
+            return (r.width * CGFloat(i.width) / t.layer.bounds.width)
+                / (r.height * CGFloat(i.height) / t.layer.bounds.height)
+        }
+        _ = v.makeSplit(a, b, mid: a.layer.position)
+        let p = v.splits[0]
+        v.openSplit(p, on: a)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        answer(v, [a, b])
+        let first = shape(a)
+        for r in [SplitRatio.wideRight, .wideLeft, .wideRight, .even] {
+            v.setSplitRatio(r)
+            answer(v, [a, b])
+        }
+        ok(
+            "a window that sends no picture between five sizes is cut, never stretched",
+            abs(first - 1) < 0.02 && abs(shape(a) - 1) < 0.02 && abs(shape(b) - 1) < 0.02
+                && a.layer.contentsRect.width > 0.4)
+        a.layer.contentsRect = CGRect(x: 0, y: 0, width: 0.165, height: 1)
+        v.fitPicture(a)
+        ok(
+            "a cut left by an older size does not count",
+            abs(shape(a) - 1) < 0.02 && a.layer.contents as AnyObject === big as AnyObject)
+        v.endSplitPair(animated: false)
+        v.openSplit(v.splits[0], on: a)
+        v.swapSplitPair()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        ok(
+            "swapped on the way in, it lands the other way round",
+            v.splitSeam != nil && v.splitPair?.left == b.id && a.layer.position.x > b.layer.position.x)
+        v.swapSplitPair()
+        v.endSplitPair(animated: false)
+        a.slot = 0
+        b.slot = 0
+        ts[2].slot = 1
+        v.places = [CGRect(x: 0, y: 0, width: 1440, height: 900), CGRect(x: 1500, y: 0, width: 1440, height: 900)]
+        v.openSplit(p, on: a)
+        v.pausedLooks()
+        ok(
+            "both halves are live, each at its own place, also where another window was in front",
+            !v.samePlace(a, b) && a.paused == nil && b.paused == nil)
+        v.endSplitPair(animated: false)
+        v.places = [CGRect(x: 0, y: 0, width: 1440, height: 900)]
+        v.openSplit(p, on: a)
+        ok("with one live window it says why, and opens nothing", v.splitPair == nil && v.toast != nil)
+        v.places = []
+        let small = CanvasView(frame: CGRect(x: 0, y: 0, width: 1180, height: 760)).halves(.wideRight)
+        let least = CanvasView(frame: CGRect(x: 0, y: 0, width: 860, height: 600)).halves(.wideLeft)
+        ok(
+            "on a small screen no half is narrower than a browser goes",
+            small.left.width == 500 && small.right.width == 674 && least.left.width == 427 && least.right.width == 427)
+        ok("what is saved comes back the same", SplitPair(saved: p.saved) == p)
+        ok(
+            "and nonsense does not",
+            SplitPair(saved: [1, 2, 0.5]) == nil && SplitPair(saved: [-1, 2, 0.5, 800, 600, 800, 600, 1, 1]) == nil
+                && SplitPair(saved: [1, 2, 0.4, 800, 600, 800, 600, 1, 1]) == nil
+                && SplitPair(saved: [1, 2, 0.5, .nan, 600, 800, 600, 1, 1]) == nil
+                && SplitPair(saved: [1, 2, 0.5, 800, 600, 800, 600, 1, 1]) != nil)
+        win.contentView = nil
+    }
+    do {  // windows with scales of their own, and every way out of an open split
+        let (win, v, ts) = makeCanvas(theme: "Graphite")
+        let (a, b, c, d) = (ts[0], ts[1], ts[2], ts[3])
+        v.setSize(a, zoom: 0.5, centre: a.layer.position)
+        v.setSize(b, zoom: 0.8, centre: b.layer.position)
+        let wait = { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+        func make() -> SplitPair {
+            _ = v.makeSplit(a, b, mid: a.layer.position)
+            answer(v, [a, b])
+            return v.splits[0]
+        }
+        func scales(_ x: CGFloat, _ y: CGFloat) -> Bool {
+            abs(v.ownZoom(a) - x) < 0.01 && abs(v.ownZoom(b) - y) < 0.01
+        }
+        var p = make()
+        ok("both halves show at one scale", scales(0.5, 0.5) && a.zoom == b.zoom)
+        v.openSplit(p, on: a)
+        wait()
+        v.fanOut(a)
+        v.endSplitPair(animated: false)
+        ok("Fan Out in an open split keeps the scale it goes back to", scales(0.5, 0.5) && a.zoom == 0.5)
+        v.unstack(a)
+        answer(v, [a, b])
+        ok("Unstack gives each window its own scale back", scales(0.5, 0.8))
+
+        p = make()
+        v.openSplit(p, on: a)
+        wait()
+        v.setSplitRatio(.wideLeft)
+        v.swapSplitPair()
+        v.endSplitPair(animated: false)
+        v.unstack(b)
+        answer(v, [a, b])
+        ok("also after a swap of the halves", scales(0.5, 0.8))
+
+        p = make()
+        v.openSplit(p, on: a)
+        wait()
+        v.tiles[b.id] = nil
+        v.endSplitPair(animated: false)
+        ok("a half that closes leaves the other at its scale", abs(v.ownZoom(a) - 0.5) < 0.01)
+        v.tiles[b.id] = b
+        v.piles = []
+        v.settlePiles()
+        answer(v, [a, b])
+        ok("and then its own size", v.splits.isEmpty && scales(0.5, 0.8) && a.size.width == 1200)
+
+        p = make()
+        v.openSplit(p, on: a)
+        wait()
+        v.focusWindow(a)
+        ok("the focus key in an open split goes out of it", v.splitPair == nil && v.full == nil && v.splits.count == 1)
+        v.openSplit(p, on: a)
+        wait()
+        v.glide(to: v.tileView(c))
+        ok("a view that goes to another window ends it", v.splitPair == nil && v.splitSeam == nil && !v.bg.isHidden)
+        _ = v.makeSplit(c, d, mid: c.layer.position)
+        answer(v, [c, d])
+        v.openSplit(p, on: a)
+        wait()
+        v.jump(to: d)
+        wait()
+        ok(
+            "from one split to another: the first is whole on the canvas, the second is open",
+            v.splitPair?.has(d.id) == true && v.splitSeam != nil && a.zoom == 0.5
+                && beside(a.layer.frame, b.layer.frame)
+                && v.subviews.filter { $0 is SplitSeamView }.count == 1)
+        v.endSplitPair(animated: false)
+
+        let before = (v.piles, v.splits)
+        v.rekey(String(a.id), to: "777")
+        ok(
+            "a browser that started again: its window has its place in the split",
+            v.piles.contains([777, b.id]) && v.splits.contains { $0.left == 777 && $0.right == b.id })
+        (v.piles, v.splits) = before
+        win.contentView = nil
+    }
+    ok(
+        "the three choices of a drop, with rest at each border",
+        Drop.at(-80, part: 84, now: nil) == .stack && Drop.at(0, part: 84, now: nil) == .split
+            && Drop.at(80, part: 84, now: nil) == .swap && Drop.at(39, part: 84, now: .swap) == .swap
+            && Drop.at(45, part: 84, now: .split) == .split && Drop.at(-45, part: 84, now: .split) == .split
+            && Drop.at(-39, part: 84, now: .stack) == .stack)
+
+    // MARK: 7c. The card of a window you moved out, with its cross (MoveOut.swift)
+    for theme in ["Graphite", "Paper"] {
+        let tag = theme == "Graphite" ? "dark" : "light"
+        let (win, v, _) = makeCanvas(theme: theme)
+        UserDefaults.standard.set(false, forKey: "outTold")
+        let icon = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
+        v.movedOut[901] = AXUIElementCreateSystemWide()
+        v.outNames[901] = "Release notes"
+        let ph = v.markOut(
+            901, at: CGPoint(x: 600, y: -900), "Release notes", CGSize(width: 1200, height: 780), 1, icon)
+        v.cam = v.allView()!
+        v.apply()
+        v.layoutCard(ph)
+        let r = v.cam.toView(ph.layer.frame)
+        let (mid, corner) = (CGPoint(x: r.midX, y: r.midY), CGPoint(x: r.maxX - 14, y: r.maxY - 14))
+        ok("\(tag): the cross is the card's top right corner only", v.onCross(ph, corner) && !v.onCross(ph, mid))
+        snap(v, "\(dir)/out-1-card-\(tag).png")
+        v.hoverMark(ph, cross: false)
+        ok("\(tag): on the card it says what a click does", ph.says?.string as? String == Copy.Strip.bringIt)
+        snap(v, "\(dir)/out-2-card-hover-\(tag).png")
+        v.hoverMark(ph, cross: true)
+        ok("\(tag): and on the cross", ph.says?.string as? String == Copy.Strip.leaveIt)
+        snap(v, "\(dir)/out-3-cross-hover-\(tag).png")
+        for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard
+                let e = NSEvent.mouseEvent(
+                    with: kind, location: v.convert(corner, to: nil), modifierFlags: [], timestamp: 0,
+                    windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+            else { continue }
+            kind == .leftMouseDown ? v.mouseDown(with: e) : v.mouseUp(with: e)
+        }
+        ok(
+            "\(tag): a click on the cross: the card goes, the window stays out, and the Dock still knows it",
+            v.outMarks.isEmpty && v.movedOut[901] != nil && v.outName(901) == "Release notes" && v.toast != nil)
+        win.contentView = nil
+    }
 
     // MARK: 8. Toolbar Center PNG + Settings CanvasPane PNG
     let (tbWin, tbView, _) = makeCanvas(theme: "Graphite")

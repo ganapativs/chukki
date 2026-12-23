@@ -1626,14 +1626,19 @@ func renderSwitches() {
     let view = sc.cam
     hold(100)
     ok(
-        "a small window over a large one offers Stack and Swap, the hand on the right picks Swap",
-        sc.target === trio[0] && !sc.dropBar.isHidden && sc.dropBar.swaps && !sc.swapGhost.isHidden)
+        "a small window over a large one offers Stack, Split and Swap, the hand on the right picks Swap",
+        sc.target === trio[0] && !sc.dropBar.isHidden && sc.dropBar.choice == .swap && !sc.swapGhost.isHidden)
     ok("the frame shows where the large one goes", was[1].insetBy(dx: -2, dy: -2).contains(sc.swapGhost.frame))
-    sc.offer(CGPoint(x: at(trio[0].layer.position).x - 3, y: 0))
-    ok("a hand that rests at the middle changes nothing", sc.dropBar.swaps)
-    sc.offer(CGPoint(x: at(trio[0].layer.position).x - 30, y: 0))
-    ok("the left half picks Stack, and the frame goes", !sc.dropBar.swaps && sc.swapGhost.isHidden)
-    sc.offer(CGPoint(x: at(trio[0].layer.position).x + 30, y: 0))
+    let edge = min(DropBar.part.width, sc.cam.toView(trio[0].layer.frame).width / 3) / 2
+    sc.offer(CGPoint(x: at(trio[0].layer.position).x + edge - 3, y: 0))
+    ok("a hand that rests at a border changes nothing", sc.dropBar.choice == .swap)
+    sc.offer(CGPoint(x: at(trio[0].layer.position).x, y: 0))
+    ok(
+        "the middle picks Split, its frame with the seam round the window",
+        sc.dropBar.choice == .split && !sc.swapGhost.isHidden && !sc.ghostSeam.isHidden)
+    sc.offer(CGPoint(x: at(trio[0].layer.position).x - edge - 20, y: 0))
+    ok("the left picks Stack, and the frame goes", sc.dropBar.choice == .stack && sc.swapGhost.isHidden)
+    sc.offer(CGPoint(x: at(trio[0].layer.position).x + edge + 20, y: 0))
     sc.dragEnd(free: false)
     let now = places()
     ok(

@@ -137,7 +137,7 @@ extension CanvasView {
             if fan == nil {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                for t in tiles.values where t.window != nil && !isUnder(t) && t.tilt == 0 {
+                for t in tiles.values where t.window != nil && !isHiddenCard(t) && t.tilt == 0 {
                     let f = t.layer.frame
                     let sx = (f.minX * backing).rounded() / backing
                     let sy = (f.minY * backing).rounded() / backing
@@ -274,7 +274,9 @@ extension CanvasView {
             for c in views {
                 let r = c.toView(t.layer.frame)
                 let seen = r.intersection(bounds)
-                let p = seen.isNull ? 0 : seen.width * seen.height / (r.width * r.height)
+                // behind an open split you see none of the others
+                let away = splitSeam != nil && !inSplit(t)
+                let p = seen.isNull || away ? 0 : seen.width * seen.height / (r.width * r.height)
                 // sharp for a pan to it: set at rest, never in a flight
                 let l = LOD.pickCrisp(zoom: c.scale * t.zoom, visible: p, near: fly == nil && r.intersects(around))
                 best = LOD(res: max(best.res, l.res), fps: max(best.fps, l.fps))
@@ -283,7 +285,7 @@ extension CanvasView {
             if saver, t !== focus { best.fps = max(1, best.fps / 2) }
             // behind an open stack, or a hidden card of a pile (Stacks.swift): 1 picture a second, at
             // the size it has. At rest only: the flight pass above only raises
-            if isUnder(t) || fan != nil && !fanned(t.id) { best.fps = 1 }
+            if isHiddenCard(t) || fan != nil && !fanned(t.id) { best.fps = 1 }
             // The tile with the keyboard, and a big tile whose page moves or plays sound, get every
             // picture whenever they show (a step from 20 to 120 is a new stream); a still page sends
             // about 0 at any rate. Else the normal rate. ponytail: which tile is not proven; a stream

@@ -1,6 +1,7 @@
-// Quick Split-View Pair Focus: side-by-side 2-tile focus filling the canvas edge-to-edge (50/50, 65/35, or 35/65)
-// with a sleek 6 pt interactive glass seam (`SplitSeamView`), instant swap (`⌃⌥X`), ratio cycling, and automatic
-// restore on exit or when either tile closes/moves out.
+// A split: two windows side by side. It is a stack of two (Stacks.swift) whose cards lie beside each other, left one
+// first, so on the canvas it is one thing: it moves, arranges and comes apart as a stack does. Open, it fills the screen
+// with a seam between the halves (`SplitSeamView`), which cycles the ratio, swaps them and goes out. Its windows keep the
+// size of a half, so going in and out asks the browsers for nothing.
 import AppKit
 
 enum SplitRatio: CGFloat, CaseIterable {
@@ -23,16 +24,42 @@ enum SplitRatio: CGFloat, CaseIterable {
 }
 
 struct SplitPair: Equatable {
-    var left: CGWindowID
-    var right: CGWindowID
-    var leftWas: CGSize
-    var rightWas: CGSize
-    var leftPos: CGPoint
-    var rightPos: CGPoint
-    var leftZoom: CGFloat
-    var rightZoom: CGFloat
+    var left: CGWindowID, right: CGWindowID
+    /// The size and your scale each window had before, which it gets back when the two come apart.
+    var leftWas: CGSize, rightWas: CGSize
+    var leftZoom: CGFloat, rightZoom: CGFloat
     var ratio: SplitRatio
-    let returnCam: Camera
+
+    func has(_ id: CGWindowID) -> Bool { id == left || id == right }
+    func was(_ id: CGWindowID) -> CGSize { id == left ? leftWas : rightWas }
+    func zoom(_ id: CGWindowID) -> CGFloat { id == left ? leftZoom : rightZoom }
+    func same(_ p: SplitPair) -> Bool { pile == p.pile }
+    var pile: [CGWindowID] { [left, right] }
+    var turned: SplitPair {
+        SplitPair(
+            left: right, right: left, leftWas: rightWas, rightWas: leftWas, leftZoom: rightZoom, rightZoom: leftZoom,
+            ratio: ratio)
+    }
+}
+extension SplitPair {
+    /// Kept in "splits", beside "stacks".
+    var saved: [Double] {
+        [
+            Double(left), Double(right), ratio.rawValue, leftWas.width, leftWas.height, rightWas.width, rightWas.height,
+            leftZoom, rightZoom,
+        ]
+    }
+    /// nil: a value nothing here wrote.
+    init?(saved v: [Double]) {
+        guard v.count == 9, v.allSatisfy(\.isFinite), let l = CGWindowID(exactly: v[0]),
+            let r = CGWindowID(exactly: v[1]),
+            let ratio = SplitRatio(rawValue: v[2]), v[3..<7].allSatisfy({ $0 >= 64 && $0 < 20_000 }),
+            v[7...].allSatisfy({ scales.contains(CGFloat($0)) })
+        else { return nil }
+        self.init(
+            left: l, right: r, leftWas: CGSize(width: v[3], height: v[4]), rightWas: CGSize(width: v[5], height: v[6]),
+            leftZoom: v[7], rightZoom: v[8], ratio: ratio)
+    }
 }
 
 /// Interactive 6 pt center glass seam between the two split tiles with a centered hover handle supporting
@@ -266,8 +293,183 @@ final class SplitSeamView: NSView {
 }
 
 extension CanvasView {
-    /// Picks the two tiles for Split-View Pair Focus: explicit pair, else 2 selected, else top 2 in focused stack,
-    /// else focused tile + most recently used other staged tile.
+    // MARK: what is a split
+    /// The split t is a half of, open or on the canvas: while its two windows are a stack of their own.
+    func split(of t: Tile) -> SplitPair? {
+        splits.isEmpty
+            ? nil
+            : splits.first {
+                $0.has(t.id) && tiles[$0.left] != nil && tiles[$0.right] != nil && piles.contains($0.pile)
+            }
+    }
+    /// t is a half of the split that is open.
+    func inSplit(_ t: Tile) -> Bool { splitPair?.has(t.id) == true }
+    /// A card you do not see whole: under the top of a stack. The right half of a split is not.
+    func isHiddenCard(_ t: Tile) -> Bool { isUnder(t) && split(of: t) == nil }
+
+    /// The halves' sizes with the split open.
+    func halves(_ r: SplitRatio) -> (left: CGSize, right: CGSize) {
+        let w = max(200, bounds.width)
+        let h = max(200, bounds.height)
+        // browsers stop at about 500 points: on a small screen the narrow half takes that much, up to an even split
+        let all = w - SplitSeamView.seamWidth
+        let least = min(500, (all / 2).rounded())
+        let l = min(max((all * r.rawValue).rounded(), least), all - least)
+        return (CGSize(width: l, height: h), CGSize(width: all - l, height: h))
+    }
+    /// Where the right half's middle is, for a left half at `left` shown at `zoom`: beside it, tops in line.
+    private func beside(_ left: CGPoint, _ l: CGSize, _ r: CGSize, zoom: CGFloat) -> CGPoint {
+        CGPoint(
+            x: left.x + (l.width / 2 + SplitSeamView.seamWidth + r.width / 2) * zoom,
+            y: left.y + (l.height - r.height) / 2 * zoom)
+    }
+    /// The right half's middle and scale, from where the left one lies now (pileLook).
+    func besideLeft(_ p: SplitPair) -> (at: CGPoint, zoom: CGFloat)? {
+        guard let l = tiles[p.left], let r = tiles[p.right] else { return nil }
+        return (beside(l.layer.position, l.want ?? l.size, r.want ?? r.size, zoom: l.zoom), l.zoom)
+    }
+    /// What a window takes on the canvas: a split all of it, anything else its own frame.
+    func block(_ t: Tile) -> CGRect {
+        guard let p = split(of: t), let l = tiles[p.left], let r = tiles[p.right], let at = besideLeft(p)?.at else {
+            return t.layer.frame
+        }
+        let frame = { (c: CGPoint, s: CGSize) in
+            CGRect(
+                x: c.x - s.width * l.zoom / 2, y: c.y - s.height * l.zoom / 2, width: s.width * l.zoom,
+                height: s.height * l.zoom)
+        }
+        return frame(l.layer.position, l.want ?? l.size).union(frame(at, r.want ?? r.size))
+    }
+    /// The left half's middle for a split whose middle is `mid`.
+    func leftSpot(_ p: SplitPair, mid: CGPoint, zoom: CGFloat) -> CGPoint {
+        guard let l = tiles[p.left].map({ $0.want ?? $0.size }), let r = tiles[p.right].map({ $0.want ?? $0.size })
+        else { return mid }
+        return CGPoint(
+            x: mid.x - (SplitSeamView.seamWidth + r.width) / 2 * zoom, y: mid.y + max(0, r.height - l.height) / 2 * zoom
+        )
+    }
+
+    /// A half's place on the canvas while the split is open, for what is kept and for undo (centres).
+    func restSpot(_ t: Tile) -> CGPoint? {
+        guard splitSeam != nil, let p = splitPair, p.has(t.id), let l = tiles[p.left], let r = tiles[p.right] else {
+            return nil
+        }
+        let left = leftSpot(p, mid: splitState.mid, zoom: splitState.zoom)
+        return t === l ? left : beside(left, l.want ?? l.size, r.want ?? r.size, zoom: splitState.zoom)
+    }
+
+    // MARK: made and undone
+    /// The splits as they should be: one whose windows are no stack of their own is over. A window that is in a split no
+    /// more gets the size it had before, one that is new in it the size of a half.
+    func setSplits(_ new: [SplitPair]) {
+        let old = splits
+        splits = new.filter { piles.contains($0.pile) }
+        guard splits != old else { return }
+        for p in old where !splits.contains(where: p.same) {
+            for id in p.pile {
+                guard let t = tiles[id], split(of: t) == nil else { continue }
+                fitted[id] = nil
+                if full?.id == id {
+                    full?.was = p.was(id)
+                } else {
+                    setSize(t, zoom: p.zoom(id), centre: t.layer.position)
+                    sizeLanded(t, p.was(id), immediate: true)
+                }
+            }
+        }
+        for p in splits where !old.contains(where: p.same) { askHalves(p) }
+    }
+    private func askHalves(_ p: SplitPair) {
+        let s = halves(p.ratio)
+        if let l = tiles[p.left] { sizeLanded(l, s.left, immediate: true) }
+        if let r = tiles[p.right] { sizeLanded(r, s.right, immediate: true) }
+    }
+    /// a and b become a split on the canvas, a on the left, around `mid` or the nearest free spot. before, was: the
+    /// places and the stacks from before the drag that did it.
+    @discardableResult func makeSplit(
+        _ a: Tile, _ b: Tile, _ ratio: SplitRatio = .even, mid: CGPoint, zoom z: CGFloat? = nil,
+        before: [CGWindowID: CGPoint]? = nil, was: [[CGWindowID]]? = nil
+    ) -> SplitPair? {
+        guard a !== b, free(.arrange), free(.sizes) else { return nil }
+        guard page == nil else {
+            showToast(Copy.Toast.pageStays)
+            return nil
+        }
+        if splitPair != nil { endSplitPair(animated: false) }
+        endFull()
+        gather(follow: false)
+        let (at, p0, s0) = (before ?? centres(), was ?? piles, splits)
+        let size = { (t: Tile) in self.split(of: t)?.was(t.id) ?? self.sizeKept(t) }
+        let own = { (t: Tile) in self.split(of: t)?.zoom(t.id) ?? self.ownZoom(t) }
+        let pair = SplitPair(
+            left: a.id, right: b.id, leftWas: size(a), rightWas: size(b), leftZoom: own(a), rightZoom: own(b),
+            ratio: ratio)
+        let zoom = z ?? ownZoom(a)
+        (fitted[a.id], fitted[b.id]) = (nil, nil)
+        piles = without(piles, [a.id, b.id]) + [pair.pile]
+        setSplits(splits + [pair])
+        let s = halves(ratio)
+        let r = splitRoom(a, b, ratio, mid: mid, zoom: zoom)
+        let spot = leftSpot(pair, mid: CGPoint(x: r.midX, y: r.midY), zoom: zoom)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        seatHalf(a, spot, zoom, s.left)
+        if let r = besideLeft(pair) { seatHalf(b, r.at, zoom, s.right) }
+        CATransaction.commit()
+        raise(a)
+        settlePiles(Tokens.pileStack)
+        undoPiles("Split", p0, at, s0)
+        savePlaces()
+        log("split: made of \(a.id) | \(b.id) ratio=\(ratio.label)")
+        return pair
+    }
+    /// What a split of a and b takes on the canvas: around `mid`, or the nearest spot with no other window.
+    func splitRoom(_ a: Tile, _ b: Tile, _ ratio: SplitRatio = .even, mid: CGPoint, zoom: CGFloat) -> CGRect {
+        let s = halves(ratio)
+        let size = CGSize(
+            width: (s.left.width + SplitSeamView.seamWidth + s.right.width) * zoom, height: s.left.height * zoom)
+        let mine = drag.map { g in [g.tile] + g.mates.map(\.0) } ?? []
+        let others = (Array(tiles.values) + loaders).filter { t in
+            t !== a && t !== b && !mine.contains { $0 === t }
+        }
+        let c = freeSpot(near: mid, among: others.map(\.layer.position), size: size)
+        return CGRect(x: c.x - size.width / 2, y: c.y - size.height / 2, width: size.width, height: size.height)
+    }
+    /// A half goes to its place on the stack's spring, in its new shape at once: the part of its picture that fits.
+    private func seatHalf(_ t: Tile, _ c: CGPoint, _ zoom: CGFloat, _ size: CGSize) {
+        let from = t.layer.position
+        setSize(t, zoom: zoom, centre: c, moving: true)
+        springMove(t, by: CGPoint(x: from.x - t.layer.position.x, y: from.y - t.layer.position.y), Tokens.pileStack)
+        holdPart(t, size)
+    }
+    /// Both halves live: each has a place of its own on the hidden display and lies on top there. On one place only the
+    /// front window paints, and the other half stood still.
+    private func liveHalves(_ a: Tile, _ b: Tile) {
+        guard places.count > 1 else { return }
+        if samePlace(a, b) {
+            let (t, other) = isPinnedLive(b) ? (a, b) : (b, a)
+            let n = places.count
+            let pins = Set(pinnedLive.compactMap { tiles[$0].map { $0.slot % n } })
+            let use = Dictionary(grouping: tiles.values.filter { $0 !== t }, by: { $0.slot % n }).mapValues(\.count)
+            t.slot =
+                (0..<n).filter { $0 != other.slot % n }.min {
+                    (pins.contains($0) ? 1 : 0, use[$0] ?? 0) < (pins.contains($1) ? 1 : 0, use[$1] ?? 0)
+                } ?? t.slot
+            if t.staged, page?.id != t.id {
+                t.staged = false
+                stageIt(t)
+            }
+        }
+        for t in [a, b] where t.staged {
+            for u in tiles.values where u !== t && samePlace(u, t) { u.region = nil }
+            t.region = place(t)
+        }
+        streamsCheckDue = true
+    }
+
+    // MARK: open and closed
+    /// The two windows a split is made of: the two you selected, else the top two of the stack you work in, else the
+    /// window you work in and the one before it.
     func resolveSplitCandidates() -> (Tile, Tile)? {
         if chosen.count == 2 {
             let pair = chosen.compactMap { tiles[$0] }.sorted { $0.layer.position.x < $1.layer.position.x }
@@ -286,168 +488,198 @@ extension CanvasView {
         let byRecent = staged.sorted { $0.used > $1.used }
         return (byRecent[0], byRecent[1])
     }
-
-    /// Enters or exits Split-View Pair Focus (`⌃⌥D`).
+    /// Split-View Focus (`⌃⌥D`): the split you point at or work in opens, or a new one is made and opens. Again: out.
     func focusSplitPair(_ ratio: SplitRatio = .even) {
-        if splitPair != nil {
-            endSplitPair()
-            return
-        }
+        if splitPair != nil { return endSplitPair() }
+        if let t = chosen.isEmpty ? aimed : pickedStack, let p = split(of: t) { return openSplit(p, on: t) }
         guard let (a, b) = resolveSplitCandidates() else {
             return showToast("Need at least two open windows for Split Focus")
         }
-        guard page?.id != a.id, page?.id != b.id else {
-            return showToast(Copy.Toast.pageStays)
+        guard page == nil else { return showToast(Copy.Toast.pageStays) }
+        guard places.isEmpty || places.count > 1 else { return showToast(Copy.Toast.splitNeedsTwo) }
+        if let p = makeSplit(a, b, ratio, mid: a.layer.position) { openSplit(p, on: a) }
+    }
+    /// The view flies to a split on the canvas, and its halves fill the screen. t: the half that gets the keyboard.
+    func openSplit(_ p: SplitPair, on t: Tile) {
+        guard let a = tiles[p.left], let b = tiles[p.right] else { return }
+        guard page == nil else { return showToast(Copy.Toast.pageStays) }
+        guard places.isEmpty || places.count > 1 else { return showToast(Copy.Toast.splitNeedsTwo) }
+        guard inLockedView(a) || inLockedView(b) else { return lockedTry(.pan) }
+        if inSplit(t) {
+            focusOn(t)
+            focus = t
+            return
         }
-        guard free(.positions), free(.sizes), free(.view) else { return }
+        if splitPair != nil { endSplitPair(stay: true) }
         endRename(commit: true)
         hideNearShade()
-        if full != nil { endFull() }
-        if fan != nil { gather(follow: false) }
-        if isUnder(a) { bringTop(a) }
-        if isUnder(b) { bringTop(b) }
-        if let f = fitted.removeValue(forKey: a.id) { setSize(a, zoom: f.own, centre: a.layer.position) }
-        if let f = fitted.removeValue(forKey: b.id) { setSize(b, zoom: f.own, centre: b.layer.position) }
-        if !chosen.isEmpty { choose([]) }
+        let home = lookout ?? fly?.to ?? steering?.to ?? cam
+        endFull()
+        gather(follow: false)
+        choose([])
         leaveTile()
-        let savedCam = fly?.to ?? cam
-        let pair = SplitPair(
-            left: a.id, right: b.id,
-            leftWas: a.want ?? a.size, rightWas: b.want ?? b.size,
-            leftPos: a.layer.position, rightPos: b.layer.position,
-            leftZoom: ownZoom(a), rightZoom: ownZoom(b),
-            ratio: ratio, returnCam: savedCam)
-        splitPair = pair
-        focus = a
-        raise(a)
-        raise(b)
-        layoutSplitPair(pair, animated: true)
-        solid(true)
-        fadeBars()
-        haptic(.snap)
-        log("split: enter \(a.id) | \(b.id) ratio=\(ratio.label)")
-    }
-
-    func setSplitRatio(_ ratio: SplitRatio) {
-        guard var pair = splitPair else { return }
-        pair.ratio = ratio
-        splitPair = pair
-        layoutSplitPair(pair, animated: true)
-    }
-
-    func cycleSplitRatio() {
-        guard let pair = splitPair else { return }
-        setSplitRatio(pair.ratio.next())
-    }
-
-    func swapSplitPair() {
-        guard var pair = splitPair else { return }
-        swap(&pair.left, &pair.right)
-        swap(&pair.leftWas, &pair.rightWas)
-        swap(&pair.leftPos, &pair.rightPos)
-        swap(&pair.leftZoom, &pair.rightZoom)
-        splitPair = pair
-        layoutSplitPair(pair, animated: true)
         haptic(.change)
-        log("split: swapped \(pair.left) | \(pair.right)")
+        splitState.gen += 1
+        let gen = splitState.gen
+        (splitState.from, splitState.zoom) = (home, a.zoom)
+        let r = block(a)
+        splitState.mid = CGPoint(x: r.midX, y: r.midY)
+        askHalves(p)  // your screen may have another size than when it was last open
+        liveHalves(a, b)
+        let other = t === a ? b : a
+        // on top at its place, before the other half takes the keyboard: a browser keeps one front window for both
+        if let ax = other.ax { focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) } }
+        glide(to: splitView(a))
+        splitPair = p  // after its own flight: any later one ends it (glide)
+        lookout = home  // a tap goes back to the view you came from
+        focusOn(t)
+        focus = t  // also while its window is not at its place yet
+        pausedLooks()
+        fadeBars()
+        landed { [weak self] in
+            // the pair as it is now: you may have swapped it on the way
+            guard let self, self.splitState.gen == gen, let p = self.splitPair else { return }
+            self.layoutSplitPair(p, animated: false)
+            self.solid(true)
+            self.fadeBars()
+        }
+        log("split: enter \(p.left) | \(p.right) ratio=\(p.ratio.label)")
+    }
+    /// The view a split fills, from where its left half lies now, at the scale it has.
+    private func splitView(_ left: Tile) -> Camera {
+        let r = block(left)
+        let k = 1 / left.zoom
+        return Camera(scale: k, offset: CGPoint(x: -r.minX * k, y: -r.minY * k))
+    }
+    /// Another ratio, or the halves the other way round: the open split and the one on the canvas are the same.
+    private func change(_ p: SplitPair) {
+        guard let was = splitPair else { return }
+        piles = piles.map { $0 == was.pile ? p.pile : $0 }
+        splits = splits.map { $0.same(was) ? p : $0 }
+        splitPair = p
+        guard splitSeam != nil else { return }  // still on the way in: the landing lays it out
+        layoutSplitPair(p, animated: true)
+        savePlaces()
+    }
+    func setSplitRatio(_ ratio: SplitRatio) {
+        guard var p = splitPair else { return }
+        p.ratio = ratio
+        change(p)
+    }
+    func swapSplitPair() {
+        guard let p = splitPair else { return }
+        change(p.turned)
+        haptic(.change)
+        log("split: swapped \(p.right) | \(p.left)")
     }
 
-    func endSplitPair(animated: Bool = true) {
-        guard let pair = splitPair else { return }
+    /// Out of the split: it lies on the canvas as one, and the view goes back to where you came from. stay: the view
+    /// stays on it, for a hand that pinches on.
+    func endSplitPair(animated: Bool = true, stay: Bool = false) {
+        guard let p = splitPair else { return }
+        let open = splitSeam != nil
         splitPair = nil
+        splitState.gen += 1
         splitSeam?.removeFromSuperview()
         splitSeam = nil
         solid(false)
         CATransaction.begin()
-        CATransaction.setDisableActions(!animated || calm)
-        if let lt = tiles[pair.left] {
-            dropHold(lt)
-            lt.strip.isHidden = isUnder(lt)
-            sizeLanded(lt, pair.leftWas, immediate: true)
-            setSize(lt, zoom: pair.leftZoom, centre: pair.leftPos, moving: false)
+        CATransaction.setDisableActions(true)
+        if let l = tiles[p.left], let r = tiles[p.right] {
+            if open {
+                dropHold(l)
+                dropHold(r)
+                fitted[l.id] = nil
+                setSize(l, zoom: splitState.zoom, centre: leftSpot(p, mid: splitState.mid, zoom: splitState.zoom))
+                fitted[r.id] = nil
+                if let b = besideLeft(p) { setSize(r, zoom: b.zoom, centre: b.at) }
+                // the same picture on the screen as a moment ago: the way out starts from it
+                cam = splitView(l)
+                fly = nil
+                steering = nil
+            }
+            for t in [l, r] { t.strip.isHidden = false }
+        } else if let t = tiles[p.left] ?? tiles[p.right] {
+            dropHold(t)
+            fitted[t.id] = nil
+            setSize(t, zoom: open ? splitState.zoom : t.zoom, centre: splitState.mid)
+            t.strip.isHidden = isHiddenCard(t)
+            cam = splitState.from
         }
-        if let rt = tiles[pair.right] {
-            dropHold(rt)
-            rt.strip.isHidden = isUnder(rt)
-            sizeLanded(rt, pair.rightWas, immediate: true)
-            setSize(rt, zoom: pair.rightZoom, centre: pair.rightPos, moving: false)
-        }
+        apply()
         CATransaction.commit()
-        if animated {
-            glide(to: pair.returnCam)
-        } else {
-            cam = pair.returnCam
-            apply()
+        if !stay {
+            if animated {
+                glide(to: splitState.from)
+            } else {
+                cam = splitState.from
+                fly = nil
+                apply()
+            }
         }
-        layoutMap()
+        settlePiles()
+        pausedLooks()
         fadeBars()
+        savePlaces()
         log("split: exit")
     }
 
-    func layoutSplitPair(_ pair: SplitPair, animated: Bool) {
-        guard let lt = tiles[pair.left], let rt = tiles[pair.right] else {
+    /// The open split at the window's own scale, edge to edge, with the seam over the gap.
+    func layoutSplitPair(_ p: SplitPair, animated: Bool) {
+        guard let lt = tiles[p.left], let rt = tiles[p.right] else {
             endSplitPair(animated: false)
             return
         }
-        let gap = SplitSeamView.seamWidth
-        let totalW = max(200, bounds.width)
-        let totalH = max(200, bounds.height)
-        let leftW = ((totalW - gap) * pair.ratio.rawValue).rounded()
-        let rightW = max(80, totalW - gap - leftW)
-        let worldOrigin = CGPoint(x: 0, y: 0)
-        let leftSize = CGSize(width: leftW, height: totalH)
-        let rightSize = CGSize(width: rightW, height: totalH)
-        let leftCentre = CGPoint(x: worldOrigin.x + leftW / 2, y: worldOrigin.y + totalH / 2)
-        let rightCentre = CGPoint(x: worldOrigin.x + leftW + gap + rightW / 2, y: worldOrigin.y + totalH / 2)
-
-        // The window's size comes with the first picture of that size (takeSize). Until then each half shows the old
-        // picture cut to fit, not stretched (holdPart).
+        let s = halves(p.ratio)
         dropHold(lt)
         dropHold(rt)
-        sizeLanded(lt, leftSize, immediate: true)
-        sizeLanded(rt, rightSize, immediate: true)
+        // The window's size comes with the first picture of that size (takeSize). Until then each half shows the old
+        // picture cut to fit, not stretched (holdPart).
+        askHalves(p)
         CATransaction.begin()
-        CATransaction.setDisableActions(!animated || calm)
-        CATransaction.setAnimationDuration(0.22)
-        CATransaction.setAnimationTimingFunction(easeOut)
-        lt.layer.isHidden = false
-        lt.shadow.isHidden = false
-        lt.strip.isHidden = true
-        lt.tilt = 0
-        lt.layer.transform = CATransform3DIdentity
-        lt.shadow.transform = CATransform3DIdentity
-        rt.layer.isHidden = false
-        rt.shadow.isHidden = false
-        rt.strip.isHidden = true
-        rt.tilt = 0
-        rt.layer.transform = CATransform3DIdentity
-        rt.shadow.transform = CATransform3DIdentity
-        setSize(lt, zoom: 1, centre: leftCentre, moving: animated)
-        setSize(rt, zoom: 1, centre: rightCentre, moving: animated)
-        CATransaction.commit()
-        holdPart(lt, leftSize)
-        holdPart(rt, rightSize)
-
-        var c = Camera(scale: 1, offset: .zero)
-        c.offset = CGPoint(x: 0, y: 0)
-        cam = c
+        CATransaction.setDisableActions(true)
+        for t in [lt, rt] {
+            // what the canvas shows it at is lent meanwhile (ownZoom)
+            fitted[t.id] = splitState.zoom == 1 ? nil : (splitState.zoom, 1)
+            t.layer.isHidden = false
+            t.shadow.isHidden = true  // edge to edge: it fell on the other half
+            t.strip.isHidden = true
+            t.tilt = 0
+            t.layer.transform = CATransform3DIdentity
+            t.shadow.transform = CATransform3DIdentity
+        }
+        let w = s.left.width + SplitSeamView.seamWidth + s.right.width
+        let left = CGPoint(x: (splitState.mid.x - w / 2).rounded(), y: (splitState.mid.y - s.left.height / 2).rounded())
+        for (t, x, size) in [(lt, left.x, s.left), (rt, left.x + s.left.width + SplitSeamView.seamWidth, s.right)] {
+            let was = t.layer.position
+            setSize(t, zoom: 1, centre: CGPoint(x: x + size.width / 2, y: left.y + size.height / 2), moving: animated)
+            holdPart(t, size)
+            if animated {
+                springMove(t, by: CGPoint(x: was.x - t.layer.position.x, y: was.y - t.layer.position.y), Tokens.arrange)
+            }
+        }
+        cam = Camera(scale: 1, offset: CGPoint(x: -left.x, y: -left.y))
         fly = nil
+        steering = nil
         apply()
+        CATransaction.commit()
 
-        let seamX = leftW - (SplitSeamView.viewWidth - gap) / 2
+        let frame = NSRect(
+            x: s.left.width - (SplitSeamView.viewWidth - SplitSeamView.seamWidth) / 2, y: 0,
+            width: SplitSeamView.viewWidth, height: s.left.height)
         let seam =
             splitSeam
             ?? {
-                let s = SplitSeamView(frame: NSRect(x: seamX, y: 0, width: SplitSeamView.viewWidth, height: totalH))
-                s.onRatioChange = { [weak self] r in self?.setSplitRatio(r) }
-                s.onSwap = { [weak self] in self?.swapSplitPair() }
-                s.onExit = { [weak self] in self?.endSplitPair() }
-                addSubview(s)
-                splitSeam = s
-                return s
+                let v = SplitSeamView(frame: frame)
+                v.onRatioChange = { [weak self] r in self?.setSplitRatio(r) }
+                v.onSwap = { [weak self] in self?.swapSplitPair() }
+                v.onExit = { [weak self] in self?.endSplitPair() }
+                addSubview(v)
+                splitSeam = v
+                return v
             }()
-        seam.frame = NSRect(x: seamX, y: 0, width: SplitSeamView.viewWidth, height: totalH)
-        seam.setRatio(pair.ratio)
+        seam.frame = frame
+        seam.setRatio(p.ratio)
         seam.isHidden = false
         layoutRing()
     }

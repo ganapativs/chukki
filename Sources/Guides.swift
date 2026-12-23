@@ -136,7 +136,8 @@ extension CanvasView {
             before: centres(), tear: tear, home: p, piles: piles)
         let all = Set(targets(t).flatMap { pile($0) ?? [$0] })
         if !tear, targets(t).count == 1, let c = pile(t) {
-            drag!.mates = c.dropFirst().map {
+            drag!.group = split(of: t) != nil  // a split goes on no other window
+            drag!.mates = c.filter { $0 !== t }.map {
                 ($0, CGPoint(x: $0.layer.position.x - p.x, y: $0.layer.position.y - p.y))
             }
         }  // drag the strip of a pile: all cards follow
@@ -243,7 +244,7 @@ extension CanvasView {
     /// whole points, and the move can be undone.
     func dragEnd(free off: Bool) {
         guard let g = drag else { return }
-        let swaps = !dropBar.isHidden && dropBar.swaps
+        let choice = dropBar.isHidden ? .stack : dropBar.choice
         drag = nil
         offer(nil)
         CATransaction.begin()
@@ -264,7 +265,14 @@ extension CanvasView {
             CATransaction.setDisableActions(true)
             showGuides([])
             CATransaction.commit()
-            if swaps { return exchange(t, tg, home: g.home, before: g.before) }
+            switch choice {
+            case .swap: return exchange(t, tg, home: g.home, before: g.before)
+            case .split:
+                // one window with one: the rest of a stack you held goes back to where it was
+                for (m, o) in g.mates { put(m, CGPoint(x: g.home.x + o.x, y: g.home.y + o.y)) }
+                return splitDrop(t, pile(tg)?.first ?? tg, x: g.home.x, before: g.before, was: g.piles)
+            case .stack: break
+            }
             return stack([t] + g.mates.map(\.0), onto: tg, before: g.before, was: g.piles)
         }
         if g.tear, !g.torn {  // let go before 64 points: the card goes back to its spot in the pile or the fan
@@ -300,7 +308,9 @@ extension CanvasView {
         }
         CATransaction.commit()
         if g.torn {
-            undoPiles("Unstack", g.piles, g.before)
+            let s0 = splits
+            setSplits(splits)  // a half you pulled out: the two windows get their own sizes back
+            undoPiles("Unstack", g.piles, g.before, s0)
             dressStrips()
         }  // the text of the torn card and its old pile, now at rest
         else if centres() != g.before {

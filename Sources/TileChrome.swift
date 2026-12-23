@@ -287,8 +287,13 @@ extension CanvasView {
     /// The tile, its shadow and its strip on top of the others, with its whole pile in pile order; the rings
     /// stay just above their tiles.
     func raise(_ t: Tile) {
-        for c in (pile(t) ?? [t]).reversed() {
-            for l in [c.shadow, c.layer, c.strip] where l.superlayer === world { world.addSublayer(l) }
+        let cards = (pile(t) ?? [t]).reversed()
+        // the halves of a split lie on one level: neither one's shadow falls on the other
+        if split(of: t) != nil { for c in cards where c.shadow.superlayer === world { world.addSublayer(c.shadow) } }
+        for c in cards {
+            for l in (split(of: t) == nil ? [c.shadow] : []) + [c.layer, c.strip] where l.superlayer === world {
+                world.addSublayer(l)
+            }
         }
         if let f = focus, ring.superlayer != nil { world.insertSublayer(ring, above: f.layer) }
         if let p = picked, pickRing.superlayer != nil { world.insertSublayer(pickRing, above: p.layer) }
@@ -339,7 +344,8 @@ extension CanvasView {
             guard let t, r.superlayer != nil else { continue }
             let w = r === ring && t.edgeWidth > 1 ? Tokens.colourRing : ringWidth
             let out = (2 + w) / s
-            r.frame = t.layer.frame.insetBy(dx: -out, dy: -out)
+            // what a tap opens: a split is one, the window with the keyboard is one of its two
+            r.frame = (r === ring ? t.layer.frame : block(t)).insetBy(dx: -out, dy: -out)
             if !moving || abs(r.borderWidth * s / w - 1) > 0.1 {
                 r.borderWidth = w / s
                 r.cornerRadius = Chrome.radius * t.zoom + out
@@ -428,7 +434,8 @@ extension CanvasView {
             : c.map { focus === t || t.mark != nil ? $0.withAlphaComponent(0) : $0 }
                 ?? (t.window == nil
                     ? nil
-                    : isUnder(t) ? ink.withAlphaComponent(Tokens.underEdge) : e > 0 ? ink.withAlphaComponent(e) : nil)
+                    : isHiddenCard(t)
+                        ? ink.withAlphaComponent(Tokens.underEdge) : e > 0 ? ink.withAlphaComponent(e) : nil)
         t.edgeWidth = c == nil ? 1 : Tokens.colourEdge
         // selected: its line is the colour too
         t.mark?.paint(c ?? Tokens.accent, tick: c.map(Chrome.onColour) ?? .white)
@@ -468,7 +475,8 @@ extension CanvasView {
         hover(at: p)
         layoutHover()
         showPlate(t, part)
-        hoverMark(t == nil && underPointer(p).0 != .bar ? outMark(at: p) : nil)
+        let out = t == nil && underPointer(p).0 != .bar ? outMark(at: p) : nil
+        hoverMark(out, cross: out.map { onCross($0, p) } == true)
         showOpeners(p)
         peekAt(openerOn ?? t.flatMap { onBadge($0, p) ? $0 : nil })  // the peek of a stack (Stacks.swift)
         // The strip's tooltips: the view's own, there only while the pointer is on that part (headerPart,
@@ -515,7 +523,7 @@ extension CanvasView {
     }
     func hover(_ to: Tile?) {
         // the edge of a card under a stack's top means the stack, as a click there does
-        let to = openerOn != nil ? nil : to.flatMap { isUnder($0) ? pile($0)?.first : $0 }
+        let to = openerOn != nil ? nil : to.flatMap { isHiddenCard($0) ? pile($0)?.first : $0 }
         // what lies outside an open stack is behind it: a press there closes the stack
         let t = to.flatMap { fan == nil || fanned($0.id) ? $0 : nil }
         guard t !== hovered else { return }
@@ -564,7 +572,7 @@ extension CanvasView {
     /// Its ring: the focus ring's shape in the ink, half as strong. None on the window with the keyboard, whose
     /// ring is the accent's. In 80 ms, out 150 ms.
     func layoutHover() {
-        let t = pointed().flatMap { $0 === focus || $0 === inside || isUnder($0) || bg.isHidden ? nil : $0 }
+        let t = pointed().flatMap { $0 === focus || $0 === inside || isHiddenCard($0) || bg.isHidden ? nil : $0 }
         if t !== haloed {
             halo.leaveGhost()
             haloed = t
@@ -651,7 +659,7 @@ extension CanvasView {
         if onBars(p) || u.0 == .bar { return }
         // In the window you work in the pointer is on the stage, and the menu is Chrome's.
         guard var t = u.1 ?? headerTile(at: p) else { return canvasMenu(e, p) }
-        if isUnder(t), let top = pile(t)?.first { t = top }
+        if isHiddenCard(t), let top = pile(t)?.first { t = top }
         endRename(commit: true)
         log("menu: window \(t.id), right-click, \(targets(t).count) windows")
         NSMenu.popUpContextMenu(tileMenu(t).withIcons, with: e, for: self)
@@ -690,7 +698,8 @@ extension CanvasView {
                 item(Copy.key("focus").title, "focus", #selector(focusItem(_:)), keyId: "focus")
             }
             item(Copy.Strip.rename, "rename", #selector(renameItem(_:)), keyId: "rename")
-            item(Copy.Strip.sizes, "size", nil, sizeMenu(t))
+            let halves = split(of: t) != nil
+            if !halves { item(Copy.Strip.sizes, "size", nil, sizeMenu(t)) }
             item(Copy.Strip.colour, "colour", nil, colours)
             let pinned = isPinnedLive(t)
             let cap = maxPinnedLive
@@ -704,14 +713,18 @@ extension CanvasView {
             m.addItem(.separator())
             // Stack With: every other tile by name (this tile's whole pile goes on top of that one's);
             // Unstack: only for a tile in a pile.
-            let ss = NSMenu(title: Copy.Strip.stackWith)
-            stackItems(for: t).forEach(ss.addItem)
-            item(Copy.Strip.stackWith, "stackWith", nil, ss)
-            m.items.last?.isEnabled = !ss.items.isEmpty
-            let sw = NSMenu(title: Copy.Strip.swapWith)
-            stackItems(for: t, #selector(swapWithItem(_:))).forEach(sw.addItem)
-            item(Copy.Strip.swapWith, "swapWith", nil, sw)
-            m.items.last?.isEnabled = !sw.items.isEmpty
+            if !halves {  // a split takes no third window
+                for (title, icon, act) in [
+                    (Copy.Strip.stackWith, "stackWith", #selector(stackWithItem(_:))),
+                    (Copy.Strip.splitWith, "splitWith", #selector(splitWithItem(_:))),
+                    (Copy.Strip.swapWith, "swapWith", #selector(swapWithItem(_:))),
+                ] {
+                    let with = NSMenu(title: title)
+                    stackItems(for: t, act).forEach(with.addItem)
+                    item(title, icon, nil, with)
+                    m.items.last?.isEnabled = !with.items.isEmpty
+                }
+            }
             if pile(t) != nil { item(Copy.Strip.unstack, "unstack", #selector(unstackItem(_:)), keyId: "unstack") }
         }
         m.addItem(.separator())
@@ -725,8 +738,9 @@ extension CanvasView {
     /// Stack With and Swap With: recent windows first, with a "More Windows" overflow submenu past 12 items so right-clicking
     /// stays sub-millisecond even with 500 open Chrome windows.
     func stackItems(for t: Tile, _ act: Selector = #selector(stackWithItem(_:))) -> [NSMenuItem] {
+        guard split(of: t) == nil else { return [] }  // a split takes no third window
         let mine = Set((pile(t) ?? [t]).map(\.id))
-        let others = ordered.filter { !mine.contains($0.id) }.sorted { a, b in
+        let others = ordered.filter { !mine.contains($0.id) && split(of: $0) == nil }.sorted { a, b in
             a.used != b.used ? a.used > b.used : a.id < b.id
         }
         func row(_ o: Tile) -> NSMenuItem {

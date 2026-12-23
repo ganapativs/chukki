@@ -65,7 +65,7 @@ enum Copy {
         k("layout.recent", "By Last Use", "t", .hot, arrange), k("layout.fill", "Fill Screen", "r", .hot, arrange),
         k("lock", "Lock Layout", "l", .hot, arrange), k("fan", "Fan Out Stack", "s", .hot, stacks),
         k("stackPicks", "Stack Selected Windows", "m", .hot, stacks), k("stackWith", Strip.stackWith),
-        k("swapWith", Strip.swapWith),
+        k("splitWith", Strip.splitWith), k("swapWith", Strip.swapWith),
         k("unstack", "Unstack", "u", .hot, stacks), k("applyRules", "Apply Smart Rules"),
         // Window, Help
         k("minimize", "Minimize", "m", .cmd(.command), app), k("zoom", "Zoom"),
@@ -137,12 +137,12 @@ enum Copy {
         "moveOut": "arrow.up.forward.square", "bringBack": "arrow.down.backward.square", "rename": "pencil",
         "size": "macbook.and.iphone", "colour": "paintpalette",
         "arrange": "wand.and.rays", "stack": "square.stack", "stackWith": "square.stack",
-        "swapWith": "rectangle.2.swap",
+        "swapWith": "rectangle.2.swap", "splitWith": "rectangle.split.2x1",
         "unstack": "square.3.layers.3d.down.right.slash", "fan": "rectangle.on.rectangle.angled",
         "lock": "lock", "unlock": "lock.open", "lock.view": "hand.draw", "lock.pan": "hand.draw",
         "lock.zoom": "arrow.up.left.and.down.right.magnifyingglass", "lock.positions": "macwindow",
         "lock.sizes": "aspectratio", "lock.arrange": "wand.and.rays", "eqLook": "waveform",
-        "scenes": "bookmark", "splitFocus": "rectangle.split.2x1", "swapSplit": "arrow.left.arrow.right",
+        "scenes": "bookmark", "splitFocus": "rectangle.split.2x1.fill", "swapSplit": "arrow.left.arrow.right",
         "pinLive": "bolt.circle.fill", "zen": "eye.slash",
         "eqSmall": "chart.bar", "goto": "magnifyingglass", "all": "rectangle.3.group", "shortcuts": "keyboard",
         "settings": "gearshape", "update": "arrow.down.circle", "meter": "speedometer", "miniVideo": "pip",
@@ -185,13 +185,16 @@ enum Copy {
     /// The name strip of a window: its menu, the field that renames it, and what it says while it waits.
     enum Strip {
         static let rename = "Rename\u{2026}", colour = "Colour", stackWith = "Stack With", unstack = "Unstack",
-            stack = "Stack", swap = "Swap", swapWith = "Swap With", noWindow = "No Window", incognito = "Incognito"
+            stack = "Stack", swap = "Swap", swapWith = "Swap With", split = "Split", splitWith = "Split With",
+            openSplit = "Open split",
+            noWindow = "No Window", incognito = "Incognito"
         static func close(_ n: Int) -> String { n == 1 ? "Close Window" : "Close \(n) Windows" }
         static func moveOut(_ n: Int) -> String { n == 1 ? "Move Out of Chukki" : "Move \(n) Windows Out of Chukki" }
         static func bringBackNamed(_ s: String) -> String {
             "Bring Back \"\(s.count > 40 ? s.prefix(40) + "\u{2026}" : s)\""
         }
-        static let isOut = "On your desktop", bringIt = "Bring it back", comingBack = "Coming back\u{2026}",
+        static let isOut = "On your desktop", bringIt = "Bring it back", leaveIt = "Leave it on the desktop",
+            comingBack = "Coming back\u{2026}",
             stillComing = "Still waiting for its app\u{2026}"
         static func bringBack(_ n: Int) -> String { n == 1 ? "Bring Back Window" : "Bring Back \(n) Windows" }
         static let share = "Share\u{2026}"
@@ -270,6 +273,8 @@ enum Copy {
         static var focusMode: String {
             "\(cap(key("focus"))) exits focus. Move to the top edge to show the title bar."
         }
+        static let leftOut = "The window stays on your desktop. To bring it back, right-click Chukki in the Dock."
+        static let splitNeedsTwo = "A split shows two live windows. Set Live Windows to 2 or more in Settings."
         static let notReady = "Chukki is still starting up. Try again in a moment."
         static let chromeDidntStart = "Browser didn't start. Check that it's installed in Applications."
         // 588 pt wide, clear of the map at 860 wide.
@@ -359,6 +364,7 @@ enum Copy {
     enum A11y {
         static let window = "window"
         static func stack(_ label: String, _ n: Int) -> String { "\(label), stack of \(n)" }
+        static func half(_ label: String, _ other: String) -> String { "\(label), split with \(other)" }
     }  // the count is the badge's on screen
     /// The Settings window (DESIGN.md section 7).
     /// The playing bar (PlayBar.swift).

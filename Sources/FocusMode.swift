@@ -39,6 +39,8 @@ extension CanvasView {
             endFull()
             return jump(to: t)
         }
+        if inSplit(t) { return endSplitPair() }
+        if let p = split(of: t) { return openSplit(p, on: t) }
         if splitPair != nil { endSplitPair(animated: false) }
         guard t.staged, t.window != nil, !places.isEmpty else { return showToast(Copy.Toast.stillOpening) }
         enterFull(t)
@@ -48,7 +50,7 @@ extension CanvasView {
     /// now. false: nothing to do, the caller goes on as usual.
     @discardableResult func clickFocus(_ t: Tile) -> Bool {
         guard Settings.shared.bool(.clickFocus), t.staged, t.window != nil, !places.isEmpty, !fills(t), page == nil,
-            modal == nil, tiles[t.id] === t, inLockedView(t)
+            modal == nil, tiles[t.id] === t, inLockedView(t), !inSplit(t)
         else { return false }
         log("focus: by a click on window \(t.id)")
         leaveTile()
@@ -221,7 +223,6 @@ extension CanvasView {
         t.layer.removeAnimation(forKey: "morphIn")
         t.shadow.removeAnimation(forKey: "morphSize")
         if t.sizing == nil {
-            if let whole = hold.whole { t.layer.contentsRect = whole }
             backToReal(t, hold)
         }
     }
@@ -231,17 +232,13 @@ extension CanvasView {
         guard t.want != nil, let p = t.morphHold?.snap ?? (directTile === t ? directLast?.0 : t.layer.contents) else {
             return
         }
-        let was = t.morphHold?.whole ?? (directTile === t ? directLast?.1 : nil) ?? t.layer.contentsRect
+        let all = pictureWhole(p, t) ?? (CGRect(x: 0, y: 0, width: 1, height: 1), t.size)
         startOptimisticMorph(
             t, target: target, snap: TileSnap(image: p, px: (0, 0), size: target, title: "", appName: nil, at: 0))
         guard t.morphHold?.target == target else { return }
-        t.morphHold?.whole = was
-        let f = fillPart(t.size, into: target)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        t.layer.contentsRect = CGRect(
-            x: was.minX + f.minX * was.width, y: was.minY + f.minY * was.height, width: f.width * was.width,
-            height: f.height * was.height)
+        t.layer.contentsRect = part(all.rect, fillPart(all.size, into: target))
         CATransaction.commit()
     }
     private func releaseMorphHold(_ t: Tile, gen: Int) {
@@ -259,6 +256,7 @@ extension CanvasView {
             CATransaction.setDisableActions(true)
             sized(t, late: true)
             if let p = w.last { show(t, p) }
+            fitPicture(t)
             CATransaction.commit()
         } else {
             backToReal(t, hold)
@@ -270,6 +268,7 @@ extension CanvasView {
         CATransaction.setDisableActions(true)
         setSize(t, centre: t.layer.position)
         if let p = hold.last { show(t, p) }
+        fitPicture(t)
         CATransaction.commit()
     }
     func enterFull(_ t: Tile) {
@@ -326,11 +325,7 @@ extension CanvasView {
     }
     /// The size to keep for the next start: not the screen's, when the window is in focus or was until a moment ago.
     func sizeKept(_ t: Tile) -> CGSize {
-        if let sp = splitPair {
-            if sp.left == t.id { return sp.leftWas }
-            if sp.right == t.id { return sp.rightWas }
-        }
-        return full.flatMap { $0.id == t.id ? $0.was : nil } ?? page.flatMap { $0.id == t.id ? $0.was : nil }
+        full.flatMap { $0.id == t.id ? $0.was : nil } ?? page.flatMap { $0.id == t.id ? $0.was : nil }
             ?? (resizing?.tile === t ? shrunk : nil) ?? t.want ?? t.size
     }
     /// Resizes Chrome for focus entry/exit. When `immediate` is true, starts on axQueue right away so Chrome
@@ -440,14 +435,14 @@ extension CanvasView {
         layer?.backgroundColor = on ? .black : nil
         for t in tiles.values {
             let kept =
-                splitPair.map { t.id == $0.left || t.id == $0.right } ?? (t === focus)
+                splitPair == nil ? t === focus : inSplit(t)
             let other = on && !kept
             if other {
                 t.layer.isHidden = true
                 t.shadow.isHidden = true
                 t.strip.isHidden = true
             } else if !on, !t.closing {
-                let under = isUnder(t)
+                let under = isHiddenCard(t)
                 t.layer.isHidden = under && (pile(t)?.firstIndex(of: t) ?? 0) > 3
                 t.shadow.isHidden = t.layer.isHidden
                 t.strip.isHidden = under
