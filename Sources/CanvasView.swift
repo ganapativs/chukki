@@ -272,8 +272,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var systemAsleep = false, wokeAt = -99.0
     var growing = false  // setLive waits for its moment
     // Lid.swift. lidAway: no hidden display, the lid falls or is shut; fellAt: when it last fell
-    // lidPage, lidFront: as it fell, a page was in full screen, the canvas was in front; tucked: the browsers it hides
-    var lidWatch: LidWatch?, lidAway = false, fellAt = -99.0, lidPage = false, lidFront = false, tuckedOnce = false,
+    // lidPage, lidFront: as it fell, a page was in full screen, the canvas was in front; tucked: the browsers it hides;
+    // picturesKept: the tiles hold their pictures for it, not for a page's full screen
+    var lidWatch: LidWatch?, lidAway = false, fellAt = -99.0, lidPage = false, lidFront = false, picturesKept = false,
+        tuckedOnce = false,
         tucked: Set<pid_t> = []
     // the hidden display's parts, one for each live window (stageCut); which corner and number the newest one has; when
     // the last page left its full screen
@@ -796,9 +798,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         // stopped, so the 1 s pass found none.
         let wakeUp: (Notification) -> Void = { [weak self] n in
             guard let self else { return }
+            // the first of up to 4 is the screen coming on; the unlock and the repeats change no display
+            DisplayGate.markChanged(real: self.systemAsleep)
             self.systemAsleep = false
             self.wokeAt = CACurrentMediaTime()
-            DisplayGate.markChanged()
             guard !self.wakePending else { return }  // an unlock sends up to 4 of these: one pass (review)
             self.wakePending = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {

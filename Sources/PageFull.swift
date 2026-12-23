@@ -83,7 +83,7 @@ extension CanvasView {
     var pageUp: Bool {
         let waited = CACurrentMediaTime() - outAt < 2
         return tiles.values.contains { t in
-            let on = held(t) || page?.id == t.id
+            let on = held(t) && !picturesKept || page?.id == t.id
             guard on || focus === t, let ax = t.ax, t.app != nil else { return false }
             if on, !waited { return true }
             var v: CFTypeRef?

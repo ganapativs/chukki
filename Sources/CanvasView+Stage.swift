@@ -280,16 +280,14 @@ extension CanvasView {
     /// A new hidden display for the live windows, in `stages`. Another number than the one before it has: both are on
     /// for some seconds in setLive, and macOS keeps a display's place by its number.
     private func newStage() {
-        let s = stagePart
         for n in Set([liveWanted, 1]).sorted(by: >) {  // too wide for this Mac: one window
-            guard let d = makeHiddenDisplay(Int(s.width) * n, Int(s.height), n * 2 + (stageTurn ? 0 : 1)) else {
-                continue
-            }
+            let s = stageWhole(n)
+            guard let d = makeHiddenDisplay(Int(s.width), Int(s.height), n * 2 + (stageTurn ? 0 : 1)) else { continue }
             stages = [d]
             stageTurn.toggle()
             stageParts = n
             return log(
-                "stage: \(Int(s.width) * n)x\(Int(s.height)) points, \(n) places, \(stageHz) Hz\(n < liveWanted ? ", NOT the \(liveWanted) asked" : "")"
+                "stage: \(Int(s.width))x\(Int(s.height)) points, \(n) places, \(stageHz) Hz\(n < liveWanted ? ", NOT the \(liveWanted) asked" : "")"
             )
         }
     }
@@ -338,9 +336,7 @@ extension CanvasView {
         }
     }
 
-    var liveWanted: Int {
-        stageRoom(Int(Settings.shared.string(.liveWindows)) ?? 2, stageSize(CanvasView.tileSize).width)
-    }
+    var liveWanted: Int { Int(Settings.shared.string(.liveWindows)) ?? 2 }
     /// The hidden display in the shape it should have: Live windows changed in Settings, or a page's full screen made
     /// it narrow (narrowStage). It cannot grow (stageMode), so a new one comes at the other corner of your screens, the
     /// windows go over, and the old one ends after that: two changes, at least 2.6 s apart. Never under a page's full
@@ -423,10 +419,9 @@ extension CanvasView {
                         self.stageParts > 1
                     else { return }
                     if on == false { return self.pageCheck(t) }
-                    guard on == true, DisplayGate.isQuiet(), self.outs.isEmpty, !self.systemAsleep,
-                        mayDropMainStage(
-                            lidClosed: lidClosed(), hasReal: hasRealDisplay(not: self.hiddenIDs),
-                            sinceWake: CACurrentMediaTime() - self.wokeAt), let d = self.stages.first,
+                    // nothing is removed, so not mayDropMainStage: its 12 s after a wake were a frozen video
+                    guard on == true, DisplayGate.isQuiet(), self.outs.isEmpty, !self.systemAsleep, !lidClosed(),
+                        hasRealDisplay(not: self.hiddenIDs), let d = self.stages.first,
                         d.displayID != CGMainDisplayID(), let b = self.stageBounds.each.first
                     else { return again() }
                     let s = self.stagePart
@@ -588,7 +583,7 @@ extension CanvasView {
         log(
             "stage: \(stageBounds.each.map { "\(Int($0.width))x\(Int($0.height))@\(Int($0.minX)),\(Int($0.minY))" }.joined(separator: " ")) | \(places.count) places of \(Int(s.width))x\(Int(s.height))"
         )
-        for t in tiles.values where page?.id != t.id && t.staged && was[t.id] != place(t)?.origin {
+        for t in tiles.values where mustMove(t, from: was[t.id] ?? nil) {
             t.staged = false
             stageIt(t)
         }  // a window whose place did not change stays put
@@ -597,6 +592,11 @@ extension CanvasView {
         }  // alone at its place now: its picture is that part of the display again
     }
 
+    /// Its place is another one than `was`. Not a minimized window: stageIt opens it, and it goes to its place when
+    /// you bring it back (refresh).
+    func mustMove(_ t: Tile, from was: CGPoint?) -> Bool {
+        page?.id != t.id && t.staged && t.paused != .minimized && was != place(t)?.origin
+    }
     /// The hidden displays end one at a time, 3 s apart: each end is a display change, and one inside another
     /// stopped the window server. Strictly requires `DisplayGate.isQuiet()` and `mayDropMainStage`.
     func dropStage() {
@@ -730,7 +730,9 @@ extension CanvasView {
     /// edge. 0 in the app you use.
     var testRoom: CGFloat { hooks && UserDefaults.standard.bool(forKey: "noCorner") ? 400 : 0 }
     /// The hidden display's parts, one for each place.
-    var stageCuts: [CGRect] { stageBounds.each.flatMap { stageCut($0, stageParts) } }
+    var stageCuts: [CGRect] {
+        stageBounds.each.flatMap { stageCut($0, stageParts, stageGrid(stageParts, stagePart.width)) }
+    }
     /// The part of the hidden display the tile's window is on: the whole of it with one live window.
     func stageRect(_ t: Tile) -> CGRect? {
         let all = stageCuts
@@ -741,7 +743,12 @@ extension CanvasView {
     var stageHomes: [CGPoint] {
         stageSpots(
             realDisplays(not: hiddenIDs),
-            CGSize(width: stagePart.width * CGFloat(stageParts), height: stagePart.height), stages.count, up: stageTurn)
+            stageWhole(stageParts), stages.count, up: stageTurn)
+    }
+    /// The hidden display for n live windows.
+    private func stageWhole(_ n: Int) -> CGSize {
+        let g = stageGrid(n, stagePart.width)
+        return CGSize(width: stagePart.width * CGFloat(g.across), height: stagePart.height * CGFloat(g.down))
     }
     /// One window's part of the hidden display.
     private var stagePart: CGSize {
@@ -2103,14 +2110,6 @@ extension CanvasView {
             Self.watchedAXWindows.subtract(goneIDs)
             log("watch: process \(p) quit, its observer removed")
         }
-    }
-    /// Removes all AXObserver run-loop sources owned by this view (safe to call from deinit).
-    func removeAllWatchers() {
-        for (_, o) in watchers {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .commonModes)
-        }
-        watchers.removeAll()
-        closeWatched.removeAll()
     }
     /// Chrome says the instant a window is destroyed; the 2 s list was late. Tracked in `watchedAXWindows` so
     /// `AXObserverAddNotification` runs at most once per tile ID instead of repeating on every refresh.

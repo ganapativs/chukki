@@ -2,7 +2,8 @@
 import AppKit
 import IOKit.hid
 
-/// Is the lid being closed? Told by its angle, which the sensor of an Apple silicon MacBook renews 10 times a second. Recorded on a real one: it is shut 0.4 s after the first drop when closed in a hurry, 1 to 1.5 s else.
+/// Is the lid being closed? Told by its angle, which the sensor of an Apple silicon MacBook renews 10 times a second.
+/// Recorded on a real one: it is shut 0.4 s after the first drop when closed in a hurry, 1 to 1.5 s else.
 struct LidFall {
     private var seen: [(at: Double, angle: Int)] = []
     /// A new angle, in degrees. True: it falls as only a closing lid does, 9 degrees in a tenth of a second, or at all
@@ -115,7 +116,8 @@ extension CanvasView {
         if !Tile.quitting {
             leaveTile()
             // their last picture until the window is at its place again (reached)
-            tiles.values.forEach { if $0.window != nil { $0.hold(nil) } }
+            tiles.values.forEach { if $0.window != nil, $0.paused != .minimized { $0.hold(nil) } }
+            picturesKept = true
             if let p = page {  // its Space goes to your screen
                 page = nil
                 pageOutAt = CACurrentMediaTime()
@@ -126,6 +128,7 @@ extension CanvasView {
             pip?.rest()
         }
         clearStage()
+        pipAt = nil
         stages = []
         places = []
         stageBounds = Area()
@@ -143,6 +146,7 @@ extension CanvasView {
                 self.lidAway = false
                 self.whereStages()
                 self.tiles.values.forEach { if $0.staged { $0.hold(0) } }
+                self.picturesKept = false
                 log("lid: too late, the hidden display stays (\(why))")
                 // a lid that stops halfway changes no display, and nothing else lays out the places again
                 return DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
@@ -170,7 +174,9 @@ extension CanvasView {
             guard !Tile.quitting, !self.systemAsleep, hasRealDisplay(not: []),
                 mayComeBack(
                     angle: lid.angle, shut: lidClosed(), outside: outsideScreen(),
-                    sinceFall: CACurrentMediaTime() - self.fellAt), DisplayGate.isQuiet()
+                    sinceFall: CACurrentMediaTime() - self.fellAt),
+                // not isQuiet: the brightness fades and the unlock after a lid opens kept it waiting for 5 to 9 s
+                CACurrentMediaTime() - DisplayGate.lastReal > DisplayGate.quietSeconds
             else { return self.lidBack() }
             // a page still in full screen: out first, a change of its own
             if self.lidPage {
@@ -184,7 +190,9 @@ extension CanvasView {
             log("lid: open, a new hidden display")
             self.makeStage()
             // a window that does not come back to its place keeps no browser hidden
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.untuck() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                if let self, !self.lidAway { self.untuck() }
+            }
         }
     }
     /// macOS puts the windows of a display that is gone on your desktop, and at the unlock it goes to that desktop when
@@ -196,21 +204,33 @@ extension CanvasView {
         let pids = Set(tiles.values.filter { $0.window != nil }.compactMap(\.pid))
         guard !pids.isEmpty else { return }
         if lidFront { NSApp.activate(ignoringOtherApps: true) }
-        tucked = pids.filter { NSRunningApplication(processIdentifier: $0)?.hide() == true }
-        log("lid: \(tucked.count) of \(pids.count) browsers hidden until the windows have their places")
+        // hide() answers false and hides them all the same (macOS 27), so its answer counts for nothing
+        let apps = pids.compactMap { NSRunningApplication(processIdentifier: $0) }.filter { !$0.isHidden }
+        tucked.formUnion(apps.map(\.processIdentifier))  // some can still be hidden from a lid close a moment ago
+        apps.forEach { $0.hide() }
+        log("lid: \(apps.count) browsers hidden until their windows have their places")
     }
     /// All windows of the hidden browsers are at their places (reached), or it took too long, or the app quits.
     func untuck() {
+        picturesKept = false
         guard !tucked.isEmpty else { return }
         let pids = tucked
         tucked = []
         pids.forEach { NSRunningApplication(processIdentifier: $0)?.unhide() }
         log("lid: the browsers show again")
+        // the window you worked in has the keyboard again, once its browser is back
+        guard lidFront else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, !Tile.quitting, NSApp.isActive, self.window?.isOnActiveSpace == true, self.modal == nil,
+                let t = self.focus
+            else { return }
+            self.focusOn(t)
+        }
     }
     /// No stream starts while the Mac sleeps, nor for a hidden display that goes.
     var streamsRest: Bool { systemAsleep || lidAway }
     func untuckWhenPlaced() {
-        guard !tucked.isEmpty, !lidAway, !places.isEmpty else { return }
+        guard picturesKept, !lidAway, !places.isEmpty else { return }
         if !tiles.values.contains(where: { t in
             !t.staged && t.window != nil && t.paused != .minimized && t.pid.map(tucked.contains) == true
         }) {

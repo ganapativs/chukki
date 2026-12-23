@@ -189,7 +189,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 | Canvas | Near-full backdrop: Blur, Dim, Canvas | Blur | `focusBackdrop` |
 | Canvas | Clock when you zoom out | on | `clock` |
 | Canvas | Save battery ("On battery, windows you are not using update at half speed.") | on | `batterySaver` |
-| Canvas | Live windows: 1, 2 or 4 that update at the same time, side by side on one hidden display (3 at most on a 2560 point screen) | 2 | `liveWindows` |
+| Canvas | Live windows: 1, 2 or 4 that update at the same time, together on one hidden display | 2 | `liveWindows` |
 | Canvas | New picture for the others: 15 seconds, 30 seconds, 1 minute | 30 seconds | `saverEvery` |
 | Music | Show what plays | on | `playBar` |
 | Music | Equalizer | on | `equalizer` |

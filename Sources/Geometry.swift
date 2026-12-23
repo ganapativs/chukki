@@ -567,14 +567,21 @@ func fewest(_ slots: [Int], places n: Int) -> Int {
     for i in 1..<n where counts[i] < counts[best] { best = i }
     return best
 }
-/// How many windows the hidden display holds side by side: as many as you asked for, while it stays within 8192 points
-/// (16384 pixels, the widest picture Metal takes). w: the width of one part. ponytail: 4 on a 2560 point screen are 3; a
-/// second row would lift that.
-func stageRoom(_ live: Int, _ w: CGFloat) -> Int { max(1, min(live, Int(8192 / max(w, 1)))) }
-/// The hidden display b in n equal parts side by side, one for each live window.
-func stageCut(_ b: CGRect, _ n: Int) -> [CGRect] {
-    let w = b.width / CGFloat(max(n, 1))
-    return (0..<max(n, 1)).map { CGRect(x: b.minX + w * CGFloat($0), y: b.minY, width: w, height: b.height) }
+/// How the parts of the hidden display lie, n of width w: side by side, and in more rows where one would be wider than
+/// 8192 points (16384 pixels, the widest picture Metal takes): 2 on a 5120 point screen, 4 on a 2560 point one.
+func stageGrid(_ n: Int, _ w: CGFloat) -> (across: Int, down: Int) {
+    let most = max(1, Int(8192 / max(w, 1)))
+    let down = (max(n, 1) + most - 1) / most
+    return ((max(n, 1) + down - 1) / down, down)
+}
+/// The hidden display b in n equal parts, one for each live window.
+func stageCut(_ b: CGRect, _ n: Int, _ grid: (across: Int, down: Int)) -> [CGRect] {
+    let s = CGSize(width: b.width / CGFloat(grid.across), height: b.height / CGFloat(grid.down))
+    return (0..<n).map { i in
+        CGRect(
+            x: b.minX + s.width * CGFloat(i % grid.across), y: b.minY + s.height * CGFloat(i / grid.across),
+            width: s.width, height: s.height)
+    }
 }
 /// How far the view moves aside, in points of the canvas, so that a menu past the window's right edge is on your
 /// screen. The window's own display ends there only for the last part (stageCut); at any other macOS sees no edge and

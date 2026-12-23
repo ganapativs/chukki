@@ -75,7 +75,7 @@
                 [now, next].allSatisfy { d in screens.contains { $0.insetBy(dx: -1, dy: -1).intersects(d) } },
                 "and touches one of your screens there, so macOS leaves it where it is")
         }
-        let cuts = stageCut(CGRect(x: 1728, y: -18, width: 3616, height: 1135), 2)
+        let cuts = stageCut(CGRect(x: 1728, y: -18, width: 3616, height: 1135), 2, stageGrid(2, 1808))
         assert(
             cuts.map(\.minX) == [1728, 3536]
                 && cuts.allSatisfy { $0.size == CGSize(width: 1808, height: 1135) && $0.minY == -18 },
@@ -135,9 +135,18 @@
                 && !mayRetire(places: onNew, on: new, coming: true, looks: 1)
                 && mayRetire(places: onNew, on: new, coming: true, looks: 2),
             "nor while a window is on its way, but a browser that hangs keeps it 9 s at most")
-        assert(
-            [stageRoom(4, 1808), stageRoom(4, 2640), stageRoom(2, 3920), stageRoom(1, 9000)] == [4, 3, 2, 1],
-            "the hidden display stays within the widest picture, and always holds one window")
+        for (n, w, across, down) in [
+            (1, 1808, 1, 1), (4, 1808, 4, 1), (4, 2640, 2, 2), (2, 5200, 1, 2), (4, 5200, 1, 4), (1, 9000, 1, 1),
+        ] as [(Int, CGFloat, Int, Int)] {
+            let g = stageGrid(n, w)
+            let whole = CGRect(x: 0, y: 0, width: w * CGFloat(g.across), height: 1000 * CGFloat(g.down))
+            let parts = stageCut(whole, n, g)
+            assert(g == (across, down), "\(n) parts of \(w) points: \(g)")
+            assert(
+                parts.count == n && parts.allSatisfy { whole.contains($0) && $0.size == CGSize(width: w, height: 1000) }
+                    && !parts.indices.contains { i in parts[..<i].contains { $0.intersects(parts[i]) } },
+                "every live window has a part of its own, on a very wide screen too: \(parts)")
+        }
         assert(
             menuAside(1500, room: 1728) == 0 && menuAside(1900, room: 1728) == 180,
             "a menu past your screen's edge moves the view as far as it must, any other not at all")

@@ -1894,6 +1894,7 @@ private func lidTuck(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Void) {
     let its = a.pid ?? 0
     v.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1085)]
     v.tucked = [its]
+    v.picturesKept = true
     a.staged = false
     v.untuckWhenPlaced()
     ok("a browser with a window on its way stays hidden", v.tucked == [its])
@@ -1904,7 +1905,13 @@ private func lidTuck(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Void) {
     ok("and no picture stream starts before there is one", v.streamsRest)
     v.lidAway = false
     v.untuckWhenPlaced()
-    ok("all windows at their places: it shows again", v.tucked.isEmpty && !v.streamsRest)
+    ok("all windows at their places: it shows again", v.tucked.isEmpty && !v.streamsRest && !v.picturesKept)
+    // new places after a lid close
+    ok("a window whose place is another one goes there", v.mustMove(a, from: .zero))
+    ok("one whose place stayed does not move", !v.mustMove(a, from: v.place(a)?.origin))
+    a.paused = .minimized
+    ok("a minimized window is not opened to go to its place", !v.mustMove(a, from: .zero))
+    a.paused = nil
     // macOS's notice at each step of a brightness fade: no display changed
     v.noteDisplays()
     let (real, any) = (DisplayGate.lastReal, DisplayGate.lastChange)
