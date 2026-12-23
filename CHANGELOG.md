@@ -32,6 +32,7 @@
 ### Fixed
 
 - No grey box when you come back to the canvas after a while, and no white strip beside a window that just changed its size
+- Quit while you work in a window, and the next start shows all your windows at once. Before, the canvas stayed empty for about 5 seconds
 - A video that only starts on black no longer brings the message about protected video
 - Started behind the lock screen, Chukki waits for you to unlock and finds all your windows
 - A quit just after a screen changed its size puts every window back in its right place

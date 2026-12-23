@@ -161,6 +161,27 @@ func renderStacks() {
             )
         }
         print(v.loaders.count == 3 ? "PASS" : "FAIL", "a start shows all 3 windows")
+        // Quit inside a window that is small on the canvas: the view was nearer than a start takes, and the start showed
+        // an empty part of the canvas until the live windows came.
+        let kept = UserDefaults.standard.array(forKey: "view")
+        let inSight = { v.loaders.filter { v.bounds.contains(v.cam.toView($0.layer.frame)) }.count }
+        for (view, why) in [
+            ([1.516, -6252, -1738], "quit inside a window"), ([0.5, 90000, 90000], "a view of nothing"),
+        ] as [([Double], String)] {
+            UserDefaults.standard.set(view, forKey: "view")
+            v.cam = Camera()
+            v.launchView()
+            print(inSight() == 3 ? "PASS" : "FAIL", "\(why): a start shows all windows, \(inSight()) of 3 in view")
+        }
+        v.setFrameSize(CGSize(width: 1512, height: 900))
+        print(inSight() == 3 ? "PASS" : "FAIL", "and still when the canvas gets its full size")
+        v.setFrameSize(CGSize(width: 1728, height: 1117))
+        UserDefaults.standard.set([0.3, -2000, -800], forKey: "view")
+        v.launchView()
+        print(
+            v.cam.scale == 0.3 && v.cam.offset == CGPoint(x: -2000, y: -800) ? "PASS" : "FAIL",
+            "a view you left that shows a window comes back as it was")
+        UserDefaults.standard.set(kept, forKey: "view")
         // A start behind the lock screen: nothing is given up before you unlock.
         let real = screenLocked
         screenLocked = { true }

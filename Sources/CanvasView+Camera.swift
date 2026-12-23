@@ -556,7 +556,8 @@ extension CanvasView {
             height: max(bounds.height - topClear - bottomClear, 120))
         let padded = r.insetBy(dx: -40, dy: -40)
         let stripRoom = CanvasView.header + 4
-        let maxS = min(1, 0.6 / min(tiles.values.map(\.zoom).max() ?? 1, 1))
+        let zooms = (tiles.isEmpty ? loaders : Array(tiles.values)).map(\.zoom)
+        let maxS = min(1, 0.6 / min(zooms.max() ?? 1, 1))
         var c = cam
         c.scale = min(maxS, room.width / padded.width, max(room.height - stripRoom, 40) / padded.height)
         c.offset = CGPoint(

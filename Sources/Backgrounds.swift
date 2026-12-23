@@ -3448,6 +3448,7 @@ extension CanvasView {
 
     override func setFrameSize(_ s: NSSize) {
         super.setFrameSize(s)
+        launchView()  // a start gets the whole screen after its first frame
         settled = false
         playBar?.place()
         layoutToolbar()

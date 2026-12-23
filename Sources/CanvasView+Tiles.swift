@@ -388,15 +388,32 @@ extension CanvasView {
         return launchIDs
     }
     func saveView() {
-        if !tiles.isEmpty {
-            UserDefaults.standard.set([Double(cam.scale), Double(cam.offset.x), Double(cam.offset.y)], forKey: "view")
-        }
+        guard !tiles.isEmpty else { return }
+        // inside a window that is small on the canvas the view is nearer than any start takes: the one behind it
+        let c = cam.scale > 1 ? allWindows() ?? cam : cam
+        UserDefaults.standard.set([Double(c.scale), Double(c.offset.x), Double(c.offset.y)], forKey: "view")
+    }
+    /// The view you left, if a start can take it and it shows one of these windows. Else the start showed an empty part of
+    /// the canvas for 5 s.
+    func savedView(showing frames: [CGRect]) -> Camera? {
+        guard let v = UserDefaults.standard.array(forKey: "view") as? [Double], v.count == 3, v[0] >= 0.06, v[0] <= 1
+        else { return nil }
+        var c = cam
+        c.scale = CGFloat(v[0])
+        c.offset = CGPoint(x: v[1], y: v[2])
+        return hasVisibleTile(frames: frames.map(c.toView), view: bounds) ? c : nil
+    }
+    /// A start, before the windows are there: their marks as the windows will lie, so nothing moves when they come.
+    func launchView() {
+        let frames = loaders.map(\.layer.frame)
+        guard !seeded, tiles.isEmpty, let first = frames.first else { return }
+        cam = savedView(showing: frames) ?? allView(frames.reduce(first) { $0.union($1) })
+        apply()
     }
     func restoreView() {  // the first look at the workbench: the view you left, or all windows
         guard !tiles.isEmpty else { return }
-        if let v = UserDefaults.standard.array(forKey: "view") as? [Double], v.count == 3, v[0] >= 0.06, v[0] <= 1 {
-            cam.scale = CGFloat(v[0])
-            cam.offset = CGPoint(x: v[1], y: v[2])
+        if let c = savedView(showing: tiles.values.map(\.layer.frame)) {
+            cam = c
             apply()
         } else {
             fitAll()

@@ -593,12 +593,9 @@ extension CanvasView {
         }
         guard !loaders.isEmpty else { return }
         defer { sneakPictures() }
-        if let v = UserDefaults.standard.array(forKey: "view") as? [Double], v.count == 3, v[0] >= 0.06, v[0] <= 1 {
-            cam.scale = CGFloat(v[0])
-            cam.offset = CGPoint(x: v[1], y: v[2])
-            apply()
-        }
-        log("launch: \(loaders.count) placeholders at their saved places")
+        launchView()
+        let seen = loaders.filter { cam.toView($0.layer.frame).intersects(bounds) }.count
+        log("launch: \(loaders.count) placeholders at their saved places, \(seen) in view at \(Int(cam.scale * 100))%")
     }
 
     /// Optimistic close: the tile goes at once (tile.close). If its window is still there after 1.5 s (Chrome
