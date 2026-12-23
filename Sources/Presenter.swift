@@ -285,6 +285,16 @@ extension CanvasView {
         }
     }
 
+    /// Returns the tile's newest presented surface and contentsRect, syncing from `Tile`'s direct Metal fast-path
+    /// first when armed so readers never observe a frame up to 250 ms stale.
+    func latestSurface(for t: Tile) -> (Any?, CGRect) {
+        if directTile === t {
+            syncDirectFromTile(t)
+            return (directLast?.0 ?? t.layer.contents, directLast?.1 ?? t.layer.contentsRect)
+        }
+        return (t.layer.contents, t.layer.contentsRect)
+    }
+
     /// True: the picture goes straight to your screen via Metal, and `t.layer.contents` is only copied on
     /// `endDirect()` (not every 1 s underneath the opaque Metal layer). Once live and steady, arms the direct
     /// background fast-path so `Tile`'s `.userInteractive` capture queue feeds `Presenter.show` without hopping

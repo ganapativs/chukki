@@ -464,7 +464,7 @@ extension CanvasView {
         }
         guard t.media == .audio, t.staged, t.paused == nil, t.blackLooks < 10,
             window?.occlusionState.contains(.visible) == true,
-            let s = (directTile === t ? directLast?.0 : nil) ?? t.layer.contents as? IOSurface
+            let s = latestSurface(for: t).0 as? IOSurface
         else { return }
         let now = CACurrentMediaTime()
         let title = t.tabTitle ?? t.window?.title ?? ""

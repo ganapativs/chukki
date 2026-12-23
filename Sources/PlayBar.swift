@@ -1688,12 +1688,13 @@ extension CanvasView {
             return (cached, false)
         }
         let wid = w.id
-        guard !mediaState.videoCutPending.contains(wid),
-            let surf = (directTile === w ? directLast?.0 : nil) ?? (w.layer.contents as? IOSurface)
-        else {
+        guard !mediaState.videoCutPending.contains(wid) else {
             return w.art.map { ($0, false) } ?? appPicture(t)
         }
-        let contentsRect = directTile === w ? (directLast?.1 ?? w.layer.contentsRect) : w.layer.contentsRect
+        let (latest, contentsRect) = latestSurface(for: w)
+        guard let surf = latest as? IOSurface else {
+            return w.art.map { ($0, false) } ?? appPicture(t)
+        }
         let outPx = CGFloat(retinaCoverPixels)
         let cutGen = (mediaState.videoCutGen[wid] ?? 0) &+ 1
         mediaState.videoCutGen[wid] = cutGen

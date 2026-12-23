@@ -32,21 +32,17 @@ extension CanvasView {
     private func filmFull(_ film: CGSize) -> CGRect {
         filmFit(film, in: filmFit(stageSize(CanvasView.tileSize), in: bounds))
     }
-    /// The picture a tile shows now, to lie still in a film. Reads `directLast` for live Metal-presented tiles
-    /// (skipping main-thread `IOSurfaceLock` since a live Presenter tile is known non-blank), and computes
+    /// The picture a tile shows now, to lie still in a film. Reads `latestSurface(for:)` for live Metal-presented
+    /// tiles (skipping main-thread `IOSurfaceLock` since a live Presenter tile is known non-blank), and computes
     /// `surfaceSignature` at most once otherwise.
-    private func still(_ t: Tile) -> IOSurface? {
-        if directTile === t {
-            syncDirectFromTile(t)
-            return directLast?.0 ?? (t.layer.contents as? IOSurface)
+    private func still(_ t: Tile) -> (IOSurface, CGRect)? {
+        let (surface, rect) = latestSurface(for: t)
+        guard let s = surface as? IOSurface else { return nil }
+        if directTile !== t {
+            let sig = surfaceSignature(s)
+            guard let low = sig.min(), let high = sig.max(), high - low > 8 else { return nil }
         }
-        guard let s = t.layer.contents as? IOSurface else { return nil }
-        let sig = surfaceSignature(s)
-        guard let low = sig.min(), let high = sig.max(), high - low > 8 else { return nil }
-        return s
-    }
-    private func stillContentsRect(_ t: Tile) -> CGRect {
-        directTile === t ? (directLast?.1 ?? t.layer.contentsRect) : t.layer.contentsRect
+        return (s, rect)
     }
     /// After how long the film says that it waits, and how long the whole way in takes.
     static func filmWait(first: Bool) -> (says: Double, whole: Double) {
@@ -58,11 +54,11 @@ extension CanvasView {
         pageCover?.removeFromSuperview()
         let c = PageCover(frame: bounds)
         film = nil
-        if let s = still(t), let part = filmPart(t.videoPart, window: t.size) {
+        if let (s, rect) = still(t), let part = filmPart(t.videoPart, window: t.size) {
             let size = CGSize(width: part.width * t.size.width, height: part.height * t.size.height)
             film = (part, size)
             c.show(
-                s, miniContentsRect(videoPart: part, tileContentsRect: stillContentsRect(t)),
+                s, miniContentsRect(videoPart: part, tileContentsRect: rect),
                 at: filmRect(part, in: cam.toView(t.layer.frame)))
         }
         pageCover = c
@@ -95,7 +91,7 @@ extension CanvasView {
     /// The way out, before the window and the view change: the film lies still in full screen until the window is at its
     /// place again, then goes back to its place in the page.
     func closeFilm(_ t: Tile) {
-        guard pageCover == nil, let film, let s = still(t) else { return }
+        guard pageCover == nil, let film, let (s, rect) = still(t) else { return }
         let v = cam.toView(t.layer.frame)
         let full = filmFull(film.size).intersection(v)
         guard full.width > 1, full.height > 1 else { return }
@@ -103,7 +99,7 @@ extension CanvasView {
             x: (full.minX - v.minX) / v.width, y: (v.maxY - full.maxY) / v.height, width: full.width / v.width,
             height: full.height / v.height)
         let c = PageCover(frame: bounds)
-        c.show(s, miniContentsRect(videoPart: part, tileContentsRect: stillContentsRect(t)), at: full)
+        c.show(s, miniContentsRect(videoPart: part, tileContentsRect: rect), at: full)
         c.black.opacity = 1
         pageCover = c
         addSubview(c)

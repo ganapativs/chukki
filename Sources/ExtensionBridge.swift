@@ -112,6 +112,7 @@ final class ExtensionBridge: ObservableObject {
     let socketURL: URL
     let tokenURL: URL
     private(set) var bridgeToken: String = ""
+    private static let queueKey = DispatchSpecificKey<ObjectIdentifier>()
     private let queue = DispatchQueue(label: "chukki.bridge", qos: .utility)
     private let stateLock = NSLock()
     private var windows: [BridgeWindowPayload] = []
@@ -130,6 +131,7 @@ final class ExtensionBridge: ObservableObject {
     init(socketURL: URL = ExtensionBridge.defaultSocketURL, tokenURL: URL? = nil) {
         self.socketURL = socketURL
         self.tokenURL = tokenURL ?? socketURL.deletingLastPathComponent().appendingPathComponent("bridge.token")
+        queue.setSpecific(key: Self.queueKey, value: ObjectIdentifier(self))
     }
 
     deinit { stop() }
@@ -203,7 +205,10 @@ final class ExtensionBridge: ObservableObject {
     }
 
     @discardableResult func start() -> Bool {
-        queue.sync { startLocked() }
+        if DispatchQueue.getSpecific(key: Self.queueKey) == ObjectIdentifier(self) {
+            return startLocked()
+        }
+        return queue.sync { startLocked() }
     }
 
     private func startLocked() -> Bool {
@@ -280,6 +285,10 @@ final class ExtensionBridge: ObservableObject {
     }
 
     func stop() {
+        if DispatchQueue.getSpecific(key: Self.queueKey) == ObjectIdentifier(self) {
+            stopLocked()
+            return
+        }
         queue.sync { stopLocked() }
     }
 

@@ -144,8 +144,12 @@ extension CanvasView {
         lidPage = page != nil
         tuckedOnce = false
         lidFront = window?.isOnActiveSpace == true && (NSApp.isActive || familyFront)
+        let ts = Array(tiles.values) + (pip.map { [$0] } ?? [])
         if !Tile.quitting {
             leaveTile()
+            // Tear down triple-buffered Metal drawables immediately before sleep while copying the newest frame
+            // onto `t.layer.contents` so an aborted partial lid close also recovers seamlessly without flicker.
+            endDirect(keep: true)
             // their last picture until the window is at its place again (reached)
             tiles.values.forEach { if $0.window != nil, $0.paused != .minimized { $0.hold(nil) } }
             picturesKept = true
@@ -200,8 +204,11 @@ extension CanvasView {
             self.stageAt = CACurrentMediaTime()
             self.lidBack()
         }
-        // Behind the stops of the streams, but a start in front of them can take a second: 0.06 s at most.
-        Tile.setup.async { DispatchQueue.main.async(execute: go) }
+        // Behind the stops of every tile's stream (including PiP and Tile.setup), bounded by 0.06 s in case a
+        // startCapture in front of them takes longer.
+        let stopGroup = DispatchGroup()
+        Tile.drainAllSetups(tiles: ts, in: stopGroup)
+        stopGroup.notify(queue: .main, execute: go)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: go)
     }
     /// Wakes `lidBack()` immediately on system wake or display parameter changes instead of waiting for 1 s backoff.

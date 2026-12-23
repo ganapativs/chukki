@@ -821,17 +821,26 @@ extension CanvasView {
             return
         }
         let gen = backdropState.shadeGen
-        let heldSurfaces = capped.compactMap { $0.picture as? IOSurface }
-        for s in heldSurfaces { s.incrementUseCount() }
+        var heldSurfaces: [IOSurface] = []
+        var lastUseIndex: [ObjectIdentifier: Int] = [:]
+        for (i, shot) in capped.enumerated() {
+            if let s = shot.picture as? IOSurface {
+                let oid = ObjectIdentifier(s)
+                if lastUseIndex[oid] == nil {
+                    s.incrementUseCount()
+                    heldSurfaces.append(s)
+                }
+                lastUseIndex[oid] = i
+            }
+        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var released = Set<ObjectIdentifier>()
-            func releaseSurface(_ picture: Any) {
-                guard let surf = picture as? IOSurface else { return }
+            func releaseSurface(_ surf: IOSurface) {
                 if released.insert(ObjectIdentifier(surf)).inserted { surf.decrementUseCount() }
             }
             defer {
                 for s in heldSurfaces {
-                    if released.insert(ObjectIdentifier(s)).inserted { s.decrementUseCount() }
+                    releaseSurface(s)
                 }
             }
             let k = min(scale / 6, 320 / max(box.width, box.height))
@@ -841,7 +850,7 @@ extension CanvasView {
             let soft: CGImage?
             if let ctx = Backgrounds.context(pw, ph) {
                 ctx.interpolationQuality = .low
-                for s in capped {
+                for (i, s) in capped.enumerated() {
                     let dst = CGRect(
                         x: (s.at.minX - box.minX) * k,
                         y: (s.at.minY - box.minY) * k,
@@ -851,8 +860,10 @@ extension CanvasView {
                     if let thumb = snapshotSurface(s.picture, contentsRect: s.part, maxDim: maxTileDim) {
                         ctx.draw(thumb, in: dst)
                     }
-                    // Release live IOSurface immediately after downscaling, before Gaussian blur.
-                    releaseSurface(s.picture)
+                    // Release live IOSurface immediately after its last downscale, before Gaussian blur.
+                    if let surf = s.picture as? IOSurface, lastUseIndex[ObjectIdentifier(surf)] == i {
+                        releaseSurface(surf)
+                    }
                 }
                 if let composite = ctx.makeImage() {
                     let ci = CIImage(cgImage: composite)

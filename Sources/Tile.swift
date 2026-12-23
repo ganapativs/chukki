@@ -53,7 +53,7 @@ final class Tile: NSObject, SCStreamOutput {
     static let setup = DispatchQueue(label: "chukki.streams", qos: .userInitiated)
     private lazy var fastCaptureQueue = DispatchQueue(label: "chukki.capture.fast.\(id)", qos: .userInteractive)
     private lazy var bgCaptureQueue = DispatchQueue(label: "chukki.capture.bg.\(id)", qos: .userInitiated)
-    private lazy var setupQueue = DispatchQueue(label: "chukki.stream.\(id)", qos: .userInitiated)
+    private let setupQueue: DispatchQueue
     private let captureStateLock = NSLock()
     private var captureOnFastQueue = false  // under Tile.lock: true when current stream delivers on fastCaptureQueue
     // Hard cap well below macOS replayd's ~25-stream cliff so 100s of Chrome windows never break system capture.
@@ -356,6 +356,7 @@ final class Tile: NSObject, SCStreamOutput {
         self.window = window
         self.ownerPid = window?.owningApplication?.processID ?? 0
         self.size = size
+        self.setupQueue = DispatchQueue(label: "chukki.stream.\(id)", qos: .userInitiated)
         super.init()
         Tile.lock.lock()
         Tile.alive += 1
@@ -667,6 +668,16 @@ final class Tile: NSObject, SCStreamOutput {
         ending.enter()
         s.stopCapture { _ in ending.leave() }
     }
+    /// Enters `group` and leaves once every setup/rest block already queued on this tile's `setupQueue` has run.
+    func drainSetup(in group: DispatchGroup) {
+        setupQueue.async(group: group) {}
+    }
+    /// Drains `Tile.setup`, optionally `Ears.setupQueue`, and every given tile's `setupQueue` into `group`.
+    static func drainAllSetups(tiles: [Tile], includeEars: Bool = false, in group: DispatchGroup) {
+        Tile.setup.async(group: group) {}
+        if includeEars { Ears.drainSetup(in: group) }
+        for t in tiles { t.drainSetup(in: group) }
+    }
     static var quitting = false  // under Tile.lock: no new stream from here on (applicationWillTerminate)
     static var held = false, hold: (() -> Void)?
     // a second new stream sent nothing either: the canvas counts these (macOS capture may be down)
@@ -893,6 +904,7 @@ final class Tile: NSObject, SCStreamOutput {
             self.lost = false
             let stale = self.retiring
             self.retiring = self.stream
+            let prevFastQueue = self.captureOnFastQueue
             if !reservedSlot && self.stream == nil { Tile.activeStreams += 1 }
             self.stream = s
             self.captureOnFastQueue = wantFastQueue
@@ -903,7 +915,7 @@ final class Tile: NSObject, SCStreamOutput {
                     var orphan = false
                     Tile.lock.lock()
                     self.refused = 0
-                    orphan = (self.closed || Tile.quitting) && self.stream !== s
+                    orphan = self.stream !== s && self.retiring !== s
                     Tile.lock.unlock()
                     if orphan { Tile.end(s, output: self) }
                 }
@@ -920,10 +932,12 @@ final class Tile: NSObject, SCStreamOutput {
                         if let prev = self.retiring {
                             self.stream = prev
                             self.retiring = nil
+                            self.captureOnFastQueue = prevFastQueue
                             self.refused += 1
                             tries = self.refused
                         } else {
                             self.stream = nil
+                            self.captureOnFastQueue = false
                             Tile.activeStreams = max(0, Tile.activeStreams - 1)
                             freed = true
                             rollback = true
@@ -1736,7 +1750,7 @@ final class Tile: NSObject, SCStreamOutput {
         Tile.pending[id] = nil
         Tile.paced[id] = nil
         Tile.lock.unlock()
-        rest()  // its streams stop on Tile.setup, after every change that was still waiting
+        rest()  // its streams stop on setupQueue, after every change that was still waiting
         sizing = nil
         canvasSnap = nil
         focusSnap = nil

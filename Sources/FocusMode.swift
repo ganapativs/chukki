@@ -74,8 +74,7 @@ extension CanvasView {
     }
     func captureTileSnap(_ t: Tile) -> TileSnap? {
         guard t.sizing == nil, t.morphHold == nil else { return nil }
-        let src: Any? = directTile === t ? directLast?.0 : t.layer.contents
-        let rect = directTile === t ? directLast?.1 ?? CGRect(x: 0, y: 0, width: 1, height: 1) : t.layer.contentsRect
+        let (src, rect) = latestSurface(for: t)
         guard let (img, w, h) = copyPicture(src, contentsRect: rect) else { return nil }
         let snap = TileSnap(
             image: img, px: (w, h), size: t.size, title: t.tabTitle ?? "", appName: t.appName,
@@ -99,9 +98,8 @@ extension CanvasView {
         {
             return
         }
-        let src: Any? = directTile === t ? directLast?.0 : t.layer.contents
-        guard let src else { return }
-        let rect = directTile === t ? directLast?.1 ?? CGRect(x: 0, y: 0, width: 1, height: 1) : t.layer.contentsRect
+        let (latest, rect) = latestSurface(for: t)
+        guard let src = latest else { return }
         let snapSize = t.size
         let snapTitle = t.tabTitle ?? ""
         let snapApp = t.appName
@@ -161,7 +159,7 @@ extension CanvasView {
         let expanding = target.width >= old.width
         t.morphHold = MorphHold(
             gen: gen, target: target, snap: snap.image, expanding: expanding, firstSig: nil, at: CACurrentMediaTime(),
-            last: t.morphHold?.last ?? (directTile === t ? directLast?.0 : t.layer.contents))
+            last: t.morphHold?.last ?? latestSurface(for: t).0)
         let a = t.layer.presentation()?.frame ?? t.layer.frame
         let c = t.layer.position
         let n = CGSize(width: (target.width * t.zoom).rounded(), height: (target.height * t.zoom).rounded())
@@ -232,7 +230,7 @@ extension CanvasView {
     /// The tile takes its new frame now with the part of its old picture that fits it, and keeps that until the window
     /// has answered.
     func holdPart(_ t: Tile, _ target: CGSize) {
-        guard t.want != nil, let p = t.morphHold?.snap ?? (directTile === t ? directLast?.0 : t.layer.contents) else {
+        guard t.want != nil, let p = t.morphHold?.snap ?? latestSurface(for: t).0 else {
             return
         }
         let all = pictureWhole(p, t) ?? (CGRect(x: 0, y: 0, width: 1, height: 1), t.size)

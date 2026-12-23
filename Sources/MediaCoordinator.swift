@@ -1087,7 +1087,7 @@ extension CanvasView {
                     self.fly == nil, self.drag == nil
                 else { return }
                 if t.videoAt > 0, !t.videoPart.isNull { return }
-                guard let s = (self.directTile === t ? self.directLast?.0 : nil) ?? (t.layer.contents as? IOSurface),
+                guard let s = self.latestSurface(for: t).0 as? IOSurface,
                     s.width >= 320, s.height >= 120, s.pixelFormat == kCVPixelFormatType_32BGRA,
                     s.bytesPerRow >= s.width * 4
                 else { return }

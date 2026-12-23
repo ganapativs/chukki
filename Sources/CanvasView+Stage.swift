@@ -77,6 +77,19 @@ extension CanvasView {
         return q
     }
 
+    /// Drains every active per-PID serial AX queue up to `timeout` seconds so quit's `takeHome()` cannot race
+    /// an in-flight staging move on any browser process.
+    @discardableResult
+    static func drainPIDAXQueues(timeout: Double) -> Bool {
+        pidQueueLock.lock()
+        let queues = Array(pidAXQueues.values)
+        pidQueueLock.unlock()
+        guard !queues.isEmpty else { return true }
+        let group = DispatchGroup()
+        for q in queues { q.async(group: group) {} }
+        return group.wait(timeout: .now() + timeout) == .success
+    }
+
     private static func cachedAppIcon(for app: NSRunningApplication) -> CachedAppIcon? {
         let key = app.bundleIdentifier ?? "pid:\(app.processIdentifier)"
         iconCacheLock.lock()
@@ -2526,16 +2539,22 @@ extension CanvasView {
         var pid: pid_t = 0
         AXUIElementGetPid(e, &pid)
         Self.pidAXQueue(for: pid).async {
-            Tile.lock.lock()
-            let quitting = Tile.quitting
-            Tile.lock.unlock()
+            func isQuitting() -> Bool {
+                Tile.lock.lock()
+                defer { Tile.lock.unlock() }
+                return Tile.quitting
+            }
             // a look at the moment of a quit asked for this: after the way back it would take the
-            // window off your screen again
-            guard !quitting else { return }
+            // window off your screen again. Re-check before each ~65 ms AX call so a quit mid-move
+            // cannot race takeHome().
+            guard !isQuitting() else { return }
             _ = axSet(e, at: r.origin)
+            guard !isQuitting() else { return }
             _ = axSet(e, size: r.size)
             // again: the size change can push it off its spot
+            guard !isQuitting() else { return }
             _ = axSet(e, at: r.origin)
+            guard !isQuitting() else { return }
             DispatchQueue.main.async(execute: then)
         }
     }

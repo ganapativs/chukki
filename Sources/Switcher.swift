@@ -854,10 +854,10 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         position.stringValue = shownItems.count > fit ? Copy.Switcher.position(pick + 1, shownItems.count) : ""
         previewWrap.isHidden = currentItem == nil
         preview.isHidden = currentItem == nil
-        preview.contents = (v.directTile === current ? v.directLast?.0 : nil) ?? current?.layer.contents
-        preview.contentsRect =
-            (v.directTile === current ? v.directLast?.1 : nil) ?? current?.layer.contentsRect
-            ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+        let (previewSurface, previewRect) =
+            current.map { v.latestSurface(for: $0) } ?? (nil, CGRect(x: 0, y: 0, width: 1, height: 1))
+        preview.contents = previewSurface
+        preview.contentsRect = previewRect
         if case .tab(_, let tab, let winName, _, _, _) = currentItem {
             let cap = tab.domain.isEmpty ? "in \(winName)" : "\(tab.domain) \u{00B7} in \(winName)"
             previewCaption.stringValue = cap

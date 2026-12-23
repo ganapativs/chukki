@@ -82,6 +82,11 @@ struct Bar {
 final class Ears: NSObject, SCStreamOutput, SCStreamDelegate {
     private static let queue = DispatchQueue(label: "chukki.ears", qos: .userInitiated)
     private static let setupQueue = DispatchQueue(label: "chukki.ears.setup", qos: .utility)
+
+    /// Enters `group` and leaves once every start/stop block already queued on `Ears.setupQueue` has run.
+    static func drainSetup(in group: DispatchGroup) {
+        setupQueue.async(group: group) {}
+    }
     private let lock = NSLock()
     private var ring = [Float](repeating: 0, count: Spectrum.size), head = 0, fresh = false  // under lock
     private var stream: SCStream?, run = 0  // under Tile.lock: a stream that comes after stop is never started
@@ -141,7 +146,14 @@ final class Ears: NSObject, SCStreamOutput, SCStreamDelegate {
                 guard ok else { return }
                 let up = DispatchSemaphore(value: 0)
                 s.startCapture { e in
-                    if let e { failed(e.localizedDescription) }
+                    if let e {
+                        failed(e.localizedDescription)
+                    } else {
+                        Tile.lock.lock()
+                        let orphan = self.stream !== s
+                        Tile.lock.unlock()
+                        if orphan { Tile.end(s) }
+                    }
                     up.signal()
                 }
                 _ = up.wait(timeout: .now() + 1)

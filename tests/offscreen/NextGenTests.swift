@@ -1829,6 +1829,57 @@ func renderNextGen() {
         ok(
             "LidFall distinguishes aborted/gentle movement from real close",
             !start && !gentle && fast && lowDrop && !rise)
+
+        // Concurrent HotSettings reads + refreshes under OSAllocatedUnfairLock (zero exclusivity traps).
+        DispatchQueue.concurrentPerform(iterations: 8) { i in
+            for _ in 0..<250 {
+                if i % 2 == 0 {
+                    HotSettings.shared.refresh()
+                } else {
+                    _ = HotSettings.shared.calm
+                    _ = HotSettings.shared.depth
+                    _ = HotSettings.shared.focusBackdrop
+                    _ = HotSettings.shared.themeLight
+                }
+            }
+        }
+        ok("HotSettings concurrent reads and refreshes complete safely", true)
+
+        // Tile + Ears setup barrier drains per-tile setupQueues and Ears.setupQueue cleanly.
+        let barrierTile = Tile(id: 9901, window: nil2(), size: CGSize(width: 800, height: 600), origin: .zero)
+        barrierTile.rest()
+        let setupGroup = DispatchGroup()
+        Tile.drainAllSetups(tiles: [barrierTile], includeEars: true, in: setupGroup)
+        ok(
+            "Tile.drainAllSetups drains per-tile setupQueue, Ears.setupQueue, and Tile.setup",
+            setupGroup.wait(timeout: .now() + 1) == .success)
+        ok("CanvasView.drainPIDAXQueues completes promptly", CanvasView.drainPIDAXQueues(timeout: 1))
+
+        // CanvasView.latestSurface(for:) syncs fresh surface/rect from directFeed when armed.
+        let (lsWin, lsView, lsTiles) = makeCanvas(theme: "Graphite")
+        let lsTile = lsTiles[0]
+        if let surf = IOSurface(properties: [
+            .width: 32, .height: 32, .bytesPerElement: 4, .bytesPerRow: 128,
+            .pixelFormat: kCVPixelFormatType_32BGRA,
+        ]),
+            let p = Presenter(CGSize(width: 32, height: 32), CGColorSpaceCreateDeviceRGB())
+        {
+            let cropRect = CGRect(x: 0.1, y: 0.2, width: 0.8, height: 0.7)
+            lsView.directTile = lsTile
+            lsView.directLast = nil
+            lsTile.armDirectFeed(
+                presenter: p, width: 32, height: 32, crop: CGRect(x: 0, y: 0, width: 32, height: 32),
+                rect: cropRect, surface: surf, reportMeter: false)
+            let (gotSurface, gotRect) = lsView.latestSurface(for: lsTile)
+            ok(
+                "CanvasView.latestSurface(for:) syncs newest directFeed surface and rect",
+                (gotSurface as AnyObject?) === surf && gotRect == cropRect)
+            _ = lsTile.clearDirectFeed()
+            lsView.directTile = nil
+            lsView.directLast = nil
+            p.teardown()
+        }
+        lsWin.contentView = nil
     }
 
     Backgrounds.clearCache()

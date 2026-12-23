@@ -23,13 +23,12 @@ final class HotSettings {
         var themeLight: Bool
     }
 
-    private var lock = os_unfair_lock_s()
-    private var values: Values
+    private let state: OSAllocatedUnfairLock<Values>
     private var observers: [NSObjectProtocol] = []
     private var wsObservers: [NSObjectProtocol] = []
 
     private init() {
-        values = Self.read()
+        state = OSAllocatedUnfairLock(initialState: Self.read())
         let nc = NotificationCenter.default
         let handler: (Notification) -> Void = { [weak self] _ in self?.refresh() }
         for name in [UserDefaults.didChangeNotification, Settings.changed] {
@@ -66,16 +65,11 @@ final class HotSettings {
 
     func refresh() {
         let next = Self.read()
-        os_unfair_lock_lock(&lock)
-        values = next
-        os_unfair_lock_unlock(&lock)
+        state.withLock { $0 = next }
     }
 
     private func readField<T>(_ get: (Values) -> T) -> T {
-        os_unfair_lock_lock(&lock)
-        let v = get(values)
-        os_unfair_lock_unlock(&lock)
-        return v
+        state.withLock { get($0) }
     }
 
     var calm: Bool { readField(\.calm) }
