@@ -873,6 +873,10 @@ private struct ShareButtonBridge: NSViewRepresentable {
         b.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)
         b.imagePosition = .imageLeading
         b.controlSize = .regular
+        // as its neighbours, which SwiftUI draws
+        b.font = .systemFont(ofSize: 12, weight: .medium)
+        b.symbolConfiguration = .init(pointSize: 12, weight: .medium)
+        if #available(macOS 26.0, *) { b.borderShape = .capsule }
         return b
     }
 
@@ -929,10 +933,17 @@ struct ReportIssueView: View {
             }
 
             // Optional user note
-            TextField(Copy.Issue.notePlaceholder, text: $session.note, axis: .vertical)
+            TextField("", text: $session.note, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5))
                 .lineLimit(2...3)
+                .accessibilityLabel(Copy.Issue.notePlaceholder)
+                .overlay(alignment: .topLeading) {  // the field's own hint is as bright as what you type
+                    if session.note.isEmpty {
+                        Text(Copy.Issue.notePlaceholder).font(.system(size: 12.5)).foregroundStyle(quiet)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
                 .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -1052,7 +1063,7 @@ struct ReportIssueView: View {
                 } label: {
                     Label(
                         session.statusBadge == Copy.Issue.saved ? Copy.Issue.saved : Copy.Issue.saveZip,
-                        systemImage: session.statusBadge == Copy.Issue.saved ? "checkmark" : "arrow.down.doc.fill"
+                        systemImage: session.statusBadge == Copy.Issue.saved ? "checkmark" : "arrow.down.doc"
                     )
                     .font(.system(size: 12, weight: .semibold))
                 }
@@ -1118,7 +1129,7 @@ extension CanvasView {
 
         let size = NSSize(width: 640, height: 500)
         let (panel, content) = glass(size, radius: Tokens.Radius.tour)
-        let host = NSHostingView(rootView: ReportIssueView(session: session).foregroundStyle(.primary, quiet))
+        let host = NSHostingView(rootView: ReportIssueView(session: session).onGlass())
         host.frame = content.bounds
         host.autoresizingMask = [.width, .height]
         content.addSubview(host)
@@ -1145,7 +1156,7 @@ extension IssueReporter {
         while session.preparing && Date() < deadline {
             RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
         }
-        let root = ReportIssueView(session: session)
+        let root = ReportIssueView(session: session).onGlass()
             .frame(width: size.width, height: size.height)
             .background(Color(nsColor: Tokens.solid(light: !dark)))
         let host = NSHostingView(rootView: root)

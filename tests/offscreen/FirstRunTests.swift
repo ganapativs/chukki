@@ -223,8 +223,38 @@ func renderSettings() {
             "settings: \(name) draws, \(Int(h.bounds.width))x\(Int(h.bounds.height))")
     }
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+    renderSettingsWindow()
     renderOnboarding()
     clickTour()
+}
+
+/// The window's own panes, with all that the window puts around them. Its lines were once nearly white, and the pictures
+/// of the bare panes did not show it.
+func renderSettingsWindow() {
+    let dir = ProcessInfo.processInfo.environment["STACK_OUT"]!
+    let w = SettingsWindow.make()
+    defer { w.close() }
+    w.appearance = NSAppearance(named: .darkAqua)
+    for (name, item) in zip(SettingsWindow.paneNames, (w.contentViewController as! NSTabViewController).tabViewItems) {
+        let h = item.viewController!.view
+        h.appearance = w.appearance
+        h.frame = CGRect(x: 0, y: 0, width: 660, height: 660)
+        h.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        guard let r = h.bitmapImageRepForCachingDisplay(in: h.bounds) else { continue }
+        h.cacheDisplay(in: h.bounds, to: r)
+        try! r.representation(using: .png, properties: [:])!.write(
+            to: URL(fileURLWithPath: "\(dir)/settings-window-\(name).png"))
+        // a whitish line across the pane: most of a row of pixels. The blue edge of a chosen card is none.
+        let xs = Array(stride(from: r.pixelsWide / 10, to: r.pixelsWide * 9 / 10, by: 7))
+        func white(_ x: Int, _ y: Int) -> Bool {
+            guard let c = r.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+            return min(c.redComponent, c.greenComponent, c.blueComponent) > 0.4
+        }
+        let harsh = (0..<r.pixelsHigh).filter { y in xs.filter { white($0, y) }.count > xs.count * 8 / 10 }
+        print(
+            harsh.isEmpty ? "PASS" : "FAIL", "settings: the lines of the \(name) pane are quiet (\(harsh.count) harsh)")
+    }
 }
 
 /// A press in the tour's card stays with the card, only one beside it closes it; the hot keys are the tour's.

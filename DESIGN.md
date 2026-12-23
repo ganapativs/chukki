@@ -86,7 +86,7 @@ Grid spacing 40 pt (world). Radial themes (Graphite, Blueprint, Paper) have a se
 
 1. Toolbar and map: system glass, the only live blur over moving content (about 1% of the screen). If the tour shows late frames, go solid while moving.
 2. Modal backdrop (switcher, shortcut sheet, first-run card): full-window `NSVisualEffectView` (`.fullScreenUI`) under the modal veil. While it shows, the camera is locked and tiles drop to 1 picture a second: blur over still content.
-3. Settings window: system material over a canvas you are not moving. Glass theme: a static bitmap.
+3. Settings window: system material over a canvas you are not moving. Glass theme: a static bitmap. Its lines, notes and button fills are the system's own levels: never set a text colour for a whole pane, the lines take it. Buttons are capsules; a row of choices is at the large size, where the system rounds it fully. On the glass of the tour and the report: `onGlass()`.
 4. Depth effect: a radial vignette under the world (black 0 to 0.45 at the corners), opacity follows zoom (0 at 100%, 1 at 20%). On a long jump (over 1.2 view widths), other tiles fade to 0.72 and back to 1 over 300 ms from 95% of the way (`camera.dim`): render-server animations, each from the value shown now. Tiles at rest stay at 1, pixel sharp.
 5. Lens: a layer above the world that modal surfaces scale to 0.985; the camera never sets it.
 

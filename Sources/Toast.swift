@@ -366,6 +366,7 @@ final class Press: NSButton {
         self.act = act
         target = self
         action = #selector(fire)
+        if #available(macOS 26.0, *) { borderShape = .capsule }  // as round as every other button of the app
     }
     @objc func fire() {
         haptic(.press)

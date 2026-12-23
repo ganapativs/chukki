@@ -18,9 +18,11 @@ struct MusicPane: View {
                     Text(Copy.Pref.equalizer)
                     Text(Copy.Pref.eqNote)
                 }.disabled(!s.bool(.playBar))
-                Picker(Copy.Pref.eqColours, selection: s.pick("eqColours")) {
+                Picker(selection: s.pick("eqColours")) {
                     ForEach(Inks.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
-                }.pickerStyle(.segmented).disabled(!on)
+                } label: {
+                    Text(Copy.Pref.eqColours).besideChoices()
+                }.choices().disabled(!on)
             }
             Section(Copy.Pref.eqSmall) {
                 HStack(spacing: 10) {

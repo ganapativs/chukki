@@ -24,8 +24,10 @@ enum SettingsWindow {
             (c.general, "gearshape", AnyView(GeneralPane())),
         ]
         for (title, icon, pane) in panes {
+            // No text colour for the whole pane: the system draws its lines and buttons from the same levels, and they
+            // were nearly white.
             let h = NSHostingController(
-                rootView: SettingsScrollWrap(content: pane.formStyle(.grouped)).foregroundStyle(.primary, quiet))
+                rootView: SettingsScrollWrap(content: pane.formStyle(.grouped)).buttonBorderShape(.capsule))
             h.title = title
             let item = NSTabViewItem(viewController: h)
             item.label = title
@@ -115,6 +117,12 @@ private struct SettingsHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
+extension View {
+    /// A few choices side by side, as round as the buttons: the system rounds them fully only at this size.
+    func choices() -> some View { pickerStyle(.segmented).controlSize(.large) }
+    /// The name of such a row with no note under it: on the middle line of its choices.
+    func besideChoices() -> some View { frame(minHeight: 28) }
+}
 private struct SettingsScrollWrap<Content: View>: View {
     let content: Content
     @State private var measured: CGFloat = 340
@@ -413,10 +421,12 @@ struct AppearancePane: View {
                         }
                     }
                     if th.isHalftone {
-                        Picker(Copy.Pref.cell, selection: s.pick("halftoneCell")) {
+                        Picker(selection: s.pick("halftoneCell")) {
                             ForEach(Settings.looks["halftoneCell"] ?? [], id: \.self) { Text($0).tag($0) }
+                        } label: {
+                            Text(Copy.Pref.cell).besideChoices()
                         }
-                        .pickerStyle(.segmented)
+                        .choices()
                     }
                     if th.supportsVariants {
                         LabeledContent(variantLabel) {
@@ -540,9 +550,9 @@ struct AppearancePane: View {
                     ) {
                         ForEach(GridStyle.allCases, id: \.self) { Text($0.rawValue).tag($0.rawValue) }
                     } label: {
-                        Text(Copy.Pref.grid)
+                        Text(Copy.Pref.grid).besideChoices()
                     }
-                    .pickerStyle(.segmented)
+                    .choices()
                 }
 
                 Toggle(isOn: Binding(get: { !calm }, set: { s.on("motion").wrappedValue = $0 })) {
@@ -1329,7 +1339,7 @@ struct CanvasPane: View {
                     Text(Copy.Pref.toolbarPlace)
                     Text(Copy.Pref.toolbarPlaceNote)
                 }
-                .pickerStyle(.segmented)
+                .choices()
 
                 Picker(selection: s.pick("focusBackdrop")) {
                     ForEach(Settings.focusBackdrops.indices, id: \.self) {
@@ -1339,7 +1349,7 @@ struct CanvasPane: View {
                     Text(Copy.Pref.focusBackdrop)
                     Text(Copy.Pref.focusBackdropNote)
                 }
-                .pickerStyle(.segmented)
+                .choices()
 
                 HStack(spacing: 20) {
                     Toggle(Copy.Pref.showMap, isOn: s.on("showMap"))
@@ -1361,12 +1371,14 @@ struct CanvasPane: View {
             }
 
             Section(Copy.Pref.newWindows) {
-                Picker(Copy.Pref.switcherScope, selection: s.pick("switcherScope")) {
+                Picker(selection: s.pick("switcherScope")) {
                     ForEach(Settings.switcherScopes.indices, id: \.self) {
                         Text(Copy.Pref.switcherScopes[$0]).tag(Settings.switcherScopes[$0])
                     }
+                } label: {
+                    Text(Copy.Pref.switcherScope).besideChoices()
                 }
-                .pickerStyle(.segmented)
+                .choices()
 
                 Toggle(isOn: s.on("switcherTabs")) {
                     Text(Copy.Pref.switcherTabs)
@@ -1521,7 +1533,7 @@ struct CanvasPane: View {
                         Text(Copy.Pref.live)
                         Text(Copy.Pref.liveNote)
                     }
-                    .pickerStyle(.segmented)
+                    .choices()
 
                     Picker(Copy.Pref.every, selection: s.pick("saverEvery")) {
                         ForEach(Settings.everies.indices, id: \.self) {
@@ -1781,7 +1793,7 @@ struct GeneralPane: View {
                     Text(Copy.Pref.haptics)
                     Text(Copy.Pref.hapticsNote)
                 }
-                .pickerStyle(.segmented)
+                .choices()
 
                 Picker(
                     selection: Binding(
@@ -1800,7 +1812,7 @@ struct GeneralPane: View {
                     Text(Copy.Pref.soundFX)
                     Text(Copy.Pref.soundFXNote)
                 }
-                .pickerStyle(.segmented)
+                .choices()
 
                 LabeledContent(Copy.Pref.soundVolume) {
                     HStack(spacing: 8) {

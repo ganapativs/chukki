@@ -6,6 +6,12 @@ import SwiftUI
 /// The heads and the gestures use the theme's second ink. The system's grey was 3.2:1 on Ember's glass (measured on
 /// screen).
 var quiet: Color { Color(nsColor: .textColor).opacity(Tokens.inkSecondary) }
+/// The level under it: the system draws lines and button fills from it. Left out, they take the text's colour.
+var hair: Color { Color(nsColor: .textColor).opacity(0.07) }
+extension View {
+    /// What the tour and the report put on their glass; their test pictures have it too.
+    func onGlass() -> some View { foregroundStyle(.primary, quiet, hair).buttonBorderShape(.capsule) }
+}
 
 /// The groups of Copy.groups in `columns` columns, each row a command and its key cap, or a gesture and its symbol.
 /// The caps follow Settings > Shortcuts.

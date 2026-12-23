@@ -222,7 +222,7 @@ extension CanvasView {
         let host = OnboardingHostView(frame: content.bounds, model: model)
         host.autoresizingMask = [.width, .height]
         let swiftUIView = NSHostingView(
-            rootView: OnboardingTourView(model: model).foregroundStyle(.primary, quiet))
+            rootView: OnboardingTourView(model: model).onGlass())
         swiftUIView.frame = host.bounds
         swiftUIView.autoresizingMask = [.width, .height]
         host.addSubview(swiftUIView)
@@ -251,7 +251,7 @@ enum OnboardingTour {
     ) -> NSImage? {
         let ch = OnboardingChapter(rawValue: min(max(chapter, 0), OnboardingChapter.allCases.count - 1)) ?? .fourDots
         let model = OnboardingModel(initial: ch)
-        let root = OnboardingTourView(model: model)
+        let root = OnboardingTourView(model: model).onGlass()
             .frame(width: size.width, height: size.height)
             .background(Color(nsColor: Tokens.solid(light: !dark)))
         let host = NSHostingView(rootView: root)
@@ -381,10 +381,7 @@ struct OnboardingTourView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 7)
-                        .background(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(Color.primary.opacity(0.07))
-                        )
+                        .background(Capsule().fill(Color.primary.opacity(0.07)))
                     }
                     .buttonStyle(.plain)
                 }
@@ -404,10 +401,7 @@ struct OnboardingTourView: View {
                     .foregroundStyle(Color.chukkiOnAccent)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(Color.chukkiAccentFill)
-                    )
+                    .background(Capsule().fill(Color.chukkiAccentFill))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(model.chapter == .tuned ? Copy.Tour.finish : Copy.Tour.next)
@@ -472,19 +466,19 @@ private struct FourDotsStageView: View {
                 // 4 miniature browser windows converging into spatial order around the 4-dot touch mark
                 let spots: [(CGPoint, CGPoint, String, String, Color)] = [
                     (
-                        CGPoint(x: -206, y: -44), CGPoint(x: -26, y: -12),
+                        CGPoint(x: -206, y: -48), CGPoint(x: -26, y: -12),
                         "Design System", "Chrome", .blue
                     ),
                     (
-                        CGPoint(x: 206, y: -44), CGPoint(x: 22, y: -8),
+                        CGPoint(x: 206, y: -48), CGPoint(x: 22, y: -8),
                         "API Reference", "Safari", .cyan
                     ),
                     (
-                        CGPoint(x: -206, y: 44), CGPoint(x: -14, y: 10),
+                        CGPoint(x: -206, y: 48), CGPoint(x: -14, y: 10),
                         "Pull Request #42", "Firefox", .orange
                     ),
                     (
-                        CGPoint(x: 206, y: 44), CGPoint(x: 28, y: 8),
+                        CGPoint(x: 206, y: 48), CGPoint(x: 28, y: 8),
                         "Release Notes", "Chrome", .mint
                     ),
                 ]
@@ -1555,7 +1549,7 @@ private struct TunedForMacStageView: View {
                     }
                 }
                 .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .fill(Color.primary.opacity(0.05))
@@ -1609,11 +1603,13 @@ private struct TunedForMacStageView: View {
                 }
                 .padding(10)
                 .frame(width: 224, alignment: .leading)
+                .frame(maxHeight: .infinity, alignment: .top)
                 .background(
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .fill(Color.primary.opacity(0.05))
                 )
             }
+            .fixedSize(horizontal: false, vertical: true)  // two boxes, one height
         }
         .onReceive(input) { i in
             guard let name = i.name else { return }

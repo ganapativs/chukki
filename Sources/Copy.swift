@@ -325,13 +325,13 @@ enum Copy {
                 "Chukki means four dots. Four fingertips on your trackpad gather every browser onto one canvas."
         static let ch2Title = "Four fingers to fly.",
             ch2Body =
-                "Tap with four fingers or press Option-Tab to zoom between the whole desk and any window, or go edge-to-edge with Focus."
+                "Tap with four fingers or press Option-Tab to fly between the whole desk and one window."
         static let ch3Title = "Stack, split, and snap.",
             ch3Body =
                 "Drag one window onto another to stack or swap them, fan a stack open in place, or snap a pair side by side. The shortcuts work here too."
         static let ch4Title = "Every tab and song in reach.",
             ch4Body =
-                "Jump straight to any open tab across your browsers, control playing music from the corner, and float active video."
+                "Find any open tab, control your music from the corner, and keep a playing video in view."
         static let ch5Title = "Tuned for your Mac.",
             ch5Body =
                 "Pick a world, try trackpad and sound feedback, and start with every shortcut ready under Control-Option."
@@ -505,7 +505,7 @@ enum Copy {
         static let title = "Report an Issue"
         static let buttonTitle = "Report Issue\u{2026}"
         static let subtitle =
-            "Collects logs, display topology, and system stats. Temporary files are deleted when this sheet closes."
+            "Collects logs, displays, and system stats. Its files are deleted when this closes."
         static let notePlaceholder = "What happened or steps to reproduce (optional)"
         static let redactLabel = "Redact titles, paths, and URLs"
         static let copySummary = "Copy Summary"
