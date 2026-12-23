@@ -406,6 +406,8 @@ extension CanvasView {
     // and no push away from the edge, and the window stays yours (away): the keyboard stays, and a move or a
     // scroll over it goes back in.
     func goOut(_ t: Tile, _ p: CGPoint, why: String = #function) {
+        // grabHeader's mouse-up is on its way: that no button is down is its doing, and carry needs the pointer in here
+        if grab?.id == t.id, ["edge", "bar", "own window", "other window"].contains(why), handHolds() { return }
         let f = screenRect(t)
         guard var to = onCanvas(t, p) else { return endInside(why: why, yours: true) }
         // For 1.5 ms after an added move, Hand.seen is the last frame's place, still inside for a fast
@@ -818,7 +820,7 @@ extension CanvasView {
         // window's edge, landed 2 points inside the canvas and so inside the tile, and the next move took
         // it in again, in and out on every move.
         // half a point: the last row of a window that fills the screen is the screen's edge, not a way out
-        if !onView(at), !held(t) {
+        if !onView(at), !held(t), e.type != .leftMouseUp {  // a mouse-up always ends its press, below
             // held: in full screen the window covers the hidden display and the pointer may be anywhere
             // on it.
             // the title is out: from here a move up goes on to the Mac's menu bar
@@ -1050,7 +1052,7 @@ extension CanvasView {
     /// lists), at most every 2 s.
     func followFrame(_ t: Tile, _ f: CGRect?, _ r: CGRect, menus: Bool) {
         if let f, let d = pageDown, t.staged, !held(t), NSEvent.pressedMouseButtons & 1 == 1,
-            let p = CGEvent(source: nil)?.location, goesWithHand(f, from: d.frame, press: d.at, hand: p)
+            let p = CGEvent(source: nil)?.location, handTakes(f, hand: p)
         {
             return grabHeader(t, r, pressed: d.at, hand: p)
         }
@@ -1086,6 +1088,14 @@ extension CanvasView {
         guard !menus, NSEvent.pressedMouseButtons == 0, let ax = t.ax, CACurrentMediaTime() > homeAt else { return }
         homeAt = CACurrentMediaTime() + 2
         move(ax, to: r) {}
+    }
+    /// Your press in the page took the window along to f. One that moved by itself (the address list, 12 points at the
+    /// press) counts from its new place: a selection there that drifts down was taken for a drag.
+    func handTakes(_ f: CGRect, hand p: CGPoint) -> Bool {
+        guard let d = pageDown else { return false }
+        if goesWithHand(f, from: d.frame, press: d.at, hand: p) { return true }
+        if hypot(f.minX - d.frame.minX, f.minY - d.frame.minY) >= 4 { pageDown?.frame = f }
+        return false
     }
     /// You drag the browser's window by its own header: from here on you drag the tile. The window's own move says so,
     /// not what lies under the press: the browser knows best which parts of its header are for dragging, and a tab or a

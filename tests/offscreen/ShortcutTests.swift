@@ -1853,6 +1853,17 @@ private func headerDrag(_ v: CanvasView, _ t: Tile, _ ok: (String, Bool) -> Void
     ok("a window that goes the other way is not in your hand", !goes(CGPoint(x: -30, y: 0), CGPoint(x: 30, y: 0)))
     ok("a drag of its edge is a new size, no move", !goes(CGPoint(x: 30, y: 0), CGPoint(x: 30, y: 0), size: -30))
 
+    v.pageDown = (press, home)
+    let list = home.offsetBy(dx: 0, dy: 12)
+    ok(
+        "a selection in the address bar under its list stays one, wherever the hand drifts",
+        !v.handTakes(list, hand: CGPoint(x: press.x + 2, y: press.y))
+            && !v.handTakes(list, hand: CGPoint(x: press.x + 100, y: press.y + 9)))
+    ok(
+        "and a window that goes along after that is dragged",
+        v.handTakes(list.offsetBy(dx: 40, dy: 0), hand: CGPoint(x: press.x + 44, y: press.y)))
+    v.pageDown = nil
+
     let old = (v.cam, v.hold, v.piles, t.layer.position)
     defer {
         testFinger = false
@@ -1864,6 +1875,12 @@ private func headerDrag(_ v: CanvasView, _ t: Tile, _ ok: (String, Bool) -> Void
     v.cam = v.allView()!
     v.apply()
     v.fly = nil
+    testFinger = true
+    v.hold = .inside(t)
+    v.grab = (t.id, press)
+    v.goOut(t, press, why: "edge")
+    ok("a fast hand past the edge waits for the browser's mouse-up", v.inside === t)
+    v.grab = nil
     v.hold = .away(t, nil)  // as goOut leaves it
     let was = t.layer.position
     let f = v.cam.toView(t.layer.frame)

@@ -548,9 +548,7 @@ extension CanvasView {
         }
         guard drag != nil || resizing != nil || onMap || box != nil, !dragHeld else { return }
         log(
-            drag?.carried == true
-                ? "header: you let go of window \(drag?.tile.id ?? 0)"
-                : "press: no button is down and no mouse-up came: the \(resizing != nil ? "corner drag" : drag != nil ? "tile drag" : "map drag") ends here"
+            "press: no button is down and no mouse-up came: the \(resizing != nil ? "corner drag" : drag != nil ? "tile drag" : "map drag") ends here"
         )
         clearActivePress()
         updateLOD()  // a mouse-up still in the queue ends nothing more: not a click on the tile, nor on its close mark
