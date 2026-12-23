@@ -1705,6 +1705,33 @@ func renderSwitches() {
         ok("a finger that lifts starts the hand again", !pinches(Array(closed(0.85).prefix(4))))
         ok("four fingers that close are a pinch", pinches(Array(closed(0.6).prefix(4))))
         ok("three fingers never are", !pinches(Array(closed(0.2).prefix(3))))
+        // A swipe between desktops as a hand does it: it goes across the trackpad and closes a little on the way.
+        for n in [4, 5] {
+            pinchFrom = (0, 0)
+            let swipe = (0...10).map { i in
+                pinches(closed(1 - 0.02 * Float(i)).prefix(n).map { ($0.x + 0.025 * Float(i), $0.y) })
+            }
+            ok("a \(n)-finger swipe that closes a little is no pinch", !swipe.contains(true))
+        }
+        do {  // the work after a swipe waits for its end, whoever asks for it
+            let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+            v.wantsLayer = true
+            let t = v.add(
+                id: 1, window: nil2(), size: CGSize(width: 900, height: 700), centre: .zero, appearing: false)
+            t.lod = LOD(res: 1, fps: 120)
+            t.wanted = t.lod
+            testAway = true
+            defer { testAway = false }
+            v.updateLOD(force: true)
+            v.updateLOD()
+            ok("a swipe away changes no stream while it moves", t.wanted.fps == 120 && v.awayAt > 0)
+            v.awayAt -= Tokens.awayWait
+            v.updateLOD(force: true)
+            ok("after it the window gets 1 picture a second", t.wanted.fps == 1)
+            testAway = false
+            v.updateLOD(force: true)
+            ok("back in sight the next swipe waits again", v.awayAt == 0)
+        }
         // Another app's popover at the bottom of the hidden display, over the window: left there only if you see it.
         let stageRect = CGRect(x: 2000, y: 0, width: 1700, height: 1000)
         let glass = CGRect(x: 0, y: 0, width: 1700, height: 1000)

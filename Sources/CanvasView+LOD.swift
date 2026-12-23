@@ -100,7 +100,23 @@ extension CanvasView {
         }
     }
 
+    /// Nobody sees the canvas: another Space is shown, or something covers it.
+    var outOfSight: Bool {
+        window?.occlusionState.contains(.visible) == false || window?.isOnActiveSpace == false
+    }
     func updateLOD(force: Bool = false) {
+        // The canvas just left your screen: covers and new streams are work for the window server, and the swipe is still
+        // on. Here and not at the callers: a page that stopped moving, or another app that came to the front, asked for
+        // this pass in the middle of the swipe.
+        if !outOfSight {
+            awayAt = 0
+        } else {
+            if awayAt == 0 { awayAt = CACurrentMediaTime() }
+            if CACurrentMediaTime() - awayAt < Tokens.awayWait {
+                settled = false  // its timer asks again
+                return
+            }
+        }
         // Rest = no flight, no steering, no tile in the hand. A dragged tile never sets lastMove, and a
         // drop sets it ahead by its spring (dragEnd, settlePiles).
         let full = (force ? fly == nil && steering == nil : CACurrentMediaTime() - lastMove > 0.15) && drag == nil
@@ -184,10 +200,10 @@ extension CanvasView {
         // tiles kept 513 Mpx a second going while the user typed elsewhere. Not in a modal's first 2 s
         // (openModal asks again then): a short visit's drop and return would be 2 stream changes.
         let offSpace = window?.isOnActiveSpace == false
-        if window?.occlusionState.contains(.visible) == false || offSpace
+        if outOfSight
             || (modal != nil && CACurrentMediaTime() - modalAt >= 2)
         {
-            if offSpace || window?.occlusionState.contains(.visible) == false {
+            if outOfSight {
                 endDirect(keep: !offSpace)
                 Backgrounds.markActiveWorldVolatile()
             }

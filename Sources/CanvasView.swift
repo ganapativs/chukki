@@ -477,6 +477,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     let awake = CALayer()  // stir()
     // restAt: when the view came to rest (tick's hold)
     var link: CADisplayLink?, idle = 0, restAt = 0.0, lastCPU = clock(), hideGen = 0
+    var awayAt = 0.0  // since when nobody sees the canvas; 0: you see it (updateLOD)
     var energy: EnergyTracker {
         get { energyState.tracker }
         set { energyState.tracker = newValue }
@@ -706,15 +707,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     // Coming in on a swipe: the Space observer below does it when the swipe has ended.
                     if s.window?.isOnActiveSpace != false { s.updateLOD(force: true) }
                 } else {
-                    let gen = s.hideGen
-                    // Past the swipe, and past the next one of a row of them: lids and new streams are work for the
-                    // window server, and a swipe showed it.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.awayWait) { [weak s] in
-                        guard let s, s.hideGen == gen, s.window?.occlusionState.contains(.visible) == false else {
-                            return
-                        }
-                        s.updateLOD(force: true)
-                    }
+                    s.awayAt = CACurrentMediaTime()  // from here again in a row of swipes
+                    s.updateLOD(force: true)
                 }
                 offerRate()
                 s.playBar?.hear()
@@ -970,12 +964,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     s.closeNewWindowPopover(animated: false)
                     s.hideGen += 1
                     if s.window?.isOnActiveSpace == false {
-                        let gen = s.hideGen
+                        s.awayAt = CACurrentMediaTime()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { s.handOver() }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.awayWait) { [weak s] in
-                            guard let s, s.hideGen == gen, s.window?.isOnActiveSpace == false else { return }
-                            s.updateLOD(force: true)
-                        }
+                        s.updateLOD(force: true)
                     } else if !s.lids.isEmpty || s.tiles.values.contains(where: { $0.lod.fps <= 1 && $0.lod.res > 0 }) {
                         s.updateLOD(force: true)
                     }

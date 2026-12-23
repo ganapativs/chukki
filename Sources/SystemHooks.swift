@@ -38,14 +38,19 @@ var tapAt: [Int32: (x: Float, y: Float)] = [:]
 var swipeSent = false  // under tapLock: each trackpad calls on its own thread
 var pinchSent = false  // under tapLock
 var pinchFrom: (n: Int, wide: Float) = (0, 0)  // under tapLock: the widest hand since the finger count changed
-/// Four or more fingers came a tenth closer together: a pinch. In a swipe they keep their distance.
+var pinchMid: (x: Float, y: Float) = (0, 0)  // under tapLock: the middle of the hand when it was that wide
+/// Four or more fingers came a tenth closer together: a pinch. In a swipe they come closer too, but the whole hand goes
+/// much farther than that. Taken for a pinch, 10 of 16 swipes moved the keyboard to this app in the middle of the swipe.
 func pinches(_ at: [(x: Float, y: Float)]) -> Bool {
     guard at.count >= 4 else { return false }
     let n = Float(at.count)
     let mid = (x: at.reduce(0) { $0 + $1.x } / n, y: at.reduce(0) { $0 + $1.y } / n)
     let wide = at.reduce(0) { $0 + hypot($1.x - mid.x, $1.y - mid.y) } / n
-    pinchFrom = (at.count, pinchFrom.n == at.count ? max(pinchFrom.wide, wide) : wide)
-    return wide < pinchFrom.wide * 0.9
+    if pinchFrom.n != at.count || wide > pinchFrom.wide * 1.001 {
+        pinchFrom = (at.count, wide)
+        pinchMid = mid
+    }
+    return wide < pinchFrom.wide * 0.9 && hypot(mid.x - pinchMid.x, mid.y - pinchMid.y) < 3 * (pinchFrom.wide - wide)
 }
 // a finger that went this far (parts of the trackpad's width, about 2 mm) is moving; a resting thumb is not.
 // ponytail: tune if a slow swipe is missed

@@ -73,6 +73,8 @@ swap("Sources/Tokens.swift", r"NSWorkspace\.shared\.accessibilityDisplayShouldRe
 # The same answers on every Mac, GitHub's small virtual screen with Reduce Motion and Reduce Transparency on included:
 # the window of the tests is wider than that screen, and the part past its edge counted as a Dock.
 swap("Sources/Tokens.swift", r"NSWorkspace\.shared\.accessibilityDisplayShouldIncreaseContrast \}", "false }")
+# a canvas that nobody sees, without a swipe on the Mac
+swap("Sources/CanvasView+LOD.swift", r"var outOfSight: Bool \{\n", "var outOfSight: Bool { testAway ||\n")
 swap_all(["Sources/Shelf.swift"], r"window\?\.screen,", "NSScreen?.none,", min_count=2)
 swap_all(sources, r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceMotion", "false", min_count=3)
 swap(
