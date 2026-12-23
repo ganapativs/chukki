@@ -43,7 +43,6 @@ struct MorphHold {
     let expanding: Bool
     var firstSig: [UInt8]?
     let at: Double
-    var whole: CGRect?  // the window's part of `snap`, when the hold shows less of it (holdPart)
     var last: Any?  // the window's newest real picture, which waits: a hold you end early goes back to it
 }
 
@@ -440,6 +439,22 @@ final class Tile: NSObject, SCStreamOutput {
     /// in: only then its picture shows other apps' windows. newcomer: another tile's window came to its place,
     /// and the running filter does not leave it out yet.
     var foreign = false, newcomer = false, pipOnly = false
+    /// Under Tile.lock. Another window lands on this one's place: until the stream leaves that window out, its pictures
+    /// show it here. The tile keeps its last one. Before, a window you brought back showed in two tiles, and the one
+    /// that then paused kept the wrong picture. `till`: a window that never becomes a tile must not hold it for good.
+    /// The same while you drag the real window about by its browser's header (followFrame).
+    private var strange: (stream: ObjectIdentifier, till: UInt64)?
+    func lookAway() {
+        guard shown != nil else { return }  // a picture of its window alone never shows another one
+        Tile.lock.lock()
+        strange = stream.map { (ObjectIdentifier($0), mach_absolute_time() + 2 * Tile.second) }
+        Tile.lock.unlock()
+    }
+    func lookBack() {
+        Tile.lock.lock()
+        strange = nil
+        Tile.lock.unlock()
+    }
     var alone: Bool { window?.owningApplication != nil && (reach != nil || !(wide && foreign)) }
     /// The running stream shows the right part, but not the right windows.
     var filterDue: Bool { part != nil && part == shown && (newcomer || alone != filterAlone) }
@@ -460,7 +475,7 @@ final class Tile: NSObject, SCStreamOutput {
     var note: String?, paused: Paused?, forced = false, veil: CALayer?, shimmer: CALayer?, sneak: CALayer?,
         badge: CALayer?,
         // says: a placeholder's line in its middle; its superlayer is the placeholder's face (Loader.swift)
-        opener: CALayer?, says: CATextLayer?
+        opener: CALayer?, says: CATextLayer?, cross: CALayer?  // cross: a moved-out window's card (MoveOut.swift)
     var unveil = false, closing = false, tilt: CGFloat = 0, expect = CGWindowID(0), lastPicture = 0.0
     static var stopped: ((Tile) -> Void)?  // the canvas watches a stopped stream for the Stale look
     /// Stop sharing in the menu bar stops Chukki until a click on a tile (Loader.swift wakeUp); before, a new
@@ -642,6 +657,7 @@ final class Tile: NSObject, SCStreamOutput {
                 let filter = { (s: SCDisplay, then: @escaping () -> Void) in
                     cur.updateContentFilter(onStage(s)) { err in
                         if let err { log("refilter error \(self.id): \(err.localizedDescription)") }
+                        self.lookBack()
                         then()
                     }
                 }
@@ -858,7 +874,8 @@ final class Tile: NSObject, SCStreamOutput {
         let lid = lidded || (pictureStageTime > 0 && pictureStageTime < unlidAt) || mach_absolute_time() < holdTill
         let justOpen = !lid && unlidAt > 0 && mach_absolute_time() < unlidAt + 3 * Tile.second
         let old = s === stream ? retiring : nil
-        let mine = (s === stream || s === retiring) && !lid
+        let odd = strange.map { $0.stream == ObjectIdentifier(s) && mach_absolute_time() < $0.till } == true
+        let mine = (s === stream || s === retiring) && !lid && !odd
         let quick = fast
         let ptrOver = pointerActive
         let sides = edges
@@ -1038,6 +1055,18 @@ final class Tile: NSObject, SCStreamOutput {
     var partWait = Tile.partWaits.usual
     static let partWaits = (usual: 0.4, film: 0.1)
     static let partKey = "chukki.part" as CFString
+    /// The window's part of a picture that holds its small windows too, in pixels with y down (markPart).
+    static func marked(_ s: IOSurface) -> CGRect? {
+        (IOSurfaceCopyValue(s, partKey) as? [CGFloat]).flatMap {
+            $0.count == 4 ? CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) : nil
+        }
+    }
+    /// The same part in a layer's unit space, which has y up.
+    static func unit(_ r: CGRect, _ s: IOSurface) -> CGRect {
+        CGRect(
+            x: r.minX / CGFloat(s.width), y: 1 - r.maxY / CGFloat(s.height), width: r.width / CGFloat(s.width),
+            height: r.height / CGFloat(s.height))
+    }
     static var poked: ((Tile) -> Void)?  // the canvas: look now for Chrome's windows over this tile (markPart)
     /// The window's own picture also holds its small windows (the address bar's list 15 pt above it, the link
     /// bubble at its bottom edge), and the system draws that whole 1.4% smaller in the picture's top left

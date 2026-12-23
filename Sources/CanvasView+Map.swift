@@ -495,7 +495,7 @@ extension CanvasView {
         // what lies behind the blur is out of reach, as for the pointer
         if let m = modal { return NSAccessibility.unignoredChildren(from: [m.panel]) }
         for id in axItems.keys where tiles[id] == nil { axItems[id] = nil }
-        let items = ordered.filter { !isUnder($0) }.map { t -> AXItem in
+        let items = ordered.filter { !isHiddenCard($0) }.map { t -> AXItem in
             let e =
                 axItems[t.id]
                 ?? {
@@ -540,7 +540,7 @@ extension CanvasView {
             let said = t.note ?? baseName(t)
             let label = said.isEmpty ? Copy.Strip.fallback(t.number) : said
             // the strip's own text: the name, or what the window waits for
-            let n = fan == nil ? pile(t)?.count ?? 0 : 0
+            let n = fan == nil && split(of: t) == nil ? pile(t)?.count ?? 0 : 0
             let acts = e.accessibilityCustomActions() ?? []
             let has = acts.last?.name == Copy.key("fan").title  // a stack's handle, as an action
             if has != (n > 1) {
@@ -556,7 +556,9 @@ extension CanvasView {
             }
             e.setAccessibilitySelected(chosen.contains(t.id))
             // a stack's top card: its count, which the badge shows on screen
-            e.setAccessibilityLabel(n > 1 ? Copy.A11y.stack(label, n) : label)
+            let other = split(of: t).flatMap { tiles[$0.left == t.id ? $0.right : $0.left] }
+            e.setAccessibilityLabel(
+                n > 1 ? Copy.A11y.stack(label, n) : other.map { Copy.A11y.half(label, baseName($0)) } ?? label)
             return e
         }
         let out = outMarks.map { ph -> AXItem in
@@ -572,6 +574,13 @@ extension CanvasView {
             e.press = { [weak self, weak ph] in
                 if let s = self, let ph, s.movedOut[ph.expect] != nil { s.bringBack([ph.expect]) }
             }
+            e.setAccessibilityCustomActions([
+                NSAccessibilityCustomAction(name: Copy.Strip.leaveIt) { [weak self, weak ph] in
+                    guard let s = self, let ph else { return false }
+                    s.leaveOut(ph)
+                    return true
+                }
+            ])
             return e
         }
         return (super.accessibilityChildren() ?? []) + items + out

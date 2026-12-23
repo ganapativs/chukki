@@ -1038,6 +1038,15 @@ extension CanvasView {
         guard let f, !near(f, r), abs(f.minX - r.minX) < 80, abs(f.minY - r.minY) < 80, abs(f.width - r.width) <= 2,
             abs(f.height - r.height) <= 2, t.staged, !held(t)
         else {
+            // you drag it by its browser's header: it goes back when you let go. Until then the tile shows it whole, not
+            // the bare hidden display beside it
+            if let f, !near(f, r), t.staged, !held(t), NSEvent.pressedMouseButtons & 1 == 1 {
+                t.lookAway()
+                away = t.id
+            } else if away == t.id, f.map({ near($0, r) }) == true {
+                t.lookBack()
+                away = 0
+            }
             if o != r, f.map({ near($0, r) }) ?? true {
                 t.region = r
                 streamsCheckDue = true

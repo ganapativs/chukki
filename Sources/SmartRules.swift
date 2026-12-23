@@ -246,6 +246,7 @@ extension CanvasView {
         let beforePos = centres()
         let beforeZoom = zooms()
         let beforePiles = piles
+        let beforeSplits = splits
         let beforeColours = tileColours
         let beforePins = pinnedLive
         var nextColours = tileColours
@@ -295,7 +296,7 @@ extension CanvasView {
             settlePiles()
         }
         registerSmartUndo(
-            "Smart Rules", pos: beforePos, zoom: beforeZoom, piles: beforePiles, colours: beforeColours,
+            "Smart Rules", pos: beforePos, zoom: beforeZoom, piles: beforePiles, splits: beforeSplits, colours: beforeColours,
             pins: beforePins)
         savePlaces()
         layoutMap()
@@ -319,6 +320,7 @@ extension CanvasView {
         pos: [CGWindowID: CGPoint],
         zoom: [CGWindowID: CGFloat],
         piles snapPiles: [[CGWindowID]],
+        splits snapSplits: [SplitPair],
         colours snapColours: [String: String],
         pins snapPins: [CGWindowID]
     ) {
@@ -327,9 +329,11 @@ extension CanvasView {
                 let curPos = v.centres()
                 let curZoom = v.zooms()
                 let curPiles = v.piles
+                let curSplits = v.splits
                 let curColours = v.tileColours
                 let curPins = v.pinnedLive
                 v.piles = snapPiles
+                v.setSplits(snapSplits)
                 v.tileColours = snapColours
                 UserDefaults.standard.set(v.tileColours, forKey: "colours")
                 v.pinnedLive = snapPins
@@ -347,7 +351,7 @@ extension CanvasView {
                 v.savePlaces()
                 v.layoutMap()
                 v.registerSmartUndo(
-                    actionName, pos: curPos, zoom: curZoom, piles: curPiles, colours: curColours, pins: curPins)
+                    actionName, pos: curPos, zoom: curZoom, piles: curPiles, splits: curSplits, colours: curColours, pins: curPins)
             }
         }
     }

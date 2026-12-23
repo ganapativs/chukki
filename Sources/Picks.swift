@@ -99,7 +99,7 @@ extension CanvasView {
         let r = CGRect(x: min(p.x, o.x), y: min(p.y, o.y), width: abs(p.x - o.x), height: abs(p.y - o.y))
         b.layer.frame = r
         let hit = Set(
-            tiles.values.filter { !isUnder($0) && cam.toView($0.layer.frame).intersects(r) }.flatMap {
+            tiles.values.filter { !isHiddenCard($0) && cam.toView($0.layer.frame).intersects(r) }.flatMap {
                 pile($0) ?? [$0]
             }.map(\.id))
         let next = b.flips ? b.was.symmetricDifference(hit) : b.was.union(hit)
@@ -143,8 +143,9 @@ extension CanvasView {
         let isMulti = n > 1
         let isPair = n == 2
         let isUnstack = pickedStack != nil
+        let isSplit = pickedStack.map { split(of: $0) != nil } == true
         let sig =
-            "\(isMulti)-\(isPair)-\(isUnstack)-\(Int((room / 40).rounded()))-\(Settings.shared.theme.name)-\(solidMaterials)"
+            "\(isMulti)-\(isPair)-\(isUnstack)-\(isSplit)-\(Int((room / 40).rounded()))-\(Settings.shared.theme.name)-\(solidMaterials)"
         // Zero-churn fast path: when marquee-selecting across many tiles, update the count in-place instead of
         // tearing down and recreating the NSGlassEffectView on every tile entered.
         if let bar = old, let state = pickBarState, state.sig == sig {
@@ -170,7 +171,13 @@ extension CanvasView {
             m.withIcons.popUp(positioning: m.items.last, at: CGPoint(x: o.x, y: CanvasView.aboveBar + 22), in: s)
         }
         let many: [Act] =
-            (n == 2 ? [("splitFocus", "Focus Pair", { [weak self] _ in self?.focusSplitPair() })] : [])
+            (n == 2
+                ? [
+                    (
+                        "splitFocus", isSplit ? Copy.Strip.openSplit : Copy.Strip.split,
+                        { [weak self] _ in self?.focusSplitPair() }
+                    )
+                ] : [])
             + [
                 ("arrange", Copy.Canvas.arrange, { [weak self] b in if let s = self { up(s.layoutItems(), b) } }),
                 pickedStack.map { t in ("unstack", Copy.Strip.unstack, { [weak self] _ in self?.unstack(t) }) } ?? (

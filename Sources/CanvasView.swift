@@ -93,6 +93,11 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     struct SplitState {
         var pair: SplitPair?
         var seam: SplitSeamView?
+        // the view you came from; the split's middle and its scale on the canvas; the newest way in
+        var from = Camera(), mid = CGPoint.zero, zoom: CGFloat = 1, gen = 0
+    }
+    var away = CGWindowID(0)  // the window you drag by its browser's header (followFrame)
+    struct Unused {
     }
     struct EnergyState {
         var tracker = EnergyTracker()
@@ -557,7 +562,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var outs: [(quick: Bool, done: (Bool) -> Void)] = [], outAt = 0.0
     // one more at each new stage and display change (restreamStage), so an older SCDisplay is never put back
     var stageGen = 0
-    var movedOut: [CGWindowID: AXUIElement] = [:], comingBack: [CGWindowID: AXUIElement] = [:], outHover: Tile?
+    var movedOut: [CGWindowID: AXUIElement] = [:], comingBack: [CGWindowID: AXUIElement] = [:], outHover: Tile?,
+        outNames: [CGWindowID: String] = [:], outOnCross = false
     // MoveOut.swift: windows that are yours on the desktop, never tiles; those on their way back
     var markDown: Tile? {
         get { pressMode.mark }
@@ -1189,10 +1195,16 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             if piles != oldValue { UserDefaults.standard.set(piles.map { $0.map { Int($0) } }, forKey: "stacks") }
         }
     }
+    /// The stacks whose two cards lie side by side (SplitFocus.swift), kept in "splits".
+    var splits: [SplitPair] = ((UserDefaults.standard.array(forKey: "splits") as? [[Double]]) ?? []).compactMap(
+        SplitPair.init(saved:))
+    {
+        didSet { if splits != oldValue { UserDefaults.standard.set(splits.map(\.saved), forKey: "splits") } }
+    }
     // An open fan owns the stage (Stacks.swift)
     var fan: Fan? { didSet { if (fan == nil) != (oldValue == nil) { dimOthers(fan) } } }
     // the peek of a stack (Stacks.swift)
-    let dropBar = DropBar(), swapGhost = CALayer()
+    let dropBar = DropBar(), swapGhost = CALayer(), ghostSeam = CALayer()
     var cells: [CGWindowID: (cell: CGRect, at: CGRect)] = [:]  // the places the last swaps gave (Swap.swift)
     var target: Tile?, picked: Tile?, stackMark: Any?, peekFor: Tile?, peeked: Tile?
     // a window a stack shows at another scale than its own: your scale, and the one it was shown at (ownZoom)

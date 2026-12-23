@@ -41,7 +41,7 @@ extension CanvasView {
         // straight back to this exact view. When locked while in Focus/Split, use the overview camera.
         if !l.isDisjoint(with: .view), was.isDisjoint(with: .view) || lockHome == nil {
             if full != nil || splitPair != nil {
-                lockHome = lookout ?? splitPair?.returnCam ?? allWindows() ?? cam
+                lockHome = lookout ?? (splitPair == nil ? nil : splitState.from) ?? allWindows() ?? cam
             } else {
                 lockHome = fly?.to ?? steering?.to ?? cam
             }

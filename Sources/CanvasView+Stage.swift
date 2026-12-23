@@ -763,6 +763,10 @@ extension CanvasView {
         return flipY(window.convertToScreen(convert(cam.toView(t.layer.frame), to: nil)))
     }
 
+    /// A window is on its way to this place on the hidden display: the others there keep their last picture (lookAway).
+    func landing(at p: CGPoint, not t: Tile? = nil) {
+        for u in tiles.values where u !== t && place(u)?.origin == p { u.lookAway() }
+    }
     // Brings a window to its place. A new window can still be opening, full screen, or mid-move: look again
     // every 0.4 s until its frame is right. of: the ask that a later look belongs to. The newest ask goes on alone, so
     // anyone may ask at any time.
@@ -788,6 +792,7 @@ extension CanvasView {
             }
         }
         if tries == 0 {
+            landing(at: r.origin, not: t)
             for u in tiles.values where u !== t && samePlace(u, t) { u.newcomer = true }
             streamsCheckDue = true
             wake()
@@ -919,7 +924,7 @@ extension CanvasView {
         // 55 to 58 pictures a second for unchanged pages; the part-of-display stream 1 to 78. A change of
         // focus needs no new stream.
         for u in tiles.values where u.staged && samePlace(u, t) {
-            u.region = focus !== u && sharesPlace(u) ? nil : place(u)
+            u.region = focus !== u && !inSplit(u) && sharesPlace(u) ? nil : place(u)
         }
         // tick gives the streams their new part of the stage; a sleeping link kept the old one until the
         // next refresh (row 11 of review code-3)
@@ -1020,7 +1025,7 @@ extension CanvasView {
         guard t.staged, let ax = t.ax, let app = t.app else { return }
         // If focusing an unpinned tile that shares a stage slot with an Always-Live pinned tile, move this tile
         // to an unpinned slot so focusing it never pauses the pinned window.
-        if !isPinnedLive(t), !places.isEmpty,
+        if !isPinnedLive(t), !inSplit(t), !places.isEmpty,
             pinnedLive.contains(where: { id in tiles[id].map { samePlace($0, t) } ?? false })
         {
             let nextSlot = freeSlot(not: t)
@@ -1031,7 +1036,7 @@ extension CanvasView {
         }
         guard let r = place(t) else { return }
         // a shared place has no region
-        if let old = focus, old !== t { old.region = sharesPlace(old) ? nil : place(old) }
+        if let old = focus, old !== t { old.region = sharesPlace(old) && !inSplit(old) ? nil : place(old) }
         if peeking == t.id { peekEnd(t, ax) }  // Saver.swift
         if let f = fan {
             if let i = f.pile.firstIndex(of: t.id) {
@@ -2397,6 +2402,7 @@ extension CanvasView {
                 Self.autoStagingIDs[id] = now
                 let slot = self.freeSlot()
                 let dest = CGRect(origin: self.places[slot].origin, size: CanvasView.workSize)
+                self.landing(at: dest.origin)
                 self.move(pending.ax, to: dest) { [weak self] in
                     guard let self, !Tile.quitting else { return }
                     log("tear-off: staged detached tab window \(id) directly to place \(slot)")
@@ -2434,6 +2440,7 @@ extension CanvasView {
                 Self.autoStagingIDs[id] = CACurrentMediaTime()
                 let slot = self.freeSlot()
                 let dest = CGRect(origin: self.places[slot].origin, size: CanvasView.workSize)
+                self.landing(at: dest.origin)
                 self.move(e, to: dest) { [weak self] in
                     guard let self, !Tile.quitting else { return }
                     log("new: intercepted window \(id) directly to hidden display place \(slot)")
@@ -2487,6 +2494,7 @@ extension CanvasView {
             self.pendingTaken = id
             let asked = self.pollFast - 20
             let dest = CGRect(origin: self.places[self.freeSlot()].origin, size: CanvasView.workSize)
+            self.landing(at: dest.origin)
             self.move(e, to: dest) { [weak self] in
                 guard let self, !Tile.quitting else { return }
                 log(

@@ -651,7 +651,7 @@ extension CanvasView {
                 l.removeAnimation(forKey: "close")
                 l.opacity = 1
             }
-            t.strip.isHidden = self.isUnder(t)
+            t.strip.isHidden = self.isHiddenCard(t)
             CATransaction.commit()
             self.appear(t)
             self.jump(to: t)
@@ -727,9 +727,9 @@ extension CanvasView {
         // the main thread).
         var front: [Int: CGWindowID] = [:]
         if !places.isEmpty, tiles.count > places.count {
-            for id in pinnedLive {
+            for id in pinnedLive + [splitPair?.left, splitPair?.right].compactMap({ $0 }) {
                 if let t = tiles[id], t.staged { front[t.slot % places.count] = id }
-            }
+            }  // the halves of an open split last: both are live, also at a pinned window's place
             if let f = focus, f.staged, front[f.slot % places.count] == nil { front[f.slot % places.count] = f.id }
             for n in zOrder {
                 if let t = tiles[n], t.staged, front[t.slot % places.count] == nil { front[t.slot % places.count] = n }

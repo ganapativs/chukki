@@ -97,7 +97,7 @@ extension CanvasView {
         }
         if let o = t.opener {
             let v = cam.toView(f)
-            o.position = CGPoint(x: W / 2, y: openerY(v, o.bounds.width) - v.maxY)
+            o.position = CGPoint(x: (block(t).midX - f.minX) * s, y: openerY(v, o.bounds.width) - v.maxY)
         }  // the middle of the page's bottom edge (Stacks.swift)
     }
     /// The tile's own name: yours, else page title, then profile, as the switcher has it (a cut takes the end,
@@ -379,6 +379,14 @@ extension CanvasView {
             UserDefaults.standard.set(tileColours, forKey: "colours")
         }
         if let v = tileTitles.removeValue(forKey: old) { tileTitles[new] = v }
+        guard let o = CGWindowID(old), let n = CGWindowID(new), piles.contains(where: { $0.contains(o) }) else { return }
+        let id = { $0 == o ? n : $0 }
+        piles = piles.map { $0.map(id) }
+        splits = splits.map { p in
+            var p = p
+            (p.left, p.right) = (id(p.left), id(p.right))
+            return p
+        }
     }
     func launchWaiting() -> Set<String> {
         if !launchIDs.isEmpty, Date().timeIntervalSince(savedAt) > 60, !screenLocked() {
@@ -390,7 +398,7 @@ extension CanvasView {
     func saveView() {
         guard !tiles.isEmpty else { return }
         // inside a window that is small on the canvas the view is nearer than any start takes: the one behind it
-        let c = cam.scale > 1 ? allWindows() ?? cam : cam
+        let c = splitPair != nil ? splitState.from : cam.scale > 1 ? allWindows() ?? cam : cam
         UserDefaults.standard.set([Double(c.scale), Double(c.offset.x), Double(c.offset.y)], forKey: "view")
     }
     /// The view you left, if a start can take it and it shows one of these windows. Else the start showed an empty part of
@@ -492,22 +500,9 @@ extension CanvasView {
         // the new one takes its place in the same commit
         if t.heldPicture != nil { t.heldPicture = t.lidded ? surface as? IOSurface : nil }
         guard let s = surface as? IOSurface, let g = t.grown(s.width, s.height) else {
-            // Tile.markPart: the window's part of a picture that holds its small windows too, in pixels
-            // with y down; a layer's unit space has y up
             let s = surface as? IOSurface
-            let cut = s.flatMap {
-                (IOSurfaceCopyValue($0, Tile.partKey) as? [CGFloat]).flatMap {
-                    $0.count == 4 ? CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) : nil
-                }
-            }
-            let rect =
-                s.flatMap { s in
-                    cut.map {
-                        CGRect(
-                            x: $0.minX / CGFloat(s.width), y: 1 - $0.maxY / CGFloat(s.height),
-                            width: $0.width / CGFloat(s.width), height: $0.height / CGFloat(s.height))
-                    }
-                } ?? whole
+            let cut = s.flatMap(Tile.marked)
+            let rect = s.flatMap { s in cut.map { Tile.unit($0, s) } } ?? whole
             if let m = mini, m.tile === t {
                 let r = miniPart(t)
                 m.picture.contents = surface
