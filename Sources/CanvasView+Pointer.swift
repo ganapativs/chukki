@@ -380,7 +380,8 @@ extension CanvasView {
         let f = screenRect(t)
         guard f.contains(p), edge || (edgeToEdge(t) ? !atCorner(p, of: f) : inPage(p, of: f)), let w = window,
             // the cheap test first: this runs on every move while away is set
-            w.isOnActiveSpace, tiles[t.id] === t, t.staged, t.paused == nil, modal == nil, newWindowPopover == nil,
+            w.isOnActiveSpace, drag == nil, tiles[t.id] === t, t.staged, t.paused == nil, modal == nil,
+            newWindowPopover == nil,
             fly == nil,
             NSApp.isActive || familyFront
         else { return false }
@@ -775,7 +776,8 @@ extension CanvasView {
                 {
                     closeNewWindowPopover(animated: true)
                 }
-                if !onMap, !wasBar, !onBars(pt), mini?.frame.contains(pt) != true {
+                // the end of a drag by the browser's header is no click outside, whoever saw it first (endLostPress)
+                if !onMap, !wasBar, !pressOver, drag?.carried != true, !onBars(pt), mini?.frame.contains(pt) != true {
                     hold = holdStep(hold, .clickOutside)
                     // a click on the canvas outside the window: it is no longer yours, and no 2 s look
                     // takes you back. Not a click in another app, on another desktop, or on the PlayBar
@@ -883,19 +885,30 @@ extension CanvasView {
             lookSoon = CACurrentMediaTime() + 0.5
             lookMenus()
             if e.type != .leftMouseUp { pressedPage() }
-            if e.type == .leftMouseDown { pageDown = p }
+            if e.type == .leftMouseDown {
+                pageDown = (p, t.region ?? r)
+                grab = nil
+            }
         }
         if e.type == .leftMouseUp, let d = pageDown {
             pageDown = nil
-            if hypot(p.x - d.x, p.y - d.y) < 6 { clickFocus(t) }
+            if hypot(p.x - d.at.x, p.y - d.at.y) < 6 { clickFocus(t) }
         }  // a drag selects text, no click
         if e.type == .leftMouseUp {  // you may have dragged the real window by its tab strip: put it back at its place
             if let ax = t.ax {
                 axQueue.async {
                     if let f = axFrame(ax), !near(f, r) {
-                        DispatchQueue.main.async { if let q = self.place(t) { self.move(ax, to: q) {} } }
+                        DispatchQueue.main.async { if let q = self.place(t) { self.move(ax, to: q) { t.lookBack() } } }
                     }
                 }
+            }
+            // grabHeader's mouse-up, and your button is still down: the rest of the drag is the canvas's
+            if let g = grab, g.id == t.id, handHolds(),
+                e.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) == Int64(getpid())
+            {
+                let from = drawn(g.at, t, r)
+                goOut(t, p, why: "header")
+                carry(t, from: from)
             }
             // place(t) now, not r: the places may have changed since. At once; the look below is for a
             // move that Chrome's own drag undid
@@ -984,7 +997,9 @@ extension CanvasView {
             // a window list asks the window server; mid-flight nothing over the tile can change
             guard s.fly == nil else { return }
             if !s.popups.contains(where: { $0.layer == 101 }), s.inside?.reach == nil,
-                CACurrentMediaTime() > s.lookSoon, !NSEvent.modifierFlags.contains(.command)
+                CACurrentMediaTime() > s.lookSoon, !NSEvent.modifierFlags.contains(.command),
+                // held in the browser's header: the window may go with your hand (followFrame)
+                s.pageDown.map({ $0.at.y > $0.frame.minY + 100 }) ?? true
             {
                 let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: Tile.anyInput) > 1.0
                 if n % (idle ? 30 : 6) != 0 { return }
@@ -1034,6 +1049,11 @@ extension CanvasView {
     /// the window goes back to its place when no button is down and no menu is open (a move closes Chrome's
     /// lists), at most every 2 s.
     func followFrame(_ t: Tile, _ f: CGRect?, _ r: CGRect, menus: Bool) {
+        if let f, let d = pageDown, t.staged, !held(t), NSEvent.pressedMouseButtons & 1 == 1,
+            let p = CGEvent(source: nil)?.location, goesWithHand(f, from: d.frame, press: d.at, hand: p)
+        {
+            return grabHeader(t, r, pressed: d.at, hand: p)
+        }
         guard let o = t.region else { return }  // nil: the window shares its place and shows alone
         guard let f, !near(f, r), abs(f.minX - r.minX) < 80, abs(f.minY - r.minY) < 80, abs(f.width - r.width) <= 2,
             abs(f.height - r.height) <= 2, t.staged, !held(t)
@@ -1067,6 +1087,50 @@ extension CanvasView {
         homeAt = CACurrentMediaTime() + 2
         move(ax, to: r) {}
     }
+    /// You drag the browser's window by its own header: from here on you drag the tile. The window's own move says so,
+    /// not what lies under the press: the browser knows best which parts of its header are for dragging, and a tab or a
+    /// selection never moves the window. The browser gets a mouse-up, so its drag ends some points from the window's
+    /// place; pointer() sees that mouse-up, brings the window home and calls carry. If it never comes, the window goes
+    /// home at your own mouse-up. Following the browser's drag to its end does not work: 42 points above the window the
+    /// hidden display ends, and with it the way up.
+    func grabHeader(_ t: Tile, _ r: CGRect, pressed: CGPoint, hand p: CGPoint) {
+        t.lookAway()  // no gap beside the window meanwhile
+        pulled = t.id
+        guard grab == nil else { return }
+        grab = (t.id, pressed)
+        if lock.contains(.positions) { return lockedTry(.positions) }
+        guard !fills(t), splitPair == nil else { return }  // it fills your screen: there is nowhere to drag it
+        log("header: window \(t.id) goes with your hand, the drag goes on as the canvas's")
+        pageDown = nil
+        if t.region != nil, t.region != r {
+            t.region = r
+            streamsCheckDue = true
+        }
+        // the session's own source: handHolds() must go on to say what your finger does
+        let up = CGEvent(
+            mouseEventSource: CGEventSource(stateID: .combinedSessionState), mouseType: .leftMouseUp,
+            mouseCursorPosition: p, mouseButton: .left)
+        if let hand { hand.put(p) { up?.post(tap: .cghidEventTap) } } else { up?.post(tap: .cghidEventTap) }
+    }
+    /// The canvas takes over a drag that began in the browser's header, as if you had pressed the name strip. from:
+    /// where you saw the pointer at the press, so the tile hangs at the point you took it by.
+    func carry(_ t: Tile, from: CGPoint) {
+        fly = nil
+        hover(nil)
+        showPlate(nil, nil)
+        pressMode = .tile(t, header: true)
+        dragged = true
+        downAt = convert(from, to: nil)
+        lastDrag = downAt
+        lastPull = downAt
+        dragBegin(t, tear: fanned(t.id) || (NSEvent.modifierFlags.contains(.option) && pile(t) != nil))
+        drag?.carried = true
+        wake()
+    }
+    /// Your finger is on the button, whatever mouse-up this app sent.
+    func handHolds() -> Bool { CGEventSource.buttonState(.hidSystemState, button: .left) }
+    /// The button that drags is down.
+    var dragHeld: Bool { NSEvent.pressedMouseButtons & 1 == 1 || drag?.carried == true && handHolds() }
     /// Chrome's menus reach `past` points past the window's right edge: the view you work in moves aside as far as it
     /// must to show them (tileView), and back when they close.
     func setAside(_ t: Tile, _ past: CGFloat) {
