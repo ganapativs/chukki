@@ -302,7 +302,7 @@ function fly(){
   const MESS={earth:[.3,0,.36,-2],gumroad:[-1,.1,.5,-1.6],hampimap:[-.3,.2,.4,2],hampiwiki:[.2,-.2,.4,1],monterey:[1,-.1,.5,1.2],sarmaya:[-1,-1,.56,-1.2],
     ultra:[1,-1,.58,1.4],ektype:[.04,-1,.46,-1.4],playdate:[1,1,.5,-2],hampi:[-1,1,.54,1.5],paperboat:[.1,1,.46,-1]}
   const TILT=-7*Math.PI/180
-  let L,W,H,k,seg,stops,tiles={},cards=[],over=[],iconSize=0
+  let L,W,H,k,seg,stops,legs=[],tiles={},cards=[],over=[],iconSize=0
 
   function layout(){
     W=innerWidth; H=svh()
@@ -326,7 +326,7 @@ function fly(){
       const spread=[t.x,t.y,t.s,0], [ex,ey,mw,mr]=MESS[id], ms=mw*W/t.bw
       const mess=[tiles.home.x+ex*(W*(L.lean*.485-mw/2)),tiles.home.y+ey*(H*L.lean*.485-t.bh*ms/2),ms,mr]
       const out=[mess[0]+ex*.03*W,mess[1]+ey*.03*W,ms,mr*.4]
-      return {t,out,w:13-i*.35,at:cards[i]?.at||[...mess],v:cards[i]?.v||[0,0,0,0],mess,spread,pile:n<0?spread:to(S.pile[n]),fan:n<0?spread:to(S.fan[n])}
+      return {t,out,w:9-i*.2,at:cards[i]?.at||[...mess],v:cards[i]?.v||[0,0,0,0],mess,spread,pile:n<0?spread:to(S.pile[n]),fan:n<0?spread:to(S.fan[n])}
     })
     // A page fills the screen with its round corners just outside it.
     const fill=id=>{const t=tiles[id];return {x:t.x,y:t.y,w:t.s*(1-.62*(6*u/t.s)/Math.min(W,H))}}
@@ -339,7 +339,7 @@ function fly(){
       {x:f.x,y:f.y+(L==TALL?22:34)*u,w:fw},{x:sx,y:sy+S.up*u,w:sw},fill('more'),
       {x:-ox,y:-oy,w:we,r:TILT}].map(s=>[s.x,s.y,s.w,s.r||0])
     const edge=20-W/2 // on a phone every caption starts at the same margin
-    over=[]; const put=(el,x,y,s,r,anchor)=>over.push({el,x,y,s,r,anchor})
+    legs=[]; over=[]; const put=(el,x,y,s,r,anchor)=>over.push({el,x,y,s,r,anchor})
     put($('#all'),L==WIDE?-W/2:edge*L.O,L.all*u+(L==WIDE?(H-900*k)/2:0),L.O,0,'0,0')
     put($('#filmcap'),L==WIDE?f.x-f.s*531:f.x+edge*fw,f.y+f.s*333+24*fw,fw,0,'0,0')
     put($('#stackcap'),L==WIDE?sx+S.left*u:sx+edge*sw,sy+S.cap*u,sw,0,'0,0')
@@ -365,32 +365,51 @@ function fly(){
   const place=t=>{const to=`translate(${t.x}px,${t.y}px) rotate(${t.r}deg) scale(${t.s}) translate(-50%,-50%)`;if(to!=t.css)t.el.style.transform=t.css=to}
 
   /* The camera is [x, y, w, tilt]: the world point in the middle of the screen, and world pixels per screen pixel.
-     Between two stops x and y follow w, which is a zoom around one fixed point of the screen. */
-  function path(t){
-    t=clamp(t,0,LAST); const i=Math.min(LAST-1,Math.floor(t)), a=stops[i], b=stops[i+1], e=ease(t-i)
-    let w=Math.exp(mix(Math.log(a[2]),Math.log(b[2]),e))
-    const g=Math.abs(b[2]/a[2]-1)>.25?(w-a[2])/(b[2]-a[2]):e
-    if(i>1&&i<LAST-1)w*=1+4*e*(1-e)*(.62*L.O/Math.sqrt(a[2]*b[2])-1+.35) // out and in again
-    return [mix(a[0],b[0],g),mix(a[1],b[1],g),w,mix(a[3],b[3],e)]
+     Between two places it takes the path maps use (van Wijk and Nuij, "Smooth and efficient zooming and panning"): out as
+     far as the distance asks for, and in again, at one speed for the eye. long is how far that is for the eye. */
+  const RHO=1.15
+  function route(a,b){
+    const dx=b[0]-a[0], dy=b[1]-a[1], d=Math.hypot(dx,dy)/W, w=a[2], z=b[2], q=RHO*RHO, tilt=e=>mix(a[3],b[3],e)
+    if(d<.001*w){const n=Math.log(z/w);return {long:Math.abs(n)/RHO,at:e=>[a[0]+dx*e,a[1]+dy*e,w*Math.exp(n*e),tilt(e)]}}
+    const f=(v,k)=>{const b=(z*z-w*w+k*q*q*d*d)/(2*v*q*d);return Math.log(Math.sqrt(b*b+1)-b)}, from=f(w,1), long=(f(z,-1)-from)/RHO, c=Math.cosh(from)
+    return {long,at:e=>{
+      if(e>=1)return [...b]
+      const h=RHO*long*e+from, u=w/(q*d)*(c*Math.tanh(h)-Math.sinh(from))
+      return [a[0]+u*dx,a[1]+u*dy,w*c/Math.cosh(h),tilt(e)]
+    }}
   }
+  function path(t){
+    t=clamp(t,0,LAST); const i=Math.min(LAST-1,Math.floor(t))
+    return (legs[i]??=route(stops[i],stops[i+1])).at(ease(t-i))
+  }
+  // From rest to rest without a kick at either end, and a little sooner than it stops.
+  const glide=s=>{s=1-(1-s)**1.35;return s*s*s*(10+s*(6*s-15))}
 
-  /* Two springs: one runs along the path (tau follows t), one holds the distance from it (off).
-     A click, a pinch or a drag only moves the target of the second one, so nothing ever jumps. */
+  /* A swipe, a key or a click is one flight: a route, and the time it needs. What the camera did before goes on in off,
+     which dies away, so a flight can change its mind in the air. A finger on the glass (or the scroll bar) moves t itself,
+     and tau follows it along the path. A pinch or a drag moves free, and off follows that. */
   let peek=null, t=0, tau=0, tauV=0, off=[0,0,0,0], offV=[0,0,0,0], free=null, freeTile=null
-  let cam=[0,0,1,0], camV=[0,0,0,0], chase=14, hold=7.5, state='', stop=-1, raf=0, last=0, expect=0
+  let cam=[0,0,1,0], camV=[0,0,0,0], hold=9, flight=null, landed=true, state='', stop=-1, raf=0, last=0, expect=0
   const spring=(x,v,to,w,dt)=>{const d=x-to,c=v+w*d,e=Math.exp(-w*dt);return [to+(d+c*dt)*e,(v-w*c*dt)*e]}
 
-  const modeAt=()=>t<.35&&(!freeTile||freeTile=='home')?'mess':Math.abs(t-4)<.1&&Math.abs(tau-4)<.45?'fan':Math.abs(tau-4)<.62?'pile':'spread'
+  const modeAt=()=>t<.35&&(!freeTile||freeTile=='home')?'mess':Math.abs(t-4)<.1&&Math.abs(tau-4)<.45?'fan':(flight?flight.n==4:Math.abs(tau-4)<.62)?'pile':'spread'
   function frame(now){
-    const dt=Math.min(.034,Math.max(.001,(now-last)/1000)); last=now
-    ;[tau,tauV]=spring(tau,tauV,t,chase,dt)
-    // Windows are soft while they move and sharp when they stop, so stop as soon as nobody can see the difference.
-    let busy=Math.abs(tau-t)>.006||Math.abs(tauV)>.08; if(!busy){tau=t;tauV=0}
-    const p=path(tau)
+    const dt=Math.min(.034,Math.max(.0001,(now-last)/1000)); last=now
+    let busy=true, p
+    landed=true
+    if(flight){
+      const e=glide(Math.min(1,(flight.now+=dt*1000)/flight.ms)), end=e>.9992 // nobody sees the rest, and still windows are sharp
+      p=flight.at(end?1:e); tau=mix(flight.tau,flight.n,end?1:e); landed=e>.9
+      if(end){p=path(tau=flight.n);tauV=0;if(free)off=free.map((v,i)=>v-p[i]);flight=null}
+    } else {
+      ;[tau,tauV]=spring(tau,tauV,t,14,dt)
+      busy=Math.abs(tau-t)>.006||Math.abs(tauV)>.08; if(!busy){tau=t;tauV=0}
+      p=path(tau)
+    }
     for(let i=0;i<4;i++){
-      const to=free?free[i]-p[i]:0
+      const to=free&&!flight?free[i]-p[i]:0
       ;[off[i],offV[i]]=spring(off[i],offV[i],to,hold,dt)
-      if(Math.abs(off[i]-to)>(i<2?.3*cam[2]:i<3?.0006*cam[2]:.0004))busy=true; else if(!free)off[i]=0
+      if(Math.abs(off[i]-to)>(i<2?.3*cam[2]:i<3?.0006*cam[2]:.0004))busy=true; else if(!free&&!flight)off[i]=0
       const next=p[i]+off[i]; camV[i]=(next-cam[i])/dt; cam[i]=next
     }
     cam[2]=Math.max(.3,cam[2])
@@ -438,25 +457,32 @@ function fly(){
     ctx.beginPath(); ctx.roundRect(clamp(cam[0]*m-vw/2,-w/2+3,w/2-9),clamp(cam[1]*m-vh/2,-h/2+3,h/2-9),Math.min(vw,w-6),Math.min(vh,h-6),4); ctx.stroke()
   }
   function mark(){
-    const n=Math.round(tau), here=Math.abs(tau-n)<.1, s=n+(freeTile||'')+(free?'f':'')+here
+    const n=Math.round(tau), here=landed&&Math.abs(tau-n)<.1, to=flight?flight.n:n, s=[n,to,freeTile,!!free,here].join()
     if(s==state)return; state=s; stop=n
     const on=(el,v)=>$(el).classList.toggle('on',!!v)
     // Words are for a camera that has arrived: in flight they would lie over the windows.
     on('#all',n==1&&!free&&here); on('#tap',n==2); on('#filmcap',n==3&&here); on('#stackcap',n==4&&!free&&here); on('#endtext',n==LAST&&here)
     on('#map',L==WIDE&&(n==1||n==3||n==4))
     if(n!=3)reel.pause(); if(n>1)reel.preload='auto'
-    world.classList.toggle('alone',n==3&&!free)
-    world.classList.toggle('dim',n==4&&!free)
+    // The other windows are back before the camera leaves, or it would fly through nothing.
+    world.classList.toggle('alone',n==3&&to==3&&!free)
+    world.classList.toggle('dim',n==4&&to==4&&!free)
     for(const id in tiles)tiles[id].el.classList.toggle('here',id==current())
   }
   const PAGES={home:0,tap:2,reel:3,more:5}
   const current=()=>freeTile||(free?null:['home',,'tap','reel',,'more'][Math.round(t)])
 
+  function fly(to,n,ms){
+    const r=route([...cam],to); off=[0,0,0,0]; offV=[...camV]; hold=9
+    // More than one stop away: no stop on the way is shown.
+    flight={at:r.at,n,tau:Math.abs(n-tau)>1.02?n:tau,now:0,ms:ms||clamp(440+360*r.long,600,1300)}; wake()
+  }
+  // The hand takes over in the middle of a flight, from where the camera is.
+  function take(){if(flight){flight=null;const p=path(tau);off=cam.map((v,i)=>v-p[i]);offV=[...camV];tauV=0}}
   // Fly to a stop of the path. The scroll position goes along, so the next scroll starts here.
-  function go(n){
-    touched=true; n=clamp(n,0,LAST); free=freeTile=null; chase=n==1&&tau<1?8:9; hold=9
-    if(Math.abs(n-tau)>1.02){const p=path(n);off=cam.map((v,i)=>v-p[i]);offV=[...camV];tau=n;tauV=0}
-    t=gesture=raw0=n; locked=true; clearTimeout(idle); scrollTo(0,expect=Math.round(n*seg)); wake()
+  function go(n,ms){
+    touched=true; n=clamp(n,0,LAST); free=freeTile=null
+    t=gesture=raw0=n; locked=true; clearTimeout(idle); scrollTo(0,expect=Math.round(n*seg)); fly(stops[n],n,ms)
   }
   function focus(id){
     touched=true
@@ -464,12 +490,12 @@ function fly(){
     const o=tiles[id], c=cards.find(c=>c.t==o)
     const [x,y,s]=c&&Math.round(t)!=4?c.spread:c?c.fan:[o.x,o.y,o.s]
     const im=o.el.querySelector('img'); if(im)im.sizes=Math.ceil(Math.min(W*.88,H*.84*o.bw/o.bh))+'px' // the sharp one, for this window only
-    free=[x,y,s*Math.max(o.bw/(W*.88),o.bh/(H*.84)),0]; freeTile=id; hold=7; wake()
+    free=[x,y,s*Math.max(o.bw/(W*.88),o.bh/(H*.84)),0]; freeTile=id; fly(free,t)
   }
   const out=()=>go(free&&Math.round(t)?Math.round(t):1)
 
-  /* Scroll. One gesture moves one stop at most, and the camera always ends at a stop. */
-  let gesture=0, dir=1, raw0=0, idle=0, touching=false, lastWheel=0, wheelAvg=0, wheelStart=0, lastInput=-1e4, touched=false, locked=false
+  /* One gesture is one stop, and the camera always ends at a stop. */
+  let gesture=0, dir=1, raw0=0, idle=0, touching=false, lastWheel=0, wheelAvg=0, wheelStart=0, wheelSum=0, wheelWay=0, flightWay=0, lastInput=-1e4, touched=false, locked=false
   addEventListener('scroll',()=>{
     if(Math.abs(scrollY-expect)<2)return
     if(locked&&performance.now()-lastInput<900){clearTimeout(idle);idle=setTimeout(()=>scrollTo(0,expect=Math.round(t*seg)),140);return}
@@ -477,7 +503,7 @@ function fly(){
     expect=-9; touched=true
     const raw=scrollY/seg; if(raw!=raw0)dir=Math.sign(raw-raw0); raw0=raw
     t=performance.now()-lastInput<1200?clamp(raw,gesture-1,gesture+1):raw
-    t=clamp(t,0,LAST); free=freeTile=null; chase=13; hold=7; wake()
+    t=clamp(t,0,LAST); free=freeTile=null; take(); hold=7; wake()
     clearTimeout(idle); idle=setTimeout(settle,110)
   },{passive:true})
   function settle(){
@@ -487,10 +513,17 @@ function fly(){
   }
   addEventListener('wheel',e=>{
     if(e.ctrlKey){e.preventDefault();pinch(Math.exp(clamp(e.deltaY,-40,40)*.011),e.clientX,e.clientY);return}
-    const now=performance.now(), d=Math.abs(e.deltaY)
-    if(now-lastWheel>130||(d>24&&d>wheelAvg*1.9&&now-wheelStart>420)){
-      if(Math.abs(scrollY-t*seg)>2)scrollTo(0,expect=Math.round(t*seg)); locked=false; raw0=t; gesture=Math.round(t); wheelStart=now; wheelAvg=d }
+    // The page itself never scrolls under a wheel: a swipe says where to, not how fast. Its momentum is not a new one.
+    e.preventDefault()
+    const now=performance.now(), d=Math.abs(e.deltaY)*(e.deltaMode?30:1), way=Math.sign(e.deltaY)
+    if(now-lastWheel>130||way&&way!=wheelWay||(d>24&&d>wheelAvg*1.9&&now-wheelStart>420)){wheelSum=0;wheelStart=now;wheelAvg=d;wheelWay=way}
     wheelAvg=wheelAvg*.7+d*.3; lastWheel=lastInput=now
+    if(wheelSum==null)return
+    if((wheelSum+=d)<6)return
+    wheelSum=null
+    const n=Math.round(t)+way
+    if(n<0||n>LAST||flight&&flight.now<flight.ms*.35&&way==flightWay)return
+    flightWay=way; go(n)
   },{passive:false})
   addEventListener('touchstart',e=>{
     touching=true; lastInput=performance.now()
@@ -502,14 +535,16 @@ function fly(){
     lastInput=performance.now()
     if(e.touches.length==2&&finger){e.preventDefault();const s=span(e);pinch(finger[0]/s[0],s[1],s[2]);finger=s}
   },{passive:false})
-  for(const n of ['touchend','touchcancel'])addEventListener(n,e=>{if(!e.touches.length){touching=false;finger=null;lastInput=performance.now();clearTimeout(idle);idle=setTimeout(settle,110)}},{passive:true})
+  for(const n of ['touchend','touchcancel'])addEventListener(n,e=>{if(e.touches.length)return
+    touching=false;finger=null;lastInput=performance.now();clearTimeout(idle)
+    if(!free&&!flight&&Math.abs(t-gesture)>.03)go(gesture+(t>gesture?1:-1)*(dir==Math.sign(t-gesture))); else idle=setTimeout(settle,110)},{passive:true})
   let finger=null
   const span=({touches:[a,b]})=>[Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY),(a.clientX+b.clientX)/2,(a.clientY+b.clientY)/2]
 
   // Pinch: zoom around the fingers. When they let go, the camera goes in or out if that is what they meant.
   let pinchFrom=null, pinchEnd=0
   function pinch(m,px,py){
-    touched=true; pinchFrom??=cam[2]
+    touched=true; take(); pinchFrom??=cam[2]
     const f=free||[...cam], w=clamp(f[2]*m,.5,stops[LAST][2]*1.2), dx=px-W/2, dy=py-H/2
     free=[f[0]+dx*(f[2]-w),f[1]+dy*(f[2]-w),w,f[3]]; freeTile=null; hold=34; wake()
     clearTimeout(pinchEnd); pinchEnd=setTimeout(()=>{
@@ -540,6 +575,7 @@ function fly(){
     if(!drag)return
     const dx=e.clientX-drag.x, dy=e.clientY-drag.y
     if(!dragged){if(Math.hypot(dx,dy)<6)return;dragged=true;touched=true;stage.classList.add('grab');getSelection().removeAllRanges()}
+    take()
     const f=free||[...cam], dt=Math.max(1,e.timeStamp-drag.t)
     free=[f[0]-dx*f[2],f[1]-dy*f[2],f[2],f[3]]; freeTile=null; hold=60
     drag={x:e.clientX,y:e.clientY,vx:mix(drag.vx,dx/dt,.4),vy:mix(drag.vy,dy/dt,.4),t:e.timeStamp}; wake()
@@ -579,7 +615,7 @@ function fly(){
 
   let rw=0
   addEventListener('resize',()=>{if(innerWidth==rw&&matchMedia('(pointer:coarse)').matches)return;rw=innerWidth;innerHeight<481?location.reload():relayout()})
-  function relayout(){layout();state='';if(!free){off=[0,0,0,0];offV=[0,0,0,0]}wake()}
+  function relayout(){flight=null;layout();state='';if(!free){off=[0,0,0,0];offV=[0,0,0,0]}wake()}
   dark.addEventListener('change',()=>draw())
 
   reel.controls=false; history.scrollRestoration='manual'; rw=innerWidth
@@ -591,7 +627,7 @@ function fly(){
   else {
     // A page that gives itself away: it fills the screen, then leans back and shows what is behind it.
     free=cam=[...cam]; free[2]=full; freeTile='home'; off[2]=full-stops[0][2]
-    setTimeout(()=>{if(!touched){free=freeTile=null;hold=4.2;wake()}},700)
+    setTimeout(()=>{if(!touched)go(0,1100)},700)
   }
   wake(); for(const i of document.images)i.decode().catch(()=>{})
   window.__cam=()=>({cam:[...cam],t,tau,free:freeTile||!!free})

@@ -36,7 +36,8 @@ await Promise.all(SIZES.map(async ([width, height]) => {
     // In flight too: the words have to be gone before the windows come.
     const air = await p.evaluate(f => new Promise(done => {
       const at = eval(f), all = new Set
-      ;(function look() { at(0).forEach(x => all.add(x)); document.querySelector('.moving') ? requestAnimationFrame(look) : done([...all]) })()
+      const lost = () => ![...document.querySelectorAll('.tile')].some(e => { const r = e.getBoundingClientRect(); return +getComputedStyle(e).opacity > .3 && r.right > 40 && r.bottom > 40 && r.left < innerWidth - 40 && r.top < innerHeight - 40 })
+      ;(function look() { at(0).forEach(x => all.add(x)); if (lost()) all.add('no window in sight'); document.querySelector('.moving') ? requestAnimationFrame(look) : done([...all]) })()
     }), touching.toString())
     say(`on the way to ${i}`, air)
     await p.waitForTimeout(450); say(`stop ${i}`, await p.evaluate(touching, 8))
