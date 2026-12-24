@@ -985,6 +985,10 @@ func renderNextGen() {
         v.swapSplitPair(of: a)
         ok("\(tag): with sizes locked an uneven split keeps its sides", v.splits == splits && a.want == nil)
         v.setLock([])
+        v.page = (a.id, a.size, true)
+        v.swapSplitPair(of: a)
+        ok("\(tag): nor does it turn under a page in full screen", v.splits == splits && a.want == nil)
+        v.page = nil
         v.hold = holdStep(v.hold, .enter(a))
         v.swapSplitPair(of: a)
         ok("\(tag): the pointer comes out of a window before it moves", v.inside == nil && v.splits != splits)
@@ -1058,7 +1062,11 @@ func renderNextGen() {
             win.undoManager?.undo()
             ok("\(tag): Undo puts it back", v.piles == piles)
         }
+        v.cam = v.tileView(a)
         v.takeOut(a)
+        ok(
+            "\(tag): the view goes along with the window you work in",
+            (v.fly?.to ?? v.steering?.to ?? v.cam).near(v.tileView(a)))
         v.takeOut(b)
         ok("\(tag): of two no card is taken out, that is Unstack", v.piles.map(\.count) == [2])
         v.unstack(b)

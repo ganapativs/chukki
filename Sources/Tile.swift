@@ -437,7 +437,7 @@ final class Tile: NSObject, SCStreamOutput {
     // MiniPlayer.swift: where in the window its video is (units, y down), when you last saw it play, when its
     // sound ended
     var videoPart = CGRect.null, videoAt = 0.0, quietAt = 0.0
-    // Saver.swift: when it last stepped out for a picture, and the part of the full 2x size its picture has
+    // Saver.swift: when it last stepped out for a picture, and how many pixels wide its picture is
     var peekAt = 0.0, peekPx: CGFloat = 0
     var fullWas: CGSize?  // Loader.swift closeLook: closed in focus, its size before that
     /// Fields owned by `mediaQueue`; forwarding properties keep call sites concise while grouping ownership in one type.

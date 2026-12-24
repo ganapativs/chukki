@@ -2234,6 +2234,12 @@ private func sharpWaiting(_ ok: (String, Bool) -> Void) {
     half.peekPx = 800
     ok("then it is sharp", next() == nil)
     ok("out of the view a quarter is enough", v.waitRes(half, seen: false, waiting: 2) <= 0.25)
+    half.peekPx = 600
+    half.layer.isHidden = true
+    ok("behind an open split nobody sees it: no hurry", next()?.quick != true)
+    half.layer.isHidden = false
+    ok("it shows again: at once", next()?.quick == true)
+    half.peekPx = 800
 
     // The card under a stack's top: after the one you see, and only when its picture does not fit any more.
     v.piles = [[half.id, other.id]]

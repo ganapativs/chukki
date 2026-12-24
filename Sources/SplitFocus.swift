@@ -638,6 +638,7 @@ extension CanvasView {
     /// The halves change sides, open or on the canvas. of: a half, from its menu.
     func swapSplitPair(of t: Tile? = nil) {
         guard let p = t.flatMap(split) ?? aimedSplit else { return showToast(Copy.Toast.noSplit) }
+        guard page == nil else { return showToast(Copy.Toast.pageStays) }
         let q = p.turned
         if splitPair?.same(p) == true {
             change(q)

@@ -613,6 +613,7 @@ extension CanvasView {
     /// One card leaves its stack for the free spot right of it, the others stay. Of two that is Unstack.
     func takeOut(_ t: Tile) {
         guard free(.arrange) else { return }  // Lock.swift
+        let home = cam.near(tileView(t))
         if fan != nil { gather() }
         guard let cards = pile(t), cards.count > 2 else { return }
         leaveTile()
@@ -631,6 +632,7 @@ extension CanvasView {
         raise(t)
         settlePiles(Tokens.arrange)
         haptic(.change)
+        if home { glide(to: tileView(t)) }  // you work in it: the view goes along
         undoPiles(Copy.Strip.takeOut, p0, b, s0, z)
         savePlaces()
         log("stack: window \(t.id) taken out, \(cards.count - 1) stay")

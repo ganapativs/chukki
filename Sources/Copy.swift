@@ -376,7 +376,6 @@ enum Copy {
         static func count(_ n: Int) -> String { n == 1 ? "1 window" : "\(n) windows" }
         static let label = "Map"
     }
-    /// VoiceOver: a window on the canvas is a button whose kind is read as "window"; press goes there.
     /// The bar on the line of an open split (SplitFocus.swift).
     enum Split {
         static let ratio = "Change the widths"
@@ -386,6 +385,7 @@ enum Copy {
             "\(hidden ? "Show" : "Hide") the \(left ? "left" : "right") window"
         }
     }
+    /// VoiceOver: a window on the canvas is a button whose kind is read as "window"; press goes there.
     enum A11y {
         static let window = "window", conceal = "Hide or Show Contents"
         static func stack(_ label: String, _ n: Int) -> String { "\(label), stack of \(n)" }

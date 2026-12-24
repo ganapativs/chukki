@@ -77,7 +77,7 @@ extension CanvasView {
     /// grew kept the word "sharp" from its old size, and was a blur for half a minute.
     func sharpness(_ t: Tile) -> CGFloat { t.peekPx / (2 * max(t.size.width, 1)) }
     /// How many it should have. In your view: what your screen shows of it, so it is never a blur. The cards under a
-    /// stack's top one lie on one spot and show an edge: half is enough, 30 full ones would be 0.9 GB.
+    /// stack's top one lie on one spot and show an edge: they get less, 30 full ones would be 0.9 GB.
     func waitRes(_ t: Tile, seen: Bool, waiting: Int) -> CGFloat {
         guard seen else { return min(saverRes(waiting: max(waiting, 1), wanted: t.wanted.res, compact: true), 0.25) }
         return max(waiting <= 6 ? 0.75 : 0.5, isHiddenCard(t) ? 0 : t.wanted.res)
@@ -86,11 +86,12 @@ extension CanvasView {
     /// fewer pixels than your screen shows.
     func nextPeek(_ now: Double) -> (tile: Tile, res: CGFloat, quick: Bool)? {
         let all = tiles.values.filter { $0.paused == .shared }
-        func seen(_ t: Tile) -> Bool { cam.toView(t.layer.frame).intersects(bounds) }
-        func res(_ t: Tile) -> CGFloat { waitRes(t, seen: seen(t), waiting: all.count) }
-        func soft(_ t: Tile) -> Bool {
-            t.halfPainted || t.reshaped || sharpness(t) < res(t) * 0.95
+        // an open split, an open stack or a window in focus hides the others
+        func seen(_ t: Tile) -> Bool {
+            !t.layer.isHidden && (fan == nil || fanned(t.id)) && cam.toView(t.layer.frame).intersects(bounds)
         }
+        func res(_ t: Tile) -> CGFloat { waitRes(t, seen: seen(t), waiting: all.count) }
+        func soft(_ t: Tile) -> Bool { t.halfPainted || t.reshaped || sharpness(t) < res(t) * 0.95 }
         func quick(_ t: Tile) -> Bool {
             seen(t) && soft(t) && (t.reshaped || sharpness(t) < min(1, cam.scale * t.zoom) * 0.95)
         }
@@ -102,15 +103,19 @@ extension CanvasView {
                 && mayPeek(soft: soft($0), visible: seen($0), waited: now - $0.peekAt, every: saverEvery)
         }.min { rank($0) < rank($1) }.map { ($0, res($0), quick($0)) }
     }
+    /// Nothing moves under your hand, and you are in no window.
+    private var atRest: Bool {
+        inside == nil && fly == nil && steering == nil && drag == nil && resizing == nil
+            && CACurrentMediaTime() - lastMove > 0.15
+    }
     /// Every 2 s and when the view comes to rest: a window whose picture is too small for the view, else the one that
     /// waited longest, if you can see it. One at a time, and never while video plays, right after a gesture, or under
     /// system pressure, because SCScreenshotManager stalls WindowServer for 80-170 ms. One you see as a blur does not
     /// wait for a gesture long gone, nor for a page that never stops moving.
     func peekSaver() {
         let now = CACurrentMediaTime()
-        guard peeking == nil, inside == nil, window?.occlusionState.contains(.visible) == true, fly == nil,
-            steering == nil, drag == nil, resizing == nil, modal == nil, !Tile.held, page == nil,
-            directTile == nil, mini == nil, now - lastMove > 0.15, !SystemPressure.isActive(),
+        guard peeking == nil, atRest, window?.occlusionState.contains(.visible) == true, modal == nil, !Tile.held,
+            page == nil, directTile == nil, mini == nil, !SystemPressure.isActive(),
             !popups.contains(where: { $0.layer == 101 }), NSEvent.pressedMouseButtons == 0,
             let (t, k, quick) = nextPeek(now),
             quick
@@ -119,7 +124,6 @@ extension CanvasView {
                         $0.lod.fps >= 30 && moving($0) && cam.toView($0.layer.frame).intersects(bounds)
                     })
         else { return }
-        let was = (t.peekAt, t.peekPx, t.halfPainted, t.reshaped)
         // set before it is taken: one that fails, or has no room to step out, is tried again after 30 s, not at each look
         t.peekAt = now
         t.peekPx = k * 2 * t.size.width
@@ -143,10 +147,8 @@ extension CanvasView {
             guard self.peeking == t.id, t.peekAt == now else { return }
             guard self.tiles[t.id] === t, t.paused == .shared else { return self.peekEnd(t, ax) }
             // you moved on meanwhile: no stall in your gesture, its picture is taken when you rest
-            guard self.fly == nil, self.steering == nil, self.drag == nil, self.inside == nil,
-                CACurrentMediaTime() - self.lastMove > 0.15
-            else {
-                (t.peekAt, t.peekPx, t.halfPainted, t.reshaped) = was
+            guard self.atRest else {
+                t.reshaped = true
                 return self.peekEnd(t, ax)
             }
             let cfg = SCStreamConfiguration()
@@ -173,7 +175,7 @@ extension CanvasView {
         }
     }
     /// Any tile entering `.shared` (`waiting >= 1`) immediately downsamples its retained ~28.6 MB IOSurface to a
-    /// view-sized CGImage (`min(0.5, max(wanted, 0.25))`) on `Backgrounds.queue` and releases the IOSurface back to
+    /// view-sized CGImage (`waitRes`) on `Backgrounds.queue` and releases the IOSurface back to
     /// WindowServer.
     func compactSharedPicture(_ t: Tile, forceLow: Bool = false) {
         let waiting = tiles.values.reduce(0) { $0 + ($1.paused == .shared ? 1 : 0) }
