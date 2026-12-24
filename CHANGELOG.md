@@ -18,6 +18,7 @@
 ### Fixed
 
 - With the bar of an open split out, a click in the page above or below it goes to the page
+- A window that waits for its turn to be live is sharp again soon after it changes size, for example when a split joins a stack or a card comes out of one. It stayed blurry for up to half a minute
 
 ## 1.8.1
 

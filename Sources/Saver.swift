@@ -46,6 +46,7 @@ extension CanvasView {
     /// `paintWait`, and a new picture soon if another window came over it (halfPainted).
     func newShape(_ t: Tile) {
         t.shapedAt = CACurrentMediaTime()
+        t.reshaped = true
         DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.paintWait + 0.1) { [weak self] in
             guard let self, self.painted(t) else { return }  // a drag of its side: only the last size counts
             self.settled = false
@@ -60,9 +61,10 @@ extension CanvasView {
         if on {
             t.peekAt = CACurrentMediaTime()
             t.halfPainted = t.peekAt - t.shapedAt < Tokens.paintWait
+            t.reshaped = false
             let c = t.layer.contents
             let w = (c as? IOSurface)?.width ?? asCGImage(c)?.width ?? 0
-            t.peekRes = CGFloat(w) * t.layer.contentsRect.width / (2 * max(t.size.width, 1))
+            t.peekPx = CGFloat(w) * t.layer.contentsRect.width
             compactSharedPicture(t)
         }
         CATransaction.begin()
@@ -71,46 +73,65 @@ extension CanvasView {
         layoutLabel(t)
         CATransaction.commit()
     }
-    /// Every 2 s: a window whose picture is too small for the view, else the one that waited longest, if you
-    /// can see it. One at a time, and never while video plays, right after a gesture, or under system pressure,
-    /// because SCScreenshotManager stalls WindowServer for 80-170 ms.
+    /// How many pixels a waiting window's picture has, as a part of its full 2x size. From the size it has now: one that
+    /// grew kept the word "sharp" from its old size, and was a blur for half a minute.
+    func sharpness(_ t: Tile) -> CGFloat { t.peekPx / (2 * max(t.size.width, 1)) }
+    /// How many it should have. In your view: what your screen shows of it, so it is never a blur. The cards under a
+    /// stack's top one lie on one spot and show an edge: half is enough, 30 full ones would be 0.9 GB.
+    func waitRes(_ t: Tile, seen: Bool, waiting: Int) -> CGFloat {
+        guard seen else { return min(saverRes(waiting: max(waiting, 1), wanted: t.wanted.res, compact: true), 0.25) }
+        return max(waiting <= 6 ? 0.75 : 0.5, isHiddenCard(t) ? 0 : t.wanted.res)
+    }
+    /// The waiting window that needs a new picture most. quick: you see it, and it has another shape than its picture, or
+    /// fewer pixels than your screen shows.
+    func nextPeek(_ now: Double) -> (tile: Tile, res: CGFloat, quick: Bool)? {
+        let all = tiles.values.filter { $0.paused == .shared }
+        func seen(_ t: Tile) -> Bool { cam.toView(t.layer.frame).intersects(bounds) }
+        func res(_ t: Tile) -> CGFloat { waitRes(t, seen: seen(t), waiting: all.count) }
+        func soft(_ t: Tile) -> Bool {
+            t.halfPainted || t.reshaped || sharpness(t) < res(t) * 0.95
+        }
+        func quick(_ t: Tile) -> Bool {
+            seen(t) && soft(t) && (t.reshaped || sharpness(t) < min(1, cam.scale * t.zoom) * 0.95)
+        }
+        func rank(_ t: Tile) -> (Int, Int, Int, Double) {
+            (quick(t) ? 0 : 1, soft(t) ? 0 : 1, seen(t) && !isHiddenCard(t) ? 0 : 1, t.peekAt)
+        }
+        return all.filter {
+            $0.staged && !$0.closing && (soft($0) || !isHiddenCard($0))
+                && mayPeek(soft: soft($0), visible: seen($0), waited: now - $0.peekAt, every: saverEvery)
+        }.min { rank($0) < rank($1) }.map { ($0, res($0), quick($0)) }
+    }
+    /// Every 2 s and when the view comes to rest: a window whose picture is too small for the view, else the one that
+    /// waited longest, if you can see it. One at a time, and never while video plays, right after a gesture, or under
+    /// system pressure, because SCScreenshotManager stalls WindowServer for 80-170 ms. One you see as a blur does not
+    /// wait for a gesture long gone, nor for a page that never stops moving.
     func peekSaver() {
         let now = CACurrentMediaTime()
         guard peeking == nil, inside == nil, window?.occlusionState.contains(.visible) == true, fly == nil,
             steering == nil, drag == nil, resizing == nil, modal == nil, !Tile.held, page == nil,
-            directTile == nil, mini == nil, now - lastMove > 3.0, !SystemPressure.isActive(),
+            directTile == nil, mini == nil, now - lastMove > 0.15, !SystemPressure.isActive(),
             !popups.contains(where: { $0.layer == 101 }), NSEvent.pressedMouseButtons == 0,
-            !(Settings.shared.bool(.batterySaver) && onBattery()),
-            !tiles.values.contains(where: {
-                $0.lod.fps >= 30 && moving($0) && cam.toView($0.layer.frame).intersects(bounds)
-            })
+            let (t, k, quick) = nextPeek(now),
+            quick
+                || now - lastMove > 3 && !(Settings.shared.bool(.batterySaver) && onBattery())
+                    && !tiles.values.contains(where: {
+                        $0.lod.fps >= 30 && moving($0) && cam.toView($0.layer.frame).intersects(bounds)
+                    })
         else { return }
-        let waiting = tiles.values.filter { $0.paused == .shared }
-        func seen(_ t: Tile) -> Bool { cam.toView(t.layer.frame).intersects(bounds) }
-        func res(_ t: Tile) -> CGFloat {
-            let base = saverRes(waiting: max(waiting.count, 1), wanted: t.wanted.res, compact: true)
-            if seen(t) { return min(0.75, max(base, waiting.count <= 6 ? 0.75 : 0.5)) }
-            return min(base, 0.25)
-        }
-        func soft(_ t: Tile) -> Bool { t.halfPainted || t.peekRes < res(t) * 0.95 }
-        guard
-            let t = waiting.filter({
-                $0.staged && !$0.closing && !isHiddenCard($0)
-                    && mayPeek(soft: soft($0), visible: seen($0), waited: now - $0.peekAt, every: saverEvery)
-            }).min(by: {
-                (soft($0) ? 0 : 1, seen($0) ? 0 : 1, $0.peekAt) < (soft($1) ? 0 : 1, seen($1) ? 0 : 1, $1.peekAt)
-            }),
-            let ax = t.ax, let w = t.window, let r = place(t), let s = stageRect(t),
+        let was = (t.peekAt, t.peekPx, t.halfPainted, t.reshaped)
+        // set before it is taken: one that fails, or has no room to step out, is tried again after 30 s, not at each look
+        t.peekAt = now
+        t.peekPx = k * 2 * t.size.width
+        t.reshaped = false
+        t.halfPainted = !painted(t)  // a page that is slow with its new size: once more when it had its time
+        guard let ax = t.ax, let w = t.window, let r = place(t), let s = stageRect(t),
             let p = peekSpot(t.size, place: r, stage: s)
         else { return }
-        let k = res(t)
         // Capture full 2x Retina when reading album art for an audio/player web app so covers stay razor crisp,
         // then immediately re-compact the waiting tile's retained canvas layer back to `k`.
         let captureK: CGFloat = (t.media == .audio || t.song?.cover != nil) ? 1.0 : k
-        t.peekAt = now
-        t.peekRes = k
-        t.halfPainted = false
-        peeking = t.id  // set before it is taken: one that fails is tried again after 30 s, not at each look
+        peeking = t.id
         axQueue.async { axSet(ax, at: p) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
             guard let self else { return }
@@ -121,6 +142,13 @@ extension CanvasView {
             guard let self else { return }
             guard self.peeking == t.id, t.peekAt == now else { return }
             guard self.tiles[t.id] === t, t.paused == .shared else { return self.peekEnd(t, ax) }
+            // you moved on meanwhile: no stall in your gesture, its picture is taken when you rest
+            guard self.fly == nil, self.steering == nil, self.drag == nil, self.inside == nil,
+                CACurrentMediaTime() - self.lastMove > 0.15
+            else {
+                (t.peekAt, t.peekPx, t.halfPainted, t.reshaped) = was
+                return self.peekEnd(t, ax)
+            }
             let cfg = SCStreamConfiguration()
             cfg.width = max(64, Int((t.size.width * 2 * captureK).rounded()))
             cfg.height = max(64, Int((t.size.height * 2 * captureK).rounded()))
@@ -153,23 +181,9 @@ extension CanvasView {
         let isSurface = c is IOSurface
         let srcW = (c as? IOSurface)?.width ?? asCGImage(c)?.width ?? 0
         let visible = cam.toView(t.layer.frame).intersects(bounds)
-        let baseRes =
-            forceLow
-            ? CGFloat(0.125)
-            : saverRes(waiting: max(waiting, 1), wanted: t.wanted.res, compact: true)
-        // Keep visible .shared tiles crisp (0.5x-0.75x) while aggressively compacting off-screen .shared tiles
-        // (<= 0.25x, or 0.125x under memory pressure) so WindowServer reclaims IOSurface RAM immediately.
-        let res: CGFloat
-        if forceLow {
-            res = 0.125
-        } else if visible {
-            // a flight into it shows this picture until its stream is back
-            if !forceLow, isSurface, t === focus || t.id == fullBefore { return }
-            let floor: CGFloat = (waiting <= 6 || t === focus || t.id == fullBefore) ? 0.75 : 0.5
-            res = min(0.75, max(baseRes, floor))
-        } else {
-            res = min(baseRes, 0.25)
-        }
+        // a flight into it shows this picture until its stream is back
+        if visible, !forceLow, isSurface, t === focus || t.id == fullBefore { return }
+        let res = forceLow ? 0.125 : waitRes(t, seen: visible, waiting: waiting)
         let targetW = max(96, Int((t.size.width * 2 * res).rounded()))
         let targetH = max(64, Int((t.size.height * 2 * res).rounded()))
         guard isSurface || srcW > targetW + 64 else { return }
@@ -194,7 +208,7 @@ extension CanvasView {
                 CATransaction.setDisableActions(true)
                 t.layer.contents = img
                 t.layer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
-                t.peekRes = res
+                t.peekPx = CGFloat(img.width)
                 CATransaction.commit()
             }
         }
@@ -211,6 +225,10 @@ extension CanvasView {
             if peeking == id { peeking = nil }
             return
         }
-        move(ax, to: r) { [weak self] in if self?.peeking == id { self?.peeking = nil } }
+        move(ax, to: r) { [weak self] in
+            guard self?.peeking == id else { return }
+            self?.peeking = nil
+            self?.peekSaver()  // the other half of a split, the next card
+        }
     }
 }
