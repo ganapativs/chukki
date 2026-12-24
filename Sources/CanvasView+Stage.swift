@@ -17,6 +17,15 @@ func pipKeep(_ alive: Set<CGWindowID>) {
     pipLock.unlock()
 }
 
+/// Privacy-safe per-window chrome metadata persisted for Frame-0 launch restore (no URLs or titles; omits profile
+/// on incognito windows).
+struct LaunchMeta: Codable, Equatable {
+    var bundleID: String?
+    var profile: String?
+    var incognito: Bool
+    var number: Int
+}
+
 struct SavedLayoutSnapshot: Codable, Equatable {
     var places: [String: [Double]]
     var titles: [String: String]
@@ -25,6 +34,7 @@ struct SavedLayoutSnapshot: Codable, Equatable {
     var stacks: [[UInt32]]
     var view: [Double]?
     var splits: [[Double]]?  // SplitPair.saved; a file from before has none
+    var launchMeta: [String: LaunchMeta]?
 }
 
 private let layoutSnapshotQueue = DispatchQueue(label: "chukki.layout.snapshot", qos: .utility)
@@ -41,7 +51,7 @@ private struct PendingTearOff {
     var settling = false
 }
 
-private struct CachedAppIcon {
+struct CachedAppIcon {
     let image: NSImage
     let layerContents: Any?
 }
@@ -61,10 +71,25 @@ extension CanvasView {
     private static var dropPageRetries: [ObjectIdentifier: Int] = [:]
     private static var watchRetryGen: [pid_t: Int] = [:]
     private static var landingFallbackArmed = Set<ObjectIdentifier>()
+    private static let lastAXSizeLock = NSLock()
+    private static var lastAXSize: [CGWindowID: CGSize] = [:]
     private static let pidQueueLock = NSLock()
     private static var pidAXQueues: [pid_t: DispatchQueue] = [:]
     private static let iconCacheLock = NSLock()
     private static var appIconCache: [String: CachedAppIcon] = [:]
+
+    static func loadLaunchMeta() -> [String: LaunchMeta] {
+        guard let data = UserDefaults.standard.data(forKey: "launchMeta"),
+            let map = try? JSONDecoder().decode([String: LaunchMeta].self, from: data)
+        else { return [:] }
+        return map
+    }
+
+    func saveLaunchMeta(_ map: [String: LaunchMeta]) {
+        if let data = try? JSONEncoder().encode(map) {
+            UserDefaults.standard.set(data, forKey: "launchMeta")
+        }
+    }
 
     /// Per-PID serial AX queue so multi-browser launch staging and window moves run concurrently across browsers
     /// while preserving strict per-browser operation ordering.
@@ -89,6 +114,31 @@ extension CanvasView {
         let group = DispatchGroup()
         for q in queues { q.async(group: group) {} }
         return group.wait(timeout: .now() + timeout) == .success
+    }
+
+    static func cachedAppIcon(bundleID: String) -> CachedAppIcon? {
+        iconCacheLock.lock()
+        let hit = appIconCache[bundleID]
+        iconCacheLock.unlock()
+        return hit
+    }
+
+    static func loadAppIconAsync(bundleID: String, then: @escaping (CachedAppIcon?) -> Void) {
+        if let hit = cachedAppIcon(bundleID: bundleID) {
+            then(hit)
+            return
+        }
+        DispatchQueue.global(qos: .utility).async {
+            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+            let img = url.map { NSWorkspace.shared.icon(forFile: $0.path) }
+            let entry = img.map { CachedAppIcon(image: $0, layerContents: $0.layerContents(forContentsScale: 2)) }
+            if let entry {
+                iconCacheLock.lock()
+                appIconCache[bundleID] = entry
+                iconCacheLock.unlock()
+            }
+            DispatchQueue.main.async { then(entry) }
+        }
     }
 
     private static func cachedAppIcon(for app: NSRunningApplication) -> CachedAppIcon? {
@@ -178,6 +228,10 @@ extension CanvasView {
         if UserDefaults.standard.array(forKey: "view") == nil, let v = snap.view, v.count == 3 {
             UserDefaults.standard.set(v, forKey: "view")
         }
+        if launchMeta.isEmpty, let m = snap.launchMeta, !m.isEmpty {
+            launchMeta = m
+            saveLaunchMeta(m)
+        }
         log("layout: restored \(snap.places.count) window place(s) from snapshot")
     }
 
@@ -198,7 +252,10 @@ extension CanvasView {
             let sk = sizeKept(t)
             mix(UInt64(bitPattern: Int64(sk.width.rounded())))
             mix(UInt64(bitPattern: Int64(sk.height.rounded())))
+            mix(UInt64(bitPattern: Int64(t.number)))
+            mix(t.incognito ? 1 : 0)
             if !t.incognito {
+                if let pr = t.profile { for b in pr.utf8 { mix(UInt64(b)) } }
                 for b in (t.tabTitle ?? t.window?.title ?? "").utf8 { mix(UInt64(b)) }
             }
         }
@@ -246,7 +303,8 @@ extension CanvasView {
             colours: tileColours,
             stacks: piles.map { $0.map { UInt32($0) } },
             view: !tiles.isEmpty ? [Double(cam.scale), Double(cam.offset.x), Double(cam.offset.y)] : nil,
-            splits: splits.map(\.saved))
+            splits: splits.map(\.saved),
+            launchMeta: launchMeta)
         let url = Self.defaultLayoutSnapshotURL
         if force {
             layoutSnapshotQueue.sync {
@@ -913,16 +971,30 @@ extension CanvasView {
                     self.reached(t, r, tries)
                 }
             }
-            // At its spot but at another size after 3 looks: Chrome keeps its own smallest window size
-            // (a Mobile preset is narrower). The tile takes the real size.
-            if tries >= 3, let f = frame, abs(f.minX - r.minX) < 3, abs(f.minY - r.minY) < 3, f.width <= r.width + 3,
+            // At its spot but at another size after >= 5 looks with stable consecutive f.size: Chrome keeps its
+            // own smallest window size (a Mobile preset is narrower). Require 2 consecutive matching polls so an
+            // in-flight serial AX resize at launch never shrinks the tile prematurely.
+            if tries >= 4, let f = frame, abs(f.minX - r.minX) < 3, abs(f.minY - r.minY) < 3, f.width <= r.width + 3,
                 !mini
             {
-                return DispatchQueue.main.async {
-                    guard let self, let t, self.tiles[id] === t else { return }
-                    log("stage: window \(id) keeps \(Int(f.width))x\(Int(f.height)), Chrome's own size")
-                    self.takeSize(t, f.size)
-                    self.stageIt(t, tries: tries + 1, of: ask)
+                let stable: Bool = {
+                    Self.lastAXSizeLock.lock()
+                    defer { Self.lastAXSizeLock.unlock() }
+                    let prev = Self.lastAXSize[id]
+                    Self.lastAXSize[id] = f.size
+                    guard tries >= 5, let prev else { return false }
+                    return abs(prev.width - f.size.width) < 1 && abs(prev.height - f.size.height) < 1
+                }()
+                if stable {
+                    return DispatchQueue.main.async {
+                        guard let self, let t, self.tiles[id] === t else { return }
+                        Self.lastAXSizeLock.lock()
+                        Self.lastAXSize.removeValue(forKey: id)
+                        Self.lastAXSizeLock.unlock()
+                        log("stage: window \(id) keeps \(Int(f.width))x\(Int(f.height)), Chrome's own size")
+                        self.takeSize(t, f.size)
+                        self.stageIt(t, tries: tries + 1, of: ask)
+                    }
                 }
             }
             // it keeps its frame, so the frame above still holds
@@ -965,11 +1037,15 @@ extension CanvasView {
     func reached(_ t: Tile, _ r: CGRect, _ tries: Int) {
         guard tiles[t.id] === t else { return }
         guard place(t) == r else { return stageIt(t, tries: tries + 1) }  // the places changed while Chrome answered
+        Self.lastAXSizeLock.lock()
+        Self.lastAXSize.removeValue(forKey: t.id)
+        Self.lastAXSizeLock.unlock()
         t.staged = true
         untuckWhenPlaced()  // Lid.swift
         goInNow(t)
         newShape(t)
         streamsCheckDue = true
+        if t.paused == .shared, isWaking(t) { finishWaking(t, animated: true) }
         note(t, nil, from: Copy.Strip.fullScreen)
         if held(t) { t.hold(0.4) }
         // From here its picture is a part of the hidden display, for every tile. Window-alone streams sent
@@ -1067,7 +1143,7 @@ extension CanvasView {
         for go in callbacks { go() }
     }
 
-    private func scheduleLandingDrainFallback() {
+    func scheduleLandingDrainFallback() {
         let key = ObjectIdentifier(self)
         guard !Self.landingFallbackArmed.contains(key), !landingCallbacks.isEmpty else { return }
         Self.landingFallbackArmed.insert(key)
@@ -1093,22 +1169,23 @@ extension CanvasView {
         }
     }
 
-    /// Defers throwaway `desktopIndependentWindow` stream starts for `< 0.8 s` on launch/new tiles that still show
-    /// a placeholder or sneak screenshot while moving to the stage, so they boot directly into their final stage-part
-    /// stream once `reached()` runs.
+    /// Defers throwaway `desktopIndependentWindow` stream starts up to `3.5 s` on launch/waking tiles that still
+    /// show a placeholder or sneak screenshot while moving serially on `pidAXQueue`, so windows #5+ boot directly
+    /// into their final stage-part stream once `reached()` runs instead of stretching a desktop-shaped frame.
     func deferUnstagedLaunchStreams() {
         guard !places.isEmpty else { return }
         let now = CACurrentMediaTime()
-        var anyDeferred = false
+        var earliestExpiry = Double.greatestFiniteMagnitude
         for t in tiles.values
-        where !t.staged && t.lod.res == 0 && (t.sneak != nil || t.unveil) && now - t.born < 0.8 {
+        where !t.staged && t.lod.res == 0 && (t.sneak != nil || t.unveil || isWaking(t)) && now - t.born < 3.5 {
             if t.wanted.fps > 0 {
                 t.wanted = LOD(res: 0, fps: 0)
-                anyDeferred = true
             }
+            earliestExpiry = min(earliestExpiry, t.born + 3.52)
         }
-        if anyDeferred {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.82) { [weak self] in
+        if earliestExpiry < Double.greatestFiniteMagnitude {
+            let delay = max(0.1, min(0.5, earliestExpiry - now))
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, !Tile.quitting else { return }
                 if self.tiles.values.contains(where: { $0.lod.res == 0 && $0.window != nil && $0.paused != .shared }) {
                     self.settled = false
@@ -1803,7 +1880,17 @@ extension CanvasView {
                         // one observer per process; a web app that quit loses its observer
                         pids.forEach(self.watchChrome)
                         var titleOrMetaChanged = false
-                        for w in wins {
+                        // Prioritize any waking tile the user clicked during launch so it stages into slot 0 first.
+                        let prioritizedID = self.launchClickTarget?.id
+                        let orderedWins: [SCWindow]
+                        if let prioritizedID, wins.contains(where: { $0.windowID == prioritizedID }) {
+                            orderedWins =
+                                wins.filter { $0.windowID == prioritizedID }
+                                + wins.filter { $0.windowID != prioritizedID }
+                        } else {
+                            orderedWins = wins
+                        }
+                        for w in orderedWins {
                             if let t = self.tiles[w.windowID] {
                                 let oldTitle = t.window?.title
                                 t.window = w
@@ -1919,9 +2006,9 @@ extension CanvasView {
                                 asked = nil
                             } else if let tearSpot {
                                 centre = tearSpot
-                            } else if let ph, ph.card != .zero {
+                            } else if let ph {
                                 centre = ph.layer.position
-                            }  // where its mark is
+                            }  // exact Frame-0 placeholder position (including laid-out stacks/splits and moved-out marks)
                             // A window that comes back (File > Re-open closed) has a
                             // new number: same title, newest first. ponytail: title
                             // match, as above.
@@ -1940,8 +2027,22 @@ extension CanvasView {
                             if !inPile, !kept, ph?.card ?? .zero == .zero {
                                 centre = freeSpot(near: centre, among: self.occupied(not: ph), size: self.spotSize)
                             }  // no new tile lies over another or a placeholder, wherever its spot came from
-                            let t = self.add(
-                                id: w.windowID, window: w, size: CanvasView.workSize, centre: centre,
+                            let cap = CanvasView.workSize
+                            let savedEntry = self.savedPlaces[String(w.windowID)]
+                            let initSize: CGSize
+                            let initZoom: CGFloat
+                            if let ph, ph.card == .zero {
+                                initSize = ph.size
+                                initZoom = ph.zoom
+                            } else if let p = savedEntry, p.count > 5 {
+                                initSize = CGSize(width: min(p[4], cap.width), height: min(p[5], cap.height))
+                                initZoom = CGFloat(p[3])
+                            } else {
+                                initSize = cap
+                                initZoom = 1
+                            }
+                            let t = self.addTile(
+                                id: w.windowID, window: w, size: initSize, zoom: initZoom, centre: centre,
                                 appearing: ph == nil)
                             if let ph { self.takeOver(ph, by: t) }
                             if inPile { pileChange = true }
@@ -1949,16 +2050,15 @@ extension CanvasView {
                             t.asked = mine
                             self.watchClose(t)
                             // when it last had the keyboard, from the last run
-                            if let p = self.savedPlaces[String(w.windowID)], p.count > 2 { t.used = p[2] }
-                            // your scale and its size preset (Sizes.swift): the stage
-                            // look gives the window that size
-                            if let p = self.savedPlaces[String(w.windowID)], p.count > 5 {
-                                let cap = CanvasView.workSize
-                                self.setSize(
-                                    t, size: CGSize(width: min(p[4], cap.width), height: min(p[5], cap.height)),
-                                    zoom: p[3], centre: t.layer.position)
-                            }
-                            if let ph, ph.card != .zero { self.openMark(ph, t) }  // at the size it has now
+                            if let p = savedEntry, p.count > 2 { t.used = p[2] }
+                            if let ph, ph.card != .zero {
+                                if let p = savedEntry, p.count > 5 {
+                                    self.setSize(
+                                        t, size: CGSize(width: min(p[4], cap.width), height: min(p[5], cap.height)),
+                                        zoom: p[3], centre: t.layer.position)
+                                }
+                                self.openMark(ph, t)
+                            }  // at the size it has now
                             // On the hidden display before this app started, or a
                             // last-run window macOS brought back late: leave Chrome's
                             // focus and the view alone. Not new for Chrome (older
@@ -2009,7 +2109,15 @@ extension CanvasView {
                                 else { return nil }
                                 return (pre.slot, pre.dest)
                             }()
-                            if let pre = preStaged, !self.places.isEmpty, pre.slot < self.places.count {
+                            let isLaunchPriority =
+                                self.launchClickTarget.map { $0.id == w.windowID || $0.id == ph?.expect } == true
+                            if isLaunchPriority, let target = self.launchClickTarget {
+                                t.slot = 0
+                                if CACurrentMediaTime() - target.at < 6 {
+                                    self.goInSoon = (t.id, target.u, target.v, target.at, self.cam)
+                                }
+                                self.launchClickTarget = nil
+                            } else if let pre = preStaged, !self.places.isEmpty, pre.slot < self.places.count {
                                 t.slot = pre.slot
                             } else {
                                 t.slot = self.freeSlot(not: t)
@@ -2017,15 +2125,20 @@ extension CanvasView {
                             self.name(t)
                             if t.appIcon != nil { self.layoutStrip(t) }
                             log(
-                                "new: window \(w.windowID) \(mine ? "asked" : tearSpot != nil ? "torn-off tab" : "from \(t.appName ?? "Chrome")")\(hooks ? " \"\(w.title ?? "")\"" : "") -> place \(t.slot)\(alreadyAtPreStaged != nil ? " (pre-staged)" : "")"
+                                "new: window \(w.windowID) \(mine ? "asked" : tearSpot != nil ? "torn-off tab" : "from \(t.appName ?? "Chrome")")\(hooks ? " \"\(w.title ?? "")\"" : "") -> place \(t.slot)\(alreadyAtPreStaged != nil ? " (pre-staged)" : "")\(isLaunchPriority ? " (prioritized)" : "")"
                             )
                             if let settled = alreadyAtPreStaged {
-                                // Window already settled at its pre-staged destination: adopt directly as staged
-                                // with zero duplicate `stageIt` and zero throwaway `desktopIndependentWindow` stream.
+                                // Window already settled at its pre-staged destination: notify same-place siblings
+                                // so their SCContentFilter excludes the newcomer before adopting directly as staged.
+                                self.landing(at: settled.dest.origin, not: t)
+                                for u in self.tiles.values where u !== t && self.samePlace(u, t) {
+                                    u.newcomer = true
+                                }
+                                self.streamsCheckDue = true
                                 t.staged = true
                                 t.region = settled.dest
                                 self.reached(t, settled.dest, 0)
-                            } else if mine || tearSpot != nil {
+                            } else if mine || tearSpot != nil || isLaunchPriority {
                                 self.stageIt(t)
                             } else {
                                 self.dropped(t)
@@ -2093,7 +2206,20 @@ extension CanvasView {
         lastMaxID = maxID
         // Seed as soon as we adopt live windows (even before places exist) or once places are ready.
         if !places.isEmpty || !tiles.isEmpty {
-            if !seeded { restoreView() }
+            if !seeded {
+                if launchCameraLocked {
+                    // Frame-0 launchView already framed the workspace; never clobber it unless user hasn't
+                    // touched the camera and zero live tiles intersect the viewport.
+                    if !userTouchedCamera, !tiles.isEmpty {
+                        let visibleFrames = tiles.values.filter { !$0.closing }.map { cam.toView($0.layer.frame) }
+                        if !hasVisibleTile(frames: visibleFrames, view: bounds), let all = allView() {
+                            glide(to: all)
+                        }
+                    }
+                } else {
+                    restoreView()
+                }
+            }
             seeded = true
         }
         // closed windows leave their piles (not before the first seeded look)
@@ -2145,9 +2271,8 @@ extension CanvasView {
             || tiles.values.contains { $0.lod.res == 0 }
             || stagedChanged || miniChanged
         if changed || !settled {
-            // Skip redundant layoutMap/updateLOD commits while full-screen video or direct Presenter is active
-            // and nothing in the window list, focus, metadata, or staging state changed.
-            if (page != nil || directTile != nil) && !changed && !metaChanged {
+            // Only skip redundant commits when already settled; never drop pending `!settled` LOD/map updates.
+            if settled && (page != nil || directTile != nil) && !changed && !metaChanged {
                 return
             }
             settled = false
@@ -2175,6 +2300,10 @@ extension CanvasView {
             }
         }
         tiles[t.id] = nil
+        cleanupWakingState(t)
+        Self.lastAXSizeLock.lock()
+        Self.lastAXSize.removeValue(forKey: t.id)
+        Self.lastAXSizeLock.unlock()
         if nearShaded?.id == t.id { hideNearShade() }
         if let sp = splitPair, sp.left == t.id || sp.right == t.id { endSplitPair(animated: false) }
         dropTileSnaps(t.id)
@@ -2341,6 +2470,12 @@ extension CanvasView {
             Self.watchedAXWindows.subtract(goneIDs)
             log("watch: process \(p) quit, its observer removed")
         }
+        // Also prune idle per-PID AX queues for dead processes that never had an active AXObserver.
+        Self.pidQueueLock.lock()
+        for p in Array(Self.pidAXQueues.keys) where !pids.contains(p) && kill(p, 0) != 0 {
+            Self.pidAXQueues[p] = nil
+        }
+        Self.pidQueueLock.unlock()
     }
     /// Chrome says the instant a window is destroyed; the 2 s list was late. Tracked in `watchedAXWindows` so
     /// `AXObserverAddNotification` runs at most once per tile ID instead of repeating on every refresh.
@@ -2479,21 +2614,16 @@ extension CanvasView {
             dropPendingTearOffState(id: tearID)
             return
         }
-        // Unknown element (tooltip, bubble, transient popup, or uncached window): resolve ID off-main.
-        axQueue.async { [weak self] in
-            guard let id = axWindowID(e) else { return }
-            DispatchQueue.main.async {
-                guard let self, !Tile.quitting else { return }
-                if self.tiles[id] != nil || self.pip?.id == id || self.movedOut[id] != nil
-                    || self.comingBack[id] != nil
-                {
-                    self.handleKnownClosedWindow(id: id, element: e)
-                } else if Self.pendingTearOffs[id] != nil || Self.tearOffSpots[id] != nil
-                    || Self.autoStagingIDs[id] != nil || Self.excludedPopups[id] != nil
-                {
-                    self.dropPendingTearOffState(id: id)
-                }
-            }
+        // Read `_AXUIElementGetWindow` synchronously before element teardown so destroyed tracked windows
+        // clean up immediately instead of failing with kAXErrorInvalidUIElement on axQueue (unknown popups
+        // miss all tracked tables and return immediately with zero refresh churn).
+        guard let id = axWindowID(e) else { return }
+        if tiles[id] != nil || pip?.id == id || movedOut[id] != nil || comingBack[id] != nil {
+            handleKnownClosedWindow(id: id, element: e)
+        } else if Self.pendingTearOffs[id] != nil || Self.tearOffSpots[id] != nil
+            || Self.autoStagingIDs[id] != nil || Self.excludedPopups[id] != nil
+        {
+            dropPendingTearOffState(id: id)
         }
     }
 

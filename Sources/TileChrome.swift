@@ -340,12 +340,12 @@ extension CanvasView {
     }
     func layoutRing(moving: Bool = false) {
         let s = max(cam.scale, 0.01)
-        for (r, t) in [(pickRing, picked), (halo, haloed), (ring, focus)] {
+        for (r, t) in [(pickRing, picked), (halo, haloed), (ring, focus), (launchRing, launchRingTile)] {
             guard let t, r.superlayer != nil else { continue }
             let w = r === ring && t.edgeWidth > 1 ? Tokens.colourRing : ringWidth
             let out = (2 + w) / s
             // what a tap opens: a split is one, the window with the keyboard is one of its two
-            r.frame = (r === ring ? t.layer.frame : block(t)).insetBy(dx: -out, dy: -out)
+            r.frame = (r === ring || r === launchRing ? t.layer.frame : block(t)).insetBy(dx: -out, dy: -out)
             if !moving || abs(r.borderWidth * s / w - 1) > 0.1 {
                 r.borderWidth = w / s
                 r.cornerRadius = Chrome.radius * t.zoom + out
@@ -385,10 +385,12 @@ extension CanvasView {
         CATransaction.setAnimationTimingFunction(easeOut)
         let on = focus === t
         let c = colour(t)
-        let named = tileNames[String(t.id)] != nil
-        t.label.ink(
-            ink.withAlphaComponent(on || hovered === t || named ? Tokens.inkPrimary : Tokens.inkSecondary).cgColor,
-            Tokens.focusRingFade)
+        let keyId = t.id != 0 ? String(t.id) : String(t.expect)
+        let named = tileNames[keyId] != nil
+        let labelAlpha =
+            isWaking(t)
+            ? Tokens.inkTertiary : (on || hovered === t || named ? Tokens.inkPrimary : Tokens.inkSecondary)
+        t.label.ink(ink.withAlphaComponent(labelAlpha).cgColor, Tokens.focusRingFade)
         t.keyCap.backgroundColor =
             c?.cgColor ?? (on ? Tokens.accentFill(self) : ink.withAlphaComponent(Tokens.keyCapFill).cgColor)
         t.keyText.ink(
@@ -404,7 +406,8 @@ extension CanvasView {
     // No colour: the ink's hairline at the theme's strength (Theme.edge). A card under a stack's top: the ink
     // at 0.22. Increase Contrast: hairline 0.3 or more.
     func colour(_ t: Tile) -> NSColor? {
-        tileColours[String(t.id)].flatMap { n in Tokens.tileColours.first { $0.name == n }?.color }
+        let key = t.id != 0 ? String(t.id) : String(t.expect)
+        return tileColours[key].flatMap { n in Tokens.tileColours.first { $0.name == n }?.color }
     }
     func setColour(_ t: Tile, _ name: String) {
         tileColours[String(t.id)] = name == "None" ? nil : name
@@ -432,9 +435,9 @@ extension CanvasView {
             bare === t
             ? (c ?? ink).withAlphaComponent(0)
             : c.map { focus === t || t.mark != nil ? $0.withAlphaComponent(0) : $0 }
-                ?? (t.window == nil
+                ?? (t.window == nil && t.expect == 0
                     ? nil
-                    : isHiddenCard(t)
+                    : (isHiddenCard(t) || savedLoaderHidden.contains(ObjectIdentifier(t)))
                         ? ink.withAlphaComponent(Tokens.underEdge) : e > 0 ? ink.withAlphaComponent(e) : nil)
         t.edgeWidth = c == nil ? 1 : Tokens.colourEdge
         // selected: its line is the colour too
@@ -485,6 +488,7 @@ extension CanvasView {
         // The strip's tooltips: the view's own, there only while the pointer is on that part (headerPart,
         // as in mouseUp). The title's is the whole title.
         let tip = t.flatMap { t -> String? in
+            if isWaking(t) { return Copy.Strip.preparing }
             switch part ?? "" {
             case "close": return Copy.Tip.close
             case "focus": return Copy.Strip.focusMark
@@ -549,11 +553,15 @@ extension CanvasView {
             CATransaction.setAnimationDuration(on ? Tokens.hoverIn : Tokens.hoverOut)
             CATransaction.setAnimationTimingFunction(easeOut)
             let named = tileNames[String(u.id)] != nil
+            let labelAlpha =
+                isWaking(u)
+                ? Tokens.inkTertiary : (on || focus === u || named ? Tokens.inkPrimary : Tokens.inkSecondary)
             u.label.ink(
-                ink.withAlphaComponent(on || focus === u || named ? Tokens.inkPrimary : Tokens.inkSecondary).cgColor,
+                ink.withAlphaComponent(labelAlpha).cgColor,
                 on ? Tokens.hoverIn : Tokens.hoverOut)
             // The centre mark hides too, like the other responsive buttons.
-            for m in [u.closer, u.moreMark, u.focusMark] { m.opacity = on ? 1 : 0 }
+            let showActions = on && u.id != 0 && !isWaking(u)
+            for m in [u.closer, u.moreMark, u.focusMark] { m.opacity = showActions ? 1 : 0 }
             CATransaction.commit()
         }
     }
@@ -665,6 +673,7 @@ extension CanvasView {
         if onBars(p) || u.0 == .bar { return }
         // In the window you work in the pointer is on the stage, and the menu is Chrome's.
         guard var t = u.1 ?? headerTile(at: p) else { return canvasMenu(e, p) }
+        guard t.id != 0 else { return }
         if isHiddenCard(t), let top = pile(t)?.first { t = top }
         endRename(commit: true)
         log("menu: window \(t.id), right-click, \(targets(t).count) windows")

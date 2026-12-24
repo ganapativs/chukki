@@ -90,6 +90,13 @@ extension CanvasView {
         }
         t.moreMark.blend(hidden: !showMore)
         t.focusMark.blend(hidden: !showFocus)
+        // Right-gutter 6 pt waking dot (sits inside the existing hover-action gutter: 0.0 pt layout shift).
+        if let dot = wakeDot(for: t) {
+            let d = Tokens.WakeDot.size
+            dot.position = CGPoint(x: W - 18, y: 13)
+            dot.bounds = CGRect(x: 0, y: 0, width: d, height: d)
+            dot.isHidden = W < 140 || t.strip.isHidden || !isWaking(t)
+        }
         // Dock the stack count capsule cleanly right after the visible title text (clamped clear of actions).
         if b > 0, let badge = t.badge {
             let bw = badge.bounds.width
@@ -148,8 +155,9 @@ extension CanvasView {
         return monogram(p)
     }
     /// Single source of truth for browser-icon visibility inside the strip header.
+    /// Reserves the 22 pt slot on Frame 0 for launch placeholders whose saved bundleID is known so async icon arrival shifts 0 pt.
     func shouldShowBrowserIcon(_ t: Tile, stripWidth W: CGFloat) -> Bool {
-        W >= 200 && t.appIcon != nil
+        W >= 200 && (t.appIcon != nil || (t.expect != 0 && launchMeta[String(t.expect)]?.bundleID != nil))
     }
     /// Single source of truth for profile-mark visibility so narrow strips never oscillate between layoutStrip and layoutLabel.
     func shouldShowMono(_ t: Tile, stripWidth W: CGFloat) -> Bool {
@@ -266,6 +274,15 @@ extension CanvasView {
             let f = t.layer.frame
             if wp.x >= f.minX && wp.x <= f.maxX && wp.y >= f.maxY && wp.y <= f.maxY + h { return t }
         }
+        if !loaders.isEmpty {
+            for t in loaders.reversed()
+            where t.expect != 0 && t.card == .zero && t.layer.opacity > 0 && !t.layer.isHidden
+                && t.strip.opacity > 0 && !t.strip.isHidden && !savedLoaderHidden.contains(ObjectIdentifier(t))
+            {
+                let f = t.layer.frame
+                if wp.x >= f.minX && wp.x <= f.maxX && wp.y >= f.maxY && wp.y <= f.maxY + h { return t }
+            }
+        }
         return nil
     }
     /// Back-to-front tile order cached across pointer moves and hit tests; rebuilt only on z-order or tile mutations.
@@ -343,6 +360,17 @@ extension CanvasView {
                 // refresh) compare with it; your name is in tileNames. Never an incognito page's
                 // title on disk
             })
+        var meta = Dictionary(
+            uniqueKeysWithValues: tiles.values.filter { $0.window != nil }.map {
+                (
+                    String($0.id),
+                    LaunchMeta(
+                        bundleID: $0.app?.bundleIdentifier,
+                        profile: $0.incognito ? nil : $0.profile,
+                        incognito: $0.incognito,
+                        number: $0.number)
+                )
+            })
         // A window of the last run that is not back yet keeps its saved place, name and colour until it is
         // seen or 60 s after launch. Otherwise a look before Chrome's windows were listed saved "no tiles"
         // and every window got a new spot each launch. The launch placeholder gives up at 8 s, but macOS
@@ -350,6 +378,7 @@ extension CanvasView {
         for k in launchWaiting().union((Array(movedOut.keys) + comingBack.keys).map(String.init)) where now[k] == nil {
             now[k] = savedPlaces[k]
             titles[k] = tileTitles[k]
+            meta[k] = launchMeta[k]
         }
         if now != savedPlaces {
             savedPlaces = now
@@ -358,6 +387,10 @@ extension CanvasView {
         if !titles.isEmpty, titles != tileTitles {
             tileTitles = titles
             UserDefaults.standard.set(titles, forKey: "titles")
+        }
+        if meta != launchMeta {
+            launchMeta = meta
+            saveLaunchMeta(meta)
         }
         if !now.isEmpty, tileNames.keys.contains(where: { now[$0] == nil }) {
             tileNames = tileNames.filter { now[$0.key] != nil }
@@ -383,6 +416,10 @@ extension CanvasView {
             UserDefaults.standard.set(tileColours, forKey: "colours")
         }
         if let v = tileTitles.removeValue(forKey: old) { tileTitles[new] = v }
+        if let v = launchMeta.removeValue(forKey: old) {
+            launchMeta[new] = v
+            saveLaunchMeta(launchMeta)
+        }
         guard let o = CGWindowID(old), let n = CGWindowID(new), piles.contains(where: { $0.contains(o) }) else {
             return
         }
@@ -418,11 +455,17 @@ extension CanvasView {
         return hasVisibleTile(frames: frames.map(c.toView), view: bounds) ? c : nil
     }
     /// A start, before the windows are there: their marks as the windows will lie, so nothing moves when they come.
+    /// Excludes hidden under-cards (d > 3) and respects user camera input once the user pans or zooms.
     func launchView() {
-        let frames = loaders.map(\.layer.frame)
-        guard !seeded, tiles.isEmpty, let first = frames.first else { return }
-        cam = savedView(showing: frames) ?? allView(frames.reduce(first) { $0.union($1) })
-        apply()
+        let frames = loaders.filter { !$0.layer.isHidden && !savedLoaderHidden.contains(ObjectIdentifier($0)) }
+            .map(\.layer.frame)
+        guard !seeded, !userTouchedCamera, tiles.isEmpty, let first = frames.first else { return }
+        let target = savedView(showing: frames) ?? allView(frames.reduce(first) { $0.union($1) })
+        launchCameraLocked = true
+        if target != cam || stripScale != target.scale {
+            cam = target
+            apply()
+        }
     }
     func restoreView() {  // the first look at the workbench: the view you left, or all windows
         guard !tiles.isEmpty else { return }
@@ -575,10 +618,25 @@ extension CanvasView {
 
     @discardableResult
     func add(id: CGWindowID, window: SCWindow, size: CGSize, centre c: CGPoint, appearing: Bool = true) -> Tile {
+        addTile(id: id, window: window, size: size, zoom: 1, centre: c, appearing: appearing)
+    }
+
+    @discardableResult
+    func addTile(
+        id: CGWindowID, window: SCWindow?, size: CGSize, zoom: CGFloat, centre c: CGPoint, appearing: Bool = true
+    ) -> Tile {
         // The centre: the asked spot, the saved place, the old spot or beside the focus (refresh;
         // savePlaces keeps them).
+        let clampedZoom = min(max(zoom, scales.lowerBound), scales.upperBound)
         let t = Tile(
             id: id, window: window, size: size, origin: CGPoint(x: c.x - size.width / 2, y: c.y - size.height / 2))
+        t.zoom = clampedZoom
+        if clampedZoom != 1 {
+            let shown = t.shown2
+            t.layer.bounds = CGRect(origin: .zero, size: shown)
+            t.layer.position = CGPoint(x: c.x.rounded(), y: c.y.rounded())
+            t.layer.cornerRadius = Chrome.radius * clampedZoom
+        }
         tiles[id] = t
         // the theme's ink (Backgrounds.swift paintInk)
         t.label.foregroundColor = ink.withAlphaComponent(Tokens.inkSecondary).cgColor

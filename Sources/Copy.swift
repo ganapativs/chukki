@@ -224,6 +224,7 @@ enum Copy {
         static func opening(_ browser: String) -> String { "Opening a new window in \(browser)\u{2026}" }
         static func slow(_ browser: String) -> String { "\(browser) is slow to answer. Still waiting." }
         static let notFound = "No longer open"
+        static let preparing = "Preparing window\u{2026}"
         static let closeAsked = "The browser is asking before it closes this window."
         static let fullScreen = "Full screen in browser. Exit full screen there to see it here."
         static let paused = "Not updating. Click to make it live.",

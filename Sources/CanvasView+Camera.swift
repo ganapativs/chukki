@@ -8,7 +8,6 @@ extension CanvasView {
     private static var onesSwap: [CGWindowID: (Any, UInt64)] = [:]
     private static var emptyPacedIDs: [CGWindowID] = []
     private static var landingLODDue = false
-    private static var cameraLandingCallbacks: [ObjectIdentifier: [() -> Void]] = [:]
 
     /// Fixed-capacity ring buffer for scroll/pinch velocity trail (zero array shifting per 120 Hz event).
     private struct TrailRing {
@@ -52,20 +51,16 @@ extension CanvasView {
     }
     private static var trailRings: [ObjectIdentifier: TrailRing] = [:]
 
-    /// Runs `go` on the exact frame the current flight/steering lands (replacing 10 ms polling loops).
+    /// Runs `go` on the exact frame the current flight/steering lands, unified with `landed(_:)` so off-Space
+    /// swipes or occluded windows still drain callbacks cleanly without stranding `namingSoon` or split layout.
     func enqueueOnLanded(_ go: @escaping () -> Void) {
         if (fly == nil && steering == nil) || window?.occlusionState.contains(.visible) != true {
             DispatchQueue.main.async(execute: go)
             return
         }
-        Self.cameraLandingCallbacks[ObjectIdentifier(self), default: []].append(go)
-    }
-
-    private func drainCameraLandingCallbacks() {
-        guard fly == nil, steering == nil,
-            let list = Self.cameraLandingCallbacks.removeValue(forKey: ObjectIdentifier(self))
-        else { return }
-        for cb in list { cb() }
+        let wasEmpty = landingCallbacks.isEmpty
+        landingCallbacks.append(go)
+        if wasEmpty { scheduleLandingDrainFallback() }
     }
     private struct CursorCacheEntry {
         let img: Any
@@ -93,13 +88,17 @@ extension CanvasView {
         var to = steering?.to ?? cam
         change(&to)
         guard to != (steering?.to ?? cam) else { return }
+        if directTile != nil { endDirect(keep: true) }
+        userTouchedCamera = true
         if nearShaded != nil { hideNearShade() }
         lookout = nil  // your hand chose another view
-        // First event of a gesture (or momentum already display-synced by macOS): n = 1 for instant 8.33 ms response
-        // without the 25 ms sluggish ramp. Mid-gesture non-momentum events match inter-event spacing (1 at 120 Hz, 2 at 60 Hz).
+        // First event of a gesture (or gap > 50 ms, or native-rate momentum): n = 1 for instant response.
+        // 60 Hz momentum on a 120 Hz screen (gap > 1.5 * frameDur) spans its real inter-event interval so
+        // it never finishes in 1 frame and stalls the next.
         let gap = stamp - steerStamp
         let n: Double =
-            (wasIdle || momentum || gap > 0.05) ? 1 : max(1, min(3, (gap / frameDur).rounded()))
+            (wasIdle || gap > 0.05 || (momentum && gap <= frameDur * 1.5))
+            ? 1 : max(1, min(3, (gap / frameDur).rounded()))
         // from what the screen shows now, counted from the frame that showed it
         steering = (cam, to, max(shownAt, CACurrentMediaTime() - frameDur), n * frameDur)
         Self.trailRings[ObjectIdentifier(self), default: TrailRing()].push(t: stamp, cam: to, cutoff: 0.08)
@@ -158,6 +157,7 @@ extension CanvasView {
             if !deferLOD { updateNearShade() }
             return
         }
+        if directTile != nil { endDirect(keep: true) }
         if calm || bounds.isEmpty {
             if calm, !bounds.isEmpty {
                 let f = CATransition()
@@ -290,8 +290,8 @@ extension CanvasView {
                 continue
             }
             guard let t = tiles[id] else { continue }
-            if t.unveil || t.paused == .stale { firstPicture(t) }
             show(t, surface)
+            if t.unveil || isWaking(t) || t.paused == .stale { firstPicture(t) }
             t.pickFilter(cam.scale * (window?.backingScaleFactor ?? 2))
         }  // Loader.swift: once per tile
         if let s = switcher, let t = s.current, Self.pendingSwap[t.id] != nil {
@@ -516,7 +516,7 @@ extension CanvasView {
         fullBefore = nil
         if felt { haptic(.change) }
         if isUnder(t) { bringTop(t) }
-        let willFocus = t.staged && t.ax != nil && t.app != nil
+        let willFocus = t.staged && t.ax != nil && t.app != nil && place(t) != nil
         glide(to: tileView(t), deferLOD: willFocus)
         if fly != nil { depthDip(except: t) }
         focusOn(t)  // depthDip: long flights only
@@ -640,7 +640,13 @@ extension CanvasView {
     func allView() -> Camera? { allPlaces.map(allView) }
     func allView(_ r: CGRect) -> Camera {
         let isTop = HotSettings.shared.toolbarPlace != "Left"
-        let topClear = isTop ? (topSafeInset() + 34 + 14) : 48
+        // Before full-screen entry finishes (window == nil in CanvasView.init), bounds still include the
+        // notch inset on notched displays; add it here so Frame 0 matches post-fullscreen setFrameSize.
+        let notchFallback: CGFloat =
+            (window == nil && Settings.shared.bool(.fullScreen)
+                && canvasScreen().map { abs(bounds.height - $0.frame.height) < 2 } == true)
+            ? (canvasScreen()?.safeAreaInsets.top ?? 0) : 0
+        let topClear = (isTop ? (topSafeInset() + 34 + 14) : 48) + notchFallback
         let bottomClear = !isTop ? CanvasView.aboveBar + 8 : 48
         let room = CGRect(
             x: 48, y: bottomClear, width: max(bounds.width - 96, 120),
@@ -898,6 +904,7 @@ extension CanvasView {
             fly?.near = true
             flightThere = now
         }
+        let wasFlying = fly != nil
         if let f = fly {
             if let c = f.camera(at: shown) {
                 cam = c
@@ -905,6 +912,7 @@ extension CanvasView {
             } else {
                 cam = f.to
                 apply()
+                updateNearShade()
                 Self.landingLODDue = true
                 streamsCheckDue = true
             }
@@ -923,9 +931,9 @@ extension CanvasView {
         }
         if fly == nil {
             if steering == nil {
-                drainCameraLandingCallbacks()
                 drainLandingCallbacks()
             }
+            if wasFlying { updateNearShade() }
             let into = steering == nil ? flightLog.flatMap { l in away.flatMap { $0.id == l.id ? $0 : nil } } : nil
             let c = flightClick
             flightClick = nil
@@ -1002,7 +1010,7 @@ extension CanvasView {
         // hit, and only re-query on a new seed (or every 3 s as a safety check). Without a seed: every 200 ms.
         guard !cursorReading, edgePast == 0 else { return }
         if cursorHasArtwork && fly != nil { return }
-        if let seed, seed != 0, Self.cursorCacheScale == scale, let hit = Self.cursorCache[seed] {
+        if let seed, seed != 0, Self.cursorCacheScale == scale, ticks % 360 != 0, let hit = Self.cursorCache[seed] {
             if Self.cursorAppliedSeed != seed || Self.cursorAppliedScale != scale {
                 Self.cursorAppliedSeed = seed
                 Self.cursorAppliedScale = scale
@@ -1132,82 +1140,81 @@ extension CanvasView {
         Tile.pixels = 0
         let streamCount = Tile.activeStreams
         Tile.lock.unlock()
-        if inMotion {
-            ticks = 0
-            worstTick = 0
-            Tile.reconfigs = 0
-            fpsShow(chrome: drawn, canvas: put, delay: lag)
-            return
-        }
-        restDirect()  // Presenter.swift
+        restDirect()  // Presenter.swift: feeds worstTick into SystemPressure even during motion
         watchMini()  // MiniPlayer.swift
         fpsShow(chrome: drawn, canvas: put, delay: lag)  // Meter.swift
-        // Not while the view moves or a tile is dragged or settles: a new stream mid-motion stretches 3 to
-        // 6 frames (row 6 of review code-3). The next report at rest heals it. 2 px tolerance avoids false heals.
-        let still = t0 - lastMove > 0.15 && drag == nil
-        for (t, got) in widths where still && t.window != nil && got > 0 && t.lod == t.wanted {
-            let want = max(64, Int(t.size.width * 2 * t.lod.res))
-            guard got + 2 < want, t0 - t.lodAt > 1, t.healed != want else {
-                if got + 2 >= want { t.healed = 0 }
-                continue
-            }
-            t.healed = want
-            Tile.repairs += 1
-            log(
-                "blurry: window \(t.id) shows pictures \(got) px wide \(String(format: "%.1f", t0 - t.lodAt)) s after \(want) px was asked: new stream"
-            )
-            t.setLOD(t.lod, fresh: true)
-        }
-        // top: the tile with the most pictures and the rate its stream asks for, so a stream above its
-        // level-of-detail rate shows. link: stopped at rest (tick, idle).
-        let line =
-            "tiles=\(f.count) updating=\(f.filter { $0 > 0 }.count) pictures/s med=\(f.isEmpty ? 0 : f[f.count / 2]) max=\(f.last ?? 0) top=\(top) | captured=\(Int(mpx))Mpx/s reconfigs=\(Tile.reconfigs) | ticks/s=\(ticks) link=\(link?.isPaused == false ? "running" : "stopped") worst gap=\(String(format: "%.1f", worstTick * 1000))ms | zoom=\(Int(cam.scale * 100))%"
-        if panFrames > 0 {
-            log(
-                "pan: \(panEvents) events moved the view over \(panFrames) frames; \(panStarved) of those frames had no new event and still moved"
-            )
-        }
-        panEvents = 0
-        panFrames = 0
-        panStarved = 0
-        // At rest the row says nothing new, and it went to disk every second (measured: 537 B/s, about 46
-        // MB a day for a canvas left open). So: while the link ticks or a tile sends pictures, with hooks,
-        // and every 30 s at rest for the memory.
-        let busy = ticks > 0 || (f.last ?? 0) > 0 || hooks || Int(Date().timeIntervalSince(started)) % 30 == 0
-        let ed = energy.sample()
         let linkOn = link?.isPaused == false
-        let nowSec = CACurrentMediaTime()
-        Tile.reconfigs = 0
-        ticks = 0
-        worstTick = 0
-        let cpu = clock()
-        // ponytail: a 1 s timer can step over the 30th second now and then; a row skipped at rest loses nothing
-        if busy {
-            let cpuStr =
-                ed.map { String(format: "%.1f%%", $0.cpuPct) }
-                ?? "\(Int(Double(cpu - lastCPU) / Double(CLOCKS_PER_SEC) * 100))%"
-            let wkupStr = ed.map { String(format: " wkups=%.0f/s", $0.wakeupsPerSec) } ?? ""
-            let mem = ed?.memMB ?? footprintMB()
-            log(line + " | mem=\(mem)MB cpu=\(cpuStr)\(wkupStr)")
-        }  // this app only; capture work inside the system is not in it
-        if let ed {
-            let hot = ed.cpuPct >= 10 || mpx > 5 || ed.wakeupsPerSec >= 30
-            if nowSec - energyLogAt >= (hot ? 10 : 30) {
-                energyLogAt = nowSec
-                let mpxInt = Int(mpx)
-                // IOKit battery queries stall the main thread (up to ~65 ms), so read power on logQueue.
-                logQueue.async {
-                    let sp = EnergyTracker.readSystemPower()
-                    log(EnergyTracker.formatLine(ed, power: sp, streams: streamCount, mpx: mpxInt, linkOn: linkOn))
+        if inMotion {
+            Tile.reconfigs = 0
+            ticks = 0
+            worstTick = 0
+        } else {
+            // Not while the view moves or a tile is dragged or settles: a new stream mid-motion stretches 3 to
+            // 6 frames (row 6 of review code-3). The next report at rest heals it. 2 px tolerance avoids false heals.
+            let still = t0 - lastMove > 0.15 && drag == nil
+            for (t, got) in widths where still && t.window != nil && got > 0 && t.lod == t.wanted {
+                let want = max(64, Int(t.size.width * 2 * t.lod.res))
+                guard got + 2 < want, t0 - t.lodAt > 1, t.healed != want else {
+                    if got + 2 >= want { t.healed = 0 }
+                    continue
+                }
+                t.healed = want
+                Tile.repairs += 1
+                log(
+                    "blurry: window \(t.id) shows pictures \(got) px wide \(String(format: "%.1f", t0 - t.lodAt)) s after \(want) px was asked: new stream"
+                )
+                t.setLOD(t.lod, fresh: true)
+            }
+            // top: the tile with the most pictures and the rate its stream asks for, so a stream above its
+            // level-of-detail rate shows. link: stopped at rest (tick, idle).
+            let line =
+                "tiles=\(f.count) updating=\(f.filter { $0 > 0 }.count) pictures/s med=\(f.isEmpty ? 0 : f[f.count / 2]) max=\(f.last ?? 0) top=\(top) | captured=\(Int(mpx))Mpx/s reconfigs=\(Tile.reconfigs) | ticks/s=\(ticks) link=\(linkOn ? "running" : "stopped") worst gap=\(String(format: "%.1f", worstTick * 1000))ms | zoom=\(Int(cam.scale * 100))%"
+            if panFrames > 0 {
+                log(
+                    "pan: \(panEvents) events moved the view over \(panFrames) frames; \(panStarved) of those frames had no new event and still moved"
+                )
+            }
+            panEvents = 0
+            panFrames = 0
+            panStarved = 0
+            // At rest the row says nothing new, and it went to disk every second (measured: 537 B/s, about 46
+            // MB a day for a canvas left open). So: while the link ticks or a tile sends pictures, with hooks,
+            // and every 30 s at rest for the memory.
+            let busy = ticks > 0 || (f.last ?? 0) > 0 || hooks || Int(Date().timeIntervalSince(started)) % 30 == 0
+            let ed = energy.sample()
+            let nowSec = CACurrentMediaTime()
+            Tile.reconfigs = 0
+            ticks = 0
+            worstTick = 0
+            let cpu = clock()
+            // ponytail: a 1 s timer can step over the 30th second now and then; a row skipped at rest loses nothing
+            if busy {
+                let cpuStr =
+                    ed.map { String(format: "%.1f%%", $0.cpuPct) }
+                    ?? "\(Int(Double(cpu - lastCPU) / Double(CLOCKS_PER_SEC) * 100))%"
+                let wkupStr = ed.map { String(format: " wkups=%.0f/s", $0.wakeupsPerSec) } ?? ""
+                let mem = ed?.memMB ?? footprintMB()
+                log(line + " | mem=\(mem)MB cpu=\(cpuStr)\(wkupStr)")
+            }  // this app only; capture work inside the system is not in it
+            if let ed {
+                let hot = ed.cpuPct >= 10 || mpx > 5 || ed.wakeupsPerSec >= 30
+                if nowSec - energyLogAt >= (hot ? 10 : 30) {
+                    energyLogAt = nowSec
+                    let mpxInt = Int(mpx)
+                    // IOKit battery queries stall the main thread (up to ~65 ms), so read power on logQueue.
+                    logQueue.async {
+                        let sp = EnergyTracker.readSystemPower()
+                        log(EnergyTracker.formatLine(ed, power: sp, streams: streamCount, mpx: mpxInt, linkOn: linkOn))
+                    }
                 }
             }
+            // the numbers go to run.log only. Messages are toasts (Toast.swift); help is the coach line and the
+            // shortcut sheet
+            lastCPU = cpu
         }
-        // the numbers go to run.log only. Messages are toasts (Toast.swift); help is the coach line and the
-        // shortcut sheet
-        lastCPU = cpu
         endLostPress()  // CanvasView+Input.swift: a drag with no button down
         heldLooks()  // Loader.swift: Stop sharing, a window with no stream
-        let offSpaceIdle = window?.isOnActiveSpace == false && !linkOn && (f.last ?? 0) == 0 && !hooks
+        let offSpaceIdle = !inMotion && window?.isOnActiveSpace == false && !linkOn && (f.last ?? 0) == 0 && !hooks
         offSpaceReport += 1
         if !offSpaceIdle || offSpaceReport % 5 == 0 {
             checkState()  // AppStates.swift: once a second on-screen, every 5 s idle off-space

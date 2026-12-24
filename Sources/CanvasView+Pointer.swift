@@ -422,13 +422,11 @@ extension CanvasView {
         // onto it went back in and the toolbar faded away again. Over a bar you stay on the canvas.
         // not under another tile, Settings, the toolbar or the map (under())
         guard underPointer(at).1 === t, opener(at: at) == nil else { return false }
-        // When Chukki is frontmost with no foreign panels over the canvas, skip synchronous WindowServer IPC.
-        // Otherwise check cached windowNumber (50 ms / 4 pt) so Mission Control / Notification Center / foreign panels stay safe.
-        if !(NSApp.isActive && panels.isEmpty) {
-            guard Self.cachedWindowNumber(at: NSPoint(x: p.x, y: mainTop() - p.y)) == w.windowNumber else {
-                return false
-            }
-        }
+        // Always verify the canvas window is topmost at this screen point so Stage Manager, Mission Control,
+        // Notification Center, and Spotlight are never bypassed when NSApp.isActive && panels.isEmpty.
+        guard NSWindow.windowNumber(at: NSPoint(x: p.x, y: mainTop() - p.y), belowWindowWithWindowNumber: 0)
+            == w.windowNumber
+        else { return false }
         log("back in: window \(t.id), no click outside it since the pointer left it")
         goIn(t, u: (p.x - f.minX) / f.width, v: (p.y - f.minY) / f.height, click: false, fly: false)
         return inside === t
@@ -698,6 +696,15 @@ extension CanvasView {
                 return (.tile(i), t)
             }
             i -= 1
+        }
+        if !loaders.isEmpty {
+            for t in loaders.reversed()
+            where t.expect != 0 && t.card == .zero && !t.layer.isHidden && t.layer.opacity > 0
+                && !savedLoaderHidden.contains(ObjectIdentifier(t))
+                && cam.toView(t.layer.frame).contains(at)
+            {
+                return (.tile(0), t)
+            }
         }
         return (.empty, nil)
     }

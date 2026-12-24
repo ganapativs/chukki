@@ -56,6 +56,15 @@ enum Tokens {
     }
     /// Over the modal blur: black 0.30 (Paper 0.10), so the panel reads as the one thing in focus.
     static func veil(light: Bool) -> NSColor { NSColor(white: 0, alpha: light ? 0.10 : 0.30) }
+    /// Pre-live launch ("waking") veil over a static launch placeholder before its live stream lands.
+    static func wakingVeil(light: Bool) -> CGFloat {
+        highContrast ? (light ? 0.14 : 0.24) : (light ? 0.08 : 0.18)
+    }
+    /// Quiet right-gutter breathing dot on waking launch strips (render-server opacity pulse, zero layout shift).
+    enum WakeDot {
+        static let size: CGFloat = 6, minOpacity: Float = 0.28, maxOpacity: Float = 0.72,
+            calmOpacity: Float = 0.55, period = 0.9
+    }
     static var accent: NSColor { .controlAccentColor }  // rings, lines and marks: no text sits on it
     /// The fill under text that must read on the accent (the key cap of the tile with the keyboard, the
     /// switcher's pick, the guides' gap label). White on controlAccentColor is 4.0:1 on blue and 1.5:1 on
@@ -158,6 +167,8 @@ enum Tokens {
     static var guideOut: Double { time(0.15) }
     static var themeChange: Double { time(0.18) }
     static var calmFade: Double { time(0.12) }  // the short fade: a tile off the screen, the clock's follow
+    static var launchReveal: Double { time(0.16) }  // unified Frame-0 workspace restore fade-in
+    static var wakeFade: Double { time(0.14) }  // waking dot & strip ink handoff
     static var unveil: Double { time(0.18) }
     static var stripHide: Double { time(0.08) }
     static var lift: Double { time(0.12) }  // a tile in the hand, the tile it will stack on

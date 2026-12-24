@@ -444,6 +444,7 @@ extension CanvasView {
         if splitPair != nil { return }  // no window and no view moves in an open split
         let p = e.locationInWindow
         if !dragged, hypot(p.x - downAt.x, p.y - downAt.y) < 4 { return }  // a click with a shaky hand is still a click
+        if let t = dragTile, t.id == 0 { return }
         if !dragged {
             fly = nil
             hover(nil)
@@ -605,7 +606,12 @@ extension CanvasView {
             return
         }
         let p = convert(e.locationInWindow, from: nil)
+        if let t = dragTile, t.id == 0 {
+            if isWaking(t), t.expect != 0 { prioritizeWakingTile(t, at: p) }
+            return
+        }
         log("canvas: click \(e.clickCount) on \(dragTile.map { "tile \($0.id)" } ?? "empty canvas")")
+        if dragTile == nil { clearLaunchClickTarget() }
         if !e.modifierFlags.isDisjoint(with: [.command, .shift]) {
             if let t = dragTile { togglePick(t) }
             return
@@ -693,6 +699,10 @@ extension CanvasView {
         if fanKey(Int(e.keyCode)) { return }  // Stacks.swift: arrows, Return and Escape while a fan is open, only
         if splitPair != nil, Int(e.keyCode) == kVK_Escape {
             endSplitPair()
+            return
+        }
+        if launchClickTarget != nil, Int(e.keyCode) == kVK_Escape {
+            clearLaunchClickTarget()
             return
         }
         // no plain letters as commands: a dictation tool types into the front app (the menus carry the

@@ -763,6 +763,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                             format: "light: %.2f times white as the canvas leaves",
                             s.window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1))
                     s.awayAt = CACurrentMediaTime()  // from here again in a row of swipes
+                    s.drainLandingCallbacks()
                     s.updateLOD(force: true)
                 }
                 offerRate()
@@ -795,9 +796,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             self.wake()
         }
         rebuildPileLookup()
-        // Defer Desktop/Glass theme baking until viewDidMoveToWindow so we never bake a 0x0@2x wallpaper at init.
+        // Defer Desktop/Glass theme baking until viewDidMoveToWindow only when bounds are still 0x0 so
+        // headless/offscreen CanvasView instances with an explicit frame apply Desktop/Glass immediately.
         let initialTheme = Settings.shared.theme
-        if window == nil && (initialTheme.isDesktop || initialTheme.name == "Glass") {
+        if window == nil && bounds.isEmpty && (initialTheme.isDesktop || initialTheme.name == "Glass") {
             themeDeferredUntilWindow = true
             ink = initialTheme.ink
         } else {
@@ -1165,6 +1167,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         if themeDeferredUntilWindow {
             themeDeferredUntilWindow = false
             applyTheme(animated: false)
+        } else if Settings.shared.theme.isDesktop {
+            layoutDesk()
         }
         updateBackingScale()
     }
@@ -1298,6 +1302,18 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var loaders: [Tile] = [], asking: Tile?,
         lastAsk: (browserID: String, profile: String?, incognito: Bool, spot: CGPoint, app: URL?)?,
         toast: NSView?, toastActs = false  // toastActs: the toast has a button that Return presses
+    // Launch restore & calm pre-live ("waking") state: keyed by ObjectIdentifier(t) to avoid mutating Tile.swift,
+    // cleaned up on finishWaking / dropLayers / forget.
+    var wakingTiles: Set<ObjectIdentifier> = []
+    var wakeDots: [ObjectIdentifier: CALayer] = [:]
+    var launchMeta: [String: LaunchMeta] = CanvasView.loadLaunchMeta()
+    var launchCameraLocked = false
+    var userTouchedCamera = false
+    var launchClickTarget: (id: CGWindowID, u: CGFloat, v: CGFloat, at: Double)?
+    let launchRing = CALayer()
+    weak var launchRingTile: Tile?
+    var savedLoaderHidden: Set<ObjectIdentifier> = []
+    var savedLoaderFitted: [ObjectIdentifier: (own: CGFloat, fit: CGFloat)] = [:]
     // each tile's display name, for the launch placeholders
     var tileTitles: [String: String] = UserDefaults.standard.dictionary(forKey: "titles") as? [String: String] ?? [:]
     // State for Switcher, ShortcutSheet, AppStates and Toast. lens: holds the world; a modal surface scales it

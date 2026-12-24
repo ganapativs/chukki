@@ -120,6 +120,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 | Pointer inside | ring stays; map and toolbar fade out; drawn pointer |
 | Dragged | scale 1.015, shadow 0.75 |
 | Stale (no picture for 3 s) | black 0.35; strip "Not updating. Click to make it live."; retry after 2 s, then click to restart |
+| Preparing (launch) | subtle veil (black 0.18 on dark themes, white 0.08 on light; Increase Contrast 0.24 / 0.14), right-gutter 6 pt pulsing dot (`0.28` to `0.72` over `0.9 s` in the render server, static `0.55` under Reduce Motion, zero layout shift), `inkTertiary` strip label with "Preparing window…" tooltip; click prioritizes staging that window first with a soft 1.5 pt accent ring (`0.45`) and `.press` haptic; `180 ms` sneak-to-live crossfade (`1 ms` under Reduce Motion) |
 | Minimized in Chrome | black 0.5; "Minimized in Chrome. Click to bring it back." |
 | Shared place | its last picture and its own title, a small leaf in the strip: "Saving power. Click the window to make it live." Chrome draws it again for each new picture |
 
@@ -241,7 +242,7 @@ Top-center (default; optional bottom-left via `toolbarPlace`), compact 7-icon gl
 | Chrome not installed | "Google Chrome isn't installed." | "Get Chrome" | none |
 | Hidden display failed | "Chukki couldn't start." "Your windows are safe in Chrome. Reopen to try again." | "Reopen Chukki" | one retry after 2 s |
 | Zero windows | a placeholder tile with its shadow; "No Chrome windows yet." "Double-click anywhere to open one." | "New Window" | none |
-| Launch | saved tiles show at once as placeholders with saved names (key `titles`), then fill in | none | 8 s: "No longer open", fades after 2 s |
+| Launch | saved tiles restore on frame 0 at their exact saved size, scale, colour, stack/split layout, and strip metadata (`places`, `titles`, `colours`, `stacks`, `splits`, `launchMeta`) with a unified `160 ms` ease-out reveal (`1 ms` under Reduce Motion) and calm Preparing state until each live stream lands (`180 ms` crossfade); clicking any waking window prioritizes it first | click to prioritize | 8 s: "No longer open", fades after 2 s |
 | Stream stopped | section 4 | click | 2 s retry |
 
 Every card but first run: a ghost window (280 pt wide, placeholder fill, shadow) with the state's symbol (28 pt, 0.58: `plus`, `power`, `arrow.down.circle`, `arrow.clockwise`, `exclamationmark.triangle`), 28 pt, title, 6, body, 20, the button, which is the default (accent; Return presses it). It comes as the toast does; one card in place of another swaps with no motion.
