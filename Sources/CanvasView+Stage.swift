@@ -606,6 +606,7 @@ extension CanvasView {
             log("stage: still the main display, removing it")
             dying = endOrder(dying, then: stages) { $0.displayID == id }
             stages = []
+            stageMain = false  // none is left to be the main one, and with no stage no look here says so again
             places = []
             stageBounds = Area()
             Tile.stages = []
