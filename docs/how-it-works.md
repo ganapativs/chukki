@@ -44,6 +44,7 @@ Breaking one of these costs frames or stability, so measure before you change th
 - App Nap stays off to the end (`AppDelegate.awake`), also out of sight: the lid watch is a timer, and a late one leaves the hidden display behind a shut lid.
 - Metal shows a moving page without a lost picture but costs a frame (31 ms from the page to the glass, 22 as a layer's contents). Typing is one or two pictures a key, or up to 26 where a page fades each letter in, so `direct` takes Metal only for 30 close pictures in a row and gives it back after a second under 20.
 - While you type, under 60 pictures a second end Metal.
+- macOS sends 120 "screens changed" notices a second while an XDR screen fades its brightness (2 to 3 s at each way in from a desktop at plain white). Don't work on each: `NoticeBurst`.
 - `CGEventSource` tells ages and counts of keys, clicks and scrolls half a second late on macOS 27. Never time a key with them: `LastHand` and Debug Mode's key listener have the event's own time.
 - Command-Space may belong to another launcher (Tinycast, Raycast, Alfred). It opens under the pointer, on the hidden display, before this app sees the key, and it keeps that place when moved. `launcherHere` takes the pointer out and presses the key twice more: closed there, opened here. Don't bring this app to the front for it: macOS's Spotlight needs that, another launcher does not.
 - The display link sleeps at rest. Anything that `tick` moves must call `wake()` when it starts.

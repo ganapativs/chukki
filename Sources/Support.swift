@@ -166,7 +166,8 @@ import AppKit
         let layURL = tmp.appendingPathComponent("layout.json")
         let snap = SavedLayoutSnapshot(
             places: ["101": [10, 20, 30, 1, 1200, 800]], titles: ["101": "Docs"], names: [:], colours: [:],
-            stacks: [[101, 102]], view: [0.5, 10, 20], splits: [[101, 102, 0.5, 1200, 800, 900, 700, 1, 0.5]])
+            stacks: [[101, 102]], view: [0.5, 10, 20], splits: [[101, 102, 0.5, 1200, 800, 900, 700, 1, 0.5]],
+            concealed: ["101"])
         CanvasView.saveLayoutSnapshot(snap, to: layURL)
         try? Data("[broken".utf8).write(to: layURL, options: .atomic)
         let loaded = CanvasView.loadLayoutSnapshot(from: layURL)

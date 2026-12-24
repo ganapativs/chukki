@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.8.0
+## 1.8.1
 
 ### New
 
@@ -22,6 +22,10 @@
 
 ### Fixed
 
+- Fewer dropped frames for the seconds after you swipe to the canvas on an XDR screen, while macOS fades the brightness
+- A window you hid stays hidden when you close and open it again, or when its browser starts again
+- The playing bar no longer shows the title of a page you hid. It still names the song
+- A quit right after a new hidden display waits for macOS to finish that change
 - A window's picture is never stretched, and never another window's, while windows trade places
 - A private Safari window says that it is private once, not twice
 - Without Debug Mode the log holds only what is needed to explain a problem

@@ -194,6 +194,23 @@ func renderPerf() {
         "the report leaves a rest out of a moving page's times",
         report.contains("while it moved") && report.contains("worst 8.3 ms"))
 
+    // 120 notices a second while the screen fades its brightness
+    var burst = NoticeBurst()
+    ok("a screen change is looked at at once", burst.wait(50) == 0)
+    burst.looked(50)
+    var looks = [Double](), coming: Double?
+    for i in 1...240 {
+        let now = 50 + Double(i) / 120
+        if let n = coming, n <= now {
+            burst.looked(n)
+            looks.append(n)
+            coming = nil
+        }
+        if let w = burst.wait(now) { coming = now + w }
+    }
+    ok("240 notices in 2 s are at most 20 looks (\(looks.count))", (15...20).contains(looks.count))
+    ok("and the last one is looked at", coming.map { $0 >= 51.95 && $0 < 52.2 } == true)
+
     // the Mac
     let load = SystemLoad()
     _ = load.sample()

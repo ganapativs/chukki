@@ -254,6 +254,38 @@ func renderConceal() {
         v.concealed = []
         v.launchIDs = []
 
+        // the same while this app runs: closed and opened again, or its browser ended and started again
+        let long = Date().addingTimeInterval(-3600)
+        func comes(_ title: String, _ app: String = "b", _ pid: pid_t = 5, _ started: Date? = long) -> Bool {
+            v.hiddenBefore(title: title, app: app, pid: pid, started: started)
+        }
+        v.hiddenGone = [("Inbox", "b", 5)]
+        ok("a window opened later is not hidden", !comes("News") && !comes("") && !comes("Inbox", "c"))
+        ok("one you hid and opened again is, once", comes("Inbox") && !comes("Inbox"))
+        v.hiddenGone = [("Inbox", "b", 5)]
+        ok("its browser started again: any window may be it", comes("New Tab", "b", 6, Date()))
+        ok("for a minute, and not of another browser", !comes("New Tab", "b", 6) && !comes("New Tab", "c", 6, Date()))
+        ok("a window of the browser that never ended is not", !comes("News", "b", 5, Date()))
+        v.hiddenGone = []
+
+        // what plays is named, the title of a page you hid is not
+        ts[1].tabTitle = "Private notes"
+        ts[1].media = .audio
+        v.playHeld.insert(ts[1].id)
+        func named() -> String? { v.playing.first { $0.tile == ts[1].id }?.title }
+        let shown = named()
+        v.concealed = ["702"]
+        ok(
+            "the player does not say a hidden page's title",
+            shown == "Private notes" && named() == Copy.Strip.hiddenTitle)
+        ts[1].song = Song(title: "A Song", by: "B", cover: nil)
+        ok("it still names the song", named() == "A Song")
+        v.concealed = []
+        ts[1].song = nil
+        ts[1].tabTitle = nil
+        ts[1].media = .quiet
+        v.playHeld.remove(ts[1].id)
+
         // off the screen a motion is over at once, so what it is made of is read before that
         let f = Frost()
         f.fit(CGRect(x: 0, y: 0, width: 1200, height: 780), zoom: 1)

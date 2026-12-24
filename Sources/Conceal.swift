@@ -151,6 +151,16 @@ extension CanvasView {
             concealed.contains(k) && launchMeta[k]?.bundleID == app && CGWindowID(k).map(alive) != true
         }
     }
+    /// The same after the start: a window you hid closed, or its browser ended and started again while this app runs. The
+    /// window that comes with its title is that one. In the browser's first minute any window may be it.
+    func hiddenBefore(title: String, app: String?, pid: pid_t?, started: Date?) -> Bool {
+        if !title.isEmpty, let i = hiddenGone.lastIndex(where: { $0.app == app && $0.title == title }) {
+            hiddenGone.remove(at: i)
+            return true
+        }
+        guard let started, -started.timeIntervalSinceNow < 60 else { return false }
+        return hiddenGone.contains { $0.app == app && $0.pid != pid }
+    }
     /// The keyboard back from t's browser, if it has it. Not when you are in another app.
     func keysHome(_ t: Tile) {
         if focus === t, familyFront { (NSApp.delegate as? AppDelegate)?.back() }  // asks again when macOS refuses
