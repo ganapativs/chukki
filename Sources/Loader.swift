@@ -157,31 +157,9 @@ extension CanvasView {
     // MARK: Calm Pre-Live ("Waking") State & Click-to-Prioritize
 
     func isWaking(_ t: Tile) -> Bool { wakingTiles.contains(ObjectIdentifier(t)) }
-    func wakeDot(for t: Tile) -> CALayer? { wakeDots[ObjectIdentifier(t)] }
-
-    func ensureWakeDot(_ t: Tile) -> CALayer {
-        let key = ObjectIdentifier(t)
-        if let existing = wakeDots[key] { return existing }
-        let d = Tokens.WakeDot.size
-        let dot = CALayer()
-        dot.anchorPoint = .zero
-        dot.bounds = CGRect(x: 0, y: 0, width: d, height: d)
-        dot.cornerRadius = d / 2
-        dot.isHidden = true
-        dot.opacity = 0
-        dot.actions = Chrome.still("position", "bounds", "hidden", "backgroundColor")
-        t.strip.addSublayer(dot)
-        wakeDots[key] = dot
-        return dot
-    }
-
     func cleanupWakingState(_ t: Tile) {
         let key = ObjectIdentifier(t)
-        wakingTiles.remove(key)
-        if let dot = wakeDots.removeValue(forKey: key) {
-            dot.removeAllAnimations()
-            dot.removeFromSuperlayer()
-        }
+        if wakingTiles.remove(key) != nil { launchStep(gone: t) }  // it went before it was live
         savedLoaderHidden.remove(key)
         savedLoaderFitted.removeValue(forKey: key)
         if launchRingTile === t {
@@ -191,217 +169,147 @@ extension CanvasView {
         }
     }
 
-    /// Sets or clears the calm pre-live waking indicator on `t`: subtle waking veil over the surface,
-    /// right-gutter 6 pt breathing dot in the strip (render-server opacity pulse, static under `calm`),
-    /// and `inkTertiary` strip ink. Zero layout shift.
+    /// The look of a window that is not live yet: its picture is dimmed and a light runs along its bottom edge.
     func setWaking(_ t: Tile, _ on: Bool, animated: Bool = false) {
-        guard on else {
-            finishWaking(t, animated: animated)
-            return
-        }
-        let key = ObjectIdentifier(t)
-        wakingTiles.insert(key)
+        guard on else { return finishWaking(t, animated: animated) }
+        wakingTiles.insert(ObjectIdentifier(t))
         let light = Settings.shared.theme.light
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let v =
-            t.veil
-            ?? {
-                let l = CALayer()
-                l.opacity = 0
-                l.frame = t.layer.bounds
-                l.zPosition = 2
-                l.actions = ["position": NSNull(), "bounds": NSNull(), "backgroundColor": NSNull()]
-                t.layer.addSublayer(l)
-                t.veil = l
-                return l
-            }()
-        v.zPosition = 2
+        let v = veil(t)
         v.frame = t.layer.bounds
         v.backgroundColor = (light ? NSColor.white : NSColor.black).cgColor
         v.opacity = Float(Tokens.wakingVeil(light: light))
-        let dot = ensureWakeDot(t)
-        let tileID = t.id != 0 ? t.id : t.expect
-        let prioritized = launchClickTarget?.id == tileID && tileID != 0
-        dot.backgroundColor =
-            prioritized
-            ? Tokens.accent.withAlphaComponent(0.85).cgColor
-            : ink.withAlphaComponent(highContrast ? 0.85 : 0.55).cgColor
-        dot.removeAnimation(forKey: "wakePulse")
-        if calm {
-            dot.opacity = Tokens.WakeDot.calmOpacity
-        } else {
-            dot.opacity = Tokens.WakeDot.maxOpacity
-            let pulse = CABasicAnimation(keyPath: "opacity")
-            pulse.fromValue = Tokens.WakeDot.minOpacity
-            pulse.toValue = Tokens.WakeDot.maxOpacity
-            pulse.duration = Tokens.WakeDot.period
-            pulse.autoreverses = true
-            pulse.repeatCount = .greatestFiniteMagnitude
-            pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            dot.add(pulse, forKey: "wakePulse")
-        }
+        wakeLine(t)
         paintCap(t)
         layoutLabel(t)
         CATransaction.commit()
     }
+    /// The dim layer over a tile's picture, made the first time a look needs it.
+    private func veil(_ t: Tile) -> CALayer {
+        if let v = t.veil { return v }
+        let v = CALayer()
+        v.backgroundColor = NSColor.black.cgColor
+        v.opacity = 0
+        v.frame = t.layer.bounds
+        v.zPosition = 2
+        v.actions = Chrome.still("position", "bounds", "backgroundColor")
+        t.layer.addSublayer(v)
+        t.veil = v
+        return v
+    }
+    /// The light on the bottom edge: the new window's sweep (shimmer) on a track, `Tokens.WakeLine.height` screen points
+    /// high at any zoom (fitWakeLine). Reduce Motion: the track alone, half lit.
+    private func wakeLine(_ t: Tile) {
+        stopShimmer(t)
+        let line = CALayer()
+        line.anchorPoint = .zero
+        line.zPosition = 3
+        line.masksToBounds = true
+        line.actions = Chrome.still("position", "bounds")
+        line.backgroundColor =
+            calm
+            ? Tokens.accent.withAlphaComponent(0.55).cgColor : NSColor(white: 1, alpha: Tokens.WakeLine.track).cgColor
+        if !calm {
+            let g = sweep(t.layer.bounds.width, height: 200, for: .infinity)
+            g.position.y = 0
+            line.addSublayer(g)
+        }
+        t.layer.addSublayer(line)
+        t.shimmer = line
+        fitWakeLine(t)
+    }
+    func fitWakeLine(_ t: Tile) {
+        t.shimmer?.bounds = CGRect(
+            x: 0, y: 0, width: t.layer.bounds.width, height: Tokens.WakeLine.height / max(cam.scale, 0.01))
+    }
 
-    /// Single-commit handoff when a waking tile goes live (first IOSurface) or finishes staging as `.shared`:
-    /// crossfades `t.sneak` (or skeleton face) cleanly over live `t.layer.contents` with zero background flash,
-    /// lifts `t.veil -> 0`, fades `wakeDot -> 0`, and lifts strip ink. Under `calm`, runs at 1 ms.
+    /// A waking tile is live (its first picture), or has its place and waits for its turn there (`.shared`). In one
+    /// commit: the launch picture or the skeleton fades over the live one, the light stops, the dim lifts.
     func finishWaking(_ t: Tile, animated: Bool = true) {
-        let key = ObjectIdentifier(t)
-        let wasWaking = wakingTiles.remove(key) != nil
-        let keepSneakForShared = t.paused == .shared && t.layer.contents == nil
-        let outgoingSneak = keepSneakForShared ? nil : t.sneak
-        let outgoingFace: CALayer? = {
-            guard !keepSneakForShared, var l = t.says?.superlayer else { return nil }
-            if let up = l.superlayer, up !== t.layer { l = up }
-            return l
-        }()
+        let wasWaking = wakingTiles.remove(ObjectIdentifier(t)) != nil
+        let keep = t.paused == .shared && t.layer.contents == nil  // it has no other picture yet
         if launchRingTile === t {
             launchRingTile = nil
-            let r = launchRing
-            if animated, !calm, r.superlayer != nil {
-                let from = r.presentation()?.opacity ?? r.opacity
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                CATransaction.setCompletionBlock { [weak self] in
-                    if self?.launchRingTile == nil { r.removeFromSuperlayer() }
-                }
-                let fade = CABasicAnimation(keyPath: "opacity")
-                fade.fromValue = from
-                fade.toValue = 0
-                fade.duration = Tokens.wakeFade
-                fade.timingFunction = easeOut
-                r.add(fade, forKey: "out")
-                r.opacity = 0
-                CATransaction.commit()
-            } else {
-                r.removeAllAnimations()
-                r.removeFromSuperlayer()
-            }
+            fadeAway(launchRing, animated ? Tokens.wakeFade : 0) { [weak self] in self?.launchRingTile == nil }
         }
-        guard wasWaking || outgoingSneak != nil || outgoingFace != nil || wakeDots[key] != nil else { return }
-        if !keepSneakForShared {
+        var old: [CALayer] = []
+        if !keep {
+            if let s = t.sneak { old.append(s) }
+            if var f = t.says?.superlayer {
+                if let up = f.superlayer, up !== t.layer { f = up }
+                old.append(f)
+            }
             t.sneak = nil
             t.says = nil
         }
-        let dot = wakeDots.removeValue(forKey: key)
-        let veil = t.veil
-        let liftVeil = veil != nil && (t.paused == nil || t.paused == .shared)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        if let sneak = outgoingSneak {
-            if animated, t.layer.contents != nil {
-                let from = sneak.presentation()?.opacity ?? sneak.opacity
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                CATransaction.setCompletionBlock {
-                    sneak.removeFromSuperlayer()
-                    outgoingFace?.removeFromSuperlayer()
-                }
-                let a = CABasicAnimation(keyPath: "opacity")
-                a.fromValue = from
-                a.toValue = 0
-                a.duration = Tokens.unveil
-                a.timingFunction = easeOut
-                sneak.add(a, forKey: "unveil")
-                sneak.opacity = 0
-                CATransaction.commit()
-            } else {
-                sneak.removeFromSuperlayer()
-                outgoingFace?.removeFromSuperlayer()
+        // the skeleton lies under the launch picture: only the top one fades, or the face would show through it
+        for (i, l) in old.enumerated() {
+            let top = i == 0 && animated && t.layer.contents != nil
+            fadeAway(l, top ? Tokens.unveil : 0) {
+                old.dropFirst().forEach { $0.removeFromSuperlayer() }
+                return true
             }
-        } else if let face = outgoingFace {
-            if animated, t.layer.contents != nil {
-                let from = face.presentation()?.opacity ?? face.opacity
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                CATransaction.setCompletionBlock { face.removeFromSuperlayer() }
-                let a = CABasicAnimation(keyPath: "opacity")
-                a.fromValue = from
-                a.toValue = 0
-                a.duration = Tokens.unveil
-                a.timingFunction = easeOut
-                face.add(a, forKey: "unveil")
-                face.opacity = 0
-                CATransaction.commit()
-            } else {
-                face.removeFromSuperlayer()
-            }
+            if top { break }
         }
-        if liftVeil, let v = veil {
-            let from = v.presentation()?.opacity ?? v.opacity
-            if animated, from > 0 {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                CATransaction.setCompletionBlock { [weak self, weak t, weak v] in
-                    guard let self, let t, let v, !self.isWaking(t) else { return }
-                    v.backgroundColor = NSColor.black.cgColor
-                }
+        guard wasWaking else { return }
+        if let line = t.shimmer {
+            t.shimmer = nil
+            fadeAway(line, animated ? Tokens.wakeFade : 0)
+        }
+        if let v = t.veil, t.paused == nil || t.rests {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if animated {
                 let a = CABasicAnimation(keyPath: "opacity")
-                a.fromValue = from
+                a.fromValue = v.presentation()?.opacity ?? v.opacity
                 a.toValue = 0
-                a.duration = Tokens.unveil
+                a.duration = Tokens.wakeLift
                 a.timingFunction = easeOut
                 v.add(a, forKey: "wakeLift")
-                v.opacity = 0
-                CATransaction.commit()
-            } else {
-                v.removeAnimation(forKey: "wakeLift")
-                v.opacity = 0
-                v.backgroundColor = NSColor.black.cgColor
             }
+            v.opacity = 0
+            CATransaction.commit()
         }
-        if let dot {
-            let from = dot.presentation()?.opacity ?? dot.opacity
-            dot.removeAnimation(forKey: "wakePulse")
-            if animated, from > 0, !dot.isHidden {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                CATransaction.setCompletionBlock { dot.removeFromSuperlayer() }
-                let a = CABasicAnimation(keyPath: "opacity")
-                a.fromValue = from
-                a.toValue = 0
-                a.duration = Tokens.wakeFade
-                a.timingFunction = easeOut
-                dot.add(a, forKey: "wakeDotOut")
-                dot.opacity = 0
-                CATransaction.commit()
-            } else {
-                dot.removeFromSuperlayer()
-            }
-        }
-        CATransaction.commit()
         paintCap(t)
+        launchStep()
+    }
+    /// A layer goes: it fades from what you see now, then leaves, unless `still` says it is in use again.
+    private func fadeAway(_ l: CALayer, _ d: Double, _ still: @escaping () -> Bool = { true }) {
+        guard d > 0, l.superlayer != nil else {
+            l.removeAllAnimations()
+            l.removeFromSuperlayer()
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock { if still() { l.removeFromSuperlayer() } }
+        let a = CABasicAnimation(keyPath: "opacity")
+        a.fromValue = l.presentation()?.opacity ?? l.opacity
+        a.toValue = 0
+        a.duration = d
+        a.timingFunction = easeOut
+        l.add(a, forKey: "out")
+        l.opacity = 0
+        CATransaction.commit()
     }
 
     /// Click-to-prioritize a waking launch placeholder: records target for slot-0 staging, gives a calm accent
-    /// ring (0.45 opacity), tints its waking dot, and plays one light `.press` haptic. Never triggers canvas ripple.
+    /// ring (0.45 opacity) and plays one light `.press` haptic. Never triggers canvas ripple.
     func prioritizeWakingTile(_ t: Tile, at p: CGPoint) {
         let targetID = t.id != 0 ? t.id : t.expect
         guard targetID != 0 else { return }
         let r = cam.toView(t.layer.frame)
         let u = r.width > 0 ? min(max((p.x - r.minX) / r.width, 0), 1) : 0.5
         let v = r.height > 0 ? min(max((r.maxY - p.y) / r.height, 0), 1) : 0.5
-        if let prev = launchRingTile, prev !== t, let prevDot = wakeDot(for: prev) {
-            prevDot.backgroundColor = ink.withAlphaComponent(highContrast ? 0.85 : 0.55).cgColor
-        }
         launchClickTarget = (id: targetID, u: u, v: v, at: CACurrentMediaTime())
         launchRingTile = t
         haptic(.press)
-        if let dot = wakeDot(for: t) {
-            dot.backgroundColor = Tokens.accent.withAlphaComponent(0.85).cgColor
-        }
         launchRing.actions = Chrome.ringActions
         launchRing.cornerCurve = .continuous
         launchRing.borderColor = Tokens.accent.cgColor
-        if launchRing.superlayer !== world {
-            world.insertSublayer(launchRing, above: t.layer)
-        } else {
-            world.insertSublayer(launchRing, above: t.layer)
-        }
+        launchRing.removeAnimation(forKey: "out")
+        world.insertSublayer(launchRing, above: t.layer)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layoutRing()
@@ -420,12 +328,7 @@ extension CanvasView {
 
     func clearLaunchClickTarget() {
         launchClickTarget = nil
-        if let prev = launchRingTile {
-            if let dot = wakeDot(for: prev) {
-                dot.backgroundColor = ink.withAlphaComponent(highContrast ? 0.85 : 0.55).cgColor
-            }
-            launchRingTile = nil
-        }
+        launchRingTile = nil
         launchRing.removeAllAnimations()
         launchRing.removeFromSuperlayer()
     }
@@ -649,26 +552,28 @@ extension CanvasView {
     /// alone.
     func shimmer(_ t: Tile, for s: Double) {
         guard !calm, t.shimmer == nil else { return }
-        let w = t.layer.bounds.width
-        let h = t.layer.bounds.height
+        let g = sweep(t.layer.bounds.width, height: 2, for: s)
+        g.position.y = t.layer.bounds.height - 76  // on the track, 75 to 77 from the top
+        t.layer.addSublayer(g)
+        t.shimmer = g
+    }
+    private func sweep(_ w: CGFloat, height: CGFloat, for s: Double) -> CALayer {
         let g = CAGradientLayer()
-        let c = Tokens.accent
         let period = Tokens.Skeleton.sweepPeriod
-        g.colors = [0, Tokens.Skeleton.sweep, 0].map { c.withAlphaComponent($0).cgColor }
+        g.colors = [0, Tokens.Skeleton.sweep, 0].map { Tokens.accent.withAlphaComponent($0).cgColor }
         g.startPoint = CGPoint(x: 0, y: 0.5)
         g.endPoint = CGPoint(x: 1, y: 0.5)
-        g.actions = ["position": NSNull(), "bounds": NSNull()]
-        g.bounds = CGRect(x: 0, y: 0, width: w * 0.3, height: 2)
-        g.position = CGPoint(x: -w * 0.15, y: h - 76)  // on the track, 75 to 77 from the top
+        g.actions = Chrome.still("position", "bounds")
+        g.bounds = CGRect(x: 0, y: 0, width: w * 0.3, height: height)
+        g.position.x = -w * 0.15
         let a = CABasicAnimation(keyPath: "position.x")
         a.fromValue = -w * 0.15
         a.toValue = w * 1.15
         a.duration = period
         a.repeatCount = Float((s / period).rounded(.up))
         a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        t.layer.addSublayer(g)
         g.add(a, forKey: "band")
-        t.shimmer = g
+        return g
     }
     func stopShimmer(_ t: Tile) {
         t.shimmer?.removeFromSuperlayer()
@@ -733,13 +638,13 @@ extension CanvasView {
         }
     }
     /// The real window takes the placeholder's place: same spot, same size, same stack tilt/z-order, nothing
-    /// jumps. The face, sneak, waking veil, and wake dot move over and stay until `finishWaking`.
+    /// jumps. The face, sneak, waking veil and the light move over and stay until `finishWaking`.
     func takeOver(_ ph: Tile, by t: Tile) {
         if asking === ph { asking = nil }
         if askedFrom?.tile === ph { askedFrom = nil }  // a window is there now: the view stays on it
+        if launchPill?.ids.remove(ph.expect) != nil { launchPill?.ids.insert(t.id) }  // another number after a restart
         let phKey = ObjectIdentifier(ph)
         let wasWaking = wakingTiles.remove(phKey) != nil
-        let phDot = wakeDots.removeValue(forKey: phKey)
         let phFit = savedLoaderFitted.removeValue(forKey: phKey)
         let wasPrioritized = launchRingTile === ph
         savedLoaderHidden.remove(phKey)
@@ -775,6 +680,7 @@ extension CanvasView {
         if let s = ph.shimmer {
             t.layer.addSublayer(s)
             t.shimmer = s
+            ph.shimmer = nil
         }
         if let s = ph.sneak {
             s.zPosition = 1
@@ -789,16 +695,7 @@ extension CanvasView {
             v.frame = t.layer.bounds
             ph.veil = nil
         }
-        if wasWaking {
-            wakingTiles.insert(ObjectIdentifier(t))
-            if let dot = phDot {
-                t.strip.addSublayer(dot)
-                wakeDots[ObjectIdentifier(t)] = dot
-            }
-        } else if let dot = phDot {
-            dot.removeAllAnimations()
-            dot.removeFromSuperlayer()
-        }
+        if wasWaking { wakingTiles.insert(ObjectIdentifier(t)) }
         if wasPrioritized {
             launchRingTile = t
             world.insertSublayer(launchRing, above: t.layer)
@@ -810,17 +707,19 @@ extension CanvasView {
         }
         CATransaction.commit()
         t.unveil = true
+        if isConcealed(t) { dropFace(t) }  // the glass is on already (addTile), and the face would shine through
         log("new: window \(t.id) took over its placeholder")
     }
     /// The first picture of a tile that took over a placeholder crossfades cleanly over its sneak/face (180 ms),
-    /// lifts the waking veil and breathing dot, and stops any new-window sweep. A stale tile with a picture again
+    /// lifts the waking veil, and stops any new-window sweep. A stale tile with a picture again
     /// is live. In tick, once per tile, called right after `show(t, surface)` populates `t.layer.contents`.
     func firstPicture(_ t: Tile) {
         if t.unveil || isWaking(t) {
             t.unveil = false
-            stopShimmer(t)
+            if !isWaking(t) { stopShimmer(t) }
             finishWaking(t, animated: true)
         }
+        if t.frost != nil { liftFrost(t) }  // you show it again, and it is live under the frost
         if t.paused == .stale, !t.forced {
             setPaused(t, nil)
             log("paused: window \(t.id) has pictures again")
@@ -840,7 +739,7 @@ extension CanvasView {
         if pass == 0 {
             let visibleRemaining =
                 loaders.filter {
-                    $0.expect != 0 && $0.sneak == nil && !$0.layer.isHidden
+                    $0.expect != 0 && $0.sneak == nil && !$0.layer.isHidden && !isConcealed($0)
                         && !savedLoaderHidden.contains(ObjectIdentifier($0))
                         && cam.toView($0.layer.frame).intersects(bounds)
                 }.count - due.count
@@ -894,7 +793,7 @@ extension CanvasView {
             !t.layer.isHidden && !self.savedLoaderHidden.contains(ObjectIdentifier(t))
                 && self.cam.toView(t.layer.frame).intersects(self.bounds)
         }
-        let all = loaders.filter { $0.expect != 0 && $0.sneak == nil && !$0.layer.isHidden }
+        let all = loaders.filter { $0.expect != 0 && $0.sneak == nil && !$0.layer.isHidden && !isConcealed($0) }
         return Array((all.filter(visible) + all.filter { !visible($0) }).prefix(limit))
     }
     /// Cut to fill the tile from its top left, never stretched: the window may have had another shape on your desktop.
@@ -919,7 +818,6 @@ extension CanvasView {
             a.timingFunction = easeOut
             l.add(a, forKey: "sneak")
         }
-        stopShimmer(t)
     }
 
     /// Each time the tile takes another size: the real window's is often not the saved one, and the part cut for the
@@ -1023,7 +921,9 @@ extension CanvasView {
         savedAt = Date()  // savePlaces keeps these until each is seen, or 60 s (row 2 of review code-3)
         let cap = CanvasView.workSize
         for (k, p) in savedPlaces where p.count >= 2 {
-            guard let id = CGWindowID(k), let name = tileNames[k] ?? tileTitles[k] else { continue }
+            guard let id = CGWindowID(k),
+                let name = tileNames[k] ?? (concealed.contains(k) ? Copy.Strip.hiddenTitle : tileTitles[k])
+            else { continue }
             let savedSize =
                 p.count > 5 ? CGSize(width: min(p[4], cap.width), height: min(p[5], cap.height)) : cap
             let savedZoom: CGFloat = p.count > 5 ? CGFloat(p[3]) : 1
@@ -1088,7 +988,12 @@ extension CanvasView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for t in loaders {
-            setWaking(t, true, animated: false)
+            if isConcealed(t) {
+                dropFace(t)  // else the skeleton shines through the glass
+                frost(t)
+            } else {
+                setWaking(t, true)
+            }
             paintEdge(t)
             layoutStrip(t)
             layoutLabel(t, moving: false)
@@ -1122,6 +1027,7 @@ extension CanvasView {
         }
         CATransaction.commit()
         let seen = loaders.filter { !$0.layer.isHidden && cam.toView($0.layer.frame).intersects(bounds) }.count
+        startLaunchPill()  // LaunchPill.swift
         log("launch: \(loaders.count) placeholders at their saved places, \(seen) in view at \(Int(cam.scale * 100))%")
     }
 
@@ -1276,20 +1182,21 @@ extension CanvasView {
     /// The paused looks: a dim layer over the picture (black 0.35, Minimized 0.5, 200 ms), the strip says why,
     /// and a click does what it says (wakeUp). Shared place: no dim and no words, its title stays and a leaf
     /// stands beside it (Saver.swift).
-    func setPaused(_ t: Tile, _ kind: Paused?) {
+    func setPaused(_ t: Tile, _ asked: Paused?) {
+        let kind = isConcealed(t) ? .concealed : asked  // whatever else happens to it, it stays hidden (Conceal.swift)
         guard t.paused != kind else { return }
-        let was = t.paused
+        let rested = t.rests
         t.paused = kind
-        if kind == .shared {
+        if t.rests {
             if fly != nil || steering != nil {
                 landed { [weak self, weak t] in
-                    guard let self, let t, self.tiles[t.id] === t, t.paused == .shared else { return }
+                    guard let self, let t, self.tiles[t.id] === t, t.rests else { return }
                     t.rest()
                 }
             } else {
                 t.rest()
             }
-        } else if was == .shared {
+        } else if rested {
             streamsCheckDue = true
             let next = t.wanted.res > 0 && t.wanted.fps > 0 ? t.wanted : t.lod
             if next.res > 0, next.fps > 0, (fly == nil && steering == nil) || t.layer.contents == nil {
@@ -1307,31 +1214,19 @@ extension CanvasView {
         } else if kind != nil, kind != .shared, isWaking(t) {
             finishWaking(t, animated: false)
         }
-        let v =
-            t.veil
-            ?? {
-                let l = CALayer()
-                l.backgroundColor = NSColor.black.cgColor
-                l.opacity = 0
-                l.zPosition = 2
-                l.frame = t.layer.bounds
-                l.actions = ["position": NSNull(), "bounds": NSNull()]
-                t.layer.addSublayer(l)
-                t.veil = l
-                return l
-            }()
-        v.zPosition = 2
+        let v = veil(t)
         if kind == .minimized || kind == .stale { v.backgroundColor = NSColor.black.cgColor }
         CATransaction.begin()
         CATransaction.setAnimationDuration(Tokens.time(0.2))
         CATransaction.setAnimationTimingFunction(easeOut)
-        if kind == nil || kind == .shared {
+        if kind == nil || t.rests {
             v.opacity = isWaking(t) ? Float(Tokens.wakingVeil(light: Settings.shared.theme.light)) : 0
         } else {
             v.opacity = kind == .minimized ? 0.5 : 0.35
         }
         CATransaction.commit()
         note(t, kind?.says)
+        paintHideMark(t)
         setSaver(t, kind == .shared)
     }
     /// The looks that follow the workbench: Minimized (from refresh's look at Chrome), Shared place (a window
@@ -1352,6 +1247,7 @@ extension CanvasView {
             }
         }
         for t in tiles.values where t.window != nil && !t.forced && t.paused != .stale {
+            stayConcealed(t)
             let m = mini.map { $0.contains(t.id) } ?? (t.paused == .minimized)
             setPaused(
                 t,
@@ -1411,10 +1307,10 @@ extension CanvasView {
             t.staged = false
             stageIt(t)
         case .shared: jump(to: t)
+        case .concealed:
+            toggleConcealed([t], at: window.map { convert($0.mouseLocationOutsideOfEventStream, from: nil) })
         }
-        log(
-            "paused: click on window \(t.id) (\(k)), \(k == .stale ? "new stream" : k == .minimized ? "back from the Dock" : "it is the live one at its place now")"
-        )
+        log("paused: click on window \(t.id) (\(k))")
     }
     /// A stream stopped by the system: no picture 3 s later is the Stale look; one more stream 2 s after that;
     /// then a click restarts it.

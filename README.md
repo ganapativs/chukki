@@ -71,6 +71,7 @@ The other keys worth learning first:
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>G</kbd> | Arrange everything in a grid |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>L</kbd> | Lock pan, zoom, or arrange independently |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>Z</kbd> | Zen Mode: fold the toolbar, map and playing bar into one pill |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>H</kbd> | Hide a window's contents behind frosted glass, and show them again |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>Return</kbd> | Focus: one window, edge to edge |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>/</kbd> | Show [every shortcut](assets/screenshots/shortcuts.png) |
 

@@ -25,7 +25,6 @@ extension CanvasView {
             full = (t.id, t.want ?? t.size)
         }
         page = (t.id, t.want ?? t.size, mine)
-        t.cachedAxFullScreen = true
         t.setSkipVideoLook(true)
         DisplayGate.markChanged()
         t.want = nil
@@ -80,33 +79,21 @@ extension CanvasView {
             if ok { self.pageEnd(t) } else { t.hold(0) }
         }
     }
-    /// Refreshes a tile's cached `AXFullScreen` state asynchronously on `axQueue` so `pageUp` never blocks main.
-    func refreshAxFullScreen(_ t: Tile, force: Bool = false) {
-        guard let ax = t.ax, t.app != nil, !t.axFullScreenPending else { return }
-        let now = CACurrentMediaTime()
-        guard force || now - t.axFullScreenCheckedAt > 0.5 else { return }
-        t.axFullScreenPending = true
-        axQueue.async { [weak self, weak t] in
-            let full = axFull(ax)
-            DispatchQueue.main.async {
-                guard let t else { return }
-                t.axFullScreenPending = false
-                t.axFullScreenCheckedAt = CACurrentMediaTime()
-                guard let self, self.tiles[t.id] === t else { return }
-                if let full { t.cachedAxFullScreen = full }
-            }
-        }
-    }
-    /// A window in a page's full screen, or on its way in or out. O(1) non-blocking read backed by async-cached
-    /// `Tile.cachedAxFullScreen` (authoritative verification still runs on `axQueue` inside `pagesOut`).
+    /// A window in a page's full screen, or on its way in or out. The window you work in is asked directly:
+    /// after f, Chrome's notice is not here yet. Within 2 s of a wait that ended well (pagesOut) only Chrome's
+    /// own "yes" counts: a window that never reaches its place stays held, and a quit would wait again and
+    /// again. Never an answer from before: a quit or a change of full screen that believed one would come at the
+    /// same time as Chrome's own, which stops the window server.
     var pageUp: Bool {
         let waited = CACurrentMediaTime() - outAt < 2
         return tiles.values.contains { t in
             let on = held(t) && !picturesKept || page?.id == t.id
-            guard on || focus === t, t.ax != nil, t.app != nil else { return false }
+            guard on || focus === t, let ax = t.ax, t.app != nil else { return false }
             if on, !waited { return true }
-            refreshAxFullScreen(t)
-            return t.cachedAxFullScreen
+            var v: CFTypeRef?
+            let e = AXUIElementCopyAttributeValue(ax, "AXFullScreen" as CFString, &v)
+            // no answer in time: Chrome may be on its way in
+            return v as? Bool == true || e == .cannotComplete && !waited
         }
     }
     /// Every Chrome window out of full screen, then `done(true)` 0.7 s later, when its Space has ended;
@@ -136,9 +123,7 @@ extension CanvasView {
             }
         }
         func look(_ n: Int) {
-            let targets = tiles.values.filter { held($0) || page?.id == $0.id || focus === $0 }
-            let pairs = targets.compactMap { t in t.ax.map { (t, $0) } }
-            let ax = pairs.map(\.1)
+            let ax = tiles.values.filter { held($0) || page?.id == $0.id || focus === $0 }.compactMap(\.ax)
             axQueue.async { [weak self] in
                 let said = ax.map(axFull)
                 let left = zip(ax, said).filter { $1 != false }.map(\.0)
@@ -147,11 +132,6 @@ extension CanvasView {
                 }
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    let now = CACurrentMediaTime()
-                    for ((t, _), val) in zip(pairs, said) where self.tiles[t.id] === t {
-                        t.axFullScreenCheckedAt = now
-                        if let val { t.cachedAxFullScreen = val }
-                    }
                     let s = CACurrentMediaTime() - t0
                     if said.contains(true) { wasIn = true }
                     if left.isEmpty {
@@ -185,8 +165,6 @@ extension CanvasView {
             let full = axFull(ax)
             DispatchQueue.main.async {
                 guard let self, let t, !Tile.quitting, self.tiles[t.id] === t else { return }
-                t.axFullScreenCheckedAt = CACurrentMediaTime()
-                if let full { t.cachedAxFullScreen = full }
                 if full == false { self.pageEnd(t) }
             }
         }
@@ -200,7 +178,6 @@ extension CanvasView {
         let there = focus === t && (fly?.to ?? cam).near(tileView(t))
         let covered = pageCover != nil  // out again before the page played: no film to go back
         page = nil
-        t.cachedAxFullScreen = false
         t.setSkipVideoLook(false)
         if there, !covered { closeFilm(t) }
         pageOutAt = CACurrentMediaTime()

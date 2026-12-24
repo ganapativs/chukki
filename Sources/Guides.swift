@@ -182,6 +182,7 @@ extension CanvasView {
     }
 
     func dragBegin(_ t: Tile, tear: Bool = false) {
+        hideNearShade()
         peekAt(nil)  // a peeked stack goes back to rest first: the mates' offsets are taken from the rest look
         let p = t.layer.position
         var g = Drag(
@@ -248,12 +249,12 @@ extension CanvasView {
         }
         drag = g
         let skip = [t] + g.mates.map(\.0)
-        // Single CATransaction folding tile put, guides, drop offer, and O(1) map-block updates.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         put(t, c)
         for (m, o) in g.mates { put(m, CGPoint(x: c.x + o.x, y: c.y + o.y)) }
         showGuides(out.guides)
+        CATransaction.commit()  // not over the next lines: the lift of a card and the scale of the target ease
         if tearNow { tearOff(t, anchor: fan?.anchor ?? g.home) }  // Stacks.swift: the card lifts, the pile closes
         // over 40% of another tile: a stack or a swap on release. Command held, or a locked layout: it
         // lies where you put it
@@ -261,6 +262,8 @@ extension CanvasView {
             aim(off || lock.contains(.arrange) ? nil : CGRect(origin: out.origin, size: size), skip: skip)
             offer(hand)
         }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         var mapNeedsFull = false
         if HotSettings.shared.showMap, let map, !map.isHidden, mapK > 0 {
             let under = piles.isEmpty ? [:] : pileDepths()

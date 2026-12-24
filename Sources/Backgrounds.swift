@@ -329,7 +329,6 @@ enum Backgrounds {
         var targetScale: CGFloat = 1
         var intensity: CGFloat = 0.6
         var calm = false
-        var lastTick = 0.0
     }
 
     private static let parallaxLock = NSLock()
@@ -438,7 +437,7 @@ enum Backgrounds {
 
     /// Removes any attached parallax plane sublayers when switching to a classic single-layer theme.
     static func detachParallaxPlanes(from host: CALayer) {
-        stopSpringLink()
+        stopParallaxSpring()
         let id = ObjectIdentifier(host)
         let layers = parallaxLock.withLock { hosts.removeValue(forKey: id)?.planeLayers ?? [] }
         guard !layers.isEmpty else { return }
@@ -628,12 +627,12 @@ enum Backgrounds {
         parallaxLock.withLock { springActive }
     }
 
-    static func stopParallaxSpring() {
-        parallaxLock.withLock { springActive = false }
-    }
-
-    private static func stopSpringLink() {
-        stopParallaxSpring()
+    /// Where the pointer's part of the backdrop stood, if it was on its way: a move of the view goes on from there.
+    @discardableResult static func stopParallaxSpring() -> CGPoint? {
+        parallaxLock.withLock {
+            defer { springActive = false }
+            return springActive ? spring.curPtr : nil
+        }
     }
 
     /// Advances pointer parallax spring by `dt` inside `CanvasView.frame(_:)`'s single per-frame CATransaction.
@@ -2635,6 +2634,7 @@ extension CanvasView {
                     Backgrounds.steerParallax(
                         in: self.backdrop, view: self, cameraOffset: self.cam.offset, scale: self.cam.scale,
                         pointer: norm, intensity: Backgrounds.cachedParallaxStrength, calm: calm)
+                    self.depthPointer = norm
                 }
                 return event
             }
@@ -3185,6 +3185,8 @@ extension CanvasView {
         headMarks = [
             "focus": mark(th.ink(Tokens.inkSecondary), "arrow.up.left.and.arrow.down.right", Copy.Strip.focusMark),
             "more": mark(th.ink(Tokens.inkSecondary), "ellipsis", Copy.Tip.tileMore),
+            "conceal": mark(th.ink(Tokens.inkSecondary), "eye.slash", Copy.Strip.conceal),
+            "reveal": mark(th.ink(Tokens.inkSecondary), "eye", Copy.Strip.reveal),
             "pin": mark(Tokens.accent, "bolt.fill", Copy.Strip.pinTip),
             "saver": mark(th.ink(Tokens.inkSecondary), "leaf.fill", Copy.Strip.saver),
             "audio": mark(th.ink(Tokens.inkPrimary), "speaker.wave.2.fill", Copy.Strip.audio),
@@ -3205,6 +3207,8 @@ extension CanvasView {
             t.closer.contents = closeMark
             t.focusMark.contents = headMarks["focus"]
             t.moreMark.contents = headMarks["more"]
+            paintHideMark(t)
+            t.frost?.paint()
             updateStateMark(t)
             t.shadow.opacity = drag?.tile === t ? shadowLift : shadowRest
             paintCap(t)
@@ -3423,13 +3427,10 @@ extension CanvasView {
         if backdrop.sublayers?.isEmpty == false {
             let depthOn = Backgrounds.cachedDepthEnabled && !calm
             let inMotion = fly != nil || steering != nil
-            if inMotion || drag != nil { Backgrounds.stopParallaxSpring() }  // it writes the camera it began with
-            let rawPtr = (!inMotion && window != nil && bounds.width > 1) ? viewPoint(seenAt) : nil
-            // a move keeps the place it had at rest: back to the middle was a jump of up to 9 points in one frame
-            if let p = rawPtr {
-                depthPointer = CGPoint(
-                    x: min(max(p.x / max(bounds.width, 1), 0), 1), y: min(max(p.y / max(bounds.height, 1), 0), 1))
-            }
+            // The spring writes the camera it began with, so it ends. The backdrop keeps the place it has, at the start of a
+            // move and at its end: another one was a jump of up to 9 points in one frame. The pointer's next move springs
+            // it on.
+            if inMotion || drag != nil, let at = Backgrounds.stopParallaxSpring() { depthPointer = at }
             let strength = depthOn ? Backgrounds.cachedParallaxStrength : 0
             Backgrounds.applyParallax(
                 in: backdrop, cameraOffset: cam.offset, scale: cam.scale,

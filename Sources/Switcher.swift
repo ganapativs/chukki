@@ -665,7 +665,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         byID = Dictionary(uniqueKeysWithValues: windowItems.map { ($0.tile.id, ($0.name, $0.detail)) })
         // Populate any instant bridge/hook tabs synchronously on frame 0.
         var instantTabs: [SwitcherItem] = []
-        for t in all {
+        for t in all where !v.isConcealed(t) {
             let wt = byID[t.id]?.name ?? ""
             #if HOOKS
                 if let hooked = Switcher.testTabsProvider?(t) {
@@ -703,12 +703,13 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         guard !BrowserRegistry.shared.isBridgeConnected else { return }
         indexGen += 1
         let gen = indexGen
-        let targets = v.ordered.filter { !$0.isWeb && $0.ax != nil && $0.pid != nil }.prefix(24).map {
-            (
-                id: $0.id, title: $0.window?.title ?? "", winName: byID[$0.id]?.name ?? "", ax: $0.ax,
-                pid: $0.pid!, bundle: $0.app?.bundleIdentifier, used: $0.used
-            )
-        }
+        let targets = v.ordered.filter { !$0.isWeb && $0.ax != nil && $0.pid != nil && !v.isConcealed($0) }.prefix(24)
+            .map {
+                (
+                    id: $0.id, title: $0.window?.title ?? "", winName: byID[$0.id]?.name ?? "", ax: $0.ax,
+                    pid: $0.pid!, bundle: $0.app?.bundleIdentifier, used: $0.used
+                )
+            }
         guard !targets.isEmpty else { return }
         axQueue.async { [weak self] in
             var collected:
@@ -744,7 +745,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
 
     /// A tile's two lines: your name for it, else its page title (without its own trailing dots); then profile + audio.
     func lines(_ t: Tile) -> (name: String, detail: String, text: String) {
-        let title = t.window?.title ?? ""
+        let title = v.isConcealed(t) ? Copy.Strip.hiddenTitle : t.window?.title ?? ""
         let own = v.tileNames[String(t.id)]
         let who = t.incognito ? Copy.Strip.incognito : t.profile ?? t.appName ?? ""
         let sound = t.media.says

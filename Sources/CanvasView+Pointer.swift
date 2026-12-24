@@ -143,22 +143,6 @@ private final class AuxTitledWindowCache {
         stale?.forEach { entries[$0] = nil }
         return false
     }
-    func framesInFront(of cw: NSWindow?, in view: CanvasView) -> [CGRect] {
-        guard let cw else { return [] }
-        ensureStarted(canvasWindow: cw)
-        guard !entries.isEmpty else { return [] }
-        var out: [CGRect] = []
-        for (k, e) in entries {
-            guard let aux = e.window, aux.isVisible, !aux.isMiniaturized else {
-                entries[k] = nil
-                continue
-            }
-            if e.inFrontOfCanvas || aux.level > cw.level {
-                out.append(view.convert(cw.convertFromScreen(e.frame), from: nil))
-            }
-        }
-        return out
-    }
 }
 
 extension CanvasView {
@@ -281,6 +265,7 @@ extension CanvasView {
     // u, v = where in the tile, 0...1 from its top-left. From then on every move, click, scroll and key is
     // Chrome's own.
     func goIn(_ t: Tile, u: CGFloat, v: CGFloat, click allowed: Bool = true, fly: Bool = true) {
+        guard t.paused != .concealed else { return }  // a page you cannot see gets no pointer (Conceal.swift)
         guard t.staged, let r = place(t) else {
             log("in: window \(t.id) is not at its place on the stage yet: no way in")
             guard t.window != nil else { return showToast(Copy.Toast.stillOpening) }
@@ -376,7 +361,7 @@ extension CanvasView {
     func endPress() {
         guard NSApp.isActive, NSWorkspace.shared.frontmostApplication != .current else { return }
         NSApp.activate(ignoringOtherApps: true)
-        guard mini?.letGoAt ?? 0 > CACurrentMediaTime() - 0.5, let t = focus else { return }
+        guard mini?.letGoAt ?? 0 > CACurrentMediaTime() - 0.5, let t = focus, !isConcealed(t) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             if self.focus === t, self.modal == nil, self.newWindowPopover == nil, self.renaming == nil, NSApp.isActive {
                 t.app?.activate()
@@ -385,16 +370,16 @@ extension CanvasView {
     }
     /// A click made by this app at p (screen points): move, down 10 ms later, up 40 ms after that (down and up
     /// at the same instant were lost, measured). `still` is asked before each. The pointer you see stays in
-    /// your hand (`Hand.put` runs asynchronously on `putQueue` with generation cancellation — zero main-thread usleep).
+    /// your hand (`Hand.putAsync`, off the main thread). No part waits on an earlier one: a mouse-up that was dropped left
+    /// Chrome with the button down.
     func madeClick(at p: CGPoint, while still: @escaping () -> Bool) {
-        let gen = hand?.currentPutGeneration()
         for (i, type) in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp].enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + [0, 0.01, 0.05][i]) {
                 guard still(),
                     let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)
                 else { return }
                 if let hand {
-                    hand.putAsync(p, generation: gen) { e.post(tap: .cghidEventTap) }
+                    hand.putAsync(p) { e.post(tap: .cghidEventTap) }
                 } else {
                     e.post(tap: .cghidEventTap)
                 }

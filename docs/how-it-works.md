@@ -17,10 +17,10 @@ Chukki doesn't patch Chrome, require an extension (an optional companion bridge 
 | Canvas, camera, input | `CanvasView` and its `+` files, `Geometry`, `Hand` |
 | Live pictures, hidden display, browsers | `Tile`, `Presenter`, `HiddenDisplay`, `Lid`, `ChromeAX`, `BrowserAdapter`, `Saver` |
 | Look, worlds, copy, sound | `Tokens`, `Themes`, `Backgrounds`, `TileChrome`, `Copy`, `SoundFX` |
-| Arranging | `Guides`, `Layouts`, `Stacks`, `Sizes`, `Picks`, `Lock`, `SmartRules` |
+| Arranging | `Guides`, `Layouts`, `Stacks`, `Sizes`, `Picks`, `Lock`, `SmartRules`, `Conceal` |
 | Getting around | `Switcher`, `FocusMode`, `SplitFocus`, `ZenMode`, `PageFull`, `MoveOut`, `Links`, `Scenes` |
 | Music and video | `PlayBar`, `Song`, `MediaCoordinator`, `Equalizer`, `MusicPane`, `MiniPlayer`, `VideoPart`, `Pip` |
-| Other interface | `Shelf`, `Clock`, `Settings`, `SettingsDispatch`, `SettingsWindow`, `ShortcutSheet`, `Onboarding`, `NewWindowPopover`, `Loader`, `AppStates`, `Toast` |
+| Other interface | `Shelf`, `Clock`, `Settings`, `SettingsDispatch`, `SettingsWindow`, `ShortcutSheet`, `Onboarding`, `NewWindowPopover`, `Loader`, `LaunchPill`, `AppStates`, `Toast` |
 | Checks | `SelfCheck`, and `WebTest`, `E2E` and `Meter` in test builds |
 
 ## Rules that came from measurements
@@ -38,6 +38,9 @@ Breaking one of these costs frames or stability, so measure before you change th
 - macOS sends no notice for `kAudioProcessPropertyIsRunningOutput`. `SoundWatch` listens to the process's running state and devices, which change within 5 ms.
 - Don't throttle live visible 120 Hz streams to 4 Hz or walk `AXWebArea` / call `askOpen` on quiet multi-tab Chromium windows.
 - Cap `lidPool` to `max(1, places.count)` at rest and retire spare virtual displays safely 3 s apart via `DisplayGate`.
+- Spread each scroll event over the frames until the next one (`steer`): 2 at 60 events a second. Decide that by the time between events alone; "is the last step over" is always yes, and the view stood still in every second frame.
+- Don't answer late frames with fewer pictures. Each step down and up changes streams, which makes the next late frame. `SystemPressure` listens to memory and heat only.
+- App Nap stays off to the end (`AppDelegate.awake`), also out of sight: the lid watch is a timer, and a late one leaves the hidden display behind a shut lid.
 - The display link sleeps at rest. Anything that `tick` moves must call `wake()` when it starts.
 - Don't call another process from the main thread on every pass.
 - A drag of the browser's header becomes a tile drag (`followFrame`, `grabHeader`, `carry`). Chukki sends the browser a mouse-up first, because a window that still follows the pointer would come along to your screen. From then on macOS says that no button is down, so ask `dragHeld`, not `NSEvent.pressedMouseButtons`, whether a tile drag goes on.

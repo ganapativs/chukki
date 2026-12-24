@@ -83,7 +83,7 @@ extension CanvasView {
             let size = split(of: t)?.was(t.id) ?? sizeKept(t)  // not the half's
             let zoom = ownZoom(t)
             let to = outFrame(home: home(t), size: size, on: screen)
-            let name = tileNames[String(t.id)] ?? t.tabTitle ?? t.window?.title ?? ""
+            let name = isConcealed(t) ? baseName(t) : tileNames[String(t.id)] ?? t.tabTitle ?? t.window?.title ?? ""
             let own = CGSize(width: size.width * zoom, height: size.height * zoom)
             outNames[t.id] = name
             let piled = piles.contains { $0.contains(t.id) }

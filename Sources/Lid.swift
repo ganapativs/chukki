@@ -29,7 +29,7 @@ final class LidWatch {
     private let ioLock = NSLock()
     private var last = 0
     private var paused = false
-    /// In degrees, 0.05 s old at most while active; reads on demand when paused. Any thread.
+    /// In degrees, 0.05 s old at most; read anew while nobody watches. Any thread.
     var angle: Int {
         lock.lock()
         let isPaused = paused
@@ -43,7 +43,7 @@ final class LidWatch {
         }
         return cached
     }
-    /// Pauses the 20 Hz HID timer when no hidden display exists or the Mac sleeps (zero background wakeups).
+    /// Stops asking while no hidden display needs it (watchLid).
     func setPaused(_ pause: Bool) {
         lock.lock()
         let changed = paused != pause
@@ -211,9 +211,14 @@ extension CanvasView {
         stopGroup.notify(queue: .main, execute: go)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: go)
     }
+    /// The lid is watched while there is a hidden display, also with your screen asleep: shut then, it is the same freeze.
+    /// And while the display is away: a lid that goes on falling must not look as if it had stood still (mayComeBack).
+    func watchLid() { lidWatch?.setPaused(!CanvasView.lidNeeded(stages: stages.count, away: lidAway)) }
+    static func lidNeeded(stages: Int, away: Bool) -> Bool { stages > 0 || away }
     /// Wakes `lidBack()` immediately on system wake or display parameter changes instead of waiting for 1 s backoff.
     func nudgeLidBack() {
-        guard lidAway, lidWatch != nil, !Tile.quitting else { return }
+        // a page on its way out of full screen (outs) is a display change of its own: its end asks lidBack
+        guard lidAway, lidWatch != nil, !Tile.quitting, outs.isEmpty else { return }
         lidBack(delay: 0.05)
     }
     /// The lid is open and you are back, or it never closed: a new hidden display, as at a launch. Asked until then,

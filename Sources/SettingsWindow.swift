@@ -935,7 +935,6 @@ struct AppearancePane: View {
         drawGenByTheme.removeValue(forKey: key)
         inFlightDraws.remove(key)
     }
-    private static let swatchQueue = DispatchQueue(label: "chukki.swatches", qos: .utility)
     static func cancelStaleCustomDraws(keeping liveKeys: Set<String>) {
         for key in drawGenByTheme.keys where key.hasPrefix("custom:") && !liveKeys.contains(key) {
             drawGenByTheme.removeValue(forKey: key)
@@ -984,7 +983,7 @@ struct AppearancePane: View {
             inFlightDraws.insert(t.name)
             expected[t.name] = next
         }
-        swatchQueue.async {
+        Backgrounds.queue.async {  // Glass reads Backgrounds.wall, which is this queue's
             var made: [String: NSImage] = [:]
             for t in themes {
                 let grid = t.gridStyle(t.name == current && !stored.isEmpty ? stored : nil)
@@ -1610,7 +1609,8 @@ private struct SettingsExpandRow<Trailing: View>: View {
 private struct BrowserSelectorSection: View {
     @ObservedObject var s: Settings
     @Binding var limitNote: Bool
-    @State private var installed: [BrowserDescriptor] = BrowserRegistry.shared.allInstalledBrowsers()
+    // filled by onAppear: an initial value here is worked out at each redraw
+    @State private var installed: [BrowserDescriptor] = []
 
     var body: some View {
         let enabledSet = BrowserRegistry.shared.enabledBundleIDs

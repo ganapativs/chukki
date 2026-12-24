@@ -190,6 +190,7 @@ final class ExtensionBridge: ObservableObject {
 
     func syncWithSetting() {
         if Settings.shared.bool(.extensionBridge) {
+            wireRegistry()  // here, not on the bridge's queue: the main thread reads these
             startAsync()
         } else {
             stopAsync()
@@ -205,6 +206,7 @@ final class ExtensionBridge: ObservableObject {
     }
 
     @discardableResult func start() -> Bool {
+        wireRegistry()
         if DispatchQueue.getSpecific(key: Self.queueKey) == ObjectIdentifier(self) {
             return startLocked()
         }
@@ -278,7 +280,6 @@ final class ExtensionBridge: ObservableObject {
         src.setCancelHandler { close(fd) }
         src.resume()
         acceptSource = src
-        wireRegistry()
         publish(running: true, connected: false, count: 0, status: "Waiting for extension")
         log("bridge: listening on \(socketURL.lastPathComponent)")
         return true

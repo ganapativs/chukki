@@ -1780,25 +1780,12 @@ func renderNextGen() {
         let clockOn = HotSettings.shared.clock
         ok("HotSettings.shared updates synchronously on setting change", clockOff && clockOn)
 
-        SystemPressure.resetForTesting()
-        defer { SystemPressure.resetForTesting() }
-        SystemPressure.recordCaptureHealth(focusedSkips: 10, now: 100.0)
-        let afterOneSkip = SystemPressure.isContentionActive(now: 100.5)
-        SystemPressure.recordCaptureHealth(focusedSkips: 10, now: 101.0)
-        let afterTwoSkips = SystemPressure.isContentionActive(now: 101.5)
         ok(
-            "SystemPressure contention activates on 2 consecutive bad capture seconds",
-            !afterOneSkip && afterTwoSkips
-                && SystemPressure.shedFPS(60, focused: false, hovered: false, underPressure: true) <= 5
+            "SystemPressure takes pictures and sharpness from windows you do not work in, from no other",
+            SystemPressure.shedFPS(60, focused: false, hovered: false, underPressure: true) <= 5
                 && SystemPressure.shedRes(1.0, focused: false, hovered: false, underPressure: true) <= 0.5
                 && SystemPressure.shedFPS(120, focused: true, hovered: false, underPressure: true) == 120
                 && SystemPressure.shedRes(1.0, focused: true, hovered: false, underPressure: true) == 1.0)
-        SystemPressure.resetForTesting()
-        SystemPressure.recordTickHealth(worstTickMs: 20.0, now: 200.0)
-        let afterOneTick = SystemPressure.isContentionActive(now: 200.5)
-        SystemPressure.recordTickHealth(worstTickMs: 20.0, now: 201.0)
-        let afterTwoTicks = SystemPressure.isContentionActive(now: 201.5)
-        ok("SystemPressure contention activates on 2 consecutive slow ticks", !afterOneTick && afterTwoTicks)
 
         let (swWin, swView, _) = makeCanvas(theme: "Graphite")
         let switcher = Switcher(swView)
@@ -1818,15 +1805,22 @@ func renderNextGen() {
             initialRowIDs.count == 7 && afterRowIDs == initialRowIDs)
         swWin.contentView = nil
 
-        var settled = true
+        swWin.contentView = swView  // the spring runs for a canvas in a window only
+        let still = CALayer()
+        still.addSublayer(CALayer())
+        Backgrounds.steerParallax(
+            in: still, view: swView, cameraOffset: .zero, scale: 1, pointer: CGPoint(x: 0.9, y: 0.1), intensity: 1,
+            calm: false)
+        ok("Backgrounds.steerParallax starts the spring", Backgrounds.isParallaxSpringRunning)
+        var settled = false
         for _ in 0..<240 {
             if !Backgrounds.stepParallax(dt: 1.0 / 120.0) {
                 settled = true
                 break
             }
-            settled = false
         }
         ok("Backgrounds.stepParallax settles cleanly to false", settled && !Backgrounds.isParallaxSpringRunning)
+        swWin.contentView = nil
 
         var fall = LidFall()
         let start = fall.take(120, at: 0.0)
@@ -1853,7 +1847,9 @@ func renderNextGen() {
                 }
             }
         }
-        ok("HotSettings concurrent reads and refreshes complete safely", true)
+        ok(
+            "HotSettings holds the settings after concurrent reads and refreshes",
+            HotSettings.shared.focusBackdrop == Settings.shared.string(.focusBackdrop))
 
         // Tile + Ears setup barrier drains per-tile setupQueues and Ears.setupQueue cleanly.
         let barrierTile = Tile(id: 9901, window: nil2(), size: CGSize(width: 800, height: 600), origin: .zero)
@@ -1891,8 +1887,8 @@ func renderNextGen() {
         }
         lsWin.contentView = nil
 
-        // Zero-shift launch restore: showSaved -> takeOver preserves frame & waking veil/dot;
-        // finishWaking clears both cleanly; calm adds zero pulse animation to wakeDot.
+        // Zero-shift launch restore: showSaved -> takeOver preserves frame & waking veil/light;
+        // finishWaking clears both cleanly; calm: the light stands still.
         do {
             let savedArg = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
             defer {
@@ -1918,7 +1914,7 @@ func renderNextGen() {
             let phFrame = ph?.layer.frame ?? .zero
             let phWaking = ph.map { lView.isWaking($0) } ?? false
             let phHasVeil = (ph?.veil?.opacity ?? 0) > 0
-            let phHasDot = ph.flatMap { lView.wakeDot(for: $0) } != nil
+            let phHasDot = ph?.shimmer?.superlayer != nil
             var framePreserved = false
             var takeoverWaking = false
             var takeoverVeil = false
@@ -1932,26 +1928,24 @@ func renderNextGen() {
                 framePreserved = real.layer.frame == phFrame
                 takeoverWaking = lView.isWaking(real)
                 takeoverVeil = (real.veil?.opacity ?? 0) > 0
-                takeoverDot = lView.wakeDot(for: real) != nil
+                takeoverDot = real.shimmer?.superlayer === real.layer
                 lView.finishWaking(real, animated: false)
                 clearedAfterFinish =
-                    !lView.isWaking(real) && (real.veil?.opacity ?? 0) == 0 && lView.wakeDot(for: real) == nil
+                    !lView.isWaking(real) && (real.veil?.opacity ?? 0) == 0 && real.shimmer == nil
 
                 UserDefaults.standard.setVolatileDomain(
                     ["theme": "Graphite", "motion": false], forName: UserDefaults.argumentDomain)
                 HotSettings.shared.refresh()
                 lView.setWaking(real, true, animated: false)
-                let calmDot = lView.wakeDot(for: real)
                 calmNoPulse =
-                    calmDot != nil && calmDot?.animation(forKey: "wakePulse") == nil
-                    && calmDot?.opacity == Tokens.WakeDot.calmOpacity
+                    real.shimmer != nil && real.shimmer?.sublayers == nil && real.shimmer?.animationKeys() == nil
                 lView.finishWaking(real, animated: false)
             }
             ok(
-                "showSaved -> takeOver preserves frame and waking veil/dot, finishWaking clears both",
+                "showSaved -> takeOver preserves frame and waking veil/light, finishWaking clears both",
                 phWaking && phHasVeil && phHasDot && framePreserved && takeoverWaking && takeoverVeil && takeoverDot
                     && clearedAfterFinish)
-            ok("calm mode adds zero wakePulse animation to wakeDot", calmNoPulse)
+            ok("calm mode: the light on a waking window stands still", calmNoPulse)
             lWin.contentView = nil
             lWin.close()
         }

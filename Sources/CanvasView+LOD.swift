@@ -95,7 +95,7 @@ extension CanvasView {
     /// True iff any eligible tile still needs a stream rate, sharpness, or filter update.
     func needsStreamWork() -> Bool {
         tiles.values.contains { t in
-            !Tile.held && t.paused != .shared && (t.want == nil || t.slow || t.lod.res == 0) && t.wanted.fps > 0
+            !Tile.held && !t.rests && (t.want == nil || t.slow || t.lod.res == 0) && t.wanted.fps > 0
                 && (t.wanted != t.lod || t.part != t.shown || t.filterDue)
         }
     }
@@ -192,6 +192,7 @@ extension CanvasView {
             }
             if fan != nil, drag == nil, resizing == nil, inside == nil, nearCard == nil { refan() }
             showOpeners()
+            updateNearShade()  // a neighbour closed, a drop, a stack closed: no move of the view says so
             if modal == nil, let f = focus, f.window != nil,
                 CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput) > 2.0
             {
@@ -261,7 +262,7 @@ extension CanvasView {
         // full size, 3 new streams in the tail (3 of 8 zooms late with that pass, 0 of 9 without).
         let views = window?.isVisible == false ? [] : fly.map { $0.near ? [$0.to] : [cam, $0.to] } ?? [cam]
         let around = bounds.insetBy(dx: -bounds.width, dy: -bounds.height)
-        // Battery saver & system RAM/thermal/contention pressure: asked once per pass at rest, never per frame.
+        // Battery saver & system RAM/thermal pressure: asked once per pass at rest, never per frame.
         let saver = full && Settings.shared.bool(.batterySaver) && onBattery()
         let underPressure = SystemPressure.isActive()
         let now = CACurrentMediaTime()
@@ -394,7 +395,7 @@ extension CanvasView {
         if full { lid(modal != nil ? [] : covered) }
         // At landing/rest (`fly == nil && steering == nil`), promote focused landed tiles to full 1.0 Retina
         // immediately without waiting 0.15 s for `lastMove`.
-        if full, !Tile.held, let f = focus, f.paused != .shared, f.wanted.fps > 0,
+        if full, !Tile.held, let f = focus, !f.rests, f.wanted.fps > 0,
             f.wanted.res >= 1.0 && f.lod.res < 1.0
         {
             f.setLOD(f.wanted)

@@ -1822,10 +1822,6 @@ final class NativeMusicBridge {
                     done(nil)
                     return
                 }
-                if c.window?.occlusionState.contains(.visible) == false {
-                    done(nil)
-                    return
-                }
             }
             self.queue.async { [weak self] in
                 guard let self else {

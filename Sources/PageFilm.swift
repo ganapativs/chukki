@@ -271,20 +271,18 @@ final class PageCover: NSView {
         posAnim.fromValue = NSValue(point: CGPoint(x: fromFrame.midX, y: fromFrame.midY))
         posAnim.toValue = NSValue(point: CGPoint(x: r.midX, y: r.midY))
         posAnim.duration = Tokens.filmGrow
-        posAnim.timingFunction = Self.curve
+        posAnim.timingFunction = Tokens.settle
         let xformAnim = CABasicAnimation(keyPath: "transform")
         xformAnim.fromValue = NSValue(caTransform3D: CATransform3DMakeScale(sx, sy, 1))
         xformAnim.toValue = NSValue(caTransform3D: CATransform3DIdentity)
         xformAnim.duration = Tokens.filmGrow
-        xformAnim.timingFunction = Self.curve
+        xformAnim.timingFunction = Tokens.settle
         film.bounds = CGRect(origin: .zero, size: r.size)
         film.position = CGPoint(x: r.midX, y: r.midY)
         film.transform = CATransform3DIdentity
         film.add(posAnim, forKey: "position")
         film.add(xformAnim, forKey: "transform")
     }
-    /// Quick to leave, long to settle, as a sheet of the system.
-    private static let curve = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1)
     private func fade(_ l: CALayer, to o: Float, _ seconds: Double) {
         let m = CABasicAnimation(keyPath: "opacity")
         (m.fromValue, m.toValue, m.duration, m.timingFunction) = (

@@ -504,9 +504,7 @@ struct DiaAdapter: BrowserAdapter {
     let bundleIDs: Set<String> = ["company.thebrowser.dia", "company.thebrowser.Browser"]
 
     private static let cacheLock = NSLock()
-    private static let inspectQueue = DispatchQueue(label: "chukki.dia.inspect", qos: .utility)
     private static var privateByWindowID: [CGWindowID: (title: String, isPrivate: Bool, at: Double)] = [:]
-    private static var inspectingIDs = Set<CGWindowID>()
 
     static func ownsBundle(_ bundleID: String) -> Bool {
         bundleID == "company.thebrowser.dia" || bundleID == "company.thebrowser.Browser"
@@ -594,31 +592,26 @@ struct DiaAdapter: BrowserAdapter {
     }
 
     static func recordWindowAX(id: CGWindowID, element: AXUIElement) {
-        // Defer the 90-node AX BFS off `axMap`/`refresh()` onto a background `.utility` queue so window discovery
-        // never blocks on inspecting Dia/Arc chrome trees.
+        // Once a window, and before this look goes on (off the main thread already): a private window that is not known
+        // as one yet would have its title saved.
         cacheLock.lock()
-        let alreadyKnown = privateByWindowID[id] != nil
-        let shouldInspect = !alreadyKnown && inspectingIDs.insert(id).inserted
+        let known = privateByWindowID[id] != nil
         cacheLock.unlock()
-        guard shouldInspect else { return }
-        inspectQueue.async {
-            let title = axString(element, kAXTitleAttribute) ?? ""
-            let priv = inspectPrivateWindow(element, title: title)
-            let now = CACurrentMediaTime()
-            cacheLock.lock()
-            inspectingIDs.remove(id)
-            privateByWindowID[id] = (title, priv, now)
-            if privateByWindowID.count > 128 {
-                privateByWindowID = privateByWindowID.filter { now - $0.value.at < 3600 }
-            }
-            cacheLock.unlock()
+        guard !known else { return }
+        let title = axString(element, kAXTitleAttribute) ?? ""
+        let priv = inspectPrivateWindow(element, title: title)
+        let now = CACurrentMediaTime()
+        cacheLock.lock()
+        privateByWindowID[id] = (title, priv, now)
+        if privateByWindowID.count > 128 {
+            privateByWindowID = privateByWindowID.filter { now - $0.value.at < 3600 }
         }
+        cacheLock.unlock()
     }
 
     static func prune(keeping alive: Set<CGWindowID>) {
         cacheLock.lock()
         privateByWindowID = privateByWindowID.filter { alive.contains($0.key) }
-        inspectingIDs.formIntersection(alive)
         cacheLock.unlock()
     }
 

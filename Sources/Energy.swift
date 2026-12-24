@@ -5,56 +5,17 @@ import Foundation
 import IOKit
 import QuartzCore
 
-/// Thread-safe system memory, thermal & contention pressure tracker (30 s decay after macOS memory warnings,
-/// 15 s decay after sustained capture skips or frame-tick overruns) so non-focused background tiles shed capture
-/// FPS and resolution under heavy unified-memory/GPU contention while keeping the focused/hovered tile locked
-/// at 120 Hz / 1.0x Retina.
+/// macOS is short of memory (for 30 s after its warning) or hot: windows you do not work in give up pictures and
+/// sharpness. Not on late frames or skipped pictures: each step down and up again changes streams, which costs 3 to 6
+/// frames, so one late frame a second kept itself going (9 and 17 times in two runs, 15 s each: that was the jitter).
 enum SystemPressure {
     static let cooldownSeconds: Double = 30.0
-    static let contentionCooldownSeconds: Double = 15.0
     private static let lock = NSLock()
     private static var pressureUntil = 0.0
-    private static var contentionUntil = 0.0
-    private static var captureBadStreak = 0
-    private static var lastCaptureAt = 0.0
-    private static var tickBadStreak = 0
-    private static var lastTickAt = 0.0
 
     static func noteMemoryPressure(now: Double = CACurrentMediaTime()) {
         lock.lock()
         pressureUntil = max(pressureUntil, now + cooldownSeconds)
-        lock.unlock()
-    }
-
-    /// Feeds per-second focused fast-tile skipped-frame counts: > 6 skips/s for 2 consecutive seconds triggers
-    /// 15 s of background-tile contention shedding while preserving the focused 120 Hz tile.
-    static func recordCaptureHealth(focusedSkips: Int, now: Double = CACurrentMediaTime()) {
-        lock.lock()
-        if focusedSkips > 6 {
-            captureBadStreak = (lastCaptureAt > 0 && now - lastCaptureAt <= 3.0) ? captureBadStreak + 1 : 1
-            if captureBadStreak >= 2 {
-                contentionUntil = max(contentionUntil, now + contentionCooldownSeconds)
-            }
-        } else {
-            captureBadStreak = 0
-        }
-        lastCaptureAt = now
-        lock.unlock()
-    }
-
-    /// Feeds per-second worst display-tick gap in ms: > 14 ms for 2 consecutive seconds triggers 15 s of
-    /// background-tile contention shedding while preserving the focused 120 Hz tile.
-    static func recordTickHealth(worstTickMs: Double, now: Double = CACurrentMediaTime()) {
-        lock.lock()
-        if worstTickMs.isFinite, worstTickMs > 14.0 {
-            tickBadStreak = (lastTickAt > 0 && now - lastTickAt <= 3.0) ? tickBadStreak + 1 : 1
-            if tickBadStreak >= 2 {
-                contentionUntil = max(contentionUntil, now + contentionCooldownSeconds)
-            }
-        } else {
-            tickBadStreak = 0
-        }
-        lastTickAt = now
         lock.unlock()
     }
 
@@ -64,14 +25,7 @@ enum SystemPressure {
     ) -> Bool {
         if thermal == .serious || thermal == .critical { return true }
         lock.lock()
-        let active = now < pressureUntil || now < contentionUntil
-        lock.unlock()
-        return active
-    }
-
-    static func isContentionActive(now: Double = CACurrentMediaTime()) -> Bool {
-        lock.lock()
-        let active = now < contentionUntil
+        let active = now < pressureUntil
         lock.unlock()
         return active
     }
@@ -89,11 +43,6 @@ enum SystemPressure {
     static func resetForTesting() {
         lock.lock()
         pressureUntil = 0
-        contentionUntil = 0
-        captureBadStreak = 0
-        lastCaptureAt = 0
-        tickBadStreak = 0
-        lastTickAt = 0
         lock.unlock()
     }
 }

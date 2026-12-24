@@ -4,14 +4,14 @@ import ScreenCaptureKit
 
 /// Why a tile shows its last picture and no live one. One at a time; a click on it does what the strip says (wakeUp).
 enum Paused: String {
-    case stale, minimized, shared
+    case stale, minimized, shared, concealed
     var says: String? {
         switch self {
         case .stale: Copy.Strip.paused
         case .minimized: Copy.Strip.minimized
-        case .shared: nil
+        case .shared, .concealed: nil
         }
-    }  // shared: the leaf says it (Saver.swift)
+    }  // shared: the leaf says it (Saver.swift); concealed: the frost does (Conceal.swift)
 }
 /// What Chrome's tab strip says of the window's sound. says: the words for it, none when quiet.
 enum Media: String {
@@ -68,8 +68,6 @@ final class Tile: NSObject, SCStreamOutput {
     var pointerActive = false  // under Tile.lock: true while pointer is inside or hovering this tile
     // Main-thread hover dwell (130 ms) and cooldown (300 ms) timestamps for warmth(_:).
     var hoverEnterAt = 0.0, hoverLeaveAt = 0.0, hoverWarmed = false
-    // Async-cached AXFullScreen state for non-blocking CanvasView.pageUp reads.
-    var cachedAxFullScreen = false, axFullScreenCheckedAt = 0.0, axFullScreenPending = false
     static let lock = NSLock()  // guards pending, pixels and every tile's frames
     static var pending: [CGWindowID: Any] = [:]  // newest picture per tile, shown on the next display tick
     static var pixels = 0, reconfigs = 0  // since the last report
@@ -103,7 +101,14 @@ final class Tile: NSObject, SCStreamOutput {
     /// The real window's size in points: a size preset (Desktop, Tablet, Mobile) changes it and Chrome lays the
     /// page out again. A size change updates the stream at once so Chrome's new aspect ratio lands in the same
     /// commit as `sized(t)` instead of stretching the previous picture.
-    var size: CGSize { didSet { if size != oldValue, lodAt > 0, lod.fps > 0, lod.res > 0 { setLOD(lod) } } }
+    var size: CGSize {
+        didSet {
+            Tile.lock.lock()
+            _reflowSizes.new = size  // sizing is set before the size (takeSize)
+            Tile.lock.unlock()
+            if size != oldValue, lodAt > 0, lod.fps > 0, lod.res > 0 { setLOD(lod) }
+        }
+    }
     // the size asked of Chrome and not answered yet: the view flies to that one (tileView)
     var want: CGSize? { didSet { slow = false } }
     var slow = false  // Chrome has not answered in 0.3 s: the stream no longer waits for it (tick)
@@ -233,6 +238,13 @@ final class Tile: NSObject, SCStreamOutput {
     private var _needsReflowProbe = false
     private var _reflowSizes: (old: CGSize, new: CGSize) = (.zero, .zero)
     private var _reflowProbe: (isGutter: Bool, signature: [UInt8])?
+    #if HOOKS
+        var reflowSizes: (old: CGSize, new: CGSize) {
+            Tile.lock.lock()
+            defer { Tile.lock.unlock() }
+            return _reflowSizes
+        }
+    #endif
     var needsReflowProbe: Bool {
         get {
             Tile.lock.lock()
@@ -285,7 +297,8 @@ final class Tile: NSObject, SCStreamOutput {
             cur.lastSurface = surface
             cur.reportMeter = reportMeter
             directFeed = cur
-        } else {
+        } else if Tile.paced[id] == nil {
+            // a picture that still waits its turn is older than the next one: that one first
             directFeed = DirectFeed(
                 presenter: presenter, width: width, height: height, crop: crop, rect: rect, lastSurface: surface,
                 statsFlushedAt: CACurrentMediaTime(), reportMeter: reportMeter)
@@ -383,8 +396,9 @@ final class Tile: NSObject, SCStreamOutput {
         closer = CALayer(), shadow = CALayer()
     let mono = CALayer(), monoText = CATextLayer()  // The profile's letter after the key cap
     // Consolidated header layers: one priority `stateMark` (audio > Always-Live > saver) on the left, and
-    // 3 right-side hover actions (`focusMark`, `moreMark`, `closer`). Saves 6 CALayers per tile.
-    let focusMark = CALayer(), moreMark = CALayer(), stateMark = CALayer(), browserMark = CALayer()
+    // 4 right-side hover actions (`hideMark`, `focusMark`, `moreMark`, `closer`). Saves 6 CALayers per tile.
+    let focusMark = CALayer(), moreMark = CALayer(), hideMark = CALayer(), stateMark = CALayer(),
+        browserMark = CALayer()
     // the strip text's own width in screen points (name): the label is never wider, so a short title is not
     // drawn again at each zoom
     var titleW = CGFloat.greatestFiniteMagnitude
@@ -646,6 +660,8 @@ final class Tile: NSObject, SCStreamOutput {
             }
         }
     }
+    // Conceal.swift: the glass over hidden contents; frostSpot: you show it again, and it draws back to this point
+    var frost: Frost?, frostSpot: CGPoint?
     var forced = false, veil: CALayer?, shimmer: CALayer?, sneak: CALayer?, badge: CALayer?,
         // says: a placeholder's line in its middle; its superlayer is the placeholder's face (Loader.swift)
         opener: CALayer?, says: CATextLayer?, cross: CALayer?  // cross: a moved-out window's card (MoveOut.swift)
@@ -687,6 +703,7 @@ final class Tile: NSObject, SCStreamOutput {
 
     /// fresh = make a new stream also when the old one could be changed (its pictures stayed at the old size).
     func setLOD(_ l: LOD, fresh: Bool = false) {
+        guard paused != .concealed else { return }  // nobody sees it: no stream, whoever asks
         // closing: its window may be gone already; a tile that comes back gets its level at the next frame.
         // Never start or reconfigure a stream while asleep, or with zero rate/resolution (1/0 runs uncapped).
         guard !Tile.held, !(Tile.isSystemAsleep?() ?? false), !closing, paused != .shared, l.fps > 0, l.res > 0 else {
@@ -999,52 +1016,11 @@ final class Tile: NSObject, SCStreamOutput {
         setupQueue.async(execute: workItem)
     }
 
-    func present(_ surface: Any, _ w: Int, _ h: Int) {  // any thread; no main-thread work per picture
-        Tile.lock.lock()
-        if closed {
-            Tile.lock.unlock()
-            return
-        }  // a late picture of a window that closed is about 27 MB
-        if fast {
-            var q = Tile.paced[id] ?? []
-            // The window's own surface comes up to 169 times a second at a 120 Hz stage (measured):
-            // Chrome's page and its other layers land apart in one frame. Two pictures less than half a
-            // frame apart are one frame: the newer replaces the older, so the queue holds one picture
-            // per frame and never drops a real one.
-            if let last = q.last, last.1 > 0, pictureStageTime > last.1,
-                pictureStageTime - last.1 < Tile.second / UInt64(2 * stageHz)
-            {
-                q[q.count - 1] = (surface, pictureStageTime)
-                overwritten += 1
-            } else {
-                if q.count >= 2 {
-                    q.removeFirst()
-                    overwritten += 1
-                }
-                q.append((surface, pictureStageTime))
-            }
-            Tile.paced[id] = q
-            Tile.pacedAt = CACurrentMediaTime()
-        } else {
-            if Tile.pending[id] != nil { overwritten += 1 }
-            Tile.pending[id] = surface
-        }
-        Tile.pixels += w * h
-        frames += 1
-        got = w
-        lastPicture = CACurrentMediaTime()
-        let hop = Tile.asleep && !Tile.hopping
-        if hop { Tile.hopping = true }
-        Tile.lock.unlock()
-        if hop { DispatchQueue.main.async { Tile.show?() } }
-    }
-
-    private var healthWindowStart = 0.0, healthSkips = 0  // under Tile.lock: 1 s focused skip window
-
     /// Under Tile.lock, at the stage's rate only. The stage frame's time (mach units) gives the frames the
-    /// stream never sent, and feeds per-second skip health into SystemPressure for contention shedding.
-    func count(_ a: [SCStreamFrameInfo: Any], now: Double = CACurrentMediaTime()) -> Int? {
-        guard fast, let t = (a[.displayTime] as? NSNumber)?.uint64Value, t > lastStageTime else { return nil }
+    /// stream never sent. That does not show a pool that is too small: macOS also skips frames of a page that stands
+    /// still.
+    func count(_ a: [SCStreamFrameInfo: Any]) {
+        guard fast, let t = (a[.displayTime] as? NSNumber)?.uint64Value, t > lastStageTime else { return }
         let ms = { (d: UInt64) in Double(d) / Double(Tile.second) * 1000 }
         let period = 1000 / Double(stageHz)
         if lastStageTime > 0 {
@@ -1053,21 +1029,9 @@ final class Tile: NSObject, SCStreamOutput {
                 let k = Int((gap / period).rounded()) - 1
                 skipped += k
                 stretch += k
-                healthSkips += k
             }
         }
         lastStageTime = t
-        if healthWindowStart == 0 {
-            healthWindowStart = now
-            return nil
-        }
-        if now - healthWindowStart >= 1.0 {
-            let report = healthSkips
-            healthSkips = 0
-            healthWindowStart = now
-            return report
-        }
-        return nil
     }
 
     func stream(_ s: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -1087,20 +1051,17 @@ final class Tile: NSObject, SCStreamOutput {
         let cur = s === stream
         if cur { heard = ObjectIdentifier(s) }
         if idleOrEmpty {
-            var reportSkips: Int?
             if let st = status, (st == .idle || st == .complete), cur, let a {
                 idle += 1
-                reportSkips = count(a, now: now)
+                count(a)
                 stretch += 1
             }
             Tile.lock.unlock()
-            if let reportSkips { SystemPressure.recordCaptureHealth(focusedSkips: reportSkips, now: now) }
             return
         }
-        var reportSkips: Int?
         var stageTime: UInt64 = 0
         if let a, cur, a[.status] != nil {
-            reportSkips = count(a, now: now)
+            count(a)
             stageTime = (a[.displayTime] as? NSNumber)?.uint64Value ?? 0
             pictureStageTime = stageTime
         } else {
@@ -1108,7 +1069,7 @@ final class Tile: NSObject, SCStreamOutput {
         }
         let lid = lidded || (stageTime > 0 && stageTime < unlidAt) || machNow < holdTill
         let justOpen = !lid && unlidAt > 0 && machNow < unlidAt + 3 * Tile.second
-        let old = cur ? retiring : nil
+        let old = cur && surface != nil ? retiring : nil  // the old one ends when the new one has a picture
         let odd = strange.map { $0.stream == ObjectIdentifier(s) && machNow < $0.till } == true
         let mine = (cur || s === retiring) && !lid && !odd
         let quick = fast
@@ -1121,7 +1082,6 @@ final class Tile: NSObject, SCStreamOutput {
         if old != nil { retiring = nil }
         Tile.lock.unlock()
 
-        if let reportSkips { SystemPressure.recordCaptureHealth(focusedSkips: reportSkips, now: now) }
         // Never block the capture callback on SCStream stopCapture XPC.
         if let old { Tile.setup.async { Tile.end(old, output: self) } }
         guard let pb, let surface else { return }
@@ -1240,8 +1200,12 @@ final class Tile: NSObject, SCStreamOutput {
                 got = bw
                 lastPicture = now
             } else {
+                directFeed = nil  // this one waits its turn, so the next one must not go past it
                 if fast {
                     var q = Tile.paced[id] ?? []
+                    // The window's own surface comes up to 169 times a second at a 120 Hz stage (measured): Chrome's page
+                    // and its other layers land apart in one frame. Two pictures less than half a frame apart are one
+                    // frame: the newer replaces the older.
                     if let last = q.last, last.1 > 0, stageTime > last.1,
                         stageTime - last.1 < Tile.second / UInt64(2 * stageHz)
                     {
@@ -1300,10 +1264,13 @@ final class Tile: NSObject, SCStreamOutput {
         let changed = pointerActive != on
         pointerActive = on
         Tile.lock.unlock()
+        // off the main thread: the capture queue holds this lock while it asks for the window list
         if changed, on {
-            captureStateLock.lock()
-            staticSkip = 0
-            captureStateLock.unlock()
+            setupQueue.async {
+                self.captureStateLock.lock()
+                self.staticSkip = 0
+                self.captureStateLock.unlock()
+            }
         }
     }
 

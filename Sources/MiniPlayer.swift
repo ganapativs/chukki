@@ -573,8 +573,8 @@ extension CanvasView {
         }
         if !busy {
             discoverFloatingPipIfNeeded()
-            watchProtectedDesktopReturn()
         }
+        watchProtectedDesktopReturn()  // also out of sight: that is where you watch it
         mini?.showState()
         if pickMini() !== mini?.tile { settled = false }  // the pass at rest changes it (updateLOD)
     }

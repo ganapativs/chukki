@@ -55,7 +55,8 @@ extension CanvasView {
         let b = t.badge.map { $0.isHidden ? 0 : $0.bounds.width + 6 } ?? 0
         let showMore = W >= 180
         let showFocus = W >= 220
-        let actionsW: CGFloat = 30 + (showMore ? 22 : 0) + (showFocus ? 22 : 0)
+        let showHide = W >= 260
+        let actionsW: CGFloat = 30 + (showMore ? 22 : 0) + (showFocus ? 22 : 0) + (showHide ? 22 : 0)
         let room = actionsW + b  // a pile's badge sits left of the actions (Stacks.swift)
         let w = min(max(W - t.label.position.x - room - 4, 0), t.titleW)
         // never wider than its text, nor than its tile on the screen, and the actions have their room
@@ -88,19 +89,15 @@ extension CanvasView {
             rx -= 22
             t.focusMark.position.x = rx
         }
+        if showHide { t.hideMark.position.x = rx - 22 }
         t.moreMark.blend(hidden: !showMore)
         t.focusMark.blend(hidden: !showFocus)
-        // Right-gutter 6 pt waking dot (sits inside the existing hover-action gutter: 0.0 pt layout shift).
-        if let dot = wakeDot(for: t) {
-            let d = Tokens.WakeDot.size
-            dot.position = CGPoint(x: W - 18, y: 13)
-            dot.bounds = CGRect(x: 0, y: 0, width: d, height: d)
-            dot.isHidden = W < 140 || t.strip.isHidden || !isWaking(t)
-        }
+        t.hideMark.blend(hidden: !showHide)
+        if !moving, isWaking(t) { fitWakeLine(t) }
         // Dock the stack count capsule cleanly right after the visible title text (clamped clear of actions).
         if b > 0, let badge = t.badge {
             let bw = badge.bounds.width
-            let rightEdge = W - (W < 180 ? 30 : W < 220 ? 52 : Chrome.actions) - 4
+            let rightEdge = W - actionsW - 4
             let titleEnd = t.label.position.x + min(w, t.titleW) + 8
             let bx = max(t.label.position.x + 4, min(titleEnd, rightEdge - bw))
             badge.position.x = bx + bw / 2
@@ -114,8 +111,11 @@ extension CanvasView {
     /// and the title is what tells windows apart).
     func baseName(_ t: Tile) -> String { tileNames[String(t.id)] ?? title(t) }
     /// The page's title: the live one from Chrome's notification, else the window list's; then the profile when
-    /// the strip has no letter for it.
+    /// the strip has no letter for it. A hidden window's is not shown anywhere (Conceal.swift).
     func title(_ t: Tile, profile: Bool = true) -> String {
+        isConcealed(t) ? Copy.Strip.hiddenTitle : pageTitle(t, profile: profile)
+    }
+    func pageTitle(_ t: Tile, profile: Bool = true) -> String {
         let privLabel =
             t.incognito ? BrowserRegistry.shared.privateLabel(for: t.app?.bundleIdentifier) : ""
         return [
@@ -196,7 +196,7 @@ extension CanvasView {
         f.bezelStyle = .roundedBezel
         f.controlSize = .small
         f.focusRingType = .none
-        f.stringValue = tileNames[String(t.id)] ?? t.tabTitle ?? t.window?.title ?? ""
+        f.stringValue = tileNames[String(t.id)] ?? (isConcealed(t) ? "" : t.tabTitle ?? t.window?.title ?? "")
         f.placeholderString = Copy.Strip.renamePlaceholder
         f.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         f.tag = Int(t.id)
@@ -355,7 +355,7 @@ extension CanvasView {
             })  // centre, last use, your scale, the window's size
         var titles = Dictionary(
             uniqueKeysWithValues: tiles.values.filter { $0.window != nil && !$0.incognito }.map {
-                (String($0.id), title($0))
+                (String($0.id), pageTitle($0))
                 // the page title: the launch placeholders and the match of a reopened window (Stage
                 // refresh) compare with it; your name is in tileNames. Never an incognito page's
                 // title on disk
@@ -400,6 +400,9 @@ extension CanvasView {
             tileColours = tileColours.filter { now[$0.key] != nil }
             UserDefaults.standard.set(tileColours, forKey: "colours")
         }
+        if !now.isEmpty, concealed.contains(where: { now[$0] == nil }) {
+            concealed.formIntersection(now.keys)
+        }
     }
     /// The last run's windows that may still come back (launchIDs): empty, and forgotten, from 60 s after launch.
     /// A window of the last run came back under a new number: its saved place, name, colour and title go with it.
@@ -415,6 +418,7 @@ extension CanvasView {
             tileColours[new] = v
             UserDefaults.standard.set(tileColours, forKey: "colours")
         }
+        if concealed.remove(old) != nil { concealed.insert(new) }
         if let v = tileTitles.removeValue(forKey: old) { tileTitles[new] = v }
         if let v = launchMeta.removeValue(forKey: old) {
             launchMeta[new] = v
@@ -510,6 +514,7 @@ extension CanvasView {
     /// of it, and the spill layer shows the whole, over the canvas and the tiles around, at the grown part's
     /// place. A grown one that comes late, after the menus closed: on the tile only.
     func show(_ t: Tile, _ surface: Any) {
+        guard t.paused != .concealed else { return }  // one that was on its way when you hid the window (Conceal.swift)
         let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
         // Hold the optimistic target-size snapshot crisp until Chrome starts sending the resized layout.
         if t.morphHold != nil, t.sizing == nil {
@@ -646,6 +651,7 @@ extension CanvasView {
         // tile.appear (Loader.swift). Not when it takes over a placeholder: that one already came in
         if appearing { appear(t) }
         firstTileRing(t)  // delight 1, once ever
+        stayConcealed(t)  // hidden before it left, or in the last run: covered before its first picture (Conceal.swift)
         return t
     }
 

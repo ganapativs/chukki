@@ -403,12 +403,11 @@ extension CanvasView {
         directStill = 0
         CATransaction.commit()
     }
-    /// Once a second: feeds tick-health telemetry into SystemPressure, updates direct fast-path counters, and tears
+    /// Once a second: a new pass when the pressure on the Mac changed, the direct fast-path counters, and tears
     /// down idle Metal drawables (8 s while focused/full-screen, 2 s otherwise) without writing `t.layer.contents`
     /// every second underneath the opaque Metal layer.
     func restDirect() {
         let wasPressure = Self.lastReportedPressure
-        SystemPressure.recordTickHealth(worstTickMs: worstTick * 1000)
         let nowPressure = SystemPressure.isActive()
         if nowPressure != wasPressure {
             Self.lastReportedPressure = nowPressure

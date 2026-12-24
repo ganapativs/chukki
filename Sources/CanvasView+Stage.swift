@@ -368,7 +368,7 @@ extension CanvasView {
             lidWatch = LidWatch { [weak self] in self?.lidFalls() }
             log("lid: \(lidWatch == nil ? "no angle sensor in this Mac" : "watching its angle")")
         }
-        lidWatch?.setPaused(stages.isEmpty || systemAsleep)
+        watchLid()
         // Pointer() puts a pointer that wanders onto the stage back, also before layoutStage
         // runs
         whereStages()
@@ -1187,7 +1187,7 @@ extension CanvasView {
             let delay = max(0.1, min(0.5, earliestExpiry - now))
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, !Tile.quitting else { return }
-                if self.tiles.values.contains(where: { $0.lod.res == 0 && $0.window != nil && $0.paused != .shared }) {
+                if self.tiles.values.contains(where: { $0.lod.res == 0 && $0.window != nil && !$0.rests }) {
                     self.settled = false
                     self.streamsCheckDue = true
                     self.wake()
@@ -1246,6 +1246,8 @@ extension CanvasView {
         frontThen = yours ? NSWorkspace.shared.frontmostApplication?.processIdentifier : nil
         let still = { [weak self] in self?.mayFront(t) == true }
         let give = { [weak self] in
+            // a page you cannot see gets no keys: they are the canvas's (Conceal.swift)
+            if t.paused == .concealed { return self?.keysHome(t) ?? () }
             guard still() else { return }
             self?.raising += 1
             focusQueue.async {
@@ -1270,7 +1272,7 @@ extension CanvasView {
         // Another window shares t's place: raise t's now (no activation), so a press during the flight with
         // the pointer already on the stage (goIn) is t's. Also when its app has the keyboard already: what you type in
         // the flight is then t's, and no activation is needed.
-        if fly != nil, sharesPlace(t) || frontThen != nil && frontThen == t.pid {
+        if fly != nil, t.paused != .concealed, sharesPlace(t) || frontThen != nil && frontThen == t.pid {
             focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) }
         }
         t.region = r
@@ -1286,7 +1288,8 @@ extension CanvasView {
     /// The keyboard may still go to t: you have not gone to another window, app or Space since, and no panel or
     /// name field is open.
     func mayFront(_ t: Tile) -> Bool {
-        !Tile.quitting && focus === t && SettingsWindow.shownAt < frontAt && modal == nil && renaming == nil
+        !Tile.quitting && focus === t && t.paused != .concealed && SettingsWindow.shownAt < frontAt && modal == nil
+            && renaming == nil
             && !namingSoon && window?.isOnActiveSpace == true
             && frontAllowed(
                 own: NSApp.isActive || familyFront, now: NSWorkspace.shared.frontmostApplication?.processIdentifier,
@@ -1309,7 +1312,9 @@ extension CanvasView {
                 // thread
                 let focused = chromeFocused(pid) == id
                 DispatchQueue.main.async {
-                    guard let self, let t, !Tile.quitting, self.tiles[id] === t else { return then(false) }
+                    guard let self, let t, !Tile.quitting, self.tiles[id] === t, t.paused != .concealed else {
+                        return then(false)  // hidden meanwhile: no click, no key and no raise for it any more
+                    }
                     let ready =
                         focused && (keys || self.raising == 0)
                         // the tile's own app: Chrome, or X's own process
@@ -1985,6 +1990,12 @@ extension CanvasView {
                                     CGWindowID(k).map { !alive.contains($0) } == true && (w.title ?? "").count > 0
                                         && self.tileTitles[k]?.hasPrefix(w.title ?? "") == true
                                 }
+                            if heir == nil, !mine, tearSpot == nil, self.savedPlaces[String(w.windowID)] == nil,
+                                self.mayBeConcealed(app: w.owningApplication?.bundleIdentifier, alive: alive.contains)
+                            {
+                                self.concealed.insert(String(w.windowID))
+                                log("conceal: window \(w.windowID) may be one you hid in the last run: hidden")
+                            }
                             if let k = heir {
                                 self.rekey(k, to: String(w.windowID))
                                 log(
@@ -2272,10 +2283,6 @@ extension CanvasView {
             || tiles.values.contains { $0.lod.res == 0 }
             || stagedChanged || miniChanged
         if changed || !settled {
-            // Only skip redundant commits when already settled; never drop pending `!settled` LOD/map updates.
-            if settled && (page != nil || directTile != nil) && !changed && !metaChanged {
-                return
-            }
             settled = false
             // a full pass now when the view rests, else at the next rest; new tiles get their stream at once
             updateLOD()

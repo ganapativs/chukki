@@ -37,8 +37,8 @@ enum Chrome {
     }
     // the focus ring and the pick ring
     static let ringActions = still("position", "bounds", "borderWidth", "cornerRadius", "borderColor")
-    // the strip's right end: Focus, More (`⋯`) and Close, 22 points each and 8 of air
-    static let actions: CGFloat = 74
+    // the strip's right end: Hide, Focus, More (`⋯`) and Close, 22 points each and 8 of air
+    static let actions: CGFloat = 96
     static let mapBlock: CGFloat = 0.38  // a window's block on the map, of the ink, when it has no colour
     /// The close mark (`xmark`) in the theme's ink: one picture for every strip, made again only on a theme change.
     /// 11 points medium: the one size and weight of the strip's marks (close, Fit, Window Size, sound), taste-apple 6.
@@ -136,7 +136,7 @@ extension CanvasView {
         t.mono.cornerRadius = 8
         t.mono.isHidden = true
         t.mono.addSublayer(t.monoText)
-        for m in [t.focusMark, t.moreMark, t.stateMark] {
+        for m in [t.hideMark, t.focusMark, t.moreMark, t.stateMark] {
             m.anchorPoint = .zero
             m.bounds = CGRect(x: 0, y: 0, width: 18, height: 16)
             m.position.y = 8
@@ -154,7 +154,8 @@ extension CanvasView {
         t.browserMark.isHidden = true
         t.focusMark.contents = headMarks["focus"]
         t.moreMark.contents = headMarks["more"]
-        for m in [t.focusMark, t.moreMark] { m.opacity = 0 }
+        paintHideMark(t)
+        for m in [t.hideMark, t.focusMark, t.moreMark] { m.opacity = 0 }
         t.monoText.font = Tokens.font(Tokens.monoLetter)
         t.monoText.fontSize = Tokens.monoLetter.size
         t.monoText.alignmentMode = .center
@@ -167,7 +168,7 @@ extension CanvasView {
         clip.addSublayer(t.label)
         for l in [
             t.keyCap, t.keyText, t.browserMark, t.mono, t.monoText, t.dot, clip, t.label, t.stateMark,
-            t.focusMark, t.moreMark, t.closer,
+            t.hideMark, t.focusMark, t.moreMark, t.closer,
         ] {
             l.actions = still
             if l !== t.keyText, l !== t.monoText, l !== t.label { t.strip.addSublayer(l) }
@@ -179,6 +180,8 @@ extension CanvasView {
         updateStateMark(t)
     }
 
+    /// The eye in the strip says what a click on it does.
+    func paintHideMark(_ t: Tile) { t.hideMark.contents = headMarks[isConcealed(t) ? "reveal" : "conceal"] }
     /// Single priority left-side status indicator: audio/recording > Always-Live pin > power-saver leaf.
     func updateStateMark(_ t: Tile, animate: Bool = false) {
         let pinned = isPinnedLive(t)
@@ -492,6 +495,7 @@ extension CanvasView {
             switch part ?? "" {
             case "close": return Copy.Tip.close
             case "focus": return Copy.Strip.focusMark
+            case "conceal": return Copy.Strip.hideTip(isConcealed(t))
             case "more": return Copy.Tip.tileMore
             case "state":
                 let pinned = isPinnedLive(t)
@@ -503,6 +507,7 @@ extension CanvasView {
             case "key": return Copy.Strip.keyTip(t.number)
             case "mono": return t.profile
             default:
+                if isConcealed(t) { return baseName(t) }
                 return [tileNames[String(t.id)], t.tabTitle ?? t.window?.title].compactMap { $0 }.joined(
                     separator: "\n")
             }
@@ -543,6 +548,7 @@ extension CanvasView {
         }  // the pointer's ring takes over from the arrow keys', which go on from here
         let old = hovered
         hovered = t
+        t?.hoverEnterAt = CACurrentMediaTime()  // the dwell counts from here, not from the next pass (updateLOD)
         layoutHover()
         // the pass at rest warms the new one and lowers the old (warmth, CanvasView+LOD.swift): a click
         // then flies with no stream change
@@ -561,7 +567,7 @@ extension CanvasView {
                 on ? Tokens.hoverIn : Tokens.hoverOut)
             // The centre mark hides too, like the other responsive buttons.
             let showActions = on && u.id != 0 && !isWaking(u)
-            for m in [u.closer, u.moreMark, u.focusMark] { m.opacity = showActions ? 1 : 0 }
+            for m in [u.closer, u.moreMark, u.focusMark, u.hideMark] { m.opacity = showActions ? 1 : 0 }
             CATransaction.commit()
         }
     }
@@ -617,6 +623,7 @@ extension CanvasView {
             case "close": m = t.closer
             case "more": m = t.moreMark
             case "focus": m = t.focusMark
+            case "conceal": m = t.hideMark
             default: break
             }
         }
@@ -742,6 +749,10 @@ extension CanvasView {
             }
             if pile(t) != nil { item(Copy.Strip.unstack, "unstack", #selector(unstackItem(_:)), keyId: "unstack") }
         }
+        let hidden = targets(t).allSatisfy(isConcealed)
+        item(
+            hidden ? Copy.Strip.reveal : Copy.Strip.conceal, hidden ? "reveal" : "conceal", #selector(concealItem(_:)),
+            keyId: "conceal")
         m.addItem(.separator())
         item(Copy.Strip.copyLink(n), "copyLink", #selector(copyLinkItem(_:)), keyId: "copyLink")  // Links.swift
         item(Copy.Strip.share, "share", #selector(shareItem(_:)), keyId: "share")

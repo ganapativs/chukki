@@ -8,7 +8,7 @@ extension CanvasView {
     /// every event step.
     private func scheduleThemeDebounced() {
         let key = ObjectIdentifier(self)
-        bgDebounceWork[key]?.cancel()
+        guard bgDebounceWork[key] == nil else { return }  // it reads the newest value when it runs
         let work = DispatchWorkItem { [weak self] in
             bgDebounceWork.removeValue(forKey: key)
             guard let self, !Tile.quitting else { return }
@@ -98,7 +98,6 @@ extension CanvasView {
         case .clock:
             layoutClock()
         case .toolbarPlace:
-            Shelf.placeCache = ("", -99)
             layoutToolbar()
             layoutClock()
             layoutZen()

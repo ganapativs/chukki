@@ -10,6 +10,7 @@ You can run these at any time. They open no window and start no hidden display.
 scripts/build.sh                    # compile, sign and self-check Chukki.app
 tests/offscreen.sh                  # the canvas, stacks, cards, shortcuts and settings, drawn off screen (1 minute)
 tests/offscreen.sh /tmp/pictures    # the same, and keep a picture of each case
+ONLY=Conceal QUICK=1 tests/offscreen.sh    # one group, not optimised; runs with different groups can go side by side
 xcrun swift-format format -i -r -p Sources tests
 xcrun swift-format lint --strict -r -p Sources tests
 ```

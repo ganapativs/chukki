@@ -110,7 +110,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 
 ## 4. Tiles
 
-**Name strip** (28 pt on screen): max 3 left slots, key cap (colour-tinted when set, or an 8×8 dot when unnumbered & coloured), 1 priority status mark (`audioPin` / `audio` / `recording` > `pin` > `saver` leaf), and profile initial (auto-hidden when `W < 280`) + title (custom name replaces page title directly). On hover at the right, up to 3 icons tightly packed at 22 pt pitch: Focus (`arrow.up.left.and.arrow.down.right`, hidden `W < 220`), More (`ellipsis`, hidden `W < 180`), and Close (`xmark`). A shared highlight plate glides (`position.x`, 120 ms ease-out) across hovered buttons on the same strip. While a tile is dragged, a strip it covers fades out (80 ms) and back.
+**Name strip** (28 pt on screen): max 3 left slots, key cap (colour-tinted when set, or an 8×8 dot when unnumbered & coloured), 1 priority status mark (`audioPin` / `audio` / `recording` > `pin` > `saver` leaf), and profile initial (auto-hidden when `W < 280`) + title (custom name replaces page title directly). On hover at the right, up to 4 icons tightly packed at 22 pt pitch: Hide Contents (`eye.slash`, `eye` while hidden, not shown at `W < 260`), Focus (`arrow.up.left.and.arrow.down.right`, hidden `W < 220`), More (`ellipsis`, hidden `W < 180`), and Close (`xmark`). A shared highlight plate glides (`position.x`, 120 ms ease-out) across hovered buttons on the same strip. While a tile is dragged, a strip it covers fades out (80 ms) and back.
 
 | State | Look |
 | --- | --- |
@@ -120,7 +120,8 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 | Pointer inside | ring stays; map and toolbar fade out; drawn pointer |
 | Dragged | scale 1.015, shadow 0.75 |
 | Stale (no picture for 3 s) | black 0.35; strip "Not updating. Click to make it live."; retry after 2 s, then click to restart |
-| Preparing (launch) | subtle veil (black 0.18 on dark themes, white 0.08 on light; Increase Contrast 0.24 / 0.14), right-gutter 6 pt pulsing dot (`0.28` to `0.72` over `0.9 s` in the render server, static `0.55` under Reduce Motion, zero layout shift), `inkTertiary` strip label with "Preparing window…" tooltip; click prioritizes staging that window first with a soft 1.5 pt accent ring (`0.45`) and `.press` haptic; `180 ms` sneak-to-live crossfade (`1 ms` under Reduce Motion) |
+| Preparing (launch) | the launch picture dimmed (black 0.30 on dark themes, white 0.16 on light) and a light on its bottom edge: a track 4 screen pt high at any zoom (white 0.22) with the new window's accent sweep, 1.2 s a pass; `inkTertiary` strip label with "Preparing window…" tooltip; a click stages that window first, with a soft 1.5 pt accent ring (`0.45`) and `.press` haptic. Live: the picture fades in (180 ms), the light goes (140 ms) and the dim lifts (320 ms), so the window lights up. Reduce Motion: the track alone, in the accent at 0.55, and no fades |
+| Hidden (Hide Contents) | frosted glass of the window's own colours, an eye, "Hidden", "Click to show"; the strip says "Hidden window" (below) |
 | Minimized in Chrome | black 0.5; "Minimized in Chrome. Click to bring it back." |
 | Shared place | its last picture and its own title, a small leaf in the strip: "Saving power. Click the window to make it live." Chrome draws it again for each new picture |
 
@@ -128,7 +129,13 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 
 **Right-click a selection:** Arrange, Stack, Colour, Copy Links, Share, Move Out, Close. A selection that is one whole stack has Unstack in place of Stack, here and in the selection's bar.
 
-**Right-click the strip:** Rename…, Window Size, Colour, Stack With, Split With, Swap With, Unstack, Move Out of Chukki, Close Window. A half of a split has neither Window Size nor the three "With". Colour shows as a 2 pt edge at full strength, a tint of 0.24 in the key cap, the name's pill and the map block. With the keyboard the edge goes (120 ms) and the ring takes the colour; a new colour eases in, 160 ms. Key `colours`. Notes and emoji: out of scope. While you rename, the title under the field is away: the field lets light through.
+**Hide Contents** (`Conceal.swift`). The eye on the strip, ⌃⌥H, the strip's menu, the Window menu; several selected: all, and they show again when all are hidden. For a shared screen, a call, or a page you do not want to look at. It holds the same alone, in a stack, in a split, near full and in focus, and over a restart, from the first frame.
+
+- Glass: the picture at 96 pixels, blurred over 8% of them, saturation 2.6, under the placeholder's colour at 0.74 (text on it is 4.5:1 or better over any page, by a test; solid with Reduce Transparency or Increase Contrast). In the middle a 56 pt circle with the eye, "Hidden" (22 semibold), "Click to show" (13), all a third larger than the new window's face.
+- Motion: it grows out of the point you pressed as a circle with a soft edge (0.40 s, the film's curve) and draws back into the point you show it from (0.32 s); pressed again half way it turns round. On a click the eye opens at once, and the glass waits for the first live picture, 0.6 s at most. Reduce Motion: a fade.
+- What it promises: no readable picture is left on the tile, so the switcher, a stack's backdrop and the small video have none; the page's title is in no strip, list, tooltip or search; no pointer and no key goes in, and going to it by key shows the glass near full. Its stream stops; the page goes on, sound too, and the playing bar still names what plays. A name you gave the window stays. After the browser itself restarts, a hidden window is known again by its title; while one is still missing (60 s at most), any window of that browser the canvas does not know is hidden too. Key `concealed`.
+
+**Right-click the strip:** Rename…, Window Size, Colour, Stack With, Split With, Swap With, Unstack, Hide Contents, Move Out of Chukki, Close Window. A half of a split has neither Window Size nor the three "With". Colour shows as a 2 pt edge at full strength, a tint of 0.24 in the key cap, the name's pill and the map block. With the keyboard the edge goes (120 ms) and the ring takes the colour; a new colour eases in, 160 ms. Key `colours`. Notes and emoji: out of scope. While you rename, the title under the field is away: the field lets light through.
 
 ## 5. Stacks
 
@@ -242,7 +249,7 @@ Top-center (default; optional bottom-left via `toolbarPlace`), compact 7-icon gl
 | Chrome not installed | "Google Chrome isn't installed." | "Get Chrome" | none |
 | Hidden display failed | "Chukki couldn't start." "Your windows are safe in Chrome. Reopen to try again." | "Reopen Chukki" | one retry after 2 s |
 | Zero windows | a placeholder tile with its shadow; "No Chrome windows yet." "Double-click anywhere to open one." | "New Window" | none |
-| Launch | saved tiles restore on frame 0 at their exact saved size, scale, colour, stack/split layout, and strip metadata (`places`, `titles`, `colours`, `stacks`, `splits`, `launchMeta`) with a unified `160 ms` ease-out reveal (`1 ms` under Reduce Motion) and calm Preparing state until each live stream lands (`180 ms` crossfade); clicking any waking window prioritizes it first | click to prioritize | 8 s: "No longer open", fades after 2 s |
+| Launch | saved tiles restore on frame 0 at their exact saved size, scale, colour, stack/split layout, and strip metadata (`places`, `titles`, `colours`, `stacks`, `splits`, `launchMeta`) with a unified `160 ms` ease-out reveal (`1 ms` under Reduce Motion) and the Preparing look (section 4) until each is live. At the foot of the canvas, in the middle, 28 pt up, the launch pill (`LaunchPill.swift`): a 16 pt ring that turns, "Waking your windows" and "2 of 5", counted from the windows in view. The ring fills as they come and closes into a tick; 0.9 s later the pill sinks. It takes no clicks; clicking any waking window prioritizes it first | click to prioritize | 8 s: "No longer open", fades after 2 s; the pill 14 s at most |
 | Stream stopped | section 4 | click | 2 s retry |
 
 Every card but first run: a ghost window (280 pt wide, placeholder fill, shadow) with the state's symbol (28 pt, 0.58: `plus`, `power`, `arrow.down.circle`, `arrow.clockwise`, `exclamationmark.triangle`), 28 pt, title, 6, body, 20, the button, which is the default (accent; Return presses it). It comes as the toast does; one card in place of another swaps with no motion.
@@ -267,7 +274,7 @@ Late answers to old requests are dropped.
 - **Edit:** Undo Move / Undo Arrange ⌘Z; Redo ⇧⌘Z; Rename Window…; Colour.
 - **View:** Go to Window… ⌃⌥K; Back ⌃⌥[; Forward ⌃⌥]; All Windows ⌥Tab; Zoom In ⌘=; Zoom Out ⌘-; Fit This Window ⌘0; Show Grid ⌘'; Snap to Grid; Alignment Guides; Enter Full Screen ⌃⌘F.
 - **Arrange:** Grid ⌃⌥G; By Profile ⌃⌥P; Around This Window ⌃⌥F; By Last Use ⌃⌥T; Fill Screen ⌃⌥R; Fan Out Stack ⌃⌥S; Stack With (the window with the keyboard); Unstack.
-- **Window:** Minimize ⌘M; Zoom; Window Size; Move Out of Chukki; Bring Back Window; each window with ⌃⌥1 to 9.
+- **Window:** Minimize ⌘M; Zoom; Window Size; Hide Contents / Show Contents ⌃⌥H; Move Out of Chukki; Bring Back Window; each window with ⌃⌥1 to 9.
 - **Help:** Keyboard Shortcuts ⌃⌥/ (works also while Chrome has the keyboard; ⌘? is a second way while Chukki is in front); Interactive Tour… (5-chapter walkthrough in `Onboarding.swift`; while it is open the four-finger tap, pinch, scroll and every ⌃⌥ key act on its own small desk, never on your windows).
 - **Tooltips** (with key): New window, All windows, Arrange, Go to a window, Keyboard shortcuts, Settings, Close window, Fit all windows.
 - **Map:** "4 windows", "1 window".

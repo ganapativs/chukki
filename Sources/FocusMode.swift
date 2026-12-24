@@ -44,6 +44,8 @@ extension CanvasView {
         }
         if inSplit(t) { return endSplitPair() }
         if let p = split(of: t) { return openSplit(p, on: t) }
+        // hidden: near full, still under its frost. A new size needs a page that draws, and no key shows it by accident
+        if t.paused == .concealed { return jump(to: t) }
         if splitPair != nil { endSplitPair(animated: false) }
         guard t.staged, t.window != nil, !places.isEmpty else { return showToast(Copy.Toast.stillOpening) }
         enterFull(t)
@@ -61,7 +63,7 @@ extension CanvasView {
         return true
     }
     private func recordTileSnap(_ snap: TileSnap, for id: CGWindowID, forFocus: Bool) {
-        guard let t = tiles[id] else { return }
+        guard let t = tiles[id], t.paused != .concealed else { return }
         if forFocus { t.focusSnap = snap } else { t.canvasSnap = snap }
         snapOrder.removeAll { $0 == id }
         snapOrder.append(id)

@@ -58,13 +58,11 @@ enum Tokens {
     static func veil(light: Bool) -> NSColor { NSColor(white: 0, alpha: light ? 0.10 : 0.30) }
     /// Pre-live launch ("waking") veil over a static launch placeholder before its live stream lands.
     static func wakingVeil(light: Bool) -> CGFloat {
-        highContrast ? (light ? 0.14 : 0.24) : (light ? 0.08 : 0.18)
+        light ? 0.16 : 0.30
     }
-    /// Quiet right-gutter breathing dot on waking launch strips (render-server opacity pulse, zero layout shift).
-    enum WakeDot {
-        static let size: CGFloat = 6, minOpacity: Float = 0.28, maxOpacity: Float = 0.72,
-            calmOpacity: Float = 0.55, period = 0.9
-    }
+    /// The light on the bottom edge of a window that is not live yet (Loader.swift, wakeLine): screen points, and the
+    /// white of the track it runs on.
+    enum WakeLine { static let height: CGFloat = 4, track: CGFloat = 0.22 }
     static var accent: NSColor { .controlAccentColor }  // rings, lines and marks: no text sits on it
     /// The fill under text that must read on the accent (the key cap of the tile with the keyboard, the
     /// switcher's pick, the guides' gap label). White on controlAccentColor is 4.0:1 on blue and 1.5:1 on
@@ -168,7 +166,18 @@ enum Tokens {
     static var themeChange: Double { time(0.18) }
     static var calmFade: Double { time(0.12) }  // the short fade: a tile off the screen, the clock's follow
     static var launchReveal: Double { time(0.16) }  // unified Frame-0 workspace restore fade-in
-    static var wakeFade: Double { time(0.14) }  // waking dot & strip ink handoff
+    static var wakeFade: Double { time(0.14) }  // the light on a waking window goes
+    static var wakeLift: Double { time(0.32) }  // and its dim lifts: the lights come on
+    // The launch pill (LaunchPill.swift): the ring's step, the tick in it, and how long it stays then
+    static var pillStep: Double { time(0.3) }
+    static var pillTick: Double { time(0.2) }
+    static let pillStay = 0.9
+    // Hide Contents (Conceal.swift): out over the window, and back to the point you pressed
+    static var frostIn: Double { time(0.4) }
+    static var frostOut: Double { time(0.32) }
+    /// Quick to leave, long to settle, as a sheet of the system: a page's film and the frost, which cross a window. On
+    /// easeOut the frost was over it in 80 ms and nobody saw it come.
+    static let settle = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1)
     static var unveil: Double { time(0.18) }
     static var stripHide: Double { time(0.08) }
     static var lift: Double { time(0.12) }  // a tile in the hand, the tile it will stack on

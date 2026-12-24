@@ -989,7 +989,7 @@
             "goto", "back", "forward", "all", "zoomIn", "zoomOut", "fit", "focus", "grid", "snap", "guides",
             "miniVideo", "goVideo", "playVideo", "reopen", "copyLink", "share", "deselectAll", "stackPicks", "meter",
             "fullScreen", "fan", "stackWith", "swapWith", "unstack", "minimize", "zoom", "moveOut", "bringBack",
-            "shortcuts",
+            "shortcuts", "conceal",
         ] + Layout.allCases.map({ "layout.\($0.rawValue)" }) {
             assert(ids.contains(id), "the table has \(id)")
         }
@@ -1008,8 +1008,8 @@
                     && k.group != nil, "\(m.id) is shown with the hot key it has")
         }
         assert(
-            AppDelegate.menuKeys.map(\.code) == [31, 11, 45, 13, 14, 46, 32, 16, 8]
-                && AppDelegate.menuKeys.map { Copy.key($0.id).key }.joined() == "obnwemuyc",
+            AppDelegate.menuKeys.map(\.code) == [31, 11, 45, 13, 14, 46, 32, 16, 8, 4]
+                && AppDelegate.menuKeys.map { Copy.key($0.id).key }.joined() == "obnwemuych",
             "the key codes are those letters")
         assert(
             Copy.cap(Copy.key("goto"), command: false) == "\u{2303}\u{2325}K"

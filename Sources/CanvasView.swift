@@ -274,10 +274,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // The stage: a display you cannot see. The real Chrome windows live there, each at its own place, never
     // covered, so they keep painting.
     var windClock: Timer?  // the hidden displays end behind a quit (Quit.swift)
-    var systemAsleep = false { didSet { lidWatch?.setPaused(stages.isEmpty || systemAsleep) } }
+    var systemAsleep = false
     var wokeAt = -99.0
     var lastRestreamStageAt = -99.0
-    private var screenWasLocked = false
     private var themeDeferredUntilWindow = false
     var growing = false  // setLive waits for its moment
     // Lid.swift. lidAway: no hidden display, the lid falls or is shut; fellAt: when it last fell
@@ -301,7 +300,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         get { livePinState.ids }
         set { livePinState.ids = newValue }
     }
-    var stages: [CGVirtualDisplay] = [] { didSet { lidWatch?.setPaused(stages.isEmpty || systemAsleep) } }
+    var stages: [CGVirtualDisplay] = [] { didSet { watchLid() } }
     var stageBounds = Area() { didSet { invalidateStageCuts() } }
     var floors: [NSWindow] = []
     var stageCutsCache: (room: CGFloat, cuts: [CGRect])?
@@ -847,7 +846,6 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 self.systemAsleep = false
                 self.wokeAt = CACurrentMediaTime()
             }
-            self.screenWasLocked = false
             if self.lidAway { self.nudgeLidBack() }
             guard !self.wakePending else { return }  // an unlock sends up to 4 of these: one pass (review)
             self.wakePending = true
@@ -876,7 +874,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         // directly at their target rate instead of starting at stale 1 FPS and reconfiguring twice.
                         self.updateLOD(force: true)
                         let toWake = self.tiles.values.filter { t in
-                            guard t.window != nil, t.paused != .shared else { return false }
+                            guard t.window != nil, !t.rests else { return false }
                             if d > 0 {
                                 Tile.lock.lock()
                                 let seen = t.lastPicture
@@ -919,12 +917,6 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 NSWorkspace.shared.notificationCenter.addObserver(
                     forName: name, object: nil, queue: .main, using: wakeUp))
         }
-        ownedDistObservers.append(
-            DistributedNotificationCenter.default().addObserver(
-                forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main
-            ) { [weak self] _ in
-                self?.screenWasLocked = true
-            })
         ownedDistObservers.append(
             DistributedNotificationCenter.default().addObserver(
                 forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main, using: wakeUp))
@@ -1186,6 +1178,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             t.closer.contentsScale = scale
             t.focusMark.contentsScale = scale
             t.moreMark.contentsScale = scale
+            t.hideMark.contentsScale = scale
             t.stateMark.contentsScale = scale
             t.browserMark.contentsScale = scale
             t.monoText.contentsScale = scale
@@ -1235,7 +1228,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         let t = UserDefaults.standard.dictionary(forKey: "titles") as? [String: String] ?? [:]
         return n.filter { k, v in t[k].map { !$0.hasPrefix(v) } ?? true }
     }()
-    var trail: [(t: Double, cam: Camera)] = [], thrown: (from: Camera, to: Camera, dt: Double)?  // flung, glide
+    var thrown: (from: Camera, to: Camera, dt: Double)?  // flung, glide
     var stageAlone = false  // the stage is the main display (lid closed): a look in 3 s is on its way (layoutStage)
     var renaming: NSTextField?, namingSoon = false, headerClicked: Tile?
     var
@@ -1305,7 +1298,11 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // Launch restore & calm pre-live ("waking") state: keyed by ObjectIdentifier(t) to avoid mutating Tile.swift,
     // cleaned up on finishWaking / dropLayers / forget.
     var wakingTiles: Set<ObjectIdentifier> = []
-    var wakeDots: [ObjectIdentifier: CALayer] = [:]
+    var launchPill: LaunchPill?  // LaunchPill.swift: how many of them are live
+    /// The windows whose contents are hidden, by window number, as the names and colours (Conceal.swift).
+    var concealed = Set(UserDefaults.standard.stringArray(forKey: "concealed") ?? []) {
+        didSet { if concealed != oldValue { UserDefaults.standard.set(Array(concealed), forKey: "concealed") } }
+    }
     var launchMeta: [String: LaunchMeta] = CanvasView.loadLaunchMeta()
     var launchCameraLocked = false
     var userTouchedCamera = false

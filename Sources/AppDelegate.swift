@@ -25,11 +25,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     // "kill" must also put Stage Manager back
     let onTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
 
-    /// Dynamic `.latencyCritical` + `.userInitiatedAllowingIdleSystemSleep` activity token held strictly while the
-    /// canvas window is visible on the active Space (and released when occluded, off-Space, asleep, or quitting) so
-    /// macOS does not demote Chukki's capture, display link, and Metal commits to non-focal throttling while Chrome
-    /// holds keyboard focus.
+    /// No App Nap: macOS may slow the timers of an app that is out of sight, and the first frames after you
+    /// come back with them. The lid's look, 20 times a second, is such a timer: late, the hidden display is still there
+    /// when the lid is shut, and that can stop the window server (Lid.swift). So this one is held to the end.
     var awake: NSObjectProtocol?
+    /// While you see the canvas: no rounding of its timers either, also with Chrome in front.
+    private var keen: NSObjectProtocol?
     private var activityAsleep = false
     private var activityObservers: [NSObjectProtocol] = []
     private func updateActivityToken(asleep: Bool? = nil) {
@@ -37,18 +38,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let active =
             !gone && !leaving && !activityAsleep && window != nil && window.isVisible
             && window.occlusionState.contains(.visible) && window.isOnActiveSpace
-        if active {
-            if awake == nil {
-                awake = ProcessInfo.processInfo.beginActivity(
-                    options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
-                    reason: "live 120 Hz windows on the canvas")
-            }
-        } else if let token = awake {
+        if active, keen == nil {
+            keen = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+                reason: "live 120 Hz windows on the canvas")
+        } else if !active, let token = keen {
             ProcessInfo.processInfo.endActivity(token)
-            awake = nil
+            keen = nil
         }
     }
     func applicationDidFinishLaunching(_ n: Notification) {
+        awake = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep], reason: "live windows on the canvas")
         // The log starts fresh where logURL is first read (Support.swift): a delete here was a no-op, or
         // dropped any row written before it
         log("start: screen recording=\(CGPreflightScreenCaptureAccess()) accessibility=\(AXIsProcessTrusted())")
@@ -77,7 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             RunLoop.main.perform(inModes: [.common]) { NSApp.terminate(nil) }
         }
         onTerm.resume()
-        // Defer theme swatch prewarming to a .utility queue after initial staging settles (~5 s) and never take a
+        // Settings' theme swatches are drawn once the launch has settled (5 s), so its first open is complete. Never a
         // desktop screenshot (80-170 ms WindowServer stall) unless Desktop is the active theme.
         let prewarmSwatches: () -> Void = { [weak self] in
             guard let self, !self.gone, !self.leaving, !args.contains("--selfcheck") else { return }
@@ -86,16 +87,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 !FileManager.default.fileExists(atPath: Backgrounds.deskFile.path),
                 let id = self.canvas?.window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")]
                     as? CGDirectDisplayID
-            else {
-                DispatchQueue.global(qos: .utility).async {
-                    DispatchQueue.main.async(execute: draw)
-                }
-                return
-            }
-            let screenBounds = CGDisplayBounds(id)
-            DispatchQueue.global(qos: .utility).async {
-                _ = Backgrounds.desk(shoot: screenBounds)
-                DispatchQueue.main.async(execute: draw)
+            else { return draw() }
+            Backgrounds.queue.async {
+                _ = Backgrounds.desk(shoot: CGDisplayBounds(id))
+                Backgrounds.queue.async { DispatchQueue.main.async(execute: draw) }  // after the copy is written
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
@@ -203,7 +198,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             Copy.Menu.window,
             [
                 it("minimize", #selector(NSWindow.performMiniaturize(_:))),
-                it("zoom", #selector(NSWindow.performZoom(_:))), nil, sizes, it("moveOut", #selector(moveOut)),
+                it("zoom", #selector(NSWindow.performZoom(_:))), nil, sizes, it("conceal", #selector(concealThis)),
+                it("moveOut", #selector(moveOut)),
                 it("bringBack", #selector(bringBack(_:))), nil,
             ])
         wm.delegate = self  // the workbench's windows are listed here, each with its jump key
@@ -956,13 +952,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         (kVK_ANSI_N, "rename", #selector(renameFocus)), (kVK_ANSI_W, "closeWindow", #selector(closeChromeWindow)),
         (kVK_ANSI_E, "share", #selector(shareLink)), (kVK_ANSI_M, "stackPicks", #selector(stackPicks)),
         (kVK_ANSI_U, "unstack", #selector(unstackItem)), (kVK_ANSI_Y, "playVideo", #selector(playVideo)),
-        (kVK_ANSI_C, "miniVideo", #selector(toggleMini)),
+        (kVK_ANSI_C, "miniVideo", #selector(toggleMini)), (kVK_ANSI_H, "conceal", #selector(concealThis)),
     ]
     /// What a command of the menu bar acts on: the selected windows, else the one you point at (a key), else
     /// the one with the keyboard.
     var subjects: [Tile] { canvas.map { v in v.chosen.isEmpty ? v.aimed.map { [$0] } ?? [] : v.picks } ?? [] }
     @objc func reopen() { canvas?.reopenClosed() }
     @objc func copyLink() { canvas?.copyLinks(subjects) }
+    @objc func concealThis() { canvas?.toggleConcealed(subjects) }
     @objc func shareLink() {
         if let v = canvas {
             let s = subjects
@@ -1037,6 +1034,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             let n = canvas?.movedOut.count ?? 0
             i.title = Copy.Strip.bringBack(max(n, 1))
             return n > 0
+        case #selector(concealThis):
+            let s = subjects
+            i.title =
+                canvas.map { !s.isEmpty && s.allSatisfy($0.isConcealed) } == true
+                ? Copy.Strip.reveal : Copy.Strip.conceal
+            return !s.isEmpty
         case #selector(copyLink):
             i.title = Copy.Strip.copyLink(max(subjects.count, 1))
             return !subjects.isEmpty

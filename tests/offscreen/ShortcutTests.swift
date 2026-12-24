@@ -9,7 +9,8 @@ import IOSurface
 
 private let letters: [String: Int] = [
     "a": kVK_ANSI_A, "b": kVK_ANSI_B, "c": kVK_ANSI_C, "d": kVK_ANSI_D, "e": kVK_ANSI_E, "f": kVK_ANSI_F,
-    "g": kVK_ANSI_G, "j": kVK_ANSI_J, "k": kVK_ANSI_K, "l": kVK_ANSI_L, "m": kVK_ANSI_M, "n": kVK_ANSI_N,
+    "g": kVK_ANSI_G, "h": kVK_ANSI_H, "j": kVK_ANSI_J, "k": kVK_ANSI_K, "l": kVK_ANSI_L, "m": kVK_ANSI_M,
+    "n": kVK_ANSI_N,
     "o": kVK_ANSI_O, "p": kVK_ANSI_P, "r": kVK_ANSI_R, "s": kVK_ANSI_S, "t": kVK_ANSI_T, "u": kVK_ANSI_U,
     "v": kVK_ANSI_V, "w": kVK_ANSI_W, "x": kVK_ANSI_X, "y": kVK_ANSI_Y, "z": kVK_ANSI_Z, "[": kVK_ANSI_LeftBracket,
     "]": kVK_ANSI_RightBracket, "/": kVK_ANSI_Slash,
@@ -609,8 +610,8 @@ func renderKeys() {
             ?? false)
     UserDefaults.standard.setVolatileDomain(
         ["theme": "Graphite", "showMap": false], forName: UserDefaults.argumentDomain)
-    // Consolidated tile header: 3 right actions + single priority left stateMark.
-    ok("Chrome.actions trimmed to 74 pt for 3 right icons", Chrome.actions == 74)
+    // Consolidated tile header: 4 right actions + single priority left stateMark.
+    ok("Chrome.actions has room for the 4 right icons, 96 pt", Chrome.actions == 96)
     v.layoutStrip(t[0])
     let wasPin = v.isPinnedLive(t[0])
     t[0].media = .audio

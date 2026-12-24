@@ -1006,7 +1006,6 @@ extension CanvasView {
                 }
                 return
             }
-            guard self.window?.occlusionState.contains(.visible) != false else { return }
             let scale = max(self.window?.backingScaleFactor ?? 2, 2)
             let cfg = SCStreamConfiguration()
             cfg.preservesAspectRatio = false

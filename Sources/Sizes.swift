@@ -427,6 +427,8 @@ extension CanvasView {
         t.shadow.position = t.layer.position
         for l in t.layer.sublayers ?? [] { l.frame = t.layer.bounds }  // the veil, a placeholder's face
         fitSneak(t)
+        t.frost?.fit(t.layer.bounds, zoom: t.zoom)
+        if isWaking(t) { fitWakeLine(t) }
         layoutLabel(t, moving: moving)
         layoutRing(moving: moving)
         CATransaction.commit()
@@ -751,7 +753,6 @@ extension CanvasView {
                 ? (c.dx > 0 ? 1 : 2)
                 : c.dx == 0
                     ? 3 : c.dy > 0 ? (c.dx > 0 ? 4 : 5) : (c.dx > 0 ? 6 : 7)
-            guard kind != Self.cornerCursorKind else { return }
             Self.cornerCursorKind = kind
             let side: NSCursor.FrameResizePosition =
                 c.dy == 0
@@ -760,7 +761,6 @@ extension CanvasView {
                     ? .bottom : c.dy > 0 ? (c.dx > 0 ? .topRight : .topLeft) : (c.dx > 0 ? .bottomRight : .bottomLeft)
             NSCursor.frameResize(position: side, directions: .all).set()
         } else {
-            guard Self.cornerCursorKind != 9 else { return }
             Self.cornerCursorKind = 9
             NSCursor.crosshair.set()
         }

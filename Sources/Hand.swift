@@ -290,22 +290,17 @@ final class Hand: NSObject {
         CFRunLoopWakeUp(l)
     }
     /// Current generation token for cancelling queued put() calls when leaving a tile.
-    func currentPutGeneration() -> UInt64 {
+    private func currentPutGeneration() -> UInt64 {
         lock.lock()
         defer { lock.unlock() }
         return putGen
-    }
-    func cancelPendingPuts() {
-        lock.lock()
-        putGen &+= 1
-        lock.unlock()
     }
     /// An event this app sends at a place p of the hidden display, and with it the real pointer. The one you
     /// see stays in your hand, and what your hand does meanwhile counts. shown: it goes to p too (the tests'
     /// mouse). Runs `usleep` and `CGEvent` polling completely off the main thread on `putQueue` with an atomic
     /// generation token so clicks into tiles never stall the main thread.
-    func putAsync(_ p: CGPoint, shown: Bool = false, generation: UInt64? = nil, _ post: @escaping () -> Void) {
-        let expected = generation ?? currentPutGeneration()
+    func putAsync(_ p: CGPoint, shown: Bool = false, _ post: @escaping () -> Void) {
+        let expected = currentPutGeneration()
         putQueue.async { [weak self] in
             guard let self else { return }
             self.lock.lock()

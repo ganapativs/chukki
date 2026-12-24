@@ -275,7 +275,7 @@ extension CanvasView {
         }
         let p = convert(e.locationInWindow, from: nil)
         let k: CGFloat = e.hasPreciseScrollingDeltas ? 1 : 12
-        steer(e.timestamp, momentum: e.momentumPhase == .changed) { c in
+        steer(e.timestamp) { c in
             if e.modifierFlags.contains(.command) {
                 bandZoom(&c, about: p, by: exp(e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 0.006 : 0.06)))
             } else {
@@ -412,12 +412,12 @@ extension CanvasView {
     func onCloseMark(_ t: Tile, _ p: CGPoint) -> Bool {
         (cam.toWorld(p).x - t.layer.frame.minX) * cam.scale > t.layer.bounds.width * cam.scale - 28
     }
-    /// Which part of t's strip is at view point p: 3 right actions (`close`, `more`, `focus`),
+    /// Which part of t's strip is at view point p: 4 right actions (`close`, `more`, `focus`, `conceal`),
     /// then 3 left slots (`key`, `state`, `mono`), or `title`.
     func headerPart(_ t: Tile, _ p: CGPoint) -> String {
         let x = (cam.toWorld(p).x - t.layer.frame.minX) * cam.scale
         for (part, l) in [
-            ("close", t.closer), ("more", t.moreMark), ("focus", t.focusMark),
+            ("close", t.closer), ("more", t.moreMark), ("focus", t.focusMark), ("conceal", t.hideMark),
             ("key", t.keyCap), ("state", t.stateMark), ("icon", t.browserMark), ("mono", t.mono),
         ] where !l.isHidden && l.opacity > 0.05 && x >= l.frame.minX - 2 && x <= l.frame.maxX + 2 {
             if part == "state", !isPinnedLive(t) { continue }
@@ -638,6 +638,7 @@ extension CanvasView {
             case "close": closeWindow(t)
             case "more": popTileMoreMenu(t)
             case "focus": focusWindow(t)
+            case "conceal": toggleConcealed([t], at: p)
             case "state": if isPinnedLive(t) { togglePinLive(t) }
             default:
                 if onBadge(t, p) {
@@ -713,7 +714,8 @@ extension CanvasView {
     /// The keyboard is on its way to a window (the view flies there, or its app comes to the front), and this app still
     /// has it: what you type meanwhile waits and goes to that window. It was lost before.
     func holdKey(_ e: NSEvent) -> Bool {
-        guard let t = focus, afterFlight != nil || raising > 0, heldKeys.count < 64, Int(e.keyCode) != kVK_Escape,
+        guard let t = focus, t.paused != .concealed, afterFlight != nil || raising > 0, heldKeys.count < 64,
+            Int(e.keyCode) != kVK_Escape,
             e.modifierFlags.intersection([.command, .control]).isEmpty,
             !e.isARepeat || !heldKeys.isEmpty,  // a Return you still hold from the switcher is not typed
             let key = e.cgEvent?.copy()

@@ -839,9 +839,7 @@ final class Equalizer: NSObject {
             aged += CGFloat(dt) / Equalizer.age
             if aged >= 1 {
                 aged = min(aged - 1, 1)
-                let prev = oldHead
                 oldHead = (oldHead - 1 + old.count) % old.count
-                for i in bars.indices { old[oldHead][i] = old[prev][i] }
             }
             for i in bars.indices { old[oldHead][i] = CGFloat(bars[i].at) }
         }
