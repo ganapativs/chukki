@@ -196,6 +196,16 @@ import AppKit
         assert(
             rests(3, 3) && !rests(1, 3) && !rests(3, 1) && !rests(2, 2) && !rests(3, 3, 0.1),
             "deep idle waits for 2 s without input and for a stream that runs, with the pointer in the window or not")
+
+        // 7. The window on top is asked off the main thread: its answer counts only while the pointer is still
+        // under the panel it was asked about.
+        let shelf = [CGRect(x: 100, y: 100, width: 200, height: 50)]
+        assert(
+            CanvasView.sameSpot(shelf, CGPoint(x: 120, y: 120), CGPoint(x: 290, y: 140))
+                && !CanvasView.sameSpot(shelf, CGPoint(x: 120, y: 120), CGPoint(x: 301, y: 140))
+                && !CanvasView.sameSpot(shelf, CGPoint(x: 90, y: 120), CGPoint(x: 120, y: 120))
+                && !CanvasView.sameSpot([], CGPoint(x: 120, y: 120), CGPoint(x: 120, y: 120)),
+            "an answer about a spot under a panel is dropped once the pointer has left that panel")
     }
 #else
     let hooks = false
