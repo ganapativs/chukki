@@ -1,5 +1,5 @@
 name: Retry
-# GitHub has few machines with Xcode 27. A job that gets none in 15 minutes is cancelled, and its run fails without one test. This asks again, up to 5 times. A test that fails is not tried again.
+# GitHub has few machines with Xcode 27. A job that gets none in 15 minutes is cancelled, and its run fails without one test. This asks again, up to 5 times for each job, so that a long wait for the tests leaves the release its own. A test that fails is not tried again.
 on:
   workflow_run:
     workflows: [CI, Release]
@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   retry:
-    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 6
+    if: github.event.workflow_run.conclusion == 'failure'
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -20,6 +20,13 @@ jobs:
       - run: |
           # An older version that is published after a newer one would become the latest, and the app would offer it.
           if [ "$NAME" = Release ] && [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" != "$SHA" ]; then echo "main has moved on"; exit 0; fi
-          job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs" --jq '[.jobs[] | select(.conclusion == "cancelled" and (.runner_name // "") == "") | .id][0] // empty')
-          if [ -z "$job" ]; then echo "every job had a machine"; exit 0; fi
+          # Every try of the run: the job that got no machine this time, and how often that job got none.
+          waits=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?filter=all&per_page=100" --jq '
+            ([.jobs[].run_attempt] | max) as $now
+            | [.jobs[] | select(.conclusion == "cancelled" and (.runner_name // "") == "")]
+            | (map(select(.run_attempt == $now))[0] // empty) as $job
+            | "\($job.id) \(map(select(.name == $job.name)) | length)"')
+          if [ -z "$waits" ]; then echo "every job had a machine"; exit 0; fi
+          read -r job tries <<< "$waits"
+          if [ "$tries" -gt 5 ]; then echo "no machine in 6 tries"; exit 0; fi
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/jobs/$job/rerun"

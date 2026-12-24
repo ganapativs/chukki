@@ -6,7 +6,7 @@ Merging a new version number to `main` publishes a release. Nothing else is done
 2. Edit that list so it tells a user what changed.
 3. Merge to `main`.
 
-The [release workflow](../.github/workflows/release.yml) tests every push to `main`. If `VERSION` has no release yet, it builds for Apple silicon and Intel, signs the app, and publishes `Chukki.dmg`, `Chukki.zip` and `checksums.txt` with the notes from `CHANGELOG.md`. When GitHub has no machine with Xcode 27 free, [retry.yml](../.github/workflows/retry.yml) asks again up to 5 times. Any other failed run can be started again from the Actions tab, but not after a newer version is out: the older one would become the latest.
+The [release workflow](../.github/workflows/release.yml) tests every push to `main`. If `VERSION` has no release yet, it builds for Apple silicon and Intel, signs the app, and publishes `Chukki.dmg`, `Chukki.zip` and `checksums.txt` with the notes from `CHANGELOG.md`. When GitHub has no machine with Xcode 27 free, [retry.yml](../.github/workflows/retry.yml) asks again, up to 5 times for each job. Any other failed run can be started again from the Actions tab, but not after a newer version is out: the older one would become the latest.
 
 `install.sh` and the app's own update ([Updates.swift](../Sources/Updates.swift)) always take the latest release, so they never need a change.
 
