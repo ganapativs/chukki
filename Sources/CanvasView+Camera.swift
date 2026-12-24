@@ -875,7 +875,12 @@ extension CanvasView {
             hand?.aim(nil)
             if !cursor.isHidden { cursor.isHidden = true }
         }
-        if dragged, NSEvent.pressedMouseButtons & 1 == 1 { pull() }
+        // a carried one also in the frame that sees you let go: it ends where your hand is
+        if dragged, dragHeld || drag?.carried == true { pull() }
+        if drag?.carried == true {
+            wake()
+            endLostPress()
+        }  // it may get no event of its own: each frame looks for the end
         stepMap(min(frameDur, 1.0 / 60))
         playBar?.step(min(frameDur, 1.0 / 60))
         mini?.follow(late: worstNow > frameDur * 1.5)

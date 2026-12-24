@@ -458,7 +458,8 @@ extension CanvasView {
         }
     }
     override func mouseMoved(with e: NSEvent) {
-        guard modal == nil, newWindowPopover == nil else {
+        // drag: one carried out of a browser's header comes as moves (carry), and lights nothing on its way
+        guard modal == nil, newWindowPopover == nil, drag == nil else {
             cornerCursor(nil)
             if toolTip != nil { toolTip = nil }
             return

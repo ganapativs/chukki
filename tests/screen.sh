@@ -1153,7 +1153,7 @@ HTML
   chk "not told of the protected film" waitfor "protected: window $w" 20
   sleep 0.5
   shot c19
-  chk "no toast" has "toast: This video looks protected"
+  chk "no toast" has "toast: Protected video needs your desktop screen"
   ok
   tst C20
   req "do=menuitem moveOut" 0.2

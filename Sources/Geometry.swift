@@ -271,7 +271,7 @@ let exitWhys: Set<String> = [
     "hotKey", "smartMagnify", "reached", "openModal", "goHistory", "run", "request", "jumpItem", "fanItem",
     "unstackItem", "renameFocus",
     "layoutItem", "renameItem", "makeMap", "accessibilityChildren", "startLoader", "fanOut", "testZoom", "openApp",
-    "letGo", "go", "goVideo", "fitItem", "moveOut", "shareLink", "other window",
+    "letGo", "go", "goVideo", "fitItem", "moveOut", "shareLink", "other window", "header",
 ]
 /// #function's caller name without its labels: "hotKey(_:)" is "hotKey".
 func exitWord(_ f: String) -> String { String(f.prefix { $0 != "(" }) }
@@ -700,6 +700,15 @@ func stageSpots(_ real: [CGRect], _ s: CGSize, _ n: Int, up: Bool = false) -> [C
         out.append(p)
     }
     return out
+}
+/// A window that went from `o` to `f` goes with your hand, pressed at `d` and now at `p`: you drag it by its browser's
+/// header. The hand may be ahead (a window stops at the menu bar, and the window list is some ms old), the window never
+/// is: Chrome's address list moves its window 12 points at a press, with the hand at rest.
+func goesWithHand(_ f: CGRect, from o: CGRect, press d: CGPoint, hand p: CGPoint) -> Bool {
+    let (w, h) = (CGPoint(x: f.minX - o.minX, y: f.minY - o.minY), CGPoint(x: p.x - d.x, y: p.y - d.y))
+    let along = { (w: CGFloat, h: CGFloat) in w > min(0, h) - 4 && w < max(0, h) + 4 }
+    return abs(f.width - o.width) <= 2 && abs(f.height - o.height) <= 2 && hypot(w.x, w.y) >= 4
+        && hypot(h.x, h.y) >= 4 && along(w.x, h.x) && along(w.y, h.y)
 }
 func near(_ a: CGRect, _ b: CGRect) -> Bool {
     abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 3 && abs(a.width - b.width) < 3 && abs(a.height - b.height) < 3

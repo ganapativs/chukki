@@ -12,6 +12,8 @@ def swap(path, old, new):
         f.write(text)
 
 
+# min_count: how many there are now. Fewer means that one is written another way and reaches the real thing: look at it,
+# then set the number. More is fine.
 def swap_all(paths, old, new, min_count=1):
     total = 0
     for path in paths:
@@ -45,9 +47,9 @@ swap_all(
     ["Sources/StackTests.swift", "Sources/CardTests.swift", "Sources/ShortcutTests.swift", "Sources/NextGenTests.swift"],
     r"nil2\(\)",
     "nil",
-    min_count=25,
+    min_count=42,
 )
-swap_all(sources, r"(\bt|\$0|\bu)\.window != nil", r"\1.id > 0", min_count=38)
+swap_all(sources, r"(\bt|\$0|\bu)\.window != nil", r"\1.id > 0", min_count=51)
 swap("Sources/Stacks.swift", r"private func sayOpener", "func sayOpener")
 swap(
     "Sources/SettingsWindow.swift",
@@ -65,8 +67,8 @@ swap("scripts/build.sh", r"app\.chukki\.mac", "app.chukki.offscreen")
 # Its own files too: with the app's folder it could write your layout and show your images in the test pictures.
 swap_all(sources, r"\"Chukki/", '"ChukkiOffscreen/', min_count=5)
 swap("scripts/build.sh", r"<key>NSHighResolutionCapable</key><true/>", r"\g<0><key>LSUIElement</key><true/>")
-swap_all(sources, r"makeKeyAndOrderFront\(nil\)", "displayIfNeeded()", min_count=13)
-swap_all(sources, r"NSApp\.activate\(ignoringOtherApps: true\)", "()", min_count=15)
+swap_all(sources, r"makeKeyAndOrderFront\(nil\)", "displayIfNeeded()", min_count=15)
+swap_all(sources, r"NSApp\.activate\(ignoringOtherApps: true\)", "()", min_count=17)
 swap("Sources/AppStates.swift", r"\(\)\n\s*window\?\.displayIfNeeded\(\)\n\s*window\?\.makeFirstResponder\(self\)\n", "\n")
 # Glass needs the screen, so it is drawn in its solid look.
 swap("Sources/Tokens.swift", r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceTransparency \}", "drawSolid }")
@@ -76,6 +78,8 @@ swap("Sources/Tokens.swift", r"NSWorkspace\.shared\.accessibilityDisplayShouldIn
 # a canvas that nobody sees, without a swipe on the Mac
 swap("Sources/CanvasView+LOD.swift", r"var outOfSight: Bool \{\n", "var outOfSight: Bool { testAway ||\n")
 swap("Sources/CanvasView+LOD.swift", r"var slidingIn: Bool \{\n", "var slidingIn: Bool { testSlide ||\n")
+# a finger on the button, without the mouse
+swap("Sources/CanvasView+Pointer.swift", r"CGEventSource\.buttonState\(\.hidSystemState, button: \.left\)", "testFinger")
 swap_all(["Sources/Shelf.swift"], r"(?:win|window\?)\.screen(?=\s*(?:,|else))", "NSScreen?.none", min_count=2)
 swap_all(sources, r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceMotion", "false", min_count=3)
 swap(

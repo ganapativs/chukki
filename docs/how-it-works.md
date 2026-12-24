@@ -40,6 +40,7 @@ Breaking one of these costs frames or stability, so measure before you change th
 - Cap `lidPool` to `max(1, places.count)` at rest and retire spare virtual displays safely 3 s apart via `DisplayGate`.
 - The display link sleeps at rest. Anything that `tick` moves must call `wake()` when it starts.
 - Don't call another process from the main thread on every pass.
+- A drag of the browser's header becomes a tile drag (`followFrame`, `grabHeader`, `carry`). Chukki sends the browser a mouse-up first, because a window that still follows the pointer would come along to your screen. From then on macOS says that no button is down, so ask `dragHeld`, not `NSEvent.pressedMouseButtons`, whether a tile drag goes on.
 - ScreenCaptureKit doesn't retain `backgroundColor`. Use `CGColor.clear`, never a temporary colour.
 - One hidden display for all live windows (`stageCut`). Each display more costs frames in every swipe between desktops, whatever is on it. It gets narrow under a page's full screen (`narrowStage`) and never grows: the grown part gives no pictures, so a new one takes over (`setLive`).
 - The hidden display goes before the lid is shut (`Lid.swift`). Left alone behind a shut lid, macOS makes it the main display, and the window server hung in that change in 3 of 22 lid closes. Without it a lid close changes no display at all.

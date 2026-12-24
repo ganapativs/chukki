@@ -669,7 +669,8 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                 }
             #endif
             if BrowserRegistry.shared.isBridgeConnected {
-                let bTabs = BrowserRegistry.shared.bridgeTabs(forWindowID: t.id, title: t.window?.title ?? wt)
+                let bTabs = BrowserRegistry.shared.bridgeTabs(
+                    forWindowID: t.id, title: t.window?.title ?? wt, bundleID: t.app?.bundleIdentifier)
                 instantTabs += makeTabItems(bTabs, tile: t, windowName: wt)
             }
         }

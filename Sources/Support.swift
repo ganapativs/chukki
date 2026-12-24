@@ -166,11 +166,15 @@ import AppKit
         let layURL = tmp.appendingPathComponent("layout.json")
         let snap = SavedLayoutSnapshot(
             places: ["101": [10, 20, 30, 1, 1200, 800]], titles: ["101": "Docs"], names: [:], colours: [:],
-            stacks: [[101, 102]], view: [0.5, 10, 20])
+            stacks: [[101, 102]], view: [0.5, 10, 20], splits: [[101, 102, 0.5, 1200, 800, 900, 700, 1, 0.5]])
         CanvasView.saveLayoutSnapshot(snap, to: layURL)
         try? Data("[broken".utf8).write(to: layURL, options: .atomic)
         let loaded = CanvasView.loadLayoutSnapshot(from: layURL)
         assert(loaded == snap, "SavedLayoutSnapshot recovers from .bak fallback on corrupt primary")
+        let old = #"{"places":{},"titles":{},"names":{},"colours":{},"stacks":[[101,102]]}"#
+        assert(
+            (try? JSONDecoder().decode(SavedLayoutSnapshot.self, from: Data(old.utf8)))?.stacks == [[101, 102]],
+            "a layout file from before splits still reads")
 
         // 5. Log line coalescing ((xN)) and 2 MB cap constant.
         var coal = LogCoalescer()

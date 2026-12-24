@@ -159,6 +159,8 @@ struct Drag {
     var mates: [(Tile, CGPoint)] = [], tear = false, torn = false, home = CGPoint.zero, piles: [[CGWindowID]] = [],
         group = false  // group: the selected windows move together, and stack on nothing
     var hid: Set<CGWindowID> = []  // the strips this drag faded out (hideStrips)
+    // it began in the browser's header (carry): macOS has had its mouse-up, so no event may say when it ends
+    var carried = false
     var skipIDs: Set<CGWindowID> = []
     var snapCache: SnapCache?
     var splitRoomCache: (dragID: CGWindowID, targetID: CGWindowID, rect: CGRect)?

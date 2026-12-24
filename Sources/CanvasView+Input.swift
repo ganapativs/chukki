@@ -534,7 +534,7 @@ extension CanvasView {
         } else if resizing != nil {
             resizeEnd()
         } else if drag != nil {
-            dragEnd(free: false)
+            dragEnd(free: NSEvent.modifierFlags.contains(.command))
             savePlaces()
         }
         // Drags still in the queue do not count either: the first one moved the view by the whole way since
@@ -554,9 +554,7 @@ extension CanvasView {
             openerDown = nil
             pressOpener(t, false)
         }
-        guard drag != nil || resizing != nil || onMap || box != nil, NSEvent.pressedMouseButtons & 1 == 0 else {
-            return
-        }
+        guard drag != nil || resizing != nil || onMap || box != nil, !dragHeld else { return }
         log(
             "press: no button is down and no mouse-up came: the \(resizing != nil ? "corner drag" : drag != nil ? "tile drag" : "map drag") ends here"
         )

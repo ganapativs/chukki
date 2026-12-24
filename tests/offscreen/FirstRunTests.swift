@@ -6,6 +6,7 @@ import SwiftUI
 var drawSolid = false  // offscreen.sh puts it into solidMaterials
 var testAway = false  // and this into outOfSight
 var testSlide = false  // and this into slidingIn
+var testFinger = false  // and this into handHolds
 func renderFirstRun() {
     let dir = ProcessInfo.processInfo.environment["STACK_OUT"]!
     func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "first run:", s) }

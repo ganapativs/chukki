@@ -139,6 +139,27 @@ struct VideoPart {
         return n * 5 >= count && CGFloat(n) >= 0.9 * box.width * box.height
             && box.width / CGFloat(cols) * CGFloat(w) > box.height / CGFloat(rows) * CGFloat(h)
     }
+    /// The same for a video whose place r (pixels) the page itself told: any colour, as what shows is the page behind it.
+    /// Only the middle is looked at, where no page keeps its buttons or subtitles, and every point must be the same: a
+    /// dark scene has some noise, and a slide has words.
+    static func blank(_ p: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ row: Int, in r: CGRect) -> Bool {
+        let m = CGRect(
+            x: r.minX + r.width * 0.15, y: r.minY + r.height * 0.2, width: r.width * 0.7, height: r.height * 0.55)
+        guard row >= w * 4, CGRect(x: 0, y: 0, width: w, height: h).contains(m), m.width >= 32, m.height >= 18 else {
+            return false
+        }
+        var first: (UInt8, UInt8, UInt8)?
+        for y in 0..<36 {
+            for x in 0..<64 {
+                let at =
+                    (Int(m.minY) + Int(m.height) * y / 36) * row + (Int(m.minX) + Int(m.width) * x / 64) * 4
+                let c = (p[at], p[at + 1], p[at + 2])
+                if let first, first != c { return false }
+                first = c
+            }
+        }
+        return true
+    }
     /// The biggest patch of cells that are not `off` (`seen[i] == false`): how many, and its box in cells.
     private static func patch(seen: inout [Bool], queue: inout [Int]) -> (Int, CGRect)? {
         var best: (Int, CGRect)?
