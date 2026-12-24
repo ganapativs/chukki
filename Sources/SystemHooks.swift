@@ -216,6 +216,26 @@ func systemKeysDown() -> Bool {
             == .maskControl
             && (down(kVK_LeftArrow) || down(kVK_RightArrow) || down(kVK_UpArrow) || down(kVK_DownArrow)))
 }
+func spaceDown() -> Bool { CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Space)) }
+/// Is Command-Space macOS's Spotlight? No: you gave the key to another launcher and turned Spotlight's off (Keyboard
+/// settings, number 64 of the system's shortcuts).
+func spotlightHasSpace(_ keys: [String: Any]?) -> Bool {
+    guard let k = keys?["64"] as? [String: Any] else { return true }  // never changed: Command-Space
+    guard (k["enabled"] as? NSNumber)?.boolValue != false else { return false }
+    guard let p = (k["value"] as? [String: Any])?["parameters"] as? [Int], p.count == 3 else { return true }
+    return p[1] == kVK_Space && p[2] == 0x100000
+}
+func spotlightHasSpace() -> Bool {
+    spotlightHasSpace(
+        UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys"))
+}
+func pressCommandSpace() {
+    for down in [true, false] {
+        let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_Space), keyDown: down)
+        e?.flags = .maskCommand
+        e?.post(tap: .cghidEventTap)
+    }
+}
 /// Command-Q with the pointer in a tile went to Chrome, the active app, and quit every Chrome window. A sent key
 /// cannot be taken back by a poll (systemKeysDown sees it after Chrome has it), so while it would go to a tile's
 /// app (CanvasView.quitHeld) a Carbon hot key takes Command-Q first, as the jump keys do (AppDelegate); no event

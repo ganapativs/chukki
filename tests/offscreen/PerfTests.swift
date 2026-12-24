@@ -45,6 +45,9 @@ func renderPerf() {
         "a row is whole",
         one["k"] as? String == "late" && one["gap"] as? Double == 16.7 && one["doing"] as? String == "pan \"x\"\n"
             && one["yes"] as? Bool == true && one["bad"] is NSNull && (one["list"] as? [Double]) == [1.5, 2])
+    p.row("sec") { ["front": "a", "keys": 3] }
+    p.settle()
+    ok("a row can be made on the queue", rows().last?["keys"] as? Int == 3)
     ok(
         "readable by you alone",
         (try? fm.attributesOfItem(atPath: dir.appendingPathComponent(files()[0]).path)[.posixPermissions] as? Int)
@@ -154,6 +157,12 @@ func renderPerf() {
     ok(
         "12 pictures a second are typing, 24 are a film",
         CanvasView.rests(pictures: 12, in: 1) && !CanvasView.rests(pictures: 24, in: 1))
+    ok(
+        "while you type, letters that fade in do not start Metal and a scroll does",
+        !CanvasView.runs(10, typing: true) && CanvasView.runs(30, typing: true))
+    ok(
+        "while you type, 30 pictures a second end it and a scroll's 110 do not",
+        CanvasView.rests(pictures: 30, in: 1, typing: true) && !CanvasView.rests(pictures: 110, in: 1, typing: true))
     ok("a film is one when the timer comes early", !CanvasView.rests(pictures: 19, in: 0.8))
 
     // the report: a page that stood still for 30 s and then scrolled had no picture 30 s late

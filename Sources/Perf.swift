@@ -33,12 +33,15 @@ final class Perf {
     private let fileMost: UInt64, keep: UInt64
     // the queue's
     private var file: FileHandle?, day = "", size: UInt64 = 0, waiting = Data(), flushDue = false, triedAt = -99.0
-    private var system = SystemLoad(), sampler: DispatchSourceTimer?, watchdog: DispatchSourceTimer?, askedAt = 0.0
+    private var screensWere = "", system = SystemLoad(), sampler: DispatchSourceTimer?, watchdog: DispatchSourceTimer?,
+        askedAt = 0.0
     // the main thread's
-    private var running = false, probe: GlassProbe?, observers: [(NotificationCenter, NSObjectProtocol)] = []
+    private var running = false, screensDue = false, probe: GlassProbe?,
+        observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var move: (kind: String, from: Double, to: Double, gaps: [Double], work: Double, commit: Double)?
     private var swipe: (from: Double, until: Double, changed: Bool, seen: Bool, server: Double?)?
     private(set) var late = 0
+    var keysWere: UInt32 = CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
     var canvasSeen: () -> Bool = { false }
     var layerDue = false  // a new picture is in the frame that is committed now
     private let keyLock = NSLock()
@@ -87,11 +90,7 @@ final class Perf {
                 .default,
                 NotificationCenter.default.addObserver(
                     forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-                ) { [weak self] _ in
-                    self?.row("run", Perf.about())
-                    // not in the middle of the change: macOS is slow then, and a new window waits for it
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self?.fitProbe() }
-                }
+                ) { [weak self] _ in self?.screensChanged() }
             ),
         ]
         queue.async { [self] in
@@ -108,6 +107,20 @@ final class Perf {
             w.setEventHandler { [weak self] in self?.askMain() }
             w.activate()
             watchdog = w
+        }
+    }
+    /// macOS says so 120 times a second while an XDR screen fades its brightness: one look, a second after the first, when
+    /// the change is over (macOS is slow in it, and a new window waits).
+    private func screensChanged() {
+        guard !screensDue else { return }
+        screensDue = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in
+            screensDue = false
+            fitProbe()
+            queue.async { [self] in
+                let a = Perf.about()
+                if "\(a["screens"] ?? "")" != screensWere { write("run", a, at: Date().timeIntervalSince1970) }
+            }
         }
     }
     /// The dot is on the canvas's screen and counts by its rate: another screen gets another dot.
@@ -140,7 +153,13 @@ final class Perf {
         let t = Date().timeIntervalSince1970
         queue.async { self.write(kind, fields, at: t) }
     }
+    /// What is slow to ask (an app's name is another process's answer) is asked on the queue.
+    func row(_ kind: String, later fields: @escaping () -> [String: Any]) {
+        let t = Date().timeIntervalSince1970
+        queue.async { self.write(kind, fields(), at: t) }
+    }
     private func write(_ kind: String, _ fields: [String: Any], at t: Double) {
+        if kind == "run" { screensWere = "\(fields["screens"] ?? "")" }
         let line = Perf.line(kind, fields, at: t)
         let today = Perf.dayName(Date(timeIntervalSince1970: t))
         if file == nil || today != day || size + UInt64(waiting.count + line.count) > fileMost {
@@ -149,7 +168,11 @@ final class Perf {
             open(today)
             guard file != nil else { return }
             // each file says for itself what made it
-            if kind != "run" { waiting.append(Perf.line("run", Perf.about(), at: t)) }
+            if kind != "run" {
+                let a = Perf.about()
+                screensWere = "\(a["screens"] ?? "")"
+                waiting.append(Perf.line("run", a, at: t))
+            }
         }
         waiting.append(line)
         if waiting.count > 65_536 { flush() }
@@ -726,10 +749,9 @@ extension CanvasView {
         // at rest one row in ten: nothing moved and no picture came
         let still = ticks == 0 && !taken.values.contains { ($0["pics"] as? Int ?? 0) > 0 }
         guard !still || Int(Date().timeIntervalSince(started)) % 10 == 0 else { return }
-        let rows = tiles.values.compactMap { t -> [String: Any]? in
+        let rows = tiles.values.compactMap { t -> (NSRunningApplication?, [String: Any])? in
             guard var f = taken[t.id] else { return nil }
             let v = cam.toView(t.layer.frame).intersection(bounds)
-            f["app"] = t.app?.bundleIdentifier ?? ""
             f["w"] = t.size.width
             f["h"] = t.size.height
             f["view"] = v.isNull ? 0 : v.width * v.height / max(bounds.width * bounds.height, 1)
@@ -740,23 +762,30 @@ extension CanvasView {
             f["media"] = t.media.rawValue
             f["place"] = t.staged ? t.slot : -1
             f["direct"] = directTile === t
-            return f
+            return (t.app, f)
         }
         let screen = window?.screen
-        Perf.shared.row(
-            "sec",
-            [
-                "ticks": ticks, "late": Perf.shared.takeLate(), "worst": worstTick * 1000,
-                "link": link?.isPaused == false,
-                "hz": Int((1 / frameDur).rounded()), "zoom": cam.scale, "doing": doing ?? "rest",
-                "focus": Int(focus?.id ?? 0), "inside": Int(inside?.id ?? 0), "full": Int(full?.id ?? 0),
-                "page": Int(page?.id ?? 0), "outOfSight": outOfSight, "paced": shown, "pacedRepeats": repeats,
-                "mpx": mpx,
-                "streams": streams, "changes": Tile.reconfigs, "pressure": SystemPressure.isActive(),
+        let keys = CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
+        let f: [String: Any] = [
+            "ticks": ticks, "late": Perf.shared.takeLate(), "worst": worstTick * 1000,
+            "link": link?.isPaused == false,
+            "hz": Int((1 / frameDur).rounded()), "zoom": cam.scale, "doing": doing ?? "rest",
+            "focus": Int(focus?.id ?? 0), "inside": Int(inside?.id ?? 0), "full": Int(full?.id ?? 0),
+            "page": Int(page?.id ?? 0), "outOfSight": outOfSight, "paced": shown, "pacedRepeats": repeats,
+            "mpx": mpx,
+            "streams": streams, "changes": Tile.reconfigs, "pressure": SystemPressure.isActive(),
+            // the brightness fades of an XDR screen cost the window server frames
+            "edr": screen?.maximumExtendedDynamicRangeColorComponentValue ?? 0, "modal": modal != nil,
+            "stages": stages.count, "places": places.count,
+            // how many, never which: typing with no key rows beside it is a fault of the clock, not a quick page
+            "keys": Int(keys &- Perf.shared.keysWere),
+        ]
+        Perf.shared.keysWere = keys
+        Perf.shared.row("sec") {
+            f.merging([
                 "front": NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "",
-                // the brightness fades of an XDR screen cost the window server frames
-                "edr": screen?.maximumExtendedDynamicRangeColorComponentValue ?? 0, "modal": modal != nil,
-                "stages": stages.count, "places": places.count, "tiles": rows,
-            ])
+                "tiles": rows.map { a, f in f.merging(["app": a?.bundleIdentifier ?? ""]) { $1 } },
+            ]) { $1 }
+        }
     }
 }

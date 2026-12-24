@@ -1730,6 +1730,34 @@ func renderSwitches() {
             })
 
     do {
+        // Command-Space: Spotlight's, or another launcher's, which opens on the hidden display under the pointer.
+        func set(_ on: Bool, _ key: Int, _ mods: Int) -> [String: Any] {
+            ["64": ["enabled": on, "value": ["parameters": [65535, key, mods], "type": "standard"] as [String: Any]]]
+        }
+        ok("Command-Space is Spotlight's on a new Mac", spotlightHasSpace(nil) && spotlightHasSpace([:]))
+        ok("and with its shortcut on", spotlightHasSpace(set(true, 49, 1_048_576)))
+        ok("turned off, it is another launcher's", !spotlightHasSpace(set(false, 49, 1_048_576)))
+        ok("moved to Option-Space too", !spotlightHasSpace(set(true, 49, 524_288)))
+        let hidden = Area(each: [CGRect(x: 1728, y: 1117, width: 3616, height: 1135)])
+        func window(_ id: Int, _ pid: Int, _ layer: Int, x: CGFloat, w: CGFloat = 744) -> [String: Any] {
+            [
+                kCGWindowNumber as String: CGWindowID(id), kCGWindowOwnerPID as String: pid_t(pid),
+                kCGWindowLayer as String: layer, kCGWindowAlpha as String: 1.0, kCGWindowOwnerName as String: "App",
+                kCGWindowBounds as String: CGRect(x: x, y: 1300, width: w, height: 64).dictionaryRepresentation,
+            ]
+        }
+        let found = strayPanels(
+            [
+                window(1, 91001, 9, x: 2000), window(2, 91001, 9, x: 100), window(3, 91002, 9, x: 2000),
+                window(4, 91001, 0, x: 2000), window(5, 91003, 9, x: 2000), window(6, 91001, 9, x: 2000, w: 20),
+            ], on: hidden, not: [91002]
+        ) { ($0 == 91003 ? "/System/Library/A.app" : "/Applications/A.app", "a") }
+        ok(
+            "its panel is the one on the hidden display: not a browser's, macOS's, a plain window or a dot",
+            found.map(\.id) == [1])
+    }
+
+    do {
         // Spotlight by a pinch: a hand that closes, and no swipe.
         let hand: [(x: Float, y: Float)] = [(0.3, 0.7), (0.4, 0.8), (0.5, 0.82), (0.6, 0.75), (0.35, 0.4)]
         func closed(_ k: Float) -> [(x: Float, y: Float)] {

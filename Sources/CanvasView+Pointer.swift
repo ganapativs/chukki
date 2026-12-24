@@ -1071,6 +1071,61 @@ extension CanvasView {
             }
         }
     }
+    /// Command-Space is another launcher's (Tinycast, Raycast, Alfred). It is faster than this app and opens at once on the
+    /// display under the pointer, the hidden one while you work in a window, and there it kept the keyboard, unseen. Moved
+    /// home by Accessibility it goes back at your first letter, because it keeps the place it opened at. So the pointer
+    /// comes out, and the key is pressed twice more: the first closes it, the second opens it under the pointer, where you
+    /// see it. This app does not come to the front: the browser gets the keyboard back when the launcher closes.
+    // ponytail: letters typed in the first 0.2 s go to the panel that closes
+    func launcherHere() {
+        guard !launching else { return }
+        launching = true
+        let hidden = stageBounds
+        let pids = Set(tiles.values.compactMap(\.pid))
+        let old = straysSeen  // a dictation popover that was there before is no launcher
+        let look = {
+            strayPanels(
+                (CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]]) ?? [], on: hidden, not: pids
+            ).first { !$0.auth && !old.contains($0.id) }
+        }
+        let wait = { (s: Double, done: () -> Bool) -> Bool in
+            let end = CACurrentMediaTime() + s
+            while CACurrentMediaTime() < end {
+                if done() { return true }
+                usleep(10_000)
+            }
+            return false
+        }
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            var panel = look()
+            _ = wait(0.3) {
+                panel = panel ?? look()
+                return panel != nil
+            }
+            // none: it opened on your screen, or the key is nobody's
+            guard let panel else { return DispatchQueue.main.async { self?.launching = false } }
+            DispatchQueue.main.sync {
+                guard let self, let t = self.inside, let p = CGEvent(source: nil)?.location else { return }
+                self.goOut(t, p, why: "system key")
+            }
+            var closed = false
+            if wait(1, { !spaceDown() }) {
+                pressCommandSpace()
+                closed = wait(0.4) { !onScreen(panel.id) }
+            }
+            if closed {
+                usleep(30_000)
+                pressCommandSpace()
+            }
+            // one that follows the active display and not the pointer is there again
+            let again = closed ? (wait(0.25) { look() != nil } ? look() : nil) : panel
+            log("panel: \(panel.name) opened on the hidden display, \(closed ? "opened again" : "it did not close")")
+            DispatchQueue.main.async {
+                self?.launching = false
+                if let a = again { self?.bringHome(a.id, a.pid, a.frame, a.name) }
+            }
+        }
+    }
     /// The address bar's list made the picture a part of the stage, cut at the window's place, while the window
     /// itself sat some points lower, so the page jumped down in the tile. The part follows the real window, and
     /// the window goes back to its place when no button is down and no menu is open (a move closes Chrome's
@@ -1259,31 +1314,11 @@ extension CanvasView {
                 else { return nil }
                 return b
             }
-            let strays = list.compactMap {
-                w -> (id: CGWindowID, pid: pid_t, frame: CGRect, name: String, auth: Bool)? in
-                guard let n = w[kCGWindowNumber as String] as? CGWindowID,
-                    let o = w[kCGWindowOwnerPID as String] as? pid_t, o != me, !pids.contains(o),
-                    let l = w[kCGWindowLayer as String] as? Int,
-                    (w[kCGWindowAlpha as String] as? Double ?? 1) > 0, let b = wsFrame(w), b.width > 60, b.height > 60,
-                    // System authentication prompts (Touch ID / password unlock) belong on the visible screen
-                    // even though they live under /System/ and can appear at high security window layers.
-                    hidden.contains(CGPoint(x: b.midX, y: b.midY)),
-                    let ownerApp = NSRunningApplication(processIdentifier: o),
-                    let name = w[kCGWindowOwnerName as String] as? String
-                else { return nil }
-                let isAuth = isSystemAuthOwner(name: name, bundleID: ownerApp.bundleIdentifier)
-                if isAuth {
-                    guard (0...2000).contains(l) else { return nil }
-                } else {
-                    guard (1...101).contains(l), let path = ownerApp.bundleURL?.path, !path.hasPrefix("/System/"),
-                        !path.contains("/Input Methods/")
-                    else { return nil }
-                }
-                return (n, o, b, name, isAuth)
-            }
+            let strays = strayPanels(list, on: hidden, not: pids)
             DispatchQueue.main.async {
                 self.looking = false
                 self.panels = panels
+                self.straysSeen = Set(strays.map(\.id))
                 // A screen recording pushed the pointer out about 20 times in 8 s (why=screenshot),
                 // because the recording keeps the tool's window up. So only a window that is new
                 // since the last look starts a screenshot, and only a new press of the keys: held,
@@ -1355,4 +1390,35 @@ extension CanvasView {
         }
     }
 
+}
+
+/// Other apps' panels on the hidden display, where nobody sees them. Not macOS's own, but its password and Touch ID sheets.
+func strayPanels(
+    _ list: [[String: Any]], on hidden: Area, not pids: Set<pid_t>,
+    app: (pid_t) -> (path: String?, bundleID: String?)? = { p in
+        NSRunningApplication(processIdentifier: p).map { ($0.bundleURL?.path, $0.bundleIdentifier) }
+    }
+) -> [(id: CGWindowID, pid: pid_t, frame: CGRect, name: String, auth: Bool)] {
+    let me = getpid()
+    return list.compactMap { w in
+        guard let n = w[kCGWindowNumber as String] as? CGWindowID,
+            let o = w[kCGWindowOwnerPID as String] as? pid_t, o != me, !pids.contains(o),
+            let l = w[kCGWindowLayer as String] as? Int,
+            (w[kCGWindowAlpha as String] as? Double ?? 1) > 0, let b = wsFrame(w), b.width > 60, b.height > 60,
+            // System authentication prompts (Touch ID / password unlock) belong on the visible screen
+            // even though they live under /System/ and can appear at high security window layers.
+            hidden.contains(CGPoint(x: b.midX, y: b.midY)),
+            let a = app(o),
+            let name = w[kCGWindowOwnerName as String] as? String
+        else { return nil }
+        let auth = isSystemAuthOwner(name: name, bundleID: a.bundleID)
+        if auth {
+            guard (0...2000).contains(l) else { return nil }
+        } else {
+            guard (1...101).contains(l), let path = a.path, !path.hasPrefix("/System/"),
+                !path.contains("/Input Methods/")
+            else { return nil }
+        }
+        return (n, o, b, name, auth)
+    }
 }

@@ -550,6 +550,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var arrow: CALayer { hand?.layer ?? cursor }
     // keysSent: tick acted on this press of the system keys. watchMissed: processes whose observer failed,
     // logged once each
+    // straysSeen: other apps' panels on the hidden display at the last look. launching: launcherHere is at work.
+    var straysSeen = Set<CGWindowID>(), launching = false
     var keysSent = false, watchMissed: Set<pid_t> = []
     // one observer per Chromium-family process; closeWatched: tiles whose window tells us when it goes
     var watchers: [pid_t: AXObserver] = [:], closeWatched: Set<CGWindowID> = []

@@ -841,11 +841,15 @@ extension CanvasView {
             )
             // control-arrow is a swipe by key: the canvas does not come back after it (AppDelegate, byHand)
             if NSEvent.modifierFlags.contains(.control) { fingersAt = CACurrentMediaTime() }
-            systemPanelHere("system key")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                log(
-                    "keys: 150 ms later, menu bar on \(barOn(self.stageIDs)), active app \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")"
-                )
+            if spaceDown(), !spotlightHasSpace() {
+                launcherHere()
+            } else {
+                systemPanelHere("system key")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    log(
+                        "keys: 150 ms later, menu bar on \(barOn(self.stageIDs)), active app \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")"
+                    )
+                }
             }
         }
         keysSent = keysHit
@@ -1189,20 +1193,14 @@ extension CanvasView {
             panEvents = 0
             panFrames = 0
             panStarved = 0
-            // At rest the row says nothing new, and it went to disk every second (measured: 537 B/s, about 46
-            // MB a day for a canvas left open). So: while the link ticks or a tile sends pictures, with hooks,
-            // and every 30 s at rest for the memory.
-            // Without Debug Mode there is no such row at all.
-            let busy =
-                hooks || Perf.on && (ticks > 0 || (f.last ?? 0) > 0 || Int(Date().timeIntervalSince(started)) % 30 == 0)
-            let ed = hooks || Perf.on ? energy.sample() : nil
+            // Only a test copy has this row: Debug Mode's sec and sys rows say the same without the main thread.
+            let ed = hooks ? energy.sample() : nil
             let nowSec = CACurrentMediaTime()
             Tile.reconfigs = 0
             ticks = 0
             worstTick = 0
             let cpu = clock()
-            // ponytail: a 1 s timer can step over the 30th second now and then; a row skipped at rest loses nothing
-            if busy {
+            if hooks {
                 let cpuStr =
                     ed.map { String(format: "%.1f%%", $0.cpuPct) }
                     ?? "\(Int(Double(cpu - lastCPU) / Double(CLOCKS_PER_SEC) * 100))%"
