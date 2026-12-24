@@ -454,10 +454,12 @@ extension CanvasView {
         if let r = tiles[p.right] { sizeLanded(r, s.right, immediate: true) }
     }
     /// a and b become a split on the canvas, a on the left, around `mid` or the nearest free spot. before, was: the
-    /// places and the stacks from before the drag that did it.
+    /// places and the stacks from before the drag that did it. out: the window that a leaves or b takes the place of in a
+    /// split that stays where it is, and where it goes (exchange).
     @discardableResult func makeSplit(
         _ a: Tile, _ b: Tile, _ ratio: SplitRatio = .even, mid: CGPoint, zoom z: CGFloat? = nil,
-        before: [CGWindowID: CGPoint]? = nil, was: [[CGWindowID]]? = nil
+        before: [CGWindowID: CGPoint]? = nil, was: [[CGWindowID]]? = nil,
+        out: (tile: Tile, at: CGPoint, zoom: CGFloat)? = nil
     ) -> SplitPair? {
         guard a !== b, free(.arrange), free(.sizes) else { return nil }
         guard page == nil else {
@@ -467,9 +469,11 @@ extension CanvasView {
         if splitPair != nil { endSplitPair(animated: false) }
         endFull()
         gather(follow: false)
-        let (at, p0, s0) = (before ?? centres(), was ?? piles, splits)
-        let size = { (t: Tile) in self.split(of: t)?.was(t.id) ?? self.sizeKept(t) }
-        let own = { (t: Tile) in self.split(of: t)?.zoom(t.id) ?? self.ownZoom(t) }
+        let (at, p0, s0, z0) = (before ?? centres(), was ?? piles, splits, zooms())
+        // not split(of:): a half you just pulled out is in no stack any more, and has still the size of a half
+        let old = { (t: Tile) in self.splits.first { $0.has(t.id) } }
+        let size = { (t: Tile) in old(t)?.was(t.id) ?? self.sizeKept(t) }
+        let own = { (t: Tile) in old(t)?.zoom(t.id) ?? self.ownZoom(t) }
         let pair = SplitPair(
             left: a.id, right: b.id, leftWas: size(a), rightWas: size(b), leftZoom: own(a), rightZoom: own(b),
             ratio: ratio)
@@ -479,15 +483,16 @@ extension CanvasView {
         setSplits(splits + [pair])
         let s = halves(ratio)
         let r = splitRoom(a, b, ratio, mid: mid, zoom: zoom)
-        let spot = leftSpot(pair, mid: CGPoint(x: r.midX, y: r.midY), zoom: zoom)
+        let spot = leftSpot(pair, mid: out == nil ? CGPoint(x: r.midX, y: r.midY) : mid, zoom: zoom)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        if let out { setSize(out.tile, zoom: out.zoom, centre: out.at) }
         seatHalf(a, spot, zoom, s.left)
         if let r = besideLeft(pair) { seatHalf(b, r.at, zoom, s.right) }
         CATransaction.commit()
         raise(a)
         settlePiles(Tokens.pileStack)
-        undoPiles("Split", p0, at, s0)
+        undoPiles(out == nil ? "Split" : "Swap", p0, at, s0, z0)
         savePlaces()
         log("split: made of \(a.id) | \(b.id) ratio=\(ratio.label)")
         return pair

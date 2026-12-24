@@ -22,6 +22,7 @@
 
 ### Fixed
 
+- A window, a stack or a split held over a split now offers Stack and Swap. Swap puts your window in the place of the half under your hand. A split you hold, and a card or a half you pull out, offer the choices too
 - Fewer dropped frames for the seconds after you swipe to the canvas on an XDR screen, while macOS fades the brightness
 - A window you hid stays hidden when you close and open it again, or when its browser starts again
 - The playing bar no longer shows the title of a page you hid. It still names the song

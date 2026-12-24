@@ -514,26 +514,40 @@ extension CanvasView {
     }
     /// While a tile is dragged: the tile it covers by over 40% (of the smaller of the two, so a small window can
     /// take the place of a large one) becomes the target of a stack or a swap, with the ring and a scale of 0.98 (120 ms). Sets a transform and the ring's frame on a change of target only.
-    func aim(_ f: CGRect?, skip: [Tile]) {
+    /// hand: your pointer in the view, which says which half of a split.
+    func aim(_ f: CGRect?, skip: [Tile], hand: CGPoint? = nil) {
         let hit = f.flatMap { f in
             stacked.last { u in
-                guard !skip.contains(where: { $0 === u }), !isUnder(u), !fanned(u.id), split(of: u) == nil
-                else { return false }  // a split takes no third window
+                guard !skip.contains(where: { $0 === u }), !isHiddenCard(u), !fanned(u.id) else { return false }
                 let i = u.layer.frame.intersection(f)
                 let of = u.layer.bounds
                 return !i.isNull && i.width * i.height > 0.4 * min(of.width * of.height, f.width * f.height)
-            }
+            }.map { half(of: $0, under: hand) }
         }
         guard hit !== target else { return }
+        drag?.rooms = [:]
         CATransaction.begin()
         CATransaction.setAnimationDuration(Tokens.lift)
         CATransaction.setAnimationTimingFunction(easeOut)
         for (u, k) in [(target, 1.0), (hit, calm ? 1 : 0.98)] as [(Tile?, CGFloat)] {
-            if let u { for l in [u.layer, u.shadow] { l.setAffineTransform(CGAffineTransform(scaleX: k, y: k)) } }
+            if let u { swell(u, k, whole: !holdsOne) }
         }
         CATransaction.commit()
         target = hit
         showPick(hit)
+    }
+
+    /// You carry one window, no stack and no split: over a split it is about one half.
+    var holdsOne: Bool { drag?.mates.isEmpty == true }
+    /// The half of a split that a drop is about: the one under your hand, for a whole thing the left one, which stands for
+    /// both. 6 points of rest at the line. Any other window: itself.
+    private func half(of u: Tile, under hand: CGPoint?) -> Tile {
+        guard let p = split(of: u), let l = tiles[p.left], let r = tiles[p.right] else { return u }
+        guard holdsOne else { return l }
+        guard let hand else { return u }
+        // not its frame: what you aim at is shown at 0.98
+        let line = cam.toView(CGRect(origin: r.layer.position, size: .zero)).minX - r.layer.bounds.width / 2 * cam.scale
+        return hand.x < line + (target === l ? 6 : target === r ? -6 : 0) ? l : r
     }
 
     /// Cards (a tile, or a whole pile top first) go on top of o's pile, at that pile's place. pile.gather,
@@ -543,7 +557,7 @@ extension CanvasView {
         if fan != nil { gather() }
         let b = before ?? centres()
         let p0 = was ?? piles
-        let s0 = splits
+        let (s0, z) = (splits, zooms())
         let anchor = (pile(o)?.first ?? o).layer.position
         piles = joined(piles, cards.map(\.id), onto: o.id)
         guard let top = cards.first, pile(top) != nil else { return }
@@ -558,7 +572,7 @@ extension CanvasView {
             badge.add(a, forKey: "pop")
         }  // Nothing grows from half size.
         haptic(.land)
-        undoPiles("Stack", p0, b, s0)
+        undoPiles("Stack", p0, b, s0, z)
         savePlaces()
         log("stack: \(cards.map(\.id)) on window \(o.id), pile now \(pile(top)!.map(\.id))")
     }
@@ -572,7 +586,7 @@ extension CanvasView {
         choose([])
         let b = centres()
         let p0 = piles
-        let s0 = splits
+        let (s0, z) = (splits, zooms())
         let a = cards[0].layer.position
         // the halves of a split get their own sizes back, and need the room for them
         let pair = split(of: t)
@@ -591,14 +605,15 @@ extension CanvasView {
         }
         glideTiles(to, from: a)
         settlePiles(Tokens.arrange)
-        undoPiles("Unstack", p0, b, s0)
+        undoPiles("Unstack", p0, b, s0, z)
         savePlaces()
         log("stack: unstacked \(cards.map(\.id))")
     }
-    /// Undo and redo of a change of piles: the piles and every tile's centre as they were. It registers its own
-    /// way back as it runs.
+    /// Undo and redo of a change of piles: the piles and every tile's centre and scale as they were. It registers its
+    /// own way back as it runs.
     func undoPiles(
-        _ name: String, _ before: [[CGWindowID]], _ at: [CGWindowID: CGPoint], _ halves: [SplitPair]
+        _ name: String, _ before: [[CGWindowID]], _ at: [CGWindowID: CGPoint], _ halves: [SplitPair],
+        _ zooms: [CGWindowID: CGFloat]
     ) {
         undoStep(name) {
             $0.registerUndo(withTarget: self) { v in
@@ -606,16 +621,28 @@ extension CanvasView {
                 let now = v.piles
                 let c = v.centres()
                 let s = v.splits
+                let z = v.zooms()
                 if v.fan != nil {
                     v.fan = nil
                     v.showPick(nil)
                 }
                 v.piles = before
                 v.setSplits(halves)
-                v.glideTiles(at, from: nil)
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                for t in v.tiles.values {
+                    guard let p = at[t.id], let k = zooms[t.id] else { continue }
+                    if v.isHiddenCard(t) {
+                        v.fitted[t.id] = (k, t.zoom)  // it goes along with its top (layPiles)
+                    } else {
+                        v.fitted[t.id] = nil
+                        v.ride(t, to: p, zoom: k, Tokens.arrange)
+                    }
+                }
+                CATransaction.commit()
                 v.settlePiles()
                 v.savePlaces()
-                v.undoPiles(name, now, c, s)
+                v.undoPiles(name, now, c, s, z)
                 log("undo: \(name.lowercased()), \(before.count) piles as they were")
             }
         }  // the Edit menu reads "Undo Stack" or "Undo Unstack"

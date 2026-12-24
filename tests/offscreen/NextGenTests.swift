@@ -627,10 +627,6 @@ func renderNextGen() {
             "\(tag): dragged by either half, both go",
             zip(p0, [a, b]).allSatisfy { abs($0.y - 600 - $1.layer.position.y) < 2 }
                 && beside(a.layer.frame, b.layer.frame))
-        v.dragBegin(ts[3])
-        v.aim(b.layer.frame, skip: [ts[3]])
-        ok("\(tag): a split takes no third window", v.target == nil)
-        v.dragEnd(free: true)
         for (kind, name) in [(Layout.grid, "grid"), (.fill, "fill"), (.around, "around")] {
             v.arrange(kind)
             v.layPiles()
@@ -690,6 +686,200 @@ func renderNextGen() {
         ok(
             "\(tag): a half pulled out ends it",
             v.splits.isEmpty && v.piles.isEmpty && a.want?.width == 1200 && b.want?.width == 1200)
+        win.contentView = nil
+    }
+    // MARK: 7c. A drop: each thing you can hold over each thing it can lie on, each choice, and Undo
+    do {
+        enum Held: String, CaseIterable {
+            case window = "a window"
+            case stack = "a stack"
+            case split = "a split"
+            case card = "a card out of a stack"
+            case half = "a half out of a split"
+        }
+        enum Under: String, CaseIterable {
+            case window = "a window"
+            case stack = "a stack"
+            case left = "the left half"
+            case right = "the right half"
+        }
+        let (win, v, first) = makeCanvas(theme: "Graphite")
+        var ts = first
+        for i in 4..<6 {
+            let t = v.add(
+                id: CGWindowID(201 + i), window: nil2(), size: CGSize(width: 1000, height: 700),
+                centre: CGPoint(x: 0, y: 4000), appearing: false)
+            t.layer.contents = mockup(i % 4, t.size)
+            t.staged = true
+            ts.append(t)
+        }
+        let (h0, h1, u0, u1) = (ts[0], ts[1], ts[2], ts[3])  // held: h0 (h1 its mate); under: u0 (u1 its mate)
+        let spots = [(0, 0), (1700, 0), (0, -3000), (1700, -3000), (6000, 0), (6000, -3000)]
+        func sum(_ ps: [[CGWindowID]]) -> Set<Set<CGWindowID>> { Set(ps.map(Set.init)) }
+        for held in Held.allCases {
+            for under in Under.allCases {
+                for d in Drop.allCases {
+                    let what = "\(held.rawValue) on \(under.rawValue), \(d.title)"
+                    v.piles = []
+                    v.setSplits([])
+                    v.fitted = [:]
+                    v.cells = [:]
+                    for (t, c) in zip(ts, spots) {
+                        t.want = nil
+                        t.sizing = nil
+                        v.setSize(
+                            t, size: CGSize(width: 1000, height: 700), zoom: 1, centre: CGPoint(x: c.0, y: c.1))
+                    }
+                    win.undoManager?.removeAllActions()
+                    if held == .stack || held == .card { v.stack([h0], onto: h1) }
+                    if held == .split || held == .half { _ = v.makeSplit(h0, h1, mid: h0.layer.position) }
+                    if under == .stack { v.stack([u0], onto: u1) }
+                    if under == .left { _ = v.makeSplit(u0, u1, mid: u0.layer.position) }
+                    if under == .right { _ = v.makeSplit(u1, u0, mid: u0.layer.position) }
+                    answer(v, ts)
+                    win.undoManager?.removeAllActions()
+                    v.cam = v.allView()!
+                    v.apply()
+                    let (piles, splits, at, zooms) = (v.piles, v.splits, v.centres(), v.zooms())
+                    let (blockH, blockU) = (v.block(h0), v.block(u0))
+                    let tear = held == .card || held == .half
+                    let one = held != .stack && held != .split
+                    let onSplit = under == .left || under == .right
+
+                    let k = v.cam.scale
+                    let (p, q) = (h0.layer.position, u0.layer.position)
+                    v.dragBegin(h0, tear: tear)
+                    let hand = v.cam.toView(CGRect(origin: q, size: .zero)).origin
+                    // in two steps: a card is out of its stack after the first
+                    for f in [0.5, 0.5] {
+                        v.dragBy(CGPoint(x: (q.x - p.x) * k * f, y: (q.y - p.y) * k * f), free: false, hand: hand)
+                    }
+                    let offered: [Drop] = onSplit || held == .split ? [.stack, .swap] : Drop.allCases
+                    // a whole thing is about the left half, which stands for both
+                    let got =
+                        v.target === (!one && under == .right ? u1 : u0) && v.dropBar.parts == offered
+                        && !v.dropBar.isHidden
+                    ok("\(what): the bar offers \(offered.map(\.title).joined(separator: ", "))", got)
+                    guard v.target != nil, offered.contains(d) else {
+                        v.dragEnd(free: true)
+                        continue
+                    }
+                    v.offer(
+                        CGPoint(
+                            x: v.dropBar.position.x
+                                + DropBar.part.width
+                                * (CGFloat(offered.firstIndex(of: d)!) - CGFloat(offered.count - 1) / 2), y: hand.y))
+                    ok("\(what): is lit", v.dropBar.choice == d)
+                    let ghost = v.swapGhost.frame
+                    if k > 0, held == .window || held == .split || held == .card {
+                        snap(v, "\(dir)/drop-\(held)-\(under)-\(d).png")
+                    }
+                    v.dragEnd(free: false)
+                    answer(v, ts)
+
+                    let (H, U, M, N) = (h0.id, u0.id, h1.id, u1.id)
+                    var want: [Set<CGWindowID>] = []
+                    var pairs: [Set<CGWindowID>] = []
+                    switch d {
+                    case .stack:
+                        want = [Set([H, U] + (one ? [] : [M]) + (under == .window ? [] : [N]))]
+                    case .split:
+                        want = [[H, U]]
+                        pairs = want
+                    case .swap where one && onSplit:
+                        want = [[H, N]]
+                        pairs = want
+                    case .swap:
+                        want = (one ? [] : [[H, M]]) + (under == .window ? [] : [[U, N]])
+                        pairs = (held == .split ? [[H, M]] : []) + (onSplit ? [[U, N]] : [])
+                    }
+                    ok(
+                        "\(what): the right windows are together",
+                        sum(v.piles) == Set(want) && Set(v.splits.map { Set($0.pile) }) == Set(pairs))
+                    ok(
+                        "\(what): each half lies beside the other",
+                        v.splits.allSatisfy { p in
+                            beside(v.tiles[p.left]!.layer.frame, v.tiles[p.right]!.layer.frame)
+                        })
+                    let sizes = Set(v.splits.flatMap(\.pile))
+                    ok(
+                        "\(what): halves have the size of a half, all others their own",
+                        ts.allSatisfy {
+                            sizes.contains($0.id)
+                                ? $0.size.height == v.bounds.height : $0.size == CGSize(width: 1000, height: 700)
+                        })
+                    if d == .swap {
+                        ok(
+                            "\(what): what leaves goes where the frame said",
+                            abs(ghost.midX - v.block(u0).midX) < 3 && abs(ghost.midY - v.block(u0).midY) < 3
+                                && abs(ghost.width - v.block(u0).width) < 3)
+                        let r = v.block(h0)
+                        ok(
+                            "\(what): what you held lies in its place",
+                            blockU.insetBy(dx: -3, dy: -3).contains(r)
+                                || (one && onSplit && r.width <= blockU.width + 3))
+                        if !tear {
+                            ok(
+                                "\(what): and it lies in the place you took from",
+                                blockH.insetBy(dx: -3, dy: -3).contains(v.block(u0)))
+                        }
+                    }
+                    let tops = ts.filter { !v.isHiddenCard($0) }
+                    ok(
+                        "\(what): no window lies on another",
+                        tops.allSatisfy { a in
+                            tops.allSatisfy { b in
+                                a === b
+                                    || !a.layer.frame.insetBy(dx: 3, dy: 3).intersects(
+                                        b.layer.frame.insetBy(dx: 3, dy: 3))
+                            }
+                        })
+                    win.undoManager?.undo()
+                    answer(v, ts)
+                    ok(
+                        "\(what): Undo puts all of it back",
+                        v.piles == piles && v.splits == splits
+                            && v.zooms().allSatisfy { id, z in abs(z - zooms[id]!) < 0.01 }
+                            && v.centres().allSatisfy { id, p in hypot(p.x - at[id]!.x, p.y - at[id]!.y) < 3 })
+                    win.undoManager?.redo()
+                    answer(v, ts)
+                    ok("\(what): and Redo does it again", sum(v.piles) == Set(want))
+                }
+            }
+        }
+        // between the halves the bar goes along with your hand, and stays with one at the line
+        v.piles = []
+        v.setSplits([])
+        _ = v.makeSplit(u0, u1, mid: u0.layer.position)
+        answer(v, ts)
+        v.cam = v.allView()!
+        v.apply()
+        let line = v.cam.toView(u1.layer.frame).minX
+        v.dragBegin(h0)
+        let box = v.block(u0)
+        for (x, half, name) in [
+            (-40.0, u0, "left of the line it is the left one"), (3, u0, "a hand at the line changes nothing"),
+            (12, u1, "past it, the right one"), (-3, u1, "and nothing on the way back"),
+        ] {
+            v.aim(box, skip: [h0], hand: CGPoint(x: line + x, y: 0))
+            ok("a window over a split: \(name)", v.target === half)
+        }
+        v.aim(nil, skip: [])
+        v.dragEnd(free: true)
+        ok(
+            "what you aim at comes to rest at its own size",
+            [u0, u1].allSatisfy { CATransform3DIsIdentity($0.layer.transform) })
+        // the keyboard's way: the same choices in the menus
+        let stackIt = #selector(CanvasView.stackWithItem(_:))
+        let swapIt = #selector(CanvasView.swapWithItem(_:))
+        let splitIt = #selector(CanvasView.splitWithItem(_:))
+        ok(
+            "the menus offer a split what a drop does",
+            v.stackItems(for: u0, stackIt).count == 4 && v.stackItems(for: u0, swapIt).count == 4
+                && v.stackItems(for: u0, splitIt).isEmpty && v.stackItems(for: h0, swapIt).count == 5
+                && v.stackItems(for: h0, splitIt).count == 3)
+        v.swapWithItem(v.stackItems(for: h0, swapIt).first { $0.representedObject as? CGWindowID == u1.id }!)
+        ok("Swap With takes the place of that half", v.splits.map(\.pile) == [[u0.id, h0.id]])
         win.contentView = nil
     }
     do {  // the crop, the live places, what is saved
