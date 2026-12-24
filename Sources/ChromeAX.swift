@@ -452,12 +452,14 @@ private var otherScanAt = 0.0
 private var otherMissed: [CGWindowID: (at: Double, n: Int)] = [:]
 private var otherScanning = false
 private let otherLock = NSLock()
+private let otherDesktopQueue = DispatchQueue(label: "chukki.other.desktops", qos: .utility)
 /// Seconds before a window missed n scans in a row is looked for again.
 func missWait(_ n: Int) -> Double { 60 * Double(1 << min(max(n - 1, 0), 5)) }
-/// wanted: per process (Chrome, a web app, another browser), its windows to find. One call per refresh: the cache
-/// and the 10 s gate are shared, so a call per process would drop the first one's windows and never scan the
-/// second. Releases `otherLock` during cross-process AX IPC so readers never stall behind a 5000-token scan.
-func otherDesktopWindows(_ wanted: [pid_t: Set<CGWindowID>]) -> [CGWindowID: AXUIElement] {
+/// Non-blocking cache lookup that kicks off the 5,000-token scan on an independent `.utility` queue when due,
+/// calling `onFound` if any new off-Space windows are discovered so `refresh()` never stalls on the scan.
+func otherDesktopWindowsAsync(
+    _ wanted: [pid_t: Set<CGWindowID>], onFound: @escaping () -> Void
+) -> [CGWindowID: AXUIElement] {
     let want = Set(wanted.values.joined())
     let now = CACurrentMediaTime()
     Tile.lock.lock()
@@ -466,18 +468,12 @@ func otherDesktopWindows(_ wanted: [pid_t: Set<CGWindowID>]) -> [CGWindowID: AXU
 
     otherLock.lock()
     otherDesktops = otherDesktops.filter { want.contains($0.key) }
-    // A miss holds 60 s also when one window list left the window out; otherwise it came back as new and was
-    // scanned again every 10 s. Not longer: a window that came to this desktop is found by axMap and leaves
-    // want, and if it goes to another desktop again it is looked for within 60 s, not after its old wait of up
-    // to 32 min.
     otherMissed = otherMissed.filter { want.contains($0.key) || now - $0.value.at < 60 }
-    // A window missed before is looked for again while the view rests, or a minute later (a playing video never
-    // lets it rest). 5,000 questions to Chrome in 0.2 s fell into a zoom and made 11 of its frames late.
     let due = want.subtracting(otherDesktops.keys).filter { m in
         otherMissed[m].map { now - $0.at >= missWait($0.n) + (rest ? 0 : 60) } ?? true
     }
+    let snapshot = otherDesktops
     guard !due.isEmpty, !otherScanning, now - otherScanAt > 10 else {
-        let snapshot = otherDesktops
         otherLock.unlock()
         return snapshot
     }
@@ -485,45 +481,47 @@ func otherDesktopWindows(_ wanted: [pid_t: Set<CGWindowID>]) -> [CGWindowID: AXU
     otherScanning = true
     otherLock.unlock()
 
-    let t0 = CACurrentMediaTime()
-    var tried = 0
-    var found: [CGWindowID: AXUIElement] = [:]
-    var notFound: [CGWindowID] = []
-    for (pid, ids) in wanted {  // one scan per process with a window to find
-        var missing = due.intersection(ids)
-        guard !missing.isEmpty else { continue }
-        var token = Data(count: 20)
-        token.replaceSubrange(0..<4, with: withUnsafeBytes(of: pid) { Data($0) })
-        token.replaceSubrange(8..<12, with: withUnsafeBytes(of: Int32(0x636f_636f)) { Data($0) })
-        let isDiaLike =
-            NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map(DiaAdapter.ownsBundle) == true
-        // ponytail: a linear scan; Chrome's element numbers grow with its lifetime, 5000 covers days of use
-        for n in UInt64(0)..<5000 where !missing.isEmpty {
-            tried += 1
-            token.replaceSubrange(12..<20, with: withUnsafeBytes(of: n) { Data($0) })
-            guard let e = _AXUIElementCreateWithRemoteToken(token as CFData)?.takeRetainedValue(),
-                axString(e, kAXRoleAttribute) == kAXWindowRole as String,
-                let id = axWindowID(e), missing.contains(id)
-            else { continue }
-            found[id] = e
-            if isDiaLike { DiaAdapter.recordWindowAX(id: id, element: e) }
-            missing.remove(id)
+    otherDesktopQueue.async {
+        let t0 = CACurrentMediaTime()
+        var tried = 0
+        var found: [CGWindowID: AXUIElement] = [:]
+        var notFound: [CGWindowID] = []
+        for (pid, ids) in wanted {
+            var missing = due.intersection(ids)
+            guard !missing.isEmpty else { continue }
+            var token = Data(count: 20)
+            token.replaceSubrange(0..<4, with: withUnsafeBytes(of: pid) { Data($0) })
+            token.replaceSubrange(8..<12, with: withUnsafeBytes(of: Int32(0x636f_636f)) { Data($0) })
+            let isDiaLike =
+                NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map(DiaAdapter.ownsBundle) == true
+            for n in UInt64(0)..<5000 where !missing.isEmpty {
+                tried += 1
+                token.replaceSubrange(12..<20, with: withUnsafeBytes(of: n) { Data($0) })
+                guard let e = _AXUIElementCreateWithRemoteToken(token as CFData)?.takeRetainedValue(),
+                    axString(e, kAXRoleAttribute) == kAXWindowRole as String,
+                    let id = axWindowID(e), missing.contains(id)
+                else { continue }
+                found[id] = e
+                if isDiaLike { DiaAdapter.recordWindowAX(id: id, element: e) }
+                missing.remove(id)
+            }
+            notFound += missing
         }
-        notFound += missing
+        let finishedAt = CACurrentMediaTime()
+        otherLock.lock()
+        for (id, e) in found {
+            otherDesktops[id] = e
+            otherMissed[id] = nil
+        }
+        for id in notFound { otherMissed[id] = (finishedAt, (otherMissed[id]?.n ?? 0) + 1) }
+        otherScanning = false
+        let totalCount = otherDesktops.count
+        otherLock.unlock()
+        log(
+            "chrome: \(totalCount) window(s) on other desktops found in \(tried) tries, \(Int((finishedAt - t0) * 1000)) ms\(notFound.isEmpty ? "" : ", not found: \(notFound.sorted())")"
+        )
+        if !found.isEmpty { onFound() }
     }
-    let finishedAt = CACurrentMediaTime()
-    otherLock.lock()
-    for (id, e) in found {
-        otherDesktops[id] = e
-        otherMissed[id] = nil
-    }
-    for id in notFound { otherMissed[id] = (finishedAt, (otherMissed[id]?.n ?? 0) + 1) }
-    otherScanning = false
-    let snapshot = otherDesktops
-    otherLock.unlock()
-    log(
-        "chrome: \(snapshot.count) window(s) on other desktops found in \(tried) tries, \(Int((finishedAt - t0) * 1000)) ms\(notFound.isEmpty ? "" : ", not found: \(notFound.sorted())")"
-    )
     return snapshot
 }
 /// Read-only lookup into the shared other-desktop AX cache without mutating it or tripping the 10 s global scan gate.
@@ -569,6 +567,16 @@ func liveFrame(_ id: CGWindowID) -> CGRect? {
     (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first.flatMap(wsFrame)
 }
 
+/// Has this app a plain window that you can see, not one on the hidden display?
+func showsWindow(_ list: [[String: Any]], of pid: pid_t, notOn hidden: Area) -> Bool {
+    list.contains { w in
+        (w[kCGWindowOwnerPID as String] as? pid_t) == pid && (w[kCGWindowLayer as String] as? Int) == 0
+            && (w[kCGWindowAlpha as String] as? Double ?? 1) > 0
+            && wsFrame(w).map {
+                $0.width > 100 && $0.height > 100 && !hidden.contains(CGPoint(x: $0.midX, y: $0.midY))
+            } == true
+    }
+}
 /// A window Chrome is closing stays in the list for seconds, but on no screen.
 func onScreen(_ id: CGWindowID) -> Bool {
     (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first?[

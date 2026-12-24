@@ -1,7 +1,24 @@
 // Exhaustive settings dispatch for CanvasView, keeping theme painting (Backgrounds.swift) separate from feature wiring.
 import AppKit
 
+private var bgDebounceWork: [ObjectIdentifier: DispatchWorkItem] = [:]
+
 extension CanvasView {
+    /// Coalesces continuous slider drags (`gradient`, `bgLightAngle`) so theme re-baking runs at ~30 Hz instead of
+    /// every event step.
+    private func scheduleThemeDebounced() {
+        let key = ObjectIdentifier(self)
+        guard bgDebounceWork[key] == nil else { return }  // it reads the newest value when it runs
+        let work = DispatchWorkItem { [weak self] in
+            bgDebounceWork.removeValue(forKey: key)
+            guard let self, !Tile.quitting else { return }
+            self.paintShade()
+            self.applyTheme(animated: false)
+        }
+        bgDebounceWork[key] = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.033, execute: work)
+    }
+
     /// Routes a Settings notification to either a dynamic theme-tint key or an exhaustive `SettingKey` switch.
     func settingChanged(_ rawKey: String) {
         if rawKey.hasPrefix(Settings.tints) {
@@ -56,12 +73,11 @@ extension CanvasView {
         case .bgParallax:
             Backgrounds.syncParallaxSettings()
             layoutDepth()
-        case .bgVariant, .bgLightAngle:
+        case .bgVariant:
             // picKey encodes variant and light angle, so applyTheme re-bakes only when either actually changed.
             applyTheme(animated: false)
-        case .gradient:
-            paintShade()
-            applyTheme(animated: false)
+        case .gradient, .bgLightAngle:
+            scheduleThemeDebounced()
         case .motion:
             applyTheme(animated: false)
             playBar?.hear()
@@ -136,7 +152,7 @@ extension CanvasView {
         case .snapGrid, .guides, .newWindowProfile, .fullScreen, .openAtLogin, .updates, .haptics,
             .clickFocus, .ripple, .saverEvery, .extensionBridge, .switcherScope, .switcherTabs,
             .autoStackMedia, .autoStackDomain, .autoColorProfile,
-            .introSeen, .soundFX, .soundVolume, .autoRescueDRM:
+            .introSeen, .soundFX, .soundVolume, .autoRescueDRM, .debugMode:
             break
         }
     }

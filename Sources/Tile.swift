@@ -4,14 +4,14 @@ import ScreenCaptureKit
 
 /// Why a tile shows its last picture and no live one. One at a time; a click on it does what the strip says (wakeUp).
 enum Paused: String {
-    case stale, minimized, shared
+    case stale, minimized, shared, concealed
     var says: String? {
         switch self {
         case .stale: Copy.Strip.paused
         case .minimized: Copy.Strip.minimized
-        case .shared: nil
+        case .shared, .concealed: nil
         }
-    }  // shared: the leaf says it (Saver.swift)
+    }  // shared: the leaf says it (Saver.swift); concealed: the frost does (Conceal.swift)
 }
 /// What Chrome's tab strip says of the window's sound. says: the words for it, none when quiet.
 enum Media: String {
@@ -47,18 +47,27 @@ struct MorphHold {
 }
 
 final class Tile: NSObject, SCStreamOutput {
-    static let queue = DispatchQueue(label: "chukki.capture")
-    // streams are made, changed and stopped here, in order
+    static let queue = DispatchQueue(label: "chukki.capture", qos: .userInitiated)
+    // App-level stream barrier queue (Equalizer, NativeMeter, Quit, Lid); per-tile setupQueue prevents 1 s
+    // startCapture waits on background tiles from head-of-line blocking the focused tile.
     static let setup = DispatchQueue(label: "chukki.streams", qos: .userInitiated)
+    private lazy var fastCaptureQueue = DispatchQueue(label: "chukki.capture.fast.\(id)", qos: .userInteractive)
+    private lazy var bgCaptureQueue = DispatchQueue(label: "chukki.capture.bg.\(id)", qos: .userInitiated)
+    private let setupQueue: DispatchQueue
+    private let captureStateLock = NSLock()
+    private var captureOnFastQueue = false  // under Tile.lock: true when current stream delivers on fastCaptureQueue
     // Hard cap well below macOS replayd's ~25-stream cliff so 100s of Chrome windows never break system capture.
     static let maxLiveStreams = 16
     static var activeStreams = 0  // under Tile.lock: streams currently running across all tiles
     static var onStreamSlotFreed: (() -> Void)?  // main thread: wakes deferred tiles when a live stream ends
     static var isSystemAsleep: (() -> Bool)?  // main thread: blocks stream churn while entering sleep
+    static var onDirectStats: ((CGWindowID) -> Void)?  // main thread: flushes direct Metal fast-path telemetry
     var stripDirty = false  // viewport-culled zoom skipped this tile's strip; reconciled on pan-in or rest
     var closed = false  // under Tile.lock: the window is gone, no stream may start for it
     var offSpaceSlow = false  // main thread
     var pointerActive = false  // under Tile.lock: true while pointer is inside or hovering this tile
+    // Main-thread hover dwell (130 ms) and cooldown (300 ms) timestamps for warmth(_:).
+    var hoverEnterAt = 0.0, hoverLeaveAt = 0.0, hoverWarmed = false
     static let lock = NSLock()  // guards pending, pixels and every tile's frames
     static var pending: [CGWindowID: Any] = [:]  // newest picture per tile, shown on the next display tick
     static var pixels = 0, reconfigs = 0  // since the last report
@@ -75,23 +84,31 @@ final class Tile: NSObject, SCStreamOutput {
     /// each refused start, and after some 22 no app on the Mac gets pictures.
     static func mayAskAgain(refused: Int) -> Bool { (1...3).contains(refused) }
     /// How many pictures a stream may have out at once; with none free, macOS drops the frame and says nothing. At the
-    /// stage's rate: 2 wait in the paced queue, 2 in the Presenter, 1 is on the screen, 1 is looked at (digestChange),
-    /// and macOS draws into the rest. Slower: 1 waits, 1 is on the screen, 1 is drawn. At 1 picture a second 1 is on
-    /// the screen and 1 is drawn: with 1 in all, macOS drew into the one you see, or sent no picture at all. "not sent"
-    /// in the log does not show a pool that is too small: macOS also skips frames of a page that stands still.
-    static func pool(_ fps: Int) -> Int { fps >= stageHz ? 8 : fps > 1 ? 3 : 2 }
-    /// The gate of every other stream: half a stage frame at the stage's rate (setLOD), the asked rate below it.
+    /// stage's rate: 8 surfaces. At 30-60 fps (PiP, MiniPlayer, mid-zoom video): 5 surfaces so display + pending +
+    /// MiniPlayer + capture never starve. Slower: 3, or 2 at 1 fps.
+    static func pool(_ fps: Int) -> Int { fps >= stageHz ? 8 : fps >= 30 ? 5 : fps > 1 ? 3 : 2 }
+    /// The gate of every other stream: half a stage frame at the stage's rate (setLOD), 10% headroom for 30-60 fps
+    /// video (66 Hz = 15.15 ms admits 16.67 ms frames cleanly without 3:2 judder), and the asked rate below 30 fps.
     static func gate(_ fps: Int) -> Int {
         // Never return 0: CMTime(value: 1, timescale: 0) is kCMTimeInvalid (uncapped 120+ Hz capture).
         let f = max(fps, 1)
-        return f >= stageHz ? stageHz * 2 : f
+        if f >= stageHz { return stageHz * 2 }
+        if f >= 30 { return f * 11 / 10 }
+        return f
     }
     var window: SCWindow?  // nil = a placeholder (Loader.swift)
     let id: CGWindowID
     /// The real window's size in points: a size preset (Desktop, Tablet, Mobile) changes it and Chrome lays the
     /// page out again. A size change updates the stream at once so Chrome's new aspect ratio lands in the same
     /// commit as `sized(t)` instead of stretching the previous picture.
-    var size: CGSize { didSet { if size != oldValue, lodAt > 0, lod.fps > 0, lod.res > 0 { setLOD(lod) } } }
+    var size: CGSize {
+        didSet {
+            Tile.lock.lock()
+            _reflowSizes.new = size  // sizing is set before the size (takeSize)
+            Tile.lock.unlock()
+            if size != oldValue, lodAt > 0, lod.fps > 0, lod.res > 0 { setLOD(lod) }
+        }
+    }
     // the size asked of Chrome and not answered yet: the view flies to that one (tileView)
     var want: CGSize? { didSet { slow = false } }
     var slow = false  // Chrome has not answered in 0.3 s: the stream no longer waits for it (tick)
@@ -165,6 +182,11 @@ final class Tile: NSObject, SCStreamOutput {
         didSet {
             heldPicture?.incrementUseCount()
             oldValue?.decrementUseCount()
+            if heldPicture != nil {
+                Tile.lock.lock()
+                directFeed = nil
+                Tile.lock.unlock()
+            }
         }
     }
     func setLidded(_ on: Bool) {
@@ -183,6 +205,9 @@ final class Tile: NSObject, SCStreamOutput {
         holdTill = seconds.map { mach_absolute_time() + UInt64($0 * Double(Tile.second)) } ?? .max
         Tile.lock.unlock()
     }
+    // Debug Mode, under Tile.lock (Perf.swift): the time between this second's pictures, and from the stage to here
+    static var recording = false
+    var came: [Double] = [], cameAt = 0.0, lags = (sum: 0.0, most: 0.0, n: 0)
     var complete = 0, idle = 0, skipped = 0, overwritten = 0, stretch = 0, longest = 0, lastStageTime: UInt64 = 0,
         pictureStageTime: UInt64 = 0, fast = false  // fast: under Tile.lock, the stream is at the stage's rate
     var lod = LOD(res: 0, fps: 0), wanted = LOD(res: 0, fps: 0)  // wanted is applied a few tiles per frame
@@ -197,12 +222,141 @@ final class Tile: NSObject, SCStreamOutput {
     /// Main thread. px: the picture size in pixels the stream was last set to. sizing: Chrome answered a new
     /// window size at `at`; until a picture of that size comes (or 300 ms), the tile keeps its old frame and
     /// its last picture, and `last` holds the newest picture of the old size (CanvasView.show).
-    var px = (w: 0, h: 0), sizing: (at: Double, last: Any?, oldSize: CGSize, firstSig: [UInt8]?)?
+    var px = (w: 0, h: 0)
+    var sizing: (at: Double, last: Any?, oldSize: CGSize, firstSig: [UInt8]?)? {
+        didSet {
+            Tile.lock.lock()
+            _needsReflowProbe = sizing != nil
+            if let s = sizing {
+                _reflowSizes = (s.oldSize, size)
+                directFeed = nil
+            } else {
+                _reflowProbe = nil
+            }
+            Tile.lock.unlock()
+        }
+    }
+    // Off-main reflow probe state (under Tile.lock): computed on the capture queue while resizing so
+    // CanvasView.show() never locks an IOSurface on the main thread.
+    private var _needsReflowProbe = false
+    private var _reflowSizes: (old: CGSize, new: CGSize) = (.zero, .zero)
+    private var _reflowProbe: (isGutter: Bool, signature: [UInt8])?
+    #if HOOKS
+        var reflowSizes: (old: CGSize, new: CGSize) {
+            Tile.lock.lock()
+            defer { Tile.lock.unlock() }
+            return _reflowSizes
+        }
+    #endif
+    var needsReflowProbe: Bool {
+        get {
+            Tile.lock.lock()
+            defer { Tile.lock.unlock() }
+            return _needsReflowProbe
+        }
+        set {
+            Tile.lock.lock()
+            _needsReflowProbe = newValue
+            if !newValue { _reflowProbe = nil }
+            Tile.lock.unlock()
+        }
+    }
+    func takeReflowProbe() -> (isGutter: Bool, signature: [UInt8])? {
+        Tile.lock.lock()
+        let out = _reflowProbe
+        _reflowProbe = nil
+        Tile.lock.unlock()
+        return out
+    }
+
+    // Direct Metal fast-path state (under Tile.lock): when armed on a live, steady focused tile, the
+    // .userInteractive capture queue calls Presenter.show directly without hopping through main/frameTimer.
+    private struct DirectFeed {
+        weak var presenter: Presenter?
+        var width: Int
+        var height: Int
+        var crop: CGRect
+        var rect: CGRect
+        var lastSurface: IOSurface?
+        var frames = 0
+        var lastAt = 0.0
+        var lagSum = 0.0
+        var lagN = 0
+        var lagMax = 0.0
+        var statsFlushedAt = 0.0
+        var statsFlushPending = false
+        var reportMeter = false
+    }
+    private var directFeed: DirectFeed?
+
+    func armDirectFeed(
+        presenter: Presenter, width: Int, height: Int, crop: CGRect, rect: CGRect, surface: IOSurface,
+        reportMeter: Bool
+    ) {
+        Tile.lock.lock()
+        if var cur = directFeed, cur.presenter === presenter, cur.width == width, cur.height == height {
+            cur.crop = crop
+            cur.rect = rect
+            cur.lastSurface = surface
+            cur.reportMeter = reportMeter
+            directFeed = cur
+        } else if Tile.paced[id] == nil {
+            // a picture that still waits its turn is older than the next one: that one first
+            directFeed = DirectFeed(
+                presenter: presenter, width: width, height: height, crop: crop, rect: rect, lastSurface: surface,
+                statsFlushedAt: CACurrentMediaTime(), reportMeter: reportMeter)
+        }
+        Tile.lock.unlock()
+    }
+
+    func clearDirectFeed() -> (
+        surface: IOSurface?, rect: CGRect, frames: Int, lastAt: Double, lagSum: Double, lagN: Int, lagMax: Double
+    )? {
+        Tile.lock.lock()
+        guard let cur = directFeed else {
+            Tile.lock.unlock()
+            return nil
+        }
+        directFeed = nil
+        Tile.lock.unlock()
+        return (cur.lastSurface, cur.rect, cur.frames, cur.lastAt, cur.lagSum, cur.lagN, cur.lagMax)
+    }
+
+    func takeDirectStats() -> (
+        surface: IOSurface?, rect: CGRect, frames: Int, lastAt: Double, lagSum: Double, lagN: Int, lagMax: Double
+    )? {
+        Tile.lock.lock()
+        guard var cur = directFeed else {
+            Tile.lock.unlock()
+            return nil
+        }
+        let out = (cur.lastSurface, cur.rect, cur.frames, cur.lastAt, cur.lagSum, cur.lagN, cur.lagMax)
+        cur.frames = 0
+        cur.lagSum = 0
+        cur.lagN = 0
+        cur.lagMax = 0
+        cur.statsFlushPending = false
+        cur.statsFlushedAt = CACurrentMediaTime()
+        directFeed = cur
+        Tile.lock.unlock()
+        return out
+    }
+
     var playGuessed = false  // main thread's copy of keyGuessed (setMedia)
     var keyOn = false  // its own button said "Pause" at the last look
     var counts = true  // its sound is no ping: the player shows it (CanvasView.soundCounts)
     var shapedAt = -99.0, halfPainted = false  // Saver.swift, newShape
-    var canvasSnap: TileSnap?, focusSnap: TileSnap?, morphHold: MorphHold?, morphGen = 0
+    var canvasSnap: TileSnap?, focusSnap: TileSnap?
+    var morphHold: MorphHold? {
+        didSet {
+            if morphHold != nil {
+                Tile.lock.lock()
+                directFeed = nil
+                Tile.lock.unlock()
+            }
+        }
+    }
+    var morphGen = 0
 
     // the probe's alive=, for the leak test: every tile made and not yet freed. Main thread makes them, the
     // last owner frees them: under Tile.lock
@@ -218,6 +372,7 @@ final class Tile: NSObject, SCStreamOutput {
         self.window = window
         self.ownerPid = window?.owningApplication?.processID ?? 0
         self.size = size
+        self.setupQueue = DispatchQueue(label: "chukki.stream.\(id)", qos: .userInitiated)
         super.init()
         Tile.lock.lock()
         Tile.alive += 1
@@ -244,8 +399,9 @@ final class Tile: NSObject, SCStreamOutput {
         closer = CALayer(), shadow = CALayer()
     let mono = CALayer(), monoText = CATextLayer()  // The profile's letter after the key cap
     // Consolidated header layers: one priority `stateMark` (audio > Always-Live > saver) on the left, and
-    // 3 right-side hover actions (`focusMark`, `moreMark`, `closer`). Saves 6 CALayers per tile.
-    let focusMark = CALayer(), moreMark = CALayer(), stateMark = CALayer(), browserMark = CALayer()
+    // 4 right-side hover actions (`hideMark`, `focusMark`, `moreMark`, `closer`). Saves 6 CALayers per tile.
+    let focusMark = CALayer(), moreMark = CALayer(), hideMark = CALayer(), stateMark = CALayer(),
+        browserMark = CALayer()
     // the strip text's own width in screen points (name): the label is never wider, so a short title is not
     // drawn again at each zoom
     var titleW = CGFloat.greatestFiniteMagnitude
@@ -254,9 +410,16 @@ final class Tile: NSObject, SCStreamOutput {
     var tabTitle: String?
     var restreams = 0  // Stale tiles' extra streams (Loader.swift restreamStale): at most 30, 5 minutes
     // under Tile.lock: the look for a video in its pictures, only while it plays sound (VideoPart.swift)
-    var video = VideoPart(), watched = false
+    var video = VideoPart(), watched = false, skipVideoLook = false
     var videoGen: UInt64 = 0  // under Tile.lock: bumped whenever video is reset on main/mediaQueue
+    private var videoLookBusy = false  // under Tile.lock: caps off-queue VideoPart work to 1 in-flight surface
+    private let videoScratch = VideoPart.Scratch()  // VideoPart.queue only
     private var lookAt = 0.0  // capture queue
+    func setSkipVideoLook(_ on: Bool) {
+        Tile.lock.lock()
+        skipVideoLook = on
+        Tile.lock.unlock()
+    }
     // MiniPlayer.swift: where in the window its video is (units, y down), when you last saw it play, when its
     // sound ended
     var videoPart = CGRect.null, videoAt = 0.0, quietAt = 0.0
@@ -419,10 +582,26 @@ final class Tile: NSObject, SCStreamOutput {
     var number = 0  // 1...9: control-option-number jumps to it
     // set while Chrome's menus reach past the window (menuReach): the picture is this grown part of the stage,
     // with Chrome's windows alone in it
-    var reach: CGRect?
+    var reach: CGRect? {
+        didSet {
+            if reach != nil {
+                Tile.lock.lock()
+                directFeed = nil
+                Tile.lock.unlock()
+            }
+        }
+    }
     // main thread: the sizes in pixels of grown pictures, and their reach. Kept after a menu closes: its last
     // pictures come late
-    var shapes: [(w: Int, h: Int, g: CGRect)] = []
+    var shapes: [(w: Int, h: Int, g: CGRect)] = [] {
+        didSet {
+            if !shapes.isEmpty {
+                Tile.lock.lock()
+                directFeed = nil
+                Tile.lock.unlock()
+            }
+        }
+    }
     /// The reach a picture of this size was grown to, or nil: a picture of the window alone. 2 pixels of give,
     /// in case the system rounds a size.
     func grown(_ w: Int, _ h: Int) -> CGRect? { shapes.last { pictureFits(w, h, ($0.w, $0.h)) }?.g }
@@ -474,11 +653,32 @@ final class Tile: NSObject, SCStreamOutput {
     // placeholder, its first picture fades in. closing: faded out at a close, the window not yet gone. tilt:
     // degrees, under cards of a pile only. expect: a launch placeholder (id 0) waits for this window.
     // lastPicture: under Tile.lock, when the newest picture came. See Loader.swift and Stacks.swift.
-    var note: String?, paused: Paused?, forced = false, veil: CALayer?, shimmer: CALayer?, sneak: CALayer?,
-        badge: CALayer?,
+    var note: String?
+    var paused: Paused? {
+        didSet {
+            if paused != nil {
+                Tile.lock.lock()
+                directFeed = nil
+                Tile.lock.unlock()
+            }
+        }
+    }
+    // Conceal.swift: the glass over hidden contents; frostSpot: you show it again, and it draws back to this point
+    var frost: Frost?, frostSpot: CGPoint?
+    var forced = false, veil: CALayer?, shimmer: CALayer?, sneak: CALayer?, badge: CALayer?,
         // says: a placeholder's line in its middle; its superlayer is the placeholder's face (Loader.swift)
         opener: CALayer?, says: CATextLayer?, cross: CALayer?  // cross: a moved-out window's card (MoveOut.swift)
-    var unveil = false, closing = false, tilt: CGFloat = 0, expect = CGWindowID(0), lastPicture = 0.0
+    var unveil = false
+    var closing = false {
+        didSet {
+            if closing {
+                Tile.lock.lock()
+                directFeed = nil
+                Tile.lock.unlock()
+            }
+        }
+    }
+    var tilt: CGFloat = 0, expect = CGWindowID(0), lastPicture = 0.0
     static var stopped: ((Tile) -> Void)?  // the canvas watches a stopped stream for the Stale look
     /// Stop sharing in the menu bar stops Chukki until a click on a tile (Loader.swift wakeUp); before, a new
     /// stream came within 1 s.
@@ -489,6 +689,16 @@ final class Tile: NSObject, SCStreamOutput {
         ending.enter()
         s.stopCapture { _ in ending.leave() }
     }
+    /// Enters `group` and leaves once every setup/rest block already queued on this tile's `setupQueue` has run.
+    func drainSetup(in group: DispatchGroup) {
+        setupQueue.async(group: group) {}
+    }
+    /// Drains `Tile.setup`, optionally `Ears.setupQueue`, and every given tile's `setupQueue` into `group`.
+    static func drainAllSetups(tiles: [Tile], includeEars: Bool = false, in group: DispatchGroup) {
+        Tile.setup.async(group: group) {}
+        if includeEars { Ears.drainSetup(in: group) }
+        for t in tiles { t.drainSetup(in: group) }
+    }
     static var quitting = false  // under Tile.lock: no new stream from here on (applicationWillTerminate)
     static var held = false, hold: (() -> Void)?
     // a second new stream sent nothing either: the canvas counts these (macOS capture may be down)
@@ -496,6 +706,7 @@ final class Tile: NSObject, SCStreamOutput {
 
     /// fresh = make a new stream also when the old one could be changed (its pictures stayed at the old size).
     func setLOD(_ l: LOD, fresh: Bool = false) {
+        guard paused != .concealed else { return }  // nobody sees it: no stream, whoever asks
         // closing: its window may be gone already; a tile that comes back gets its level at the next frame.
         // Never start or reconfigure a stream while asleep, or with zero rate/resolution (1/0 runs uncapped).
         guard !Tile.held, !(Tile.isSystemAsleep?() ?? false), !closing, paused != .shared, l.fps > 0, l.res > 0 else {
@@ -526,9 +737,12 @@ final class Tile: NSObject, SCStreamOutput {
         // No gap is counted across a stream change. The waiting pictures go only at a new rate: a menu's
         // grow or a heal kept them, and dropping them showed 1 to 2 repeats. The newest stays: on a page
         // that went still it may be the last one sent.
+        let wantFastQueue = l.fps >= 60
         Tile.lock.lock()
         if fast != (l.fps >= stageHz) { if let p = Tile.paced.removeValue(forKey: id)?.last { Tile.pending[id] = p.0 } }
         fast = l.fps >= stageHz
+        if !fast { directFeed = nil }
+        let needsFastQueuePromotion = l.fps >= stageHz && stream != nil && !captureOnFastQueue
         lastStageTime = 0
         stretch = 0
         offSpaceDesired = offSpaceSlow && l.fps == 1
@@ -592,10 +806,9 @@ final class Tile: NSObject, SCStreamOutput {
         Tile.lock.unlock()
         let was = shown
         shown = part
-        // Making a stream costs 28 to 64 ms (measured): it happens on its own queue, never on the main
-        // thread. Every change to this tile's streams goes through that one queue, so the changes stay in
-        // order.
-        let same = !fresh && (was == nil) == (part == nil)
+        // Making a stream costs 28 to 64 ms (measured): it happens on this tile's own serial setupQueue, never on the
+        // main thread and never blocked behind a background tile's 1 s startCapture wait.
+        let same = !fresh && !needsFastQueuePromotion && (was == nil) == (part == nil)
         let stage = on?.d
         let app = window.owningApplication
         // Chrome's windows alone, without the other tiles'. Every window over it (an input method's list,
@@ -628,15 +841,20 @@ final class Tile: NSObject, SCStreamOutput {
         }
         // Focused tile at stage rate deliberately bypasses the 16-stream cap so interaction stays 120 fps.
         let bypassCap = l.fps >= stageHz
-        Tile.setup.async { [weak self] in
+        let workItem = DispatchWorkItem(qos: bypassCap ? .userInteractive : .userInitiated) { [weak self] in
             guard let self else { return }
             Tile.lock.lock()
             let cur = self.stream
             let gone = self.closed || Tile.quitting
             let lost = self.lost
-            // Atomic check-and-reserve on the serial setup queue eliminates TOCTOU races when many tiles
-            // request streams in the same tick.
-            let overCap = !bypassCap && cur == nil && Tile.activeStreams >= Tile.maxLiveStreams
+            let canReuse = cur != nil && same
+            // Atomic check-and-reserve under Tile.lock eliminates TOCTOU races across concurrent per-tile setupQueues.
+            let overCap = !canReuse && !bypassCap && cur == nil && Tile.activeStreams >= Tile.maxLiveStreams
+            var reservedSlot = false
+            if !gone && !canReuse && !overCap && cur == nil {
+                Tile.activeStreams += 1
+                reservedSlot = true
+            }
             Tile.lock.unlock()
             guard !gone else { return }
             self.lastCfg = cfg
@@ -679,7 +897,14 @@ final class Tile: NSObject, SCStreamOutput {
             // gone, and 22 new streams for such windows failed to start. macOS's capture service keeps
             // 9 pipes for each until it restarts; at about 25 no app can capture. Every caller comes
             // through here.
-            if lost, !onScreen(self.id) { return log("stream: window \(self.id) is on no screen, no new stream") }
+            if lost, !onScreen(self.id) {
+                if reservedSlot {
+                    Tile.lock.lock()
+                    Tile.activeStreams = max(0, Tile.activeStreams - 1)
+                    Tile.lock.unlock()
+                }
+                return log("stream: window \(self.id) is on no screen, no new stream")
+            }
             // First stream, or the tile got or lost the keyboard (window alone <-> part of the stage):
             // a new stream. The old stream keeps the tile's picture alive until the new one has its
             // first picture, so the tile never freezes.
@@ -688,21 +913,33 @@ final class Tile: NSObject, SCStreamOutput {
                 ? (stage.map(onStage) ?? SCContentFilter(desktopIndependentWindow: window))
                 : SCContentFilter(desktopIndependentWindow: window)
             let s = SCStream(filter: initialFilter, configuration: cfg, delegate: self)
-            try? s.addStreamOutput(self, type: .screen, sampleHandlerQueue: Tile.queue)
+            let sampleQueue = wantFastQueue ? self.fastCaptureQueue : self.bgCaptureQueue
+            try? s.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
             let up = DispatchSemaphore(value: 0)
             Tile.lock.lock()
+            if self.closed || Tile.quitting {
+                if reservedSlot { Tile.activeStreams = max(0, Tile.activeStreams - 1) }
+                Tile.lock.unlock()
+                try? s.removeStreamOutput(self, type: .screen)
+                return
+            }
             self.lost = false
             let stale = self.retiring
             self.retiring = self.stream
-            if self.stream == nil { Tile.activeStreams += 1 }
+            let prevFastQueue = self.captureOnFastQueue
+            if !reservedSlot && self.stream == nil { Tile.activeStreams += 1 }
             self.stream = s
+            self.captureOnFastQueue = wantFastQueue
             self.heard = nil  // review: an id of a freed stream could be reused by the next one
             Tile.lock.unlock()
             s.startCapture { err in
                 if err == nil {
+                    var orphan = false
                     Tile.lock.lock()
                     self.refused = 0
+                    orphan = self.stream !== s && self.retiring !== s
                     Tile.lock.unlock()
+                    if orphan { Tile.end(s, output: self) }
                 }
                 if let err {
                     log("capture error \(self.id): \(err.localizedDescription)")
@@ -717,10 +954,12 @@ final class Tile: NSObject, SCStreamOutput {
                         if let prev = self.retiring {
                             self.stream = prev
                             self.retiring = nil
+                            self.captureOnFastQueue = prevFastQueue
                             self.refused += 1
                             tries = self.refused
                         } else {
                             self.stream = nil
+                            self.captureOnFastQueue = false
                             Tile.activeStreams = max(0, Tile.activeStreams - 1)
                             freed = true
                             rollback = true
@@ -751,10 +990,10 @@ final class Tile: NSObject, SCStreamOutput {
                 }
                 up.signal()
             }
-            Tile.end(stale, output: self)
+            if let stale { Tile.setup.async { Tile.end(stale, output: self) } }
             // A rate change sent while the start was still running was lost with no error (asked 120,
-            // got 20 a second for 17 s). So the next change on this queue waits for the start (28 to 64
-            // ms, measured). Never the main thread: this is Tile.setup.
+            // got 20 a second for 17 s). So the next change on this tile's queue waits for the start
+            // (28 to 64 ms, measured) without blocking any other tile.
             _ = up.wait(timeout: .now() + 1)
             // A stream can start and then send nothing at all, with no error and no stop (seen with a
             // system dialog over the screen). No guard saw it: Stale needs a stop, the blurry heal
@@ -777,50 +1016,12 @@ final class Tile: NSObject, SCStreamOutput {
                 }  // the Stale look, and its new stream at 5 s
             }
         }
-    }
-
-    func present(_ surface: Any, _ w: Int, _ h: Int) {  // any thread; no main-thread work per picture
-        Tile.lock.lock()
-        if closed {
-            Tile.lock.unlock()
-            return
-        }  // a late picture of a window that closed is about 27 MB
-        if fast {
-            var q = Tile.paced[id] ?? []
-            // The window's own surface comes up to 169 times a second at a 120 Hz stage (measured):
-            // Chrome's page and its other layers land apart in one frame. Two pictures less than half a
-            // frame apart are one frame: the newer replaces the older, so the queue holds one picture
-            // per frame and never drops a real one.
-            if let last = q.last, last.1 > 0, pictureStageTime > last.1,
-                pictureStageTime - last.1 < Tile.second / UInt64(2 * stageHz)
-            {
-                q[q.count - 1] = (surface, pictureStageTime)
-                overwritten += 1
-            } else {
-                if q.count >= 2 {
-                    q.removeFirst()
-                    overwritten += 1
-                }
-                q.append((surface, pictureStageTime))
-            }
-            Tile.paced[id] = q
-            Tile.pacedAt = CACurrentMediaTime()
-        } else {
-            if Tile.pending[id] != nil { overwritten += 1 }
-            Tile.pending[id] = surface
-        }
-        Tile.pixels += w * h
-        frames += 1
-        got = w
-        lastPicture = CACurrentMediaTime()
-        let hop = Tile.asleep && !Tile.hopping
-        if hop { Tile.hopping = true }
-        Tile.lock.unlock()
-        if hop { DispatchQueue.main.async { Tile.show?() } }
+        setupQueue.async(execute: workItem)
     }
 
     /// Under Tile.lock, at the stage's rate only. The stage frame's time (mach units) gives the frames the
-    /// stream never sent.
+    /// stream never sent. That does not show a pool that is too small: macOS also skips frames of a page that stands
+    /// still.
     func count(_ a: [SCStreamFrameInfo: Any]) {
         guard fast, let t = (a[.displayTime] as? NSNumber)?.uint64Value, t > lastStageTime else { return }
         let ms = { (d: UInt64) in Double(d) / Double(Tile.second) * 1000 }
@@ -837,62 +1038,68 @@ final class Tile: NSObject, SCStreamOutput {
     }
 
     func stream(_ s: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
-        // A frame whose status says nothing changed is not a picture. A window-alone stream marks every
-        // stage frame of a still page complete (120 a second, 826 Mpx/s, Chrome at 0.6% cpu): a complete
-        // frame with an empty dirty-rect list changed nothing, idle too. A still page shows 0 new pictures;
-        // a video or animation keeps every frame it paints.
         let a = (CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?
             .first
-        // BREAK-IT 15: `stream` and `heard` were read here outside the lock while Tile.setup writes them:
-        // one lock for both.
+        let status = (a?[.status] as? Int).flatMap(SCFrameStatus.init(rawValue:))
+        let idleOrEmpty =
+            status != nil && status != .started
+            && (status != .complete || (a?[.dirtyRects] as? [Any])?.isEmpty == true)
+        let pb = (!idleOrEmpty && type == .screen) ? CMSampleBufferGetImageBuffer(sb) : nil
+        let surface = pb.flatMap { CVPixelBufferGetIOSurface($0)?.takeUnretainedValue() }
+        let now = CACurrentMediaTime()
+        let machNow = mach_absolute_time()
+
+        // Lock #1: coalesce stream identity, timing/idle counters, lid/retiring/probe/watch snapshots into one lock.
         Tile.lock.lock()
         let cur = s === stream
         if cur { heard = ObjectIdentifier(s) }
-        Tile.lock.unlock()  // The retiring stream's last frames are not the new one's.
-        if let a, let raw = a[.status] as? Int, let st = SCFrameStatus(rawValue: raw), st != .started,
-            st != .complete || (a[.dirtyRects] as? [Any])?.isEmpty == true
-        {
-            if st == .idle || st == .complete, cur {
-                Tile.lock.lock()
+        if idleOrEmpty {
+            if let st = status, (st == .idle || st == .complete), cur, let a {
                 idle += 1
                 count(a)
                 stretch += 1
-                Tile.lock.unlock()
             }
+            Tile.lock.unlock()
             return
         }
+        var stageTime: UInt64 = 0
         if let a, cur, a[.status] != nil {
-            Tile.lock.lock()
             count(a)
-            pictureStageTime = (a[.displayTime] as? NSNumber)?.uint64Value ?? 0
-            Tile.lock.unlock()
+            stageTime = (a[.displayTime] as? NSNumber)?.uint64Value ?? 0
+            pictureStageTime = stageTime
+        } else {
+            stageTime = pictureStageTime
         }
-        guard type == .screen, let pb = CMSampleBufferGetImageBuffer(sb),
-            let surface = CVPixelBufferGetIOSurface(pb)?.takeUnretainedValue()
-        else { return }
-        Tile.lock.lock()
-        // pictureStageTime: this picture's stage frame (0 for a stream that does not say: then only the lid
-        // counts)
-        let lid = lidded || (pictureStageTime > 0 && pictureStageTime < unlidAt) || mach_absolute_time() < holdTill
-        let justOpen = !lid && unlidAt > 0 && mach_absolute_time() < unlidAt + 3 * Tile.second
-        let old = s === stream ? retiring : nil
-        let odd = strange.map { $0.stream == ObjectIdentifier(s) && mach_absolute_time() < $0.till } == true
-        let mine = (s === stream || s === retiring) && !lid && !odd
+        let lid = lidded || (stageTime > 0 && stageTime < unlidAt) || machNow < holdTill
+        let justOpen = !lid && unlidAt > 0 && machNow < unlidAt + 3 * Tile.second
+        let old = cur && surface != nil ? retiring : nil  // the old one ends when the new one has a picture
+        let odd = strange.map { $0.stream == ObjectIdentifier(s) && machNow < $0.till } == true
+        let mine = (cur || s === retiring) && !lid && !odd
         let quick = fast
         let ptrOver = pointerActive
         let sides = edges
-        if old != nil { retiring = nil }  // the new stream has its first picture: the old one can go
+        let watch = watched && !skipVideoLook
+        let timed = Tile.recording && fast
+        let needProbe = _needsReflowProbe
+        let probeSizes = _reflowSizes
+        let wait = partWait
+        if old != nil { retiring = nil }
         Tile.lock.unlock()
-        // Mission Control shows the canvas 1 to 5 s before the Space changes, the lids come off, and
-        // Chrome's window is blank until it paints again. In the 3 seconds after a lid comes off, a picture of
-        // one flat colour is that blank window, so the tile keeps the last picture (a page has a tab strip
-        // and toolbar: never one colour).
-        Tile.end(old, output: self)
+
+        // Never block the capture callback on SCStream stopCapture XPC.
+        if let old { Tile.setup.async { Tile.end(old, output: self) } }
+        guard let pb, let surface else { return }
         // gap: the window is on its way into the Dock, hidden or closing: its last whole picture stays
         if mine, justOpen && flat(surface) || cur && Tile.gap(surface, sides) { return }
-        // macOS 27.4 marks every stage frame of every window complete and all of it dirty (a still page
-        // gave 120 "new" pictures a second), so still windows kept the full rate, drew and woke this app
-        // 120 times a second. Where the system says all of it changed, the picture itself is asked (same).
+
+        let bw = CVPixelBufferGetWidth(pb)
+        let bh = CVPixelBufferGetHeight(pb)
+        var accounted = false
+        var stillFrame = false
+        var showFrame = false
+        var hasPartCrop = false
+
+        captureStateLock.lock()
         if headWatch, mine, cur, quick, let a {
             head.look(
                 unsafeBitCast(surface, to: IOSurface.self), "window \(id) from macOS",
@@ -901,12 +1108,13 @@ final class Tile: NSObject, SCStreamOutput {
             )
         }
         if mine, cur, let a, a[.status] != nil {
+            accounted = true
             let r = (a[.dirtyRects] as? [NSDictionary])?.first.flatMap {
                 CGRect(dictionaryRepresentation: $0 as CFDictionary)
             }
-            let all = r.map { Tile.whole($0.size, CVPixelBufferGetWidth(pb), CVPixelBufferGetHeight(pb)) } ?? false
-            let now = CACurrentMediaTime()
-            if now - inputCheckAt > 0.008 {
+            let all = r.map { Tile.whole($0.size, bw, bh) } ?? false
+            // Every 100 ms, not every frame: macOS tells it half a second late anyway.
+            if now - inputCheckAt > 0.1 {
                 inputCheckAt = now
                 inputIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput)
                 keyIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
@@ -919,26 +1127,47 @@ final class Tile: NSObject, SCStreamOutput {
             if deepIdle {
                 staticSkip &+= 1
                 if (staticSkip & 1) != 0 {
-                    Tile.lock.lock()
-                    idle += 1
-                    stretch += 1
-                    Tile.lock.unlock()
-                    return
+                    stillFrame = true
                 }
             } else {
                 staticSkip = 0
             }
-            let row: Int?
-            if old != nil || !all {
-                digestValid = false
-                row = 0
-            } else {
-                row = digestChange(surface)
+            if !stillFrame {
+                let row: Int?
+                if old != nil || !all {
+                    digestValid = false
+                    row = 0
+                } else {
+                    row = digestChange(surface)
+                }
+                stillFrame = row == nil
+                quiet = stillFrame ? quiet + 1 : 0
             }
-            let still = row == nil
-            quiet = still ? quiet + 1 : 0
-            Tile.lock.lock()
-            if still {
+        } else if !mine {
+            digestValid = false
+        }
+        if mine, !stillFrame {
+            let mark = markPart(surface, a, bw, bh, wait: wait)
+            showFrame = mark.show
+            hasPartCrop = mark.bypassDirect
+        }
+        captureStateLock.unlock()
+
+        if hooks, old != nil, mine, !stillFrame { log("picture: window \(id), first of the new stream") }
+        // Off-main reflow probe while resizing so CanvasView.show() never calls IOSurfaceLock on main.
+        let reflowResult: (isGutter: Bool, signature: [UInt8])? =
+            (mine && !stillFrame && showFrame && needProbe)
+            ? (isGutterFrame(surface, oldSize: probeSizes.old, newSize: probeSizes.new), surfaceSignature(surface))
+            : nil
+
+        if timed, mine, showFrame, !stillFrame { Perf.shared.came(at: now, in: id) }  // Debug Mode: a key's picture
+        // Lock #2: coalesce frame counters, reflow probe, and either direct Metal fast-path or paced/pending delivery.
+        var directTarget: (presenter: Presenter, crop: CGRect)?
+        var flushDirect = false
+        var hop = false
+        Tile.lock.lock()
+        if accounted {
+            if stillFrame {
                 idle += 1
                 stretch += 1
             } else {
@@ -946,21 +1175,86 @@ final class Tile: NSObject, SCStreamOutput {
                 longest = max(longest, stretch)
                 stretch = 0
             }
-            Tile.lock.unlock()
-            if still { return }
-        } else if !mine {
-            digestValid = false
         }
-        // The time from a press to the first shown picture of the new stream.
-        if hooks, old != nil, mine { log("picture: window \(id), first of the new stream") }
-        if mine, markPart(surface, a, CVPixelBufferGetWidth(pb), CVPixelBufferGetHeight(pb)) {
-            present(surface, CVPixelBufferGetWidth(pb), CVPixelBufferGetHeight(pb))
+        let surf = unsafeBitCast(surface, to: IOSurface.self)
+        if !stillFrame, mine, showFrame, !closed {
+            if let reflowResult { _reflowProbe = reflowResult }
+            if Tile.recording { noteCame(now, stageTime) }
+            if fast, !hasPartCrop, var feed = directFeed, let p = feed.presenter, p.live,
+                bw == feed.width, bh == feed.height
+            {
+                feed.lastSurface = surf
+                feed.frames += 1
+                feed.lastAt = now
+                if stageTime > 0 {
+                    let ms = (now - Double(stageTime) / Double(Tile.second)) * 1000
+                    if ms > -50, ms < 500 {
+                        feed.lagSum += ms
+                        feed.lagN += 1
+                        feed.lagMax = max(feed.lagMax, ms)
+                    }
+                }
+                let flushInterval = feed.reportMeter ? 0.05 : 0.25
+                if !feed.statsFlushPending, now - feed.statsFlushedAt >= flushInterval {
+                    feed.statsFlushPending = true
+                    flushDirect = true
+                }
+                directFeed = feed
+                directTarget = (p, feed.crop)
+                Tile.pixels += bw * bh
+                frames += 1
+                got = bw
+                lastPicture = now
+            } else {
+                directFeed = nil  // this one waits its turn, so the next one must not go past it
+                if fast {
+                    var q = Tile.paced[id] ?? []
+                    // The window's own surface comes up to 169 times a second at a 120 Hz stage (measured): Chrome's page
+                    // and its other layers land apart in one frame. Two pictures less than half a frame apart are one
+                    // frame: the newer replaces the older.
+                    if let last = q.last, last.1 > 0, stageTime > last.1,
+                        stageTime - last.1 < Tile.second / UInt64(2 * stageHz)
+                    {
+                        q[q.count - 1] = (surface, stageTime)
+                        overwritten += 1
+                    } else {
+                        if q.count >= 2 {
+                            q.removeFirst()
+                            overwritten += 1
+                        }
+                        q.append((surface, stageTime))
+                    }
+                    Tile.paced[id] = q
+                    Tile.pacedAt = now
+                } else {
+                    if Tile.pending[id] != nil { overwritten += 1 }
+                    Tile.pending[id] = surface
+                }
+                Tile.pixels += bw * bh
+                frames += 1
+                got = bw
+                lastPicture = now
+                hop = Tile.asleep && !Tile.hopping
+                if hop { Tile.hopping = true }
+            }
         }
-        if mine, cur { look(surface) }
+        Tile.lock.unlock()
+
+        if stillFrame { return }
+        if let directTarget {
+            directTarget.presenter.show(surf, from: directTarget.crop)
+            if flushDirect {
+                let tid = id
+                DispatchQueue.main.async { Tile.onDirectStats?(tid) }
+            }
+        } else if hop {
+            DispatchQueue.main.async { Tile.show?() }
+        }
+        if mine, cur, watch { look(surface, now: now) }
     }
-    private var head = HeadWatch()  // capture queue
-    private var inputCheckAt = 0.0, inputIdle = 0.0, keyIdle = 0.0, staticSkip = 0  // capture queue
-    private var lastCfg: SCStreamConfiguration?  // setup queue
+    private var head = HeadWatch()  // captureStateLock
+    private var inputCheckAt = 0.0, inputIdle = 0.0, keyIdle = 0.0, staticSkip = 0  // captureStateLock
+    private var lastCfg: SCStreamConfiguration?  // setupQueue
 
     /// Live 120 Hz streams are never reconfigured down to 4 Hz (reconfiguring SCStream stalls replayd); kept as a
     /// false-returning predicate for compatibility with existing checks.
@@ -976,8 +1270,13 @@ final class Tile: NSObject, SCStreamOutput {
         let changed = pointerActive != on
         pointerActive = on
         Tile.lock.unlock()
+        // off the main thread: the capture queue holds this lock while it asks for the window list
         if changed, on {
-            Tile.queue.async { self.staticSkip = 0 }
+            setupQueue.async {
+                self.captureStateLock.lock()
+                self.staticSkip = 0
+                self.captureStateLock.unlock()
+            }
         }
     }
 
@@ -990,7 +1289,7 @@ final class Tile: NSObject, SCStreamOutput {
             return
         }
         Tile.lock.unlock()
-        Tile.setup.async { [weak self] in
+        setupQueue.async { [weak self] in
             guard let self else { return }
             Tile.lock.lock()
             let valid = self.stream === cur && !self.closed && !Tile.quitting && self.offSpaceDesired == slow
@@ -1022,36 +1321,62 @@ final class Tile: NSObject, SCStreamOutput {
         c.minimumFrameInterval = interval
         return c
     }
-    /// VideoPart.swift: 8 looks a second, on the capture queue, only while the window plays sound.
-    private func look(_ s: IOSurface) {
-        let now = CACurrentMediaTime()
+    /// VideoPart.swift: 8 looks a second, offloaded onto `VideoPart.queue` (.utility) so BFS/grow never stall
+    /// the capture callback, and skipped during full-screen video (`skipVideoLook`).
+    private func look(_ s: IOSurface, now: Double) {
         let w = s.width
         let h = s.height
         let bpr = s.bytesPerRow
-        guard now - lookAt > 0.12, w >= 600, h > 0, bpr >= w * 4,
+        guard w >= 600, h > 0, bpr >= w * 4,
             s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241 || s.bytesPerElement == 4
         else { return }
-        lookAt = now
-        Tile.lock.lock()
-        var v = video
-        let gen = videoGen
-        let watch = watched
-        Tile.lock.unlock()
-        guard watch else { return }
-        if CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .scrollWheel) < 0.6 {
-            v.skip()
-        } else {
-            guard s.lock(options: .readOnly, seed: nil) == kIOReturnSuccess else { return }
-            defer { s.unlock(options: .readOnly, seed: nil) }
-            v.look(s.baseAddress.assumingMemoryBound(to: UInt8.self), w, h, bpr)
+        captureStateLock.lock()
+        guard now - lookAt > 0.12 else {
+            captureStateLock.unlock()
+            return
         }
+        lookAt = now
+        captureStateLock.unlock()
         Tile.lock.lock()
-        if videoGen == gen { video = v }
+        guard watched, !skipVideoLook, !closed, !videoLookBusy else {
+            Tile.lock.unlock()
+            return
+        }
+        videoLookBusy = true
         Tile.lock.unlock()
+        s.incrementUseCount()
+        VideoPart.queue.async { [weak self] in
+            defer {
+                s.decrementUseCount()
+                if let self {
+                    Tile.lock.lock()
+                    self.videoLookBusy = false
+                    Tile.lock.unlock()
+                }
+            }
+            guard let self else { return }
+            Tile.lock.lock()
+            var v = self.video
+            let gen = self.videoGen
+            let active = self.watched && !self.skipVideoLook && !self.closed
+            Tile.lock.unlock()
+            guard active else { return }
+            if CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .scrollWheel) < 0.6 {
+                v.skip()
+            } else {
+                guard s.lock(options: .readOnly, seed: nil) == kIOReturnSuccess else { return }
+                defer { s.unlock(options: .readOnly, seed: nil) }
+                v.look(
+                    s.baseAddress.assumingMemoryBound(to: UInt8.self), w, h, bpr, scratch: self.videoScratch)
+            }
+            Tile.lock.lock()
+            if self.videoGen == gen { self.video = v }
+            Tile.lock.unlock()
+        }
     }
 
-    // capture queue: the content geometry the window's part was found for, and that part in pixels
-    private var partFor = "", part0: CGRect?, parted = false, holdFrom = 0.0
+    // captureStateLock: the content geometry the window's part was found for, its cached result, and retry timestamp
+    private var partFor = "", part0: CGRect?, parted = false, holdFrom = 0.0, partTriedAt = 0.0
     /// How long a picture drawn smaller waits for a sharp one (markPart). Under Tile.lock. Short while the film of a page's
     /// full screen lies over it (PageFilm.swift): Chrome's own small window makes each of them wait.
     var partWait = Tile.partWaits.usual
@@ -1071,11 +1396,12 @@ final class Tile: NSObject, SCStreamOutput {
     }
     static var poked: ((Tile) -> Void)?  // the canvas: look now for Chrome's windows over this tile (markPart)
     /// The window's own picture also holds its small windows (the address bar's list 15 pt above it, the link
-    /// bubble at its bottom edge), and the system draws that whole 1.4% smaller in the picture's top left
-    /// (content 1679x1040 of 3408x2082, scale 0.9858). The window's part is marked on the surface, in pixels
-    /// with y down; show() crops to it. Found again only when the content's geometry changes: one window list
-    /// then. false: keep the last picture, this one is not shown.
-    private func markPart(_ s: IOSurface, _ a: [SCStreamFrameInfo: Any]?, _ bw: Int, _ bh: Int) -> Bool {
+    /// bubble at its bottom edge), and the system draws that whole 1.4% smaller in the picture's top left.
+    /// `windowPart` runs synchronously only when the content geometry changes (or retries every 150 ms after a
+    /// miss) so union frames are cropped immediately and never bypass cropping through `directFeed`.
+    private func markPart(
+        _ s: IOSurface, _ a: [SCStreamFrameInfo: Any]?, _ bw: Int, _ bh: Int, wait: Double
+    ) -> (show: Bool, bypassDirect: Bool) {
         guard let a, let d = a[.contentRect] as? NSDictionary,
             let c = CGRect(dictionaryRepresentation: d as CFDictionary),
             let k = (a[.contentScale] as? NSNumber)?.doubleValue,
@@ -1084,16 +1410,19 @@ final class Tile: NSObject, SCStreamOutput {
             let sd = a[.screenRect] as? NSDictionary, let w = CGRect(dictionaryRepresentation: sd as CFDictionary)
         else {
             holdFrom = 0
+            if part0 == nil { partFor = "" }
             // every picture from the first mark on: a marked surface can stay out for longer than any
             // count, and then the window shook, cut to the old part each time it came round. A tile
             // that never had a mark makes no call
             if parted { IOSurfaceRemoveValue(s, Tile.partKey) }
-            return true
+            return (true, false)
         }
         parted = true
         let g = "\(c) \(k) \(w)"
+        let now = CACurrentMediaTime()
         if g != partFor {
             partFor = g
+            partTriedAt = now
             if abs(w.width * k - c.width) <= 4, abs(w.height * k - c.height) <= 4 {
                 part0 = CGRect(x: c.minX * f, y: c.minY * f, width: c.width * f, height: c.height * f)
             } else {
@@ -1103,37 +1432,38 @@ final class Tile: NSObject, SCStreamOutput {
             log(
                 "frame: window \(id) holds its small windows, drawn at \(Int(k * 1000)) per mille: \(part0.map { "its part \($0)" } ?? "its part not found, the whole picture shows")"
             )
+        } else if part0 == nil, now - partTriedAt >= 0.15 {
+            partTriedAt = now
+            if let found = Tile.windowPart(
+                id, pid: ownerPid > 0 ? ownerPid : nil, window: w, content: c, scale: k, factor: f)
+            {
+                part0 = found
+                log(
+                    "frame: window \(id) holds its small windows, drawn at \(Int(k * 1000)) per mille: its part \(found)"
+                )
+            }
         }
         if let r = part0 {
             IOSurfaceSetValue(s, Tile.partKey, [r.minX, r.minY, r.width, r.height] as CFArray)
         } else {
             IOSurfaceRemoveValue(s, Tile.partKey)
             // Drop severely shrunken uncropped union frames so a tiny PiP never flashes inside a huge hidden screen.
-            if k < 0.75 { return false }
+            if k < 0.75 { return (false, true) }
         }
-        // The address bar's list drew the window 1.5% smaller, and stretched back it was soft until the
-        // stage's picture took over (0.2 to 1 s), so the page turned blurry and sharp again on click. Under
-        // 99% the last sharp picture stays, for 0.4 s at most, and the look for the list runs now. Above
-        // (the link bubble, a few points past the edge) the stretch is under a pixel's worth and does not
-        // show.
         guard k < 0.99 else {
             holdFrom = 0
-            return true
+            return (true, true)
         }
-        let now = CACurrentMediaTime()
         if holdFrom == 0 {
             holdFrom = now
             DispatchQueue.main.async { Tile.poked?(self) }
         }
-        Tile.lock.lock()
-        let wait = partWait
-        Tile.lock.unlock()
-        if now - holdFrom < wait { return false }
+        if now - holdFrom < wait { return (false, true) }
         if holdFrom > 0 {
             holdFrom = -1
             log("frame: window \(id) no picture of the stage in \(wait) s, its part stretched")
         }
-        return true
+        return (true, true)
     }
     /// Where window w lies in a picture whose content c (points, scale k) is w and its own small windows
     /// together: those are the app's windows within 30 pt of w.
@@ -1161,7 +1491,7 @@ final class Tile: NSObject, SCStreamOutput {
             height: w.height * k * f)
     }
     // Compact 64-entry band digest (512 bytes/tile, zero IOSurface retention, zero per-frame heap allocations).
-    // Mutated exclusively on Tile.queue.
+    // Mutated under captureStateLock.
     private var rowDigests = [UInt64](repeating: 0, count: 64)
     private var digestValid = false
     private var digestShape = (w: 0, h: 0, bpr: 0)
@@ -1169,10 +1499,8 @@ final class Tile: NSObject, SCStreamOutput {
     private var quiet = 0
     static let anyInput = CGEventType(rawValue: ~0)!  // kCGAnyInputEventType
 
-    /// The picture in 64 bands, a checksum each: the first band that changed, nil for none. Every second row (a point
-    /// of a Retina page), and every byte of it: a line 1 point high or a caret that moved sideways is a change too.
-    /// The system's crc32 runs on the processor's own instruction: 0.6 ms for 3456 x 2234 (measured), in an
-    /// unoptimised build too.
+    /// Full-point-density 64-band digest (512 B/tile): refreshes every band in one pass so a transient change in any
+    /// band that reverts on the next frame is never dropped, while identical subsequent frames settle immediately.
     private func digestChange(_ s: IOSurface) -> Int? {
         let w = s.width
         let h = s.height
@@ -1183,8 +1511,8 @@ final class Tile: NSObject, SCStreamOutput {
         else { return 0 }
         defer { s.unlock(options: .readOnly, seed: nil) }
         let base = s.baseAddress.assumingMemoryBound(to: UInt8.self)
-        // over 5 million pixels only at every pixel of a Retina page (2 rows a point); a smaller picture: every row
-        let every = w * h > 5_000_000 ? 2 : 1
+        // Consistent Retina point density: every 2nd row on Retina heights (>= 1200 px), every row on smaller frames.
+        let every = h >= 1200 ? 2 : 1
         func computeBand(_ band: Int) -> (hash: UInt64, mid: Int) {
             let y0 = band * h / 64
             let y1 = max(y0 + 1, (band + 1) * h / 64)
@@ -1325,16 +1653,18 @@ final class Tile: NSObject, SCStreamOutput {
         Tile.lock.lock()
         Tile.pending[id] = nil
         Tile.paced[id] = nil
+        directFeed = nil
         Tile.lock.unlock()
-        Tile.queue.async {
-            self.digestValid = false
-        }  // the next stream's first picture is new, also of a page that stood still
-        Tile.setup.async {
+        captureStateLock.lock()
+        digestValid = false
+        captureStateLock.unlock()  // the next stream's first picture is new, also of a page that stood still
+        setupQueue.async {
             Tile.lock.lock()
             let had = self.stream != nil
             let both = [self.stream, self.retiring]
             self.stream = nil
             self.retiring = nil
+            self.captureOnFastQueue = false
             if had {
                 Tile.activeStreams = max(0, Tile.activeStreams - 1)
                 DispatchQueue.main.async {
@@ -1353,7 +1683,7 @@ final class Tile: NSObject, SCStreamOutput {
         Tile.pending[id] = nil
         Tile.paced[id] = nil
         Tile.lock.unlock()
-        rest()  // its streams stop on Tile.setup, after every change that was still waiting
+        rest()  // its streams stop on setupQueue, after every change that was still waiting
         sizing = nil
         canvasSnap = nil
         focusSnap = nil

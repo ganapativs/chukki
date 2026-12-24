@@ -5,9 +5,9 @@ import Foundation
 import IOKit
 import QuartzCore
 
-/// Thread-safe system memory & thermal pressure tracker (30 s cooldown decay after macOS memory warnings) so
-/// non-focused background tiles shed capture FPS under heavy unified-memory/GPU contention while keeping the
-/// focused/hovered tile and canvas locked at 120 Hz.
+/// macOS is short of memory (for 30 s after its warning) or hot: windows you do not work in give up pictures and
+/// sharpness. Not on late frames or skipped pictures: each step down and up again changes streams, which costs 3 to 6
+/// frames, so one late frame a second kept itself going (9 and 17 times in two runs, 15 s each: that was the jitter).
 enum SystemPressure {
     static let cooldownSeconds: Double = 30.0
     private static let lock = NSLock()
@@ -33,6 +33,11 @@ enum SystemPressure {
     static func shedFPS(_ fps: Int, focused: Bool, hovered: Bool, underPressure: Bool) -> Int {
         guard underPressure, !focused, !hovered else { return fps }
         return fps <= 1 ? fps : min(fps, 5)
+    }
+
+    static func shedRes(_ res: CGFloat, focused: Bool, hovered: Bool, underPressure: Bool) -> CGFloat {
+        guard underPressure, !focused, !hovered else { return res }
+        return min(res, 0.5)
     }
 
     static func resetForTesting() {
@@ -79,7 +84,7 @@ final class EnergyTracker {
         return info
     }()
 
-    private static func machToNs(_ ticks: UInt64) -> UInt64 {
+    static func machToNs(_ ticks: UInt64) -> UInt64 {
         let numer = UInt64(timebase.numer)
         let denom = UInt64(max(timebase.denom, 1))
         guard numer != denom else { return ticks }

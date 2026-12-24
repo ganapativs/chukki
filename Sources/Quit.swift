@@ -132,6 +132,7 @@ private func writeKept(_ value: [String: [Double]]) {
 private let quitLock = NSLock()
 private var _count = 0
 private var _askedAt = 0.0
+private var _streamsStopped: DispatchGroup?
 private var count: Int {
     get {
         quitLock.lock()
@@ -153,6 +154,18 @@ private var askedAt: Double {
     set {
         quitLock.lock()
         _askedAt = newValue
+        quitLock.unlock()
+    }
+}
+private var streamsStopped: DispatchGroup? {
+    get {
+        quitLock.lock()
+        defer { quitLock.unlock() }
+        return _streamsStopped
+    }
+    set {
+        quitLock.lock()
+        _streamsStopped = newValue
         quitLock.unlock()
     }
 }
@@ -250,10 +263,17 @@ extension CanvasView {
         Tile.lock.unlock()
         let ts = Array(tiles.values) + (pip.map { [$0] } ?? [])
         let back = wayBack
-        // On the queue that makes the streams, after a start that is still under way (28 to 64 ms). 8
-        // streams started at the moment of a quit once stayed on in replayd with no app to take their
-        // pictures, until replayd was restarted. Starts that still wait in the queue see quitting.
-        Tile.setup.async {
+        // Drain every tile's setupQueue, Ears.setupQueue, and Tile.setup before collecting and stopping active
+        // streams so an in-flight startCapture (28 to 64 ms) or Ears.stop() cannot leak an SCStream in replayd.
+        let setupBarrier = DispatchGroup()
+        Tile.drainAllSetups(tiles: ts, includeEars: true, in: setupBarrier)
+        let stopGroup = DispatchGroup()
+        stopGroup.enter()
+        streamsStopped = stopGroup
+        DispatchQueue.global(qos: .userInitiated).async {
+            if setupBarrier.wait(timeout: .now() + 1) != .success {
+                log("quit: a stream start did not end in 1 s")
+            }
             Tile.lock.lock()
             let all = ts.flatMap { t in
                 [t.stream, t.retiring].compactMap { s in s.map { ($0, t) } }
@@ -266,10 +286,12 @@ extension CanvasView {
             Tile.lock.unlock()
             count = all.count
             for (s, t) in all { Tile.end(s, output: t) }
+            stopGroup.leave()
         }
         DispatchQueue.global(qos: .userInitiated).async { closeKeys() }  // Song.swift
         // each order waits for Chrome, about 65 ms: all at the same time
         axQueue.async {
+            _ = CanvasView.drainPIDAXQueues(timeout: 0.5)
             DispatchQueue.concurrentPerform(iterations: back.count) { axSet(back[$0].ax, size: back[$0].to.size) }
         }
     }
@@ -290,7 +312,8 @@ extension CanvasView {
     func takeHome(then: (() -> Void)? = nil) {
         let back = wayBack
         let here = Set((Array(tiles.keys) + movedOut.keys).map(String.init))
-        axQueue.async {  // after every move to the stage that was still in it
+        axQueue.async {  // after every move to the stage that was still in it (including per-PID queues)
+            _ = CanvasView.drainPIDAXQueues(timeout: 1)
             var left = kept.filter { here.contains($0.key) }  // not those of windows you closed
             // all on your screen at the same time, then each one is checked
             DispatchQueue.concurrentPerform(iterations: back.count) { axSet(back[$0].ax, at: back[$0].to.origin) }
@@ -456,10 +479,19 @@ private func waitForLetGo(_ windows: Int) {
         q.async(group: g) {}
         return g.wait(timeout: .now() + s) == .success
     }
-    if !drain(Tile.setup, 1) { log("quit: a stream start did not end in 1 s") }
+    if let stopGroup = streamsStopped {
+        if stopGroup.wait(timeout: .now() + 1.5) != .success {
+            log("quit: stream teardown did not finish in 1.5 s")
+        }
+    }
+    let finalSetup = DispatchGroup()
+    Tile.setup.async(group: finalSetup) {}
+    Ears.drainSetup(in: finalSetup)
+    if finalSetup.wait(timeout: .now() + 1) != .success { log("quit: a stream setup queue did not end in 1 s") }
     log(
         "quit: \(count) streams \(Tile.ending.wait(timeout: .now() + 2) == .success ? "stopped" : "asked to stop, no answer in 2 s")"
     )  // A timeout is not "stopped".
+    if !CanvasView.drainPIDAXQueues(timeout: 1) { log("quit: a per-browser AX queue did not end in 1 s") }
     let s = max(5, 0.4 * Double(windows))
     if !drain(axQueue, s) { log("quit: Chrome did not take its windows back in \(Int(s)) s") }
     // Then endStage. Before, every hidden display went with this process, at the same moment. Out of full

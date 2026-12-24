@@ -222,7 +222,6 @@ func haptic(_ f: Feel) {
         lastHapticAt = now
         let me = NSHapticFeedbackManager.defaultPerformer
         let beats = chosen.beats
-        log("feel: \(chosen)")  // a haptic you did not expect: the row says which one it was
         for (i, b) in beats.enumerated() {
             if i == 0 {
                 me.perform(b, performanceTime: .now)

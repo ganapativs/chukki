@@ -9,6 +9,8 @@ final class Clock {
     private let digits = CALayer(), period = CATextLayer()
     private var cells: [CATextLayer] = [], shown = "", weightKey = highContrast, timer: Timer?
     private var envObservers: [NSObjectProtocol] = []
+    private var startedOnce = false
+    private var paused = false
     // light goes faint on Halftone and Glass at thin
     private var font: NSFont { .monospacedDigitSystemFont(ofSize: 28, weight: highContrast ? .regular : .light) }
     // "AM" and the date: one size, as one line
@@ -54,14 +56,16 @@ final class Clock {
     }
     /// Every minute on the minute; the first at the next one.
     func start(ink: NSColor) {
+        startedOnce = true
         timer?.invalidate()
+        timer = nil
         if envObservers.isEmpty {
             let refresh: (Notification) -> Void = { [weak self] _ in
                 guard let self else { return }
                 self.time.setLocalizedDateFormatFromTemplate("jmm")
                 self.day.setLocalizedDateFormatFromTemplate("EEEEdMMMM")
                 self.shown = ""
-                self.tick(animated: false)
+                if !self.paused { self.tick(animated: false) }
             }
             for name in [NSLocale.currentLocaleDidChangeNotification, Notification.Name.NSSystemTimeZoneDidChange] {
                 envObservers.append(
@@ -72,6 +76,21 @@ final class Clock {
                     forName: NSWorkspace.didWakeNotification, object: nil, queue: .main, using: refresh))
         }
         paint(ink)
+        guard !paused else { return }
+        scheduleTimer()
+    }
+    func setPaused(_ pause: Bool) {
+        guard paused != pause else { return }
+        paused = pause
+        if pause {
+            timer?.invalidate()
+            timer = nil
+        } else if startedOnce {
+            scheduleTimer()
+        }
+    }
+    private func scheduleTimer() {
+        timer?.invalidate()
         tick(animated: false)
         let next = ceil(Date().timeIntervalSinceReferenceDate / 60) * 60
         let t = Timer(fire: Date(timeIntervalSinceReferenceDate: next + 0.05), interval: 60, repeats: true) {
@@ -218,35 +237,53 @@ func clockPart(scale: CGFloat, gap: CGFloat) -> CGFloat {
 #endif
 
 extension CanvasView {
+    private static var cachedFlyClockGap:
+        (
+            owner: ObjectIdentifier, t0: Double, to: Camera, at: CGPoint, width: CGFloat, gap: CGFloat
+        )?
+
     /// The clock: right of the toolbar, on its line. It is part of the zoom: it grows and fades with the view
     /// itself, frame by frame, as the last window leaves its corner, and goes the same way back. Judging it by
     /// the landing made it come over the page as the flight out of focus began, and go again if a test changed
     /// its mind. At rest and in a pan it is there or not. Each change starts from what you see.
     func layoutClock(zooming: Bool = false) {
         guard let bar = toolbar else { return }
+        let clockOn = HotSettings.shared.clock
+        timeClock.setPaused(!clockOn)
         let l = timeClock.layer
         if l.superlayer == nil {
             layer!.addSublayer(l)
             timeClock.start(ink: ink)
         }
-        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
+        let isTop = HotSettings.shared.toolbarPlace != "Left"
         let at =
             isTop
             ? CGPoint(x: Shelf.edge + leftDockClearance(), y: bounds.height - topSafeInset() - 36)
             : CGPoint(x: bar.frame.maxX + 16, y: bar.frame.minY)
         let end = at.x + l.bounds.width + 24
         if l.position != at { l.position = at }
+        let clockRect = CGRect(origin: at, size: l.bounds.size)
         var k =
-            Settings.shared.bool(.clock) && !zenMode && inside == nil && modal == nil && toast == nil
+            clockOn && !zenMode && inside == nil && modal == nil && toast == nil
                 && cam.scale < 0.9
                 && end < (isTop ? bar.frame.minX : (pickBar?.frame.minX ?? widgets.last?.frame.minX ?? bounds.maxX))
-            ? clockPart(scale: cam.scale, gap: clockGap(CGRect(origin: at, size: l.bounds.size), cam)) : 0
+            ? clockPart(scale: cam.scale, gap: clockGap(clockRect, cam)) : 0
         // A flight that ends with a window on its place: the clock does not come for the moment it is free
-        // on the way (one zoom, one direction).
-        if k > CGFloat(l.opacity), let to = fly?.to,
-            clockPart(scale: to.scale, gap: clockGap(CGRect(origin: at, size: l.bounds.size), to)) == 0
-        {
-            k = CGFloat(l.opacity)
+        // on the way (one zoom, one direction). Cache `fly.to` gap once per flight.
+        if k > CGFloat(l.opacity), let f = fly {
+            let owner = ObjectIdentifier(self)
+            let toGap: CGFloat
+            if let hit = Self.cachedFlyClockGap,
+                hit.owner == owner, hit.t0 == f.t0, hit.to == f.to, hit.at == at, hit.width == l.bounds.width
+            {
+                toGap = hit.gap
+            } else {
+                toGap = clockGap(clockRect, f.to)
+                Self.cachedFlyClockGap = (owner, f.t0, f.to, at, l.bounds.width, toGap)
+            }
+            if clockPart(scale: f.to.scale, gap: toGap) == 0 {
+                k = CGFloat(l.opacity)
+            }
         }
         if !zooming, k > 0 { k = 1 }
         guard abs(CGFloat(l.opacity) - k) > 0.004 || (k != CGFloat(l.opacity) && (k == 0 || k == 1)) else { return }
@@ -256,21 +293,23 @@ extension CanvasView {
                 clockTurns += 1
             }  // One zoom, one direction.
         #endif
-        let seen = l.presentation()
         let size = calm ? 1 : 0.9 + 0.1 * k
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
+        if zooming {
+            // During active zoom/flight frames, update layer properties directly without creating 120 Hz CABasicAnimations.
+            if l.animationKeys() != nil { l.removeAllAnimations() }
+            l.opacity = Float(k)
+            l.transform = CATransform3DMakeScale(size, size, 1)
+            return
+        }
+        let seen = l.presentation()
         for (key, from, to) in [
             ("opacity", CGFloat(seen?.opacity ?? l.opacity), k),
             ("transform.scale", seen?.transform.m11 ?? l.transform.m11, size),
         ] {
-            // mid-move a short follow: a toast or a press in the middle of a zoom blends too
-            let a = zooming ? CABasicAnimation(keyPath: key) : Tokens.spring(key, Tokens.panelOpen)
-            if zooming {
-                a.duration = Tokens.calmFade
-                a.timingFunction = easeOut
-            }
+            let a = Tokens.spring(key, Tokens.panelOpen)
             a.fromValue = from
             a.toValue = to
             l.add(a, forKey: key)
@@ -278,16 +317,25 @@ extension CanvasView {
         l.opacity = Float(k)
         l.transform = CATransform3DMakeScale(size, size, 1)
     }
-    /// From the clock to the nearest window in view v, its name strip too.
+    /// From the clock to the nearest window in view v, its name strip too. Zero allocations.
     private func clockGap(_ c: CGRect, _ v: Camera) -> CGFloat {
-        (Array(tiles.values) + outMarks).reduce(CGFloat.infinity) { least, t in
-            guard t.layer.opacity > 0, !t.layer.isHidden else { return least }
+        var least = CGFloat.infinity
+        for t in tiles.values {
+            guard t.layer.opacity > 0, !t.layer.isHidden else { continue }
             let f = v.toView(t.layer.frame)
-            return min(
-                least,
-                hypot(
-                    max(f.minX - c.maxX, c.minX - f.maxX, 0),
-                    max(f.minY - c.maxY, c.minY - f.maxY - CanvasView.header, 0)))
+            let d = hypot(
+                max(f.minX - c.maxX, c.minX - f.maxX, 0),
+                max(f.minY - c.maxY, c.minY - f.maxY - CanvasView.header, 0))
+            if d < least { least = d }
         }
+        for t in outMarks {
+            guard t.layer.opacity > 0, !t.layer.isHidden else { continue }
+            let f = v.toView(t.layer.frame)
+            let d = hypot(
+                max(f.minX - c.maxX, c.minX - f.maxX, 0),
+                max(f.minY - c.maxY, c.minY - f.maxY - CanvasView.header, 0))
+            if d < least { least = d }
+        }
+        return least
     }
 }

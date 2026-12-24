@@ -8,7 +8,17 @@ import Foundation
 
 enum SoundFX {
     static let sampleRate: Double = 48_000
-    private static let queue = DispatchQueue(label: "chukki.soundfx", qos: .userInteractive)
+    private static let queue = DispatchQueue(label: "chukki.soundfx", qos: .userInitiated)
+    private static let cacheLock = NSLock()
+    private static var cachedDevice = AudioDeviceID(kAudioObjectUnknown)
+    private static var cachedMuted = false
+    private static var cachedHasRoute = false
+    private static var cacheValid = false
+    private static var listeningSystem = false
+    private static var listenedDevice = AudioDeviceID(kAudioObjectUnknown)
+    private static var systemListener: AudioObjectPropertyListenerBlock?
+    private static var deviceListener: AudioObjectPropertyListenerBlock?
+    private static var deviceListenerAddrs: [AudioObjectPropertyAddress] = []
     private static var format: AVAudioFormat?
     private static var buffers: [Feel: AVAudioPCMBuffer] = [:]
     private static var engine: AVAudioEngine?
@@ -58,6 +68,7 @@ enum SoundFX {
         guard !isHeadlessRun, volume > 0.001 else { return }
         let clamped = min(max(volume, 0), 1)
         queue.async {
+            ensureRouteListeners()
             guard !isSystemOutputMuted(), hasValidOutputRoute() else { return }
             ensureBuffers()
             guard let buf = buffers[feel], ensureEngineRunning(), !players.isEmpty else { return }
@@ -118,7 +129,7 @@ enum SoundFX {
         players = []
     }
 
-    private static func hasValidOutputRoute() -> Bool {
+    private static func defaultOutputDevice() -> AudioDeviceID {
         var deviceID = AudioDeviceID(0)
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         var addr = AudioObjectPropertyAddress(
@@ -127,16 +138,108 @@ enum SoundFX {
             mElement: kAudioObjectPropertyElementMain)
         let status = AudioObjectGetPropertyData(
             AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &deviceID)
-        guard status == noErr, deviceID != kAudioObjectUnknown else { return false }
+        return status == noErr ? deviceID : AudioDeviceID(kAudioObjectUnknown)
+    }
+
+    private static func readHasOutputRoute(deviceID: AudioDeviceID) -> Bool {
+        guard deviceID != kAudioObjectUnknown else { return false }
         var streamAddr = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyStreams,
             mScope: kAudioDevicePropertyScopeOutput,
             mElement: kAudioObjectPropertyElementMain)
         var streamSize: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(deviceID, &streamAddr, 0, nil, &streamSize) == noErr,
-            streamSize > 0
-        else { return false }
-        return true
+        return AudioObjectGetPropertyDataSize(deviceID, &streamAddr, 0, nil, &streamSize) == noErr && streamSize > 0
+    }
+
+    private static func readMuted(deviceID: AudioDeviceID) -> Bool {
+        guard deviceID != kAudioObjectUnknown else { return true }
+        for element: UInt32 in [kAudioObjectPropertyElementMain, 1, 2] {
+            var muteAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyMute,
+                mScope: kAudioDevicePropertyScopeOutput,
+                mElement: element)
+            guard AudioObjectHasProperty(deviceID, &muteAddr) else { continue }
+            var muted: UInt32 = 0
+            var muteSize = UInt32(MemoryLayout<UInt32>.size)
+            if AudioObjectGetPropertyData(deviceID, &muteAddr, 0, nil, &muteSize, &muted) == noErr {
+                if muted != 0 { return true }
+                if element == kAudioObjectPropertyElementMain { return false }
+            }
+        }
+        return false
+    }
+
+    private static func refreshRouteCache() {
+        let dev = defaultOutputDevice()
+        let route = readHasOutputRoute(deviceID: dev)
+        let muted = readMuted(deviceID: dev)
+        if dev != listenedDevice {
+            detachDeviceListeners()
+            if dev != kAudioObjectUnknown {
+                let block: AudioObjectPropertyListenerBlock = { _, _ in refreshRouteCache() }
+                var addrs: [AudioObjectPropertyAddress] = [
+                    AudioObjectPropertyAddress(
+                        mSelector: kAudioDevicePropertyStreams,
+                        mScope: kAudioDevicePropertyScopeOutput,
+                        mElement: kAudioObjectPropertyElementMain)
+                ]
+                for element: UInt32 in [kAudioObjectPropertyElementMain, 1, 2] {
+                    var muteAddr = AudioObjectPropertyAddress(
+                        mSelector: kAudioDevicePropertyMute,
+                        mScope: kAudioDevicePropertyScopeOutput,
+                        mElement: element)
+                    if AudioObjectHasProperty(dev, &muteAddr) { addrs.append(muteAddr) }
+                }
+                for var a in addrs {
+                    AudioObjectAddPropertyListenerBlock(dev, &a, queue, block)
+                }
+                listenedDevice = dev
+                deviceListener = block
+                deviceListenerAddrs = addrs
+            }
+        }
+        cacheLock.lock()
+        cachedDevice = dev
+        cachedHasRoute = route
+        cachedMuted = muted
+        cacheValid = true
+        cacheLock.unlock()
+    }
+
+    private static func detachDeviceListeners() {
+        if let block = deviceListener, listenedDevice != kAudioObjectUnknown {
+            for var a in deviceListenerAddrs {
+                AudioObjectRemovePropertyListenerBlock(listenedDevice, &a, queue, block)
+            }
+        }
+        listenedDevice = AudioDeviceID(kAudioObjectUnknown)
+        deviceListener = nil
+        deviceListenerAddrs.removeAll()
+    }
+
+    private static func ensureRouteListeners() {
+        guard !listeningSystem else { return }
+        listeningSystem = true
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        let block: AudioObjectPropertyListenerBlock = { _, _ in refreshRouteCache() }
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, queue, block) == noErr {
+            systemListener = block
+        }
+        refreshRouteCache()
+    }
+
+    private static func hasValidOutputRoute() -> Bool {
+        cacheLock.lock()
+        if cacheValid {
+            let ok = cachedHasRoute
+            cacheLock.unlock()
+            return ok
+        }
+        cacheLock.unlock()
+        return readHasOutputRoute(deviceID: defaultOutputDevice())
     }
 
     private static func ensureEngineRunning() -> Bool {
@@ -203,32 +306,17 @@ enum SoundFX {
         queue.asyncAfter(deadline: .now() + 8.0, execute: work)
     }
 
-    /// Queries CoreAudio's default output device mute flag so foley never plays when the user muted their Mac.
+    /// Queries CoreAudio's default output device mute flag (cached via property listeners when warmed) so foley
+    /// never plays when the user muted their Mac.
     static func isSystemOutputMuted() -> Bool {
-        var deviceID = AudioDeviceID(0)
-        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain)
-        let status = AudioObjectGetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &deviceID)
-        guard status == noErr, deviceID != kAudioObjectUnknown else { return true }
-
-        for element: UInt32 in [kAudioObjectPropertyElementMain, 1, 2] {
-            var muteAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyMute,
-                mScope: kAudioDevicePropertyScopeOutput,
-                mElement: element)
-            guard AudioObjectHasProperty(deviceID, &muteAddr) else { continue }
-            var muted: UInt32 = 0
-            var muteSize = UInt32(MemoryLayout<UInt32>.size)
-            if AudioObjectGetPropertyData(deviceID, &muteAddr, 0, nil, &muteSize, &muted) == noErr {
-                if muted != 0 { return true }
-                if element == kAudioObjectPropertyElementMain { return false }
-            }
+        cacheLock.lock()
+        if cacheValid {
+            let muted = cachedMuted
+            cacheLock.unlock()
+            return muted
         }
-        return false
+        cacheLock.unlock()
+        return readMuted(deviceID: defaultOutputDevice())
     }
 
     /// Pure modal acoustic synthesis for each `Feel`. Deterministic, zero allocations outside the returned buffer,

@@ -15,6 +15,24 @@ func handsOff(since t: Double) -> Bool {
         CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) >= CACurrentMediaTime() - t
     }
 }
+/// When you last pressed a modifier key or the button, from the listeners. macOS 27 tells CGEventSource's ages half a second
+/// late, so a rule that asks them for less never holds.
+struct LastHand {
+    var flags = 0.0, click = 0.0
+    mutating func note(_ type: NSEvent.EventType, _ at: Double) {
+        if type == .flagsChanged { flags = max(flags, at) }
+        if type == .leftMouseDown || type == .leftMouseUp { click = max(click, at) }
+    }
+    /// Command-Tab, or a click in the Dock or on a link, brought the app change of that time.
+    func changedApp(_ at: Double) -> Bool { (-0.1..<0.4).contains(at - flags) || (-0.1..<0.7).contains(at - click) }
+    /// What macOS says now: right, but nothing of the last half second.
+    static func told() -> LastHand {
+        let at = { (e: CGEventType) in
+            CACurrentMediaTime() - CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: e)
+        }
+        return LastHand(flags: at(.flagsChanged), click: max(at(.leftMouseDown), at(.leftMouseUp)))
+    }
+}
 var fingersAt = 0.0  // main thread: the last time 3 or more fingers moved on a trackpad (a swipe between desktops)
 var onFingers: ((Int32) -> Void)?
 var onPinch: (() -> Void)?  // four or more fingers close together: macOS opens Spotlight or the apps
@@ -145,7 +163,10 @@ func watchFingers() {
             // swipe between desktops.
             if fingersLeave(moving), !swipeSent {
                 swipeSent = true
-                DispatchQueue.main.async { onFingers?(moving) }
+                DispatchQueue.main.async {
+                    onFingers?(moving)
+                    if Perf.on { Perf.shared.swiping() }
+                }
             }
             if !pinchSent, pinches(spots) {
                 pinchSent = true
@@ -212,6 +233,26 @@ func systemKeysDown() -> Bool {
             // Control alone: Control-Shift-arrow is a page's.
             == .maskControl
             && (down(kVK_LeftArrow) || down(kVK_RightArrow) || down(kVK_UpArrow) || down(kVK_DownArrow)))
+}
+func spaceDown() -> Bool { CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Space)) }
+/// Is Command-Space macOS's Spotlight? No: you gave the key to another launcher and turned Spotlight's off (Keyboard
+/// settings, number 64 of the system's shortcuts).
+func spotlightHasSpace(_ keys: [String: Any]?) -> Bool {
+    guard let k = keys?["64"] as? [String: Any] else { return true }  // never changed: Command-Space
+    guard (k["enabled"] as? NSNumber)?.boolValue != false else { return false }
+    guard let p = (k["value"] as? [String: Any])?["parameters"] as? [Int], p.count == 3 else { return true }
+    return p[1] == kVK_Space && p[2] == 0x100000
+}
+func spotlightHasSpace() -> Bool {
+    spotlightHasSpace(
+        UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys"))
+}
+func pressCommandSpace() {
+    for down in [true, false] {
+        let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_Space), keyDown: down)
+        e?.flags = .maskCommand
+        e?.post(tap: .cghidEventTap)
+    }
 }
 /// Command-Q with the pointer in a tile went to Chrome, the active app, and quit every Chrome window. A sent key
 /// cannot be taken back by a poll (systemKeysDown sees it after Chrome has it), so while it would go to a tile's

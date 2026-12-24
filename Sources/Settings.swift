@@ -15,6 +15,7 @@ enum SettingKey: String, CaseIterable {
     case browserEngines, disabledBrowsers, extensionBridge, switcherScope, switcherTabs
     case autoStackMedia, autoStackDomain, autoColorProfile
     case introSeen, soundFX, soundVolume, bgParallax, bgVariant, bgLightAngle, autoRescueDRM
+    case debugMode
 }
 
 final class Settings: ObservableObject {
@@ -41,7 +42,7 @@ final class Settings: ObservableObject {
         "disabledBrowsers": "",
         "extensionBridge": false, "switcherScope": "All", "switcherTabs": true,
         "autoStackMedia": false, "autoStackDomain": false, "autoColorProfile": false,
-        "autoRescueDRM": false, "introSeen": false,
+        "autoRescueDRM": false, "introSeen": false, "debugMode": false,
             // PlayBar.swift, Equalizer.swift, Saver.swift. halftoneAt: Halftone's light, "x,y" in 0...1 of the
             // view from its top left (no control: a click sets it)
     ]

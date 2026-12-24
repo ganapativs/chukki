@@ -9,7 +9,8 @@ import IOSurface
 
 private let letters: [String: Int] = [
     "a": kVK_ANSI_A, "b": kVK_ANSI_B, "c": kVK_ANSI_C, "d": kVK_ANSI_D, "e": kVK_ANSI_E, "f": kVK_ANSI_F,
-    "g": kVK_ANSI_G, "j": kVK_ANSI_J, "k": kVK_ANSI_K, "l": kVK_ANSI_L, "m": kVK_ANSI_M, "n": kVK_ANSI_N,
+    "g": kVK_ANSI_G, "h": kVK_ANSI_H, "j": kVK_ANSI_J, "k": kVK_ANSI_K, "l": kVK_ANSI_L, "m": kVK_ANSI_M,
+    "n": kVK_ANSI_N,
     "o": kVK_ANSI_O, "p": kVK_ANSI_P, "r": kVK_ANSI_R, "s": kVK_ANSI_S, "t": kVK_ANSI_T, "u": kVK_ANSI_U,
     "v": kVK_ANSI_V, "w": kVK_ANSI_W, "x": kVK_ANSI_X, "y": kVK_ANSI_Y, "z": kVK_ANSI_Z, "[": kVK_ANSI_LeftBracket,
     "]": kVK_ANSI_RightBracket, "/": kVK_ANSI_Slash,
@@ -609,8 +610,8 @@ func renderKeys() {
             ?? false)
     UserDefaults.standard.setVolatileDomain(
         ["theme": "Graphite", "showMap": false], forName: UserDefaults.argumentDomain)
-    // Consolidated tile header: 3 right actions + single priority left stateMark.
-    ok("Chrome.actions trimmed to 74 pt for 3 right icons", Chrome.actions == 74)
+    // Consolidated tile header: 4 right actions + single priority left stateMark.
+    ok("Chrome.actions has room for the 4 right icons, 96 pt", Chrome.actions == 96)
     v.layoutStrip(t[0])
     let wasPin = v.isPinnedLive(t[0])
     t[0].media = .audio
@@ -1727,6 +1728,61 @@ func renderSwitches() {
             && ScenesPanel.iconChoices.allSatisfy {
                 NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil
             })
+
+    ok(
+        "a private Safari window says it is private once",
+        CanvasView.cleaned("Docs, Private Browsing", of: "com.apple.Safari") == "Docs"
+            && CanvasView.cleaned(nil, of: nil).isEmpty)
+    do {
+        // The canvas comes back when you, and not a program, bring its browser to the front.
+        var hand = LastHand()
+        ok("no hand: another program did it", !hand.changedApp(100))
+        hand.note(.flagsChanged, 99.8)
+        ok("Command-Tab is your hand, for 0.4 s", hand.changedApp(100) && !hand.changedApp(100.3))
+        hand.note(.leftMouseUp, 101)
+        ok("a click in the Dock is, for 0.7 s", hand.changedApp(101.6) && !hand.changedApp(101.8))
+        ok("a key long after the change is not its hand", !hand.changedApp(100.5))
+        // With no window of the browser on your screen Command-Tab showed nothing at all.
+        let stage = Area(each: [CGRect(x: 1728, y: 1117, width: 3616, height: 1135)])
+        func one(_ pid: Int, x: CGFloat, w: CGFloat = 1704, layer: Int = 0) -> [String: Any] {
+            [
+                kCGWindowOwnerPID as String: pid_t(pid), kCGWindowLayer as String: layer,
+                kCGWindowBounds as String: CGRect(x: x, y: 1159, width: w, height: 1041).dictionaryRepresentation,
+            ]
+        }
+        ok(
+            "its windows on the hidden display, a menu and another app's are none that you see",
+            !showsWindow([one(5, x: 1800), one(5, x: 0, layer: 101), one(6, x: 0)], of: 5, notOn: stage))
+        ok("one on your screen is", showsWindow([one(5, x: 1800), one(5, x: 0)], of: 5, notOn: stage))
+    }
+
+    do {
+        // Command-Space: Spotlight's, or another launcher's, which opens on the hidden display under the pointer.
+        func set(_ on: Bool, _ key: Int, _ mods: Int) -> [String: Any] {
+            ["64": ["enabled": on, "value": ["parameters": [65535, key, mods], "type": "standard"] as [String: Any]]]
+        }
+        ok("Command-Space is Spotlight's on a new Mac", spotlightHasSpace(nil) && spotlightHasSpace([:]))
+        ok("and with its shortcut on", spotlightHasSpace(set(true, 49, 1_048_576)))
+        ok("turned off, it is another launcher's", !spotlightHasSpace(set(false, 49, 1_048_576)))
+        ok("moved to Option-Space too", !spotlightHasSpace(set(true, 49, 524_288)))
+        let hidden = Area(each: [CGRect(x: 1728, y: 1117, width: 3616, height: 1135)])
+        func window(_ id: Int, _ pid: Int, _ layer: Int, x: CGFloat, w: CGFloat = 744) -> [String: Any] {
+            [
+                kCGWindowNumber as String: CGWindowID(id), kCGWindowOwnerPID as String: pid_t(pid),
+                kCGWindowLayer as String: layer, kCGWindowAlpha as String: 1.0, kCGWindowOwnerName as String: "App",
+                kCGWindowBounds as String: CGRect(x: x, y: 1300, width: w, height: 64).dictionaryRepresentation,
+            ]
+        }
+        let found = strayPanels(
+            [
+                window(1, 91001, 9, x: 2000), window(2, 91001, 9, x: 100), window(3, 91002, 9, x: 2000),
+                window(4, 91001, 0, x: 2000), window(5, 91003, 9, x: 2000), window(6, 91001, 9, x: 2000, w: 20),
+            ], on: hidden, not: [91002]
+        ) { ($0 == 91003 ? "/System/Library/A.app" : "/Applications/A.app", "a") }
+        ok(
+            "its panel is the one on the hidden display: not a browser's, macOS's, a plain window or a dot",
+            found.map(\.id) == [1])
+    }
 
     do {
         // Spotlight by a pinch: a hand that closes, and no swipe.

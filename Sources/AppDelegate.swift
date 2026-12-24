@@ -26,9 +26,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     let onTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
 
     /// No App Nap: macOS may slow the timers of an app that is out of sight, and the first frames after you
-    /// come back with them. The link and the timers sleep at rest by themselves (Tokens.linkHold, restTimer).
-    /// Not measured.
+    /// come back with them. The lid's look, 20 times a second, is such a timer: late, the hidden display is still there
+    /// when the lid is shut, and that can stop the window server (Lid.swift). So this one is held to the end.
     var awake: NSObjectProtocol?
+    /// While you see the canvas: no rounding of its timers either, also with Chrome in front.
+    private var keen: NSObjectProtocol?
+    private var activityAsleep = false
+    private var activityObservers: [NSObjectProtocol] = []
+    private func updateActivityToken(asleep: Bool? = nil) {
+        if let asleep { activityAsleep = asleep }
+        let active =
+            !gone && !leaving && !activityAsleep && window != nil && window.isVisible
+            && window.occlusionState.contains(.visible) && window.isOnActiveSpace
+        if active, keen == nil {
+            keen = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+                reason: "live 120 Hz windows on the canvas")
+        } else if !active, let token = keen {
+            ProcessInfo.processInfo.endActivity(token)
+            keen = nil
+        }
+    }
     func applicationDidFinishLaunching(_ n: Notification) {
         awake = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiatedAllowingIdleSystemSleep], reason: "live windows on the canvas")
@@ -60,22 +78,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             RunLoop.main.perform(inModes: [.common]) { NSApp.terminate(nil) }
         }
         onTerm.resume()
-        // The standard Mac menus. Titles, keys and modifiers come from Copy.keys, which the shortcut sheet
-        // and tooltips read too. In a tile the keys are Chrome's. The hot-key items show the modifiers from
-        // Settings > Shortcuts; the Carbon hot keys do the work. Settings' theme swatches are drawn 2 s
-        // after launch (at swatch size only, no 4K MetalFX upscale) so its first open is complete.
-        // Not Glass: it may read the desktop picture's file, and macOS may ask about that folder.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+        // Settings' theme swatches are drawn once the launch has settled (5 s), so its first open is complete. Never a
+        // desktop screenshot (80-170 ms WindowServer stall) unless Desktop is the active theme.
+        let prewarmSwatches: () -> Void = { [weak self] in
             guard let self, !self.gone, !self.leaving, !args.contains("--selfcheck") else { return }
             let draw = { AppearancePane.draw(Theme.all.filter { $0.name != "Glass" }) }
-            // Desktop's swatch needs one picture of your desktop: taken once
-            guard !hooks, !FileManager.default.fileExists(atPath: Backgrounds.deskFile.path),
+            guard !hooks, Settings.shared.theme.name == "Desktop",
+                !FileManager.default.fileExists(atPath: Backgrounds.deskFile.path),
                 let id = self.canvas?.window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")]
                     as? CGDirectDisplayID
             else { return draw() }
             Backgrounds.queue.async {
                 _ = Backgrounds.desk(shoot: CGDisplayBounds(id))
                 Backgrounds.queue.async { DispatchQueue.main.async(execute: draw) }  // after the copy is written
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self, !self.gone, !self.leaving else { return }
+            if self.canvas?.fly != nil || self.canvas?.steering != nil || self.canvas?.settled == false {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: prewarmSwatches)
+            } else {
+                prewarmSwatches()
             }
         }
         // DESIGN.md section 8: tooltips after 500 ms, in this app only
@@ -175,7 +198,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             Copy.Menu.window,
             [
                 it("minimize", #selector(NSWindow.performMiniaturize(_:))),
-                it("zoom", #selector(NSWindow.performZoom(_:))), nil, sizes, it("moveOut", #selector(moveOut)),
+                it("zoom", #selector(NSWindow.performZoom(_:))), nil, sizes, it("conceal", #selector(concealThis)),
+                it("moveOut", #selector(moveOut)),
                 it("bringBack", #selector(bringBack(_:))), nil,
             ])
         wm.delegate = self  // the workbench's windows are listed here, each with its jump key
@@ -227,6 +251,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(window.contentView)
         NSApp.activate(ignoringOtherApps: true)
+        syncPerf()
+        updateActivityToken()
+        activityObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+            ) { [weak self] _ in self?.updateActivityToken() })
+        activityObservers.append(
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+            ) { [weak self] _ in self?.updateActivityToken() })
+        activityObservers.append(
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+            ) { [weak self] _ in self?.updateActivityToken(asleep: true) })
+        activityObservers.append(
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+            ) { [weak self] _ in self?.updateActivityToken(asleep: false) })
         // Full screen by default; --windowed, or Settings > Windows > Open in full screen off, starts as a
         // window. With "Displays have separate Spaces" off, a full-screen Space would leave the stage's
         // windows on the desktop Space, out of capture's sight, so the canvas starts as a window then.
@@ -342,27 +384,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             // on a link in another app); your own Chrome windows leave the canvas where it is. While
             // you swipe to another desktop macOS can name Chrome the front app for a moment, and
             // another program can bring Chrome forward.
-            let ago = { (e: CGEventType) in CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: e)
-            }
-            let byHand =
-                !NSEvent.modifierFlags.contains(.control) && CACurrentMediaTime() - fingersAt > 1.5
-                && (ago(.flagsChanged) < 0.4 || min(ago(.leftMouseDown), ago(.leftMouseUp)) < 0.7)
-            if byHand, !self.gone, isChromiumApp(app),
-                NSApp.isHidden || self.window.isMiniaturized || !self.window.isOnActiveSpace,
-                let pid = app?.processIdentifier
+            let now = CACurrentMediaTime()
+            if !self.gone, self.awayFromYou, isChromiumApp(app), !NSEvent.modifierFlags.contains(.control),
+                now - fingersAt > 1.5, let pid = app?.processIdentifier
             {
-                axQueue.async { [weak self] in
-                    let f = chromeFocused(pid)
-                    DispatchQueue.main.async {
-                        // held: a page's own full screen, on its Space for a moment
-                        guard let self, !self.gone, !self.leaving, let f, let v = self.canvas, let t = v.tiles[f],
-                            t.staged, !v.held(t)
-                        else { return }
-                        log("front: Chrome has a workbench window, the canvas comes back")
-                        NSApp.unhide(nil)
-                        self.window.deminiaturize(nil)
-                        if !self.window.isOnActiveSpace { self.back() }
+                if self.canvas?.lastHand.changedApp(now) == true { self.browserFront(pid, sure: false) }
+                // macOS's app switcher can keep the Command key you let go to itself. The system's own clock has it, half
+                // a second late, and by then a window that Chrome has on another desktop is on your screen.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+                    guard let self, let v = self.canvas, fingersAt < now, self.awayFromYou,
+                        NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+                    else { return }
+                    guard v.lastHand.changedApp(now) || LastHand.told().changedApp(now) else {
+                        return log("front: a browser came to the front, not by your hand: the canvas stays away")
                     }
+                    self.browserFront(pid, sure: true)
                 }
             }
         }
@@ -399,6 +435,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 }
             case .extensionBridge:
                 ExtensionBridge.shared.syncWithSetting()
+            case .debugMode: self.syncPerf()
             case .hotKeyMods:
                 self.hotKeys.forEach { UnregisterEventHotKey($0) }
                 self.hotKeys = []
@@ -547,6 +584,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     /// macOS takes a click on the icon to the copy that still runs.
     private func vanish() {
         NSApp.windows.forEach { $0.orderOut(nil) }
+        updateActivityToken()
         canvas?.clearStage()
         NSApp.setActivationPolicy(.accessory)
         onFront?(nil)
@@ -582,6 +620,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(c)
         NSApp.activate(ignoringOtherApps: true)
+        updateActivityToken(asleep: false)
         onFront?(NSRunningApplication.current)
         let has = c.comeBack()
         log("open: back before the end, \(c.stages.isEmpty ? "no" : "the") hidden display still here")
@@ -758,9 +797,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         if stageGuard == nil { stageGuard = guardStageManager() }
     }
     func applicationWillTerminate(_ n: Notification) {
+        updateActivityToken(asleep: true)
         ExtensionBridge.shared.stop()
+        SmartRulesStore.shared.flush()
         IssueReportSession.cleanupAllTempDirs(forceAll: true)
-        defer { flushLog() }  // coalesced repeats + quit rows reach run.log before the process ends
+        defer {
+            flushLog()  // coalesced repeats + quit rows reach run.log before the process ends
+            if Perf.on { Perf.shared.settle() }
+        }
         canvas?.windClock?.invalidate()
         if !quitPhase.isOver {
             canvas?.letGo()
@@ -778,6 +822,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         log("Stage Manager: back on, read back as \(stageManagerIsOn() ? "on" : "OFF")")
     }
     @objc func openSettings() { SettingsWindow.show() }
+    /// Debug Mode on or off (Perf.swift): at the start and when the setting changes.
+    func syncPerf() {
+        Perf.shared.canvasSeen = { [weak self] in self?.canvas?.outOfSight == false }
+        Perf.shared.keysWindow = { [weak self] in self?.canvas?.keysTile?.id ?? 0 }
+        Perf.shared.sync(Settings.shared.bool(.debugMode))
+    }
+    /// Hidden, in the Dock or on another desktop.
+    var awayFromYou: Bool { NSApp.isHidden || window.isMiniaturized || !window.isOnActiveSpace }
+    /// You brought a browser to the front with the canvas away. The window it has in front is a tile: the canvas comes. So it
+    /// does when none of its windows is on your screen (sure: they had the time to come), else you would see nothing at all.
+    func browserFront(_ pid: pid_t, sure: Bool) {
+        let hidden = canvas?.stageBounds ?? Area()
+        axQueue.async { [weak self] in
+            let f = chromeFocused(pid)
+            let seen =
+                !sure
+                || showsWindow(
+                    (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]])
+                        ?? [], of: pid, notOn: hidden)
+            DispatchQueue.main.async {
+                guard let self, !self.gone, !self.leaving, self.awayFromYou, let v = self.canvas else { return }
+                let t = f.flatMap { v.tiles[$0] }
+                // held: a page's own full screen, on its Space for a moment
+                let ours = t.map { $0.staged && !v.held($0) } ?? (!seen && v.tiles.values.contains { $0.pid == pid })
+                guard ours else {
+                    if sure {
+                        log(
+                            "front: a browser by your hand, its window \(f ?? 0) is \(t == nil ? "no tile" : "not ready"), it shows \(seen ? "one" : "none") on your screen"
+                        )
+                    }
+                    return
+                }
+                log("front: Chrome has a workbench window, the canvas comes back")
+                NSApp.unhide(nil)
+                self.window.deminiaturize(nil)
+                if !self.window.isOnActiveSpace { self.back() }
+            }
+        }
+    }
     /// The canvas comes to the front. Calling activate() three times did nothing for 28 s when another app was
     /// active, so: ask; 0.15 s later, if still not active, make it frontmost by Accessibility; 0.3 s after
     /// that, open it by Launch Services, as a Dock click does. Each step that runs writes a log row.
@@ -790,7 +873,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // The two stronger steps run only if you did nothing since the ask: a click or a key in between
         // means you chose another app, and that choice stands.
         let asked = CACurrentMediaTime()
-        let quiet = { handsOff(since: asked) }
+        let quiet = { [weak self] in handsOff(since: asked) && self?.canvas?.lastHand.click ?? 0 < asked }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self, self.backGen == gen, !self.gone, !self.leaving, !NSApp.isActive, quiet() else { return }
             let r = AXUIElementSetAttributeValue(
@@ -907,13 +990,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         (kVK_ANSI_N, "rename", #selector(renameFocus)), (kVK_ANSI_W, "closeWindow", #selector(closeChromeWindow)),
         (kVK_ANSI_E, "share", #selector(shareLink)), (kVK_ANSI_M, "stackPicks", #selector(stackPicks)),
         (kVK_ANSI_U, "unstack", #selector(unstackItem)), (kVK_ANSI_Y, "playVideo", #selector(playVideo)),
-        (kVK_ANSI_C, "miniVideo", #selector(toggleMini)),
+        (kVK_ANSI_C, "miniVideo", #selector(toggleMini)), (kVK_ANSI_H, "conceal", #selector(concealThis)),
     ]
     /// What a command of the menu bar acts on: the selected windows, else the one you point at (a key), else
     /// the one with the keyboard.
     var subjects: [Tile] { canvas.map { v in v.chosen.isEmpty ? v.aimed.map { [$0] } ?? [] : v.picks } ?? [] }
     @objc func reopen() { canvas?.reopenClosed() }
     @objc func copyLink() { canvas?.copyLinks(subjects) }
+    @objc func concealThis() { canvas?.toggleConcealed(subjects) }
     @objc func shareLink() {
         if let v = canvas {
             let s = subjects
@@ -988,6 +1072,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             let n = canvas?.movedOut.count ?? 0
             i.title = Copy.Strip.bringBack(max(n, 1))
             return n > 0
+        case #selector(concealThis):
+            let s = subjects
+            i.title =
+                canvas.map { !s.isEmpty && s.allSatisfy($0.isConcealed) } == true
+                ? Copy.Strip.reveal : Copy.Strip.conceal
+            return !s.isEmpty
         case #selector(copyLink):
             i.title = Copy.Strip.copyLink(max(subjects.count, 1))
             return !subjects.isEmpty

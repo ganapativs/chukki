@@ -112,6 +112,7 @@ final class ExtensionBridge: ObservableObject {
     let socketURL: URL
     let tokenURL: URL
     private(set) var bridgeToken: String = ""
+    private static let queueKey = DispatchSpecificKey<ObjectIdentifier>()
     private let queue = DispatchQueue(label: "chukki.bridge", qos: .utility)
     private let stateLock = NSLock()
     private var windows: [BridgeWindowPayload] = []
@@ -122,12 +123,15 @@ final class ExtensionBridge: ObservableObject {
     private var acceptSource: DispatchSourceRead?
     private var clientSource: DispatchSourceRead?
     private var readBuffer = Data()
+    private var pendingWrites: [Data] = []  // queue-only outbound frame queue
+    private var writeRetryScheduled = false
     private var cmdSeq = 0
     var onUpdate: (() -> Void)?
 
     init(socketURL: URL = ExtensionBridge.defaultSocketURL, tokenURL: URL? = nil) {
         self.socketURL = socketURL
         self.tokenURL = tokenURL ?? socketURL.deletingLastPathComponent().appendingPathComponent("bridge.token")
+        queue.setSpecific(key: Self.queueKey, value: ObjectIdentifier(self))
     }
 
     deinit { stop() }
@@ -186,108 +190,128 @@ final class ExtensionBridge: ObservableObject {
 
     func syncWithSetting() {
         if Settings.shared.bool(.extensionBridge) {
-            start()
+            wireRegistry()  // here, not on the bridge's queue: the main thread reads these
+            startAsync()
         } else {
-            stop()
+            stopAsync()
         }
+    }
+
+    func startAsync() {
+        queue.async { [weak self] in _ = self?.startLocked() }
+    }
+
+    func stopAsync() {
+        queue.async { [weak self] in self?.stopLocked() }
     }
 
     @discardableResult func start() -> Bool {
-        queue.sync {
-            if serverFD >= 0 { return true }
-            let dir = socketURL.deletingLastPathComponent()
-            try? FileManager.default.createDirectory(
-                at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
-            let path = socketURL.path
-            unlink(path)
-            var addr = sockaddr_un()
-            addr.sun_family = sa_family_t(AF_UNIX)
-            let utf8 = path.utf8CString
-            guard utf8.count <= MemoryLayout.size(ofValue: addr.sun_path) else {
-                publish(running: false, connected: false, count: 0, status: "Socket path too long")
-                return false
-            }
-            let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-            guard fd >= 0 else {
-                publish(running: false, connected: false, count: 0, status: "Could not create socket")
-                return false
-            }
-            _ = withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
-                ptr.withMemoryRebound(to: CChar.self, capacity: utf8.count) { dst in
-                    utf8.withUnsafeBufferPointer { src in memcpy(dst, src.baseAddress, utf8.count) }
-                }
-            }
-            let len = socklen_t(MemoryLayout<sockaddr_un>.size)
-            let bound = withUnsafePointer(to: &addr) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, len) }
-            }
-            guard bound == 0 else {
-                close(fd)
-                publish(running: false, connected: false, count: 0, status: "Could not bind socket")
-                return false
-            }
-            chmod(path, 0o600)  // Owner-only local IPC
-            let token = Self.generateToken()
-            bridgeToken = token
-            // Create token file directly with 0600 permissions so it is never briefly world-readable.
-            let tmpToken = tokenURL.appendingPathExtension("tmp")
-            unlink(tmpToken.path)
-            guard
-                FileManager.default.createFile(
-                    atPath: tmpToken.path, contents: Data(token.utf8), attributes: [.posixPermissions: 0o600]),
-                rename(tmpToken.path, tokenURL.path) == 0
-            else {
-                unlink(tmpToken.path)
-                close(fd)
-                unlink(path)
-                bridgeToken = ""
-                publish(running: false, connected: false, count: 0, status: "Could not write bridge token")
-                return false
-            }
-            guard listen(fd, 4) == 0 else {
-                close(fd)
-                unlink(path)
-                unlink(tokenURL.path)
-                bridgeToken = ""
-                publish(running: false, connected: false, count: 0, status: "Could not listen on socket")
-                return false
-            }
-            _ = fcntl(fd, F_SETFL, O_NONBLOCK)
-            serverFD = fd
-            let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-            src.setEventHandler { [weak self] in self?.acceptClient() }
-            src.setCancelHandler { close(fd) }
-            src.resume()
-            acceptSource = src
-            wireRegistry()
-            publish(running: true, connected: false, count: 0, status: "Waiting for extension")
-            log("bridge: listening on \(socketURL.lastPathComponent)")
-            return true
+        wireRegistry()
+        if DispatchQueue.getSpecific(key: Self.queueKey) == ObjectIdentifier(self) {
+            return startLocked()
         }
+        return queue.sync { startLocked() }
+    }
+
+    private func startLocked() -> Bool {
+        if serverFD >= 0 { return true }
+        let dir = socketURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        let path = socketURL.path
+        unlink(path)
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let utf8 = path.utf8CString
+        guard utf8.count <= MemoryLayout.size(ofValue: addr.sun_path) else {
+            publish(running: false, connected: false, count: 0, status: "Socket path too long")
+            return false
+        }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            publish(running: false, connected: false, count: 0, status: "Could not create socket")
+            return false
+        }
+        _ = withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            ptr.withMemoryRebound(to: CChar.self, capacity: utf8.count) { dst in
+                utf8.withUnsafeBufferPointer { src in memcpy(dst, src.baseAddress, utf8.count) }
+            }
+        }
+        let len = socklen_t(MemoryLayout<sockaddr_un>.size)
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, len) }
+        }
+        guard bound == 0 else {
+            close(fd)
+            publish(running: false, connected: false, count: 0, status: "Could not bind socket")
+            return false
+        }
+        chmod(path, 0o600)  // Owner-only local IPC
+        let token = Self.generateToken()
+        bridgeToken = token
+        // Create token file directly with 0600 permissions so it is never briefly world-readable.
+        let tmpToken = tokenURL.appendingPathExtension("tmp")
+        unlink(tmpToken.path)
+        guard
+            FileManager.default.createFile(
+                atPath: tmpToken.path, contents: Data(token.utf8), attributes: [.posixPermissions: 0o600]),
+            rename(tmpToken.path, tokenURL.path) == 0
+        else {
+            unlink(tmpToken.path)
+            close(fd)
+            unlink(path)
+            bridgeToken = ""
+            publish(running: false, connected: false, count: 0, status: "Could not write bridge token")
+            return false
+        }
+        guard listen(fd, 4) == 0 else {
+            close(fd)
+            unlink(path)
+            unlink(tokenURL.path)
+            bridgeToken = ""
+            publish(running: false, connected: false, count: 0, status: "Could not listen on socket")
+            return false
+        }
+        _ = fcntl(fd, F_SETFL, O_NONBLOCK)
+        serverFD = fd
+        let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        src.setEventHandler { [weak self] in self?.acceptClient() }
+        src.setCancelHandler { close(fd) }
+        src.resume()
+        acceptSource = src
+        publish(running: true, connected: false, count: 0, status: "Waiting for extension")
+        log("bridge: listening on \(socketURL.lastPathComponent)")
+        return true
     }
 
     func stop() {
-        queue.sync {
-            closeClientLocked()
-            let oldAccept = acceptSource
-            acceptSource = nil
-            let oldServerFD = serverFD
-            serverFD = -1
-            if let oldAccept {
-                oldAccept.cancel()
-            } else if oldServerFD >= 0 {
-                close(oldServerFD)
-            }
-            unlink(socketURL.path)
-            unlink(tokenURL.path)
-            bridgeToken = ""
-            stateLock.lock()
-            windows = []
-            connectedFlag = false
-            stateLock.unlock()
-            publish(running: false, connected: false, count: 0, status: "Off")
+        if DispatchQueue.getSpecific(key: Self.queueKey) == ObjectIdentifier(self) {
+            stopLocked()
+            return
         }
+        queue.sync { stopLocked() }
+    }
+
+    private func stopLocked() {
+        closeClientLocked()
+        let oldAccept = acceptSource
+        acceptSource = nil
+        let oldServerFD = serverFD
+        serverFD = -1
+        if let oldAccept {
+            oldAccept.cancel()
+        } else if oldServerFD >= 0 {
+            close(oldServerFD)
+        }
+        unlink(socketURL.path)
+        unlink(tokenURL.path)
+        bridgeToken = ""
+        stateLock.lock()
+        windows = []
+        connectedFlag = false
+        stateLock.unlock()
+        publish(running: false, connected: false, count: 0, status: "Off")
     }
 
     private func acceptClient() {
@@ -335,6 +359,8 @@ final class ExtensionBridge: ObservableObject {
         windows = []
         stateLock.unlock()
         readBuffer.removeAll(keepingCapacity: false)
+        pendingWrites.removeAll(keepingCapacity: false)
+        writeRetryScheduled = false
         if let publishStatus {
             publish(running: serverFD >= 0, connected: false, count: 0, status: publishStatus)
         }
@@ -396,12 +422,9 @@ final class ExtensionBridge: ObservableObject {
             if requireAuth { clientAuthenticated = true }
             connectedFlag = true
             stateLock.unlock()
-            // The extension learns that the app is here, and its next wait is short again. Not on this queue: send waits
-            // for it.
+            // The extension learns that the app is here, and its next wait is short again.
             if requireAuth {
-                DispatchQueue.global(qos: .utility).async { [weak self] in
-                    if let self { _ = self.send(.ping(id: self.nextID())) }
-                }
+                _ = send(.ping(id: nextID()))
             }
             publish(
                 running: serverFD >= 0, connected: true, count: nil, status: "Connected (\(browser) \(version))")
@@ -428,32 +451,56 @@ final class ExtensionBridge: ObservableObject {
     }
 
     private func send(_ cmd: BridgeOutbound) -> Bool {
-        guard let data = cmd.jsonData() else { return false }
-        return queue.sync {
-            guard clientFD >= 0, isAuthenticatedNow else { return false }
-            let frame = encodeBridgeFrame(data)
-            let ok = frame.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return false }
-                var written = 0
-                var retries = 0
+        guard isAuthenticatedNow, let data = cmd.jsonData() else { return false }
+        let frame = encodeBridgeFrame(data)
+        queue.async { [weak self] in
+            guard let self, self.clientFD >= 0, self.isAuthenticatedNow else { return }
+            self.pendingWrites.append(frame)
+            if !self.writeRetryScheduled { self.drainWritesLocked(retries: 0) }
+        }
+        return true
+    }
+
+    private func drainWritesLocked(retries: Int) {
+        writeRetryScheduled = false
+        guard clientFD >= 0, isAuthenticatedNow else {
+            pendingWrites.removeAll(keepingCapacity: false)
+            return
+        }
+        while !pendingWrites.isEmpty {
+            let frame = pendingWrites[0]
+            var written = 0
+            let status: Int = frame.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return -1 }
                 while written < frame.count {
                     let n = write(clientFD, base.advanced(by: written), frame.count - written)
                     if n > 0 {
                         written += n
-                        retries = 0
                     } else if n < 0 && errno == EINTR {
                         continue
-                    } else if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && retries < 20 {
-                        retries += 1
-                        usleep(1000)
+                    } else if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
+                        return 1  // retry async
                     } else {
-                        return false
+                        return -1
                     }
                 }
-                return true
+                return 0
             }
-            if !ok { closeClientLocked(publishStatus: "Disconnected") }
-            return ok
+            if status == 0 {
+                pendingWrites.removeFirst()
+            } else if status == 1 && retries < 20 {
+                if written > 0 {
+                    pendingWrites[0] = Data(frame.dropFirst(written))
+                }
+                writeRetryScheduled = true
+                queue.asyncAfter(deadline: .now() + 0.002) { [weak self] in
+                    self?.drainWritesLocked(retries: retries + 1)
+                }
+                return
+            } else {
+                closeClientLocked(publishStatus: "Disconnected")
+                return
+            }
         }
     }
 

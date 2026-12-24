@@ -22,6 +22,7 @@ struct MediaState {
     var pipProbeGen: UInt64 = 0
     var musicHeard = false
     var terminateObserver: NSObjectProtocol?
+    var lastPrunedTileCount = -1
     var again = false
     var busy = false
     var known = false
@@ -817,7 +818,9 @@ extension CanvasView {
     /// all is looked at now. One question a player, so a stop on the page, by the Mac's own controls or a
     /// headphone's key shows within half a second (it was 2 s, and 4 s in a window with tabs).
     func lookKeys() {
-        guard !Tile.quitting, !mediaBusy, window?.occlusionState.contains(.visible) != false else { return }
+        guard !Tile.quitting, !mediaBusy, fly == nil, drag == nil, !zenMode,
+            window?.occlusionState.contains(.visible) != false
+        else { return }
         let focusedPIDs = focusedMultiTabBrowserPIDs()
         let ws = tiles.values.filter {
             $0.songKeys[1] != nil && ($0.media == .audio || playHeld.contains($0.id))
@@ -938,58 +941,128 @@ extension CanvasView {
             return
         }
         // Immediate frame-0 cover cut off-main on Backgrounds.queue ONLY when the live surface is already full
-        // 2x Retina (>= 1.9x tile width), never from a blurry overview preview.
-        if t.art == nil, let contents = t.layer.contents {
+        // 2x Retina (>= 1.9x tile width), never from a blurry overview preview. Crop CIImage to the padded cover
+        // sub-rect BEFORE createCGImage so we never materialize a full Retina window bitmap just to crop 160 px.
+        if t.art == nil, let song = t.song, let coverRel = song.cover,
+            case let (latest, contentsRect) = self.latestSurface(for: t), let contents = latest
+        {
             let minW = t.size.width * 1.9
+            let tileSize = t.size
+            let region = t.region ?? self.place(t)
+            let snapShapes = t.shapes
             let surf = contents as? IOSurface
             surf?.incrementUseCount()
             Backgrounds.queue.async { [weak self, weak t] in
                 defer { surf?.decrementUseCount() }
-                guard let self, let t, let ci = ciPicture(contents), ci.extent.width >= minW,
-                    let snap = Backgrounds.ci.createCGImage(ci, from: ci.extent)
+                guard let self, let t, let ci = ciPicture(contents), ci.extent.width >= minW else { return }
+                let ext = ci.extent
+                let isGrown = snapShapes.last { pictureFits(Int(ext.width), Int(ext.height), ($0.w, $0.h)) } != nil
+                let winSub = windowSubRectInImage(
+                    imageWidth: Int(ext.width), imageHeight: Int(ext.height), tileSize: tileSize,
+                    contentsRect: contentsRect, region: region,
+                    grown: isGrown, fromStageRegion: false)
+                let said = CGRect(
+                    x: winSub.minX + coverRel.minX * winSub.width,
+                    y: winSub.minY + coverRel.minY * winSub.height,
+                    width: coverRel.width * winSub.width,
+                    height: coverRel.height * winSub.height)
+                let padX = max(said.width * 0.375, 6)
+                let padY = max(said.height * 0.375, 6)
+                // Convert top-down `said` area into CIImage y-up coordinates before cropping.
+                let areaTopDown = said.insetBy(dx: -padX, dy: -padY).integral.intersection(winSub)
+                guard !areaTopDown.isNull, areaTopDown.width >= 8, areaTopDown.height >= 8 else { return }
+                let areaCI = CGRect(
+                    x: ext.minX + areaTopDown.minX,
+                    y: ext.minY + (ext.height - areaTopDown.maxY),
+                    width: areaTopDown.width,
+                    height: areaTopDown.height
+                ).intersection(ext)
+                guard !areaCI.isNull, areaCI.width >= 8, areaCI.height >= 8,
+                    let snap = Backgrounds.ci.createCGImage(ci.cropped(to: areaCI), from: areaCI)
                 else { return }
-                self.takeCover(t, snap, fromStageRegion: false, gen: gen, rank: 0)
+                let relInCrop = CGRect(
+                    x: (said.minX - areaTopDown.minX) / areaTopDown.width,
+                    y: (said.minY - areaTopDown.minY) / areaTopDown.height,
+                    width: said.width / areaTopDown.width,
+                    height: said.height / areaTopDown.height)
+                self.finishCoverCrop(t, snap, song: song, coverRect: relInCrop, winSub: nil, gen: gen, rank: 0)
             }
         }
         for (idx, s) in [0.22, 1.2].enumerated() {
             let rank = idx + 1
-            DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self, weak t] in
-                guard let self, let t, !Tile.quitting, self.mediaState.artGen[t.id] == gen,
-                    self.tiles[t.id] === t, t.song?.cover != nil, t.paused == nil, !Tile.held,
-                    let w = t.window
-                else { return }
-                let scale = max(self.window?.backingScaleFactor ?? 2, 2)
-                let cfg = SCStreamConfiguration()
-                cfg.preservesAspectRatio = false
-                cfg.scalesToFit = true
-                cfg.showsCursor = false
-                cfg.ignoreShadowsSingleWindow = true
-                cfg.ignoreShadowsDisplay = true
-                // Capture from the tile's exact stage region when staged alone so link/status bubbles never shift or
-                // shrink the window frame inside `img`.
-                let filter: SCContentFilter
-                let usedStageRegion: Bool
-                if t.staged, t.reach == nil, !self.sharesPlace(t), let reg = t.region ?? self.place(t),
-                    let st = Tile.stage(at: reg)
-                {
-                    cfg.width = max(64, Int((reg.width * scale).rounded()))
-                    cfg.height = max(64, Int((reg.height * scale).rounded()))
-                    cfg.sourceRect = reg.offsetBy(dx: -st.at.x, dy: -st.at.y)
-                    filter = SCContentFilter(display: st.d, including: [w])
-                    usedStageRegion = true
-                } else {
-                    let sz = w.frame.width > 80 && w.frame.height > 80 ? w.frame.size : t.size
-                    cfg.width = max(64, Int((sz.width * scale).rounded()))
-                    cfg.height = max(64, Int((sz.height * scale).rounded()))
-                    filter = SCContentFilter(desktopIndependentWindow: w)
-                    usedStageRegion = false
+            scheduleTileArtCapture(t, gen: gen, rank: rank, delay: s, retriesLeft: 12)
+        }
+    }
+
+    private func scheduleTileArtCapture(_ t: Tile, gen: UInt64, rank: Int, delay: Double, retriesLeft: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak t] in
+            guard let self, let t, !Tile.quitting, self.mediaState.artGen[t.id] == gen,
+                self.tiles[t.id] === t, let song = t.song, let coverRect = song.cover, t.paused == nil,
+                !Tile.held, let w = t.window
+            else { return }
+            if self.fly != nil || self.drag != nil {
+                if retriesLeft > 0 {
+                    self.scheduleTileArtCapture(t, gen: gen, rank: rank, delay: 0.35, retriesLeft: retriesLeft - 1)
                 }
-                SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) {
-                    [weak self, weak t] img, _ in
-                    if let self, let t, let img {
-                        self.takeCover(t, img, fromStageRegion: usedStageRegion, gen: gen, rank: rank)
-                    }
-                }
+                return
+            }
+            let scale = max(self.window?.backingScaleFactor ?? 2, 2)
+            let cfg = SCStreamConfiguration()
+            cfg.preservesAspectRatio = false
+            cfg.scalesToFit = true
+            cfg.showsCursor = false
+            cfg.ignoreShadowsSingleWindow = true
+            cfg.ignoreShadowsDisplay = true
+            // Capture from the tile's exact stage region when staged alone so link/status bubbles never shift or
+            // shrink the window frame inside `img`.
+            let filter: SCContentFilter
+            let usedStageRegion: Bool
+            let tileSize = t.size
+            let (_, contentsRect) = self.latestSurface(for: t)
+            let region = t.region ?? self.place(t)
+            let snapShapes = t.shapes
+            if t.staged, t.reach == nil, !self.sharesPlace(t), let reg = region,
+                let st = Tile.stage(at: reg)
+            {
+                cfg.width = max(64, Int((reg.width * scale).rounded()))
+                cfg.height = max(64, Int((reg.height * scale).rounded()))
+                cfg.sourceRect = reg.offsetBy(dx: -st.at.x, dy: -st.at.y)
+                filter = SCContentFilter(display: st.d, including: [w])
+                usedStageRegion = true
+            } else {
+                let sz = w.frame.width > 80 && w.frame.height > 80 ? w.frame.size : t.size
+                cfg.width = max(64, Int((sz.width * scale).rounded()))
+                cfg.height = max(64, Int((sz.height * scale).rounded()))
+                filter = SCContentFilter(desktopIndependentWindow: w)
+                usedStageRegion = false
+            }
+            SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) {
+                [weak self, weak t] img, _ in
+                guard let self, let t, let img else { return }
+                let isGrown = snapShapes.last { pictureFits(img.width, img.height, ($0.w, $0.h)) } != nil
+                let winSub = windowSubRectInImage(
+                    imageWidth: img.width, imageHeight: img.height, tileSize: tileSize,
+                    contentsRect: contentsRect, region: region,
+                    grown: isGrown, fromStageRegion: usedStageRegion)
+                self.finishCoverCrop(t, img, song: song, coverRect: coverRect, winSub: winSub, gen: gen, rank: rank)
+            }
+        }
+    }
+
+    private func finishCoverCrop(
+        _ t: Tile, _ img: CGImage, song: Song, coverRect: CGRect, winSub: CGRect?, gen: UInt64?, rank: Int
+    ) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let c = coverOf(img, coverRect, in: winSub) else { return }
+            DispatchQueue.main.async {
+                guard let self, !Tile.quitting, self.tiles[t.id] === t, t.song == song else { return }
+                if let gen, self.mediaState.artGen[t.id] != gen { return }
+                if rank < (self.mediaState.artRank[t.id] ?? 0) { return }
+                self.mediaState.artRank[t.id] = rank
+                t.art = c
+                t.artOf = song.title
+                self.playBar?.newPicture(of: t.id)
+                if self.hasLockedActiveTrackAndCover() { self.cancelMediaOnsetBursts() }
             }
         }
     }
@@ -1008,21 +1081,11 @@ extension CanvasView {
                 imageWidth: img.width, imageHeight: img.height, tileSize: t.size,
                 contentsRect: t.layer.contentsRect, region: t.region ?? self.place(t),
                 grown: t.grown(img.width, img.height) != nil, fromStageRegion: fromStageRegion)
-            DispatchQueue.global(qos: .userInitiated).async {
-                guard let c = coverOf(img, r, in: winSub) else { return }
-                DispatchQueue.main.async {
-                    guard !Tile.quitting, self.tiles[t.id] === t, t.song == song else { return }
-                    if let gen, self.mediaState.artGen[t.id] != gen { return }
-                    if rank < (self.mediaState.artRank[t.id] ?? 0) { return }
-                    self.mediaState.artRank[t.id] = rank
-                    t.art = c
-                    t.artOf = song.title
-                    self.playBar?.newPicture(of: t.id)
-                    if self.hasLockedActiveTrackAndCover() { self.cancelMediaOnsetBursts() }
-                }
-            }
+            self.finishCoverCrop(t, img, song: song, coverRect: r, winSub: winSub, gen: gen, rank: rank)
         }
     }
+
+    private static let onsetQueue = DispatchQueue(label: "chukki.onset", qos: .utility)
 
     /// Fast post-onset VideoPart + DRM black-box burst so video covers, MiniPlayer crops, and protected-video rescue
     /// lock in within ~0.35-1.2 s instead of waiting for 1 Hz report cycles.
@@ -1030,15 +1093,16 @@ extension CanvasView {
         for delay in [0.06, 0.13, 0.21, 0.30, 0.40, 0.52, 0.65, 0.80, 1.00] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak t] in
                 guard let self, let t, !Tile.quitting, self.mediaState.onsetGen[t.id] == gen,
-                    self.tiles[t.id] === t, t.media == .audio, t.paused == nil
+                    self.tiles[t.id] === t, t.media == .audio, t.paused == nil,
+                    self.fly == nil, self.drag == nil
                 else { return }
                 if t.videoAt > 0, !t.videoPart.isNull { return }
-                guard let s = (self.directTile === t ? self.directLast?.0 : nil) ?? (t.layer.contents as? IOSurface),
+                guard let s = self.latestSurface(for: t).0 as? IOSurface,
                     s.width >= 320, s.height >= 120, s.pixelFormat == kCVPixelFormatType_32BGRA,
                     s.bytesPerRow >= s.width * 4
                 else { return }
                 s.incrementUseCount()
-                Backgrounds.queue.async { [weak self, weak t] in
+                CanvasView.onsetQueue.async { [weak self, weak t] in
                     defer { s.decrementUseCount() }
                     guard let t else { return }
                     Tile.lock.lock()

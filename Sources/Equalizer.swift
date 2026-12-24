@@ -81,6 +81,12 @@ struct Bar {
 /// The newest samples of what the given apps play.
 final class Ears: NSObject, SCStreamOutput, SCStreamDelegate {
     private static let queue = DispatchQueue(label: "chukki.ears", qos: .userInitiated)
+    private static let setupQueue = DispatchQueue(label: "chukki.ears.setup", qos: .utility)
+
+    /// Enters `group` and leaves once every start/stop block already queued on `Ears.setupQueue` has run.
+    static func drainSetup(in group: DispatchGroup) {
+        setupQueue.async(group: group) {}
+    }
     private let lock = NSLock()
     private var ring = [Float](repeating: 0, count: Spectrum.size), head = 0, fresh = false  // under lock
     private var stream: SCStream?, run = 0  // under Tile.lock: a stream that comes after stop is never started
@@ -132,7 +138,7 @@ final class Ears: NSObject, SCStreamOutput, SCStreamDelegate {
             do { try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: Ears.queue) } catch {
                 return failed(error.localizedDescription)
             }
-            Tile.setup.async {  // in order with the tiles' streams; a quit waits for it
+            Ears.setupQueue.async {  // dedicated queue so up.wait never blocks Tile.setup SCStreams
                 Tile.lock.lock()
                 let ok = !Tile.quitting && mine == self.run
                 if ok { self.stream = s }
@@ -140,7 +146,14 @@ final class Ears: NSObject, SCStreamOutput, SCStreamDelegate {
                 guard ok else { return }
                 let up = DispatchSemaphore(value: 0)
                 s.startCapture { e in
-                    if let e { failed(e.localizedDescription) }
+                    if let e {
+                        failed(e.localizedDescription)
+                    } else {
+                        Tile.lock.lock()
+                        let orphan = self.stream !== s
+                        Tile.lock.unlock()
+                        if orphan { Tile.end(s) }
+                    }
                     up.signal()
                 }
                 _ = up.wait(timeout: .now() + 1)
@@ -154,7 +167,7 @@ final class Ears: NSObject, SCStreamOutput, SCStreamDelegate {
         let s = stream
         stream = nil
         Tile.lock.unlock()
-        if let s { Tile.setup.async { Tile.end(s) } }
+        if let s { Ears.setupQueue.async { Tile.end(s) } }
         lock.lock()
         for i in ring.indices { ring[i] = 0 }
         fresh = true
@@ -477,9 +490,14 @@ final class Equalizer: NSObject {
     private let ears = Ears(), spectrum = Spectrum(), disc: CALayer, inkColour: NSColor
     private var bars = [Bar](repeating: Bar(), count: Spectrum.bands),
         levels = [Float](repeating: 0, count: Spectrum.bands), heard = [Float](repeating: 0, count: Spectrum.size),
-        raw = [CGFloat](repeating: 0, count: 132)
+        raw = [CGFloat](repeating: 0, count: 132),
+        vBuf = [CGFloat](repeating: 0, count: Spectrum.bands),
+        peakBuf = [CGFloat](repeating: 0, count: Spectrum.bands)
     private var
         old = [[CGFloat]](repeating: [CGFloat](repeating: 0, count: Spectrum.bands), count: Look.ridges.strands.count),
+        oldOrdered = [[CGFloat]](
+            repeating: [CGFloat](repeating: 0, count: Spectrum.bands), count: Look.ridges.strands.count),
+        oldHead = 0,
         aged: CGFloat = 0
     private var tall: [CALayer] = [], caps: [CALayer] = [], small: [CALayer] = [], paint: Paint?, smallPaint: Paint?,
         link: CADisplayLink?, stopWork: DispatchWorkItem?, last = 0.0, since: Float = 0, time: CGFloat = 0, goes = false
@@ -501,6 +519,11 @@ final class Equalizer: NSObject {
     var progress: () -> CGFloat? = { nil }
     /// The sound went away, or came.
     var fades: () -> Void = {}
+    /// Called when off-main cover colour extraction finishes updating `cover`.
+    var onCoverColours: (() -> Void)?
+    /// When true, skips CADisplayLink ticks while occluded or in full-screen video.
+    var suspend: () -> Bool = { false }
+    private static let colourQueue = DispatchQueue(label: "chukki.eq.colours", qos: .utility)
     #if HOOKS
         private(set) var drawn = 0
         var loudest: Float { bars.map(\.at).max() ?? 0 }
@@ -633,10 +656,25 @@ final class Equalizer: NSObject {
     func takes(_ picture: CGImage?) {
         guard picture !== from else { return }
         from = picture
-        let c = picture.map { coverColours($0, light: Settings.shared.theme.light) } ?? []
-        guard c != cover else { return }
-        cover = c
-        if Settings.shared.string(.eqColours) == Inks.cover.rawValue { restyle() }
+        guard let picture else {
+            if !cover.isEmpty {
+                cover = []
+                if Settings.shared.string(.eqColours) == Inks.cover.rawValue { restyle() }
+                onCoverColours?()
+            }
+            return
+        }
+        let light = Settings.shared.theme.light
+        Self.colourQueue.async { [weak self] in
+            let c = coverColours(picture, light: light)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.from === picture else { return }
+                guard c != self.cover else { return }
+                self.cover = c
+                if Settings.shared.string(.eqColours) == Inks.cover.rawValue { self.restyle() }
+                self.onCoverColours?()
+            }
+        }
     }
     /// The song's line in the card's place r. live: 1 the equalizer, 0 the thin line; between them the one is
     /// pressed flat into the other.
@@ -748,6 +786,10 @@ final class Equalizer: NSObject {
     }
 
     @objc private func tick(_ l: CADisplayLink) {
+        if suspend() {
+            last = 0
+            return
+        }
         let dt = Float(min(last == 0 ? 1.0 / 60 : l.timestamp - last, 0.1))
         last = l.timestamp
         let new = goes && ears.newest(into: &heard)
@@ -797,10 +839,9 @@ final class Equalizer: NSObject {
             aged += CGFloat(dt) / Equalizer.age
             if aged >= 1 {
                 aged = min(aged - 1, 1)
-                old.removeLast()
-                old.insert(old[0], at: 0)
+                oldHead = (oldHead - 1 + old.count) % old.count
             }
-            old[0] = bars.map { CGFloat($0.at) }
+            for i in bars.indices { old[oldHead][i] = CGFloat(bars[i].at) }
         }
         told += CGFloat(dt)
         if goes, told > 0.1 {
@@ -837,9 +878,19 @@ final class Equalizer: NSObject {
             l.contentsRect = CGRect(x: 0, y: 0, width: 1, height: h / full)
         }
         if open > 0, let p = paint {
+            for i in bars.indices {
+                vBuf[i] = CGFloat(bars[i].at)
+                peakBuf[i] = CGFloat(bars[i].peak)
+            }
+            if look == .ridges {
+                for k in old.indices {
+                    let srcIdx = (oldHead + k) % old.count
+                    for i in 0..<Spectrum.bands { oldOrdered[k][i] = old[srcIdx][i] }
+                }
+            }
             let all = lookPaths(
-                look, Equalizer.width, Equalizer.height, v: bars.map { CGFloat($0.at) },
-                peak: bars.map { CGFloat($0.peak) }, raw: raw, t: time, old: old, step: aged)
+                look, Equalizer.width, Equalizer.height, v: vBuf,
+                peak: peakBuf, raw: raw, t: time, old: look == .ridges ? oldOrdered : old, step: aged)
             for (i, s) in p.strands.enumerated() {
                 s.path = all[i]
                 if look == .ridges {
@@ -962,8 +1013,9 @@ final class Equalizer: NSObject {
             bars[i].peak = min(bars[i].at + 0.1, 1)
         }
         for i in raw.indices { raw[i] = Equalizer.tone(i, time) }
+        oldHead = 0
         for k in old.indices {
-            old[k] = bars.indices.map { CGFloat(Equalizer.sample($0, time - CGFloat(k) * Equalizer.age)) }
+            for i in bars.indices { old[k][i] = CGFloat(Equalizer.sample(i, time - CGFloat(k) * Equalizer.age)) }
         }
         draw()
     }

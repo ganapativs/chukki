@@ -37,8 +37,8 @@ enum Chrome {
     }
     // the focus ring and the pick ring
     static let ringActions = still("position", "bounds", "borderWidth", "cornerRadius", "borderColor")
-    // the strip's right end: Focus, More (`⋯`) and Close, 22 points each and 8 of air
-    static let actions: CGFloat = 74
+    // the strip's right end: Hide, Focus, More (`⋯`) and Close, 22 points each and 8 of air
+    static let actions: CGFloat = 96
     static let mapBlock: CGFloat = 0.38  // a window's block on the map, of the ink, when it has no colour
     /// The close mark (`xmark`) in the theme's ink: one picture for every strip, made again only on a theme change.
     /// 11 points medium: the one size and weight of the strip's marks (close, Fit, Window Size, sound), taste-apple 6.
@@ -136,7 +136,7 @@ extension CanvasView {
         t.mono.cornerRadius = 8
         t.mono.isHidden = true
         t.mono.addSublayer(t.monoText)
-        for m in [t.focusMark, t.moreMark, t.stateMark] {
+        for m in [t.hideMark, t.focusMark, t.moreMark, t.stateMark] {
             m.anchorPoint = .zero
             m.bounds = CGRect(x: 0, y: 0, width: 18, height: 16)
             m.position.y = 8
@@ -154,7 +154,8 @@ extension CanvasView {
         t.browserMark.isHidden = true
         t.focusMark.contents = headMarks["focus"]
         t.moreMark.contents = headMarks["more"]
-        for m in [t.focusMark, t.moreMark] { m.opacity = 0 }
+        paintHideMark(t)
+        for m in [t.hideMark, t.focusMark, t.moreMark] { m.opacity = 0 }
         t.monoText.font = Tokens.font(Tokens.monoLetter)
         t.monoText.fontSize = Tokens.monoLetter.size
         t.monoText.alignmentMode = .center
@@ -167,7 +168,7 @@ extension CanvasView {
         clip.addSublayer(t.label)
         for l in [
             t.keyCap, t.keyText, t.browserMark, t.mono, t.monoText, t.dot, clip, t.label, t.stateMark,
-            t.focusMark, t.moreMark, t.closer,
+            t.hideMark, t.focusMark, t.moreMark, t.closer,
         ] {
             l.actions = still
             if l !== t.keyText, l !== t.monoText, l !== t.label { t.strip.addSublayer(l) }
@@ -179,6 +180,8 @@ extension CanvasView {
         updateStateMark(t)
     }
 
+    /// The eye in the strip says what a click on it does.
+    func paintHideMark(_ t: Tile) { t.hideMark.contents = headMarks[isConcealed(t) ? "reveal" : "conceal"] }
     /// Single priority left-side status indicator: audio/recording > Always-Live pin > power-saver leaf.
     func updateStateMark(_ t: Tile, animate: Bool = false) {
         let pinned = isPinnedLive(t)
@@ -340,17 +343,17 @@ extension CanvasView {
     }
     func layoutRing(moving: Bool = false) {
         let s = max(cam.scale, 0.01)
-        for (r, t) in [(pickRing, picked), (halo, haloed), (ring, focus)] {
+        for (r, t) in [(pickRing, picked), (halo, haloed), (ring, focus), (launchRing, launchRingTile)] {
             guard let t, r.superlayer != nil else { continue }
             let w = r === ring && t.edgeWidth > 1 ? Tokens.colourRing : ringWidth
             let out = (2 + w) / s
             // what a tap opens: a split is one, the window with the keyboard is one of its two
-            r.frame = (r === ring ? t.layer.frame : block(t)).insetBy(dx: -out, dy: -out)
+            r.frame = (r === ring || r === launchRing ? t.layer.frame : block(t)).insetBy(dx: -out, dy: -out)
             if !moving || abs(r.borderWidth * s / w - 1) > 0.1 {
                 r.borderWidth = w / s
                 r.cornerRadius = Chrome.radius * t.zoom + out
                 if r === ring {
-                    let glow = !solidMaterials && !highContrast && !Settings.shared.theme.light
+                    let glow = !solidMaterials && !highContrast && !HotSettings.shared.themeLight
                     r.shadowOpacity = glow ? 0.30 : 0
                     r.shadowRadius = glow ? 8 / s : 0
                     r.shadowOffset = .zero
@@ -385,10 +388,12 @@ extension CanvasView {
         CATransaction.setAnimationTimingFunction(easeOut)
         let on = focus === t
         let c = colour(t)
-        let named = tileNames[String(t.id)] != nil
-        t.label.ink(
-            ink.withAlphaComponent(on || hovered === t || named ? Tokens.inkPrimary : Tokens.inkSecondary).cgColor,
-            Tokens.focusRingFade)
+        let keyId = t.id != 0 ? String(t.id) : String(t.expect)
+        let named = tileNames[keyId] != nil
+        let labelAlpha =
+            isWaking(t)
+            ? Tokens.inkTertiary : (on || hovered === t || named ? Tokens.inkPrimary : Tokens.inkSecondary)
+        t.label.ink(ink.withAlphaComponent(labelAlpha).cgColor, Tokens.focusRingFade)
         t.keyCap.backgroundColor =
             c?.cgColor ?? (on ? Tokens.accentFill(self) : ink.withAlphaComponent(Tokens.keyCapFill).cgColor)
         t.keyText.ink(
@@ -404,7 +409,8 @@ extension CanvasView {
     // No colour: the ink's hairline at the theme's strength (Theme.edge). A card under a stack's top: the ink
     // at 0.22. Increase Contrast: hairline 0.3 or more.
     func colour(_ t: Tile) -> NSColor? {
-        tileColours[String(t.id)].flatMap { n in Tokens.tileColours.first { $0.name == n }?.color }
+        let key = t.id != 0 ? String(t.id) : String(t.expect)
+        return tileColours[key].flatMap { n in Tokens.tileColours.first { $0.name == n }?.color }
     }
     func setColour(_ t: Tile, _ name: String) {
         tileColours[String(t.id)] = name == "None" ? nil : name
@@ -432,9 +438,9 @@ extension CanvasView {
             bare === t
             ? (c ?? ink).withAlphaComponent(0)
             : c.map { focus === t || t.mark != nil ? $0.withAlphaComponent(0) : $0 }
-                ?? (t.window == nil
+                ?? (t.window == nil && t.expect == 0
                     ? nil
-                    : isHiddenCard(t)
+                    : (isHiddenCard(t) || savedLoaderHidden.contains(ObjectIdentifier(t)))
                         ? ink.withAlphaComponent(Tokens.underEdge) : e > 0 ? ink.withAlphaComponent(e) : nil)
         t.edgeWidth = c == nil ? 1 : Tokens.colourEdge
         // selected: its line is the colour too
@@ -473,19 +479,23 @@ extension CanvasView {
         // What is under the pointer half way through a zoom means nothing, and the marks, the ring and the
         // tip cost a frame there (9 of 24 zooms).
         guard fly == nil else { return }
-        hover(at: p)
+        // Single zero-allocation hit-test shared across hover, outMark, showOpeners, and corner.
+        let (underKind, hitTile) = underPointer(p)
+        hover(at: p, header: t, hitTile: hitTile)
         layoutHover()
         showPlate(t, part)
-        let out = t == nil && underPointer(p).0 != .bar ? outMark(at: p) : nil
+        let out = t == nil && underKind != .bar ? outMark(at: p) : nil
         hoverMark(out, cross: out.map { onCross($0, p) } == true)
-        showOpeners(p)
+        showOpeners(p, underKind: underKind, hitTile: .some(hitTile))
         peekAt(openerOn ?? t.flatMap { onBadge($0, p) ? $0 : nil })  // the peek of a stack (Stacks.swift)
         // The strip's tooltips: the view's own, there only while the pointer is on that part (headerPart,
         // as in mouseUp). The title's is the whole title.
         let tip = t.flatMap { t -> String? in
+            if isWaking(t) { return Copy.Strip.preparing }
             switch part ?? "" {
             case "close": return Copy.Tip.close
             case "focus": return Copy.Strip.focusMark
+            case "conceal": return Copy.Strip.hideTip(isConcealed(t))
             case "more": return Copy.Tip.tileMore
             case "state":
                 let pinned = isPinnedLive(t)
@@ -497,6 +507,7 @@ extension CanvasView {
             case "key": return Copy.Strip.keyTip(t.number)
             case "mono": return t.profile
             default:
+                if isConcealed(t) { return baseName(t) }
                 return [tileNames[String(t.id)], t.tabTitle ?? t.window?.title].compactMap { $0 }.joined(
                     separator: "\n")
             }
@@ -513,11 +524,14 @@ extension CanvasView {
         showOpeners(CGPoint(x: -1e4, y: -1e4))
     }
     func hover(at p: CGPoint) {
+        hover(at: p, header: headerTile(at: p), hitTile: inside == nil ? underPointer(p).1 : nil)
+    }
+    func hover(at p: CGPoint, header: Tile?, hitTile: Tile?) {
         let view = fly?.to ?? steering?.to ?? cam
         hover(
-            headerTile(at: p) ?? mapTile
+            header ?? mapTile
                 ?? (inside == nil
-                    ? underPointer(p).1.flatMap { $0.window != nil && !view.near(tileView($0)) ? $0 : nil }
+                    ? hitTile.flatMap { $0.window != nil && !view.near(tileView($0)) ? $0 : nil }
                     : nil))
         // Any window not already centered at its near-full view can be hovered and tapped, including narrow
         // mobile/tablet windows in a 2-card fan whose height already sits at 100% scale.
@@ -534,6 +548,7 @@ extension CanvasView {
         }  // the pointer's ring takes over from the arrow keys', which go on from here
         let old = hovered
         hovered = t
+        t?.hoverEnterAt = CACurrentMediaTime()  // the dwell counts from here, not from the next pass (updateLOD)
         layoutHover()
         // the pass at rest warms the new one and lowers the old (warmth, CanvasView+LOD.swift): a click
         // then flies with no stream change
@@ -544,11 +559,15 @@ extension CanvasView {
             CATransaction.setAnimationDuration(on ? Tokens.hoverIn : Tokens.hoverOut)
             CATransaction.setAnimationTimingFunction(easeOut)
             let named = tileNames[String(u.id)] != nil
+            let labelAlpha =
+                isWaking(u)
+                ? Tokens.inkTertiary : (on || focus === u || named ? Tokens.inkPrimary : Tokens.inkSecondary)
             u.label.ink(
-                ink.withAlphaComponent(on || focus === u || named ? Tokens.inkPrimary : Tokens.inkSecondary).cgColor,
+                ink.withAlphaComponent(labelAlpha).cgColor,
                 on ? Tokens.hoverIn : Tokens.hoverOut)
             // The centre mark hides too, like the other responsive buttons.
-            for m in [u.closer, u.moreMark, u.focusMark] { m.opacity = on ? 1 : 0 }
+            let showActions = on && u.id != 0 && !isWaking(u)
+            for m in [u.closer, u.moreMark, u.focusMark, u.hideMark] { m.opacity = showActions ? 1 : 0 }
             CATransaction.commit()
         }
     }
@@ -604,6 +623,7 @@ extension CanvasView {
             case "close": m = t.closer
             case "more": m = t.moreMark
             case "focus": m = t.focusMark
+            case "conceal": m = t.hideMark
             default: break
             }
         }
@@ -660,6 +680,7 @@ extension CanvasView {
         if onBars(p) || u.0 == .bar { return }
         // In the window you work in the pointer is on the stage, and the menu is Chrome's.
         guard var t = u.1 ?? headerTile(at: p) else { return canvasMenu(e, p) }
+        guard t.id != 0 else { return }
         if isHiddenCard(t), let top = pile(t)?.first { t = top }
         endRename(commit: true)
         log("menu: window \(t.id), right-click, \(targets(t).count) windows")
@@ -728,6 +749,10 @@ extension CanvasView {
             }
             if pile(t) != nil { item(Copy.Strip.unstack, "unstack", #selector(unstackItem(_:)), keyId: "unstack") }
         }
+        let hidden = targets(t).allSatisfy(isConcealed)
+        item(
+            hidden ? Copy.Strip.reveal : Copy.Strip.conceal, hidden ? "reveal" : "conceal", #selector(concealItem(_:)),
+            keyId: "conceal")
         m.addItem(.separator())
         item(Copy.Strip.copyLink(n), "copyLink", #selector(copyLinkItem(_:)), keyId: "copyLink")  // Links.swift
         item(Copy.Strip.share, "share", #selector(shareItem(_:)), keyId: "share")

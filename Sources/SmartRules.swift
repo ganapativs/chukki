@@ -41,6 +41,7 @@ struct SmartRulePlan: Equatable {
 
 final class SmartRulesStore: ObservableObject {
     static let shared = SmartRulesStore()
+    private static let ioQueue = DispatchQueue(label: "chukki.rules.io", qos: .utility)
     static let defaultURL: URL = {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Chukki/rules.json")
@@ -77,22 +78,32 @@ final class SmartRulesStore: ObservableObject {
     }
 
     func save() {
-        do {
-            let fm = FileManager.default
-            try fm.createDirectory(
-                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(rules)
-            if fm.fileExists(atPath: url.path),
-                let existing = try? Data(contentsOf: url),
-                (try? JSONDecoder().decode([SmartRule].self, from: existing)) != nil
-            {
-                try? fm.removeItem(at: backupURL)
-                try? fm.copyItem(at: url, to: backupURL)
+        let snapshot = rules
+        let target = url
+        let backup = backupURL
+        Self.ioQueue.async {
+            do {
+                let fm = FileManager.default
+                try fm.createDirectory(
+                    at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let data = try JSONEncoder().encode(snapshot)
+                if fm.fileExists(atPath: target.path),
+                    let existing = try? Data(contentsOf: target),
+                    (try? JSONDecoder().decode([SmartRule].self, from: existing)) != nil
+                {
+                    try? fm.removeItem(at: backup)
+                    try? fm.copyItem(at: target, to: backup)
+                }
+                try data.write(to: target, options: .atomic)
+            } catch {
+                log("rules: failed to save (\(error.localizedDescription))")
             }
-            try data.write(to: url, options: .atomic)
-        } catch {
-            log("rules: failed to save (\(error.localizedDescription))")
         }
+    }
+
+    /// Drains any pending asynchronous rule writes synchronously so quit never loses recent edits.
+    func flush() {
+        Self.ioQueue.sync {}
     }
 
     func add(_ rule: SmartRule) {

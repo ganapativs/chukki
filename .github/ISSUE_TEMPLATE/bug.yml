@@ -20,5 +20,5 @@ body:
     id: log
     attributes:
       label: Log
-      description: Lines from ~/Library/Logs/Chukki/run.log around the problem. They contain window titles, so remove what is private.
+      description: Lines from ~/Library/Logs/Chukki/run.log around the problem. Remove what is private. Is it about speed? Turn on Settings > General > Debug Mode first and make it happen again.
       render: text

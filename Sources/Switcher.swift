@@ -109,7 +109,10 @@ enum ModalKind { case switcher, scenes, sheet, tour, issue, firstRun }
 final class Backdrop: NSView {
     var onClick: (() -> Void)?
     weak var panel: NSView?
+    let isSolid: Bool
+    private weak var veilView: NSView?
     init(frame: NSRect, solid: Bool, light: Bool) {
+        self.isSolid = solid
         super.init(frame: frame)
         wantsLayer = true
         autoresizingMask = [.width, .height]
@@ -128,8 +131,17 @@ final class Backdrop: NSView {
         d.layer!.backgroundColor = Tokens.veil(light: light).cgColor
         d.autoresizingMask = [.width, .height]
         addSubview(d)
+        veilView = d
     }
     required init?(coder: NSCoder) { fatalError() }
+    func configure(frame: NSRect, light: Bool) {
+        if self.frame != frame { self.frame = frame }
+        if isSolid {
+            layer?.backgroundColor = Tokens.scrim.cgColor
+        } else {
+            veilView?.layer?.backgroundColor = Tokens.veil(light: light).cgColor
+        }
+    }
     // the blur inside takes no clicks of its own
     override func hitTest(_ p: NSPoint) -> NSView? {
         guard onClick != nil, alphaValue >= 0.05 else { return nil }
@@ -148,10 +160,171 @@ final class Backdrop: NSView {
     override func smartMagnify(with e: NSEvent) {}
 }
 
-/// One row of the switcher: a click goes there.
+/// One pooled row of the switcher: owns reusable subviews/layers so keystrokes, arrows, and scrolls do zero
+/// view or NSTrackingArea allocations.
 final class SwitcherRow: NSView {
+    private static let windowBadgeImage = NSImage(systemSymbolName: "macwindow", accessibilityDescription: "Window")?
+        .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
+    private static let globeTabImage = NSImage(systemSymbolName: "globe", accessibilityDescription: "Tab")?
+        .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
+    private static let speakerTabImage = NSImage(
+        systemSymbolName: "speaker.wave.2.fill", accessibilityDescription: "Tab")?
+        .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
+
     var onClick: (() -> Void)?
     var ink = NSColor.white, picked = false
+
+    private let dot = CALayer()
+    private let keyCap: NSTextField
+    private let mono: NSTextField
+    private let winBadge = NSImageView(frame: NSRect(x: 298, y: 15, width: 14, height: 14))
+    private let tabPill = NSImageView(frame: NSRect(x: 12, y: 11, width: 22, height: 22))
+    private let titleField: NSTextField
+    private let detailField: NSTextField
+    private var wasHighlighted = false
+
+    override init(frame: NSRect) {
+        keyCap = textLabel("", Tokens.keyCap, .white)
+        mono = textLabel("", Tokens.monoLetter, .white)
+        titleField = textLabel("", Tokens.body, .white)
+        detailField = textLabel("", Tokens.caption, .white)
+        super.init(frame: frame)
+        wantsLayer = true
+        layer!.cornerRadius = Tokens.Radius.button
+        layer!.cornerCurve = .continuous
+        dot.frame = CGRect(x: 12, y: 18, width: 8, height: 8)
+        dot.cornerRadius = 4
+        dot.actions = Chrome.still("backgroundColor", "hidden", "position", "bounds")
+        dot.isHidden = true
+        layer!.addSublayer(dot)
+
+        keyCap.alignment = .center
+        keyCap.wantsLayer = true
+        keyCap.layer!.cornerRadius = Tokens.Radius.keyCap
+        keyCap.isHidden = true
+        addSubview(keyCap)
+
+        mono.alignment = .center
+        mono.wantsLayer = true
+        mono.layer!.cornerRadius = 8
+        mono.isHidden = true
+        addSubview(mono)
+
+        winBadge.image = Self.windowBadgeImage
+        winBadge.isHidden = true
+        addSubview(winBadge)
+
+        tabPill.wantsLayer = true
+        tabPill.layer!.cornerRadius = 6
+        tabPill.layer!.cornerCurve = .continuous
+        tabPill.imageAlignment = .alignCenter
+        tabPill.isHidden = true
+        addSubview(tabPill)
+
+        addSubview(titleField)
+        addSubview(detailField)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(
+        y: CGFloat, item: SwitcherItem, on: Bool, scope: SwitcherScope, query: String,
+        v: CanvasView, ink: NSColor, fg: NSColor, bodyFont: NSFont, matchFont: NSFont,
+        onClick: @escaping () -> Void
+    ) {
+        let newFrame = NSRect(x: 0, y: y, width: 324, height: 44)
+        if frame != newFrame { frame = newFrame }
+        isHidden = false
+        layer?.removeAnimation(forKey: "tint")
+        layer?.backgroundColor = on ? Tokens.accentFill(v) : nil
+        self.ink = fg
+        self.picked = on
+        self.onClick = onClick
+
+        let t = item.tile
+        var x: CGFloat = 12
+        switch item {
+        case .window:
+            tabPill.isHidden = true
+            if let c = v.colour(t) {
+                dot.backgroundColor = c.cgColor
+                dot.isHidden = false
+            } else {
+                dot.isHidden = true
+            }
+            x += 14
+            if t.number >= 1, t.number <= 9 {
+                let capText = Copy.jumpCap(t.number)
+                if keyCap.stringValue != capText { keyCap.stringValue = capText }
+                keyCap.textColor = fg.withAlphaComponent(on ? 1 : Tokens.inkSecondary)
+                keyCap.layer?.backgroundColor = fg.withAlphaComponent(on ? 0.22 : Tokens.keyCapFill).cgColor
+                let w = keyCap.intrinsicContentSize.width.rounded(.up) + 10
+                let kf = NSRect(x: x, y: 13, width: w, height: 18)
+                if keyCap.frame != kf { keyCap.frame = kf }
+                keyCap.isHidden = false
+                x += w + 8
+            } else {
+                keyCap.isHidden = true
+            }
+            if let m = v.letter(t) {
+                if mono.stringValue != m { mono.stringValue = m }
+                mono.textColor = fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary)
+                mono.layer?.backgroundColor = fg.withAlphaComponent(on ? 0.22 : Tokens.monogram).cgColor
+                let mf = NSRect(x: x, y: 14, width: 16, height: 16)
+                if mono.frame != mf { mono.frame = mf }
+                mono.isHidden = false
+                x += 22
+            } else {
+                mono.isHidden = true
+            }
+            if scope == .all {
+                winBadge.contentTintColor = fg.withAlphaComponent(on ? 0.72 : Tokens.inkTertiary)
+                winBadge.isHidden = false
+            } else {
+                winBadge.isHidden = true
+            }
+        case .tab(_, let tab, _, _, _, _):
+            dot.isHidden = true
+            keyCap.isHidden = true
+            mono.isHidden = true
+            winBadge.isHidden = true
+            let tint = tab.audible && !on ? Tokens.accent : fg
+            tabPill.layer?.backgroundColor =
+                on
+                ? NSColor.white.withAlphaComponent(0.20).cgColor
+                : (tab.audible ? Tokens.accent.withAlphaComponent(0.16) : ink.withAlphaComponent(0.08)).cgColor
+            tabPill.image = tab.audible ? Self.speakerTabImage : Self.globeTabImage
+            tabPill.contentTintColor = tint.withAlphaComponent(on || tab.audible ? 1 : Tokens.inkSecondary)
+            tabPill.isHidden = false
+            x += 30
+        }
+
+        let rightEdge: CGFloat = (scope == .all && item.browserTab == nil) ? 292 : 312
+        if query.isEmpty {
+            if wasHighlighted || titleField.stringValue != item.name {
+                titleField.stringValue = item.name
+                wasHighlighted = false
+            }
+            titleField.font = bodyFont
+            titleField.textColor = fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary)
+        } else {
+            wasHighlighted = true
+            titleField.attributedStringValue = highlightedTitle(
+                item.name, query: query, base: fg.withAlphaComponent(on ? 0.85 : Tokens.inkSecondary),
+                match: fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary), font: bodyFont, boldFont: matchFont)
+        }
+        if detailField.stringValue != item.detail { detailField.stringValue = item.detail }
+        detailField.textColor = fg.withAlphaComponent(on ? 0.8 : Tokens.inkSecondary)
+        let tf = NSRect(x: x, y: item.detail.isEmpty ? 13 : 21, width: max(20, rightEdge - x), height: 17)
+        let df = NSRect(x: x, y: 5, width: max(20, rightEdge - x), height: 15)
+        if titleField.frame != tf { titleField.frame = tf }
+        if detailField.frame != df { detailField.frame = df }
+        setAccessibilitySelected(on)
+        let a11yLabel = item.detail.isEmpty ? item.name : "\(item.name), \(item.detail)"
+        if accessibilityLabel() != a11yLabel { setAccessibilityLabel(a11yLabel) }
+    }
+
     override func mouseDown(with e: NSEvent) {
         haptic(.press)
         onClick?()
@@ -386,6 +559,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
     var shown: [Tile] { shownItems.map(\.tile) }
     var pick = 0, wasApp: NSRunningApplication?
     private var indexGen = 0
+    private var rowPool: [SwitcherRow] = []
     var currentItem: SwitcherItem? { shownItems.indices.contains(pick) ? shownItems[pick] : nil }
     var current: Tile? { currentItem?.tile }
 
@@ -464,6 +638,13 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         {
             content.addSubview(s)
         }
+        // Pool a fixed array of 7 reusable SwitcherRow views so keystrokes/arrows/scrolls allocate zero views or tracking areas.
+        rowPool = (0..<7).map { _ in
+            let r = SwitcherRow(frame: NSRect(x: 0, y: 0, width: 324, height: 44))
+            r.isHidden = true
+            rows.addSubview(r)
+            return r
+        }
         rebuildIndex()
         loadTabsIfEnabled()
     }
@@ -484,7 +665,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         byID = Dictionary(uniqueKeysWithValues: windowItems.map { ($0.tile.id, ($0.name, $0.detail)) })
         // Populate any instant bridge/hook tabs synchronously on frame 0.
         var instantTabs: [SwitcherItem] = []
-        for t in all {
+        for t in all where !v.isConcealed(t) {
             let wt = byID[t.id]?.name ?? ""
             #if HOOKS
                 if let hooked = Switcher.testTabsProvider?(t) {
@@ -522,12 +703,13 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         guard !BrowserRegistry.shared.isBridgeConnected else { return }
         indexGen += 1
         let gen = indexGen
-        let targets = v.ordered.filter { !$0.isWeb && $0.ax != nil && $0.pid != nil }.prefix(24).map {
-            (
-                id: $0.id, title: $0.window?.title ?? "", winName: byID[$0.id]?.name ?? "", ax: $0.ax,
-                pid: $0.pid!, bundle: $0.app?.bundleIdentifier, used: $0.used
-            )
-        }
+        let targets = v.ordered.filter { !$0.isWeb && $0.ax != nil && $0.pid != nil && !v.isConcealed($0) }.prefix(24)
+            .map {
+                (
+                    id: $0.id, title: $0.window?.title ?? "", winName: byID[$0.id]?.name ?? "", ax: $0.ax,
+                    pid: $0.pid!, bundle: $0.app?.bundleIdentifier, used: $0.used
+                )
+            }
         guard !targets.isEmpty else { return }
         axQueue.async { [weak self] in
             var collected:
@@ -563,7 +745,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
 
     /// A tile's two lines: your name for it, else its page title (without its own trailing dots); then profile + audio.
     func lines(_ t: Tile) -> (name: String, detail: String, text: String) {
-        let title = t.window?.title ?? ""
+        let title = v.isConcealed(t) ? Copy.Strip.hiddenTitle : t.window?.title ?? ""
         let own = v.tileNames[String(t.id)]
         let who = t.incognito ? Copy.Strip.incognito : t.profile ?? t.appName ?? ""
         let sound = t.media.says
@@ -639,108 +821,36 @@ final class Switcher: NSObject, NSTextFieldDelegate {
     }
 
     func show() {
-        rows.subviews.forEach { $0.removeFromSuperview() }
-        let fit = Int(rows.bounds.height / 44)
+        let fit = min(Int(rows.bounds.height / 44), rowPool.count)
         let start = max(0, min(pick - fit / 2, shownItems.count - fit))
         let ink = v.ink
         let q = field.stringValue
         let bodyFont = Tokens.font(Tokens.body)
         let matchFont = NSFont.systemFont(ofSize: Tokens.body.size, weight: .semibold)
+        let onAccentColor = NSColor(cgColor: Tokens.onAccent(v)) ?? .alternateSelectedControlTextColor
+        var poolIdx = 0
         for (n, item) in shownItems.enumerated().dropFirst(start).prefix(fit) {
             let on = n == pick
-            let t = item.tile
-            let fg: NSColor = on ? (NSColor(cgColor: Tokens.onAccent(v)) ?? .alternateSelectedControlTextColor) : ink
-            let r = SwitcherRow(
-                frame: NSRect(x: 0, y: rows.bounds.height - CGFloat(n - start + 1) * 44, width: 324, height: 44))
-            r.wantsLayer = true
-            r.layer!.cornerRadius = Tokens.Radius.button
-            r.layer!.cornerCurve = .continuous
-            r.layer!.backgroundColor = on ? Tokens.accentFill(v) : nil
-            r.ink = fg
-            r.picked = on
-            r.onClick = { [weak self] in
+            let fg: NSColor = on ? onAccentColor : ink
+            let y = rows.bounds.height - CGFloat(poolIdx + 1) * 44
+            let r = rowPool[poolIdx]
+            poolIdx += 1
+            r.configure(
+                y: y, item: item, on: on, scope: scope, query: q,
+                v: v, ink: ink, fg: fg, bodyFont: bodyFont, matchFont: matchFont
+            ) { [weak self] in
                 guard let self else { return }
                 withExtendedLifetime(self) {
                     self.pick = n
                     self.go()
                 }
             }
-            var x: CGFloat = 12
-            switch item {
-            case .window:
-                if let c = v.colour(t) {
-                    let d = CALayer()
-                    d.frame = CGRect(x: x, y: 18, width: 8, height: 8)
-                    d.cornerRadius = 4
-                    d.backgroundColor = c.cgColor
-                    r.layer!.addSublayer(d)
-                }
-                x += 14
-                if t.number >= 1, t.number <= 9 {
-                    let cap = textLabel(
-                        Copy.jumpCap(t.number), Tokens.keyCap, fg.withAlphaComponent(on ? 1 : Tokens.inkSecondary))
-                    cap.alignment = .center
-                    cap.wantsLayer = true
-                    cap.layer!.cornerRadius = Tokens.Radius.keyCap
-                    cap.layer!.backgroundColor = fg.withAlphaComponent(on ? 0.22 : Tokens.keyCapFill).cgColor
-                    let w = cap.intrinsicContentSize.width.rounded(.up) + 10
-                    cap.frame = NSRect(x: x, y: 13, width: w, height: 18)
-                    r.addSubview(cap)
-                    x += w + 8
-                }
-                if let m = v.letter(t) {
-                    let o = textLabel(m, Tokens.monoLetter, fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary))
-                    o.alignment = .center
-                    o.wantsLayer = true
-                    o.layer!.cornerRadius = 8
-                    o.layer!.backgroundColor = fg.withAlphaComponent(on ? 0.22 : Tokens.monogram).cgColor
-                    o.frame = NSRect(x: x, y: 14, width: 16, height: 16)
-                    r.addSubview(o)
-                    x += 22
-                }
-                if scope == .all {
-                    let badge = NSImageView(frame: NSRect(x: 298, y: 15, width: 14, height: 14))
-                    badge.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: "Window")?
-                        .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
-                    badge.contentTintColor = fg.withAlphaComponent(on ? 0.72 : Tokens.inkTertiary)
-                    r.addSubview(badge)
-                }
-            case .tab(_, let tab, _, _, _, _):
-                let pill = NSImageView(frame: NSRect(x: x, y: 11, width: 22, height: 22))
-                pill.wantsLayer = true
-                pill.layer!.cornerRadius = 6
-                pill.layer!.cornerCurve = .continuous
-                let tint = tab.audible && !on ? Tokens.accent : fg
-                pill.layer!.backgroundColor =
-                    on
-                    ? NSColor.white.withAlphaComponent(0.20).cgColor
-                    : (tab.audible ? Tokens.accent.withAlphaComponent(0.16) : ink.withAlphaComponent(0.08)).cgColor
-                pill.image = NSImage(
-                    systemSymbolName: tab.audible ? "speaker.wave.2.fill" : "globe",
-                    accessibilityDescription: "Tab")?
-                    .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
-                pill.imageAlignment = .alignCenter
-                pill.contentTintColor = tint.withAlphaComponent(on || tab.audible ? 1 : Tokens.inkSecondary)
-                r.addSubview(pill)
-                x += 30
-            }
-            let rightEdge: CGFloat = (scope == .all && item.browserTab == nil) ? 292 : 312
-            let a = textLabel(item.name, Tokens.body, fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary))
-            if !q.isEmpty {
-                a.attributedStringValue = highlightedTitle(
-                    item.name, query: q, base: fg.withAlphaComponent(on ? 0.85 : Tokens.inkSecondary),
-                    match: fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary), font: bodyFont, boldFont: matchFont)
-            }
-            let b = textLabel(item.detail, Tokens.caption, fg.withAlphaComponent(on ? 0.8 : Tokens.inkSecondary))
-            a.frame = NSRect(x: x, y: item.detail.isEmpty ? 13 : 21, width: max(20, rightEdge - x), height: 17)
-            b.frame = NSRect(x: x, y: 5, width: max(20, rightEdge - x), height: 15)
-            r.addSubview(a)
-            r.addSubview(b)
-            r.setAccessibilityElement(true)
-            r.setAccessibilityRole(.button)
-            r.setAccessibilitySelected(on)
-            r.setAccessibilityLabel([item.name, item.detail].filter { !$0.isEmpty }.joined(separator: ", "))
-            rows.addSubview(r)
+        }
+        while poolIdx < rowPool.count {
+            let r = rowPool[poolIdx]
+            if !r.isHidden { r.isHidden = true }
+            r.onClick = nil
+            poolIdx += 1
         }
         empty.stringValue =
             !shownItems.isEmpty
@@ -751,10 +861,10 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         position.stringValue = shownItems.count > fit ? Copy.Switcher.position(pick + 1, shownItems.count) : ""
         previewWrap.isHidden = currentItem == nil
         preview.isHidden = currentItem == nil
-        preview.contents = (v.directTile === current ? v.directLast?.0 : nil) ?? current?.layer.contents
-        preview.contentsRect =
-            (v.directTile === current ? v.directLast?.1 : nil) ?? current?.layer.contentsRect
-            ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+        let (previewSurface, previewRect) =
+            current.map { v.latestSurface(for: $0) } ?? (nil, CGRect(x: 0, y: 0, width: 1, height: 1))
+        preview.contents = previewSurface
+        preview.contentsRect = previewRect
         if case .tab(_, let tab, let winName, _, _, _) = currentItem {
             let cap = tab.domain.isEmpty ? "in \(winName)" : "\(tab.domain) \u{00B7} in \(winName)"
             previewCaption.stringValue = cap
@@ -857,6 +967,38 @@ final class Switcher: NSObject, NSTextFieldDelegate {
 }
 
 extension CanvasView {
+    private final class BackdropPoolEntry {
+        weak var owner: CanvasView?
+        var backdrop: Backdrop
+        var gen: Int = 0
+        init(owner: CanvasView, backdrop: Backdrop) {
+            self.owner = owner
+            self.backdrop = backdrop
+        }
+    }
+    private static var pooledBackdrops: [ObjectIdentifier: BackdropPoolEntry] = [:]
+
+    private func obtainBackdrop(solid: Bool, light: Bool) -> Backdrop {
+        Self.pooledBackdrops = Self.pooledBackdrops.filter { $0.value.owner != nil }
+        let key = ObjectIdentifier(self)
+        if let entry = Self.pooledBackdrops[key], entry.backdrop.isSolid == solid {
+            entry.gen &+= 1
+            let b = entry.backdrop
+            b.layer?.removeAllAnimations()
+            NSAnimationContext.runAnimationGroup {
+                $0.duration = 0
+                b.animator().alphaValue = 1
+            }
+            b.alphaValue = 1
+            if b.superview != nil { b.removeFromSuperview() }
+            b.configure(frame: bounds, light: light)
+            return b
+        }
+        let b = Backdrop(frame: bounds, solid: solid, light: light)
+        Self.pooledBackdrops[key] = BackdropPoolEntry(owner: self, backdrop: b)
+        return b
+    }
+
     // MARK: modal surfaces
 
     /// Shows `panel` over the backdrop: the camera stops where it is, every tile drops to 1 picture a second
@@ -865,6 +1007,7 @@ extension CanvasView {
     func openModal(_ kind: ModalKind, _ panel: NSView, top: CGFloat? = nil) {
         closeNewWindowPopover(animated: false)
         closeModal(animated: false)
+        endDirect(keep: true)
         leavePip()
         hideNearShade()
         motion = .rest  // locked: the blur is over still content
@@ -873,7 +1016,7 @@ extension CanvasView {
         leaveTile()
         endRename(commit: true)
         peekAt(nil)
-        let b = Backdrop(frame: bounds, solid: solidMaterials, light: Settings.shared.theme.light)
+        let b = obtainBackdrop(solid: solidMaterials, light: HotSettings.shared.themeLight)
         b.panel = panel
         b.onClick = { [weak self] in
             self?.closeModal()
@@ -921,7 +1064,17 @@ extension CanvasView {
             }
         }
         modalAt = CACurrentMediaTime()
-        updateLOD(force: true)  // a full pass, at rest: the rates stay for 2 s, then every tile to 1 picture a second
+        if quick {
+            // Frame-0 instant open for Switcher: commit frame 0 first, then run updateLOD on the next turn so
+            // background tile state and lids stay synchronized without blocking Switcher's opening frame.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.modal?.kind == .switcher else { return }
+                self.updateLOD(force: true)
+            }
+        } else {
+            // A full pass at rest: the rates stay for 2 s, then every tile drops to 1 picture a second.
+            updateLOD(force: true)
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             if let s = self, s.modal != nil, CACurrentMediaTime() - s.modalAt >= 2 { s.updateLOD(force: true) }
         }
@@ -949,14 +1102,26 @@ extension CanvasView {
         }
         // Clear backdrop click handler immediately so clicking a fading backdrop cannot dismiss a new modal.
         m.backdrop.onClick = nil
+        m.backdrop.panel = nil
         window?.makeFirstResponder(self)
         let views: [NSView] = [m.backdrop, m.panel]
         if animated, m.kind != .switcher {
+            let key = ObjectIdentifier(self)
+            let fadeGen = Self.pooledBackdrops[key]?.gen
             NSAnimationContext.runAnimationGroup({
                 $0.duration = Tokens.panelClose
                 $0.timingFunction = easeOut
                 views.forEach { $0.animator().alphaValue = 0 }
-            }) { views.forEach { $0.removeFromSuperview() } }
+            }) { [weak self] in
+                let reused =
+                    self?.modal?.backdrop === m.backdrop
+                    || (fadeGen != nil && Self.pooledBackdrops[key]?.gen != fadeGen)
+                views.forEach { v in
+                    // Keep pooled backdrop attached if a new modal immediately reused it.
+                    if v === m.backdrop, reused { return }
+                    v.removeFromSuperview()
+                }
+            }
         } else {
             views.forEach { $0.removeFromSuperview() }
         }

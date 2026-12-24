@@ -1,5 +1,6 @@
 """Turns a copy of the sources into the off-screen test app. Runs in the copy's top folder (tests/offscreen.sh)."""
 import glob
+import os
 import re
 
 
@@ -30,8 +31,14 @@ def swap_all(paths, old, new, min_count=1):
 sources = glob.glob("Sources/*.swift")
 # A pool for each group: with one for all, every picture stayed until the end, 5 to 8 GB. Keys has none: it makes an
 # AppDelegate, whose signal source traps when it is freed before the app has started.
-groups = ["Stacks", "Switches", "Card", "FirstRun", "Settings", "NextGen"]
-tests = "; ".join(f"autoreleasepool {{ render{g}() }}" for g in groups).replace("; ", "; renderKeys(); ", 1)
+groups = ["Stacks", "Switches", "Card", "FirstRun", "Settings", "NextGen", "Conceal", "Perf"]
+only = [g for g in os.environ.get("ONLY", "").split(",") if g]
+mine = os.environ.get("MINE", "app.chukki.offscreen")  # the settings of this run, so that two can go side by side
+assert set(only) <= {*groups, "Keys"}, only
+calls = [f"autoreleasepool {{ render{g}() }}" for g in groups if not only or g in only]
+if not only or "Keys" in only:
+    calls.insert(1 if calls else 0, "renderKeys()")
+tests = "; ".join(calls)
 tests = "screenLocked = { false }; " + tests  # the same waits on a locked Mac
 offscreen = 'ProcessInfo.processInfo.environment["STACK_OUT"] != nil'
 
@@ -44,7 +51,8 @@ swap(
 )
 swap("Sources/CanvasView+Tiles.swift", r"func add\(id: CGWindowID, window: SCWindow,", "func add(id: CGWindowID, window: SCWindow?,")
 swap_all(
-    ["Sources/StackTests.swift", "Sources/CardTests.swift", "Sources/ShortcutTests.swift", "Sources/NextGenTests.swift"],
+    ["Sources/StackTests.swift", "Sources/CardTests.swift", "Sources/ShortcutTests.swift", "Sources/NextGenTests.swift",
+     "Sources/ConcealTests.swift"],
     r"nil2\(\)",
     "nil",
     min_count=42,
@@ -63,9 +71,9 @@ swap("Sources/CanvasView+Input.swift", r"guard window\?\.isOnActiveSpace == true
 swap("Sources/main.swift", r"( +)signal\(SIGTRAP\)", r"\1setvbuf(stdout, nil, _IOLBF, 0)\n\g<0>")
 
 # Its own settings, and nothing on the screen: no Dock icon, no window in front, never the active app.
-swap("scripts/build.sh", r"app\.chukki\.mac", "app.chukki.offscreen")
+swap("scripts/build.sh", r"app\.chukki\.mac", mine)
 # Its own files too: with the app's folder it could write your layout and show your images in the test pictures.
-swap_all(sources, r"\"Chukki/", '"ChukkiOffscreen/', min_count=5)
+swap_all(sources, r"\"Chukki/", f'"{mine}/', min_count=5)
 swap("scripts/build.sh", r"<key>NSHighResolutionCapable</key><true/>", r"\g<0><key>LSUIElement</key><true/>")
 swap_all(sources, r"makeKeyAndOrderFront\(nil\)", "displayIfNeeded()", min_count=15)
 swap_all(sources, r"NSApp\.activate\(ignoringOtherApps: true\)", "()", min_count=17)
@@ -80,7 +88,7 @@ swap("Sources/CanvasView+LOD.swift", r"var outOfSight: Bool \{\n", "var outOfSig
 swap("Sources/CanvasView+LOD.swift", r"var slidingIn: Bool \{\n", "var slidingIn: Bool { testSlide ||\n")
 # a finger on the button, without the mouse
 swap("Sources/CanvasView+Pointer.swift", r"CGEventSource\.buttonState\(\.hidSystemState, button: \.left\)", "testFinger")
-swap_all(["Sources/Shelf.swift"], r"window\?\.screen,", "NSScreen?.none,", min_count=2)
+swap_all(["Sources/Shelf.swift"], r"(?:win|window\?)\.screen(?=\s*(?:,|else))", "NSScreen?.none", min_count=2)
 swap_all(sources, r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceMotion", "false", min_count=3)
 swap(
     "Sources/CanvasView.swift",

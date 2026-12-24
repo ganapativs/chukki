@@ -1,5 +1,90 @@
 // Pure maths: camera, flights, level of detail, free spots, menu reach.
 import AppKit
+import os
+
+/// Lock-protected cache of hot settings read on 120 Hz camera, scroll, drag, clock, and map paths.
+/// Refreshed synchronously on UserDefaults/Settings/Accessibility notifications so hot paths never touch
+/// UserDefaults or NSWorkspace IPC while still observing immediate updates (including test volatile domains).
+final class HotSettings {
+    static let shared = HotSettings()
+
+    private struct Values {
+        var calm: Bool
+        var depth: Bool
+        var showMap: Bool
+        var mapOpen: Bool
+        var clock: Bool
+        var guides: Bool
+        var snapGrid: Bool
+        var ripple: Bool
+        var clickFocus: Bool
+        var toolbarPlace: String
+        var focusBackdrop: String
+        var themeLight: Bool
+    }
+
+    private let state: OSAllocatedUnfairLock<Values>
+    private var observers: [NSObjectProtocol] = []
+    private var wsObservers: [NSObjectProtocol] = []
+
+    private init() {
+        state = OSAllocatedUnfairLock(initialState: Self.read())
+        let nc = NotificationCenter.default
+        let handler: (Notification) -> Void = { [weak self] _ in self?.refresh() }
+        for name in [UserDefaults.didChangeNotification, Settings.changed] {
+            observers.append(nc.addObserver(forName: name, object: nil, queue: nil, using: handler))
+        }
+        wsObservers.append(
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+                object: nil, queue: nil, using: handler))
+    }
+
+    deinit {
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        wsObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+    }
+
+    private static func read() -> Values {
+        let s = Settings.shared
+        return Values(
+            calm: !s.bool(.motion) || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            depth: s.bool(.depth),
+            showMap: s.bool(.showMap),
+            mapOpen: s.bool(.mapOpen),
+            clock: s.bool(.clock),
+            guides: s.bool(.guides),
+            snapGrid: s.bool(.snapGrid),
+            ripple: s.bool(.ripple),
+            clickFocus: s.bool(.clickFocus),
+            toolbarPlace: s.string(.toolbarPlace),
+            focusBackdrop: s.string(.focusBackdrop),
+            themeLight: s.theme.light
+        )
+    }
+
+    func refresh() {
+        let next = Self.read()
+        state.withLock { $0 = next }
+    }
+
+    private func readField<T>(_ get: (Values) -> T) -> T {
+        state.withLock { get($0) }
+    }
+
+    var calm: Bool { readField(\.calm) }
+    var depth: Bool { readField(\.depth) }
+    var showMap: Bool { readField(\.showMap) }
+    var mapOpen: Bool { readField(\.mapOpen) }
+    var clock: Bool { readField(\.clock) }
+    var guides: Bool { readField(\.guides) }
+    var snapGrid: Bool { readField(\.snapGrid) }
+    var ripple: Bool { readField(\.ripple) }
+    var clickFocus: Bool { readField(\.clickFocus) }
+    var toolbarPlace: String { readField(\.toolbarPlace) }
+    var focusBackdrop: String { readField(\.focusBackdrop) }
+    var themeLight: Bool { readField(\.themeLight) }
+}
 
 /// World point p is drawn at p * scale + offset in the view.
 struct Camera: Equatable {
@@ -399,7 +484,7 @@ let easeOut = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)  // fast fi
 let cubicOut = CAMediaTimingFunction(controlPoints: 0.33, 1, 0.68, 1)
 // Settings > Appearance > Animations is off, or the Mac's own Reduce motion is on: nothing flies, grows or fades
 // (Tokens.time)
-var calm: Bool { !Settings.shared.bool(.motion) || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+var calm: Bool { HotSettings.shared.calm }
 
 /// Level of detail: how much of the full 2x picture a tile captures, and how often.
 /// This keeps capture cost tied to screen size, not to the number of tiles.

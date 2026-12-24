@@ -827,6 +827,28 @@ func renderNextGen() {
                 && v.subviews.filter { $0 is SplitSeamView }.count == 1)
         v.endSplitPair(animated: false)
 
+        // the bar on the line between the halves
+        let seam = SplitSeamView(frame: NSRect(x: 0, y: 0, width: SplitSeamView.viewWidth, height: 900))
+        let line = NSPoint(x: SplitSeamView.viewWidth / 2, y: 100)
+        seam.pointer(at: line, 10)
+        ok("the seam's bar shows when the pointer comes to the line", seam.shown)
+        seam.pointer(at: line, 11.4)
+        ok("not yet gone after 1.4 s of rest", seam.shown)
+        seam.pointer(at: line, 11.6)
+        ok("gone after 1.5 s", !seam.shown)
+        seam.pointer(at: line, 20)
+        ok("a pointer that still rests does not bring it back", !seam.shown)
+        seam.pointer(at: NSPoint(x: line.x, y: 104), 21)
+        ok("one that moves does", seam.shown)
+        seam.pointer(at: NSPoint(x: line.x + 40, y: 450), 21.2)
+        seam.pointer(at: NSPoint(x: line.x + 40, y: 450), 26)
+        ok("on its buttons it waits longer", seam.shown)
+        seam.pointer(at: NSPoint(x: line.x + 40, y: 450), 26.3)
+        ok("but not for ever: they are the middle of the line", !seam.shown)
+        seam.pointer(at: line, 30)
+        seam.pointer(at: nil, 30.1)
+        ok("a pointer that went into a window takes it away at once", !seam.shown)
+
         let before = (v.piles, v.splits)
         v.rekey(String(a.id), to: "777")
         ok(
@@ -1756,6 +1778,280 @@ func renderNextGen() {
                     selectYourImages: true)
         )
     }
+    // MARK: 120 FPS performance invariants
+    do {
+        ok(
+            "Tile.gate(60) == 66, Tile.gate(120) == 240, Tile.gate(0) == 1",
+            Tile.gate(60) == 66 && Tile.gate(120) == 240 && Tile.gate(0) == 1)
+        ok(
+            "Tile.pool sizes match 120/60/15/1 fps budgets",
+            Tile.pool(120) == 8 && Tile.pool(60) == 5 && Tile.pool(15) == 3 && Tile.pool(1) == 2)
+
+        let hadClock = UserDefaults.standard.object(forKey: "clock")
+        defer {
+            if let hadClock {
+                UserDefaults.standard.set(hadClock, forKey: "clock")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "clock")
+            }
+            HotSettings.shared.refresh()
+        }
+        UserDefaults.standard.set(false, forKey: "clock")
+        let clockOff = !HotSettings.shared.clock
+        UserDefaults.standard.set(true, forKey: "clock")
+        let clockOn = HotSettings.shared.clock
+        ok("HotSettings.shared updates synchronously on setting change", clockOff && clockOn)
+
+        ok(
+            "SystemPressure takes pictures and sharpness from windows you do not work in, from no other",
+            SystemPressure.shedFPS(60, focused: false, hovered: false, underPressure: true) <= 5
+                && SystemPressure.shedRes(1.0, focused: false, hovered: false, underPressure: true) <= 0.5
+                && SystemPressure.shedFPS(120, focused: true, hovered: false, underPressure: true) == 120
+                && SystemPressure.shedRes(1.0, focused: true, hovered: false, underPressure: true) == 1.0)
+
+        let (swWin, swView, _) = makeCanvas(theme: "Graphite")
+        let switcher = Switcher(swView)
+        switcher.show()
+        let initialRowIDs = switcher.rows.subviews.map(ObjectIdentifier.init)
+        switcher.field.stringValue = "a"
+        switcher.filter()
+        switcher.pick = 0
+        switcher.show()
+        switcher.field.stringValue = ""
+        switcher.filter()
+        switcher.pick = min(1, max(0, switcher.shownItems.count - 1))
+        switcher.show()
+        let afterRowIDs = switcher.rows.subviews.map(ObjectIdentifier.init)
+        ok(
+            "Switcher pools 7 row views across repeated queries and moves",
+            initialRowIDs.count == 7 && afterRowIDs == initialRowIDs)
+        swWin.contentView = nil
+
+        swWin.contentView = swView  // the spring runs for a canvas in a window only
+        let still = CALayer()
+        still.addSublayer(CALayer())
+        Backgrounds.steerParallax(
+            in: still, view: swView, cameraOffset: .zero, scale: 1, pointer: CGPoint(x: 0.9, y: 0.1), intensity: 1,
+            calm: false)
+        ok("Backgrounds.steerParallax starts the spring", Backgrounds.isParallaxSpringRunning)
+        var settled = false
+        for _ in 0..<240 {
+            if !Backgrounds.stepParallax(dt: 1.0 / 120.0) {
+                settled = true
+                break
+            }
+        }
+        ok("Backgrounds.stepParallax settles cleanly to false", settled && !Backgrounds.isParallaxSpringRunning)
+        swWin.contentView = nil
+
+        var fall = LidFall()
+        let start = fall.take(120, at: 0.0)
+        let gentle = fall.take(118, at: 0.12)
+        let fast = fall.take(108, at: 0.24)
+        var reopened = LidFall()
+        _ = reopened.take(68, at: 0.0)
+        let lowDrop = reopened.take(65, at: 0.12)
+        let rise = reopened.take(75, at: 0.24)
+        ok(
+            "LidFall distinguishes aborted/gentle movement from real close",
+            !start && !gentle && fast && lowDrop && !rise)
+
+        // Concurrent HotSettings reads + refreshes under OSAllocatedUnfairLock (zero exclusivity traps).
+        DispatchQueue.concurrentPerform(iterations: 8) { i in
+            for _ in 0..<250 {
+                if i % 2 == 0 {
+                    HotSettings.shared.refresh()
+                } else {
+                    _ = HotSettings.shared.calm
+                    _ = HotSettings.shared.depth
+                    _ = HotSettings.shared.focusBackdrop
+                    _ = HotSettings.shared.themeLight
+                }
+            }
+        }
+        ok(
+            "HotSettings holds the settings after concurrent reads and refreshes",
+            HotSettings.shared.focusBackdrop == Settings.shared.string(.focusBackdrop))
+
+        // Tile + Ears setup barrier drains per-tile setupQueues and Ears.setupQueue cleanly.
+        let barrierTile = Tile(id: 9901, window: nil2(), size: CGSize(width: 800, height: 600), origin: .zero)
+        barrierTile.rest()
+        let setupGroup = DispatchGroup()
+        Tile.drainAllSetups(tiles: [barrierTile], includeEars: true, in: setupGroup)
+        ok(
+            "Tile.drainAllSetups drains per-tile setupQueue, Ears.setupQueue, and Tile.setup",
+            setupGroup.wait(timeout: .now() + 1) == .success)
+        ok("CanvasView.drainPIDAXQueues completes promptly", CanvasView.drainPIDAXQueues(timeout: 1))
+
+        // CanvasView.latestSurface(for:) syncs fresh surface/rect from directFeed when armed.
+        let (lsWin, lsView, lsTiles) = makeCanvas(theme: "Graphite")
+        let lsTile = lsTiles[0]
+        if let surf = IOSurface(properties: [
+            .width: 32, .height: 32, .bytesPerElement: 4, .bytesPerRow: 128,
+            .pixelFormat: kCVPixelFormatType_32BGRA,
+        ]),
+            let p = Presenter(CGSize(width: 32, height: 32), CGColorSpaceCreateDeviceRGB())
+        {
+            let cropRect = CGRect(x: 0.1, y: 0.2, width: 0.8, height: 0.7)
+            lsView.directTile = lsTile
+            lsView.directLast = nil
+            lsTile.armDirectFeed(
+                presenter: p, width: 32, height: 32, crop: CGRect(x: 0, y: 0, width: 32, height: 32),
+                rect: cropRect, surface: surf, reportMeter: false)
+            let (gotSurface, gotRect) = lsView.latestSurface(for: lsTile)
+            ok(
+                "CanvasView.latestSurface(for:) syncs newest directFeed surface and rect",
+                (gotSurface as AnyObject?) === surf && gotRect == cropRect)
+            _ = lsTile.clearDirectFeed()
+            lsView.directTile = nil
+            lsView.directLast = nil
+            p.teardown()
+        }
+        lsWin.contentView = nil
+
+        // Zero-shift launch restore: showSaved -> takeOver preserves frame & waking veil/light;
+        // finishWaking clears both cleanly; calm: the light stands still.
+        do {
+            let savedArg = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            defer {
+                UserDefaults.standard.setVolatileDomain(savedArg, forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+            }
+            UserDefaults.standard.setVolatileDomain(
+                ["theme": "Graphite", "motion": true], forName: UserDefaults.argumentDomain)
+            HotSettings.shared.refresh()
+
+            let lWin = CanvasWindow(
+                contentRect: CGRect(x: 0, y: 0, width: 1440, height: 900), styleMask: .borderless,
+                backing: .buffered, defer: false)
+            lWin.isReleasedWhenClosed = false
+            let lView = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+            lWin.contentView = lView
+            lView.piles = []
+            lView.splits = []
+            lView.savedPlaces = ["501": [100, 50, 0, 1.0, 1200, 780]]
+            lView.tileTitles = ["501": "Saved Docs"]
+            lView.showSaved()
+            let ph = lView.loaders.first
+            let phFrame = ph?.layer.frame ?? .zero
+            let phWaking = ph.map { lView.isWaking($0) } ?? false
+            let phHasVeil = (ph?.veil?.opacity ?? 0) > 0
+            let phHasDot = ph?.shimmer?.superlayer != nil
+            var framePreserved = false
+            var takeoverWaking = false
+            var takeoverVeil = false
+            var takeoverDot = false
+            var clearedAfterFinish = false
+            var calmNoPulse = false
+            if let ph {
+                let real = lView.add(
+                    id: 501, window: nil2(), size: ph.size, centre: ph.layer.position, appearing: false)
+                lView.takeOver(ph, by: real)
+                framePreserved = real.layer.frame == phFrame
+                takeoverWaking = lView.isWaking(real)
+                takeoverVeil = (real.veil?.opacity ?? 0) > 0
+                takeoverDot = real.shimmer?.superlayer === real.layer
+                lView.finishWaking(real, animated: false)
+                clearedAfterFinish =
+                    !lView.isWaking(real) && (real.veil?.opacity ?? 0) == 0 && real.shimmer == nil
+
+                UserDefaults.standard.setVolatileDomain(
+                    ["theme": "Graphite", "motion": false], forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+                lView.setWaking(real, true, animated: false)
+                calmNoPulse =
+                    real.shimmer != nil && real.shimmer?.sublayers == nil && real.shimmer?.animationKeys() == nil
+                lView.finishWaking(real, animated: false)
+            }
+            ok(
+                "showSaved -> takeOver preserves frame and waking veil/light, finishWaking clears both",
+                phWaking && phHasVeil && phHasDot && framePreserved && takeoverWaking && takeoverVeil && takeoverDot
+                    && clearedAfterFinish)
+            ok("calm mode: the light on a waking window stands still", calmNoPulse)
+            lWin.contentView = nil
+            lWin.close()
+        }
+
+        // Waking placeholder click-to-prioritize sets launchClickTarget instead of falling through to empty canvas.
+        do {
+            let pWin = CanvasWindow(
+                contentRect: CGRect(x: 0, y: 0, width: 1440, height: 900), styleMask: .borderless,
+                backing: .buffered, defer: false)
+            pWin.isReleasedWhenClosed = false
+            let pView = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+            pWin.contentView = pView
+            pView.piles = []
+            pView.splits = []
+            pView.savedPlaces = ["601": [0, 0, 0, 1.0, 1200, 780]]
+            pView.tileTitles = ["601": "Priority Window"]
+            pView.showSaved()
+            var hitLoader = false
+            var prioritizedID: CGWindowID?
+            if let ph = pView.loaders.first {
+                let r = pView.cam.toView(ph.layer.frame)
+                let pt = CGPoint(x: r.midX, y: r.midY)
+                hitLoader = pView.underPointer(pt).1 === ph
+                for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    guard
+                        let e = NSEvent.mouseEvent(
+                            with: kind, location: pView.convert(pt, to: nil), modifierFlags: [], timestamp: 0,
+                            windowNumber: pWin.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+                    else { continue }
+                    kind == .leftMouseDown ? pView.mouseDown(with: e) : pView.mouseUp(with: e)
+                }
+                prioritizedID = pView.launchClickTarget?.id
+            }
+            pView.clearLaunchClickTarget()
+            ok(
+                "clicking a waking placeholder hits the loader and sets launchClickTarget",
+                hitLoader && prioritizedID == 601 && pView.launchClickTarget == nil)
+            pWin.contentView = nil
+            pWin.close()
+        }
+
+        // SwitcherRow clears stale bold/semibold highlight when query is cleared on the same item.
+        do {
+            let (hlWin, hlView, hlTiles) = makeCanvas(theme: "Graphite")
+            let hlSw = Switcher(hlView)
+            hlTiles[0].used = 1000
+            let bodyFont = Tokens.font(Tokens.body)
+            let matchFont = NSFont.systemFont(ofSize: Tokens.body.size, weight: .semibold)
+            func hasMatchFontRun(in attr: NSAttributedString) -> Bool {
+                var found = false
+                attr.enumerateAttribute(.font, in: NSRange(location: 0, length: attr.length)) { val, _, stop in
+                    if let f = val as? NSFont, f == matchFont, f != bodyFont {
+                        found = true
+                        stop.pointee = true
+                    }
+                }
+                return found
+            }
+            hlSw.field.stringValue = "Window 1"
+            hlSw.filter()
+            hlSw.show()
+            let targetName = hlSw.shownItems.first?.name ?? ""
+            let row = hlSw.rows.subviews.first as? SwitcherRow
+            let titleField = row?.subviews.compactMap { $0 as? NSTextField }.first {
+                $0.attributedStringValue.string == targetName
+            }
+            let boldWhenQueried = titleField.map { hasMatchFontRun(in: $0.attributedStringValue) } ?? false
+            hlSw.field.stringValue = ""
+            hlSw.filter()
+            hlSw.show()
+            let clearedTitleField = row?.subviews.compactMap { $0 as? NSTextField }.first {
+                $0.attributedStringValue.string == targetName
+            }
+            let sameItemTop = hlSw.shownItems.first?.name == targetName
+            let boldCleared =
+                clearedTitleField.map { !hasMatchFontRun(in: $0.attributedStringValue) } ?? false
+            ok(
+                "SwitcherRow clears stale bold highlight when query is cleared on the same item",
+                sameItemTop && boldWhenQueried && boldCleared)
+            hlWin.contentView = nil
+            hlWin.close()
+        }
+    }
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)

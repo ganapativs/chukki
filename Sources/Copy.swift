@@ -69,6 +69,7 @@ enum Copy {
         k("unstack", "Unstack", "u", .hot, stacks), k("applyRules", "Apply Smart Rules"),
         // Window, Help
         k("minimize", "Minimize", "m", .cmd(.command), app), k("zoom", "Zoom"),
+        k("conceal", Strip.conceal, "h", .hot, windows),
         k("moveOut", Strip.moveOut(1), "o", .hot, windows), k("bringBack", Strip.bringBack(1), "b", .hot, windows),
         // the hot key: it works also in a tile, where Command-? is Chrome's Help
         k("shortcuts", "Keyboard Shortcuts", "/", .hot, app),
@@ -143,7 +144,7 @@ enum Copy {
         "lock.zoom": "arrow.up.left.and.down.right.magnifyingglass", "lock.positions": "macwindow",
         "lock.sizes": "aspectratio", "lock.arrange": "wand.and.rays", "eqLook": "waveform",
         "scenes": "bookmark", "splitFocus": "rectangle.split.2x1.fill", "swapSplit": "arrow.left.arrow.right",
-        "pinLive": "bolt.circle.fill", "zen": "eye.slash",
+        "pinLive": "bolt.circle.fill", "zen": "eye.slash", "conceal": "eye.slash.fill", "reveal": "eye.fill",
         "eqSmall": "chart.bar", "goto": "magnifyingglass", "all": "rectangle.3.group", "shortcuts": "keyboard",
         "settings": "gearshape", "update": "arrow.down.circle", "meter": "speedometer", "miniVideo": "pip",
         "copyLink": "link", "share": "square.and.arrow.up", "reopen": "arrow.uturn.backward",
@@ -197,6 +198,9 @@ enum Copy {
             comingBack = "Coming back\u{2026}",
             stillComing = "Still waiting for its app\u{2026}"
         static func bringBack(_ n: Int) -> String { n == 1 ? "Bring Back Window" : "Bring Back \(n) Windows" }
+        static let conceal = "Hide Contents", reveal = "Show Contents", hidden = "Hidden",
+            clickToShow = "Click to show", hiddenTitle = "Hidden window"
+        static func hideTip(_ on: Bool) -> String { Copy.tip(on ? "Show contents" : "Hide contents", "conceal") }
         static let share = "Share\u{2026}"
         static func copyLink(_ n: Int) -> String { n == 1 ? "Copy Link" : "Copy \(n) Links" }
         static func selected(_ n: Int) -> String { "\(Map.count(n)) selected" }
@@ -224,6 +228,7 @@ enum Copy {
         static func opening(_ browser: String) -> String { "Opening a new window in \(browser)\u{2026}" }
         static func slow(_ browser: String) -> String { "\(browser) is slow to answer. Still waiting." }
         static let notFound = "No longer open"
+        static let preparing = "Preparing window\u{2026}"
         static let closeAsked = "The browser is asking before it closes this window."
         static let fullScreen = "Full screen in browser. Exit full screen there to see it here."
         static let paused = "Not updating. Click to make it live.",
@@ -234,6 +239,12 @@ enum Copy {
             stopLive = "Stop Keeping Live",
             needMoreLive = "Keep Live (needs 2+ Live Windows)"
         static func keepLive(_ used: Int, _ cap: Int) -> String { "Keep Live (\(used)/\(cap))" }
+    }
+    /// The line at the foot of the canvas while your windows come back (LaunchPill.swift).
+    enum Launch {
+        static func waking(_ n: Int) -> String { n == 1 ? "Waking your window" : "Waking your windows" }
+        static func count(_ n: Int, _ of: Int) -> String { "\(n) of \(of)" }
+        static let ready = "Your windows are live."
     }
     /// Toasts: above the toolbar, 6 s (10 s with a button), newest wins (DESIGN.md section 9). What happened,
     /// then what to do. The layout lock (Lock.swift): its menu's lines, the toast when a part holds, and the
@@ -263,6 +274,7 @@ enum Copy {
         static let noKeyboard = "Keys didn't reach that window. Click it once."
         static let stillOpening = "That window is still opening. Try again in a moment."
         static let pageGrows = "Opening full screen\u{2026}"
+        static let hideNotNow = "Exit full screen on that page first, then hide it."
         static let pageStays = "A browser window is still in full screen. Exit full screen there, then try again."
         static let
             protected = "Protected video shows black here. Move the window to your desktop to watch it.",
@@ -362,7 +374,7 @@ enum Copy {
     }
     /// VoiceOver: a window on the canvas is a button whose kind is read as "window"; press goes there.
     enum A11y {
-        static let window = "window"
+        static let window = "window", conceal = "Hide or Show Contents"
         static func stack(_ label: String, _ n: Int) -> String { "\(label), stack of \(n)" }
         static func half(_ label: String, _ other: String) -> String { "\(label), split with \(other)" }
     }  // the count is the badge's on screen
@@ -493,6 +505,10 @@ enum Copy {
             startup = "Startup and window",
             login = "Open at login"
         static let loginApproval = "Allow Chukki in System Settings > General > Login Items to open at login."
+        static let debug = "Debug", debugMode = "Debug Mode",
+            debugNote =
+                "Records dropped frames, each window's pictures, how soon a key press shows, swipes between desktops, and CPU, GPU and memory use. Stays on this Mac for 7 days, 1 GB at most. Never which key, no page titles or web addresses.",
+            debugShow = "Show Logs in Finder"
         static let about = "Updates, tour, and permissions", version = "Version",
             checkPermissions = "Check Permissions",
             replayTour = "Replay Interactive Tour"

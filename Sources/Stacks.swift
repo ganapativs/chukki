@@ -105,6 +105,8 @@ func misplaced(_ p: CGPoint, _ z: CGFloat, _ at: CGPoint, _ want: CGFloat, _ sca
         || abs(min(max(want, scales.lowerBound), scales.upperBound) / z - 1) > 0.002
 }
 
+private let hazeCI = CIContext(options: [.cacheIntermediates: false])
+
 extension CanvasView {
     /// The cards of t's pile that are on the canvas, top first (O(pileSize) via pileLookup). nil: t is in no pile.
     func pile(_ t: Tile) -> [Tile]? {
@@ -419,31 +421,44 @@ extension CanvasView {
         return CGRect(
             x: v.midX - o.bounds.width / 2, y: openerY(v, o.bounds.width) - 12, width: o.bounds.width, height: 24)
     }
-    /// Its middle: the card's bottom edge, or clear of the bars over it, on the card. The bars at rest: one
-    /// that is open covers it only while you are on it.
+    /// Its middle: the card's bottom edge, or clear of the bars over it, on the card. Zero allocations on zoom frames.
     func openerY(_ v: CGRect, _ w: CGFloat) -> CGFloat {
-        let under = ([toolbar] + widgets).contains { b in
-            b.map { !$0.isHidden && $0.frame.minX - 12 < v.midX + w / 2 && $0.frame.maxX + 12 > v.midX - w / 2 }
-                ?? false
+        let lo = v.midX - w / 2
+        let hi = v.midX + w / 2
+        var under = false
+        if let b = toolbar, !b.isHidden, b.frame.minX - 12 < hi, b.frame.maxX + 12 > lo {
+            under = true
+        } else {
+            for b in widgets where !b.isHidden && b.frame.minX - 12 < hi && b.frame.maxX + 12 > lo {
+                under = true
+                break
+            }
         }
         return under ? max(v.minY, min(Shelf.edge + Shelf.rest + 20, v.maxY - 40)) : v.minY
     }
-    /// The stack whose handle is at view point p.
-    func opener(at p: CGPoint) -> Tile? {
-        fan != nil || splitPair != nil || full != nil
-            ? nil
-            : piles.lazy.compactMap { $0.lazy.compactMap { self.tiles[$0] }.first }.first { t in
-                !t.strip.isHidden && t.opener?.isHidden == false && t.strip.opacity > 0
-                    && self.openerRect(t)?.insetBy(dx: -4, dy: -4).contains(p) == true && self.underPointer(p).0 != .bar
-                    && self.tile(at: p).map { f in self.pile(t)?.contains { $0 === f } == true } ?? true
-            }
-    }  // not through a window that lies over it
+    /// The stack whose handle is at view point p. Reuses precomputed `(underKind, hitTile)` when called from `mouseMoved`.
+    func opener(at p: CGPoint, underKind: Under? = nil, hitTile: Tile?? = nil) -> Tile? {
+        guard fan == nil, splitPair == nil, full == nil, !piles.isEmpty else { return nil }
+        let isBar = (underKind ?? underPointer(p, tiles: false).0) == .bar
+        guard !isBar else { return nil }
+        let front = hitTile ?? tile(at: p)
+        for q in piles {
+            guard let t = q.lazy.compactMap({ self.tiles[$0] }).first else { continue }
+            guard !t.strip.isHidden, t.opener?.isHidden == false, t.strip.opacity > 0,
+                openerRect(t)?.insetBy(dx: -4, dy: -4).contains(p) == true
+            else { continue }
+            if let f = front, pile(t)?.contains(where: { $0 === f }) != true { continue }
+            return t
+        }
+        return nil
+    }
     /// Which handles show: every stack's, but not of the window you work in, nor of one near full, nor while
     /// the pointer is over its page away from the handle. p: the pointer in the view, nil: not over it.
-    func showOpeners(_ p: CGPoint? = nil) {
+    func showOpeners(_ p: CGPoint? = nil, underKind: Under? = nil, hitTile: Tile?? = nil) {
         // the last stack came apart under the pointer: let go of its handle, or no window gets a ring again
         guard !piles.isEmpty || openerOn != nil else { return }
         let p = p ?? window.map { convert($0.mouseLocationOutsideOfEventStream, from: nil) } ?? .zero
+        let front = hitTile ?? tile(at: p)
         for q in piles {
             if let t = q.lazy.compactMap({ self.tiles[$0] }).first, let r = openerRect(t) {
                 let v = cam.toView(block(t))
@@ -451,14 +466,14 @@ extension CanvasView {
                 let used =
                     pile(t)?.contains { $0 === inside } == true && (inside === t || split(of: t) != nil)
                     || v.contains(p) && !near
-                        && tile(at: p).map { $0 === t || split(of: $0)?.has(t.id) == true } == true
+                        && front.map { $0 === t || split(of: $0)?.has(t.id) == true } == true
                 t.opener?.blend(
                     hidden: fan != nil || splitPair != nil || full != nil || t.strip.isHidden || used
                         || v.width < 64 || cam.scale > tileView(t).scale * 0.9 || target === t,
                     used ? Tokens.hoverIn : Tokens.hoverOut)
             }
         }
-        let on = opener(at: p)
+        let on = opener(at: p, underKind: underKind, hitTile: .some(front))
         guard on !== openerOn else { return }
         let was = openerOn
         openerOn = on
@@ -791,39 +806,75 @@ extension CanvasView {
         if reveal { shade.blend(hidden: false, Tokens.fanDimIn) }
     }
     /// Renders one static <= 320 px Gaussian-blurred snapshot of `shots` off the main thread.
+    /// Downscales each tile into a small CGContext and releases each live IOSurface immediately before blurring
+    /// so live streams never starve Tile.pool's 8-surface budget or contend on Backgrounds.ci.
     private func renderHaze(
         shots: [(picture: Any, part: CGRect, at: CGRect)], scale: CGFloat, revealShade: Bool = false,
         valid: @escaping () -> Bool
     ) {
+        let capped = shots.count > 8 ? Array(shots.suffix(8)) : shots
         guard
-            let box = shots.map(\.at).reduce(nil as CGRect?, { $0?.union($1) ?? $1 })?.insetBy(
+            let box = capped.map(\.at).reduce(nil as CGRect?, { $0?.union($1) ?? $1 })?.insetBy(
                 dx: -60 / scale, dy: -60 / scale)
         else {
             if revealShade, valid() { shade.blend(hidden: false, Tokens.fanDimIn) }
             return
         }
         let gen = backdropState.shadeGen
-        let heldSurfaces = shots.compactMap { $0.picture as? IOSurface }
-        for s in heldSurfaces { s.incrementUseCount() }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            defer { for s in heldSurfaces { s.decrementUseCount() } }
-            let k = min(scale / 6, 320 / max(box.width, box.height))
-            let px = CGRect(x: 0, y: 0, width: (box.width * k).rounded(.up), height: (box.height * k).rounded(.up))
-            let all = shots.reduce(CIImage.empty()) { under, s in
-                guard let i = ciPicture(s.picture) else { return under }
-                let e = i.extent
-                let c = CGRect(
-                    x: s.part.minX * e.width, y: s.part.minY * e.height, width: s.part.width * e.width,
-                    height: s.part.height * e.height)
-                guard c.width > 0.001, c.height > 0.001 else { return under }
-                let m = CGAffineTransform(translationX: -c.minX, y: -c.minY).concatenating(
-                    CGAffineTransform(scaleX: s.at.width * k / c.width, y: s.at.height * k / c.height)
-                ).concatenating(
-                    CGAffineTransform(translationX: (s.at.minX - box.minX) * k, y: (s.at.minY - box.minY) * k))
-                return i.cropped(to: c).transformed(by: m).composited(over: under)
+        var heldSurfaces: [IOSurface] = []
+        var lastUseIndex: [ObjectIdentifier: Int] = [:]
+        for (i, shot) in capped.enumerated() {
+            if let s = shot.picture as? IOSurface {
+                let oid = ObjectIdentifier(s)
+                if lastUseIndex[oid] == nil {
+                    s.incrementUseCount()
+                    heldSurfaces.append(s)
+                }
+                lastUseIndex[oid] = i
             }
-            let soft = Backgrounds.ci.createCGImage(
-                all.applyingGaussianBlur(sigma: Double(Tokens.shadeBlur / scale * k)), from: px)
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var released = Set<ObjectIdentifier>()
+            func releaseSurface(_ surf: IOSurface) {
+                if released.insert(ObjectIdentifier(surf)).inserted { surf.decrementUseCount() }
+            }
+            defer {
+                for s in heldSurfaces {
+                    releaseSurface(s)
+                }
+            }
+            let k = min(scale / 6, 320 / max(box.width, box.height))
+            let pw = max(1, Int((box.width * k).rounded(.up)))
+            let ph = max(1, Int((box.height * k).rounded(.up)))
+            let px = CGRect(x: 0, y: 0, width: pw, height: ph)
+            let soft: CGImage?
+            if let ctx = Backgrounds.context(pw, ph) {
+                ctx.interpolationQuality = .low
+                for (i, s) in capped.enumerated() {
+                    let dst = CGRect(
+                        x: (s.at.minX - box.minX) * k,
+                        y: (s.at.minY - box.minY) * k,
+                        width: max(1, s.at.width * k),
+                        height: max(1, s.at.height * k))
+                    let maxTileDim = max(dst.width, dst.height, 16)
+                    if let thumb = snapshotSurface(s.picture, contentsRect: s.part, maxDim: maxTileDim) {
+                        ctx.draw(thumb, in: dst)
+                    }
+                    // Release live IOSurface immediately after its last downscale, before Gaussian blur.
+                    if let surf = s.picture as? IOSurface, lastUseIndex[ObjectIdentifier(surf)] == i {
+                        releaseSurface(surf)
+                    }
+                }
+                if let composite = ctx.makeImage() {
+                    let ci = CIImage(cgImage: composite)
+                    soft = hazeCI.createCGImage(
+                        ci.applyingGaussianBlur(sigma: Double(Tokens.shadeBlur / scale * k)), from: px)
+                } else {
+                    soft = nil
+                }
+            } else {
+                soft = nil
+            }
             DispatchQueue.main.async {
                 guard let self, self.backdropState.shadeGen == gen, valid(), self.haze.contents == nil else { return }
                 if let soft {
@@ -892,7 +943,7 @@ extension CanvasView {
     }
     /// Updates the soft blurred Near-Full backdrop when a narrow window is zoomed in (or flying in) with neighbors visible.
     func updateNearShade() {
-        let mode = Settings.shared.string(.focusBackdrop)
+        let mode = HotSettings.shared.focusBackdrop
         guard mode != "Canvas", fan == nil, full == nil, splitPair == nil, modal == nil,
             let target = nearBackdropTarget()
         else {

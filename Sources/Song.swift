@@ -252,10 +252,11 @@ final class NowPlayingBridge {
                 } else if let data = artData, let src = CGImageSourceCreateWithData(data as CFData, nil),
                     let img = CGImageSourceCreateImageAtIndex(src, 0, nil)
                 {
+                    let sq = NativeMusicBridge.squareCover(from: img) ?? img
                     self.lastArtHash = artHash
                     self.lastArtBytes = artBytes
-                    self.lastArtImage = img
-                    art = img
+                    self.lastArtImage = sq
+                    art = sq
                 } else {
                     art = nil
                 }
@@ -1156,13 +1157,15 @@ func coverBox(_ px: [UInt8], _ w: Int, _ h: Int, _ r: CGRect) -> CGRect {
     let tops = edges(h, w) { y, o, x in far(x, y, x, o) && !far(x, y - 2, x, y - 3) }
     let feet = edges(h, w) { y, o, x in far(x, y, x, o) && !far(x, y + 1, x, y + 2) }
     var best: (Float, CGRect) = (wideContainer ? 2.2 : 0, fallbackSquare)
-    for s in stride(from: max(side * 6 / 10, 8), through: min(side * 14 / 10, w - 2, h - 2), by: 1) {
+    let sizeStep = (max(w, h) > 96 && side > 64) ? 2 : 1
+    let posStep = (max(w, h) > 120 && side > 80) ? 2 : 1
+    for s in stride(from: max(side * 6 / 10, 8), through: min(side * 14 / 10, w - 2, h - 2), by: sizeStep) {
         let c = s / 8
         let long = Float(s - 2 * c)  // round corners tell nothing
-        for x in 1..<(w - s) {
+        for x in stride(from: 1, to: w - s, by: posStep) {
             let l = x * (h + 1)
             let m = (x + s) * (h + 1)
-            for y in 1..<(h - s) {
+            for y in stride(from: 1, to: h - s, by: posStep) {
                 let a = y + c
                 let b = y + s - c
                 let left = Float(lefts[l + b] - lefts[l + a]) / long
@@ -1263,7 +1266,10 @@ final class SoundWatch {
     }()
     private var sysBlock: AudioObjectPropertyListenerBlock?
     private var stopped = false
-    private let queue = DispatchQueue(label: "chukki.sound", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "chukki.sound", qos: .utility)
+    private static let pidCacheLock = NSLock()
+    fileprivate static var pidCache: [pid_t: (hostPID: pid_t, bundleID: String?, hostBundleID: String?, at: Double)] =
+        [:]
     private let tell: () -> Void
     private var sayPending = false
     private var list = AudioObjectPropertyAddress(
@@ -1330,10 +1336,15 @@ final class SoundWatch {
         for id in stale {
             if let block = listeners.removeValue(forKey: id) { unhear(id, block) }
         }
+        let runningApps = NSWorkspace.shared.runningApplications
+        let alivePIDs = Set(runningApps.map(\.processIdentifier))
+        Self.pidCacheLock.lock()
+        Self.pidCache = Self.pidCache.filter { alivePIDs.contains($0.key) }
+        Self.pidCacheLock.unlock()
         let relevantPIDs: Set<pid_t> = {
             let tracked = Set(NativeMusicBridge.supportedApps).union(BrowserRegistry.shared.enabledBundleIDs)
             return Set(
-                NSWorkspace.shared.runningApplications.compactMap { app -> pid_t? in
+                runningApps.compactMap { app -> pid_t? in
                     guard let bid = app.bundleIdentifier,
                         tracked.contains(where: { bid == $0 || bid.hasPrefix($0 + ".") })
                     else { return nil }
@@ -1351,6 +1362,30 @@ final class SoundWatch {
             listeners[id] = block
         }
     }
+    fileprivate static func cachedHostInfo(for pid: pid_t, fallbackBid: String?) -> (
+        hostPID: pid_t, bundleID: String?, hostBundleID: String?
+    ) {
+        guard pid > 1 else { return (0, fallbackBid, fallbackBid) }
+        let now = CACurrentMediaTime()
+        pidCacheLock.lock()
+        if let hit = pidCache[pid], now - hit.at < 5.0 {
+            pidCacheLock.unlock()
+            return (hit.hostPID, fallbackBid ?? hit.bundleID, hit.hostBundleID ?? fallbackBid)
+        }
+        pidCacheLock.unlock()
+        let bid = fallbackBid ?? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+        let hostPID = responsibleHostPID(of: pid)
+        let resolvedHostPID = hostPID > 1 ? hostPID : pid
+        let hostBid =
+            hostPID > 1 && hostPID != pid
+            ? (NSRunningApplication(processIdentifier: hostPID)?.bundleIdentifier ?? bid)
+            : bid
+        pidCacheLock.lock()
+        pidCache[pid] = (resolvedHostPID, bid, hostBid, now)
+        pidCacheLock.unlock()
+        return (resolvedHostPID, bid, hostBid)
+    }
+
     private func unhear(_ id: AudioObjectID, _ block: @escaping AudioObjectPropertyListenerBlock) {
         for var a in Self.told { AudioObjectRemovePropertyListenerBlock(id, &a, queue, block) }
     }
@@ -1395,17 +1430,10 @@ final class SoundWatch {
     {
         rawBid = s
     }
-    if rawBid == nil, pid > 1 {
-        rawBid = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
-    }
-    let hostPID = pid > 1 ? responsibleHostPID(of: pid) : 0
-    let hostBid =
-        hostPID > 1 && hostPID != pid
-        ? (NSRunningApplication(processIdentifier: hostPID)?.bundleIdentifier ?? rawBid)
-        : rawBid
+    let info = SoundWatch.cachedHostInfo(for: pid, fallbackBid: rawBid)
     return AudioProcessEntry(
-        objectID: id, pid: pid, hostPID: hostPID > 1 ? hostPID : pid,
-        bundleID: rawBid, hostBundleID: hostBid, output: out, input: inp)
+        objectID: id, pid: pid, hostPID: info.hostPID,
+        bundleID: info.bundleID, hostBundleID: info.hostBundleID, output: out, input: inp)
 }
 
 @available(macOS 14.2, *) func audioProcesses() -> [AudioObjectID] {
@@ -1767,63 +1795,94 @@ final class NativeMusicBridge {
     }
 
     private func captureNativeWindowCover(
-        app: String, pidHint: pid_t?, coverHint: CGRect?, _ done: @escaping (CGImage?) -> Void
+        app: String, pidHint: pid_t?, coverHint: CGRect?, retriesLeft: Int = 12, _ done: @escaping (CGImage?) -> Void
     ) {
         guard !hooks else {
             done(nil)
             return
         }
-        let pid =
-            pidHint
-            ?? NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == app }?.processIdentifier ?? 0
-        guard pid > 1 else {
-            done(nil)
-            return
-        }
-        var rect = coverHint
-        var targetWinID: CGWindowID?
-        let wins = axWindows(pid)
-        if let first = wins.first { targetWinID = axWindowID(first) }
-        if rect == nil {
-            rect = inspectNativePlayerAX(pid: pid, bundleID: app, audioOutputting: false)?.cover
-        }
-        guard let coverRect = rect, coverRect.width > 0.01, coverRect.height > 0.01 else {
-            done(nil)
-            return
-        }
-        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self] content, _ in
-            guard let self,
-                let win = content?.windows.first(where: {
-                    $0.owningApplication?.processID == pid && $0.windowLayer == 0
-                        && (targetWinID == nil || $0.windowID == targetWinID)
-                        && $0.frame.width > 120 && $0.frame.height > 60
-                })
-                    ?? (targetWinID == nil
-                        ? content?.windows.first(where: {
-                            $0.owningApplication?.processID == pid && $0.windowLayer == 0
-                                && $0.frame.width > 120 && $0.frame.height > 60
-                        }) : nil)
-            else {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else {
                 done(nil)
                 return
             }
-            let cfg = SCStreamConfiguration()
-            cfg.width = max(128, Int((win.frame.width * 2).rounded()))
-            cfg.height = max(128, Int((win.frame.height * 2).rounded()))
-            cfg.preservesAspectRatio = false
-            cfg.scalesToFit = true
-            cfg.showsCursor = false
-            cfg.ignoreShadowsSingleWindow = true
-            SCScreenshotManager.captureImage(
-                contentFilter: SCContentFilter(desktopIndependentWindow: win), configuration: cfg
-            ) { [weak self] img, _ in
-                guard let self, let img else {
+            if let c = (NSApp.delegate as? AppDelegate)?.canvas {
+                if c.fly != nil || c.drag != nil {
+                    if retriesLeft > 0 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                            guard let self else {
+                                done(nil)
+                                return
+                            }
+                            self.captureNativeWindowCover(
+                                app: app, pidHint: pidHint, coverHint: coverHint, retriesLeft: retriesLeft - 1, done)
+                        }
+                        return
+                    }
                     done(nil)
                     return
                 }
-                // Run CPU pixel analysis off ScreenCaptureKit's shared callback queue.
-                self.queue.async {
-                    done(coverOf(img, coverRect))
+            }
+            self.queue.async { [weak self] in
+                guard let self else {
+                    done(nil)
+                    return
+                }
+                let pid =
+                    pidHint
+                    ?? NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == app }?.processIdentifier
+                    ?? 0
+                guard pid > 1 else {
+                    done(nil)
+                    return
+                }
+                var rect = coverHint
+                var targetWinID: CGWindowID?
+                let wins = axWindows(pid)
+                if let first = wins.first { targetWinID = axWindowID(first) }
+                if rect == nil {
+                    rect = inspectNativePlayerAX(pid: pid, bundleID: app, audioOutputting: false)?.cover
+                }
+                guard let coverRect = rect, coverRect.width > 0.01, coverRect.height > 0.01 else {
+                    done(nil)
+                    return
+                }
+                SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) {
+                    [weak self] content, _ in
+                    guard let self,
+                        let win = content?.windows.first(where: {
+                            $0.owningApplication?.processID == pid && $0.windowLayer == 0
+                                && (targetWinID == nil || $0.windowID == targetWinID)
+                                && $0.frame.width > 120 && $0.frame.height > 60
+                        })
+                            ?? (targetWinID == nil
+                                ? content?.windows.first(where: {
+                                    $0.owningApplication?.processID == pid && $0.windowLayer == 0
+                                        && $0.frame.width > 120 && $0.frame.height > 60
+                                }) : nil)
+                    else {
+                        done(nil)
+                        return
+                    }
+                    let cfg = SCStreamConfiguration()
+                    cfg.width = max(128, Int((win.frame.width * 2).rounded()))
+                    cfg.height = max(128, Int((win.frame.height * 2).rounded()))
+                    cfg.preservesAspectRatio = false
+                    cfg.scalesToFit = true
+                    cfg.showsCursor = false
+                    cfg.ignoreShadowsSingleWindow = true
+                    SCScreenshotManager.captureImage(
+                        contentFilter: SCContentFilter(desktopIndependentWindow: win), configuration: cfg
+                    ) { [weak self] img, _ in
+                        guard let self, let img else {
+                            done(nil)
+                            return
+                        }
+                        // Run CPU pixel analysis off ScreenCaptureKit's shared callback queue.
+                        self.queue.async {
+                            done(coverOf(img, coverRect))
+                        }
+                    }
                 }
             }
         }

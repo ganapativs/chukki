@@ -23,8 +23,11 @@ extension CanvasView {
     /// The window in focus; the rest of the canvas is not seen.
     func fills(_ t: Tile) -> Bool { full?.id == t.id }
     /// It has your screen's size by now, and the view lies on it: the pointer's way to its edges (edgeOut).
+    /// Allows `safeAreaInsets.top` on notched MacBooks where `t.size.height` sits below the notch while full-screen
+    /// `CanvasView.bounds.height` spans the entire display.
     func edgeToEdge(_ t: Tile) -> Bool {
-        fills(t) && t.size.width >= bounds.width - 2 && t.size.height >= bounds.height - 2 && immersed
+        let notch = window?.screen?.safeAreaInsets.top ?? 0
+        return fills(t) && t.size.width >= bounds.width - 2 && t.size.height >= bounds.height - notch - 2 && immersed
     }
     /// The window the view is locked to, judged by where the view is going: no scroll moves the canvas until
     /// you leave it.
@@ -36,11 +39,13 @@ extension CanvasView {
     /// The focus mark, Control-Option-Return, the menus. Again: near full, as a click on the title.
     func focusWindow(_ t: Tile) {
         if fills(t) {
-            endFull()
+            endFull(skipNearShade: true)
             return jump(to: t)
         }
         if inSplit(t) { return endSplitPair() }
         if let p = split(of: t) { return openSplit(p, on: t) }
+        // hidden: near full, still under its frost. A new size needs a page that draws, and no key shows it by accident
+        if t.paused == .concealed { return jump(to: t) }
         if splitPair != nil { endSplitPair(animated: false) }
         guard t.staged, t.window != nil, !places.isEmpty else { return showToast(Copy.Toast.stillOpening) }
         enterFull(t)
@@ -49,7 +54,7 @@ extension CanvasView {
     /// Settings > Canvas > "A click opens the window in focus" (off by default). The page has had the click by
     /// now. false: nothing to do, the caller goes on as usual.
     @discardableResult func clickFocus(_ t: Tile) -> Bool {
-        guard Settings.shared.bool(.clickFocus), t.staged, t.window != nil, !places.isEmpty, !fills(t), page == nil,
+        guard HotSettings.shared.clickFocus, t.staged, t.window != nil, !places.isEmpty, !fills(t), page == nil,
             modal == nil, tiles[t.id] === t, inLockedView(t), !inSplit(t)
         else { return false }
         log("focus: by a click on window \(t.id)")
@@ -58,7 +63,7 @@ extension CanvasView {
         return true
     }
     private func recordTileSnap(_ snap: TileSnap, for id: CGWindowID, forFocus: Bool) {
-        guard let t = tiles[id] else { return }
+        guard let t = tiles[id], t.paused != .concealed else { return }
         if forFocus { t.focusSnap = snap } else { t.canvasSnap = snap }
         snapOrder.removeAll { $0 == id }
         snapOrder.append(id)
@@ -71,8 +76,7 @@ extension CanvasView {
     }
     func captureTileSnap(_ t: Tile) -> TileSnap? {
         guard t.sizing == nil, t.morphHold == nil else { return nil }
-        let src: Any? = directTile === t ? directLast?.0 : t.layer.contents
-        let rect = directTile === t ? directLast?.1 ?? CGRect(x: 0, y: 0, width: 1, height: 1) : t.layer.contentsRect
+        let (src, rect) = latestSurface(for: t)
         guard let (img, w, h) = copyPicture(src, contentsRect: rect) else { return nil }
         let snap = TileSnap(
             image: img, px: (w, h), size: t.size, title: t.tabTitle ?? "", appName: t.appName,
@@ -96,9 +100,8 @@ extension CanvasView {
         {
             return
         }
-        let src: Any? = directTile === t ? directLast?.0 : t.layer.contents
-        guard let src else { return }
-        let rect = directTile === t ? directLast?.1 ?? CGRect(x: 0, y: 0, width: 1, height: 1) : t.layer.contentsRect
+        let (latest, rect) = latestSurface(for: t)
+        guard let src = latest else { return }
         let snapSize = t.size
         let snapTitle = t.tabTitle ?? ""
         let snapApp = t.appName
@@ -158,7 +161,7 @@ extension CanvasView {
         let expanding = target.width >= old.width
         t.morphHold = MorphHold(
             gen: gen, target: target, snap: snap.image, expanding: expanding, firstSig: nil, at: CACurrentMediaTime(),
-            last: t.morphHold?.last ?? (directTile === t ? directLast?.0 : t.layer.contents))
+            last: t.morphHold?.last ?? latestSurface(for: t).0)
         let a = t.layer.presentation()?.frame ?? t.layer.frame
         let c = t.layer.position
         let n = CGSize(width: (target.width * t.zoom).rounded(), height: (target.height * t.zoom).rounded())
@@ -229,7 +232,7 @@ extension CanvasView {
     /// The tile takes its new frame now with the part of its old picture that fits it, and keeps that until the window
     /// has answered.
     func holdPart(_ t: Tile, _ target: CGSize) {
-        guard t.want != nil, let p = t.morphHold?.snap ?? (directTile === t ? directLast?.0 : t.layer.contents) else {
+        guard t.want != nil, let p = t.morphHold?.snap ?? latestSurface(for: t).0 else {
             return
         }
         let all = pictureWhole(p, t) ?? (CGRect(x: 0, y: 0, width: 1, height: 1), t.size)
@@ -274,7 +277,7 @@ extension CanvasView {
     func enterFull(_ t: Tile) {
         endRename(commit: true)
         if splitPair != nil { endSplitPair(animated: false) }
-        endFull()
+        endFull(skipNearShade: true)
         hideNearShade()
         // still on its way out of a page's full screen: resizeWindow refuses it, and its want would stay
         // for good
@@ -297,8 +300,9 @@ extension CanvasView {
         sizeLanded(t, target, immediate: true)
     }
     /// Focus is over, whatever ended it: the window gets its own size back immediately so it morphs with the
-    /// exit flight instead of snapping after landing.
-    func endFull() {
+    /// exit flight instead of snapping after landing. `skipNearShade` skips a wasted blur when the caller immediately
+    /// calls `glide(to:)` or `jump(to:)`.
+    func endFull(skipNearShade: Bool = false) {
         guard let f = full else { return }
         full = nil
         dwellAt = 0
@@ -306,7 +310,7 @@ extension CanvasView {
         hideBars()
         hideHead()
         solid(false)
-        updateNearShade()
+        if !skipNearShade { updateNearShade() }
         if let t = tiles[f.id] {
             if page?.id == f.id {
                 page?.was = f.was
@@ -448,7 +452,7 @@ extension CanvasView {
                 t.strip.isHidden = under
             }
             t.layer.backgroundColor =
-                on && kept ? .black : Tokens.placeholder(light: Settings.shared.theme.light).cgColor
+                on && kept ? .black : Tokens.placeholder(light: HotSettings.shared.themeLight).cgColor
         }
         layoutRing()
     }

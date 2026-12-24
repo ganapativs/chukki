@@ -412,12 +412,12 @@ extension CanvasView {
     func onCloseMark(_ t: Tile, _ p: CGPoint) -> Bool {
         (cam.toWorld(p).x - t.layer.frame.minX) * cam.scale > t.layer.bounds.width * cam.scale - 28
     }
-    /// Which part of t's strip is at view point p: 3 right actions (`close`, `more`, `focus`),
+    /// Which part of t's strip is at view point p: 4 right actions (`close`, `more`, `focus`, `conceal`),
     /// then 3 left slots (`key`, `state`, `mono`), or `title`.
     func headerPart(_ t: Tile, _ p: CGPoint) -> String {
         let x = (cam.toWorld(p).x - t.layer.frame.minX) * cam.scale
         for (part, l) in [
-            ("close", t.closer), ("more", t.moreMark), ("focus", t.focusMark),
+            ("close", t.closer), ("more", t.moreMark), ("focus", t.focusMark), ("conceal", t.hideMark),
             ("key", t.keyCap), ("state", t.stateMark), ("icon", t.browserMark), ("mono", t.mono),
         ] where !l.isHidden && l.opacity > 0.05 && x >= l.frame.minX - 2 && x <= l.frame.maxX + 2 {
             if part == "state", !isPinnedLive(t) { continue }
@@ -444,6 +444,7 @@ extension CanvasView {
         if splitPair != nil { return }  // no window and no view moves in an open split
         let p = e.locationInWindow
         if !dragged, hypot(p.x - downAt.x, p.y - downAt.y) < 4 { return }  // a click with a shaky hand is still a click
+        if let t = dragTile, t.id == 0 { return }
         if !dragged {
             fly = nil
             hover(nil)
@@ -458,7 +459,14 @@ extension CanvasView {
             dragged = true
             boxBegin(convert(downAt, from: nil), adds: adds, flips: e.modifierFlags.contains(.command))
         }
-        if box != nil { return boxTo(convert(p, from: nil)) }
+        if box != nil {
+            if window == nil {
+                boxTo(convert(p, from: nil))
+            } else {
+                wake()
+            }
+            return
+        }
         // a drag of the strip is no close
         if let t = dragTile, onHeader, t.closer.opacity == 0.5 { t.closer.opacity = 1 }
         pressPlate(false)
@@ -489,13 +497,14 @@ extension CanvasView {
     /// let go. Once per mouse event it moved between frames, and with one move each only 67 of 96 frames moved
     /// it.
     func pull(to at: CGPoint? = nil) {
-        guard resizing != nil || drag != nil, let p = at ?? window?.mouseLocationOutsideOfEventStream,
+        guard resizing != nil || drag != nil || box != nil, let p = at ?? window?.mouseLocationOutsideOfEventStream,
             at != nil || p != lastPull
         else { return }
         lastPull = p
         #if HOOKS
             defer { if at == nil { steps.add(p) } }
         #endif
+        if box != nil { return boxTo(convert(p, from: nil)) }
         if resizing != nil { return resizeBy(convert(p, from: nil)) }
         let d = CGPoint(x: p.x - lastDrag.x, y: p.y - lastDrag.y)
         lastDrag = p
@@ -581,6 +590,7 @@ extension CanvasView {
             onHeader = false
         }
         if box != nil {
+            boxTo(convert(e.locationInWindow, from: nil))
             boxEnd()
             settled = false
             return updateLOD()
@@ -596,7 +606,12 @@ extension CanvasView {
             return
         }
         let p = convert(e.locationInWindow, from: nil)
+        if let t = dragTile, t.id == 0 {
+            if isWaking(t), t.expect != 0 { prioritizeWakingTile(t, at: p) }
+            return
+        }
         log("canvas: click \(e.clickCount) on \(dragTile.map { "tile \($0.id)" } ?? "empty canvas")")
+        if dragTile == nil { clearLaunchClickTarget() }
         if !e.modifierFlags.isDisjoint(with: [.command, .shift]) {
             if let t = dragTile { togglePick(t) }
             return
@@ -623,6 +638,7 @@ extension CanvasView {
             case "close": closeWindow(t)
             case "more": popTileMoreMenu(t)
             case "focus": focusWindow(t)
+            case "conceal": toggleConcealed([t], at: p)
             case "state": if isPinnedLive(t) { togglePinLive(t) }
             default:
                 if onBadge(t, p) {
@@ -686,6 +702,10 @@ extension CanvasView {
             endSplitPair()
             return
         }
+        if launchClickTarget != nil, Int(e.keyCode) == kVK_Escape {
+            clearLaunchClickTarget()
+            return
+        }
         // no plain letters as commands: a dictation tool types into the front app (the menus carry the
         // keys)
         if holdKey(e) { return }
@@ -694,7 +714,8 @@ extension CanvasView {
     /// The keyboard is on its way to a window (the view flies there, or its app comes to the front), and this app still
     /// has it: what you type meanwhile waits and goes to that window. It was lost before.
     func holdKey(_ e: NSEvent) -> Bool {
-        guard let t = focus, afterFlight != nil || raising > 0, heldKeys.count < 64, Int(e.keyCode) != kVK_Escape,
+        guard let t = focus, t.paused != .concealed, afterFlight != nil || raising > 0, heldKeys.count < 64,
+            Int(e.keyCode) != kVK_Escape,
             e.modifierFlags.intersection([.command, .control]).isEmpty,
             !e.isARepeat || !heldKeys.isEmpty,  // a Return you still hold from the switcher is not typed
             let key = e.cgEvent?.copy()

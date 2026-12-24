@@ -25,6 +25,7 @@ extension CanvasView {
             full = (t.id, t.want ?? t.size)
         }
         page = (t.id, t.want ?? t.size, mine)
+        t.setSkipVideoLook(true)
         DisplayGate.markChanged()
         t.want = nil
         t.region = d
@@ -81,7 +82,8 @@ extension CanvasView {
     /// A window in a page's full screen, or on its way in or out. The window you work in is asked directly:
     /// after f, Chrome's notice is not here yet. Within 2 s of a wait that ended well (pagesOut) only Chrome's
     /// own "yes" counts: a window that never reaches its place stays held, and a quit would wait again and
-    /// again.
+    /// again. Never an answer from before: a quit or a change of full screen that believed one would come at the
+    /// same time as Chrome's own, which stops the window server.
     var pageUp: Bool {
         let waited = CACurrentMediaTime() - outAt < 2
         return tiles.values.contains { t in
@@ -160,11 +162,10 @@ extension CanvasView {
     func pageCheck(_ t: Tile) {
         guard let ax = t.ax else { return }
         axQueue.async { [weak self, weak t] in
-            if axFull(ax) == false {
-                DispatchQueue.main.async {
-                    guard let self, let t, !Tile.quitting, self.tiles[t.id] === t else { return }
-                    self.pageEnd(t)
-                }
+            let full = axFull(ax)
+            DispatchQueue.main.async {
+                guard let self, let t, !Tile.quitting, self.tiles[t.id] === t else { return }
+                if full == false { self.pageEnd(t) }
             }
         }
     }
@@ -177,6 +178,7 @@ extension CanvasView {
         let there = focus === t && (fly?.to ?? cam).near(tileView(t))
         let covered = pageCover != nil  // out again before the page played: no film to go back
         page = nil
+        t.setSkipVideoLook(false)
         if there, !covered { closeFilm(t) }
         pageOutAt = CACurrentMediaTime()
         setLive()  // the wide display again, a minute from now

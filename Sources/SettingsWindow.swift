@@ -983,7 +983,7 @@ struct AppearancePane: View {
             inFlightDraws.insert(t.name)
             expected[t.name] = next
         }
-        Backgrounds.queue.async {
+        Backgrounds.queue.async {  // Glass reads Backgrounds.wall, which is this queue's
             var made: [String: NSImage] = [:]
             for t in themes {
                 let grid = t.gridStyle(t.name == current && !stored.isEmpty ? stored : nil)
@@ -1331,16 +1331,6 @@ struct CanvasPane: View {
                     Text(Copy.Pref.clickFocus)
                     Text(Copy.Pref.clickFocusNote)
                 }
-                Picker(selection: s.pick(.toolbarPlace)) {
-                    ForEach(Settings.toolbarPlaces.indices, id: \.self) {
-                        Text(Copy.Pref.toolbarPlaces[$0]).tag(Settings.toolbarPlaces[$0])
-                    }
-                } label: {
-                    Text(Copy.Pref.toolbarPlace)
-                    Text(Copy.Pref.toolbarPlaceNote)
-                }
-                .choices()
-
                 Picker(selection: s.pick(.focusBackdrop)) {
                     ForEach(Settings.focusBackdrops.indices, id: \.self) {
                         Text(Copy.Pref.focusBackdrops[$0]).tag(Settings.focusBackdrops[$0])
@@ -1348,6 +1338,16 @@ struct CanvasPane: View {
                 } label: {
                     Text(Copy.Pref.focusBackdrop)
                     Text(Copy.Pref.focusBackdropNote)
+                }
+                .choices()
+
+                Picker(selection: s.pick(.toolbarPlace)) {
+                    ForEach(Settings.toolbarPlaces.indices, id: \.self) {
+                        Text(Copy.Pref.toolbarPlaces[$0]).tag(Settings.toolbarPlaces[$0])
+                    }
+                } label: {
+                    Text(Copy.Pref.toolbarPlace)
+                    Text(Copy.Pref.toolbarPlaceNote)
                 }
                 .choices()
 
@@ -1368,9 +1368,18 @@ struct CanvasPane: View {
                     Text(Copy.Pref.video)
                     Text(Copy.Pref.videoNote)
                 }
+                Toggle(isOn: s.on(.autoRescueDRM)) {
+                    Text(Copy.Pref.autoRescueDRM)
+                    Text(Copy.Pref.autoRescueDRMNote)
+                }
             }
 
             Section(Copy.Pref.newWindows) {
+                Toggle(isOn: s.on(.switcherTabs)) {
+                    Text(Copy.Pref.switcherTabs)
+                    Text(Copy.Pref.switcherTabsNote)
+                }
+
                 Picker(selection: s.pick(.switcherScope)) {
                     ForEach(Settings.switcherScopes.indices, id: \.self) {
                         Text(Copy.Pref.switcherScopes[$0]).tag(Settings.switcherScopes[$0])
@@ -1379,11 +1388,6 @@ struct CanvasPane: View {
                     Text(Copy.Pref.switcherScope).besideChoices()
                 }
                 .choices()
-
-                Toggle(isOn: s.on(.switcherTabs)) {
-                    Text(Copy.Pref.switcherTabs)
-                    Text(Copy.Pref.switcherTabsNote)
-                }
 
                 Picker(selection: s.pick(.newWindowProfile)) {
                     Text(Copy.Pref.askEachTime).tag("")
@@ -1462,10 +1466,6 @@ struct CanvasPane: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Toggle(Copy.Pref.autoColorProfile, isOn: s.on(.autoColorProfile))
-                    Toggle(isOn: s.on(.autoRescueDRM)) {
-                        Text(Copy.Pref.autoRescueDRM)
-                        Text(Copy.Pref.autoRescueDRMNote)
-                    }
                     ForEach(rules.rules) { rule in
                         HStack {
                             Toggle(isOn: Binding(get: { rule.enabled }, set: { _ in rules.toggle(id: rule.id) })) {
@@ -1609,9 +1609,10 @@ private struct SettingsExpandRow<Trailing: View>: View {
 private struct BrowserSelectorSection: View {
     @ObservedObject var s: Settings
     @Binding var limitNote: Bool
+    // filled by onAppear: an initial value here is worked out at each redraw
+    @State private var installed: [BrowserDescriptor] = []
 
     var body: some View {
-        let installed = BrowserRegistry.shared.allInstalledBrowsers()
         let enabledSet = BrowserRegistry.shared.enabledBundleIDs
         VStack(alignment: .leading, spacing: 8) {
             LazyVGrid(
@@ -1639,8 +1640,22 @@ private struct BrowserSelectorSection: View {
                 .foregroundStyle(limitNote ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
         }
         .padding(.vertical, 2)
+        .onAppear {
+            installed = BrowserRegistry.shared.allInstalledBrowsers()
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) {
+            _ in
+            installed = BrowserRegistry.shared.allInstalledBrowsers()
+        }
+        .onReceive(
+            NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)
+        ) { _ in
+            installed = BrowserRegistry.shared.allInstalledBrowsers()
+        }
     }
 }
+
+private var browserIconCache: [String: NSImage] = [:]
 
 private struct BrowserToggleCard: View {
     let browser: BrowserDescriptor
@@ -1656,8 +1671,15 @@ private struct BrowserToggleCard: View {
         }
     }
 
+    private func cachedIcon() -> NSImage {
+        if let hit = browserIconCache[browser.bundleID] { return hit }
+        let img = NSWorkspace.shared.icon(forFile: browser.url.path)
+        browserIconCache[browser.bundleID] = img
+        return img
+    }
+
     var body: some View {
-        let icon = NSWorkspace.shared.icon(forFile: browser.url.path)
+        let icon = cachedIcon()
         HStack(spacing: 9) {
             Image(nsImage: icon)
                 .resizable()
@@ -1775,6 +1797,14 @@ struct GeneralPane: View {
     var body: some View {
         let allFeedbackOff = s.string(.haptics) == "Off" && soundIsOff
         Form {
+            Section(Copy.Pref.startup) {
+                Toggle(Copy.Pref.login, isOn: s.on(.openAtLogin))
+                if !s.loginError.isEmpty {
+                    Text(s.loginError).font(.callout).foregroundStyle(.red)
+                }
+                Toggle(Copy.Pref.fullScreen, isOn: s.on(.fullScreen))
+            }
+
             Section(Copy.Pref.feedback) {
                 Picker(
                     selection: Binding(
@@ -1857,14 +1887,6 @@ struct GeneralPane: View {
                 .disabled(allFeedbackOff)
             }
 
-            Section(Copy.Pref.startup) {
-                Toggle(Copy.Pref.login, isOn: s.on(.openAtLogin))
-                if !s.loginError.isEmpty {
-                    Text(s.loginError).font(.callout).foregroundStyle(.red)
-                }
-                Toggle(Copy.Pref.fullScreen, isOn: s.on(.fullScreen))
-            }
-
             Section(Copy.Pref.about) {
                 UpdateRow()
                 Toggle(isOn: s.on(.updates)) {
@@ -1895,7 +1917,21 @@ struct GeneralPane: View {
                     Spacer()
                 }
             }
+
+            Section(Copy.Pref.debug) {  // Perf.swift
+                Toggle(isOn: s.on(.debugMode)) {
+                    Text(Copy.Pref.debugMode)
+                    Text(Copy.Pref.debugNote)
+                }
+                if s.bool(.debugMode) {
+                    Button(Copy.Pref.debugShow) {
+                        haptic(.press)
+                        NSWorkspace.shared.open(Perf.shared.dir)
+                    }
+                }
+            }
         }
+        .onChange(of: s.bool(.debugMode)) { _, _ in Panes.refit() }
         .onAppear { s.readLogin() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             s.readLogin()
@@ -1965,12 +2001,13 @@ struct UpdateRow: View {
             switch u.state {
             case .newest: Text(Copy.Update.newest)
             case .noAnswer: Text(Copy.Update.noAnswer)
-            case .found: Text(Updates.isCurrentBundleSigned ? Copy.Update.note : Copy.Update.ownBuild)
+            case .found: Text((u.currentBundleSigned ?? false) ? Copy.Update.note : Copy.Update.ownBuild)
             case .updating: Text(Copy.Update.note)
             case .failed: Text(Copy.Update.failed)
             default: EmptyView()
             }
         }
+        .onAppear { u.warmSignatureCheck() }
         .onChange(of: u.state) { _, _ in Panes.refit() }
     }
 }

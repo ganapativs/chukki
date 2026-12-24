@@ -148,7 +148,13 @@ extension CanvasView {
                     x: q.centre.x - size.width / 2, y: q.centre.y - size.height / 2, width: size.width,
                     height: size.height)
             } else {
-                to = splitRoom(g.tile, t, mid: t.layer.position, zoom: ownZoom(t))
+                if let cached = drag?.splitRoomCache, cached.dragID == g.tile.id, cached.targetID == t.id {
+                    to = cached.rect
+                } else {
+                    let computed = splitRoom(g.tile, t, mid: t.layer.position, zoom: ownZoom(t))
+                    drag?.splitRoomCache = (g.tile.id, t.id, computed)
+                    to = computed
+                }
             }
             if swapGhost.superlayer == nil {
                 swapGhost.actions = Chrome.ringActions

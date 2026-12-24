@@ -83,7 +83,7 @@ extension CanvasView {
             let size = split(of: t)?.was(t.id) ?? sizeKept(t)  // not the half's
             let zoom = ownZoom(t)
             let to = outFrame(home: home(t), size: size, on: screen)
-            let name = tileNames[String(t.id)] ?? t.tabTitle ?? t.window?.title ?? ""
+            let name = isConcealed(t) ? baseName(t) : tileNames[String(t.id)] ?? t.tabTitle ?? t.window?.title ?? ""
             let own = CGSize(width: size.width * zoom, height: size.height * zoom)
             outNames[t.id] = name
             let piled = piles.contains { $0.contains(t.id) }
@@ -479,6 +479,8 @@ extension CanvasView {
     static let protectedToastAction = "Watch on Desktop"
 
     private static var drmWatchBusy = Set<ObjectIdentifier>()
+    private static var protectedCheckState:
+        [CGWindowID: (soundAt: Double, title: String, liveHits: Int, lastAt: Double)] = [:]
 
     /// Can a video of one flat colour be the one you hear? Not while something moves in the window (that is the one that
     /// plays), nor while a video floats in its own window: its place in the page is empty then.
@@ -510,8 +512,10 @@ extension CanvasView {
 
     /// Protected-video detection: for 3 s in a row while audio plays, the video rect is pure uniform `#000000`, or every
     /// video the page has in sight is one flat colour (Spotify's is dark grey) and nothing else moves. Not
-    /// while a page goes in or out of full screen: its picture is black on the way. Respects `Settings.shared.bool("autoRescueDRM")` when enabled, or shows an
+    /// while a page goes in or out of full screen: its picture is black on the way. Respects `Settings.shared.bool(.autoRescueDRM)` when enabled, or shows an
     /// actionable toast ("Watch on Desktop" [Return]) and offers a 1-click return when playback pauses or finishes.
+    /// Once live non-black video motion is confirmed on the current playback session, skips pinning 8-slot pool
+    /// IOSurfaces during active/focused video and samples non-focused video at most once every 5 s.
     func lookProtected(_ t: Tile) {
         guard pageCover == nil, !held(t) else {
             if t.blackLooks < 10 { t.blackLooks = 0 }
@@ -519,8 +523,24 @@ extension CanvasView {
         }
         guard t.media == .audio, t.staged, t.paused == nil, t.blackLooks < 10,
             window?.occlusionState.contains(.visible) == true,
-            let s = (directTile === t ? directLast?.0 : nil) ?? t.layer.contents as? IOSurface
+            let s = latestSurface(for: t).0 as? IOSurface
         else { return }
+        let now = CACurrentMediaTime()
+        let title = t.tabTitle ?? t.window?.title ?? ""
+        let soundAt = t.soundAt
+        if Self.protectedCheckState.count > 64 {
+            Self.protectedCheckState = Self.protectedCheckState.filter { tiles[$0.key] != nil }
+        }
+        if var st = Self.protectedCheckState[t.id], st.soundAt == soundAt, st.title == title {
+            if st.liveHits >= 2 {
+                if (page?.id == t.id || directTile === t || focus === t) && moving(t) { return }
+                guard now - st.lastAt >= 5.0 else { return }
+            }
+            st.lastAt = now
+            Self.protectedCheckState[t.id] = st
+        } else {
+            Self.protectedCheckState[t.id] = (soundAt: soundAt, title: title, liveHits: 0, lastAt: now)
+        }
         Tile.lock.lock()
         let v = t.video
         Tile.lock.unlock()
@@ -564,8 +584,13 @@ extension CanvasView {
                 let now = CACurrentMediaTime()
                 if t.blackLooks == 0 { t.blackSince = now }
                 t.blackLooks = black ? min(t.blackLooks + 1, 9) : 0
+                if var st = Self.protectedCheckState[t.id], st.soundAt == soundAt, st.title == title {
+                    st.liveHits = black ? 0 : min(st.liveHits + 1, 2)
+                    Self.protectedCheckState[t.id] = st
+                }
                 if CanvasView.isProtected(looks: t.blackLooks, black: now - t.blackSince) {
                     t.blackLooks = 10  // Sentinel: rescued/prompted once for this playback session
+                    Self.protectedCheckState.removeValue(forKey: t.id)
                     log("protected: window \(t.id) plays sound over a blank video")
                     // by itself only from pure black: another flat colour can be a title card, and that is no reason to take
                     // the window away

@@ -204,6 +204,7 @@ extension CanvasView {
     /// default button (accent colour, Return presses it), plus a quiet secondary Interactive Tour button on the
     /// empty-canvas state. Not modal: the canvas works around it, and a double-click on it opens a window.
     func showCard(_ s: AppState) {
+        endLaunchPill()  // the card says what to do first
         let c = Copy.State.self
         var title = ""
         var body = ""

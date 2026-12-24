@@ -77,8 +77,9 @@ final class SplitSeamView: NSView {
     private let ratioBtn = Press()
     private let swapBtn = Press()
     private let exitBtn = Press()
-    private var hovering = false
+    private(set) var shown = false
     private var dragging = false
+    private var last: NSPoint?, movedAt = 0.0, watch: Timer?
     private var dragStartX: CGFloat = 0
     private var ratio: SplitRatio = .even
 
@@ -173,7 +174,7 @@ final class SplitSeamView: NSView {
         let light = Settings.shared.theme.light
         let ink = Settings.shared.theme.ink
         bar.backgroundColor = (light ? NSColor(white: 0.92, alpha: 0.85) : NSColor(white: 0.04, alpha: 0.92)).cgColor
-        grip.backgroundColor = ink.withAlphaComponent(hovering || dragging ? 0.72 : 0.36).cgColor
+        grip.backgroundColor = ink.withAlphaComponent(shown ? 0.72 : 0.36).cgColor
         pill.layer?.backgroundColor =
             (light ? NSColor(white: 0.98, alpha: 0.94) : NSColor(white: 0.13, alpha: 0.94)).cgColor
         pill.layer?.borderColor = ink.withAlphaComponent(light ? 0.14 : 0.18).cgColor
@@ -190,21 +191,45 @@ final class SplitSeamView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for a in trackingAreas { removeTrackingArea(a) }
-        let strip = NSRect(x: bounds.midX - 14, y: 0, width: 28, height: bounds.height)
-        let zone = (!pill.isHidden && pill.alphaValue > 0.05) ? strip.union(pill.frame) : strip
         addTrackingArea(
             NSTrackingArea(
-                rect: zone, options: [.mouseEnteredAndExited, .activeAlways], owner: self))
+                rect: zone, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways], owner: self))
+    }
+    private var zone: NSRect {
+        let strip = NSRect(x: bounds.midX - 14, y: 0, width: 28, height: bounds.height)
+        return (!pill.isHidden && pill.alphaValue > 0.05) ? strip.union(pill.frame) : strip
     }
 
-    override func mouseEntered(with e: NSEvent) {
-        hovering = true
+    /// The bar shows while your pointer moves on the line, and goes when it leaves or has rested there for 1.5 s: the line is
+    /// where a hand between two pages comes to rest. On its buttons 5 s: they
+    /// are the middle of the line. p: in this view; nil: not here.
+    func pointer(at p: NSPoint?, _ now: Double = CACurrentMediaTime()) {
+        let here = p.flatMap { zone.contains($0) ? $0 : nil }
+        if let here, last.map({ hypot($0.x - here.x, $0.y - here.y) >= 1 }) ?? true {
+            last = here
+            movedAt = now
+        }
+        if here == nil { last = nil }
+        let on = dragging || here.map { now - movedAt < (shown && pill.frame.contains($0) ? 5 : 1.5) } ?? false
+        guard on != shown else { return }
+        shown = on
         updateChrome()
     }
-    override func mouseExited(with e: NSEvent) {
-        hovering = false
-        if !dragging { updateChrome() }
+    /// Where it really is: into a window it jumps to the hidden display, and then no exit is told.
+    private func look() {
+        pointer(at: window.map { convert($0.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil) })
     }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            watch?.invalidate()
+            watch = nil
+        }
+    }
+
+    override func mouseEntered(with e: NSEvent) { pointer(at: convert(e.locationInWindow, from: nil)) }
+    override func mouseMoved(with e: NSEvent) { pointer(at: convert(e.locationInWindow, from: nil)) }
+    override func mouseExited(with e: NSEvent) { pointer(at: nil) }
     override func mouseDown(with e: NSEvent) {
         dragging = true
         dragStartX = e.locationInWindow.x
@@ -230,7 +255,8 @@ final class SplitSeamView: NSView {
             haptic(.snap)
             onRatioChange?(next)
         }
-        updateChrome()
+        last = nil  // a press is a move: the rest begins now
+        look()
     }
 
     @objc private func cycleTapped() {
@@ -276,8 +302,16 @@ final class SplitSeamView: NSView {
     }
 
     private func updateChrome() {
-        let show = hovering || dragging
+        let show = shown
         if show { pill.isHidden = false }
+        watch?.invalidate()
+        watch = nil
+        if show, window != nil {
+            let t = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in self?.look() }
+            t.tolerance = 0.05
+            RunLoop.main.add(t, forMode: .common)
+            watch = t
+        }
         updateTrackingAreas()
         grip.backgroundColor = Settings.shared.theme.ink.withAlphaComponent(show ? 0.72 : 0.36).cgColor
         NSAnimationContext.runAnimationGroup({
@@ -285,22 +319,57 @@ final class SplitSeamView: NSView {
             $0.timingFunction = easeOut
             pill.animator().alphaValue = show ? 1 : 0
         }) { [weak self] in
-            guard let self, !self.hovering, !self.dragging else { return }
+            guard let self, !self.shown else { return }
             self.pill.isHidden = true
             self.updateTrackingAreas()
         }
     }
 }
 
+private final class SplitLookupEntry {
+    weak var owner: CanvasView?
+    var splits: [SplitPair] = []
+    var byTile: [CGWindowID: Int] = [:]
+    init(owner: CanvasView) { self.owner = owner }
+}
+private var splitLookupCache: [ObjectIdentifier: SplitLookupEntry] = [:]
+
 extension CanvasView {
-    // MARK: what is a split
-    /// The split t is a half of, open or on the canvas: while its two windows are a stack of their own.
-    func split(of t: Tile) -> SplitPair? {
-        splits.isEmpty
-            ? nil
-            : splits.first {
-                $0.has(t.id) && tiles[$0.left] != nil && tiles[$0.right] != nil && piles.contains($0.pile)
+    private func splitIndex(for id: CGWindowID) -> Int? {
+        guard !splits.isEmpty else { return nil }
+        let key = ObjectIdentifier(self)
+        let entry: SplitLookupEntry
+        if let hit = splitLookupCache[key], hit.owner === self {
+            entry = hit
+        } else {
+            splitLookupCache = splitLookupCache.filter { $0.value.owner != nil }
+            let fresh = SplitLookupEntry(owner: self)
+            splitLookupCache[key] = fresh
+            entry = fresh
+        }
+        if entry.splits != splits {
+            entry.splits = splits
+            var map: [CGWindowID: Int] = Dictionary(minimumCapacity: splits.count * 2)
+            for (i, p) in splits.enumerated() {
+                map[p.left] = i
+                map[p.right] = i
             }
+            entry.byTile = map
+        }
+        return entry.byTile[id]
+    }
+
+    // MARK: what is a split
+    /// The split t is a half of, open or on the canvas: while its two windows are a stack of their own. O(1) lookup.
+    func split(of t: Tile) -> SplitPair? {
+        guard let idx = splitIndex(for: t.id), idx < splits.count else { return nil }
+        let p = splits[idx]
+        guard tiles[p.left] != nil, tiles[p.right] != nil else { return nil }
+        if pileLookup.isEmpty, !piles.isEmpty { rebuildPileLookup() }
+        guard let info = pileLookup[p.left], info.depth == 0, info.pile < piles.count,
+            piles[info.pile].count == 2, piles[info.pile][0] == p.left, piles[info.pile][1] == p.right
+        else { return nil }
+        return p
     }
     /// t is a half of the split that is open.
     func inSplit(_ t: Tile) -> Bool { splitPair?.has(t.id) == true }
@@ -514,7 +583,7 @@ extension CanvasView {
         endRename(commit: true)
         hideNearShade()
         let home = lookout ?? fly?.to ?? steering?.to ?? cam
-        endFull()
+        endFull(skipNearShade: true)
         gather(follow: false)
         choose([])
         leaveTile()
@@ -529,14 +598,17 @@ extension CanvasView {
         let other = t === a ? b : a
         // on top at its place, before the other half takes the keyboard: a browser keeps one front window for both
         if let ax = other.ax { focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) } }
-        glide(to: splitView(a))
+        glide(to: splitView(a), deferLOD: true)
         splitPair = p  // after its own flight: any later one ends it (glide)
         lookout = home  // a tap goes back to the view you came from
         focusOn(t)
         focus = t  // also while its window is not at its place yet
-        pausedLooks()
-        fadeBars()
-        landed { [weak self] in
+        if !t.staged || t.ax == nil || t.app == nil {
+            pausedLooks()
+            fadeBars()
+            updateLOD(force: true)
+        }
+        enqueueOnLanded { [weak self] in
             // the pair as it is now: you may have swapped it on the way
             guard let self, self.splitState.gen == gen, let p = self.splitPair else { return }
             self.layoutSplitPair(p, animated: false)
