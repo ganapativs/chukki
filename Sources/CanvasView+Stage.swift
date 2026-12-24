@@ -2191,7 +2191,7 @@ extension CanvasView {
         var lostFocus = false
         for (id, t) in tiles where !alive.contains(id) {
             graveyard.append((t.window?.title ?? "", CGPoint(x: t.layer.frame.midX, y: t.layer.frame.midY)))
-            if isConcealed(t) { hiddenGone.append((t.window?.title ?? "", t.app?.bundleIdentifier, t.pid)) }
+            if isConcealed(t) { hiddenGone.append((t.window?.title ?? "", t.app?.bundleIdentifier, t.pid, nil)) }
             if focus === t {
                 focus = nil
                 lostFocus = true

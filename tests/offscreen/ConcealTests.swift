@@ -259,13 +259,21 @@ func renderConceal() {
         func comes(_ title: String, _ app: String = "b", _ pid: pid_t = 5, _ started: Date? = long) -> Bool {
             v.hiddenBefore(title: title, app: app, pid: pid, started: started)
         }
-        v.hiddenGone = [("Inbox", "b", 5)]
+        v.hiddenGone = [("Inbox", "b", 5, nil)]
         ok("a window opened later is not hidden", !comes("News") && !comes("") && !comes("Inbox", "c"))
         ok("one you hid and opened again is, once", comes("Inbox") && !comes("Inbox"))
-        v.hiddenGone = [("Inbox", "b", 5)]
+        v.hiddenGone = [("Inbox", "b", 5, nil)]
         ok("its browser started again: any window may be it", comes("New Tab", "b", 6, Date()))
         ok("for a minute, and not of another browser", !comes("New Tab", "b", 6) && !comes("New Tab", "c", 6, Date()))
         ok("a window of the browser that never ended is not", !comes("News", "b", 5, Date()))
+        ok(
+            "the browser's next start hides no other window for it",
+            comes("Other", "b", 6, Date()) && !comes("Other", "b", 7, Date()))
+        ok("but the one with its title", comes("Inbox", "b", 7, Date()) && !comes("Inbox", "b", 7, Date()))
+        v.hiddenGone = [("Inbox", "b", 5, nil)]
+        ok(
+            "nor when its first window came after the minute",
+            !comes("Other", "b", 6) && !comes("Other", "b", 7, Date()))
         v.hiddenGone = []
 
         // what plays is named, the title of a page you hid is not

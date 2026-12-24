@@ -62,8 +62,6 @@ func lidClosed() -> Bool {
 var screenLocked: () -> Bool = {
     (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
 }
-/// Single owner of the 2.6 s WindowServer quiet window: macOS display and full-screen transitions must stay at
-/// least 2.6 s apart so WindowServer never deadlocks.
 /// macOS says "the screens changed" 120 times a second while an XDR screen fades its brightness, 2 to 3 s at each way into
 /// the canvas from a desktop at plain white. A look at the displays for each took the main thread and the window server
 /// just then: 3 frames in 100 were late, 0.9 without a fade. So the first of a burst is looked at at once, then one every
@@ -81,6 +79,8 @@ struct NoticeBurst {
         due = false
     }
 }
+/// Single owner of the 2.6 s WindowServer quiet window: macOS display and full-screen transitions must stay at
+/// least 2.6 s apart so WindowServer never deadlocks.
 enum DisplayGate {
     static let quietSeconds: Double = 2.6
     private static let lock = NSLock()

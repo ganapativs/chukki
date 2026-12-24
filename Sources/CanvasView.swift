@@ -270,7 +270,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // windows of the last run that may still come back (showSaved): alive for places, names, colours and piles
     // until seen, or 60 s
     var launchIDs: Set<String> = []
-    var hiddenGone: [(title: String, app: String?, pid: pid_t?)] = []  // closed ones you had hidden (Conceal.swift)
+    // closed ones you had hidden, and the browser's next start after that (Conceal.swift)
+    var hiddenGone: [(title: String, app: String?, pid: pid_t?, next: pid_t?)] = []
     var graveyard: [(title: String, centre: CGPoint)] = []  // closed windows: a reopened one returns to its spot
     // The stage: a display you cannot see. The real Chrome windows live there, each at its own place, never
     // covered, so they keep painting.
