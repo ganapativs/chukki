@@ -2126,6 +2126,10 @@ private func lidTuck(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Void) {
     v.lidAway = false
     v.untuckWhenPlaced()
     ok("all windows at their places: it shows again", v.tucked.isEmpty && !v.streamsRest && !v.picturesKept)
+    v.stageMain = true
+    ok("nor does one start while a hidden display is the main one", v.streamsRest)
+    v.stageMain = false
+    ok("and they may start again when a screen is back", !v.streamsRest)
     // the lid is open, the screen still locked: no window can go to its place
     func rest() { RunLoop.main.run(until: Date().addingTimeInterval(0.12)) }
     let locked = screenLocked

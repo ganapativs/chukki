@@ -553,9 +553,10 @@ extension CanvasView {
         Tile.areas = Dictionary(uniqueKeysWithValues: zip(stageIDs, stageBounds.each))
     }
     func layoutStage(move: Bool = false, settled: Bool = false) {
-        guard !stages.isEmpty, !Tile.quitting else { return }
         let id = CGMainDisplayID()
         let ids = stageIDs
+        stageMain = ids.contains(id)
+        guard !stages.isEmpty, !Tile.quitting else { return }
         // the real screen went away (lid closed or waking): do not leave the Mac with only a display nobody can see
         if ids.contains(id) {
             // Stop every active capture stream immediately so zero SCStreams target a headless virtual main display.

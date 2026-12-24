@@ -1337,6 +1337,8 @@ extension CanvasView {
     func restreamStale(_ t: Tile, after s: Double) {
         DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self, weak t] in
             guard let self, let t, !Tile.quitting, self.tiles[t.id] === t, t.paused == .stale else { return }
+            // asleep, or no screen is on: no stream starts now, and the try is not one of the 30
+            guard !self.streamsRest else { return self.restreamStale(t, after: 10) }
             let target = (t.lod.res > 0 && t.lod.fps > 0) ? t.lod : t.wanted
             if target.res > 0, target.fps > 0 {
                 t.setLOD(target, fresh: true)
