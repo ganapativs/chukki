@@ -75,7 +75,7 @@ The other keys worth learning first:
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>Return</kbd> | Focus: one window, edge to edge |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>/</kbd> | Show [every shortcut](assets/screenshots/shortcuts.png) |
 
-Drag one window onto another and both choices show on it. Let go on its left half to stack them, or on its right half to swap their places and sizes. Open a stack and it lays its windows out for you.
+Hold one window over another and three choices show on it: Stack, Split and Swap. Stack piles them up, Split keeps the two side by side, and Swap trades their places and sizes. Open a stack and it lays its windows out for you.
 
 ![An open stack with three windows](assets/screenshots/stack.png)
 
@@ -113,7 +113,9 @@ Some other things it does:
 - Arranges windows by grid, browser profile, last use, or around the one you are in.
 - Detects playing audio per process over CoreAudio, pulls crisp Retina covers, and drives playback across Chrome, Safari, Firefox, Brave, Edge, Dia, Music, and Spotify without stealing scroll focus on track changes, plus an equalizer in [eight looks](assets/screenshots/equalizer.png).
 - Keeps a playing video in the corner when you move away from it.
-- Moves a window out to your desktop, and back in: click its mark on the canvas, right-click Chukki in the Dock, or press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>B</kbd> in the window. Shows a one-click Rescue toast when protected video goes black, with an opt-in auto-rescue setting in `Settings > Canvas > Smart rules`.
+- Moves a window out to your desktop, and back in: click its mark on the canvas, right-click Chukki in the Dock, or press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>B</kbd> in the window. Shows a one-click Rescue toast when protected video goes black, with an opt-in auto-rescue setting in `Settings > Canvas`.
+- Hides a window's contents behind frosted glass when you share your screen: press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>H</kbd>, or click the eye on its title.
+- Records what was slow when you turn on Debug Mode in `Settings > General`. The files stay on your Mac.
 - Defaults haptic feedback to Snaps only, adds short acoustic cues timed to your actions, and includes a 5-chapter interactive tour (`Help > Interactive Tour…`).
 - Comes with 18 worlds to put behind your windows, one of them your own Mac desktop picture, and takes up to 50 images of your own.
 - Takes its hidden display away while you close the lid, on MacBooks with a lid angle sensor, and has it back about 3 seconds after you open it.

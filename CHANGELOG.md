@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.8.0
+
+### New
+
+- Split two windows and they stay together: hold a window over another and choose Stack, Split or Swap. A split moves and arranges as one, and opens side by side on the whole screen with a tap. Unstack takes it apart
+- Hide Contents (Control-Option-H, the eye on a window's title, or its menu): frosted glass over one window, alone, in a stack or in a split. Its title goes too, no click or key gets in, and it stays hidden after a restart. For a shared screen or a call
+- While your windows come back at launch, each one that is not live yet has a light on its bottom edge, and a line at the foot of the canvas counts the ones that are
+- Drag a browser window by its own header to move it on the canvas
+- Debug Mode (Settings > General, off by default): records late frames, swipes, how soon a key press shows, and what your Mac was doing, so that a slow moment can be explained. The files stay on your Mac for 7 days, 1 GB at most, and never hold a page title, a web address or which key you pressed
+
+### Better
+
+- Letters show one frame sooner in pages that fade them in, and right after you scroll
+- Command-Tab or a click in the Dock to a browser brings you back to the canvas when its windows are there. On macOS 27 nothing happened
+- A launcher such as Tinycast, Raycast or Alfred on Command-Space opens on your screen while you work in a window. Before, it opened where you could not see it
+- The bar on the line between two split windows goes away by itself
+- Settings are in the order you need them: Open at login is at the top of General, and the setting for protected video is out in the open under Canvas
+- The mark of a window that is out on your desktop has a cross, to leave the window there for good
+- Protected video that comes out blank is noticed too, not only black video, and Chukki offers to show it on your desktop
+
+### Fixed
+
+- A window's picture is never stretched, and never another window's, while windows trade places
+- Without Debug Mode the log holds only what is needed to explain a problem
+
 ## 1.7.0
 
 ### Your Mac stays safe and smooth
