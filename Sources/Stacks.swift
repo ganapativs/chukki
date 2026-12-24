@@ -554,6 +554,7 @@ extension CanvasView {
     /// staggered; the badge pops; one haptic tick. Undo: "Stack".
     func stack(_ cards: [Tile], onto o: Tile, before: [CGWindowID: CGPoint]? = nil, was: [[CGWindowID]]? = nil) {
         guard free(.arrange) else { return }  // Lock.swift
+        if splitPair != nil { endSplitPair(animated: false) }  // its scales are for the moment
         if fan != nil { gather() }
         let b = before ?? centres()
         let p0 = was ?? piles

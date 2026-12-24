@@ -880,6 +880,54 @@ func renderNextGen() {
                 && v.stackItems(for: h0, splitIt).count == 3)
         v.swapWithItem(v.stackItems(for: h0, swapIt).first { $0.representedObject as? CGWindowID == u1.id }!)
         ok("Swap With takes the place of that half", v.splits.map(\.pile) == [[u0.id, h0.id]])
+        answer(v, ts)
+
+        v.openSplit(v.splits[0], on: u0)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        let open = v.splitPair != nil
+        v.stackWithItem(v.stackItems(for: u0, stackIt).first { $0.representedObject as? CGWindowID == h1.id }!)
+        ok(
+            "Stack With in an open split closes it",
+            open && v.splitPair == nil && v.splitSeam == nil && v.piles.map(\.count) == [3])
+        answer(v, ts)
+        win.undoManager?.undo()
+        answer(v, ts)
+        ok("and Undo makes the split again", v.splits.map(\.pile) == [[u0.id, h0.id]] && v.splitPair == nil)
+
+        // a lock says no at the drop: the card is back in its stack, which looks as before
+        v.piles = []
+        v.setSplits([])
+        v.stack([h0], onto: h1)
+        answer(v, ts)
+        v.setLock([.sizes])
+        v.dragBegin(h0, tear: true)
+        let gap = CGPoint(x: u0.layer.position.x - h0.layer.position.x, y: u0.layer.position.y - h0.layer.position.y)
+        for _ in 0..<2 {
+            v.dragBy(
+                CGPoint(x: gap.x * v.cam.scale / 2, y: gap.y * v.cam.scale / 2), free: false,
+                hand: v.cam.toView(CGRect(origin: u0.layer.position, size: .zero)).origin)
+        }
+        let lit = v.dropBar.choice == .split && !v.dropBar.isHidden
+        v.dragEnd(free: false)
+        ok(
+            "a card that a lock sends back is in its stack, with the badge and the handle",
+            lit && v.piles == [[h0.id, h1.id]] && h0.badge?.isHidden == false && h0.opener != nil)
+        v.setLock([])
+
+        // half of what you aim at closes: the other one is not left smaller
+        v.piles = []
+        v.setSplits([])
+        _ = v.makeSplit(u0, u1, mid: u0.layer.position)
+        v.stack([h0], onto: h1)
+        answer(v, ts)
+        v.dragBegin(h0)
+        v.aim(v.block(u0), skip: [h0, h1])
+        let small = !CATransform3DIsIdentity(u1.layer.transform)
+        v.forget(u0)
+        ok(
+            "a half that closes under your hand leaves the other at its size",
+            small && CATransform3DIsIdentity(u1.layer.transform) && v.target == nil)
+        v.dragEnd(free: true)
         win.contentView = nil
     }
     do {  // the crop, the live places, what is saved

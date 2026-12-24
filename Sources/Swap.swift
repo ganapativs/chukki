@@ -298,7 +298,7 @@ extension CanvasView {
     private func dropBack(_ t: Tile, _ before: [CGWindowID: CGPoint], _ was: [[CGWindowID]]?) {
         if let was { piles = was }
         if let home = before[t.id] { glideTiles([t.id: home], from: nil, spring: Tokens.snapRelease) }
-        layPiles()
+        settlePiles()  // with the badge and the handle that a tear-off took away
     }
     /// t and u become a split, each on the side it is on: `x`, where t was.
     func splitDrop(_ t: Tile, _ u: Tile, x: CGFloat, before: [CGWindowID: CGPoint]? = nil, was: [[CGWindowID]]? = nil) {

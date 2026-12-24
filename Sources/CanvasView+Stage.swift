@@ -2308,6 +2308,8 @@ extension CanvasView {
 
     /// A tile goes: its window closed, or you moved it out (MoveOut.swift).
     func forget(_ t: Tile) {
+        // before it goes: the other half of a split you aim at is shown at 0.98 too
+        if let g = target, g === t || split(of: t)?.has(g.id) == true { aim(nil, skip: []) }
         if let p = page, p.id == t.id {
             page = nil
             pageOutAt = CACurrentMediaTime()
@@ -2344,7 +2346,6 @@ extension CanvasView {
         if directTile === t { endDirect(keep: false) }
         if picked === t { showPick(nil) }
         if hovered === t { hover(nil) }
-        if target === t { target = nil }
         if fanned(t.id) { refan() }  // the other cards close the gap
     }
 
