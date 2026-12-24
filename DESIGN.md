@@ -187,17 +187,18 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 | Canvas | Snap to grid | on | `snapGrid` |
 | Canvas | Alignment guides | on | `guides` |
 | Canvas | The small video window when its tab is out of view | on | `miniVideo` |
+| Canvas | Auto-rescue protected video (`autoRescueDRM`) | off | `autoRescueDRM` |
 | Canvas | Profile for new windows: Ask each time, or a profile | Ask each time | `newWindowProfile` |
+| General | Open at login | off | `openAtLogin` |
+| General | Show the canvas in full screen: it fills the screen at once, with no growing window and no message | on | `fullScreen` |
 | General | Sound effects: All, Snaps, Off | Snaps | `soundFX` |
 | General | Sound volume (0 to 100%) | 70 | `soundVolume` |
-| General | Show the canvas in full screen: it fills the screen at once, with no growing window and no message | on | `fullScreen` |
 | General | Haptic feedback: All, Snaps (guides, sizes, limits), Off; a change plays a sample | Snaps | `haptics` |
-| Canvas | Auto-rescue protected video (`autoRescueDRM`) | off | `autoRescueDRM` |
 | Canvas | A click opens the window in focus | off | `clickFocus` |
-| Canvas | Toolbar position: Top (default), Left (legacy Center migrates to Top) | Top | `toolbarPlace` |
 | Canvas | Show minimap (opt-in top-right map; nests `mapOpen` when enabled) | off | `showMap` |
 | Canvas | Keep the map open | off | `mapOpen` |
 | Canvas | Near-full backdrop: Blur, Dim, Canvas | Blur | `focusBackdrop` |
+| Canvas | Toolbar position: Top (default), Left (legacy Center migrates to Top) | Top | `toolbarPlace` |
 | Canvas | Clock when you zoom out | on | `clock` |
 | Canvas | Save battery ("On battery, windows you are not using update at half speed.") | on | `batterySaver` |
 | Canvas | Live windows: 1, 2 or 4 that update at the same time, together on one hidden display | 2 | `liveWindows` |
@@ -208,8 +209,9 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 | Music | In the small bar: Bars, Halo, Tide, Record | Bars | `eqSmall` |
 | Music | Look: Lamps, Scope, Mirror, Ribbons, Hills, Ridges, Halftone, Beads | Mirror | `eqLook` |
 | Shortcuts | Shortcut keys use: Control-Option, or Control-Option-Command (for VoiceOver) | Control-Option | `hotKeyMods` |
-| General | Open at login | off | `openAtLogin` |
 | General | Check for updates every day | on | `updates` |
+
+Order: what you came for first. Appearance opens first, since the look is what people change; General is last, with what is set once, and its own first section is startup. A control stands below the one it depends on (the switcher's scope below its tabs), and two about one thing stand together (focus, video). Debug Mode is the last of all.
 
 Shortcuts pane shows the sheet, in a list that scrolls. General also holds About: version, "Check Permissions". Glass that fell back to Graphite says why under the swatches (the desktop picture's folder needs access). Everything else is fixed in code.
 

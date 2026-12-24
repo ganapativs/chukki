@@ -145,7 +145,7 @@ Your live windows share one hidden display, which keeps swipes between desktops 
 
 ## Limitations
 
-- Hardware-protected video (FairPlay and Widevine, such as Netflix) can render black on the hidden display. Chukki shows a one-click Rescue toast to move the window out to your main screen, or you can enable auto-rescue in Settings > Canvas > Smart rules.
+- Hardware-protected video (FairPlay and Widevine, such as Netflix) can render black on the hidden display. Chukki shows a one-click Rescue toast to move the window out to your main screen, or you can enable auto-rescue in Settings > Canvas.
 - macOS 15.4 and later restrict the system `NowPlaying` list to other apps, so Chukki uses CoreAudio per-process detection and Accessibility media controls instead.
 - Safari locked Private Browsing shows the macOS Touch ID or password unlock sheet. Chukki steps back for the unlock prompt and returns to the window once unlocked.
 - Dia leaves "Incognito" out of its window title. Chukki detects Dia Private windows opened from its launcher as well as pre-existing Private windows using Accessibility markers.

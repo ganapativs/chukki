@@ -1331,16 +1331,6 @@ struct CanvasPane: View {
                     Text(Copy.Pref.clickFocus)
                     Text(Copy.Pref.clickFocusNote)
                 }
-                Picker(selection: s.pick(.toolbarPlace)) {
-                    ForEach(Settings.toolbarPlaces.indices, id: \.self) {
-                        Text(Copy.Pref.toolbarPlaces[$0]).tag(Settings.toolbarPlaces[$0])
-                    }
-                } label: {
-                    Text(Copy.Pref.toolbarPlace)
-                    Text(Copy.Pref.toolbarPlaceNote)
-                }
-                .choices()
-
                 Picker(selection: s.pick(.focusBackdrop)) {
                     ForEach(Settings.focusBackdrops.indices, id: \.self) {
                         Text(Copy.Pref.focusBackdrops[$0]).tag(Settings.focusBackdrops[$0])
@@ -1348,6 +1338,16 @@ struct CanvasPane: View {
                 } label: {
                     Text(Copy.Pref.focusBackdrop)
                     Text(Copy.Pref.focusBackdropNote)
+                }
+                .choices()
+
+                Picker(selection: s.pick(.toolbarPlace)) {
+                    ForEach(Settings.toolbarPlaces.indices, id: \.self) {
+                        Text(Copy.Pref.toolbarPlaces[$0]).tag(Settings.toolbarPlaces[$0])
+                    }
+                } label: {
+                    Text(Copy.Pref.toolbarPlace)
+                    Text(Copy.Pref.toolbarPlaceNote)
                 }
                 .choices()
 
@@ -1368,9 +1368,18 @@ struct CanvasPane: View {
                     Text(Copy.Pref.video)
                     Text(Copy.Pref.videoNote)
                 }
+                Toggle(isOn: s.on(.autoRescueDRM)) {
+                    Text(Copy.Pref.autoRescueDRM)
+                    Text(Copy.Pref.autoRescueDRMNote)
+                }
             }
 
             Section(Copy.Pref.newWindows) {
+                Toggle(isOn: s.on(.switcherTabs)) {
+                    Text(Copy.Pref.switcherTabs)
+                    Text(Copy.Pref.switcherTabsNote)
+                }
+
                 Picker(selection: s.pick(.switcherScope)) {
                     ForEach(Settings.switcherScopes.indices, id: \.self) {
                         Text(Copy.Pref.switcherScopes[$0]).tag(Settings.switcherScopes[$0])
@@ -1379,11 +1388,6 @@ struct CanvasPane: View {
                     Text(Copy.Pref.switcherScope).besideChoices()
                 }
                 .choices()
-
-                Toggle(isOn: s.on(.switcherTabs)) {
-                    Text(Copy.Pref.switcherTabs)
-                    Text(Copy.Pref.switcherTabsNote)
-                }
 
                 Picker(selection: s.pick(.newWindowProfile)) {
                     Text(Copy.Pref.askEachTime).tag("")
@@ -1462,10 +1466,6 @@ struct CanvasPane: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Toggle(Copy.Pref.autoColorProfile, isOn: s.on(.autoColorProfile))
-                    Toggle(isOn: s.on(.autoRescueDRM)) {
-                        Text(Copy.Pref.autoRescueDRM)
-                        Text(Copy.Pref.autoRescueDRMNote)
-                    }
                     ForEach(rules.rules) { rule in
                         HStack {
                             Toggle(isOn: Binding(get: { rule.enabled }, set: { _ in rules.toggle(id: rule.id) })) {
@@ -1797,6 +1797,14 @@ struct GeneralPane: View {
     var body: some View {
         let allFeedbackOff = s.string(.haptics) == "Off" && soundIsOff
         Form {
+            Section(Copy.Pref.startup) {
+                Toggle(Copy.Pref.login, isOn: s.on(.openAtLogin))
+                if !s.loginError.isEmpty {
+                    Text(s.loginError).font(.callout).foregroundStyle(.red)
+                }
+                Toggle(Copy.Pref.fullScreen, isOn: s.on(.fullScreen))
+            }
+
             Section(Copy.Pref.feedback) {
                 Picker(
                     selection: Binding(
@@ -1877,14 +1885,6 @@ struct GeneralPane: View {
                     }
                 }
                 .disabled(allFeedbackOff)
-            }
-
-            Section(Copy.Pref.startup) {
-                Toggle(Copy.Pref.login, isOn: s.on(.openAtLogin))
-                if !s.loginError.isEmpty {
-                    Text(s.loginError).font(.callout).foregroundStyle(.red)
-                }
-                Toggle(Copy.Pref.fullScreen, isOn: s.on(.fullScreen))
             }
 
             Section(Copy.Pref.about) {
