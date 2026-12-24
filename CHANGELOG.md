@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.9.1
+
+### Better
+
+- The pointer stays smooth in a window while another app's panel is on your screen, also on a busy Mac. After a screenshot, for example, the screenshot tool leaves one over the whole screen, and every move of the pointer waited for an answer from macOS
+- Chukki does less work for a window that stands still while the pointer rests in it
+
+### Fixed
+
+- A split opens at its full height the first time after a start. Its two windows came back a little too short, and grew a moment after the split had opened
+- Closing the lid with another screen attached: the browser windows stay out of sight until they are back in Chukki, as they do with no other screen. They lay on your desktop for some seconds after the unlock
+- No "Windows stopped updating" message for the time the lid was shut while the Mac stayed awake
+
 ## 1.9.0
 
 ### New
