@@ -2052,7 +2052,6 @@ extension CanvasView {
                             if !inPile, !kept, ph?.card ?? .zero == .zero {
                                 centre = freeSpot(near: centre, among: self.occupied(not: ph), size: self.spotSize)
                             }  // no new tile lies over another or a placeholder, wherever its spot came from
-                            let cap = CanvasView.workSize
                             let savedEntry = self.savedPlaces[String(w.windowID)]
                             let initSize: CGSize
                             let initZoom: CGFloat
@@ -2060,10 +2059,10 @@ extension CanvasView {
                                 initSize = ph.size
                                 initZoom = ph.zoom
                             } else if let p = savedEntry, p.count > 5 {
-                                initSize = CGSize(width: min(p[4], cap.width), height: min(p[5], cap.height))
+                                initSize = self.savedSize(p, of: w.windowID)
                                 initZoom = CGFloat(p[3])
                             } else {
-                                initSize = cap
+                                initSize = CanvasView.workSize
                                 initZoom = 1
                             }
                             let t = self.addTile(
@@ -2079,8 +2078,8 @@ extension CanvasView {
                             if let ph, ph.card != .zero {
                                 if let p = savedEntry, p.count > 5 {
                                     self.setSize(
-                                        t, size: CGSize(width: min(p[4], cap.width), height: min(p[5], cap.height)),
-                                        zoom: p[3], centre: t.layer.position)
+                                        t, size: self.savedSize(p, of: w.windowID), zoom: p[3],
+                                        centre: t.layer.position)
                                 }
                                 self.openMark(ph, t)
                             }  // at the size it has now

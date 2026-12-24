@@ -672,6 +672,12 @@ func renderNextGen() {
         // a third card, a card torn off and a closed window all end it
         _ = v.makeSplit(a, b, mid: a.layer.position)
         answer(v, [a, b])
+        // a start: a half is as high as the screen, a window under its title is not
+        let high = [0, 0, 0, 1, 800, Double(CanvasView.tileSize.height)]
+        ok(
+            "\(tag): a half comes back from a start at its full height, another window under its title",
+            v.savedSize(high, of: a.id).height == CanvasView.tileSize.height
+                && v.savedSize(high, of: c.id).height == CanvasView.workSize.height)
         v.stack([c], onto: a)
         ok(
             "\(tag): with a third card it is a stack, not a split",

@@ -911,6 +911,14 @@ extension CanvasView {
         CATransaction.commit()
     }
 
+    /// The size a window had when this app last ran, no larger than it may be now. A half of a split is as high as
+    /// your screen, any other window fits under its title (resizeWindow). Cut to that height, a half came back 43
+    /// points short, and grew after the view had landed on its split the first time you opened it.
+    func savedSize(_ p: [Double], of id: CGWindowID) -> CGSize {
+        let cap = splits.contains { $0.has(id) } ? CanvasView.tileSize : CanvasView.workSize
+        return p.count > 5 ? CGSize(width: min(p[4], cap.width), height: min(p[5], cap.height)) : CanvasView.workSize
+    }
+
     /// Launch: every saved tile shows at once as a placeholder at its exact saved geometry, colour, stack/split
     /// layout, and strip metadata with a single unified 160 ms launch reveal and calm waking state. 8 s with no
     /// window: "No longer open" (Copy.Strip.notFound), then it fades after 2 s.
@@ -919,19 +927,17 @@ extension CanvasView {
         if !savedPlaces.isEmpty { UserDefaults.standard.set(true, forKey: "firstTile") }
         launchIDs = Set(savedPlaces.keys)
         savedAt = Date()  // savePlaces keeps these until each is seen, or 60 s (row 2 of review code-3)
-        let cap = CanvasView.workSize
         for (k, p) in savedPlaces where p.count >= 2 {
             guard let id = CGWindowID(k),
                 let name = tileNames[k] ?? (concealed.contains(k) ? Copy.Strip.hiddenTitle : tileTitles[k])
             else { continue }
-            let savedSize =
-                p.count > 5 ? CGSize(width: min(p[4], cap.width), height: min(p[5], cap.height)) : cap
             let savedZoom: CGFloat = p.count > 5 ? CGFloat(p[3]) : 1
             let meta = launchMeta[k]
             let t = placeholder(
                 at: CGPoint(x: p[0], y: p[1]), name, title: name,
                 letter: meta?.incognito == true ? nil : meta?.profile.flatMap(monogram),
-                incognito: meta?.incognito == true, size: savedSize, zoom: savedZoom, appearing: false,
+                incognito: meta?.incognito == true, size: savedSize(p, of: id), zoom: savedZoom,
+                appearing: false,
                 expect: id, meta: meta)
             whileWaiting(8, t) { [weak self, weak t] in
                 guard let self, let t else { return }
