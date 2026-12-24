@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/tour.gif" width="960" alt="Chrome, Firefox, Brave, Edge and Safari windows on one canvas: going into one with a four-finger tap, then moving, resizing, stacking and swapping them, opening the launcher, and changing the world behind them">
+  <img src="assets/screenshots/tour.gif" width="960" alt="Chrome, Firefox, Brave, Edge and Safari windows on one canvas: going into one with a four-finger tap, then moving, resizing and stacking them, putting two side by side in a split, hiding one, opening the launcher, and changing the world behind them">
 </p>
 
 Chukki is a Mac app for people who keep a lot of browser windows open. It lays out Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia on one canvas you can pan and zoom. Every window stays live, and you can click, type and scroll in any of them right there.
@@ -77,14 +77,19 @@ The other keys worth learning first:
 
 Hold one window over another and three choices show on it: Stack, Split and Swap. Stack piles them up, Split keeps the two side by side, and Swap trades their places and sizes. Open a stack and it lays its windows out for you.
 
+![A window held over another, with the choices Stack, Split and Swap on it](assets/screenshots/drop.png)
+
 ![An open stack with three windows](assets/screenshots/stack.png)
 
 ## Built for deep work
 
 - **Zen Mode (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>Z</kbd>):** folds the toolbar, map, and playing bar into one quiet capsule. Click it to bring everything back.
 - **Always-Live windows:** pin up to `liveWindows - 1` windows from the title bar so a video or dashboard never pauses when you work elsewhere.
+- **Hide Contents (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>H</kbd>, or the eye on a window's title):** frosted glass over one window, for a shared screen or a call. Its title is hidden too, no click or key gets in, and it stays hidden after a restart.
 - **Split lock controls (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>L</kbd>):** lock pan, zoom, and arrange independently. Lock the canvas at your preferred scale and still use a four-finger tap to jump into any window.
 - **Zero-flicker Focus Mode:** transitions directly between mobile/tablet and desktop sizes without flashing the wrong layout. The Command Pill defaults to top-center (or Left in `Settings > Canvas > Toolbar position`), the Focus Bar reveals along the top edge after `0.20 s`, and the bottom edge stays open for the macOS Dock.
+
+![Six windows on the canvas, one of them hidden behind frosted glass](assets/screenshots/hide.png)
 
 ![Zen Mode folding the chrome away over six live windows from five browsers](assets/screenshots/zen.png)
 
@@ -114,7 +119,6 @@ Some other things it does:
 - Detects playing audio per process over CoreAudio, pulls crisp Retina covers, and drives playback across Chrome, Safari, Firefox, Brave, Edge, Dia, Music, and Spotify without stealing scroll focus on track changes, plus an equalizer in [eight looks](assets/screenshots/equalizer.png).
 - Keeps a playing video in the corner when you move away from it.
 - Moves a window out to your desktop, and back in: click its mark on the canvas, right-click Chukki in the Dock, or press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>B</kbd> in the window. Shows a one-click Rescue toast when protected video goes black, with an opt-in auto-rescue setting in `Settings > Canvas`.
-- Hides a window's contents behind frosted glass when you share your screen: press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>H</kbd>, or click the eye on its title.
 - Records what was slow when you turn on Debug Mode in `Settings > General`. The files stay on your Mac.
 - Defaults haptic feedback to Snaps only, adds short acoustic cues timed to your actions, and includes a 5-chapter interactive tour (`Help > Interactive Tour…`).
 - Comes with 18 worlds to put behind your windows, one of them your own Mac desktop picture, and takes up to 50 images of your own.
