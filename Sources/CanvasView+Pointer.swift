@@ -660,7 +660,7 @@ extension CanvasView {
         }
         if barHit(toolbar) || barHit(map) || barHit(playBar) || barHit(zenPill) || barHit(newWindowPopover)
             || (toastActs && barHit(toast)) || (headZone?.contains(at) == true) || (headRim?.contains(at) == true)
-            || (splitSeam.map { !$0.isHidden && $0.alphaValue > 0.01 && $0.activeHitRect(in: self).contains(at) }
+            || (splitSeam.map { !$0.isHidden && $0.alphaValue > 0.01 && $0.takes($0.convert(at, from: self)) }
                 == true)
         {
             return (.bar, nil)

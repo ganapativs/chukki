@@ -139,14 +139,13 @@ final class SplitSeamView: NSView {
         if !pill.isHidden, pill.alphaValue > 0.1, pill.frame.contains(local) {
             return pill.hitTest(local)
         }
-        let strip = NSRect(x: bounds.midX - 11, y: 0, width: 22, height: bounds.height)
-        return strip.contains(local) ? self : nil
+        return takes(local) ? self : nil
     }
-    /// Active hit zone in `superview` coordinates so transparent side wings never steal tile clicks.
-    func activeHitRect(in view: NSView) -> CGRect {
-        let strip = NSRect(x: bounds.midX - 11, y: 0, width: 22, height: bounds.height)
-        let r = (!pill.isHidden && pill.alphaValue > 0.1) ? strip.union(pill.frame) : strip
-        return convert(r, to: view)
+    /// The line, `wide` across, and the bar while it is out, each for itself: one box round both would take the pointer from
+    /// the pages above and below the bar. p: in this view.
+    func takes(_ p: NSPoint, wide: CGFloat = 22) -> Bool {
+        abs(p.x - bounds.midX) <= wide / 2 && bounds.minY...bounds.maxY ~= p.y
+            || !pill.isHidden && pill.alphaValue > 0.05 && pill.frame.contains(p)
     }
 
     func paintTheme() {
@@ -172,18 +171,14 @@ final class SplitSeamView: NSView {
         for a in trackingAreas { removeTrackingArea(a) }
         addTrackingArea(
             NSTrackingArea(
-                rect: zone, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways], owner: self))
+                rect: NSRect(x: pill.frame.minX, y: 0, width: pill.frame.width, height: bounds.height),
+                options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways], owner: self))
     }
-    private var zone: NSRect {
-        let strip = NSRect(x: bounds.midX - 14, y: 0, width: 28, height: bounds.height)
-        return (!pill.isHidden && pill.alphaValue > 0.05) ? strip.union(pill.frame) : strip
-    }
-
     /// The bar shows while your pointer moves on the line, and goes when it leaves or has rested there for 1.5 s: the line is
     /// where a hand between two pages comes to rest. On its buttons 5 s: they
     /// are the middle of the line. p: in this view; nil: not here.
     func pointer(at p: NSPoint?, _ now: Double = CACurrentMediaTime()) {
-        let here = p.flatMap { zone.contains($0) ? $0 : nil }
+        let here = p.flatMap { takes($0, wide: 28) ? $0 : nil }
         if let here, last.map({ hypot($0.x - here.x, $0.y - here.y) >= 1 }) ?? true {
             last = here
             movedAt = now
@@ -647,7 +642,10 @@ extension CanvasView {
         if splitPair?.same(p) == true {
             change(q)
         } else {
-            guard free(.arrange), let l = tiles[p.left], let r = tiles[p.right] else { return }
+            // each window of an uneven one gets the other width
+            guard free(.arrange), p.ratio == .even || free(.sizes), let l = tiles[p.left], let r = tiles[p.right]
+            else { return }
+            leaveTile()
             let (b, p0, s0, z) = (centres(), piles, splits, zooms())
             let (room, zoom) = (block(l), l.zoom)
             piles = piles.map { $0 == p.pile ? q.pile : $0 }

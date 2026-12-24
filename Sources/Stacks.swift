@@ -615,6 +615,7 @@ extension CanvasView {
         guard free(.arrange) else { return }  // Lock.swift
         if fan != nil { gather() }
         guard let cards = pile(t), cards.count > 2 else { return }
+        leaveTile()
         choose([])
         let (b, p0, s0, z) = (centres(), piles, splits, zooms())
         let a = cards[0].layer.position

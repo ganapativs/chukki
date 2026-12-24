@@ -242,7 +242,7 @@ extension CanvasView {
     /// press with them, as the map keeps its own.
     func onBars(_ p: CGPoint) -> Bool {
         headZone?.contains(p) == true
-            || splitSeam.map { !$0.isHidden && $0.alphaValue > 0 && $0.activeHitRect(in: self).contains(p) } == true
+            || splitSeam.map { !$0.isHidden && $0.alphaValue > 0 && $0.takes($0.convert(p, from: self)) } == true
             || [toolbar, playBar, toast, coach, pickBar, fpsBox, zenPill, newWindowPopover].contains {
                 $0.map { !$0.isHidden && $0.alphaValue > 0 && $0.frame.contains(p) } ?? false
             }

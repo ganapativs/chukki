@@ -269,7 +269,7 @@ let exitWhys: Set<String> = [
     "pinch",
     "fingers", "space", "other app", "closed", "minimized",
     "hotKey", "smartMagnify", "reached", "openModal", "goHistory", "run", "request", "jumpItem", "fanItem",
-    "unstackItem", "renameFocus",
+    "unstackItem", "takeOut", "swapSplitPair", "renameFocus",
     "layoutItem", "renameItem", "makeMap", "accessibilityChildren", "startLoader", "fanOut", "testZoom", "openApp",
     "letGo", "go", "goVideo", "fitItem", "moveOut", "shareLink", "other window", "header",
 ]

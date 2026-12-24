@@ -981,6 +981,16 @@ func renderNextGen() {
             "\(tag): and Undo turns it back",
             v.splits == splits && v.centres().allSatisfy { id, p in hypot(p.x - at[id]!.x, p.y - at[id]!.y) < 3 })
 
+        v.setLock([.sizes])
+        v.swapSplitPair(of: a)
+        ok("\(tag): with sizes locked an uneven split keeps its sides", v.splits == splits && a.want == nil)
+        v.setLock([])
+        v.hold = holdStep(v.hold, .enter(a))
+        v.swapSplitPair(of: a)
+        ok("\(tag): the pointer comes out of a window before it moves", v.inside == nil && v.splits != splits)
+        win.undoManager?.undo()
+        answer(v, [a, b])
+
         // the bar of an open split
         v.openSplit(v.splits[0], on: a)
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
@@ -1036,7 +1046,9 @@ func renderNextGen() {
         pick(line(a, Copy.Strip.wholeStack)?.submenu?.items[0])
         ok("\(tag): all of them", ![a, b, c].contains(where: v.isConcealed))
         for (t, stay) in [(a, b), (b, a)] {
+            v.hold = holdStep(v.hold, .enter(t))
             v.takeOut(t)
+            ok("\(tag): the pointer comes out of a card that is taken out", v.inside == nil)
             let r = t.layer.frame
             ok(
                 "\(tag): \(t === a ? "the top" : "a lower") card goes beside the stack, at its own size",
@@ -1211,6 +1223,13 @@ func renderNextGen() {
         seam.pointer(at: line, 30)
         seam.pointer(at: nil, 30.1)
         ok("a pointer that went into a window takes it away at once", !seam.shown)
+        seam.pointer(at: line, 31)
+        let page = NSPoint(x: line.x + 80, y: 100)
+        ok(
+            "with the bar out, only the line and the bar take the pointer, not the page above and below",
+            seam.shown && seam.takes(line) && seam.takes(NSPoint(x: page.x, y: 450)) && !seam.takes(page))
+        seam.pointer(at: page, 31.1)
+        ok("and a hand in the page does not hold the bar", !seam.shown)
 
         let before = (v.piles, v.splits)
         v.rekey(String(a.id), to: "777")
