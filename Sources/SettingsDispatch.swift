@@ -152,7 +152,7 @@ extension CanvasView {
         case .snapGrid, .guides, .newWindowProfile, .fullScreen, .openAtLogin, .updates, .haptics,
             .clickFocus, .ripple, .saverEvery, .extensionBridge, .switcherScope, .switcherTabs,
             .autoStackMedia, .autoStackDomain, .autoColorProfile,
-            .introSeen, .soundFX, .soundVolume, .autoRescueDRM:
+            .introSeen, .soundFX, .soundVolume, .autoRescueDRM, .debugMode:
             break
         }
     }

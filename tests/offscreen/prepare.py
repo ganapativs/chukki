@@ -31,7 +31,7 @@ def swap_all(paths, old, new, min_count=1):
 sources = glob.glob("Sources/*.swift")
 # A pool for each group: with one for all, every picture stayed until the end, 5 to 8 GB. Keys has none: it makes an
 # AppDelegate, whose signal source traps when it is freed before the app has started.
-groups = ["Stacks", "Switches", "Card", "FirstRun", "Settings", "NextGen", "Conceal"]
+groups = ["Stacks", "Switches", "Card", "FirstRun", "Settings", "NextGen", "Conceal", "Perf"]
 only = [g for g in os.environ.get("ONLY", "").split(",") if g]
 mine = os.environ.get("MINE", "app.chukki.offscreen")  # the settings of this run, so that two can go side by side
 assert set(only) <= {*groups, "Keys"}, only

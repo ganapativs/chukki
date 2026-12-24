@@ -505,6 +505,10 @@ enum Copy {
             startup = "Startup and window",
             login = "Open at login"
         static let loginApproval = "Allow Chukki in System Settings > General > Login Items to open at login."
+        static let debug = "Debug", debugMode = "Debug Mode",
+            debugNote =
+                "Records dropped frames, each window's pictures, swipes between desktops, and CPU, GPU and memory use. Stays on this Mac for 7 days, 1 GB at most. No page titles or web addresses.",
+            debugShow = "Show Logs in Finder"
         static let about = "Updates, tour, and permissions", version = "Version",
             checkPermissions = "Check Permissions",
             replayTour = "Replay Interactive Tour"

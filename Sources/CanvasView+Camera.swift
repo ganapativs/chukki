@@ -295,6 +295,10 @@ extension CanvasView {
             s.preview.contentsRect = t.layer.contentsRect
         }  // the switcher's picture: the tile's own, no stream of its own (of a grown one, the window's part)
         CATransaction.commit()
+        if Perf.on, directTile == nil {
+            // in a frame its own commit comes later (Perf.frame)
+            if tick { Perf.shared.layerDue = true } else { Perf.shared.shown(at: CACurrentMediaTime(), via: "layer") }
+        }
         return pacing
     }
 
@@ -716,12 +720,18 @@ extension CanvasView {
         // commit waits while the window server is behind (22 to 37 ms at a video start), and a separate
         // commit for the drawn pointer made a second wait at the end of the run-loop pass. The row
         // separates that wait from the tick's own work.
+        let since = lastTick > 0 ? now - lastTick : 0  // 0: the link slept
+        let moves = Perf.on ? doing : nil  // as the frame begins: its last one is part of the move
         CATransaction.begin()
         defer {
             let c0 = CACurrentMediaTime()
             CATransaction.commit()
             slow("commit", c0)
             slow("tick", now)
+            if Perf.on {
+                Perf.shared.frame(
+                    now, gap: since, work: c0 - now, commit: CACurrentMediaTime() - c0, period: frameDur, doing: moves)
+            }
             if inside != nil { followHand() }  // asked anew: the commit can wait 20 ms, and your hand went on
         }  // after the commit: what a move costs (a way out, a panel) never holds this frame
         if lastTick > 0 {
@@ -1115,6 +1125,8 @@ extension CanvasView {
                 } ?? "-"
             widths = tiles.values.map { ($0, $0.got) }
         }
+        let perf = Perf.on ? Dictionary(uniqueKeysWithValues: tiles.values.map { ($0.id, $0.takeSecond()) }) : [:]
+        let paced = (pacedTicks, pacedRepeats)
         for t in tiles.values {
             t.frames = 0
             t.complete = 0
@@ -1132,6 +1144,10 @@ extension CanvasView {
         Tile.pixels = 0
         let streamCount = Tile.activeStreams
         Tile.lock.unlock()
+        if Perf.on {
+            if link?.isPaused != false { Perf.shared.endMove() }
+            perfSecond(perf, shown: paced.0, repeats: paced.1, mpx: mpx, streams: streamCount)
+        }
         restDirect()  // Presenter.swift
         watchMini()  // MiniPlayer.swift
         fpsShow(chrome: drawn, canvas: put, delay: lag)  // Meter.swift
@@ -1176,8 +1192,10 @@ extension CanvasView {
             // At rest the row says nothing new, and it went to disk every second (measured: 537 B/s, about 46
             // MB a day for a canvas left open). So: while the link ticks or a tile sends pictures, with hooks,
             // and every 30 s at rest for the memory.
-            let busy = ticks > 0 || (f.last ?? 0) > 0 || hooks || Int(Date().timeIntervalSince(started)) % 30 == 0
-            let ed = energy.sample()
+            // Without Debug Mode there is no such row at all.
+            let busy =
+                hooks || Perf.on && (ticks > 0 || (f.last ?? 0) > 0 || Int(Date().timeIntervalSince(started)) % 30 == 0)
+            let ed = hooks || Perf.on ? energy.sample() : nil
             let nowSec = CACurrentMediaTime()
             Tile.reconfigs = 0
             ticks = 0

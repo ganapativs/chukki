@@ -84,7 +84,7 @@ final class EnergyTracker {
         return info
     }()
 
-    private static func machToNs(_ ticks: UInt64) -> UInt64 {
+    static func machToNs(_ ticks: UInt64) -> UInt64 {
         let numer = UInt64(timebase.numer)
         let denom = UInt64(max(timebase.denom, 1))
         guard numer != denom else { return ticks }

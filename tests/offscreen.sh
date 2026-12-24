@@ -14,7 +14,7 @@ trap '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchService
 if [[ -d "$W/extension" ]]; then
   /bin/cp -R "$W/extension" "$D/"
 fi
-/bin/cp "$W/tests/offscreen/StackTests.swift" "$W/tests/offscreen/CardTests.swift" "$W/tests/offscreen/FirstRunTests.swift" "$W/tests/offscreen/ShortcutTests.swift" "$W/tests/offscreen/NextGenTests.swift" "$W/tests/offscreen/ConcealTests.swift" "$D/Sources/"
+/bin/cp "$W/tests/offscreen/StackTests.swift" "$W/tests/offscreen/CardTests.swift" "$W/tests/offscreen/FirstRunTests.swift" "$W/tests/offscreen/ShortcutTests.swift" "$W/tests/offscreen/NextGenTests.swift" "$W/tests/offscreen/ConcealTests.swift" "$W/tests/offscreen/PerfTests.swift" "$D/Sources/"
 cd "$D"
 python3 "$W/tests/offscreen/prepare.py" || exit 2
 HOOKS=1 QUICK=${QUICK:-} sh scripts/build.sh >build.log 2>&1 || {

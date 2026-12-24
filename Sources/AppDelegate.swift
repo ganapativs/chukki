@@ -251,6 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(window.contentView)
         NSApp.activate(ignoringOtherApps: true)
+        syncPerf()
         updateActivityToken()
         activityObservers.append(
             NotificationCenter.default.addObserver(
@@ -440,6 +441,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 }
             case .extensionBridge:
                 ExtensionBridge.shared.syncWithSetting()
+            case .debugMode: self.syncPerf()
             case .hotKeyMods:
                 self.hotKeys.forEach { UnregisterEventHotKey($0) }
                 self.hotKeys = []
@@ -805,7 +807,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         ExtensionBridge.shared.stop()
         SmartRulesStore.shared.flush()
         IssueReportSession.cleanupAllTempDirs(forceAll: true)
-        defer { flushLog() }  // coalesced repeats + quit rows reach run.log before the process ends
+        defer {
+            flushLog()  // coalesced repeats + quit rows reach run.log before the process ends
+            if Perf.on { Perf.shared.settle() }
+        }
         canvas?.windClock?.invalidate()
         if !quitPhase.isOver {
             canvas?.letGo()
@@ -823,6 +828,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         log("Stage Manager: back on, read back as \(stageManagerIsOn() ? "on" : "OFF")")
     }
     @objc func openSettings() { SettingsWindow.show() }
+    /// Debug Mode on or off (Perf.swift): at the start and when the setting changes.
+    func syncPerf() {
+        Perf.shared.canvasSeen = { [weak self] in self?.canvas?.outOfSight == false }
+        Perf.shared.sync(Settings.shared.bool(.debugMode), screen: window?.screen ?? NSScreen.main)
+    }
     /// The canvas comes to the front. Calling activate() three times did nothing for 28 s when another app was
     /// active, so: ask; 0.15 s later, if still not active, make it frontmost by Accessibility; 0.3 s after
     /// that, open it by Launch Services, as a Dock click does. Each step that runs writes a log row.

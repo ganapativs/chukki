@@ -652,7 +652,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
 
     var mini: MiniPlayer?, miniNow: CGFloat = 0, miniClosed = Set<CGWindowID>()  // MiniPlayer.swift
     var presenter: Presenter?, directTile: Tile?, directLast: (IOSurface, CGRect)?, directAt = 0.0, directN = 0,
-        directStill = 0  // Presenter.swift
+        directStill = 0, directRun = 0  // Presenter.swift
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true

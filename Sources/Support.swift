@@ -272,7 +272,9 @@ let logURL: URL = {
 /// Main-thread work over 4 ms is half a frame at 120 per second: the log names it, so a late frame has a cause.
 func slow(_ what: String, _ t0: Double) {
     let ms = (CACurrentMediaTime() - t0) * 1000
-    if ms > 4 { log(String(format: "slow: %@ %.1f ms on the main thread", what, ms)) }
+    guard ms > 4, logsAll || Perf.on else { return }
+    log(String(format: "slow: %@ %.1f ms on the main thread", what, ms))
+    if Perf.on { Perf.shared.row("slow", ["what": what, "ms": ms]) }
 }
 /// Questions and orders to Chrome that need no answer on the main thread. Chrome answers on its own main thread:
 /// while it is busy (a window opens), a question waits there.
@@ -424,7 +426,18 @@ func flushLog() {
     }
 }
 
+/// Test copies write every row. So does Debug Mode (Settings > General). Else only what a problem cannot be told without.
+private let logsAll = hooks || CommandLine.arguments.contains { ["--selfcheck", "--sweep"].contains($0) }
+func necessary(_ s: String) -> Bool {
+    [
+        "start:", "quit:", "lid:", "stage:", "Stage Manager:", "update:", "state:", "capture:", "wake:", "full screen:",
+        "diagnostics:", "debug:",
+    ].contains { s.hasPrefix($0) } || s.contains("fail") || s.contains("error") || s.contains("refused")
+}
 func log(_ s: String) {
+    let all = logsAll || Perf.on
+    guard all || necessary(s) else { return }
+    if Perf.on { Perf.shared.row("log", ["m": s]) }
     // Tests read times in ms (tests/screen.sh H1); a normal run keeps whole seconds.
     let prefix =
         hooks

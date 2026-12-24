@@ -33,10 +33,23 @@ scripts/install-from-source.sh
 
 It copies over `/Applications/Chukki.app` in place, so macOS keeps the permissions. It stops if Chukki is open. Keep a single `Chukki.app` on disk otherwise, because macOS lists every copy it has started.
 
+## Debug Mode
+
+Settings > General > Debug Mode records what was slow: every late frame, each window's pictures, flights, pans and swipes between desktops frame by frame as they reached the glass, the time from a key to its picture, and the CPU, GPU, memory, heat and power of the Mac. Off by default, and then `run.log` has only what a problem cannot be told without. The files are in `~/Library/Logs/Chukki/perf`, outside the app, so an update keeps them; each says which version, build and macOS made it. They go after 7 days, or when all of them reach 1 GB. No page titles, no addresses, never which key.
+
+```sh
+scripts/perf.py                  # the last hour: what was late, where, and what the Mac did beside it
+scripts/perf.py --last 1d        # versions of the app are counted apart
+scripts/perf.py --at 10:28       # two minutes around a moment, row by row
+```
+
+Measure before and after a change with this, not by feel. What the numbers cannot say: `sys.gpu` is a percent of the GPU's clock of that moment, which only root may read (compare it with `watts`); a `key` row that went `via: layer` ends at the commit, one or two frames before the glass; and a page that moves by itself answers a key too soon, so read the middle of many. While it is on, Debug Mode has a dot of 3 points at the left edge of the screen that draws during swipes and moves only.
+
 ## Logs and settings
 
 ```sh
 tail -f ~/Library/Logs/Chukki/run.log                  # run-prev.log is the launch before
+# the next two need Debug Mode, or a test copy
 grep -E "song:|play:" ~/Library/Logs/Chukki/run.log    # what it read from a music page, and what it pressed
 grep -E "quit:|open:" ~/Library/Logs/Chukki/run.log    # every step of a quit
 defaults read app.chukki.mac                           # all settings

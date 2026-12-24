@@ -145,7 +145,10 @@ func watchFingers() {
             // swipe between desktops.
             if fingersLeave(moving), !swipeSent {
                 swipeSent = true
-                DispatchQueue.main.async { onFingers?(moving) }
+                DispatchQueue.main.async {
+                    onFingers?(moving)
+                    if Perf.on { Perf.shared.swiping() }
+                }
             }
             if !pinchSent, pinches(spots) {
                 pinchSent = true

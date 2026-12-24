@@ -1917,7 +1917,21 @@ struct GeneralPane: View {
                     Spacer()
                 }
             }
+
+            Section(Copy.Pref.debug) {  // Perf.swift
+                Toggle(isOn: s.on(.debugMode)) {
+                    Text(Copy.Pref.debugMode)
+                    Text(Copy.Pref.debugNote)
+                }
+                if s.bool(.debugMode) {
+                    Button(Copy.Pref.debugShow) {
+                        haptic(.press)
+                        NSWorkspace.shared.open(Perf.shared.dir)
+                    }
+                }
+            }
         }
+        .onChange(of: s.bool(.debugMode)) { _, _ in Panes.refit() }
         .onAppear { s.readLogin() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             s.readLogin()

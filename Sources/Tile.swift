@@ -205,6 +205,9 @@ final class Tile: NSObject, SCStreamOutput {
         holdTill = seconds.map { mach_absolute_time() + UInt64($0 * Double(Tile.second)) } ?? .max
         Tile.lock.unlock()
     }
+    // Debug Mode, under Tile.lock (Perf.swift): the time between this second's pictures, and from the stage to here
+    static var recording = false
+    var came: [Double] = [], cameAt = 0.0, lags = (sum: 0.0, most: 0.0, n: 0)
     var complete = 0, idle = 0, skipped = 0, overwritten = 0, stretch = 0, longest = 0, lastStageTime: UInt64 = 0,
         pictureStageTime: UInt64 = 0, fast = false  // fast: under Tile.lock, the stream is at the stage's rate
     var lod = LOD(res: 0, fps: 0), wanted = LOD(res: 0, fps: 0)  // wanted is applied a few tiles per frame
@@ -1076,6 +1079,7 @@ final class Tile: NSObject, SCStreamOutput {
         let ptrOver = pointerActive
         let sides = edges
         let watch = watched && !skipVideoLook
+        let timed = Tile.recording && fast
         let needProbe = _needsReflowProbe
         let probeSizes = _reflowSizes
         let wait = partWait
@@ -1109,8 +1113,8 @@ final class Tile: NSObject, SCStreamOutput {
                 CGRect(dictionaryRepresentation: $0 as CFDictionary)
             }
             let all = r.map { Tile.whole($0.size, bw, bh) } ?? false
-            // Throttle CGEventSource IPC to 100 ms instead of every 8 ms frame.
-            if now - inputCheckAt > 0.1 {
+            // Every 100 ms, but every frame while frames are skipped below: the first key after a pause ends that at once.
+            if now - inputCheckAt > (quiet > stageHz * 2 ? 0.008 : 0.1) {
                 inputCheckAt = now
                 inputIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput)
                 keyIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
@@ -1156,6 +1160,10 @@ final class Tile: NSObject, SCStreamOutput {
             ? (isGutterFrame(surface, oldSize: probeSizes.old, newSize: probeSizes.new), surfaceSignature(surface))
             : nil
 
+        if timed, mine, showFrame, !stillFrame {  // Debug Mode: how long after your last key this picture came
+            Perf.shared.typed(
+                age: CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown), at: now)
+        }
         // Lock #2: coalesce frame counters, reflow probe, and either direct Metal fast-path or paced/pending delivery.
         var directTarget: (presenter: Presenter, crop: CGRect)?
         var flushDirect = false
@@ -1174,6 +1182,7 @@ final class Tile: NSObject, SCStreamOutput {
         let surf = unsafeBitCast(surface, to: IOSurface.self)
         if !stillFrame, mine, showFrame, !closed {
             if let reflowResult { _reflowProbe = reflowResult }
+            if Tile.recording { noteCame(now, stageTime) }
             if fast, !hasPartCrop, var feed = directFeed, let p = feed.presenter, p.live,
                 bw == feed.width, bh == feed.height
             {

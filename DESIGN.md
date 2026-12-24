@@ -217,6 +217,8 @@ Shortcuts pane shows the sheet, in a list that scrolls. General also holds About
 
 **The hint line goes.** In its place: the `keyboard` button and a first-run coach line above the toolbar: "Click a window to work in it. ⌃⌥K finds any window." It fades after the first click into a tile and the first jump; never after 3 launches. Key `coachDone`.
 
+**Debug Mode** (General, last section; `Perf.swift`). One switch, off by default, and with it on a button that shows the files in Finder. The note says what is recorded, that it stays on this Mac for 7 days and 1 GB at most, and that it holds no titles and no addresses. Key `debugMode`.
+
 ## 8. Toolbar and placement
 
 Top-center (default; optional bottom-left via `toolbarPlace`), compact 7-icon glass capsule (262 × 34 pt, radius 17 pt): `plus` (menu grows down when Top, up when Left), `rectangle.3.group` (All Windows), `wand.and.rays` (Magic Fit / Arrange; right-click for all layouts), `magnifyingglass` (Go to Window), divider, `lock.open`/`lock.fill` with its chevron (`chevron.down` when Top, `chevron.up` when Left), `eye.slash` (Zen Mode), and `ellipsis` (overflow: Fit All with count/zoom, Arrange submenu, Scenes, Show Minimap toggle, Shortcuts, Settings). Moving the Command Pill to top-center leaves bottom-center 100% open for the macOS Dock and bottom-left clear for vertical-tab browsers. Zen Mode collapses the chrome into a single top-center capsule (30 pt tall, radius 15 pt, `chevron.down` when Top / `chevron.up` when Left). Clock sits top-left when Top (bottom-left beside the toolbar when Left). PlayBar sits flush bottom-right, honoring `rightDockClearance()` when the Dock is on the right.

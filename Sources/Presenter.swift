@@ -207,6 +207,7 @@ final class Presenter {
                 }
             }
             d.addPresentedHandler { [weak self] d in
+                if Perf.on, d.presentedTime > 0 { Perf.shared.shown(at: d.presentedTime, via: "metal") }
                 if let self, d.presentedTime > 0 {
                     self.lock.lock()
                     let becameLive = !self.stopped && !self.onScreen
@@ -326,7 +327,11 @@ extension CanvasView {
             }
         }
         let now = CACurrentMediaTime()
-        let moves = now - directAt < 0.09  // 90 ms covers 24/23.976 fps cinema + 1-frame jitter cleanly
+        // Metal is for what moves: it takes a frame longer to your screen (31 ms from the page, 22 as contents, measured).
+        // Typing is one or two pictures a key, and on Metal each letter came that frame later. 60 ms: a film's 42 and a
+        // frame of jitter.
+        directRun = now - directAt < 0.06 ? directRun + 1 : 0
+        let moves = Self.runs(directRun)
         directAt = now
         directN += 1
         // Cap full-screen video drawable size to native display pixel bounds while preserving exact aspect ratio.
@@ -378,6 +383,10 @@ extension CanvasView {
         }
         return isLive
     }
+    /// Pictures that followed each other closely: enough for a scroll, a film or an animation, not for a key.
+    static func runs(_ n: Int) -> Bool { n >= 6 }
+    /// Under 20 pictures a second nothing moves: fast typing is less, a film is 24.
+    static func rests(pictures: Int) -> Bool { pictures < 20 }
     /// keep: the last picture becomes the layer's contents, so nothing changes on your screen. Not when the
     /// caller sets a newer one.
     func endDirect(keep: Bool = true) {
@@ -404,7 +413,7 @@ extension CanvasView {
         CATransaction.commit()
     }
     /// Once a second: a new pass when the pressure on the Mac changed, the direct fast-path counters, and tears
-    /// down idle Metal drawables (8 s while focused/full-screen, 2 s otherwise) without writing `t.layer.contents`
+    /// down idle Metal drawables (8 s in a page's full screen, 1 s otherwise) without writing `t.layer.contents`
     /// every second underneath the opaque Metal layer.
     func restDirect() {
         let wasPressure = Self.lastReportedPressure
@@ -422,9 +431,10 @@ extension CanvasView {
             return
         }
         syncDirectFromTile(t)
-        directStill = directN < 10 ? directStill + 1 : 0
+        directStill = Self.rests(pictures: directN) ? directStill + 1 : 0
         directN = 0
-        let idleLimit = (inside === t || page?.id == t.id) ? 8 : 2
+        // A page's full screen waits longer: a film can stand still. A window you work in does not: you type there next.
+        let idleLimit = page?.id == t.id ? 8 : 1
         if directStill >= idleLimit {
             endDirect()
         } else {
