@@ -1,6 +1,6 @@
-// Two windows change places, each at the size of the place it goes to. Hold a window over another and that one offers
-// both: Stack on its left half, Swap on its right. What is lit is what happens when you let go. Also Swap With, in the
-// strip's menu and in Arrange, for the keyboard and VoiceOver.
+// What a window held over another one offers: Stack, Split and Swap, by where your hand is. What is lit is what happens
+// when you let go. Swap: the two change places, each at the size of the place it goes to. Also Stack With, Split With and
+// Swap With, in the strip's menu and in Arrange, for the keyboard and VoiceOver.
 import AppKit
 
 /// Where a window of `size` stands in a cell: whole, in the middle, its title in line with the cell's top. Never past
@@ -10,18 +10,34 @@ func seat(_ size: CGSize, in cell: CGRect, zoom: CGFloat) -> (centre: CGPoint, z
     return (CGPoint(x: cell.midX, y: cell.maxY - size.height * k / 2), k)
 }
 
-/// The two choices on the window you hold another one over. One solid capsule, a plate that slides under the choice.
+/// What a drop does. In the order of the bar, from the left.
+enum Drop: Int, CaseIterable {
+    case stack, split, swap
+    var title: String { [Copy.Strip.stack, Copy.Strip.split, Copy.Strip.swap][rawValue] }
+    var icon: String { ["stack", "splitWith", "swapWith"][rawValue] }
+    /// The choice for a hand `x` points from the middle, with parts `w` wide. 6 points of rest at each border, so a hand
+    /// that stands there does not flicker between two. now: the one that is lit.
+    static func at(_ x: CGFloat, part w: CGFloat, now: Drop?) -> Drop {
+        let edge = { (border: CGFloat, right: Drop) -> Bool in
+            x > border + (now.map { $0.rawValue >= right.rawValue ? -6 : 6 } ?? 0)
+        }
+        return edge(w / 2, .swap) ? .swap : edge(-w / 2, .split) ? .split : .stack
+    }
+}
+
+/// The choices on the window you hold another one over. One solid capsule, a plate that slides under the choice.
 final class DropBar: CALayer {
-    static let part = CGSize(width: 92, height: 34)
-    private let plate = CALayer(), marks = [CALayer(), CALayer()], texts = [CATextLayer(), CATextLayer()]
-    private(set) var swaps = false
+    static let part = CGSize(width: 84, height: 34)
+    private let plate = CALayer(), marks = Drop.allCases.map { _ in CALayer() },
+        texts = Drop.allCases.map { _ in CATextLayer() }
+    private(set) var choice = Drop.stack
 
     override init() {
         super.init()
         let p = Self.part
         let still = Chrome.still("position", "bounds", "contents", "hidden", "opacity", "backgroundColor")
         actions = still
-        bounds = CGRect(x: 0, y: 0, width: p.width * 2 + 6, height: p.height + 6)
+        bounds = CGRect(x: 0, y: 0, width: p.width * CGFloat(Drop.allCases.count) + 6, height: p.height + 6)
         cornerRadius = bounds.height / 2
         cornerCurve = .continuous
         borderWidth = 1
@@ -30,7 +46,7 @@ final class DropBar: CALayer {
         plate.cornerRadius = p.height / 2
         plate.cornerCurve = .continuous
         addSublayer(plate)
-        for (i, s) in [Copy.Strip.stack, Copy.Strip.swap].enumerated() {
+        for (i, s) in Drop.allCases.map(\.title).enumerated() {
             let w = (s as NSString).size(withAttributes: [.font: Tokens.font(Tokens.keyCap)]).width.rounded(.up) + 2
             let x = 3 + p.width * CGFloat(i) + ((p.width - 20 - w) / 2).rounded()
             marks[i].actions = still
@@ -54,17 +70,17 @@ final class DropBar: CALayer {
         backgroundColor = Tokens.solid(light: th.light).cgColor
         borderColor = th.ink.withAlphaComponent(highContrast ? 0.5 : 0.18).cgColor
         plate.backgroundColor = Tokens.accentFill(v)
-        for (i, id) in ["stack", "swapWith"].enumerated() {
-            let lit = (i == 1) == swaps
+        for (i, d) in Drop.allCases.enumerated() {
+            let lit = d == choice
             let c = lit ? Tokens.onAccent(v) : th.ink.withAlphaComponent(Tokens.inkPrimary).cgColor
-            marks[i].contents = Chrome.mark(NSColor(cgColor: c) ?? th.ink, Copy.icons[id]!, "")
+            marks[i].contents = Chrome.mark(NSColor(cgColor: c) ?? th.ink, Copy.icons[d.icon]!, "")
             texts[i].foregroundColor = c
             texts[i].contentsScale = scale
         }
     }
-    func choose(_ on: Bool, in v: NSView, scale: CGFloat, slides: Bool) {
-        swaps = on
-        let to = 3 + Self.part.width / 2 + (on ? Self.part.width : 0)
+    func choose(_ d: Drop, in v: NSView, scale: CGFloat, slides: Bool) {
+        choice = d
+        let to = 3 + Self.part.width * (CGFloat(d.rawValue) + 0.5)
         if slides {
             let a = CABasicAnimation(keyPath: "position.x")
             a.fromValue = plate.presentation()?.position.x ?? plate.position.x
@@ -104,8 +120,11 @@ extension CanvasView {
         guard !seen.isNull else { return }
         let scale = max(window?.backingScaleFactor ?? 2, 1)
         let fresh = dropBar.isHidden
-        // a few points of rest at the middle, so a hand that stands there does not flicker between the two
-        let on = hand.map { $0.x > seen.midX + (fresh ? 0 : dropBar.swaps ? -6 : 6) } ?? false
+        // under the bar's own parts; on a small window its thirds
+        let was = dropBar.choice
+        let d = Drop.at(
+            hand.map { $0.x - seen.midX } ?? -.infinity, part: min(DropBar.part.width, seen.width / 3),
+            now: fresh ? nil : dropBar.choice)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -114,27 +133,57 @@ extension CanvasView {
         dropBar.position = CGPoint(
             x: min(max(seen.midX, half.width), bounds.width - half.width).rounded(),
             y: min(max(seen.midY, half.height), bounds.height - half.height).rounded())
-        if fresh || on != dropBar.swaps {
-            dropBar.choose(on, in: self, scale: scale, slides: !fresh && !calm)
+        if fresh || d != dropBar.choice {
+            dropBar.choose(d, in: self, scale: scale, slides: !fresh && !calm)
             if !fresh { haptic(.pass) }
         }
         dropBar.blend(hidden: false, Tokens.hoverIn)
-        if on {
-            let to = seat(t.size, in: cell(g.tile, at: g.home), zoom: t.zoom)
+        if d != .stack {
+            // where the other window goes, or what the two will take together
+            let to: CGRect
+            if d == .swap {
+                let q = seat(t.size, in: cell(g.tile, at: g.home), zoom: t.zoom)
+                let size = CGSize(width: t.size.width * q.zoom, height: t.size.height * q.zoom)
+                to = CGRect(
+                    x: q.centre.x - size.width / 2, y: q.centre.y - size.height / 2, width: size.width,
+                    height: size.height)
+            } else {
+                to = splitRoom(g.tile, t, mid: t.layer.position, zoom: ownZoom(t))
+            }
             if swapGhost.superlayer == nil {
                 swapGhost.actions = Chrome.ringActions
                 swapGhost.cornerCurve = .continuous
                 world.insertSublayer(swapGhost, at: 0)
+                ghostSeam.actions = Chrome.ringActions
+                swapGhost.addSublayer(ghostSeam)
             }
             let k = max(cam.scale, 0.01)
-            swapGhost.bounds.size = CGSize(width: t.size.width * to.zoom, height: t.size.height * to.zoom)
-            swapGhost.position = to.centre
-            swapGhost.cornerRadius = Chrome.radius * to.zoom
+            // from one choice to the other the frame goes there, it does not jump
+            if !calm, was != d, !swapGhost.isHidden, let from = swapGhost.presentation() {
+                for (key, a, b) in [
+                    ("position", NSValue(point: from.position), NSValue(point: CGPoint(x: to.midX, y: to.midY))),
+                    ("bounds.size", NSValue(size: from.bounds.size), NSValue(size: to.size)),
+                ] {
+                    let m = CABasicAnimation(keyPath: key)
+                    (m.fromValue, m.toValue, m.duration, m.timingFunction) = (a, b, Tokens.hoverOut, easeOut)
+                    swapGhost.add(m, forKey: key)
+                }
+            }
+            swapGhost.bounds.size = to.size
+            swapGhost.position = CGPoint(x: to.midX, y: to.midY)
+            swapGhost.cornerRadius = Chrome.radius * to.height / max(d == .swap ? t.size.height : bounds.height, 1)
             swapGhost.borderWidth = Tokens.focusRing / k
             swapGhost.borderColor = Tokens.accent.cgColor
             swapGhost.backgroundColor = Tokens.accent.withAlphaComponent(0.12).cgColor
+            ghostSeam.isHidden = d != .split
+            ghostSeam.backgroundColor = Tokens.accent.cgColor
+            ghostSeam.frame = CGRect(
+                x: swapGhost.bounds.midX - Tokens.focusRing / k / 2, y: 0, width: Tokens.focusRing / k,
+                height: swapGhost.bounds.height)
         }
-        swapGhost.blend(hidden: !on, Tokens.hoverIn)
+        // over the window it is about: its frame says what it becomes. Under all others for a swap: an empty place
+        swapGhost.zPosition = d == .split ? 1 : 0
+        swapGhost.blend(hidden: d == .stack, Tokens.hoverIn)
     }
 
     /// a goes to b's place and b to a's. A stack goes with its cards. home: a's place before the drag.
@@ -144,7 +193,7 @@ extension CanvasView {
         endFull()
         if fan != nil { gather() }
         let (a, b) = (pile(a)?.first ?? a, pile(b)?.first ?? b)
-        guard a !== b else { return }
+        guard a !== b, split(of: a) == nil, split(of: b) == nil else { return }
         let was = before ?? centres()
         let z = zooms()
         let (from, to) = (cell(a, at: home ?? a.layer.position), cell(b, at: b.layer.position))
@@ -162,6 +211,27 @@ extension CanvasView {
         layoutMap()
         savePlaces()
         log("swap: window \(a.id) and window \(b.id)")
+    }
+    /// t and u become a split, each on the side it is on: `x`, where t was.
+    func splitDrop(_ t: Tile, _ u: Tile, x: CGFloat, before: [CGWindowID: CGPoint]? = nil, was: [[CGWindowID]]? = nil) {
+        let at = u.layer.position
+        let (a, b) = x > at.x ? (u, t) : (t, u)
+        if makeSplit(a, b, mid: at, zoom: ownZoom(u), before: before, was: was) != nil {
+            haptic(.land)
+        } else if let home = before?[t.id] {  // a lock, or a page in full screen: back to where it was
+            if let was { piles = was }
+            glideTiles([t.id: home], from: nil, spring: Tokens.snapRelease)
+            layPiles()
+        }
+    }
+    @objc func splitWithItem(_ i: NSMenuItem) {
+        guard let t = tiles[CGWindowID(i.tag)], let o = (i.representedObject as? CGWindowID).flatMap({ tiles[$0] })
+        else {
+            return
+        }
+        let home = cam.near(tileView(t))
+        splitDrop(t, o, x: t.layer.position.x)
+        if home, let p = split(of: t) { openSplit(p, on: t) }  // you work in it: you go on in the split
     }
     @objc func swapWithItem(_ i: NSMenuItem) {
         if let t = tiles[CGWindowID(i.tag)], let o = (i.representedObject as? CGWindowID).flatMap({ tiles[$0] }) {

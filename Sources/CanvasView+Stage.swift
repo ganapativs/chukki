@@ -24,6 +24,7 @@ struct SavedLayoutSnapshot: Codable, Equatable {
     var colours: [String: String]
     var stacks: [[UInt32]]
     var view: [Double]?
+    var splits: [[Double]]?  // SplitPair.saved; a file from before has none
 }
 
 private let layoutSnapshotQueue = DispatchQueue(label: "chukki.layout.snapshot", qos: .utility)
@@ -139,6 +140,7 @@ extension CanvasView {
         if piles.isEmpty, !snap.stacks.isEmpty {
             piles = snap.stacks.map { $0.map { CGWindowID($0) } }.filter { $0.count > 1 }
             UserDefaults.standard.set(snap.stacks, forKey: "stacks")
+            splits = (snap.splits ?? []).compactMap(SplitPair.init(saved:)).filter { piles.contains($0.pile) }
         }
         if UserDefaults.standard.array(forKey: "view") == nil, let v = snap.view, v.count == 3 {
             UserDefaults.standard.set(v, forKey: "view")
@@ -188,6 +190,7 @@ extension CanvasView {
             mix(0xff01)
             for id in p { mix(UInt64(id)) }
         }
+        for v in splits.flatMap(\.saved) { mix(v.bitPattern) }
         return h
     }
 
@@ -209,7 +212,8 @@ extension CanvasView {
             names: tileNames,
             colours: tileColours,
             stacks: piles.map { $0.map { UInt32($0) } },
-            view: !tiles.isEmpty ? [Double(cam.scale), Double(cam.offset.x), Double(cam.offset.y)] : nil)
+            view: !tiles.isEmpty ? [Double(cam.scale), Double(cam.offset.x), Double(cam.offset.y)] : nil,
+            splits: splits.map(\.saved))
         let url = Self.defaultLayoutSnapshotURL
         if force {
             layoutSnapshotQueue.sync {
@@ -256,8 +260,14 @@ extension CanvasView {
                 checkState()
             } else {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-                    guard let self, self.stages.isEmpty, !Tile.quitting else { return }
-                    self.makeStage(retry: true)
+                    // another display can have come or gone meanwhile
+                    DisplayGate.whenQuiet {
+                        // behind a shut lid it would be the only display; a screen that comes back makes it (screenChanged)
+                        guard let self, self.stages.isEmpty, !Tile.quitting, !lidClosed() || outsideScreen() else {
+                            return
+                        }
+                        self.makeStage(retry: true)
+                    }
                 }
             }
             return
@@ -485,7 +495,9 @@ extension CanvasView {
                 )
             }
             // a page in full screen on it: out first, however long that takes
-            guard !pageUp else { return pagesOut { [weak self] _ in self?.layoutStage(settled: true) } }
+            guard !pageUp else {
+                return pagesOut { [weak self] _ in DisplayGate.whenQuiet { self?.layoutStage(settled: true) } }
+            }
             // Re-check after any async pagesOut wait so a lid-close or wake overlap cannot remove the last display.
             guard
                 mayDropMainStage(
@@ -514,7 +526,7 @@ extension CanvasView {
             let moved = ids.map { CGDisplayBounds($0).origin } != at
             if moved, pageUp {
                 whereStages()
-                return pagesOut { [weak self] ok in self?.layoutStage(move: ok) }
+                return pagesOut { [weak self] ok in DisplayGate.whenQuiet { self?.layoutStage(move: ok) } }
                 // no display moves under a page's full screen: out first. Chrome keeps it there:
                 // they stay where they are, and the app takes that as their place
             }
@@ -763,6 +775,10 @@ extension CanvasView {
         return flipY(window.convertToScreen(convert(cam.toView(t.layer.frame), to: nil)))
     }
 
+    /// A window is on its way to this place on the hidden display: the others there keep their last picture (lookAway).
+    func landing(at p: CGPoint, not t: Tile? = nil) {
+        for u in tiles.values where u !== t && place(u)?.origin == p { u.lookAway() }
+    }
     // Brings a window to its place. A new window can still be opening, full screen, or mid-move: look again
     // every 0.4 s until its frame is right. of: the ask that a later look belongs to. The newest ask goes on alone, so
     // anyone may ask at any time.
@@ -788,6 +804,7 @@ extension CanvasView {
             }
         }
         if tries == 0 {
+            landing(at: r.origin, not: t)
             for u in tiles.values where u !== t && samePlace(u, t) { u.newcomer = true }
             streamsCheckDue = true
             wake()
@@ -919,7 +936,7 @@ extension CanvasView {
         // 55 to 58 pictures a second for unchanged pages; the part-of-display stream 1 to 78. A change of
         // focus needs no new stream.
         for u in tiles.values where u.staged && samePlace(u, t) {
-            u.region = focus !== u && sharesPlace(u) ? nil : place(u)
+            u.region = focus !== u && !inSplit(u) && sharesPlace(u) ? nil : place(u)
         }
         // tick gives the streams their new part of the stage; a sleeping link kept the old one until the
         // next refresh (row 11 of review code-3)
@@ -1020,7 +1037,7 @@ extension CanvasView {
         guard t.staged, let ax = t.ax, let app = t.app else { return }
         // If focusing an unpinned tile that shares a stage slot with an Always-Live pinned tile, move this tile
         // to an unpinned slot so focusing it never pauses the pinned window.
-        if !isPinnedLive(t), !places.isEmpty,
+        if !isPinnedLive(t), !inSplit(t), !places.isEmpty,
             pinnedLive.contains(where: { id in tiles[id].map { samePlace($0, t) } ?? false })
         {
             let nextSlot = freeSlot(not: t)
@@ -1031,7 +1048,7 @@ extension CanvasView {
         }
         guard let r = place(t) else { return }
         // a shared place has no region
-        if let old = focus, old !== t { old.region = sharesPlace(old) ? nil : place(old) }
+        if let old = focus, old !== t { old.region = sharesPlace(old) && !inSplit(old) ? nil : place(old) }
         if peeking == t.id { peekEnd(t, ax) }  // Saver.swift
         if let f = fan {
             if let i = f.pile.firstIndex(of: t.id) {
@@ -2397,6 +2414,7 @@ extension CanvasView {
                 Self.autoStagingIDs[id] = now
                 let slot = self.freeSlot()
                 let dest = CGRect(origin: self.places[slot].origin, size: CanvasView.workSize)
+                self.landing(at: dest.origin)
                 self.move(pending.ax, to: dest) { [weak self] in
                     guard let self, !Tile.quitting else { return }
                     log("tear-off: staged detached tab window \(id) directly to place \(slot)")
@@ -2434,6 +2452,7 @@ extension CanvasView {
                 Self.autoStagingIDs[id] = CACurrentMediaTime()
                 let slot = self.freeSlot()
                 let dest = CGRect(origin: self.places[slot].origin, size: CanvasView.workSize)
+                self.landing(at: dest.origin)
                 self.move(e, to: dest) { [weak self] in
                     guard let self, !Tile.quitting else { return }
                     log("new: intercepted window \(id) directly to hidden display place \(slot)")
@@ -2487,6 +2506,7 @@ extension CanvasView {
             self.pendingTaken = id
             let asked = self.pollFast - 20
             let dest = CGRect(origin: self.places[self.freeSlot()].origin, size: CanvasView.workSize)
+            self.landing(at: dest.origin)
             self.move(e, to: dest) { [weak self] in
                 guard let self, !Tile.quitting else { return }
                 log(

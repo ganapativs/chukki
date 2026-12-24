@@ -65,8 +65,8 @@ The other keys worth learning first:
 | <kbd>Option</kbd> <kbd>Tab</kbd> | Show all windows, or go into the one under the pointer |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>K</kbd> | Search windows and tabs (`All`, `Windows`, or `Tabs`) |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>J</kbd> | Open Scenes to save and restore canvas snapshots |
-| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>D</kbd> | Split-View Pair Focus on two selected windows |
-| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>X</kbd> | Swap the left and right split-view windows |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>D</kbd> | Make a split of two windows and open it, or go out of it |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>X</kbd> | Swap the two halves of the open split |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>1</kbd> to <kbd>9</kbd> | Jump to a window |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>G</kbd> | Arrange everything in a grid |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>L</kbd> | Lock pan, zoom, or arrange independently |
@@ -93,7 +93,7 @@ Drag one window onto another and both choices show on it. Let go on its left hal
 
 - **Tab-scoped switcher (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>K</kbd>):** filter between `All`, `Windows`, and `Tabs` (`Tab` cycles, `⌘1`–`⌘3` jump) with distinct rows and lazy Accessibility tab indexing so you jump straight into the exact tab.
 - **Scenes (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>J</kbd>):** save and restore named layouts, stacks, colours, and Always-Live pins in `scenes.json`. Reboot-resilient fingerprint matching survives `CGWindowID` resets across browser restarts, with inline Save/Update/Delete and Undo.
-- **Quick Split-View Pair Focus (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>D</kbd>, swap <kbd>Control</kbd> <kbd>Option</kbd> <kbd>X</kbd>):** focus two windows side by side with an interactive 6 pt center seam that snaps between `50/50`, `65/35`, and `35/65` with haptic feedback.
+- **Split (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>D</kbd>, swap <kbd>Control</kbd> <kbd>Option</kbd> <kbd>X</kbd>):** hold a window over another and pick Split. The two stay together on the canvas and open side by side on the whole screen, with a seam that snaps between `50/50`, `65/35` and `35/65`. Unstack takes them apart. It needs two Live Windows.
 - **Smart rules & domain auto-stacking:** opt-in `Settings > Canvas` toggles (`autoStackMedia`, `autoStackDomain`, `autoColorProfile`, all off by default), custom rules in `rules.json`, and `Arrange > Apply Smart Rules`.
 - **Per-browser selector:** `Settings > Canvas > Installed browsers` lets you toggle each installed browser (Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia) individually with live running indicators and an active count pill, while rescuing any hidden-display windows if a browser is turned off.
 - **Multi-browser `+` launcher:** click `+` to open a floating glass launcher with a browser strip and running indicators, per-browser profiles (with quiet one-click Private pills on multi-profile browsers and explicit Normal/Private rows otherwise), a Web Apps grid, and live search across browsers, profiles, private modes, and apps (`←`/`→` switches browsers, `⌘1`–`⌘7` jump, `⌥↵` opens in Private).
@@ -105,14 +105,14 @@ Drag one window onto another and both choices show on it. Let go on its left hal
 
 ![Scenes modal with saved workspace snapshots and procedural mini-maps](assets/screenshots/scenes.png)
 
-![Quick Split-View Pair Focus with a Chrome window and a Safari window side by side](assets/screenshots/split-focus.png)
+![A split with a Chrome window and a Safari window side by side](assets/screenshots/split-focus.png)
 
 Some other things it does:
 
 - Arranges windows by grid, browser profile, last use, or around the one you are in.
 - Detects playing audio per process over CoreAudio, pulls crisp Retina covers, and drives playback across Chrome, Safari, Firefox, Brave, Edge, Dia, Music, and Spotify without stealing scroll focus on track changes, plus an equalizer in [eight looks](assets/screenshots/equalizer.png).
 - Keeps a playing video in the corner when you move away from it.
-- Moves a window out to your desktop, and back in. Shows a one-click Rescue toast when protected video goes black, with an opt-in auto-rescue setting in `Settings > Canvas > Smart rules`.
+- Moves a window out to your desktop, and back in: click its mark on the canvas, right-click Chukki in the Dock, or press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>B</kbd> in the window. Shows a one-click Rescue toast when protected video goes black, with an opt-in auto-rescue setting in `Settings > Canvas > Smart rules`.
 - Defaults haptic feedback to Snaps only, adds short acoustic cues timed to your actions, and includes a 5-chapter interactive tour (`Help > Interactive Tour…`).
 - Comes with 18 worlds to put behind your windows, one of them your own Mac desktop picture, and takes up to 50 images of your own.
 - Takes its hidden display away while you close the lid, on MacBooks with a lid angle sensor, and has it back about 3 seconds after you open it.

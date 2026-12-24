@@ -1,8 +1,38 @@
 // Move out: a window leaves the canvas and is a plain Chrome window on your desktop again, until you bring it back
-// or Chukki opens again. macOS gives every capture a black picture of protected video, so only the real window can
-// show it, and moving out is the way to watch it.
+// or Chukki opens again. macOS leaves protected video out of every capture, so only the real window can show it, and
+// moving out is the way to watch it.
 import AppKit
 import IOSurface
+
+/// Where a page has its videos (units of the window, y down): one question. Chromium has no word for a video, but it
+/// answers the one for pictures with the videos too, and only those are plain groups (IsImageOrVideo, Chrome 159).
+/// WebKit gives pictures alone: none are found there.
+func videosOn(_ page: AXUIElement, _ window: AXUIElement) -> [CGRect] {
+    var v: CFTypeRef?
+    let ask: [String: Any] = [
+        "AXSearchKey": "AXGraphicSearchKey", "AXDirection": "AXDirectionNext", "AXResultsLimit": 50,
+        "AXVisibleOnly": true, "AXImmediateDescendantsOnly": false,
+    ]
+    AXUIElementCopyParameterizedAttributeValue(
+        page, "AXUIElementsForSearchPredicate" as CFString, ask as CFDictionary, &v)
+    let found = (v as? [AXUIElement] ?? []).compactMap { e -> (on: Bool, r: CGRect)? in
+        let a = axValues(e, [kAXRoleAttribute, kAXEnabledAttribute, kAXPositionAttribute, kAXSizeAttribute])
+        guard a[0] as? String == kAXGroupRole, let r = axRect(a[2], a[3]) else { return nil }
+        return (a[1] as? Bool ?? false, r)
+    }
+    guard let f = axFrame(window), let p = axFrame(page) else { return [] }
+    return videoBoxes(found, page: p, window: f)
+}
+/// The ones in sight and large enough to watch (as miniPart). on: false for a video that has nothing to play.
+func videoBoxes(_ found: [(on: Bool, r: CGRect)], page: CGRect, window f: CGRect) -> [CGRect] {
+    found.compactMap {
+        let r = $0.r.intersection(page).intersection(f)
+        guard $0.on, !r.isNull, r.width >= 240, r.height >= 135 else { return nil }
+        return CGRect(
+            x: (r.minX - f.minX) / f.width, y: (r.minY - f.minY) / f.height, width: r.width / f.width,
+            height: r.height / f.height)
+    }
+}
 
 /// Tracks a DRM-protected video window moved out to the desktop so Chukki can offer a 1-click return when paused or finished.
 struct DRMOutWatch {
@@ -50,11 +80,12 @@ extension CanvasView {
             guard let ax = t.ax, let pid = t.pid else { continue }
             movedOut[t.id] = ax
             if focus === t { focus = nil }  // no jump to the next window: you go with this one
-            let size = sizeKept(t)
+            let size = split(of: t)?.was(t.id) ?? sizeKept(t)  // not the half's
             let zoom = ownZoom(t)
             let to = outFrame(home: home(t), size: size, on: screen)
             let name = tileNames[String(t.id)] ?? t.tabTitle ?? t.window?.title ?? ""
             let own = CGSize(width: size.width * zoom, height: size.height * zoom)
+            outNames[t.id] = name
             let piled = piles.contains { $0.contains(t.id) }
             let seen = calm ? nil : still(t)
             forget(t)
@@ -134,7 +165,7 @@ extension CanvasView {
         t.expect = id
         t.note = name
         t.appIcon = icon
-        t.card = CGSize(width: 52 + w + 14, height: 52)
+        t.card = CGSize(width: 52 + w + 32, height: 52)
         face.frame = CGRect(origin: .zero, size: t.card)
         face.backgroundColor = fill.cgColor
         face.cornerRadius = Tokens.Radius.tile
@@ -172,8 +203,18 @@ extension CanvasView {
         out.contents = Chrome.mark(fill, "arrow.up.forward", Copy.Strip.isOut, size: 7, weight: .heavy)
         out.contentsGravity = .center
         out.contentsScale = 2
+        let cross = CALayer()
+        cross.frame = CGRect(x: t.card.width - 26, y: 26, width: 18, height: 18)
+        cross.cornerRadius = 9
+        cross.contents = Chrome.mark(
+            k.withAlphaComponent(Tokens.inkPrimary), "xmark", Copy.Strip.leaveIt, size: 8, weight: .bold)
+        cross.opacity = 0.6
+        cross.contentsGravity = .center
+        cross.contentsScale = 2
+        t.cross = cross
         face.addSublayer(pic)
         face.addSublayer(out)
+        face.addSublayer(cross)
         loaders.append(t)
         dress(t)
         t.shadow.isHidden = true
@@ -285,6 +326,43 @@ extension CanvasView {
     var outMarks: [Tile] {
         loaders.isEmpty ? [] : loaders.filter { movedOut[$0.expect] != nil || comingBack[$0.expect] != nil }
     }
+    /// The cross of a card: its top right corner, a little more than what you see of it.
+    func onCross(_ ph: Tile, _ p: CGPoint) -> Bool {
+        let v = cam.toView(ph.layer.frame)
+        let k = v.width / max(ph.card.width, 1)
+        return ph.cross != nil && movedOut[ph.expect] != nil
+            && CGRect(x: v.maxX - 32 * k, y: v.maxY - 32 * k, width: 32 * k, height: 32 * k).contains(p)
+    }
+    /// The window stays on your desktop and its card goes. The menus, the Dock's menu and the key still bring it back.
+    func leaveOut(_ ph: Tile) {
+        guard movedOut[ph.expect] != nil else { return }
+        haptic(.press)
+        unmarkOut(ph)
+        log("moved out: the card of window \(ph.expect) closed, the window stays out")
+        guard !UserDefaults.standard.bool(forKey: "outTold") else { return }
+        UserDefaults.standard.set(true, forKey: "outTold")
+        showToast(Copy.Toast.leftOut)
+    }
+    /// What the Dock's menu calls a window you moved out, also when its card is gone.
+    func outName(_ id: CGWindowID) -> String { tileNames[String(id)] ?? outNames[id] ?? Copy.Strip.fallback(Int(id)) }
+    func hasOut(_ pid: pid_t) -> Bool {
+        movedOut.values.contains { e in
+            var p: pid_t = 0
+            return AXUIElementGetPid(e, &p) == .success && p == pid
+        }
+    }
+    /// The key, pressed in a window you moved out: that one comes back, and the canvas with it.
+    func bringBackFront() {
+        guard !movedOut.isEmpty, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
+        focusQueue.async { [weak self] in
+            let id = chromeFocused(pid)
+            DispatchQueue.main.async {
+                guard let self, let id, self.movedOut[id] != nil else { return }
+                self.bringBack([id])
+                (NSApp.delegate as? AppDelegate)?.back()
+            }
+        }
+    }
     func outMark(at p: CGPoint) -> Tile? { outMarks.first { cam.toView($0.layer.frame).contains(p) } }
     /// What the window takes on the canvas when it is back.
     func place(of ph: Tile) -> CGRect {
@@ -292,22 +370,25 @@ extension CanvasView {
         let h = ph.size.height * ph.zoom
         return CGRect(x: ph.layer.position.x - w / 2, y: ph.layer.position.y - h / 2, width: w, height: h)
     }
-    /// Under the pointer a card says what a click does.
-    func hoverMark(_ ph: Tile?) {
+    /// Under the pointer a card says what a click does, on its cross too.
+    func hoverMark(_ ph: Tile?, cross: Bool = false) {
         let ph = ph.flatMap { movedOut[$0.expect] != nil ? $0 : nil }
-        guard ph !== outHover else { return }
-        for (t, on) in [(outHover, false), (ph, true)] {
+        guard ph !== outHover || cross != outOnCross else { return }
+        outOnCross = cross
+        for (t, on) in [(outHover === ph ? nil : outHover, false), (ph, true)] {
             guard let t, let l = t.says, let face = l.superlayer, movedOut[t.expect] != nil else { continue }
             let f = CATransition()
             let k = Settings.shared.theme.ink
             f.duration = on ? Tokens.hoverIn : Tokens.hoverOut
             f.timingFunction = easeOut
             l.add(f, forKey: "says")
-            l.string = on ? Copy.Strip.bringIt : Copy.Strip.isOut
+            l.string = !on ? Copy.Strip.isOut : cross ? Copy.Strip.leaveIt : Copy.Strip.bringIt
             CATransaction.begin()
             CATransaction.setAnimationDuration(f.duration)
             CATransaction.setAnimationTimingFunction(easeOut)
-            face.borderColor = k.withAlphaComponent(on ? 0.4 : Tokens.previewEdge).cgColor
+            face.borderColor = k.withAlphaComponent(on && !cross ? 0.4 : Tokens.previewEdge).cgColor
+            t.cross?.opacity = on && cross ? 1 : 0.6
+            t.cross?.backgroundColor = k.withAlphaComponent(on && cross ? Tokens.keyCapFill * 2 : 0).cgColor
             CATransaction.commit()
         }
         outHover = ph
@@ -373,11 +454,13 @@ extension CanvasView {
         for id in ids {
             mediaState.drmOut.removeValue(forKey: id)
             comingBack[id] = movedOut.removeValue(forKey: id)
+            outNames[id] = nil
         }
         let marks = loaders.filter { ids.contains($0.expect) }
         for ph in marks {
             if outHover === ph { outHover = nil }
             ph.says?.string = Copy.Strip.comingBack
+            ph.cross?.isHidden = true
             whileWaiting(3, ph) { ph.says?.string = Copy.Strip.stillComing }
         }
         if marks.count == 1 { glide(to: tileView(marks[0])) }
@@ -397,7 +480,36 @@ extension CanvasView {
 
     private static var drmWatchBusy = Set<ObjectIdentifier>()
 
-    /// Protected-video detection: the video rect is pure uniform `#000000` for 3 s in a row while audio plays. Not
+    /// Can a video of one flat colour be the one you hear? Not while something moves in the window (that is the one that
+    /// plays), nor while a video floats in its own window: its place in the page is empty then.
+    static func canBeBlank(_ m: Media, videos: Int, rounds: Int, floats: Bool) -> Bool {
+        m == .audio && videos > 0 && rounds == 0 && !floats
+    }
+    /// Asks the page where its videos are: every 5 s, and every 1.5 s once one is blank, as a scroll moves it. Only
+    /// where a page may be asked at all (canInspectBrowserDOM).
+    private func askVideos(_ t: Tile) {
+        guard let ax = t.ax,
+            canInspectBrowserDOM(
+                isWeb: t.isWeb, isAudio: t.media == .audio, inFront: t.frontAudio,
+                isFocusedWindow: t === inside || t === focus,
+                isFocusedBrowserProcess: focusedMultiTabBrowserPIDs().contains(t.pid ?? 0))
+        else {
+            t.videoBoxes = []
+            return
+        }
+        let now = CACurrentMediaTime()
+        guard now - t.videoBoxesAt > (t.blackLooks == 0 ? 5 : 1.5) else { return }
+        t.videoBoxesAt = now
+        mediaQueue.async { [weak t] in
+            guard let t, !Tile.quitting else { return }
+            // a browser's window may show another tab since its player was found
+            let boxes = ((t.isWeb ? t.songPage : nil) ?? pageIn(ax)).map { videosOn($0, ax) } ?? []
+            DispatchQueue.main.async { t.videoBoxes = boxes }
+        }
+    }
+
+    /// Protected-video detection: for 3 s in a row while audio plays, the video rect is pure uniform `#000000`, or every
+    /// video the page has in sight is one flat colour (Spotify's is dark grey) and nothing else moves. Not
     /// while a page goes in or out of full screen: its picture is black on the way. Respects `Settings.shared.bool("autoRescueDRM")` when enabled, or shows an
     /// actionable toast ("Watch on Desktop" [Return]) and offers a 1-click return when playback pauses or finishes.
     func lookProtected(_ t: Tile) {
@@ -409,6 +521,17 @@ extension CanvasView {
             window?.occlusionState.contains(.visible) == true,
             let s = (directTile === t ? directLast?.0 : nil) ?? t.layer.contents as? IOSurface
         else { return }
+        Tile.lock.lock()
+        let v = t.video
+        Tile.lock.unlock()
+        // no new picture since the last look: nothing moves, and nothing would count its rounds down
+        let rounds = v.sampleSeq == t.videoSeq ? 0 : v.rounds
+        t.videoSeq = v.sampleSeq
+        if rounds == 0 { askVideos(t) }
+        let boxes =
+            CanvasView.canBeBlank(
+                t.media, videos: t.videoBoxes.count, rounds: rounds, floats: pip != nil || !pipsOut.isEmpty)
+            ? t.videoBoxes.map { miniContentsRect(videoPart: $0, tileContentsRect: t.layer.contentsRect) } : []
         s.incrementUseCount()
         DispatchQueue.global(qos: .utility).async { [weak self, weak t] in
             defer { s.decrementUseCount() }
@@ -416,9 +539,21 @@ extension CanvasView {
             let w = s.width
             let h = s.height
             let bpr = s.bytesPerRow
+            var pure = false
             let black: Bool
             if w >= 16, h >= 16, s.pixelFormat == kCVPixelFormatType_32BGRA, bpr >= w * 4 {
-                black = VideoPart.blackBox(s.baseAddress.assumingMemoryBound(to: UInt8.self), w, h, bpr)
+                let p = s.baseAddress.assumingMemoryBound(to: UInt8.self)
+                pure = VideoPart.blackBox(p, w, h, bpr)
+                black =
+                    pure
+                    || !boxes.isEmpty
+                        && boxes.allSatisfy {
+                            VideoPart.blank(
+                                p, w, h, bpr,
+                                in: CGRect(
+                                    x: $0.minX * CGFloat(w), y: (1 - $0.maxY) * CGFloat(h),
+                                    width: $0.width * CGFloat(w), height: $0.height * CGFloat(h)))
+                        }
             } else {
                 black = false
             }
@@ -431,8 +566,10 @@ extension CanvasView {
                 t.blackLooks = black ? min(t.blackLooks + 1, 9) : 0
                 if CanvasView.isProtected(looks: t.blackLooks, black: now - t.blackSince) {
                     t.blackLooks = 10  // Sentinel: rescued/prompted once for this playback session
-                    log("protected: window \(t.id) plays sound over a black box")
-                    if Settings.shared.bool("autoRescueDRM") {
+                    log("protected: window \(t.id) plays sound over a blank video")
+                    // by itself only from pure black: another flat colour can be a title card, and that is no reason to take
+                    // the window away
+                    if pure, Settings.shared.bool(.autoRescueDRM) {
                         self.rescueProtectedToDesktop(t, auto: true)
                     } else {
                         self.showToast(

@@ -1678,6 +1678,41 @@
         paint(all, 0)
         for y in stride(from: 0, to: 500, by: 34) { paint(CGRect(x: 200, y: y, width: 400, height: 17), 200) }
         assert(!VideoPart.blackBox(px, w, h, row), "a black page with text is not")
+        // The place comes from the page: Spotify's blank video is the page's own dark grey
+        paint(all, 18)
+        assert(
+            !VideoPart.blackBox(px, w, h, row) && VideoPart.blank(px, w, h, row, in: box),
+            "a video of one flat grey is blank")
+        paint(CGRect(x: 110, y: 335, width: 460, height: 15), 220)
+        assert(VideoPart.blank(px, w, h, row, in: box), "subtitles or buttons at its edge change nothing")
+        for y in 90..<360 { for x in 100..<580 { px[y * row + x * 4 + 1] = UInt8(18 + (x / 8 + y / 8) % 2) } }
+        assert(!VideoPart.blank(px, w, h, row, in: box), "a dark scene, one step of noise, is not")
+        paint(box, 255)
+        paint(CGRect(x: 240, y: 200, width: 200, height: 40), 20)
+        assert(!VideoPart.blank(px, w, h, row, in: box), "a slide with words is not")
+        assert(
+            !VideoPart.blank(px, w, h, row, in: box.offsetBy(dx: 600, dy: 0))
+                && !VideoPart.blank(px, w, h, row, in: .null),
+            "a place outside the picture is not read")
+        let win = CGRect(x: 1000, y: 50, width: 1000, height: 800)
+        let pageAt = CGRect(x: 1000, y: 150, width: 1000, height: 700)
+        let boxes = videoBoxes(
+            [
+                (true, CGRect(x: 1100, y: 250, width: 500, height: 300)),
+                (false, CGRect(x: 1100, y: 250, width: 500, height: 300)),
+                (true, CGRect(x: 1700, y: 700, width: 100, height: 60)),
+                (true, CGRect(x: 1100, y: -100, width: 500, height: 300)), (true, .null),
+            ], page: pageAt, window: win)
+        assert(
+            boxes == [CGRect(x: 0.1, y: 0.25, width: 0.5, height: 0.375)],
+            "a video with nothing to play, a small one and one scrolled away do not count: \(boxes)")
+        assert(
+            CanvasView.canBeBlank(.audio, videos: 1, rounds: 0, floats: false)
+                && !CanvasView.canBeBlank(.quiet, videos: 1, rounds: 0, floats: false)
+                && !CanvasView.canBeBlank(.audio, videos: 0, rounds: 0, floats: false)
+                && !CanvasView.canBeBlank(.audio, videos: 1, rounds: 1, floats: false)
+                && !CanvasView.canBeBlank(.audio, videos: 1, rounds: 0, floats: true),
+            "not paused, not a dark page without a video, not beside one that moves, not while it floats")
         let s = CGRect(x: 0, y: 33, width: 1728, height: 1084)
         assert(
             outFrame(home: CGRect(x: 1, y: 33, width: 1704, height: 1018), size: .zero, on: s).minX == 1,

@@ -10,15 +10,15 @@ struct MusicPane: View {
         let theme = s.theme.name
         Form {
             Section {
-                Toggle(isOn: s.on("playBar")) {
+                Toggle(isOn: s.on(.playBar)) {
                     Text(Copy.Pref.playBar)
                     Text(Copy.Pref.playNote)
                 }
-                Toggle(isOn: s.on("equalizer")) {
+                Toggle(isOn: s.on(.equalizer)) {
                     Text(Copy.Pref.equalizer)
                     Text(Copy.Pref.eqNote)
                 }.disabled(!s.bool(.playBar))
-                Picker(selection: s.pick("eqColours")) {
+                Picker(selection: s.pick(.eqColours)) {
                     ForEach(Inks.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
                 } label: {
                     Text(Copy.Pref.eqColours).besideChoices()

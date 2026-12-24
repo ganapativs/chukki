@@ -493,7 +493,7 @@ extension CanvasView {
     }
     /// In focus, alone or as one of two: its window may be as high as your screen. With the size of a window under a
     /// title, both halves of a split came back 44 points short.
-    private func whole(_ t: Tile) -> Bool { fills(t) || splitPair.map { [$0.left, $0.right].contains(t.id) } == true }
+    private func whole(_ t: Tile) -> Bool { fills(t) || split(of: t) != nil }
     /// The real window gets `want` (cut to its place on the stage), at its place's top-left. The tile takes the
     /// size Chrome really gave it.
     func resizeWindow(_ t: Tile, to want: CGSize) {
@@ -553,8 +553,32 @@ extension CanvasView {
             t.morphHold = nil
             self.sized(t, late: true)
             if let p = w.last { self.show(t, p) }
+            self.fitPicture(t)
             CATransaction.commit()
         }
+    }
+    /// The picture a tile has, cut to the tile's shape, never stretched. Always from the whole picture: a cut of the cut
+    /// before it left a sixth of a page, six times too wide, when the window sent no picture between two sizes.
+    func fitPicture(_ t: Tile) {
+        guard directTile !== t, let p = pictureWhole(t.layer.contents, t) else { return }
+        t.layer.contentsRect = part(p.rect, fillPart(p.size, into: t.size))
+    }
+    /// The window's part of a picture (unit space, y up) and its size in pixels. nil: no picture, or one grown for a menu.
+    func pictureWhole(_ picture: Any?, _ t: Tile) -> (rect: CGRect, size: CGSize)? {
+        let all = CGRect(x: 0, y: 0, width: 1, height: 1)
+        if let s = picture as? IOSurface {
+            guard t.grown(s.width, s.height) == nil else { return nil }
+            let cut = Tile.marked(s) ?? CGRect(x: 0, y: 0, width: s.width, height: s.height)
+            return (Tile.unit(cut, s), cut.size)
+        }
+        guard let p = picture, CFGetTypeID(p as CFTypeRef) == CGImage.typeID else { return nil }
+        let i = p as! CGImage
+        return (all, CGSize(width: i.width, height: i.height))
+    }
+    func part(_ r: CGRect, _ f: CGRect) -> CGRect {
+        CGRect(
+            x: r.minX + f.minX * r.width, y: r.minY + f.minY * r.height, width: f.width * r.width,
+            height: f.height * r.height)
     }
     /// The tile takes its new size about its centre, no spring: in the commit that shows the first picture of
     /// that size (show), or after 150 ms.
@@ -670,15 +694,18 @@ extension CanvasView {
     /// edges are your screen's.
     func corner(at p: CGPoint) -> (tile: Tile, anchor: CGPoint, dx: CGFloat, dy: CGFloat)? {
         guard inside == nil, drag == nil else { return nil }
-        for t in reachable.reversed() where t.window != nil && !isUnder(t) && page?.id != t.id {
+        for t in reachable.reversed() where t.window != nil && !isHiddenCard(t) && page?.id != t.id {
             let v = cam.toView(t.layer.frame)
             let f = t.layer.frame
+            if inSplit(t) { return nil }
             // the front tile under the pointer: no tile behind it counts
             guard v.insetBy(dx: -gripOut, dy: -gripOut).contains(p) else { continue }
             guard let g = grip(p, of: v), !immersed || g.dx != 0 && g.dy != 0, fan == nil || g.dx == 0 || g.dy == 0
             // in an open stack only the sides: its layout sets the scale, and would take a corner's
             // back
             else { return nil }
+            // the halves have their sizes from the split, and its seam is no edge: it scales by its left corners
+            if split(of: t) != nil, g.dx >= 0 || g.dy == 0 || isUnder(t) { return nil }
             return (
                 t,
                 CGPoint(
@@ -971,7 +998,12 @@ extension CanvasView {
         let bottom = clear.minY
         let room = clear.size
         let big = (o.first { $0 === focus } ?? o.max { $0.used < $1.used }).flatMap { f in o.firstIndex { $0 === f } }
-        guard let plan = fillPlan(o.map(\.size), in: room, gap: gap, header: CanvasView.header, big: big) else {
+        let whole = { (t: Tile) -> CGSize in
+            guard self.split(of: t) != nil else { return t.size }
+            let b = self.block(t).size
+            return CGSize(width: b.width / t.zoom, height: b.height / t.zoom)
+        }
+        guard let plan = fillPlan(o.map(whole), in: room, gap: gap, header: CanvasView.header, big: big) else {
             log("arrange: fill screen, \(o.count) windows cannot fill one screen, placed as a grid")
             return arrange(.grid)
         }
@@ -988,6 +1020,12 @@ extension CanvasView {
         let before = centres()
         let z = zooms()
         for (t, r) in zip(o, plan) {
+            if let p = split(of: t) {  // a split fills its cell as the one window it looks like
+                let k = r.width / whole(t).width
+                let mid = CGPoint(x: left + r.midX, y: top - r.midY)
+                to[t.id] = (leftSpot(p, mid: mid, zoom: k), k)
+                continue
+            }
             // A stack gets its cell whole: the top card is cut by what the cards under it reach past
             // it, its title in line with the others of its row.
             let c = pile(t) ?? [t]

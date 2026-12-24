@@ -74,7 +74,7 @@ extension CanvasView {
     func centres() -> [CGWindowID: CGPoint] {
         Dictionary(
             uniqueKeysWithValues: tiles.values.filter { $0.window != nil }.map { t in
-                (t.id, fan.flatMap { $0.pile.contains(t.id) ? $0.anchor : nil } ?? t.layer.position)
+                (t.id, fan.flatMap { $0.pile.contains(t.id) ? $0.anchor : nil } ?? restSpot(t) ?? t.layer.position)
             })
     }  // an open stack is a passing look: the pile's place is what is kept, and what an undo goes back to
 
@@ -93,23 +93,26 @@ extension CanvasView {
         guard !o.isEmpty, let box = few ? around(o) : allTiles else { return }
         let f = o.first { $0 === (kind == .around ? aimed : focus) } ?? o.max { $0.used < $1.used }
         // around the middle of where they are now
-        let mid = kind == .around ? f!.layer.position : CGPoint(x: box.midX, y: box.midY)
+        let near = kind == .around ? block(f!) : box
+        let mid = CGPoint(x: near.midX, y: near.midY)
         var to = arrangement(
             kind,
             o.map {
                 LayoutItem(
-                    id: $0.id, profile: $0.profile, incognito: $0.incognito, used: $0.used, size: $0.layer.bounds.size)
+                    id: $0.id, profile: $0.profile, incognito: $0.incognito, used: $0.used, size: block($0).size)
             }, around: mid, focus: f?.id)
         if few {
             let d = clearBy(
                 o.compactMap { t in
-                    to[t.id].map {
-                        CGRect(
-                            x: $0.x - t.layer.bounds.width / 2, y: $0.y - t.layer.bounds.height / 2,
-                            width: t.layer.bounds.width, height: t.layer.bounds.height)
+                    let s = block(t).size
+                    return to[t.id].map {
+                        CGRect(x: $0.x - s.width / 2, y: $0.y - s.height / 2, width: s.width, height: s.height)
                     }
                 }.reduce(.null) { $0.union($1) }, unpicked())
             to = to.mapValues { CGPoint(x: $0.x + d.x, y: $0.y + d.y) }
+        }
+        for t in o {  // a split is placed by its middle, and its left half leads
+            if let p = split(of: t), let c = to[t.id] { to[t.id] = leftSpot(p, mid: c, zoom: t.zoom) }
         }
         let before = centres()
         let waits = glideTiles(to, from: mid)
@@ -127,7 +130,7 @@ extension CanvasView {
         savePlaces()
         if few, let b = around(o) { glide(to: allView(b)) } else { fitAll() }
     }
-    func around(_ ts: [Tile]) -> CGRect? { ts.map(\.layer.frame).reduce(nil as CGRect?) { $0?.union($1) ?? $1 } }
+    func around(_ ts: [Tile]) -> CGRect? { ts.map(block).reduce(nil as CGRect?) { $0?.union($1) ?? $1 } }
     /// The tiles a layout of the selection must not cover.
     func unpicked() -> [CGRect] { tiles.values.filter { !chosen.contains($0.id) }.map(\.layer.frame) }
 

@@ -193,7 +193,7 @@ final class Panes: NSTabViewController {
 }
 
 extension Settings {
-    func on(_ k: String) -> Binding<Bool> {
+    func on(_ k: SettingKey) -> Binding<Bool> {
         Binding(
             get: { self.bool(k) },
             set: {
@@ -201,7 +201,7 @@ extension Settings {
                 self.set(k, $0)
             })
     }
-    func pick(_ k: String) -> Binding<String> {
+    func pick(_ k: SettingKey) -> Binding<String> {
         Binding(
             get: { self.string(k) },
             set: {
@@ -421,7 +421,7 @@ struct AppearancePane: View {
                         }
                     }
                     if th.isHalftone {
-                        Picker(selection: s.pick("halftoneCell")) {
+                        Picker(selection: s.pick(.halftoneCell)) {
                             ForEach(Settings.looks["halftoneCell"] ?? [], id: \.self) { Text($0).tag($0) }
                         } label: {
                             Text(Copy.Pref.cell).besideChoices()
@@ -555,20 +555,20 @@ struct AppearancePane: View {
                     .choices()
                 }
 
-                Toggle(isOn: Binding(get: { !calm }, set: { s.on("motion").wrappedValue = $0 })) {
+                Toggle(isOn: Binding(get: { !calm }, set: { s.on(.motion).wrappedValue = $0 })) {
                     Text(Copy.Pref.motion)
                     Text(still ? Copy.Pref.motionSystem : Copy.Pref.motionNote)
                 }
                 .disabled(still)
 
-                Toggle(isOn: calm ? .constant(false) : s.on("depth")) {
+                Toggle(isOn: calm ? .constant(false) : s.on(.depth)) {
                     Text(Copy.Pref.depth)
                     if calm { Text(Copy.Pref.depthCalm) }
                 }
                 .disabled(calm)
 
                 if th.supportsRipple {
-                    Toggle(isOn: noRipple ? .constant(false) : s.on("ripple")) {
+                    Toggle(isOn: noRipple ? .constant(false) : s.on(.ripple)) {
                         Text(Copy.Pref.ripple)
                         if calm {
                             Text(Copy.Pref.depthCalm)
@@ -1321,17 +1321,17 @@ struct CanvasPane: View {
 
             Section(Copy.Pref.workspaceLayout) {
                 HStack(spacing: 20) {
-                    Toggle(Copy.Pref.snap, isOn: s.on("snapGrid"))
+                    Toggle(Copy.Pref.snap, isOn: s.on(.snapGrid))
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Divider().frame(height: 16)
-                    Toggle(Copy.Pref.guides, isOn: s.on("guides"))
+                    Toggle(Copy.Pref.guides, isOn: s.on(.guides))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Toggle(isOn: s.on("clickFocus")) {
+                Toggle(isOn: s.on(.clickFocus)) {
                     Text(Copy.Pref.clickFocus)
                     Text(Copy.Pref.clickFocusNote)
                 }
-                Picker(selection: s.pick("toolbarPlace")) {
+                Picker(selection: s.pick(.toolbarPlace)) {
                     ForEach(Settings.toolbarPlaces.indices, id: \.self) {
                         Text(Copy.Pref.toolbarPlaces[$0]).tag(Settings.toolbarPlaces[$0])
                     }
@@ -1341,7 +1341,7 @@ struct CanvasPane: View {
                 }
                 .choices()
 
-                Picker(selection: s.pick("focusBackdrop")) {
+                Picker(selection: s.pick(.focusBackdrop)) {
                     ForEach(Settings.focusBackdrops.indices, id: \.self) {
                         Text(Copy.Pref.focusBackdrops[$0]).tag(Settings.focusBackdrops[$0])
                     }
@@ -1352,26 +1352,26 @@ struct CanvasPane: View {
                 .choices()
 
                 HStack(spacing: 20) {
-                    Toggle(Copy.Pref.showMap, isOn: s.on("showMap"))
+                    Toggle(Copy.Pref.showMap, isOn: s.on(.showMap))
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Divider().frame(height: 16)
-                    Toggle(Copy.Pref.clock, isOn: s.on("clock"))
+                    Toggle(Copy.Pref.clock, isOn: s.on(.clock))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if s.bool(.showMap) {
-                    Toggle(isOn: s.on("mapOpen")) {
+                    Toggle(isOn: s.on(.mapOpen)) {
                         Text(Copy.Pref.mapOpen)
                         Text(Copy.Pref.mapNote)
                     }
                 }
-                Toggle(isOn: s.on("miniVideo")) {
+                Toggle(isOn: s.on(.miniVideo)) {
                     Text(Copy.Pref.video)
                     Text(Copy.Pref.videoNote)
                 }
             }
 
             Section(Copy.Pref.newWindows) {
-                Picker(selection: s.pick("switcherScope")) {
+                Picker(selection: s.pick(.switcherScope)) {
                     ForEach(Settings.switcherScopes.indices, id: \.self) {
                         Text(Copy.Pref.switcherScopes[$0]).tag(Settings.switcherScopes[$0])
                     }
@@ -1380,12 +1380,12 @@ struct CanvasPane: View {
                 }
                 .choices()
 
-                Toggle(isOn: s.on("switcherTabs")) {
+                Toggle(isOn: s.on(.switcherTabs)) {
                     Text(Copy.Pref.switcherTabs)
                     Text(Copy.Pref.switcherTabsNote)
                 }
 
-                Picker(selection: s.pick("newWindowProfile")) {
+                Picker(selection: s.pick(.newWindowProfile)) {
                     Text(Copy.Pref.askEachTime).tag("")
                     ForEach(profiles + (chosen.isEmpty || profiles.contains(chosen) ? [] : [chosen]), id: \.self) {
                         Text($0).tag($0)
@@ -1404,7 +1404,7 @@ struct CanvasPane: View {
                         .foregroundStyle(.secondary)
                 }
                 if showBridge {
-                    Toggle(isOn: s.on("extensionBridge")) {
+                    Toggle(isOn: s.on(.extensionBridge)) {
                         Text("Use the extension")
                         Text(
                             bridge.lastStatus.isEmpty
@@ -1455,14 +1455,14 @@ struct CanvasPane: View {
                 }
                 if showSmartRules {
                     HStack(spacing: 20) {
-                        Toggle(Copy.Pref.autoStackMedia, isOn: s.on("autoStackMedia"))
+                        Toggle(Copy.Pref.autoStackMedia, isOn: s.on(.autoStackMedia))
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Divider().frame(height: 16)
-                        Toggle(Copy.Pref.autoStackDomain, isOn: s.on("autoStackDomain"))
+                        Toggle(Copy.Pref.autoStackDomain, isOn: s.on(.autoStackDomain))
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    Toggle(Copy.Pref.autoColorProfile, isOn: s.on("autoColorProfile"))
-                    Toggle(isOn: s.on("autoRescueDRM")) {
+                    Toggle(Copy.Pref.autoColorProfile, isOn: s.on(.autoColorProfile))
+                    Toggle(isOn: s.on(.autoRescueDRM)) {
                         Text(Copy.Pref.autoRescueDRM)
                         Text(Copy.Pref.autoRescueDRMNote)
                     }
@@ -1527,7 +1527,7 @@ struct CanvasPane: View {
                     .accessibilityLabel("Memory footprint: \(Copy.Pref.memoryBadge(memoryMB))")
                 }
                 if showPerformance {
-                    Picker(selection: s.pick("liveWindows")) {
+                    Picker(selection: s.pick(.liveWindows)) {
                         ForEach(Settings.lives, id: \.self) { Text($0).tag($0) }
                     } label: {
                         Text(Copy.Pref.live)
@@ -1535,13 +1535,13 @@ struct CanvasPane: View {
                     }
                     .choices()
 
-                    Picker(Copy.Pref.every, selection: s.pick("saverEvery")) {
+                    Picker(Copy.Pref.every, selection: s.pick(.saverEvery)) {
                         ForEach(Settings.everies.indices, id: \.self) {
                             Text(Copy.Pref.everies[$0]).tag(Settings.everies[$0])
                         }
                     }
 
-                    Toggle(isOn: s.on("batterySaver")) {
+                    Toggle(isOn: s.on(.batterySaver)) {
                         Text(Copy.Pref.saver)
                         Text(Copy.Pref.saverNote)
                     }
@@ -1741,7 +1741,7 @@ struct ShortcutsPane: View {
     var body: some View {
         Form {
             Section {
-                Picker(Copy.Pref.keysUse, selection: s.pick("hotKeyMods")) {
+                Picker(Copy.Pref.keysUse, selection: s.pick(.hotKeyMods)) {
                     ForEach(Settings.mods.indices, id: \.self) {
                         Text(Copy.Pref.mods[$0]).tag(Settings.mods[$0])
                     }
@@ -1858,16 +1858,16 @@ struct GeneralPane: View {
             }
 
             Section(Copy.Pref.startup) {
-                Toggle(Copy.Pref.login, isOn: s.on("openAtLogin"))
+                Toggle(Copy.Pref.login, isOn: s.on(.openAtLogin))
                 if !s.loginError.isEmpty {
                     Text(s.loginError).font(.callout).foregroundStyle(.red)
                 }
-                Toggle(Copy.Pref.fullScreen, isOn: s.on("fullScreen"))
+                Toggle(Copy.Pref.fullScreen, isOn: s.on(.fullScreen))
             }
 
             Section(Copy.Pref.about) {
                 UpdateRow()
-                Toggle(isOn: s.on("updates")) {
+                Toggle(isOn: s.on(.updates)) {
                     Text(Copy.Update.daily)
                     Text(Copy.Update.dailyNote)
                 }

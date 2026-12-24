@@ -1062,8 +1062,11 @@ final class BrowserRegistry {
     static var externalTabCloser: ((BrowserTab) -> Bool)?
 
     var isBridgeConnected: Bool { BrowserRegistry.externalBridgeConnected?() ?? false }
-    func bridgeTabs(forWindowID windowID: CGWindowID, title: String) -> [BrowserTab] {
-        BrowserRegistry.externalTabsProvider?(windowID, title) ?? []
+    /// bundleID: the window's app. The extension runs in Chromium browsers only, and a title is its one link to a window:
+    /// a Safari window with a like title got Chrome's tabs and its sound mark.
+    func bridgeTabs(forWindowID windowID: CGWindowID, title: String, bundleID: String?) -> [BrowserTab] {
+        if let b = bundleID, anyAdapter(for: hostBrowser(of: b) ?? b)?.engine != .chromium { return [] }
+        return BrowserRegistry.externalTabsProvider?(windowID, title) ?? []
     }
     func audibleBridgeTabs() -> [BrowserTab] {
         BrowserRegistry.externalAudibleProvider?() ?? []

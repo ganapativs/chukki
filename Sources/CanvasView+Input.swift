@@ -21,6 +21,12 @@ extension CanvasView {
             // waits for the window, and neither this hot key's handler nor a main-queue block may be
             // the one waiting (the quit used to wait its full 1.5 s).
         }
+        // from a window you moved out, on your desktop
+        if window?.isOnActiveSpace != true, id >= 60, id - 60 < AppDelegate.menuKeys.count,
+            AppDelegate.menuKeys[id - 60].id == "bringBack"
+        {
+            return bringBackFront()
+        }
         guard window?.isOnActiveSpace == true else { return }
         hotNow = true
         defer { hotNow = false }
@@ -85,6 +91,9 @@ extension CanvasView {
             return arrange(Layout.allCases[id - 30])
         }  // control-option-G, P, F, T, R
         var to: Tile?
+        // a stack or a split is one window here; in an open split the other half is one too
+        let mine = splitPair == nil ? focus.flatMap(split) : nil
+        let others = ordered.filter { !isUnder($0) && mine?.has($0.id) != true }
         if id >= 11, id <= 19 {
             let o = ordered
             if id - 11 < o.count { to = o[id - 11] }
@@ -97,9 +106,9 @@ extension CanvasView {
             // left, right, up, down: the canvas's y grows upward
             let d = [CGPoint(x: -1, y: 0), CGPoint(x: 1, y: 0), CGPoint(x: 0, y: 1), CGPoint(x: 0, y: -1)][id - 21]
             // a pile is one tile for the arrows
-            to = neighbour(of: from, d, ordered.filter { $0 !== here && !isUnder($0) && (fan == nil || fanned($0.id)) })
+            to = neighbour(of: from, d, others.filter { $0 !== here && (fan == nil || fanned($0.id)) })
         } else if id == 54 {
-            to = ordered.filter { $0 !== focus && !isUnder($0) }.max { $0.used < $1.used }
+            to = others.filter { $0 !== focus }.max { $0.used < $1.used }
         }  // focusOn sets used, so 2 windows toggle; with more, the newest other one
         guard let t = to, t.staged else { return }
         log("jump: to window \(t.id) by key \(id)")
@@ -140,7 +149,7 @@ extension CanvasView {
             dropAt = nil
             return []
         }
-        let t = isUnder(rawT) ? (pile(rawT)?.first ?? rawT) : rawT
+        let t = isHiddenCard(rawT) ? (pile(rawT)?.first ?? rawT) : rawT
         guard t.staged, t.paused == nil else {
             dropAt = nil
             return []
@@ -232,7 +241,7 @@ extension CanvasView {
             return
         }
         // Focus mode: the canvas stays. Command-scroll and a pinch leave.
-        if !e.modifierFlags.contains(.command), locked != nil {
+        if !e.modifierFlags.contains(.command), locked != nil || splitPair != nil {
             canvasScroll = false
             if e.phase == .ended || e.phase == .cancelled { held = false }
             return
@@ -249,6 +258,10 @@ extension CanvasView {
             if e.phase.isEmpty ? d > 0 : was < 24 && lockPull >= 24 { lockedTry(lockedPart) }
             return
         }  // Lock.swift: independent pan and zoom locks
+        if splitPair != nil {  // Command-scroll leaves a split, from the view it had
+            endSplitPair(stay: true)
+            canvasScroll = true
+        }
         if starts {
             held = true
             rawL = nil
@@ -297,6 +310,7 @@ extension CanvasView {
             held = true
             rawL = nil
         }
+        if e.magnification != 0, splitPair != nil { endSplitPair(stay: true) }
         if e.magnification != 0 { steer(e.timestamp) { bandZoom(&$0, about: p, by: 1 + e.magnification) } }
         // back from past a limit, or a fast pinch coasts on
         if e.phase == .ended || e.phase == .cancelled { pinchEnded(p) }
@@ -381,7 +395,7 @@ extension CanvasView {
         } else {
             pressMode = .idle
         }  // the name strip: drag it to move the tile, click it to go there, click its mark to close
-        if let t = dragTile, isUnder(t) { dragTile = pile(t)?.first }  // the edge of a hidden card means its pile
+        if let t = dragTile, isHiddenCard(t) { dragTile = pile(t)?.first }  // the edge of a hidden card means its pile
         if let t = dragTile, onHeader, t.closer.opacity == 1, onCloseMark(t, convert(downAt, from: nil)) {
             t.closer.opacity = 0.5
         }  // The close mark answers the press, not the release
@@ -427,6 +441,7 @@ extension CanvasView {
     }
     override func mouseDragged(with e: NSEvent) {
         if pressOver || openerDown != nil { return }
+        if splitPair != nil { return }  // no window and no view moves in an open split
         let p = e.locationInWindow
         if !dragged, hypot(p.x - downAt.x, p.y - downAt.y) < 4 { return }  // a click with a shaky hand is still a click
         if !dragged {
@@ -511,7 +526,7 @@ extension CanvasView {
         } else if resizing != nil {
             resizeEnd()
         } else if drag != nil {
-            dragEnd(free: false)
+            dragEnd(free: NSEvent.modifierFlags.contains(.command))
             savePlaces()
         }
         // Drags still in the queue do not count either: the first one moved the view by the whole way since
@@ -531,9 +546,7 @@ extension CanvasView {
             openerDown = nil
             pressOpener(t, false)
         }
-        guard drag != nil || resizing != nil || onMap || box != nil, NSEvent.pressedMouseButtons & 1 == 0 else {
-            return
-        }
+        guard drag != nil || resizing != nil || onMap || box != nil, !dragHeld else { return }
         log(
             "press: no button is down and no mouse-up came: the \(resizing != nil ? "corner drag" : drag != nil ? "tile drag" : "map drag") ends here"
         )
@@ -590,7 +603,11 @@ extension CanvasView {
         }  // Command-click or Shift-click selects; beside a tile it keeps what is selected
         choose([])
         // MoveOut.swift; a second click, while it comes, is not a new window
-        if dragTile == nil, let ph = outMark(at: p) { return movedOut[ph.expect] != nil ? bringBack([ph.expect]) : () }
+        if dragTile == nil, let ph = outMark(at: p) {
+            let (from, to) = (onCross(ph, convert(downAt, from: nil)), onCross(ph, p))
+            if from || to { return from && to ? leaveOut(ph) : () }
+            return movedOut[ph.expect] != nil ? bringBack([ph.expect]) : ()
+        }
         // one motion at a spot: Halftone's light and the ripple; the second click of a double-click lets it
         // run (the mesh moves, no shape is added)
         if dragTile == nil, e.clickCount != 2 { clickBackground(at: p) }

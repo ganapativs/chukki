@@ -104,6 +104,7 @@ extension CanvasView {
         outs.append((quick, done))
         guard outs.count == 1 else { return }  // one wait for all who ask
         var t0 = CACurrentMediaTime()
+        var wasIn = false
         func end(_ ok: Bool) {
             if ok { outAt = CACurrentMediaTime() }
             let slow = outs.filter { !$0.quick }
@@ -130,7 +131,12 @@ extension CanvasView {
                 DispatchQueue.main.async {
                     guard let self else { return }
                     let s = CACurrentMediaTime() - t0
+                    if said.contains(true) { wasIn = true }
                     if left.isEmpty {
+                        // its way out is a change too, also of a window that was no `page`: what waits for this may end a
+                        // hidden display next
+                        if wasIn { DisplayGate.markChanged() }
+                        wasIn = false
                         log("full screen: every page is out after \(Int(s * 1000)) ms")
                         return DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { end(true) }
                     }

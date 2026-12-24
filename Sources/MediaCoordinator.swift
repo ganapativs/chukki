@@ -298,7 +298,8 @@ extension CanvasView {
             if !audible.isEmpty {
                 for t in tiles.values {
                     let wt = t.tabTitle ?? t.window?.title ?? ""
-                    let bridgeTabs = BrowserRegistry.shared.bridgeTabs(forWindowID: t.id, title: wt)
+                    let bridgeTabs = BrowserRegistry.shared.bridgeTabs(
+                        forWindowID: t.id, title: wt, bundleID: t.app?.bundleIdentifier)
                     if let playing = bridgeTabs.first(where: { $0.audible && !$0.muted }) {
                         if t.media == .quiet { setMedia(t, .audio) }
                         t.soundOf = playing.title
@@ -786,7 +787,7 @@ extension CanvasView {
     }
 
     /// Multi-tab browser PIDs that must never have `AXWebArea` walked while the user is focused or actively typing.
-    private func focusedMultiTabBrowserPIDs() -> Set<pid_t> {
+    func focusedMultiTabBrowserPIDs() -> Set<pid_t> {
         var pids = Set<pid_t>()
         for active in [inside, focus].compactMap({ $0 }) where !active.isWeb {
             if let p = active.pid, p > 1 { pids.insert(p) }
