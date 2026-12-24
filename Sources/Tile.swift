@@ -1090,7 +1090,6 @@ final class Tile: NSObject, SCStreamOutput {
         let odd = strange.map { $0.stream == ObjectIdentifier(s) && machNow < $0.till } == true
         let mine = (cur || s === retiring) && !lid && !odd
         let quick = fast
-        let ptrOver = pointerActive
         let sides = edges
         let watch = watched && !skipVideoLook
         let timed = Tile.recording && fast
@@ -1136,8 +1135,14 @@ final class Tile: NSObject, SCStreamOutput {
             // Never downshift live 120 Hz streams to 4 Hz (reconfiguring SCStream stalls replayd and drops frames),
             // and never skip frames during typing or pointer interaction. When deeply idle with no input for > 2 s,
             // scan every 2nd frame across all 64 bands (<= 8.3 ms slip) so incoming messages always appear promptly.
-            let recentlyActive = ptrOver || inputIdle <= 2.0 || keyIdle <= 2.0
-            let deepIdle = old == nil && all && quick && !recentlyActive && quiet > stageHz * 2
+            // A pointer that rests in the window does not hold this off: you look at a window with the pointer in
+            // it, and checking every picture of a still 3408 px wide one cost a third of a core. `quiet` goes back
+            // to 0 at the first checked picture that differs, so the full rate is back after at most one picture.
+            let sinceLast = now - wholeAt
+            wholeAt = now
+            let deepIdle =
+                old == nil && all && quick && quiet > stageHz * 2
+                && Tile.restsDeep(inputIdle: inputIdle, keyIdle: keyIdle, sinceLast: sinceLast, hz: stageHz)
             if deepIdle {
                 staticSkip &+= 1
                 if (staticSkip & 1) != 0 {
@@ -1268,6 +1273,7 @@ final class Tile: NSObject, SCStreamOutput {
     }
     private var head = HeadWatch()  // captureStateLock
     private var inputCheckAt = 0.0, inputIdle = 0.0, keyIdle = 0.0, staticSkip = 0  // captureStateLock
+    private var wholeAt = 0.0  // captureStateLock: when the picture before this one came
     private var lastCfg: SCStreamConfiguration?  // setupQueue
 
     /// Live 120 Hz streams are never reconfigured down to 4 Hz (reconfiguring SCStream stalls replayd); kept as a
@@ -1276,6 +1282,13 @@ final class Tile: NSObject, SCStreamOutput {
         fast: Bool, quiet: Int, stageHz: Int, inputIdle: Double, media: Media, pointerActive: Bool = false
     ) -> Bool {
         false
+    }
+
+    /// A still page may be checked every 2nd picture: no key and no other input for over 2 s, and the picture before
+    /// this one came within 2 frames, so the next one is due. A skipped picture is never looked at again: after a
+    /// pause in the stream a lone change would stay unseen until the page changed once more.
+    static func restsDeep(inputIdle: Double, keyIdle: Double, sinceLast: Double, hz: Int) -> Bool {
+        inputIdle > 2.0 && keyIdle > 2.0 && sinceLast < 2.0 / Double(max(hz, 1))
     }
 
     /// Updates whether the user's pointer is currently inside or hovering this tile and clears deep-idle skipping.
