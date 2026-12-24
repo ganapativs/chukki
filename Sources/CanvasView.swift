@@ -1250,6 +1250,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     }()
     var thrown: (from: Camera, to: Camera, dt: Double)?  // flung, glide
     var stageAlone = false  // the stage is the main display (lid closed): a look in 3 s is on its way (layoutStage)
+    var stageMain = false  // a hidden display is the main one: no stream starts (streamsRest)
     var renaming: NSTextField?, namingSoon = false, headerClicked: Tile?
     var
         resizing:
