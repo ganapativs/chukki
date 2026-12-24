@@ -606,9 +606,33 @@ extension CanvasView {
         }
         glideTiles(to, from: a)
         settlePiles(Tokens.arrange)
-        undoPiles("Unstack", p0, b, s0, z)
+        undoPiles(pair == nil ? Copy.Strip.unstack : Copy.Strip.separate, p0, b, s0, z)
         savePlaces()
         log("stack: unstacked \(cards.map(\.id))")
+    }
+    /// One card leaves its stack for the free spot right of it, the others stay. Of two that is Unstack.
+    func takeOut(_ t: Tile) {
+        guard free(.arrange) else { return }  // Lock.swift
+        if fan != nil { gather() }
+        guard let cards = pile(t), cards.count > 2 else { return }
+        choose([])
+        let (b, p0, s0, z) = (centres(), piles, splits, zooms())
+        let a = cards[0].layer.position
+        let size = ownSize(t)
+        let step = (cards[0].layer.bounds.width + size.width) / 2 + 120
+        piles = without(piles, [t.id])
+        let to = freeSpot(near: CGPoint(x: a.x + step, y: a.y), among: occupied(not: t), size: size)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        rideHome(t, to: to, Tokens.arrange)
+        if cards[0] === t { rideHome(cards[1], to: a, Tokens.arrange) }
+        CATransaction.commit()
+        raise(t)
+        settlePiles(Tokens.arrange)
+        haptic(.change)
+        undoPiles(Copy.Strip.takeOut, p0, b, s0, z)
+        savePlaces()
+        log("stack: window \(t.id) taken out, \(cards.count - 1) stay")
     }
     /// Undo and redo of a change of piles: the piles and every tile's centre and scale as they were. It registers its
     /// own way back as it runs.

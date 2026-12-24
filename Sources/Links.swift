@@ -68,7 +68,7 @@ extension CanvasView {
             log("share: the menu shows")
         }
     }
-    @objc func copyLinkItem(_ i: NSMenuItem) { if let t = tiles[CGWindowID(i.tag)] { copyLinks(targets(t)) } }
+    @objc func copyLinkItem(_ i: NSMenuItem) { copyLinks(meant(i)) }
     @objc func shareItem(_ i: NSMenuItem) { if let t = tiles[CGWindowID(i.tag)] { share(targets(t)) } }
     /// File > Reopen Last Closed: Chrome's own, so a window comes back with its tabs. ponytail: Chrome asks the
     /// profile it used last.

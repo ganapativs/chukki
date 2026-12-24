@@ -54,8 +54,10 @@ extension CanvasView {
         }
         let b = t.badge.map { $0.isHidden ? 0 : $0.bounds.width + 6 } ?? 0
         let showMore = W >= 180
-        let showFocus = W >= 220
-        let showHide = W >= 260
+        // a click opens a split anyway: its halves, often small, keep the eye and not the focus mark
+        let half = split(of: t) != nil
+        let showFocus = W >= 220 && !half
+        let showHide = W >= (half ? 220 : 260)
         let actionsW: CGFloat = 30 + (showMore ? 22 : 0) + (showFocus ? 22 : 0) + (showHide ? 22 : 0)
         let room = actionsW + b  // a pile's badge sits left of the actions (Stacks.swift)
         let w = min(max(W - t.label.position.x - room - 4, 0), t.titleW)

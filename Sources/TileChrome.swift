@@ -181,7 +181,10 @@ extension CanvasView {
     }
 
     /// The eye in the strip says what a click on it does.
-    func paintHideMark(_ t: Tile) { t.hideMark.contents = headMarks[isConcealed(t) ? "reveal" : "conceal"] }
+    func paintHideMark(_ t: Tile) {
+        t.hideMark.contents = headMarks[isConcealed(t) ? "reveal" : "conceal"]
+        if inSplit(t) { paintSeamEyes() }
+    }
     /// Single priority left-side status indicator: audio/recording > Always-Live pin > power-saver leaf.
     func updateStateMark(_ t: Tile, animate: Bool = false) {
         let pinned = isPinnedLive(t)
@@ -708,20 +711,23 @@ extension CanvasView {
             m.addItem(.sectionHeader(title: Copy.Strip.selected(n)))
             item(Copy.Canvas.arrange, "arrange", nil, layoutItems())
             if pickedStack != nil {
-                item(Copy.Strip.unstack, "unstack", #selector(unstackItem(_:)), keyId: "unstack")
+                item(apart(t), "unstack", #selector(unstackItem(_:)), keyId: "unstack")
             } else {
                 item(Copy.Strip.stack, "stack", #selector(stackPicks), keyId: "stackPicks")
             }
             item(Copy.Strip.colour, "colour", nil, colours)
         } else {
-            if fills(t) {
+            let halves = split(of: t) != nil
+            if halves {  // Fit and Focus would both open it
+                item(Copy.key("splitFocus").title, "splitFocus", #selector(focusItem(_:)), keyId: "splitFocus")
+                item(Copy.key("swapSplit").title, "swapSplit", #selector(swapSidesItem(_:)), keyId: "swapSplit")
+            } else if fills(t) {
                 item(Copy.Tip.exitFocusTitle, "exitFocus", #selector(focusItem(_:)), keyId: "focus")
             } else {
                 item(Copy.key("fit").title, "fit", #selector(fitItem(_:)), keyId: "fit")
                 item(Copy.key("focus").title, "focus", #selector(focusItem(_:)), keyId: "focus")
             }
             item(Copy.Strip.rename, "rename", #selector(renameItem(_:)), keyId: "rename")
-            let halves = split(of: t) != nil
             if !halves { item(Copy.Strip.sizes, "size", nil, sizeMenu(t)) }
             item(Copy.Strip.colour, "colour", nil, colours)
             let pinned = isPinnedLive(t)
@@ -746,7 +752,12 @@ extension CanvasView {
                 item(title, icon, nil, with)
                 m.items.last?.isEnabled = !with.items.isEmpty
             }
-            if pile(t) != nil { item(Copy.Strip.unstack, "unstack", #selector(unstackItem(_:)), keyId: "unstack") }
+            if let cards = pile(t) {
+                // of two, that is Unstack
+                if cards.count > 2 { item(Copy.Strip.takeOut, "takeOut", #selector(takeOutItem(_:))) }
+                item(apart(t), "unstack", #selector(unstackItem(_:)), keyId: "unstack")
+                item(halves ? Copy.Strip.bothHalves : Copy.Strip.wholeStack, "stack", nil, wholeMenu(t, cards))
+            }
         }
         let hidden = targets(t).allSatisfy(isConcealed)
         item(
@@ -759,6 +770,35 @@ extension CanvasView {
         item(Copy.Strip.moveOut(n), "moveOut", #selector(moveOutItem(_:)), keyId: "moveOut")  // MoveOut.swift
         item(Copy.Strip.close(n), "closeWindow", #selector(closeItem(_:)), keyId: n == 1 ? "closeWindow" : nil)
         return m
+    }
+    /// What takes a stack or a split apart is called.
+    func apart(_ t: Tile) -> String { split(of: t) != nil ? Copy.Strip.separate : Copy.Strip.unstack }
+    /// The lines of the strip's menu that mean one card, for all of them.
+    private func wholeMenu(_ t: Tile, _ cards: [Tile]) -> NSMenu {
+        let m = NSMenu()
+        let n = cards.count
+        let hidden = cards.allSatisfy(isConcealed)
+        for (title, icon, act) in [
+            (
+                hidden ? Copy.Strip.reveal : Copy.Strip.conceal, hidden ? "reveal" : "conceal",
+                #selector(concealItem(_:))
+            ),
+            (Copy.Strip.copyLink(n), "copyLink", #selector(copyLinkItem(_:))),
+            (Copy.Strip.moveOut(n), "moveOut", #selector(moveOutItem(_:))),
+            (Copy.Strip.close(n), "closeWindow", #selector(closeItem(_:))),
+        ] {
+            let i = m.addItem(withTitle: title, action: act, keyEquivalent: "")
+            i.image = Copy.icon(icon)
+            i.target = self
+            i.tag = Int(t.id)
+            i.representedObject = Copy.Strip.wholeStack
+        }
+        return m
+    }
+    /// The windows a line of the strip's menu means: the stack or split, the selection, or the one.
+    func meant(_ i: NSMenuItem) -> [Tile] {
+        guard let t = tiles[CGWindowID(i.tag)] else { return [] }
+        return i.representedObject as? String == Copy.Strip.wholeStack ? pile(t) ?? [t] : targets(t)
     }
     /// Stack With and Swap With: recent windows first, with a "More Windows" overflow submenu past 12 items so right-clicking
     /// stays sub-millisecond even with 500 open Chrome windows.
@@ -874,7 +914,9 @@ extension CanvasView {
             rename(t)
         }
     }
-    @objc func closeItem(_ i: NSMenuItem) { if let t = tiles[CGWindowID(i.tag)] { closeAll(targets(t)) } }
+    @objc func closeItem(_ i: NSMenuItem) { closeAll(meant(i)) }
+    @objc func takeOutItem(_ i: NSMenuItem) { if let t = tiles[CGWindowID(i.tag)] { takeOut(t) } }
+    @objc func swapSidesItem(_ i: NSMenuItem) { swapSplitPair(of: tiles[CGWindowID(i.tag)]) }
     @objc func stackWithItem(_ i: NSMenuItem) {
         if let t = tiles[CGWindowID(i.tag)], let o = (i.representedObject as? CGWindowID).flatMap({ tiles[$0] }) {
             stack(pile(t) ?? [t], onto: o)

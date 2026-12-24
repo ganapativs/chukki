@@ -53,7 +53,7 @@ func outFrame(home: CGRect?, size: CGSize, on s: CGRect) -> CGRect {
 }
 
 extension CanvasView {
-    @objc func moveOutItem(_ i: NSMenuItem) { if let t = tiles[CGWindowID(i.tag)] { moveOut(targets(t)) } }
+    @objc func moveOutItem(_ i: NSMenuItem) { moveOut(meant(i)) }
     /// The windows go to the screen the canvas is on, the last one in front with the keyboard. Their spot, name
     /// and colour here are kept (savePlaces).
     func moveOut(_ ts: [Tile]) {
