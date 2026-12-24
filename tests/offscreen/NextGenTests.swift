@@ -1890,6 +1890,150 @@ func renderNextGen() {
             p.teardown()
         }
         lsWin.contentView = nil
+
+        // Zero-shift launch restore: showSaved -> takeOver preserves frame & waking veil/dot;
+        // finishWaking clears both cleanly; calm adds zero pulse animation to wakeDot.
+        do {
+            let savedArg = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            defer {
+                UserDefaults.standard.setVolatileDomain(savedArg, forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+            }
+            UserDefaults.standard.setVolatileDomain(
+                ["theme": "Graphite", "motion": true], forName: UserDefaults.argumentDomain)
+            HotSettings.shared.refresh()
+
+            let lWin = CanvasWindow(
+                contentRect: CGRect(x: 0, y: 0, width: 1440, height: 900), styleMask: .borderless,
+                backing: .buffered, defer: false)
+            lWin.isReleasedWhenClosed = false
+            let lView = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+            lWin.contentView = lView
+            lView.piles = []
+            lView.splits = []
+            lView.savedPlaces = ["501": [100, 50, 0, 1.0, 1200, 780]]
+            lView.tileTitles = ["501": "Saved Docs"]
+            lView.showSaved()
+            let ph = lView.loaders.first
+            let phFrame = ph?.layer.frame ?? .zero
+            let phWaking = ph.map { lView.isWaking($0) } ?? false
+            let phHasVeil = (ph?.veil?.opacity ?? 0) > 0
+            let phHasDot = ph.flatMap { lView.wakeDot(for: $0) } != nil
+            var framePreserved = false
+            var takeoverWaking = false
+            var takeoverVeil = false
+            var takeoverDot = false
+            var clearedAfterFinish = false
+            var calmNoPulse = false
+            if let ph {
+                let real = lView.add(
+                    id: 501, window: nil2(), size: ph.size, centre: ph.layer.position, appearing: false)
+                lView.takeOver(ph, by: real)
+                framePreserved = real.layer.frame == phFrame
+                takeoverWaking = lView.isWaking(real)
+                takeoverVeil = (real.veil?.opacity ?? 0) > 0
+                takeoverDot = lView.wakeDot(for: real) != nil
+                lView.finishWaking(real, animated: false)
+                clearedAfterFinish =
+                    !lView.isWaking(real) && (real.veil?.opacity ?? 0) == 0 && lView.wakeDot(for: real) == nil
+
+                UserDefaults.standard.setVolatileDomain(
+                    ["theme": "Graphite", "motion": false], forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+                lView.setWaking(real, true, animated: false)
+                let calmDot = lView.wakeDot(for: real)
+                calmNoPulse =
+                    calmDot != nil && calmDot?.animation(forKey: "wakePulse") == nil
+                    && calmDot?.opacity == Tokens.WakeDot.calmOpacity
+                lView.finishWaking(real, animated: false)
+            }
+            ok(
+                "showSaved -> takeOver preserves frame and waking veil/dot, finishWaking clears both",
+                phWaking && phHasVeil && phHasDot && framePreserved && takeoverWaking && takeoverVeil && takeoverDot
+                    && clearedAfterFinish)
+            ok("calm mode adds zero wakePulse animation to wakeDot", calmNoPulse)
+            lWin.contentView = nil
+            lWin.close()
+        }
+
+        // Waking placeholder click-to-prioritize sets launchClickTarget instead of falling through to empty canvas.
+        do {
+            let pWin = CanvasWindow(
+                contentRect: CGRect(x: 0, y: 0, width: 1440, height: 900), styleMask: .borderless,
+                backing: .buffered, defer: false)
+            pWin.isReleasedWhenClosed = false
+            let pView = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+            pWin.contentView = pView
+            pView.piles = []
+            pView.splits = []
+            pView.savedPlaces = ["601": [0, 0, 0, 1.0, 1200, 780]]
+            pView.tileTitles = ["601": "Priority Window"]
+            pView.showSaved()
+            var hitLoader = false
+            var prioritizedID: CGWindowID?
+            if let ph = pView.loaders.first {
+                let r = pView.cam.toView(ph.layer.frame)
+                let pt = CGPoint(x: r.midX, y: r.midY)
+                hitLoader = pView.underPointer(pt).1 === ph
+                for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    guard
+                        let e = NSEvent.mouseEvent(
+                            with: kind, location: pView.convert(pt, to: nil), modifierFlags: [], timestamp: 0,
+                            windowNumber: pWin.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+                    else { continue }
+                    kind == .leftMouseDown ? pView.mouseDown(with: e) : pView.mouseUp(with: e)
+                }
+                prioritizedID = pView.launchClickTarget?.id
+            }
+            pView.clearLaunchClickTarget()
+            ok(
+                "clicking a waking placeholder hits the loader and sets launchClickTarget",
+                hitLoader && prioritizedID == 601 && pView.launchClickTarget == nil)
+            pWin.contentView = nil
+            pWin.close()
+        }
+
+        // SwitcherRow clears stale bold/semibold highlight when query is cleared on the same item.
+        do {
+            let (hlWin, hlView, hlTiles) = makeCanvas(theme: "Graphite")
+            let hlSw = Switcher(hlView)
+            hlTiles[0].used = 1000
+            let bodyFont = Tokens.font(Tokens.body)
+            let matchFont = NSFont.systemFont(ofSize: Tokens.body.size, weight: .semibold)
+            func hasMatchFontRun(in attr: NSAttributedString) -> Bool {
+                var found = false
+                attr.enumerateAttribute(.font, in: NSRange(location: 0, length: attr.length)) { val, _, stop in
+                    if let f = val as? NSFont, f == matchFont, f != bodyFont {
+                        found = true
+                        stop.pointee = true
+                    }
+                }
+                return found
+            }
+            hlSw.field.stringValue = "Window 1"
+            hlSw.filter()
+            hlSw.show()
+            let targetName = hlSw.shownItems.first?.name ?? ""
+            let row = hlSw.rows.subviews.first as? SwitcherRow
+            let titleField = row?.subviews.compactMap { $0 as? NSTextField }.first {
+                $0.attributedStringValue.string == targetName
+            }
+            let boldWhenQueried = titleField.map { hasMatchFontRun(in: $0.attributedStringValue) } ?? false
+            hlSw.field.stringValue = ""
+            hlSw.filter()
+            hlSw.show()
+            let clearedTitleField = row?.subviews.compactMap { $0 as? NSTextField }.first {
+                $0.attributedStringValue.string == targetName
+            }
+            let sameItemTop = hlSw.shownItems.first?.name == targetName
+            let boldCleared =
+                clearedTitleField.map { !hasMatchFontRun(in: $0.attributedStringValue) } ?? false
+            ok(
+                "SwitcherRow clears stale bold highlight when query is cleared on the same item",
+                sameItemTop && boldWhenQueried && boldCleared)
+            hlWin.contentView = nil
+            hlWin.close()
+        }
     }
 
     Backgrounds.clearCache()

@@ -2007,8 +2007,9 @@ extension CanvasView {
                             } else if let tearSpot {
                                 centre = tearSpot
                             } else if let ph {
+                                // Exact Frame-0 placeholder position (including laid-out stacks/splits and moved-out marks).
                                 centre = ph.layer.position
-                            }  // exact Frame-0 placeholder position (including laid-out stacks/splits and moved-out marks)
+                            }
                             // A window that comes back (File > Re-open closed) has a
                             // new number: same title, newest first. ponytail: title
                             // match, as above.

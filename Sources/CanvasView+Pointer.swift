@@ -424,8 +424,9 @@ extension CanvasView {
         guard underPointer(at).1 === t, opener(at: at) == nil else { return false }
         // Always verify the canvas window is topmost at this screen point so Stage Manager, Mission Control,
         // Notification Center, and Spotlight are never bypassed when NSApp.isActive && panels.isEmpty.
-        guard NSWindow.windowNumber(at: NSPoint(x: p.x, y: mainTop() - p.y), belowWindowWithWindowNumber: 0)
-            == w.windowNumber
+        guard
+            NSWindow.windowNumber(at: NSPoint(x: p.x, y: mainTop() - p.y), belowWindowWithWindowNumber: 0)
+                == w.windowNumber
         else { return false }
         log("back in: window \(t.id), no click outside it since the pointer left it")
         goIn(t, u: (p.x - f.minX) / f.width, v: (p.y - f.minY) / f.height, click: false, fly: false)
