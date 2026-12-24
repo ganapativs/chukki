@@ -567,6 +567,16 @@ func liveFrame(_ id: CGWindowID) -> CGRect? {
     (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first.flatMap(wsFrame)
 }
 
+/// Has this app a plain window that you can see, not one on the hidden display?
+func showsWindow(_ list: [[String: Any]], of pid: pid_t, notOn hidden: Area) -> Bool {
+    list.contains { w in
+        (w[kCGWindowOwnerPID as String] as? pid_t) == pid && (w[kCGWindowLayer as String] as? Int) == 0
+            && (w[kCGWindowAlpha as String] as? Double ?? 1) > 0
+            && wsFrame(w).map {
+                $0.width > 100 && $0.height > 100 && !hidden.contains(CGPoint(x: $0.midX, y: $0.midY))
+            } == true
+    }
+}
 /// A window Chrome is closing stays in the list for seconds, but on no screen.
 func onScreen(_ id: CGWindowID) -> Bool {
     (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first?[

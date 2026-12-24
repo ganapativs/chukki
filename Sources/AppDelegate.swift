@@ -385,25 +385,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             // you swipe to another desktop macOS can name Chrome the front app for a moment, and
             // another program can bring Chrome forward.
             let now = CACurrentMediaTime()
-            let byHand =
-                !NSEvent.modifierFlags.contains(.control) && now - fingersAt > 1.5
-                && self.canvas?.lastHand.changedApp(now) == true
-            if byHand, !self.gone, isChromiumApp(app),
-                NSApp.isHidden || self.window.isMiniaturized || !self.window.isOnActiveSpace,
-                let pid = app?.processIdentifier
+            if !self.gone, self.awayFromYou, isChromiumApp(app), !NSEvent.modifierFlags.contains(.control),
+                now - fingersAt > 1.5, let pid = app?.processIdentifier
             {
-                axQueue.async { [weak self] in
-                    let f = chromeFocused(pid)
-                    DispatchQueue.main.async {
-                        // held: a page's own full screen, on its Space for a moment
-                        guard let self, !self.gone, !self.leaving, let f, let v = self.canvas, let t = v.tiles[f],
-                            t.staged, !v.held(t)
-                        else { return }
-                        log("front: Chrome has a workbench window, the canvas comes back")
-                        NSApp.unhide(nil)
-                        self.window.deminiaturize(nil)
-                        if !self.window.isOnActiveSpace { self.back() }
+                if self.canvas?.lastHand.changedApp(now) == true { self.browserFront(pid, sure: false) }
+                // macOS's app switcher can keep the Command key you let go to itself. The system's own clock has it, half
+                // a second late, and by then a window that Chrome has on another desktop is on your screen.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+                    guard let self, let v = self.canvas, fingersAt < now, self.awayFromYou,
+                        NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+                    else { return }
+                    guard v.lastHand.changedApp(now) || LastHand.told().changedApp(now) else {
+                        return log("front: a browser came to the front, not by your hand: the canvas stays away")
                     }
+                    self.browserFront(pid, sure: true)
                 }
             }
         }
@@ -833,6 +828,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         Perf.shared.keysWindow = { [weak self] in self?.canvas?.keysTile?.id ?? 0 }
         Perf.shared.sync(Settings.shared.bool(.debugMode))
     }
+    /// Hidden, in the Dock or on another desktop.
+    var awayFromYou: Bool { NSApp.isHidden || window.isMiniaturized || !window.isOnActiveSpace }
+    /// You brought a browser to the front with the canvas away. The window it has in front is a tile: the canvas comes. So it
+    /// does when none of its windows is on your screen (sure: they had the time to come), else you would see nothing at all.
+    func browserFront(_ pid: pid_t, sure: Bool) {
+        let hidden = canvas?.stageBounds ?? Area()
+        axQueue.async { [weak self] in
+            let f = chromeFocused(pid)
+            let seen =
+                !sure
+                || showsWindow(
+                    (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]])
+                        ?? [], of: pid, notOn: hidden)
+            DispatchQueue.main.async {
+                guard let self, !self.gone, !self.leaving, self.awayFromYou, let v = self.canvas else { return }
+                let t = f.flatMap { v.tiles[$0] }
+                // held: a page's own full screen, on its Space for a moment
+                let ours = t.map { $0.staged && !v.held($0) } ?? (!seen && v.tiles.values.contains { $0.pid == pid })
+                guard ours else {
+                    if sure {
+                        log(
+                            "front: a browser by your hand, its window \(f ?? 0) is \(t == nil ? "no tile" : "not ready"), it shows \(seen ? "one" : "none") on your screen"
+                        )
+                    }
+                    return
+                }
+                log("front: Chrome has a workbench window, the canvas comes back")
+                NSApp.unhide(nil)
+                self.window.deminiaturize(nil)
+                if !self.window.isOnActiveSpace { self.back() }
+            }
+        }
+    }
     /// The canvas comes to the front. Calling activate() three times did nothing for 28 s when another app was
     /// active, so: ask; 0.15 s later, if still not active, make it frontmost by Accessibility; 0.3 s after
     /// that, open it by Launch Services, as a Dock click does. Each step that runs writes a log row.
@@ -845,7 +873,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // The two stronger steps run only if you did nothing since the ask: a click or a key in between
         // means you chose another app, and that choice stands.
         let asked = CACurrentMediaTime()
-        let quiet = { handsOff(since: asked) }
+        let quiet = { [weak self] in handsOff(since: asked) && self?.canvas?.lastHand.click ?? 0 < asked }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self, self.backGen == gen, !self.gone, !self.leaving, !NSApp.isActive, quiet() else { return }
             let r = AXUIElementSetAttributeValue(

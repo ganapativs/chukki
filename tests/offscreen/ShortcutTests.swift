@@ -1737,6 +1737,19 @@ func renderSwitches() {
         ok("Command-Tab is your hand, for 0.4 s", hand.changedApp(100) && !hand.changedApp(100.3))
         hand.note(.leftMouseUp, 101)
         ok("a click in the Dock is, for 0.7 s", hand.changedApp(101.6) && !hand.changedApp(101.8))
+        ok("a key long after the change is not its hand", !hand.changedApp(100.5))
+        // With no window of the browser on your screen Command-Tab showed nothing at all.
+        let stage = Area(each: [CGRect(x: 1728, y: 1117, width: 3616, height: 1135)])
+        func one(_ pid: Int, x: CGFloat, w: CGFloat = 1704, layer: Int = 0) -> [String: Any] {
+            [
+                kCGWindowOwnerPID as String: pid_t(pid), kCGWindowLayer as String: layer,
+                kCGWindowBounds as String: CGRect(x: x, y: 1159, width: w, height: 1041).dictionaryRepresentation,
+            ]
+        }
+        ok(
+            "its windows on the hidden display, a menu and another app's are none that you see",
+            !showsWindow([one(5, x: 1800), one(5, x: 0, layer: 101), one(6, x: 0)], of: 5, notOn: stage))
+        ok("one on your screen is", showsWindow([one(5, x: 1800), one(5, x: 0)], of: 5, notOn: stage))
     }
 
     do {

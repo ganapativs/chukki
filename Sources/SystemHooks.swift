@@ -23,8 +23,15 @@ struct LastHand {
         if type == .flagsChanged { flags = max(flags, at) }
         if type == .leftMouseDown || type == .leftMouseUp { click = max(click, at) }
     }
-    /// Command-Tab, or a click in the Dock or on a link, brought this app change.
-    func changedApp(_ now: Double) -> Bool { now - flags < 0.4 || now - click < 0.7 }
+    /// Command-Tab, or a click in the Dock or on a link, brought the app change of that time.
+    func changedApp(_ at: Double) -> Bool { (-0.1..<0.4).contains(at - flags) || (-0.1..<0.7).contains(at - click) }
+    /// What macOS says now: right, but nothing of the last half second.
+    static func told() -> LastHand {
+        let at = { (e: CGEventType) in
+            CACurrentMediaTime() - CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: e)
+        }
+        return LastHand(flags: at(.flagsChanged), click: max(at(.leftMouseDown), at(.leftMouseUp)))
+    }
 }
 var fingersAt = 0.0  // main thread: the last time 3 or more fingers moved on a trackpad (a swipe between desktops)
 var onFingers: ((Int32) -> Void)?
