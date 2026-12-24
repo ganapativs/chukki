@@ -1729,6 +1729,10 @@ func renderSwitches() {
                 NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil
             })
 
+    ok(
+        "a private Safari window says it is private once",
+        CanvasView.cleaned("Docs, Private Browsing", of: "com.apple.Safari") == "Docs"
+            && CanvasView.cleaned(nil, of: nil).isEmpty)
     do {
         // The canvas comes back when you, and not a program, bring its browser to the front.
         var hand = LastHand()

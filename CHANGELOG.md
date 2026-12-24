@@ -23,6 +23,7 @@
 ### Fixed
 
 - A window's picture is never stretched, and never another window's, while windows trade places
+- A private Safari window says that it is private once, not twice
 - Without Debug Mode the log holds only what is needed to explain a problem
 
 ## 1.7.0

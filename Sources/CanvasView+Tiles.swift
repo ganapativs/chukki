@@ -115,11 +115,15 @@ extension CanvasView {
     func title(_ t: Tile, profile: Bool = true) -> String {
         isConcealed(t) ? Copy.Strip.hiddenTitle : pageTitle(t, profile: profile)
     }
+    /// A window's own title without its browser's marks: until the tab's is read, a private Safari window said "Private" twice.
+    static func cleaned(_ title: String?, of bundleID: String?) -> String {
+        BrowserRegistry.shared.cleanTitle(title ?? "", bundleID: bundleID)
+    }
     func pageTitle(_ t: Tile, profile: Bool = true) -> String {
         let privLabel =
             t.incognito ? BrowserRegistry.shared.privateLabel(for: t.app?.bundleIdentifier) : ""
         return [
-            t.tabTitle ?? t.window?.title ?? "",
+            t.tabTitle ?? Self.cleaned(t.window?.title, of: t.app?.bundleIdentifier),
             t.incognito ? privLabel : profile ? t.profile ?? t.appName ?? "" : "",
         ].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
     }
