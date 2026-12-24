@@ -285,7 +285,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // lidPage, lidFront: as it fell, a page was in full screen, the canvas was in front; tucked: the browsers it hides;
     // picturesKept: the tiles hold their pictures for it, not for a page's full screen
     var lidWatch: LidWatch?, lidAway = false, fellAt = -99.0, lidPage = false, lidFront = false, picturesKept = false,
-        tuckedOnce = false,
+        tuckedOnce = false, untuckGen = 0,
         tucked: Set<pid_t> = [],
         lidPageWas: (id: CGWindowID, size: CGSize)?,
         lidBackGen = 0
@@ -853,6 +853,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             }
             if self.lidAway { self.nudgeLidBack() }
             guard !self.wakePending else { return }  // an unlock sends up to 4 of these: one pass (review)
+            if n.name.rawValue == "com.apple.screenIsUnlocked" { self.unlocked() }  // Lid.swift
             self.wakePending = true
             let initialDelay: Double = isPlainUnlock ? 0.08 : 1.0
             let wakeStartedAt = CACurrentMediaTime()

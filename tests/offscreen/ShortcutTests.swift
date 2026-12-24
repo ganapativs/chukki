@@ -2109,6 +2109,27 @@ private func lidTuck(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Void) {
     v.lidAway = false
     v.untuckWhenPlaced()
     ok("all windows at their places: it shows again", v.tucked.isEmpty && !v.streamsRest && !v.picturesKept)
+    // the lid is open, the screen still locked: no window can go to its place
+    func rest() { RunLoop.main.run(until: Date().addingTimeInterval(0.12)) }
+    let locked = screenLocked
+    defer { screenLocked = locked }
+    a.staged = false
+    v.tucked = [its]
+    v.picturesKept = true
+    screenLocked = { true }
+    v.untuckLater(0.02)
+    rest()
+    ok("behind the lock screen a browser stays hidden, however long", v.tucked == [its])
+    let asked = a.stageAsk
+    screenLocked = { false }
+    v.unlocked()
+    ok("at the unlock its window is sent to its place at once", a.stageAsk == asked + 1)
+    rest()
+    ok("and the browser stays hidden until it is there", v.tucked == [its])
+    v.untuckLater(0.02)
+    rest()
+    ok("but not for ever, if it does not come", v.tucked.isEmpty)
+    a.staged = true
     // new places after a lid close
     ok("a window whose place is another one goes there", v.mustMove(a, from: .zero))
     ok("one whose place stayed does not move", !v.mustMove(a, from: v.place(a)?.origin))

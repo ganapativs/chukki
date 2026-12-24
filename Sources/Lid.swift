@@ -269,10 +269,7 @@ extension CanvasView {
             self.lidAway = false
             log("lid: open, a new hidden display")
             self.makeStage()
-            // a window that does not come back to its place keeps no browser hidden
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-                if let self, !self.lidAway { self.untuck() }
-            }
+            self.untuckLater()
         }
     }
     /// macOS puts the windows of a display that is gone on your desktop, and at the unlock it goes to that desktop when
@@ -289,6 +286,23 @@ extension CanvasView {
         tucked.formUnion(apps.map(\.processIdentifier))  // some can still be hidden from a lid close a moment ago
         apps.forEach { $0.hide() }
         log("lid: \(apps.count) browsers hidden until their windows have their places")
+    }
+    /// A window that does not come back to its place keeps no browser hidden for long. Behind the lock screen macOS moves
+    /// no window, however long you are away: shown there, the browsers lay on your desktop at the unlock.
+    func untuckLater(_ wait: Double = 5) {
+        untuckGen &+= 1
+        let gen = untuckGen
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self, !self.lidAway, self.untuckGen == gen else { return }
+            screenLocked() ? self.untuckLater(wait) : self.untuck()
+        }
+    }
+    /// You unlocked the Mac: the windows that wait go to their places now, not at their next look seconds later, and only
+    /// now does the time run for their browsers.
+    func unlocked() {
+        guard !lidAway, !places.isEmpty else { return }
+        for t in tiles.values where !t.staged && t.window != nil && t.paused != .minimized { stageIt(t) }
+        if picturesKept { untuckLater() }
     }
     /// All windows of the hidden browsers are at their places (reached), or it took too long, or the app quits.
     func untuck() {
