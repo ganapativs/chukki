@@ -827,6 +827,28 @@ func renderNextGen() {
                 && v.subviews.filter { $0 is SplitSeamView }.count == 1)
         v.endSplitPair(animated: false)
 
+        // the bar on the line between the halves
+        let seam = SplitSeamView(frame: NSRect(x: 0, y: 0, width: SplitSeamView.viewWidth, height: 900))
+        let line = NSPoint(x: SplitSeamView.viewWidth / 2, y: 100)
+        seam.pointer(at: line, 10)
+        ok("the seam's bar shows when the pointer comes to the line", seam.shown)
+        seam.pointer(at: line, 11.4)
+        ok("not yet gone after 1.4 s of rest", seam.shown)
+        seam.pointer(at: line, 11.6)
+        ok("gone after 1.5 s", !seam.shown)
+        seam.pointer(at: line, 20)
+        ok("a pointer that still rests does not bring it back", !seam.shown)
+        seam.pointer(at: NSPoint(x: line.x, y: 104), 21)
+        ok("one that moves does", seam.shown)
+        seam.pointer(at: NSPoint(x: line.x + 40, y: 450), 21.2)
+        seam.pointer(at: NSPoint(x: line.x + 40, y: 450), 26)
+        ok("on its buttons it waits longer", seam.shown)
+        seam.pointer(at: NSPoint(x: line.x + 40, y: 450), 26.3)
+        ok("but not for ever: they are the middle of the line", !seam.shown)
+        seam.pointer(at: line, 30)
+        seam.pointer(at: nil, 30.1)
+        ok("a pointer that went into a window takes it away at once", !seam.shown)
+
         let before = (v.piles, v.splits)
         v.rekey(String(a.id), to: "777")
         ok(
