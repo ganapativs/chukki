@@ -403,6 +403,7 @@ extension CanvasView {
         let streamWork = needsStreamWork()
         if streamWork { streamsCheckDue = true }
         if streamWork || fly != nil || steering != nil { wake() }
+        if full { peekSaver() }  // one that grew, or came out of a stack, has a picture too small for its new size
     }
     /// True when a stage lid frame would overlap the user's main canvas screen (guards against macOS clamping a lid
     /// onto the main display during a display reconfiguration).

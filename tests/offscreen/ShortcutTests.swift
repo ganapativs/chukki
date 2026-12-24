@@ -1538,6 +1538,7 @@ func renderSwitches() {
     near.shapedAt = CACurrentMediaTime()
     vc.setSaver(near, true)
     ok("one from a half painted window is taken again", near.halfPainted)
+    sharpWaiting(ok)
 
     // A video stopped and another tab came to the front: its title is not what played.
     let clip = vc.add(id: 9605, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 0, y: 2400))
@@ -2184,4 +2185,72 @@ private final class EmptyPicture: IOSurface, @unchecked Sendable {
     override var baseAddress: UnsafeMutableRawPointer {
         unsafeBitCast(UnsafeMutableRawPointer?.none, to: UnsafeMutableRawPointer.self)
     }
+}
+
+/// A window that waits for its place on the hidden display has no live picture. When it grows (a split's half dropped on
+/// a stack, a card taken out) its small one was stretched, and stayed for half a minute.
+private func sharpWaiting(_ ok: (String, Bool) -> Void) {
+    func picture(_ w: Int, _ h: Int) -> CGImage {
+        CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!.makeImage()!
+    }
+    let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+    func waits(_ id: CGWindowID, at x: CGFloat) -> Tile {
+        let t = v.add(id: id, window: nil2(), size: CGSize(width: 400, height: 500), centre: CGPoint(x: x, y: 0))
+        t.layer.contents = picture(600, 750)
+        t.staged = true
+        t.shapedAt = 0
+        v.setPaused(t, .shared)
+        return t
+    }
+    let half = waits(9621, at: 0)
+    let other = waits(9622, at: 1000)
+    v.cam = v.allView()!
+    v.cam.scale = 0.4
+    v.cam.offset = CGPoint(x: 300, y: 400)
+    func next() -> (tile: Tile, res: CGFloat, quick: Bool)? { v.nextPeek(CACurrentMediaTime() + 5) }
+    ok("a waiting window with a sharp picture asks for none", next() == nil)
+
+    v.takeSize(half, CGSize(width: 800, height: 500))
+    ok("the old picture counts for the new size", abs(v.sharpness(half) - 0.375) < 0.01)
+    ok("one that grew gets a new picture at once", next()?.tile === half && next()?.quick == true)
+    ok("not twice within a second", v.nextPeek(half.peekAt + 0.5) == nil)
+    half.reshaped = false
+    ok("still a blur: it is asked again", next()?.tile === half)
+    half.peekPx = 1200
+    ok("with its new picture it asks for none", next() == nil)
+
+    v.takeSize(half, CGSize(width: 400, height: 500))
+    ok("one that shrank has a new shape: a new picture too", next()?.tile === half && next()?.quick == true)
+    half.reshaped = false
+
+    // Near: as many pixels as your screen shows, not three quarters.
+    v.cam.scale = 1
+    v.cam.offset = CGPoint(x: 600, y: 400)
+    half.wanted = LOD(res: 1, fps: 20)
+    half.peekPx = 600
+    ok("seen at 100% it gets every pixel", next()?.res == 1 && next()?.quick == true)
+    half.peekPx = 800
+    ok("then it is sharp", next() == nil)
+    ok("out of the view a quarter is enough", v.waitRes(half, seen: false, waiting: 2) <= 0.25)
+    half.peekPx = 600
+    half.layer.isHidden = true
+    ok("behind an open split nobody sees it: no hurry", next()?.quick != true)
+    half.layer.isHidden = false
+    ok("it shows again: at once", next()?.quick == true)
+    half.peekPx = 800
+
+    // The card under a stack's top: after the one you see, and only when its picture does not fit any more.
+    v.piles = [[half.id, other.id]]
+    v.layPiles()
+    other.wanted = LOD(res: 1, fps: 1)
+    ok(
+        "a card below the top keeps a smaller picture",
+        v.isHiddenCard(other) && v.waitRes(other, seen: true, waiting: 2) == 0.75)
+    ok("and asks for none while it fits", next() == nil)
+    v.newShape(other)
+    ok("it asks when it has a new size", next()?.tile === other)
+    v.newShape(half)
+    ok("the card on top comes first", next()?.tile === half)
 }

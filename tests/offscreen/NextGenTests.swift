@@ -930,6 +930,151 @@ func renderNextGen() {
         v.dragEnd(free: true)
         win.contentView = nil
     }
+    // MARK: 7d. Hide in an open split, and what the menus of a split and a stack offer
+    for theme in ["Graphite", "Paper"] {
+        let tag = theme == "Graphite" ? "dark" : "light"
+        let (win, v, ts) = makeCanvas(theme: theme)
+        win.undoManager?.removeAllActions()
+        let (a, b, c, d) = (ts[0], ts[1], ts[2], ts[3])
+        _ = v.makeSplit(a, b, .wideLeft, mid: a.layer.position)
+        answer(v, [a, b])
+        func lines(_ t: Tile) -> [String] { v.tileMenu(t).items.map(\.title) }
+        func line(_ t: Tile, _ s: String) -> NSMenuItem? { v.tileMenu(t).items.first { $0.title == s } }
+        func pick(_ i: NSMenuItem?) { i.map { _ = v.perform($0.action, with: $0) } }
+
+        ok(
+            "\(tag): a half's menu has one Open Split, Swap Sides and Separate",
+            lines(a).filter { $0 == "Open Split" }.count == 1 && lines(a).contains("Swap Sides")
+                && lines(a).contains(Copy.Strip.separate) && !lines(a).contains(Copy.Strip.unstack)
+                && !lines(a).contains(Copy.key("fit").title) && !lines(a).contains(Copy.key("focus").title)
+                && !lines(a).contains(Copy.Strip.takeOut))
+        ok(
+            "\(tag): a single window's menu stays as it was",
+            lines(c).contains(Copy.key("fit").title) && !lines(c).contains("Swap Sides")
+                && !lines(c).contains(Copy.Strip.wholeStack))
+
+        // the eye on a narrow half
+        let cam = v.cam
+        v.cam.scale = 240 / a.layer.bounds.width
+        v.apply()
+        v.layoutLabel(a)
+        ok("\(tag): at 240 points a half has its eye", !a.hideMark.isHidden && a.focusMark.isHidden)
+        v.cam.scale = 240 / c.layer.bounds.width
+        v.layoutLabel(c)
+        ok("\(tag): a single window of that width has the focus mark", c.hideMark.isHidden && !c.focusMark.isHidden)
+        v.cam = cam
+        v.apply()
+
+        // the sides change on the canvas
+        let (room, at, splits) = (v.block(a), v.centres(), v.splits)
+        pick(line(b, "Swap Sides"))
+        answer(v, [a, b])
+        ok(
+            "\(tag): Swap Sides turns a split on the canvas, in its place",
+            v.splits.map(\.pile) == [[b.id, a.id]] && beside(b.layer.frame, a.layer.frame)
+                && abs(v.block(a).midX - room.midX) < 3 && abs(v.block(a).midY - room.midY) < 3)
+        ok("\(tag): the wide side stays the left one", b.size.width > a.size.width)
+        ok("\(tag): Undo names it", win.undoManager?.undoMenuItemTitle == "Undo Swap Sides")
+        win.undoManager?.undo()
+        answer(v, [a, b])
+        ok(
+            "\(tag): and Undo turns it back",
+            v.splits == splits && v.centres().allSatisfy { id, p in hypot(p.x - at[id]!.x, p.y - at[id]!.y) < 3 })
+
+        v.setLock([.sizes])
+        v.swapSplitPair(of: a)
+        ok("\(tag): with sizes locked an uneven split keeps its sides", v.splits == splits && a.want == nil)
+        v.setLock([])
+        v.page = (a.id, a.size, true)
+        v.swapSplitPair(of: a)
+        ok("\(tag): nor does it turn under a page in full screen", v.splits == splits && a.want == nil)
+        v.page = nil
+        v.hold = holdStep(v.hold, .enter(a))
+        v.swapSplitPair(of: a)
+        ok("\(tag): the pointer comes out of a window before it moves", v.inside == nil && v.splits != splits)
+        win.undoManager?.undo()
+        answer(v, [a, b])
+
+        // the bar of an open split
+        v.openSplit(v.splits[0], on: a)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        let seam = v.splitSeam!
+        func buttons() -> [Press] { seam.subviews.flatMap(\.subviews).compactMap { $0 as? Press } }
+        func button(_ tip: String) -> Press? { buttons().first { $0.toolTip == tip } }
+        ok(
+            "\(tag): each button on the bar says what it does",
+            buttons().count == 5 && buttons().allSatisfy { !($0.toolTip ?? "").isEmpty }
+                && buttons().allSatisfy { b in buttons().allSatisfy { $0 === b || !$0.frame.intersects(b.frame) } })
+        let (left, right) = (button("Hide the left window")!, button("Hide the right window")!)
+        let bar = left.superview!
+        ok(
+            "\(tag): the eyes are as far from the line on both sides",
+            abs((left.frame.midX + right.frame.midX) / 2 - bar.bounds.midX) < 0.5
+                && abs(bar.frame.midX - seam.bounds.midX) < 0.5)
+        seam.pointer(at: NSPoint(x: seam.bounds.midX, y: seam.bounds.midY))
+        bar.alphaValue = 1
+        snap(v, "\(dir)/split-7-bar-\(tag).png")
+        left.fire()
+        ok(
+            "\(tag): the left eye hides the left window alone, the split stays open",
+            v.isConcealed(a) && !v.isConcealed(b) && v.splitPair != nil && left.toolTip == "Show the left window"
+                && left.ground != nil && right.ground == nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        bar.alphaValue = 1
+        snap(v, "\(dir)/split-8-hidden-\(tag).png")
+        v.swapSplitPair()
+        ok(
+            "\(tag): the eyes go with the windows when they change sides",
+            right.toolTip == "Show the right window" && left.toolTip == "Hide the left window")
+        v.toggleConcealed([a])
+        ok("\(tag): shown another way, the eye knows", right.toolTip == "Hide the right window")
+        v.endSplitPair(animated: false)
+
+        // a stack: one card out, or all of them
+        v.unstack(a)
+        answer(v, ts)
+        v.stack([a, b], onto: c)
+        let piles = v.piles
+        let spot = a.layer.position
+        ok(
+            "\(tag): a stack of three offers Take Out, Unstack and Whole Stack",
+            lines(a).contains(Copy.Strip.takeOut) && lines(a).contains(Copy.Strip.unstack)
+                && line(a, Copy.Strip.wholeStack)?.submenu?.items.map(\.title) == [
+                    "Hide Contents", "Copy 3 Links", "Move 3 Windows Out of Chukki", "Close 3 Windows",
+                ])
+        pick(line(a, Copy.Strip.wholeStack)?.submenu?.items[0])
+        ok("\(tag): Whole Stack hides all its cards", [a, b, c].allSatisfy(v.isConcealed) && !v.isConcealed(d))
+        ok(
+            "\(tag): and then shows them",
+            line(a, Copy.Strip.wholeStack)?.submenu?.items[0].title == Copy.Strip.reveal)
+        pick(line(a, Copy.Strip.wholeStack)?.submenu?.items[0])
+        ok("\(tag): all of them", ![a, b, c].contains(where: v.isConcealed))
+        for (t, stay) in [(a, b), (b, a)] {
+            v.hold = holdStep(v.hold, .enter(t))
+            v.takeOut(t)
+            ok("\(tag): the pointer comes out of a card that is taken out", v.inside == nil)
+            let r = t.layer.frame
+            ok(
+                "\(tag): \(t === a ? "the top" : "a lower") card goes beside the stack, at its own size",
+                v.piles.count == 1 && !v.piles[0].contains(t.id) && v.piles[0].first == stay.id
+                    && hypot(stay.layer.position.x - spot.x, stay.layer.position.y - spot.y) < 2
+                    && ts.allSatisfy { $0 === t || !$0.layer.frame.intersects(r) } && v.ownZoom(t) == t.zoom)
+            win.undoManager?.undo()
+            ok("\(tag): Undo puts it back", v.piles == piles)
+        }
+        v.cam = v.tileView(a)
+        v.takeOut(a)
+        ok(
+            "\(tag): the view goes along with the window you work in",
+            (v.fly?.to ?? v.steering?.to ?? v.cam).near(v.tileView(a)))
+        v.takeOut(b)
+        ok("\(tag): of two no card is taken out, that is Unstack", v.piles.map(\.count) == [2])
+        v.unstack(b)
+        v.choose([])
+        v.focus = nil
+        ok("\(tag): with no split the menu bar's Swap Sides is grey", v.aimedSplit == nil)
+        win.contentView = nil
+    }
     do {  // the crop, the live places, what is saved
         let (win, v, ts) = makeCanvas(theme: "Graphite")
         let (a, b) = (ts[0], ts[1])
@@ -1086,6 +1231,13 @@ func renderNextGen() {
         seam.pointer(at: line, 30)
         seam.pointer(at: nil, 30.1)
         ok("a pointer that went into a window takes it away at once", !seam.shown)
+        seam.pointer(at: line, 31)
+        let page = NSPoint(x: line.x + 80, y: 100)
+        ok(
+            "with the bar out, only the line and the bar take the pointer, not the page above and below",
+            seam.shown && seam.takes(line) && seam.takes(NSPoint(x: page.x, y: 450)) && !seam.takes(page))
+        seam.pointer(at: page, 31.1)
+        ok("and a hand in the page does not hold the bar", !seam.shown)
 
         let before = (v.piles, v.splits)
         v.rekey(String(a.id), to: "777")

@@ -180,7 +180,7 @@ extension CanvasView {
                 ] : [])
             + [
                 ("arrange", Copy.Canvas.arrange, { [weak self] b in if let s = self { up(s.layoutItems(), b) } }),
-                pickedStack.map { t in ("unstack", Copy.Strip.unstack, { [weak self] _ in self?.unstack(t) }) } ?? (
+                pickedStack.map { t in ("unstack", apart(t), { [weak self] _ in self?.unstack(t) }) } ?? (
                     "stack", Copy.Strip.stack, { [weak self] _ in self?.stackPicks() }
                 ),
             ]

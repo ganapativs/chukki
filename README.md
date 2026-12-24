@@ -66,7 +66,7 @@ The other keys worth learning first:
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>K</kbd> | Search windows and tabs (`All`, `Windows`, or `Tabs`) |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>J</kbd> | Open Scenes to save and restore canvas snapshots |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>D</kbd> | Make a split of two windows and open it, or go out of it |
-| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>X</kbd> | Swap the two halves of the open split |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>X</kbd> | Swap the sides of a split |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>1</kbd> to <kbd>9</kbd> | Jump to a window |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>G</kbd> | Arrange everything in a grid |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>L</kbd> | Lock pan, zoom, or arrange independently |
@@ -95,11 +95,11 @@ Hold one window over another and three choices show on it: Stack, Split and Swap
 
 ![The canvas with the centered toolbar and a docked stack of three windows](assets/screenshots/controls.png)
 
-## Workspaces, tabs, and split focus
+## Workspaces, tabs, and splits
 
 - **Tab-scoped switcher (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>K</kbd>):** filter between `All`, `Windows`, and `Tabs` (`Tab` cycles, `⌘1`–`⌘3` jump) with distinct rows and lazy Accessibility tab indexing so you jump straight into the exact tab.
 - **Scenes (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>J</kbd>):** save and restore named layouts, stacks, colours, and Always-Live pins in `scenes.json`. Reboot-resilient fingerprint matching survives `CGWindowID` resets across browser restarts, with inline Save/Update/Delete and Undo.
-- **Split (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>D</kbd>, swap <kbd>Control</kbd> <kbd>Option</kbd> <kbd>X</kbd>):** hold a window over another and pick Split. The two stay together on the canvas and open side by side on the whole screen, with a seam that snaps between `50/50`, `65/35` and `35/65`. Unstack takes them apart. It needs two Live Windows.
+- **Split (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>D</kbd>, swap <kbd>Control</kbd> <kbd>Option</kbd> <kbd>X</kbd>):** hold a window over another and pick Split. The two stay together on the canvas and open side by side on the whole screen, with a seam that snaps between `50/50`, `65/35` and `35/65`. An eye at each end of the bar on the seam hides the window on that side. Separate takes them apart. It needs two Live Windows.
 - **Smart rules & domain auto-stacking:** opt-in `Settings > Canvas` toggles (`autoStackMedia`, `autoStackDomain`, `autoColorProfile`, all off by default), custom rules in `rules.json`, and `Arrange > Apply Smart Rules`.
 - **Per-browser selector:** `Settings > Canvas > Installed browsers` lets you toggle each installed browser (Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia) individually with live running indicators and an active count pill, while rescuing any hidden-display windows if a browser is turned off.
 - **Multi-browser `+` launcher:** click `+` to open a floating glass launcher with a browser strip and running indicators, per-browser profiles (with quiet one-click Private pills on multi-profile browsers and explicit Normal/Private rows otherwise), a Web Apps grid, and live search across browsers, profiles, private modes, and apps (`←`/`→` switches browsers, `⌘1`–`⌘7` jump, `⌥↵` opens in Private).

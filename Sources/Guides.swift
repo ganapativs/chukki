@@ -359,7 +359,7 @@ extension CanvasView {
         if g.torn {
             let (s0, z) = (splits, zooms())
             setSplits(splits)  // a half you pulled out: the two windows get their own sizes back
-            undoPiles("Unstack", g.piles, g.before, s0, z)
+            undoPiles(splits == s0 ? Copy.Strip.unstack : Copy.Strip.separate, g.piles, g.before, s0, z)
             dressStrips()
         }  // the text of the torn card and its old pile, now at rest
         else if centres() != g.before {

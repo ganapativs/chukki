@@ -180,7 +180,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             Layout.allCases.map { it("layout.\($0.rawValue)", #selector(arrangeItem(_:))) } + [
                 nil, it("fan", #selector(fanItem)), it("stackPicks", #selector(stackPicks)), it("stackWith", nil),
                 it("splitWith", nil), it("swapWith", nil),
-                it("unstack", #selector(unstackItem)), it("applyRules", #selector(applySmartRulesItem)), nil,
+                it("takeOut", #selector(takeOutItem)), it("unstack", #selector(unstackItem)),
+                it("applyRules", #selector(applySmartRulesItem)), nil,
                 it("lock", #selector(lockItem)),
             ])  // Stacks.swift; Lock.swift
         for (i, item) in am.items.enumerated() { item.tag = i }
@@ -1025,6 +1026,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             if v.fan != nil { v.gather() } else if let t = v.keyPile() { v.fanOut(t) }
         }
     }
+    @objc func takeOutItem() { canvas.map { v in v.aimed.map(v.takeOut) } }
     @objc func unstackItem() {
         if let v = canvas, let t = v.keyPile() {
             v.leaveTile()
@@ -1095,7 +1097,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case #selector(toggleMini): i.state = s.bool(.miniVideo) ? .on : .off
         case #selector(toggleGuides): i.state = s.bool(.guides) ? .on : .off
         case #selector(fanItem): return canvas.map { $0.fan != nil || $0.keyPile() != nil } ?? false
-        case #selector(unstackItem): return canvas?.keyPile() != nil
+        case #selector(unstackItem):
+            let t = canvas?.keyPile()
+            i.title = t.flatMap { canvas?.apart($0) } ?? Copy.Strip.unstack
+            return t != nil
+        case #selector(takeOutItem): return canvas.map { v in v.aimed.flatMap(v.pile)?.count ?? 0 > 2 } ?? false
+        case #selector(swapSplitItem): return canvas?.aimedSplit != nil
+        case #selector(splitFocusItem):
+            i.title = canvas?.splitPair != nil ? Copy.Strip.leaveSplit : Copy.key("splitFocus").title
         default: break
         }
         return true

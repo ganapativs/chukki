@@ -262,7 +262,5 @@ extension CanvasView {
             t.frost = nil
         }
     }
-    @objc func concealItem(_ i: NSMenuItem) {
-        if let t = tiles[CGWindowID(i.tag)] { toggleConcealed(targets(t)) }
-    }
+    @objc func concealItem(_ i: NSMenuItem) { toggleConcealed(meant(i)) }
 }

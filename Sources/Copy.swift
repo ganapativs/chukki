@@ -51,7 +51,7 @@ enum Copy {
         k("forward", "Forward", "]", .hot, jump), k("all", "All Windows", "\t", .cmd(.option), move),
         k("zoomIn", "Zoom In", "=", .cmd(.command), move), k("zoomOut", "Zoom Out", "-", .cmd(.command), move),
         k("fit", "Fit This Window", "0", .cmd(.command), move), k("focus", "Focus This Window", "\r", .hot, move),
-        k("splitFocus", "Split-View Focus", "d", .hot, move), k("swapSplit", "Swap Split Windows", "x", .hot, move),
+        k("splitFocus", "Open Split", "d", .hot, move), k("swapSplit", "Swap Sides", "x", .hot, move),
         k("zen", "Zen Mode", "z", .hot, move),
         k("grid", "Show Grid", "'", .cmd(.command), move),
         k("snap", "Snap to Grid", "'", .cmd([.command, .shift]), arrange),
@@ -66,7 +66,7 @@ enum Copy {
         k("lock", "Lock Layout", "l", .hot, arrange), k("fan", "Fan Out Stack", "s", .hot, stacks),
         k("stackPicks", "Stack Selected Windows", "m", .hot, stacks), k("stackWith", Strip.stackWith),
         k("splitWith", Strip.splitWith), k("swapWith", Strip.swapWith),
-        k("unstack", "Unstack", "u", .hot, stacks), k("applyRules", "Apply Smart Rules"),
+        k("unstack", "Unstack", "u", .hot, stacks), k("takeOut", Strip.takeOut), k("applyRules", "Apply Smart Rules"),
         // Window, Help
         k("minimize", "Minimize", "m", .cmd(.command), app), k("zoom", "Zoom"),
         k("conceal", Strip.conceal, "h", .hot, windows),
@@ -93,7 +93,7 @@ enum Copy {
         g("g.rename", "Rename", "Double-click name", "cursorarrow.click.2", windows),
         g("g.drag", "Move Window", "Drag name", "hand.draw", arrange),
         g("g.free", "No Snapping", "Command-drag", "command", arrange),
-        g("g.stack", "Stack or Swap", "Drag onto another", "square.stack", stacks),
+        g("g.stack", "Stack, Split or Swap", "Drag onto another", "square.stack", stacks),
         g("g.tear", "Tear Off", "Option-drag name", "option", stacks),
     ]
     static func key(_ id: String) -> Key { keys.first { $0.id == id }! }  // selfCheck lists every id the code asks for
@@ -139,7 +139,8 @@ enum Copy {
         "size": "macbook.and.iphone", "colour": "paintpalette",
         "arrange": "wand.and.rays", "stack": "square.stack", "stackWith": "square.stack",
         "swapWith": "rectangle.2.swap", "splitWith": "rectangle.split.2x1",
-        "unstack": "square.3.layers.3d.down.right.slash", "fan": "rectangle.on.rectangle.angled",
+        "unstack": "square.3.layers.3d.down.right.slash", "takeOut": "rectangle.portrait.and.arrow.right",
+        "fan": "rectangle.on.rectangle.angled",
         "lock": "lock", "unlock": "lock.open", "lock.view": "hand.draw", "lock.pan": "hand.draw",
         "lock.zoom": "arrow.up.left.and.down.right.magnifyingglass", "lock.positions": "macwindow",
         "lock.sizes": "aspectratio", "lock.arrange": "wand.and.rays", "eqLook": "waveform",
@@ -187,7 +188,8 @@ enum Copy {
     enum Strip {
         static let rename = "Rename\u{2026}", colour = "Colour", stackWith = "Stack With", unstack = "Unstack",
             stack = "Stack", swap = "Swap", swapWith = "Swap With", split = "Split", splitWith = "Split With",
-            openSplit = "Open split",
+            openSplit = "Open split", separate = "Separate", takeOut = "Take Out of Stack", wholeStack = "Whole Stack",
+            bothHalves = "Both Windows", leaveSplit = "Leave Split",
             noWindow = "No Window", incognito = "Incognito"
         static func close(_ n: Int) -> String { n == 1 ? "Close Window" : "Close \(n) Windows" }
         static func moveOut(_ n: Int) -> String { n == 1 ? "Move Out of Chukki" : "Move \(n) Windows Out of Chukki" }
@@ -286,6 +288,8 @@ enum Copy {
             "\(cap(key("focus"))) exits focus. Move to the top edge to show the title bar."
         }
         static let leftOut = "The window stays on your desktop. To bring it back, right-click Chukki in the Dock."
+        static let splitNeedsWindows = "A split needs two open windows.",
+            noSplit = "Point at a split to swap its sides."
         static let splitNeedsTwo = "A split shows two live windows. Set Live Windows to 2 or more in Settings."
         static let notReady = "Chukki is still starting up. Try again in a moment."
         static let chromeDidntStart = "Browser didn't start. Check that it's installed in Applications."
@@ -346,7 +350,7 @@ enum Copy {
                 "Tap with four fingers or press Option-Tab to fly between the whole desk and one window."
         static let ch3Title = "Stack, split, and snap.",
             ch3Body =
-                "Drag one window onto another to stack or swap them, fan a stack open in place, or snap a pair side by side. The shortcuts work here too."
+                "Drag one window onto another to stack, split or swap them, or fan a stack open in place. The shortcuts work here too."
         static let ch4Title = "Every tab and song in reach.",
             ch4Body =
                 "Find any open tab, control your music from the corner, and keep a playing video in view."
@@ -371,6 +375,15 @@ enum Copy {
     enum Map {
         static func count(_ n: Int) -> String { n == 1 ? "1 window" : "\(n) windows" }
         static let label = "Map"
+    }
+    /// The bar on the line of an open split (SplitFocus.swift).
+    enum Split {
+        static let ratio = "Change the widths"
+        static var swap: String { Copy.tip("Swap sides", "swapSplit") }
+        static var leave: String { Copy.tip("Leave split", "splitFocus") }
+        static func eye(left: Bool, hidden: Bool) -> String {
+            "\(hidden ? "Show" : "Hide") the \(left ? "left" : "right") window"
+        }
     }
     /// VoiceOver: a window on the canvas is a button whose kind is read as "window"; press goes there.
     enum A11y {

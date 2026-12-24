@@ -63,13 +63,16 @@ extension SplitPair {
 }
 
 /// Interactive 6 pt center glass seam between the two split tiles with a centered hover handle supporting
-/// click-to-cycle ratio and horizontal drag-to-snap between `35/65`, `50/50`, and `65/35`.
+/// click-to-cycle ratio and horizontal drag-to-snap between `35/65`, `50/50`, and `65/35`. An eye at each end of the bar
+/// hides the window on its side: an open split has no titles.
 final class SplitSeamView: NSView {
     static let seamWidth: CGFloat = 6
-    static let viewWidth: CGFloat = 136
+    static let viewWidth: CGFloat = 202
     var onRatioChange: ((SplitRatio) -> Void)?
     var onSwap: (() -> Void)?
     var onExit: (() -> Void)?
+    /// The side, and where in this view its eye is: the glass grows out of it.
+    var onHide: ((Bool, NSPoint) -> Void)?
 
     private let bar = CALayer()
     private let grip = CALayer()
@@ -77,6 +80,7 @@ final class SplitSeamView: NSView {
     private let ratioBtn = Press()
     private let swapBtn = Press()
     private let exitBtn = Press()
+    private let leftEye = Press(), rightEye = Press(), lines = [CALayer(), CALayer()]
     private(set) var shown = false
     private var dragging = false
     private var last: NSPoint?, movedAt = 0.0, watch: Timer?
@@ -87,68 +91,43 @@ final class SplitSeamView: NSView {
         super.init(frame: frame)
         wantsLayer = true
         layer!.zPosition = 5
-        let light = Settings.shared.theme.light
-        let ink = Settings.shared.theme.ink
-        bar.backgroundColor = (light ? NSColor(white: 0.92, alpha: 0.85) : NSColor(white: 0.04, alpha: 0.92)).cgColor
         layer!.addSublayer(bar)
-
         grip.cornerRadius = 1.5
-        grip.backgroundColor = ink.withAlphaComponent(0.36).cgColor
         layer!.addSublayer(grip)
 
         pill.wantsLayer = true
         pill.layer!.cornerRadius = 15
         pill.layer!.cornerCurve = .continuous
-        pill.layer!.backgroundColor =
-            (light ? NSColor(white: 0.98, alpha: 0.94) : NSColor(white: 0.13, alpha: 0.94)).cgColor
         pill.layer!.borderWidth = Tokens.hairline
-        pill.layer!.borderColor = ink.withAlphaComponent(light ? 0.14 : 0.18).cgColor
         pill.layer!.shadowColor = NSColor.black.cgColor
-        pill.layer!.shadowOpacity = light ? 0.16 : 0.42
         pill.layer!.shadowRadius = 10
         pill.layer!.shadowOffset = CGSize(width: 0, height: -2)
         pill.alphaValue = 0
         pill.isHidden = true
+        for l in lines { pill.layer!.addSublayer(l) }
 
-        ratioBtn.isBordered = false
-        ratioBtn.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
-        ratioBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
-        ratioBtn.press = true
-        ratioBtn.hoverInk = ink
-        ratioBtn.wantsLayer = true
-        ratioBtn.target = ratioBtn
-        ratioBtn.action = #selector(Press.fire)
-        ratioBtn.act = { [weak self] in self?.cycleTapped() }
-        pill.addSubview(ratioBtn)
-
-        swapBtn.isBordered = false
-        swapBtn.imagePosition = .imageOnly
-        swapBtn.image = NSImage(systemSymbolName: "arrow.left.arrow.right", accessibilityDescription: "Swap pair")?
-            .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
-        swapBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
-        swapBtn.press = true
-        swapBtn.hoverInk = ink
-        swapBtn.wantsLayer = true
-        swapBtn.target = swapBtn
-        swapBtn.action = #selector(Press.fire)
-        swapBtn.act = { [weak self] in self?.swapTapped() }
-        pill.addSubview(swapBtn)
-
-        exitBtn.isBordered = false
-        exitBtn.imagePosition = .imageOnly
-        exitBtn.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Exit Split Focus")?
-            .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
-        exitBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
-        exitBtn.press = true
-        exitBtn.hoverInk = ink
-        exitBtn.wantsLayer = true
-        exitBtn.target = exitBtn
-        exitBtn.action = #selector(Press.fire)
-        exitBtn.act = { [weak self] in self?.exitTapped() }
-        pill.addSubview(exitBtn)
-
+        let acts: [(Press, () -> Void)] = [
+            (leftEye, { [weak self] in self?.eyeTapped(left: true) }),
+            (ratioBtn, { [weak self] in self?.cycleTapped() }),
+            (swapBtn, { [weak self] in self?.swapTapped() }), (exitBtn, { [weak self] in self?.exitTapped() }),
+            (rightEye, { [weak self] in self?.eyeTapped(left: false) }),
+        ]
+        for (b, act) in acts {
+            b.isBordered = false
+            b.imagePosition = b === ratioBtn ? .noImage : .imageOnly
+            b.symbolConfiguration = .init(pointSize: 10.5, weight: .semibold)
+            b.press = true
+            b.wantsLayer = true
+            b.target = b
+            b.action = #selector(Press.fire)
+            b.act = act
+            pill.addSubview(b)
+        }
+        ratioBtn.toolTip = Copy.Split.ratio
+        swapBtn.dress("arrow.left.arrow.right", Copy.Split.swap)
+        exitBtn.dress("xmark", Copy.Split.leave)
         addSubview(pill)
-        setRatio(.even)
+        paintTheme()
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -160,14 +139,13 @@ final class SplitSeamView: NSView {
         if !pill.isHidden, pill.alphaValue > 0.1, pill.frame.contains(local) {
             return pill.hitTest(local)
         }
-        let strip = NSRect(x: bounds.midX - 11, y: 0, width: 22, height: bounds.height)
-        return strip.contains(local) ? self : nil
+        return takes(local) ? self : nil
     }
-    /// Active hit zone in `superview` coordinates so transparent side wings never steal tile clicks.
-    func activeHitRect(in view: NSView) -> CGRect {
-        let strip = NSRect(x: bounds.midX - 11, y: 0, width: 22, height: bounds.height)
-        let r = (!pill.isHidden && pill.alphaValue > 0.1) ? strip.union(pill.frame) : strip
-        return convert(r, to: view)
+    /// The line, `wide` across, and the bar while it is out, each for itself: one box round both would take the pointer from
+    /// the pages above and below the bar. p: in this view.
+    func takes(_ p: NSPoint, wide: CGFloat = 22) -> Bool {
+        abs(p.x - bounds.midX) <= wide / 2 && bounds.minY...bounds.maxY ~= p.y
+            || !pill.isHidden && pill.alphaValue > 0.05 && pill.frame.contains(p)
     }
 
     func paintTheme() {
@@ -179,12 +157,12 @@ final class SplitSeamView: NSView {
             (light ? NSColor(white: 0.98, alpha: 0.94) : NSColor(white: 0.13, alpha: 0.94)).cgColor
         pill.layer?.borderColor = ink.withAlphaComponent(light ? 0.14 : 0.18).cgColor
         pill.layer?.shadowOpacity = light ? 0.16 : 0.42
-        ratioBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
-        ratioBtn.hoverInk = ink
-        swapBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
-        swapBtn.hoverInk = ink
-        exitBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
-        exitBtn.hoverInk = ink
+        for b in [leftEye, ratioBtn, swapBtn, exitBtn, rightEye] {
+            b.contentTintColor = ink.withAlphaComponent(b === exitBtn ? Tokens.inkSecondary : Tokens.inkPrimary)
+            b.hoverInk = ink
+            if b.ground != nil { b.ground = ink.withAlphaComponent(Tokens.keyCapFill) }
+        }
+        for l in lines { l.backgroundColor = ink.withAlphaComponent(0.16).cgColor }
         setRatio(ratio)
     }
 
@@ -193,18 +171,14 @@ final class SplitSeamView: NSView {
         for a in trackingAreas { removeTrackingArea(a) }
         addTrackingArea(
             NSTrackingArea(
-                rect: zone, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways], owner: self))
+                rect: NSRect(x: pill.frame.minX, y: 0, width: pill.frame.width, height: bounds.height),
+                options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways], owner: self))
     }
-    private var zone: NSRect {
-        let strip = NSRect(x: bounds.midX - 14, y: 0, width: 28, height: bounds.height)
-        return (!pill.isHidden && pill.alphaValue > 0.05) ? strip.union(pill.frame) : strip
-    }
-
     /// The bar shows while your pointer moves on the line, and goes when it leaves or has rested there for 1.5 s: the line is
     /// where a hand between two pages comes to rest. On its buttons 5 s: they
     /// are the middle of the line. p: in this view; nil: not here.
     func pointer(at p: NSPoint?, _ now: Double = CACurrentMediaTime()) {
-        let here = p.flatMap { zone.contains($0) ? $0 : nil }
+        let here = p.flatMap { takes($0, wide: 28) ? $0 : nil }
         if let here, last.map({ hypot($0.x - here.x, $0.y - here.y) >= 1 }) ?? true {
             last = here
             movedAt = now
@@ -259,6 +233,17 @@ final class SplitSeamView: NSView {
         look()
     }
 
+    private func eyeTapped(left: Bool) {
+        let f = (left ? leftEye : rightEye).frame
+        onHide?(left, pill.convert(NSPoint(x: f.midX, y: f.midY), to: self))
+    }
+    /// The eye says what a click does, as on a title; that of a hidden side stands on a ground.
+    func setHidden(_ left: Bool, _ right: Bool) {
+        for (b, isLeft, on) in [(leftEye, true, left), (rightEye, false, right)] {
+            b.dress(on ? "eye" : "eye.slash", Copy.Split.eye(left: isLeft, hidden: on))
+            b.ground = on ? Settings.shared.theme.ink.withAlphaComponent(Tokens.keyCapFill) : nil
+        }
+    }
     @objc private func cycleTapped() {
         let next = ratio.next()
         ratio = next
@@ -293,12 +278,17 @@ final class SplitSeamView: NSView {
         let sw = SplitSeamView.seamWidth
         bar.frame = CGRect(x: bounds.midX - sw / 2, y: 0, width: sw, height: bounds.height)
         grip.frame = CGRect(x: bounds.midX - 1.5, y: (bounds.height - 44) / 2, width: 3, height: 44)
-        let pw: CGFloat = 122
-        let ph: CGFloat = 30
-        pill.frame = NSRect(x: (bounds.width - pw) / 2, y: bounds.midY - ph / 2, width: pw, height: ph)
-        ratioBtn.frame = NSRect(x: 6, y: 3, width: 60, height: 24)
-        swapBtn.frame = NSRect(x: 68, y: 3, width: 24, height: 24)
-        exitBtn.frame = NSRect(x: 94, y: 3, width: 24, height: 24)
+        // the eyes at the ends, as far from the line on both sides
+        let size = NSSize(width: 188, height: 30)
+        pill.frame = NSRect(
+            x: (bounds.width - size.width) / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height
+        )
+        for (b, x, w) in [
+            (leftEye, 6, 24), (ratioBtn, 38, 60), (swapBtn, 100, 24), (exitBtn, 126, 24), (rightEye, 158, 24),
+        ] as [(Press, CGFloat, CGFloat)] {
+            b.frame = NSRect(x: x, y: 3, width: w, height: 24)
+        }
+        for (l, x) in zip(lines, [33.5, 153.5]) { l.frame = CGRect(x: x, y: 8, width: 1, height: 14) }
     }
 
     private func updateChrome() {
@@ -562,12 +552,12 @@ extension CanvasView {
         let byRecent = staged.sorted { $0.used > $1.used }
         return (byRecent[0], byRecent[1])
     }
-    /// Split-View Focus (`⌃⌥D`): the split you point at or work in opens, or a new one is made and opens. Again: out.
+    /// Open Split (`⌃⌥D`): the split you point at or work in opens, or a new one is made and opens. Again: out.
     func focusSplitPair(_ ratio: SplitRatio = .even) {
         if splitPair != nil { return endSplitPair() }
         if let t = chosen.isEmpty ? aimed : pickedStack, let p = split(of: t) { return openSplit(p, on: t) }
         guard let (a, b) = resolveSplitCandidates() else {
-            return showToast("Need at least two open windows for Split Focus")
+            return showToast(Copy.Toast.splitNeedsWindows)
         }
         guard page == nil else { return showToast(Copy.Toast.pageStays) }
         guard places.isEmpty || places.count > 1 else { return showToast(Copy.Toast.splitNeedsTwo) }
@@ -643,11 +633,40 @@ extension CanvasView {
         p.ratio = ratio
         change(p)
     }
-    func swapSplitPair() {
-        guard let p = splitPair else { return }
-        change(p.turned)
+    /// The split a key or the menu bar means: the open one, the selected one, else the one you point at or work in.
+    var aimedSplit: SplitPair? { splitPair ?? (chosen.isEmpty ? aimed : pickedStack).flatMap(split) }
+    /// The halves change sides, open or on the canvas. of: a half, from its menu.
+    func swapSplitPair(of t: Tile? = nil) {
+        guard let p = t.flatMap(split) ?? aimedSplit else { return showToast(Copy.Toast.noSplit) }
+        guard page == nil else { return showToast(Copy.Toast.pageStays) }
+        let q = p.turned
+        if splitPair?.same(p) == true {
+            change(q)
+        } else {
+            // each window of an uneven one gets the other width
+            guard free(.arrange), p.ratio == .even || free(.sizes), let l = tiles[p.left], let r = tiles[p.right]
+            else { return }
+            leaveTile()
+            let (b, p0, s0, z) = (centres(), piles, splits, zooms())
+            let (room, zoom) = (block(l), l.zoom)
+            piles = piles.map { $0 == p.pile ? q.pile : $0 }
+            splits = splits.map { $0.same(p) ? q : $0 }
+            askHalves(q)
+            let to = leftSpot(q, mid: CGPoint(x: room.midX, y: room.midY), zoom: zoom)
+            glideTiles([r.id: to], from: nil)
+            layPiles(Tokens.arrange, after: [:])  // both at once
+            dressStrips()
+            layoutMap()
+            undoPiles(Copy.key("swapSplit").title, p0, b, s0, z)
+            savePlaces()
+        }
         haptic(.change)
         log("split: swapped \(p.right) | \(p.left)")
+    }
+    /// The eyes on the seam's bar, after a window of the open split was hidden, shown or changed sides.
+    func paintSeamEyes() {
+        guard let seam = splitSeam, let p = splitPair, let l = tiles[p.left], let r = tiles[p.right] else { return }
+        seam.setHidden(isConcealed(l), isConcealed(r))
     }
 
     /// Out of the split: it lies on the canvas as one, and the view goes back to where you came from. stay: the view
@@ -751,12 +770,19 @@ extension CanvasView {
                 v.onRatioChange = { [weak self] r in self?.setSplitRatio(r) }
                 v.onSwap = { [weak self] in self?.swapSplitPair() }
                 v.onExit = { [weak self] in self?.endSplitPair() }
+                v.onHide = { [weak self, weak v] left, at in
+                    guard let self, let v, let p = self.splitPair, let t = self.tiles[left ? p.left : p.right] else {
+                        return
+                    }
+                    self.toggleConcealed([t], at: v.convert(at, to: self))
+                }
                 addSubview(v)
                 splitSeam = v
                 return v
             }()
         seam.frame = frame
         seam.setRatio(p.ratio)
+        paintSeamEyes()
         seam.isHidden = false
         layoutRing()
     }
