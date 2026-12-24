@@ -111,18 +111,18 @@
             assert(lead(angles, 0.01) == nil, "opening the lid, tilting the screen or leaving it alone is no close")
         }
         assert(
-            mayLeaveLid(angle: 83, shut: false, outside: false, sinceChange: 5)
-                && !mayLeaveLid(angle: 29, shut: false, outside: false, sinceChange: 5)
-                && !mayLeaveLid(angle: 83, shut: true, outside: false, sinceChange: 5)
-                && !mayLeaveLid(angle: 83, shut: false, outside: true, sinceChange: 5)
-                && !mayLeaveLid(angle: 83, shut: false, outside: false, sinceChange: 0.3),
-            "the hidden display goes in time, before the lid is shut, as the last one on, and in no other display change"
-        )
+            mayLeaveLid(angle: 83, shut: false, sinceChange: 5)
+                && !mayLeaveLid(angle: 29, shut: false, sinceChange: 5)
+                && !mayLeaveLid(angle: 83, shut: true, sinceChange: 5)
+                && !mayLeaveLid(angle: 83, shut: false, sinceChange: 0.3),
+            "the hidden display goes in time, before the lid is shut, and in no other display change")
         assert(
             mayComeBack(angle: 110, shut: false, outside: false, sinceFall: 3)
                 && !mayComeBack(angle: 90, shut: false, outside: false, sinceFall: 0.4)
                 && !mayComeBack(angle: 0, shut: true, outside: false, sinceFall: 99)
-                && mayComeBack(angle: 0, shut: true, outside: true, sinceFall: 99),
+                && mayComeBack(angle: 0, shut: true, outside: true, sinceFall: 99)
+                && !mayComeBack(angle: 60, shut: false, outside: true, sinceFall: 0.4)
+                && mayComeBack(angle: 110, shut: false, outside: true, sinceFall: 3),
             "a new one comes when the lid is open and still, or shut with another screen on, not as it falls again")
         // A page's film on its way into full screen (PageFilm.swift).
         let own = CGSize(width: 1704, height: 1041)

@@ -104,15 +104,17 @@ final class LidWatch {
     }
 }
 
-/// May the hidden display go now that the lid falls? Only when it would be the last display on (outside: another screen
-/// stays), and in no other display change. Never late: a lid shut in a hurry passes 40 degrees 0.2 s before it is shut,
-/// and once it is, macOS is in a display change of its own.
-func mayLeaveLid(angle: Int, shut: Bool, outside: Bool, sinceChange: Double) -> Bool {
-    angle >= 40 && !shut && !outside && sinceChange > 0.7
+/// May the hidden display go now that the lid falls? In no other display change, and never late: a lid shut in a hurry
+/// passes 40 degrees 0.2 s before it is shut, and once it is, macOS is in a display change of its own. With another
+/// screen on too: that screen can go with the lid (its cable is pulled as the Mac is taken away), and the hidden display
+/// was then the last one on, behind a shut lid.
+func mayLeaveLid(angle: Int, shut: Bool, sinceChange: Double) -> Bool {
+    angle >= 40 && !shut && sinceChange > 0.7
 }
-/// May a new one come? Your screen is up and the lid has stood still, or you work on another screen with the lid shut.
+/// May a new one come? Your screen is up and the lid has stood still, or the lid is shut and you work on another screen.
+/// Not as the lid falls, whatever other screen is on: nobody knows yet whether that one stays.
 func mayComeBack(angle: Int, shut: Bool, outside: Bool, sinceFall: Double) -> Bool {
-    outside || !shut && angle >= 40 && sinceFall > 2
+    shut ? outside : angle >= 40 && sinceFall > 2
 }
 
 extension CanvasView {
@@ -132,7 +134,7 @@ extension CanvasView {
             )
             why = String(
                 format: "%d degrees, shut %d, %d screens, last change %.1f s ago", angle, shut ? 1 : 0, screens, since)
-            return mayLeaveLid(angle: angle, shut: shut, outside: screens > 1, sinceChange: since)
+            return mayLeaveLid(angle: angle, shut: shut, sinceChange: since)
         }
         // two at once (setLive changes them) is a risk of its own
         guard dying.isEmpty, ready() else {
@@ -180,7 +182,7 @@ extension CanvasView {
                     if p.mine, self.full?.id == p.id { self.full = nil }
                 }
             } else {
-                // too late, or another screen came: it stays, and layoutStage goes on with it
+                // too late: it stays, and layoutStage goes on with it
                 self.stages = [d]
                 self.lidAway = false
                 self.lidPage = false
@@ -324,7 +326,9 @@ extension CanvasView {
         }
     }
     /// No stream starts while the Mac sleeps, nor for a hidden display that goes.
-    var streamsRest: Bool { systemAsleep || lidAway }
+    /// Nor while a hidden display is the main one: no screen is on then, a stream of it sends nothing, and the watch for
+    /// streams that stopped made two more every 10 s for as long as the lid was shut.
+    var streamsRest: Bool { systemAsleep || lidAway || stageMain }
     func untuckWhenPlaced() {
         guard picturesKept, !lidAway, !places.isEmpty else { return }
         if !tiles.values.contains(where: { t in
