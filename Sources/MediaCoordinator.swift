@@ -1112,9 +1112,9 @@ extension CanvasView {
                     Tile.lock.unlock()
                     guard watch else { return }
                     if CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .scrollWheel) >= 0.6 {
-                        guard s.lock(options: .readOnly, seed: nil) == kIOReturnSuccess else { return }
+                        guard let p = s.lockedPixels() else { return }
                         defer { s.unlock(options: .readOnly, seed: nil) }
-                        v.look(s.baseAddress.assumingMemoryBound(to: UInt8.self), s.width, s.height, s.bytesPerRow)
+                        v.look(p, s.width, s.height, s.bytesPerRow)
                         // Merge back only if `Tile.look` did not advance past our snapshot on its capture queue.
                         Tile.lock.lock()
                         if t.video.sampleSeq == baseSeq || (t.video.part.isNull && !v.part.isNull) {

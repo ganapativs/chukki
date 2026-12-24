@@ -120,14 +120,14 @@ func copyPicture(_ picture: Any?, contentsRect r: CGRect = CGRect(x: 0, y: 0, wi
         let to = IOSurface(properties: [
             .width: Int(cut.width), .height: Int(cut.height), .bytesPerElement: 4, .pixelFormat: s.pixelFormat,
         ]),
-        s.lock(options: .readOnly, seed: nil) == kIOReturnSuccess
+        let from = s.lockedPixels()
     else { return nil }
     defer { s.unlock(options: .readOnly, seed: nil) }
     guard s.bytesPerRow >= s.width * 4, to.lock(options: [], seed: nil) == kIOReturnSuccess else { return nil }
     for y in 0..<to.height {
         memcpy(
             to.baseAddress + y * to.bytesPerRow,
-            s.baseAddress + (Int(cut.minY) + y) * s.bytesPerRow + Int(cut.minX) * 4, to.width * 4)
+            from + (Int(cut.minY) + y) * s.bytesPerRow + Int(cut.minX) * 4, to.width * 4)
     }
     to.unlock(options: [], seed: nil)
     let ref = unsafeBitCast(s, to: IOSurfaceRef.self)
@@ -179,9 +179,8 @@ func snapshotSurface(
     guard w > 0, h > 0, s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241 else {
         return nil
     }
-    guard IOSurfaceLock(s, .readOnly, nil) == kIOReturnSuccess else { return nil }
+    guard let base = s.lockedPixels() else { return nil }
     defer { IOSurfaceUnlock(s, .readOnly, nil) }
-    let base = IOSurfaceGetBaseAddress(s)
     let bpr = IOSurfaceGetBytesPerRow(s)
     guard bpr >= w * 4, bpr * h > 0 else { return nil }
     guard
@@ -225,9 +224,8 @@ enum SurfaceProbe {
         guard w > 32, h > 32, newSize.width > 1, newSize.height > 1,
             s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241
         else { return false }
-        guard IOSurfaceLock(s, .readOnly, nil) == kIOReturnSuccess else { return false }
+        guard let ptr = s.lockedPixels() else { return false }
         defer { IOSurfaceUnlock(s, .readOnly, nil) }
-        let ptr = IOSurfaceGetBaseAddress(s).assumingMemoryBound(to: UInt8.self)
         let bpr = IOSurfaceGetBytesPerRow(s)
         guard bpr >= w * 4 else { return false }
         let sx = Double(w) / Double(newSize.width)
@@ -270,9 +268,8 @@ enum SurfaceProbe {
         guard w > 16, h > 16, s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241 else {
             return []
         }
-        guard IOSurfaceLock(s, .readOnly, nil) == kIOReturnSuccess else { return [] }
+        guard let ptr = s.lockedPixels() else { return [] }
         defer { IOSurfaceUnlock(s, .readOnly, nil) }
-        let ptr = IOSurfaceGetBaseAddress(s).assumingMemoryBound(to: UInt8.self)
         let bpr = IOSurfaceGetBytesPerRow(s)
         guard bpr >= w * 4 else { return [] }
         var sig: [UInt8] = []
