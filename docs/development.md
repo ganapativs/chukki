@@ -11,6 +11,7 @@ scripts/build.sh                    # compile, sign and self-check Chukki.app
 tests/offscreen.sh                  # the canvas, stacks, cards, shortcuts and settings, drawn off screen (1 minute)
 tests/offscreen.sh /tmp/pictures    # the same, and keep a picture of each case
 ONLY=Conceal QUICK=1 tests/offscreen.sh    # one group, not optimised; runs with different groups can go side by side
+STAGE60=1 tests/offscreen.sh         # as on a 60 Hz screen, which GitHub's test machines have
 xcrun swift-format format -i -r -p Sources tests
 xcrun swift-format lint --strict -r -p Sources tests
 ```

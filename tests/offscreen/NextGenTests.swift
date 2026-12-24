@@ -1780,12 +1780,14 @@ func renderNextGen() {
     }
     // MARK: 120 FPS performance invariants
     do {
+        // a Mac with a 60 Hz screen has a stage of 60: there 60 is the full rate
+        let at120 = stageHz == 120
         ok(
-            "Tile.gate(60) == 66, Tile.gate(120) == 240, Tile.gate(0) == 1",
-            Tile.gate(60) == 66 && Tile.gate(120) == 240 && Tile.gate(0) == 1)
+            "Tile.gate at a stage of \(stageHz): 60, 120 and 0",
+            Tile.gate(60) == (at120 ? 66 : 120) && Tile.gate(120) == (at120 ? 240 : 120) && Tile.gate(0) == 1)
         ok(
             "Tile.pool sizes match 120/60/15/1 fps budgets",
-            Tile.pool(120) == 8 && Tile.pool(60) == 5 && Tile.pool(15) == 3 && Tile.pool(1) == 2)
+            Tile.pool(120) == 8 && Tile.pool(60) == (at120 ? 5 : 8) && Tile.pool(15) == 3 && Tile.pool(1) == 2)
 
         let hadClock = UserDefaults.standard.object(forKey: "clock")
         defer {

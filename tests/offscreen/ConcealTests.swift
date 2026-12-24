@@ -474,6 +474,10 @@ func renderConceal() {
 
         // the backdrop goes on from where the pointer left it
         v.backdrop.addSublayer(CALayer())
+        // from a place of its own: what ran before left it anywhere, on GitHub's machine at the end already
+        Backgrounds.steerParallax(
+            in: v.backdrop, view: v, cameraOffset: v.cam.offset, scale: v.cam.scale, pointer: CGPoint(x: 0.1, y: 0.5),
+            intensity: 1, calm: true)
         Backgrounds.steerParallax(
             in: v.backdrop, view: v, cameraOffset: v.cam.offset, scale: v.cam.scale, pointer: CGPoint(x: 0.9, y: 0.5),
             intensity: 1, calm: false)
@@ -482,7 +486,7 @@ func renderConceal() {
         let half = Backgrounds.stopParallaxSpring()
         ok(
             "a pan stops the pointer's spring where it is, not at its end (\(half.map { String(format: "%.2f", $0.x) } ?? "none"))",
-            going && half != nil && half!.x < 0.89 && !Backgrounds.isParallaxSpringRunning)
+            going && half != nil && half!.x > 0.11 && half!.x < 0.89 && !Backgrounds.isParallaxSpringRunning)
 
         // sizing is set before the size: the look for Chrome's old layout needs both
         ts[2].sizing = (0, nil, CGSize(width: 390, height: 780), nil)
