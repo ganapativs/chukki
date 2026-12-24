@@ -149,16 +149,40 @@ extension CanvasView {
     /// Window IDs excluded from `lookMenus()` overlap checks (e.g. detached tab tear-off drags).
     static var ignoredOverlapIDs = Set<CGWindowID>()
     private static var resumeChecking = Set<ObjectIdentifier>()
-    private static var winNumCache: (pt: CGPoint, num: Int, at: Double)?
+    private static var topAsked = false  // main thread: one question about the window on top at a time
+    private static let topQueue = DispatchQueue(label: "chukki.top", qos: .userInteractive)
 
-    private static func cachedWindowNumber(at pt: NSPoint) -> Int {
-        let now = CACurrentMediaTime()
-        if let hit = winNumCache, now - hit.at < 0.05, hypot(hit.pt.x - pt.x, hit.pt.y - pt.y) < 4 {
-            return hit.num
+    /// The answer about one spot is good for the spot the pointer is at now: one panel holds both.
+    static func sameSpot(_ panels: [CGRect], _ asked: CGPoint, _ now: CGPoint) -> Bool {
+        panels.contains { $0.contains(asked) && $0.contains(now) }
+    }
+    /// Another app's panel may lie over the page where you see the pointer: then the real pointer goes out to it.
+    /// Which window is on top there is a question to the window server, 4 to 10 ms while that is busy, and it is
+    /// due on every move under a panel (the screenshot tool leaves one over the whole screen). Asked on the main
+    /// thread, the pointer's own handling waited that long 4 times a second. So it waits on a queue of its own,
+    /// one question at a time, and the pointer goes out when the answer comes.
+    private func askTop(over t: Tile) {
+        guard !Self.topAsked, let me = window?.windowNumber else { return }
+        Self.topAsked = true
+        let asked = seenAt
+        let at = NSPoint(x: asked.x, y: mainTop() - asked.y)
+        Self.topQueue.async { [weak self] in
+            let n = NSWindow.windowNumber(at: at, belowWindowWithWindowNumber: 0)
+            DispatchQueue.main.async {
+                Self.topAsked = false
+                guard let self, n > 0, n != me, self.inside === t, Self.sameSpot(self.panels, asked, seenAt),
+                    let p = CGEvent(source: nil)?.location
+                else { return }
+                DispatchQueue.global(qos: .utility).async {
+                    let who =
+                        ((CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(max(n, 0)))
+                            as? [[String: Any]])?
+                            .first?[kCGWindowOwnerName as String] as? String) ?? "?"
+                    log("panel: window \(n) of \(who) lies over the page")
+                }
+                self.goOut(t, p, why: "other window")
+            }
         }
-        let n = NSWindow.windowNumber(at: pt, belowWindowWithWindowNumber: 0)
-        winNumCache = (pt, n, now)
-        return n
     }
 
     /// The pointer comes back from the hidden display, to the spot where you see it: only your hand moves the
@@ -889,19 +913,7 @@ extension CanvasView {
             dwell(at)  // Before the panel: out on another app's window the bars go too.
             // Another app's panel over the page (a clipboard shelf, a dictation bar, a notification):
             // the pointer you see is on it, so the real one goes there too.
-            if !panels.isEmpty, panels.contains(where: { $0.contains(seenAt) }), let w = window {
-                let n = Self.cachedWindowNumber(at: NSPoint(x: seenAt.x, y: mainTop() - seenAt.y))
-                if n > 0, n != w.windowNumber {
-                    DispatchQueue.global(qos: .utility).async {
-                        let who =
-                            ((CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(max(n, 0)))
-                                as? [[String: Any]])?
-                                .first?[kCGWindowOwnerName as String] as? String) ?? "?"
-                        log("panel: window \(n) of \(who) lies over the page")
-                    }
-                    return goOut(t, p, why: "other window")
-                }
-            }
+            if !panels.isEmpty, panels.contains(where: { $0.contains(seenAt) }) { askTop(over: t) }
         }
         // a press may open a menu: a look now and up to 12 Hz for 0.5 s
         if [.leftMouseDown, .rightMouseDown, .leftMouseUp].contains(type) {
