@@ -115,7 +115,8 @@ def report(who, rs):
         live = [t for t in ts if t["pics"] > 0]
         if not live:
             continue
-        g = [x for t in live if t["fast"] and t["pics"] > 60 for x in t["gaps"]]
+        # a quarter of a second is a page that stood still, not a late picture
+        g = [x for t in live if t["fast"] and t["pics"] > 60 for x in t["gaps"] if x < 250]
         lag = [t["lag"] for t in live if t["lagMost"] > 0 or t["lag"] != -1]
         print(
             f"window {i} ({ts[-1]['app'] or '?'}): live {len(live)} s, {part([t['pics'] for t in live], 0.5)} pictures/s,"

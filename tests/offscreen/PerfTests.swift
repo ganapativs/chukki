@@ -27,6 +27,7 @@ func renderPerf() {
         necessary("quit: gone") && necessary("lid: it falls") && !necessary("tiles=4 updating=1")
             && !necessary("slow: tick 5.0 ms") && !necessary("flight: in window 4"))
     ok("a failure is one", necessary("open: failed to start"))
+    ok("a stream that macOS ended is one", necessary("capture stopped 4: ended by the system (-3821)"))
 
     // every row is JSON, and each file says what made it
     var p = Perf(dir: dir)
@@ -82,6 +83,33 @@ func renderPerf() {
     ok("the real limits: 7 days and 1 GB", Perf.days == 7 && Perf.most == 1_000_000_000)
     ok("no row is broken", !rows().contains { $0["k"] as? String == "BROKEN" })
 
+    // the oldest file of a day is gone: the next one has a number of its own
+    let day = dir.appendingPathComponent("a-day", isDirectory: true)
+    try? fm.createDirectory(at: day, withIntermediateDirectories: true)
+    let name = "perf-\(Perf.dayName(Date()))-"
+    for n in 1...2 { try? Data(count: 3_000).write(to: day.appendingPathComponent(name + "00\(n).jsonl")) }
+    let d = Perf(dir: day, fileMost: 4_000, keep: 16_000)
+    d.row("log", ["m": "x"])
+    d.settle()
+    ok(
+        "a new file never goes on in a full one",
+        fm.fileExists(atPath: day.appendingPathComponent(name + "003.jsonl").path))
+
+    // off: old files go without a new one
+    let week = day.appendingPathComponent("perf-2020-01-01-000.jsonl")
+    try? Data("{}\n".utf8).write(to: week)
+    try? fm.setAttributes([.modificationDate: Date().addingTimeInterval(-8 * 86_400)], ofItemAtPath: week.path)
+    d.tidy()
+    d.settle()
+    ok("off: a file of 8 days ago goes too", !fm.fileExists(atPath: week.path))
+
+    // no file can be made: rows are dropped, not kept in memory
+    let shut = dir.appendingPathComponent("notes.txt/perf", isDirectory: true)
+    let none = Perf(dir: shut)
+    for _ in 0..<50 { none.row("log", ["m": "x"]) }
+    none.settle()
+    ok("no folder: nothing piles up", none.held == 0)
+
     // frames
     p = Perf(dir: dir)
     let t0 = CACurrentMediaTime()
@@ -125,7 +153,35 @@ func renderPerf() {
     ok("a key's two pictures do not start Metal, a scroll does", !CanvasView.runs(2) && CanvasView.runs(6))
     ok(
         "12 pictures a second are typing, 24 are a film",
-        CanvasView.rests(pictures: 12) && !CanvasView.rests(pictures: 24))
+        CanvasView.rests(pictures: 12, in: 1) && !CanvasView.rests(pictures: 24, in: 1))
+    ok("a film is one when the timer comes early", !CanvasView.rests(pictures: 19, in: 0.8))
+
+    // the report: a page that stood still for 30 s and then scrolled had no picture 30 s late
+    let told = dir.appendingPathComponent("told", isDirectory: true)
+    let teller = Perf(dir: told)
+    let gaps = [30_000.0] + [Double](repeating: 8.3, count: 90)
+    teller.row(
+        "sec",
+        [
+            "tiles": [
+                [
+                    "id": 1, "app": "a", "pics": 91, "fast": true, "gaps": gaps, "lag": 5.0, "lagMost": 6.0,
+                    "notSent": 0,
+                    "replaced": 0,
+                ] as [String: Any]
+            ]
+        ])
+    teller.settle()
+    let py = Process()
+    let pipe = Pipe()
+    py.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    py.arguments = ["python3", "scripts/perf.py", "--dir", told.path]
+    py.standardOutput = pipe
+    try? py.run()
+    let report = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    ok(
+        "the report leaves a rest out of a moving page's times",
+        report.contains("while it moved") && report.contains("worst 8.3 ms"))
 
     // the Mac
     let load = SystemLoad()

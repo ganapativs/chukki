@@ -831,7 +831,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     /// Debug Mode on or off (Perf.swift): at the start and when the setting changes.
     func syncPerf() {
         Perf.shared.canvasSeen = { [weak self] in self?.canvas?.outOfSight == false }
-        Perf.shared.sync(Settings.shared.bool(.debugMode), screen: window?.screen ?? NSScreen.main)
+        Perf.shared.sync(Settings.shared.bool(.debugMode))
     }
     /// The canvas comes to the front. Calling activate() three times did nothing for 28 s when another app was
     /// active, so: ask; 0.15 s later, if still not active, make it frontmost by Accessibility; 0.3 s after

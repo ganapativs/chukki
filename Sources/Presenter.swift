@@ -363,6 +363,8 @@ extension CanvasView {
             t.layer.insertSublayer(p.layer, at: 0)
             presenter = p
             directTile = t  // frameTile keeps its size
+            directFrom = now
+            directN = 1
         }
         guard let p = presenter else { return false }
         directLast = (s, rect)
@@ -385,8 +387,9 @@ extension CanvasView {
     }
     /// Pictures that followed each other closely: enough for a scroll, a film or an animation, not for a key.
     static func runs(_ n: Int) -> Bool { n >= 6 }
-    /// Under 20 pictures a second nothing moves: fast typing is less, a film is 24.
-    static func rests(pictures: Int) -> Bool { pictures < 20 }
+    /// Under 20 pictures a second nothing moves: fast typing is less, a film is 24. By the time that really went by: the
+    /// timer comes up to 0.2 s early, and a film's 19 pictures of 0.8 s ended Metal and made it anew.
+    static func rests(pictures: Int, in seconds: Double) -> Bool { Double(pictures) < 20 * seconds }
     /// keep: the last picture becomes the layer's contents, so nothing changes on your screen. Not when the
     /// caller sets a newer one.
     func endDirect(keep: Bool = true) {
@@ -431,8 +434,13 @@ extension CanvasView {
             return
         }
         syncDirectFromTile(t)
-        directStill = Self.rests(pictures: directN) ? directStill + 1 : 0
-        directN = 0
+        let now = CACurrentMediaTime()
+        // too short to tell: it began just now, in the middle of a scroll
+        if now - directFrom >= 0.5 {
+            directStill = Self.rests(pictures: directN, in: now - directFrom) ? directStill + 1 : 0
+            directN = 0
+            directFrom = now
+        }
         // A page's full screen waits longer: a film can stand still. A window you work in does not: you type there next.
         let idleLimit = page?.id == t.id ? 8 : 1
         if directStill >= idleLimit {

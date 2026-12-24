@@ -240,9 +240,9 @@ extension CanvasView {
         }
         // a pending picture is newer (setLOD empties the queue when the rate changes)
         for (id, (s, _)) in Self.onesSwap where Self.pendingSwap[id] == nil { Self.pendingSwap[id] = s }
-        // the report's screen and lag counters: tests and the frame-rate box only, not every frame of a
+        // the report's screen and lag counters: tests, Debug Mode and the frame-rate box only, not every frame of a
         // normal run
-        if hooks || fpsBox != nil, tick, let f = focus, f.lod.fps >= stageHz {
+        if hooks || fpsBox != nil || Perf.on, tick, let f = focus, f.lod.fps >= stageHz {
             let one = Self.onesSwap[f.id]
             pacedTicks += 1
             if one == nil { pacedRepeats += 1 }
@@ -1125,7 +1125,7 @@ extension CanvasView {
                 } ?? "-"
             widths = tiles.values.map { ($0, $0.got) }
         }
-        let perf = Perf.on ? Dictionary(uniqueKeysWithValues: tiles.values.map { ($0.id, $0.takeSecond()) }) : [:]
+        let perf = Perf.on ? tiles.mapValues { $0.takeSecond() } : [:]
         let paced = (pacedTicks, pacedRepeats)
         for t in tiles.values {
             t.frames = 0

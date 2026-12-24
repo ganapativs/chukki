@@ -430,7 +430,7 @@ func flushLog() {
 private let logsAll = hooks || CommandLine.arguments.contains { ["--selfcheck", "--sweep"].contains($0) }
 func necessary(_ s: String) -> Bool {
     [
-        "start:", "quit:", "lid:", "stage:", "Stage Manager:", "update:", "state:", "capture:", "wake:", "full screen:",
+        "start:", "quit:", "lid:", "stage:", "Stage Manager:", "update:", "state:", "capture", "wake:", "full screen:",
         "diagnostics:", "debug:",
     ].contains { s.hasPrefix($0) } || s.contains("fail") || s.contains("error") || s.contains("refused")
 }

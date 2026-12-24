@@ -32,7 +32,7 @@ final class Perf {
     private let queue = DispatchQueue(label: "chukki.perf", qos: .utility)
     private let fileMost: UInt64, keep: UInt64
     // the queue's
-    private var file: FileHandle?, day = "", size: UInt64 = 0, waiting = Data(), flushDue = false
+    private var file: FileHandle?, day = "", size: UInt64 = 0, waiting = Data(), flushDue = false, triedAt = -99.0
     private var system = SystemLoad(), sampler: DispatchSourceTimer?, watchdog: DispatchSourceTimer?, askedAt = 0.0
     // the main thread's
     private var running = false, probe: GlassProbe?, observers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -51,11 +51,12 @@ final class Perf {
     }
 
     // MARK: on and off (main thread)
-    func sync(_ want: Bool, screen: NSScreen? = nil) {
+    func sync(_ want: Bool) {
         Self.flag.withLock { $0 = want }
         Tile.lock.lock()
         Tile.recording = want
         Tile.lock.unlock()
+        if !want { tidy() }
         guard want != running else { return }
         running = want
         guard want else {
@@ -73,7 +74,7 @@ final class Perf {
                 close()
             }
         }
-        probe = screen.flatMap(GlassProbe.init)
+        fitProbe()
         let ws = NSWorkspace.shared.notificationCenter
         observers = [
             (
@@ -86,7 +87,11 @@ final class Perf {
                 .default,
                 NotificationCenter.default.addObserver(
                     forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-                ) { [weak self] _ in self?.row("run", Perf.about()) }
+                ) { [weak self] _ in
+                    self?.row("run", Perf.about())
+                    // not in the middle of the change: macOS is slow then, and a new window waits for it
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self?.fitProbe() }
+                }
             ),
         ]
         queue.async { [self] in
@@ -103,6 +108,19 @@ final class Perf {
             w.setEventHandler { [weak self] in self?.askMain() }
             w.activate()
             watchdog = w
+        }
+    }
+    /// The dot is on the canvas's screen and counts by its rate: another screen gets another dot.
+    private func fitProbe() {
+        guard running, let s = canvasScreen(), s.localizedName != stageName, probe?.fits(s) != true else { return }
+        probe?.close()
+        probe = GlassProbe(s)
+    }
+    /// Off, no new file is opened, and only that would remove old ones: so now, and when the last of them is 7 days old.
+    func tidy() {
+        queue.async { [self] in
+            prune()
+            queue.asyncAfter(wallDeadline: .now() + Perf.days * 86_400 + 60) { [weak self] in self?.prune() }
         }
     }
     /// Is the main thread there? One question at a time, 20 a second.
@@ -126,7 +144,10 @@ final class Perf {
         let line = Perf.line(kind, fields, at: t)
         let today = Perf.dayName(Date(timeIntervalSince1970: t))
         if file == nil || today != day || size + UInt64(waiting.count + line.count) > fileMost {
+            // no file (a full disk): nothing is kept for later, and the next try is 5 s away
+            guard file != nil || CACurrentMediaTime() - triedAt > 5 else { return }
             open(today)
+            guard file != nil else { return }
             // each file says for itself what made it
             if kind != "run" { waiting.append(Perf.line("run", Perf.about(), at: t)) }
         }
@@ -144,9 +165,10 @@ final class Perf {
         do {
             try file.write(contentsOf: waiting)
             size += UInt64(waiting.count)
-        } catch {  // a full disk: this part is lost, the next one tries a new file
+        } catch {  // a full disk: this part is lost
             try? file.close()
             self.file = nil
+            triedAt = CACurrentMediaTime()
         }
         waiting.removeAll(keepingCapacity: true)
     }
@@ -160,13 +182,17 @@ final class Perf {
         let names = ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasPrefix("perf-\(today)") }
         let last = names.sorted().last.map(dir.appendingPathComponent)
         let full = last.map { UInt64((try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) >= fileMost / 2 }
+        // one more than the last, not how many there are: the oldest of today can be gone already
+        let next =
+            (last?.deletingPathExtension().lastPathComponent.split(separator: "-").last).flatMap { Int($0) } ?? -1
         let url =
-            full == false ? last! : dir.appendingPathComponent(String(format: "perf-%@-%03d.jsonl", today, names.count))
+            full == false ? last! : dir.appendingPathComponent(String(format: "perf-%@-%03d.jsonl", today, next + 1))
         if !fm.fileExists(atPath: url.path) {
             fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
         }
         file = try? FileHandle(forWritingTo: url)
         size = (try? file?.seekToEnd()) ?? 0
+        triedAt = file == nil ? CACurrentMediaTime() : -99
     }
     private func close() {
         flush()
@@ -192,6 +218,7 @@ final class Perf {
             }
         }
     }
+    var held: Int { queue.sync { waiting.count } }  // for the tests
     /// All of it is on the disk: before the app ends, and for the tests.
     func settle() { queue.sync { flush() } }
 
@@ -358,7 +385,7 @@ final class Perf {
 /// when it was on the glass, or that it never was. It stands still but for swipes and moves of the view, so it costs
 /// nothing at rest. Its clock is a thread of its own: a busy main thread is no late frame of the window server.
 final class GlassProbe: NSObject, CAMetalDisplayLinkDelegate {
-    private let panel: NSPanel, layer = CAMetalLayer(), queue: MTLCommandQueue, period: Double
+    private let panel: NSPanel, layer = CAMetalLayer(), queue: MTLCommandQueue, period: Double, screen: CGRect
     private let lock = NSLock()
     private var link: CAMetalDisplayLink?, loop: CFRunLoop?, until = 0.0, n = 0
     private var shown: [Double] = [], lost: [Double] = []  // under lock: host times, the last 60 s
@@ -367,6 +394,7 @@ final class GlassProbe: NSObject, CAMetalDisplayLinkDelegate {
         guard let device = Presenter.device, let q = device.makeCommandQueue() else { return nil }
         queue = q
         period = 1.0 / Double(max(screen.maximumFramesPerSecond, 1))
+        self.screen = screen.frame
         panel = NSPanel(
             contentRect: NSRect(x: screen.frame.minX, y: screen.frame.midY, width: 3, height: 3),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -395,6 +423,9 @@ final class GlassProbe: NSObject, CAMetalDisplayLinkDelegate {
         t.name = "chukki.glass"
         t.qualityOfService = .userInteractive
         t.start()
+    }
+    func fits(_ s: NSScreen) -> Bool {
+        s.frame == screen && 1.0 / Double(max(s.maximumFramesPerSecond, 1)) == period
     }
     private func run() {
         let l = CAMetalDisplayLink(metalLayer: layer)
