@@ -138,12 +138,17 @@ func renderPerf() {
         glass["glassLate"] as? Int == 1 && glass["glassLost"] as? Int == 2 && glass["hz"] as? Int == 120)
 
     // typing: one row a key, at the first picture after it
-    p.typed(age: 0.012, at: 100)
-    p.typed(age: 0.020, at: 100.008)
+    p.came(at: 99.980, in: 7)
+    p.pressed(at: 99.988, in: 7)
+    p.shown(at: 99.990, via: "layer")
+    p.came(at: 99.995, in: 8)
+    p.came(at: 100, in: 7)
+    p.came(at: 100.008, in: 7)
     p.shown(at: 99, via: "metal")
     p.shown(at: 100.010, via: "layer")
     p.shown(at: 100.020, via: "layer")
-    p.typed(age: 3, at: 200)
+    p.pressed(at: 197, in: 7)
+    p.came(at: 200, in: 7)
     p.shown(at: 200.1, via: "layer")
     p.settle()
     let keys = rows().filter { $0["k"] as? String == "key" }
@@ -153,13 +158,10 @@ func renderPerf() {
     ok("and nothing says which key", Set(keys.first?.keys.map { $0 } ?? []) == ["t", "k", "came", "shown", "via"])
 
     // Typing stays off the path that costs a frame more; a scroll and a film take it.
-    ok("a key's two pictures do not start Metal, a scroll does", !CanvasView.runs(2) && CanvasView.runs(6))
+    ok("a key's pictures do not start Metal, a scroll does", !CanvasView.runs(26) && CanvasView.runs(30))
     ok(
         "12 pictures a second are typing, 24 are a film",
         CanvasView.rests(pictures: 12, in: 1) && !CanvasView.rests(pictures: 24, in: 1))
-    ok(
-        "while you type, letters that fade in do not start Metal and a scroll does",
-        !CanvasView.runs(10, typing: true) && CanvasView.runs(30, typing: true))
     ok(
         "while you type, 30 pictures a second end it and a scroll's 110 do not",
         CanvasView.rests(pictures: 30, in: 1, typing: true) && !CanvasView.rests(pictures: 110, in: 1, typing: true))

@@ -45,7 +45,9 @@ final class Perf {
     var canvasSeen: () -> Bool = { false }
     var layerDue = false  // a new picture is in the frame that is committed now
     private let keyLock = NSLock()
-    private var lastKey = 0.0, typing: (key: Double, came: Double)?  // under keyLock
+    private var typing: (key: Double, window: CGWindowID, came: Double?)?  // under keyLock
+    var keysWindow: () -> CGWindowID = { 0 }  // the tile that has the keyboard
+    private var keyMonitor: Any?
 
     init(dir: URL, fileMost: UInt64 = 64_000_000, keep: UInt64 = Perf.most) {
         self.dir = dir
@@ -67,6 +69,8 @@ final class Perf {
             row("off", [:])
             observers.forEach { $0.0.removeObserver($0.1) }
             observers = []
+            keyMonitor.map(NSEvent.removeMonitor)
+            keyMonitor = nil
             probe?.close()
             probe = nil
             return queue.async { [self] in
@@ -78,6 +82,12 @@ final class Perf {
             }
         }
         fitProbe()
+        // The time of a key and nothing else of it: macOS gives every other way to ask half a second late.
+        keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            guard let self, !e.isARepeat else { return }
+            let w = self.keysWindow()
+            if w != 0 { self.pressed(at: e.timestamp, in: w) }
+        }
         let ws = NSWorkspace.shared.notificationCenter
         observers = [
             (
@@ -305,26 +315,28 @@ final class Perf {
     }
 
     // MARK: typing (any thread)
-    /// A picture came, `age` seconds after your last key. The first one after a key is taken for its answer: a page that
-    /// moves by itself answers too soon, so read the middle of many.
-    func typed(age: Double, at now: Double) {
-        guard age < 0.5 else { return }
+    /// You pressed a key in a window. One at a time: the next counts when this one has its picture, or after half a second
+    /// (a key that changes nothing).
+    func pressed(at t: Double, in window: CGWindowID) {
         keyLock.lock()
-        if now - age > lastKey + 0.003 {
-            lastKey = now - age
-            typing = (lastKey, now)
-        }
+        if t - (typing?.key ?? 0) > 0.5 { typing = (t, window, nil) }
+        keyLock.unlock()
+    }
+    /// The first picture of that window after the key is taken for its answer: a page that moves by itself answers too soon,
+    /// so read the middle of many.
+    func came(at now: Double, in window: CGWindowID) {
+        keyLock.lock()
+        if let k = typing, k.window == window, k.came == nil, now > k.key, now - k.key < 0.5 { typing!.came = now }
         keyLock.unlock()
     }
     /// It is on its way to your screen. metal: the time it was on the glass; layer: the end of the commit, one or two
     /// frames before the glass.
     func shown(at t: Double, via: String) {
         keyLock.lock()
-        let k = typing.flatMap { t >= $0.came ? $0 : nil }
-        if k != nil { typing = nil }
+        guard let k = typing, let came = k.came, t >= came else { return keyLock.unlock() }
+        typing = nil
         keyLock.unlock()
-        guard let k else { return }
-        row("key", ["came": (k.came - k.key) * 1000, "shown": (t - k.key) * 1000, "via": via])
+        row("key", ["came": (came - k.key) * 1000, "shown": (t - k.key) * 1000, "via": via])
     }
 
     // MARK: the canvas's frames (main thread)

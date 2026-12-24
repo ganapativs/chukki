@@ -42,8 +42,9 @@ Breaking one of these costs frames or stability, so measure before you change th
 - Spread each scroll event over the frames until the next one (`steer`): 2 at 60 events a second. Decide that by the time between events alone; "is the last step over" is always yes, and the view stood still in every second frame.
 - Don't answer late frames with fewer pictures. Each step down and up changes streams, which makes the next late frame. `SystemPressure` listens to memory and heat only.
 - App Nap stays off to the end (`AppDelegate.awake`), also out of sight: the lid watch is a timer, and a late one leaves the hidden display behind a shut lid.
-- Metal shows a moving page without a lost picture but costs a frame (31 ms from the page to the glass, 22 as a layer's contents). Typing is one or two pictures a key, so `direct` takes Metal only for 6 close pictures in a row and gives it back after a second under 20.
-- While you type, only 30 close pictures start Metal and under 60 a second end it: many pages fade each letter in.
+- Metal shows a moving page without a lost picture but costs a frame (31 ms from the page to the glass, 22 as a layer's contents). Typing is one or two pictures a key, or up to 26 where a page fades each letter in, so `direct` takes Metal only for 30 close pictures in a row and gives it back after a second under 20.
+- While you type, under 60 pictures a second end Metal.
+- `CGEventSource` tells ages and counts of keys, clicks and scrolls half a second late on macOS 27. Never time a key with them: `LastHand` and Debug Mode's key listener have the event's own time.
 - Command-Space may belong to another launcher (Tinycast, Raycast, Alfred). It opens under the pointer, on the hidden display, before this app sees the key, and it keeps that place when moved. `launcherHere` takes the pointer out and presses the key twice more: closed there, opened here. Don't bring this app to the front for it: macOS's Spotlight needs that, another launcher does not.
 - The display link sleeps at rest. Anything that `tick` moves must call `wake()` when it starts.
 - Don't call another process from the main thread on every pass.

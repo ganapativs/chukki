@@ -1113,8 +1113,8 @@ final class Tile: NSObject, SCStreamOutput {
                 CGRect(dictionaryRepresentation: $0 as CFDictionary)
             }
             let all = r.map { Tile.whole($0.size, bw, bh) } ?? false
-            // Every 100 ms, but every frame while frames are skipped below: the first key after a pause ends that at once.
-            if now - inputCheckAt > (quiet > stageHz * 2 ? 0.008 : 0.1) {
+            // Every 100 ms, not every frame: macOS tells it half a second late anyway.
+            if now - inputCheckAt > 0.1 {
                 inputCheckAt = now
                 inputIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput)
                 keyIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
@@ -1160,10 +1160,7 @@ final class Tile: NSObject, SCStreamOutput {
             ? (isGutterFrame(surface, oldSize: probeSizes.old, newSize: probeSizes.new), surfaceSignature(surface))
             : nil
 
-        if timed, mine, showFrame, !stillFrame {  // Debug Mode: how long after your last key this picture came
-            Perf.shared.typed(
-                age: CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown), at: now)
-        }
+        if timed, mine, showFrame, !stillFrame { Perf.shared.came(at: now, in: id) }  // Debug Mode: a key's picture
         // Lock #2: coalesce frame counters, reflow probe, and either direct Metal fast-path or paced/pending delivery.
         var directTarget: (presenter: Presenter, crop: CGRect)?
         var flushDirect = false

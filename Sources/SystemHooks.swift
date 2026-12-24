@@ -15,6 +15,17 @@ func handsOff(since t: Double) -> Bool {
         CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) >= CACurrentMediaTime() - t
     }
 }
+/// When you last pressed a modifier key or the button, from the listeners. macOS 27 tells CGEventSource's ages half a second
+/// late, so a rule that asks them for less never holds.
+struct LastHand {
+    var flags = 0.0, click = 0.0
+    mutating func note(_ type: NSEvent.EventType, _ at: Double) {
+        if type == .flagsChanged { flags = max(flags, at) }
+        if type == .leftMouseDown || type == .leftMouseUp { click = max(click, at) }
+    }
+    /// Command-Tab, or a click in the Dock or on a link, brought this app change.
+    func changedApp(_ now: Double) -> Bool { now - flags < 0.4 || now - click < 0.7 }
+}
 var fingersAt = 0.0  // main thread: the last time 3 or more fingers moved on a trackpad (a swipe between desktops)
 var onFingers: ((Int32) -> Void)?
 var onPinch: (() -> Void)?  // four or more fingers close together: macOS opens Spotlight or the apps

@@ -1730,6 +1730,16 @@ func renderSwitches() {
             })
 
     do {
+        // The canvas comes back when you, and not a program, bring its browser to the front.
+        var hand = LastHand()
+        ok("no hand: another program did it", !hand.changedApp(100))
+        hand.note(.flagsChanged, 99.8)
+        ok("Command-Tab is your hand, for 0.4 s", hand.changedApp(100) && !hand.changedApp(100.3))
+        hand.note(.leftMouseUp, 101)
+        ok("a click in the Dock is, for 0.7 s", hand.changedApp(101.6) && !hand.changedApp(101.8))
+    }
+
+    do {
         // Command-Space: Spotlight's, or another launcher's, which opens on the hidden display under the pointer.
         func set(_ on: Bool, _ key: Int, _ mods: Int) -> [String: Any] {
             ["64": ["enabled": on, "value": ["parameters": [65535, key, mods], "type": "standard"] as [String: Any]]]

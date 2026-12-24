@@ -384,11 +384,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             // on a link in another app); your own Chrome windows leave the canvas where it is. While
             // you swipe to another desktop macOS can name Chrome the front app for a moment, and
             // another program can bring Chrome forward.
-            let ago = { (e: CGEventType) in CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: e)
-            }
+            let now = CACurrentMediaTime()
             let byHand =
-                !NSEvent.modifierFlags.contains(.control) && CACurrentMediaTime() - fingersAt > 1.5
-                && (ago(.flagsChanged) < 0.4 || min(ago(.leftMouseDown), ago(.leftMouseUp)) < 0.7)
+                !NSEvent.modifierFlags.contains(.control) && now - fingersAt > 1.5
+                && self.canvas?.lastHand.changedApp(now) == true
             if byHand, !self.gone, isChromiumApp(app),
                 NSApp.isHidden || self.window.isMiniaturized || !self.window.isOnActiveSpace,
                 let pid = app?.processIdentifier
@@ -831,6 +830,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     /// Debug Mode on or off (Perf.swift): at the start and when the setting changes.
     func syncPerf() {
         Perf.shared.canvasSeen = { [weak self] in self?.canvas?.outOfSight == false }
+        Perf.shared.keysWindow = { [weak self] in self?.canvas?.keysTile?.id ?? 0 }
         Perf.shared.sync(Settings.shared.bool(.debugMode))
     }
     /// The canvas comes to the front. Calling activate() three times did nothing for 28 s when another app was

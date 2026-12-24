@@ -328,12 +328,10 @@ extension CanvasView {
         }
         let now = CACurrentMediaTime()
         // Metal is for what moves: it takes a frame longer to your screen (31 ms from the page, 22 as contents, measured).
-        // Typing is one or two pictures a key, and on Metal each letter came that frame later. 60 ms: a film's 42 and a
-        // frame of jitter.
-        // Many pages fade each letter in, 6 to 10 pictures: while you type only a scroll is enough.
-        let typing = Self.typing
-        directRun = now - directAt < (typing ? 0.02 : 0.06) ? directRun + 1 : 0
-        let moves = Self.runs(directRun, typing: typing)
+        // Typing is one or two pictures a key, or up to 26 where a page fades each letter in, and on Metal each letter came
+        // that frame later: so 30 in a row. 60 ms: a film's 42 and a frame of jitter; while you type only a scroll's 8.
+        directRun = now - directAt < (Self.typing ? 0.02 : 0.06) ? directRun + 1 : 0
+        let moves = Self.runs(directRun)
         directAt = now
         directN += 1
         // Cap full-screen video drawable size to native display pixel bounds while preserving exact aspect ratio.
@@ -388,8 +386,8 @@ extension CanvasView {
         return isLive
     }
     /// Pictures that followed each other closely: enough for a scroll, a film or an animation, not for a key.
-    static func runs(_ n: Int, typing: Bool = false) -> Bool { n >= (typing ? 30 : 6) }
-    /// A key in the last second.
+    static func runs(_ n: Int) -> Bool { n >= 30 }
+    /// A key in the last second. macOS 27 says so half a second late, so nothing may need it for the first letter.
     static var typing: Bool { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) < 1 }
     /// Under 20 pictures a second nothing moves: fast typing is less, a film is 24. By the time that really went by: the
     /// timer comes up to 0.2 s early, and a film's 19 pictures of 0.8 s ended Metal and made it anew.

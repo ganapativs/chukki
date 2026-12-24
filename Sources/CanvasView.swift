@@ -552,6 +552,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // logged once each
     // straysSeen: other apps' panels on the hidden display at the last look. launching: launcherHere is at work.
     var straysSeen = Set<CGWindowID>(), launching = false
+    var lastHand = LastHand()
     var keysSent = false, watchMissed: Set<pid_t> = []
     // one observer per Chromium-family process; closeWatched: tiles whose window tells us when it goes
     var watchers: [pid_t: AXObserver] = [:], closeWatched: Set<CGWindowID> = []
@@ -975,7 +976,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         lookTimer = startLooks()
         if let m = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown, .leftMouseUp, .flagsChanged],
-            handler: { [weak self] e in self?.pointer(e) }
+            handler: { [weak self] e in
+                self?.lastHand.note(e.type, e.timestamp)
+                self?.pointer(e)
+            }
         ) {
             ownedMonitors.append(m)
         }
@@ -989,6 +993,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         "press: to \(e.window.map { "\(type(of: $0))" } ?? "no window") view \(e.window?.contentView?.superview?.hitTest(e.locationInWindow).map { "\(type(of: $0))" } ?? "none") at y \(Int(e.locationInWindow.y))"
                     )
                 }  // tests only: a press that never reached the canvas
+                self?.lastHand.note(e.type, e.timestamp)
                 self?.pointer(e, mine: true)
                 if e.type == .leftMouseUp { DispatchQueue.main.async { self?.endPress() } }
                 return e
