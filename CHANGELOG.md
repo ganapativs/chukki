@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.9.0
+
+### New
+
+- Hide a window in an open split: the bar on the line between the two has an eye at each end, for the window on that side. Click it again to show the window
+- Take Out of Stack, in the menu of a card and in Arrange: it goes beside its stack, the others stay
+- Whole Stack, in the same menu (Both Windows for a split): hide, copy links, move out or close all of them at once
+
+### Better
+
+- Swap Sides (Control-Option-X) works on a split on the canvas too, not only on an open one, and you can undo it
+- A split's menu has one Open Split, and Separate takes it apart
+- Every button on the bar of an open split says what it does
+- The eye stays on a half of a split when it is small
+
+### Fixed
+
+- With the bar of an open split out, a click in the page above or below it goes to the page
+
 ## 1.8.1
 
 ### New
