@@ -49,16 +49,19 @@ def clock(t):
 
 def frames(rs, key):
     """Late frames of all moves or swipes: over one and a half frames of the screen. Not glassLost: Metal says of some
-    pictures at both ends that they never came, and there is no gap."""
-    n = late = 0
+    pictures at both ends that they never came, and there is no gap. A gap of 250 ms or more is the dot standing still,
+    not a frame: those are counted apart (still), so a real freeze is still seen."""
+    n = late = still = 0
     worst = 0
     for r in rs:
         period = 1000 / (r.get("hz") or 120)
         g = r.get(key) or []
+        still += sum(x >= 250 for x in g)
+        g = [x for x in g if x < 250]
         n += len(g)
         late += sum(x > period * 1.5 for x in g)
         worst = max([worst, *g])
-    return n, late, worst
+    return n, late, worst, still
 
 
 def report(who, rs):
@@ -73,10 +76,12 @@ def report(who, rs):
     ]:
         if not some:
             continue
-        n, late, worst = frames(some, "glass")
+        n, late, worst, still = frames(some, "glass")
         line = f"{name}: {len(some)}"
         if n:
             line += f", on the glass {late} of {n} frames late ({100 * late / n:.1f}%), worst {worst:.0f} ms"
+        if still:
+            line += f", the dot stood still {still} times (250 ms or more, not counted)"
         g = [x for m in some for x in m.get("gaps", [])]
         if g:
             line += f"; here {spread(g)}, own work at most {max(m['work'] for m in some):.1f}, commit {max(m['commit'] for m in some):.1f}"
