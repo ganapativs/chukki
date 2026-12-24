@@ -135,10 +135,10 @@ struct HeadWatch {
         // full size, 2 pixels a point: the window from its top, or the strip of your screen over it
         guard w > 1000, h >= 118, row >= w * 4,
             s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241 || s.bytesPerElement == 4,
-            s.lock(options: .readOnly, seed: nil) == kIOReturnSuccess
+            let pixels = s.lockedPixels()
         else { return }
         defer { s.unlock(options: .readOnly, seed: nil) }
-        let p = s.baseAddress
+        let p = UnsafeRawPointer(pixels)
         var px: [UInt32] = []
         px.reserveCapacity(20000)
         for y in stride(from: 10, to: 88, by: 3) {

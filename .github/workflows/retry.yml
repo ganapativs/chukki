@@ -1,0 +1,25 @@
+name: Retry
+# GitHub has few machines with Xcode 27. A job that gets none in 15 minutes is cancelled, and its run fails without one test. This asks again, up to 5 times. A test that fails is not tried again.
+on:
+  workflow_run:
+    workflows: [CI, Release]
+    types: [completed]
+permissions:
+  actions: write
+  contents: read
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 6
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: ${{ github.event.workflow_run.id }}
+      NAME: ${{ github.event.workflow_run.name }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - run: |
+          # An older version that is published after a newer one would become the latest, and the app would offer it.
+          if [ "$NAME" = Release ] && [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" != "$SHA" ]; then echo "main has moved on"; exit 0; fi
+          job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs" --jq '[.jobs[] | select(.conclusion == "cancelled" and (.runner_name // "") == "") | .id][0] // empty')
+          if [ -z "$job" ]; then echo "every job had a machine"; exit 0; fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/jobs/$job/rerun"

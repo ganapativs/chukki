@@ -1228,6 +1228,22 @@ func renderSwitches() {
         s.unlock(options: [], seed: nil)
         return s
     }
+    // after a wake macOS gave a picture that locks well and has no memory behind it: reading it ended the app
+    let none = EmptyPicture(properties: [
+        .width: 1722, .height: 2170, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+    ])!
+    let sides = (w: 1722, h: 2170, at: [CGPoint(x: 0.5, y: 0.5)])
+    ok(
+        "a picture with no memory behind it is not read",
+        none.lockedPixels() == nil && mt.testDigestChange(none) == 0
+            && Tile.change(none, paper(1722, 2170, []), 0, every: 8) == 0
+            && Tile.change(paper(1722, 2170, []), none, 0, every: 8) == 0 && !Tile.gap(none, sides) && !mt.flat(none)
+            && copyPicture(none) == nil)
+    let filled = paper(1722, 2170, [])
+    ok(
+        "and one that has it is, and is unlocked again",
+        filled.lockedPixels() != nil && filled.unlock(options: .readOnly, seed: nil) == kIOReturnSuccess
+            && copyPicture(filled) != nil)
     var missed = 0
     for y in 1000..<1064 {  // an underline 1 point high
         _ = mt.testDigestChange(paper(3456, 2234, []))
@@ -2109,6 +2125,27 @@ private func lidTuck(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Void) {
     v.lidAway = false
     v.untuckWhenPlaced()
     ok("all windows at their places: it shows again", v.tucked.isEmpty && !v.streamsRest && !v.picturesKept)
+    // the lid is open, the screen still locked: no window can go to its place
+    func rest() { RunLoop.main.run(until: Date().addingTimeInterval(0.12)) }
+    let locked = screenLocked
+    defer { screenLocked = locked }
+    a.staged = false
+    v.tucked = [its]
+    v.picturesKept = true
+    screenLocked = { true }
+    v.untuckLater(0.02)
+    rest()
+    ok("behind the lock screen a browser stays hidden, however long", v.tucked == [its])
+    let asked = a.stageAsk
+    screenLocked = { false }
+    v.unlocked()
+    ok("at the unlock its window is sent to its place at once", a.stageAsk == asked + 1)
+    rest()
+    ok("and the browser stays hidden until it is there", v.tucked == [its])
+    v.untuckLater(0.02)
+    rest()
+    ok("but not for ever, if it does not come", v.tucked.isEmpty)
+    a.staged = true
     // new places after a lid close
     ok("a window whose place is another one goes there", v.mustMove(a, from: .zero))
     ok("one whose place stayed does not move", !v.mustMove(a, from: v.place(a)?.origin))
@@ -2140,4 +2177,11 @@ private func lidTuck(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Void) {
     v.displaysSeen = [:]
     v.noteDisplays()
     ok("a display that came or went is one", DisplayGate.lastReal > real)
+}
+
+/// Address 0, though the lock goes well.
+private final class EmptyPicture: IOSurface, @unchecked Sendable {
+    override var baseAddress: UnsafeMutableRawPointer {
+        unsafeBitCast(UnsafeMutableRawPointer?.none, to: UnsafeMutableRawPointer.self)
+    }
 }

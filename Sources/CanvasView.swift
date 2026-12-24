@@ -270,6 +270,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // windows of the last run that may still come back (showSaved): alive for places, names, colours and piles
     // until seen, or 60 s
     var launchIDs: Set<String> = []
+    // closed ones you had hidden, and the browser's next start after that (Conceal.swift)
+    var hiddenGone: [(title: String, app: String?, pid: pid_t?, next: pid_t?)] = []
     var graveyard: [(title: String, centre: CGPoint)] = []  // closed windows: a reopened one returns to its spot
     // The stage: a display you cannot see. The real Chrome windows live there, each at its own place, never
     // covered, so they keep painting.
@@ -283,7 +285,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // lidPage, lidFront: as it fell, a page was in full screen, the canvas was in front; tucked: the browsers it hides;
     // picturesKept: the tiles hold their pictures for it, not for a page's full screen
     var lidWatch: LidWatch?, lidAway = false, fellAt = -99.0, lidPage = false, lidFront = false, picturesKept = false,
-        tuckedOnce = false,
+        tuckedOnce = false, untuckGen = 0,
         tucked: Set<pid_t> = [],
         lidPageWas: (id: CGWindowID, size: CGSize)?,
         lidBackGen = 0
@@ -552,7 +554,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // logged once each
     // straysSeen: other apps' panels on the hidden display at the last look. launching: launcherHere is at work.
     var straysSeen = Set<CGWindowID>(), launching = false
-    var lastHand = LastHand()
+    var lastHand = LastHand(), screenNotices = NoticeBurst()
     var keysSent = false, watchMissed: Set<pid_t> = []
     // one observer per Chromium-family process; closeWatched: tiles whose window tells us when it goes
     var watchers: [pid_t: AXObserver] = [:], closeWatched: Set<CGWindowID> = []
@@ -851,6 +853,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             }
             if self.lidAway { self.nudgeLidBack() }
             guard !self.wakePending else { return }  // an unlock sends up to 4 of these: one pass (review)
+            if n.name.rawValue == "com.apple.screenIsUnlocked" { self.unlocked() }  // Lid.swift
             self.wakePending = true
             let initialDelay: Double = isPlainUnlock ? 0.08 : 1.0
             let wakeStartedAt = CACurrentMediaTime()
@@ -1110,22 +1113,32 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     )
                 })
         }
+        let screenLook = { [weak self] in
+            guard let s = self else { return }
+            s.screenNotices.looked(CACurrentMediaTime())
+            // This comes for many changes that leave the stage as it was (25 in one group); new streams
+            // only when the stage itself changed and a real hardware display is online.
+            s.updateBackingScale()
+            s.screenChanged()
+            if s.lidAway { s.nudgeLidBack() }
+            if !s.stages.isEmpty, !s.systemAsleep, !lidClosed(), !s.stageIDs.contains(CGMainDisplayID()),
+                hasRealDisplay(not: s.stageIDs), s.stageIDs.map(stageShape) != s.stageShapeSeen
+            {
+                s.restreamStage()
+            }
+            offerRate()
+        }
         ownedNCObservers.append(
             NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
             ) { [weak self] _ in
-                guard let s = self else { return }
-                // This comes for many changes that leave the stage as it was (25 in one group); new streams
-                // only when the stage itself changed and a real hardware display is online.
-                s.updateBackingScale()
-                s.screenChanged()
-                if s.lidAway { s.nudgeLidBack() }
-                if !s.stages.isEmpty, !s.systemAsleep, !lidClosed(), !s.stageIDs.contains(CGMainDisplayID()),
-                    hasRealDisplay(not: s.stageIDs), s.stageIDs.map(stageShape) != s.stageShapeSeen
-                {
-                    s.restreamStage()
+                DisplayGate.markChanged(real: false)  // the quiet time counts from every notice, looked at or not
+                guard let wait = self?.screenNotices.wait(CACurrentMediaTime()) else { return }
+                if wait > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: screenLook)
+                } else {
+                    screenLook()
                 }
-                offerRate()
             })
         // a drop from another app onto a tile (draggingEntered)
         registerForDraggedTypes([.fileURL, .URL, .string, .png, .tiff])

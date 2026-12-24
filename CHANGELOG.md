@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.8.0
+## 1.8.1
 
 ### New
 
@@ -22,6 +22,13 @@
 
 ### Fixed
 
+- A window, a stack or a split held over a split now offers Stack and Swap. Swap puts your window in the place of the half under your hand. A split you hold, and a card or a half you pull out, offer the choices too
+- Chukki no longer ends by itself just after the Mac wakes, when macOS sends an empty picture of a window
+- After you open the lid and unlock, your browser windows no longer lie on the desktop for some seconds
+- Fewer dropped frames for the seconds after you swipe to the canvas on an XDR screen, while macOS fades the brightness
+- A window you hid stays hidden when you close and open it again, or when its browser starts again
+- The playing bar no longer shows the title of a page you hid. It still names the song
+- A quit right after a new hidden display waits for macOS to finish that change
 - A window's picture is never stretched, and never another window's, while windows trade places
 - A private Safari window says that it is private once, not twice
 - Without Debug Mode the log holds only what is needed to explain a problem

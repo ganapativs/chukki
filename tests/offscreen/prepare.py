@@ -55,9 +55,9 @@ swap_all(
      "Sources/ConcealTests.swift"],
     r"nil2\(\)",
     "nil",
-    min_count=42,
+    min_count=46,
 )
-swap_all(sources, r"(\bt|\$0|\bu)\.window != nil", r"\1.id > 0", min_count=51)
+swap_all(sources, r"(\bt|\$0|\bu)\.window != nil", r"\1.id > 0", min_count=55)
 swap("Sources/Stacks.swift", r"private func sayOpener", "func sayOpener")
 swap(
     "Sources/SettingsWindow.swift",

@@ -254,6 +254,46 @@ func renderConceal() {
         v.concealed = []
         v.launchIDs = []
 
+        // the same while this app runs: closed and opened again, or its browser ended and started again
+        let long = Date().addingTimeInterval(-3600)
+        func comes(_ title: String, _ app: String = "b", _ pid: pid_t = 5, _ started: Date? = long) -> Bool {
+            v.hiddenBefore(title: title, app: app, pid: pid, started: started)
+        }
+        v.hiddenGone = [("Inbox", "b", 5, nil)]
+        ok("a window opened later is not hidden", !comes("News") && !comes("") && !comes("Inbox", "c"))
+        ok("one you hid and opened again is, once", comes("Inbox") && !comes("Inbox"))
+        v.hiddenGone = [("Inbox", "b", 5, nil)]
+        ok("its browser started again: any window may be it", comes("New Tab", "b", 6, Date()))
+        ok("for a minute, and not of another browser", !comes("New Tab", "b", 6) && !comes("New Tab", "c", 6, Date()))
+        ok("a window of the browser that never ended is not", !comes("News", "b", 5, Date()))
+        ok(
+            "the browser's next start hides no other window for it",
+            comes("Other", "b", 6, Date()) && !comes("Other", "b", 7, Date()))
+        ok("but the one with its title", comes("Inbox", "b", 7, Date()) && !comes("Inbox", "b", 7, Date()))
+        v.hiddenGone = [("Inbox", "b", 5, nil)]
+        ok(
+            "nor when its first window came after the minute",
+            !comes("Other", "b", 6) && !comes("Other", "b", 7, Date()))
+        v.hiddenGone = []
+
+        // what plays is named, the title of a page you hid is not
+        ts[1].tabTitle = "Private notes"
+        ts[1].media = .audio
+        v.playHeld.insert(ts[1].id)
+        func named() -> String? { v.playing.first { $0.tile == ts[1].id }?.title }
+        let shown = named()
+        v.concealed = ["702"]
+        ok(
+            "the player does not say a hidden page's title",
+            shown == "Private notes" && named() == Copy.Strip.hiddenTitle)
+        ts[1].song = Song(title: "A Song", by: "B", cover: nil)
+        ok("it still names the song", named() == "A Song")
+        v.concealed = []
+        ts[1].song = nil
+        ts[1].tabTitle = nil
+        ts[1].media = .quiet
+        v.playHeld.remove(ts[1].id)
+
         // off the screen a motion is over at once, so what it is made of is read before that
         let f = Frost()
         f.fit(CGRect(x: 0, y: 0, width: 1200, height: 780), zoom: 1)
@@ -434,6 +474,10 @@ func renderConceal() {
 
         // the backdrop goes on from where the pointer left it
         v.backdrop.addSublayer(CALayer())
+        // from a place of its own: what ran before left it anywhere, on GitHub's machine at the end already
+        Backgrounds.steerParallax(
+            in: v.backdrop, view: v, cameraOffset: v.cam.offset, scale: v.cam.scale, pointer: CGPoint(x: 0.1, y: 0.5),
+            intensity: 1, calm: true)
         Backgrounds.steerParallax(
             in: v.backdrop, view: v, cameraOffset: v.cam.offset, scale: v.cam.scale, pointer: CGPoint(x: 0.9, y: 0.5),
             intensity: 1, calm: false)
@@ -442,7 +486,7 @@ func renderConceal() {
         let half = Backgrounds.stopParallaxSpring()
         ok(
             "a pan stops the pointer's spring where it is, not at its end (\(half.map { String(format: "%.2f", $0.x) } ?? "none"))",
-            going && half != nil && half!.x < 0.89 && !Backgrounds.isParallaxSpringRunning)
+            going && half != nil && half!.x > 0.11 && half!.x < 0.89 && !Backgrounds.isParallaxSpringRunning)
 
         // sizing is set before the size: the look for Chrome's old layout needs both
         ts[2].sizing = (0, nil, CGSize(width: 390, height: 780), nil)

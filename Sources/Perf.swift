@@ -139,6 +139,19 @@ final class Perf {
         probe?.close()
         probe = GlassProbe(s)
     }
+    /// What the glass said in that time. Nothing at all from a move of a tenth of a second: the dot fell silent (it did after
+    /// a hidden display went and came), so the next one gets a new dot.
+    private func glass(from a: Double, to b: Double) -> [String: Any] {
+        guard let p = probe else { return [:] }
+        let f = p.seen(from: a, to: b)
+        if b - a > 0.1, (f["glass"] as? [Double])?.isEmpty == true, f["glassLost"] as? Int == 0, !screenLocked() {
+            p.close()
+            probe = nil
+            fitProbe()
+            row("log", ["m": "debug: the glass said nothing, a new dot"])
+        }
+        return f
+    }
     /// Off, no new file is opened, and only that would remove old ones: so now, and when the last of them is 7 days old.
     func tidy() {
         queue.async { [self] in
@@ -375,7 +388,7 @@ final class Perf {
                 "move",
                 [
                     "what": m.kind, "ms": (m.to - m.from) * 1000, "gaps": m.gaps, "work": m.work, "commit": m.commit,
-                ].merging(probe?.seen(from: m.from, to: m.to) ?? [:]) { $1 })
+                ].merging(glass(from: m.from, to: m.to)) { $1 })
         }
     }
 
@@ -408,7 +421,7 @@ final class Perf {
         var f: [String: Any] = [
             "ms": (to - s.from) * 1000, "changed": s.changed, "canvasBefore": s.seen, "canvasAfter": canvasSeen(),
         ]
-        f.merge(probe?.seen(from: s.from, to: to) ?? [:]) { $1 }
+        f.merge(glass(from: s.from, to: to)) { $1 }
         queue.async { [self] in
             if let a = s.server, let b = system.serverSeconds() { f["serverCpu"] = (b - a) / (to - s.from) * 100 }
             write("swipe", f, at: Date().timeIntervalSince1970)
@@ -546,6 +559,7 @@ final class SystemLoad {
     private var ticks: [[UInt32]] = [], used: [pid_t: (ns: UInt64, name: String)] = [:], at = 0.0
     private var serverPid: pid_t = 0, server: (at: Double, seconds: Double)?
     private let mine = EnergyTracker()
+    private var pageins = 0
 
     static func text(_ name: String) -> String {
         var n = 0
@@ -589,6 +603,7 @@ final class SystemLoad {
             server = (s.at, s.seconds)
         }
         f["top"] = busiest(dt)
+        f["pageins"] = pageins  // of this app, since its start: a stall with these is memory that was swapped out
         return f
     }
     /// How busy each core was since the last look, in percent.
@@ -666,6 +681,7 @@ final class SystemLoad {
                 $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
             }
             guard ok == 0 else { continue }  // another user's
+            if pid == getpid() { pageins = Int(i.ri_pageins) }
             let ns = EnergyTracker.machToNs(i.ri_user_time &+ i.ri_system_time)
             let old = used[pid]
             let name = old?.name ?? Self.name(pid)

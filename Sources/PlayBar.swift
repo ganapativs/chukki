@@ -1293,7 +1293,10 @@ extension CanvasView {
             let said = t.song.flatMap { $0.title.isEmpty ? nil : $0 }
             let title =
                 said?.title ?? tileNames[String(t.id)] ?? t.soundOf ?? soundSaid(title: page, tabs: [])
-                ?? BrowserRegistry.shared.cleanTitle(page, bundleID: t.app?.bundleIdentifier)
+                // the page's own title says more than what plays: not of a window you hid
+                ?? (isConcealed(t)
+                    ? Copy.Strip.hiddenTitle
+                    : BrowserRegistry.shared.cleanTitle(page, bundleID: t.app?.bundleIdentifier))
             let by = said.flatMap { $0.by.isEmpty ? nil : $0.by } ?? t.appName ?? t.profile ?? ""
             all.append(
                 Track(

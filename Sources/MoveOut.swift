@@ -555,14 +555,13 @@ extension CanvasView {
         s.incrementUseCount()
         DispatchQueue.global(qos: .utility).async { [weak self, weak t] in
             defer { s.decrementUseCount() }
-            guard s.lock(options: .readOnly, seed: nil) == kIOReturnSuccess else { return }
+            guard let p = s.lockedPixels() else { return }
             let w = s.width
             let h = s.height
             let bpr = s.bytesPerRow
             var pure = false
             let black: Bool
             if w >= 16, h >= 16, s.pixelFormat == kCVPixelFormatType_32BGRA, bpr >= w * 4 {
-                let p = s.baseAddress.assumingMemoryBound(to: UInt8.self)
                 pure = VideoPart.blackBox(p, w, h, bpr)
                 black =
                     pure

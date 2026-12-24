@@ -163,7 +163,7 @@ struct Drag {
     var carried = false
     var skipIDs: Set<CGWindowID> = []
     var snapCache: SnapCache?
-    var splitRoomCache: (dragID: CGWindowID, targetID: CGWindowID, rect: CGRect)?
+    var rooms: [Drop: (rect: CGRect, zoom: CGFloat)] = [:]  // the frames of its choices, for the target it has
 }
 
 extension CanvasView {
@@ -190,7 +190,6 @@ extension CanvasView {
             before: centres(), tear: tear, home: p, piles: piles)
         let all = Set(targets(t).flatMap { pile($0) ?? [$0] })
         if !tear, targets(t).count == 1, let c = pile(t) {
-            g.group = split(of: t) != nil  // a split goes on no other window
             g.mates = c.filter { $0 !== t }.map {
                 ($0, CGPoint(x: $0.layer.position.x - p.x, y: $0.layer.position.y - p.y))
             }
@@ -245,7 +244,6 @@ extension CanvasView {
         if tearNow {
             g.torn = true
             g.snapCache = nil
-            g.splitRoomCache = nil
         }
         drag = g
         let skip = [t] + g.mates.map(\.0)
@@ -259,7 +257,7 @@ extension CanvasView {
         // over 40% of another tile: a stack or a swap on release. Command held, or a locked layout: it
         // lies where you put it
         if !g.group, !g.tear || g.torn {
-            aim(off || lock.contains(.arrange) ? nil : CGRect(origin: out.origin, size: size), skip: skip)
+            aim(off || lock.contains(.arrange) ? nil : CGRect(origin: out.origin, size: size), skip: skip, hand: hand)
             offer(hand)
         }
         CATransaction.begin()
@@ -317,7 +315,7 @@ extension CanvasView {
             showGuides([])
             CATransaction.commit()
             switch choice {
-            case .swap: return exchange(t, tg, home: g.home, before: g.before)
+            case .swap: return exchange(t, tg, from: leaves(g, to: tg), before: g.before, was: g.piles)
             case .split:
                 // one window with one: the rest of a stack you held goes back to where it was
                 for (m, o) in g.mates { put(m, CGPoint(x: g.home.x + o.x, y: g.home.y + o.y)) }
@@ -359,9 +357,9 @@ extension CanvasView {
         }
         CATransaction.commit()
         if g.torn {
-            let s0 = splits
+            let (s0, z) = (splits, zooms())
             setSplits(splits)  // a half you pulled out: the two windows get their own sizes back
-            undoPiles("Unstack", g.piles, g.before, s0)
+            undoPiles("Unstack", g.piles, g.before, s0, z)
             dressStrips()
         }  // the text of the torn card and its old pile, now at rest
         else if centres() != g.before {
@@ -410,9 +408,21 @@ extension CanvasView {
         CATransaction.setAnimationDuration(Tokens.lift)
         CATransaction.setAnimationTimingFunction(easeOut)
         let k: CGFloat = on && !calm ? 1.015 : 1
-        for l in [t.layer, t.shadow] { l.setAffineTransform(CGAffineTransform(scaleX: k, y: k)) }
+        swell(t, k, whole: true)
         t.shadow.opacity = on ? shadowLift : shadowRest
         CATransaction.commit()
+    }
+    /// t shown at k of its size; whole: a split about its own middle, so its halves stay together.
+    func swell(_ t: Tile, _ k: CGFloat, whole: Bool) {
+        let p = whole || k == 1 ? split(of: t) : nil
+        let r = block(t)
+        for u in p.map({ $0.pile.compactMap { tiles[$0] } }) ?? [t] {
+            let c = u.layer.position
+            let m = CGAffineTransform(
+                a: k, b: 0, c: 0, d: k, tx: p == nil ? 0 : (r.midX - c.x) * (1 - k),
+                ty: p == nil ? 0 : (r.midY - c.y) * (1 - k))
+            for l in [u.layer, u.shadow] { l.setAffineTransform(m) }
+        }
     }
 
     /// The guide lines on the screen. Inside the caller's transaction; no layer is made after the first drag,

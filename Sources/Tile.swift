@@ -46,6 +46,20 @@ struct MorphHold {
     var last: Any?  // the window's newest real picture, which waits: a hold you end early goes back to it
 }
 
+extension IOSurface {
+    /// Locks it to be read and gives its pixels; the caller unlocks. nil: it is not locked. A lock that went well is not
+    /// enough: 1 s after a wake macOS gave a picture with no memory behind it, address 0, and reading it ended the app.
+    func lockedPixels() -> UnsafeMutablePointer<UInt8>? {
+        guard lock(options: .readOnly, seed: nil) == kIOReturnSuccess else { return nil }
+        // Apple's header says it is never nil, so ask the number
+        if let p = UnsafeMutableRawPointer(bitPattern: UInt(bitPattern: baseAddress)) {
+            return p.assumingMemoryBound(to: UInt8.self)
+        }
+        unlock(options: .readOnly, seed: nil)
+        return nil
+    }
+}
+
 final class Tile: NSObject, SCStreamOutput {
     static let queue = DispatchQueue(label: "chukki.capture", qos: .userInitiated)
     // App-level stream barrier queue (Equalizer, NativeMeter, Quit, Lid); per-tile setupQueue prevents 1 s
@@ -1364,10 +1378,9 @@ final class Tile: NSObject, SCStreamOutput {
             if CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .scrollWheel) < 0.6 {
                 v.skip()
             } else {
-                guard s.lock(options: .readOnly, seed: nil) == kIOReturnSuccess else { return }
+                guard let p = s.lockedPixels() else { return }
                 defer { s.unlock(options: .readOnly, seed: nil) }
-                v.look(
-                    s.baseAddress.assumingMemoryBound(to: UInt8.self), w, h, bpr, scratch: self.videoScratch)
+                v.look(p, w, h, bpr, scratch: self.videoScratch)
             }
             Tile.lock.lock()
             if self.videoGen == gen { self.video = v }
@@ -1507,10 +1520,9 @@ final class Tile: NSObject, SCStreamOutput {
         let bpr = s.bytesPerRow
         guard w > 0, h > 0, bpr >= w * 4,
             s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241 || s.bytesPerElement == 4,
-            s.lock(options: .readOnly, seed: nil) == kIOReturnSuccess
+            let base = s.lockedPixels()
         else { return 0 }
         defer { s.unlock(options: .readOnly, seed: nil) }
-        let base = s.baseAddress.assumingMemoryBound(to: UInt8.self)
         // Consistent Retina point density: every 2nd row on Retina heights (>= 1200 px), every row on smaller frames.
         let every = h >= 1200 ? 2 : 1
         func computeBand(_ band: Int) -> (hash: UInt64, mid: Int) {
@@ -1576,15 +1588,15 @@ final class Tile: NSObject, SCStreamOutput {
         let bpr = a.bytesPerRow
         guard w > 0, h > 0, bpr >= w * 4, step > 0,
             w == b.width, h == b.height, bpr == b.bytesPerRow,
-            a.lock(options: .readOnly, seed: nil) == kIOReturnSuccess
+            let pa = a.lockedPixels()
         else { return 0 }
         defer { a.unlock(options: .readOnly, seed: nil) }
-        guard b.lock(options: .readOnly, seed: nil) == kIOReturnSuccess else { return 0 }
+        guard let pb = b.lockedPixels() else { return 0 }
         defer { b.unlock(options: .readOnly, seed: nil) }
         let n = w * 4
         func first(_ from: Int, _ step: Int, to end: Int) -> Int? {
             stride(from: from, to: min(end, h), by: step).first {
-                memcmp(a.baseAddress + $0 * bpr, b.baseAddress + $0 * bpr, n) != 0
+                memcmp(pa + $0 * bpr, pb + $0 * bpr, n) != 0
             }
         }
         for r in near { if let d = first(max(0, r - 64) + phase % 8, 8, to: r + 64) { return d } }
@@ -1606,10 +1618,9 @@ final class Tile: NSObject, SCStreamOutput {
         let bpr = s.bytesPerRow
         guard let e, w > 0, h > 0, bpr >= w * 4, abs(w - e.w) <= 2, abs(h - e.h) <= 2,
             s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241 || s.bytesPerElement == 4,
-            s.lock(options: .readOnly, seed: nil) == kIOReturnSuccess
+            let p = s.lockedPixels()
         else { return false }
         defer { s.unlock(options: .readOnly, seed: nil) }
-        let p = s.baseAddress.assumingMemoryBound(to: UInt8.self)
         return e.at.contains { pt in
             let x = min(max(0, Int(CGFloat(w - 1) * pt.x)), w - 1)
             let y = min(max(0, Int(CGFloat(h - 1) * pt.y)), h - 1)
@@ -1624,10 +1635,9 @@ final class Tile: NSObject, SCStreamOutput {
         let row = s.bytesPerRow
         guard w > 0, h > 0, row >= w * 4,
             s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241 || s.bytesPerElement == 4,
-            s.lock(options: .readOnly, seed: nil) == kIOReturnSuccess
+            let p = s.lockedPixels()
         else { return false }
         defer { s.unlock(options: .readOnly, seed: nil) }
-        let p = s.baseAddress.assumingMemoryBound(to: UInt8.self)
         var lo: [UInt8] = [255, 255, 255]
         var hi: [UInt8] = [0, 0, 0]
         for fy in [0.02, 0.3, 0.6, 0.9] {

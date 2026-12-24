@@ -348,7 +348,8 @@ extension CanvasView {
             let w = r === ring && t.edgeWidth > 1 ? Tokens.colourRing : ringWidth
             let out = (2 + w) / s
             // what a tap opens: a split is one, the window with the keyboard is one of its two
-            r.frame = (r === ring || r === launchRing ? t.layer.frame : block(t)).insetBy(dx: -out, dy: -out)
+            let one = r === ring || r === launchRing || r === pickRing && holdsOne
+            r.frame = (one ? t.layer.frame : block(t)).insetBy(dx: -out, dy: -out)
             if !moving || abs(r.borderWidth * s / w - 1) > 0.1 {
                 r.borderWidth = w / s
                 r.cornerRadius = Chrome.radius * t.zoom + out
@@ -735,17 +736,15 @@ extension CanvasView {
             m.addItem(.separator())
             // Stack With: every other tile by name (this tile's whole pile goes on top of that one's);
             // Unstack: only for a tile in a pile.
-            if !halves {  // a split takes no third window
-                for (title, icon, act) in [
-                    (Copy.Strip.stackWith, "stackWith", #selector(stackWithItem(_:))),
-                    (Copy.Strip.splitWith, "splitWith", #selector(splitWithItem(_:))),
-                    (Copy.Strip.swapWith, "swapWith", #selector(swapWithItem(_:))),
-                ] {
-                    let with = NSMenu(title: title)
-                    stackItems(for: t, act).forEach(with.addItem)
-                    item(title, icon, nil, with)
-                    m.items.last?.isEnabled = !with.items.isEmpty
-                }
+            for (title, icon, act) in [
+                (Copy.Strip.stackWith, "stackWith", #selector(stackWithItem(_:))),
+                (Copy.Strip.splitWith, "splitWith", #selector(splitWithItem(_:))),
+                (Copy.Strip.swapWith, "swapWith", #selector(swapWithItem(_:))),
+            ] where !halves || icon != "splitWith" {  // a split takes no third window
+                let with = NSMenu(title: title)
+                stackItems(for: t, act).forEach(with.addItem)
+                item(title, icon, nil, with)
+                m.items.last?.isEnabled = !with.items.isEmpty
             }
             if pile(t) != nil { item(Copy.Strip.unstack, "unstack", #selector(unstackItem(_:)), keyId: "unstack") }
         }
@@ -764,9 +763,11 @@ extension CanvasView {
     /// Stack With and Swap With: recent windows first, with a "More Windows" overflow submenu past 12 items so right-clicking
     /// stays sub-millisecond even with 500 open Chrome windows.
     func stackItems(for t: Tile, _ act: Selector = #selector(stackWithItem(_:))) -> [NSMenuItem] {
-        guard split(of: t) == nil else { return [] }  // a split takes no third window
+        // a split takes no third window
+        let splits = act == #selector(splitWithItem(_:))
+        guard !splits || split(of: t) == nil else { return [] }
         let mine = Set((pile(t) ?? [t]).map(\.id))
-        let others = ordered.filter { !mine.contains($0.id) && split(of: $0) == nil }.sorted { a, b in
+        let others = ordered.filter { !mine.contains($0.id) && (!splits || split(of: $0) == nil) }.sorted { a, b in
             a.used != b.used ? a.used > b.used : a.id < b.id
         }
         func row(_ o: Tile) -> NSMenuItem {

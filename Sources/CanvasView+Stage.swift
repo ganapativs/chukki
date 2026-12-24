@@ -35,6 +35,7 @@ struct SavedLayoutSnapshot: Codable, Equatable {
     var view: [Double]?
     var splits: [[Double]]?  // SplitPair.saved; a file from before has none
     var launchMeta: [String: LaunchMeta]?
+    var concealed: [String]?
 }
 
 private let layoutSnapshotQueue = DispatchQueue(label: "chukki.layout.snapshot", qos: .utility)
@@ -232,6 +233,7 @@ extension CanvasView {
             launchMeta = m
             saveLaunchMeta(m)
         }
+        concealed.formUnion(snap.concealed ?? [])
         log("layout: restored \(snap.places.count) window place(s) from snapshot")
     }
 
@@ -243,7 +245,7 @@ extension CanvasView {
         }
         let at = centres()
         for t in ordered {
-            mix(UInt64(t.id))
+            mix(UInt64(t.id) << 1 | (isConcealed(t) ? 1 : 0))
             let c = at[t.id] ?? .zero
             mix(UInt64(bitPattern: Int64((c.x * 2).rounded())))
             mix(UInt64(bitPattern: Int64((c.y * 2).rounded())))
@@ -304,7 +306,7 @@ extension CanvasView {
             stacks: piles.map { $0.map { UInt32($0) } },
             view: !tiles.isEmpty ? [Double(cam.scale), Double(cam.offset.x), Double(cam.offset.y)] : nil,
             splits: splits.map(\.saved),
-            launchMeta: launchMeta)
+            launchMeta: launchMeta, concealed: Array(concealed))
         let url = Self.defaultLayoutSnapshotURL
         if force {
             layoutSnapshotQueue.sync {
@@ -385,6 +387,7 @@ extension CanvasView {
             let s = stageWhole(n)
             guard let d = makeHiddenDisplay(Int(s.width), Int(s.height), n * 2 + (stageTurn ? 0 : 1)) else { continue }
             stages = [d]
+            stageAt = CACurrentMediaTime()  // a quit in full screen waits for this change too
             stageTurn.toggle()
             stageParts = n
             return log(
@@ -655,8 +658,9 @@ extension CanvasView {
         }
         for (w, f) in zip(floors, screens) {
             w.backgroundColor = floorColor
-            w.setFrame(f.frame, display: false)
-            w.orderFront(nil)
+            // each of these is the window server's work: only for a floor that is not there
+            if w.frame != f.frame { w.setFrame(f.frame, display: false) }
+            if !w.isVisible { w.orderFront(nil) }
         }
         // Each place is the bottom right corner of its part, 8 points free: the way out and the push for the
         // bars are seen past the window's edge. Never under the menu bar: Chrome's window would not go
@@ -1996,6 +2000,15 @@ extension CanvasView {
                                 self.concealed.insert(String(w.windowID))
                                 log("conceal: window \(w.windowID) may be one you hid in the last run: hidden")
                             }
+                            if !mine, tearSpot == nil, let pid = owner[w.windowID],
+                                self.hiddenBefore(
+                                    title: w.title ?? "", app: w.owningApplication?.bundleIdentifier, pid: pid,
+                                    started: self.hiddenGone.isEmpty
+                                        ? nil : NSRunningApplication(processIdentifier: pid)?.launchDate)
+                            {
+                                self.concealed.insert(String(w.windowID))
+                                log("conceal: window \(w.windowID) is or may be one you hid before it closed: hidden")
+                            }
                             if let k = heir {
                                 self.rekey(k, to: String(w.windowID))
                                 log(
@@ -2178,6 +2191,7 @@ extension CanvasView {
         var lostFocus = false
         for (id, t) in tiles where !alive.contains(id) {
             graveyard.append((t.window?.title ?? "", CGPoint(x: t.layer.frame.midX, y: t.layer.frame.midY)))
+            if isConcealed(t) { hiddenGone.append((t.window?.title ?? "", t.app?.bundleIdentifier, t.pid, nil)) }
             if focus === t {
                 focus = nil
                 lostFocus = true
@@ -2190,6 +2204,7 @@ extension CanvasView {
             pollFast = 0
         }
         graveyard.removeFirst(max(0, graveyard.count - 50))
+        hiddenGone.removeFirst(max(0, hiddenGone.count - 50))
         return lostFocus
     }
 
@@ -2293,6 +2308,8 @@ extension CanvasView {
 
     /// A tile goes: its window closed, or you moved it out (MoveOut.swift).
     func forget(_ t: Tile) {
+        // before it goes: the other half of a split you aim at is shown at 0.98 too
+        if let g = target, g === t || split(of: t)?.has(g.id) == true { aim(nil, skip: []) }
         if let p = page, p.id == t.id {
             page = nil
             pageOutAt = CACurrentMediaTime()
@@ -2329,7 +2346,6 @@ extension CanvasView {
         if directTile === t { endDirect(keep: false) }
         if picked === t { showPick(nil) }
         if hovered === t { hover(nil) }
-        if target === t { target = nil }
         if fanned(t.id) { refan() }  // the other cards close the gap
     }
 
