@@ -807,6 +807,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     func applicationWillTerminate(_ n: Notification) {
         updateActivityToken(asleep: true)
         ExtensionBridge.shared.stop()
+        SmartRulesStore.shared.flush()
         IssueReportSession.cleanupAllTempDirs(forceAll: true)
         defer { flushLog() }  // coalesced repeats + quit rows reach run.log before the process ends
         canvas?.windClock?.invalidate()

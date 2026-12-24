@@ -52,9 +52,11 @@ extension CanvasView {
     func openFilm(_ t: Tile) {
         pageCover?.releaseHeld()
         pageCover?.removeFromSuperview()
+        let shot = still(t)
+        endDirect(keep: true)
         let c = PageCover(frame: bounds)
         film = nil
-        if let (s, rect) = still(t), let part = filmPart(t.videoPart, window: t.size) {
+        if let (s, rect) = shot, let part = filmPart(t.videoPart, window: t.size) {
             let size = CGSize(width: part.width * t.size.width, height: part.height * t.size.height)
             film = (part, size)
             c.show(
@@ -92,6 +94,7 @@ extension CanvasView {
     /// place again, then goes back to its place in the page.
     func closeFilm(_ t: Tile) {
         guard pageCover == nil, let film, let (s, rect) = still(t) else { return }
+        endDirect(keep: true)
         let v = cam.toView(t.layer.frame)
         let full = filmFull(film.size).intersection(v)
         guard full.width > 1, full.height > 1 else { return }
@@ -224,10 +227,9 @@ final class PageCover: NSView {
         NSAccessibility.post(
             element: self, notification: .announcementRequested, userInfo: [.announcement: Copy.Toast.pageGrows])
     }
-    /// The page plays under it at the same place: release the held IOSurface immediately so it returns to the
-    /// stream pool, finish the line, and fade the cover out.
+    /// The page plays under it at the same place: finish the line and fade the cover out.
+    /// `releaseHeld()` runs in `leave()` after the fade completes so SCStream never overwrites `film.contents` mid-fade.
     func uncover() {
-        releaseHeld()
         let rest = max(0, opened + Tokens.filmGrow - CACurrentMediaTime())  // it grows to its end first
         DispatchQueue.main.asyncAfter(deadline: .now() + rest) { [self] in
             if waits { fillLine(to: 1, Tokens.filmBlack, easeOut) }

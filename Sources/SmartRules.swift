@@ -101,6 +101,11 @@ final class SmartRulesStore: ObservableObject {
         }
     }
 
+    /// Drains any pending asynchronous rule writes synchronously so quit never loses recent edits.
+    func flush() {
+        Self.ioQueue.sync {}
+    }
+
     func add(_ rule: SmartRule) {
         rules.append(rule)
         save()

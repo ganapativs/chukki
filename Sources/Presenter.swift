@@ -84,7 +84,9 @@ final class Presenter {
             size.width <= 16384, size.height <= 16384
         else { return nil }
         layer.device = d
-        layer.isOpaque = true
+        // Stay transparent until the first drawable has presented on screen so an empty Metal layer never flashes
+        // over `t.layer.contents`; flips to `isOpaque = true` once `onScreen` becomes true for DCC/direct scanout.
+        layer.isOpaque = false
         layer.framebufferOnly = true
         layer.pixelFormat = .bgra8Unorm
         layer.drawableSize = size
@@ -92,7 +94,7 @@ final class Presenter {
         layer.allowsNextDrawableTimeout = true
         if let space { layer.colorspace = space }
         layer.staysSharpWhenSmaller()
-        layer.actions = Chrome.still("contents", "bounds", "position", "hidden")
+        layer.actions = Chrome.still("contents", "bounds", "position", "hidden", "opaque")
     }
     /// Main thread. Stops pending draws, releases any queued IOSurface use count, detaches the layer immediately,
     /// and drains `work` before clearing cached textures and severing `CAMetalLayer` so `nextDrawable()` never
@@ -207,8 +209,18 @@ final class Presenter {
             d.addPresentedHandler { [weak self] d in
                 if let self, d.presentedTime > 0 {
                     self.lock.lock()
-                    if !self.stopped { self.onScreen = true }
+                    let becameLive = !self.stopped && !self.onScreen
+                    if becameLive { self.onScreen = true }
                     self.lock.unlock()
+                    if becameLive {
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self, self.live else { return }
+                            CATransaction.begin()
+                            CATransaction.setDisableActions(true)
+                            self.layer.isOpaque = true
+                            CATransaction.commit()
+                        }
+                    }
                 }
             }
             b.present(d)
@@ -277,7 +289,7 @@ extension CanvasView {
         if let s = stats.surface { directLast = (s, stats.rect) }
         if stats.lastAt > directAt { directAt = stats.lastAt }
         directN += stats.frames
-        if stats.frames > 0, hooks || fpsBox != nil {
+        if stats.frames > 0 {
             pacedTicks += stats.frames
             lagSum += stats.lagSum
             lagN += stats.lagN
@@ -301,7 +313,7 @@ extension CanvasView {
     /// through `Tile.paced`, the main thread, or the 4 ms `frameTimer`.
     func direct(_ t: Tile, _ s: IOSurface, crop: CGRect, rect: CGRect) -> Bool {
         guard t === focus, lastMove <= CACurrentMediaTime(), t.sizing == nil, t.morphHold == nil, t.paused == nil,
-            !t.closing, t.lod.fps >= stageHz, crop.width.isFinite, crop.height.isFinite,
+            !t.closing, modal == nil, pageCover == nil, t.lod.fps >= stageHz, crop.width.isFinite, crop.height.isFinite,
             crop.width > 0, crop.height > 0, crop.width <= 16384, crop.height <= 16384
         else {
             if directTile === t { endDirect(keep: false) }
@@ -317,14 +329,19 @@ extension CanvasView {
         let moves = now - directAt < 0.09  // 90 ms covers 24/23.976 fps cinema + 1-frame jitter cleanly
         directAt = now
         directN += 1
-        // Cap full-screen video drawable size to native display pixel bounds for 1:1 WindowServer scanout.
+        // Cap full-screen video drawable size to native display pixel bounds while preserving exact aspect ratio.
         var targetSize = crop.size
         if page?.id == t.id, let screen = window?.screen ?? NSScreen.main {
             let scale = max(window?.backingScaleFactor ?? screen.backingScaleFactor, 1)
             let maxW = (bounds.width * scale).rounded()
             let maxH = (bounds.height * scale).rounded()
-            if maxW >= 1, maxH >= 1 {
-                targetSize = CGSize(width: min(targetSize.width, maxW), height: min(targetSize.height, maxH))
+            if maxW >= 1, maxH >= 1, targetSize.width > 0, targetSize.height > 0 {
+                let k = min(1, min(maxW / targetSize.width, maxH / targetSize.height))
+                if k < 1 {
+                    targetSize = CGSize(
+                        width: max(1, (targetSize.width * k).rounded()),
+                        height: max(1, (targetSize.height * k).rounded()))
+                }
             }
         }
         if directTile !== t || presenter?.layer.drawableSize != targetSize {
@@ -369,7 +386,7 @@ extension CanvasView {
             if let s = final.surface { directLast = (s, final.rect) }
             if final.lastAt > directAt { directAt = final.lastAt }
             directN += final.frames
-            if final.frames > 0, hooks || fpsBox != nil {
+            if final.frames > 0 {
                 pacedTicks += final.frames
                 lagSum += final.lagSum
                 lagN += final.lagN
@@ -411,14 +428,19 @@ extension CanvasView {
         let idleLimit = (inside === t || page?.id == t.id) ? 8 : 2
         if directStill >= idleLimit {
             endDirect()
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            keepDirect()
+            CATransaction.commit()
         }
     }
     func keepDirect() {
         if let t = directTile {
             syncDirectFromTile(t)
             if let (s, r) = directLast {
-                t.layer.contents = s
-                t.layer.contentsRect = r
+                if (t.layer.contents as AnyObject?) !== (s as AnyObject) { t.layer.contents = s }
+                if t.layer.contentsRect != r { t.layer.contentsRect = r }
             }
         }
     }

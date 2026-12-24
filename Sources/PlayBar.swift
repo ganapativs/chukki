@@ -178,8 +178,7 @@ final class PlayBar: NSView {
         eq.onCoverColours = { [weak self] in self?.washes() }
         eq.suspend = { [weak c] in
             guard let c else { return false }
-            return c.fly != nil || c.drag != nil || c.page != nil
-                || c.window?.occlusionState.contains(.visible) == false
+            return c.page != nil || c.window?.occlusionState.contains(.visible) == false
         }
         [wash, back, line, eq.mini, art, eq.hole, badge, name, by, bars, song].forEach(content.layer!.addSublayer)
         [eq.card, eq.rail, times[0], times[1], head].forEach(song.addSublayer)
@@ -679,7 +678,7 @@ final class PlayBar: NSView {
                 b.isHidden = b.alphaValue == 0 || deaf
             }
         }  // a hidden key takes no press
-        if !moving, panel.frame.size != lastPanelSize {
+        if panel.frame.size != lastPanelSize {
             lastPanelSize = panel.frame.size
             panel.layoutSubtreeIfNeeded()
         }
@@ -985,13 +984,15 @@ final class PlayRow: NSView {
         if was == .cover { canvas?.go(to: track) } else { canvas?.playBar?.open(self) }
     }
 }
-/// Snaps item text to its small/big endpoint faces so spring frames avoid re-rasterizing intermediate glyph sizes.
+/// The words of an item between a row's (e 0) and the open player's: the size goes with it, the weight changes half
+/// way.
 private func letters(_ l: CATextLayer, _ small: Tokens.Face, _ big: Tokens.Face, _ e: CGFloat) {
     let f = e < 0.5 ? small : big
     let font = Tokens.font(f)
-    if l.fontSize != f.size || (l.font as? NSFont) != font {
+    let size = ((small.size + (big.size - small.size) * e) * 4).rounded() / 4
+    if l.fontSize != size || (l.font as? NSFont) != font {
         l.font = font
-        l.fontSize = f.size
+        l.fontSize = size
     }
 }
 /// The ground of an item under the pointer, or under a press.

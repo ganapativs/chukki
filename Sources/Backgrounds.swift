@@ -2512,8 +2512,11 @@ private var bgPointerMonitor: Any?
 private var worldPlanesReady: (key: String, planes: [Backgrounds.ParallaxPlane])?
 private struct DitherHostEntry {
     weak var bg: CALayer?
-    let layer: CALayer
-    var backing: CGFloat = 0
+    let host: CAReplicatorLayer
+    let row: CAReplicatorLayer
+    let cell: CALayer
+    var lastSize: CGSize = .zero
+    var lastBacking: CGFloat = 0
 }
 private var ditherHosts: [ObjectIdentifier: DitherHostEntry] = [:]
 private var wideGlowFlags: [ObjectIdentifier: Bool] = [:]
@@ -2557,12 +2560,20 @@ extension CanvasView {
         ditherHosts = ditherHosts.filter { $0.value.bg != nil }
         let id = ObjectIdentifier(bg)
         guard ditherHosts[id] == nil else { return }
-        let l = CALayer()
-        l.frame = bounds
-        l.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-        l.actions = Chrome.still("position", "bounds", "contents", "opacity", "hidden", "backgroundColor")
-        bg.insertSublayer(l, below: gridHost)
-        ditherHosts[id] = DitherHostEntry(bg: bg, layer: l)
+        let still = Chrome.still("position", "bounds", "contents", "opacity", "hidden", "transform")
+        let rows = CAReplicatorLayer()
+        let row = CAReplicatorLayer()
+        let cell = CALayer()
+        for l in [rows, row, cell] {
+            l.anchorPoint = .zero
+            l.actions = still
+        }
+        rows.frame = bounds
+        rows.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        rows.addSublayer(row)
+        row.addSublayer(cell)
+        bg.insertSublayer(rows, below: gridHost)
+        ditherHosts[id] = DitherHostEntry(bg: bg, host: rows, row: row, cell: cell)
     }
 
     private func updateDitherLayer(for th: Theme, backing: CGFloat) {
@@ -2571,17 +2582,23 @@ extension CanvasView {
         let want =
             th.name != "Void" && th.name != "Halftone" && !th.multiPlane && !th.isPhotoWorld && !th.isCustom
             && !th.isDesktop
-        entry.layer.isHidden = !want
+        entry.host.isHidden = !want
         guard want, bounds.width > 0, bounds.height > 0, let img = Backgrounds.ditherTile() else { return }
-        if entry.layer.frame != bounds { entry.layer.frame = bounds }
-        if abs(entry.backing - backing) > 0.01 || entry.layer.backgroundColor == nil {
-            let ptSide = CGFloat(img.width) / max(backing, 1)
-            let pattern = NSImage(cgImage: img, size: NSSize(width: ptSide, height: ptSide))
-            entry.layer.backgroundColor = NSColor(patternImage: pattern).cgColor
-            entry.layer.contentsScale = backing
-            entry.backing = backing
-            ditherHosts[id] = entry
-        }
+        if entry.host.frame != bounds { entry.host.frame = bounds }
+        guard entry.lastSize != bounds.size || abs(entry.lastBacking - backing) > 0.01 || entry.cell.contents == nil
+        else { return }
+        let ptSide = CGFloat(img.width) / max(backing, 1)
+        entry.cell.bounds = CGRect(origin: .zero, size: CGSize(width: ptSide, height: ptSide))
+        entry.cell.contents = img
+        entry.cell.contentsScale = backing
+        entry.cell.magnificationFilter = .nearest
+        entry.row.instanceCount = Int((bounds.width / ptSide).rounded(.up)) + 1
+        entry.row.instanceTransform = CATransform3DMakeTranslation(ptSide, 0, 0)
+        entry.host.instanceCount = Int((bounds.height / ptSide).rounded(.up)) + 1
+        entry.host.instanceTransform = CATransform3DMakeTranslation(0, ptSide, 0)
+        entry.lastSize = bounds.size
+        entry.lastBacking = backing
+        ditherHosts[id] = entry
     }
 
     /// Event-driven critically-damped pointer parallax without polling or touching sibling files.
@@ -3327,16 +3344,18 @@ extension CanvasView {
         }
     }
 
-    // GPU-only Retina grid: fixed 160 pt replicator tile scaled smoothly via `gridRows.transform` on zoom frames
-    // with `.linear` filtering (8 pre-baked octave buckets avoid aliasing without trilinear mipmap rebuilds).
+    // Crisp Retina grid: matches tile bounds and replicator stride directly to the octave pitch with
+    // `staysSharpWhenSmaller()` (trilinear + bias) inside a non-animated transaction so zoom never shimmers.
     func layoutGrid() {
         guard bounds.width > 0, !gridRows.isHidden else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
         let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         var p = 40 * cam.scale
         while p < 20 { p *= 2 }
         while p >= 40 { p /= 2 }
         let side = 8 * p
-        let baseSide: CGFloat = 160
         let i = min(7, max(0, Int(log2(p / 20) * 8)))
         if i != gridStep || abs(lastGridScale - backing) > 0.01 {
             if abs(lastGridScale - backing) > 0.01 {
@@ -3352,8 +3371,8 @@ extension CanvasView {
                     // warmed bucket until off-main prewarm or landing completes.
                     gridCell.contents = fallback
                     gridCell.contentsScale = backing
-                    gridCell.minificationFilter = .linear
                     gridCell.magnificationFilter = .linear
+                    gridCell.staysSharpWhenSmaller()
                 } else {
                     gridStep = i
                     let g = gridLook
@@ -3362,29 +3381,25 @@ extension CanvasView {
                     gridCell.contents = gridPictures[i]
                     gridCell.contentsScale = backing
                     gridCell.magnificationFilter = .linear
-                    gridCell.minificationFilter = .linear
+                    gridCell.staysSharpWhenSmaller()
                 }
             } else {
                 gridStep = i
                 gridCell.contents = gridPictures[i]
                 gridCell.contentsScale = backing
                 gridCell.magnificationFilter = .linear
-                gridCell.minificationFilter = .linear
+                gridCell.staysSharpWhenSmaller()
             }
         }
         let bgID = ObjectIdentifier(bg)
-        if gridLayoutBounds[bgID] != bounds.size || gridP < 0 {
-            gridLayoutBounds[bgID] = bounds.size
-            gridCell.bounds.size = CGSize(width: baseSide, height: baseSide)
-            gridRow.instanceCount = Int(((bounds.width + baseSide) / baseSide).rounded(.up)) + 1
-            gridRow.instanceTransform = CATransform3DMakeTranslation(baseSide, 0, 0)
-            gridRows.instanceCount = Int(((bounds.height + baseSide) / baseSide).rounded(.up)) + 1
-            gridRows.instanceTransform = CATransform3DMakeTranslation(0, baseSide, 0)
-        }
-        if abs(gridP - p) > 0.001 {
+        if abs(gridP - p) > 0.001 || gridLayoutBounds[bgID] != bounds.size {
             gridP = p
-            let k = p / 20
-            gridRows.transform = CATransform3DMakeScale(k, k, 1)
+            gridLayoutBounds[bgID] = bounds.size
+            gridCell.bounds.size = CGSize(width: side, height: side)
+            gridRow.instanceCount = Int(((bounds.width + side) / side).rounded(.up)) + 1
+            gridRow.instanceTransform = CATransform3DMakeTranslation(side, 0, 0)
+            gridRows.instanceCount = Int(((bounds.height + side) / side).rounded(.up)) + 1
+            gridRows.instanceTransform = CATransform3DMakeTranslation(0, side, 0)
         }
         func start(_ o: CGFloat) -> CGFloat {
             let m = o.truncatingRemainder(dividingBy: side)

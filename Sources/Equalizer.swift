@@ -521,7 +521,7 @@ final class Equalizer: NSObject {
     var fades: () -> Void = {}
     /// Called when off-main cover colour extraction finishes updating `cover`.
     var onCoverColours: (() -> Void)?
-    /// When true, skips CADisplayLink ticks to avoid continuous glass re-blurring during flights/drags/video.
+    /// When true, skips CADisplayLink ticks while occluded or in full-screen video.
     var suspend: () -> Bool = { false }
     private static let colourQueue = DispatchQueue(label: "chukki.eq.colours", qos: .utility)
     #if HOOKS

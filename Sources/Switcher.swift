@@ -181,6 +181,7 @@ final class SwitcherRow: NSView {
     private let tabPill = NSImageView(frame: NSRect(x: 12, y: 11, width: 22, height: 22))
     private let titleField: NSTextField
     private let detailField: NSTextField
+    private var wasHighlighted = false
 
     override init(frame: NSRect) {
         keyCap = textLabel("", Tokens.keyCap, .white)
@@ -301,10 +302,14 @@ final class SwitcherRow: NSView {
 
         let rightEdge: CGFloat = (scope == .all && item.browserTab == nil) ? 292 : 312
         if query.isEmpty {
-            if titleField.stringValue != item.name { titleField.stringValue = item.name }
+            if wasHighlighted || titleField.stringValue != item.name {
+                titleField.stringValue = item.name
+                wasHighlighted = false
+            }
             titleField.font = bodyFont
             titleField.textColor = fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary)
         } else {
+            wasHighlighted = true
             titleField.attributedStringValue = highlightedTitle(
                 item.name, query: query, base: fg.withAlphaComponent(on ? 0.85 : Tokens.inkSecondary),
                 match: fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary), font: bodyFont, boldFont: matchFont)
@@ -964,6 +969,7 @@ extension CanvasView {
     private final class BackdropPoolEntry {
         weak var owner: CanvasView?
         var backdrop: Backdrop
+        var gen: Int = 0
         init(owner: CanvasView, backdrop: Backdrop) {
             self.owner = owner
             self.backdrop = backdrop
@@ -975,7 +981,14 @@ extension CanvasView {
         Self.pooledBackdrops = Self.pooledBackdrops.filter { $0.value.owner != nil }
         let key = ObjectIdentifier(self)
         if let entry = Self.pooledBackdrops[key], entry.backdrop.isSolid == solid {
+            entry.gen &+= 1
             let b = entry.backdrop
+            b.layer?.removeAllAnimations()
+            NSAnimationContext.runAnimationGroup {
+                $0.duration = 0
+                b.animator().alphaValue = 1
+            }
+            b.alphaValue = 1
             if b.superview != nil { b.removeFromSuperview() }
             b.configure(frame: bounds, light: light)
             return b
@@ -993,6 +1006,7 @@ extension CanvasView {
     func openModal(_ kind: ModalKind, _ panel: NSView, top: CGFloat? = nil) {
         closeNewWindowPopover(animated: false)
         closeModal(animated: false)
+        endDirect(keep: true)
         leavePip()
         hideNearShade()
         motion = .rest  // locked: the blur is over still content
@@ -1050,13 +1064,11 @@ extension CanvasView {
         }
         modalAt = CACurrentMediaTime()
         if quick {
-            // Frame-0 instant open for Switcher: skip synchronous updateLOD(force: true) before frame 0 commits;
-            // defer unlidding if needed until after frame 0 commits, and let the 2 s timer drop tiles to 1 fps.
-            if !lids.isEmpty {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.modal?.kind == .switcher, !self.lids.isEmpty else { return }
-                    self.lid([])
-                }
+            // Frame-0 instant open for Switcher: commit frame 0 first, then run updateLOD on the next turn so
+            // background tile state and lids stay synchronized without blocking Switcher's opening frame.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.modal?.kind == .switcher else { return }
+                self.updateLOD(force: true)
             }
         } else {
             // A full pass at rest: the rates stay for 2 s, then every tile drops to 1 picture a second.
@@ -1093,14 +1105,19 @@ extension CanvasView {
         window?.makeFirstResponder(self)
         let views: [NSView] = [m.backdrop, m.panel]
         if animated, m.kind != .switcher {
+            let key = ObjectIdentifier(self)
+            let fadeGen = Self.pooledBackdrops[key]?.gen
             NSAnimationContext.runAnimationGroup({
                 $0.duration = Tokens.panelClose
                 $0.timingFunction = easeOut
                 views.forEach { $0.animator().alphaValue = 0 }
             }) { [weak self] in
+                let reused =
+                    self?.modal?.backdrop === m.backdrop
+                    || (fadeGen != nil && Self.pooledBackdrops[key]?.gen != fadeGen)
                 views.forEach { v in
                     // Keep pooled backdrop attached if a new modal immediately reused it.
-                    if v === self?.modal?.backdrop { return }
+                    if v === m.backdrop, reused { return }
                     v.removeFromSuperview()
                 }
             }

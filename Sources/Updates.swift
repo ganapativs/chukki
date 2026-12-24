@@ -128,12 +128,26 @@ private nonisolated(unsafe) var cachedCurrentBundleSigned: Bool?
         return app
     }
     enum Refused: Error { case noFile, signature, version, place }
-    /// Cached signature status for the running bundle, computed asynchronously off the main thread so Settings >
-    /// General never stalls on `SecStaticCodeCheckValidity`.
+    /// Cached signature status for the running bundle. Normally pre-warmed off the main thread by
+    /// `warmSignatureCheck()`; if read synchronously before warming finishes, computes and caches the true value
+    /// instead of returning a false negative.
     nonisolated static var isCurrentBundleSigned: Bool {
         bundleSignLock.lock()
-        defer { bundleSignLock.unlock() }
-        return cachedCurrentBundleSigned ?? false
+        if let cached = cachedCurrentBundleSigned {
+            bundleSignLock.unlock()
+            return cached
+        }
+        bundleSignLock.unlock()
+        let ok = Updates.signed(Bundle.main.bundleURL)
+        bundleSignLock.lock()
+        cachedCurrentBundleSigned = ok
+        bundleSignLock.unlock()
+        DispatchQueue.main.async {
+            if Updates.shared.currentBundleSigned != ok {
+                Updates.shared.currentBundleSigned = ok
+            }
+        }
+        return ok
     }
     /// Computes the running bundle's code signature off the main thread once and publishes the result.
     func warmSignatureCheck() {

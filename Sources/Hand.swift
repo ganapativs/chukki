@@ -105,7 +105,7 @@ final class Hand: NSObject {
     private var restTap: CFMachPort?, restingNow = false
     // Dedicated serial queue for put() so usleep and CGEvent polling never block the main thread.
     private let putQueue = DispatchQueue(label: "chukki.hand.put", qos: .userInteractive)
-    private var putGen: UInt64 = 0
+    private var putGen: UInt64 = 0, activePutToken: UInt64 = 0
     // quiet: until then nothing is added (a click this app makes); sentAt: the last addition; taken: macOS was
     // seen to take one; misses: those it did not, before that; putting: true while put() sleeps outside lock
     private var pace: Pace?, quiet = 0.0, moves = HIDMoves(), sentAt = 0.0, taken = false, misses = 0, putting = false
@@ -324,6 +324,8 @@ final class Hand: NSObject {
                 return
             }
             self.putting = true
+            self.activePutToken &+= 1
+            let token = self.activePutToken
             let k = self.map?.k ?? 1
             let now = CACurrentMediaTime()
             if self.pace != nil, let q = CGEvent(source: nil)?.location { self.pace!.take(q, k) }
@@ -336,8 +338,10 @@ final class Hand: NSObject {
                 usleep(100)
             }  // until it is there
             self.lock.lock()
-            if shown { self.pace = nil } else { self.pace?.due = p }
-            self.putting = false
+            if self.activePutToken == token {
+                if shown { self.pace = nil } else { self.pace?.due = p }
+                self.putting = false
+            }
             self.lock.unlock()
         }
     }
@@ -347,6 +351,8 @@ final class Hand: NSObject {
         lock.lock()
         let hasMap = map != nil
         putting = true
+        activePutToken &+= 1
+        let token = activePutToken
         let k = map?.k ?? 1
         let now = CACurrentMediaTime()
         if pace != nil, let q = CGEvent(source: nil)?.location { pace!.take(q, k) }
@@ -367,8 +373,10 @@ final class Hand: NSObject {
                 usleep(100)
             }
             self.lock.lock()
-            if shown { self.pace = nil } else { self.pace?.due = p }
-            self.putting = false
+            if self.activePutToken == token {
+                if shown { self.pace = nil } else { self.pace?.due = p }
+                self.putting = false
+            }
             self.lock.unlock()
         }
     }

@@ -1172,7 +1172,6 @@ final class Tile: NSObject, SCStreamOutput {
                 let row: Int?
                 if old != nil || !all {
                     digestValid = false
-                    digestDirty = false
                     row = 0
                 } else {
                     row = digestChange(surface)
@@ -1182,12 +1181,11 @@ final class Tile: NSObject, SCStreamOutput {
             }
         } else if !mine {
             digestValid = false
-            digestDirty = false
         }
         if mine, !stillFrame {
             let mark = markPart(surface, a, bw, bh, wait: wait)
             showFrame = mark.show
-            hasPartCrop = mark.cropped
+            hasPartCrop = mark.bypassDirect
         }
         captureStateLock.unlock()
 
@@ -1404,9 +1402,8 @@ final class Tile: NSObject, SCStreamOutput {
         }
     }
 
-    // captureStateLock: the content geometry the window's part was found for, its cached result, and pending async lookup
-    private var partFor = "", part0: CGRect?, parted = false, holdFrom = 0.0
-    private var partCache: [String: CGRect?] = [:], partLookupFor = ""
+    // captureStateLock: the content geometry the window's part was found for, its cached result, and retry timestamp
+    private var partFor = "", part0: CGRect?, parted = false, holdFrom = 0.0, partTriedAt = 0.0
     /// How long a picture drawn smaller waits for a sharp one (markPart). Under Tile.lock. Short while the film of a page's
     /// full screen lies over it (PageFilm.swift): Chrome's own small window makes each of them wait.
     var partWait = Tile.partWaits.usual
@@ -1427,11 +1424,11 @@ final class Tile: NSObject, SCStreamOutput {
     static var poked: ((Tile) -> Void)?  // the canvas: look now for Chrome's windows over this tile (markPart)
     /// The window's own picture also holds its small windows (the address bar's list 15 pt above it, the link
     /// bubble at its bottom edge), and the system draws that whole 1.4% smaller in the picture's top left.
-    /// `windowPart` lookups run asynchronously off the capture queue with a bounded geometry cache so
-    /// WindowServer IPC never stalls 120 FPS capture delivery.
+    /// `windowPart` runs synchronously only when the content geometry changes (or retries every 150 ms after a
+    /// miss) so union frames are cropped immediately and never bypass cropping through `directFeed`.
     private func markPart(
         _ s: IOSurface, _ a: [SCStreamFrameInfo: Any]?, _ bw: Int, _ bh: Int, wait: Double
-    ) -> (show: Bool, cropped: Bool) {
+    ) -> (show: Bool, bypassDirect: Bool) {
         guard let a, let d = a[.contentRect] as? NSDictionary,
             let c = CGRect(dictionaryRepresentation: d as CFDictionary),
             let k = (a[.contentScale] as? NSNumber)?.doubleValue,
@@ -1440,6 +1437,7 @@ final class Tile: NSObject, SCStreamOutput {
             let sd = a[.screenRect] as? NSDictionary, let w = CGRect(dictionaryRepresentation: sd as CFDictionary)
         else {
             holdFrom = 0
+            if part0 == nil { partFor = "" }
             // every picture from the first mark on: a marked surface can stay out for longer than any
             // count, and then the window shook, cut to the old part each time it came round. A tile
             // that never had a mark makes no call
@@ -1448,68 +1446,59 @@ final class Tile: NSObject, SCStreamOutput {
         }
         parted = true
         let g = "\(c) \(k) \(w)"
+        let now = CACurrentMediaTime()
         if g != partFor {
             partFor = g
+            partTriedAt = now
             if abs(w.width * k - c.width) <= 4, abs(w.height * k - c.height) <= 4 {
                 part0 = CGRect(x: c.minX * f, y: c.minY * f, width: c.width * f, height: c.height * f)
+            } else {
+                part0 = Tile.windowPart(
+                    id, pid: ownerPid > 0 ? ownerPid : nil, window: w, content: c, scale: k, factor: f)
+            }
+            log(
+                "frame: window \(id) holds its small windows, drawn at \(Int(k * 1000)) per mille: \(part0.map { "its part \($0)" } ?? "its part not found, the whole picture shows")"
+            )
+        } else if part0 == nil, now - partTriedAt >= 0.15 {
+            partTriedAt = now
+            if let found = Tile.windowPart(
+                id, pid: ownerPid > 0 ? ownerPid : nil, window: w, content: c, scale: k, factor: f)
+            {
+                part0 = found
                 log(
-                    "frame: window \(id) holds its small windows, drawn at \(Int(k * 1000)) per mille: \(part0.map { "its part \($0)" } ?? "its part not found, the whole picture shows")"
+                    "frame: window \(id) holds its small windows, drawn at \(Int(k * 1000)) per mille: its part \(found)"
                 )
-            } else if let cached = partCache[g] {
-                part0 = cached
-            } else if partLookupFor != g {
-                partLookupFor = g
-                part0 = nil
-                let tid = id
-                let pid = ownerPid > 0 ? ownerPid : nil
-                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                    let found = Tile.windowPart(tid, pid: pid, window: w, content: c, scale: k, factor: f)
-                    guard let self else { return }
-                    self.captureStateLock.lock()
-                    if self.partCache.count >= 16 { self.partCache.removeAll(keepingCapacity: true) }
-                    self.partCache[g] = found
-                    if self.partFor == g { self.part0 = found }
-                    if self.partLookupFor == g { self.partLookupFor = "" }
-                    self.captureStateLock.unlock()
-                    log(
-                        "frame: window \(tid) holds its small windows, drawn at \(Int(k * 1000)) per mille: \(found.map { "its part \($0)" } ?? "its part not found, the whole picture shows")"
-                    )
-                }
             }
         }
-        var cropped = false
         if let r = part0 {
             IOSurfaceSetValue(s, Tile.partKey, [r.minX, r.minY, r.width, r.height] as CFArray)
-            cropped = true
         } else {
             IOSurfaceRemoveValue(s, Tile.partKey)
             // Drop severely shrunken uncropped union frames so a tiny PiP never flashes inside a huge hidden screen.
-            if k < 0.75 { return (false, false) }
+            if k < 0.75 { return (false, true) }
         }
         guard k < 0.99 else {
             holdFrom = 0
-            return (true, cropped)
+            return (true, true)
         }
-        let now = CACurrentMediaTime()
         if holdFrom == 0 {
             holdFrom = now
             DispatchQueue.main.async { Tile.poked?(self) }
         }
-        if now - holdFrom < wait { return (false, cropped) }
+        if now - holdFrom < wait { return (false, true) }
         if holdFrom > 0 {
             holdFrom = -1
             log("frame: window \(id) no picture of the stage in \(wait) s, its part stretched")
         }
-        return (true, cropped)
+        return (true, true)
     }
     /// Where window w lies in a picture whose content c (points, scale k) is w and its own small windows
-    /// together: those are the app's windows above w within 30 pt of w (anchored query avoids full-desktop scan).
+    /// together: those are the app's windows within 30 pt of w.
     static func windowPart(
         _ id: CGWindowID, pid: pid_t?, window w: CGRect, content c: CGRect, scale k: Double, factor f: Double
     ) -> CGRect? {
         guard let pid,
-            let list = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .optionIncludingWindow], id)
-                as? [[String: Any]]
+            let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]]
         else { return nil }
         let u = list.reduce(w) { u, x in
             guard (x[kCGWindowOwnerPID as String] as? pid_t) == pid,
@@ -1532,19 +1521,13 @@ final class Tile: NSObject, SCStreamOutput {
     // Mutated under captureStateLock.
     private var rowDigests = [UInt64](repeating: 0, count: 64)
     private var digestValid = false
-    private var digestDirty = false
     private var digestShape = (w: 0, h: 0, bpr: 0)
     private var lastChangedBand = 32
     private var quiet = 0
     static let anyInput = CGEventType(rawValue: ~0)!  // kCGAnyInputEventType
 
-    /// 2-state early-exit 64-band full-point-density digest (512 B/tile):
-    /// 1. Check `lastChangedBand` first: if different, update only that band, mark `digestDirty = true`, and return
-    ///    immediately (~15 us, 64x faster during scroll/video).
-    /// 2. When `lastChangedBand` matches and `digestDirty` is true, refresh the remaining 63 bands in 1 settle pass
-    ///    (`digestDirty = false`) and present that settle frame so no unhashed band can revert silently.
-    /// 3. When `digestDirty` is false, scan until the first differing band and early-exit (`digestDirty = true`), or
-    ///    return nil when all 64 bands match.
+    /// Full-point-density 64-band digest (512 B/tile): refreshes every band in one pass so a transient change in any
+    /// band that reverts on the next frame is never dropped, while identical subsequent frames settle immediately.
     private func digestChange(_ s: IOSurface) -> Int? {
         let w = s.width
         let h = s.height
@@ -1569,48 +1552,24 @@ final class Tile: NSObject, SCStreamOutput {
             for b in 0..<64 { rowDigests[b] = computeBand(b).hash }
             digestShape = (w, h, bpr)
             digestValid = true
-            digestDirty = false
             return 0
         }
+        var firstDiff: Int?
+        var firstBand = lastChangedBand
         let start = lastChangedBand & 63
-        let first = computeBand(start)
-        if first.hash != rowDigests[start] {
-            rowDigests[start] = first.hash
-            digestDirty = true
-            return max(1, first.mid)
-        }
-        if digestDirty {
-            var firstDiff: Int?
-            var firstBand = start
-            for i in 1..<64 {
-                let b = (start &+ i) & 63
-                let res = computeBand(b)
-                if res.hash != rowDigests[b] {
-                    rowDigests[b] = res.hash
-                    if firstDiff == nil {
-                        firstDiff = max(1, res.mid)
-                        firstBand = b
-                    }
-                }
-            }
-            digestDirty = false
-            if let diff = firstDiff {
-                lastChangedBand = firstBand
-                return diff
-            }
-            return nil
-        }
-        for i in 1..<64 {
+        for i in 0..<64 {
             let b = (start &+ i) & 63
             let res = computeBand(b)
             if res.hash != rowDigests[b] {
                 rowDigests[b] = res.hash
-                lastChangedBand = b
-                digestDirty = true
-                return max(1, res.mid)
+                if firstDiff == nil {
+                    firstDiff = max(1, res.mid)
+                    firstBand = b
+                }
             }
         }
-        return nil
+        if firstDiff != nil { lastChangedBand = firstBand }
+        return firstDiff
     }
     #if HOOKS
         func testDigestChange(_ s: IOSurface, phase: Int = 0, rest: Bool = false) -> Int? {
@@ -1725,7 +1684,6 @@ final class Tile: NSObject, SCStreamOutput {
         Tile.lock.unlock()
         captureStateLock.lock()
         digestValid = false
-        digestDirty = false
         captureStateLock.unlock()  // the next stream's first picture is new, also of a page that stood still
         setupQueue.async {
             Tile.lock.lock()

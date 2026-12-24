@@ -943,10 +943,11 @@ extension CanvasView {
         // Immediate frame-0 cover cut off-main on Backgrounds.queue ONLY when the live surface is already full
         // 2x Retina (>= 1.9x tile width), never from a blurry overview preview. Crop CIImage to the padded cover
         // sub-rect BEFORE createCGImage so we never materialize a full Retina window bitmap just to crop 160 px.
-        if t.art == nil, let contents = t.layer.contents, let song = t.song, let coverRel = song.cover {
+        if t.art == nil, let song = t.song, let coverRel = song.cover,
+            case let (latest, contentsRect) = self.latestSurface(for: t), let contents = latest
+        {
             let minW = t.size.width * 1.9
             let tileSize = t.size
-            let contentsRect = t.layer.contentsRect
             let region = t.region ?? self.place(t)
             let snapShapes = t.shapes
             let surf = contents as? IOSurface
@@ -989,53 +990,62 @@ extension CanvasView {
         }
         for (idx, s) in [0.22, 1.2].enumerated() {
             let rank = idx + 1
-            DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self, weak t] in
-                guard let self, let t, !Tile.quitting, self.mediaState.artGen[t.id] == gen,
-                    self.tiles[t.id] === t, let song = t.song, let coverRect = song.cover, t.paused == nil,
-                    !Tile.held, let w = t.window
-                else { return }
-                guard self.fly == nil, self.drag == nil, self.window?.occlusionState.contains(.visible) != false
-                else { return }
-                let scale = max(self.window?.backingScaleFactor ?? 2, 2)
-                let cfg = SCStreamConfiguration()
-                cfg.preservesAspectRatio = false
-                cfg.scalesToFit = true
-                cfg.showsCursor = false
-                cfg.ignoreShadowsSingleWindow = true
-                cfg.ignoreShadowsDisplay = true
-                // Capture from the tile's exact stage region when staged alone so link/status bubbles never shift or
-                // shrink the window frame inside `img`.
-                let filter: SCContentFilter
-                let usedStageRegion: Bool
-                let tileSize = t.size
-                let contentsRect = t.layer.contentsRect
-                let region = t.region ?? self.place(t)
-                let snapShapes = t.shapes
-                if t.staged, t.reach == nil, !self.sharesPlace(t), let reg = region,
-                    let st = Tile.stage(at: reg)
-                {
-                    cfg.width = max(64, Int((reg.width * scale).rounded()))
-                    cfg.height = max(64, Int((reg.height * scale).rounded()))
-                    cfg.sourceRect = reg.offsetBy(dx: -st.at.x, dy: -st.at.y)
-                    filter = SCContentFilter(display: st.d, including: [w])
-                    usedStageRegion = true
-                } else {
-                    let sz = w.frame.width > 80 && w.frame.height > 80 ? w.frame.size : t.size
-                    cfg.width = max(64, Int((sz.width * scale).rounded()))
-                    cfg.height = max(64, Int((sz.height * scale).rounded()))
-                    filter = SCContentFilter(desktopIndependentWindow: w)
-                    usedStageRegion = false
+            scheduleTileArtCapture(t, gen: gen, rank: rank, delay: s, retriesLeft: 12)
+        }
+    }
+
+    private func scheduleTileArtCapture(_ t: Tile, gen: UInt64, rank: Int, delay: Double, retriesLeft: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak t] in
+            guard let self, let t, !Tile.quitting, self.mediaState.artGen[t.id] == gen,
+                self.tiles[t.id] === t, let song = t.song, let coverRect = song.cover, t.paused == nil,
+                !Tile.held, let w = t.window
+            else { return }
+            if self.fly != nil || self.drag != nil {
+                if retriesLeft > 0 {
+                    self.scheduleTileArtCapture(t, gen: gen, rank: rank, delay: 0.35, retriesLeft: retriesLeft - 1)
                 }
-                SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) {
-                    [weak self, weak t] img, _ in
-                    guard let self, let t, let img else { return }
-                    let isGrown = snapShapes.last { pictureFits(img.width, img.height, ($0.w, $0.h)) } != nil
-                    let winSub = windowSubRectInImage(
-                        imageWidth: img.width, imageHeight: img.height, tileSize: tileSize,
-                        contentsRect: contentsRect, region: region,
-                        grown: isGrown, fromStageRegion: usedStageRegion)
-                    self.finishCoverCrop(t, img, song: song, coverRect: coverRect, winSub: winSub, gen: gen, rank: rank)
-                }
+                return
+            }
+            guard self.window?.occlusionState.contains(.visible) != false else { return }
+            let scale = max(self.window?.backingScaleFactor ?? 2, 2)
+            let cfg = SCStreamConfiguration()
+            cfg.preservesAspectRatio = false
+            cfg.scalesToFit = true
+            cfg.showsCursor = false
+            cfg.ignoreShadowsSingleWindow = true
+            cfg.ignoreShadowsDisplay = true
+            // Capture from the tile's exact stage region when staged alone so link/status bubbles never shift or
+            // shrink the window frame inside `img`.
+            let filter: SCContentFilter
+            let usedStageRegion: Bool
+            let tileSize = t.size
+            let (_, contentsRect) = self.latestSurface(for: t)
+            let region = t.region ?? self.place(t)
+            let snapShapes = t.shapes
+            if t.staged, t.reach == nil, !self.sharesPlace(t), let reg = region,
+                let st = Tile.stage(at: reg)
+            {
+                cfg.width = max(64, Int((reg.width * scale).rounded()))
+                cfg.height = max(64, Int((reg.height * scale).rounded()))
+                cfg.sourceRect = reg.offsetBy(dx: -st.at.x, dy: -st.at.y)
+                filter = SCContentFilter(display: st.d, including: [w])
+                usedStageRegion = true
+            } else {
+                let sz = w.frame.width > 80 && w.frame.height > 80 ? w.frame.size : t.size
+                cfg.width = max(64, Int((sz.width * scale).rounded()))
+                cfg.height = max(64, Int((sz.height * scale).rounded()))
+                filter = SCContentFilter(desktopIndependentWindow: w)
+                usedStageRegion = false
+            }
+            SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) {
+                [weak self, weak t] img, _ in
+                guard let self, let t, let img else { return }
+                let isGrown = snapShapes.last { pictureFits(img.width, img.height, ($0.w, $0.h)) } != nil
+                let winSub = windowSubRectInImage(
+                    imageWidth: img.width, imageHeight: img.height, tileSize: tileSize,
+                    contentsRect: contentsRect, region: region,
+                    grown: isGrown, fromStageRegion: usedStageRegion)
+                self.finishCoverCrop(t, img, song: song, coverRect: coverRect, winSub: winSub, gen: gen, rank: rank)
             }
         }
     }

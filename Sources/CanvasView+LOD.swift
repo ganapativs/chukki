@@ -269,7 +269,7 @@ extension CanvasView {
         var covered = Set<CGWindowID>()
         for t in tiles.values {
             t.setPointerActive(t === inside || t === hovered)
-            t.setSkipVideoLook(page?.id == t.id || (immersed && t === focus))
+            t.setSkipVideoLook(page?.id == t.id)
             // Hover dwell (130 ms) prevents SCStream reconfig storms during fast overview cursor sweeps;
             // cooldown (300 ms) avoids stepping down and immediately back up on brief cursor jitters.
             if t === inside {
@@ -286,6 +286,7 @@ extension CanvasView {
                     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak t] in
                         guard let self, let t, self.hovered === t, t.hoverEnterAt == entered else { return }
                         self.settled = false
+                        self.wake()
                     }
                 }
             } else {
@@ -300,6 +301,7 @@ extension CanvasView {
                             t.hoverWarmed = false
                             t.hoverLeaveAt = 0
                             self.settled = false
+                            self.wake()
                         }
                     } else if now - t.hoverLeaveAt >= 0.30 {
                         t.hoverWarmed = false

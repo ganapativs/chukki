@@ -552,6 +552,7 @@ extension CanvasView {
             max(s.width / max(old.width, 1), old.width / max(s.width, 1)) > 1.25
             || max(s.height / max(old.height, 1), old.height / max(s.height, 1)) > 1.25
         let at = CACurrentMediaTime()
+        if directTile === t { endDirect(keep: true) }
         newShape(t)
         t.sizing = (at, nil, old, t.morphHold?.firstSig)
         // a part of the stage: the new size's part, before the stream changes below

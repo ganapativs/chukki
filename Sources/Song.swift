@@ -1795,7 +1795,7 @@ final class NativeMusicBridge {
     }
 
     private func captureNativeWindowCover(
-        app: String, pidHint: pid_t?, coverHint: CGRect?, _ done: @escaping (CGImage?) -> Void
+        app: String, pidHint: pid_t?, coverHint: CGRect?, retriesLeft: Int = 12, _ done: @escaping (CGImage?) -> Void
     ) {
         guard !hooks else {
             done(nil)
@@ -1806,11 +1806,26 @@ final class NativeMusicBridge {
                 done(nil)
                 return
             }
-            if let c = (NSApp.delegate as? AppDelegate)?.canvas,
-                c.fly != nil || c.drag != nil || c.window?.occlusionState.contains(.visible) == false
-            {
-                done(nil)
-                return
+            if let c = (NSApp.delegate as? AppDelegate)?.canvas {
+                if c.fly != nil || c.drag != nil {
+                    if retriesLeft > 0 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                            guard let self else {
+                                done(nil)
+                                return
+                            }
+                            self.captureNativeWindowCover(
+                                app: app, pidHint: pidHint, coverHint: coverHint, retriesLeft: retriesLeft - 1, done)
+                        }
+                        return
+                    }
+                    done(nil)
+                    return
+                }
+                if c.window?.occlusionState.contains(.visible) == false {
+                    done(nil)
+                    return
+                }
             }
             self.queue.async { [weak self] in
                 guard let self else {
