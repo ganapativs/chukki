@@ -729,7 +729,9 @@ extension CanvasView {
     /// Launch: a picture of each window over its placeholder, a moment after the start. Visible waking
     /// placeholders are captured first (up to 12 per batch, chaining one follow-up at +0.35 s if >12 visible
     /// waking placeholders remain, capped at 24 total), plus one +0.7 s retry for windows leaving Stage Manager.
-    private func sneakPictures(again: Bool = false, pass: Int = 0, taken: Int = 0) {
+    /// strip: this launch turned Stage Manager off. Its windows stay thumbnails in perspective for a moment more, and
+    /// a picture of one was small and slanted: it is taken when the window has its own size, in up to `left` more tries.
+    private func sneakPictures(again: Bool = false, pass: Int = 0, taken: Int = 0, left: Int = 0) {
         guard !hooks, CGPreflightScreenCaptureAccess(), taken < 24 else { return }
         let room = min(12, 24 - taken)
         let due = sneakDue(limit: room).map { (id: $0.expect, tile: $0, size: $0.layer.bounds.size) }
@@ -749,9 +751,11 @@ extension CanvasView {
                 }
             }
         }
-        if !again {
+        let strip = (NSApp.delegate as? AppDelegate)?.switchedStageManager == true
+        let more = again ? left : strip ? 3 : 0
+        if !again || left > 0 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
-                self?.sneakPictures(again: true, pass: 2, taken: taken + due.count)
+                self?.sneakPictures(again: true, pass: 2, taken: taken + due.count, left: again ? more - 1 : more)
             }
         }
         SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) { [weak self] c, _ in
@@ -762,6 +766,16 @@ extension CanvasView {
                     BrowserRegistry.shared.isBrowserEnabled(BrowserRegistry.shared.hostBrowser(of: app) ?? app)
                 else {
                     log("launch: window \(d.id) is on the shelf, gone or not a browser's")
+                    continue
+                }
+                // Accessibility knows a window's own size in the strip too
+                let own =
+                    strip
+                    ? axWindow(d.id, pid: w.owningApplication?.processID ?? 0, known: nil).flatMap(axFrame)?.size : nil
+                guard !drawnSmall(w.frame.size, own: own) else {
+                    log(
+                        "launch: window \(d.id) is still a Stage Manager thumbnail, \(Int(w.frame.width)) of \(Int(own?.width ?? 0)) points wide"
+                    )
                     continue
                 }
                 let k = min(2, max(d.size.width / w.frame.width, d.size.height / w.frame.height) * px)
@@ -1393,6 +1407,13 @@ extension CanvasView {
 
 /// Stage Manager's shelf shows a window at some 130 points wide; a browser's own windows start at 500 (a web app's 200).
 func onShelf(_ s: CGSize) -> Bool { s.width < 190 || s.height < 100 }
+
+/// A window drawn smaller than its own size is a Stage Manager thumbnail, or on its way out of the strip (a big
+/// window's thumbnail is wider than the shelf's 190 points).
+func drawnSmall(_ shown: CGSize, own: CGSize?) -> Bool {
+    guard let own else { return false }
+    return shown.width < own.width * 0.9 || shown.height < own.height * 0.9
+}
 
 /// The part of a picture that fills a box with no stretch: all of its width or all of its height, from the top left.
 /// 0...1 from the bottom left, as a layer counts.
