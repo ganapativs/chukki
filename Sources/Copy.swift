@@ -291,6 +291,7 @@ enum Copy {
         static let splitNeedsWindows = "A split needs two open windows.",
             noSplit = "Point at a split to swap its sides."
         static let splitNeedsTwo = "A split shows two live windows. Set Live Windows to 2 or more in Settings."
+        static let splitSoon = "The second live window comes back after the full screen. Try again in a moment."
         static let notReady = "Chukki is still starting up. Try again in a moment."
         static let chromeDidntStart = "Browser didn't start. Check that it's installed in Applications."
         // 588 pt wide, clear of the map at 860 wide.

@@ -285,6 +285,14 @@ extension CanvasView {
             }
         }
     }
+    /// The window left its place under your click (you dragged it by its tabs): it goes back. Not a page in full
+    /// screen: it fills its display, and no look brings a page back (stageIt). Looked for, its tile would say "still
+    /// opening" to every click until the full screen ends.
+    func lookAgain(_ t: Tile) {
+        guard tiles[t.id] === t, page?.id != t.id else { return }
+        t.staged = false
+        stageIt(t)
+    }
     // The pointer goes into the tile: the real pointer jumps to the same point of the real window on the stage.
     // u, v = where in the tile, 0...1 from its top-left. From then on every move, click, scroll and key is
     // Chrome's own.
@@ -959,15 +967,12 @@ extension CanvasView {
                 // Chrome is busy with your click, so the question waits here, not on the main
                 // thread (it cost 5.6 ms of pointer time there).
                 axQueue.async {
-                    guard let ax = axWindow(t.id, pid: pid, known: known), let f = axFrame(ax), !near(f, r) else {
-                        return
-                    }
-                    DispatchQueue.main.async {
-                        if self.tiles[t.id] === t {
-                            t.staged = false
-                            self.stageIt(t)
-                        }
-                    }
+                    // not one on its way into full screen: Chrome's notice may not be here yet, and a window
+                    // looked for now is asked out of it
+                    guard let ax = axWindow(t.id, pid: pid, known: known), let f = axFrame(ax), !near(f, r),
+                        axFull(ax) != true
+                    else { return }
+                    DispatchQueue.main.async { self.lookAgain(t) }
                 }
             }
         }

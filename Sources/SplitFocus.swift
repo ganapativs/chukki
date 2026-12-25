@@ -552,6 +552,20 @@ extension CanvasView {
         let byRecent = staged.sorted { $0.used > $1.used }
         return (byRecent[0], byRecent[1])
     }
+    /// A split needs two places on the hidden display. With one because a page's full screen made it narrow, the wide
+    /// one is asked for now, not when the Mac is left alone, and the message says that it comes: Live windows is 2
+    /// or more already.
+    func splitHasRoom() -> Bool {
+        guard places.count == 1 else { return true }
+        guard stageNarrow || growing else {
+            showToast(Copy.Toast.splitNeedsTwo)
+            return false
+        }
+        stageNarrow = false
+        setLive()
+        showToast(Copy.Toast.splitSoon)
+        return false
+    }
     /// Open Split (`⌃⌥D`): the split you point at or work in opens, or a new one is made and opens. Again: out.
     func focusSplitPair(_ ratio: SplitRatio = .even) {
         if splitPair != nil { return endSplitPair() }
@@ -560,14 +574,14 @@ extension CanvasView {
             return showToast(Copy.Toast.splitNeedsWindows)
         }
         guard page == nil else { return showToast(Copy.Toast.pageStays) }
-        guard places.isEmpty || places.count > 1 else { return showToast(Copy.Toast.splitNeedsTwo) }
+        guard splitHasRoom() else { return }
         if let p = makeSplit(a, b, ratio, mid: a.layer.position) { openSplit(p, on: a) }
     }
     /// The view flies to a split on the canvas, and its halves fill the screen. t: the half that gets the keyboard.
     func openSplit(_ p: SplitPair, on t: Tile) {
         guard let a = tiles[p.left], let b = tiles[p.right] else { return }
         guard page == nil else { return showToast(Copy.Toast.pageStays) }
-        guard places.isEmpty || places.count > 1 else { return showToast(Copy.Toast.splitNeedsTwo) }
+        guard splitHasRoom() else { return }
         guard inLockedView(a) || inLockedView(b) else { return lockedTry(.pan) }
         if inSplit(t) {
             focusOn(t)

@@ -2057,6 +2057,18 @@ private func sharedStage(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Voi
     v.full = nil
     v.pageStart(a)
     ok("with no video found: black alone", v.pageCover != nil && v.pageCover?.film.contents == nil)
+    let placed = a.staged
+    a.staged = true
+    v.lookAgain(a)  // the look after the click on the page's own full-screen button
+    ok("a page in full screen stays at its place after a click in it, so the next click goes in", a.staged)
+    a.staged = placed
+    let (hadPlaces, hadNarrow) = (v.places, v.stageNarrow)
+    v.places = Array(v.places.prefix(1))
+    v.stageNarrow = true
+    ok(
+        "a split asked for on the narrow display of a page's full screen: no split yet, and the wide one need not wait",
+        v.places.count == 1 && !v.splitHasRoom() && !v.stageNarrow)
+    (v.places, v.stageNarrow) = (hadPlaces, hadNarrow)
     v.pageCover?.removeFromSuperview()
     v.page = nil
     a.layer.contents = was

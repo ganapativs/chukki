@@ -2293,6 +2293,10 @@
                 && mayDropMainStage(lidClosed: false, hasReal: true, sinceWake: 12.0),
             "mayDropMainStage enforces lid-open, real-display, and 12 s wake window")
         assert(!placeDisplays([]), "placeDisplays([]) returns false safely")
+        assert(
+            maySwapStage(idle: 10, videoInSight: false) && !maySwapStage(idle: 9, videoInSight: false)
+                && !maySwapStage(idle: 60, videoInSight: true),
+            "a wide hidden display takes over only on a Mac nobody touched for 10 s, with no video playing in sight")
         let native = ScreenMode(number: 78, width: 3840, height: 2160, pixelWidth: 3840, pixelHeight: 2160, hz: 60)
         let scaled = ScreenMode(number: 74, width: 3360, height: 1890, pixelWidth: 6720, pixelHeight: 3780, hz: 60)
         let own = ScreenState(

@@ -104,6 +104,7 @@ extension CanvasView {
             fadeBars()
             if pickBar != nil { layoutPickBar() }
         case .liveWindows:
+            stageNarrow = false  // you asked for it: no wait for a Mac that nobody uses
             setLive()
         case .playBar:
             layoutPlay()
