@@ -6,7 +6,7 @@ private var bgDebounceWork: [ObjectIdentifier: DispatchWorkItem] = [:]
 extension CanvasView {
     /// Coalesces continuous slider drags (`gradient`, `bgLightAngle`) so theme re-baking runs at ~30 Hz instead of
     /// every event step.
-    private func scheduleThemeDebounced() {
+    private func scheduleThemeDebounced(_ wait: Double = 0.033) {
         let key = ObjectIdentifier(self)
         guard bgDebounceWork[key] == nil else { return }  // it reads the newest value when it runs
         let work = DispatchWorkItem { [weak self] in
@@ -16,7 +16,7 @@ extension CanvasView {
             self.applyTheme(animated: false)
         }
         bgDebounceWork[key] = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.033, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
     }
 
     /// Routes a Settings notification to either a dynamic theme-tint key or an exhaustive `SettingKey` switch.
@@ -33,7 +33,7 @@ extension CanvasView {
     func settingChanged(_ key: SettingKey) {
         let s = Settings.shared
         switch key {
-        // a picture that failed (Glass) is tried again when you pick a theme. The pour starts at the
+        // a picture that failed (Desktop) is tried again when you pick a theme. The pour starts at the
         // pointer: on the swatch, when you clicked one
         case .theme:
             if picture == nil {
@@ -53,11 +53,6 @@ extension CanvasView {
             }
             // The tile's own colour shows in a window picture's clear corners.
             for t in tiles.values { t.layer.backgroundColor = Tokens.placeholder(light: s.theme.light).cgColor }
-            if s.theme.name == "Glass" {
-                wallStale = true
-                picKey = nil
-                picWanted = nil
-            }
             if SettingsWindow.window?.isKeyWindow == true, let w = window {
                 let p = convert(w.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
                 pourAt = CGPoint(x: min(max(p.x, 0), bounds.width), y: min(max(p.y, 0), bounds.height))
@@ -68,15 +63,20 @@ extension CanvasView {
         case .depth:
             Backgrounds.syncParallaxSettings()
             applyTheme()
-        case .gridStyle, .halftoneAt, .halftoneCell:
+        case .gridStyle, .halftoneAt, .halftoneCell, .finish:
             applyTheme()
+        case .seeThrough:
+            layGlass()
+        case .glassStrength:
+            layGlass()  // real glass follows the slider at once; its picture, which you do not see then, can wait
+            scheduleThemeDebounced(glassOn ? 0.5 : 0.033)
         case .bgParallax:
             Backgrounds.syncParallaxSettings()
             layoutDepth()
         case .bgVariant:
             // picKey encodes variant and light angle, so applyTheme re-bakes only when either actually changed.
             applyTheme(animated: false)
-        case .gradient, .bgLightAngle:
+        case .gradient, .bgLightAngle, .glassTint:
             scheduleThemeDebounced()
         case .motion:
             applyTheme(animated: false)

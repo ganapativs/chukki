@@ -194,6 +194,8 @@ func renderSettings() {
     RunLoop.main.run(until: Date().addingTimeInterval(2.5))
     for (name, d, dark) in [
         ("taj", ["theme": "Taj"], true),
+        ("glass", ["theme": "Desktop", "finish": "Frosted"], true),
+        ("glass-light", ["theme": "Taj", "finish": "Clear", "glassStrength": "75"], false),
         ("wave", ["theme": "Wave"], true),
         ("wave-own", ["theme": "Wave", "themeColoursWave": "#0C1A2A,#12324A,#8FD0F0"], true),
         ("ember-light", ["theme": "Ember"], false), ("halftone", ["theme": "Halftone"], true),

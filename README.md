@@ -121,11 +121,11 @@ Some other things it does:
 - Moves a window out to your desktop, and back in: click its mark on the canvas, right-click Chukki in the Dock, or press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>B</kbd> in the window. Shows a one-click Rescue toast when protected video goes black, with an opt-in auto-rescue setting in `Settings > Canvas`.
 - Records what was slow when you turn on Debug Mode in `Settings > General`. The files stay on your Mac.
 - Defaults haptic feedback to Snaps only, adds short acoustic cues timed to your actions, and includes a 5-chapter interactive tour (`Help > Interactive Tour…`).
-- Comes with 18 worlds to put behind your windows, one of them your own Mac desktop picture, and takes up to 50 images of your own.
+- Comes with 17 worlds to put behind your windows, one of them your own Mac desktop picture, and takes up to 50 images of your own. Pictures can be sharp, clear glass or frosted glass, as strong as you like, and with your own desktop the glass is see-through.
 - Takes its hidden display away while you close the lid, on MacBooks with a lid angle sensor, and has it back about 3 seconds after you open it.
 
 <p align="center">
-  <img src="assets/screenshots/themes.png" width="560" alt="The world picker in Settings, showing all 18 worlds and a place to add your own images">
+  <img src="assets/screenshots/themes.png" width="560" alt="The world picker in Settings, showing all 17 worlds and a place to add your own images">
 </p>
 
 ## How it works

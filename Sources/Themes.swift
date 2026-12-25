@@ -1,4 +1,4 @@
-// Themes: 18 built-in studio canvases across Minimal, Craft, 3D Worlds, and Light categories, plus user-imported
+// Themes: 17 built-in studio canvases across Minimal, Craft, 3D Worlds, and Light categories, plus user-imported
 // custom images (`ThemeCategory.custom`). Each theme exposes an explicit capability truth table so Settings never
 // shows controls that do not apply to static photographs or custom images.
 import AppKit
@@ -7,6 +7,13 @@ enum GridStyle: String, CaseIterable {
     case dots = "Dots"
     case lines = "Lines"
     case off = "Off"
+}
+
+/// How a theme that shows a picture shows it: as it is, or as glass (Backgrounds.glass).
+enum Finish: String, CaseIterable {
+    case sharp = "Sharp"
+    case clear = "Clear"
+    case frosted = "Frosted"
 }
 
 /// Visual family of a theme so the Settings gallery can filter or group canvases without string matching.
@@ -163,7 +170,6 @@ struct Theme {
         case axial
         case mesh([Blob], CGFloat)
         case halftone(NSColor)
-        case glass
         case desktop
         case world(WorldRecipe)
         case custom(String)
@@ -309,15 +315,20 @@ struct Theme {
     /// True only for procedural 3D worlds with directional shadows (`Citadel`).
     var supportsLightAngle: Bool { multiPlane }
 
-    /// True only for themes with editable colour wells (excludes static photos, custom images, Dusk, Glass, Void).
+    /// True only for themes with editable colour wells (excludes static photos, custom images, Dusk, Void).
     var supportsColourWells: Bool { !colours.isEmpty }
 
     var supportsGrid: Bool { name != "Void" }
 
     var supportsRipple: Bool { name != "Void" && !isHalftone }
 
+    /// The theme shows one picture: your desktop, a photo or an image of yours. The others are drawn, so there is nothing
+    /// to blur; Citadel's three planes move apart.
+    var supportsFinish: Bool { isDesktop || isPhotoWorld || isCustom }
+
     var hasCustomizations: Bool {
-        supportsVariants || supportsParallax || supportsLightAngle || supportsColourWells || isAxial || isHalftone
+        supportsFinish || supportsVariants || supportsParallax || supportsLightAngle || supportsColourWells || isAxial
+            || isHalftone
     }
 
     /// The theme has a picture made off the main thread (Backgrounds.backdrop): the backdrop's own, or a
@@ -325,13 +336,12 @@ struct Theme {
     var bitmap: Bool {
         if texture != nil { return true }
         switch backdrop {
-        case .mesh, .halftone, .glass, .desktop, .world, .custom: return true
+        case .mesh, .halftone, .desktop, .world, .custom: return true
         default: return false
         }
     }
 
-    /// The colours text may sit on (selfCheck: every ink strength is 4.5:1 on each). Glass is a desktop
-    /// picture: no colour is known, so Graphite's (its fallback).
+    /// The colours text may sit on (selfCheck: every ink strength is 4.5:1 on each).
     var surfaces: [NSColor] {
         let plain: [NSColor]
         switch backdrop {
@@ -339,7 +349,6 @@ struct Theme {
         case .axial: plain = [base] + Gradient.dusk.colors
         case .mesh(let blobs, let a): plain = [base] + blobs.map { mix($0.color, over: base, a) }
         case .halftone(let lit): plain = [base, lit]
-        case .glass: plain = Theme.all[0].surfaces
         case .solid, .custom, .desktop: plain = [base]
         case .world(let w):
             let mid = mix(w.tone, over: base, w.toneAlpha)
@@ -352,7 +361,7 @@ struct Theme {
 
     /// The colours you can choose in Settings, in the order of their wells: the base, the light and the lines
     /// (Topo, Wave: the texture's; else the grid's); a mesh: its spots; Halftone: the base and the cells; Citadel:
-    /// its base, mid concrete tone, and accent highlight. Static photos, custom images, Dusk, Glass, and Void expose
+    /// its base, mid concrete tone, and accent highlight. Static photos, custom images, Dusk, and Void expose
     /// no colour wells.
     var colours: [NSColor] {
         switch backdrop {
@@ -439,7 +448,7 @@ struct Theme {
             edge: 0.12, light: light)
     }
 
-    /// 18 built-in studio themes: 13 classic canvases + 4 crisp photographic worlds (`Thar`, `Taj`, `Borealis`,
+    /// 17 built-in studio themes: 12 classic canvases + 4 crisp photographic worlds (`Thar`, `Taj`, `Borealis`,
     /// `Spiti`) + 1 procedural 3D multi-plane world (`Citadel`). Removed worlds map cleanly via `renamed`.
     static let all: [Theme] = [
         Theme(
@@ -489,10 +498,6 @@ struct Theme {
             name: "Halftone", category: .craft, base: hex(0x0A0A0A), backdrop: .halftone(Backgrounds.halftoneLit),
             ink: hex(0xF2EEE6), gridColor: white, minor: 0.16, major: 0.24, grid: .off, edge: 0.14, shadow: 0.9),
         Theme(
-            name: "Glass", category: .minimal, base: hex(0x0C0C0E), backdrop: .glass, ink: white, gridColor: white,
-            minor: 0.10, major: 0.10, grid: .dots, edge: 0.12),
-        desktop(light: false),
-        Theme(
             name: "Void", category: .minimal, base: hex(0x000000), backdrop: .solid, ink: white, gridColor: white,
             minor: 0, major: 0, grid: .off, edge: 0.10, shadow: 0),
         Theme(
@@ -538,6 +543,7 @@ struct Theme {
                     kind: .citadel, tone: hex(0x181C23), accent: hex(0x7D899E),
                     toneAlpha: 0.85, accentAlpha: 0.14, lightAngle: 305, parallaxStrength: 0.90)),
             ink: hex(0xEEF0F4), gridColor: hex(0xC5CBD6), minor: 0.09, major: 0.18, grid: .off, edge: 0.10),
+        desktop(light: false),  // last, beside your own images: it is yours too, and easy to find
     ]
 
     /// Saved theme ids that went, and the survivor each one loads as (lower case).
@@ -549,6 +555,7 @@ struct Theme {
         "horizon": "Spiti", "gridline": "Spiti",
         "caustic": "Borealis", "prism": "Borealis",
         "matcha": "Paper", "limestone": "Paper",
+        "glass": "Desktop",  // with the Frosted finish (Settings.init)
     ]
 
     /// A theme by name in any case, a custom image by `"custom:<id>"`, or a removed theme by its survivor.

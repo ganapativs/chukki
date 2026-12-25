@@ -456,12 +456,23 @@ enum Copy {
         }
         static let workspaceLayout = "Layout and controls",
             newWindows = "Switcher and new windows", performance = "Performance and memory"
-        static let theme = "World", cell = "Cell size", gradient = "Gradient", angle = "Angle", grid = "Grid",
+        static let finish = "Finish",
+            finishNote = "Clear and Frosted turn the picture into glass behind your windows.",
+            finishOwnNote = "Clear and Frosted blur this theme's own picture.",
+            strength = "Strength", tint = "Tint",
+            tintNote = "More makes the windows' names easier to read.",
+            seeThrough = "See-through window",
+            seeThroughOther = "Glass over your real desktop comes with the Desktop theme.",
+            useDesktop = "Use Desktop",
+            seeThroughNote =
+                "Shows what lies behind Chukki, other apps too. It works the graphics chip hard while a video plays or the canvas moves."
+        static let theme = "World", cell = "Cell size", gradient = "Gradient", angle = "Angle",
+            grid = "Grid",
             depth = "Depth vignette", ripple = "Ripple on click", motion = "Animations",
             motionNote = "When off, views cut immediately without springs or fades.",
             motionSystem = "Controlled by Reduce Motion in macOS System Settings.",
             depthCalm = "Paused while animations are off."
-        static let glassFallback =
+        static let deskFallback =
             "Showing Graphite because Chukki couldn't read your desktop picture. Pick the theme again to retry."
         static func colour(_ i: Int) -> String { "Colour \(i)" }
         static func themeLabel(_ name: String) -> String { "\(name) theme" }

@@ -31,7 +31,7 @@ def swap_all(paths, old, new, min_count=1):
 sources = glob.glob("Sources/*.swift")
 # A pool for each group: with one for all, every picture stayed until the end, 5 to 8 GB. Keys has none: it makes an
 # AppDelegate, whose signal source traps when it is freed before the app has started.
-groups = ["Stacks", "Switches", "Card", "FirstRun", "Settings", "NextGen", "Conceal", "Perf"]
+groups = ["Stacks", "Switches", "Card", "FirstRun", "Settings", "NextGen", "Conceal", "Perf", "Glass"]
 only = [g for g in os.environ.get("ONLY", "").split(",") if g]
 mine = os.environ.get("MINE", "app.chukki.offscreen")  # the settings of this run, so that two can go side by side
 assert set(only) <= {*groups, "Keys"}, only
@@ -52,7 +52,7 @@ swap(
 swap("Sources/CanvasView+Tiles.swift", r"func add\(id: CGWindowID, window: SCWindow,", "func add(id: CGWindowID, window: SCWindow?,")
 swap_all(
     ["Sources/StackTests.swift", "Sources/CardTests.swift", "Sources/ShortcutTests.swift", "Sources/NextGenTests.swift",
-     "Sources/ConcealTests.swift"],
+     "Sources/ConcealTests.swift", "Sources/GlassTests.swift"],
     r"nil2\(\)",
     "nil",
     min_count=46,
@@ -67,6 +67,9 @@ swap(
 # A window that is never shown is on no Space.
 swap("Sources/CanvasView+Input.swift", r"guard window\?\.isOnActiveSpace == true else \{ return \}\n(\s*hotNow = true)", r"\1")
 
+# A screen that is not Retina.
+swap("Sources/CanvasView+Camera.swift", r"\(window\?\.backingScaleFactor \?\? 2\) < 2", "testPlain")
+swap("Sources/CanvasView+Camera.swift", r"    var nearReach: CGFloat", "    var testPlain: Bool { bounds.width > 3000 }\n    var nearReach: CGFloat")
 # Each row is written at once, so a crash shows where it happened.
 swap("Sources/main.swift", r"( +)signal\(SIGTRAP\)", r"\1setvbuf(stdout, nil, _IOLBF, 0)\n\g<0>")
 
@@ -80,6 +83,14 @@ swap_all(sources, r"NSApp\.activate\(ignoringOtherApps: true\)", "()", min_count
 swap("Sources/AppStates.swift", r"\(\)\n\s*window\?\.displayIfNeeded\(\)\n\s*window\?\.makeFirstResponder\(self\)\n", "\n")
 # Glass needs the screen, so it is drawn in its solid look.
 swap("Sources/Tokens.swift", r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceTransparency \}", "drawSolid }")
+# A hidden display that is not there, for see-through glass.
+swap("Sources/Backgrounds.swift", r"stage: !stages\.isEmpty\)", "stage: testStage)")
+swap("Sources/CanvasView.swift", r"var glassOn = false", "var testStage = false, glassOn = false")
+# The main screen is the one you work on, and it changes under a test when you go to another one.
+swap("Sources/Backgrounds.swift", r"\(window\?\.screen \?\? NSScreen\.main\)\?\.frame \?\? bounds", "testScreen ?? bounds")
+swap("Sources/CanvasView.swift", r"var filling = false", "var testScreen: CGRect?\n    var filling = false")
+# Desktop's picture is the test's own, never the one on this Mac's screen.
+swap("Sources/Backgrounds.swift", r"guard CGPreflightScreenCaptureAccess\(\) else", "guard getppid() < 0 else")
 # The same answers on every Mac, GitHub's small virtual screen with Reduce Motion and Reduce Transparency on included:
 # the window of the tests is wider than that screen, and the part past its edge counted as a Dock.
 swap("Sources/Tokens.swift", r"NSWorkspace\.shared\.accessibilityDisplayShouldIncreaseContrast \}", "false }")

@@ -82,7 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // desktop screenshot (80-170 ms WindowServer stall) unless Desktop is the active theme.
         let prewarmSwatches: () -> Void = { [weak self] in
             guard let self, !self.gone, !self.leaving, !args.contains("--selfcheck") else { return }
-            let draw = { AppearancePane.draw(Theme.all.filter { $0.name != "Glass" }) }
+            let draw = { AppearancePane.draw(Theme.all) }
             guard !hooks, Settings.shared.theme.name == "Desktop",
                 !FileManager.default.fileExists(atPath: Backgrounds.deskFile.path),
                 let id = self.canvas?.window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")]
@@ -453,7 +453,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 updateMenuKeys(NSApp.mainMenu?.items ?? [])
             case .theme, .gradient, .gridStyle, .depth, .motion, .snapGrid, .guides, .miniVideo, .newWindowProfile,
                 .batterySaver, .openAtLogin, .updates, .haptics, .liveWindows, .clock, .showMap, .mapOpen, .clickFocus,
-                .ripple, .focusBackdrop, .halftoneAt, .halftoneCell, .playBar, .equalizer, .eqLook, .eqSmall,
+                .ripple, .focusBackdrop, .finish, .glassStrength, .glassTint, .seeThrough, .halftoneAt, .halftoneCell,
+                .playBar, .equalizer, .eqLook, .eqSmall,
                 .eqColours,
                 .saverEvery, .toolbarPlace, .browserEngines, .disabledBrowsers, .switcherScope, .switcherTabs,
                 .autoStackMedia,
@@ -648,10 +649,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         granted && NSScreen.screensHaveSeparateSpaces && !args.contains("--windowed")
             && Settings.shared.bool(.fullScreen)
     }
+    private var fillRetried = false
     /// The canvas goes full screen, if it starts so, and never within 2.6 s of another display change.
     func fill() { DisplayGate.whenQuiet { [weak self] in self?.fillNow() } }
-    private func fillNow() {
+    private func fillNow(tries: Int = 0) {
         guard fillsAtStart, !gone, !leaving, !window.styleMask.contains(.fullScreen) else { return }
+        // Opened from another app's full screen, the window is on a desktop macOS has not switched to yet, and it
+        // refuses full screen there (2 ms after the ask, measured). It takes under a second.
+        guard window.isOnActiveSpace || tries >= 40 else {
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                self?.fillNow(tries: tries + 1)
+            }
+        }
         if let s = canvasScreen(), window.screen != s {
             log(
                 "launch: canvas window was on \(window.screen?.localizedName ?? "no screen"), back to \(s.localizedName)"
@@ -760,6 +769,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     // A full-screen change counts from its start as well as its end: a display change during the animation
     // overlaps it.
     func windowWillEnterFullScreen(_ n: Notification) {
+        canvas?.filling = true  // its picture before macOS takes one of the window for the way
         DisplayGate.markChanged()
         // Cancel the fallback timer so didEnterFullScreen/didFailToEnterFullScreen owns launching the stage.
         launchStageGen += 1
@@ -772,12 +782,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
     }
     func windowDidFailToEnterFullScreen(_ w: NSWindow) {
+        canvas?.filling = false
+        log("full screen: macOS refused it\(fillRetried ? "" : ", asked once more")")
         DisplayGate.markChanged()
+        if !fillRetried, fillsAtStart {
+            fillRetried = true
+            fill()
+        }
         if launchStagePending {
             scheduleDeferredLaunchStage()
         }
     }
     func windowDidExitFullScreen(_ n: Notification) {
+        canvas?.filling = false
         DisplayGate.markChanged()
         leaveTimer?.invalidate()
         leaveTimer = nil

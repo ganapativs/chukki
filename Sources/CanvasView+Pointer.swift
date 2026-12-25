@@ -427,7 +427,8 @@ extension CanvasView {
     /// page's too.
     @discardableResult func backIn(_ t: Tile, _ p: CGPoint, edge: Bool = false) -> Bool {
         let f = screenRect(t)
-        guard f.contains(p), edge || (edgeToEdge(t) ? !atCorner(p, of: f) : inPage(p, of: f)), let w = window,
+        guard f.contains(p), edge || (edgeToEdge(t) ? !atCorner(p, of: f, shown(t)) : inPage(p, of: f, shown(t))),
+            let w = window,
             // the cheap test first: this runs on every move while away is set
             w.isOnActiveSpace, drag == nil, tiles[t.id] === t, t.staged, t.paused == nil, modal == nil,
             newWindowPopover == nil,
@@ -460,7 +461,7 @@ extension CanvasView {
         guard var to = onCanvas(t, p) else { return endInside(why: why, yours: true) }
         // For 1.5 ms after an added move, Hand.seen is the last frame's place, still inside for a fast
         // hand: the pointer landed in the window and went in again. p is past the edge.
-        if why == "edge", inPage(to, of: f), let q = onCanvas(t, p, seen: false) { to = q }
+        if why == "edge", inPage(to, of: f, shown(t)), let q = onCanvas(t, p, seen: false) { to = q }
         to = outward(to, of: f)
         endInside(why: why, to: to, yours: true)
         warp(to)
@@ -519,7 +520,7 @@ extension CanvasView {
         let k = cam.scale * t.zoom
         let whole = edgeToEdge(t)
         return CGPoint(
-            x: r.minX + (whole ? edgeIn(x, r.width) : x / k), y: r.minY + (whole ? edgeIn(y, r.height) : y / k))
+            x: r.minX + (whole ? edgeIn(x / k, r.width) : x / k), y: r.minY + (whole ? edgeIn(y / k, r.height) : y / k))
     }
     /// Where the pointer in tile t is drawn on the canvas (view points, y up), from where the real one is on
     /// its place r of the stage. Accepts a pre-read `stagePoint` from `frame()` to avoid redundant cursor IPC.
@@ -551,8 +552,11 @@ extension CanvasView {
     /// The pointer at stage point p, drawn at `at`, is past the part of the window that is Chrome's.
     func pastEdge(_ t: Tile, _ p: CGPoint, _ r: CGRect, _ at: CGPoint) -> Bool {
         let v = cam.toView(t.layer.frame)
-        return edgeToEdge(t) ? !r.contains(p) || atCorner(at, of: v) : !inPage(at, of: v)
+        let k = shown(t)
+        return edgeToEdge(t) ? !r.contains(p) || atCorner(at, of: v, k) : !inPage(at, of: v, k)
     }
+    /// How large t is shown now.
+    func shown(_ t: Tile) -> CGFloat { cam.scale * t.zoom }
     /// DESIGN.md 8: the toolbar and the map fade out while the pointer is in a tile that covers them, and back
     /// when it leaves (out 140 ms, in 150 ms, ease-out). Called on a change of `inside` and at rest, never per
     /// frame. alphaValue and a slide of 16 points: both stay in VoiceOver's list and keep their keys. They come
@@ -876,7 +880,8 @@ extension CanvasView {
         if let q = onCanvas(t, p, atStage: p) { seenAt = q }
         // Taken from p, not a second read of the pointer: between the two reads it moved, and one move was
         // both past the edge and still inside, so it went out and in again.
-        let at = drawn(p, t, r)
+        let q = hand?.paced(p) ?? p
+        let at = drawn(q, t, r)
         // The drawn pointer stays on your screen, as at any screen edge: where the tile reaches the
         // canvas's edge or past it there is nothing to go out to. Without this the pointer went out at the
         // window's edge, landed 2 points inside the canvas and so inside the tile, and the next move took
@@ -984,7 +989,7 @@ extension CanvasView {
             )
         }
         // held: the window is in full screen for a moment and larger than its place
-        guard pastEdge(t, p, r, at), NSEvent.pressedMouseButtons == 0 || dropping, !held(t) else { return }
+        guard pastEdge(t, q, r, at), NSEvent.pressedMouseButtons == 0 || dropping, !held(t) else { return }
         // Chrome's own menus and lists are small windows that can reach past the window's edge, so the
         // pointer may go there. An open Chrome menu of this tile (layer 101) holds the pointer in the tile
         // until it closes, else your first click on the canvas only closes it. Use the 0.2 s look's list

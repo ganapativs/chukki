@@ -305,7 +305,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         get { livePinState.ids }
         set { livePinState.ids = newValue }
     }
-    var stages: [CGVirtualDisplay] = [] { didSet { watchLid() } }
+    var stages: [CGVirtualDisplay] = [] {
+        didSet {
+            watchLid()
+            DispatchQueue.main.async { [weak self] in self?.layGlass() }  // a falling lid does not wait for it
+        }
+    }
     var stageBounds = Area() { didSet { invalidateStageCuts() } }
     var floors: [NSWindow] = []
     var stageCutsCache: (room: CGFloat, cuts: [CGRect])?
@@ -781,8 +786,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 [weak self] n in
                 self?.settingChanged(n.userInfo?["key"] as? String ?? "")
             })
-        // Reduce Motion, Increase Contrast, Reduce Transparency: the vignette, the solid materials and
-        // Glass's fallback follow at once.
+        // Reduce Motion, Increase Contrast, Reduce Transparency: the vignette and the solid materials
+        // follow at once.
         ownedWSObservers.append(
             NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
@@ -803,10 +808,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             self.wake()
         }
         rebuildPileLookup()
-        // Defer Desktop/Glass theme baking until viewDidMoveToWindow only when bounds are still 0x0 so
-        // headless/offscreen CanvasView instances with an explicit frame apply Desktop/Glass immediately.
+        // Defer Desktop theme baking until viewDidMoveToWindow only when bounds are still 0x0 so
+        // headless/offscreen CanvasView instances with an explicit frame apply Desktop immediately.
         let initialTheme = Settings.shared.theme
-        if window == nil && bounds.isEmpty && (initialTheme.isDesktop || initialTheme.name == "Glass") {
+        if window == nil && bounds.isEmpty && initialTheme.isDesktop {
             themeDeferredUntilWindow = true
             ink = initialTheme.ink
         } else {
@@ -1090,7 +1095,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     (NSApp.delegate as? AppDelegate)?.back()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { if s.tiles[t.id] === t { s.focusOn(t) } }
                 }
-                self?.glassAgain()  // Glass and Desktop: that Space's wallpaper (Backgrounds.swift)
+                self?.wallAgain()  // Desktop: that Space's wallpaper (Backgrounds.swift)
             })
         for n in [NSWindow.didMoveNotification, NSWindow.didChangeScreenNotification] {
             ownedNCObservers.append(
@@ -1187,8 +1192,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         }
         updateBackingScale()
     }
-    func updateBackingScale() {
-        let scale = max(window?.backingScaleFactor ?? 2, 1)
+    /// Text and the browsers' icons follow the screen's scale. The marks keep their own (Chrome.markScale).
+    func updateBackingScale(_ to: CGFloat? = nil) {
+        let scale = max(to ?? window?.backingScaleFactor ?? 2, 1)
         cursor.contentsScale = scale
         hand?.setBackingScale(scale)
         timeClock.setBackingScale(scale)
@@ -1198,17 +1204,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         for t in tiles.values {
             t.keyText.contentsScale = scale
             t.label.contentsScale = scale
-            t.closer.contentsScale = scale
-            t.focusMark.contentsScale = scale
-            t.moreMark.contentsScale = scale
-            t.hideMark.contentsScale = scale
-            t.stateMark.contentsScale = scale
             t.browserMark.contentsScale = scale
             t.monoText.contentsScale = scale
-            t.badge?.contentsScale = scale
-            t.badge?.sublayers?.forEach { $0.contentsScale = scale }
-            t.opener?.contentsScale = scale
-            t.opener?.sublayers?.forEach { $0.contentsScale = scale }
+            for c in [t.badge, t.opener] { c?.sublayers?.last?.contentsScale = scale }  // the text
         }
         invalidateCursorShapeCache()
     }
@@ -1224,10 +1222,16 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         gridRow = CAReplicatorLayer(), gridCell = CALayer()
     var rippleHost: CALayer?, rippleCam = Camera()  // the ripple that runs, the view it started in
     var gridP: CGFloat = -1, gridStep = -1, gridPictures: [Int: CGImage] = [:]
-    // The theme (Backgrounds.swift): the background group, a bitmap theme's picture and its size key, Glass's
-    // dim, the depth vignette, the ink of the app's text.
-    let bg = CALayer(), backdrop = CALayer(), dim = CALayer(), vignette = CAGradientLayer()
-    var picture: CGImage?, picKey: String?, picWanted: String?, wallStale = true, wallGen = 0,
+    // The theme (Backgrounds.swift): the background group, a bitmap theme's picture and its size key,
+    // the depth vignette, the ink of the app's text.
+    let bg = CALayer(), backdrop = CALayer(), vignette = CAGradientLayer()
+    /// The window is see-through now (layGlass); on its way into full screen or there; how dark the glass must be for its
+    /// text (Backgrounds.veil).
+    var glassOn = false
+    var filling = false { didSet { layGlass() } }
+    var glassVeil: CGFloat = 0
+    var refilled: (id: CGWindowID, view: Camera)?  // refill
+    var picture: CGImage?, picKey: String?, picWanted: String?, wallGen = 0,
         wallSeen: (url: URL?, at: Double, look: NSAppearance.Name?) = (nil, 0, nil),
         shownLook: String?,
         ink = NSColor.white, dipped = false, pourAt: CGPoint?, tileEdge: CGFloat = 0

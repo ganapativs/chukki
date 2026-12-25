@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Glass behind your windows: Settings > Appearance > Finish has Sharp, Clear and Frosted, for the Desktop theme, the photo worlds and your own images. The glass stays lined up with the desktop beside the window, works in full screen, and is only as dark as the windows' names need to be read. It is one still picture, so moving and zooming cost nothing more
+- See-through window: with the Desktop theme on Clear or Frosted, and Chukki as a window, the glass is real. It shows what lies behind, other apps too. Off at first: it works the graphics chip hard while a video plays or the canvas moves
+- Strength and Tint: how much the glass blurs, and how much colour it has
+
+### Changed
+
+- The Glass theme is now the Desktop theme with the Frosted finish. If you used it, you have that already, with its dots
+- Desktop is the last theme in the list, beside your own images
+
+- Less work for the processor while a window is live. A page that moves all the time, such as a video, is no longer compared picture by picture, and repeats are found at a quarter of the cost
+
+### Fixed
+
+- On a screen that is not Retina, such as a 4K screen at its full resolution, the icons over a window are no longer twice as big
+- A window in focus, near full or in an open split fills a screen that is larger than your MacBook's. It stayed at the MacBook's size, 45% of the width of a 4K screen
+- A window in view fills the canvas again when you move that to another screen or make it full screen
+- Chukki starts in full screen also when you open it from another app's full screen. macOS refused it there, and Chukki stayed a window
+
 ## 1.9.2
 
 ### Fixed

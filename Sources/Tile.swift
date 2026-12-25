@@ -1074,6 +1074,10 @@ final class Tile: NSObject, SCStreamOutput {
                 stretch += 1
             }
             Tile.lock.unlock()
+            // The page stopped right after a picture that was passed over on a part of it, or unread: now in full.
+            if status == .idle || status == .complete, let last = takeUnsure(s) {
+                stream(s, didOutputSampleBuffer: last, of: type)
+            }
             return
         }
         var stageTime: UInt64 = 0
@@ -1141,7 +1145,7 @@ final class Tile: NSObject, SCStreamOutput {
             let sinceLast = now - wholeAt
             wholeAt = now
             let deepIdle =
-                old == nil && all && quick && quiet > stageHz * 2
+                old == nil && all && quick && !sure && quiet > stageHz * 2
                 && Tile.restsDeep(inputIdle: inputIdle, keyIdle: keyIdle, sinceLast: sinceLast, hz: stageHz)
             if deepIdle {
                 staticSkip &+= 1
@@ -1156,18 +1160,23 @@ final class Tile: NSObject, SCStreamOutput {
                 if old != nil || !all {
                     digestValid = false
                     row = 0
+                    quiet = 0
                 } else {
-                    row = digestChange(surface)
+                    row = look(surface, flowing: !sure && sinceLast < 2.0 / Double(max(stageHz, 1)))
                 }
                 stillFrame = row == nil
-                quiet = stillFrame ? quiet + 1 : 0
             }
-        } else if !mine {
+            unsure = stillFrame && !sure && (deepIdle || flow >= 16) ? (sb, ObjectIdentifier(s)) : nil
+            sure = false
+        } else {
+            unsure = nil
             digestValid = false
         }
         if mine, !stillFrame {
             let mark = markPart(surface, a, bw, bh, wait: wait)
             showFrame = mark.show
+            // held back, not shown: its repeats are asked again, or they would pass as the same picture for good
+            if !showFrame { digestValid = false }
             hasPartCrop = mark.bypassDirect
         }
         captureStateLock.unlock()
@@ -1516,63 +1525,108 @@ final class Tile: NSObject, SCStreamOutput {
             x: (c.minX + (w.minX - u.minX) * k) * f, y: (c.minY + (w.minY - u.minY) * k) * f, width: w.width * k * f,
             height: w.height * k * f)
     }
-    // Compact 64-entry band digest (512 bytes/tile, zero IOSurface retention, zero per-frame heap allocations).
-    // Mutated under captureStateLock.
-    private var rowDigests = [UInt64](repeating: 0, count: 64)
+    // Compact digest of 64 bands, each in 4 parts (2 KB/tile, zero IOSurface retention, zero per-frame heap
+    // allocations). Mutated under captureStateLock.
+    private var rowDigests = [UInt64](repeating: 0, count: 256)
     private var digestValid = false
     private var digestShape = (w: 0, h: 0, bpr: 0)
     private var lastChangedBand = 32
-    private var quiet = 0
+    // pictures in a row: the same, different, at the stage's full rate; and whose turn it is
+    private var quiet = 0, moved = 0, flow = 0, turn = 0
+    /// The last picture and its stream, when it passed as the same on a part of its rows or unread. One of the pool's 8.
+    private var unsure: (CMSampleBuffer, ObjectIdentifier)?
+    private var sure = false  // the picture that comes now is that one: read it in full
+    private func takeUnsure(_ s: SCStream) -> CMSampleBuffer? {
+        captureStateLock.lock()
+        defer { captureStateLock.unlock() }
+        guard let last = unsure else { return nil }
+        unsure = nil
+        sure = last.1 == ObjectIdentifier(s)
+        return sure ? last.0 : nil
+    }
     static let anyInput = CGEventType(rawValue: ~0)!  // kCGAnyInputEventType
 
-    /// Full-point-density 64-band digest (512 B/tile): refreshes every band in one pass so a transient change in any
+    /// nil: the same picture as the last one. Reading every row of every picture took a third of a core.
+    /// 1. A page that moves all the time (8 in a row differed): 5 of 7 pictures are shown unread, the 6th is read and
+    ///    the 7th compared with it. Showing one too many is harmless, so nothing can be missed here. 7, not 8: a
+    ///    60 or 30 Hz video repeats every 2 or 4 pictures, and the pair must not land on a new one each time.
+    /// 2. Pictures at the stage's full rate, most of them repeats (a 30 Hz video at 120 Hz): each reads a quarter of
+    ///    the rows, in turn, and all of them once those differ. A change 16 pixels high shows at once, a thinner one
+    ///    within 3 pictures, and at once where the last change was. One that comes after a gap is read in full, and
+    ///    so is the last one before the page stopped (`unsure`).
+    private func look(_ s: IOSurface, flowing: Bool) -> Int? {
+        turn &+= 1
+        flow = flowing ? flow + 1 : 0
+        if moved >= 8, turn % 7 < 5 {
+            digestValid = false
+            return 0
+        }
+        let row = digestChange(s, part: flow >= 16 ? turn & 3 : nil)
+        quiet = row == nil ? quiet + 1 : 0
+        moved = row == nil ? 0 : moved + 1
+        return row
+    }
+
+    /// Full-point-density digest: refreshes every band in one pass so a transient change in any
     /// band that reverts on the next frame is never dropped, while identical subsequent frames settle immediately.
-    private func digestChange(_ s: IOSurface) -> Int? {
+    /// part: only every 4th of those rows; when they differ, the rest is read as well.
+    private func digestChange(_ s: IOSurface, part: Int? = nil) -> Int? {
         let w = s.width
         let h = s.height
         let bpr = s.bytesPerRow
         guard w > 0, h > 0, bpr >= w * 4,
             s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241 || s.bytesPerElement == 4,
             let base = s.lockedPixels()
-        else { return 0 }
+        else {
+            digestValid = false
+            return 0
+        }
         defer { s.unlock(options: .readOnly, seed: nil) }
         // Consistent Retina point density: every 2nd row on Retina heights (>= 1200 px), every row on smaller frames.
         let every = h >= 1200 ? 2 : 1
-        func computeBand(_ band: Int) -> (hash: UInt64, mid: Int) {
-            let y0 = band * h / 64
-            let y1 = max(y0 + 1, (band + 1) * h / 64)
-            var c: uLong = 0
-            for y in stride(from: y0, to: y1, by: every) { c = crc32_z(c, base + y * bpr, w * 4) }
-            return (UInt64(c), y0)
-        }
-
-        if !digestValid || digestShape.w != w || digestShape.h != h || digestShape.bpr != bpr {
-            for b in 0..<64 { rowDigests[b] = computeBand(b).hash }
-            digestShape = (w, h, bpr)
-            digestValid = true
-            return 0
-        }
-        var firstDiff: Int?
-        var firstBand = lastChangedBand
-        let start = lastChangedBand & 63
-        for i in 0..<64 {
-            let b = (start &+ i) & 63
-            let res = computeBand(b)
-            if res.hash != rowDigests[b] {
-                rowDigests[b] = res.hash
-                if firstDiff == nil {
-                    firstDiff = max(1, res.mid)
-                    firstBand = b
+        /// Reads one part of the rows, from the band that changed last on; the first band that differs from what was stored.
+        func scan(_ part: Int, bands: Int = 64) -> Int? {
+            var first: Int?
+            for i in 0..<bands {
+                let b = (lastChangedBand &+ i) & 63
+                let y0 = b * h / 64
+                let y1 = max(y0 + 1, (b + 1) * h / 64)
+                var c: uLong = 0
+                for y in stride(from: y0 + part * every, to: y1, by: every * 4) {
+                    c = crc32_z(c, base + y * bpr, w * 4)
+                }
+                if UInt64(c) != rowDigests[part * 64 + b] {
+                    rowDigests[part * 64 + b] = UInt64(c)
+                    first = first ?? b
                 }
             }
+            return first
         }
-        if firstDiff != nil { lastChangedBand = firstBand }
-        return firstDiff
+
+        let known = digestValid && digestShape == (w, h, bpr)
+        var band: Int?
+        if known, let part {
+            band = scan(part)
+            // the band that changed last in full: a thin progress bar moves at the full rate
+            for p in 0..<4 where band == nil && p != part { band = scan(p, bands: 1) }
+            if band == nil { return nil }
+        }
+        for p in 0..<4 where !known || p != part {
+            let b = scan(p)
+            band = band ?? b
+        }
+        digestShape = (w, h, bpr)
+        digestValid = true
+        guard known else { return 0 }
+        guard let band else { return nil }
+        lastChangedBand = band
+        return max(1, band * h / 64)
     }
     #if HOOKS
         func testDigestChange(_ s: IOSurface, phase: Int = 0, rest: Bool = false) -> Int? {
             digestChange(s)
         }
+        func testLook(_ s: IOSurface, flowing: Bool = true) -> Int? { look(s, flowing: flowing) }
     #endif
     /// All of a w x h picture changed, says the system. By area: a picture keeps the window's shape, so at 5 of
     /// the 7 sizes (LOD.steps) that part can be half a pixel narrower than the picture. Compared exactly, a
@@ -1680,6 +1734,7 @@ final class Tile: NSObject, SCStreamOutput {
         Tile.lock.unlock()
         captureStateLock.lock()
         digestValid = false
+        unsure = nil
         captureStateLock.unlock()  // the next stream's first picture is new, also of a page that stood still
         setupQueue.async {
             Tile.lock.lock()

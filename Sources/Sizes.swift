@@ -718,9 +718,10 @@ extension CanvasView {
             if inSplit(t) { return nil }
             // the front tile under the pointer: no tile behind it counts
             guard v.insetBy(dx: -gripOut, dy: -gripOut).contains(p) else { continue }
-            guard let g = grip(p, of: v), !immersed || g.dx != 0 && g.dy != 0, fan == nil || g.dx == 0 || g.dy == 0
-            // in an open stack only the sides: its layout sets the scale, and would take a corner's
-            // back
+            guard let g = grip(p, of: v, shown(t)), !immersed || g.dx != 0 && g.dy != 0,
+                fan == nil || g.dx == 0 || g.dy == 0
+                // in an open stack only the sides: its layout sets the scale, and would take a corner's
+                // back
             else { return nil }
             // the halves have their sizes from the split, and its seam is no edge: it scales by its left corners
             if split(of: t) != nil, g.dx >= 0 || g.dy == 0 || isUnder(t) { return nil }

@@ -107,6 +107,71 @@ import AppKit
             assert(avgMs < 5.0, String(format: "retina full-point digest avg %.2f ms exceeded 5 ms", avgMs))
             print(String(format: "perf: retina 3456x2234 digest 64/64 caught, avg %.2f ms", avgMs))
         }
+        // A stream of pictures: what is shown must end as what the page shows, whatever is left unread.
+        if let page = IOSurface(properties: [
+            .width: 1704, .height: 2082, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+        ]) {
+            let paint = { (y: Int, rows: Int, v: Int32) in
+                page.lock(options: [], seed: nil)
+                memset(page.baseAddress + y * page.bytesPerRow, v, rows * page.bytesPerRow)
+                page.unlock(options: [], seed: nil)
+            }
+            paint(0, 2082, 0x20)
+            let tile = Tile(id: 88_885, window: nil, size: CGSize(width: 852, height: 1041), origin: .zero)
+            _ = tile.testLook(page)
+            // still for 40 pictures, then a line 1 point high at each place of a band: seen within 3 pictures
+            for k in 0..<36 {
+                for _ in 0..<40 { _ = tile.testLook(page) }
+                assert(tile.testLook(page) == nil, "a page that stands still is not shown again")
+                paint(900 + k * 2, 2, 0x60)
+                let shown = (0..<9).filter { _ in tile.testLook(page) != nil }
+                assert(
+                    shown.count == 1 && shown[0] <= 3, "a line 1 point high shows once, within 3 pictures (\(shown))")
+                for _ in 0..<40 { _ = tile.testLook(page) }
+                paint(900 + k * 2, 16, Int32(0x61 + k))
+                assert(tile.testLook(page) != nil, "8 points show at once")
+            }
+            // a moving page: every picture shown, also of a thin line; at its end the last one too, and it settles
+            // within 16
+            paint(300, 4, 0x7F)
+            for _ in 0..<4 { _ = tile.testLook(page) }
+            for k in 0..<100 {
+                paint(300, 4, Int32(k))
+                assert(tile.testLook(page) != nil, "each picture of a moving page is shown")
+            }
+            var extra = 0
+            while tile.testLook(page) != nil, extra < 99 { extra += 1 }
+            assert(extra <= 16, "a page that stopped is quiet within 16 pictures (\(extra))")
+            // a 30 Hz video at a 120 Hz stage: each new picture at once, each repeat not
+            for k in 0..<60 {
+                paint(300, 400, Int32(0x80 + k))
+                assert(tile.testLook(page) != nil, "a new picture of a video shows at once")
+                for _ in 0..<3 { assert(tile.testLook(page) == nil, "its repeats are not shown") }
+            }
+            // a 60 or 30 Hz video that starts out of a scroll, at each phase: its repeats are found again
+            for repeats in [2, 4] {
+                for phase in 0..<7 {
+                    for k in 0..<(12 + phase) {
+                        paint(300, 400, Int32(k + 1))
+                        _ = tile.testLook(page)
+                    }
+                    var shown = 0
+                    for k in 0..<120 {
+                        if k % repeats == 0 { paint(300, 400, Int32(100 + k)) }
+                        if tile.testLook(page) != nil {
+                            shown += 1
+                        } else {
+                            assert(k % repeats != 0, "a new one shows")
+                        }
+                    }
+                    assert(shown <= 120 / repeats + 28, "repeats of a video are not drawn again (\(shown))")
+                }
+            }
+            // alone, after a pause: read in full
+            for _ in 0..<40 { _ = tile.testLook(page) }
+            paint(902, 2, 0x11)
+            assert(tile.testLook(page, flowing: false) != nil, "a picture on its own is read in full")
+        }
         // Browser AX isolation: a Chromium PWA must never match its host browser or trigger quiet-window AX probes.
         let reg = BrowserRegistry.shared
         assert(

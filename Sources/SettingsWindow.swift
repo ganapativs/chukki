@@ -172,7 +172,7 @@ final class Panes: NSTabViewController {
         super.tabView(t, didSelect: item)
         fit(animate: !calm)
     }
-    /// The pane grew or shrank (a row shows for Dusk only, a note for Glass): the window follows, after
+    /// The pane grew or shrank (a row shows for Dusk only, a note for Desktop): the window follows, after
     /// SwiftUI's layout.
     static func refit() {
         DispatchQueue.main.async { (SettingsWindow.window?.contentViewController as? Panes)?.fit(animate: !calm) }
@@ -225,7 +225,6 @@ struct AppearancePane: View {
     @State private var isDropTargeted = false
     @State private var isImporting = false
     @State private var customNotice: (text: String, isWarning: Bool)? = nil
-    @State private var lastParallaxSnap = -1
     @State private var lastAngleSnap = -1
 
     private var customThemes: [Theme] {
@@ -257,7 +256,6 @@ struct AppearancePane: View {
         let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let noRipple = calm || s.gridStyle == .off
         let variantIdx = s.bgVariantIndex
-        let parallaxVal = Double(Int(s.string(.bgParallax)) ?? 60)
         let lightAngleVal = Double(s.bgLightAngle(for: th))
         let shownThemes = visibleThemes
         let customCount = customEntries.count
@@ -360,8 +358,8 @@ struct AppearancePane: View {
                     .transition(calm ? .identity : .opacity)
                 }
 
-                if th.name == "Glass" || th.isDesktop, !s.glassNote.isEmpty {
-                    Text(s.glassNote).font(.callout).foregroundStyle(.secondary)
+                if th.isDesktop, !s.deskNote.isEmpty {
+                    Text(s.deskNote).font(.callout).foregroundStyle(.secondary)
                 }
             } header: {
                 HStack(spacing: 8) {
@@ -387,6 +385,36 @@ struct AppearancePane: View {
 
             if th.hasCustomizations {
                 Section(th.supportsParallax ? Copy.Pref.worldTuning : Copy.Pref.customize) {
+                    if th.supportsFinish {
+                        Picker(selection: s.pick(.finish)) {
+                            ForEach(Finish.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
+                        } label: {
+                            Text(Copy.Pref.finish)
+                            Text(th.isDesktop ? Copy.Pref.finishNote : Copy.Pref.finishOwnNote)
+                        }
+                        .choices()
+                        if s.finish != .sharp {
+                            percent(Copy.Pref.strength, .glassStrength)
+                            percent(Copy.Pref.tint, .glassTint, note: Copy.Pref.tintNote)
+                            if th.isDesktop {
+                                Toggle(isOn: s.on(.seeThrough)) {
+                                    Text(Copy.Pref.seeThrough)
+                                    Text(Copy.Pref.seeThroughNote)
+                                }
+                            } else {
+                                LabeledContent {
+                                    Button(Copy.Pref.useDesktop) {
+                                        haptic(.change)
+                                        s.set(.theme, "Desktop")
+                                    }
+                                    .buttonBorderShape(.capsule)
+                                } label: {
+                                    Text(Copy.Pref.seeThrough)
+                                    Text(Copy.Pref.seeThroughOther)
+                                }
+                            }
+                        }
+                    }
                     if th.isAxial {
                         LabeledContent(Copy.Pref.gradient) {
                             HStack(spacing: 8) {
@@ -471,38 +499,11 @@ struct AppearancePane: View {
                     if th.supportsParallax {
                         let depthOff = !s.bool(.depth)
                         let disabled = calm || depthOff
-                        LabeledContent {
-                            HStack(spacing: 8) {
-                                Slider(
-                                    value: Binding(
-                                        get: { disabled ? 0 : parallaxVal },
-                                        set: { next in
-                                            let stepped = Int(next.rounded())
-                                            if stepped % 25 == 0, stepped != lastParallaxSnap {
-                                                lastParallaxSnap = stepped
-                                                haptic(.snap)
-                                            }
-                                            s.set(.bgParallax, String(stepped))
-                                        }
-                                    ),
-                                    in: 0...100,
-                                    step: 5
-                                )
-                                .frame(width: 170)
-                                Text("\(disabled ? 0 : Int(parallaxVal))%")
-                                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 38, alignment: .trailing)
-                            }
-                        } label: {
-                            Text(Copy.Pref.parallax)
-                            if calm {
-                                Text(Copy.Pref.parallaxCalm)
-                            } else if depthOff {
-                                Text("Turn on Depth vignette to enable 3D parallax.")
-                            }
-                        }
-                        .disabled(disabled)
+                        percent(
+                            Copy.Pref.parallax, .bgParallax,
+                            note: calm
+                                ? Copy.Pref.parallaxCalm
+                                : depthOff ? "Turn on Depth vignette to enable 3D parallax." : nil, off: disabled)
                     }
                     if th.supportsLightAngle {
                         LabeledContent(Copy.Pref.lightAngle) {
@@ -606,7 +607,36 @@ struct AppearancePane: View {
             render(old)
             Panes.refit()
         }
-        .onChange(of: s.glassNote) { _, _ in Panes.refit() }
+        .onChange(of: s.deskNote) { _, _ in Panes.refit() }
+        .onChange(of: s.finish) { _, _ in Panes.refit() }
+    }
+
+    /// A share in steps of 5, with a tap of the trackpad at each quarter.
+    private func percent(_ name: String, _ key: SettingKey, note: String? = nil, off: Bool = false) -> some View {
+        LabeledContent {
+            HStack(spacing: 8) {
+                Slider(
+                    value: Binding(
+                        get: { off ? 0 : Double(Int(s.string(key)) ?? 0) },
+                        set: {
+                            let v = Int($0.rounded())
+                            guard String(v) != s.string(key) else { return }
+                            if v % 25 == 0 { haptic(.snap) }
+                            s.set(key, String(v))
+                        }), in: 0...100, step: 5
+                )
+                .frame(width: 170)
+                .accessibilityLabel(name)
+                Text("\(off ? "0" : s.string(key))%")
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 38, alignment: .trailing)
+            }
+        } label: {
+            Text(name)
+            if let note { Text(note) }
+        }
+        .disabled(off)
     }
 
     @ViewBuilder
@@ -944,7 +974,7 @@ struct AppearancePane: View {
     static func isDrawing(_ key: String) -> Bool {
         inFlightDraws.contains(key)
     }
-    /// Each theme's real background in small, drawn off the main thread (Glass reads the desktop picture; custom
+    /// Each theme's real background in small, drawn off the main thread (Desktop reads its kept copy; custom
     /// images decode their pre-baked 304x202 thumbnails without ever loading 4K plates on Settings open).
     func render(_ only: String?) {
         let allThemes = Theme.all + customEntries.map(Theme.customTheme)
@@ -983,7 +1013,7 @@ struct AppearancePane: View {
             inFlightDraws.insert(t.name)
             expected[t.name] = next
         }
-        Backgrounds.queue.async {  // Glass reads Backgrounds.wall, which is this queue's
+        Backgrounds.queue.async {
             var made: [String: NSImage] = [:]
             for t in themes {
                 let grid = t.gridStyle(t.name == current && !stored.isEmpty ? stored : nil)

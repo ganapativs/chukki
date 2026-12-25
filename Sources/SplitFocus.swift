@@ -212,7 +212,7 @@ final class SplitSeamView: NSView {
     override func mouseDragged(with e: NSEvent) {
         guard dragging, let sv = superview, sv.bounds.width > 1 else { return }
         let x = e.locationInWindow.x
-        let frac = x / sv.bounds.width
+        let frac = (x - rim) / (sv.bounds.width - 2 * rim)
         let snapped: SplitRatio = frac < 0.425 ? .wideRight : frac > 0.575 ? .wideLeft : .even
         if snapped != ratio {
             ratio = snapped
@@ -274,8 +274,11 @@ final class SplitSeamView: NSView {
         super.layout()
         relayout()
     }
+    /// How large the halves are shown, the gap between them with them; the room beside them (splitRim).
+    var scale: CGFloat = 1 { didSet { if scale != oldValue { relayout() } } }
+    var rim: CGFloat = 0
     func relayout() {
-        let sw = SplitSeamView.seamWidth
+        let sw = SplitSeamView.seamWidth * scale
         bar.frame = CGRect(x: bounds.midX - sw / 2, y: 0, width: sw, height: bounds.height)
         grip.frame = CGRect(x: bounds.midX - 1.5, y: (bounds.height - 44) / 2, width: 3, height: 44)
         // the eyes at the ends, as far from the line on both sides
@@ -368,8 +371,9 @@ extension CanvasView {
 
     /// The halves' sizes with the split open.
     func halves(_ r: SplitRatio) -> (left: CGSize, right: CGSize) {
-        let w = max(200, bounds.width)
-        let h = max(200, bounds.height)
+        let s = reach == 1 ? bounds.size : focusSize
+        let w = max(200, s.width)
+        let h = max(200, s.height)
         // browsers stop at about 500 points: on a small screen the narrow half takes that much, up to an even split
         let all = w - SplitSeamView.seamWidth
         let least = min(500, (all / 2).rounded())
@@ -628,8 +632,14 @@ extension CanvasView {
     /// The view a split fills, from where its left half lies now, at the scale it has.
     private func splitView(_ left: Tile) -> Camera {
         let r = block(left)
-        let k = 1 / left.zoom
-        return Camera(scale: k, offset: CGPoint(x: -r.minX * k, y: -r.minY * k))
+        let k = reach / left.zoom
+        let m = splitRim
+        return Camera(scale: k, offset: CGPoint(x: m.x - r.minX * k, y: m.y - r.minY * k))
+    }
+    /// The room left and below an open split where `reach` ends before it fills the screen: a very wide one.
+    private var splitRim: CGPoint {
+        let (k, s) = (reach, focusSize)
+        return k == 1 ? .zero : CGPoint(x: (bounds.width - s.width * k) / 2, y: (bounds.height - s.height * k) / 2)
     }
     /// Another ratio, or the halves the other way round: the open split and the one on the canvas are the same.
     private func change(_ p: SplitPair) {
@@ -767,15 +777,17 @@ extension CanvasView {
                 springMove(t, by: CGPoint(x: was.x - t.layer.position.x, y: was.y - t.layer.position.y), Tokens.arrange)
             }
         }
-        cam = Camera(scale: 1, offset: CGPoint(x: -left.x, y: -left.y))
+        let k = reach
+        let m = splitRim
+        cam = Camera(scale: k, offset: CGPoint(x: m.x - left.x * k, y: m.y - left.y * k))
         fly = nil
         steering = nil
         apply()
         CATransaction.commit()
 
         let frame = NSRect(
-            x: s.left.width - (SplitSeamView.viewWidth - SplitSeamView.seamWidth) / 2, y: 0,
-            width: SplitSeamView.viewWidth, height: s.left.height)
+            x: m.x + (s.left.width + SplitSeamView.seamWidth / 2) * k - SplitSeamView.viewWidth / 2, y: m.y,
+            width: SplitSeamView.viewWidth, height: s.left.height * k)
         let seam =
             splitSeam
             ?? {
@@ -794,6 +806,7 @@ extension CanvasView {
                 return v
             }()
         seam.frame = frame
+        (seam.scale, seam.rim) = (k, m.x)
         seam.setRatio(p.ratio)
         paintSeamEyes()
         seam.isHidden = false
