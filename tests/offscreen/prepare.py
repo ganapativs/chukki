@@ -67,6 +67,9 @@ swap(
 # A window that is never shown is on no Space.
 swap("Sources/CanvasView+Input.swift", r"guard window\?\.isOnActiveSpace == true else \{ return \}\n(\s*hotNow = true)", r"\1")
 
+# A screen that is not Retina.
+swap("Sources/CanvasView+Camera.swift", r"\(window\?\.backingScaleFactor \?\? 2\) < 2", "testPlain")
+swap("Sources/CanvasView+Camera.swift", r"    var nearReach: CGFloat", "    var testPlain: Bool { bounds.width > 3000 }\n    var nearReach: CGFloat")
 # Each row is written at once, so a crash shows where it happened.
 swap("Sources/main.swift", r"( +)signal\(SIGTRAP\)", r"\1setvbuf(stdout, nil, _IOLBF, 0)\n\g<0>")
 

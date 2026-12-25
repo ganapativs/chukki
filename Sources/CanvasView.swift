@@ -1230,6 +1230,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var glassOn = false
     var filling = false { didSet { layGlass() } }
     var glassVeil: CGFloat = 0
+    var refilled: (id: CGWindowID, view: Camera)?  // refill
     var picture: CGImage?, picKey: String?, picWanted: String?, wallGen = 0,
         wallSeen: (url: URL?, at: Double, look: NSAppearance.Name?) = (nil, 0, nil),
         shownLook: String?,

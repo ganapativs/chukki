@@ -685,12 +685,12 @@ extension CanvasView {
             "Scene: \(scene.name)", pos: beforePos, zoom: beforeZoom, piles: beforePiles, splits: beforeSplits,
             colours: beforeColours,
             names: beforeNames, pins: beforePins, cam: beforeCam)
-        let safeScale =
-            scene.camera.scale.isFinite
-            ? max(Camera.minScale, min(Camera.maxScale, CGFloat(scene.camera.scale))) : cam.scale
+        let safeScale = scene.camera.scale.isFinite ? max(Camera.minScale, CGFloat(scene.camera.scale)) : cam.scale
         let safeX = scene.camera.offsetX.isFinite ? CGFloat(scene.camera.offsetX) : cam.offset.x
         let safeY = scene.camera.offsetY.isFinite ? CGFloat(scene.camera.offsetY) : cam.offset.y
-        let camTo = Camera(scale: safeScale, offset: CGPoint(x: safeX, y: safeY))
+        var camTo = Camera(scale: safeScale, offset: CGPoint(x: safeX, y: safeY))
+        // saved on a larger screen
+        if safeScale > nearReach { camTo.zoom(about: CGPoint(x: bounds.midX, y: bounds.midY), to: nearReach) }
         glide(to: camTo)
         savePlaces()
         layoutMap()

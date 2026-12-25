@@ -451,13 +451,14 @@ extension CanvasView {
     func saveView() {
         guard !tiles.isEmpty else { return }
         // inside a window that is small on the canvas the view is nearer than any start takes: the one behind it
-        let c = splitPair != nil ? splitState.from : cam.scale > 1 ? allWindows() ?? cam : cam
+        let c = splitPair != nil ? splitState.from : cam.scale > nearReach ? allWindows() ?? cam : cam
         UserDefaults.standard.set([Double(c.scale), Double(c.offset.x), Double(c.offset.y)], forKey: "view")
     }
     /// The view you left, if a start can take it and it shows one of these windows. Else the start showed an empty part of
     /// the canvas for 5 s.
     func savedView(showing frames: [CGRect]) -> Camera? {
-        guard let v = UserDefaults.standard.array(forKey: "view") as? [Double], v.count == 3, v[0] >= 0.06, v[0] <= 1
+        guard let v = UserDefaults.standard.array(forKey: "view") as? [Double], v.count == 3, v[0] >= 0.06,
+            v[0] <= Double(nearReach)
         else { return nil }
         var c = cam
         c.scale = CGFloat(v[0])

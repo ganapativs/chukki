@@ -148,11 +148,14 @@ let gripOut: CGFloat = 8
 /// Your scale of a window. Over 100% too: every window starts at 100%, and with that as the limit a drag outward
 /// did nothing.
 let scales: ClosedRange<CGFloat> = 0.1...2
-func atCorner(_ p: CGPoint, of f: CGRect) -> Bool {
-    min(p.x - f.minX, f.maxX - p.x) < cornerBand && min(p.y - f.minY, f.maxY - p.y) < cornerBand
+/// k: how large the window is shown. Over 100% the bands grow with it, or the pointer stood on Chrome's own border.
+func atCorner(_ p: CGPoint, of f: CGRect, _ k: CGFloat = 1) -> Bool {
+    let c = cornerBand * max(1, k)
+    return min(p.x - f.minX, f.maxX - p.x) < c && min(p.y - f.minY, f.maxY - p.y) < c
 }
-func inPage(_ p: CGPoint, of f: CGRect) -> Bool {
-    f.insetBy(dx: edgeBand, dy: edgeBand).contains(p) && !atCorner(p, of: f)
+func inPage(_ p: CGPoint, of f: CGRect, _ k: CGFloat = 1) -> Bool {
+    let e = edgeBand * max(1, k)
+    return f.insetBy(dx: e, dy: e).contains(p) && !atCorner(p, of: f, k)
 }
 /// p at the next whole point away from f's middle. macOS cuts a jump's target to whole points: out at 1626.6 past
 /// an edge at 1626.4 landed on 1626, inside, and the pointer went in again 8 ms later (right and bottom edge, 2 of
@@ -162,12 +165,12 @@ func outward(_ p: CGPoint, of f: CGRect) -> CGPoint {
 }
 /// The part of f's edge at p (view points, y up), up to `gripOut` points outside it: -1, 0 or 1 on each axis. Not
 /// the top edge: the title is there.
-func grip(_ p: CGPoint, of f: CGRect) -> (dx: CGFloat, dy: CGFloat)? {
-    guard f.insetBy(dx: -gripOut, dy: -gripOut).contains(p), !inPage(p, of: f) else { return nil }
+func grip(_ p: CGPoint, of f: CGRect, _ k: CGFloat = 1) -> (dx: CGFloat, dy: CGFloat)? {
+    guard f.insetBy(dx: -gripOut, dy: -gripOut).contains(p), !inPage(p, of: f, k) else { return nil }
     let dx: CGFloat = p.x < f.midX ? -1 : 1
     let dy: CGFloat = p.y < f.midY ? -1 : 1
-    if atCorner(p, of: f) { return (dx, dy) }
-    if min(p.x - f.minX, f.maxX - p.x) < edgeBand { return (dx, 0) }
+    if atCorner(p, of: f, k) { return (dx, dy) }
+    if min(p.x - f.minX, f.maxX - p.x) < edgeBand * max(1, k) { return (dx, 0) }
     return dy < 0 ? (0, -1) : nil
 }
 /// Focus: the window lies edge to edge and the pointer reaches your screen's edges, but never Chrome's resize
