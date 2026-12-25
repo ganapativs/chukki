@@ -83,6 +83,9 @@ swap("Sources/Tokens.swift", r"NSWorkspace\.shared\.accessibilityDisplayShouldRe
 # A hidden display that is not there, for see-through glass.
 swap("Sources/Backgrounds.swift", r"stage: !stages\.isEmpty\)", "stage: testStage)")
 swap("Sources/CanvasView.swift", r"var glassOn = false", "var testStage = false, glassOn = false")
+# The main screen is the one you work on, and it changes under a test when you go to another one.
+swap("Sources/Backgrounds.swift", r"\(window\?\.screen \?\? NSScreen\.main\)\?\.frame \?\? bounds", "testScreen ?? bounds")
+swap("Sources/CanvasView.swift", r"var filling = false", "var testScreen: CGRect?\n    var filling = false")
 # Desktop's picture is the test's own, never the one on this Mac's screen.
 swap("Sources/Backgrounds.swift", r"guard CGPreflightScreenCaptureAccess\(\) else", "guard getppid() < 0 else")
 # The same answers on every Mac, GitHub's small virtual screen with Reduce Motion and Reduce Transparency on included:

@@ -241,7 +241,7 @@ func renderGlass() {
         v.settingChanged(.finish)
         wait { v.picture !== sharp }
         ok(
-            "a new finish makes the picture anew without a look at the screen",
+            "a new finish makes the picture anew without a look at the screen (\(sharp?.width ?? 0) to \(v.picture?.width ?? 0), looks \(v.wallSeen.at == seen ? 0 : 1), \(v.picKey ?? "none"), asked \(v.picWanted ?? "none"))",
             v.picture !== sharp && v.picture!.width < sharp!.width && v.wallSeen.at == seen)
         v.settingChanged(.theme)
         ok(
