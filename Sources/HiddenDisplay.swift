@@ -180,6 +180,75 @@ func realDisplays(not stages: [CGDirectDisplayID]) -> [CGRect] {
     let real = ids.prefix(Int(n)).filter { !stages.contains($0) && CGDisplayVendorNumber($0) != 0x7AB }
     return (real.isEmpty ? [CGMainDisplayID()] : real).map { CGDisplayBounds($0) }
 }
+/// What tells one mode of a screen from another: its number in that screen's list, with its points, its pixels and
+/// its rate. Neither alone: 115 modes of a 4K screen had 103 different sizes and rates, and nobody says the number
+/// stays for good.
+struct ScreenMode: Equatable {
+    var number: Int32
+    var width, height, pixelWidth, pixelHeight, hz: Int
+}
+extension ScreenMode {
+    init(_ m: CGDisplayMode) {
+        self.init(
+            number: m.ioDisplayModeID, width: m.width, height: m.height, pixelWidth: m.pixelWidth,
+            pixelHeight: m.pixelHeight, hz: Int(m.refreshRate.rounded()))
+    }
+}
+/// A screen as you have it: its mode, and its top-left point among your screens.
+struct ScreenState: Equatable {
+    var mode: ScreenMode
+    var x, y: Int
+}
+/// Each of your screens (no hidden display) as it is now, by the display's number.
+func realScreens() -> [CGDirectDisplayID: ScreenState] {
+    var n: UInt32 = 0
+    var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+    CGGetActiveDisplayList(16, &ids, &n)
+    let real = Set(ids.prefix(Int(n))).filter { CGDisplayVendorNumber($0) != 0x7AB }
+    return Dictionary(
+        uniqueKeysWithValues: real.compactMap { id -> (CGDirectDisplayID, ScreenState)? in
+            let at = CGDisplayBounds(id).origin
+            // not one that went just now
+            guard let m = CGDisplayCopyDisplayMode(id), at.x.isFinite, at.y.isFinite else { return nil }
+            return (id, ScreenState(mode: ScreenMode(m), x: Int(at.x), y: Int(at.y)))
+        })
+}
+/// macOS keeps one arrangement for each set of displays, with the mode of every screen in it. Your screens with a
+/// hidden display among them are another set than your screens alone, and its copy is as old as the day that set
+/// first came. So a 4K screen that you have set to its own 3840x2160 went to 3360x1890 Retina each time the hidden
+/// display came (6720x3780 pixels drawn and scaled down, three times as many), and back when it went: seen in the
+/// window server's log, 8 times in 18 hours. Which of your screens left the mode it had before the hidden display
+/// came. Only with the same screens on: one that came or went since is your change, not ours to undo. By the mode
+/// alone: a place that differs by a point would be "set back" at every start.
+func strayed(before: [CGDirectDisplayID: ScreenState], now: [CGDirectDisplayID: ScreenState]) -> [CGDirectDisplayID] {
+    guard Set(before.keys) == Set(now.keys) else { return [] }
+    return before.keys.filter { before[$0]?.mode != now[$0]?.mode }.sorted()
+}
+/// Puts screens back as they were, mode and place (macOS had moved the 4K screen for the size it gave it, and at its
+/// own size again it would lie over the next screen), and macOS keeps that for the set of displays that is on now:
+/// the next time this set comes, nothing changes. So it is one display change for each set (a hidden display has one
+/// of a few numbers, and each number is a set of its own), not two at every start. A mode you choose for a screen
+/// while Chukki is open is saved by macOS for that set alone and is undone here the next time: choose it with Chukki
+/// closed. Each mode is looked up again in the screen's list of today, the one with the Retina modes in it (a
+/// screen's own mode can be missing from the short list): one that is not there any more is not asked for.
+func setScreens(_ screens: [(CGDirectDisplayID, ScreenState)]) -> Bool {
+    let all = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue] as CFDictionary
+    let found = screens.compactMap { id, want in
+        (CGDisplayCopyAllDisplayModes(id, all) as? [CGDisplayMode])?.first { ScreenMode($0) == want.mode }
+            .map { (id, $0, want) }
+    }
+    guard !screens.isEmpty, found.count == screens.count else { return false }
+    var cfg: CGDisplayConfigRef?
+    guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { return false }
+    for (id, mode, want) in found
+    where CGConfigureDisplayWithDisplayMode(cfg, id, mode, nil) != .success
+        || CGConfigureDisplayOrigin(cfg, id, Int32(clamping: want.x), Int32(clamping: want.y)) != .success
+    {
+        CGCancelDisplayConfiguration(cfg)
+        return false
+    }
+    return CGCompleteDisplayConfiguration(cfg, .permanently) == .success
+}
 /// Puts displays at the given top-left points, for this app's lifetime only. Corner to corner, so the pointer
 /// cannot wander from one to the next.
 @discardableResult func placeDisplays(_ at: [(CGDirectDisplayID, CGPoint)]) -> Bool {

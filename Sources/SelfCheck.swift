@@ -2293,6 +2293,21 @@
                 && mayDropMainStage(lidClosed: false, hasReal: true, sinceWake: 12.0),
             "mayDropMainStage enforces lid-open, real-display, and 12 s wake window")
         assert(!placeDisplays([]), "placeDisplays([]) returns false safely")
+        let native = ScreenMode(number: 78, width: 3840, height: 2160, pixelWidth: 3840, pixelHeight: 2160, hz: 60)
+        let scaled = ScreenMode(number: 74, width: 3360, height: 1890, pixelWidth: 6720, pixelHeight: 3780, hz: 60)
+        let own = ScreenState(
+            mode: ScreenMode(number: 54, width: 1728, height: 1117, pixelWidth: 3456, pixelHeight: 2234, hz: 120), x: 0,
+            y: 0)
+        let yours = ScreenState(mode: native, x: -1043, y: -2160)
+        let given = ScreenState(mode: scaled, x: -815, y: -1890)
+        let aPointOff = ScreenState(mode: native, x: -1042, y: -2160)
+        assert(
+            strayed(before: [1: own, 3: yours], now: [1: own, 3: given]) == [3]
+                && strayed(before: [1: own, 3: yours], now: [1: own, 3: yours]).isEmpty
+                && strayed(before: [1: own, 3: yours], now: [1: own, 3: aPointOff]).isEmpty
+                && strayed(before: [1: own, 3: yours], now: [1: own]).isEmpty
+                && strayed(before: [1: own], now: [1: own, 3: given]).isEmpty && !setScreens([]),
+            "a screen that left its mode as the hidden display came is found; one a point off, or new, or gone, is not")
         let selfAX = AXUIElementCreateApplication(getpid())
         assert(
             !axSet(selfAX, at: CGPoint(x: CGFloat.nan, y: 0))
