@@ -1074,6 +1074,10 @@ final class Tile: NSObject, SCStreamOutput {
                 stretch += 1
             }
             Tile.lock.unlock()
+            // The page stopped right after a picture that was passed over on a part of it, or unread: now in full.
+            if status == .idle || status == .complete, let last = takeUnsure(s) {
+                stream(s, didOutputSampleBuffer: last, of: type)
+            }
             return
         }
         var stageTime: UInt64 = 0
@@ -1141,7 +1145,7 @@ final class Tile: NSObject, SCStreamOutput {
             let sinceLast = now - wholeAt
             wholeAt = now
             let deepIdle =
-                old == nil && all && quick && quiet > stageHz * 2
+                old == nil && all && quick && !sure && quiet > stageHz * 2
                 && Tile.restsDeep(inputIdle: inputIdle, keyIdle: keyIdle, sinceLast: sinceLast, hz: stageHz)
             if deepIdle {
                 staticSkip &+= 1
@@ -1158,16 +1162,21 @@ final class Tile: NSObject, SCStreamOutput {
                     row = 0
                     quiet = 0
                 } else {
-                    row = look(surface, flowing: sinceLast < 2.0 / Double(max(stageHz, 1)))
+                    row = look(surface, flowing: !sure && sinceLast < 2.0 / Double(max(stageHz, 1)))
                 }
                 stillFrame = row == nil
             }
-        } else if !mine {
+            unsure = stillFrame && !sure && (deepIdle || flow >= 16) ? (sb, ObjectIdentifier(s)) : nil
+            sure = false
+        } else {
+            unsure = nil
             digestValid = false
         }
         if mine, !stillFrame {
             let mark = markPart(surface, a, bw, bh, wait: wait)
             showFrame = mark.show
+            // held back, not shown: its repeats are asked again, or they would pass as the same picture for good
+            if !showFrame { digestValid = false }
             hasPartCrop = mark.bypassDirect
         }
         captureStateLock.unlock()
@@ -1524,18 +1533,31 @@ final class Tile: NSObject, SCStreamOutput {
     private var lastChangedBand = 32
     // pictures in a row: the same, different, at the stage's full rate; and whose turn it is
     private var quiet = 0, moved = 0, flow = 0, turn = 0
+    /// The last picture and its stream, when it passed as the same on a part of its rows or unread. One of the pool's 8.
+    private var unsure: (CMSampleBuffer, ObjectIdentifier)?
+    private var sure = false  // the picture that comes now is that one: read it in full
+    private func takeUnsure(_ s: SCStream) -> CMSampleBuffer? {
+        captureStateLock.lock()
+        defer { captureStateLock.unlock() }
+        guard let last = unsure else { return nil }
+        unsure = nil
+        sure = last.1 == ObjectIdentifier(s)
+        return sure ? last.0 : nil
+    }
     static let anyInput = CGEventType(rawValue: ~0)!  // kCGAnyInputEventType
 
     /// nil: the same picture as the last one. Reading every row of every picture took a third of a core.
-    /// 1. A page that moves all the time (8 in a row differed): 6 of 8 pictures are shown unread, the 7th is read and
-    ///    the 8th compared with it. Showing one too many is harmless, so nothing can be missed here.
+    /// 1. A page that moves all the time (8 in a row differed): 5 of 7 pictures are shown unread, the 6th is read and
+    ///    the 7th compared with it. Showing one too many is harmless, so nothing can be missed here. 7, not 8: a
+    ///    60 or 30 Hz video repeats every 2 or 4 pictures, and the pair must not land on a new one each time.
     /// 2. Pictures at the stage's full rate, most of them repeats (a 30 Hz video at 120 Hz): each reads a quarter of
     ///    the rows, in turn, and all of them once those differ. A change 16 pixels high shows at once, a thinner one
-    ///    within 3 pictures, and at once where the last change was. One that comes after a gap is read in full.
+    ///    within 3 pictures, and at once where the last change was. One that comes after a gap is read in full, and
+    ///    so is the last one before the page stopped (`unsure`).
     private func look(_ s: IOSurface, flowing: Bool) -> Int? {
         turn &+= 1
         flow = flowing ? flow + 1 : 0
-        if moved >= 8, turn & 7 < 6 {
+        if moved >= 8, turn % 7 < 5 {
             digestValid = false
             return 0
         }
@@ -1555,7 +1577,10 @@ final class Tile: NSObject, SCStreamOutput {
         guard w > 0, h > 0, bpr >= w * 4,
             s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241 || s.bytesPerElement == 4,
             let base = s.lockedPixels()
-        else { return 0 }
+        else {
+            digestValid = false
+            return 0
+        }
         defer { s.unlock(options: .readOnly, seed: nil) }
         // Consistent Retina point density: every 2nd row on Retina heights (>= 1200 px), every row on smaller frames.
         let every = h >= 1200 ? 2 : 1
@@ -1709,6 +1734,7 @@ final class Tile: NSObject, SCStreamOutput {
         Tile.lock.unlock()
         captureStateLock.lock()
         digestValid = false
+        unsure = nil
         captureStateLock.unlock()  // the next stream's first picture is new, also of a page that stood still
         setupQueue.async {
             Tile.lock.lock()

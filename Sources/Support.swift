@@ -148,6 +148,25 @@ import AppKit
                 assert(tile.testLook(page) != nil, "a new picture of a video shows at once")
                 for _ in 0..<3 { assert(tile.testLook(page) == nil, "its repeats are not shown") }
             }
+            // a 60 or 30 Hz video that starts out of a scroll, at each phase: its repeats are found again
+            for repeats in [2, 4] {
+                for phase in 0..<7 {
+                    for k in 0..<(12 + phase) {
+                        paint(300, 400, Int32(k + 1))
+                        _ = tile.testLook(page)
+                    }
+                    var shown = 0
+                    for k in 0..<120 {
+                        if k % repeats == 0 { paint(300, 400, Int32(100 + k)) }
+                        if tile.testLook(page) != nil {
+                            shown += 1
+                        } else {
+                            assert(k % repeats != 0, "a new one shows")
+                        }
+                    }
+                    assert(shown <= 120 / repeats + 28, "repeats of a video are not drawn again (\(shown))")
+                }
+            }
             // alone, after a pause: read in full
             for _ in 0..<40 { _ = tile.testLook(page) }
             paint(902, 2, 0x11)
