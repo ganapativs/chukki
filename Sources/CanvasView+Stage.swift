@@ -504,8 +504,8 @@ extension CanvasView {
     /// it narrow (narrowStage). It cannot grow (stageMode), so a new one comes at the other corner of your screens, the
     /// windows go over, and the old one ends after that: two changes, at least 2.6 s apart. Never under a page's full
     /// screen, behind a closed lid or with the pointer in a window. After a page's full screen it also waits for a Mac
-    /// that nobody uses (maySwapStage); a change of Live windows in Settings and a split you ask for (splitHasRoom) do
-    /// not, since you asked for it.
+    /// that nobody uses (maySwapStage); a change of Live windows in Settings and a split you ask for (setLiveNow) wait
+    /// for neither that nor the minute, since you asked for it.
     func setLive() {
         guard !stages.isEmpty, !growing, !Tile.quitting else { return }  // no stage: makeStage reads the setting
         trimPinnedLive()
@@ -513,8 +513,9 @@ extension CanvasView {
         let later = { [weak self] (s: Double) in
             guard let self else { return }
             self.growing = true
+            let ask = self.liveAsk
             DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self] in
-                guard let self else { return }
+                guard let self, ask == self.liveAsk else { return }
                 self.growing = false
                 self.setLive()
             }
@@ -555,6 +556,15 @@ extension CanvasView {
         Self.stageScreensWaiting.insert(ObjectIdentifier(self))
         waitForStageScreens(ids: stageIDs, gen: stageGen, attempt: 0)
         retire()
+    }
+    /// You asked for the wide hidden display (a split, Live windows in Settings): the minute after a page's full
+    /// screen and the wait for a Mac that nobody uses are for a swap nobody asked for. A wait that runs is dropped.
+    func setLiveNow() {
+        liveAsk += 1
+        growing = false
+        stageNarrow = false
+        pageOutAt = -99
+        setLive()
     }
     /// The old hidden display ends when no window is on its way any more: macOS puts a window that is still on it on
     /// your screen. One that does not come (a browser that hangs) is waited for 9 s, the places on the new one for ever.

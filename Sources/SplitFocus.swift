@@ -561,8 +561,7 @@ extension CanvasView {
             showToast(Copy.Toast.splitNeedsTwo)
             return false
         }
-        stageNarrow = false
-        setLive()
+        setLiveNow()
         showToast(Copy.Toast.splitSoon)
         return false
     }

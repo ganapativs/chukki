@@ -281,6 +281,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var lastRestreamStageAt = -99.0
     private var themeDeferredUntilWindow = false
     var growing = false  // setLive waits for its moment
+    var liveAsk = 0  // raised by setLiveNow: a wait from before is dropped
     // Lid.swift. lidAway: no hidden display, the lid falls or is shut; fellAt: when it last fell
     // lidPage, lidFront: as it fell, a page was in full screen, the canvas was in front; tucked: the browsers it hides;
     // picturesKept: the tiles hold their pictures for it, not for a page's full screen; lidRests: shut, and you work on
