@@ -2293,6 +2293,29 @@
                 && mayDropMainStage(lidClosed: false, hasReal: true, sinceWake: 12.0),
             "mayDropMainStage enforces lid-open, real-display, and 12 s wake window")
         assert(!placeDisplays([]), "placeDisplays([]) returns false safely")
+        let native = ScreenMode(number: 78, width: 3840, height: 2160, pixelWidth: 3840, pixelHeight: 2160, hz: 60)
+        let scaled = ScreenMode(number: 74, width: 3360, height: 1890, pixelWidth: 6720, pixelHeight: 3780, hz: 60)
+        let own = ScreenState(
+            mode: ScreenMode(number: 54, width: 1728, height: 1117, pixelWidth: 3456, pixelHeight: 2234, hz: 120), x: 0,
+            y: 0)
+        let yours = ScreenState(mode: native, x: -1043, y: -2160)
+        let given = ScreenState(mode: scaled, x: -815, y: -1890)
+        let aPointOff = ScreenState(mode: native, x: -1042, y: -2160)
+        assert(
+            strayed(before: [1: own, 3: yours], now: [1: own, 3: given]) == [3: scaled]
+                && strayed(before: [1: own, 3: yours], now: [1: own, 3: yours]).isEmpty
+                && strayed(before: [1: own, 3: yours], now: [1: own, 3: aPointOff]).isEmpty
+                && strayed(before: [1: own, 3: yours], now: [1: own]).isEmpty
+                && strayed(before: [1: own], now: [1: own, 3: given]).isEmpty && !setScreens([]),
+            "a screen that left its mode as the hidden display came is found; one a point off, or new, or gone, is not")
+        let pushed = ScreenState(mode: own.mode, x: 0, y: 1890)
+        let below = ScreenState(mode: own.mode, x: 0, y: 2160)
+        let back = screensBack(before: [1: below, 3: yours], now: [1: pushed, 3: given], switched: [3: scaled])
+        assert(
+            back.map(\.0) == [1, 3] && back.map(\.1) == [below, yours]
+                && screensBack(before: [1: own, 3: yours], now: [1: own, 3: aPointOff], switched: [3: scaled]).isEmpty
+                && screensBack(before: [1: own, 3: yours], now: [1: own], switched: [3: scaled]).isEmpty,
+            "every screen goes to its place of before, also one that kept its mode; a mode you chose since is left")
         let selfAX = AXUIElementCreateApplication(getpid())
         assert(
             !axSet(selfAX, at: CGPoint(x: CGFloat.nan, y: 0))
