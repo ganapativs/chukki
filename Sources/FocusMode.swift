@@ -300,11 +300,12 @@ extension CanvasView {
         sizeLanded(t, target, immediate: true)
     }
     /// The canvas has another size: it went to another screen, or into full screen. The view of a window in it fills that
-    /// too. `done`: not in the middle of a drag of the canvas's edge, where the browser cannot follow.
-    func refill(_ t: Tile, done: Bool) {
-        if done, fills(t) { sizeLanded(t, focusSize, immediate: true) }
+    /// too. The browser follows at the end of a drag of the canvas's edge.
+    func refill(_ t: Tile) {
+        if !inLiveResize, fills(t) { sizeLanded(t, focusSize, immediate: true) }
         cam = tileView(t)
         apply()
+        refilled = (t.id, cam)
     }
     /// The window whose view the canvas shows, at rest.
     var viewed: Tile? {

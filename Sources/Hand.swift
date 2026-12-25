@@ -234,6 +234,16 @@ final class Hand: NSObject {
     /// not from the last frame: up to 8 ms old, that one was still inside the window when a fast hand was past
     /// its edge, and the pointer went out and in again.
     var seen: CGPoint? { seen(at: nil) }
+    /// The point of the hidden display under the pointer you see. In a window shown over 100% the real one runs ahead of
+    /// it for a frame, and judged by that a fast hand was past an edge you had not seen it reach.
+    func paced(_ p: CGPoint) -> CGPoint {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let m = map, m.k > 1, m.holds(p), moves != nil, var c = pace else { return p }
+        if putting || CACurrentMediaTime() - sentAt < 0.0015 { return c.at }
+        c.take(p, m.k)
+        return c.at
+    }
     func seen(at stagePoint: CGPoint?) -> CGPoint? {
         lock.lock()
         defer { lock.unlock() }

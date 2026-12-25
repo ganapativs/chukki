@@ -1227,6 +1227,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // The theme (Backgrounds.swift): the background group, a bitmap theme's picture and its size key, Glass's
     // dim, the depth vignette, the ink of the app's text.
     let bg = CALayer(), backdrop = CALayer(), dim = CALayer(), vignette = CAGradientLayer()
+    var refilled: (id: CGWindowID, view: Camera)?  // refill
     var picture: CGImage?, picKey: String?, picWanted: String?, wallStale = true, wallGen = 0,
         wallSeen: (url: URL?, at: Double, look: NSAppearance.Name?) = (nil, 0, nil),
         shownLook: String?,

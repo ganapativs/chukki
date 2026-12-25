@@ -456,8 +456,9 @@ extension CanvasView {
         }
         world.position = cam.offset
         let near = nearReach
-        let nextMaxScale = max(near, (full == nil ? near : reach) / (focus?.zoom ?? 1))
-        if Camera.maxScale != nextMaxScale { Camera.maxScale = nextMaxScale }
+        let nextMaxScale = max(near, (full == nil && splitPair == nil ? near : reach) / (focus?.zoom ?? 1))
+        // under your fingers the limit does not come down: the view would jump to it
+        if Camera.maxScale != nextMaxScale, !held || nextMaxScale > Camera.maxScale { Camera.maxScale = nextMaxScale }
         world.setAffineTransform(CGAffineTransform(scaleX: cam.scale, y: cam.scale))
         layoutDepth()
         // Per frame the map's view ring only; the blocks and the zoom readout at rest
@@ -471,11 +472,13 @@ extension CanvasView {
 
     /// How much larger than it is a window is shown where it fills your screen. A window is never larger than its place on
     /// the hidden display, which has the size of your fastest screen (tileSize): 1 there, 2.2 on a 4K screen beside a
-    /// MacBook. No more than 2.5: past that a page on a screen that stands upright is all letters.
+    /// MacBook. No more than 2.5, nor so much that a screen that stands upright leaves a page too narrow for two halves
+    /// (browsers stop at 500 points).
     var reach: CGFloat {
         let s = clearScreen
         let k = max(s.width / CanvasView.tileSize.width, s.height / CanvasView.tileSize.height)
-        return k > 1.02 ? min(k, 2.5) : 1
+        // 1.05: a notch is 3% of the height, and its screen is not known for a moment
+        return k > 1.05 ? min(k, 2.5, max(1, s.width / 1006)) : 1
     }
     /// The same for near full and your pinch, where text stays sharp: a window's picture has 2 pixels a point, enough for
     /// that on a plain screen, and on a Retina one for 100%.

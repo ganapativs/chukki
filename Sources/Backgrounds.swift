@@ -3481,7 +3481,7 @@ extension CanvasView {
     override func setFrameSize(_ s: NSSize) {
         let was = splitPair == nil && s != bounds.size ? viewed : nil
         super.setFrameSize(s)
-        if let was { refill(was, done: !inLiveResize) }
+        if let was { refill(was) }
         launchView()  // a start gets the whole screen after its first frame
         settled = false
         playBar?.place()
@@ -3510,6 +3510,8 @@ extension CanvasView {
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         updateBackingScale()
+        // the other screen's size came first, with this one's scale
+        if let r = refilled, r.view == cam, fly == nil, let t = focus, t.id == r.id { refill(t) }
         gridPictures = [:]
         lastGridScale = 0
         gridP = -1
@@ -3521,7 +3523,7 @@ extension CanvasView {
 
     override func viewDidEndLiveResize() {
         super.viewDidEndLiveResize()
-        if splitPair == nil, let t = viewed { refill(t, done: true) }
+        if splitPair == nil, let t = viewed { refill(t) }
         if Settings.shared.theme.bitmap, !systemAsleep, !lidClosed(), !stageIDs.contains(CGMainDisplayID()) {
             applyTheme(animated: false)
         }

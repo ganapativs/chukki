@@ -1188,7 +1188,12 @@ func renderBigScreen() {
         enter(v, t)
         ok("and focus fills it", near(v.cam.toView(t.layer.frame), v.bounds) && v.edgeToEdge(t))
         let (up, _) = canvas(CGSize(width: 2160, height: 3840))
-        ok("a screen that stands upright: 2.5 at most", up.reach == 2.5 && up.focusSize.width == 864)
+        let two = up.halves(.even)
+        ok(
+            "a screen that stands upright: a page wide enough for two halves (\(Int(two.left.width)) points each)",
+            up.focusSize.width == 1006 && two.left.width >= 500 && up.focusSize.width * up.reach <= 2161)
+        let (notch, _) = canvas(CGSize(width: mac.width, height: mac.height + 32))
+        ok("a notch is no larger screen", notch.reach == 1)
     }
     do {  // it goes to the other screen with a window in view
         let (v, t) = canvas(mac)
@@ -1218,6 +1223,49 @@ func renderBigScreen() {
         ok(
             "and on the screen it is made for they are as before",
             q.left.width + SplitSeamView.seamWidth + q.right.width == mac.width && q.left.height == mac.height)
+    }
+    do {  // the bands at a window's edge, where the pointer is the canvas's and not Chrome's
+        let f = CGRect(x: 0, y: 0, width: 3840, height: 2160)
+        ok(
+            "Chrome's border is as far from the pointer at 222% as at 100%",
+            inPage(CGPoint(x: 5, y: 900), of: f) && !inPage(CGPoint(x: 8, y: 900), of: f, 2.22)
+                && inPage(CGPoint(x: 9, y: 900), of: f, 2.22) && atCorner(CGPoint(x: 26, y: 26), of: f, 2.22)
+                && !atCorner(CGPoint(x: 26, y: 26), of: f) && !inPage(CGPoint(x: 3, y: 900), of: f, 0.3)
+                && inPage(CGPoint(x: 5, y: 900), of: f, 0.3))
+    }
+    do {  // a start takes the view you left
+        let (v, t) = canvas(CGSize(width: 3840, height: 2160))
+        v.cam = v.tileView(t)
+        v.apply()
+        v.saveView()
+        let kept = v.savedView(showing: [t.layer.frame])
+        let (m, u) = canvas(mac)
+        ok(
+            "the view of a window on a 4K screen is kept, and not taken on the MacBook",
+            kept?.near(v.cam) == true && v.cam.scale > 1.5 && m.savedView(showing: [u.layer.frame]) == nil)
+        UserDefaults.standard.removeObject(forKey: "view")
+    }
+    do {  // an open split on a very wide screen, where the scale ends before it fills it
+        let (v, a) = canvas(CGSize(width: 5120, height: 1440))
+        let b = v.add(
+            id: 2, window: nil2(), size: CanvasView.workSize, centre: CGPoint(x: 2400, y: -200), appearing: false)
+        let pair = SplitPair(
+            left: a.id, right: b.id, leftWas: a.size, rightWas: b.size, leftZoom: 1, rightZoom: 1, ratio: .even)
+        v.piles = [pair.pile]
+        v.splits = [pair]
+        v.splitPair = pair
+        v.layoutSplitPair(pair, animated: false)
+        let l = v.cam.toView(a.layer.frame)
+        let r = v.cam.toView(b.layer.frame)
+        ok(
+            "an open split stands in the middle of a very wide screen, its seam between the halves",
+            abs(l.minX - (5120 - r.maxX)) < 4 && abs((v.splitSeam?.frame.midX ?? 0) - 2560) < 3
+                && r.maxX - l.minX > 4200)
+        v.apply()
+        ok("your fingers do not pull it to 100%", Camera.maxScale >= v.reach - 0.001)
+        v.splitPair = nil
+        v.splitSeam?.removeFromSuperview()
+        v.splitSeam = nil
     }
     Camera.maxScale = 1
 }
