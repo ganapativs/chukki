@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.9.2
+
+### Fixed
+
+- A click goes into a video that is in full screen. After a click on the page's own full-screen button, the window said "That window is still opening" to every click until the full screen ended
+- A swipe between desktops no longer stops for a second or more about a minute after a video's full screen. The hidden display gets its full width back when nobody has touched the Mac for 10 seconds, not under your hand
+- A split you ask for right after a video's full screen says that the second live window is coming, and it comes in a few seconds. It said to change a setting that was right already, and waited a minute
+- An external screen keeps its resolution while Chukki is open. macOS could switch a 4K screen to a scaled mode with three times the pixels each time Chukki's hidden display came, and back when it went
+- With Stage Manager on, the tiles no longer show small, slanted pictures of their windows for the first seconds after a start
+- A small picture of a window is no longer slanted at some window widths
+
 ## 1.9.1
 
 ### Better
