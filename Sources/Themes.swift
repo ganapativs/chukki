@@ -497,7 +497,6 @@ struct Theme {
         Theme(
             name: "Halftone", category: .craft, base: hex(0x0A0A0A), backdrop: .halftone(Backgrounds.halftoneLit),
             ink: hex(0xF2EEE6), gridColor: white, minor: 0.16, major: 0.24, grid: .off, edge: 0.14, shadow: 0.9),
-        desktop(light: false),
         Theme(
             name: "Void", category: .minimal, base: hex(0x000000), backdrop: .solid, ink: white, gridColor: white,
             minor: 0, major: 0, grid: .off, edge: 0.10, shadow: 0),
@@ -544,6 +543,7 @@ struct Theme {
                     kind: .citadel, tone: hex(0x181C23), accent: hex(0x7D899E),
                     toneAlpha: 0.85, accentAlpha: 0.14, lightAngle: 305, parallaxStrength: 0.90)),
             ink: hex(0xEEF0F4), gridColor: hex(0xC5CBD6), minor: 0.09, major: 0.18, grid: .off, edge: 0.10),
+        desktop(light: false),  // last, beside your own images: it is yours too, and easy to find
     ]
 
     /// Saved theme ids that went, and the survivor each one loads as (lower case).

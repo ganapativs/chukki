@@ -514,6 +514,7 @@ func renderStacks() {
     renderUndo()
     renderHalftoneClick()
     renderColours()
+    renderPlainScreen()
     renderStill()
 }
 
@@ -1103,4 +1104,37 @@ func renderStill() {
         ok("\(word): the longest animation is \(String(format: "%.3f", d)) s", on ? d > 0.1 : d <= 0.002)
     }
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+}
+
+/// A screen that is not Retina: the icons of a strip, a stack's badge and its handle keep their size. They were twice as
+/// big on a 4K screen at its full resolution.
+func renderPlainScreen() {
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+    let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+    v.paintInk(Settings.shared.theme)
+    let ts = (1...2).map {
+        v.add(
+            id: CGWindowID($0), window: nil2(), size: CGSize(width: 1200, height: 800), centre: .zero, appearing: false)
+    }
+    v.piles = [ts.map(\.id)]
+    for t in ts {
+        v.name(t)
+        v.opener(t, 2)
+    }
+    func all(_ l: CALayer) -> [CALayer] { [l] + (l.sublayers ?? []).flatMap(all) }
+    for scale in [CGFloat(1), 2] {
+        v.updateBackingScale(scale)
+        let layers = ts.flatMap { all($0.strip) }
+        let marks = layers.filter { $0.contentsGravity == .center && $0.contents != nil }
+        let texts = layers.compactMap { $0 as? CATextLayer }.filter { $0.string != nil }
+        let big = marks.filter { m in
+            let px = (m.contents as? NSImage).map { $0.size.width * 2 } ?? CGFloat((m.contents as! CGImage).width)
+            return m.contentsScale != Chrome.markScale || px / m.contentsScale > 20
+        }
+        print(
+            marks.count >= 8 && big.isEmpty && !texts.isEmpty && texts.allSatisfy { $0.contentsScale == scale }
+                ? "PASS" : "FAIL",
+            "plain screen: at \(Int(scale))x \(marks.count) icons keep their size, \(texts.count) texts take the screen's scale"
+        )
+    }
 }

@@ -3667,8 +3667,8 @@ func wallDue(seen: URL?, now: URL?, age: Double) -> Bool { now != seen || age > 
         assert(Theme.all.count == 17, "17 built-in themes: got \(Theme.all.count)")
         let expectedNames = [
             "Graphite", "Blueprint", "Dusk", "Ember", "Tide", "Dawn",
-            "Topo", "Wave", "Halftone", "Desktop", "Void", "Paper",
-            "Thar", "Taj", "Borealis", "Spiti", "Citadel",
+            "Topo", "Wave", "Halftone", "Void", "Paper",
+            "Thar", "Taj", "Borealis", "Spiti", "Citadel", "Desktop",
         ]
         assert(Theme.all.map(\.name) == expectedNames, "all 17 built-in themes present in canonical order")
         for (legacy, modern) in [

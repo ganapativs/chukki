@@ -458,9 +458,12 @@ enum Copy {
             newWindows = "Switcher and new windows", performance = "Performance and memory"
         static let finish = "Finish",
             finishNote = "Clear and Frosted turn the picture into glass behind your windows.",
+            finishOwnNote = "Clear and Frosted blur this theme's own picture.",
             strength = "Strength", tint = "Tint",
             tintNote = "More makes the windows' names easier to read.",
             seeThrough = "See-through window",
+            seeThroughOther = "Glass over your real desktop comes with the Desktop theme.",
+            useDesktop = "Use Desktop",
             seeThroughNote =
                 "Shows what lies behind Chukki, other apps too. In full screen the glass is made from your desktop picture."
         static let theme = "World", cell = "Cell size", gradient = "Gradient", angle = "Angle",

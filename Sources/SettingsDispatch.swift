@@ -6,7 +6,7 @@ private var bgDebounceWork: [ObjectIdentifier: DispatchWorkItem] = [:]
 extension CanvasView {
     /// Coalesces continuous slider drags (`gradient`, `bgLightAngle`) so theme re-baking runs at ~30 Hz instead of
     /// every event step.
-    private func scheduleThemeDebounced() {
+    private func scheduleThemeDebounced(_ wait: Double = 0.033) {
         let key = ObjectIdentifier(self)
         guard bgDebounceWork[key] == nil else { return }  // it reads the newest value when it runs
         let work = DispatchWorkItem { [weak self] in
@@ -16,7 +16,7 @@ extension CanvasView {
             self.applyTheme(animated: false)
         }
         bgDebounceWork[key] = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.033, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
     }
 
     /// Routes a Settings notification to either a dynamic theme-tint key or an exhaustive `SettingKey` switch.
@@ -68,8 +68,8 @@ extension CanvasView {
         case .seeThrough:
             layGlass()
         case .glassStrength:
-            layGlass()  // real glass follows the slider at once, its picture a moment later
-            scheduleThemeDebounced()
+            layGlass()  // real glass follows the slider at once; its picture, which you do not see then, can wait
+            scheduleThemeDebounced(glassOn ? 0.5 : 0.033)
         case .bgParallax:
             Backgrounds.syncParallaxSettings()
             layoutDepth()

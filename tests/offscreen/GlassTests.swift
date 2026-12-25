@@ -35,7 +35,7 @@ func renderGlass() {
         s.set(.theme, "Graphite") && s.finish == .sharp && s.set(.theme, "Taj") && s.finish == .clear)
     ok(
         "themes with a finish",
-        Theme.all.filter(\.supportsFinish).map(\.name) == ["Desktop", "Thar", "Taj", "Borealis", "Spiti"])
+        Theme.all.filter(\.supportsFinish).map(\.name) == ["Thar", "Taj", "Borealis", "Spiti", "Desktop"])
 
     ok(
         "strength 50 is the finish as meant, 100 twice that, 0 nearly clear; garbage refused",

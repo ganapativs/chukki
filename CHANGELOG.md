@@ -11,6 +11,11 @@
 ### Changed
 
 - The Glass theme is now the Desktop theme with the Frosted finish. If you used it, you have that already, with its dots
+- Desktop is the last theme in the list, beside your own images
+
+### Fixed
+
+- On a screen that is not Retina, such as a 4K screen at its full resolution, the icons over a window are no longer twice as big
 
 ## 1.9.2
 

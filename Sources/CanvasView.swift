@@ -1192,8 +1192,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         }
         updateBackingScale()
     }
-    func updateBackingScale() {
-        let scale = max(window?.backingScaleFactor ?? 2, 1)
+    /// Text and the browsers' icons follow the screen's scale. The marks keep their own (Chrome.markScale).
+    func updateBackingScale(_ to: CGFloat? = nil) {
+        let scale = max(to ?? window?.backingScaleFactor ?? 2, 1)
         cursor.contentsScale = scale
         hand?.setBackingScale(scale)
         timeClock.setBackingScale(scale)
@@ -1203,17 +1204,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         for t in tiles.values {
             t.keyText.contentsScale = scale
             t.label.contentsScale = scale
-            t.closer.contentsScale = scale
-            t.focusMark.contentsScale = scale
-            t.moreMark.contentsScale = scale
-            t.hideMark.contentsScale = scale
-            t.stateMark.contentsScale = scale
             t.browserMark.contentsScale = scale
             t.monoText.contentsScale = scale
-            t.badge?.contentsScale = scale
-            t.badge?.sublayers?.forEach { $0.contentsScale = scale }
-            t.opener?.contentsScale = scale
-            t.opener?.sublayers?.forEach { $0.contentsScale = scale }
+            for c in [t.badge, t.opener] { c?.sublayers?.last?.contentsScale = scale }  // the text
         }
         invalidateCursorShapeCache()
     }

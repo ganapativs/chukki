@@ -176,7 +176,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 | Appearance | World (17 built-in swatches plus up to 50 imported images in Your Images, 4 columns, category filter pills: All, Minimal, Craft, 3D Worlds, Light, Your Images; single-plane 1:1 4K photo worlds: Thar, Taj, Borealis, Spiti; raymarched 3-stratum 3D world: Citadel) | Graphite | `theme` |
 | Appearance | Finish: Sharp, Clear, Frosted (shown only when `supportsFinish`: Desktop, the photo worlds, Your Images) | Sharp | `finish` |
 | Appearance | Strength, Tint (0 to 100%; shown on Clear and Frosted) | 50, 0 | `glassStrength`, `glassTint` |
-| Appearance | See-through window (shown for Desktop on Clear and Frosted) | on | `seeThrough` |
+| Appearance | See-through window (Desktop on Clear and Frosted; another theme with glass shows Use Desktop in its place, since Frosted on a photo was taken for the see-through one) | on | `seeThrough` |
 | Appearance | World variant (1 to 8, plus Shuffle; shown only when `supportsVariants`: Ember, Tide, Dawn, Citadel) | 0 | `bgVariant` |
 | Appearance | 3D parallax strength (0 to 100%; shown only when `supportsParallax`: Citadel) | 60 | `bgParallax` |
 | Appearance | Light angle (0 to 360°; shown only when `supportsLightAngle`: Citadel) | per world (`""`) | `bgLightAngle` |

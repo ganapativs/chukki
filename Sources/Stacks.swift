@@ -317,6 +317,7 @@ extension CanvasView {
         b.cornerCurve = .continuous
         icon.frame = mark
         icon.contentsGravity = .center
+        icon.contentsScale = Chrome.markScale
         text.font = Tokens.font(f)
         text.fontSize = f.size
         b.addSublayer(icon)

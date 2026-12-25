@@ -49,8 +49,11 @@ enum Chrome {
         let cfg = NSImage.SymbolConfiguration(pointSize: size, weight: weight).applying(
             NSImage.SymbolConfiguration(paletteColors: [ink]))
         return NSImage(systemSymbolName: symbol, accessibilityDescription: what)?.withSymbolConfiguration(cfg)?
-            .layerContents(forContentsScale: 2)
+            .layerContents(forContentsScale: markScale)
     }
+    /// A mark has 2 pixels a point on every screen, and so must its layer: with the scale of a screen that is not Retina it
+    /// was twice as big.
+    static let markScale: CGFloat = 2
     /// Cached colour dot swatches so right-clicking a tile never redraws 9 NSImages.
     private static var swatchCache: [String: NSImage] = [:]
     /// The dot of a colour in a menu; None is an empty ring.
@@ -130,7 +133,7 @@ extension CanvasView {
         t.closer.bounds = CGRect(x: 0, y: 0, width: 16, height: 16)
         t.closer.position.y = 8
         t.closer.contentsGravity = .center
-        t.closer.contentsScale = scale
+        t.closer.contentsScale = Chrome.markScale
         t.closer.contents = closeMark
         t.closer.opacity = 0
         t.mono.cornerRadius = 8
@@ -141,7 +144,7 @@ extension CanvasView {
             m.bounds = CGRect(x: 0, y: 0, width: 18, height: 16)
             m.position.y = 8
             m.contentsGravity = .center
-            m.contentsScale = scale
+            m.contentsScale = Chrome.markScale
         }
         t.stateMark.bounds.size.width = 16
         t.stateMark.isHidden = true

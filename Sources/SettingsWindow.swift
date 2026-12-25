@@ -390,7 +390,7 @@ struct AppearancePane: View {
                             ForEach(Finish.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
                         } label: {
                             Text(Copy.Pref.finish)
-                            Text(Copy.Pref.finishNote)
+                            Text(th.isDesktop ? Copy.Pref.finishNote : Copy.Pref.finishOwnNote)
                         }
                         .choices()
                         if s.finish != .sharp {
@@ -400,6 +400,17 @@ struct AppearancePane: View {
                                 Toggle(isOn: s.on(.seeThrough)) {
                                     Text(Copy.Pref.seeThrough)
                                     Text(Copy.Pref.seeThroughNote)
+                                }
+                            } else {
+                                LabeledContent {
+                                    Button(Copy.Pref.useDesktop) {
+                                        haptic(.change)
+                                        s.set(.theme, "Desktop")
+                                    }
+                                    .buttonBorderShape(.capsule)
+                                } label: {
+                                    Text(Copy.Pref.seeThrough)
+                                    Text(Copy.Pref.seeThroughOther)
                                 }
                             }
                         }

@@ -528,7 +528,7 @@
             "a tile that covers the bar hides it; a tile that does not cover it, or no tile, shows it")
         // Settings in a private suite: the user's own settings stay as they are, and Open at login touches
         // no system setting there.
-        let suite = "chukki.selfcheck"
+        let suite = "chukki.selfcheck.\(getpid())"  // two test runs can go side by side
         UserDefaults().removePersistentDomain(forName: suite)
         let st = Settings(UserDefaults(suiteName: suite)!)
         assert(
