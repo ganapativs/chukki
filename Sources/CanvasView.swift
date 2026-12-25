@@ -294,6 +294,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // the last page left its full screen
     var stageParts = 1 { didSet { if stageParts != oldValue { invalidateStageCuts() } } }
     var stageTurn = true, pageOutAt = -99.0
+    var stageNarrow = false  // a page's full screen made the hidden display one window wide (narrowStage)
     var stageAt = -99.0  // when this app last changed a hidden display; a quit waits for it
     var dying: [CGVirtualDisplay] = []  // hidden displays on their way out (dropStage)
     // stages: one, or none. floors: each covers its display's desktop (layoutStage)

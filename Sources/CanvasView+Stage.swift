@@ -402,6 +402,7 @@ extension CanvasView {
             stageAt = CACurrentMediaTime()  // a quit in full screen waits for this change too
             stageTurn.toggle()
             stageParts = n
+            stageNarrow = false
             return log(
                 "stage: \(Int(s.width))x\(Int(s.height)) points, \(n) places, \(stageHz) Hz\(n < liveWanted ? ", NOT the \(liveWanted) asked" : "")"
             )
@@ -502,7 +503,8 @@ extension CanvasView {
     /// The hidden display in the shape it should have: Live windows changed in Settings, or a page's full screen made
     /// it narrow (narrowStage). It cannot grow (stageMode), so a new one comes at the other corner of your screens, the
     /// windows go over, and the old one ends after that: two changes, at least 2.6 s apart. Never under a page's full
-    /// screen, behind a closed lid or with the pointer in a window.
+    /// screen, behind a closed lid or with the pointer in a window. After a page's full screen it also waits for a Mac
+    /// that nobody uses (maySwapStage); a change of Live windows in Settings does not, since you asked for it.
     func setLive() {
         guard !stages.isEmpty, !growing, !Tile.quitting else { return }  // no stage: makeStage reads the setting
         trimPinnedLive()
@@ -520,6 +522,11 @@ extension CanvasView {
         // you often go back into a video's full screen: a minute with none
         let rest = 60 - (CACurrentMediaTime() - pageOutAt)
         if rest > 0 { return later(rest) }
+        if stageNarrow {
+            let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput)
+            let video = window?.occlusionState.contains(.visible) != false && tiles.values.contains { $0.videoAt > 0 }
+            guard maySwapStage(idle: idle, videoInSight: video) else { return later(2) }
+        }
         guard inside == nil, page == nil, fly == nil, steering == nil, drag == nil else { return later(1) }
         guard dying.isEmpty, DisplayGate.isQuiet(), !stageIDs.contains(CGMainDisplayID()), !pageUp,
             mayDropMainStage(
@@ -596,6 +603,7 @@ extension CanvasView {
                     self.stageAt = CACurrentMediaTime()
                     log("stage: \(Int(b.width)) to \(Int(s.width)) points wide for a page's full screen")
                     self.stageParts = 1
+                    self.stageNarrow = true
                     // said now, not when macOS says so: the page counts as there only once it has the new size
                     self.stageBounds = Area(each: [CGRect(origin: b.origin, size: s)])
                     self.pageLook(t)
