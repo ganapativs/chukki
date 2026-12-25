@@ -649,10 +649,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         granted && NSScreen.screensHaveSeparateSpaces && !args.contains("--windowed")
             && Settings.shared.bool(.fullScreen)
     }
+    private var fillRetried = false
     /// The canvas goes full screen, if it starts so, and never within 2.6 s of another display change.
     func fill() { DisplayGate.whenQuiet { [weak self] in self?.fillNow() } }
-    private func fillNow() {
+    private func fillNow(tries: Int = 0) {
         guard fillsAtStart, !gone, !leaving, !window.styleMask.contains(.fullScreen) else { return }
+        // Opened from another app's full screen, the window is on a desktop macOS has not switched to yet, and it
+        // refuses full screen there (2 ms after the ask, measured). It takes under a second.
+        guard window.isOnActiveSpace || tries >= 40 else {
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                self?.fillNow(tries: tries + 1)
+            }
+        }
         if let s = canvasScreen(), window.screen != s {
             log(
                 "launch: canvas window was on \(window.screen?.localizedName ?? "no screen"), back to \(s.localizedName)"
@@ -775,7 +783,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
     func windowDidFailToEnterFullScreen(_ w: NSWindow) {
         canvas?.filling = false
+        log("full screen: macOS refused it\(fillRetried ? "" : ", asked once more")")
         DisplayGate.markChanged()
+        if !fillRetried, fillsAtStart {
+            fillRetried = true
+            fill()
+        }
         if launchStagePending {
             scheduleDeferredLaunchStage()
         }

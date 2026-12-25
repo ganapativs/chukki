@@ -18,6 +18,7 @@
 - On a screen that is not Retina, such as a 4K screen at its full resolution, the icons over a window are no longer twice as big
 - A window in focus, near full or in an open split fills a screen that is larger than your MacBook's. It stayed at the MacBook's size, 45% of the width of a 4K screen
 - A window in view fills the canvas again when you move that to another screen or make it full screen
+- Chukki starts in full screen also when you open it from another app's full screen. macOS refused it there, and Chukki stayed a window
 
 ## 1.9.2
 
