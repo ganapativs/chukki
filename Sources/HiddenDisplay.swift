@@ -133,12 +133,12 @@ func endOrder<D>(_ dying: [D], then stages: [D], isMain: (D) -> Bool) -> [D] {
 func lidHolds(closed: Bool, outside: Bool, quiet: Double) -> Bool {
     closed && (!outside || quiet < DisplayGate.quietSeconds)
 }
-/// A screen that is not the Mac's own is on. Asked before there is a hidden one.
+/// A screen that is not the Mac's own is on. A hidden display is none (vendor 0x7AB): one can still be on its way out.
 func outsideScreen() -> Bool {
     var n: UInt32 = 0
     var ids = [CGDirectDisplayID](repeating: 0, count: 16)
     CGGetActiveDisplayList(16, &ids, &n)
-    return ids.prefix(Int(n)).contains { CGDisplayIsBuiltin($0) == 0 }
+    return ids.prefix(Int(n)).contains { CGDisplayIsBuiltin($0) == 0 && CGDisplayVendorNumber($0) != 0x7AB }
 }
 /// True when at least one non-virtual hardware display (vendor != 0x7AB) is currently active.
 func hasRealDisplay(not stages: [CGDirectDisplayID]) -> Bool {

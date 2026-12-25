@@ -331,6 +331,22 @@ extension CanvasView {
         }
         guard stages.isEmpty else { return }
         guard !lidAway else { return log("stage: none while the lid closes") }  // lidBack makes it
+        // With another screen on too: its cable can be pulled, and this display is then alone behind the lid, where
+        // the window server hung (Lid.swift). The screen that comes back as the lid opens makes it (screenChanged).
+        guard !lidClosed() else { return log("stage: none behind a shut lid") }
+        if lidWatch == nil {
+            lidWatch = LidWatch { [weak self] in self?.lidFalls(seen: $0, at: $1) }
+            log("lid: \(lidWatch == nil ? "no angle sensor in this Mac" : "watching its angle")")
+            watchLid()
+        }
+        // The lid is on its way up or down: shut a moment later, this display would be behind it. lidBack makes it
+        // once the lid stands open.
+        if let angle = lidWatch?.angle, angle < 50 {
+            log("stage: none with the lid at \(angle) degrees")
+            (lidAway, lidFront) = (true, false)
+            watchLid()
+            return nudgeLidBack()
+        }
         // One hidden display for all live windows, side by side (stageCut). Each display more costs frames in every
         // swipe between desktops, whatever is on it: 1.4% late with one, 5.4% with two, 1.5% with one that is wide
         // enough for two (measured). A page's full screen (YouTube's f) needs your screen's shape, so the display gets
@@ -355,10 +371,8 @@ extension CanvasView {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
                     // another display can have come or gone meanwhile
                     DisplayGate.whenQuiet {
-                        // behind a shut lid it would be the only display; a screen that comes back makes it (screenChanged)
-                        guard let self, self.stages.isEmpty, !Tile.quitting, !lidClosed() || outsideScreen() else {
-                            return
-                        }
+                        // not behind a shut lid (makeStage); a screen that comes back makes it (screenChanged)
+                        guard let self, self.stages.isEmpty, !Tile.quitting, !lidClosed() else { return }
                         self.makeStage(retry: true)
                     }
                 }
@@ -366,10 +380,6 @@ extension CanvasView {
             return
         }
         stageFailed = false
-        if lidWatch == nil {
-            lidWatch = LidWatch { [weak self] in self?.lidFalls() }
-            log("lid: \(lidWatch == nil ? "no angle sensor in this Mac" : "watching its angle")")
-        }
         watchLid()
         // Pointer() puts a pointer that wanders onto the stage back, also before layoutStage
         // runs

@@ -107,6 +107,7 @@
         for angles in [
             Array(stride(from: 0, through: 120, by: 10)), Array(repeating: 110, count: 40),
             Array(stride(from: 130, through: 90, by: -5)), [90, 91, 90, 89, 90, 91, 90], [60, 60, 60, 61, 60, 60],
+            [50, 51, 50, 49, 50, 51, 50, 49, 50], Array(stride(from: 30, through: 80, by: 1)),
         ] {
             assert(lead(angles, 0.01) == nil, "opening the lid, tilting the screen or leaving it alone is no close")
         }
@@ -116,14 +117,17 @@
                 && !mayLeaveLid(angle: 83, shut: true, sinceChange: 5)
                 && !mayLeaveLid(angle: 83, shut: false, sinceChange: 0.3),
             "the hidden display goes in time, before the lid is shut, and in no other display change")
+        for slow in [Array(stride(from: 118, through: 0, by: -1)), (0...393).map { 118 - $0 * 3 / 10 }] {
+            assert(
+                lead(slow, 0.01).map { $0 > 4 } == true,
+                "a lid lowered by a slow hand, 10 or 3 degrees a second, is seen seconds before it is shut")
+        }
         assert(
-            mayComeBack(angle: 110, shut: false, outside: false, sinceFall: 3)
-                && !mayComeBack(angle: 90, shut: false, outside: false, sinceFall: 0.4)
-                && !mayComeBack(angle: 0, shut: true, outside: false, sinceFall: 99)
-                && mayComeBack(angle: 0, shut: true, outside: true, sinceFall: 99)
-                && !mayComeBack(angle: 60, shut: false, outside: true, sinceFall: 0.4)
-                && mayComeBack(angle: 110, shut: false, outside: true, sinceFall: 3),
-            "a new one comes when the lid is open and still, or shut with another screen on, not as it falls again")
+            mayComeBack(angle: 110, shut: false, sinceFall: 3)
+                && !mayComeBack(angle: 90, shut: false, sinceFall: 0.4)
+                && !mayComeBack(angle: 110, shut: true, sinceFall: 99)
+                && !mayComeBack(angle: 45, shut: false, sinceFall: 3),
+            "a new one comes when the lid is open and still: never behind a shut lid, nor too low for a slow hand")
         // A page's film on its way into full screen (PageFilm.swift).
         let own = CGSize(width: 1704, height: 1041)
         let player = CGRect(x: 0.086, y: 0.099, width: 0.861, height: 0.793)  // as measured on a real page

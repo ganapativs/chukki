@@ -7,12 +7,15 @@ import IOKit.hid
 struct LidFall {
     private var seen: [(at: Double, angle: Int)] = []
     /// A new angle, in degrees. True: it falls as only a closing lid does, 9 degrees in a tenth of a second, or at all
-    /// below 70, where nobody works.
+    /// below 70, where nobody works. And between 55 and 40, 3 degrees in a second and a half: a lid lowered by a slow
+    /// hand has no speed to tell it by, and was seen only at its last snap, shut already. A lid that rests there, or
+    /// rises, gives 2 at most (the sensor wavers by 1).
     mutating func take(_ angle: Int, at now: Double) -> Bool {
         let before = seen.last { now - $0.at > 0.08 } ?? seen.first
-        seen = seen.filter { now - $0.at < 0.3 } + [(now, angle)]
+        let top = seen.map(\.angle).max() ?? angle
+        seen = seen.filter { now - $0.at < 1.5 } + [(now, angle)]
         guard let drop = before.map({ $0.angle - angle }) else { return false }
-        return drop >= 9 || angle < 70 && drop >= 2
+        return drop >= 9 || angle < 70 && drop >= 2 || (40..<55).contains(angle) && top - angle >= 3
     }
 }
 
@@ -60,8 +63,8 @@ final class LidWatch {
             }
         }
     }
-    /// falls: on the main thread, at each step down of a lid that closes.
-    init?(_ falls: @escaping () -> Void) {
+    /// falls: on the main thread, at each step down of a lid that closes, with the angle it was seen at and when.
+    init?(_ falls: @escaping (Int, Double) -> Void) {
         // Apple's "las": page Sensors, usage Orientation
         IOHIDManagerSetDeviceMatching(
             manager, ["VendorID": 0x05AC, "PrimaryUsagePage": 0x20, "PrimaryUsage": 0x8A] as CFDictionary)
@@ -82,7 +85,8 @@ final class LidWatch {
             let isPaused = self.paused
             self.last = a
             self.lock.unlock()
-            if !isPaused, self.fall.take(a, at: CACurrentMediaTime()) { DispatchQueue.main.async(execute: falls) }
+            let now = CACurrentMediaTime()
+            if !isPaused, self.fall.take(a, at: now) { DispatchQueue.main.async { falls(a, now) } }
         }
         timer.activate()
         self.timer = timer
@@ -111,10 +115,11 @@ final class LidWatch {
 func mayLeaveLid(angle: Int, shut: Bool, sinceChange: Double) -> Bool {
     angle >= 40 && !shut && sinceChange > 0.7
 }
-/// May a new one come? Your screen is up and the lid has stood still, or the lid is shut and you work on another screen.
-/// Not as the lid falls, whatever other screen is on: nobody knows yet whether that one stays.
-func mayComeBack(angle: Int, shut: Bool, outside: Bool, sinceFall: Double) -> Bool {
-    shut ? outside : angle >= 40 && sinceFall > 2
+/// May a new one come? Your screen is up and has stood still, at 50 degrees or more: from there a slow hand is still
+/// seen in time (LidFall). Never behind a shut lid, whatever other screen is on: macOS made one that came there the
+/// main display, with the canvas on it, and that screen's cable can be pulled, which leaves it alone behind the lid.
+func mayComeBack(angle: Int, shut: Bool, sinceFall: Double) -> Bool {
+    !shut && angle >= 50 && sinceFall > 2
 }
 
 extension CanvasView {
@@ -123,21 +128,24 @@ extension CanvasView {
     /// in there for ever, and the Mac was gone (`Fence::resolve_batches` under `reconfigure_displays`). Shut with no
     /// hidden display, a lid makes no display change at all (6 of 6). So it goes as the lid falls: that takes the window
     /// server 0.16 s, and even a lid shut in a hurry leaves 0.4 s.
-    func lidFalls() {
+    func lidFalls(seen: Int, at seenAt: Double) {
         fellAt = CACurrentMediaTime()
         guard !lidAway, let display = stages.first, let lid = lidWatch else { return }
         var why = ""
         let ready = {
-            let (angle, shut) = (lid.angle, lidClosed())
-            let (screens, since) = (
-                realDisplays(not: self.hiddenIDs).count, CACurrentMediaTime() - DisplayGate.lastReal
-            )
+            let (angle, shut, now) = (lid.angle, lidClosed(), CACurrentMediaTime())
+            let (screens, since) = (realDisplays(not: self.hiddenIDs).count, now - DisplayGate.lastReal)
+            // how late this thread was: a lid shut in a hurry leaves 0.4 s in all
             why = String(
-                format: "%d degrees, shut %d, %d screens, last change %.1f s ago", angle, shut ? 1 : 0, screens, since)
+                format: "seen at %d degrees %.0f ms ago, now %d degrees, shut %d, %d screens, last change %.1f s ago",
+                seen, (now - seenAt) * 1000, angle, shut ? 1 : 0, screens, since)
             return mayLeaveLid(angle: angle, shut: shut, sinceChange: since)
         }
         // two at once (setLive changes them) is a risk of its own
         guard dying.isEmpty, ready() else {
+            // asked again at each angle the sensor gives: said once a second
+            guard fellAt - lidStaySaid > 1 else { return }
+            lidStaySaid = fellAt
             return log(
                 "lid: it falls, the hidden display stays (\(why)\(dying.isEmpty ? "" : ", another one is ending"))")
         }
@@ -230,20 +238,17 @@ extension CanvasView {
         let gen = lidBackGen
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.lidAway, self.lidBackGen == gen, let lid = self.lidWatch else { return }
-            self.tuckAway()
             let shut = lidClosed()
-            let outside = outsideScreen()
+            self.lidRest(shut: shut, outside: outsideScreen(), locked: screenLocked())
+            if !self.lidRests { self.tuckAway() }
             // behind the lock screen too: the windows are back before you are
             guard !Tile.quitting, !self.systemAsleep, hasRealDisplay(not: []),
-                mayComeBack(
-                    angle: lid.angle, shut: shut, outside: outside,
-                    sinceFall: CACurrentMediaTime() - self.fellAt),
+                mayComeBack(angle: lid.angle, shut: shut, sinceFall: CACurrentMediaTime() - self.fellAt),
                 // not isQuiet: the brightness fades and the unlock after a lid opens kept it waiting for 5 to 9 s
                 CACurrentMediaTime() - DisplayGate.lastReal > DisplayGate.quietSeconds
             else {
-                // Back off to 1 s while the lid stays shut with no external display (woken immediately by wake/display notices).
-                let nextDelay: Double = (shut && !outside) || self.systemAsleep ? 1.0 : 0.3
-                return self.lidBack(delay: nextDelay)
+                // Back off to 1 s while the lid stays shut (woken immediately by wake/display notices).
+                return self.lidBack(delay: shut || self.systemAsleep ? 1.0 : 0.3)
             }
             // a page still in full screen: out first, a change of its own
             if self.lidPage {
@@ -272,6 +277,24 @@ extension CanvasView {
             log("lid: open, a new hidden display")
             self.makeStage()
             self.untuckLater()
+        }
+    }
+    /// The lid is shut and you work on another screen. No hidden display comes there (mayComeBack), so the browsers show
+    /// on that screen as plain windows until the lid opens; then they hide once more, until their windows have their
+    /// places. The tiles keep their last pictures all the while.
+    func lidRest(shut: Bool, outside: Bool, locked: Bool) {
+        if lidRests {
+            guard !shut else { return }
+            lidRests = false
+            tuckedOnce = false
+            log("lid: it opens, the browsers wait for their places")
+        } else if shut, outside, !locked {
+            lidRests = true
+            lidFront = false  // hours can pass: the canvas does not come to the front for what was before
+            let pids = tucked
+            tucked = []
+            pids.forEach { NSRunningApplication(processIdentifier: $0)?.unhide() }
+            log("lid: shut with another screen on, \(pids.count) browsers show there until it opens")
         }
     }
     /// macOS puts the windows of a display that is gone on your desktop, and at the unlock it goes to that desktop when
