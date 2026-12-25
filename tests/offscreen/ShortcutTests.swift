@@ -2068,7 +2068,18 @@ private func sharedStage(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Voi
     ok(
         "a split asked for on the narrow display of a page's full screen: no split yet, and the wide one need not wait",
         v.places.count == 1 && !v.splitHasRoom() && !v.stageNarrow)
-    (v.places, v.stageNarrow) = (hadPlaces, hadNarrow)
+    ok(
+        "a window still drawn as a Stage Manager thumbnail gets no launch picture; one at its own size does",
+        drawnSmall(CGSize(width: 260, height: 160), own: CGSize(width: 1728, height: 1085))
+            && !drawnSmall(CGSize(width: 1728, height: 1085), own: CGSize(width: 1728, height: 1085))
+            && !drawnSmall(CGSize(width: 260, height: 160), own: nil))
+    v.places = Array(v.places.prefix(1))
+    (v.stageNarrow, v.growing, v.pageOutAt) = (true, true, CACurrentMediaTime())
+    _ = v.splitHasRoom()
+    ok(
+        "a split asked for in the minute after a page's full screen: the wide display waits for neither the minute nor a wait that runs",
+        !v.growing && CACurrentMediaTime() - v.pageOutAt > 60 && v.liveAsk > 0)
+    (v.places, v.stageNarrow, v.pageOutAt) = (hadPlaces, hadNarrow, -99)
     v.pageCover?.removeFromSuperview()
     v.page = nil
     a.layer.contents = was
