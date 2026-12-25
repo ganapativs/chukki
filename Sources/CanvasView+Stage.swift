@@ -504,7 +504,8 @@ extension CanvasView {
     /// it narrow (narrowStage). It cannot grow (stageMode), so a new one comes at the other corner of your screens, the
     /// windows go over, and the old one ends after that: two changes, at least 2.6 s apart. Never under a page's full
     /// screen, behind a closed lid or with the pointer in a window. After a page's full screen it also waits for a Mac
-    /// that nobody uses (maySwapStage); a change of Live windows in Settings does not, since you asked for it.
+    /// that nobody uses (maySwapStage); a change of Live windows in Settings and a split you ask for (splitHasRoom) do
+    /// not, since you asked for it.
     func setLive() {
         guard !stages.isEmpty, !growing, !Tile.quitting else { return }  // no stage: makeStage reads the setting
         trimPinnedLive()
@@ -524,7 +525,12 @@ extension CanvasView {
         if rest > 0 { return later(rest) }
         if stageNarrow {
             let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput)
-            let video = window?.occlusionState.contains(.visible) != false && tiles.values.contains { $0.videoAt > 0 }
+            let video =
+                window?.occlusionState.contains(.visible) != false
+                && tiles.values.contains {
+                    // with sound: a video you paused in the small player keeps its videoAt
+                    $0.videoAt > 0 && $0.media == .audio
+                }
             guard maySwapStage(idle: idle, videoInSight: video) else { return later(2) }
         }
         guard inside == nil, page == nil, fly == nil, steering == nil, drag == nil else { return later(1) }

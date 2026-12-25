@@ -159,7 +159,7 @@ func mayDropMainStage(lidClosed: Bool, hasReal: Bool, sinceWake: Double) -> Bool
 }
 /// A wide hidden display may take over from one that a page's full screen made narrow (setLive): only on a Mac that
 /// nobody has touched for 10 s. Its two display changes hold every screen for a moment, and the first moment with the
-/// pointer in no window is the swipe to another desktop: the swipe stood still for more than a second. Not under a
+/// pointer in no window is the swipe to another desktop, which would stand still for more than a second. Not under a
 /// video that plays in sight either: its picture stops while the streams start again.
 func maySwapStage(idle: Double, videoInSight: Bool) -> Bool { idle >= 10 && !videoInSight }
 /// A display's origin and its size in pixels: what a stream of it depends on.
