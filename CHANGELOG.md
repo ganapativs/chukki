@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A window in focus, near full or in an open split fills a screen that is larger than your MacBook's. It stayed at the MacBook's size, 45% of the width of a 4K screen
+- A window in view fills the canvas again when you move that to another screen or make it full screen
+
 ## 1.9.2
 
 ### Fixed

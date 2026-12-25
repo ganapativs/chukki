@@ -519,7 +519,7 @@ extension CanvasView {
         let k = cam.scale * t.zoom
         let whole = edgeToEdge(t)
         return CGPoint(
-            x: r.minX + (whole ? edgeIn(x, r.width) : x / k), y: r.minY + (whole ? edgeIn(y, r.height) : y / k))
+            x: r.minX + (whole ? edgeIn(x / k, r.width) : x / k), y: r.minY + (whole ? edgeIn(y / k, r.height) : y / k))
     }
     /// Where the pointer in tile t is drawn on the canvas (view points, y up), from where the real one is on
     /// its place r of the stage. Accepts a pre-read `stagePoint` from `frame()` to avoid redundant cursor IPC.

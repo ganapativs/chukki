@@ -302,11 +302,11 @@ Two views of one window, always the same two. The size of Chrome's window change
 | Part | Near full | Focus |
 | --- | --- | --- |
 | In | click on the title or its Near Full mark, a four-finger tap on the window, Command-0, Option-Tab, Control-Option-number, a pinch in | the mark with two arrows on the title, Control-Option-Return, the window's menu |
-| Space | 100%, the title above it, 12 points of canvas around; soft blurred backdrop when a neighbor peeks in (`focusBackdrop`) | edge to edge, no title, black behind it |
+| Space | 100% (on a larger screen that is not Retina: as large as fits), the title above it, 12 points of canvas around; soft blurred backdrop when a neighbor peeks in (`focusBackdrop`) | edge to edge, no title, black behind it |
 | Title | on its strip | 0.2 s at the top edge: unified bar with Exit focus, title menu, compact Now Playing toggle (when music plays), overflow `⋯`, and close. Goes back 60 pt below, on a press in the page, or after 1.4 s |
 | Toolbar and map | on the canvas around it | no bottom-edge reveal (`bottomEdgeDwell = 0`); bottom edge belongs 100% to the macOS Dock |
 | Out | scroll on the canvas, Option-Tab, a pinch out, four-finger tap | "Exit focus" on the title or Control-Option-Return (back to near full), a drag of a corner, and every way out of near full |
-| Window size | its own | the screen's; its own comes back on every way out |
+| Window size | its own | the screen's shape, no larger than your fastest screen; its own comes back on every way out |
 
 Rules for both:
 
@@ -321,6 +321,7 @@ Rules for both:
 - The live windows sit side by side on one hidden display, each in the bottom-right corner of its part. At the last part's right edge Chrome flips its menus as on a real screen. A menu that opens past any other window's right edge shows over the canvas; where your screen ends there, the view moves aside as far as it must and goes back when the menu closes.
 - The lid closes: the hidden display goes before it is shut, and the windows keep their last picture. The browsers are hidden meanwhile, so no window shows on the desktop, and the canvas is in front again if it was. About 3 s after you open the lid they are live again at their places. If the screen is still locked macOS moves no window: the browsers stay hidden, and the windows go to their places as you unlock.
 - The lid is shut and you work on another screen: Chukki rests. There is no hidden display behind a shut lid, so the browsers show on that screen as plain windows and the tiles keep their last pictures. When you open the lid the windows go back to their places.
+- On a screen larger than the fastest one, for which the hidden display is made, a window in focus, near full or in a split is shown larger and fills it (`reach`): on a 4K screen beside a 1728 pt MacBook a page of 1728x972 at 222%. The page gets no more room, and the hidden display stays as it is. A window's picture has 2 pixels a point, so near full and your pinch go past 100% only on a screen that is not Retina; focus fills any, 250% at most. All windows and Fill Screen stay at 100% at most. A window in view fills the canvas again when that goes to another screen or into full screen.
 - There is one canvas, on the screen you put it on. Another screen is a desktop like any other; the windows of the canvas are never on it while the lid is open.
 - A quit takes the app off the screen and Chrome's windows home at once; the hidden display ends 2.6 s after that, and the process 2.6 s later (about 6 s). Opened again in that time, the same process comes back with its canvas.
 - A start shows each window where it was and as big as it was, however close you set them.

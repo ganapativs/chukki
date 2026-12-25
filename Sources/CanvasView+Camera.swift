@@ -455,7 +455,8 @@ extension CanvasView {
             hasDirtyStrips = remaining
         }
         world.position = cam.offset
-        let nextMaxScale = max(1, 1 / (focus?.zoom ?? 1))
+        let near = nearReach
+        let nextMaxScale = max(near, (full == nil ? near : reach) / (focus?.zoom ?? 1))
         if Camera.maxScale != nextMaxScale { Camera.maxScale = nextMaxScale }
         world.setAffineTransform(CGAffineTransform(scaleX: cam.scale, y: cam.scale))
         layoutDepth()
@@ -468,8 +469,32 @@ extension CanvasView {
         settled = false  // max: a spring that still settles (settleFor) keeps its later time
     }
 
+    /// How much larger than it is a window is shown where it fills your screen. A window is never larger than its place on
+    /// the hidden display, which has the size of your fastest screen (tileSize): 1 there, 2.2 on a 4K screen beside a
+    /// MacBook. No more than 2.5: past that a page on a screen that stands upright is all letters.
+    var reach: CGFloat {
+        let s = clearScreen
+        let k = max(s.width / CanvasView.tileSize.width, s.height / CanvasView.tileSize.height)
+        return k > 1.02 ? min(k, 2.5) : 1
+    }
+    /// The same for near full and your pinch, where text stays sharp: a window's picture has 2 pixels a point, enough for
+    /// that on a plain screen, and on a Retina one for 100%.
+    var nearReach: CGFloat { (window?.backingScaleFactor ?? 2) < 2 ? reach : 1 }
+    /// A window in focus: your screen's shape, at `reach` as large as the screen.
+    var focusSize: CGSize {
+        let k = reach
+        let s = k == 1 ? bounds.size : clearScreen
+        return CGSize(
+            width: min((s.width / k).rounded(), CanvasView.tileSize.width),
+            height: min((s.height / k).rounded(), CanvasView.tileSize.height))
+    }
+    /// The canvas without the notch's row.
+    private var clearScreen: CGSize {
+        CGSize(width: bounds.width, height: bounds.height - (window?.screen?.safeAreaInsets.top ?? 0))
+    }
+
     /// The view of one window, always the same two. Focus: the window from edge to edge. Else near full: its
-    /// title above it and 12 points of canvas around, at 100% at most, so its text is sharp.
+    /// title above it and 12 points of canvas around, at `nearReach` at most, so its text is sharp.
     func tileView(_ t: Tile) -> Camera {
         var c = cam
         let s = t.want ?? t.size
@@ -479,7 +504,7 @@ extension CanvasView {
         let f = CGRect(x: (mid.x - w / 2).rounded(), y: (mid.y - h / 2).rounded(), width: w, height: h)
         let m = CanvasView.margin
         if fills(t) {
-            c.scale = page?.id == t.id ? min(bounds.width / w, bounds.height / h) : 1 / t.zoom
+            c.scale = page?.id == t.id ? min(bounds.width / w, bounds.height / h) : reach / t.zoom
             c.look(at: CGPoint(x: f.midX, y: f.midY), in: bounds.size)
         } else {
             let room = CGRect(
@@ -487,7 +512,8 @@ extension CanvasView {
                 height: bounds.height - CanvasView.header - CanvasView.titleAir - m)
             let k = min(room.width / w, room.height / h)
             // Chrome gives a window a point or two more than asked: 100%, not a soft 99.9%
-            c.scale = k > 0.99 / t.zoom ? 1 / t.zoom : k
+            let most = nearReach / t.zoom
+            c.scale = k > 0.99 * most ? most : k
             c.offset = CGPoint(x: room.midX - f.midX * c.scale, y: room.midY - f.midY * c.scale)
         }
         if t === inside, menuPast > 0 {  // setAside

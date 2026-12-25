@@ -27,7 +27,9 @@ extension CanvasView {
     /// `CanvasView.bounds.height` spans the entire display.
     func edgeToEdge(_ t: Tile) -> Bool {
         let notch = window?.screen?.safeAreaInsets.top ?? 0
-        return fills(t) && t.size.width >= bounds.width - 2 && t.size.height >= bounds.height - notch - 2 && immersed
+        let k = reach
+        return fills(t) && (t.size.width + 2) * k >= bounds.width && (t.size.height + 2) * k >= bounds.height - notch
+            && immersed
     }
     /// The window the view is locked to, judged by where the view is going: no scroll moves the canvas until
     /// you leave it.
@@ -289,15 +291,26 @@ extension CanvasView {
         if let f = fitted.removeValue(forKey: t.id) { setSize(t, zoom: f.own, centre: t.layer.position) }
         raise(t)
         scheduleTileSnap(t, forFocus: false)
-        let target = CGSize(
-            width: min(bounds.width, CanvasView.tileSize.width),
-            height: min(bounds.height, CanvasView.tileSize.height))
+        let target = focusSize
         if let snap = t.focusSnap, snapMatches(snap, target: target, tile: t) {
             startOptimisticMorph(t, target: target, snap: snap)
         }
         full = (t.id, t.want ?? t.size)
         log("focus: window \(t.id) fills the screen, its own size \(Int(t.size.width))x\(Int(t.size.height))")
         sizeLanded(t, target, immediate: true)
+    }
+    /// The canvas has another size: it went to another screen, or into full screen. The view of a window in it fills that
+    /// too. `done`: not in the middle of a drag of the canvas's edge, where the browser cannot follow.
+    func refill(_ t: Tile, done: Bool) {
+        if done, fills(t) { sizeLanded(t, focusSize, immediate: true) }
+        cam = tileView(t)
+        apply()
+    }
+    /// The window whose view the canvas shows, at rest.
+    var viewed: Tile? {
+        focus.flatMap {
+            !Tile.quitting && fly == nil && steering == nil && page == nil && cam.near(tileView($0)) ? $0 : nil
+        }
     }
     /// Focus is over, whatever ended it: the window gets its own size back immediately so it morphs with the
     /// exit flight instead of snapping after landing. `skipNearShade` skips a wasted blur when the caller immediately

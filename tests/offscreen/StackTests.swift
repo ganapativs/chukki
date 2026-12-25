@@ -514,6 +514,7 @@ func renderStacks() {
     renderUndo()
     renderHalftoneClick()
     renderColours()
+    renderBigScreen()
     renderStill()
 }
 
@@ -1103,4 +1104,120 @@ func renderStill() {
         ok("\(word): the longest animation is \(String(format: "%.3f", d)) s", on ? d > 0.1 : d <= 0.002)
     }
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+}
+
+/// The canvas on a screen larger than the one the hidden display is made for: a window in focus, near full or in a split
+/// fills it, larger. On that one nothing changes.
+func renderBigScreen() {
+    func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "big screen:", s) }
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "motion": false], forName: UserDefaults.argumentDomain)
+    HotSettings.shared.refresh()
+    let mac = CanvasView.tileSize
+    func near(_ a: CGRect, _ b: CGRect, _ d: CGFloat = 2) -> Bool {
+        abs(a.minX - b.minX) <= d && abs(a.minY - b.minY) <= d && abs(a.maxX - b.maxX) <= d
+            && abs(a.maxY - b.maxY) <= d
+    }
+    func canvas(_ s: CGSize, _ zoom: CGFloat = 1) -> (CanvasView, Tile) {
+        let v = CanvasView(frame: CGRect(origin: .zero, size: s))
+        let t = v.add(
+            id: 1, window: nil2(), size: CanvasView.workSize, centre: CGPoint(x: 300, y: -200), appearing: false)
+        v.setSize(t, zoom: zoom, centre: t.layer.position)
+        v.focus = t
+        return (v, t)
+    }
+    /// In focus, with the size the browser was asked for.
+    func enter(_ v: CanvasView, _ t: Tile) {
+        v.full = (t.id, t.size)
+        t.size = v.focusSize
+        v.setSize(t, centre: t.layer.position)
+        v.cam = v.tileView(t)
+        v.apply()
+    }
+    for (name, s, page) in [
+        ("4K", CGSize(width: 3840, height: 2160), CGSize(width: 1728, height: 972)),
+        ("a window on it", CGSize(width: 3400, height: 1900), CGSize(width: 1728, height: 966)),
+        ("ultrawide", CGSize(width: 3440, height: 1440), CGSize(width: 1728, height: 723)),
+    ] {
+        for zoom in [CGFloat(1), 0.5, 1.4] {
+            let (v, t) = canvas(s, zoom)
+            let n = v.tileView(t).toView(t.layer.frame)
+            ok(
+                "\(name), scale \(zoom): near full is as large as fits, \(Int(n.width))x\(Int(n.height)) of \(Int(s.width))x\(Int(s.height))",
+                v.bounds.insetBy(dx: 11, dy: 11).contains(n)
+                    && (n.width > s.width - 26 || n.height > s.height - CanvasView.header - 30))
+            enter(v, t)
+            let f = v.cam.toView(t.layer.frame)
+            ok(
+                "\(name), scale \(zoom): focus fills the screen with a page of \(Int(t.size.width))x\(Int(t.size.height))",
+                near(f, v.bounds) && t.size == page && v.edgeToEdge(t) && v.immersed
+                    && Camera.maxScale >= v.cam.scale - 0.001)
+            // the pointer: to where it is drawn and back is the same point of the page, also in the last points
+            let r = CGRect(origin: .zero, size: t.size)
+            let map = HandMap(r: r, v: f, b: v.bounds, k: v.cam.scale * t.zoom, whole: v.edgeToEdge(t))
+            let off = [
+                CGPoint(x: 5, y: 5), CGPoint(x: 14, y: 300), CGPoint(x: 700, y: 400),
+                CGPoint(x: t.size.width - 5, y: t.size.height - 6),
+            ].map { p -> CGFloat in
+                let at = map.drawn(p)
+                let k = map.k
+                let back = CGPoint(
+                    x: edgeIn((at.x - f.minX) / k, r.width), y: edgeIn((f.maxY - at.y) / k, r.height))
+                return hypot(back.x - p.x, back.y - p.y)
+            }
+            ok("\(name), scale \(zoom): the pointer is over the same point both ways", off.max()! < 0.01)
+        }
+    }
+    do {  // the MacBook, as before
+        let (v, t) = canvas(mac)
+        ok(
+            "the screen it is made for: 100%, a page of the whole screen",
+            v.reach == 1 && v.nearReach == 1 && v.focusSize == mac && v.tileView(t).scale == 1)
+        enter(v, t)
+        ok(
+            "and focus fills it at 100%",
+            v.cam.scale == 1 && near(v.cam.toView(t.layer.frame), v.bounds) && Camera.maxScale == 1)
+        let (small, u) = canvas(CGSize(width: 1200, height: 760))
+        ok(
+            "a small canvas: no larger than itself",
+            small.reach == 1 && small.focusSize == CGSize(width: 1200, height: 760) && small.tileView(u).scale < 1)
+    }
+    do {  // a Retina screen of 2560: focus fills it, near full keeps its sharp text
+        let (v, t) = canvas(CGSize(width: 2560, height: 1440))
+        ok("a larger Retina screen: near full stays at 100%", v.nearReach == 1 && v.tileView(t).scale == 1)
+        enter(v, t)
+        ok("and focus fills it", near(v.cam.toView(t.layer.frame), v.bounds) && v.edgeToEdge(t))
+        let (up, _) = canvas(CGSize(width: 2160, height: 3840))
+        ok("a screen that stands upright: 2.5 at most", up.reach == 2.5 && up.focusSize.width == 864)
+    }
+    do {  // it goes to the other screen with a window in view
+        let (v, t) = canvas(mac)
+        v.cam = v.tileView(t)
+        v.apply()
+        v.setFrameSize(CGSize(width: 3840, height: 2160))
+        let n = v.cam.toView(t.layer.frame)
+        ok("moved to a 4K screen, the window in view fills that", n.height > 2160 - 60 && v.cam.near(v.tileView(t)))
+        v.setFrameSize(mac)
+        ok("and back at 100%", v.cam.scale == 1 && v.cam.near(v.tileView(t)))
+        v.cam = Camera(scale: 0.3, offset: CGPoint(x: 400, y: 300))
+        v.apply()
+        let was = v.cam
+        v.setFrameSize(CGSize(width: 3840, height: 2160))
+        ok("an overview keeps its zoom", v.cam == was)
+    }
+    do {  // an open split
+        let (v, a) = canvas(CGSize(width: 3840, height: 2160))
+        let h = v.halves(.even)
+        ok(
+            "the halves of a split and the seam make up the screen",
+            abs((h.left.width + SplitSeamView.seamWidth + h.right.width) * v.reach - 3840) < 3
+                && abs(h.left.height * v.reach - 2160) < 3)
+        _ = a
+        let (m, _) = canvas(mac)
+        let q = m.halves(.even)
+        ok(
+            "and on the screen it is made for they are as before",
+            q.left.width + SplitSeamView.seamWidth + q.right.width == mac.width && q.left.height == mac.height)
+    }
+    Camera.maxScale = 1
 }
