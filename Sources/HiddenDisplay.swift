@@ -201,28 +201,44 @@ struct ScreenState: Equatable {
 }
 /// Each of your screens (no hidden display) as it is now, by the display's number.
 func realScreens() -> [CGDirectDisplayID: ScreenState] {
-    var n: UInt32 = 0
-    var ids = [CGDirectDisplayID](repeating: 0, count: 16)
-    CGGetActiveDisplayList(16, &ids, &n)
-    let real = Set(ids.prefix(Int(n))).filter { CGDisplayVendorNumber($0) != 0x7AB }
-    return Dictionary(
-        uniqueKeysWithValues: real.compactMap { id -> (CGDirectDisplayID, ScreenState)? in
-            let at = CGDisplayBounds(id).origin
-            // not one that went just now
-            guard let m = CGDisplayCopyDisplayMode(id), at.x.isFinite, at.y.isFinite else { return nil }
+    Dictionary(
+        uniqueKeysWithValues: displayShapes().compactMap { id, shape -> (CGDirectDisplayID, ScreenState)? in
+            let at = shape.origin
+            // not a hidden display, and not a screen that went just now
+            guard CGDisplayVendorNumber(id) != 0x7AB, let m = CGDisplayCopyDisplayMode(id), at.x.isFinite,
+                at.y.isFinite
+            else { return nil }
             return (id, ScreenState(mode: ScreenMode(m), x: Int(at.x), y: Int(at.y)))
         })
 }
 /// macOS keeps one arrangement for each set of displays, with the mode of every screen in it. Your screens with a
 /// hidden display among them are another set than your screens alone, and its copy is as old as the day that set
 /// first came. So a 4K screen that you have set to its own 3840x2160 went to 3360x1890 Retina each time the hidden
-/// display came (6720x3780 pixels drawn and scaled down, three times as many), and back when it went: seen in the
-/// window server's log, 8 times in 18 hours. Which of your screens left the mode it had before the hidden display
-/// came. Only with the same screens on: one that came or went since is your change, not ours to undo. By the mode
-/// alone: a place that differs by a point would be "set back" at every start.
-func strayed(before: [CGDirectDisplayID: ScreenState], now: [CGDirectDisplayID: ScreenState]) -> [CGDirectDisplayID] {
-    guard Set(before.keys) == Set(now.keys) else { return [] }
-    return before.keys.filter { before[$0]?.mode != now[$0]?.mode }.sorted()
+/// display came (6720x3780 pixels drawn and scaled down, three times as many), and back when it went. Which of your
+/// screens left the mode it had before the hidden display came, each with the mode it has now. Only with the same
+/// screens on: one that came or went since is your change, not ours to undo. By the mode alone: a place that differs
+/// by a point would be "set back" at every start.
+func strayed(
+    before: [CGDirectDisplayID: ScreenState], now: [CGDirectDisplayID: ScreenState]
+) -> [CGDirectDisplayID: ScreenMode] {
+    guard Set(before.keys) == Set(now.keys) else { return [:] }
+    return now.filter { before[$0.key]?.mode != $0.value.mode }.mapValues(\.mode)
+}
+/// What to ask macOS for, to undo its switch: nothing if a screen came or went, or if no screen is still in the mode
+/// macOS gave it (you chose another since). Else every screen at its place of before, since macOS moves screens to
+/// fit the size it gave one of them, also those that kept their mode. The mode of before only for a screen that is
+/// still in the switched one.
+func screensBack(
+    before: [CGDirectDisplayID: ScreenState], now: [CGDirectDisplayID: ScreenState],
+    switched: [CGDirectDisplayID: ScreenMode]
+) -> [(CGDirectDisplayID, ScreenState)] {
+    guard Set(before.keys) == Set(now.keys), switched.contains(where: { now[$0.key]?.mode == $0.value }) else {
+        return []
+    }
+    return before.keys.sorted().compactMap { i in
+        guard let was = before[i], let mode = now[i]?.mode else { return nil }
+        return (i, ScreenState(mode: mode == switched[i] ? was.mode : mode, x: was.x, y: was.y))
+    }
 }
 /// Puts screens back as they were, mode and place (macOS had moved the 4K screen for the size it gave it, and at its
 /// own size again it would lie over the next screen), and macOS keeps that for the set of displays that is on now:
@@ -240,12 +256,15 @@ func setScreens(_ screens: [(CGDirectDisplayID, ScreenState)]) -> Bool {
     guard !screens.isEmpty, found.count == screens.count else { return false }
     var cfg: CGDisplayConfigRef?
     guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { return false }
-    for (id, mode, want) in found
-    where CGConfigureDisplayWithDisplayMode(cfg, id, mode, nil) != .success
-        || CGConfigureDisplayOrigin(cfg, id, Int32(clamping: want.x), Int32(clamping: want.y)) != .success
-    {
-        CGCancelDisplayConfiguration(cfg)
-        return false
+    for (id, mode, want) in found {
+        // a screen that is in that mode is only moved: nobody says that the same mode asked again costs nothing
+        let there = CGDisplayCopyDisplayMode(id).map(ScreenMode.init) == want.mode
+        guard there || CGConfigureDisplayWithDisplayMode(cfg, id, mode, nil) == .success,
+            CGConfigureDisplayOrigin(cfg, id, Int32(clamping: want.x), Int32(clamping: want.y)) == .success
+        else {
+            CGCancelDisplayConfiguration(cfg)
+            return false
+        }
     }
     return CGCompleteDisplayConfiguration(cfg, .permanently) == .success
 }

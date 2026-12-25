@@ -414,9 +414,8 @@ extension CanvasView {
     /// that is left a moment later can differ. It is set back when the displays have been quiet, since a mode change
     /// is a display change of its own, and only while nothing else is under way: no wake in the last 12 s, no lock
     /// screen, no page in full screen, and last of all, after the looks that can take time, no lid that moves. Until
-    /// then it asks again. The display is known by its number, never held: an object kept here kept the display on
-    /// after a falling lid had let go of it. After the change macOS says the screens changed and the hidden display
-    /// goes to its corner again at once, as after every display that comes: known, and one time for each set.
+    /// then it asks again. The display is known by its number, never held: an object kept here would keep the display
+    /// on after a falling lid had let go of it.
     private func keepScreenModes(
         _ before: [CGDirectDisplayID: ScreenState], with id: CGDirectDisplayID,
         switched known: [CGDirectDisplayID: ScreenMode]? = nil
@@ -424,13 +423,7 @@ extension CanvasView {
         DispatchQueue.main.asyncAfter(deadline: .now() + (known == nil ? 1 : 5)) { [weak self] in
             guard let self, !Tile.quitting, self.stageIDs.first == id else { return }
             guard known != nil || self.dying.isEmpty else { return self.keepScreenModes(before, with: id) }
-            let seen = realScreens()
-            let switched =
-                known
-                ?? Dictionary(
-                    uniqueKeysWithValues: strayed(before: before, now: seen).compactMap { i in
-                        seen[i].map { (i, $0.mode) }
-                    })
+            let switched = known ?? strayed(before: before, now: realScreens())
             guard !switched.isEmpty else { return }
             DisplayGate.whenQuiet { [weak self] in
                 guard let self, !Tile.quitting, self.stageIDs.first == id else { return }
@@ -443,15 +436,15 @@ extension CanvasView {
                     }) ?? !lidClosed()
                 else { return self.keepScreenModes(before, with: id, switched: switched) }
                 let screens = realScreens()
-                // still in the mode macOS gave it, and no screen came or went
-                let back = switched.keys.filter { screens[$0]?.mode == switched[$0] }.sorted()
-                guard Set(screens.keys) == Set(before.keys), !back.isEmpty else { return }
-                let ok = setScreens(back.compactMap { i in before[i].map { (i, $0) } })
+                let want = screensBack(before: before, now: screens, switched: switched)
+                guard !want.isEmpty else { return }
+                let ok = setScreens(want)
                 // also when it failed: the window server may have begun. A quit's way out of full screen waits on stageAt
                 DisplayGate.markChanged()
                 self.stageAt = CACurrentMediaTime()
-                for i in back {
-                    guard let was = switched[i], let to = before[i]?.mode else { continue }
+                for (i, state) in want {
+                    guard let was = switched[i], screens[i]?.mode == was else { continue }
+                    let to = state.mode
                     log(
                         "screens: display \(i) went to \(was.pixelWidth)x\(was.pixelHeight) at \(was.hz) Hz as the hidden "
                             + "display came, \(ok ? "back at" : "NOT set back to") \(to.pixelWidth)x\(to.pixelHeight) at \(to.hz) Hz"

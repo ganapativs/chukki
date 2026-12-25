@@ -55,7 +55,7 @@ import AppKit
             oddSurf.unlock(options: [], seed: nil)
             assert(tile.testDigestChange(oddSurf) != nil, "odd-width tail pixel change is detected")
         }
-        // Sizes.swift: a window 1704 wide, shrunk to three quarters as a waiting one is. That tile was seen slanted.
+        // Sizes.swift: a window 1704 wide, shrunk to three quarters as a waiting one is.
         if let wide = IOSurface(properties: [
             .width: 3408, .height: 64, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
         ]) {

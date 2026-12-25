@@ -138,11 +138,6 @@ func copyPicture(_ picture: Any?, contentsRect r: CGRect = CGRect(x: 0, y: 0, wi
 }
 
 private let snapSRGB = CGColorSpace(name: CGColorSpace.sRGB)!
-/// The bytes of a row of a shrunk picture: its pixels and nothing more. Left to CoreGraphics, a row ends in spare
-/// bytes when the width is no multiple of 8 (16 of them at 2556 pixels, a window 1704 wide at three quarters). A tile
-/// of that width was seen slanted, each row 4 pixels further right, while it was drawn small; one 1728 wide never.
-func tightRow(_ width: Int) -> Int { width * 4 }
-
 /// Captures a bounded crisp CGImage snapshot from an IOSurface or CGImage (Saver.swift's small pictures).
 /// Uses a zero-copy CGDataProvider wrap while the IOSurface is read-locked so only the final downscaled buffer is allocated.
 func snapshotSurface(
@@ -168,9 +163,11 @@ func snapshotSurface(
         if scale >= 1 { return cropped }
         let dw = max(1, Int((CGFloat(cropped.width) * scale).rounded()))
         let dh = max(1, Int((CGFloat(cropped.height) * scale).rounded()))
+        // A row of the shrunk picture holds its pixels and nothing more (dw * 4, here and below). Left to
+        // CoreGraphics, a row ends in spare bytes when the width is no multiple of 8, and the tile is drawn slanted.
         guard
             let dst = CGContext(
-                data: nil, width: dw, height: dh, bitsPerComponent: 8, bytesPerRow: tightRow(dw),
+                data: nil, width: dw, height: dh, bitsPerComponent: 8, bytesPerRow: dw * 4,
                 space: snapSRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { return cropped }
         dst.interpolationQuality = .medium
@@ -211,7 +208,7 @@ func snapshotSurface(
     let dh = max(1, Int((CGFloat(cropped.height) * scale).rounded()))
     guard
         let dst = CGContext(
-            data: nil, width: dw, height: dh, bitsPerComponent: 8, bytesPerRow: tightRow(dw),
+            data: nil, width: dw, height: dh, bitsPerComponent: 8, bytesPerRow: dw * 4,
             space: snapSRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
     else { return nil }
     dst.interpolationQuality = .medium
