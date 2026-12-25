@@ -285,6 +285,15 @@ extension CanvasView {
             }
         }
     }
+    /// The window left its place under your click (you dragged it by its tabs): it goes back. Not a page in full
+    /// screen: it fills its display, and no look brings a page back (stageIt). A click on the page's own full-screen
+    /// button took it for a window that left, and the tile said "still opening" to every click until the full screen
+    /// ended.
+    func lookAgain(_ t: Tile) {
+        guard tiles[t.id] === t, page?.id != t.id else { return }
+        t.staged = false
+        stageIt(t)
+    }
     // The pointer goes into the tile: the real pointer jumps to the same point of the real window on the stage.
     // u, v = where in the tile, 0...1 from its top-left. From then on every move, click, scroll and key is
     // Chrome's own.
@@ -962,12 +971,7 @@ extension CanvasView {
                     guard let ax = axWindow(t.id, pid: pid, known: known), let f = axFrame(ax), !near(f, r) else {
                         return
                     }
-                    DispatchQueue.main.async {
-                        if self.tiles[t.id] === t {
-                            t.staged = false
-                            self.stageIt(t)
-                        }
-                    }
+                    DispatchQueue.main.async { self.lookAgain(t) }
                 }
             }
         }
