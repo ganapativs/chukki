@@ -35,7 +35,7 @@ final class Settings: ObservableObject {
         "haptics": "Snaps", "soundFX": "Snaps", "soundVolume": "70",
         "liveWindows": "2", "clock": true, "showMap": false, "mapOpen": false, "clickFocus": false,
         "focusBackdrop": "Blur", "finish": Finish.sharp.rawValue, "glassStrength": "50", "glassTint": "0",
-        "seeThrough": true, "ripple": true,
+        "seeThrough": false, "ripple": true,
         "bgParallax": "60", "bgVariant": "0", "bgLightAngle": "",
         "halftoneAt": "0,0", "halftoneCell": "Small",
         "playBar": true, "equalizer": true, "eqLook": Look.mirror.rawValue, "eqSmall": SmallLook.bars.rawValue,

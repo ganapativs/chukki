@@ -465,7 +465,7 @@ enum Copy {
             seeThroughOther = "Glass over your real desktop comes with the Desktop theme.",
             useDesktop = "Use Desktop",
             seeThroughNote =
-                "Shows what lies behind Chukki, other apps too. In full screen the glass is made from your desktop picture."
+                "Shows what lies behind Chukki, other apps too. It works the graphics chip hard while a video plays or the canvas moves."
         static let theme = "World", cell = "Cell size", gradient = "Gradient", angle = "Angle",
             grid = "Grid",
             depth = "Depth vignette", ripple = "Ripple on click", motion = "Animations",
