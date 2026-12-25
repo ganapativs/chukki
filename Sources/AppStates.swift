@@ -274,7 +274,8 @@ extension CanvasView {
         }
         var y = b.frame.height + 20
         if !body.isEmpty {
-            let l = textLabel(body, Tokens.body, ink.withAlphaComponent(Tokens.inkSecondary), align: .center)
+            let l = textLabel(
+                body, Tokens.body, ink.withAlphaComponent(Tokens.onCanvas(Tokens.inkSecondary)), align: .center)
             l.frame = NSRect(x: 0, y: y, width: w, height: 18)
             v.addSubview(l)
             y += 24

@@ -781,8 +781,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 [weak self] n in
                 self?.settingChanged(n.userInfo?["key"] as? String ?? "")
             })
-        // Reduce Motion, Increase Contrast, Reduce Transparency: the vignette, the solid materials and
-        // Glass's fallback follow at once.
+        // Reduce Motion, Increase Contrast, Reduce Transparency: the vignette and the solid materials
+        // follow at once.
         ownedWSObservers.append(
             NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
@@ -803,10 +803,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             self.wake()
         }
         rebuildPileLookup()
-        // Defer Desktop/Glass theme baking until viewDidMoveToWindow only when bounds are still 0x0 so
-        // headless/offscreen CanvasView instances with an explicit frame apply Desktop/Glass immediately.
+        // Defer Desktop theme baking until viewDidMoveToWindow only when bounds are still 0x0 so
+        // headless/offscreen CanvasView instances with an explicit frame apply Desktop immediately.
         let initialTheme = Settings.shared.theme
-        if window == nil && bounds.isEmpty && (initialTheme.isDesktop || initialTheme.name == "Glass") {
+        if window == nil && bounds.isEmpty && initialTheme.isDesktop {
             themeDeferredUntilWindow = true
             ink = initialTheme.ink
         } else {
@@ -1090,7 +1090,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     (NSApp.delegate as? AppDelegate)?.back()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { if s.tiles[t.id] === t { s.focusOn(t) } }
                 }
-                self?.glassAgain()  // Glass and Desktop: that Space's wallpaper (Backgrounds.swift)
+                self?.wallAgain()  // Desktop: that Space's wallpaper (Backgrounds.swift)
             })
         for n in [NSWindow.didMoveNotification, NSWindow.didChangeScreenNotification] {
             ownedNCObservers.append(
@@ -1224,10 +1224,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         gridRow = CAReplicatorLayer(), gridCell = CALayer()
     var rippleHost: CALayer?, rippleCam = Camera()  // the ripple that runs, the view it started in
     var gridP: CGFloat = -1, gridStep = -1, gridPictures: [Int: CGImage] = [:]
-    // The theme (Backgrounds.swift): the background group, a bitmap theme's picture and its size key, Glass's
-    // dim, the depth vignette, the ink of the app's text.
-    let bg = CALayer(), backdrop = CALayer(), dim = CALayer(), vignette = CAGradientLayer()
-    var picture: CGImage?, picKey: String?, picWanted: String?, wallStale = true, wallGen = 0,
+    // The theme (Backgrounds.swift): the background group, a bitmap theme's picture and its size key,
+    // the depth vignette, the ink of the app's text.
+    let bg = CALayer(), backdrop = CALayer(), vignette = CAGradientLayer()
+    var picture: CGImage?, picKey: String?, picWanted: String?, wallGen = 0,
         wallSeen: (url: URL?, at: Double, look: NSAppearance.Name?) = (nil, 0, nil),
         shownLook: String?,
         ink = NSColor.white, dipped = false, pourAt: CGPoint?, tileEdge: CGFloat = 0

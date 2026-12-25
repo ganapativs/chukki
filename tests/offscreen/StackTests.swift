@@ -1012,7 +1012,7 @@ func renderColours() {
     defer { UserDefaults().removePersistentDomain(forName: suite) }
     let s = Settings(UserDefaults(suiteName: suite)!)
     let with = Theme.all.filter(\.supportsColourWells)
-    let without = Set(["Dusk", "Glass", "Desktop", "Void", "Thar", "Taj", "Borealis", "Spiti"])
+    let without = Set(["Dusk", "Desktop", "Void", "Thar", "Taj", "Borealis", "Spiti"])
     ok(
         "themes with colours: \(with.map(\.name))",
         with.count == 10 && with.allSatisfy { !$0.colours.isEmpty }

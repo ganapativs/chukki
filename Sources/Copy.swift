@@ -456,12 +456,15 @@ enum Copy {
         }
         static let workspaceLayout = "Layout and controls",
             newWindows = "Switcher and new windows", performance = "Performance and memory"
-        static let theme = "World", cell = "Cell size", gradient = "Gradient", angle = "Angle", grid = "Grid",
+        static let finish = "Finish",
+            finishNote = "Clear and Frosted turn the picture into glass behind your windows."
+        static let theme = "World", cell = "Cell size", gradient = "Gradient", angle = "Angle",
+            grid = "Grid",
             depth = "Depth vignette", ripple = "Ripple on click", motion = "Animations",
             motionNote = "When off, views cut immediately without springs or fades.",
             motionSystem = "Controlled by Reduce Motion in macOS System Settings.",
             depthCalm = "Paused while animations are off."
-        static let glassFallback =
+        static let deskFallback =
             "Showing Graphite because Chukki couldn't read your desktop picture. Pick the theme again to retry."
         static func colour(_ i: Int) -> String { "Colour \(i)" }
         static func themeLabel(_ name: String) -> String { "\(name) theme" }

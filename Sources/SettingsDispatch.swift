@@ -33,7 +33,7 @@ extension CanvasView {
     func settingChanged(_ key: SettingKey) {
         let s = Settings.shared
         switch key {
-        // a picture that failed (Glass) is tried again when you pick a theme. The pour starts at the
+        // a picture that failed (Desktop) is tried again when you pick a theme. The pour starts at the
         // pointer: on the swatch, when you clicked one
         case .theme:
             if picture == nil {
@@ -53,11 +53,6 @@ extension CanvasView {
             }
             // The tile's own colour shows in a window picture's clear corners.
             for t in tiles.values { t.layer.backgroundColor = Tokens.placeholder(light: s.theme.light).cgColor }
-            if s.theme.name == "Glass" {
-                wallStale = true
-                picKey = nil
-                picWanted = nil
-            }
             if SettingsWindow.window?.isKeyWindow == true, let w = window {
                 let p = convert(w.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
                 pourAt = CGPoint(x: min(max(p.x, 0), bounds.width), y: min(max(p.y, 0), bounds.height))
@@ -68,7 +63,7 @@ extension CanvasView {
         case .depth:
             Backgrounds.syncParallaxSettings()
             applyTheme()
-        case .gridStyle, .halftoneAt, .halftoneCell:
+        case .gridStyle, .halftoneAt, .halftoneCell, .finish:
             applyTheme()
         case .bgParallax:
             Backgrounds.syncParallaxSettings()

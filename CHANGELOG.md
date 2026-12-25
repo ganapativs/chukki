@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Glass behind your windows: Settings > Appearance > Finish has Sharp, Clear and Frosted, for the Desktop theme, the photo worlds and your own images. The glass stays lined up with the desktop beside the window, works in full screen, and is only as dark as the windows' names need to be read. It is one still picture, so moving and zooming cost nothing more
+
+### Changed
+
+- The Glass theme is now the Desktop theme with the Frosted finish. If you used it, you have that already, with its dots
+
 ## 1.9.2
 
 ### Fixed

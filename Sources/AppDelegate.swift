@@ -82,7 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // desktop screenshot (80-170 ms WindowServer stall) unless Desktop is the active theme.
         let prewarmSwatches: () -> Void = { [weak self] in
             guard let self, !self.gone, !self.leaving, !args.contains("--selfcheck") else { return }
-            let draw = { AppearancePane.draw(Theme.all.filter { $0.name != "Glass" }) }
+            let draw = { AppearancePane.draw(Theme.all) }
             guard !hooks, Settings.shared.theme.name == "Desktop",
                 !FileManager.default.fileExists(atPath: Backgrounds.deskFile.path),
                 let id = self.canvas?.window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")]
@@ -453,7 +453,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 updateMenuKeys(NSApp.mainMenu?.items ?? [])
             case .theme, .gradient, .gridStyle, .depth, .motion, .snapGrid, .guides, .miniVideo, .newWindowProfile,
                 .batterySaver, .openAtLogin, .updates, .haptics, .liveWindows, .clock, .showMap, .mapOpen, .clickFocus,
-                .ripple, .focusBackdrop, .halftoneAt, .halftoneCell, .playBar, .equalizer, .eqLook, .eqSmall,
+                .ripple, .focusBackdrop, .finish, .halftoneAt, .halftoneCell, .playBar, .equalizer, .eqLook, .eqSmall,
                 .eqColours,
                 .saverEvery, .toolbarPlace, .browserEngines, .disabledBrowsers, .switcherScope, .switcherTabs,
                 .autoStackMedia,

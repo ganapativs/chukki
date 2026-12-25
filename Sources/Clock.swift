@@ -11,7 +11,7 @@ final class Clock {
     private var envObservers: [NSObjectProtocol] = []
     private var startedOnce = false
     private var paused = false
-    // light goes faint on Halftone and Glass at thin
+    // light goes faint on Halftone and on a picture at thin
     private var font: NSFont { .monospacedDigitSystemFont(ofSize: 28, weight: highContrast ? .regular : .light) }
     // "AM" and the date: one size, as one line
     private let small = NSFont.systemFont(ofSize: 13, weight: .medium), h: CGFloat = 34
@@ -102,7 +102,7 @@ final class Clock {
     }
     func paint(_ ink: NSColor) {
         for c in cells { c.foregroundColor = ink.withAlphaComponent(Tokens.inkPrimary).cgColor }
-        date.foregroundColor = ink.withAlphaComponent(Tokens.inkSecondary).cgColor
+        date.foregroundColor = ink.withAlphaComponent(Tokens.onCanvas(Tokens.inkSecondary)).cgColor
         period.foregroundColor = date.foregroundColor
         self.ink = ink
         if !cells.isEmpty, weightKey != highContrast {

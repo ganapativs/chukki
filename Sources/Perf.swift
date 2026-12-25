@@ -322,6 +322,7 @@ final class Perf {
             "settings": Dictionary(
                 uniqueKeysWithValues: [
                     "theme", "motion", "depth", "liveWindows", "batterySaver", "fullScreen", "focusBackdrop", "ripple",
+                    "finish",
                     "gridStyle", "equalizer", "playBar", "miniVideo", "clock", "showMap", "saverEvery",
                 ].map { ($0, "\(d.object(forKey: $0) ?? "")") }),
         ]

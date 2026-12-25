@@ -397,12 +397,12 @@ extension CanvasView {
         let labelAlpha =
             isWaking(t)
             ? Tokens.inkTertiary : (on || hovered === t || named ? Tokens.inkPrimary : Tokens.inkSecondary)
-        t.label.ink(ink.withAlphaComponent(labelAlpha).cgColor, Tokens.focusRingFade)
+        t.label.ink(ink.withAlphaComponent(Tokens.onCanvas(labelAlpha)).cgColor, Tokens.focusRingFade)
         t.keyCap.backgroundColor =
             c?.cgColor ?? (on ? Tokens.accentFill(self) : ink.withAlphaComponent(Tokens.keyCapFill).cgColor)
         t.keyText.ink(
             c.map { Chrome.onColour($0).cgColor }
-                ?? (on ? Tokens.onAccent(self) : ink.withAlphaComponent(Tokens.inkSecondary).cgColor),
+                ?? (on ? Tokens.onAccent(self) : ink.withAlphaComponent(Tokens.onCanvas(Tokens.inkSecondary)).cgColor),
             Tokens.focusRingFade)
         t.mono.backgroundColor = ink.withAlphaComponent(Tokens.monogram).cgColor
         t.monoText.ink(ink.withAlphaComponent(Tokens.inkPrimary).cgColor, Tokens.focusRingFade)
@@ -567,7 +567,7 @@ extension CanvasView {
                 isWaking(u)
                 ? Tokens.inkTertiary : (on || focus === u || named ? Tokens.inkPrimary : Tokens.inkSecondary)
             u.label.ink(
-                ink.withAlphaComponent(labelAlpha).cgColor,
+                ink.withAlphaComponent(Tokens.onCanvas(labelAlpha)).cgColor,
                 on ? Tokens.hoverIn : Tokens.hoverOut)
             // The centre mark hides too, like the other responsive buttons.
             let showActions = on && u.id != 0 && !isWaking(u)

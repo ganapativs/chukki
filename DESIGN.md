@@ -58,7 +58,7 @@ Motion off (Settings > Appearance > Animations, or the Mac's own Reduce Motion; 
 
 ## 2. Themes and depth
 
-A theme sets palette and background. Grids move with the canvas (today's replicator); backdrops are one layer fixed to the window. Eighteen built-in themes ship across Minimal, Craft, 3D Worlds (single-plane 1:1 4K photo worlds `Thar`, `Taj`, `Borealis`, `Spiti`, plus the 3-stratum procedural 3D `Citadel`), and Light (`Dawn`, `Paper`). Seven legacy themes migrate cleanly through `Theme.renamed` (15 aliases total). `CustomWallStore` stores up to 50 user-imported wallpapers under `Your Images` (`custom:<id>`) with EXIF-aware sizing capped at 3840x2160 (never upscaling), 304x202 thumbnails, Rec.709 light/dark polarity, and atomic `index.json` + `.bak` recovery. Settings > Appearance drives every control strictly from `Theme`'s capability flags (`supportsVariants`, `supportsParallax`, `supportsLightAngle`, `supportsColourWells`, `supportsGrid`, `supportsRipple`, `hasCustomizations`), hiding unusable controls on photo worlds, custom images, and `Void`.
+A theme sets palette and background. Grids move with the canvas (today's replicator); backdrops are one layer fixed to the window. Seventeen built-in themes ship across Minimal, Craft, 3D Worlds (single-plane 1:1 4K photo worlds `Thar`, `Taj`, `Borealis`, `Spiti`, plus the 3-stratum procedural 3D `Citadel`), and Light (`Dawn`, `Paper`). Seven legacy themes migrate cleanly through `Theme.renamed` (16 aliases total). `CustomWallStore` stores up to 50 user-imported wallpapers under `Your Images` (`custom:<id>`) with EXIF-aware sizing capped at 3840x2160 (never upscaling), 304x202 thumbnails, Rec.709 light/dark polarity, and atomic `index.json` + `.bak` recovery. Settings > Appearance drives every control strictly from `Theme`'s capability flags (`supportsFinish`, `supportsVariants`, `supportsParallax`, `supportsLightAngle`, `supportsColourWells`, `supportsGrid`, `supportsRipple`, `hasCustomizations`), hiding unusable controls on photo worlds, custom images, and `Void`.
 
 | Theme | Recipe | Tunable |
 | --- | --- | --- |
@@ -71,22 +71,23 @@ A theme sets palette and background. Grids move with the canvas (today's replica
 | Topo | a map at night: #06110F, radial #0E2720 from the upper left; contour lines of #8FE3BE at 0.17, a 384 pt tile (2 px per point), 1.5 px lines, every 5th level full strength, the rest 0.6; grid off | colours, grid style |
 | Wave | seigaiha on red lacquer: #1C070C, radial #3E101A from the upper right; fans of radius 32 pt, 4 rings each, #F0B08C at 0.16, a 256 x 128 pt tile; grid off | colours, grid style |
 | Halftone | warm print: one bitmap at 1 pixel per cell, nearest filter; Bayer 8x8 dither of #3A352E cells on #0A0A0A, coverage 0.6 x (1 - d / 0.8)^1.2 from the top left corner, or from the last click on the canvas (section 12, item 7); ink #F2EEE6; grid off by default | cell size (Small 1 pt, the default; Medium 2; Large 3), colours, grid style |
-| Glass | desktop picture (`NSWorkspace.desktopImageURL`) blurred once (radius 60, saturation 1.4), cached; black dim whose opacity follows zoom, 0.20 overview to 0.50 at 100%; dots 0.10 | grid style |
 | Desktop | your desktop picture at the screen's own pixels, the part that lies under the window, so the canvas looks like the Mac's desktop; no blur, no dim, no vignette; taken again when the wallpaper changes, or after half an hour, and never during a swipe between desktops, kept in Application Support for a full screen Space (it has no desktop picture of its own); text #1D1D1F on a light picture, white on a dark one; grid off | grid style |
 | Void | lights off: #000000, no grid, light or shadow; every window gets a 1 pt hairline of white 0.10 | none |
 | Paper (light) | #F2F1ED, radial #FAFAF8; dots black 0.14; ink #1D1D1F; `.aqua`; every window a 1 pt hairline of the ink at 0.10, shadow 0.24 | colours, grid style |
 
 A texture is drawn once into one small tile and repeated by a replicator layer fixed to the window (cell opacity sets the strength, so nothing is drawn off screen); it never changes while the view moves.
 
+**Finish.** Sharp (default), Clear, Frosted, for a theme that shows a picture: Desktop, Thar, Taj, Borealis, Spiti and Your Images. One setting for all of them. Drawn themes have none: a blurred gradient looks the same and a grid turns to fog; Citadel's three planes would need three blurs. Clear and Frosted are one still picture at half the window's points (Desktop: the screen's), blurred by 12 or 48 pt, saturation 1.2 or 1.35, made once off the main thread: nothing is blurred live, so a frame costs what it does on Sharp. Desktop's stays lined up with the desktop beside the window, and in full screen it is made from the kept copy. The picture is darkened (a light one: whitened) by as much as text at 0.92 needs for 4.5:1 on all but its worst hundredth, and no more; so on glass every text on the canvas has 0.92 and no shade under it. A new finish is the 180 ms fade of theme.change and takes no new look at the screen. Swatches stay sharp, so you can tell the pictures apart. The panels are the system's own glass, and macOS sets how clear that is: no control of ours. The Glass theme of 1.9 is Desktop, Frosted, with its dots.
+
 Grid spacing 40 pt (world). Radial themes (Graphite, Blueprint, Paper) have a second, wider light (radii 1.8 times, 60% of the light): as you zoom out the lamp gives way to it, a camera pulling back (part of the depth effect; one opacity per frame).
 
-**Swatch** (Settings, 150x100 pt, 3 columns): the light as a 600x400 pt window has it, scaled down; the grid as at 50% zoom (20 pt, dots 1.5 pt, lines 0.5 pt, alphas 1.5 times, at most 0.45); one small tile 64x40 with its shadow and edge and a bar for its name. Selected: 2 pt accent ring 3 pt out; under the pointer the same ring in ink at 0.25; keyboard focus: the same ring at 0.45. Drawn 2 s after launch (Glass when the pane opens) and kept, so the pane opens complete.
+**Swatch** (Settings, 150x100 pt, 3 columns): the light as a 600x400 pt window has it, scaled down; the grid as at 50% zoom (20 pt, dots 1.5 pt, lines 0.5 pt, alphas 1.5 times, at most 0.45); one small tile 64x40 with its shadow and edge and a bar for its name. Selected: 2 pt accent ring 3 pt out; under the pointer the same ring in ink at 0.25; keyboard focus: the same ring at 0.45. Drawn 2 s after launch and kept, so the pane opens complete.
 
 **Each blur, and why a pan does not pay for it.**
 
 1. Toolbar and map: system glass, the only live blur over moving content (about 1% of the screen). If the tour shows late frames, go solid while moving.
 2. Modal backdrop (switcher, shortcut sheet, first-run card): full-window `NSVisualEffectView` (`.fullScreenUI`) under the modal veil. While it shows, the camera is locked and tiles drop to 1 picture a second: blur over still content.
-3. Settings window: system material over a canvas you are not moving. Glass theme: a static bitmap. Its lines, notes and button fills are the system's own levels: never set a text colour for a whole pane, the lines take it. Buttons are capsules; a row of choices is at the large size, where the system rounds it fully. On the glass of the tour and the report: `onGlass()`.
+3. Settings window: system material over a canvas you are not moving. Its lines, notes and button fills are the system's own levels: never set a text colour for a whole pane, the lines take it. Buttons are capsules; a row of choices is at the large size, where the system rounds it fully. On the glass of the tour and the report: `onGlass()`.
 4. Depth effect: a radial vignette under the world (black 0 to 0.45 at the corners), opacity follows zoom (0 at 100%, 1 at 20%). On a long jump (over 1.2 view widths), other tiles fade to 0.72 and back to 1 over 300 ms from 95% of the way (`camera.dim`): render-server animations, each from the value shown now. Tiles at rest stay at 1, pixel sharp.
 5. Lens: a layer above the world that modal surfaces scale to 0.985; the camera never sets it.
 
@@ -172,13 +173,14 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 
 | Pane | Control | Default | Key |
 | --- | --- | --- | --- |
-| Appearance | World (18 built-in swatches plus up to 50 imported images in Your Images, 4 columns, category filter pills: All, Minimal, Craft, 3D Worlds, Light, Your Images; single-plane 1:1 4K photo worlds: Thar, Taj, Borealis, Spiti; raymarched 3-stratum 3D world: Citadel) | Graphite | `theme` |
+| Appearance | World (17 built-in swatches plus up to 50 imported images in Your Images, 4 columns, category filter pills: All, Minimal, Craft, 3D Worlds, Light, Your Images; single-plane 1:1 4K photo worlds: Thar, Taj, Borealis, Spiti; raymarched 3-stratum 3D world: Citadel) | Graphite | `theme` |
+| Appearance | Finish: Sharp, Clear, Frosted (shown only when `supportsFinish`: Desktop, the photo worlds, Your Images) | Sharp | `finish` |
 | Appearance | World variant (1 to 8, plus Shuffle; shown only when `supportsVariants`: Ember, Tide, Dawn, Citadel) | 0 | `bgVariant` |
 | Appearance | 3D parallax strength (0 to 100%; shown only when `supportsParallax`: Citadel) | 60 | `bgParallax` |
 | Appearance | Light angle (0 to 360°; shown only when `supportsLightAngle`: Citadel) | per world (`""`) | `bgLightAngle` |
 | Appearance | Halftone cell size: Small, Medium, Large (Halftone only) | Small | `halftoneCell` |
 | Appearance | Gradient: 3 colour wells, angle (shown for Dusk only) | Dusk values | `gradient` |
-| Appearance | Colours: the theme's own in wells (10 themes with `supportsColourWells`; hidden for Dusk, Glass, Desktop, Void, photo worlds, and Your Images), and Reset once you changed one. Each theme keeps its own. A colour that text cannot be read on goes towards black (a light theme: white) until it can | the theme's | `themeColours<Theme>` |
+| Appearance | Colours: the theme's own in wells (10 themes with `supportsColourWells`; hidden for Dusk, Desktop, Void, photo worlds, and Your Images), and Reset once you changed one. Each theme keeps its own. A colour that text cannot be read on goes towards black (a light theme: white) until it can | the theme's | `themeColours<Theme>` |
 | Appearance | Grid: Dots, Lines, Off (hidden when `!supportsGrid`: Void) | per theme | `gridStyle` |
 | Appearance | Animations (off and greyed while the Mac's Reduce Motion is on) | on | `motion` |
 | Appearance | Depth effect | on | `depth` |
@@ -214,7 +216,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 
 Order: what you came for first. Appearance opens first, since the look is what people change; General is last, with what is set once, and its own first section is startup. A control stands below the one it depends on (the switcher's scope below its tabs), and two about one thing stand together (focus, video). Debug Mode is the last of all.
 
-Shortcuts pane shows the sheet, in a list that scrolls. General also holds About: version, "Check Permissions". Glass that fell back to Graphite says why under the swatches (the desktop picture's folder needs access). Everything else is fixed in code.
+Shortcuts pane shows the sheet, in a list that scrolls. General also holds About: version, "Check Permissions". A Desktop that fell back to Graphite says why under the swatches (the desktop picture's folder needs access). Everything else is fixed in code.
 
 **Shortcut sheet.** ⌘?, ⌃⌥/, or toolbar `keyboard`. Panel 840 wide and as tall as its list, over the backdrop, three columns: Move around, Go to, Windows, Arrange, Stacks, App (Show Grid is in Move around: it changes the view). Every row 20 pt tall, groups 6 apart: one 26 pt pitch. Every key in section 11, plus gestures with SF Symbols: scroll, pinch, double-click canvas, click a window, click, double-click or drag its name, Command-drag, Option-drag. Heads and gestures are in ink secondary, not the system's grey (3.2:1 on Ember's glass).
 

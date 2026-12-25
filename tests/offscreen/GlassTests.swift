@@ -1,0 +1,189 @@
+// The Finish of a theme that shows a picture (Backgrounds.glass): Sharp, Clear, Frosted.
+import AppKit
+
+func renderGlass() {
+    func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "glass:", s) }
+    let dir = ProcessInfo.processInfo.environment["STACK_OUT"]!
+    let std = UserDefaults.standard
+    std.setVolatileDomain([:], forName: UserDefaults.argumentDomain)  // it would win over the suite
+    let suite = "chukki.glass"
+    defer {
+        UserDefaults().removePersistentDomain(forName: suite)
+        std.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+        try? FileManager.default.removeItem(at: Backgrounds.deskFile)
+    }
+
+    // The Glass theme of before
+    for (had, want) in [("", "Dots"), ("Lines", "Lines")] {
+        UserDefaults().removePersistentDomain(forName: suite)
+        let d = UserDefaults(suiteName: suite)!
+        d.set("Glass", forKey: "theme")
+        d.set(had, forKey: "gridStyle")
+        let s = Settings(d)
+        ok(
+            "the Glass theme is Desktop, Frosted, with its grid (\(want))",
+            s.theme.isDesktop && s.finish == .frosted && s.gridStyle.rawValue == want)
+    }
+    UserDefaults().removePersistentDomain(forName: suite)
+    let s = Settings(UserDefaults(suiteName: suite)!)
+    ok(
+        "a new start is Sharp; a finish in any case; garbage refused",
+        s.finish == .sharp && s.set(.theme, "glass") && s.theme.isDesktop && s.set(.finish, "clear")
+            && s.finish == .clear && !s.set(.finish, "milky") && s.finish == .clear)
+    ok(
+        "a drawn theme has no finish, and the one you chose is there again with a picture",
+        s.set(.theme, "Graphite") && s.finish == .sharp && s.set(.theme, "Taj") && s.finish == .clear)
+    ok(
+        "themes with a finish",
+        Theme.all.filter(\.supportsFinish).map(\.name) == ["Desktop", "Thar", "Taj", "Borealis", "Spiti"])
+
+    // Pictures: text on each is readable, whatever they are
+    func desktop(w: Int = 1728, h: Int = 1116, _ draw: (CGContext) -> Void) {
+        let c = Backgrounds.context(w, h)!
+        draw(c)
+        try! FileManager.default.createDirectory(
+            at: Backgrounds.deskFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try! NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .jpeg, properties: [:])!
+            .write(to: Backgrounds.deskFile)
+    }
+    /// The contrast of the canvas's text on the worst pixel but a hundredth, read from the finished picture.
+    func worst(_ img: CGImage, _ ink: NSColor) -> CGFloat {
+        let c = Backgrounds.context(img.width, img.height)!
+        c.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
+        let px = c.data!.assumingMemoryBound(to: UInt8.self)
+        var all: [CGFloat] = []
+        for y in stride(from: 2, to: img.height, by: 9) {
+            for x in stride(from: 2, to: img.width, by: 9) {
+                let p = px + y * c.bytesPerRow + x * 4
+                let on = NSColor(
+                    srgbRed: CGFloat(p[0]) / 255, green: CGFloat(p[1]) / 255, blue: CGFloat(p[2]) / 255, alpha: 1)
+                all.append(contrast(ink, Tokens.inkPrimary, on: on))
+            }
+        }
+        return all.sorted()[all.count / 50]
+    }
+    let size = CGSize(width: 1728, height: 1116)
+    let grey = { (w: CGFloat) in
+        { (c: CGContext) in
+            c.setFillColor(gray: w, alpha: 1)
+            c.fill(CGRect(x: 0, y: 0, width: c.width, height: c.height))
+        }
+    }
+    let half = { (c: CGContext) in
+        grey(0)(c)
+        c.setFillColor(red: 1, green: 0.8, blue: 0.2, alpha: 1)
+        c.fill(CGRect(x: 0, y: 0, width: 800, height: 1116))
+    }
+    var ms: [Double] = []
+    let looks: [(String, (CGContext) -> Void)] = [
+        ("black", grey(0)), ("mid grey", grey(0.49)), ("light grey", grey(0.55)), ("white", grey(1)),
+        ("half yellow", half),
+    ]
+    for f in [Finish.clear, .frosted] {
+        for (name, draw) in looks {
+            desktop(draw)
+            let img = Backgrounds.backdrop(.desktop(light: false), size: size, finish: f)
+            let light = img.map { CustomWallStore.analyzePolarity($0).light } ?? false
+            let c = img.map { worst($0, Theme.desktop(light: light).ink) } ?? 0
+            ok(
+                "\(f.rawValue) desktop, \(name): \(light ? "dark" : "white") text at \(String(format: "%.2f", c)):1",
+                c >= 4.4 && img!.width == 864 && img!.height == 558)
+        }
+        // one colour stays one colour to the edge, whatever the picture's size
+        for (w, h) in [(1728, 1116), (3456, 2234), (2559, 1441)] {
+            desktop(w: w, h: h, grey(0.3))
+            let img = Backgrounds.backdrop(.desktop(light: false), size: size, finish: f)!
+            let c = Backgrounds.context(864, 558)!
+            c.draw(img, in: CGRect(x: 0, y: 0, width: 864, height: 558))
+            let px = c.data!.assumingMemoryBound(to: UInt8.self)
+            let mid = Int(px[279 * c.bytesPerRow + 432 * 4])
+            let edges = [(0, 279), (863, 279), (432, 0), (432, 557), (863, 557)].map {
+                abs(Int(px[$0.1 * c.bytesPerRow + $0.0 * 4]) - mid)
+            }
+            ok("\(f.rawValue): no edge on a picture of \(w)x\(h), off by \(edges.max()!) of 255", edges.max()! <= 2)
+        }
+        for th in Theme.all where th.isPhotoWorld {
+            let at = CACurrentMediaTime()
+            let img = Backgrounds.backdrop(th, size: size, scale: 2, finish: f)
+            ms.append((CACurrentMediaTime() - at) * 1000)
+            let c = img.map { worst($0, th.ink) } ?? 0
+            ok(
+                "\(f.rawValue) \(th.name): text at \(String(format: "%.2f", c)):1, no sharp picture kept",
+                c >= 4.4 && img!.width == 864 && Backgrounds.cachedWorldCount == 0)
+        }
+    }
+    print("glass: \(ms.map { Int($0.rounded()) }) ms a picture, off the main thread")
+
+    // The canvas, over one of the app's photos made brighter, as a desktop picture
+    let photo = Backgrounds.backdrop(.named("Borealis"), size: size, scale: 1)!
+    desktop { c in
+        let img = CIImage(cgImage: photo).applyingFilter("CIGammaAdjust", parameters: ["inputPower": 0.55])
+        c.draw(Backgrounds.ci.createCGImage(img, from: img.extent)!, in: CGRect(origin: .zero, size: size))
+    }
+    func wear(_ theme: String, _ finish: String) {
+        std.setVolatileDomain(["theme": theme, "finish": finish], forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+    }
+    func wait(_ done: () -> Bool) {
+        let end = Date().addingTimeInterval(4)
+        while !done(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    }
+    for (theme, finish) in [
+        ("Desktop", "Sharp"), ("Desktop", "Clear"), ("Desktop", "Frosted"), ("Taj", "Clear"), ("Taj", "Frosted"),
+        ("Graphite", "Frosted"),
+    ] {
+        wear(theme, finish)
+        let v = CanvasView(frame: CGRect(origin: .zero, size: size))
+        v.makeBackground()
+        v.applyTheme(animated: false)
+        var tiles: [Tile] = []
+        for i in 0..<6 {
+            let t = v.add(
+                id: CGWindowID(i + 1), window: nil2(), size: CGSize(width: 1500, height: 940),
+                centre: CGPoint(x: CGFloat(i % 3) * 1700, y: -CGFloat(i / 3) * 1200), appearing: false)
+            t.tabTitle = ["Monterey Bay Aquarium", "Ek Type", "Playdate", "OpenStreetMap", "Hampi", "Docs"][i]
+            t.keyText.string = "\(i + 1)"
+            t.staged = true
+            tiles.append(t)
+        }
+        let picture = theme != "Graphite"
+        wait { !picture || v.picture != nil }
+        v.cam = Camera(scale: 0.30, offset: CGPoint(x: 355, y: 740))
+        for t in tiles {
+            v.name(t)
+            v.layoutLabel(t)
+        }
+        let glass = picture && finish != "Sharp"
+        let shade = theme == "Desktop" && !glass
+        ok(
+            "\(theme), \(finish): \(glass ? "the strongest" : "the usual") ink on a window's name, \(shade ? "a" : "no") shade under it",
+            tiles.allSatisfy {
+                abs(($0.label.foregroundColor?.alpha ?? 0) - (glass ? Tokens.inkPrimary : Tokens.inkSecondary)) < 0.01
+                    && ($0.label.shadowOpacity > 0) == shade
+            } && (v.picture != nil) == picture)
+        let c = Backgrounds.context(1728, 1116)!
+        v.bg.render(in: c)
+        v.world.transform = CATransform3DMakeScale(v.cam.scale, v.cam.scale, 1)
+        v.world.position = v.cam.offset
+        let host = CALayer()
+        host.frame = v.bounds
+        v.world.removeFromSuperlayer()
+        host.addSublayer(v.world)
+        host.render(in: c)
+        try! NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])!
+            .write(to: URL(fileURLWithPath: "\(dir)/glass-\(theme)-\(finish).png"))
+        guard shade else { continue }
+        // another finish: from the copy, without a look at the screen (it stops what you see for 80 to 170 ms)
+        let seen = v.wallSeen.at
+        let sharp = v.picture
+        wear(theme, "Frosted")
+        v.settingChanged(.finish)
+        wait { v.picture !== sharp }
+        ok(
+            "a new finish makes the picture anew without a look at the screen",
+            v.picture !== sharp && v.picture!.width < sharp!.width && v.wallSeen.at == seen)
+        v.wallGen += 1
+        v.settingChanged(.theme)
+        ok("the same finish again makes nothing", v.picKey?.hasSuffix("Frosted") == true && v.picKey == v.picWanted)
+    }
+}

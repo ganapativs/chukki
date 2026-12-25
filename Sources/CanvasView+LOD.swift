@@ -537,8 +537,8 @@ extension CanvasView {
         }
     }
     /// macOS says memory is short (warning or critical): let go of what comes back by itself. That is the
-    /// waiting covers (not while the view moves), idle Metal drawables, Core Image's pools, the wallpaper of
-    /// Glass (read again from its small file), a closed Settings window, and malloc's free pages.
+    /// waiting covers (not while the view moves), idle Metal drawables, Core Image's pools, a
+    /// closed Settings window, and malloc's free pages.
     func relieve() {
         SystemPressure.noteMemoryPressure()
         log("memory: macOS asks for memory, \(lidPool.count) covers, the caches and a closed Settings window go")
@@ -548,7 +548,6 @@ extension CanvasView {
         }
         Backgrounds.markActiveWorldVolatile()
         Backgrounds.clearCache()
-        Backgrounds.queue.async { Backgrounds.wall = nil }
         if gridStep >= 0, let cur = gridPictures[gridStep] {
             gridPictures = [gridStep: cur]
         } else {

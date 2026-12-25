@@ -650,7 +650,7 @@ extension CanvasView {
         }
         tiles[id] = t
         // the theme's ink (Backgrounds.swift paintInk)
-        t.label.foregroundColor = ink.withAlphaComponent(Tokens.inkSecondary).cgColor
+        t.label.foregroundColor = ink.withAlphaComponent(Tokens.onCanvas(Tokens.inkSecondary)).cgColor
         halo(t.label, Settings.shared.theme)
         dress(t)  // TileChrome.swift: shadow, tile, strip into the world
         layoutLabel(t)

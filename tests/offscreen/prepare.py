@@ -31,7 +31,7 @@ def swap_all(paths, old, new, min_count=1):
 sources = glob.glob("Sources/*.swift")
 # A pool for each group: with one for all, every picture stayed until the end, 5 to 8 GB. Keys has none: it makes an
 # AppDelegate, whose signal source traps when it is freed before the app has started.
-groups = ["Stacks", "Switches", "Card", "FirstRun", "Settings", "NextGen", "Conceal", "Perf"]
+groups = ["Stacks", "Switches", "Card", "FirstRun", "Settings", "NextGen", "Conceal", "Perf", "Glass"]
 only = [g for g in os.environ.get("ONLY", "").split(",") if g]
 mine = os.environ.get("MINE", "app.chukki.offscreen")  # the settings of this run, so that two can go side by side
 assert set(only) <= {*groups, "Keys"}, only
@@ -52,7 +52,7 @@ swap(
 swap("Sources/CanvasView+Tiles.swift", r"func add\(id: CGWindowID, window: SCWindow,", "func add(id: CGWindowID, window: SCWindow?,")
 swap_all(
     ["Sources/StackTests.swift", "Sources/CardTests.swift", "Sources/ShortcutTests.swift", "Sources/NextGenTests.swift",
-     "Sources/ConcealTests.swift"],
+     "Sources/ConcealTests.swift", "Sources/GlassTests.swift"],
     r"nil2\(\)",
     "nil",
     min_count=46,
@@ -80,6 +80,8 @@ swap_all(sources, r"NSApp\.activate\(ignoringOtherApps: true\)", "()", min_count
 swap("Sources/AppStates.swift", r"\(\)\n\s*window\?\.displayIfNeeded\(\)\n\s*window\?\.makeFirstResponder\(self\)\n", "\n")
 # Glass needs the screen, so it is drawn in its solid look.
 swap("Sources/Tokens.swift", r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceTransparency \}", "drawSolid }")
+# Desktop's picture is the test's own, never the one on this Mac's screen.
+swap("Sources/Backgrounds.swift", r"guard CGPreflightScreenCaptureAccess\(\) else", "guard getppid() < 0 else")
 # The same answers on every Mac, GitHub's small virtual screen with Reduce Motion and Reduce Transparency on included:
 # the window of the tests is wider than that screen, and the part past its edge counted as a Dock.
 swap("Sources/Tokens.swift", r"NSWorkspace\.shared\.accessibilityDisplayShouldIncreaseContrast \}", "false }")

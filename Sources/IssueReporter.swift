@@ -310,6 +310,7 @@ enum IssueReporter {
         let s = Settings.shared
         let pairs: [(String, Any)] = [
             ("theme", s.theme.name),
+            ("finish", s.finish.rawValue),
             ("gridStyle", s.gridStyle.rawValue),
             ("bgVariant", s.bgVariantIndex),
             ("bgParallax", s.string(.bgParallax)),

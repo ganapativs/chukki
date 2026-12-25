@@ -634,9 +634,9 @@
             "a texture is a faint tile over the light; a mesh is a quarter of the window")
         assert(
             Theme.all.filter(\.light).map(\.name) == ["Dawn", "Paper"]
-                && Theme.all.count == 18
+                && Theme.all.count == 17
                 && Set(Theme.all.map(\.name)).count == Theme.all.count,
-            "the 18 built-in themes and 2 light themes; no name twice")
+            "the 17 built-in themes and 2 light themes; no name twice")
         worldsCheck()
         roundOneRegressionCheck()
         UserDefaults().removePersistentDomain(forName: suite)
@@ -649,7 +649,7 @@
             gridAlpha(0, 0, minor: 0.16, major: 0.24) == 0 && gridAlpha(3, 0.5, minor: 0.16, major: 0.24) == 0.24,
             "the finest level starts invisible; every 8th step is always the brighter one")
         // Contrast: every ink strength on every surface text can sit on, for every
-        // theme, at 4.5:1 or better. Glass: its fallback's surfaces.
+        // theme, at 4.5:1 or better.
         for th in Theme.all {
             let i = Tokens.inks(light: th.light)
             for (level, a) in [("primary", Tokens.inkPrimary), ("secondary", i.secondary), ("tertiary", i.tertiary)] {
@@ -2186,15 +2186,14 @@
             "Dawn": (true, false, false, true, true, true, true),
             "Halftone": (false, false, false, true, true, false, true),
             "Citadel": (true, true, true, true, true, true, true),
-            "Thar": (false, false, false, false, true, true, false),
-            "Taj": (false, false, false, false, true, true, false),
-            "Borealis": (false, false, false, false, true, true, false),
-            "Spiti": (false, false, false, false, true, true, false),
-            "Glass": (false, false, false, false, true, true, false),
-            "Desktop": (false, false, false, false, true, true, false),
+            "Thar": (false, false, false, false, true, true, true),
+            "Taj": (false, false, false, false, true, true, true),
+            "Borealis": (false, false, false, false, true, true, true),
+            "Spiti": (false, false, false, false, true, true, true),
+            "Desktop": (false, false, false, false, true, true, true),
             "Void": (false, false, false, false, false, false, false),
         ]
-        assert(table.count == Theme.all.count, "capability truth table covers all 18 built-in themes")
+        assert(table.count == Theme.all.count, "capability truth table covers all 17 built-in themes")
         for th in Theme.all {
             guard let want = table[th.name] else {
                 assertionFailure("missing truth table row for \(th.name)")
@@ -2339,6 +2338,7 @@
         ud.set("bogus", forKey: "haptics")
         ud.set("Center", forKey: "toolbarPlace")
         ud.set("invalid", forKey: "focusBackdrop")
+        ud.set("Milky", forKey: "finish")
         ud.set("nonexistent", forKey: "browserEngines")
         ud.set("nope", forKey: "switcherScope")
         ud.set("99", forKey: "liveWindows")
@@ -2351,6 +2351,7 @@
             checked.string(.haptics) == "Snaps"
                 && checked.string(.toolbarPlace) == "Top"
                 && checked.string(.focusBackdrop) == "Blur"
+                && checked.string(.finish) == "Sharp"
                 && checked.string(.browserEngines) == "All"
                 && checked.string(.switcherScope) == "All"
                 && checked.string(.liveWindows) == "2"

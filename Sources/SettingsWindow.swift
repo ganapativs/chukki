@@ -172,7 +172,7 @@ final class Panes: NSTabViewController {
         super.tabView(t, didSelect: item)
         fit(animate: !calm)
     }
-    /// The pane grew or shrank (a row shows for Dusk only, a note for Glass): the window follows, after
+    /// The pane grew or shrank (a row shows for Dusk only, a note for Desktop): the window follows, after
     /// SwiftUI's layout.
     static func refit() {
         DispatchQueue.main.async { (SettingsWindow.window?.contentViewController as? Panes)?.fit(animate: !calm) }
@@ -360,8 +360,8 @@ struct AppearancePane: View {
                     .transition(calm ? .identity : .opacity)
                 }
 
-                if th.name == "Glass" || th.isDesktop, !s.glassNote.isEmpty {
-                    Text(s.glassNote).font(.callout).foregroundStyle(.secondary)
+                if th.isDesktop, !s.deskNote.isEmpty {
+                    Text(s.deskNote).font(.callout).foregroundStyle(.secondary)
                 }
             } header: {
                 HStack(spacing: 8) {
@@ -387,6 +387,15 @@ struct AppearancePane: View {
 
             if th.hasCustomizations {
                 Section(th.supportsParallax ? Copy.Pref.worldTuning : Copy.Pref.customize) {
+                    if th.supportsFinish {
+                        Picker(selection: s.pick(.finish)) {
+                            ForEach(Finish.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
+                        } label: {
+                            Text(Copy.Pref.finish)
+                            Text(Copy.Pref.finishNote)
+                        }
+                        .choices()
+                    }
                     if th.isAxial {
                         LabeledContent(Copy.Pref.gradient) {
                             HStack(spacing: 8) {
@@ -606,7 +615,7 @@ struct AppearancePane: View {
             render(old)
             Panes.refit()
         }
-        .onChange(of: s.glassNote) { _, _ in Panes.refit() }
+        .onChange(of: s.deskNote) { _, _ in Panes.refit() }
     }
 
     @ViewBuilder
@@ -944,7 +953,7 @@ struct AppearancePane: View {
     static func isDrawing(_ key: String) -> Bool {
         inFlightDraws.contains(key)
     }
-    /// Each theme's real background in small, drawn off the main thread (Glass reads the desktop picture; custom
+    /// Each theme's real background in small, drawn off the main thread (Desktop reads its kept copy; custom
     /// images decode their pre-baked 304x202 thumbnails without ever loading 4K plates on Settings open).
     func render(_ only: String?) {
         let allThemes = Theme.all + customEntries.map(Theme.customTheme)
@@ -983,7 +992,7 @@ struct AppearancePane: View {
             inFlightDraws.insert(t.name)
             expected[t.name] = next
         }
-        Backgrounds.queue.async {  // Glass reads Backgrounds.wall, which is this queue's
+        Backgrounds.queue.async {
             var made: [String: NSImage] = [:]
             for t in themes {
                 let grid = t.gridStyle(t.name == current && !stored.isEmpty ? stored : nil)

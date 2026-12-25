@@ -381,7 +381,7 @@ extension CanvasView {
             t.layer.cornerRadius = Chrome.radius * clampedZoom
         }
         t.note = strip
-        t.label.foregroundColor = ink.withAlphaComponent(Tokens.inkSecondary).cgColor
+        t.label.foregroundColor = ink.withAlphaComponent(Tokens.onCanvas(Tokens.inkSecondary)).cgColor
         halo(t.label, Settings.shared.theme)
         if let meta {
             t.number = meta.number
