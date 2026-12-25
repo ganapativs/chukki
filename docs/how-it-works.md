@@ -30,7 +30,7 @@ Breaking one of these costs frames or stability, so measure before you change th
 
 - Don't change a capture stream while the view moves. Each change stretches 3 to 6 frames, so `fly.near` waits until landing +1 frame.
 - While the view moves, only set the position, transform and opacity of layers that already exist. `Backgrounds.applyParallax` updates pre-baked plane matrices only, and `bgParallax` changes route straight to `layoutDepth()` without re-baking bitmaps.
-- Keep `Tile` frame comparison on the 64-band full-point-density digest (512 bytes per tile) instead of retaining a second `IOSurface`, and downsample `.shared` snapshots immediately when a tile leaves live slots.
+- Keep `Tile` frame comparison on the 64-band full-point-density digest (2 KB per tile; `look` in `Tile.swift` says when it reads less) instead of retaining a second `IOSurface`, and downsample `.shared` snapshots immediately when a tile leaves live slots.
 - Keep `Tile.pool` at 8 pictures for a stream at the display's rate. The queue, the Presenter and the screen can hold 5 at once, and macOS drops a frame without a word when none is free.
 - A saved picture for the way into focus (`TileSnap`) has every pixel of the window or is not used. A smaller one is a blur until the live picture comes.
 - Trilinear filtering makes smaller copies of each new picture. On a live window that cost 2 ms of the GPU a frame, so `Tile.pickFilter` uses it only below 60% of the picture's size, where it shows.
