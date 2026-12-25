@@ -55,6 +55,26 @@ import AppKit
             oddSurf.unlock(options: [], seed: nil)
             assert(tile.testDigestChange(oddSurf) != nil, "odd-width tail pixel change is detected")
         }
+        // Sizes.swift: a window 1704 wide, shrunk to three quarters as a waiting one is. That tile was seen slanted.
+        if let wide = IOSurface(properties: [
+            .width: 3408, .height: 64, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+        ]) {
+            wide.lock(options: [], seed: nil)
+            memset(wide.baseAddress, 0, wide.allocationSize)
+            for y in 0..<64 {
+                for x in 1700..<1708 {
+                    wide.baseAddress.storeBytes(
+                        of: UInt32.max, toByteOffset: y * wide.bytesPerRow + x * 4, as: UInt32.self)
+                }
+            }
+            wide.unlock(options: [], seed: nil)
+            let small = snapshotSurface(wide, maxDim: 2556)
+            let bytes = small?.dataProvider?.data as Data?
+            let line = { (y: Int) in (0..<2556).first { (bytes?[(y * 2556 + $0) * 4] ?? 0) > 128 } }
+            assert(
+                small?.width == 2556 && small?.bytesPerRow == 2556 * 4 && line(0) != nil && line(0) == line(47),
+                "a shrunk picture's rows hold its pixels and no spare bytes, and a line down it stays straight")
+        }
         // Full-Retina 3456x2234 Slack caret (2x12 px) zero-blind-spot regression check + scan-time budget.
         if let retina = IOSurface(properties: [
             .width: 3456, .height: 2234, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
