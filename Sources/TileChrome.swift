@@ -399,7 +399,13 @@ extension CanvasView {
             ? Tokens.inkTertiary : (on || hovered === t || named ? Tokens.inkPrimary : Tokens.inkSecondary)
         t.label.ink(ink.withAlphaComponent(Tokens.onCanvas(labelAlpha)).cgColor, Tokens.focusRingFade)
         t.keyCap.backgroundColor =
-            c?.cgColor ?? (on ? Tokens.accentFill(self) : ink.withAlphaComponent(Tokens.keyCapFill).cgColor)
+            c?.cgColor
+            ?? (on
+                ? Tokens.accentFill(self)
+                // on a see-through window it holds its number over any page
+                : glassOn
+                    ? Settings.shared.theme.base.withAlphaComponent(0.6).cgColor
+                    : ink.withAlphaComponent(Tokens.keyCapFill).cgColor)
         t.keyText.ink(
             c.map { Chrome.onColour($0).cgColor }
                 ?? (on ? Tokens.onAccent(self) : ink.withAlphaComponent(Tokens.onCanvas(Tokens.inkSecondary)).cgColor),

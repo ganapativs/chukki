@@ -23,7 +23,7 @@ func gridAlpha(_ r: Int, _ u: CGFloat, minor: CGFloat, major: CGFloat) -> CGFloa
 enum Backgrounds {
     // pictures over 4 ms are made here, never on the main thread
     static let queue = DispatchQueue(label: "chukki.backgrounds", qos: .userInitiated)
-    /// macOS's blur behind a window, with a radius (Terminal's; it has no public form). nil: this macOS has it no more, and
+    /// macOS's blur behind a window, with a radius (iTerm2 uses it; it has no public form). nil: this macOS has it no more, and
     /// the picture stays.
     static let setBlur: (@convention(c) (UInt32, Int, Int32) -> Int32)? = dlsym(
         UnsafeMutableRawPointer(bitPattern: -2), "CGSSetWindowBackgroundBlurRadius"
@@ -2861,13 +2861,13 @@ extension CanvasView {
             spreads.append(f)
             DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.lightSpread) { [weak self] in self?.endSpread(f) }
         } else if animated, let shown = shownLook, look != shownLook {
-            if glassOn {  // it leaves from its picture, which looks the same
-                backdrop.isHidden = false
-                bg.backgroundColor = Theme.black.cgColor
-            }
             if !calm, !shown.hasPrefix(th.name + " ") {
+                if glassOn {  // it leaves from its picture, which looks the same
+                    backdrop.isHidden = false
+                    bg.backgroundColor = Theme.black.cgColor
+                }
                 pour(from: pourAt ?? CGPoint(x: bounds.midX, y: bounds.midY))
-            } else {
+            } else if !glassOn || finish != .sharp {  // from no background to a picture a fade begins with a flash
                 let fade = CATransition()
                 fade.type = .fade
                 fade.duration = Tokens.themeChange
@@ -3578,26 +3578,32 @@ extension CanvasView {
             && seesThrough(
                 desktop: s.theme.isDesktop, finish: s.finish, wanted: s.bool(.seeThrough), solid: solidMaterials,
                 full: filling || w.styleMask.contains(.fullScreen), stage: !stages.isEmpty)
+        let th = s.theme
+        // behind a window in focus the canvas is black (solid)
+        layer?.backgroundColor = bg.isHidden ? .black : on ? nil : th.base.cgColor
         guard on || glassOn else { return }
         let changed = on != glassOn
         glassOn = on
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let th = s.theme
-        bg.backgroundColor  // never quite clear: a click falls through a pixel that is
-        = on ? (th.light ? Theme.white : Theme.black).withAlphaComponent(max(glassVeil, 0.1)).cgColor : th.base.cgColor
+        bg.backgroundColor =
+            on
+            ? (th.light ? Theme.white : Theme.black).withAlphaComponent(max(glassVeil, Tokens.glassTint)).cgColor
+            : th.base.cgColor
         backdrop.isHidden = on || !th.bitmap || th.texture != nil
-        layer?.backgroundColor = on ? nil : th.base.cgColor
         if changed {
             w.isOpaque = !on
             w.backgroundColor = on ? .clear : .windowBackgroundColor
             w.invalidateShadow()
-            for t in tiles.values + loaders { halo(t.label, th) }
+            for t in tiles.values + loaders {
+                halo(t.label, th)
+                paintCap(t)
+            }
             halo(timeClock.layer, th)
             log("glass: \(on ? "see-through" : "its picture")")
         }
         CATransaction.commit()
-        _ = setBlur(CGSMainConnectionID(), w.windowNumber, on ? Int32(s.glassBlur) : 0)
+        _ = setBlur(CGSMainConnectionID(), w.windowNumber, on && !bg.isHidden ? Int32(s.glassBlur) : 0)
     }
 
     /// Desktop: the part of the picture that lies under the window, pixel for pixel, so it looks like glass.

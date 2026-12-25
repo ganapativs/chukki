@@ -208,8 +208,18 @@ func renderGlass() {
             v.layGlass()
             let on =
                 !w.isOpaque && v.backdrop.isHidden && (v.bg.backgroundColor?.alpha ?? 1) < 0.9
-                && (v.bg.backgroundColor?.alpha ?? 0) >= 0.1 && v.layer?.backgroundColor == nil
+                && (v.bg.backgroundColor?.alpha ?? 0) > 0.3 && v.layer?.backgroundColor == nil
                 && tiles.allSatisfy { $0.label.shadowOpacity > 0 }
+            let least = v.bg.backgroundColor?.alpha ?? 0
+            let cap = tiles[0].keyCap.backgroundColor?.alpha ?? 0
+            v.solid(true)
+            v.layGlass()  // as after another Space or a new Strength
+            let black = v.bg.isHidden && v.layer?.backgroundColor == .black
+            v.solid(false)
+            ok(
+                "\(finish): black stays behind a window in focus, then glass again; its least tint is \(least), a number's cap \(cap)",
+                black && v.layer?.backgroundColor == nil && v.glassOn && least >= Tokens.glassTint - 0.001
+                    && abs(cap - 0.6) < 0.01)
             v.filling = true  // on its way into full screen
             let off =
                 w.isOpaque && !v.backdrop.isHidden && v.bg.backgroundColor?.alpha == 1

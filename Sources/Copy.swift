@@ -459,7 +459,7 @@ enum Copy {
         static let finish = "Finish",
             finishNote = "Clear and Frosted turn the picture into glass behind your windows.",
             strength = "Strength", tint = "Tint",
-            tintNote = "At 0% the glass has only the tint that the windows' names need.",
+            tintNote = "More makes the windows' names easier to read.",
             seeThrough = "See-through window",
             seeThroughNote =
                 "Shows what lies behind Chukki, other apps too. In full screen the glass is made from your desktop picture."

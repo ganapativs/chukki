@@ -437,6 +437,7 @@ extension CanvasView {
         defer { CATransaction.commit() }
         bg.isHidden = on
         layer?.backgroundColor = on ? .black : nil
+        layGlass()  // macOS blurs nothing behind black
         for t in tiles.values {
             let kept =
                 splitPair == nil ? t === focus : inSplit(t)

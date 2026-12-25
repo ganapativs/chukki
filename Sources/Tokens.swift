@@ -37,6 +37,8 @@ enum Tokens {
     /// The strength of text that stands on the canvas itself. On glass it is the strongest: the picture is only as dark
     /// as that needs (Backgrounds.glass).
     static func onCanvas(_ a: CGFloat) -> CGFloat { Settings.shared.finish == .sharp ? a : inkPrimary }
+    /// The least tint of a see-through window, whose names can lie over a white page; they have a soft shade too (halo).
+    static let glassTint: CGFloat = 0.35
     static var keyCapFill: CGFloat { highContrast ? 0.22 : 0.10 }  // of the ink
     static let scrim = NSColor(white: 0, alpha: 0.35)
     /// A window that has no picture yet (placeholder, state card ghost, a tile before its first picture), and

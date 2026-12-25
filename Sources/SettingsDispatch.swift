@@ -70,15 +70,13 @@ extension CanvasView {
         case .glassStrength:
             layGlass()  // real glass follows the slider at once, its picture a moment later
             scheduleThemeDebounced()
-        case .glassTint:
-            scheduleThemeDebounced()
         case .bgParallax:
             Backgrounds.syncParallaxSettings()
             layoutDepth()
         case .bgVariant:
             // picKey encodes variant and light angle, so applyTheme re-bakes only when either actually changed.
             applyTheme(animated: false)
-        case .gradient, .bgLightAngle:
+        case .gradient, .bgLightAngle, .glassTint:
             scheduleThemeDebounced()
         case .motion:
             applyTheme(animated: false)

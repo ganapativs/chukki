@@ -308,7 +308,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var stages: [CGVirtualDisplay] = [] {
         didSet {
             watchLid()
-            layGlass()
+            DispatchQueue.main.async { [weak self] in self?.layGlass() }  // a falling lid does not wait for it
         }
     }
     var stageBounds = Area() { didSet { invalidateStageCuts() } }

@@ -47,6 +47,7 @@ Breaking one of these costs frames or stability, so measure before you change th
 - macOS sends 120 "screens changed" notices a second while an XDR screen fades its brightness (2 to 3 s at each way in from a desktop at plain white). Don't work on each: `NoticeBurst`.
 - `CGEventSource` tells ages and counts of keys, clicks and scrolls half a second late on macOS 27. Never time a key with them: `LastHand` and Debug Mode's key listener have the event's own time.
 - Command-Space may belong to another launcher (Tinycast, Raycast, Alfred). It opens under the pointer, on the hidden display, before this app sees the key, and it keeps that place when moved. `launcherHere` takes the pointer out and presses the key twice more: closed there, opened here. Don't bring this app to the front for it: macOS's Spotlight needs that, another launcher does not.
+- A see-through window (`layGlass`) costs nothing while nothing on it moves. While the canvas moves, the graphics chip was 35% busy against 0% for an opaque window with a picture, in a test window of 1420x900 at 120 Hz; the window server's CPU was the same, and so was the cost at a radius of 12 or 48. So never blur in the app itself, and don't animate anything on it at rest.
 - The display link sleeps at rest. Anything that `tick` moves must call `wake()` when it starts.
 - Don't call another process from the main thread on every pass.
 - A drag of the browser's header becomes a tile drag (`followFrame`, `grabHeader`, `carry`). Chukki sends the browser a mouse-up first, because a window that still follows the pointer would come along to your screen. From then on macOS says that no button is down, so ask `dragHeld`, not `NSEvent.pressedMouseButtons`, whether a tile drag goes on.
@@ -80,3 +81,4 @@ Capture, hot keys, share, undo, settings, glass, haptics, VoiceOver and opening 
 | Hidden display | `CGVirtualDisplay` is private. |
 | The pointer over a tile | Its speed and shape aren't available. `NSCursor.currentSystem` is deprecated; if macOS stops answering, the log says so once. |
 | Window numbers and the four-finger tap | Both need private calls. |
+| See-through glass | The public blur behind a window has fixed strengths. `CGSSetWindowBackgroundBlurRadius` takes a radius; iTerm2 and other terminals use it. It is looked up at launch, and without it the still picture stays. |
