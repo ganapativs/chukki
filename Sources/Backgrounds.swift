@@ -1361,7 +1361,7 @@ enum Backgrounds {
         return c.makeImage()
     }
     /// How much black (light: white) must lie over a picture, 0...1, for Tokens.inkPrimary to be 4.5:1 on all but the worst
-    /// hundredth of it.
+    /// hundredth of it, also on the key cap with a window's number, which makes its place lighter.
     static func veil(_ c: CGContext, _ th: Theme) -> CGFloat {
         guard let px = c.data?.assumingMemoryBound(to: UInt8.self) else { return 0 }
         var seen: [(luma: Int, at: Int)] = []
@@ -1377,7 +1377,8 @@ enum Backgrounds {
             srgbRed: CGFloat(px[i]) / 255, green: CGFloat(px[i + 1]) / 255, blue: CGFloat(px[i + 2]) / 255, alpha: 1)
         let over = th.light ? NSColor.white : NSColor.black
         return stride(from: 0, to: 1, by: 0.01).first {
-            contrast(th.ink, Tokens.inkPrimary, on: mix(over, over: worst, $0)) >= 4.5
+            contrast(
+                th.ink, Tokens.inkPrimary, on: mix(th.ink, over: mix(over, over: worst, $0), Tokens.keyCapFill)) >= 4.5
         } ?? 1
     }
     /// Desktop: the picture as it is on the screen, not blurred. `shoot`: take it now. `small`: from the kept copy, at
@@ -2665,7 +2666,7 @@ extension CanvasView {
             let size = bounds.size
             let glass = finish == .sharp ? "" : " \(finish.rawValue)"
             // the whole screen's picture: the window's size and place only choose the part
-            let screenFrame = (window?.screen ?? NSScreen.main)?.frame ?? .zero
+            let screenFrame = (window?.screen ?? NSScreen.main)?.frame ?? bounds  // no screen for a moment
             let desk =
                 "Desktop \(Int(screenFrame.minX)),\(Int(screenFrame.minY)),"
                 + "\(Int(screenFrame.width))x\(Int(screenFrame.height))@\(Int(backing))x"

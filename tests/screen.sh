@@ -2791,7 +2791,7 @@ u09() {
   req "do=leave" 0.2
   zoom 20
   mouse move view empty
-  for x in Blueprint Dusk Ember Tide Dawn Topo Wave Halftone Glass Void Paper Graphite; do
+  for x in Blueprint Dusk Ember Tide Dawn Topo Wave Halftone Desktop Void Paper Graphite; do
     mk
     req "theme=$x" 0
     waitfor "theme: $x" 4

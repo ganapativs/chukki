@@ -46,7 +46,8 @@ func renderGlass() {
         try! NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .jpeg, properties: [:])!
             .write(to: Backgrounds.deskFile)
     }
-    /// The contrast of the canvas's text on the worst pixel but a hundredth, read from the finished picture.
+    /// The contrast of a window's number on its key cap, the weakest text there is, on the worst pixel but a hundredth,
+    /// read from the finished picture.
     func worst(_ img: CGImage, _ ink: NSColor) -> CGFloat {
         let c = Backgrounds.context(img.width, img.height)!
         c.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
@@ -57,7 +58,7 @@ func renderGlass() {
                 let p = px + y * c.bytesPerRow + x * 4
                 let on = NSColor(
                     srgbRed: CGFloat(p[0]) / 255, green: CGFloat(p[1]) / 255, blue: CGFloat(p[2]) / 255, alpha: 1)
-                all.append(contrast(ink, Tokens.inkPrimary, on: on))
+                all.append(contrast(ink, Tokens.inkPrimary, on: mix(ink, over: on, Tokens.keyCapFill)))
             }
         }
         return all.sorted()[all.count / 50]
@@ -182,7 +183,6 @@ func renderGlass() {
         ok(
             "a new finish makes the picture anew without a look at the screen",
             v.picture !== sharp && v.picture!.width < sharp!.width && v.wallSeen.at == seen)
-        v.wallGen += 1
         v.settingChanged(.theme)
         ok("the same finish again makes nothing", v.picKey?.hasSuffix("Frosted") == true && v.picKey == v.picWanted)
     }
