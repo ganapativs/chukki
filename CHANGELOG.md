@@ -5,7 +5,7 @@
 ### Added
 
 - Glass behind your windows: Settings > Appearance > Finish has Sharp, Clear and Frosted, for the Desktop theme, the photo worlds and your own images. The glass stays lined up with the desktop beside the window, works in full screen, and is only as dark as the windows' names need to be read. It is one still picture, so moving and zooming cost nothing more
-- See-through window: with the Desktop theme on Clear or Frosted, and Chukki as a window, the glass is real. It shows what lies behind, other apps too. It costs nothing at rest and some of the graphics chip while the canvas moves; a switch turns it off
+- See-through window: with the Desktop theme on Clear or Frosted, and Chukki as a window, the glass is real. It shows what lies behind, other apps too. Off at first: it works the graphics chip hard while a video plays or the canvas moves
 - Strength and Tint: how much the glass blurs, and how much colour it has
 
 ### Changed

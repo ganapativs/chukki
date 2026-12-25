@@ -147,7 +147,8 @@ func renderGlass() {
         c.draw(Backgrounds.ci.createCGImage(img, from: img.extent)!, in: CGRect(origin: .zero, size: size))
     }
     func wear(_ theme: String, _ finish: String) {
-        std.setVolatileDomain(["theme": theme, "finish": finish], forName: UserDefaults.argumentDomain)
+        std.setVolatileDomain(
+            ["theme": theme, "finish": finish, "seeThrough": true], forName: UserDefaults.argumentDomain)
         HotSettings.shared.refresh()
     }
     func wait(_ done: () -> Bool) {
