@@ -37,6 +37,23 @@ func renderGlass() {
         "themes with a finish",
         Theme.all.filter(\.supportsFinish).map(\.name) == ["Desktop", "Thar", "Taj", "Borealis", "Spiti"])
 
+    ok(
+        "strength 50 is the finish as meant, 100 twice that, 0 nearly clear; garbage refused",
+        s.glassBlur == 12 && s.set(.finish, "Frosted") && s.glassBlur == 48 && s.set(.glassStrength, "100")
+            && s.glassBlur == 96 && s.set(.glassStrength, "0") && s.glassBlur == 1 && !s.set(.glassStrength, "140")
+            && !s.set(.glassTint, "-5") && s.glassTint == 0 && s.set(.glassTint, "50") && s.glassTint == 0.5)
+
+    // Real glass: only where something lies behind the window that you may see
+    func through(
+        desktop: Bool = true, _ f: Finish = .frosted, wanted: Bool = true, solid: Bool = false, full: Bool = false,
+        stage: Bool = true
+    ) -> Bool { seesThrough(desktop: desktop, finish: f, wanted: wanted, solid: solid, full: full, stage: stage) }
+    ok(
+        "see-through in a window; its picture on a photo, Sharp, switched off, Reduce Transparency, full screen, no hidden display",
+        through() && through(.clear) && !through(desktop: false) && !through(.sharp) && !through(wanted: false)
+            && !through(solid: true) && !through(full: true) && !through(stage: false))
+    ok("macOS still has the blur behind a window", Backgrounds.setBlur != nil)
+
     // Pictures: text on each is readable, whatever they are
     func desktop(w: Int = 1728, h: Int = 1116, _ draw: (CGContext) -> Void) {
         let c = Backgrounds.context(w, h)!
@@ -83,7 +100,7 @@ func renderGlass() {
     for f in [Finish.clear, .frosted] {
         for (name, draw) in looks {
             desktop(draw)
-            let img = Backgrounds.backdrop(.desktop(light: false), size: size, finish: f)
+            let img = Backgrounds.backdrop(.desktop(light: false), size: size, finish: f, blur: f == .clear ? 12 : 48)
             let light = img.map { CustomWallStore.analyzePolarity($0).light } ?? false
             let c = img.map { worst($0, Theme.desktop(light: light).ink) } ?? 0
             ok(
@@ -93,7 +110,7 @@ func renderGlass() {
         // one colour stays one colour to the edge, whatever the picture's size
         for (w, h) in [(1728, 1116), (3456, 2234), (2559, 1441)] {
             desktop(w: w, h: h, grey(0.3))
-            let img = Backgrounds.backdrop(.desktop(light: false), size: size, finish: f)!
+            let img = Backgrounds.backdrop(.desktop(light: false), size: size, finish: f, blur: f == .clear ? 12 : 48)!
             let c = Backgrounds.context(864, 558)!
             c.draw(img, in: CGRect(x: 0, y: 0, width: 864, height: 558))
             let px = c.data!.assumingMemoryBound(to: UInt8.self)
@@ -103,9 +120,17 @@ func renderGlass() {
             }
             ok("\(f.rawValue): no edge on a picture of \(w)x\(h), off by \(edges.max()!) of 255", edges.max()! <= 2)
         }
+        desktop(grey(0.3))
+        let plain = Backgrounds.glass(.desktop(light: false), size, f, blur: 12, dark: 0).map { _ in Backgrounds.dark }
+        let darker = Backgrounds.glass(.desktop(light: false), size, f, blur: 12, dark: 0.5).map { _ in Backgrounds.dark
+        }
+        let most = Backgrounds.glass(.desktop(light: false), size, f, blur: 12, dark: 1).map { _ in Backgrounds.dark }
+        ok(
+            "\(f.rawValue): darkness goes from what text needs to nine tenths (\(plain ?? -1), \(darker ?? -1), \(most ?? -1))",
+            plain == 0 && abs(darker! - 0.45) < 0.01 && abs(most! - 0.9) < 0.01)
         for th in Theme.all where th.isPhotoWorld {
             let at = CACurrentMediaTime()
-            let img = Backgrounds.backdrop(th, size: size, scale: 2, finish: f)
+            let img = Backgrounds.backdrop(th, size: size, scale: 2, finish: f, blur: f == .clear ? 12 : 48)
             ms.append((CACurrentMediaTime() - at) * 1000)
             let c = img.map { worst($0, th.ink) } ?? 0
             ok(
@@ -173,6 +198,31 @@ func renderGlass() {
         host.render(in: c)
         try! NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])!
             .write(to: URL(fileURLWithPath: "\(dir)/glass-\(theme)-\(finish).png"))
+        if theme == "Desktop", glass {  // a window that is never shown turns see-through and back
+            let w = CanvasWindow(
+                contentRect: v.bounds, styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered,
+                defer: false)
+            w.isReleasedWhenClosed = false
+            w.contentView = v
+            v.testStage = true
+            v.layGlass()
+            let on =
+                !w.isOpaque && v.backdrop.isHidden && (v.bg.backgroundColor?.alpha ?? 1) < 0.9
+                && (v.bg.backgroundColor?.alpha ?? 0) >= 0.1 && v.layer?.backgroundColor == nil
+                && tiles.allSatisfy { $0.label.shadowOpacity > 0 }
+            v.filling = true  // on its way into full screen
+            let off =
+                w.isOpaque && !v.backdrop.isHidden && v.bg.backgroundColor?.alpha == 1
+                && v.layer?.backgroundColor?.alpha == 1 && tiles.allSatisfy { $0.label.shadowOpacity == 0 }
+            v.filling = false
+            wear("Graphite", finish)
+            v.applyTheme(animated: true)
+            ok(
+                "\(finish): no background in a window, its picture on the way into full screen, a drawn theme is solid",
+                on && off && w.isOpaque && v.bg.backgroundColor?.alpha == 1 && !v.glassOn)
+            w.contentView = nil
+            w.close()
+        }
         guard shade else { continue }
         // another finish: from the copy, without a look at the screen (it stops what you see for 80 to 170 ms)
         let seen = v.wallSeen.at
@@ -184,6 +234,8 @@ func renderGlass() {
             "a new finish makes the picture anew without a look at the screen",
             v.picture !== sharp && v.picture!.width < sharp!.width && v.wallSeen.at == seen)
         v.settingChanged(.theme)
-        ok("the same finish again makes nothing", v.picKey?.hasSuffix("Frosted") == true && v.picKey == v.picWanted)
+        ok(
+            "the same finish again makes nothing",
+            v.picKey?.hasSuffix(" Frosted 48 0") == true && v.picKey == v.picWanted)
     }
 }

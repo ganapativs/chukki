@@ -395,6 +395,16 @@ struct AppearancePane: View {
                             Text(Copy.Pref.finishNote)
                         }
                         .choices()
+                        if s.finish != .sharp {
+                            percent(Copy.Pref.strength, .glassStrength)
+                            percent(Copy.Pref.tint, .glassTint, note: Copy.Pref.tintNote)
+                            if th.isDesktop {
+                                Toggle(isOn: s.on(.seeThrough)) {
+                                    Text(Copy.Pref.seeThrough)
+                                    Text(Copy.Pref.seeThroughNote)
+                                }
+                            }
+                        }
                     }
                     if th.isAxial {
                         LabeledContent(Copy.Pref.gradient) {
@@ -616,6 +626,34 @@ struct AppearancePane: View {
             Panes.refit()
         }
         .onChange(of: s.deskNote) { _, _ in Panes.refit() }
+        .onChange(of: s.finish) { _, _ in Panes.refit() }
+    }
+
+    /// A share in steps of 5, with a tap of the trackpad at each quarter.
+    private func percent(_ name: String, _ key: SettingKey, note: String? = nil) -> some View {
+        LabeledContent {
+            HStack(spacing: 8) {
+                Slider(
+                    value: Binding(
+                        get: { Double(Int(s.string(key)) ?? 0) },
+                        set: {
+                            let v = Int($0.rounded())
+                            guard String(v) != s.string(key) else { return }
+                            if v % 25 == 0 { haptic(.snap) }
+                            s.set(key, String(v))
+                        }), in: 0...100, step: 5
+                )
+                .frame(width: 170)
+                .accessibilityLabel(name)
+                Text("\(s.string(key))%")
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 38, alignment: .trailing)
+            }
+        } label: {
+            Text(name)
+            if let note { Text(note) }
+        }
     }
 
     @ViewBuilder

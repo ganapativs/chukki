@@ -453,7 +453,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 updateMenuKeys(NSApp.mainMenu?.items ?? [])
             case .theme, .gradient, .gridStyle, .depth, .motion, .snapGrid, .guides, .miniVideo, .newWindowProfile,
                 .batterySaver, .openAtLogin, .updates, .haptics, .liveWindows, .clock, .showMap, .mapOpen, .clickFocus,
-                .ripple, .focusBackdrop, .finish, .halftoneAt, .halftoneCell, .playBar, .equalizer, .eqLook, .eqSmall,
+                .ripple, .focusBackdrop, .finish, .glassStrength, .glassTint, .seeThrough, .halftoneAt, .halftoneCell,
+                .playBar, .equalizer, .eqLook, .eqSmall,
                 .eqColours,
                 .saverEvery, .toolbarPlace, .browserEngines, .disabledBrowsers, .switcherScope, .switcherTabs,
                 .autoStackMedia,
@@ -760,6 +761,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     // A full-screen change counts from its start as well as its end: a display change during the animation
     // overlaps it.
     func windowWillEnterFullScreen(_ n: Notification) {
+        canvas?.filling = true  // its picture before macOS takes one of the window for the way
         DisplayGate.markChanged()
         // Cancel the fallback timer so didEnterFullScreen/didFailToEnterFullScreen owns launching the stage.
         launchStageGen += 1
@@ -772,12 +774,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
     }
     func windowDidFailToEnterFullScreen(_ w: NSWindow) {
+        canvas?.filling = false
         DisplayGate.markChanged()
         if launchStagePending {
             scheduleDeferredLaunchStage()
         }
     }
     func windowDidExitFullScreen(_ n: Notification) {
+        canvas?.filling = false
         DisplayGate.markChanged()
         leaveTimer?.invalidate()
         leaveTimer = nil

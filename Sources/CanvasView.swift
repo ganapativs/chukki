@@ -305,7 +305,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         get { livePinState.ids }
         set { livePinState.ids = newValue }
     }
-    var stages: [CGVirtualDisplay] = [] { didSet { watchLid() } }
+    var stages: [CGVirtualDisplay] = [] {
+        didSet {
+            watchLid()
+            layGlass()
+        }
+    }
     var stageBounds = Area() { didSet { invalidateStageCuts() } }
     var floors: [NSWindow] = []
     var stageCutsCache: (room: CGFloat, cuts: [CGRect])?
@@ -1227,6 +1232,11 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // The theme (Backgrounds.swift): the background group, a bitmap theme's picture and its size key,
     // the depth vignette, the ink of the app's text.
     let bg = CALayer(), backdrop = CALayer(), vignette = CAGradientLayer()
+    /// The window is see-through now (layGlass); on its way into full screen or there; how dark the glass must be for its
+    /// text (Backgrounds.veil).
+    var glassOn = false
+    var filling = false { didSet { layGlass() } }
+    var glassVeil: CGFloat = 0
     var picture: CGImage?, picKey: String?, picWanted: String?, wallGen = 0,
         wallSeen: (url: URL?, at: Double, look: NSAppearance.Name?) = (nil, 0, nil),
         shownLook: String?,

@@ -10,7 +10,7 @@ enum SettingKey: String, CaseIterable {
     case theme, gradient, gridStyle, depth, motion, snapGrid, guides, miniVideo, newWindowProfile, fullScreen
     case hotKeyMods, batterySaver, openAtLogin, updates, haptics, liveWindows, clock, showMap, mapOpen, clickFocus,
         ripple
-    case focusBackdrop, finish
+    case focusBackdrop, finish, glassStrength, glassTint, seeThrough
     case halftoneAt, halftoneCell, playBar, equalizer, eqLook, eqSmall, eqColours, saverEvery, toolbarPlace
     case browserEngines, disabledBrowsers, extensionBridge, switcherScope, switcherTabs
     case autoStackMedia, autoStackDomain, autoColorProfile
@@ -34,7 +34,8 @@ final class Settings: ObservableObject {
         "batterySaver": true, "openAtLogin": false, "updates": true,
         "haptics": "Snaps", "soundFX": "Snaps", "soundVolume": "70",
         "liveWindows": "2", "clock": true, "showMap": false, "mapOpen": false, "clickFocus": false,
-        "focusBackdrop": "Blur", "finish": Finish.sharp.rawValue, "ripple": true,
+        "focusBackdrop": "Blur", "finish": Finish.sharp.rawValue, "glassStrength": "50", "glassTint": "0",
+        "seeThrough": true, "ripple": true,
         "bgParallax": "60", "bgVariant": "0", "bgLightAngle": "",
         "halftoneAt": "0,0", "halftoneCell": "Small",
         "playBar": true, "equalizer": true, "eqLook": Look.mirror.rawValue, "eqSmall": SmallLook.bars.rawValue,
@@ -115,6 +116,11 @@ final class Settings: ObservableObject {
         guard let f = Finish(rawValue: string(.finish)), f != .sharp, theme.supportsFinish else { return .sharp }
         return f
     }
+    /// How strong the glass blurs, in points, and its tint over what text needs, 0...1. Strength 50 is the finish as
+    /// it is meant, 100 twice that.
+    var glassBlur: CGFloat { max(1, (finish == .clear ? 12 : 48) * share(.glassStrength) * 2) }
+    var glassTint: CGFloat { share(.glassTint) }
+    private func share(_ k: SettingKey) -> CGFloat { CGFloat(Int(string(k)) ?? 0) / 100 }
     var gridStyle: GridStyle { theme.gridStyle(string("gridStyle").isEmpty ? nil : string("gridStyle")) }
     var gradient: Gradient { Gradient(string("gradient")) }
     var halftoneCell: CGFloat { Settings.cells[string("halftoneCell")] ?? 1 }
@@ -144,7 +150,7 @@ final class Settings: ObservableObject {
         let raw = d.string(forKey: k) ?? ""
         let s = k == "toolbarPlace" && raw == "Center" ? "Top" : raw
         switch k {
-        case "soundVolume", "bgParallax":
+        case "soundVolume", "bgParallax", "glassStrength", "glassTint":
             if let n = Int(s), (0...100).contains(n), s == String(n) { return s }
             return Settings.defaults[k] as? String ?? ""
         case "bgVariant":
@@ -188,7 +194,8 @@ final class Settings: ObservableObject {
             v = b
         case is String:
             let numericText =
-                (key == "soundVolume" || key == "bgParallax" || key == "bgVariant" || key == "bgLightAngle")
+                (key == "soundVolume" || key == "bgParallax" || key == "glassStrength" || key == "glassTint"
+                    || key == "bgVariant" || key == "bgLightAngle")
                 ? (value as? Int).map(String.init) : nil
             guard let s = text ?? numericText else { return refuse(key, value) }
             switch key {
@@ -244,7 +251,7 @@ final class Settings: ObservableObject {
                     return refuse(key, value)
                 }
                 v = f
-            case "soundVolume", "bgParallax":
+            case "soundVolume", "bgParallax", "glassStrength", "glassTint":
                 if let num = value as? NSNumber, !(value is Bool), !num.doubleValue.isFinite {
                     return refuse(key, value)
                 }

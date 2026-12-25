@@ -65,6 +65,13 @@ extension CanvasView {
             applyTheme()
         case .gridStyle, .halftoneAt, .halftoneCell, .finish:
             applyTheme()
+        case .seeThrough:
+            layGlass()
+        case .glassStrength:
+            layGlass()  // real glass follows the slider at once, its picture a moment later
+            scheduleThemeDebounced()
+        case .glassTint:
+            scheduleThemeDebounced()
         case .bgParallax:
             Backgrounds.syncParallaxSettings()
             layoutDepth()

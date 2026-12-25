@@ -23,8 +23,14 @@ func gridAlpha(_ r: Int, _ u: CGFloat, minor: CGFloat, major: CGFloat) -> CGFloa
 enum Backgrounds {
     // pictures over 4 ms are made here, never on the main thread
     static let queue = DispatchQueue(label: "chukki.backgrounds", qos: .userInitiated)
+    /// macOS's blur behind a window, with a radius (Terminal's; it has no public form). nil: this macOS has it no more, and
+    /// the picture stays.
+    static let setBlur: (@convention(c) (UInt32, Int, Int32) -> Int32)? = dlsym(
+        UnsafeMutableRawPointer(bitPattern: -2), "CGSSetWindowBackgroundBlurRadius"
+    ).map { unsafeBitCast($0, to: (@convention(c) (UInt32, Int, Int32) -> Int32).self) }
     static let ci = CIContext(options: [.cacheIntermediates: false])
     static var why = ""  // queue only: why the last desktop picture was not made
+    static var dark: CGFloat = 0  // queue only: how dark the last glass is
     static var shot = false  // queue only: the last look for the wallpaper took a new picture of it
     /// The desktop picture at the screen's own pixels: Desktop's, when none can be taken (a full screen Space has none).
     static let deskFile =
@@ -903,9 +909,11 @@ enum Backgrounds {
         scale: CGFloat = 1,
         variant: Int? = nil,
         lightAngle: CGFloat? = nil,
-        finish: Finish = .sharp
+        finish: Finish = .sharp,
+        blur: CGFloat = 0,
+        dark: CGFloat = 0
     ) -> CGImage? {
-        if finish != .sharp { return glass(th, size, finish, shoot: shoot) }
+        if finish != .sharp { return glass(th, size, finish, blur: blur, dark: dark, shoot: shoot) }
         if let t = th.texture { return tile(t.kind, t.color) }
         let v = min(max(variant ?? th.variant, 0), 7)
         switch th.backdrop {
@@ -1334,7 +1342,10 @@ enum Backgrounds {
 
     /// Clear and Frosted: the theme's picture, blurred at half `size` and as dark as text on it needs (a light theme: as
     /// white). Made once and shown as a still picture, so a frame costs what it does without: nothing is blurred live.
-    static func glass(_ th: Theme, _ size: CGSize, _ finish: Finish, shoot: CGRect? = nil) -> CGImage? {
+    /// `blur`: in points. `dark`: darker than that, 0...1 of the way to nine tenths.
+    static func glass(
+        _ th: Theme, _ size: CGSize, _ finish: Finish, blur: CGFloat, dark: CGFloat, shoot: CGRect? = nil
+    ) -> CGImage? {
         let half = CGSize(width: max(8, (size.width / 2).rounded()), height: max(8, (size.height / 2).rounded()))
         let src: CGImage?
         switch th.backdrop {
@@ -1350,13 +1361,15 @@ enum Backgrounds {
             .translatedBy(x: -CGFloat(src.width) / 2, y: -CGFloat(src.height) / 2)
         // clamped before it is scaled: after, its outer pixels are half see-through, a dark edge
         let blurred = CIImage(cgImage: src).clampedToExtent().transformed(by: place, highQualityDownsample: true)
-            .applyingGaussianBlur(sigma: finish == .clear ? 6 : 24)
+            .applyingGaussianBlur(sigma: blur / 2)
             .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: finish == .clear ? 1.2 : 1.35])
         guard let soft = ci.createCGImage(blurred, from: all) else { return nil }
         c.draw(soft, in: all)
         // Desktop's text is dark or white by its picture
         let th = th.isDesktop ? .desktop(light: CustomWallStore.analyzePolarity(soft).light) : th
-        c.setFillColor(gray: th.light ? 1 : 0, alpha: veil(c, th))
+        let need = veil(c, th)
+        self.dark = need + max(0, 0.9 - need) * dark
+        c.setFillColor(gray: th.light ? 1 : 0, alpha: self.dark)
         c.fill(all)
         return c.makeImage()
     }
@@ -2664,7 +2677,8 @@ extension CanvasView {
             let at = th.name == "Halftone" ? s.halftoneAt : .zero
             let cell = s.halftoneCell
             let size = bounds.size
-            let glass = finish == .sharp ? "" : " \(finish.rawValue)"
+            let (blur, dark) = (s.glassBlur, s.glassTint)
+            let glass = finish == .sharp ? "" : " \(finish.rawValue) \(Int(blur)) \(Int(dark * 100))"
             // the whole screen's picture: the window's size and place only choose the part
             let screenFrame = (window?.screen ?? NSScreen.main)?.frame ?? bounds  // no screen for a moment
             let desk =
@@ -2758,7 +2772,9 @@ extension CanvasView {
                         Backgrounds.shot = false
                         let img = Backgrounds.backdrop(
                             t, size: renderSize, shoot: shoot, at: at, cell: cell,
-                            scale: backing, variant: variant, lightAngle: lightAngle, finish: finish)
+                            scale: backing, variant: variant, lightAngle: lightAngle, finish: finish, blur: blur,
+                            dark: dark)
+                        let veil = Backgrounds.dark
                         let light = t.isDesktop ? img.map { CustomWallStore.analyzePolarity($0).light } : nil
                         let ms = Int((CACurrentMediaTime() - t0) * 1000)
                         let why = Backgrounds.why
@@ -2775,6 +2791,7 @@ extension CanvasView {
                             worldPlanesReady = nil
                             self.picKey = key
                             self.picture = img
+                            self.glassVeil = veil
                             if t.isDesktop {
                                 Settings.shared.deskNote = img == nil ? Copy.Pref.deskFallback : ""
                             }
@@ -2844,6 +2861,10 @@ extension CanvasView {
             spreads.append(f)
             DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.lightSpread) { [weak self] in self?.endSpread(f) }
         } else if animated, let shown = shownLook, look != shownLook {
+            if glassOn {  // it leaves from its picture, which looks the same
+                backdrop.isHidden = false
+                bg.backgroundColor = Theme.black.cgColor
+            }
             if !calm, !shown.hasPrefix(th.name + " ") {
                 pour(from: pourAt ?? CGPoint(x: bounds.midX, y: bounds.midY))
             } else {
@@ -2946,6 +2967,7 @@ extension CanvasView {
             inkLook = ik
             paintInk(th)
         }
+        layGlass()
         CATransaction.commit()
         layoutGrid()
         layoutDepth()
@@ -3185,7 +3207,8 @@ extension CanvasView {
     /// Text on a picture of your own, sharp: one ink cannot be read on all of it (white on mid grey is 3.7:1), so it stands on
     /// a soft shade of the theme's base. Drawn once and kept, so a moving canvas does not blur it anew each frame.
     func halo(_ l: CALayer, _ th: Theme) {
-        let on = (th.isDesktop || th.isCustom) && Settings.shared.finish == .sharp  // glass is dark enough itself
+        // a picture on glass is dark enough itself; what lies behind a see-through window can be a white page
+        let on = (th.isDesktop || th.isCustom) && (Settings.shared.finish == .sharp || glassOn)
         l.shadowOpacity = on ? 0.9 : 0
         l.shadowColor = th.base.cgColor
         l.shadowRadius = 3
@@ -3544,6 +3567,39 @@ extension CanvasView {
         }
     }
 
+    /// Real glass: with Desktop on Clear or Frosted the canvas has no background, and macOS blurs what lies behind the
+    /// window. That costs nothing while the canvas rests, and the graphics chip while it moves (measured: 35% against 0
+    /// for the picture, the same at any strength). The picture stands in where there is nothing to see (seesThrough).
+    func layGlass() {
+        guard let w = window, let setBlur = Backgrounds.setBlur else { return }
+        let s = Settings.shared
+        let on =
+            picture != nil
+            && seesThrough(
+                desktop: s.theme.isDesktop, finish: s.finish, wanted: s.bool(.seeThrough), solid: solidMaterials,
+                full: filling || w.styleMask.contains(.fullScreen), stage: !stages.isEmpty)
+        guard on || glassOn else { return }
+        let changed = on != glassOn
+        glassOn = on
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let th = s.theme
+        bg.backgroundColor  // never quite clear: a click falls through a pixel that is
+        = on ? (th.light ? Theme.white : Theme.black).withAlphaComponent(max(glassVeil, 0.1)).cgColor : th.base.cgColor
+        backdrop.isHidden = on || !th.bitmap || th.texture != nil
+        layer?.backgroundColor = on ? nil : th.base.cgColor
+        if changed {
+            w.isOpaque = !on
+            w.backgroundColor = on ? .clear : .windowBackgroundColor
+            w.invalidateShadow()
+            for t in tiles.values + loaders { halo(t.label, th) }
+            halo(timeClock.layer, th)
+            log("glass: \(on ? "see-through" : "its picture")")
+        }
+        CATransaction.commit()
+        _ = setBlur(CGSMainConnectionID(), w.windowNumber, on ? Int32(s.glassBlur) : 0)
+    }
+
     /// Desktop: the part of the picture that lies under the window, pixel for pixel, so it looks like glass.
     func layoutDesk() {
         let all = CGRect(x: 0, y: 0, width: 1, height: 1)
@@ -3589,6 +3645,11 @@ extension CanvasView {
     }
 }
 
+/// Real glass, not its picture? In full screen there is nothing behind the canvas. Without the hidden display the
+/// browsers' own windows lie there, each seen twice.
+func seesThrough(desktop: Bool, finish: Finish, wanted: Bool, solid: Bool, full: Bool, stage: Bool) -> Bool {
+    desktop && finish != .sharp && wanted && !solid && !full && stage
+}
 /// Does the desktop picture you see now belong behind the canvas? A full screen Space has none of its own.
 func deskIsHere(active: Bool, full: Bool) -> Bool { active || full }
 /// Another wallpaper, or one taken half an hour ago: some change with the time of day under the same name.

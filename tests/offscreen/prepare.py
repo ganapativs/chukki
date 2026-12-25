@@ -80,6 +80,9 @@ swap_all(sources, r"NSApp\.activate\(ignoringOtherApps: true\)", "()", min_count
 swap("Sources/AppStates.swift", r"\(\)\n\s*window\?\.displayIfNeeded\(\)\n\s*window\?\.makeFirstResponder\(self\)\n", "\n")
 # Glass needs the screen, so it is drawn in its solid look.
 swap("Sources/Tokens.swift", r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceTransparency \}", "drawSolid }")
+# A hidden display that is not there, for see-through glass.
+swap("Sources/Backgrounds.swift", r"stage: !stages\.isEmpty\)", "stage: testStage)")
+swap("Sources/CanvasView.swift", r"var glassOn = false", "var testStage = false, glassOn = false")
 # Desktop's picture is the test's own, never the one on this Mac's screen.
 swap("Sources/Backgrounds.swift", r"guard CGPreflightScreenCaptureAccess\(\) else", "guard getppid() < 0 else")
 # The same answers on every Mac, GitHub's small virtual screen with Reduce Motion and Reduce Transparency on included:

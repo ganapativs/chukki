@@ -311,6 +311,9 @@ enum IssueReporter {
         let pairs: [(String, Any)] = [
             ("theme", s.theme.name),
             ("finish", s.finish.rawValue),
+            ("glassStrength", s.string(.glassStrength)),
+            ("glassTint", s.string(.glassTint)),
+            ("seeThrough", s.bool(.seeThrough)),
             ("gridStyle", s.gridStyle.rawValue),
             ("bgVariant", s.bgVariantIndex),
             ("bgParallax", s.string(.bgParallax)),
