@@ -283,9 +283,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var growing = false  // setLive waits for its moment
     // Lid.swift. lidAway: no hidden display, the lid falls or is shut; fellAt: when it last fell
     // lidPage, lidFront: as it fell, a page was in full screen, the canvas was in front; tucked: the browsers it hides;
-    // picturesKept: the tiles hold their pictures for it, not for a page's full screen
+    // picturesKept: the tiles hold their pictures for it, not for a page's full screen; lidRests: shut, and you work on
+    // another screen (lidRest); lidStaySaid: when the log last said that the display stays
     var lidWatch: LidWatch?, lidAway = false, fellAt = -99.0, lidPage = false, lidFront = false, picturesKept = false,
-        tuckedOnce = false, untuckGen = 0,
+        tuckedOnce = false, untuckGen = 0, lidRests = false, lidStaySaid = -99.0,
         tucked: Set<pid_t> = [],
         lidPageWas: (id: CGWindowID, size: CGSize)?,
         lidBackGen = 0

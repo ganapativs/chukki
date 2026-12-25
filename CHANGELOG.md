@@ -10,7 +10,8 @@
 ### Fixed
 
 - A split opens at its full height the first time after a start. Its two windows came back a little too short, and grew a moment after the split had opened
-- Closing the lid with another screen attached: the browser windows stay out of sight until they are back in Chukki, as they do with no other screen. They lay on your desktop for some seconds after the unlock
+- Closing the lid with another screen attached could stop macOS's window server. Chukki now rests while the lid is shut: your browser windows show on the other screen as plain windows, and go back to their places when you open the lid
+- A lid lowered slowly is seen in time too. It was noticed only as it shut, too late to take the hidden display away
 - No "Windows stopped updating" message for the time the lid was shut while the Mac stayed awake
 
 ## 1.9.0

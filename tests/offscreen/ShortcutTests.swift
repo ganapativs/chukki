@@ -2151,6 +2151,19 @@ private func lidTuck(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Void) {
     rest()
     ok("but not for ever, if it does not come", v.tucked.isEmpty)
     a.staged = true
+    // the lid is shut: no hidden display comes, with another screen on the browsers show there
+    defer { (v.lidRests, v.tuckedOnce, v.picturesKept) = (false, false, false) }
+    (v.tucked, v.tuckedOnce, v.picturesKept) = ([its], true, true)
+    v.lidRest(shut: true, outside: false, locked: false)
+    ok("a shut lid and no other screen: the browsers stay hidden", v.tucked == [its] && !v.lidRests)
+    v.lidRest(shut: true, outside: true, locked: true)
+    ok("nor do they show behind the lock screen", v.tucked == [its] && !v.lidRests)
+    v.lidRest(shut: true, outside: true, locked: false)
+    ok(
+        "shut with another screen on: they show there, the tiles keep their pictures",
+        v.tucked.isEmpty && v.lidRests && v.picturesKept && v.tuckedOnce)
+    v.lidRest(shut: false, outside: true, locked: false)
+    ok("the lid opens: they may hide once more, until their windows have their places", !v.lidRests && !v.tuckedOnce)
     // new places after a lid close
     ok("a window whose place is another one goes there", v.mustMove(a, from: .zero))
     ok("one whose place stayed does not move", !v.mustMove(a, from: v.place(a)?.origin))
