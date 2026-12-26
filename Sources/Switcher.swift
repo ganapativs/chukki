@@ -110,6 +110,7 @@ final class Backdrop: NSView {
     var onClick: (() -> Void)?
     weak var panel: NSView?
     let isSolid: Bool
+    private weak var effectView: NSVisualEffectView?
     private weak var veilView: NSView?
     init(frame: NSRect, solid: Bool, light: Bool) {
         self.isSolid = solid
@@ -126,6 +127,7 @@ final class Backdrop: NSView {
         v.state = .active
         v.autoresizingMask = [.width, .height]
         addSubview(v)
+        effectView = v
         let d = NSView(frame: bounds)
         d.wantsLayer = true
         d.layer!.backgroundColor = Tokens.veil(light: light).cgColor
@@ -134,8 +136,14 @@ final class Backdrop: NSView {
         veilView = d
     }
     required init?(coder: NSCoder) { fatalError() }
+    func setBlurActive(_ active: Bool) {
+        guard let v = effectView else { return }
+        let want: NSVisualEffectView.State = active ? .active : .inactive
+        if v.state != want { v.state = want }
+    }
     func configure(frame: NSRect, light: Bool) {
         if self.frame != frame { self.frame = frame }
+        setBlurActive(true)
         if isSolid {
             layer?.backgroundColor = Tokens.scrim.cgColor
         } else {
@@ -558,6 +566,9 @@ final class Switcher: NSObject, NSTextFieldDelegate {
     /// Backwards-compatible window list for tests and callers inspecting matched parent tiles.
     var shown: [Tile] { shownItems.map(\.tile) }
     var pick = 0, wasApp: NSRunningApplication?
+    /// Latest modal-time frames keyed by tile ID so arrowing Down -> Up stays current without mutating occluded
+    /// background tile layers underneath the static 4K modal blur.
+    var modalPreviewCache: [CGWindowID: (surface: Any, rect: CGRect)] = [:]
     private var indexGen = 0
     private var rowPool: [SwitcherRow] = []
     var currentItem: SwitcherItem? { shownItems.indices.contains(pick) ? shownItems[pick] : nil }
@@ -862,7 +873,10 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         previewWrap.isHidden = currentItem == nil
         preview.isHidden = currentItem == nil
         let (previewSurface, previewRect) =
-            current.map { v.latestSurface(for: $0) } ?? (nil, CGRect(x: 0, y: 0, width: 1, height: 1))
+            current.map { t -> (Any?, CGRect) in
+                if let hit = modalPreviewCache[t.id] { return (hit.surface, hit.rect) }
+                return v.latestSurface(for: t)
+            } ?? (nil, CGRect(x: 0, y: 0, width: 1, height: 1))
         preview.contents = previewSurface
         preview.contentsRect = previewRect
         if case .tab(_, let tab, let winName, _, _, _) = currentItem {
@@ -1088,7 +1102,21 @@ extension CanvasView {
     func closeModal(animated: Bool = true) {
         guard let m = modal else { return }
         modal = nil
+        let cachedPreviews = switcher?.modalPreviewCache ?? [:]
+        switcher?.modalPreviewCache.removeAll()
         switcher = nil
+        if !cachedPreviews.isEmpty {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for (id, entry) in cachedPreviews {
+                if let t = tiles[id], t.paused != .concealed, t.sizing == nil, t.morphHold == nil {
+                    show(t, entry.surface)
+                    if t.unveil || isWaking(t) || t.paused == .stale || t.frostSpot != nil { firstPicture(t) }
+                    t.pickFilter(cam.scale * (window?.backingScaleFactor ?? 2))
+                }
+            }
+            CATransaction.commit()
+        }
         scenesPanel = nil
         tour = nil
         if let active = issueSession {
@@ -1119,10 +1147,12 @@ extension CanvasView {
                 views.forEach { v in
                     // Keep pooled backdrop attached if a new modal immediately reused it.
                     if v === m.backdrop, reused { return }
+                    if v === m.backdrop { m.backdrop.setBlurActive(false) }
                     v.removeFromSuperview()
                 }
             }
         } else {
+            m.backdrop.setBlurActive(false)
             views.forEach { $0.removeFromSuperview() }
         }
         CATransaction.begin()

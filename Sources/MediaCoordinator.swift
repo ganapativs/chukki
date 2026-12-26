@@ -2,6 +2,58 @@
 import AppKit
 import ScreenCaptureKit
 
+/// Thread-safe caches for browser AX lookups on `mediaQueue` so missing tab strips and unchanged video pages
+/// are not re-walked on every 2 s poll.
+final class MediaLookupCache {
+    private let lock = NSLock()
+    private var tabStripMissAt: [CGWindowID: Double] = [:]
+    private var postedByID: [CGWindowID: (title: String, part: String, at: Double, song: Song?)] = [:]
+
+    func shouldSkipTabStripSearch(for id: CGWindowID, now: Double, ttl: Double = 10.0) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let at = tabStripMissAt[id] else { return false }
+        return now - at < ttl
+    }
+
+    func recordTabStripMiss(for id: CGWindowID, at now: Double) {
+        lock.lock()
+        tabStripMissAt[id] = now
+        lock.unlock()
+    }
+
+    func clearTabStripMiss(for id: CGWindowID) {
+        lock.lock()
+        tabStripMissAt.removeValue(forKey: id)
+        lock.unlock()
+    }
+
+    func cachedPosted(
+        for id: CGWindowID, title: String, partKey: String, now: Double,
+        positiveTTL: Double = 12.0, negativeTTL: Double = 4.0
+    ) -> (hit: Bool, song: Song?) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = postedByID[id], entry.title == title, entry.part == partKey else { return (false, nil) }
+        let ttl = entry.song != nil ? positiveTTL : negativeTTL
+        guard now - entry.at < ttl else { return (false, nil) }
+        return (true, entry.song)
+    }
+
+    func storePosted(for id: CGWindowID, title: String, partKey: String, at now: Double, song: Song?) {
+        lock.lock()
+        postedByID[id] = (title, partKey, now, song)
+        lock.unlock()
+    }
+
+    func prune(keeping validIDs: Set<CGWindowID>) {
+        lock.lock()
+        tabStripMissAt = tabStripMissAt.filter { validIDs.contains($0.key) }
+        postedByID = postedByID.filter { validIDs.contains($0.key) }
+        lock.unlock()
+    }
+}
+
 struct MediaState {
     var sweptAt = -99.0
     var soundOnAt = -99.0
@@ -15,9 +67,16 @@ struct MediaState {
     var videoCutGen: [CGWindowID: UInt64] = [:]
     var artGen: [CGWindowID: UInt64] = [:]
     var artRank: [CGWindowID: Int] = [:]
+    var lastArtHash: [CGWindowID: Int] = [:]
+    var lastArtFreshGen: [CGWindowID: UInt64] = [:]
     var onsetGen: [CGWindowID: UInt64] = [:]
     var drmOut: [CGWindowID: DRMOutWatch] = [:]
+    var cache = MediaLookupCache()
+    var mediaDirty = false
+    var artDirty: Set<CGWindowID> = []
+    var lastBridgeAudioSig = ""
     var pipProbeAt = -99.0
+    var pipProbeBackoff = 1.5
     var pipProbing = false
     var pipProbeGen: UInt64 = 0
     var musicHeard = false
@@ -41,14 +100,40 @@ struct PIDWindowAudioCandidate {
     var isWeb: Bool = false
 }
 
-/// True only when it is safe to walk a window's `AXWebArea` DOM or activate page-button accessibility.
-/// Guarantees zero `AXWebArea` walks, zero DOM search predicates, and zero `AXEnhancedUserInterface` writes
-/// on quiet windows or focused multi-tab browser processes.
+/// True when a web-app shim (`isWeb == true`) could be producing the active CoreAudio output/input:
+/// matches either the shim's own PID/bundle or its host browser family (Chrome PWAs emit audio through their
+/// host browser's Audio Service helper), and treats a nil bundle ID (synthetic test tiles) as eligible only while
+/// tracked audio output or input is active.
+func webAppMatchesAudio(
+    pid: pid_t, bundleID: String?, outputPIDs: Set<pid_t>, inputPIDs: Set<pid_t>,
+    outputBundles: Set<String>, inputBundles: Set<String>, anyOutput: Bool, anyInput: Bool
+) -> Bool {
+    guard anyOutput || anyInput else { return false }
+    if outputPIDs.contains(pid) || inputPIDs.contains(pid) { return true }
+    guard let bundleID, !bundleID.isEmpty else { return true }
+    let reg = BrowserRegistry.shared
+    if reg.matchesAudioOutput(tileBundleID: bundleID, outputBundles: outputBundles)
+        || reg.matchesAudioOutput(tileBundleID: bundleID, outputBundles: inputBundles)
+    {
+        return true
+    }
+    if let host = reg.hostBrowser(of: bundleID) {
+        return reg.matchesAudioOutput(tileBundleID: host, outputBundles: outputBundles)
+            || reg.matchesAudioOutput(tileBundleID: host, outputBundles: inputBundles)
+    }
+    return false
+}
+
+/// True only when it is safe to walk a window's `AXWebArea` DOM.
+/// By default (`readOnly == false`), eager DOM accessibility activation (`openKey`/`askOpen`) is restricted strictly
+/// to isolated web-app processes (`isWeb == true`); `readOnly == true` permits passive read-only lookups (`posted`,
+/// delayed `askVideos`) on non-focused active front tabs without ever writing `AXEnhancedUserInterface`.
 func canInspectBrowserDOM(
-    isWeb: Bool, isAudio: Bool, inFront: Bool, isFocusedWindow: Bool, isFocusedBrowserProcess: Bool
+    isWeb: Bool, isAudio: Bool, inFront: Bool, isFocusedWindow: Bool, isFocusedBrowserProcess: Bool,
+    readOnly: Bool = false
 ) -> Bool {
     if isWeb { return isAudio }
-    return isAudio && inFront && !isFocusedWindow && !isFocusedBrowserProcess
+    return readOnly && isAudio && inFront && !isFocusedWindow && !isFocusedBrowserProcess
 }
 
 /// True when a window transitioning from `.audio` to `.quiet` should remain in `playHeld` (5-minute PlayBar
@@ -122,6 +207,12 @@ func focusedSiblingWebAudioWindow(
 }
 
 extension CanvasView {
+    /// True whenever Chukki's canvas cannot be seen (another Space, occluded, hidden, or sleeping).
+    /// Headless/offscreen test canvases (`window == nil`) keep `outOfSight == false` so tests run normally.
+    var isMediaAway: Bool {
+        outOfSight || NSApp.isHidden || systemAsleep
+    }
+
     /// Returns true only when no other window or playing track could steal a system media key.
     /// last: it began or stopped after every other player, so macOS gives it a play too.
     func canSendMediaKey(for w: Tile, trackKey: String?, want: Bool?, last: Bool = false) -> Bool {
@@ -184,13 +275,14 @@ extension CanvasView {
     /// Schedules lightweight post-onset checks (+150 ms, +450 ms, +1100 ms) so browsers that expose AX tab audio
     /// 150-900 ms after CoreAudio starts are caught immediately, cancelling remaining bursts once locked in.
     func armMediaOnsetBursts(at now: Double) {
+        guard !isMediaAway else { return }
         guard now - mediaState.burstArmedAt > 1.15 else { return }
         cancelMediaOnsetBursts()
         mediaState.burstArmedAt = now
         for delay in [0.15, 0.45, 1.10] {
             let item = DispatchWorkItem { [weak self] in
                 guard let self, !Tile.quitting else { return }
-                if self.hasLockedActiveTrackAndCover() {
+                if self.isMediaAway || self.hasLockedActiveTrackAndCover() {
                     self.cancelMediaOnsetBursts()
                     return
                 }
@@ -238,8 +330,37 @@ extension CanvasView {
     /// lockout while browsers populate their AX audio markers.
     func lookMedia(force: Bool, burst: Bool) {
         guard !Tile.quitting else { return }
+        let away = isMediaAway
+        setCanvasMediaAway(away)
+        // Suspend all browser AX and CoreAudio polling while Chukki is out of sight; remember dirty state so
+        // returning to sight runs one immediate sync.
+        if away {
+            if force {
+                mediaState.mediaDirty = true
+                cancelMediaOnsetBursts()
+            }
+            return
+        }
+        var effectiveForce = force
+        if mediaState.mediaDirty {
+            mediaState.mediaDirty = false
+            effectiveForce = true
+        }
+        NowPlayingBridge.shared.fetchIfDirty()
+        NativeMusicBridge.shared.flushPendingArtwork()
+        if !mediaState.artDirty.isEmpty {
+            let dirtyIDs = mediaState.artDirty
+            mediaState.artDirty.removeAll()
+            for id in dirtyIDs {
+                if let t = tiles[id], t.window != nil, !t.closing, t.song != nil,
+                    t.artOf != t.song?.title || t.art == nil
+                {
+                    artLater(t)
+                }
+            }
+        }
         let asked = CACurrentMediaTime()
-        if force {
+        if effectiveForce {
             // Set soundOnAt synchronously before `mediaBusy` or `sweep` so t = 0 and queued follow-ups always sweep.
             if !burst {
                 soundOnAt = asked
@@ -249,25 +370,24 @@ extension CanvasView {
             }
         }
         if CanvasView.shouldSkipLookMedia(
-            force: force, hasSoundWatch: soundWatch != nil, mediaOn: mediaOn,
+            force: effectiveForce, hasSoundWatch: soundWatch != nil, mediaOn: mediaOn,
             anyActive: tiles.values.contains(where: { $0.media != .quiet }), mediaAgain: mediaAgain,
             elapsed: asked - mediaAt)
         {
             return
         }
-        if !force, window?.isOnActiveSpace == false, playBar == nil, !mediaAgain, asked - mediaAt < 6.0 { return }
         layoutPlay()
         guard !mediaBusy else {
             mediaAgain = true
-            if force { mediaState.forceAgain = true }
+            if effectiveForce { mediaState.forceAgain = true }
             return
         }  // a hung Chrome: no pile of looks on mediaQueue, one when this ends
         let focusID = (inside ?? focus)?.id
         let focusedBrowserPIDs = focusedMultiTabBrowserPIDs()
         let all = tiles.values.filter { $0.window != nil && $0.ax != nil }.map {
             (
-                $0, $0.ax!, $0.tabStrip ?? ($0.isWeb ? $0.ax : nil),
-                // A web app: its whole window above the page
+                $0, $0.ax!, $0.isWeb ? nil : $0.tabStrip,
+                // Web apps have no tab strip; only inspect their window title.
                 $0.media != .quiet,
                 // Main thread's
                 $0.tabTitle ?? $0.window?.title ?? "",
@@ -285,7 +405,7 @@ extension CanvasView {
         let shown = all.contains { $0.3 }
         let canvasVisible = window?.occlusionState.contains(.visible) != false && window?.isOnActiveSpace != false
         let sweep =
-            force
+            effectiveForce
             || asked - sweptAt > 9.5 || !mediaOn
             // Chrome marks the page up to 4 s after its sound
             || asked - soundOnAt < 5
@@ -293,18 +413,22 @@ extension CanvasView {
             // windows at the first look that hears sound, then every 10 s (not every look while no mark
             // shows: Edge playing music, a silent AudioContext).
             || asked - (playAsk.values.map(\.at).max() ?? -99) < 12
-        // Zero-AX fast path: when the optional MV3 ExtensionBridge is connected, check audible tabs directly.
+        // Zero-AX fast path: when the optional MV3 ExtensionBridge is connected, map live audible tabs per window so
+        // mediaQueue skips AX tab-strip walks for covered Chromium windows.
+        var bridgeAudioByID: [CGWindowID: (audible: Bool, inFront: Bool, title: String?)] = [:]
         if BrowserRegistry.shared.isBridgeConnected {
-            let audible = BrowserRegistry.shared.audibleBridgeTabs()
-            if !audible.isEmpty {
-                for t in tiles.values {
-                    let wt = t.tabTitle ?? t.window?.title ?? ""
-                    let bridgeTabs = BrowserRegistry.shared.bridgeTabs(
-                        forWindowID: t.id, title: wt, bundleID: t.app?.bundleIdentifier)
-                    if let playing = bridgeTabs.first(where: { $0.audible && !$0.muted }) {
-                        if t.media == .quiet { setMedia(t, .audio) }
-                        t.soundOf = playing.title
-                    }
+            for t in tiles.values where !t.isWeb {
+                let wt = t.tabTitle ?? t.window?.title ?? ""
+                let bridgeTabs = BrowserRegistry.shared.bridgeTabs(
+                    forWindowID: t.id, title: wt, bundleID: t.app?.bundleIdentifier)
+                guard !bridgeTabs.isEmpty else { continue }
+                if let playing = bridgeTabs.first(where: { $0.audible && !$0.muted }) {
+                    let inFront = playing.active || titlesMatch(wt, playing.title)
+                    bridgeAudioByID[t.id] = (true, inFront, playing.title)
+                    if t.media == .quiet { setMedia(t, .audio) }
+                    t.soundOf = playing.title
+                } else {
+                    bridgeAudioByID[t.id] = (false, false, nil)
                 }
             }
         }
@@ -322,7 +446,6 @@ extension CanvasView {
         let prevOutputPIDs = mediaState.activeOutputPIDs
         let activeTrackedMusicApps = Set(appTracks.values.filter(\.on).map(\.app))
         mediaBusy = true
-        let marked = tiles.values.contains { $0.media == .recording }
         mediaQueue.async { [weak self] in
             guard let self else { return }
             let on = chromeAudioState(ids)
@@ -330,7 +453,7 @@ extension CanvasView {
             defer {
                 DispatchQueue.main.async {  // after the marks below
                     self.mediaBusy = false
-                    if sweep, on.output || on.input || !force {
+                    if sweep, on.output || on.input || !effectiveForce {
                         self.sweptAt = asked
                     }
                     let known = !all.isEmpty && (!on.input || self.tiles.values.contains { $0.media == .recording })
@@ -387,6 +510,7 @@ extension CanvasView {
                 self.mediaState.activeOutputPIDs = on.outputPIDs
                 if (self.mediaOn && !was) || !newlyStartedPIDs.isEmpty {
                     self.soundOnAt = asked
+                    self.wakeMediaTimer()
                     self.armMediaOnsetBursts(at: asked)
                 }
                 if !on.output, self.nowPlayingOn, npID == self.nowPlayingTileID { self.nowPlayingOn = false }
@@ -410,18 +534,24 @@ extension CanvasView {
                 }
             }
             guard on.output || on.input || shown else { return }
-            let call = on.input && !marked  // a call began: find its window now, not at the next sweep
             let ws = all.filter {
-                // Always inspect active media tiles, web apps, players with known keys, or titles carrying audio text.
-                // Quiet multi-tab browser windows are only touched when CoreAudio reports their own PID/bundle.
+                // Always inspect active media tiles, web apps whose own PID or host browser family is outputting,
+                // players with known keys, bridge-audible windows, titles carrying audio text, or browser windows
+                // whose own PID/bundle is actively outputting audio (quiet browser processes remain 0-IPC).
                 let audioMatch =
                     on.outputPIDs.contains($0.7) || on.inputPIDs.contains($0.7)
                     || BrowserRegistry.shared.matchesAudioOutput(tileBundleID: $0.6, outputBundles: on.outputBundles)
                     || BrowserRegistry.shared.matchesAudioOutput(tileBundleID: $0.6, outputBundles: on.inputBundles)
-                return $0.3 || $0.5 != nil || $0.0.songKeysHeard[1] != nil
+                let webAudioMatch =
+                    $0.5 != nil
+                    && webAppMatchesAudio(
+                        pid: $0.7, bundleID: $0.6, outputPIDs: on.outputPIDs, inputPIDs: on.inputPIDs,
+                        outputBundles: on.outputBundles, inputBundles: on.inputBundles,
+                        anyOutput: on.output, anyInput: on.input)
+                return $0.3 || webAudioMatch || $0.0.songKeysHeard[1] != nil
                     || soundSaid(title: $0.4, tabs: []) != nil
+                    || bridgeAudioByID[$0.0.id]?.audible == true
                     || audioMatch
-                    || (call && on.inputPIDs.contains($0.7))
             }.map { ($0.0, $0.1, $0.2, $0.4, $0.5, $0.6, $0.7, $0.9) }
             var old: [Tile] = []
             let recentInputForMark =
@@ -444,13 +574,66 @@ extension CanvasView {
                     return (t, .quiet, strip, nil, nil, nil, nil, false, [nil, nil, nil], false, nil, false)
                 }
                 let title = axString(ax, kAXTitleAttribute) ?? title
-                let s = strip ?? findTabStrip(ax)
-                let names = s.map(tabNames) ?? []
-                // The title of now: Chrome sends no notice when a sound ends, and the kept one said
-                // "Audio playing" for good.
-                var resolvedOf = soundSaid(title: title, tabs: names)
-                var inFront = soundSaid(title: title, tabs: []) != nil
-                var m = mediaSaid(title: title, tabs: names)
+                let titleAudio = soundSaid(title: title, tabs: [])
+                var keepStrip = web != nil ? nil : strip
+                var names: [String] = []
+                var resolvedOf: String?
+                var inFront = false
+                var m: Media = .quiet
+                if let bridge = bridgeAudioByID[t.id] {
+                    // ExtensionBridge already supplies live audible/muted/active state without AX tab walks.
+                    resolvedOf =
+                        bridge.audible
+                        ? (bridge.title ?? BrowserRegistry.shared.cleanTitle(title, bundleID: bundleID)) : nil
+                    inFront = bridge.audible && bridge.inFront
+                    m = bridge.audible ? .audio : .quiet
+                } else if web != nil {
+                    // Chrome PWAs expose their audio indicator in window chrome above AXWebArea (not always in
+                    // kAXTitleAttribute). Skip the chrome walk if the title already carries the audio marker
+                    // (and no microphone input is active); otherwise walk chrome above AXWebArea only.
+                    if titleAudio != nil, !on.input {
+                        resolvedOf = titleAudio
+                        inFront = true
+                        m = mediaSaid(title: title, tabs: [])
+                    } else {
+                        names = tabNames(ax)
+                        resolvedOf = soundSaid(title: title, tabs: names)
+                        inFront = resolvedOf != nil
+                        m = mediaSaid(title: title, tabs: names)
+                    }
+                } else if titleAudio != nil, !on.input, t.songKeysHeard[1] == nil || t.keyWas != false {
+                    // Front tab already declares audio in the window title: skip walking sibling tabs.
+                    resolvedOf = titleAudio
+                    inFront = true
+                    m = mediaSaid(title: title, tabs: [])
+                } else {
+                    var s = strip
+                    if s == nil,
+                        !self.mediaState.cache.shouldSkipTabStripSearch(for: t.id, now: asked)
+                            || (effectiveForce && !burst)
+                    {
+                        if let foundStrip = findTabStrip(ax) {
+                            s = foundStrip
+                            self.mediaState.cache.clearTabStripMiss(for: t.id)
+                        } else {
+                            self.mediaState.cache.recordTabStripMiss(for: t.id, at: asked)
+                        }
+                    }
+                    if let s {
+                        names = tabNames(s)
+                        if names.isEmpty {
+                            self.mediaState.cache.recordTabStripMiss(for: t.id, at: asked)
+                            keepStrip = nil
+                        } else {
+                            keepStrip = s
+                        }
+                    }
+                    // The title of now: Chrome sends no notice when a sound ends, and the kept one said
+                    // "Audio playing" for good.
+                    resolvedOf = soundSaid(title: title, tabs: names)
+                    inFront = titleAudio != nil
+                    m = mediaSaid(title: title, tabs: names)
+                }
                 // Attribute active call/microphone recording (e.g. Google Meet) across all 7 browsers & locales.
                 if m == .quiet, on.input, on.inputPIDs.contains(pid) {
                     let samePIDCount = all.filter { $0.7 == pid && !$0.8 }.count
@@ -466,7 +649,7 @@ extension CanvasView {
                 // a toolbar/tab mute button instead; inspect non-web chrome ONLY for those browsers when Core Audio
                 // hears that browser, and NEVER walk AXWebArea or write AXEnhancedUserInterface/AXManualAccessibility
                 // on a quiet or focused multi-tab browser window.
-                if m == .quiet, on.output, web == nil,
+                if m == .quiet, on.output, web == nil, bridgeAudioByID[t.id] == nil,
                     !BrowserRegistry.shared.marksAudioInTitle(for: bundleID),
                     on.outputPIDs.contains(pid)
                         || BrowserRegistry.shared.matchesAudioOutput(
@@ -578,23 +761,12 @@ extension CanvasView {
                     t.songOld = nil
                     t.songNew = true
                 }
-                let domAllowed = canInspectBrowserDOM(
+                // Never eagerly call openKey()/askOpen() on multi-tab browsers in background lookMedia(): page buttons
+                // are discovered lazily on explicit PlayBar clicks when needed, while read-only posted() text stays
+                // allowed for non-focused active front tabs without writing AXEnhancedUserInterface.
+                let readOnlyDOM = canInspectBrowserDOM(
                     isWeb: web != nil, isAudio: m == .audio, inFront: inFront, isFocusedWindow: isFocused,
-                    isFocusedBrowserProcess: focusedBrowserPIDs.contains(pid))
-                if web == nil, domAllowed, t.songKeysHeard[1] == nil, asked - t.songAt > 5,
-                    let page = pageIn(ax)
-                {  // the non-focused front tab sounds: its key now, not at your first press
-                    t.songAt = asked
-                    stirPage(page)
-                    usleep(25_000)
-                    let keys = keysIn(page)
-                    if let b = keys[1], openKey(b) {
-                        t.songKeysHeard = keys
-                        t.songPage = pageOf(b)
-                        t.songBar = lineIn(page)
-                        t.songSlides = t.songBar.map(canSlide) ?? false
-                    }
-                }
+                    isFocusedBrowserProcess: focusedBrowserPIDs.contains(pid), readOnly: true)
                 // Surface PlayBar immediately on a fresh web-app onset before a cold AX songOf() walk blocks ~2 s.
                 if m == .audio, earlyPill(own: own, newMark: t.songNew), let web, !wasAudioIDs.contains(t.id),
                     t.songName == nil || t.songKeysHeard[1] == nil
@@ -609,7 +781,7 @@ extension CanvasView {
                 if says == nil, let told { t.keySaid = told }  // a player found again: lookKeys compares with this one
                 let post: Song?
                 if web == nil && m == .audio {
-                    if let p = domAllowed ? self.posted(t, ax, isWeb: false) : nil {
+                    if let p = readOnlyDOM ? self.posted(t, ax, title: title, isWeb: false) : nil {
                         post = p
                     } else if t.id == npID, npOn, let npSongObj, !npSongObj.title.isEmpty {
                         post = npSongObj
@@ -620,10 +792,10 @@ extension CanvasView {
                     post = nil
                 }
                 return (
-                    t, m, names.isEmpty ? nil : s, resolvedOf, song ?? post,
+                    t, m, keepStrip, resolvedOf, song ?? post,
                     song == nil && !(web == nil && own != nil) ? nil : t.songBar.flatMap(sliderSpot), told, inFront,
                     t.songKeysHeard, t.songSlides, t.songBar, false
-                )  // no names: the list is gone (tabs moved to the side), found again at the next look
+                )
             }
             // Instant per-PID CoreAudio surfacing (< 200 ms): when CoreAudio confirms a specific browser PID is
             // outputting audio (including Safari via responsible WebKit.GPU PID and Firefox via plugin-container PID)
@@ -818,8 +990,7 @@ extension CanvasView {
     /// all is looked at now. One question a player, so a stop on the page, by the Mac's own controls or a
     /// headphone's key shows within half a second (it was 2 s, and 4 s in a window with tabs).
     func lookKeys() {
-        guard !Tile.quitting, !mediaBusy, fly == nil, drag == nil, !zenMode,
-            window?.occlusionState.contains(.visible) != false
+        guard !Tile.quitting, !mediaBusy, fly == nil, drag == nil, !zenMode, !isMediaAway
         else { return }
         let focusedPIDs = focusedMultiTabBrowserPIDs()
         let ws = tiles.values.filter {
@@ -862,7 +1033,7 @@ extension CanvasView {
                 return t.songHeard
             }
         } else if now - t.songAt < (t.songThin ? 1.5 : t.songBar == nil && t.songBlanks > 10 ? 30 : 3) {
-            return posted(t, ax, isWeb: true) ?? (kept ?? (t.songTitle == title ? t.songHeard : said))
+            return posted(t, ax, title: title, isWeb: true) ?? (kept ?? (t.songTitle == title ? t.songHeard : said))
         }  // a slider with no name: a song is there, so soon again
         // A web app just opened shows no page yet (16 elements, no buttons, and the next look was 30 s
         // away).
@@ -910,31 +1081,47 @@ extension CanvasView {
         log(
             "song: window \(t.id), \(p.asked) elements in \(Int((CACurrentMediaTime() - now) * 1000)) ms, player \(p.name != nil), artist \(!t.songHeard.by.isEmpty), cover \(p.song.cover.map { "\(Int($0.width * size.width))x\(Int($0.height * size.height))" } ?? "none"), buttons \(p.keys.filter { $0 != nil }.count), can seek \(t.songSlides), its button says \(p.keys[1].flatMap(keyPlays).map { $0 ? "it plays" : "it stands" } ?? "nothing")"
         )
-        return p.name == nil ? posted(t, ax, isWeb: true) ?? t.songHeard : t.songHeard
+        return p.name == nil ? posted(t, ax, title: title, isWeb: true) ?? t.songHeard : t.songHeard
     }
 
     /// On mediaQueue: the words of the video that moves in a page with no player of its own.
-    private func posted(_ t: Tile, _ ax: AXUIElement, isWeb: Bool) -> Song? {
+    /// Cached per (window, title, videoPart) so static video pages do not run 150-element AX searches every 2 s.
+    private func posted(_ t: Tile, _ ax: AXUIElement, title: String, isWeb: Bool) -> Song? {
         Tile.lock.lock()
         let v = t.video.part
         Tile.lock.unlock()
-        guard v.width < 0.98, let box = boxOf(v, ax), let page = t.songPage ?? pageIn(ax) else { return nil }
+        guard !v.isNull, v.width < 0.98 else { return nil }
+        let partKey =
+            "\(Int((v.minX * 50).rounded())),\(Int((v.minY * 50).rounded())),\(Int((v.width * 50).rounded())),\(Int((v.height * 50).rounded()))"
+        let now = CACurrentMediaTime()
+        if !isWeb || t.songKeysHeard[1] != nil {
+            let cached = mediaState.cache.cachedPosted(for: t.id, title: title, partKey: partKey, now: now)
+            if cached.hit { return cached.song }
+        }
+        guard let box = boxOf(v, ax), let page = t.songPage ?? pageIn(ax) else { return nil }
         if isWeb, t.songKeysHeard[1] == nil, let k = keyOver(box, page) {
             t.songKeysHeard = [nil, k, nil]
             _ = openKey(k)
         }
-        return postsOn(page, over: box)
+        let found = postsOn(page, over: box)
+        mediaState.cache.storePosted(for: t.id, title: title, partKey: partKey, at: now, song: found)
+        return found
     }
 
     /// The window's picture shows the new cover a moment after its words. The tile's own picture is as small as
     /// the tile is drawn, a cover of 20 pixels, so take one picture of the window at its full size, twice a
     /// song. A window that waits behind another is not painted: the saver takes its picture next (Saver.swift).
     func artLater(_ t: Tile) {
+        if isMediaAway {
+            mediaState.artDirty.insert(t.id)
+            return
+        }
         t.artAt = CACurrentMediaTime()
         t.artTries += 1
         let gen = (mediaState.artGen[t.id] ?? 0) &+ 1
         mediaState.artGen[t.id] = gen
         mediaState.artRank[t.id] = 0
+        mediaState.lastArtFreshGen[t.id] = nil
         if t.paused == .shared {
             t.peekAt = 0
             DispatchQueue.main.async { [weak self] in self?.peekSaver() }
@@ -1000,6 +1187,12 @@ extension CanvasView {
                 self.tiles[t.id] === t, let song = t.song, let coverRect = song.cover, t.paused == nil,
                 !Tile.held, let w = t.window
             else { return }
+            if self.isMediaAway {
+                self.mediaState.artDirty.insert(t.id)
+                return
+            }
+            // Skip the +1.2 s retry screenshot when the +0.22 s capture already painted fresh artwork.
+            if rank > 1, self.mediaState.lastArtFreshGen[t.id] == gen { return }
             if self.fly != nil || self.drag != nil {
                 if retriesLeft > 0 {
                     self.scheduleTileArtCapture(t, gen: gen, rank: rank, delay: 0.35, retriesLeft: retriesLeft - 1)
@@ -1054,11 +1247,18 @@ extension CanvasView {
     ) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let c = coverOf(img, coverRect, in: winSub) else { return }
+            let hash = NativeMusicBridge.coverSampleHash(c)
             DispatchQueue.main.async {
                 guard let self, !Tile.quitting, self.tiles[t.id] === t, t.song == song else { return }
                 if let gen, self.mediaState.artGen[t.id] != gen { return }
                 if rank < (self.mediaState.artRank[t.id] ?? 0) { return }
                 self.mediaState.artRank[t.id] = rank
+                if let gen, rank >= 1,
+                    self.mediaState.lastArtHash[t.id] == nil || self.mediaState.lastArtHash[t.id] != hash
+                {
+                    self.mediaState.lastArtFreshGen[t.id] = gen
+                }
+                self.mediaState.lastArtHash[t.id] = hash
                 t.art = c
                 t.artOf = song.title
                 self.playBar?.newPicture(of: t.id)
@@ -1090,9 +1290,10 @@ extension CanvasView {
     /// Fast post-onset VideoPart + DRM black-box burst so video covers, MiniPlayer crops, and protected-video rescue
     /// lock in within ~0.35-1.2 s instead of waiting for 1 Hz report cycles.
     private func startOnsetVideoAndDRMScan(_ t: Tile, gen: UInt64) {
+        guard !isMediaAway else { return }
         for delay in [0.06, 0.13, 0.21, 0.30, 0.40, 0.52, 0.65, 0.80, 1.00] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak t] in
-                guard let self, let t, !Tile.quitting, self.mediaState.onsetGen[t.id] == gen,
+                guard let self, let t, !Tile.quitting, !self.isMediaAway, self.mediaState.onsetGen[t.id] == gen,
                     self.tiles[t.id] === t, t.media == .audio, t.paused == nil,
                     self.fly == nil, self.drag == nil
                 else { return }
@@ -1146,7 +1347,7 @@ extension CanvasView {
         // The first looks for protected video right after audio onset; watchMini goes on once a second.
         for delay in [0.35, 0.75, 1.15] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak t] in
-                guard let self, let t, !Tile.quitting, self.mediaState.onsetGen[t.id] == gen,
+                guard let self, let t, !Tile.quitting, !self.isMediaAway, self.mediaState.onsetGen[t.id] == gen,
                     self.tiles[t.id] === t, t.media == .audio
                 else { return }
                 let vr = self.cam.toView(t.layer.frame)

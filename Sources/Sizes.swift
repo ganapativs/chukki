@@ -138,8 +138,31 @@ func copyPicture(_ picture: Any?, contentsRect r: CGRect = CGRect(x: 0, y: 0, wi
 }
 
 private let snapSRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+private let snapP3 = CGColorSpace(name: CGColorSpace.displayP3) ?? snapSRGB
+private let snapBGRA = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+
+/// Reads the IOSurface's declared RGB color space when present so CoreGraphics skips gamut conversion during
+/// downscaling, falling back to Display P3.
+private func surfaceColorSpace(_ s: IOSurface) -> CGColorSpace {
+    let ref = unsafeBitCast(s, to: IOSurfaceRef.self)
+    if let val = IOSurfaceCopyValue(ref, kIOSurfaceColorSpace) {
+        if CFGetTypeID(val) == CFStringGetTypeID(),
+            let cs = CGColorSpace(name: unsafeBitCast(val, to: CFString.self)), cs.model == .rgb
+        {
+            return cs
+        }
+        if CFGetTypeID(val) == CFDataGetTypeID(),
+            let cs = CGColorSpace(iccData: unsafeBitCast(val, to: CFData.self)), cs.model == .rgb
+        {
+            return cs
+        }
+    }
+    return snapP3
+}
+
 /// Captures a bounded crisp CGImage snapshot from an IOSurface or CGImage (Saver.swift's small pictures).
-/// Uses a zero-copy CGDataProvider wrap while the IOSurface is read-locked so only the final downscaled buffer is allocated.
+/// Uses a zero-copy CGDataProvider wrap while the IOSurface is read-locked and draws into matching native
+/// little-endian BGRA in the source color space so CoreGraphics skips both channel swizzles and gamut conversion.
 func snapshotSurface(
     _ surface: Any?, contentsRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1), maxDim: CGFloat = 1280
 )
@@ -163,12 +186,13 @@ func snapshotSurface(
         if scale >= 1 { return cropped }
         let dw = max(1, Int((CGFloat(cropped.width) * scale).rounded()))
         let dh = max(1, Int((CGFloat(cropped.height) * scale).rounded()))
+        let dstSpace = (cropped.colorSpace?.model == .rgb ? cropped.colorSpace : nil) ?? snapP3
         // A row of the shrunk picture holds its pixels and nothing more (dw * 4, here and below). Left to
         // CoreGraphics, a row ends in spare bytes when the width is no multiple of 8, and the tile is drawn slanted.
         guard
             let dst = CGContext(
                 data: nil, width: dw, height: dh, bitsPerComponent: 8, bytesPerRow: dw * 4,
-                space: snapSRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                space: dstSpace, bitmapInfo: snapBGRA)
         else { return cropped }
         dst.interpolationQuality = .medium
         dst.draw(cropped, in: CGRect(x: 0, y: 0, width: dw, height: dh))
@@ -184,12 +208,12 @@ func snapshotSurface(
     defer { IOSurfaceUnlock(s, .readOnly, nil) }
     let bpr = IOSurfaceGetBytesPerRow(s)
     guard bpr >= w * 4, bpr * h > 0 else { return nil }
+    let space = surfaceColorSpace(s)
     guard
         let provider = CGDataProvider(dataInfo: nil, data: base, size: bpr * h, releaseData: { _, _, _ in }),
         let wrapped = CGImage(
-            width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bpr, space: snapSRGB,
-            bitmapInfo: CGBitmapInfo(
-                rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue),
+            width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bpr, space: space,
+            bitmapInfo: CGBitmapInfo(rawValue: snapBGRA),
             provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     else { return nil }
     let iw = CGFloat(w)
@@ -209,7 +233,7 @@ func snapshotSurface(
     guard
         let dst = CGContext(
             data: nil, width: dw, height: dh, bitsPerComponent: 8, bytesPerRow: dw * 4,
-            space: snapSRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            space: space, bitmapInfo: snapBGRA)
     else { return nil }
     dst.interpolationQuality = .medium
     dst.draw(cropped, in: CGRect(x: 0, y: 0, width: dw, height: dh))
@@ -421,6 +445,7 @@ extension CanvasView {
         t.layer.position = CGPoint(x: r.midX, y: r.midY)
         // 10 points at the window's own size: a tile you made small had 37 in focus, over Chrome's buttons
         t.layer.cornerRadius = Chrome.radius * t.zoom
+        syncFocusTileScanout(t)
         t.shadow.bounds = t.layer.bounds.insetBy(dx: -Chrome.margin, dy: -Chrome.margin)
         t.shadow.position = t.layer.position
         for l in t.layer.sublayers ?? [] { l.frame = t.layer.bounds }  // the veil, a placeholder's face

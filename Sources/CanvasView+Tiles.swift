@@ -628,6 +628,19 @@ extension CanvasView {
         }  // a menu past the tile can lie where the toolbar or the map is
     }
 
+    /// Shared unit-space `contentsRect` for a captured tile surface, honoring both grown stage captures (`t.grown`)
+    /// and status-bubble crops (`Tile.marked`) so `show(_:_:)` and modal Switcher previews stay pixel-identical.
+    func surfaceContentsRect(for t: Tile, surface: Any) -> CGRect {
+        let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
+        guard let s = surface as? IOSurface else { return whole }
+        if let g = t.grown(s.width, s.height), let r = place(t) {
+            return CGRect(
+                x: (r.minX - g.minX) / g.width, y: (g.maxY - r.maxY) / g.height, width: r.width / g.width,
+                height: r.height / g.height)
+        }
+        return Tile.marked(s).map { Tile.unit($0, s) } ?? whole
+    }
+
     @discardableResult
     func add(id: CGWindowID, window: SCWindow, size: CGSize, centre c: CGPoint, appearing: Bool = true) -> Tile {
         addTile(id: id, window: window, size: size, zoom: 1, centre: c, appearing: appearing)

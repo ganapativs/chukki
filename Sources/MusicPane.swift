@@ -99,6 +99,13 @@ struct LookCard: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
             if (note.object as? NSWindow) === SettingsWindow.window { over = false }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { note in
+            if let win = note.object as? NSWindow, win === SettingsWindow.window,
+                !win.occlusionState.contains(.visible)
+            {
+                over = false
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             over = false
         }
@@ -152,6 +159,10 @@ final class LookView: NSView {
         eq?.end()
     }
     @objc private func tick(_ l: CADisplayLink) {
+        guard window?.occlusionState.contains(.visible) == true, !NSApp.isHidden else {
+            plays = false
+            return
+        }
         eq?.move(Float(last == 0 ? 1.0 / 120 : min(l.timestamp - last, 0.1)), new: false)
         last = l.timestamp
     }

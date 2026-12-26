@@ -28,11 +28,35 @@ final class LidWatch {
     private let queue = DispatchQueue(label: "chukki.lid", qos: .userInteractive)
     private var timer: DispatchSourceTimer?  // made last: one that never started may not be let go
     private var fall = LidFall()  // the timer's queue
+    private var pollStep = 0.0  // the timer's queue: 1 s clamshell, 10 Hz wide open, 20 Hz below 80 deg or on a drop
+    private var pollLeeway = 5  // the timer's queue, milliseconds
+    private var prevAngle = 0  // the timer's queue
     private let lock = NSLock()
     private let ioLock = NSLock()
     private var last = 0
     private var paused = false
-    /// In degrees, 0.05 s old at most; read anew while nobody watches. Any thread.
+    /// Poll interval in seconds for the current lid angle, drop, and clamshell state:
+    /// while shut in clamshell mode (`shut || angle == 0`), backs off to 1.0 s instead of polling at 20 Hz;
+    /// while steady wide open (>= 80 deg) polls at 10 Hz; steps immediately to 20 Hz on drops or below 80 deg.
+    static func pollInterval(angle: Int, prevAngle: Int, shut: Bool = false) -> Double {
+        if shut || angle == 0 { return 1.0 }
+        return angle < 80 || (prevAngle > 0 && prevAngle - angle >= 2) ? 0.05 : 0.10
+    }
+    /// Timer leeway in milliseconds for the lid sensor: 200 ms in clamshell, 20 ms while wide open (>= 100 deg),
+    /// and tight 5 ms below 100 deg so rapid lid closures are still caught within 400 ms.
+    static func pollLeewayMs(angle: Int, shut: Bool = false) -> Int {
+        if shut || angle == 0 { return 200 }
+        return angle >= 100 ? 20 : 5
+    }
+    private func scheduleTimer(step: Double, leewayMs: Int, immediate: Bool = false) {
+        guard let timer else { return }
+        pollStep = step
+        pollLeeway = leewayMs
+        timer.schedule(
+            deadline: immediate ? .now() : .now() + step, repeating: step,
+            leeway: .milliseconds(leewayMs))
+    }
+    /// In degrees, 0.05-0.1 s old at most; read anew while nobody watches. Any thread.
     var angle: Int {
         lock.lock()
         let isPaused = paused
@@ -50,6 +74,7 @@ final class LidWatch {
     func setPaused(_ pause: Bool) {
         lock.lock()
         let changed = paused != pause
+        let cached = last
         paused = pause
         lock.unlock()
         guard changed else { return }
@@ -59,7 +84,11 @@ final class LidWatch {
                 timer.schedule(deadline: .distantFuture)
             } else {
                 self.fall = LidFall()
-                timer.schedule(deadline: .now(), repeating: 0.05, leeway: .milliseconds(5))
+                self.prevAngle = cached
+                let shut = cached <= 3 ? (cached == 0 || lidClosed()) : false
+                self.scheduleTimer(
+                    step: LidWatch.pollInterval(angle: cached, prevAngle: cached, shut: shut),
+                    leewayMs: LidWatch.pollLeewayMs(angle: cached, shut: shut), immediate: true)
             }
         }
     }
@@ -77,8 +106,8 @@ final class LidWatch {
             return nil
         }
         last = a
+        prevAngle = a
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now(), repeating: 0.05, leeway: .milliseconds(5))
         timer.setEventHandler { [weak self] in
             guard let self, let a = self.read() else { return }
             self.lock.lock()
@@ -86,10 +115,23 @@ final class LidWatch {
             self.last = a
             self.lock.unlock()
             let now = CACurrentMediaTime()
-            if !isPaused, self.fall.take(a, at: now) { DispatchQueue.main.async { falls(a, now) } }
+            if !isPaused {
+                let shut = a <= 3 ? (a == 0 || lidClosed()) : false
+                let step = LidWatch.pollInterval(angle: a, prevAngle: self.prevAngle, shut: shut)
+                let leewayMs = LidWatch.pollLeewayMs(angle: a, shut: shut)
+                self.prevAngle = a
+                if step != self.pollStep || leewayMs != self.pollLeeway {
+                    self.scheduleTimer(step: step, leewayMs: leewayMs)
+                }
+                if self.fall.take(a, at: now) { DispatchQueue.main.async { falls(a, now) } }
+            }
         }
-        timer.activate()
         self.timer = timer
+        let shut = a <= 3 ? (a == 0 || lidClosed()) : false
+        scheduleTimer(
+            step: LidWatch.pollInterval(angle: a, prevAngle: a, shut: shut),
+            leewayMs: LidWatch.pollLeewayMs(angle: a, shut: shut), immediate: true)
+        timer.activate()
     }
     deinit {
         timer?.cancel()

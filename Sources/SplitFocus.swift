@@ -286,6 +286,8 @@ final class SplitSeamView: NSView {
         pill.frame = NSRect(
             x: (bounds.width - size.width) / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height
         )
+        pill.layer?.shadowPath = CGPath(
+            roundedRect: pill.bounds, cornerWidth: 15, cornerHeight: 15, transform: nil)
         for (b, x, w) in [
             (leftEye, 6, 24), (ratioBtn, 38, 60), (swapBtn, 100, 24), (exitBtn, 126, 24), (rightEye, 158, 24),
         ] as [(Press, CGFloat, CGFloat)] {

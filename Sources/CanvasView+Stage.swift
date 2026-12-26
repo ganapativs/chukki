@@ -71,6 +71,7 @@ extension CanvasView {
     private static var excludedPopups: [CGWindowID: Double] = [:]
     private static var dropPageRetries: [ObjectIdentifier: Int] = [:]
     private static var watchRetryGen: [pid_t: Int] = [:]
+    static var watchRetryAttempts: [pid_t: Int] = [:]
     private static var landingFallbackArmed = Set<ObjectIdentifier>()
     private static let lastAXSizeLock = NSLock()
     private static var lastAXSize: [CGWindowID: CGSize] = [:]
@@ -321,6 +322,31 @@ extension CanvasView {
 
     // MARK: the stage
 
+    /// Opens the MacBook lid-angle HID sensor off the main thread so launch never stalls on synchronous IOKit IPC.
+    func startLidWatchAsync() {
+        guard lidWatch == nil, !lidWatchStarting,
+            ProcessInfo.processInfo.environment["STACK_OUT"] == nil,
+            !CommandLine.arguments.contains("--selfcheck")
+        else { return }
+        lidWatchStarting = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let watcher = LidWatch { [weak self] angle, at in
+                self?.lidFalls(seen: angle, at: at)
+            }
+            DispatchQueue.main.async {
+                guard let self, !Tile.quitting else { return }
+                self.lidWatchStarting = false
+                guard self.lidWatch == nil else { return }
+                self.lidWatch = watcher
+                log("lid: \(watcher == nil ? "no angle sensor in this Mac" : "watching its angle")")
+                self.watchLid()
+                if let angle = watcher?.angle, angle < 50, !self.stages.isEmpty {
+                    self.lidFalls(seen: angle, at: CACurrentMediaTime())
+                }
+            }
+        }
+    }
+
     /// Hidden display failed (DESIGN.md section 9): one more try after 2 s, then the card that says so
     /// (AppStates.swift).
     func makeStage(retry: Bool = false) {
@@ -334,11 +360,7 @@ extension CanvasView {
         // With another screen on too: its cable can be pulled, and this display is then alone behind the lid, where
         // the window server hung (Lid.swift). The screen that comes back as the lid opens makes it (screenChanged).
         guard !lidClosed() else { return log("stage: none behind a shut lid") }
-        if lidWatch == nil {
-            lidWatch = LidWatch { [weak self] in self?.lidFalls(seen: $0, at: $1) }
-            log("lid: \(lidWatch == nil ? "no angle sensor in this Mac" : "watching its angle")")
-            watchLid()
-        }
+        startLidWatchAsync()
         // The lid is on its way up or down: shut a moment later, this display would be behind it. lidBack makes it
         // once the lid stands open.
         if let angle = lidWatch?.angle, angle < 50 {
@@ -817,6 +839,9 @@ extension CanvasView {
         if !dying.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.dropStage() } }
     }
 
+    /// Whether this canvas is still waiting for macOS to publish NSScreens for newly created virtual displays.
+    var isWaitingForStageScreens: Bool { Self.stageScreensWaiting.contains(ObjectIdentifier(self)) }
+
     /// A notice of macOS that the screens changed: did a display come, go, move or change its size?
     func noteDisplays() {
         let now = displayShapes()
@@ -826,17 +851,22 @@ extension CanvasView {
     /// A display change (wake, a display added): the stage back in its corner, its places laid out again.
     func screenChanged() {
         lookDue = true
-        noteDisplays()
+        let now = displayShapes()
+        let shapesChanged = now != displaysSeen
+        displaysSeen = now
+        if shapesChanged { DisplayGate.markChanged(real: true) }
         guard !Tile.quitting else { return }
         // The stage was dropped (lid closed). Make it again only while a real display is the
         // main one (the stage's vendor is 0x7AB), else the new stage becomes main, is dropped, and the loop
         // repeats.
         guard !stages.isEmpty else {
-            if dying.isEmpty, !NSScreen.screens.isEmpty, CGDisplayVendorNumber(CGMainDisplayID()) != 0x7AB {
+            if dying.isEmpty, !AppDelegate.deferStageForFullScreenLaunch, !NSScreen.screens.isEmpty,
+                CGDisplayVendorNumber(CGMainDisplayID()) != 0x7AB
+            {
                 DisplayGate.whenQuiet { [weak self] in
                     guard let self else { return }
-                    if !Tile.quitting, self.stages.isEmpty, self.dying.isEmpty,
-                        CGDisplayVendorNumber(CGMainDisplayID()) != 0x7AB
+                    if !Tile.quitting, !AppDelegate.deferStageForFullScreenLaunch, self.stages.isEmpty,
+                        self.dying.isEmpty, CGDisplayVendorNumber(CGMainDisplayID()) != 0x7AB
                     {
                         self.makeStage()
                     }
@@ -1971,7 +2001,7 @@ extension CanvasView {
                         // the loop below asks for every tile's notices (watchClose).
                         self.unwatch(keep: pids)
                         // one observer per process; a web app that quit loses its observer
-                        pids.forEach(self.watchChrome)
+                        pids.forEach { self.watchChrome($0) }
                         var titleOrMetaChanged = false
                         // Prioritize any waking tile the user clicked during launch so it stages into slot 0 first.
                         let prioritizedID = self.launchClickTarget?.id
@@ -2476,30 +2506,47 @@ extension CanvasView {
         watchChromeWithRetry(pid, attempt: 0)
     }
 
+    /// Exponential retry delays for unresponsive AXObserver targets, capped so helper PIDs stop retrying.
+    static func watchRetryDelay(attempt: Int) -> Double? {
+        let delays = [0.5, 1.0, 2.0, 4.0, 8.0]
+        return attempt >= 0 && attempt < delays.count ? delays[attempt] : nil
+    }
+
+    /// External `refresh()` callers skip PIDs that already have a retry backoff in flight or exhausted retries,
+    /// while scheduled retry callbacks and fresh launches (`fromRetry: true`) proceed.
+    static func shouldAttemptWatch(attempts: Int, fromRetry: Bool) -> Bool {
+        fromRetry || attempts == 0
+    }
+
     private func watchChromeWithRetry(_ pid: pid_t, attempt: Int) {
         guard !Tile.quitting, watchers[pid] == nil, kill(pid, 0) == 0 else { return }
-        let delays = [0.15, 0.25, 0.4, 0.6, 1.0, 1.5]
         let nextGen = (Self.watchRetryGen[pid] ?? 0) + 1
         Self.watchRetryGen[pid] = nextGen
         if attempt == 0 {
-            watchChrome(pid)
+            Self.watchRetryAttempts[pid] = 0
+            watchChrome(pid, fromRetry: true)
             if watchers[pid] != nil { return }
         }
-        guard attempt < delays.count else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + delays[attempt]) { [weak self] in
+        guard let delay = Self.watchRetryDelay(attempt: attempt) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, !Tile.quitting, Self.watchRetryGen[pid] == nextGen,
                 self.watchers[pid] == nil, kill(pid, 0) == 0
             else { return }
-            self.watchChrome(pid)
+            self.watchChrome(pid, fromRetry: true)
             if self.watchers[pid] == nil {
-                self.watchChromeWithRetry(pid, attempt: attempt + 1)
+                let nextAttempt = max(attempt + 1, (Self.watchRetryAttempts[pid] ?? attempt) + 1)
+                Self.watchRetryAttempts[pid] = nextAttempt
+                self.watchChromeWithRetry(pid, attempt: nextAttempt)
             }
         }
     }
     // Chrome says so the instant it makes a window: the window you asked for goes to the hidden display right
     // then, before the 0.3 s poll, so it does not sit on your screen and jump away.
-    func watchChrome(_ pid: pid_t) {
+    func watchChrome(_ pid: pid_t, fromRetry: Bool = false) {
         guard watchers[pid] == nil else { return }
+        guard Self.shouldAttemptWatch(attempts: Self.watchRetryAttempts[pid] ?? 0, fromRetry: fromRetry) else {
+            return
+        }
         var o: AXObserver?
         guard
             AXObserverCreate(
@@ -2538,6 +2585,10 @@ extension CanvasView {
             if add(kAXWindowCreatedNotification) {
                 _ = add(kAXMenuOpenedNotification)
                 _ = add(kAXMenuClosedNotification)
+                DispatchQueue.main.async {
+                    Self.watchRetryAttempts[pid] = nil
+                    Self.watchRetryGen[pid] = nil
+                }
                 return
             }  // refused: the menus are not asked for too, each can hold every raise behind it for 1 s
             // a browser that just started does not answer yet: retry with stepped backoff so its first windows
@@ -2552,8 +2603,14 @@ extension CanvasView {
                 let affected = self.tiles.values.filter { $0.pid == pid }.map(\.id)
                 self.closeWatched.subtract(affected)
                 Self.watchedAXWindows.subtract(affected)
-                log("watch: process \(pid) did not answer, retrying observer with backoff")
-                self.watchChromeWithRetry(pid, attempt: 1)
+                let nextAttempt = (Self.watchRetryAttempts[pid] ?? 0) + 1
+                Self.watchRetryAttempts[pid] = nextAttempt
+                if let nextDelay = Self.watchRetryDelay(attempt: nextAttempt) {
+                    log("watch: process \(pid) did not answer, retrying observer in \(nextDelay) s")
+                    self.watchChromeWithRetry(pid, attempt: nextAttempt)
+                } else {
+                    log("watch: process \(pid) did not answer after retries, pausing observer retries")
+                }
             }
         }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .commonModes)
@@ -2568,6 +2625,7 @@ extension CanvasView {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .commonModes)
             watchers[p] = nil
             Self.watchRetryGen[p] = nil
+            Self.watchRetryAttempts[p] = nil
             Self.pendingTearOffInspecting[p] = nil
             Self.pidQueueLock.lock()
             Self.pidAXQueues[p] = nil
@@ -2577,7 +2635,14 @@ extension CanvasView {
             Self.watchedAXWindows.subtract(goneIDs)
             log("watch: process \(p) quit, its observer removed")
         }
-        // Also prune idle per-PID AX queues for dead processes that never had an active AXObserver.
+        // Also prune dead retry state and idle per-PID AX queues for processes that never had an active AXObserver.
+        for p in Array(Self.watchRetryAttempts.keys) where !pids.contains(p) && kill(p, 0) != 0 {
+            Self.watchRetryAttempts[p] = nil
+            Self.watchRetryGen[p] = nil
+        }
+        for p in Array(Self.watchRetryGen.keys) where !pids.contains(p) && kill(p, 0) != 0 {
+            Self.watchRetryGen[p] = nil
+        }
         Self.pidQueueLock.lock()
         for p in Array(Self.pidAXQueues.keys) where !pids.contains(p) && kill(p, 0) != 0 {
             Self.pidAXQueues[p] = nil
@@ -2676,6 +2741,10 @@ extension CanvasView {
     }
     /// Chrome says the moment a title changes; it is read off the main thread and the strip takes it at once.
     func chromeRetitled(_ e: AXUIElement) {
+        if outOfSight {
+            lookDue = true
+            return
+        }
         axQueue.async { [weak self] in
             var pid: pid_t = 0
             AXUIElementGetPid(e, &pid)

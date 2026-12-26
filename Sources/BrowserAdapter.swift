@@ -1282,21 +1282,79 @@ final class BrowserRegistry {
     private var webAppsCacheReady = false
     private var webAppsCacheAt = 0.0
     private var webAppsRefreshing = false
+    private var runningPIDsByBundle: [String: Set<pid_t>] = [:]
     private var workspaceObservers: [NSObjectProtocol] = []
-    private static let discoveryTTL: Double = 30.0
+    private static let discoveryTTL: Double = 300.0
 
     init() {
+        seedRunningBrowsers()
         let nc = NSWorkspace.shared.notificationCenter
-        for name in [
-            NSWorkspace.didLaunchApplicationNotification,
-            NSWorkspace.didTerminateApplicationNotification,
-        ] {
-            workspaceObservers.append(
-                nc.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
-                    self?.invalidateDiscoveryCache()
-                })
-        }
+        // Launching or quitting an app never changes installed browser bundles on disk: maintain running state
+        // in O(1) from workspace deltas instead of rescanning 24 LaunchServices entries and ~/Applications on
+        // every unrelated app launch.
+        workspaceObservers.append(
+            nc.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: nil) {
+                [weak self] note in
+                guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                    let bid = app.bundleIdentifier
+                else { return }
+                self?.noteAppLifecycle(bundleID: bid, pid: app.processIdentifier, launched: true)
+            })
+        workspaceObservers.append(
+            nc.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: nil) {
+                [weak self] note in
+                guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                    let bid = app.bundleIdentifier
+                else { return }
+                self?.noteAppLifecycle(bundleID: bid, pid: app.processIdentifier, launched: false)
+            })
         prewarmDiscovery()
+    }
+
+    private func seedRunningBrowsers() {
+        var map: [String: Set<pid_t>] = [:]
+        for app in NSWorkspace.shared.runningApplications {
+            guard let bid = app.bundleIdentifier, !app.isTerminated else { continue }
+            map[bid, default: []].insert(app.processIdentifier)
+        }
+        discoveryLock.lock()
+        runningPIDsByBundle = map
+        discoveryLock.unlock()
+    }
+
+    private func noteAppLifecycle(bundleID: String, pid: pid_t, launched: Bool) {
+        var needsDiscoveryRefresh = false
+        discoveryLock.lock()
+        if launched {
+            runningPIDsByBundle[bundleID, default: []].insert(pid)
+            if appURLCacheReady && appURLCache[bundleID] == nil {
+                needsDiscoveryRefresh = true
+            }
+        } else if var pids = runningPIDsByBundle[bundleID] {
+            pids.remove(pid)
+            runningPIDsByBundle[bundleID] = pids.isEmpty ? nil : pids
+        }
+        discoveryLock.unlock()
+        if needsDiscoveryRefresh, anyAdapter(for: bundleID) != nil {
+            invalidateDiscoveryCache()
+        }
+    }
+
+    private func livePID(for bundleID: String) -> pid_t? {
+        discoveryLock.lock()
+        defer { discoveryLock.unlock() }
+        guard var pids = runningPIDsByBundle[bundleID], !pids.isEmpty else { return nil }
+        var changed = false
+        for pid in pids {
+            if kill(pid, 0) == 0 || errno == EPERM {
+                if changed { runningPIDsByBundle[bundleID] = pids }
+                return pid
+            }
+            pids.remove(pid)
+            changed = true
+        }
+        runningPIDsByBundle[bundleID] = nil
+        return nil
     }
 
     func invalidateDiscoveryCache() {
@@ -1352,7 +1410,7 @@ final class BrowserRegistry {
         let snapshot = appURLCache
         discoveryLock.unlock()
         if ready {
-            if stale { refreshAppURLsAsync() }
+            if stale, !isCanvasMediaAway() { refreshAppURLsAsync() }
             return snapshot
         }
         let scanned = scanAllInstalledURLs()
@@ -1407,12 +1465,6 @@ final class BrowserRegistry {
     }
     private func installedBrowsers(matching allowed: Set<String>) -> [BrowserDescriptor] {
         let urlsByID = cachedAppURLs()
-        let runningByID = Dictionary(
-            NSWorkspace.shared.runningApplications.compactMap { app -> (String, NSRunningApplication)? in
-                guard let id = app.bundleIdentifier, allowed.contains(id) else { return nil }
-                return (id, app)
-            },
-            uniquingKeysWith: { first, _ in first })
         var seen = Set<String>()
         var out: [BrowserDescriptor] = []
         func appendDescriptor(bundleID: String, shortName: String, fullName: String) {
@@ -1420,12 +1472,12 @@ final class BrowserRegistry {
                 let url = urlsByID[bundleID],
                 let a = anyAdapter(for: bundleID)
             else { return }
-            let app = runningByID[bundleID]
+            let pid = livePID(for: bundleID)
             out.append(
                 BrowserDescriptor(
                     bundleID: bundleID, shortName: shortName, fullName: fullName, engine: a.engine,
                     privateLabel: a.privateLabel(for: bundleID), url: url,
-                    isRunning: app != nil, pid: app?.processIdentifier))
+                    isRunning: pid != nil, pid: pid))
         }
         for item in BrowserRegistry.curatedOrder {
             appendDescriptor(bundleID: item.bundleID, shortName: item.shortName, fullName: item.fullName)
@@ -1474,7 +1526,7 @@ final class BrowserRegistry {
         Settings.shared.set(.disabledBrowsers, "")
         Settings.shared.set(.browserEngines, "All")
     }
-    /// Chromium web app shims installed under ~/Applications/<Browser> Apps.localized (cached off-main with 30 s TTL).
+    /// Chromium web app shims installed under ~/Applications/<Browser> Apps.localized (cached off-main with 5 min TTL).
     func webAppURLs() -> [URL] {
         let now = CACurrentMediaTime()
         discoveryLock.lock()
@@ -1483,7 +1535,7 @@ final class BrowserRegistry {
         let snapshot = webAppsCache
         discoveryLock.unlock()
         if ready {
-            if stale { refreshWebAppsAsync() }
+            if stale, !isCanvasMediaAway() { refreshWebAppsAsync() }
             return snapshot
         }
         let scanned = scanWebAppURLs()
@@ -1495,8 +1547,8 @@ final class BrowserRegistry {
         return scanned
     }
     var anyEnabledBrowserRunning: Bool {
-        // by name: a look through every running app, once a second with no browser open, cost 20 times as much
-        enabledBundleIDs.contains { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty }
+        // Cached from NSWorkspace launch/terminate deltas so checkState() makes zero LaunchServices IPC calls.
+        enabledBundleIDs.contains { livePID(for: $0) != nil }
     }
     var anyEnabledBrowserInstalled: Bool {
         let urls = cachedAppURLs()

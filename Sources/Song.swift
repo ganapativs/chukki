@@ -121,6 +121,8 @@ final class NowPlayingBridge {
     static let shared = NowPlayingBridge()
     private let queue = DispatchQueue(label: "chukki.mediaremote", qos: .utility)
     private var started = false
+    private var suspended = false
+    private var dirtyWhileSuspended = false
     private var fetchPending = false
     private var fetchGen: UInt64 = 0
     private var lastArtHash = 0
@@ -187,6 +189,8 @@ final class NowPlayingBridge {
         started = false
         queue.async { [weak self] in
             guard let self else { return }
+            self.suspended = false
+            self.dirtyWhileSuspended = false
             self.fetchPending = false
             self.fetchGen &+= 1
             self.lastArtHash = 0
@@ -195,14 +199,45 @@ final class NowPlayingBridge {
         }
     }
 
+    /// Suspends MediaRemote IPC and artwork decoding while Chukki is out of sight, marking state dirty so returning
+    /// to sight triggers one immediate fetch.
+    func setSuspended(_ away: Bool) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            let was = self.suspended
+            self.suspended = away
+            if was, !away, self.dirtyWhileSuspended {
+                self.dirtyWhileSuspended = false
+                self.fetchOnQueue()
+            }
+        }
+    }
+
+    func fetchIfDirty() {
+        queue.async { [weak self] in
+            guard let self, !self.suspended, self.dirtyWhileSuspended else { return }
+            self.dirtyWhileSuspended = false
+            self.fetchOnQueue()
+        }
+    }
+
     /// Coalesces rapid bursts of MediaRemote notifications during track transitions into a single IPC fetch.
     private func scheduleFetch() {
         queue.async { [weak self] in
-            guard let self, !self.fetchPending else { return }
+            guard let self else { return }
+            if self.suspended || isCanvasMediaAway() {
+                self.dirtyWhileSuspended = true
+                return
+            }
+            guard !self.fetchPending else { return }
             self.fetchPending = true
             self.queue.asyncAfter(deadline: .now() + 0.03) { [weak self] in
                 guard let self else { return }
                 self.fetchPending = false
+                if self.suspended || isCanvasMediaAway() {
+                    self.dirtyWhileSuspended = true
+                    return
+                }
                 self.fetchOnQueue()
             }
         }
@@ -213,6 +248,10 @@ final class NowPlayingBridge {
     }
 
     private func fetchOnQueue() {
+        if self.suspended || isCanvasMediaAway() {
+            self.dirtyWhileSuspended = true
+            return
+        }
         guard let infoFn, let clientFn else { return }
         fetchGen &+= 1
         let gen = fetchGen
@@ -1254,6 +1293,7 @@ struct AudioProcessEntry {
 /// the exact browser or native-player PID outputting or recording audio within < 15 ms, before any tab title updates.
 final class SoundWatch {
     private var listeners: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
+    private var seenObjects: Set<AudioObjectID> = []
     /// macOS sends no notice when kAudioProcessPropertyIsRunningOutput changes: it can only be read. These change with
     /// it within 5 ms: IsRunning, and the devices, for a start of sound in a process that already hears the microphone.
     static let told: [AudioObjectPropertyAddress] = {
@@ -1279,22 +1319,29 @@ final class SoundWatch {
     init?(_ tell: @escaping () -> Void) {
         guard #available(macOS 14.2, *) else { return nil }
         self.tell = tell
-        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            self?.look()
-            self?.say()
-        }
-        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &list, queue, block) == noErr {
-            self.sysBlock = block
-        }
+        // Register the CoreAudio HAL listener on SoundWatch's own utility queue so launch never stalls on main.
         queue.async { [weak self] in
-            self?.look()
+            guard let self, !self.stopped else { return }
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                // Only wake media inspection when a tracked browser or native music player enters/leaves CoreAudio.
+                if self?.look() == true { self?.say() }
+            }
+            if AudioObjectAddPropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject), &self.list, self.queue, block) == noErr
+            {
+                self.sysBlock = block
+            }
+            _ = self.look()
         }
     }
 
     /// Another browser was turned on: its audio process may be there already.
     func lookAgain() {
         guard #available(macOS 14.2, *) else { return }
-        queue.async { [weak self] in self?.look() }
+        queue.async { [weak self] in
+            self?.seenObjects.removeAll()
+            _ = self?.look()
+        }
     }
     func stop() {
         guard #available(macOS 14.2, *) else { return }
@@ -1314,6 +1361,7 @@ final class SoundWatch {
         }
         for (id, block) in listeners { unhear(id, block) }
         listeners.removeAll()
+        seenObjects.removeAll()
     }
 
     deinit {
@@ -1329,38 +1377,46 @@ final class SoundWatch {
         return audioProcesses().compactMap(readAudioProcessEntry)
     }
 
-    @available(macOS 14.2, *) private func look() {
-        guard !stopped else { return }
+    @available(macOS 14.2, *) @discardableResult private func look() -> Bool {
+        guard !stopped else { return false }
         let now = Set(audioProcesses())
         let stale = Set(listeners.keys).subtracting(now)
+        var changed = !stale.isEmpty
         for id in stale {
             if let block = listeners.removeValue(forKey: id) { unhear(id, block) }
         }
+        seenObjects.formIntersection(now)
+        let fresh = now.subtracting(seenObjects)
+        guard !fresh.isEmpty else { return changed }
         let runningApps = NSWorkspace.shared.runningApplications
         let alivePIDs = Set(runningApps.map(\.processIdentifier))
         Self.pidCacheLock.lock()
         Self.pidCache = Self.pidCache.filter { alivePIDs.contains($0.key) }
         Self.pidCacheLock.unlock()
-        let relevantPIDs: Set<pid_t> = {
-            let tracked = Set(NativeMusicBridge.supportedApps).union(BrowserRegistry.shared.enabledBundleIDs)
-            return Set(
-                runningApps.compactMap { app -> pid_t? in
-                    guard let bid = app.bundleIdentifier,
-                        tracked.contains(where: { bid == $0 || bid.hasPrefix($0 + ".") })
-                    else { return nil }
-                    return app.processIdentifier
-                })
-        }()
-        for id in now where listeners[id] == nil {
-            if let entry = readAudioProcessEntry(id), !relevantPIDs.isEmpty,
-                !relevantPIDs.contains(entry.pid), !relevantPIDs.contains(entry.hostPID)
-            {
-                continue
-            }
+        let tracked = Set(NativeMusicBridge.supportedApps).union(BrowserRegistry.shared.enabledBundleIDs)
+        let trackedPrefixes = BrowserRegistry.shared.audioBundlePrefixes(for: tracked)
+        let relevantPIDs = Set(
+            runningApps.compactMap { app -> pid_t? in
+                guard let bid = app.bundleIdentifier,
+                    tracked.contains(where: { bid == $0 || bid.hasPrefix($0 + ".") })
+                else { return nil }
+                return app.processIdentifier
+            })
+        for id in fresh {
+            guard let entry = readAudioProcessEntry(id), entry.pid > 0 else { continue }
+            seenObjects.insert(id)
+            // Never attach CoreAudio listeners to unrelated system apps even when no tracked browser is running yet.
+            let relevant =
+                relevantPIDs.contains(entry.pid)
+                || relevantPIDs.contains(entry.hostPID)
+                || audioEntryMatchesOurs(entry, ours: trackedPrefixes).matches
+            guard relevant else { continue }
             let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.say() }
             for var a in Self.told { AudioObjectAddPropertyListenerBlock(id, &a, queue, block) }
             listeners[id] = block
+            changed = true
         }
+        return changed
     }
     fileprivate static func cachedHostInfo(for pid: pid_t, fallbackBid: String?) -> (
         hostPID: pid_t, bundleID: String?, hostBundleID: String?
@@ -1467,9 +1523,31 @@ final class NativeMusicBridge {
     private let cacheLock = NSLock()
     private var artCache: [String: CGImage] = [:]
     private var latestTitleByApp: [String: String] = [:]
+    private var lastDeliveredHash: [String: Int] = [:]
+    private var freshArtGen: [String: UInt64] = [:]
+    private var pendingArtwork:
+        [String: (
+            title: String, artist: String, coverHint: CGRect?, pidHint: pid_t?,
+            deliver: (String, String, CGImage) -> Void
+        )] = [:]
     private var externalGen: [String: UInt64] = [:]
     private var artGen: [String: UInt64] = [:]
     private var probingApps: Set<String> = []
+
+    /// Compact 8x8 pixel fingerprint so a fast +0.35 s screenshot that already shows a new cover cancels the +1.2 s retry.
+    static func coverSampleHash(_ img: CGImage) -> Int {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return 0 }
+        var px = [UInt8](repeating: 0, count: 8 * 8 * 4)
+        px.withUnsafeMutableBytes {
+            CGContext(
+                data: $0.baseAddress, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
+                space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?
+                .draw(img, in: CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        var h = Hasher()
+        for b in px { h.combine(b >> 2) }
+        return h.finalize()
+    }
 
     /// Advances both metadata and artwork generations whenever a faster source (DistributedNotification or MediaRemote)
     /// delivers a track update, so slower in-flight AX or screenshot probes drop stale results.
@@ -1524,13 +1602,13 @@ final class NativeMusicBridge {
         _ deliver: @escaping (NativeMusicUpdate) -> Void,
         onArt: @escaping (String, String, CGImage) -> Void
     ) {
-        guard !hooks else { return }
+        guard !hooks, !isCanvasMediaAway() else { return }
         let missing = NativeMusicBridge.supportedApps.filter { app in
             !activeTrackedApps.contains(app) && outputBundles.contains { b in b == app || b.hasPrefix(app + ".") }
         }
         guard !missing.isEmpty else { return }
         queue.async { [weak self] in
-            guard let self else { return }
+            guard let self, !isCanvasMediaAway() else { return }
             Tile.lock.lock()
             let blocked = Tile.held || Tile.quitting
             Tile.lock.unlock()
@@ -1636,39 +1714,78 @@ final class NativeMusicBridge {
         queue.async { [weak self] in
             guard let self else { return }
             if let img = self.extractUserInfoArtwork(userInfo) {
-                self.storeAndDeliver(img, key: cacheKey, app: app, title: title, deliver)
+                self.storeAndDeliver(
+                    img, hash: Self.coverSampleHash(img), key: cacheKey, app: app, title: title, deliver)
                 return
             }
-            // Retry capture briefly so rapid track skips don't permanently cache the previous song's artwork.
+            // Defer window screenshots while Chukki is out of sight; flushPendingArtwork() resolves once on return.
+            if isCanvasMediaAway() {
+                self.cacheLock.lock()
+                self.pendingArtwork[app] = (cleanTitle, artist, coverHint, pidHint, deliver)
+                self.cacheLock.unlock()
+                return
+            }
+            // Retry capture briefly so rapid track skips don't permanently cache the previous song's artwork,
+            // skipping the +1.2 s capture once +0.35 s already delivered fresh art distinct from the prior track.
             let myArtGen = self.bumpArtGen(for: app, title: cleanTitle)
+            self.cacheLock.lock()
+            let prevHash = self.lastDeliveredHash[app]
+            self.cacheLock.unlock()
             for delay in [0.35, 1.2] {
                 self.queue.asyncAfter(deadline: .now() + delay) { [weak self] in
                     guard let self else { return }
+                    if isCanvasMediaAway() {
+                        self.cacheLock.lock()
+                        if self.artGen[app] == myArtGen && self.latestTitleByApp[app] == cleanTitle {
+                            self.pendingArtwork[app] = (cleanTitle, artist, coverHint, pidHint, deliver)
+                        }
+                        self.cacheLock.unlock()
+                        return
+                    }
                     self.cacheLock.lock()
                     let stillCurrent = self.artGen[app] == myArtGen && self.latestTitleByApp[app] == cleanTitle
+                    let alreadyFresh = delay > 0.5 && self.freshArtGen[app] == myArtGen
                     self.cacheLock.unlock()
-                    guard stillCurrent else { return }
+                    guard stillCurrent, !alreadyFresh else { return }
                     self.captureNativeWindowCover(app: app, pidHint: pidHint, coverHint: coverHint) {
                         [weak self] winArt in
                         guard let self, let winArt else { return }
+                        let h = Self.coverSampleHash(winArt)
                         self.cacheLock.lock()
                         let stillCurrentAfter = self.artGen[app] == myArtGen && self.latestTitleByApp[app] == cleanTitle
+                        if stillCurrentAfter, prevHash == nil || h != prevHash {
+                            self.freshArtGen[app] = myArtGen
+                        }
                         self.cacheLock.unlock()
                         guard stillCurrentAfter else { return }
-                        self.storeAndDeliver(winArt, key: cacheKey, app: app, title: title, deliver)
+                        self.storeAndDeliver(winArt, hash: h, key: cacheKey, app: app, title: title, deliver)
                     }
                 }
             }
         }
     }
 
+    func flushPendingArtwork() {
+        guard !isCanvasMediaAway() else { return }
+        cacheLock.lock()
+        let items = pendingArtwork
+        pendingArtwork.removeAll()
+        cacheLock.unlock()
+        for (app, p) in items {
+            resolveArtwork(
+                app: app, title: p.title, artist: p.artist, userInfo: [:],
+                coverHint: p.coverHint, pidHint: p.pidHint, p.deliver)
+        }
+    }
+
     private func storeAndDeliver(
-        _ img: CGImage, key: String, app: String, title: String,
+        _ img: CGImage, hash: Int, key: String, app: String, title: String,
         _ deliver: @escaping (String, String, CGImage) -> Void
     ) {
         cacheLock.lock()
         if artCache.count > 48 { artCache.removeAll(keepingCapacity: true) }
         artCache[key] = img
+        lastDeliveredHash[app] = hash
         cacheLock.unlock()
         DispatchQueue.main.async { deliver(app, title, img) }
     }
@@ -1797,7 +1914,7 @@ final class NativeMusicBridge {
     private func captureNativeWindowCover(
         app: String, pidHint: pid_t?, coverHint: CGRect?, retriesLeft: Int = 12, _ done: @escaping (CGImage?) -> Void
     ) {
-        guard !hooks else {
+        guard !hooks, !isCanvasMediaAway() else {
             done(nil)
             return
         }
@@ -2226,14 +2343,20 @@ func webSounds(title: String, old: String?, moved: Bool) -> Bool { title != old 
             !canInspectBrowserDOM(
                 isWeb: false, isAudio: false, inFront: true, isFocusedWindow: false, isFocusedBrowserProcess: false)
                 && !canInspectBrowserDOM(
-                    isWeb: false, isAudio: true, inFront: true, isFocusedWindow: true, isFocusedBrowserProcess: false)
-                && !canInspectBrowserDOM(
-                    isWeb: false, isAudio: true, inFront: true, isFocusedWindow: false, isFocusedBrowserProcess: true)
-                && canInspectBrowserDOM(
                     isWeb: false, isAudio: true, inFront: true, isFocusedWindow: false, isFocusedBrowserProcess: false)
+                && !canInspectBrowserDOM(
+                    isWeb: false, isAudio: true, inFront: true, isFocusedWindow: true, isFocusedBrowserProcess: false,
+                    readOnly: true)
+                && !canInspectBrowserDOM(
+                    isWeb: false, isAudio: true, inFront: true, isFocusedWindow: false, isFocusedBrowserProcess: true,
+                    readOnly: true)
+                && canInspectBrowserDOM(
+                    isWeb: false, isAudio: true, inFront: true, isFocusedWindow: false, isFocusedBrowserProcess: false,
+                    readOnly: true)
                 && canInspectBrowserDOM(
                     isWeb: true, isAudio: true, inFront: false, isFocusedWindow: true, isFocusedBrowserProcess: true),
-            "canInspectBrowserDOM blocks DOM walks on quiet and focused multi-tab browsers")
+            "canInspectBrowserDOM restricts eager DOM activation to PWAs and read-only walks to non-focused active tabs"
+        )
         assert(
             !shouldHoldPausedTrack(
                 playedDuration: 0.8, hasUserPlayAsk: false, hasPlayerKey: true, isNowPlaying: true, videoRounds: 2,

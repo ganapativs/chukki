@@ -25,6 +25,7 @@ enum SoundFX {
     private static var players: [AVAudioPlayerNode] = []
     private static var voiceIndex = 0
     private static var idleWork: DispatchWorkItem?
+    private static var teardownWork: DispatchWorkItem?
     private static var observingConfig = false
 
     /// Duration in milliseconds for each tactile foley recipe (all strictly within 12...85 ms).
@@ -122,11 +123,18 @@ enum SoundFX {
     private static func teardownEngine() {
         idleWork?.cancel()
         idleWork = nil
+        teardownWork?.cancel()
+        teardownWork = nil
         players.forEach { $0.stop() }
         engine?.stop()
         engine?.reset()
         engine = nil
         players = []
+    }
+
+    /// Drops the CoreAudio HAL client immediately when Chukki goes out of sight while keeping synthesized PCM buffers warm.
+    static func suspendForAway() {
+        queue.async { teardownEngine() }
     }
 
     private static func defaultOutputDevice() -> AudioDeviceID {
@@ -295,15 +303,22 @@ enum SoundFX {
         return true
     }
 
-    /// Pauses AVAudioEngine after 8 seconds of silence so CoreAudio uses 0% CPU and 0 wakeups while Chukki rests.
+    /// Pauses AVAudioEngine after 8 seconds of silence and tears down the HAL client after 60 seconds so CoreAudio
+    /// uses 0% CPU and 0 wakeups at rest while PCM buffers stay warm for < 2 ms rebuild on next cue.
     private static func armIdlePause() {
         idleWork?.cancel()
-        let work = DispatchWorkItem {
+        teardownWork?.cancel()
+        let pauseItem = DispatchWorkItem {
             players.forEach { $0.stop() }
             engine?.pause()
         }
-        idleWork = work
-        queue.asyncAfter(deadline: .now() + 8.0, execute: work)
+        idleWork = pauseItem
+        queue.asyncAfter(deadline: .now() + 8.0, execute: pauseItem)
+        let stopItem = DispatchWorkItem {
+            teardownEngine()
+        }
+        teardownWork = stopItem
+        queue.asyncAfter(deadline: .now() + 60.0, execute: stopItem)
     }
 
     /// Queries CoreAudio's default output device mute flag (cached via property listeners when warmed) so foley

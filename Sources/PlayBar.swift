@@ -37,10 +37,23 @@ func mediaKey(_ k: Int) {
     }
 }
 
+private final class PassThroughView: NSView {
+    override func hitTest(_ p: NSPoint) -> NSView? { nil }
+}
+
+private final class ControlsOverlayView: NSView {
+    override func hitTest(_ p: NSPoint) -> NSView? {
+        let hit = super.hitTest(p)
+        return hit === self ? nil : hit
+    }
+}
+
 final class PlayBar: NSView {
     private(set) var track: Track
     private weak var canvas: CanvasView?
-    private let panel: NSView, content: NSView, art = CALayer(), name = CATextLayer(), by = CATextLayer()
+    private let panel: NSView, content: NSView, eqOverlay = PassThroughView(frame: .zero),
+        controlsOverlay = ControlsOverlayView(frame: .zero),
+        art = CALayer(), name = CATextLayer(), by = CATextLayer()
     private(set) var keys: [Press] = []  // previous, play, next
     private(set) var rows: [PlayRow] = []  // what else plays
     /// Each player is an item of the card in a place that stands. e: how far this one is open, 0 a row like the
@@ -149,8 +162,16 @@ final class PlayBar: NSView {
         (panel, content) = glass(PlayBar.parts(1, 0).glass, radius: Tokens.Radius.toolbar)
         super.init(frame: .zero)
         content.layer!.masksToBounds = true  // the glass uncovers the card's words as it grows
+        eqOverlay.wantsLayer = true
+        eqOverlay.layer!.masksToBounds = true
+        eqOverlay.layer!.cornerCurve = .continuous
+        controlsOverlay.wantsLayer = true
+        controlsOverlay.layer!.masksToBounds = true
+        controlsOverlay.layer!.cornerCurve = .continuous
         wantsLayer = true
         addSubview(panel)
+        addSubview(eqOverlay)
+        addSubview(controlsOverlay)
         art.actions = Chrome.still("contents", "bounds", "position", "cornerRadius", "opacity")
         art.cornerCurve = .continuous
         art.masksToBounds = true
@@ -177,10 +198,18 @@ final class PlayBar: NSView {
         eq.fades = { [weak self] in self?.hear() }
         eq.onCoverColours = { [weak self] in self?.washes() }
         eq.suspend = { [weak c] in
-            guard let c else { return false }
-            return c.page != nil || c.window?.occlusionState.contains(.visible) == false
+            guard let c else { return true }
+            return c.page != nil || c.isMediaAway
         }
-        [wash, back, line, eq.mini, art, eq.hole, badge, name, by, bars, song].forEach(content.layer!.addSublayer)
+        eq.pauseMotion = { [weak c] in
+            guard let c else { return false }
+            return c.fly != nil || c.steering != nil || CACurrentMediaTime() - fingersAt < 0.8
+        }
+        // Keep animated equalizer and spinning record layers in a sibling overlay above the glass view so
+        // 30-60 Hz audio animations never trigger WindowServer glass backdrop re-blurring, while keeping title,
+        // artist, and buttons ordered above SmallLook.tide waves.
+        [wash, back, line].forEach(content.layer!.addSublayer)
+        [eq.mini, art, eq.hole, badge, name, by, bars, song].forEach(eqOverlay.layer!.addSublayer)
         [eq.card, eq.rail, times[0], times[1], head].forEach(song.addSublayer)
         back.cornerRadius = Tokens.Radius.tile
         back.cornerCurve = .continuous
@@ -198,7 +227,7 @@ final class PlayBar: NSView {
             ("forward.fill", Copy.Play.next, { [weak self] in self?.skip(2) }),
         ] as [(String, String, () -> Void)] {
             let b = playKey(c.ink, 15, act)
-            content.addSubview(b)
+            controlsOverlay.addSubview(b)
             keys.append(b)
             if !icon.isEmpty { b.dress(icon, tip) }
         }
@@ -296,8 +325,15 @@ final class PlayBar: NSView {
                 rows = now.map { t in old.first { $0.track.key == t.key } ?? PlayRow(t, c) }
             }
             order = next
-            old.filter { !rows.contains($0) }.forEach { $0.removeFromSuperview() }
-            rows.filter { $0.superview == nil }.forEach { content.addSubview($0) }
+            old.filter { !rows.contains($0) }.forEach {
+                $0.bars.removeFromSuperlayer()
+                $0.removeFromSuperview()
+            }
+            rows.filter { $0.superview == nil }.forEach {
+                content.addSubview($0)
+                $0.bars.isHidden = true
+                eqOverlay.layer!.addSublayer($0.bars)
+            }
             eq.rows = rows.map(\.bars) + [bars]
             if rows.isEmpty { eWant = 1 }
             if calm || part == 0 || superview == nil { settle() } else { canvas?.wake() }
@@ -334,8 +370,11 @@ final class PlayBar: NSView {
         drag = nil
         over = false
         tint(back, c.ink, 0, 0)
+        r.bars.removeFromSuperlayer()
         r.removeFromSuperview()
         content.addSubview(old)
+        old.bars.isHidden = true
+        eqOverlay.layer!.addSublayer(old.bars)
         rows = (rows.filter { $0 !== r } + [old]).sorted { $0.track.key < $1.track.key }
         eq.rows = rows.map(\.bars) + [bars]
         name.string = track.title
@@ -374,10 +413,12 @@ final class PlayBar: NSView {
             canvas?.wake()
             return
         }
-        let f = CATransition()
-        f.duration = Tokens.panelClose
-        f.timingFunction = easeOut
-        content.layer!.add(f, forKey: "fold")
+        for layer in [content.layer!, eqOverlay.layer!] {
+            let f = CATransition()
+            f.duration = Tokens.panelClose
+            f.timingFunction = easeOut
+            layer.add(f, forKey: "fold")
+        }
         settle()
         shape()
     }
@@ -404,19 +445,32 @@ final class PlayBar: NSView {
     /// The bars move only where you can see them and only while it plays. Called at each look (layoutPlay) and
     /// when the bars come or go.
     func hear() {
+        let away = canvas?.isMediaAway == true
+        setCanvasMediaAway(away)
+        canvas?.syncKeyClock()
         let sound = Equalizer.isOn && !Tile.held && !calm && !ProcessInfo.processInfo.isLowPowerModeEnabled
         // Track on-canvas presence separately from window occlusion so transient occlusion (and offscreen windows)
         // pauses timers and the equalizer without collapsing an open card mid-interaction.
         let shownOnCanvas =
-            !isHidden && alphaValue > 0 && superview != nil && canvas?.playBar === self
+            !isHidden && alphaValue > 0.01 && superview != nil && canvas?.playBar === self
             && canvas?.systemAsleep != true
-        let visible = shownOnCanvas && window?.occlusionState.contains(.visible) == true
+        let visible =
+            shownOnCanvas && !away && canvas?.page == nil
+            && window?.occlusionState.contains(.visible) == true
+            && window?.isOnActiveSpace == true
         let moves = sound && track.on
         let heard = part > 0 || want > 0 ? rows.map(\.track).filter(\.on) : []
         let on = (moves || sound && !heard.isEmpty) && visible
         if !visible {
             clock?.invalidate()
             clock = nil
+        } else if want == 1, clock == nil {
+            let t = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                self?.tellTime()
+                self?.eq.tell()
+            }
+            t.tolerance = 0.1
+            clock = t
         }
         if !shownOnCanvas {
             hoverWork?.cancel()
@@ -616,6 +670,10 @@ final class PlayBar: NSView {
         }
         content.frame = bounds
         content.layer!.cornerRadius = r
+        eqOverlay.frame = bounds
+        eqOverlay.layer!.cornerRadius = r
+        controlsOverlay.frame = bounds
+        controlsOverlay.layer!.cornerRadius = r
         let k = 1 - 0.12 * (1 - up) * (1 - o * (1 - e))
         let a = moved(p.art, it.art, full.art)
         art.bounds.size = CGSize(width: a.width * k, height: a.height * k)
@@ -661,6 +719,11 @@ final class PlayBar: NSView {
             r.alphaValue = says
             r.isHidden = says == 0
             r.lay(foot, first: foot == 0)
+            let re = min(max(r.e, 0), 1)
+            let rit = PlayBar.item(re, one: r.track.by.isEmpty, bars: r.track.on && Equalizer.isOn)
+            r.bars.frame = rit.bars.offsetBy(dx: 0, dy: foot)
+            r.bars.opacity = Float(says * (1 - re))
+            r.bars.isHidden = says == 0 || !r.track.on || !Equalizer.isOn
             foot += r.frame.height
         }
         for l in [name, by] { l.opacity = Float(p.says * (o < 0.5 && moving ? min(1, words / max(wordsWant, 48)) : 1)) }
@@ -754,12 +817,16 @@ final class PlayBar: NSView {
                 s.canvas?.layoutPlay()
             }  // a video's picture of now; closed, it shows what plays now
             s.clock?.invalidate()
-            s.clock =
-                on
-                ? Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak s] _ in
+            if on {
+                let t = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak s] _ in
                     s?.tellTime()
                     s?.eq.tell()
-                } : nil  // only while the card is open
+                }
+                t.tolerance = 0.1
+                s.clock = t
+            } else {
+                s.clock = nil
+            }  // only while the card is open
             s.tellTime()
             s.canvas?.mini?.makeRoom()
             if calm {
@@ -867,11 +934,13 @@ final class PlayRow: NSView {
             l.truncationMode = .end
             l.foregroundColor = ink.withAlphaComponent(a).cgColor
         }
-        for l in [back, art, badge, name, by, line, bars] {
+        for l in [back, art, badge, name, by, line] {
             l.actions = still
             l.staysSharpWhenSmaller()
             layer!.addSublayer(l)
         }
+        bars.actions = still
+        bars.staysSharpWhenSmaller()
         for act in [
             { [weak self] in if let s = self { s.canvas?.playPause(s.track) } },
             { [weak self] in if let s = self { s.canvas?.press(s.track, 2) } },
@@ -907,7 +976,7 @@ final class PlayRow: NSView {
         by.string = t.by
         setAccessibilityLabel(Copy.Play.label(t.title, t.by))
         if new { picture() }
-        bars.isHidden = !t.on || !Equalizer.isOn
+        bars.isHidden = isHidden || !t.on || !Equalizer.isOn
         keys[0].dress(
             t.on ? "pause.fill" : "play.fill",
             !allowed ? Copy.Play.deaf : t.on ? Copy.Mini.pause : Copy.Mini.play)
@@ -931,8 +1000,6 @@ final class PlayRow: NSView {
         badge.frame = it.badge
         name.frame = it.name
         by.frame = it.by
-        bars.frame = it.bars
-        bars.opacity = Float(1 - e)
         letters(name, Tokens.pill, Tokens.songTitle, e)
         letters(by, Tokens.caption, Tokens.nameStrip, e)
         line.frame = CGRect(x: 16, y: 0, width: to.width - 32, height: 0.5)
@@ -1077,6 +1144,17 @@ extension CanvasView {
             self?.mediaState.appArt.removeValue(forKey: id)
             if self?.appTracks.removeValue(forKey: id) != nil {
                 self?.layoutPlay()
+            }
+        }
+        ExtensionBridge.shared.onUpdate = { [weak self] in
+            guard let self, !Tile.quitting else { return }
+            let sig = ExtensionBridge.shared.audibleSignature()
+            guard sig != self.mediaState.lastBridgeAudioSig else { return }
+            self.mediaState.lastBridgeAudioSig = sig
+            if self.isMediaAway {
+                self.mediaState.mediaDirty = true
+            } else {
+                self.lookMedia(force: true)
             }
         }
         if !hooks || ProcessInfo.processInfo.arguments.contains("--nowplaying") {
@@ -1348,7 +1426,7 @@ extension CanvasView {
         // Chrome's sound mark of a page that did stop is gone by then
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self, weak t] in
             guard let self, let t, self.tiles[t.id] === t, t.media == .audio, let w = self.tiles[id],
-                w.media == .audio, !w.deaf
+                w.media == .audio, !w.deaf, self.playAsk[id]?.key == true
             else { return }
             w.deaf = true
             self.playAsk[id] = nil
@@ -1365,17 +1443,23 @@ extension CanvasView {
         if tiles.count != mediaState.lastPrunedTileCount || playHeld.count > tiles.count
             || playAsk.count > tiles.count || sought.count > tiles.count
             || mediaState.artGen.count > tiles.count || mediaState.artRank.count > tiles.count
+            || mediaState.lastArtHash.count > tiles.count || mediaState.lastArtFreshGen.count > tiles.count
             || mediaState.onsetGen.count > tiles.count || mediaState.videoCutGen.count > tiles.count
         {
             mediaState.lastPrunedTileCount = tiles.count
-            playHeld.formIntersection(tiles.keys)
+            let validIDs = Set(tiles.keys)
+            playHeld.formIntersection(validIDs)
             playAsk = playAsk.filter { tiles[$0.key] != nil }
             sought = sought.filter { tiles[$0.key] != nil }
             mediaState.artGen = mediaState.artGen.filter { tiles[$0.key] != nil }
             mediaState.artRank = mediaState.artRank.filter { tiles[$0.key] != nil }
+            mediaState.lastArtHash = mediaState.lastArtHash.filter { tiles[$0.key] != nil }
+            mediaState.lastArtFreshGen = mediaState.lastArtFreshGen.filter { tiles[$0.key] != nil }
+            mediaState.artDirty.formIntersection(validIDs)
             mediaState.onsetGen = mediaState.onsetGen.filter { tiles[$0.key] != nil }
             mediaState.videoCutGen = mediaState.videoCutGen.filter { tiles[$0.key] != nil }
-            mediaState.videoCutPending.formIntersection(tiles.keys)
+            mediaState.videoCutPending.formIntersection(validIDs)
+            mediaState.cache.prune(keeping: validIDs)
             for k in songSpots.keys { if let id = CGWindowID(k), tiles[id] == nil { songSpots[k] = nil } }
         }
         let all = playing
@@ -1389,6 +1473,7 @@ extension CanvasView {
         defer {
             playBar?.others(all)
             playBar?.hear()
+            syncKeyClock()
             syncZenStatus()
         }
         guard t != playBar?.track || (t == nil) != (playBar == nil) else {
@@ -1424,9 +1509,6 @@ extension CanvasView {
             }
             return b.show(t)
         }
-        keyClock?.invalidate()
-        keyClock = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.lookKeys() }
-        keyClock?.tolerance = 0.1
         let b = PlayBar(t, self)
         playBar = b
         layoutShelf()
@@ -1442,6 +1524,26 @@ extension CanvasView {
         }
         fadeBars()
         if pickBar != nil { layoutPickBar() }  // its room ends at this one
+    }
+
+    /// Runs the 2 Hz `lookKeys` timer only while Chukki is visible, out of Focus Mode, and actively playing a window
+    /// with a discovered page button; paused tracks rely on CoreAudio `SoundWatch` (< 15 ms) to wake.
+    func syncKeyClock() {
+        let anyPlaying = tiles.values.contains { $0.media == .audio }
+        let hasWatchedKey =
+            anyPlaying
+            && tiles.values.contains { $0.songKeys[1] != nil && ($0.media == .audio || playHeld.contains($0.id)) }
+        if playBar != nil, !isMediaAway, !zenMode, hasWatchedKey {
+            if keyClock == nil {
+                keyClock = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                    self?.lookKeys()
+                }
+                keyClock?.tolerance = 0.1
+            }
+        } else {
+            keyClock?.invalidate()
+            keyClock = nil
+        }
     }
     func go(to t: Track) {
         guard let id = t.tile else {
@@ -1556,6 +1658,7 @@ extension CanvasView {
                         w.songKeysHeard = keys
                         w.songPage = pageOf(keys[1])
                     }
+                    self.syncKeyClock()
                     self.playAsk[w.id]?.key = false
                     log(
                         "play: window \(w.id) \(want == nil ? "took the press" : done.done ? want! ? "plays" : "stands" : "did not answer the press"), \(done.ms) ms"
@@ -1692,7 +1795,7 @@ extension CanvasView {
             return (cached, false)
         }
         let wid = w.id
-        guard !mediaState.videoCutPending.contains(wid) else {
+        guard !isMediaAway, !mediaState.videoCutPending.contains(wid) else {
             return w.art.map { ($0, false) } ?? appPicture(t)
         }
         let (latest, contentsRect) = latestSurface(for: w)

@@ -7,6 +7,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private static let fastFullScreenDuration: TimeInterval = 0.14
     private var launchStagePending = false
     private var launchStageGen = 0
+    private var reviveResumePending = false
+    private var pendingFillOnReturn = false
+    private var fillGen = 0
+    private var fillScheduled = false
+    private var fillPolling = false
+    private var terminateRelaunchChecked = false
+    private var restartSpawned = false
     private var backGen = 0
     private var leaveTimer: Timer?
     private var leaveRetries = 0
@@ -22,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     var hotKeys: [EventHotKeyRef] = [], keysTold = false
     var onFront: ((NSRunningApplication?) -> Void)?  // takes or gives back the jump keys for the app now in front
     var stageGuard: Pipe?  // held until the app ends (guardStageManager)
+    private var stageGuardStarting = false
     // "kill" must also put Stage Manager back
     let onTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
 
@@ -67,8 +75,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         log(
             "Stage Manager: was \(wasOn ? "on, now off until this app quits" : UserDefaults.standard.bool(forKey: "stageManagerWasOn") ? "off since this app's last run, goes back on at quit" : "off, left alone")"
         )
-        if UserDefaults.standard.bool(forKey: "stageManagerWasOn"), stageGuard == nil {
-            stageGuard = guardStageManager()
+        if UserDefaults.standard.bool(forKey: "stageManagerWasOn") {
+            armStageGuard()
+        }
+        if !args.contains("--selfcheck"), ProcessInfo.processInfo.environment["STACK_OUT"] == nil {
+            Backgrounds.queue.async {
+                _ = Chrome.shadow
+                CanvasView.prewarmInitialGridTile()
+            }
         }
         signal(SIGTERM, SIG_IGN)
         // From the run loop, not from this main-queue block: a quit in full screen waits for the window
@@ -248,7 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         window.isReleasedWhenClosed = false
         window.delegate = self  // a close that you did not ask for (windowShouldClose) never quits the app
         window.contentView = CanvasView(frame: NSRect(origin: .zero, size: frame.size))
-        window.setFrame(frame, display: true)
+        window.setFrame(frame, display: !willFillAtLaunch)
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(window.contentView)
         NSApp.activate(ignoringOtherApps: true)
@@ -257,11 +271,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         activityObservers.append(
             NotificationCenter.default.addObserver(
                 forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
-            ) { [weak self] _ in self?.updateActivityToken() })
+            ) { [weak self] _ in
+                self?.updateActivityToken()
+                if self?.window.occlusionState.contains(.visible) == true {
+                    self?.triggerPendingFillIfReady()
+                }
+            })
         activityObservers.append(
             NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
-            ) { [weak self] _ in self?.updateActivityToken() })
+            ) { [weak self] _ in
+                self?.updateActivityToken()
+                self?.triggerPendingFillIfReady()
+            })
         activityObservers.append(
             NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
@@ -578,13 +600,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 revive()
             case .finishTerminate:
                 NSApp.terminate(nil)
+            case .scheduleRestart:
+                guard !again else { continue }
+                again = true
+                log("open: reopen arrived during termination, relaunching after exit")
+                if terminateRelaunchChecked {
+                    spawnRestartOnce()
+                }
             }
         }
+    }
+    private func spawnRestartOnce() {
+        guard !restartSpawned else { return }
+        restartSpawned = true
+        startAgain()
     }
     /// Gone for you at once: no window, no Dock icon, no key taken, Chrome's windows home. The hidden displays
     /// end behind it, 2.6 s apart (Quit.swift), then the process. The process sleeps through those 8 s, and
     /// macOS takes a click on the icon to the copy that still runs.
     private func vanish() {
+        launchStageGen += 1
+        launchStagePending = false
+        reviveResumePending = false
+        fillGen += 1
+        fillScheduled = false
+        fillPolling = false
+        pendingFillOnReturn = false
+        Self.deferStageForFullScreenLaunch = false
+        window.cancelPendingFullScreen()
         NSApp.windows.forEach { $0.orderOut(nil) }
         updateActivityToken()
         canvas?.clearStage()
@@ -610,11 +653,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         leaveTimer?.invalidate()
         leaveTimer = nil
         leaveRetries = 0
-        let needStageWait = c.stages.isEmpty
+        fillRetried = false
+        fillGen += 1
+        fillScheduled = false
+        fillPolling = false
+        pendingFillOnReturn = false
+        window.cancelPendingFullScreen()
         quitPhase = .active
         quitBy = ""
         quitAt = 0
         NSApp.setActivationPolicy(.regular)
+        let wantsFullScreen = fillsAtStart && !window.styleMask.contains(.fullScreen)
+        Self.deferStageForFullScreenLaunch = wantsFullScreen && c.stages.isEmpty
+        // Clear Tile.quitting and re-arm visibility observers BEFORE ordering the window front so any synchronous
+        // occlusion notification wakes media, refresh, and timers cleanly instead of bailing on Tile.quitting.
+        let has = c.comeBack(deferStageResume: wantsFullScreen)
         window.alphaValue = 1
         if let fallback = canvasScreen() ?? NSScreen.main ?? NSScreen.screens.first {
             window.setFrame(fillsAtStart ? fallback.frame : fallback.visibleFrame, display: true)
@@ -624,23 +677,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         NSApp.activate(ignoringOtherApps: true)
         updateActivityToken(asleep: false)
         onFront?(NSRunningApplication.current)
-        let has = c.comeBack()
+        _ = c.syncVisibilityState()
         log("open: back before the end, \(c.stages.isEmpty ? "no" : "the") hidden display still here")
-        // as at a launch: the displays first, then full screen (respecting DisplayGate's 2.6 s quiet window)
-        let resume = { [weak self, weak c] in
-            guard let self, let c, !self.gone, !self.leaving else { return }
-            // one still on its way out: screenChanged makes the stage after it
-            if !has, c.stages.isEmpty, c.dying.isEmpty { c.makeStage() }
-            DisplayGate.whenQuiet { [weak self, weak c] in
-                guard let self, let c, !self.gone, !self.leaving else { return }
+        if wantsFullScreen {
+            // Mirror startStage(): enter full screen first after one run-loop turn so .regular activation settles,
+            // then create or resume the hidden stage only after windowDidEnterFullScreen + DisplayGate quiet.
+            launchStageGen += 1
+            let gen = launchStageGen
+            launchStagePending = true
+            reviveResumePending = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.launchStageGen == gen, !self.gone, !self.leaving else { return }
                 self.fill()
-                c.setLive()
             }
-        }
-        if needStageWait && !DisplayGate.isQuiet() {
-            DisplayGate.whenQuiet(resume)
+            scheduleLaunchStageFallback(gen: gen)
         } else {
-            resume()
+            Self.deferStageForFullScreenLaunch = false
+            reviveResumePending = false
+            let resume = { [weak self, weak c] in
+                guard let self, let c, !self.gone, !self.leaving else { return }
+                // one still on its way out: screenChanged makes the stage after it
+                if !has, c.stages.isEmpty, c.dying.isEmpty { c.makeStage() }
+                if !c.stages.isEmpty { c.setLive() }
+            }
+            if !has && !DisplayGate.isQuiet() {
+                DisplayGate.whenQuiet(resume)
+            } else {
+                resume()
+            }
         }
     }
     /// Does a start go full screen? Not before the permissions (granted): System Settings opens beside the card
@@ -651,16 +715,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
     private var fillRetried = false
     /// The canvas goes full screen, if it starts so, and never within 2.6 s of another display change.
-    func fill() { DisplayGate.whenQuiet { [weak self] in self?.fillNow() } }
-    private func fillNow(tries: Int = 0) {
-        guard fillsAtStart, !gone, !leaving, !window.styleMask.contains(.fullScreen) else { return }
-        // Opened from another app's full screen, the window is on a desktop macOS has not switched to yet, and it
-        // refuses full screen there (2 ms after the ask, measured). It takes under a second.
-        guard window.isOnActiveSpace || tries >= 40 else {
-            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-                self?.fillNow(tries: tries + 1)
-            }
+    func fill() {
+        fillGen += 1
+        let gen = fillGen
+        fillScheduled = true
+        fillPolling = false
+        DisplayGate.whenQuiet { [weak self] in
+            guard let self, self.fillGen == gen else { return }
+            self.fillScheduled = false
+            self.fillNow(gen: gen)
         }
+    }
+    private func triggerPendingFillIfReady() {
+        guard pendingFillOnReturn, fillsAtStart, !gone, !leaving, !window.styleMask.contains(.fullScreen),
+            window.isVisible, window.isOnActiveSpace, NSApp.activationPolicy() == .regular
+        else { return }
+        pendingFillOnReturn = false
+        fill()
+    }
+    private func fillNow(tries: Int = 0, gen: Int) {
+        guard fillGen == gen else { return }
+        guard fillsAtStart, !gone, !leaving, !window.styleMask.contains(.fullScreen) else {
+            fillPolling = false
+            pendingFillOnReturn = false
+            return
+        }
+        // Require the window to be visible, on the active Space, and promoted to .regular before asking macOS for
+        // full screen: calling toggleFullScreen while off-Space or mid-promotion fails and wastes DisplayGate.
+        let ready = window.isVisible && window.isOnActiveSpace && NSApp.activationPolicy() == .regular
+        guard ready else {
+            if tries < 40 {
+                fillPolling = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                    self?.fillNow(tries: tries + 1, gen: gen)
+                }
+                return
+            }
+            fillPolling = false
+            pendingFillOnReturn = true
+            log(
+                "full screen: deferred until canvas returns to active Space (visible=\(window.isVisible), onSpace=\(window.isOnActiveSpace), regular=\(NSApp.activationPolicy() == .regular))"
+            )
+            if launchStagePending {
+                scheduleDeferredLaunchStage()
+            }
+            return
+        }
+        fillPolling = false
+        pendingFillOnReturn = false
         if let s = canvasScreen(), window.screen != s {
             log(
                 "launch: canvas window was on \(window.screen?.localizedName ?? "no screen"), back to \(s.localizedName)"
@@ -699,17 +801,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         launchStageGen += 1
         let gen = launchStageGen
         launchStagePending = true
+        reviveResumePending = false
         guard fillsAtStart, !window.styleMask.contains(.fullScreen) else { return scheduleDeferredLaunchStage() }
         Self.deferStageForFullScreenLaunch = true
         DispatchQueue.main.async { [weak self] in
             guard let self, self.launchStageGen == gen else { return }
             self.fill()
         }
+        scheduleLaunchStageFallback(gen: gen)
+    }
+    private func scheduleLaunchStageFallback(gen: Int) {
         let fallbackDelay = DisplayGate.remaining() + 1.0
         DispatchQueue.main.asyncAfter(deadline: .now() + fallbackDelay) { [weak self] in
             guard let self, self.launchStageGen == gen, self.launchStagePending,
                 !self.window.styleMask.contains(.fullScreen)
             else { return }
+            // Never race a pending fill() quiet wait, toggleWhenQuiet wait, active fillNow poll, or non-quiet gate.
+            if self.window.isWaitingForFullScreen || self.fillScheduled || self.fillPolling || !DisplayGate.isQuiet() {
+                self.scheduleLaunchStageFallback(gen: gen)
+                return
+            }
             Self.deferStageForFullScreenLaunch = false
             self.scheduleDeferredLaunchStage()
         }
@@ -719,17 +830,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         Self.deferStageForFullScreenLaunch = false
         guard !gone, !leaving, let c = canvas else {
             launchStagePending = false
-            return
-        }
-        guard c.stages.isEmpty else {
-            launchStagePending = false
+            reviveResumePending = false
             return
         }
         guard DisplayGate.isQuiet() else {
             return DisplayGate.whenQuiet { [weak self] in self?.scheduleDeferredLaunchStage() }
         }
+        let wasRevive = reviveResumePending
         launchStagePending = false
-        c.makeStage()
+        reviveResumePending = false
+        if c.stages.isEmpty {
+            if c.dying.isEmpty { c.makeStage() }
+            if wasRevive {
+                c.lookMedia()
+                c.wake()
+            }
+        } else if wasRevive {
+            c.resumeStageAfterRevive()
+        }
     }
 
     // Custom fast full-screen enter/exit animations keep launch usable in < 0.2 s and quit snappy in 0.14 s.
@@ -770,12 +888,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     // overlaps it.
     func windowWillEnterFullScreen(_ n: Notification) {
         canvas?.filling = true  // its picture before macOS takes one of the window for the way
+        fillGen += 1
+        fillScheduled = false
+        fillPolling = false
+        pendingFillOnReturn = false
         DisplayGate.markChanged()
         // Cancel the fallback timer so didEnterFullScreen/didFailToEnterFullScreen owns launching the stage.
         launchStageGen += 1
     }
     func windowWillExitFullScreen(_ n: Notification) { DisplayGate.markChanged() }
     func windowDidEnterFullScreen(_ n: Notification) {
+        fillRetried = false
+        fillGen += 1
+        fillScheduled = false
+        fillPolling = false
+        pendingFillOnReturn = false
         DisplayGate.markChanged()
         if launchStagePending {
             scheduleDeferredLaunchStage()
@@ -783,13 +910,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
     func windowDidFailToEnterFullScreen(_ w: NSWindow) {
         canvas?.filling = false
-        log("full screen: macOS refused it\(fillRetried ? "" : ", asked once more")")
+        let willRetry = !fillRetried && fillsAtStart && !gone && !leaving
+        log("full screen: macOS refused it\(willRetry ? ", asked once more" : "")")
         DisplayGate.markChanged()
-        if !fillRetried, fillsAtStart {
+        if willRetry {
             fillRetried = true
             fill()
-        }
-        if launchStagePending {
+        } else if launchStagePending {
+            // Only launch the stage once full-screen retries are exhausted so makeStage never collides with fill().
             scheduleDeferredLaunchStage()
         }
     }
@@ -811,8 +939,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     /// it on while the app runs (watchStageManager).
     func takeStageManager() {
         UserDefaults.standard.set(true, forKey: "stageManagerWasOn")
-        stageManager(on: false)
-        if stageGuard == nil { stageGuard = guardStageManager() }
+        stageManager(on: false, asyncSync: true)
+        armStageGuard()
+    }
+    /// Spawns the Stage Manager crash guard off the main thread so /bin/sh launch never stalls app startup.
+    private func armStageGuard() {
+        guard stageGuard == nil, !stageGuardStarting else { return }
+        stageGuardStarting = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let pipe = guardStageManager()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.stageGuardStarting = false
+                if !self.gone, self.stageGuard == nil { self.stageGuard = pipe }
+            }
+        }
     }
     func applicationWillTerminate(_ n: Notification) {
         updateActivityToken(asleep: true)
@@ -831,7 +972,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             canvas?.takeHome()
             canvas?.endStage()
         }  // the Mac shuts down, and waits. Quit.swift. Off your screen first: the windows go back behind it
-        if again || quitPhase.openedAgain { startAgain() }  // AppStates.swift
+        terminateRelaunchChecked = true
+        if again || quitPhase.openedAgain { spawnRestartOnce() }  // AppStates.swift
         defer { log("quit: gone \(Int((CACurrentMediaTime() - quitAt) * 1000)) ms after the ask") }
         guard UserDefaults.standard.bool(forKey: "stageManagerWasOn") else { return }
         stageManager(on: true)
@@ -1180,6 +1322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     /// listed every window and Chrome answered for each of its own in the first frames of that zoom or drag (9
     /// late frames in one drag).
     func applicationDidBecomeActive(_ n: Notification) {
+        triggerPendingFillIfReady()
         canvas?.retryAccess()
         canvas?.resumeTile()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
@@ -1201,6 +1344,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         return false
     }
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if quitPhase.isOver {
+            let step = quitStep(quitPhase, .reopen(windingDown: false, restarting: again))
+            quitPhase = step.phase
+            runQuit(step.actions)
+            return false
+        }
         if leaving || gone, !quitPhase.macWaits, !again {
             let step = quitStep(quitPhase, .reopen(windingDown: canvas?.windClock != nil, restarting: again))
             quitPhase = step.phase

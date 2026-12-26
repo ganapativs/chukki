@@ -55,18 +55,41 @@ func isFloatingPipFrame(_ frame: CGRect) -> Bool {
     frame.width >= 160 && frame.height >= 90 && frame.width <= 1100 && frame.height <= 900
 }
 
+private let pipHostCacheLock = NSLock()
+private var pipHostCache: [pid_t: (launch: Date?, isBrowser: Bool)] = [:]
+
 /// The running browsers that have a window of a small player's size and level now. Any thread but the main one. The
 /// window list costs one call and no permission, so the slow questions are asked only when it names a window.
 func pipHosts() -> Set<pid_t> {
     let list =
         (CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
     let owners = Set(list.compactMap { pipOwner($0) })
-    return owners.filter { isChromiumApp(NSRunningApplication(processIdentifier: $0)) }
+    guard !owners.isEmpty else { return [] }
+    var matched = Set<pid_t>()
+    for pid in owners {
+        let app = NSRunningApplication(processIdentifier: pid)
+        let launch = app?.launchDate
+        pipHostCacheLock.lock()
+        let cached = pipHostCache[pid]
+        pipHostCacheLock.unlock()
+        if let cached, cached.launch == launch {
+            if cached.isBrowser { matched.insert(pid) }
+            continue
+        }
+        let browser = isChromiumApp(app)
+        pipHostCacheLock.lock()
+        if pipHostCache.count > 64 { pipHostCache = pipHostCache.filter { owners.contains($0.key) } }
+        pipHostCache[pid] = (launch, browser)
+        pipHostCacheLock.unlock()
+        if browser { matched.insert(pid) }
+    }
+    return matched
 }
-/// The app of a window that can be a small player by its size and level alone. Its title is not read: without one, a
-/// menu's level (101) stays in, and the full check decides.
+/// The app of a window that can be a small player by its size and level alone. Layer-101 menus are excluded unless
+/// titled as Picture-in-Picture so open menus do not trigger ScreenCaptureKit scans.
 func pipOwner(_ w: [String: Any]) -> pid_t? {
-    guard let layer = w[kCGWindowLayer as String] as? Int, (1...1001).contains(layer), let r = wsFrame(w),
+    guard let layer = w[kCGWindowLayer as String] as? Int,
+        isFloatingPipLayer(layer, title: w[kCGWindowName as String] as? String), let r = wsFrame(w),
         isFloatingPipFrame(r)
     else { return nil }
     return w[kCGWindowOwnerPID as String] as? pid_t
@@ -155,8 +178,8 @@ extension CanvasView {
             let sizeChanged = p.size != f.w.frame.size
             if sizeChanged || p.part != p.shown {
                 p.size = f.w.frame.size
-                if !miniClosed.contains(p.id), mini?.tile === p {
-                    p.setLOD(LOD(res: miniLOD(p).res, fps: min(stageHz, 60)), fresh: p.part != p.shown)
+                if !outOfSight, !miniClosed.contains(p.id), mini?.tile === p {
+                    p.setLOD(LOD(res: miniLOD(p).res, fps: min(effectiveMaxHz, 60)), fresh: p.part != p.shown)
                     settled = false
                     wake()
                 }
@@ -226,8 +249,9 @@ extension CanvasView {
                     let onStage = isPipOnStage(landed, stage: self.stageBounds)
                     t.region = onStage ? landed : nil
                     t.staged = onStage
-                    if !self.miniClosed.contains(t.id), self.mini?.tile === t {
-                        t.setLOD(LOD(res: self.miniLOD(t).res, fps: min(stageHz, 60)), fresh: t.part != t.shown)
+                    if !self.outOfSight, !self.miniClosed.contains(t.id), self.mini?.tile === t {
+                        t.setLOD(
+                            LOD(res: self.miniLOD(t).res, fps: min(self.effectiveMaxHz, 60)), fresh: t.part != t.shown)
                     }
                     self.settled = false
                     self.wake()
@@ -250,11 +274,17 @@ extension CanvasView {
     /// Discovers floating PiP windows (Chromium Document PiP with AXFloatingWindow/AXDialog, Firefox PiP at elevated
     /// window levels, or Safari PiP panels behind full-screen Chukki) that a standard-window-only pass would miss.
     func discoverFloatingPipIfNeeded() {
-        guard pip == nil, !places.isEmpty, !Tile.quitting else { return }
+        guard pip == nil, !places.isEmpty, !Tile.quitting, !outOfSight else {
+            if pip != nil { mediaState.pipProbeBackoff = 1.5 }
+            return
+        }
         let now = CACurrentMediaTime()
-        guard !mediaState.pipProbing, now - mediaState.pipProbeAt > 1.5 else { return }
         let activeCallOrMedia = mediaOn || tiles.values.contains { $0.media != .quiet }
-        guard activeCallOrMedia else { return }
+        guard activeCallOrMedia else {
+            mediaState.pipProbeBackoff = 1.5
+            return
+        }
+        guard !mediaState.pipProbing, now - mediaState.pipProbeAt > mediaState.pipProbeBackoff else { return }
         let seen = window?.occlusionState.contains(.visible) == true
         let inFullScreen = window?.styleMask.contains(.fullScreen) == true
         let stageNow = stageBounds
@@ -263,12 +293,16 @@ extension CanvasView {
         mediaState.pipProbeAt = now
         mediaState.pipProbeGen &+= 1
         let probeGen = mediaState.pipProbeGen
-        // Off the main thread: each app's executableURL is a round trip to LaunchServices, 7 to 29 ms for all of them
-        // (measured), every second pass. ScreenCaptureKit is asked only when the window list has a likely window.
+        // Off the main thread: each app's executableURL is cached by PID so LaunchServices is not queried every pass.
+        // ScreenCaptureKit is asked only when the window list has a likely window.
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let pids = pipHosts()
             guard !pids.isEmpty else {
-                DispatchQueue.main.async { self?.mediaState.pipProbing = false }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.mediaState.pipProbing = false
+                    self.mediaState.pipProbeBackoff = 1.5
+                }
                 return
             }
             self?.findPip(pids, gen: probeGen, stage: stageNow, seen: seen, inFullScreen: inFullScreen)
@@ -288,7 +322,10 @@ extension CanvasView {
                 return (onStage || behindDesktop) && isFloatingPipLayer(w.windowLayer, title: w.title)
             }
             guard !candidates.isEmpty else {
-                DispatchQueue.main.async { self.mediaState.pipProbing = false }
+                DispatchQueue.main.async {
+                    self.mediaState.pipProbing = false
+                    self.mediaState.pipProbeBackoff = min(10.0, max(5.0, self.mediaState.pipProbeBackoff * 2))
+                }
                 return
             }
             let normalByPID = Dictionary(
@@ -333,8 +370,13 @@ extension CanvasView {
                 }
                 DispatchQueue.main.async {
                     self.mediaState.pipProbing = false
+                    if matched.isEmpty {
+                        self.mediaState.pipProbeBackoff = min(10.0, max(5.0, self.mediaState.pipProbeBackoff * 2))
+                        return
+                    }
+                    self.mediaState.pipProbeBackoff = 1.5
                     guard !Tile.quitting, self.mediaState.pipProbeGen == probeGen, self.pip == nil,
-                        !self.places.isEmpty, self.window?.occlusionState.contains(.visible) == true, !matched.isEmpty
+                        !self.places.isEmpty, !self.outOfSight, !matched.isEmpty
                     else { return }
                     // Mirror refresh()'s behind-desktop pipFirst mark only after adoption guards succeed, so once
                     // parkPip() stages this window, the next refresh() keeps it in `pips` instead of looping.

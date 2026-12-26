@@ -614,20 +614,25 @@ extension CanvasView {
                 let to: CGFloat = (full ? !barsUp : barHidden(tile, bar: pill.frame) && !barsNear) ? 0 : 1
                 if to == 0 { pill.stopPulse() }  // each update starts it again
                 if pill.alphaValue != to {
+                    if to == 1 { setGlassActive(pill, !outOfSight, allowHideLayer: false) }
                     slide(pill, in: to == 1, by: isTopBar ? 12 : -12) { [weak self] in
                         guard let self else { return }
-                        if to == 1, !calm, !ProcessInfo.processInfo.isLowPowerModeEnabled {
+                        if to == 0, pill.alphaValue < 0.01 { setGlassActive(pill, false) }
+                        if to == 1, !calm, !ProcessInfo.processInfo.isLowPowerModeEnabled, !self.outOfSight {
                             pill.update(
                                 music: self.playing.contains(where: \.on),
                                 locked: !self.lock.isEmpty, theme: Settings.shared.theme)
                         }
                     }
+                } else {
+                    setGlassActive(pill, to > 0.01 && !outOfSight, allowHideLayer: to <= 0.01)
                 }
             }
             for v in [toolbar, map, playBar] as [NSView?] {
                 guard let v, v.layer?.animation(forKey: "zenCollapse") == nil else { continue }
                 v.isHidden = true
                 v.alphaValue = 0
+                setGlassActive(v, false)
             }
             layoutClock()
             placeMeter()
@@ -641,6 +646,7 @@ extension CanvasView {
             if v === map && (!showMap || tiles.isEmpty) {
                 v.isHidden = true
                 v.alphaValue = 0
+                setGlassActive(v, false)
                 continue
             }
             if v.isHidden { v.isHidden = false }
@@ -655,9 +661,14 @@ extension CanvasView {
             let deferred = v === toolbar && toolbarDeferred
             let to: CGFloat =
                 deferred ? 0 : (full ? !barsUp : barHidden(tile, bar: v.frame) && !barsNear) ? 0 : 1
-            guard v.alphaValue != to else { continue }
+            guard v.alphaValue != to else {
+                setGlassActive(v, to > 0.01 && !outOfSight, allowHideLayer: to <= 0.01)
+                continue
+            }
+            if to == 1 { setGlassActive(v, !outOfSight, allowHideLayer: false) }
             let slideBy: CGFloat = (v === map || (v === toolbar && isTopBar)) ? 12 : -12
             slide(v, in: to == 1, by: slideBy) { [weak self] in
+                if to == 0, v.alphaValue < 0.01 { setGlassActive(v, false) }
                 if v === self?.playBar { self?.playBar?.hear() }
             }  // FocusMode.swift
         }
@@ -744,6 +755,9 @@ extension CanvasView {
         windowPoint: CGPoint, preReadStage: CGPoint?, sourcePID: Int64 = 0
     ) {
         if pipBusy { return }  // Pip.swift: the pointer is in the small window for a click and comes back by itself
+        // While Chukki is out of sight and no tile or PiP owns the pointer, skip global clicks/modifiers from other
+        // apps before querying CGEvent.location (`lastHand.note` already ran in the monitor callback).
+        if !mine, inside == nil, !pipInside, outOfSight { return }
         syncPointerActive()
         let t0 = CACurrentMediaTime()
         defer { slow("pointer", t0) }
@@ -868,14 +882,18 @@ extension CanvasView {
             }
             return
         }
-        // the canvas draws this pointer per tick: the link runs while it moves, and sleeps when it rests
-        wake()
         if type == .flagsChanged {  // a shortcut may open another app's panel: looks for it (bringHome)
+            // Only Command or Control needs the display link awake for tick()'s system-key poll; plain Shift while
+            // typing must never wake the 120 Hz display link or ProMotion hold.
+            if !modifiers.intersection([.command, .control]).isEmpty { wake() }
             if !modifiers.intersection([.command, .control, .option]).isEmpty {
                 lookSoon = max(lookSoon, t0 + 1)
+                wakeLookTimer()
             }
             return
         }
+        // the canvas draws this pointer per tick: the link runs while it moves, and sleeps when it rests
+        wake()
         if dropping, NSEvent.pressedMouseButtons == 0 || type == .leftMouseUp { dropping = false }  // dropped here
         if let q = onCanvas(t, p, atStage: p) { seenAt = q }
         // Taken from p, not a second read of the pointer: between the two reads it moved, and one move was
@@ -939,6 +957,7 @@ extension CanvasView {
                 setWide(t, true)
             }  // review: a right press always opens a menu; its stream change overlaps Chrome drawing it
             lookSoon = CACurrentMediaTime() + 0.5
+            wakeLookTimer()
             lookMenus()
             if type != .leftMouseUp { pressedPage() }
             if type == .leftMouseDown {
@@ -946,12 +965,18 @@ extension CanvasView {
                 grab = nil
             }
         }
-        if type == .leftMouseUp, let d = pageDown {
+        let down = type == .leftMouseUp ? pageDown : nil
+        if type == .leftMouseUp, let d = down {
             pageDown = nil
             if hypot(p.x - d.at.x, p.y - d.at.y) < 6 { clickFocus(t) }
         }  // a drag selects text, no click
         if type == .leftMouseUp {  // you may have dragged the real window by its tab strip: put it back at its place
-            if let ax = t.ax {
+            // Only ask Chrome for its window geometry when the press could have moved the window (top 100 pt chrome
+            // header, a drag > 4 pt, or an active header grab/pull), avoiding cross-process AX IPC on normal page clicks.
+            let mayHaveMovedWindow =
+                grab != nil || pulled == t.id
+                || down.map { $0.at.y <= $0.frame.minY + 100 || hypot(p.x - $0.at.x, p.y - $0.at.y) > 4 } == true
+            if mayHaveMovedWindow, let ax = t.ax {
                 axQueue.async {
                     if let f = axFrame(ax), !near(f, r) {
                         DispatchQueue.main.async { if let q = self.place(t) { self.move(ax, to: q) { t.lookBack() } } }
@@ -964,6 +989,7 @@ extension CanvasView {
                 goOut(t, p, why: "header")
                 carry(t, from: from)
             }
+            guard mayHaveMovedWindow else { return }
             // place(t) now, not r: the places may have changed since. At once; the look below is for a
             // move that Chrome's own drag undid
             return DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
@@ -1023,19 +1049,35 @@ extension CanvasView {
             type: down ? .leftMouseDragged : .mouseMoved, mine: false, delta: moveDelta,
             modifiers: NSEvent.modifierFlags, windowPoint: .zero, preReadStage: p)
     }
+    /// Pulls `lookTimer` out of its 2 s idle backoff immediately on pointer motion, clicks, modifiers, or AX menu notices.
+    func wakeLookTimer() {
+        guard inside != nil, let t = lookTimer, t.fireDate.timeIntervalSinceNow > 0.12 else { return }
+        t.fireDate = Date(timeIntervalSinceNow: 0.05)
+    }
     func startLooks() -> Timer {
         var n = 0
-        let l = Timer.scheduledTimer(withTimeInterval: inside == nil ? 0.5 : 1.0 / 30, repeats: true) { [weak self] _ in
+        var lastIdleMenuAt = 0.0
+        // Outside a tile, 2 s safety fallback catches a pointer lost on the hidden display while local monitors handle
+        // normal canvas motion. Inside a tile, tick at 10 Hz during active interaction and back off to 0.5 Hz (2 s)
+        // when idle with no popups (`wakeLookTimer` wakes immediately on any move, click, modifier, or AX notice).
+        let interval = inside == nil ? 2.0 : 0.1
+        let l = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] timer in
             guard let s = self else { return }
             n += 1
             if s.inside == nil {
-                if s.window?.isOnActiveSpace != false || n % 4 == 0 { s.followHand() }
+                if !s.outOfSight { s.followHand() }
                 return
             }
-            if hand == nil || CACurrentMediaTime() - s.lastTick > 0.05 { s.followHand() }  // else each frame does
+            let now = CACurrentMediaTime()
+            let inputIdle = Tile.cachedInputIdle(at: now).input
+            // While Hand is running, frame() calls followHand while moving; when idle the timer already runs at 0.5 Hz
+            // (2 s), so run followHand on every idle tick instead of waiting 20 ticks.
+            if hand == nil || (now - s.lastTick > 0.05 && (inputIdle > 1.5 || n % 5 == 0)) {
+                s.followHand()
+            }
             // a window list asks the window server; mid-flight nothing over the tile can change
             guard s.fly == nil else { return }
-            // Check Cmd+Shift+3/4/5 via cheap keyState without running 30 Hz CGWindowListCopyWindowInfo while Cmd is held.
+            // Check Cmd+Shift+3/4/5 via cheap keyState without polling CGWindowList while Cmd is held.
             let mods = NSEvent.modifierFlags
             let shotChord =
                 mods.contains([.command, .shift])
@@ -1045,17 +1087,20 @@ extension CanvasView {
                 // held in the browser's header: the window may go with your hand (followFrame)
                 || (s.pageDown.map({ $0.at.y <= $0.frame.minY + 100 }) ?? false)
             if !fastMenu {
-                if CACurrentMediaTime() <= s.lookSoon {
-                    // Cap lookSoon bursts to ~10 Hz (<= 12 Hz) instead of 30 Hz.
-                    if n % 3 != 0 { return }
-                } else {
-                    let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: Tile.anyInput) > 1.0
-                    if n % (idle ? 30 : 6) != 0 { return }
+                if now <= s.lookSoon {
+                    // 5 Hz during brief post-click / AX burst windows.
+                    if n % 2 != 0 { return }
+                } else if inputIdle > 1.5, s.popups.isEmpty, s.inside?.wide != true, s.inside?.reach == nil {
+                    timer.fireDate = Date(timeIntervalSinceNow: 2.0)
+                    guard now - lastIdleMenuAt >= 1.9 else { return }
+                    lastIdleMenuAt = now
+                } else if n % (inputIdle > 1.0 ? 10 : 5) != 0 {
+                    return
                 }
             }
             s.lookMenus()
         }
-        l.tolerance = inside == nil ? 0.1 : 0.005
+        l.tolerance = inside == nil ? 0.5 : 0.02
         RunLoop.main.add(l, forMode: .common)
         return l
     }
@@ -1268,6 +1313,7 @@ extension CanvasView {
         // all of it, not its own part: a menu at the line to the next part opens over that one
         let stage = hidden.at(CGPoint(x: r.midX, y: r.midY)) ?? r
         let tid = t.id
+        let tileMap = handMap(t, r)
         let ignoredOverlaps = Self.ignoredOverlapIDs
         let draggingLeft = (NSEvent.pressedMouseButtons & 1) != 0
         // the menus of the tile's own process: Chrome's, or X's
@@ -1304,15 +1350,19 @@ extension CanvasView {
                 (mine.filter { $0.frame.intersects(g) }.map(\.frame.maxX).max() ?? r.maxX) - r.maxX
             }
             let gone = own == nil
+            // Identify stray panels before scanning `over` so third-party launchers/clipboard shelves being moved
+            // off the hidden display never flip the tile into stage-capture mode.
+            let strays = strayPanels(list, on: hidden, not: pids)
+            let movingHomeIDs = Set(strays.filter { $0.auth || !tileMap.shows($0.frame) }.map(\.id))
+            var appCache: [pid_t: (path: String, bundleID: String?)] = [:]
             // What lies over the window and is not in its own surface: Chrome's menus and lists,
-            // another app's window (an input method's list). Not this app's (the floor, the lids), not
-            // a tile, not Chrome's strips of 40 pt or less (the link bubble while you hover links would
-            // cost the full rate on every page you scroll).
+            // system XPC sheets (Open/Save file picker, AutoFill, Passkey, Input Methods, Dictation),
+            // and compact third-party popovers that stay inside the tile.
             var alien = false
             let me = getpid()
             let over = list.compactMap { w -> String? in
                 guard let n = w[kCGWindowNumber as String] as? CGWindowID, !ids.contains(n),
-                    !ignoredOverlaps.contains(n),
+                    !ignoredOverlaps.contains(n), !movingHomeIDs.contains(n),
                     let o = w[kCGWindowOwnerPID as String] as? pid_t, o != me,
                     ((w[kCGWindowAlpha as String] as? Double) ?? 1) > 0, let b = wsFrame(w),
                     // under 0: the desktop and wallpaper of every display
@@ -1320,11 +1370,34 @@ extension CanvasView {
                     (w[kCGWindowOwnerName as String] as? String) != "Window Server"
                 else { return nil }  // the menu bar, the recording dot
                 let layer = (w[kCGWindowLayer as String] as? Int) ?? 0
-                // Skips the link bubble and the window buttons (66x20 at 10,11), which come and go.
-                if o == pid, layer == 0, b.height <= 40 { return nil }
+                // Skips link bubbles, window buttons, and small hover tooltips (layer != 101, <= 40 pt tall) so
+                // hovering links or UI icons never flips the tile into stage-capture mode.
+                if o == pid, layer != 101, b.height <= 40 { return nil }
                 // Ignore a detached browser tab window during left-button tab tear-off drag so setWide never churns mid-drag.
                 if draggingLeft, o == pid, layer == 0, b.width >= 300, b.height >= 200 { return nil }
-                if o != pid { alien = true }
+                if o != pid {
+                    let info =
+                        appCache[o]
+                        ?? {
+                            let app = NSRunningApplication(processIdentifier: o)
+                            let path = processExecutablePath(o, runningAppPath: { _ in app?.bundleURL?.path }) ?? ""
+                            let v = (path, app?.bundleIdentifier)
+                            appCache[o] = v
+                            return v
+                        }()
+                    let owner = (w[kCGWindowOwnerName as String] as? String) ?? ""
+                    // Always preserve system XPC services (Open/Save panel, AutoFill, Passkey, Dictation, Emoji,
+                    // Input Methods) and system auth prompts over the tile.
+                    let isSystemOverlay =
+                        info.path.hasPrefix("/System/") || info.path.contains("/Input Methods/")
+                        || isSystemAuthOwner(name: owner, bundleID: info.bundleID)
+                    if !isSystemOverlay {
+                        // Ignore tiny third-party HUDs/tooltips, high-layer overlays, and panels extending beyond
+                        // the tile view so unrelated utility overlays never thrash stage capture.
+                        guard layer <= 101, b.width > 60, b.height > 60, tileMap.shows(b) else { return nil }
+                    }
+                    alien = true
+                }
                 return
                     "\(w[kCGWindowOwnerName as String] as? String ?? "?") layer \(layer) \(Int(b.width))x\(Int(b.height)) at \(Int(b.minX - r.minX)),\(Int(b.minY - r.minY))"
             }
@@ -1336,7 +1409,6 @@ extension CanvasView {
                 else { return nil }
                 return b
             }
-            let strays = strayPanels(list, on: hidden, not: pids)
             DispatchQueue.main.async {
                 self.looking = false
                 self.panels = panels
@@ -1414,11 +1486,29 @@ extension CanvasView {
 
 }
 
+/// Resolves a process executable path via `NSRunningApplication`, falling back to `proc_pidpath` so headless
+/// system XPC services (Open/Save panels, AutoFill/Passkey, Input Methods) are reliably recognized.
+func processExecutablePath(
+    _ pid: pid_t,
+    runningAppPath: (pid_t) -> String? = { NSRunningApplication(processIdentifier: $0)?.bundleURL?.path },
+    pidPath: (pid_t) -> String? = { p in
+        var buf = [CChar](repeating: 0, count: 4096)
+        return proc_pidpath(p, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : nil
+    }
+) -> String? {
+    if let path = runningAppPath(pid), !path.isEmpty { return path }
+    if let path = pidPath(pid), !path.isEmpty { return path }
+    return nil
+}
+
 /// Other apps' panels on the hidden display, where nobody sees them. Not macOS's own, but its password and Touch ID sheets.
 func strayPanels(
     _ list: [[String: Any]], on hidden: Area, not pids: Set<pid_t>,
     app: (pid_t) -> (path: String?, bundleID: String?)? = { p in
-        NSRunningApplication(processIdentifier: p).map { ($0.bundleURL?.path, $0.bundleIdentifier) }
+        let running = NSRunningApplication(processIdentifier: p)
+        let path = processExecutablePath(p, runningAppPath: { _ in running?.bundleURL?.path })
+        let bid = running?.bundleIdentifier
+        return path != nil || bid != nil ? (path, bid) : nil
     }
 ) -> [(id: CGWindowID, pid: pid_t, frame: CGRect, name: String, auth: Bool)] {
     let me = getpid()

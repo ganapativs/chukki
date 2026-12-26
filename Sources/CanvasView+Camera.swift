@@ -1,13 +1,18 @@
 // CanvasView camera: apply, steer, glide, fly to views, the display-link tick and its report.
 import AppKit
 
-func linkHolds(visible: Bool, idleFor: Double) -> Bool { visible && idleFor <= Tokens.linkHold }
+func linkHolds(
+    visible: Bool, idleFor: Double, proMotion: Bool = true, hold: Double = Tokens.linkHold
+) -> Bool {
+    visible && proMotion && idleFor <= hold
+}
 
 extension CanvasView {
     private static var pendingSwap: [CGWindowID: Any] = [:]
     private static var onesSwap: [CGWindowID: (Any, UInt64)] = [:]
     private static var emptyPacedIDs: [CGWindowID] = []
     private static var landingLODDue = false
+    private static var lastPacedWakeAt = 0.0
 
     /// Fixed-capacity ring buffer for scroll/pinch velocity trail (zero array shifting per 120 Hz event).
     private struct TrailRing {
@@ -192,9 +197,9 @@ extension CanvasView {
     }
 
     /// The display link sleeps when nothing moves (tick, idle). A camera move, the pointer in a tile or a
-    /// level-of-detail change wakes it; a picture does not.
+    /// level-of-detail change wakes it; a picture does not. Suppressed while a Space-swipe freeze is active.
     func wake() {
-        guard !systemAsleep else { return }
+        guard !systemAsleep, CACurrentMediaTime() >= swipeFreezeUntil else { return }
         idle = 0
         Tile.lock.lock()
         Tile.asleep = false
@@ -206,6 +211,12 @@ extension CanvasView {
     /// Returns whether paced fast-tile delivery is still active so `stepIdle` avoids a second `Tile.lock` acquisition.
     @discardableResult
     func showPictures(tick: Bool = false) -> Bool {
+        if !tick, CACurrentMediaTime() < swipeFreezeUntil {
+            Tile.lock.lock()
+            Tile.hopping = false
+            Tile.lock.unlock()
+            return false
+        }
         Tile.lock.lock()
         swap(&Tile.pending, &Self.pendingSwap)
         Tile.hopping = false
@@ -242,7 +253,7 @@ extension CanvasView {
         for (id, (s, _)) in Self.onesSwap where Self.pendingSwap[id] == nil { Self.pendingSwap[id] = s }
         // the report's screen and lag counters: tests, Debug Mode and the frame-rate box only, not every frame of a
         // normal run
-        if hooks || fpsBox != nil || Perf.on, tick, let f = focus, f.lod.fps >= stageHz {
+        if hooks || fpsBox != nil || Perf.on, tick, let f = focus, f.lod.fps >= effectiveMaxHz {
             let one = Self.onesSwap[f.id]
             pacedTicks += 1
             if one == nil { pacedRepeats += 1 }
@@ -255,9 +266,36 @@ extension CanvasView {
                 }
             }
         }
-        // a paced picture came while the link slept: from now on one per frame of your screen
-        if !tick, !Self.onesSwap.isEmpty || more { wake() }
+        // Wake the display link when paced frames arrive continuously (< 80 ms apart, e.g. video/scroll), a backlog
+        // remains, or direct scroll/input just occurred so scroll frame 0 gets 120 Hz pacing immediately while
+        // isolated blinking carets stay asleep.
+        if !tick, !Self.onesSwap.isEmpty || more {
+            let now = CACurrentMediaTime()
+            if more || now - Self.lastPacedWakeAt < 0.08 || Tile.recentDirectInput(within: 0.5, now: now) { wake() }
+            if !Self.onesSwap.isEmpty { Self.lastPacedWakeAt = now }
+        }
         guard !Self.pendingSwap.isEmpty else { return pacing }
+        // While a fullscreen modal backdrop blur is up, skip applying new surfaces to occluded background tiles so
+        // WindowServer keeps the 4K modal blur static from frame 0; cache fresh frames for Switcher previews so
+        // arrowing Down -> Up never jumps backwards in time, and update only the active Switcher preview.
+        if modal != nil {
+            if let s = switcher {
+                for (id, surface) in Self.pendingSwap {
+                    guard let t = tiles[id], t.paused != .concealed, t.sizing == nil, t.morphHold == nil else {
+                        continue
+                    }
+                    s.modalPreviewCache[id] = (surface, surfaceContentsRect(for: t, surface: surface))
+                }
+                if let t = s.current, let hit = s.modalPreviewCache[t.id] {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    s.preview.contents = hit.surface
+                    if s.preview.contentsRect != hit.rect { s.preview.contentsRect = hit.rect }
+                    CATransaction.commit()
+                }
+            }
+            return pacing
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for (id, surface) in Self.pendingSwap {
@@ -289,11 +327,6 @@ extension CanvasView {
             if t.unveil || isWaking(t) || t.paused == .stale || t.frostSpot != nil { firstPicture(t) }
             t.pickFilter(cam.scale * (window?.backingScaleFactor ?? 2))
         }  // Loader.swift: once per tile
-        if let s = switcher, let t = s.current, Self.pendingSwap[t.id] != nil {
-            if t === directTile { keepDirect() }
-            s.preview.contents = t.layer.contents
-            s.preview.contentsRect = t.layer.contentsRect
-        }  // the switcher's picture: the tile's own, no stream of its own (of a grown one, the window's part)
         CATransaction.commit()
         if Perf.on, directTile == nil {
             // in a frame its own commit comes later (Perf.frame)
@@ -483,6 +516,21 @@ extension CanvasView {
     /// The same for near full and your pinch, where text stays sharp: a window's picture has 2 pixels a point, enough for
     /// that on a plain screen, and on a Retina one for 100%.
     var nearReach: CGFloat { (window?.backingScaleFactor ?? 2) < 2 ? reach : 1 }
+    /// Pure capture pixel-scale rule shared by `report()` blurry-heal and `snapMatches()`: capped by the active hidden
+    /// display's `stageScale` (`currentStageScale`) while raising to `ceil(max(backingScale, reach))` so 4K Focus
+    /// stays sharp and clamshell/1x transitions never trigger blurry-heal loops.
+    static func capturePixelScale(stageScale: Int, backingScale: CGFloat, reach: CGFloat) -> CGFloat {
+        let cap = CGFloat(max(stageScale, 1))
+        let needed = ceil(max(backingScale, reach))
+        return max(1, min(cap, needed))
+    }
+    /// Target capture pixel scale on the current display. Headless offscreen canvases (`window == nil`) keep 2x so
+    /// snapshot checks stay deterministic regardless of the host runner's backing scale.
+    var tileCaptureScale: CGFloat {
+        guard let win = window else { return 2 }
+        return Self.capturePixelScale(
+            stageScale: currentStageScale, backingScale: win.backingScaleFactor, reach: reach)
+    }
     /// A window in focus: your screen's shape, at `reach` as large as the screen.
     var focusSize: CGSize {
         let k = reach
@@ -704,9 +752,14 @@ extension CanvasView {
         // asleep, the main thread took no mouse event for half of every frame, and with a moving hand every
         // zoom had late frames.
         if idle > 3 {
+            let now = CACurrentMediaTime()
+            // Keep ProMotion warm only on VRR displays (> 60 Hz), never during a Space swipe, and hold for 2.0 s
+            // inside a tile after recent scroll/input (dropping to 0.5 s when hands are idle).
+            let proMotion = (window?.screen?.maximumFramesPerSecond ?? 60) > 60
+            let swipeQuiet = now - fingersAt >= 1.5
+            let hold = inside != nil ? (Tile.recentDirectInput(within: 2.0, now: now) ? 2.0 : 0.5) : Tokens.linkHold
             if !linkHolds(
-                visible: window?.occlusionState.contains(.visible) != false && window?.isOnActiveSpace != false,
-                idleFor: CACurrentMediaTime() - restAt)
+                visible: !outOfSight && swipeQuiet, idleFor: now - restAt, proMotion: proMotion, hold: hold)
             {
                 link.isPaused = true
             } else {
@@ -761,7 +814,11 @@ extension CanvasView {
                 Perf.shared.frame(
                     now, gap: since, work: c0 - now, commit: CACurrentMediaTime() - c0, period: frameDur, doing: moves)
             }
-            if inside != nil { followHand() }  // asked anew: the commit can wait 20 ms, and your hand went on
+            if inside != nil {
+                // Reuse stageCursor when the commit was fast (< 4 ms) to avoid a duplicate CGEvent.location IPC;
+                // only re-read after a slow WindowServer commit so fast hand motion stays current.
+                followHand(stagePoint: CACurrentMediaTime() - c0 < 0.004 ? stageCursor : nil)
+            }
         }  // after the commit: what a move costs (a way out, a panel) never holds this frame
         if lastTick > 0 {
             let gap = now - lastTick
@@ -804,8 +861,7 @@ extension CanvasView {
                 && t.wanted.res > 0
             {
                 guard budget > 0 else { break }
-                t.setLOD(t.wanted)
-                budget -= 1
+                if t.setLOD(t.wanted) { budget -= 1 }
             }
             return budget
         }
@@ -822,10 +878,11 @@ extension CanvasView {
         for visibleFirst in [true, false] {
             for t in tiles.values
             where !Tile.held && !t.rests && (t.want == nil || t.slow || t.lod.res == 0)
-                && t.wanted.fps > 0 && (t.wanted != t.lod || swap(t))
+                && t.wanted.fps > 0 && (t.wanted != t.lod || swap(t) || t.miniCropDue || t.offSpaceSlow)
                 && (t.wanted.fps > 1) == visibleFirst
             {
-                guard streamMayChange(t.wanted, t.lod, moving: moving) || swap(t) else {
+                guard streamMayChange(t.wanted, t.lod, moving: moving) || swap(t) || t.miniCropDue || t.offSpaceSlow
+                else {
                     pendingMore = true
                     continue
                 }
@@ -833,9 +890,17 @@ extension CanvasView {
                     pendingMore = true
                     break
                 }
-                t.setLOD(t.wanted)
-                budget -= 1
+                let wasSlow = t.offSpaceSlow
+                if wasSlow { t.offSpaceSlow = false }
+                if t.setLOD(t.wanted) {
+                    budget -= 1
+                } else if wasSlow {
+                    t.offSpaceSlow = true
+                }
             }
+        }
+        if let p = pip, !Tile.held, !p.rests, !miniClosed.contains(p.id), mini?.tile === p, p.lod.fps == 0, budget > 0 {
+            if p.setLOD(LOD(res: miniLOD(p).res, fps: min(effectiveMaxHz, 60))) { budget -= 1 }
         }
         if !pendingMore, budget == most { streamsCheckDue = false }
         return budget
@@ -1041,11 +1106,11 @@ extension CanvasView {
         let scale = max(window?.backingScaleFactor ?? 2, 1)
         let now = CACurrentMediaTime()
         if cursorLost, now < Self.cursorRetryAt { return }
-        // One read of the shape costs 4 to 13.5 ms (measured). With a seed: reuse cached bitmap immediately on
-        // hit, and only re-query on a new seed (or every 3 s as a safety check). Without a seed: every 200 ms.
+        // One read of the shape costs 4 to 13.5 ms (measured). With a seed: trust the WindowServer seed and reuse
+        // the cached bitmap indefinitely until the seed actually changes. Without a seed: poll every 200 ms.
         guard !cursorReading, edgePast == 0 else { return }
         if cursorHasArtwork && fly != nil { return }
-        if let seed, seed != 0, Self.cursorCacheScale == scale, ticks % 360 != 0, let hit = Self.cursorCache[seed] {
+        if let seed, seed != 0, Self.cursorCacheScale == scale, let hit = Self.cursorCache[seed] {
             if Self.cursorAppliedSeed != seed || Self.cursorAppliedScale != scale {
                 Self.cursorAppliedSeed = seed
                 Self.cursorAppliedScale = scale
@@ -1054,7 +1119,7 @@ extension CanvasView {
             }
             if cursorHasArtwork { return }
         } else if cursorHasArtwork,
-            !(seed.map { $0 != cursorSeen || ticks % 360 == 0 } ?? (ticks % 24 == 0))
+            !(seed.map { $0 != cursorSeen } ?? (ticks % 24 == 0))
         {
             return
         }
@@ -1115,7 +1180,7 @@ extension CanvasView {
     func hasActiveMotion(now: Double, budget: Int, most: Int, keys: Bool, pacing: Bool) -> Bool {
         fly != nil || steering != nil || Self.landingLODDue || budget < most || keys || pacing || mini?.held == true
             || mapPart != mapWant || playBar?.moving == true || lastMove > now || Backgrounds.isParallaxSpringRunning
-            || ((inside != nil || pipInside) && (handStill < 4 || now - inAt < 1))
+            || ((inside != nil || pipInside) && (handStill < 2 || now - inAt < 0.15))
     }
 
     func report() {
@@ -1148,15 +1213,20 @@ extension CanvasView {
             top = "-"
             widths = []
         } else {
-            f = tiles.values.map(\.frames).sorted()
-            top =
-                maxTile.map {
-                    "window \($0.id) at \($0.frames)/s, asked \($0.lod.fps)"
-                        + ($0.lod.fps >= stageHz
-                            ? " [stage frames: \($0.complete) new, \($0.idle) idle, \($0.skipped) not sent; longest stretch without a new picture \($0.longest); overwritten \($0.overwritten); screen: \(pacedTicks) frames, \(pacedRepeats) with no new picture; lag after the stage: mean \(lagN > 0 ? String(format: "%.1f", lagSum / Double(lagN)) : "-") ms, max \(String(format: "%.1f", lagMax)) ms]"
-                            : "")
-                } ?? "-"
             widths = tiles.values.map { ($0, $0.got) }
+            if hooks {
+                f = tiles.values.map(\.frames).sorted()
+                top =
+                    maxTile.map {
+                        "window \($0.id) at \($0.frames)/s, asked \($0.lod.fps)"
+                            + ($0.lod.fps >= stageHz
+                                ? " [stage frames: \($0.complete) new, \($0.idle) idle, \($0.skipped) not sent; longest stretch without a new picture \($0.longest); overwritten \($0.overwritten); screen: \(pacedTicks) frames, \(pacedRepeats) with no new picture; lag after the stage: mean \(lagN > 0 ? String(format: "%.1f", lagSum / Double(lagN)) : "-") ms, max \(String(format: "%.1f", lagMax)) ms]"
+                                : "")
+                    } ?? "-"
+            } else {
+                f = []
+                top = "-"
+            }
         }
         let perf = Perf.on ? tiles.mapValues { $0.takeSecond() } : [:]
         let paced = (pacedTicks, pacedRepeats)
@@ -1197,8 +1267,11 @@ extension CanvasView {
             // Not while the view moves or a tile is dragged or settles: a new stream mid-motion stretches 3 to
             // 6 frames (row 6 of review code-3). The next report at rest heals it. 2 px tolerance avoids false heals.
             let still = t0 - lastMove > 0.15 && drag == nil
+            // Use the active display's capture scale (matching Tile.setLOD and snapMatches) so moving from a 1x
+            // screen to a 2x Retina or 4K reach > 1 display heals any stale 1x stream immediately.
+            let captureScale = tileCaptureScale
             for (t, got) in widths where still && t.window != nil && got > 0 && t.lod == t.wanted {
-                let want = max(64, Int(t.size.width * 2 * t.lod.res))
+                let want = max(64, Int(t.size.width * captureScale * t.lod.res))
                 guard got + 2 < want, t0 - t.lodAt > 1, t.healed != want else {
                     if got + 2 >= want { t.healed = 0 }
                     continue
@@ -1210,10 +1283,6 @@ extension CanvasView {
                 )
                 t.setLOD(t.lod, fresh: true)
             }
-            // top: the tile with the most pictures and the rate its stream asks for, so a stream above its
-            // level-of-detail rate shows. link: stopped at rest (tick, idle).
-            let line =
-                "tiles=\(f.count) updating=\(f.filter { $0 > 0 }.count) pictures/s med=\(f.isEmpty ? 0 : f[f.count / 2]) max=\(f.last ?? 0) top=\(top) | captured=\(Int(mpx))Mpx/s reconfigs=\(Tile.reconfigs) | ticks/s=\(ticks) link=\(linkOn ? "running" : "stopped") worst gap=\(String(format: "%.1f", worstTick * 1000))ms | zoom=\(Int(cam.scale * 100))%"
             if panFrames > 0 {
                 log(
                     "pan: \(panEvents) events moved the view over \(panFrames) frames; \(panStarved) of those frames had no new event and still moved"
@@ -1225,17 +1294,25 @@ extension CanvasView {
             // Only a test copy has this row: Debug Mode's sec and sys rows say the same without the main thread.
             let ed = hooks ? energy.sample() : nil
             let nowSec = CACurrentMediaTime()
+            let curTicks = ticks
+            let curWorst = worstTick
+            let curReconfigs = Tile.reconfigs
             Tile.reconfigs = 0
             ticks = 0
             worstTick = 0
-            let cpu = clock()
+            let cpu = hooks ? clock() : 0
             if hooks {
+                // top: the tile with the most pictures and the rate its stream asks for, so a stream above its
+                // level-of-detail rate shows. link: stopped at rest (tick, idle).
+                let line =
+                    "tiles=\(f.count) updating=\(f.filter { $0 > 0 }.count) pictures/s med=\(f.isEmpty ? 0 : f[f.count / 2]) max=\(f.last ?? 0) top=\(top) | captured=\(Int(mpx))Mpx/s reconfigs=\(curReconfigs) | ticks/s=\(curTicks) link=\(linkOn ? "running" : "stopped") worst gap=\(String(format: "%.1f", curWorst * 1000))ms | zoom=\(Int(cam.scale * 100))%"
                 let cpuStr =
                     ed.map { String(format: "%.1f%%", $0.cpuPct) }
                     ?? "\(Int(Double(cpu - lastCPU) / Double(CLOCKS_PER_SEC) * 100))%"
                 let wkupStr = ed.map { String(format: " wkups=%.0f/s", $0.wakeupsPerSec) } ?? ""
                 let mem = ed?.memMB ?? footprintMB()
                 log(line + " | mem=\(mem)MB cpu=\(cpuStr)\(wkupStr)")
+                lastCPU = cpu
             }  // this app only; capture work inside the system is not in it
             if let ed {
                 let hot = ed.cpuPct >= 10 || mpx > 5 || ed.wakeupsPerSec >= 30
@@ -1251,11 +1328,10 @@ extension CanvasView {
             }
             // the numbers go to run.log only. Messages are toasts (Toast.swift); help is the coach line and the
             // shortcut sheet
-            lastCPU = cpu
         }
         endLostPress()  // CanvasView+Input.swift: a drag with no button down
         heldLooks()  // Loader.swift: Stop sharing, a window with no stream
-        let offSpaceIdle = !inMotion && window?.isOnActiveSpace == false && !linkOn && (f.last ?? 0) == 0 && !hooks
+        let offSpaceIdle = !inMotion && window?.isOnActiveSpace == false && !linkOn && maxFrames == 0 && !hooks
         offSpaceReport += 1
         if !offSpaceIdle || offSpaceReport % 5 == 0 {
             checkState()  // AppStates.swift: once a second on-screen, every 5 s idle off-space

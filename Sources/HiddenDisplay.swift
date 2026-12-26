@@ -22,31 +22,70 @@ func canvasScreen() -> NSScreen? {
     // max keeps the first of equals: screens[0] has the menu bar
     return real.max { $0.maximumFramesPerSecond < $1.maximumFramesPerSecond } ?? NSScreen.screens.first
 }
-/// A display with no hardware, w x h points, Retina, one mode at stageHz. It exists while the returned object is alive.
+/// Pure pixel-scale rule for a hidden display given all real displays `(width, backing)` and the canvas's per-slot
+/// point width (`slotWidth`). Keeps 1x when a single logical slot is already >= 3400 pt (native 1x 4K+) and no
+/// >= 3400 pt HiDPI display is attached (preventing 8K/15K framebuffers even if a Retina lid opens later); uses 2x
+/// whenever any real display is HiDPI (>= 2x) or physically wider than a single slot so 4K `reach` and mixed
+/// 1x+Retina monitor setups stay razor sharp.
+func stagePixelScale(screens: [(width: CGFloat, backing: CGFloat)], slotWidth: CGFloat) -> Int {
+    guard !screens.isEmpty else { return 2 }
+    if slotWidth >= 3400, !screens.contains(where: { $0.width >= 3400 && $0.backing >= 2 }) { return 1 }
+    if screens.contains(where: { $0.backing >= 2 || $0.width * max($0.backing, 1) > slotWidth * 1.05 }) {
+        return 2
+    }
+    return 1
+}
+private func currentStagePixelScale(slotWidth: CGFloat) -> Int {
+    let real = NSScreen.screens.filter { $0.localizedName != stageName }.map {
+        (width: $0.frame.width, backing: $0.backingScaleFactor)
+    }
+    return stagePixelScale(screens: real, slotWidth: slotWidth)
+}
+let stageScale: Int = currentStagePixelScale(slotWidth: canvasScreen()?.frame.width ?? 1728)
+private let stageScaleLock = NSLock()
+private var _currentStageScale: Int = stageScale
+var currentStageScale: Int {
+    get {
+        stageScaleLock.lock()
+        defer { stageScaleLock.unlock() }
+        return _currentStageScale
+    }
+    set {
+        stageScaleLock.lock()
+        _currentStageScale = newValue
+        stageScaleLock.unlock()
+    }
+}
+/// A display with no hardware, w x h points, matched to the real displays' pixel density, one mode at stageHz.
+/// It exists while the returned object is alive.
 let stageName = "Chukki stage"  // the hidden display's name
 func makeHiddenDisplay(_ w: Int, _ h: Int, _ i: Int) -> CGVirtualDisplay? {  // i: which one, a few numbers from 0
     guard w > 0, h > 0, i >= 0 else { return nil }
+    let scale = currentStagePixelScale(slotWidth: CanvasView.tileSize.width)
     let desc = CGVirtualDisplayDescriptor()
     desc.queue = DispatchQueue.main
     desc.name = stageName
-    desc.maxPixelsWide = UInt32(w * 2)
-    desc.maxPixelsHigh = UInt32(h * 2)
+    desc.maxPixelsWide = UInt32(w * scale)
+    desc.maxPixelsHigh = UInt32(h * scale)
     desc.sizeInMillimeters = CGSize(width: Double(w) * 0.31, height: Double(h) * 0.31)
     desc.vendorID = 0x7AB
     desc.productID = 0x7AB
     // one identity for each always: every new one is a ColorSync profile for good (frkcn/terminal-app)
     desc.serialNum = UInt32(i + 1)
     guard let d = CGVirtualDisplay(descriptor: desc) else { return nil }
-    let ok = d.apply(stageMode(w, h))
-    if ok { DisplayGate.markChanged() }
+    let ok = d.apply(stageMode(w, h, scale: scale))
+    if ok {
+        currentStageScale = scale
+        DisplayGate.markChanged()
+    }
     return ok ? d : nil
 }
-/// One mode, w x h points, Retina, at stageHz. One only: given several, macOS started the stage at the biggest
+/// One mode, w x h points at stageHz. One only: given several, macOS started the stage at the biggest
 /// (13840x6550 pixels for 3480x1145) and the shrink moved every Chrome window. It only ever gets smaller while the app
 /// runs (narrowStage): a grow left the grown part with no pictures.
-func stageMode(_ w: Int, _ h: Int) -> CGVirtualDisplaySettings {
+func stageMode(_ w: Int, _ h: Int, scale: Int = currentStageScale) -> CGVirtualDisplaySettings {
     let s = CGVirtualDisplaySettings()
-    s.hiDPI = 1
+    s.hiDPI = scale > 1 ? 1 : 0
     s.modes = [CGVirtualDisplayMode(width: UInt(w), height: UInt(h), refreshRate: CGFloat(stageHz))]
     return s
 }
@@ -67,12 +106,16 @@ var screenLocked: () -> Bool = {
 /// just then: 3 frames in 100 were late, 0.9 without a fade. So the first of a burst is looked at at once, then one every
 /// 0.1 s, and one after the last.
 struct NoticeBurst {
+    private let interval: Double
     private var at = -99.0, due = false
+    init(interval: Double = 0.13) {
+        self.interval = interval
+    }
     /// How long this notice's look waits; nil: one is on its way already.
     mutating func wait(_ now: Double) -> Double? {
         guard !due else { return nil }
         due = true
-        return max(0, at + 0.1 - now)
+        return max(0, at + interval - now)
     }
     mutating func looked(_ now: Double) {
         at = now
@@ -174,6 +217,41 @@ func displayShapes() -> [CGDirectDisplayID: CGRect] {
     var ids = [CGDirectDisplayID](repeating: 0, count: 16)
     CGGetActiveDisplayList(16, &ids, &n)
     return Dictionary(uniqueKeysWithValues: Set(ids.prefix(Int(n))).map { ($0, stageShape($0)) })
+}
+/// Snapshot of one display's topology and active mode so pure XDR brightness-fade notifications can be told apart
+/// from real display plug/unplug, move, scale, or refresh-rate transitions.
+struct DisplayTopologyEntry: Equatable {
+    var x, y, width, height: Int
+    var pixelWidth, pixelHeight, hz: Int
+    var modeID: Int32
+}
+/// True iff two online display snapshots differ in attached display IDs, bounds, pixel sizes, refresh rates, or mode IDs.
+func displayTopologyChanged(
+    from previous: [CGDirectDisplayID: DisplayTopologyEntry],
+    to current: [CGDirectDisplayID: DisplayTopologyEntry]
+) -> Bool {
+    previous != current
+}
+/// Every online display with its bounds, pixel dimensions, refresh rate, and active mode ID.
+func displayTopology() -> [CGDirectDisplayID: DisplayTopologyEntry] {
+    var n: UInt32 = 0
+    var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+    CGGetOnlineDisplayList(16, &ids, &n)
+    var out: [CGDirectDisplayID: DisplayTopologyEntry] = [:]
+    for id in ids.prefix(Int(n)) {
+        let b = CGDisplayBounds(id)
+        let mode = CGDisplayCopyDisplayMode(id)
+        out[id] = DisplayTopologyEntry(
+            x: b.origin.x.isFinite ? Int(b.origin.x.rounded()) : 0,
+            y: b.origin.y.isFinite ? Int(b.origin.y.rounded()) : 0,
+            width: b.size.width.isFinite ? Int(b.size.width.rounded()) : 0,
+            height: b.size.height.isFinite ? Int(b.size.height.rounded()) : 0,
+            pixelWidth: mode?.pixelWidth ?? CGDisplayPixelsWide(id),
+            pixelHeight: mode?.pixelHeight ?? CGDisplayPixelsHigh(id),
+            hz: mode.map { Int($0.refreshRate.rounded()) } ?? 0,
+            modeID: mode?.ioDisplayModeID ?? 0)
+    }
+    return out
 }
 /// Your displays: every active one but the hidden ones. With none (lid closed) the main one, whatever it is.
 func realDisplays(not stages: [CGDirectDisplayID]) -> [CGRect] {

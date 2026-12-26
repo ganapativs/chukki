@@ -1105,6 +1105,18 @@ func renderSwitches() {
     ok(
         "full screen by hand waits for the last display change, two presses are one, and at once when quiet",
         early == 0 && once == 1 && w.toggles == 2)
+    DisplayGate.lastChange = CACurrentMediaTime() - DisplayGate.quietSeconds + 0.15
+    w.toggleFullScreen(nil)
+    let wasWaiting = w.isWaitingForFullScreen
+    w.cancelPendingFullScreen()
+    let clearedWaiting = !w.isWaitingForFullScreen
+    RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+    let cancelledHeld = w.toggles == 2
+    DisplayGate.lastChange = CACurrentMediaTime() - DisplayGate.quietSeconds - 1
+    w.toggleFullScreen(nil)
+    ok(
+        "CanvasWindow.cancelPendingFullScreen cancels an in-flight DisplayGate wait so a revive toggle is not dropped",
+        wasWaiting && clearedWaiting && cancelledHeld && w.toggles == 3)
     DisplayGate.lastChange = savedGate
 
     let dummyA = Tile(id: 101, window: nil2(), size: CGSize(width: 800, height: 600), origin: .zero)
@@ -1540,6 +1552,7 @@ func renderSwitches() {
     vc.setSaver(near, true)
     ok("one from a half painted window is taken again", near.halfPainted)
     sharpWaiting(ok)
+    focusScanoutChecks(ok)
 
     // A video stopped and another tab came to the front: its title is not what played.
     let clip = vc.add(id: 9605, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 0, y: 2400))
@@ -1838,9 +1851,223 @@ func renderSwitches() {
             v.awayAt -= Tokens.awayWait
             v.updateLOD(force: true)
             ok("after it the window gets 1 picture a second", t.wanted.fps == 1)
+            ok(
+                "out-of-sight keeps one anchor stream alive in place at off-space rate while preserving wanted.fps == 1",
+                t.offSpaceSlow && t.lod.fps == 1 && t.wanted.fps == 1)
             testAway = false
             v.updateLOD(force: true)
-            ok("back in sight the next swipe waits again", v.awayAt == 0)
+            ok("back in sight the next swipe waits again", v.awayAt == 0 && !t.offSpaceSlow)
+            // Two live tiles out of sight: focused anchor stays alive in place while secondary stops.
+            do {
+                let v2 = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+                v2.wantsLayer = true
+                let anchor = v2.add(
+                    id: 11, window: nil2(), size: CGSize(width: 900, height: 700), centre: .zero, appearing: false)
+                let secondary = v2.add(
+                    id: 12, window: nil2(), size: CGSize(width: 900, height: 700), centre: CGPoint(x: 1100, y: 0),
+                    appearing: false)
+                anchor.lod = LOD(res: 1, fps: 120)
+                anchor.wanted = anchor.lod
+                secondary.lod = LOD(res: 1, fps: 20)
+                secondary.wanted = secondary.lod
+                v2.focus = anchor
+                testAway = true
+                v2.updateLOD(force: true)
+                v2.awayAt -= Tokens.awayWait
+                v2.updateLOD(force: true)
+                ok(
+                    "out-of-sight anchor stays at off-space rate while secondary stream suspends",
+                    anchor.offSpaceSlow && anchor.lod.fps == 1 && !secondary.offSpaceSlow && secondary.lod.fps == 0
+                        && !secondary.hasActiveStream)
+                // Anchor selection prefers a real live stream over a non-streaming focused tile.
+                anchor.testForceActiveStream = false
+                secondary.testForceActiveStream = true
+                secondary.lod = LOD(res: 1, fps: 20)
+                let picked = CanvasView.pickOffSpaceAnchor(tiles: [anchor, secondary], focus: anchor)
+                ok("anchor prefers live SCStream over non-streaming focus", picked === secondary)
+                secondary.testForceActiveStream = false
+                testAway = false
+                v2.updateLOD(force: true)
+                ok("returning to sight clears anchor off-space throttle immediately", !anchor.offSpaceSlow)
+                // Tile.rest() clears offSpaceSlow so later 1 fps streams never stay throttled at 60 s.
+                anchor.offSpaceSlow = true
+                anchor.rest()
+                ok("Tile.rest clears offSpaceSlow cleanly", !anchor.offSpaceSlow)
+                // Deferred setLOD returns false without spinning stepStreams budget and preserves coalesced fresh: true.
+                let prevSpaceAt = Tile.lastSpaceChangeAt
+                let prevActive: Int = {
+                    Tile.lock.lock()
+                    defer { Tile.lock.unlock() }
+                    return Tile.activeStreams
+                }()
+                let prevAsleep = Tile.isSystemAsleep
+                let prevAway = Tile.isOutOfSight
+                defer {
+                    Tile.lastSpaceChangeAt = prevSpaceAt
+                    Tile.lock.lock()
+                    Tile.activeStreams = prevActive
+                    Tile.lock.unlock()
+                    Tile.isSystemAsleep = prevAsleep
+                    Tile.isOutOfSight = prevAway
+                }
+                Tile.isSystemAsleep = { false }
+                Tile.isOutOfSight = { false }
+                Tile.lock.lock()
+                Tile.activeStreams = 1
+                Tile.lock.unlock()
+                let v3 = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+                v3.wantsLayer = true
+                let deferTile = v3.add(
+                    id: 13, window: nil2(), size: CGSize(width: 900, height: 700), centre: CGPoint(x: 2200, y: 0),
+                    appearing: false)
+                deferTile.testForceDeferWindow = true
+                deferTile.wanted = LOD(res: 1, fps: 20)
+                Tile.lastSpaceChangeAt = CACurrentMediaTime() - 0.15  // ~150 ms remaining in 0.3 s secondary gate
+                v3.streamsCheckDue = true
+                let budgetLeft = v3.stepStreams(now: CACurrentMediaTime(), most: 6)
+                ok(
+                    "deferred setLOD returns false without burning stepStreams budget",
+                    budgetLeft == 6 && !v3.streamsCheckDue && deferTile.lod.fps == 0)
+                // Coalesce a fresh: true request during the same deferral window and verify it applies once quiet.
+                let freshDeferred = deferTile.setLOD(LOD(res: 1, fps: 20), fresh: true, priority: true)
+                ok("coalesced fresh setLOD inside deferral window also returns false", !freshDeferred)
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.35))
+                ok(
+                    "coalesced fresh: true deferral fires cleanly after Space fence clears",
+                    deferTile.lod == LOD(res: 1, fps: 20))
+                deferTile.testForceDeferWindow = false
+                // Swipe-freeze gate suppresses wake() and non-tick showPictures commits during a Space slide.
+                Tile.lock.lock()
+                Tile.asleep = true
+                Tile.paced.removeAll()
+                Tile.lock.unlock()
+                v3.swipeFreezeUntil = CACurrentMediaTime() + 1.0
+                v3.wake()
+                let stayedAsleep: Bool = {
+                    Tile.lock.lock()
+                    defer { Tile.lock.unlock() }
+                    return Tile.asleep
+                }()
+                let frozenPacing = v3.showPictures(tick: false)
+                ok("swipe-freeze gate suppresses wake and commits mid-swipe", stayedAsleep && !frozenPacing)
+                // Default clearSwipeFreeze() clears the freeze while preserving Tile.asleep == true when link stays
+                // paused and Tile.paced is empty so future non-paced tile frames still hop to the main thread.
+                v3.streamsCheckDue = false
+                v3.clearSwipeFreeze()
+                let keptAsleepWithoutWake: Bool = {
+                    Tile.lock.lock()
+                    defer { Tile.lock.unlock() }
+                    return Tile.asleep
+                }()
+                ok(
+                    "default clearSwipeFreeze keeps Tile.asleep == true while link stays paused with empty paced queue",
+                    v3.swipeFreezeUntil == 0 && keptAsleepWithoutWake)
+                // When stream/camera work arrived during the freeze, default clearSwipeFreeze() wakes cleanly.
+                v3.swipeFreezeUntil = CACurrentMediaTime() + 1.0
+                v3.streamsCheckDue = true
+                v3.clearSwipeFreeze()
+                let wokeForPendingStream: Bool = {
+                    Tile.lock.lock()
+                    defer { Tile.lock.unlock() }
+                    return !Tile.asleep
+                }()
+                v3.streamsCheckDue = false
+                ok(
+                    "default clearSwipeFreeze wakes display link when streamsCheckDue arrived during freeze",
+                    v3.swipeFreezeUntil == 0 && wokeForPendingStream)
+                // shortenSwipeFreeze caps a 1.2 s freeze down to ~0.45 s without extending a shorter freeze.
+                let tShort = CACurrentMediaTime()
+                v3.swipeFreezeUntil = tShort + 1.2
+                v3.shortenSwipeFreeze(to: 0.45)
+                let cappedAfterLift = v3.swipeFreezeUntil
+                v3.shortenSwipeFreeze(to: 0.9)
+                ok(
+                    "shortenSwipeFreeze caps long freeze to ~0.45 s without extending a shorter deadline",
+                    cappedAfterLift > tShort + 0.35 && cappedAfterLift < tShort + 0.6
+                        && v3.swipeFreezeUntil == cappedAfterLift && currentFingers() == 0)
+                Tile.lock.lock()
+                Tile.asleep = true
+                Tile.lock.unlock()
+                v3.clearSwipeFreeze(wakeLink: true)
+                let wokeCleanly: Bool = {
+                    Tile.lock.lock()
+                    defer { Tile.lock.unlock() }
+                    return !Tile.asleep
+                }()
+                ok(
+                    "clearSwipeFreeze(wakeLink: true) resumes wake and flushes cleanly",
+                    v3.swipeFreezeUntil == 0 && wokeCleanly)
+                // Deferred pipOnly stream retries directly even when wanted.fps == 0 and tile is not in tiles.values,
+                // while a deferred non-PiP tile whose wanted.fps drops to 0 (singleFull background) stays suspended.
+                let pipTile = Tile(
+                    id: 14, window: nil2(), size: CGSize(width: 400, height: 225), origin: .zero)
+                pipTile.pipOnly = true
+                pipTile.testForceDeferWindow = true
+                let bgHiddenTile = Tile(
+                    id: 16, window: nil2(), size: CGSize(width: 800, height: 600), origin: .zero)
+                bgHiddenTile.wanted = LOD(res: 1, fps: 20)
+                bgHiddenTile.testForceDeferWindow = true
+                Tile.lastSpaceChangeAt = CACurrentMediaTime() - 0.15
+                let pipDeferred = pipTile.setLOD(LOD(res: 1, fps: 60))
+                let bgDeferred = bgHiddenTile.setLOD(LOD(res: 1, fps: 20))
+                bgHiddenTile.wanted = LOD(res: 1, fps: 0)  // singleFull suspended it while deferred
+                ok(
+                    "deferred pipOnly & bg setLOD return false inside 0.3 s Space gate",
+                    !pipDeferred && pipTile.lod.fps == 0 && !bgDeferred && bgHiddenTile.lod.fps == 0)
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.35))
+                ok(
+                    "deferred pipOnly retries directly while suspended non-PiP tile (wanted.fps == 0) stays at 0 fps",
+                    pipTile.lod == LOD(res: 1, fps: 60) && bgHiddenTile.lod.fps == 0)
+                pipTile.testForceDeferWindow = false
+                bgHiddenTile.testForceDeferWindow = false
+                // watchChrome from refresh() respects watchRetryAttempts backoff/exhaustion without creating observers.
+                let fakePid: pid_t = 999_991
+                CanvasView.watchRetryAttempts[fakePid] = 2
+                v3.watchChrome(fakePid)
+                let skippedDuringBackoff = v3.watchers[fakePid] == nil && !v3.watchMissed.contains(fakePid)
+                CanvasView.watchRetryAttempts[fakePid] = nil
+                ok("watchChrome skips PIDs already in retry backoff or exhaustion", skippedDuringBackoff)
+                // Clearing offSpaceSlow after a 1 fps anchor lets setLOD reconfigure even when l == lod.
+                let anchorCheck = v3.add(
+                    id: 15, window: nil2(), size: CGSize(width: 900, height: 700), centre: .zero, appearing: false)
+                anchorCheck.offSpaceSlow = true
+                anchorCheck.setLOD(LOD(res: 1, fps: 1))
+                anchorCheck.offSpaceSlow = false
+                ok(
+                    "setLOD reconfigures 1 fps tile when offSpaceDesired transitions true -> false",
+                    anchorCheck.setLOD(LOD(res: 1, fps: 1)))
+                // Sleep suspends syncVisibilityState() (tearing down active .keyDown/.scrollWheel monitors) even while
+                // visible, and wake transitions wasSuspended -> true, deferring LOD/wake until DisplayGate is quiet.
+                let prevLastChange = DisplayGate.lastChange
+                defer { DisplayGate.lastChange = prevLastChange }
+                v3.systemAsleep = true
+                let sleepRes = v3.syncVisibilityState()
+                let sleepSuspendedAll =
+                    !isCanvasTouchActive() && isCanvasMediaAway() && !v3.activeInputMonitorsInstalled
+                let nowWake = CACurrentMediaTime()
+                v3.wokeAt = nowWake - 0.94
+                DisplayGate.lastChange = nowWake - (DisplayGate.quietSeconds - 0.06)
+                v3.systemAsleep = false
+                v3.streamsCheckDue = false
+                let wakeRes = v3.syncVisibilityState()
+                let wakeRestoredAll =
+                    isCanvasTouchActive() && !isCanvasMediaAway() && v3.activeInputMonitorsInstalled
+                let deferredBeforeQuiet: Bool = {
+                    Tile.lock.lock()
+                    defer { Tile.lock.unlock() }
+                    return Tile.asleep && !v3.streamsCheckDue
+                }()
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.22))
+                let resumedAfterQuiet: Bool = {
+                    Tile.lock.lock()
+                    defer { Tile.lock.unlock() }
+                    return !Tile.asleep && v3.streamsCheckDue
+                }()
+                ok(
+                    "syncVisibilityState tears down scroll/key monitors while away, defers inside DisplayGate/wake window, and retries once quiet",
+                    !sleepRes && sleepSuspendedAll && wakeRes && wakeRestoredAll && deferredBeforeQuiet
+                        && resumedAfterQuiet)
+            }
             // a swipe back in, long after you left: its Space is not the active one before the swipe has ended
             t.wanted = LOD(res: 1, fps: 120)
             testAway = true
@@ -1851,15 +2078,20 @@ func renderSwitches() {
             ok("nothing is covered or slowed while the canvas slides in", t.wanted.fps == 120)
             // The screen's HDR level stays as it is when the canvas comes in; at plain white nothing is held.
             v.steadyLight(now: 1, lowPower: false)
-            ok("a plain screen gets no HDR speck", v.light == nil)
+            ok("a plain screen gets no HDR speck", v.light == nil && v.lastSteadyLight == false)
             v.steadyLight(now: 1.2, lowPower: false)
             if #available(macOS 26.0, *), Presenter.device != nil {
+                let firstLight = v.light
                 ok(
                     "a screen above white keeps its level",
                     v.light?.layer.superlayer === v.layer && v.light?.layer.isHidden == false
                         && v.light?.layer.contentsHeadroom == 1.2 && (v.light?.layer.opacity ?? 1) < 0.03)
+                v.steadyLight(now: 1.2, lowPower: false)
+                ok(
+                    "duplicate steadyLight calls are idempotent",
+                    v.light === firstLight && v.lastSteadyLight == true && v.light?.layer.isHidden == false)
                 v.steadyLight(now: 1.2, lowPower: true)
-                ok("not in Low Power Mode", v.light?.layer.isHidden == true)
+                ok("not in Low Power Mode", v.light?.layer.isHidden == true && v.lastSteadyLight == false)
             }
             // The grey box: macOS drew the cover of the window into the picture that you still saw.
             let page = IOSurface(properties: [
@@ -1875,6 +2107,28 @@ func renderSwitches() {
             t.setLidded(false)
             v.show(t, next)
             ok("and let go when the page's next one comes", page.localUseCount == free && t.heldPicture == nil)
+            // FocusMode.solid(true) enables direct scanout only on a single live non-concealed tile and restores all.
+            let t2 = v.add(
+                id: 2, window: nil2(), size: CGSize(width: 900, height: 700), centre: CGPoint(x: 1100, y: 0),
+                appearing: false)
+            v.focus = t
+            v.solid(true)
+            let liveDirect =
+                t.layer.cornerRadius == 0 && !t.layer.masksToBounds && t.layer.isOpaque
+                && t2.layer.isHidden && t2.layer.masksToBounds && !t2.layer.isOpaque
+            v.solid(false)
+            let restoredAll =
+                abs(t.layer.cornerRadius - Chrome.radius * t.zoom) < 0.01 && t.layer.masksToBounds && !t.layer.isOpaque
+                && !t2.layer.isHidden && abs(t2.layer.cornerRadius - Chrome.radius * t2.zoom) < 0.01
+                && t2.layer.masksToBounds && !t2.layer.isOpaque
+            t.paused = .concealed
+            v.solid(true)
+            let concealedSafe = t.layer.cornerRadius > 0 && t.layer.masksToBounds && !t.layer.isOpaque
+            v.solid(false)
+            t.paused = nil
+            ok(
+                "FocusMode.solid enables direct scanout only on a single live non-concealed tile and restores all",
+                liveDirect && restoredAll && concealedSafe)
         }
         // Another app's popover at the bottom of the hidden display, over the window: left there only if you see it.
         let stageRect = CGRect(x: 2000, y: 0, width: 1700, height: 1000)
@@ -2294,4 +2548,37 @@ private func sharpWaiting(_ ok: (String, Bool) -> Void) {
     ok("it asks when it has a new size", next()?.tile === other)
     v.newShape(half)
     ok("the card on top comes first", next()?.tile === half)
+}
+
+/// Focused full-size tile direct-scanout sync: an opacity-0 veil stays opaque, while a waking veil or Stale/Shared
+/// overlay restores rounded transparency and re-enables scanout once lifted.
+private func focusScanoutChecks(_ ok: (String, Bool) -> Void) {
+    let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+    let t = v.add(id: 9631, window: nil2(), size: CGSize(width: 1200, height: 800), centre: .zero)
+    t.staged = true
+    v.focus = t
+    v.solid(true)
+    ok("focused full-size tile enters direct scanout", t.layer.isOpaque && t.layer.cornerRadius == 0)
+
+    let veil = CALayer()
+    veil.opacity = 1
+    t.layer.addSublayer(veil)
+    t.veil = veil
+    v.syncFocusTileScanout(t)
+    ok("visible waking veil disables direct scanout", !t.layer.isOpaque && t.layer.cornerRadius == Tokens.Radius.tile)
+
+    veil.opacity = 0
+    v.syncFocusTileScanout(t)
+    ok("opacity-0 waking veil does not block direct scanout", t.layer.isOpaque && t.layer.cornerRadius == 0)
+
+    v.setPaused(t, .stale)
+    ok(
+        "paused badge disables direct scanout on focused tile",
+        !t.layer.isOpaque && t.layer.cornerRadius == Tokens.Radius.tile)
+
+    v.setPaused(t, nil)
+    ok("clearing paused state restores direct scanout on focused tile", t.layer.isOpaque && t.layer.cornerRadius == 0)
+
+    v.frameTile(t, CGRect(x: 0, y: 0, width: 1200, height: 800))
+    ok("frameTile preserves Focus direct scanout flags on resize", t.layer.isOpaque && t.layer.cornerRadius == 0)
 }
