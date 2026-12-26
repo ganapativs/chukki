@@ -213,7 +213,9 @@ final class Tile: NSObject, SCStreamOutput {
     /// Your scale of the tile, from a corner drag or Fill Screen: the picture is drawn at size x zoom, the real
     /// window keeps its size. Kept with the places.
     var zoom: CGFloat = 1  // as it is shown; a stack can show it at another one than yours (ownZoom)
-    var shown2: CGSize { CGSize(width: (size.width * zoom).rounded(), height: (size.height * zoom).rounded()) }
+    /// Exact scaled bounds in world points (unrounded so zooming back to 1 / zoom in focus mode restores exact
+    /// 1:1 Retina pixel dimensions without 1-2 px aspect-ratio rounding drift).
+    var shown2: CGSize { CGSize(width: size.width * zoom, height: size.height * zoom) }
     var ax: AXUIElement?  // the real window
     // main thread: the hidden displays and where they lie, for pictures of a part of one
     static var stages: [SCDisplay] = [], areas: [CGDirectDisplayID: CGRect] = [:]

@@ -11,6 +11,9 @@ final class Presenter {
     private struct CropUniforms {
         var origin: SIMD2<Float>
         var size: SIMD2<Float>
+        var pixelOrigin: SIMD2<UInt32>
+        var exact: UInt32
+        var pad: UInt32 = 0
     }
 
     private static let shaderSource = """
@@ -23,6 +26,9 @@ final class Presenter {
         struct CropUniforms {
             float2 origin;
             float2 size;
+            uint2 pixelOrigin;
+            uint exact;
+            uint pad;
         };
         vertex VOut presenter_vs(uint vid [[vertex_id]], constant CropUniforms &u [[buffer(0)]]) {
             float2 p = float2((vid == 1) ? 2.0 : 0.0, (vid == 2) ? 2.0 : 0.0);
@@ -31,7 +37,12 @@ final class Presenter {
             o.uv = u.origin + p * u.size;
             return o;
         }
-        fragment half4 presenter_fs(VOut in [[stage_in]], texture2d<half> tex [[texture(0)]]) {
+        fragment half4 presenter_fs(
+            VOut in [[stage_in]], texture2d<half> tex [[texture(0)]], constant CropUniforms &u [[buffer(0)]]) {
+            if (u.exact != 0) {
+                uint2 coord = min(uint2(in.pos.xy) + u.pixelOrigin, uint2(tex.get_width() - 1, tex.get_height() - 1));
+                return half4(tex.read(coord).rgb, 1.0h);
+            }
             constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
             return half4(tex.sample(s, in.uv).rgb, 1.0h);
         }
@@ -100,9 +111,32 @@ final class Presenter {
         layer.maximumDrawableCount = 3  // Triple buffering prevents 120 -> 60 FPS lockstep stalls under GPU load.
         layer.allowsNextDrawableTimeout = true
         if let space { layer.colorspace = space }
-        // Presenter targets the focused tile at on-screen resolution, so linear avoids per-frame GPU mipmap passes.
+        // Presenter targets the focused tile at on-screen resolution, so linear avoids per-frame GPU mipmap passes;
+        // keep the -0.75 bias ready in case direct() switches to trilinear while zoomed below 60%.
         layer.minificationFilter = .linear
+        layer.minificationFilterBias = -0.75
         layer.actions = Chrome.still("contents", "bounds", "position", "hidden", "opaque")
+    }
+
+    /// Target Metal drawable size in physical pixels. Keeps exact 1:1 `cropSize` for focused desktop tiles down to
+    /// 85% scale so near-1:1 focus never suffers a double bilinear resample, while capping genuinely zoomed-out tiles
+    /// or oversized full-screen video to on-screen pixel bounds with aspect ratio preserved.
+    static func drawableTarget(cropSize: CGSize, shownPixels: CGSize, isPageFull: Bool) -> CGSize {
+        guard cropSize.width > 0, cropSize.height > 0, shownPixels.width >= 1, shownPixels.height >= 1 else {
+            return cropSize
+        }
+        let k = min(1, min(shownPixels.width / cropSize.width, shownPixels.height / cropSize.height))
+        let threshold: CGFloat = isPageFull ? 0.99 : 0.85
+        guard k < threshold else { return cropSize }
+        return CGSize(
+            width: max(1, (cropSize.width * k).rounded()),
+            height: max(1, (cropSize.height * k).rounded()))
+    }
+
+    /// Matches Tile.pickFilter: linear at >= 60% avoids GPU mipmap passes in focus while trilinear (-0.75 bias)
+    /// keeps heavily zoomed-out Metal layers free of shimmer.
+    static func filterForScale(shownWidth: CGFloat, drawableWidth: CGFloat) -> CALayerContentsFilter {
+        drawableWidth > 0 && shownWidth >= 0.6 * drawableWidth ? .linear : .trilinear
     }
     /// Main thread. Stops pending draws, releases any queued IOSurface use count, detaches the layer immediately,
     /// and drains `work` before clearing cached textures and severing `CAMetalLayer` so `nextDrawable()` never
@@ -197,11 +231,18 @@ final class Presenter {
             let ch = min(max(1, crop.height.isFinite ? crop.height : sh), sh - cy)
             renderPass.colorAttachments[0].texture = d.texture
             guard let e = b.makeRenderCommandEncoder(descriptor: renderPass) else { return s.decrementUseCount() }
+            let isExact =
+                d.texture.width == Int(cw.rounded()) && d.texture.height == Int(ch.rounded())
+                && abs(cx - cx.rounded()) < 1e-3 && abs(cy - cy.rounded()) < 1e-3
+                && abs(cw - cw.rounded()) < 1e-3 && abs(ch - ch.rounded()) < 1e-3
             var uniforms = CropUniforms(
                 origin: SIMD2<Float>(Float(cx / sw), Float(cy / sh)),
-                size: SIMD2<Float>(Float(cw / sw), Float(ch / sh)))
+                size: SIMD2<Float>(Float(cw / sw), Float(ch / sh)),
+                pixelOrigin: SIMD2<UInt32>(UInt32(cx.rounded()), UInt32(cy.rounded())),
+                exact: isExact ? 1 : 0)
             e.setRenderPipelineState(pipeline)
             e.setVertexBytes(&uniforms, length: MemoryLayout<CropUniforms>.stride, index: 0)
+            e.setFragmentBytes(&uniforms, length: MemoryLayout<CropUniforms>.stride, index: 0)
             e.setFragmentTexture(from, index: 0)
             e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             e.endEncoding()
@@ -356,23 +397,18 @@ extension CanvasView {
         let moves = Self.runs(directRun)
         directAt = now
         directN += 1
-        // Cap Metal drawable size to the tile's on-screen pixel bounds while preserving exact aspect ratio so zoomed-out
-        // focused tiles and full-screen video never allocate or shade oversized drawables, while 4K Focus (`reach`) and
-        // zoomed-in tiles retain full 1:1 capture sharpness.
+        // Keep exact 1:1 capture pixels for focused tiles so Presenter never double-resamples Retina text, while
+        // still capping genuinely zoomed-out tiles (< 85%) and oversized full-screen video to on-screen pixel bounds.
         var targetSize = crop.size
+        var shownWidthPx: CGFloat = crop.width
         if let screen = window?.screen ?? NSScreen.main {
             let scale = max(window?.backingScaleFactor ?? screen.backingScaleFactor, 1)
-            let shown = page?.id == t.id ? bounds.size : cam.toView(t.layer.frame).size
-            let maxW = (shown.width * scale).rounded()
-            let maxH = (shown.height * scale).rounded()
-            if maxW >= 1, maxH >= 1, targetSize.width > 0, targetSize.height > 0 {
-                let k = min(1, min(maxW / targetSize.width, maxH / targetSize.height))
-                if k < 1 {
-                    targetSize = CGSize(
-                        width: max(1, (targetSize.width * k).rounded()),
-                        height: max(1, (targetSize.height * k).rounded()))
-                }
-            }
+            let isPageFull = page?.id == t.id
+            let shown = isPageFull ? bounds.size : cam.toView(t.layer.frame).size
+            let shownPixels = CGSize(width: (shown.width * scale).rounded(), height: (shown.height * scale).rounded())
+            shownWidthPx = shownPixels.width
+            targetSize = Presenter.drawableTarget(
+                cropSize: crop.size, shownPixels: shownPixels, isPageFull: isPageFull)
         }
         if directTile !== t || presenter?.layer.drawableSize != targetSize {
             endDirect()
@@ -384,6 +420,8 @@ extension CanvasView {
                         CGColorSpace(propertyListPlist: $0)
                     })
             else { return false }
+            p.layer.minificationFilter = Presenter.filterForScale(
+                shownWidth: shownWidthPx, drawableWidth: targetSize.width)
             p.layer.frame = t.layer.bounds
             t.layer.insertSublayer(p.layer, at: 0)
             presenter = p
@@ -392,6 +430,8 @@ extension CanvasView {
             directN = 1
         }
         guard let p = presenter else { return false }
+        let wantFilter = Presenter.filterForScale(shownWidth: shownWidthPx, drawableWidth: targetSize.width)
+        if p.layer.minificationFilter != wantFilter { p.layer.minificationFilter = wantFilter }
         directLast = (s, rect)
         p.show(s, from: crop)
         let isLive = p.live

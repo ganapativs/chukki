@@ -3164,5 +3164,39 @@
                 && !Tile.isStretchedFrame(
                     contentRect: CGRect(x: 0, y: 0, width: 40, height: 40), bufferWidth: 3456, bufferHeight: 2170),
             "Tile.isStretchedFrame rejects >15% stretched fullscreen frames and keeps valid window frames")
+        // Presenter keeps exact 1:1 capture pixels for focused tiles (no double bilinear blur on 1-2 px rounding or
+        // near-full margins) while still capping genuinely zoomed-out tiles (< 85%) and oversized full-screen video.
+        let retinaCrop = CGSize(width: 3408, height: 2082)
+        assert(
+            Presenter.drawableTarget(
+                cropSize: retinaCrop, shownPixels: CGSize(width: 3408, height: 2081), isPageFull: false) == retinaCrop
+                && Presenter.drawableTarget(
+                    cropSize: retinaCrop, shownPixels: CGSize(width: 3200, height: 1955), isPageFull: false)
+                    == retinaCrop
+                && Presenter.drawableTarget(
+                    cropSize: retinaCrop, shownPixels: CGSize(width: 3840, height: 2160), isPageFull: false)
+                    == retinaCrop
+                && Presenter.drawableTarget(
+                    cropSize: retinaCrop, shownPixels: CGSize(width: 1704, height: 1041), isPageFull: false)
+                    == CGSize(width: 1704, height: 1041)
+                && Presenter.drawableTarget(
+                    cropSize: CGSize(width: 3840, height: 2160), shownPixels: CGSize(width: 1920, height: 1080),
+                    isPageFull: true) == CGSize(width: 1920, height: 1080)
+                && Presenter.drawableTarget(
+                    cropSize: retinaCrop, shownPixels: CGSize(width: 3408, height: 2081), isPageFull: true)
+                    == retinaCrop,
+            "Presenter.drawableTarget preserves exact 1:1 focus drawables and caps genuinely downscaled views")
+        assert(
+            Presenter.filterForScale(shownWidth: 3408, drawableWidth: 3408) == .linear
+                && Presenter.filterForScale(shownWidth: 2100, drawableWidth: 3408) == .linear
+                && Presenter.filterForScale(shownWidth: 1600, drawableWidth: 3408) == .trilinear,
+            "Presenter.filterForScale avoids mipmaps in focus (>=60%) and stays crisp when zoomed out (<60%)")
+        if Presenter.device != nil {
+            let p = Presenter(CGSize(width: 64, height: 64), nil)
+            assert(
+                p != nil && p?.layer.minificationFilterBias == -0.75,
+                "Presenter compiles exact 1:1 Metal shader and configures crisp minification bias")
+            p?.teardown()
+        }
     }
 #endif

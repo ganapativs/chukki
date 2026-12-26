@@ -1553,6 +1553,7 @@ func renderSwitches() {
     ok("one from a half painted window is taken again", near.halfPainted)
     sharpWaiting(ok)
     focusScanoutChecks(ok)
+    focusCrispnessChecks(ok)
 
     // A video stopped and another tab came to the front: its title is not what played.
     let clip = vc.add(id: 9605, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 0, y: 2400))
@@ -2581,4 +2582,57 @@ private func focusScanoutChecks(_ ok: (String, Bool) -> Void) {
 
     v.frameTile(t, CGRect(x: 0, y: 0, width: 1200, height: 800))
     ok("frameTile preserves Focus direct scanout flags on resize", t.layer.isOpaque && t.layer.cornerRadius == 0)
+}
+
+/// Scaled-down tiles (e.g. from Fill Screen) must map back to exact 1:1 Retina pixel dimensions and whole-point
+/// screen origins in both Near-Full and Focus Mode without 1-2 px rounding distortion or world-snap drift.
+private func focusCrispnessChecks(_ ok: (String, Bool) -> Void) {
+    let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1084))
+    let size = CGSize(width: 1704, height: 1041)
+    let zooms: [CGFloat] = [0.443075117370892, 0.44284341978866476, 0.421689220406819, 1.0]
+    var allExactNear = true
+    var allWholeOrigin = true
+    var allStableAfterRest = true
+    for (idx, z) in zooms.enumerated() {
+        let t = v.addTile(
+            id: CGWindowID(9700 + idx), window: nil2(), size: size, zoom: z,
+            centre: CGPoint(x: 8000 + CGFloat(idx) * 900, y: 1500), appearing: false)
+        t.staged = true
+        let c = v.tileView(t)
+        let shown = c.toView(t.layer.frame)
+        if abs(shown.width - size.width) > 1e-3 || abs(shown.height - size.height) > 1e-3 {
+            allExactNear = false
+        }
+        if abs(shown.minX - shown.minX.rounded()) > 1e-3 || abs(shown.minY - shown.minY.rounded()) > 1e-3 {
+            allWholeOrigin = false
+        }
+        v.focus = t
+        v.cam = c
+        v.apply()
+        let beforePos = t.layer.position
+        v.updateLOD(force: true)
+        let afterShown = v.cam.toView(t.layer.frame)
+        if abs(afterShown.width - size.width) > 1e-3 || abs(afterShown.height - size.height) > 1e-3
+            || abs(afterShown.minX * 2 - (afterShown.minX * 2).rounded()) > 1e-3
+            || abs(afterShown.minY * 2 - (afterShown.minY * 2).rounded()) > 1e-3
+            || (c.scale > 1.01 && t.layer.position != beforePos)
+        {
+            allStableAfterRest = false
+        }
+    }
+    ok("scaled tiles focus at exact 1:1 pixel dimensions across fractional Fill-Screen zooms", allExactNear)
+    ok("scaled tiles pin to whole-point screen origins in focus view", allWholeOrigin)
+    ok("rest pixel-snap preserves exact 1:1 focus geometry without shifting zoomed tiles", allStableAfterRest)
+
+    // Edge-to-edge Focus Mode on a scaled-down tile also lands at exact 1:1 focusSize.
+    let f = v.addTile(
+        id: 9750, window: nil2(), size: v.focusSize, zoom: 0.443075117370892,
+        centre: CGPoint(x: 4000, y: 2000), appearing: false)
+    f.staged = true
+    v.full = (f.id, size)
+    let fc = v.tileView(f)
+    let fShown = fc.toView(f.layer.frame)
+    ok(
+        "edge-to-edge Focus Mode lands at exact 1:1 focusSize pixels for scaled tiles",
+        abs(fShown.width - v.focusSize.width) < 1e-3 && abs(fShown.height - v.focusSize.height) < 1e-3)
 }

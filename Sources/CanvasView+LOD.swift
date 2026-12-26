@@ -162,7 +162,10 @@ extension CanvasView {
         // so Retina tile textures land on exact hardware pixels instead of subpixel resampling.
         if full, fly == nil, steering == nil, resizing == nil {
             let backing = max(window?.backingScaleFactor ?? 2, 1)
-            if fan == nil {
+            // World-space origin rounding aligns tiles to device pixels only at <= 100% camera scale; when zoomed in
+            // on a scaled-down tile (cam.scale > 1), the screen-space anchor snap below aligns it exactly without
+            // amplifying a 0.25 pt world nudge by cam.scale.
+            if fan == nil, cam.scale <= 1.01 {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 for t in tiles.values where t.window != nil && !isHiddenCard(t) && t.tilt == 0 {

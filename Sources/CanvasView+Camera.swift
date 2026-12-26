@@ -551,9 +551,9 @@ extension CanvasView {
         var c = cam
         let s = t.want ?? t.size
         let mid = t.layer.position
-        let w = (s.width * t.zoom).rounded()
-        let h = (s.height * t.zoom).rounded()
-        let f = CGRect(x: (mid.x - w / 2).rounded(), y: (mid.y - h / 2).rounded(), width: w, height: h)
+        let w = s.width * t.zoom
+        let h = s.height * t.zoom
+        let f = CGRect(x: mid.x - w / 2, y: mid.y - h / 2, width: w, height: h)
         let m = CanvasView.margin
         if fills(t) {
             c.scale = page?.id == t.id ? min(bounds.width / w, bounds.height / h) : reach / t.zoom

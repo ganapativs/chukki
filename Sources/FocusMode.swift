@@ -173,7 +173,7 @@ extension CanvasView {
             last: t.morphHold?.last ?? latestSurface(for: t).0)
         let a = t.layer.presentation()?.frame ?? t.layer.frame
         let c = t.layer.position
-        let n = CGSize(width: (target.width * t.zoom).rounded(), height: (target.height * t.zoom).rounded())
+        let n = CGSize(width: target.width * t.zoom, height: target.height * t.zoom)
         let b = CGRect(
             x: (c.x - n.width / 2).rounded(), y: (c.y - n.height / 2).rounded(), width: n.width, height: n.height)
         CATransaction.begin()
