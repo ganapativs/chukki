@@ -11,11 +11,9 @@ extension CanvasView {
     private static var pendingSwap: [CGWindowID: Any] = [:]
     private static var onesSwap: [CGWindowID: (Any, UInt64)] = [:]
     private static var emptyPacedIDs: [CGWindowID] = []
-    private static var landingLODDue = false
-    private static var lastPacedWakeAt = 0.0
 
     /// Fixed-capacity ring buffer for scroll/pinch velocity trail (zero array shifting per 120 Hz event).
-    private struct TrailRing {
+    struct TrailRing {
         private var buf: [(t: Double, cam: Camera)] = []
         private var head = 0
         private var count = 0
@@ -54,7 +52,6 @@ extension CanvasView {
             return (buf[head], buf[lastIdx])
         }
     }
-    private static var trailRings: [ObjectIdentifier: TrailRing] = [:]
 
     /// Runs `go` on the exact frame the current flight/steering lands, unified with `landed(_:)` so off-Space
     /// swipes or occluded windows still drain callbacks cleanly without stranding `namingSoon` or split layout.
@@ -104,7 +101,7 @@ extension CanvasView {
         let n = gap > 0.05 ? 1 : max(1, min(3, (gap / frameDur).rounded()))
         // from what the screen shows now, counted from the frame that showed it
         steering = (cam, to, max(shownAt, CACurrentMediaTime() - frameDur), n * frameDur)
-        Self.trailRings[ObjectIdentifier(self), default: TrailRing()].push(t: stamp, cam: to, cutoff: 0.08)
+        trailRing.push(t: stamp, cam: to, cutoff: 0.08)
         steerStamp = stamp
         panEvents += 1
         panFresh = true
@@ -114,7 +111,7 @@ extension CanvasView {
     /// 80 ms; nil: it had stopped. Not from the steering: that is over one frame after an event, so a coast
     /// came only sometimes.
     func flung() -> (from: Camera, to: Camera, dt: Double)? {
-        guard !calm, let pair = Self.trailRings[ObjectIdentifier(self)]?.endpoints,
+        guard !calm, let pair = trailRing.endpoints,
             pair.last.t - pair.first.t > 0.004, CACurrentMediaTime() - pair.last.t < 0.05
         else { return nil }
         return (pair.first.cam, pair.last.cam, pair.last.t - pair.first.t)
@@ -153,7 +150,7 @@ extension CanvasView {
             } ?? (moving ? viewMoving(at: t0 - 0.001).flatMap { a in viewMoving(at: t0 + 0.001).map { (a, $0) } } : nil)
         steering = nil
         rawL = nil
-        Self.trailRings[ObjectIdentifier(self)]?.clear()
+        trailRing.clear()
         flightClick = nil  // goIn sets it after this
         guard c != cam else {
             fly = nil
@@ -180,7 +177,7 @@ extension CanvasView {
         fly = Fly(
             from: cam, around: around, to: c, view: bounds.size, at: t0, about: about, response: response, coast: coast)
         fly?.fresh = !moving
-        Self.landingLODDue = false
+        landingLODDue = false
         wake()  // always start the 120 Hz link for a flight, even when no stream needs changing
         flightLog = nil  // focusOn names the window it flies into
         if !deferLOD {
@@ -212,12 +209,9 @@ extension CanvasView {
     /// Returns whether paced fast-tile delivery is still active so `stepIdle` avoids a second `Tile.lock` acquisition.
     @discardableResult
     func showPictures(tick: Bool = false) -> Bool {
-        if !tick, CACurrentMediaTime() < swipeFreezeUntil {
-            Tile.lock.lock()
-            Tile.hopping = false
-            Tile.lock.unlock()
-            return false
-        }
+        // Keep `Tile.hopping = true` during Space-swipe freezes so Tile.stream skips dispatching 120 wakeups/s
+        // onto main; clearSwipeFreeze() drains or clears `Tile.hopping` once the freeze lifts.
+        if !tick, CACurrentMediaTime() < swipeFreezeUntil { return false }
         Tile.lock.lock()
         swap(&Tile.pending, &Self.pendingSwap)
         Tile.hopping = false
@@ -272,8 +266,8 @@ extension CanvasView {
         // isolated blinking carets stay asleep.
         if !tick, !Self.onesSwap.isEmpty || more {
             let now = CACurrentMediaTime()
-            if more || now - Self.lastPacedWakeAt < 0.08 || Tile.recentDirectInput(within: 0.5, now: now) { wake() }
-            if !Self.onesSwap.isEmpty { Self.lastPacedWakeAt = now }
+            if more || now - lastPacedWakeAt < 0.08 || Tile.recentDirectInput(within: 0.5, now: now) { wake() }
+            if !Self.onesSwap.isEmpty { lastPacedWakeAt = now }
         }
         guard !Self.pendingSwap.isEmpty else { return pacing }
         // While a fullscreen modal backdrop blur is up, skip applying new surfaces to occluded background tiles so
@@ -301,22 +295,10 @@ extension CanvasView {
         CATransaction.setDisableActions(true)
         for (id, surface) in Self.pendingSwap {
             if id == pip?.id {
-                let s = surface as? IOSurface
-                let cut = s.flatMap {
-                    (IOSurfaceCopyValue($0, Tile.partKey) as? [CGFloat]).flatMap {
-                        $0.count == 4 ? CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) : nil
-                    }
-                }
                 let rect =
-                    s.flatMap { s in
-                        cut.map {
-                            CGRect(
-                                x: $0.minX / CGFloat(s.width), y: 1 - $0.maxY / CGFloat(s.height),
-                                width: $0.width / CGFloat(s.width), height: $0.height / CGFloat(s.height))
-                        }
-                    } ?? CGRect(x: 0, y: 0, width: 1, height: 1)
-                pip?.layer.contents = surface
-                if pip?.layer.contentsRect != rect { pip?.layer.contentsRect = rect }
+                    (surface as? IOSurface).flatMap { s in Tile.marked(s).map { Tile.unit($0, s) } }
+                    ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+                pip?.setDisplayedContents(surface, rect: rect)
                 if mini?.tile === pip {
                     mini?.picture.contents = surface
                     if mini?.picture.contentsRect != rect { mini?.picture.contentsRect = rect }
@@ -848,8 +830,8 @@ extension CanvasView {
 
     func stepStreams(now: Double, most: Int) -> Int {
         // Landing frame +1: trigger full LOD and stream reconciliation one frame after the flight commits its landing.
-        if fly == nil, steering == nil, Self.landingLODDue {
-            Self.landingLODDue = false
+        if fly == nil, steering == nil, landingLODDue {
+            landingLODDue = false
             updateLOD(force: true)
         }
         // Keep SCStream reconfigurations completely frozen during active flights so replayd/WindowServer never stall
@@ -1014,7 +996,7 @@ extension CanvasView {
             } else {
                 cam = f.to
                 apply()
-                Self.landingLODDue = true
+                landingLODDue = true
                 streamsCheckDue = true
             }
         } else if let s = steering {
@@ -1179,7 +1161,7 @@ extension CanvasView {
 
     /// Single predicate owning whether any feature needs the 120 Hz display link to keep ticking.
     func hasActiveMotion(now: Double, budget: Int, most: Int, keys: Bool, pacing: Bool) -> Bool {
-        fly != nil || steering != nil || Self.landingLODDue || budget < most || keys || pacing || mini?.held == true
+        fly != nil || steering != nil || landingLODDue || budget < most || keys || pacing || mini?.held == true
             || mapPart != mapWant || playBar?.moving == true || lastMove > now || Backgrounds.isParallaxSpringRunning
             || ((inside != nil || pipInside) && (handStill < 2 || now - inAt < 0.15))
     }

@@ -3470,18 +3470,18 @@ extension CanvasView {
 
     /// Renders bucket-0's initial grid tile off the main thread during launch so `layoutGrid()` hits cache instead
     /// of synchronously rasterizing a 640x640 RGBA bitmap on the main thread.
-    static func prewarmInitialGridTile() {
+    static func prewarmInitialGridTile(backing: CGFloat = 2) {
         let s = Settings.shared
         let style = s.gridStyle
         guard style != .off else { return }
         let th = s.theme
-        let backing = NSScreen.main?.backingScaleFactor ?? 2
+        let scale = max(backing, 1)
         let img = renderGridTile(
-            step: 0, style: style, color: th.gridColor, minor: th.minor, major: th.major, backing: backing)
+            step: 0, style: style, color: th.gridColor, minor: th.minor, major: th.major, backing: scale)
         guard let img else { return }
         let colorHex = hexText(th.gridColor)
         initialGridLock.withLock {
-            initialGridCache = (0, style, colorHex, th.minor, th.major, backing, img)
+            initialGridCache = (0, style, colorHex, th.minor, th.major, scale, img)
         }
     }
 

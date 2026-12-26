@@ -334,9 +334,9 @@ extension CanvasView {
                 self?.lidFalls(seen: angle, at: at)
             }
             DispatchQueue.main.async {
-                guard let self, !Tile.quitting else { return }
+                guard let self else { return }
                 self.lidWatchStarting = false
-                guard self.lidWatch == nil else { return }
+                guard !Tile.quitting, self.lidWatch == nil else { return }
                 self.lidWatch = watcher
                 log("lid: \(watcher == nil ? "no angle sensor in this Mac" : "watching its angle")")
                 self.watchLid()
@@ -2699,7 +2699,8 @@ extension CanvasView {
                             t.hold(1.5)
                         }
                         self.pageCheck(t)
-                    } else if self.page == nil, let f, self.keepsPage(t),
+                    } else if self.page == nil, let f, self.keepsPage(t), t.want == nil, t.sizing == nil,
+                        !self.isResizeInFlight(id), !self.held(t),
                         f.width > t.size.width + 80 || f.height > t.size.height + 80
                     {
                         t.hold(1.0)
@@ -2713,7 +2714,7 @@ extension CanvasView {
                                 guard let self, !Tile.quitting, self.page == nil, let t = self.tiles[id] else { return }
                                 if nowFull, self.keepsPage(t) {
                                     self.pageStart(t)
-                                } else if !nowFull {
+                                } else if !nowFull, !self.picturesKept {
                                     t.hold(0)
                                 }
                             }

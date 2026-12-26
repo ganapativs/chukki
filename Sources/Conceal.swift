@@ -217,8 +217,7 @@ extension CanvasView {
             f.mask = nil
             f.removeAnimation(forKey: "frost")
             // the sharp picture goes: 28 MB, and nothing that reads this layer can show it
-            t.layer.contents = f.colours.contents
-            t.layer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+            t.setDisplayedContents(f.colours.contents, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
             CATransaction.commit()
         }
     }

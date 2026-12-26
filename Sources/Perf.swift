@@ -661,13 +661,7 @@ final class SystemLoad {
         }
         if light {
             // Out-of-sight heartbeat: skip /bin/ps fork+exec and 8192-PID scan while still reading our own pageins.
-            var info = rusage_info_v4()
-            let ok = withUnsafeMutablePointer(to: &info) {
-                $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
-                    proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0)
-                }
-            }
-            if ok == 0 { pageins = Int(info.ri_pageins) }
+            if let info = Self.rusage(of: getpid()) { pageins = Int(info.ri_pageins) }
             f["pageins"] = pageins
             return f
         }
@@ -685,13 +679,7 @@ final class SystemLoad {
             busiestAt = now
             lastTop = busiest(bdt, now: now)
         } else {
-            var info = rusage_info_v4()
-            let ok = withUnsafeMutablePointer(to: &info) {
-                $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
-                    proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0)
-                }
-            }
-            if ok == 0 { pageins = Int(info.ri_pageins) }
+            if let info = Self.rusage(of: getpid()) { pageins = Int(info.ri_pageins) }
         }
         f["top"] = lastTop
         f["pageins"] = pageins  // of this app, since its start: a stall with these is memory that was swapped out
@@ -804,6 +792,16 @@ final class SystemLoad {
         return (String(cString: b) as NSString).lastPathComponent
     }
 
+    private static func rusage(of pid: pid_t) -> rusage_info_v4? {
+        var info = rusage_info_v4()
+        let ok = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(pid, RUSAGE_INFO_V4, $0)
+            }
+        }
+        return ok == 0 ? info : nil
+    }
+
     func recentServerCpu(maxAge: Double) -> Double? {
         guard let last = lastServerCpu, CACurrentMediaTime() - last.at <= maxAge else { return nil }
         return last.cpu
@@ -811,31 +809,16 @@ final class SystemLoad {
     /// Zero-fork WindowServer CPU lookup via proc_pid_rusage when permissions allow; returns nil on EPERM without
     /// spawning /bin/ps.
     func serverSecondsCheap() -> Double? {
-        guard serverPid != 0 else { return nil }
-        var info = rusage_info_v4()
-        let ok = withUnsafeMutablePointer(to: &info) {
-            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
-                proc_pid_rusage(serverPid, RUSAGE_INFO_V4, $0)
-            }
-        }
-        guard ok == 0 else { return nil }
+        guard serverPid != 0, let info = Self.rusage(of: serverPid) else { return nil }
         return Double(EnergyTracker.machToNs(info.ri_user_time &+ info.ri_system_time)) / 1e9
     }
     // The window server belongs to another user: try zero-fork proc_pid_rusage first, and only fall back to /bin/ps
     // at most once every 8 s while in sight so debug telemetry never adds constant fork+exec overhead.
     private func serverUse() -> (at: Double, seconds: Double, mb: Int)? {
         let now = CACurrentMediaTime()
-        if serverPid != 0 {
-            var info = rusage_info_v4()
-            let ok = withUnsafeMutablePointer(to: &info) {
-                $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
-                    proc_pid_rusage(serverPid, RUSAGE_INFO_V4, $0)
-                }
-            }
-            if ok == 0 {
-                let sec = Double(EnergyTracker.machToNs(info.ri_user_time &+ info.ri_system_time)) / 1e9
-                return (now, sec, Int(info.ri_phys_footprint / 1_048_576))
-            }
+        if serverPid != 0, let info = Self.rusage(of: serverPid) {
+            let sec = Double(EnergyTracker.machToNs(info.ri_user_time &+ info.ri_system_time)) / 1e9
+            return (now, sec, Int(info.ri_phys_footprint / 1_048_576))
         }
         guard server == nil || now - lastPsAt >= 8 else { return nil }
         lastPsAt = now

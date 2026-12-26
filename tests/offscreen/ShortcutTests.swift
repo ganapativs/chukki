@@ -2101,10 +2101,11 @@ func renderSwitches() {
             let next = IOSurface(properties: [
                 .width: 64, .height: 64, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
             ])!
-            v.show(t, page)
             let free = page.localUseCount
+            v.show(t, page)
+            ok("a displayed tile picture is pinned against pool reuse", page.localUseCount == free + 1)
             t.setLidded(true)
-            ok("a covered window's picture is held", page.localUseCount == free + 1)
+            ok("a covered window's picture is held", page.localUseCount == free + 2)
             t.setLidded(false)
             v.show(t, next)
             ok("and let go when the page's next one comes", page.localUseCount == free && t.heldPicture == nil)
@@ -2662,5 +2663,105 @@ private func focusCrispnessChecks(_ ok: (String, Bool) -> Void) {
         ok(
             "CanvasView.endDirect resets directRun so re-entry honors hysteresis",
             v.directRun == 0 && v.directTile == nil)
+
+        // Mission Control / Exposé frames must be rejected even during 5-of-7 unread animation bursts (moved >= 8),
+        // and Tile.setDisplayedContents must pin/unpin IOSurface useCount cleanly.
+        let makeExposeSurface: (Int, Int, Bool, Bool, UInt8) -> IOSurface = { w, h, opaque, expose, shade in
+            let s = IOSurface(properties: [
+                .width: w, .height: h, .bytesPerElement: 4, .bytesPerRow: w * 4,
+                .pixelFormat: kCVPixelFormatType_32BGRA,
+            ])!
+            s.lock(options: [], seed: nil)
+            let p = s.baseAddress.assumingMemoryBound(to: UInt8.self)
+            memset(p, opaque ? 0xFF : 0x00, s.allocationSize)
+            if opaque {
+                for y in 0..<h {
+                    let row = p + y * s.bytesPerRow
+                    for x in 0..<w {
+                        row[x * 4] = shade
+                        row[x * 4 + 3] = 0xFF
+                    }
+                }
+            } else if expose {
+                for y in (h * 4 / 10)..<(h * 76 / 100) {
+                    memset(p + y * s.bytesPerRow + (w * 63 / 100) * 4, 0xFF, (w * 35 / 100) * 4)
+                }
+            }
+            s.unlock(options: [], seed: nil)
+            return s
+        }
+        let exposeTile = Tile(id: 9751, window: nil, size: CGSize(width: 200, height: 120), origin: .zero)
+        let pts: [CGPoint] = [
+            CGPoint(x: 0.01, y: 0.05), CGPoint(x: 0.99, y: 0.05),
+            CGPoint(x: 0.01, y: 0.95), CGPoint(x: 0.99, y: 0.95),
+            CGPoint(x: 0.50, y: 0.01), CGPoint(x: 0.50, y: 0.99),
+        ]
+        let edges: Tile.EdgeCheck = (w: 200, h: 120, at: pts, grown: false)
+        // Drive 10 distinct full opaque frames so `moved >= 8` enters the 5-of-7 unread fast path.
+        for i in 0..<10 {
+            let frame = makeExposeSurface(200, 120, true, false, UInt8(20 + i * 10))
+            _ = exposeTile.testLook(frame, flowing: true, fastVideo: false, sides: edges)
+        }
+        let badExpose = makeExposeSurface(200, 120, false, true, 0)
+        let badScaled = makeExposeSurface(150, 90, false, true, 0)
+        var leakedExpose = 0
+        for _ in 0..<7 {
+            if exposeTile.testLook(badExpose, flowing: true, fastVideo: false, sides: edges) != nil {
+                leakedExpose += 1
+            }
+        }
+        ok(
+            "Mission Control Exposé frames never leak through 5-of-7 unread animation bursts",
+            leakedExpose == 0 && Tile.gap(badScaled, edges))
+        // Verify top-center probe catches vertical-only Exposé shifts even when lower body stays opaque.
+        let shiftedDown = makeExposeSurface(200, 120, true, false, 90)
+        shiftedDown.lock(options: [], seed: nil)
+        memset(shiftedDown.baseAddress, 0x00, 4 * shiftedDown.bytesPerRow)
+        shiftedDown.unlock(options: [], seed: nil)
+        ok("top-center gap probe catches vertical Exposé shift from frame 1", Tile.gap(shiftedDown, edges))
+
+        // Verify Tile.setDisplayedContents, Tile.deinit, CanvasView.directLast, and directFeed handoff pin cleanly.
+        let goodA = makeExposeSurface(200, 120, true, false, 40)
+        let goodB = makeExposeSurface(200, 120, true, false, 80)
+        exposeTile.setDisplayedContents(goodA, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let pinnedA = goodA.isInUse
+        exposeTile.setDisplayedContents(goodB)
+        let swappedPin = !goodA.isInUse && goodB.isInUse
+        exposeTile.setDisplayedContents(nil)
+        let releasedPin = !goodB.isInUse
+        ok(
+            "Tile.setDisplayedContents pins displayed IOSurface against replayd pool overwrite",
+            pinnedA && swappedPin && releasedPin)
+
+        // Verify Tile.deinit releases displayedSurface and directFeed pins without explicit clearing.
+        let deinitSurf = makeExposeSurface(200, 120, true, false, 60)
+        let feedSurf = makeExposeSurface(200, 120, true, false, 70)
+        var handoffStayedPinned = false
+        autoreleasepool {
+            let tempTile = Tile(id: 9752, window: nil, size: CGSize(width: 200, height: 120), origin: .zero)
+            tempTile.setDisplayedContents(deinitSurf)
+            if let p = Presenter(CGSize(width: 64, height: 64), nil) {
+                let armed = tempTile.armDirectFeed(
+                    presenter: p, width: 200, height: 120, crop: CGRect(x: 0, y: 0, width: 200, height: 120),
+                    rect: CGRect(x: 0, y: 0, width: 1, height: 1), surface: feedSurf, reportMeter: false)
+                _ = tempTile.clearDirectFeed { handed, _ in
+                    handoffStayedPinned = armed && handed.isInUse
+                }
+                _ = tempTile.armDirectFeed(
+                    presenter: p, width: 200, height: 120, crop: CGRect(x: 0, y: 0, width: 200, height: 120),
+                    rect: CGRect(x: 0, y: 0, width: 1, height: 1), surface: feedSurf, reportMeter: false)
+                p.teardown()
+            }
+        }
+        ok(
+            "Tile.deinit and clearDirectFeed handoff preserve IOSurface useCount balance",
+            handoffStayedPinned && !deinitSurf.isInUse && !feedSurf.isInUse)
+
+        // Verify CanvasView.directLast pins/unpins cleanly and endDirect hands off without dropping useCount.
+        let directSurf = makeExposeSurface(200, 120, true, false, 95)
+        v.directLast = (directSurf, CGRect(x: 0, y: 0, width: 1, height: 1))
+        let directLastPinned = directSurf.isInUse
+        v.directLast = nil
+        ok("CanvasView.directLast pins and releases IOSurface useCount", directLastPinned && !directSurf.isInUse)
     }
 }

@@ -238,17 +238,11 @@ extension CanvasView {
         if outOfSight {
             let now = CACurrentMediaTime()
             // Snap only flights/steering that were already running before leaving sight (never a brand-new flight).
-            if let f = fly, now - f.t0 > 0.5 {
+            if let target = (fly.flatMap { now - $0.t0 > 0.5 ? $0.to : nil })
+                ?? (steering.flatMap { now - $0.t0 > 0.5 ? $0.to : nil })
+            {
                 motion = .rest
-                cam = f.to
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                world.position = cam.offset
-                world.setAffineTransform(CGAffineTransform(scaleX: cam.scale, y: cam.scale))
-                CATransaction.commit()
-            } else if let s = steering, now - s.t0 > 0.5 {
-                motion = .rest
-                cam = s.to
+                cam = target
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 world.position = cam.offset
@@ -370,7 +364,6 @@ extension CanvasView {
             focus.map { !$0.rests && ($0.hasActiveStream || ($0.window == nil && $0.lod.fps > 0)) } ?? false
         for t in tiles.values {
             t.isPriority = t === focus || page?.id == t.id
-            t.isPageFull = page?.id == t.id
             t.setPointerActive(t === inside || t === hovered)
             t.setSkipVideoLook(page?.id == t.id)
             if t === focus || t === inside { t.preferWindowCapture = false }

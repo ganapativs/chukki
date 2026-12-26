@@ -111,6 +111,7 @@ final class Hand: NSObject {
     private var pace: Pace?, quiet = 0.0, moves: HIDMoves?, sentAt = 0.0, taken = false, misses = 0, putting = false
     private var pendingCursor: (contents: Any?, size: CGSize, anchor: CGPoint, scale: CGFloat)?
     private var pendingScale: CGFloat?
+    private var pendingRate: Float?
     #if HOOKS
         var landed: [Double] = []  // ms, this thread's; the test reads it at rest
     #endif
@@ -151,7 +152,6 @@ final class Hand: NSObject {
                         if h.restingNow, let port = h.restTap { CGEvent.tapEnable(tap: port, enable: true) }
                     } else if type == .scrollWheel {
                         Tile.noteDirectInput(scroll: true)
-                        h.wakeScrollFromTap()
                     } else {
                         Tile.noteDirectInput(scroll: false)
                         h.wakeFromTap()
@@ -171,7 +171,12 @@ final class Hand: NSObject {
             pendingCursor = nil
             let queuedScale = pendingScale
             pendingScale = nil
+            let queuedRate = pendingRate
+            pendingRate = nil
             lock.unlock()
+            if let hz = queuedRate {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: hz, maximum: hz, preferred: hz)
+            }
             if let sc = queuedScale {
                 scale = sc
                 CATransaction.begin()
@@ -232,11 +237,9 @@ final class Hand: NSObject {
         let clamped = max(min(hz, 120), 60)
         lock.lock()
         let l = loop
+        if l == nil { pendingRate = clamped }
         lock.unlock()
-        guard let l else {
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: clamped, maximum: clamped, preferred: clamped)
-            return
-        }
+        guard let l else { return }
         CFRunLoopPerformBlock(l, CFRunLoopMode.commonModes.rawValue) { [weak self] in
             self?.link.preferredFrameRateRange = CAFrameRateRange(
                 minimum: clamped, maximum: clamped, preferred: clamped)
@@ -423,14 +426,6 @@ final class Hand: NSObject {
             }
             self.lock.unlock()
         }
-    }
-    private func wakeScrollFromTap() {
-        guard restingNow else { return }
-        lock.lock()
-        let on = map != nil
-        lock.unlock()
-        guard on else { return }
-        DispatchQueue.main.async(execute: moved)
     }
     private func wakeFromTap() {
         guard restingNow else { return }

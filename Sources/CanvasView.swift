@@ -542,6 +542,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // the flight into window id: its start and its late frames, for the "flight:" row at the landing (tick)
     var flightThere = 0.0, flightLog: (id: CGWindowID, at: Double, slow: Int, late: String)?
     var steerStamp = 0.0, shownAt = 0.0, frameDur = 1.0 / 120
+    var trailRing = TrailRing(), landingLODDue = false, lastPacedWakeAt = 0.0
     // for the log: frames of a move that had no new event
     var panEvents = 0, panFrames = 0, panStarved = 0, panFresh = false
     let awake = CALayer()  // stir()
@@ -701,8 +702,17 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     }
 
     var mini: MiniPlayer?, miniNow: CGFloat = 0, miniClosed = Set<CGWindowID>()  // MiniPlayer.swift
-    var presenter: Presenter?, directTile: Tile?, directLast: (IOSurface, CGRect)?, directAt = 0.0, directN = 0,
+    var presenter: Presenter?, directTile: Tile?, directAt = 0.0, directN = 0,
         directStill = 0, directRun = 0, directFrom = 0.0  // Presenter.swift
+    /// Latest direct-presented IOSurface pinned via useCount so `replayd` cannot overwrite it before `keepDirect()`.
+    var directLast: (IOSurface, CGRect)? {
+        didSet {
+            if directLast?.0 !== oldValue?.0 {
+                directLast?.0.incrementUseCount()
+                oldValue?.0.decrementUseCount()
+            }
+        }
+    }
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
@@ -1327,6 +1337,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     }
     required init?(coder: NSCoder) { fatalError() }
     deinit {
+        directLast?.0.decrementUseCount()
         ownedTimers.forEach { $0.invalidate() }
         stopPeriodicTimers()
         restTimer?.invalidate()
@@ -1413,7 +1424,13 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     func clearSwipeFreeze(wakeLink: Bool = false) {
         guard swipeFreezeUntil > 0 else { return }
         swipeFreezeUntil = 0
-        if !outOfSight { _ = showPictures(tick: false) }
+        if !outOfSight {
+            _ = showPictures(tick: false)
+        } else {
+            Tile.lock.lock()
+            Tile.hopping = false
+            Tile.lock.unlock()
+        }
         if wakeLink || (!outOfSight && (streamsCheckDue || fly != nil || steering != nil)) { wake() }
     }
 
@@ -1436,7 +1453,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     /// Re-arms VideoPart after scrolling inside an audio tile so `t.videoPart` stays locked to the post-scroll player
     /// rect rather than a stale pre-scroll crop when entering full screen.
     private func noteVideoTileScrolled(_ t: Tile) {
-        guard t.media == .audio, !t.isPageFull else { return }
+        guard t.media == .audio, page?.id != t.id else { return }
         let now = CACurrentMediaTime()
         guard now - lastVideoScrollResetAt >= 0.4 else { return }
         lastVideoScrollResetAt = now
@@ -1454,30 +1471,23 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     private func syncActiveInputMonitors(active: Bool) {
         if active {
             guard activeInputMonitors.isEmpty else { return }
-            if let g = NSEvent.addGlobalMonitorForEvents(
-                matching: [.keyDown, .scrollWheel],
-                handler: { [weak self] e in
-                    let isScroll = e.type == .scrollWheel
-                    Tile.noteDirectInput(scroll: isScroll)
-                    self?.clearSwipeFreeze()
-                    if isScroll, let s = self, let t = s.inside {
-                        s.noteVideoTileScrolled(t)
-                        s.wake()
-                    }
-                })
-            {
+            let onInput: (NSEvent) -> Void = { [weak self] e in
+                let isScroll = e.type == .scrollWheel
+                Tile.noteDirectInput(scroll: isScroll)
+                self?.clearSwipeFreeze()
+                if isScroll, let s = self, let t = s.inside {
+                    s.noteVideoTileScrolled(t)
+                    s.wake()
+                    s.wakeLookTimer()
+                }
+            }
+            if let g = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .scrollWheel], handler: onInput) {
                 activeInputMonitors.append(g)
             }
             if let l = NSEvent.addLocalMonitorForEvents(
                 matching: [.keyDown, .scrollWheel],
-                handler: { [weak self] e in
-                    let isScroll = e.type == .scrollWheel
-                    Tile.noteDirectInput(scroll: isScroll)
-                    self?.clearSwipeFreeze()
-                    if isScroll, let s = self, let t = s.inside {
-                        s.noteVideoTileScrolled(t)
-                        s.wake()
-                    }
+                handler: { e in
+                    onInput(e)
                     return e
                 })
             {

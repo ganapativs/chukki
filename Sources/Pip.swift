@@ -56,7 +56,7 @@ func isFloatingPipFrame(_ frame: CGRect) -> Bool {
 }
 
 private let pipHostCacheLock = NSLock()
-private var pipHostCache: [pid_t: (launch: Date?, isBrowser: Bool)] = [:]
+private var pipHostCache: [pid_t: (launch: Date?, bundleID: String?, exe: String?, headless: Bool)] = [:]
 
 /// The running browsers that have a window of a small player's size and level now. Any thread but the main one. The
 /// window list costs one call and no permission, so the slow questions are asked only when it names a window.
@@ -73,15 +73,18 @@ func pipHosts() -> Set<pid_t> {
         let cached = pipHostCache[pid]
         pipHostCacheLock.unlock()
         if let cached, cached.launch == launch {
-            if cached.isBrowser { matched.insert(pid) }
+            if !cached.headless, isChromium(cached.bundleID, exe: cached.exe) { matched.insert(pid) }
             continue
         }
-        let browser = isChromiumApp(app)
+        guard let app else { continue }
+        let bid = app.bundleIdentifier
+        let exe = app.executableURL?.lastPathComponent
+        let headless = startedHeadless(pid)
         pipHostCacheLock.lock()
         if pipHostCache.count > 64 { pipHostCache = pipHostCache.filter { owners.contains($0.key) } }
-        pipHostCache[pid] = (launch, browser)
+        pipHostCache[pid] = (launch, bid, exe, headless)
         pipHostCacheLock.unlock()
-        if browser { matched.insert(pid) }
+        if !headless, isChromium(bid, exe: exe) { matched.insert(pid) }
     }
     return matched
 }

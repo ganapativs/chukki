@@ -1555,6 +1555,7 @@ final class NativeMusicBridge {
         cacheLock.lock()
         externalGen[app] = (externalGen[app] ?? 0) &+ 1
         artGen[app] = (artGen[app] ?? 0) &+ 1
+        pendingArtwork.removeValue(forKey: app)
         cacheLock.unlock()
     }
 
@@ -1706,6 +1707,7 @@ final class NativeMusicBridge {
         let cacheKey = "\(app)|\(cleanTitle)|\(artist)"
         cacheLock.lock()
         let cached = artCache[cacheKey]
+        if cached != nil { pendingArtwork.removeValue(forKey: app) }
         cacheLock.unlock()
         if let cached {
             DispatchQueue.main.async { deliver(app, title, cached) }
@@ -1721,6 +1723,7 @@ final class NativeMusicBridge {
             // Defer window screenshots while Chukki is out of sight; flushPendingArtwork() resolves once on return.
             if isCanvasMediaAway() {
                 self.cacheLock.lock()
+                self.latestTitleByApp[app] = cleanTitle
                 self.pendingArtwork[app] = (cleanTitle, artist, coverHint, pidHint, deliver)
                 self.cacheLock.unlock()
                 return
@@ -1769,9 +1772,10 @@ final class NativeMusicBridge {
         guard !isCanvasMediaAway() else { return }
         cacheLock.lock()
         let items = pendingArtwork
+        let latest = latestTitleByApp
         pendingArtwork.removeAll()
         cacheLock.unlock()
-        for (app, p) in items {
+        for (app, p) in items where latest[app] == p.title {
             resolveArtwork(
                 app: app, title: p.title, artist: p.artist, userInfo: [:],
                 coverHint: p.coverHint, pidHint: p.pidHint, p.deliver)
@@ -1786,6 +1790,7 @@ final class NativeMusicBridge {
         if artCache.count > 48 { artCache.removeAll(keepingCapacity: true) }
         artCache[key] = img
         lastDeliveredHash[app] = hash
+        pendingArtwork.removeValue(forKey: app)
         cacheLock.unlock()
         DispatchQueue.main.async { deliver(app, title, img) }
     }

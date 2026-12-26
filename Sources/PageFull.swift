@@ -25,7 +25,6 @@ extension CanvasView {
             full = (t.id, t.want ?? t.size)
         }
         page = (t.id, t.want ?? t.size, mine)
-        t.isPageFull = true
         t.setSkipVideoLook(true)
         playBar?.hear()
         DisplayGate.markChanged()
@@ -197,7 +196,6 @@ extension CanvasView {
         let there = focus === t && (fly?.to ?? cam).near(tileView(t))
         let enterCovered = pageCover?.closing == false  // out again before the page played: no film to go back
         page = nil
-        t.isPageFull = false
         t.setSkipVideoLook(false)
         playBar?.hear()
         if there, !enterCovered, pageCover == nil { closeFilm(t) }

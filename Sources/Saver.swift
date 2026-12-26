@@ -245,8 +245,7 @@ extension CanvasView {
                 else { return }
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                t.layer.contents = img
-                t.layer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+                t.setDisplayedContents(img, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
                 t.peekPx = CGFloat(img.width)
                 CATransaction.commit()
             }

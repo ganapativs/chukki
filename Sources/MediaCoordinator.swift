@@ -580,8 +580,9 @@ extension CanvasView {
                 var resolvedOf: String?
                 var inFront = false
                 var m: Media = .quiet
-                if let bridge = bridgeAudioByID[t.id] {
-                    // ExtensionBridge already supplies live audible/muted/active state without AX tab walks.
+                if let bridge = bridgeAudioByID[t.id], !on.input {
+                    // ExtensionBridge already supplies live audible/muted/active state without AX tab walks when
+                    // no microphone input is active; active calls still fall through so Meet/Zoom keeps `.recording`.
                     resolvedOf =
                         bridge.audible
                         ? (bridge.title ?? BrowserRegistry.shared.cleanTitle(title, bundleID: bundleID)) : nil

@@ -588,8 +588,7 @@ extension CanvasView {
                     rect: rect)
             {
             } else {
-                t.layer.contents = surface
-                if t.layer.contentsRect != rect { t.layer.contentsRect = rect }
+                t.setDisplayedContents(surface, rect: rect)
             }
             // the window alone again: the spill goes in the same frame as the tile's new picture comes,
             // so nothing flickers
@@ -611,8 +610,7 @@ extension CanvasView {
                 x: ((r.minX - g.minX) * px).rounded(), y: ((r.minY - g.minY) * px).rounded(),
                 width: (r.width * px).rounded(), height: (r.height * px).rounded()), rect: rect)
         {
-            t.layer.contents = surface
-            t.layer.contentsRect = rect
+            t.setDisplayedContents(surface, rect: rect)
         }
         // A grown picture after the menus closed: tile and spill show the same one. `reach` is set only for
         // the tile the pointer is in (inside's didSet clears it).

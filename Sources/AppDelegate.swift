@@ -130,9 +130,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             armStageGuard()
         }
         if !args.contains("--selfcheck"), ProcessInfo.processInfo.environment["STACK_OUT"] == nil {
+            let backing = NSScreen.main?.backingScaleFactor ?? 2
             Backgrounds.queue.async {
                 _ = Chrome.shadow
-                CanvasView.prewarmInitialGridTile()
+                CanvasView.prewarmInitialGridTile(backing: backing)
             }
         }
         signal(SIGTERM, SIG_IGN)
@@ -724,16 +725,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         } else {
             Self.deferStageForFullScreenLaunch = false
             reviveResumePending = false
-            let resume = { [weak self, weak c] in
-                guard let self, let c, !self.gone, !self.leaving else { return }
-                // one still on its way out: screenChanged makes the stage after it
-                if !has, c.stages.isEmpty, c.dying.isEmpty { c.makeStage() }
-                if !c.stages.isEmpty { c.setLive() }
-            }
-            if !has && !DisplayGate.isQuiet() {
-                DisplayGate.whenQuiet(resume)
-            } else {
-                resume()
+            if !has {
+                let make = { [weak self, weak c] in
+                    guard let self, let c, !self.gone, !self.leaving, c.stages.isEmpty, c.dying.isEmpty else { return }
+                    c.makeStage()
+                }
+                if DisplayGate.isQuiet() { make() } else { DisplayGate.whenQuiet(make) }
             }
         }
     }
@@ -768,6 +765,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         guard fillsAtStart, !gone, !leaving, !window.styleMask.contains(.fullScreen) else {
             fillPolling = false
             pendingFillOnReturn = false
+            if launchStagePending, !gone, !leaving { scheduleDeferredLaunchStage() }
             return
         }
         // Require the window to be visible, on the active Space, and promoted to .regular before asking macOS for
@@ -945,6 +943,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         DisplayGate.markChanged()
         if willRetry {
             fillRetried = true
+            if launchStagePending {
+                launchStageGen += 1
+                scheduleLaunchStageFallback(gen: launchStageGen)
+            }
             fill()
         } else if launchStagePending {
             // Only launch the stage once full-screen retries are exhausted so makeStage never collides with fill().

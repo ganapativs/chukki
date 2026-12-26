@@ -52,8 +52,8 @@ extension CanvasView {
     func openFilm(_ t: Tile) {
         pageCover?.releaseHeld()
         pageCover?.removeFromSuperview()
-        let shot = still(t)
         endDirect(keep: true)
+        let shot = still(t)
         let c = PageCover(frame: bounds, closing: false)
         film = nil
         var targetRect: CGRect?
@@ -96,8 +96,9 @@ extension CanvasView {
     /// place again, then goes back to its place in the page (or smoothly cross-fades if entered without known video
     /// bounds, so Chrome's raw exit stretch is never exposed).
     func closeFilm(_ t: Tile) {
-        guard pageCover == nil, let (s, rect) = still(t) else { return }
+        guard pageCover == nil else { return }
         endDirect(keep: true)
+        guard let (s, rect) = still(t) else { return }
         let v = cam.toView(t.layer.frame)
         let c = PageCover(frame: bounds, closing: true)
         let savedFilm = film

@@ -557,8 +557,11 @@ func otherDesktopWindowsAsync(
         }
         if !abortedAway {
             for id in notFound {
-                otherMissed[id] = (finishedAt, (otherMissed[id]?.n ?? 0) + 1)
-                otherFailed.insert(id)
+                let misses = (otherMissed[id]?.n ?? 0) + 1
+                otherMissed[id] = (finishedAt, misses)
+                // Only park permanently in `otherFailed` after 3 exponential-backoff misses so one transient
+                // AX miss still retries via `missWait`.
+                if misses >= 3 { otherFailed.insert(id) }
             }
         }
         otherScanning = false

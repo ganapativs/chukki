@@ -3235,5 +3235,90 @@
                 && shouldSkipOtherDesktopScan(away: false, locked: true)
                 && shouldSkipOtherDesktopScan(away: true, locked: true),
             "shouldSkipOtherDesktopScan skips when out of sight or screen locked")
+        // Mission Control / App Exposé stage frames shrink windows inside transparent borders: Tile.gap must reject
+        // them at exact and LOD-scaled resolutions, even during 5-of-7 unread animation bursts, while passing normal
+        // opaque frames with rounded corners.
+        let makeSurf: (Int, Int, Bool, Bool) -> IOSurface? = { w, h, fillOpaque, shrinkExpose in
+            guard
+                let s = IOSurface(properties: [
+                    .width: w, .height: h, .bytesPerElement: 4, .bytesPerRow: w * 4,
+                    .pixelFormat: kCVPixelFormatType_32BGRA,
+                ]), s.lock(options: [], seed: nil) == kIOReturnSuccess
+            else { return nil }
+            let base = s.baseAddress.assumingMemoryBound(to: UInt8.self)
+            memset(base, fillOpaque ? 0xFF : 0x00, s.allocationSize)
+            if shrinkExpose {
+                // Simulate a ~35% Exposé thumbnail sitting in the lower-right of the stage slot.
+                for y in (h * 4 / 10)..<(h * 76 / 100) {
+                    memset(base + y * s.bytesPerRow + (w * 63 / 100) * 4, 0xFF, (w * 35 / 100) * 4)
+                }
+            } else if fillOpaque {
+                // Transparent 1x1 extreme corners mimic rounded macOS window chrome without tripping inset probes.
+                base[3] = 0
+                base[(w - 1) * 4 + 3] = 0
+                base[(h - 1) * s.bytesPerRow + 3] = 0
+                base[(h - 1) * s.bytesPerRow + (w - 1) * 4 + 3] = 0
+            }
+            s.unlock(options: [], seed: nil)
+            return s
+        }
+        let edgePts: [CGPoint] = [
+            CGPoint(x: 0.01, y: 0.05), CGPoint(x: 0.99, y: 0.05),
+            CGPoint(x: 0.01, y: 0.95), CGPoint(x: 0.99, y: 0.95),
+            CGPoint(x: 0.50, y: 0.01), CGPoint(x: 0.50, y: 0.99),
+        ]
+        if let fullFrame = makeSurf(400, 240, true, false),
+            let exposeFrame = makeSurf(400, 240, false, true),
+            let scaledExpose = makeSurf(300, 180, false, true),
+            let wrongAspect = makeSurf(240, 240, false, true),
+            let alpha15 = makeSurf(400, 240, true, false),
+            let alpha16 = makeSurf(400, 240, true, false)
+        {
+            // Verify alpha threshold (< 16 rejected, >= 16 accepted) and grown vs non-grown size/aspect rules.
+            let probeX = min(max(1, Int(399 * 0.01)), 398)
+            let probeY = min(max(1, Int(239 * 0.05)), 238)
+            for (s, alpha) in [(alpha15, UInt8(15)), (alpha16, UInt8(16))] {
+                if s.lock(options: [], seed: nil) == kIOReturnSuccess {
+                    let p = s.baseAddress.assumingMemoryBound(to: UInt8.self)
+                    p[probeY * s.bytesPerRow + probeX * 4 + 3] = alpha
+                    s.unlock(options: [], seed: nil)
+                }
+            }
+            let fullEdges: Tile.EdgeCheck = (w: 400, h: 240, at: edgePts, grown: false)
+            let grownEdges: Tile.EdgeCheck = (w: 400, h: 240, at: edgePts, grown: true)
+            assert(
+                !Tile.gap(fullFrame, fullEdges) && Tile.gap(exposeFrame, fullEdges)
+                    && Tile.gap(scaledExpose, fullEdges) && !Tile.gap(wrongAspect, fullEdges)
+                    && !Tile.gap(scaledExpose, grownEdges) && Tile.gap(alpha15, fullEdges)
+                    && !Tile.gap(alpha16, fullEdges),
+                "Tile.gap enforces alpha < 16 threshold, grown exact-size rule, and LOD aspect-ratio rule")
+            // Pinning via setDisplayedContents keeps the IOSurface marked in-use until replaced or cleared.
+            let probeTile = Tile(id: 99991, window: nil, size: CGSize(width: 400, height: 240), origin: .zero)
+            assert(!fullFrame.isInUse, "fresh IOSurface starts not in use")
+            probeTile.setDisplayedContents(fullFrame, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
+            assert(fullFrame.isInUse, "Tile.setDisplayedContents pins active IOSurface useCount")
+            probeTile.setDisplayedContents(exposeFrame)
+            assert(!fullFrame.isInUse && exposeFrame.isInUse, "replacing displayed contents transfers IOSurface pin")
+            probeTile.setDisplayedContents(nil)
+            assert(!exposeFrame.isInUse, "clearing displayed contents releases IOSurface pin")
+        }
+        // Small low-res tile (64x64) with transparent 1 px outer border must not falsely trip Tile.gap (probes clamp to 1...w-2).
+        if let smallTile = makeSurf(64, 64, true, false) {
+            if smallTile.lock(options: [], seed: nil) == kIOReturnSuccess {
+                let p = smallTile.baseAddress.assumingMemoryBound(to: UInt8.self)
+                for y in 0..<64 {
+                    p[y * smallTile.bytesPerRow + 3] = 0
+                    p[y * smallTile.bytesPerRow + 63 * 4 + 3] = 0
+                }
+                for x in 0..<64 {
+                    p[x * 4 + 3] = 0
+                    p[63 * smallTile.bytesPerRow + x * 4 + 3] = 0
+                }
+                smallTile.unlock(options: [], seed: nil)
+            }
+            let smallEdges: Tile.EdgeCheck = (w: 64, h: 64, at: edgePts, grown: false)
+            assert(
+                !Tile.gap(smallTile, smallEdges), "Tile.gap clamps inset probes away from 1 px border on 64x64 tiles")
+        }
     }
 #endif

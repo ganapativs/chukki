@@ -418,6 +418,12 @@ extension CanvasView {
         }
     }
 
+    func isResizeInFlight(_ id: CGWindowID) -> Bool {
+        axResizeLock.lock()
+        defer { axResizeLock.unlock() }
+        return axResizeInFlight.contains(id)
+    }
+
     /// The tile's model frame from its size and zoom, around `centre` (its own centre if nil). Inside the
     /// caller's transaction or none: no implicit motion. moving: the tile springs or follows the hand. The
     /// title then only shrinks and the ring's width waits (layoutLabel); the pass at rest (updateLOD) gives the

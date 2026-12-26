@@ -184,8 +184,7 @@ extension CanvasView {
         t.layer.removeAnimation(forKey: "position")
         t.shadow.removeAnimation(forKey: "morphSize")
         if directTile === t { endDirect(keep: false) }
-        t.layer.contents = snap.image
-        t.layer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        t.setDisplayedContents(snap.image, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
         frameTile(t, b, moving: true)
         CATransaction.commit()
         if !calm, a.width > 1, a.height > 1 {

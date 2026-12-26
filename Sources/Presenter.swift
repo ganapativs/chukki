@@ -245,6 +245,7 @@ final class Presenter {
             let cw = min(max(1, crop.width.isFinite ? crop.width : sw), sw - cx)
             let ch = min(max(1, crop.height.isFinite ? crop.height : sh), sh - cy)
             renderPass.colorAttachments[0].texture = d.texture
+            defer { renderPass.colorAttachments[0].texture = nil }
             guard let e = b.makeRenderCommandEncoder(descriptor: renderPass) else { return s.decrementUseCount() }
             let isExact =
                 d.texture.width == Int(cw.rounded()) && d.texture.height == Int(ch.rounded())
@@ -375,25 +376,35 @@ extension CanvasView {
         log(String(format: "light: the screen is at %.2f times white, %@", now, on ? "held" : "not held"))
     }
 
-    /// Pulls accumulated direct background fast-path frame counts, lag telemetry, and the newest surface back to main.
-    func syncDirectFromTile(_ t: Tile) {
-        guard let stats = t.takeDirectStats() else { return }
-        if let s = stats.surface { directLast = (s, stats.rect) }
-        if stats.lastAt > directAt { directAt = stats.lastAt }
-        directN += stats.frames
-        if stats.frames > 0 {
-            pacedTicks += stats.frames
-            lagSum += stats.lagSum
-            lagN += stats.lagN
-            lagMax = max(lagMax, stats.lagMax)
+    private func accumulateDirectStats(frames: Int, lastAt: Double, lagSum: Double, lagN: Int, lagMax: Double) {
+        if lastAt > directAt { directAt = lastAt }
+        directN += frames
+        if frames > 0 {
+            pacedTicks += frames
+            self.lagSum += lagSum
+            self.lagN += lagN
+            self.lagMax = max(self.lagMax, lagMax)
         }
     }
 
-    /// Returns the tile's newest presented surface and contentsRect, syncing from `Tile`'s direct Metal fast-path
-    /// first when armed so readers never observe a frame up to 250 ms stale.
+    /// Pulls accumulated direct background fast-path frame counts and lag telemetry back to main without pinning
+    /// a stale copy of the surface in `directLast` while `directFeed` already owns the pin.
+    func syncDirectFromTile(_ t: Tile) {
+        guard let stats = t.takeDirectStats() else { return }
+        accumulateDirectStats(
+            frames: stats.frames, lastAt: stats.lastAt, lagSum: stats.lagSum, lagN: stats.lagN, lagMax: stats.lagMax)
+    }
+
+    /// Returns the tile's newest presented surface and contentsRect, reading `Tile`'s direct Metal fast-path
+    /// directly when armed so readers never observe a stale frame or pin an extra buffer in `directLast`.
     func latestSurface(for t: Tile) -> (Any?, CGRect) {
         if directTile === t {
-            syncDirectFromTile(t)
+            if let stats = t.takeDirectStats() {
+                accumulateDirectStats(
+                    frames: stats.frames, lastAt: stats.lastAt, lagSum: stats.lagSum, lagN: stats.lagN,
+                    lagMax: stats.lagMax)
+                if let s = stats.surface { return (s, stats.rect) }
+            }
             return (directLast?.0 ?? t.layer.contents, directLast?.1 ?? t.layer.contentsRect)
         }
         return (t.layer.contents, t.layer.contentsRect)
@@ -481,10 +492,13 @@ extension CanvasView {
         let steady =
             isLive && fullCrop && t.reach == nil && t.shapes.isEmpty && spillOf !== t && mini?.tile !== t
             && t.heldPicture == nil && fly == nil && steering == nil && drag == nil && pageCover == nil
-        if steady {
+        if steady,
             t.armDirectFeed(
                 presenter: p, width: s.width, height: s.height, crop: crop, rect: rect, surface: s,
                 reportMeter: hooks || fpsBox != nil)
+        {
+            // Release main's duplicate pin now that `directFeed.lastSurface` owns the single fast-path pin.
+            directLast = nil
         } else {
             _ = t.clearDirectFeed()
         }
@@ -511,20 +525,21 @@ extension CanvasView {
     /// caller sets a newer one.
     func endDirect(keep: Bool = true) {
         guard let t = directTile else { return }
-        if let final = t.clearDirectFeed() {
-            if let s = final.surface { directLast = (s, final.rect) }
-            if final.lastAt > directAt { directAt = final.lastAt }
-            directN += final.frames
-            if final.frames > 0 {
-                pacedTicks += final.frames
-                lagSum += final.lagSum
-                lagN += final.lagN
-                lagMax = max(lagMax, final.lagMax)
-            }
-        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if keep { keepDirect() }
+        var handedOff = false
+        if let final = t.clearDirectFeed(
+            handoff: keep
+                ? { s, r in
+                    t.setDisplayedContents(s, rect: r)
+                    handedOff = true
+                } : nil)
+        {
+            accumulateDirectStats(
+                frames: final.frames, lastAt: final.lastAt, lagSum: final.lagSum, lagN: final.lagN,
+                lagMax: final.lagMax)
+        }
+        if keep && !handedOff { keepDirect() }
         presenter?.teardown()
         presenter = nil
         directTile = nil
@@ -572,8 +587,7 @@ extension CanvasView {
         if let t = directTile {
             syncDirectFromTile(t)
             if let (s, r) = directLast {
-                if (t.layer.contents as AnyObject?) !== (s as AnyObject) { t.layer.contents = s }
-                if t.layer.contentsRect != r { t.layer.contentsRect = r }
+                t.setDisplayedContents(s, rect: r)
             }
         }
     }
