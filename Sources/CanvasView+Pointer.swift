@@ -163,27 +163,6 @@ extension CanvasView {
     static func sameSpot(_ panels: [CGRect], _ asked: CGPoint, _ now: CGPoint) -> Bool {
         panels.contains { $0.contains(asked) && $0.contains(now) }
     }
-    /// Another app's panel may lie over the page where you see the pointer: then the real pointer goes out to it.
-    /// Which window is on top there is a question to the window server, 4 to 10 ms while that is busy, and it is
-    /// due on every move under a panel (the screenshot tool leaves one over the whole screen). Asked on the main
-    /// thread, the pointer's own handling waited that long 4 times a second. So it waits on a queue of its own,
-    /// one question at a time, and the pointer goes out when the answer comes.
-    /// Queries WindowServer for the topmost window at `screenPt` off the main thread and updates `topWindowCache`.
-    func refreshTopWindowAsync(at screenPt: NSPoint) {
-        guard !topWindowFetching else { return }
-        topWindowFetching = true
-        let pt = CGPoint(x: screenPt.x, y: screenPt.y)
-        Self.topQueue.async { [weak self] in
-            let n = NSWindow.windowNumber(at: screenPt, belowWindowWithWindowNumber: 0)
-            let now = CACurrentMediaTime()
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.topWindowFetching = false
-                self.topWindowCache = (number: n, point: pt, at: now)
-            }
-        }
-    }
-
     /// Pure cache-validity rule for `cachedTopWindowIsCanvas`: misses immediately whenever any foreign overlay
     /// panel exists over the canvas, or when the cached probe is older than `maxAge` (0.08 s) or farther than `tolerance` (8 pt).
     static func cachedTopWindowHit(
@@ -225,8 +204,7 @@ extension CanvasView {
                 self.topWindowCache = (number: n, point: pt, at: now)
                 guard !hasCapture, CACurrentMediaTime() >= self.shotGuardUntil, !shotKeysDown(),
                     NSEvent.pressedMouseButtons == 0, n == me, self.inside == nil, self.away === t,
-                    let curP = CGEvent(source: nil)?.location,
-                    !self.panels.contains(where: { $0.contains(curP) })
+                    let curP = CGEvent(source: nil)?.location
                 else { return }
                 self.backIn(t, curP, edge: edge, syncFallback: false)
             }
@@ -342,20 +320,22 @@ extension CanvasView {
         let ownerKey = ObjectIdentifier(self)
         guard Self.resumeChecking.insert(ownerKey).inserted else { return }
         let tileID = t.id
+        let me = window?.windowNumber ?? 0
+        let nsPt = NSEvent.mouseLocation
         let areas = realScreenAreas()
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
             let hasCapture = ((CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]]) ?? [])
                 .contains { isInteractiveScreenCaptureWindow($0, screenAreas: areas) }
+            let canvasOnTop = me > 0 && NSWindow.windowNumber(at: nsPt, belowWindowWithWindowNumber: 0) == me
             DispatchQueue.main.async {
                 Self.resumeChecking.remove(ownerKey)
-                guard let self, !hasCapture, CACurrentMediaTime() >= self.shotGuardUntil, !shotKeysDown(),
+                guard let self, !hasCapture, canvasOnTop, CACurrentMediaTime() >= self.shotGuardUntil, !shotKeysDown(),
                     NSEvent.pressedMouseButtons == 0,
                     self.fly == nil, self.steering == nil, self.drag == nil, self.resizing == nil,
                     case .away(let curTile, let curSpot?) = self.hold, curTile.id == tileID, curSpot == s,
                     self.window?.isOnActiveSpace == true, NSApp.isActive || self.familyFront, !self.held(curTile)
                 else { return }
                 let p = CGEvent(source: nil)?.location ?? .zero
-                guard !self.panels.contains(where: { $0.contains(p) }) else { return }
                 self.hold = holdStep(self.hold, .spotDone)
                 guard hypot(p.x - curSpot.at.x, p.y - curSpot.at.y) < 40, self.tiles[curTile.id] === curTile,
                     curTile.staged, curTile.paused != .minimized, self.modal == nil, self.newWindowPopover == nil
@@ -517,13 +497,13 @@ extension CanvasView {
         return false
     }
 
-    /// Pure pre-entry overlay/screenshot/edge gate shared by `backIn` and tests.
+    /// Pure pre-entry screenshot/button/edge gate shared by `backIn` and tests.
+    /// Foreign floating overlays are rejected via live `NSWindow.windowNumber(at:) == me` rather than stale `panels`.
     static func mayAttemptBackIn(
         at p: CGPoint, now: Double, shotGuardUntil: Double, shotKeysHeld: Bool, pressedButtons: Int,
-        panels: [CGRect], edgeReleaseAt: Double, edgeX: CGFloat?, edgeY: CGFloat?
+        edgeReleaseAt: Double, edgeX: CGFloat?, edgeY: CGFloat?
     ) -> Bool {
         now >= shotGuardUntil && !shotKeysHeld && pressedButtons == 0
-            && !panels.contains(where: { $0.contains(p) })
             && !isInEdgeReleaseGrace(at: p, now: now, releasedAt: edgeReleaseAt, edgeX: edgeX, edgeY: edgeY)
     }
 
@@ -534,7 +514,7 @@ extension CanvasView {
         guard
             Self.mayAttemptBackIn(
                 at: p, now: now, shotGuardUntil: shotGuardUntil, shotKeysHeld: shotKeysDown(),
-                pressedButtons: NSEvent.pressedMouseButtons, panels: panels,
+                pressedButtons: NSEvent.pressedMouseButtons,
                 edgeReleaseAt: edgeReleaseAt, edgeX: edgeReleaseX, edgeY: edgeReleaseY)
         else { return false }
         let f = screenRect(t)
@@ -587,41 +567,78 @@ extension CanvasView {
         seenAt = to
     }
 
-    /// Releases the pointer right onto the exact physical display boundary (without the 2 pt interior inset) so
-    /// macOS Dock auto-hide, Menu Bar, Hot Corners, and Universal Control trigger natively while `backIn` observes
-    /// a brief 0.4 s edge grace.
+    enum EdgeReleaseDecision: Equatable {
+        case none
+        case armDwell
+        case release(why: String)
+    }
+
+    /// Stage-reachable physical edge release rule: preserves Focus Mode's top-edge Focus Bar (`immersed && !headUp`),
+    /// releases immediately on top push once `headUp` is visible, and releases on bottom/left/right (or non-immersed
+    /// top) after pushing `past >= 5 pt` (reachable within the 8 pt stage margin in Focus and Split) for `>= 120 ms`.
+    static func edgeReleaseDecision(
+        at: CGPoint, bounds: CGRect, past: CGFloat, immersed: Bool, headUp: Bool, dwellElapsed: Double?
+    ) -> EdgeReleaseDecision {
+        let isTop = at.y >= bounds.maxY - 0.5
+        if isTop {
+            if headUp { return .release(why: "top") }
+            if immersed { return .none }
+        }
+        guard past >= 5 else { return .none }
+        if let elapsed = dwellElapsed, elapsed >= 0.12 {
+            return .release(why: isTop ? "top" : "edge")
+        }
+        return .armDwell
+    }
+
+    /// Computes the exact warp point for edge release: snaps onto `screenFrame` edges ONLY when full-screen or the
+    /// canvas window's edge is within 2 pt of the physical display edge, preventing cursor teleport when windowed.
+    static func exactEdgeReleasePoint(
+        clampedScreenPoint: CGPoint, at: CGPoint, bounds: CGRect, windowScreenRect: CGRect,
+        screenFrame: CGRect, fullScreen: Bool
+    ) -> (point: CGPoint, edgeX: CGFloat?, edgeY: CGFloat?) {
+        var to = clampedScreenPoint
+        var ex: CGFloat?
+        var ey: CGFloat?
+        if at.x <= bounds.minX + 0.5 {
+            if fullScreen || abs(windowScreenRect.minX - screenFrame.minX) <= 2 { to.x = screenFrame.minX }
+            ex = to.x
+        } else if at.x >= bounds.maxX - 0.5 {
+            if fullScreen || abs(windowScreenRect.maxX - screenFrame.maxX) <= 2 { to.x = screenFrame.maxX - 1 }
+            ex = to.x
+        }
+        if at.y <= bounds.minY + 0.5 {
+            if fullScreen || abs(windowScreenRect.maxY - screenFrame.maxY) <= 2 { to.y = screenFrame.maxY - 1 }
+            ey = to.y
+        } else if at.y >= bounds.maxY - 0.5 {
+            if fullScreen || abs(windowScreenRect.minY - screenFrame.minY) <= 2 { to.y = screenFrame.minY }
+            ey = to.y
+        }
+        return (to, ex, ey)
+    }
+
+    /// Releases the pointer right onto the exact physical display boundary (without the 2 pt interior inset) when
+    /// flush with the screen edge so macOS Dock auto-hide, Menu Bar, Hot Corners, and Universal Control trigger
+    /// natively while `backIn` observes a brief 0.4 s edge grace.
     func goOutAtExactEdge(_ t: Tile, _ p: CGPoint, at: CGPoint, why: String) {
         guard let win = window else { return goOut(t, p, why: why) }
         let clampedX = min(max(at.x, bounds.minX), bounds.maxX)
         let clampedY = min(max(at.y, bounds.minY), bounds.maxY)
         let q = win.convertPoint(toScreen: convert(CGPoint(x: clampedX, y: clampedY), to: nil))
         let screenFrame = realScreenFrame(visible: false)
-        var to = CGPoint(x: q.x, y: mainTop() - q.y)
-        var ex: CGFloat?
-        var ey: CGFloat?
-        if at.x <= bounds.minX + 0.5 {
-            to.x = screenFrame.minX
-            ex = to.x
-        } else if at.x >= bounds.maxX - 0.5 {
-            to.x = screenFrame.maxX - 1
-            ex = to.x
-        }
-        if at.y <= bounds.minY + 0.5 {
-            to.y = screenFrame.maxY - 1
-            ey = to.y
-        } else if at.y >= bounds.maxY - 0.5 {
-            to.y = screenFrame.minY
-            ey = to.y
-        }
+        let res = Self.exactEdgeReleasePoint(
+            clampedScreenPoint: CGPoint(x: q.x, y: mainTop() - q.y), at: at, bounds: bounds,
+            windowScreenRect: flipY(win.frame), screenFrame: screenFrame,
+            fullScreen: win.styleMask.contains(.fullScreen))
         edgeReleaseAt = CACurrentMediaTime()
-        edgeReleaseX = ex
-        edgeReleaseY = ey
+        edgeReleaseX = res.edgeX
+        edgeReleaseY = res.edgeY
         edgeDwellStart = 0
         edgePast = 0
         topWindowCache = (0, .zero, -99)
-        endInside(why: why, to: to, yours: true)
-        warp(to)
-        seenAt = to
+        endInside(why: why, to: res.point, yours: true)
+        warp(res.point)
+        seenAt = res.point
     }
 
     /// Warps a cursor that crossed onto the hidden virtual stage back to the nearest real-display point (using
@@ -667,7 +684,9 @@ extension CanvasView {
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + .milliseconds(33), repeating: .milliseconds(33), leeway: .milliseconds(5))
         timer.setEventHandler { [weak self] in
-            guard let self, !Tile.quitting, !self.stageBounds.isEmpty else {
+            guard let self, !Tile.quitting, !self.stageBounds.isEmpty,
+                !self.systemAsleep, !self.sessionInactive, !self.isLockedOrSaver
+            else {
                 self?.stopShotCornerGuard()
                 return
             }
@@ -1108,7 +1127,7 @@ extension CanvasView {
                     keysSent = false
                     shotKeysSent = false
                 }
-                if cmdCtrl, (focus != nil || away != nil), NSApp.isActive || familyFront {
+                if cmdCtrl, (focus != nil || away != nil || modifiers.contains(.shift)), NSApp.isActive || familyFront {
                     topWindowCache = (0, .zero, -99)
                     wake(force: true)
                     checkSystemAndShotKeysNow()
@@ -1154,42 +1173,39 @@ extension CanvasView {
             // held: in full screen the window covers the hidden display and the pointer may be anywhere
             // on it.
             let past = max(bounds.minX - at.x, at.x - bounds.maxX, bounds.minY - at.y, at.y - bounds.maxY, 0.01)
-            // the title is out: from here a move up goes on to the Mac's menu bar
-            if type == .mouseMoved, headUp, at.y > bounds.maxY - 4 {
-                return goOutAtExactEdge(t, p, at: at, why: "top")
-            }
             // another app's drag, at the edge of your screen: the Dock, a hot corner, another desktop
             if dropping, NSEvent.pressedMouseButtons != 0 { return goOut(t, p, why: "drag") }
-            // Intentional push past any screen edge (> 18 pt) or 150 ms corner dwell releases the real pointer
-            // right onto the physical edge for macOS Dock auto-hide, Menu Bar, Hot Corners, and Universal Control,
-            // while gentle top-edge dwells still trigger Focus Mode's Focus Bar.
             if type == .mouseMoved, NSEvent.pressedMouseButtons == 0 {
-                let atCornerEdge =
-                    (at.x <= bounds.minX + 16 || at.x >= bounds.maxX - 16)
-                    && (at.y <= bounds.minY + 16 || at.y >= bounds.maxY - 16)
-                if past > 18 {
-                    let why = at.y >= bounds.maxY - 4 ? "top" : "edge"
+                let elapsed = edgeDwellStart > 0 ? t0 - edgeDwellStart : nil
+                switch Self.edgeReleaseDecision(
+                    at: at, bounds: bounds, past: past, immersed: immersed, headUp: headUp, dwellElapsed: elapsed)
+                {
+                case .release(let why):
                     return goOutAtExactEdge(t, p, at: at, why: why)
-                }
-                if atCornerEdge {
+                case .armDwell:
                     if edgeDwellStart == 0 {
                         edgeDwellStart = t0
                         let stamp = t0
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
                             guard let self, self.inside === t, self.edgeDwellStart == stamp,
                                 NSEvent.pressedMouseButtons == 0,
                                 let curP = CGEvent(source: nil)?.location, let curR = self.place(t)
                             else { return }
                             let curAt = self.drawn(curP, t, curR)
-                            guard !self.onView(curAt) else { return }
-                            let why = curAt.y >= self.bounds.maxY - 4 ? "top" : "edge"
-                            self.goOutAtExactEdge(t, curP, at: curAt, why: why)
+                            let curPast = max(
+                                self.bounds.minX - curAt.x, curAt.x - self.bounds.maxX,
+                                self.bounds.minY - curAt.y, curAt.y - self.bounds.maxY, 0)
+                            if case .release(let why) = Self.edgeReleaseDecision(
+                                at: curAt, bounds: self.bounds, past: curPast, immersed: self.immersed,
+                                headUp: self.headUp, dwellElapsed: 0.12)
+                            {
+                                self.goOutAtExactEdge(t, curP, at: curAt, why: why)
+                            }
                         }
-                    } else if t0 - edgeDwellStart >= 0.15 {
-                        let why = at.y >= bounds.maxY - 4 ? "top" : "edge"
-                        return goOutAtExactEdge(t, p, at: at, why: why)
                     }
-                } else {
+                    // Suppress pullBack's 30 ms edgeHome warp while edge dwell is armed so the 120 ms timer can fire.
+                    return
+                case .none:
                     edgeDwellStart = 0
                 }
             } else {
@@ -1365,12 +1381,8 @@ extension CanvasView {
             // a window list asks the window server; mid-flight nothing over the tile can change
             guard s.fly == nil else { return }
             // Check Cmd+Shift+3/4/5 via cheap keyState without polling CGWindowList while Cmd is held.
-            let mods = NSEvent.modifierFlags
-            let shotChord =
-                mods.contains([.command, .shift])
-                && [20, 21, 23].contains { CGEventSource.keyState(.combinedSessionState, key: $0) }
             let fastMenu =
-                s.popups.contains(where: { $0.layer == 101 }) || s.inside?.reach != nil || shotChord
+                s.popups.contains(where: { $0.layer == 101 }) || s.inside?.reach != nil || shotKeysDown()
                 // held in the browser's header: the window may go with your hand (followFrame)
                 || (s.pageDown.map({ $0.at.y <= $0.frame.minY + 100 }) ?? false)
             if !fastMenu {
@@ -1412,7 +1424,7 @@ extension CanvasView {
     /// (CGSSetActiveMenuBarDisplayIdentifier returns 0 and does nothing). So the panel is moved to your screen,
     /// at the same place there, no wider than it.
     func bringHome(_ id: CGWindowID, _ pid: pid_t, _ f: CGRect, _ name: String) {
-        if inside != nil { leaveTile(why: "other window") }
+        leaveTile(why: "other window")
         let s = realScreenFrame(visible: false)
         let to = homeFrame(f, from: stageBounds.at(CGPoint(x: f.midX, y: f.midY)) ?? f, to: s)
         axQueue.async {
@@ -1431,7 +1443,7 @@ extension CanvasView {
     /// and reopen it on the real screen under the pointer.
     // ponytail: letters typed in the first 0.2 s go to the panel that closes
     func launcherHere() {
-        if inside != nil { leaveTile(why: "system key") }
+        leaveTile(why: "system key")
         guard !launching else { return }
         launching = true
         let hidden = stageBounds
@@ -1459,8 +1471,7 @@ extension CanvasView {
             // none: it opened on your screen, or the key is nobody's
             guard let panel else { return DispatchQueue.main.async { self?.launching = false } }
             DispatchQueue.main.sync {
-                guard let self, self.inside != nil else { return }
-                self.leaveTile(why: "system key")
+                self?.leaveTile(why: "system key")
             }
             var closed = false
             if wait(1, { !spaceDown() }) {
@@ -1680,11 +1691,7 @@ extension CanvasView {
                         || isSystemAuthOwner(name: owner, bundleID: info.bundleID)
                     if isSystemOverlay {
                         systemOverlayPopups.append((b, layer))
-                        let lowOwner = owner.lowercased()
-                        let lowPath = info.path.lowercased()
-                        if lowOwner.contains("openandsavepanelservice") || lowPath.contains("openandsavepanelservice")
-                            || lowOwner.contains("savepanel") || lowOwner.contains("openpanel")
-                        {
+                        if isOpenSavePanelOwner(name: owner, path: info.path, bundleID: info.bundleID) {
                             hasSystemSheet = true
                         }
                     } else {
@@ -1720,6 +1727,8 @@ extension CanvasView {
                 })
             let panels = list.compactMap { w -> CGRect? in
                 guard let o = w[kCGWindowOwnerPID as String] as? pid_t, o != me,
+                    let owner = w[kCGWindowOwnerName as String] as? String,
+                    owner != "Window Server", owner != "Dock",
                     (w[kCGWindowLayer as String] as? Int ?? 0) > 0,
                     (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05, let b = wsFrame(w), b.intersects(here)
                 else { return nil }
@@ -1727,17 +1736,21 @@ extension CanvasView {
             }
             DispatchQueue.main.async {
                 self.looking = false
-                if self.panels != panels {
-                    self.panels = panels
-                    self.topWindowCache = (0, .zero, -99)
+                if self.inside === t {
+                    if self.panels != panels {
+                        self.panels = panels
+                        self.topWindowCache = (0, .zero, -99)
+                    }
+                } else {
+                    self.panels = []
                 }
                 self.straysSeen = Set(strays.map(\.id))
                 let newNCBanner = !ncOnStage.subtracting(self.ncBannersSeen).isEmpty
                 self.ncBannersSeen = ncOnStage
                 if hasSystemSheet {
-                    self.systemSheetOver = t.id
-                } else if self.systemSheetOver == t.id {
-                    self.systemSheetOver = 0
+                    self.systemSheetOver.insert(t.id)
+                } else {
+                    self.systemSheetOver.remove(t.id)
                 }
                 // A screen recording pushed the pointer out about 20 times in 8 s (why=screenshot),
                 // because the recording keeps the tool's window up. So only a window that is new

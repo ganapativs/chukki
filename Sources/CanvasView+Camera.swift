@@ -209,7 +209,7 @@ extension CanvasView {
         t.schedule(deadline: .now() + .milliseconds(33), repeating: .milliseconds(33), leeway: .milliseconds(5))
         t.setEventHandler { [weak self] in
             guard let self else { return }
-            guard self.inside != nil, hand != nil, !self.outOfSight, !self.systemAsleep, !self.isScreenLocked,
+            guard self.inside != nil, hand != nil, !self.outOfSight, !self.systemAsleep, !self.isLockedOrSaver,
                 self.link?.isPaused != false
             else {
                 self.stopHandWatch()
@@ -817,7 +817,7 @@ extension CanvasView {
                 link.isPaused = true
                 // Keep 30 Hz edge/bar/cursor-shape watching alive across the link pause during continuous motion
                 // inside a tile so cursor shapes and edge/seam/FocusBar exits never stall up to 500 ms.
-                if handOwnsCursor, !outOfSight, !systemAsleep, !isScreenLocked { armHandWatch() }
+                if handOwnsCursor, !outOfSight, !systemAsleep, !isLockedOrSaver { armHandWatch() }
             } else {
                 stir()
             }
@@ -988,7 +988,7 @@ extension CanvasView {
     /// cleanly clears `away` so hovering Spotlight never jumps back into the stage, and activating this app puts
     /// the panel on your screen.
     func systemPanelHere(_ why: String) {
-        if inside != nil { leaveTile(why: why) }
+        leaveTile(why: why)
         if pipInside { leavePip() }
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -1172,7 +1172,8 @@ extension CanvasView {
         // or a stream change wakes it. Pictures do not wake it (showPictures). Before this, at rest with 4
         // tiles at 30% zoom, ticks/s was 120, because a page that redraws every frame sent a picture every
         // tick and each one kept the link awake.
-        let keys = keysIn != nil && mods
+        let shotReady = !outOfSight && !stages.isEmpty && NSEvent.modifierFlags.contains([.command, .shift])
+        let keys = (keysIn != nil && mods) || shotReady
         let active =
             hasActiveMotion(now: now, budget: budget, most: most, keys: keys, pacing: pacing) || parallaxActive
         idle = active ? 0 : idle + 1

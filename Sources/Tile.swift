@@ -820,8 +820,6 @@ final class Tile: NSObject, SCStreamOutput {
         strange = nil
         Tile.lock.unlock()
     }
-    // Drop window-only filter whenever a foreign overlay (e.g. NSOpenPanel/Emoji/Dictation XPC sheet) lies over
-    // the tile, even when `reach != nil`, so out-of-process system sheets stay visible in stage capture.
     /// Pure filter-mode predicate for `Tile.alone`: uses the browser-only capture filter unless another app's
     /// window (`wide && foreign`, such as an Open/Save sheet, Emoji Picker, Dictation, or IME popover) lies over
     /// the tile, even when `reach != nil` grows the captured region past the tile border.

@@ -405,7 +405,7 @@ extension CanvasView {
     /// No stream starts while the Mac sleeps, nor for a hidden display that goes.
     /// Nor while a hidden display is the main one: no screen is on then, a stream of it sends nothing, and the watch for
     /// streams that stopped made two more every 10 s for as long as the lid was shut.
-    var streamsRest: Bool { systemAsleep || lidAway || stageMain || sessionInactive || isScreenLocked }
+    var streamsRest: Bool { systemAsleep || lidAway || stageMain || sessionInactive || isLockedOrSaver }
     func untuckWhenPlaced() {
         guard picturesKept, !lidAway, !places.isEmpty else { return }
         if !tiles.values.contains(where: { t in

@@ -431,7 +431,11 @@ extension CanvasView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
             guard let s = self else { return }
             s.edgeWaits = false
-            if s.inside === t { if s.edgePast > 0 { s.edgeHome(t) } } else { s.edgePast = 0 }
+            if s.inside === t {
+                if s.edgeDwellStart == 0, s.edgePast > 0 { s.edgeHome(t) }
+            } else {
+                s.edgePast = 0
+            }
         }
     }
     @discardableResult func edgeHome(_ t: Tile) -> CGPoint? {

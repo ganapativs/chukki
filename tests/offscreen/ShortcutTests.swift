@@ -3396,46 +3396,51 @@ private func interopAndScreenshotChecks(_ ok: (String, Bool) -> Void) {
     let t = v.add(id: 9871, window: nil2(), size: CGSize(width: 900, height: 600), centre: .zero, appearing: false)
     t.staged = true
 
-    // 1. hold.didSet resets stale screenshot latches on exit and preserves wide/foreign/reach while systemSheetOver matches.
+    // 1. hold.didSet resets stale screenshot latches + panels on exit and preserves wide/foreign/reach per tile in systemSheetOver.
+    let t2 = v.add(
+        id: 9872, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 1000, y: 0),
+        appearing: false)
+    t2.staged = true
     v.hold = holdStep(v.hold, .enter(t))
     v.keysWas = true
     v.capWas = true
+    v.panels = [CGRect(x: 0, y: 0, width: 1200, height: 800)]
     v.setWide(t, true, ["OpenPanel"], foreign: true)
     v.setReach(t, CGRect(x: 0, y: 0, width: 1000, height: 700))
-    v.systemSheetOver = t.id
+    v.systemSheetOver.insert(t.id)
+    v.systemSheetOver.insert(t2.id)
     v.hold = holdStep(v.hold, .end)
     let sheetPreservedAndLatchesReset =
-        !v.keysWas && !v.capWas && t.wide && t.foreign && t.reach != nil
+        !v.keysWas && !v.capWas && v.panels.isEmpty && t.wide && t.foreign && t.reach != nil
+        && v.systemSheetOver.contains(t.id) && v.systemSheetOver.contains(t2.id)
     // Without systemSheetOver, leaving the tile clears wide/foreign/reach as usual.
-    v.systemSheetOver = 0
+    v.systemSheetOver.remove(t.id)
     v.hold = holdStep(v.hold, .enter(t))
     v.hold = holdStep(v.hold, .end)
-    let normalCleared = !t.wide && !t.foreign && t.reach == nil
+    let normalCleared = !t.wide && !t.foreign && t.reach == nil && v.systemSheetOver.contains(t2.id)
+    v.systemSheetOver.removeAll()
     ok(
-        "hold.didSet resets screenshot latches on exit and keeps Open/Save sheet capture alive across systemSheetOver",
+        "hold.didSet clears panels and screenshot latches on exit while preserving Open/Save capture per tile in systemSheetOver",
         sheetPreservedAndLatchesReset && normalCleared)
 
     // 2. backIn pre-entry gate and topWindowCache tightness (0.08 s, 8 pt, foreign panel bypass).
     let nowT = 500.0
     let pt = CGPoint(x: 600, y: 400)
     let clearAllowed = CanvasView.mayAttemptBackIn(
-        at: pt, now: nowT, shotGuardUntil: 499.0, shotKeysHeld: false, pressedButtons: 0, panels: [],
+        at: pt, now: nowT, shotGuardUntil: 499.0, shotKeysHeld: false, pressedButtons: 0,
         edgeReleaseAt: 0, edgeX: nil, edgeY: nil)
     let blockedByShotGuard = !CanvasView.mayAttemptBackIn(
-        at: pt, now: nowT, shotGuardUntil: 500.6, shotKeysHeld: false, pressedButtons: 0, panels: [],
+        at: pt, now: nowT, shotGuardUntil: 500.6, shotKeysHeld: false, pressedButtons: 0,
         edgeReleaseAt: 0, edgeX: nil, edgeY: nil)
     let blockedByShotKeys = !CanvasView.mayAttemptBackIn(
-        at: pt, now: nowT, shotGuardUntil: 0, shotKeysHeld: true, pressedButtons: 0, panels: [],
+        at: pt, now: nowT, shotGuardUntil: 0, shotKeysHeld: true, pressedButtons: 0,
         edgeReleaseAt: 0, edgeX: nil, edgeY: nil)
     let blockedByMouseDown = !CanvasView.mayAttemptBackIn(
-        at: pt, now: nowT, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 1, panels: [],
+        at: pt, now: nowT, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 1,
         edgeReleaseAt: 0, edgeX: nil, edgeY: nil)
-    let blockedByPanel = !CanvasView.mayAttemptBackIn(
-        at: pt, now: nowT, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
-        panels: [CGRect(x: 500, y: 300, width: 200, height: 200)], edgeReleaseAt: 0, edgeX: nil, edgeY: nil)
     let blockedByEdgeGrace = !CanvasView.mayAttemptBackIn(
         at: CGPoint(x: 600, y: 798), now: nowT, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
-        panels: [], edgeReleaseAt: 499.8, edgeX: nil, edgeY: 799)
+        edgeReleaseAt: 499.8, edgeX: nil, edgeY: 799)
     let freshCache = (number: 42, point: CGPoint(x: 600, y: 400), at: nowT - 0.05)
     let cacheHitFresh =
         CanvasView.cachedTopWindowHit(
@@ -3451,14 +3456,25 @@ private func interopAndScreenshotChecks(_ ok: (String, Bool) -> Void) {
         CanvasView.cachedTopWindowHit(
             cache: freshCache, at: NSPoint(x: 600, y: 400), windowNumber: 42, panelsEmpty: false, now: nowT) == nil
     ok(
-        "backIn gate rejects shotGuard, shotKeys, pressed mouse, foreign panels, and edge-release grace while allowing clear moves",
-        clearAllowed && blockedByShotGuard && blockedByShotKeys && blockedByMouseDown && blockedByPanel
-            && blockedByEdgeGrace)
+        "backIn gate rejects shotGuard, shotKeys, pressed mouse, and edge-release grace while allowing clear moves",
+        clearAllowed && blockedByShotGuard && blockedByShotKeys && blockedByMouseDown && blockedByEdgeGrace)
     ok(
         "cachedTopWindowHit enforces 0.08 s / 8 pt freshness and bypasses immediately whenever any foreign panel exists",
         cacheHitFresh && cacheMissStale && cacheMissFar && cacheBypassedWithPanel)
 
-    // 3. Out-of-sight lidding skips tiles with active microphone/camera recording while lidding quiet/audio tiles.
+    // 3. Separate isScreenSaverActive vs isScreenLocked prevents screensaver.didstop from waking behind lock screen.
+    v.isScreenLocked = true
+    v.isScreenSaverActive = true
+    let bothSuspended = v.isLockedOrSaver && v.streamsRest
+    v.isScreenSaverActive = false
+    let stillLockedAfterSaverStop = v.isLockedOrSaver && v.streamsRest
+    v.isScreenLocked = false
+    let unlockedAfterLockClears = !v.isLockedOrSaver
+    ok(
+        "isScreenSaverActive stays separate from isScreenLocked so screensaver.didstop never wakes streams behind a locked screen",
+        bothSuspended && stillLockedAfterSaverStop && unlockedAfterLockClears)
+
+    // 4. Out-of-sight lidding skips tiles with active microphone/camera recording while lidding quiet/audio tiles.
     let recordingSkipped =
         !CanvasView.shouldLidOutOfSight(staged: true, hasWindow: true, painted: true, media: .recording)
         && CanvasView.shouldLidOutOfSight(staged: true, hasWindow: true, painted: true, media: .quiet)

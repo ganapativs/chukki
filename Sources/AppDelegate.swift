@@ -516,8 +516,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             else { return }
             if isChromiumApp(launched) {
                 self.canvas?.onBrowserLaunched(launched)
-            } else if launched.processIdentifier != getpid(), self.canvas?.stages.isEmpty == false {
-                self.canvas?.rescueActivatedAppStrays(pid: launched.processIdentifier, delays: [0.15, 0.6, 1.5])
+            } else if let c = self.canvas, !c.stages.isEmpty,
+                c.shouldRescueExternalApp(launched, isBrowserOrTile: c.ownsTile(launched))
+            {
+                c.rescueActivatedAppStrays(pid: launched.processIdentifier, delays: [0.15, 0.6, 1.5])
             }
         }
         front(NSWorkspace.shared.frontmostApplication)

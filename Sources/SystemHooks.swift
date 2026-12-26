@@ -35,7 +35,8 @@ struct LastHand {
         let at = { (e: CGEventType) in
             CACurrentMediaTime() - CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: e)
         }
-        return LastHand(flags: at(.flagsChanged), click: max(at(.leftMouseDown), at(.leftMouseUp)))
+        return LastHand(
+            flags: at(.flagsChanged), click: max(at(.leftMouseDown), at(.leftMouseUp)), enter: at(.keyDown))
     }
 }
 private let voiceOverLock = NSLock()
@@ -166,10 +167,16 @@ func swipeMoved(pad: Int, n: Int32, id: Int32, x: Float, y: Float) -> Bool {
     }
     return hypot(x - a.x, y - a.y) > swipeMove
 }
+/// True when a window's owner/path/bundle belongs to macOS's Open/Save file-picker XPC service.
+func isOpenSavePanelOwner(name: String? = nil, path: String? = nil, bundleID: String? = nil) -> Bool {
+    let fields = [name, path, bundleID].compactMap { $0?.lowercased() }
+    return fields.contains {
+        $0.contains("openandsavepanelservice") || $0.contains("savepanel") || $0.contains("openpanel")
+    }
+}
 /// The finger rule: 3 or more moving fingers leave the tile (a swipe between desktops); a resting thumb with a
 /// two-finger scroll is 2 moving and stays. Pure, so the self-check and do=fingers test the trackpad thread's rule.
 /// With three-finger drag on, or three-finger swipes off, macOS swipes with 4 fingers, so 4 moving fingers leave.
-/// ponytail: read once at launch.
 func fingersLeave(_ moving: Int32, need: Int32 = swipeFingers) -> Bool { moving >= need }
 func swipeFingersNeeded(_ p: UserDefaults?) -> Int32 {
     guard let p else { return 3 }

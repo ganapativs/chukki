@@ -801,7 +801,7 @@ extension CanvasView {
     private func sneakPictures(
         again: Bool = false, pass: Int = 0, taken: Int = 0, left: Int = 0, settled: Bool = false
     ) {
-        guard !hooks, !Tile.quitting, !systemAsleep, !sessionInactive, !lidAway, !isScreenLocked, !screenLocked(),
+        guard !hooks, !Tile.quitting, !systemAsleep, !sessionInactive, !lidAway, !isLockedOrSaver, !screenLocked(),
             !outOfSight, CGPreflightScreenCaptureAccess(), taken < 24
         else { return }
         let now = CACurrentMediaTime()
@@ -901,7 +901,7 @@ extension CanvasView {
                     while inFlight < 2, nextIdx < jobs.count {
                         let capNow = CACurrentMediaTime()
                         if Tile.quitting || self.systemAsleep || self.sessionInactive || self.lidAway
-                            || self.isScreenLocked || self.outOfSight
+                            || self.isLockedOrSaver || self.outOfSight
                             || capNow - Tile.lastSpaceChangeAt < 0.5 || capNow - fingersAt < 1.5
                             || (self.stages.isEmpty && AppDelegate.deferStageForFullScreenLaunch
                                 && DisplayGate.remainingForStageLaunch(at: capNow) < 0.25)

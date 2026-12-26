@@ -4065,7 +4065,7 @@
                     hasMovedOut: true) == .none,
             "AppDelegate.desiredHotKeyMode releases global hot keys off-Space except bringBack when movedOut exists")
 
-        // 10. Edge-release grace along released edge vs interior move vs expiry.
+        // 10. Edge-release grace, stage-reachable push/dwell decision, and windowed no-teleport snap.
         assert(
             CanvasView.isInEdgeReleaseGrace(
                 at: CGPoint(x: 420, y: 1114), now: 50.2, releasedAt: 50.0, edgeX: nil, edgeY: 1116)
@@ -4076,5 +4076,88 @@
                 && CanvasView.isInEdgeReleaseGrace(
                     at: CGPoint(x: 3, y: 400), now: 50.1, releasedAt: 50.0, edgeX: 0, edgeY: nil),
             "edge release grace holds backIn for 0.4 s along the released edge and releases immediately inward")
+        let viewBounds = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        assert(
+            CanvasView.edgeReleaseDecision(
+                at: CGPoint(x: 864, y: 1130), bounds: viewBounds, past: 13, immersed: true, headUp: false,
+                dwellElapsed: 0.2) == .none
+                && CanvasView.edgeReleaseDecision(
+                    at: CGPoint(x: 864, y: 1118), bounds: viewBounds, past: 1, immersed: true, headUp: true,
+                    dwellElapsed: nil) == .release(why: "top")
+                && CanvasView.edgeReleaseDecision(
+                    at: CGPoint(x: 864, y: -6), bounds: viewBounds, past: 6, immersed: true, headUp: false,
+                    dwellElapsed: 0.05) == .armDwell
+                && CanvasView.edgeReleaseDecision(
+                    at: CGPoint(x: 864, y: -6), bounds: viewBounds, past: 6, immersed: true, headUp: false,
+                    dwellElapsed: 0.12) == .release(why: "edge")
+                && CanvasView.edgeReleaseDecision(
+                    at: CGPoint(x: 1734, y: 500), bounds: viewBounds, past: 6, immersed: false, headUp: false,
+                    dwellElapsed: 0.12) == .release(why: "edge")
+                && CanvasView.edgeReleaseDecision(
+                    at: CGPoint(x: 864, y: -3), bounds: viewBounds, past: 3, immersed: true, headUp: false,
+                    dwellElapsed: 0.2) == .none,
+            "edgeReleaseDecision protects Focus Mode top Focus Bar while releasing bottom/right edges at stage-reachable past >= 5 after 120 ms"
+        )
+        let winCenter = CGRect(x: 200, y: 150, width: 1000, height: 700)
+        let winEdgeRes = CanvasView.exactEdgeReleasePoint(
+            clampedScreenPoint: CGPoint(x: 700, y: 850), at: CGPoint(x: 500, y: -6),
+            bounds: CGRect(x: 0, y: 0, width: 1000, height: 700),
+            windowScreenRect: winCenter, screenFrame: laptop, fullScreen: false)
+        let fsEdgeRes = CanvasView.exactEdgeReleasePoint(
+            clampedScreenPoint: CGPoint(x: 700, y: 1115), at: CGPoint(x: 700, y: -6),
+            bounds: viewBounds, windowScreenRect: laptop, screenFrame: laptop, fullScreen: true)
+        assert(
+            winEdgeRes.point == CGPoint(x: 700, y: 850) && fsEdgeRes.point == CGPoint(x: 700, y: 1116)
+                && fsEdgeRes.edgeY == 1116,
+            "exactEdgeReleasePoint snaps to physical screen edges when full-screen/flush without teleporting windowed cursors"
+        )
+
+        // 11. LastHand.told populates enter from keyDown, and quitHeld releases Cmd+Q for moved-out desktop Chrome windows.
+        let toldHand = LastHand.told()
+        assert(toldHand.enter != 0, "LastHand.told populates enter from system keyDown clock")
+        assert(
+            CanvasView.shouldHoldQuitKey(
+                shown: true, hasInside: false, appActive: false, familyFront: true, hasFocus: true,
+                hasMovedOut: false, pointerOnCanvas: false)
+                && !CanvasView.shouldHoldQuitKey(
+                    shown: true, hasInside: false, appActive: false, familyFront: true, hasFocus: true,
+                    hasMovedOut: true, pointerOnCanvas: false)
+                && CanvasView.shouldHoldQuitKey(
+                    shown: true, hasInside: false, appActive: false, familyFront: true, hasFocus: true,
+                    hasMovedOut: true, pointerOnCanvas: true)
+                && !CanvasView.shouldHoldQuitKey(
+                    shown: false, hasInside: true, appActive: true, familyFront: true, hasFocus: true,
+                    hasMovedOut: false, pointerOnCanvas: true),
+            "shouldHoldQuitKey never hijacks Cmd+Q when pointer is over a moved-out desktop Chrome window or off-Space")
+
+        // 12. External stray rescue excludes /System/ and Input Method helpers while keeping regular apps, auth, and 3rd-party launchers.
+        assert(
+            CanvasView.shouldRescueExternalApp(
+                pid: 500, myPid: 100, activationPolicy: .regular, bundlePath: "/System/Applications/Notes.app",
+                bundleID: "com.apple.Notes", ownerName: "Notes", isBrowserOrTile: false)
+                && CanvasView.shouldRescueExternalApp(
+                    pid: 501, myPid: 100, activationPolicy: .accessory, bundlePath: "/Applications/Raycast.app",
+                    bundleID: "com.raycast.macos", ownerName: "Raycast", isBrowserOrTile: false)
+                && CanvasView.shouldRescueExternalApp(
+                    pid: 502, myPid: 100, activationPolicy: .accessory,
+                    bundlePath: "/System/Library/Frameworks/AuthenticationServices.framework",
+                    bundleID: "com.apple.authenticationservicescore", ownerName: "AuthenticationServicesAgent",
+                    isBrowserOrTile: false)
+                && !CanvasView.shouldRescueExternalApp(
+                    pid: 503, myPid: 100, activationPolicy: .accessory,
+                    bundlePath: "/System/Library/Input Methods/CharacterPalette.app",
+                    bundleID: "com.apple.CharacterPaletteIM", ownerName: "CharacterPalette", isBrowserOrTile: false)
+                && !CanvasView.shouldRescueExternalApp(
+                    pid: 504, myPid: 100, activationPolicy: .prohibited,
+                    bundlePath: "/System/Library/CoreServices/screencaptureui.app",
+                    bundleID: "com.apple.screencaptureui", ownerName: "screencaptureui", isBrowserOrTile: false)
+                && !CanvasView.shouldRescueExternalApp(
+                    pid: 505, myPid: 100, activationPolicy: .accessory,
+                    bundlePath: "/System/Library/CoreServices/ScreenSaverEngine.app",
+                    bundleID: "com.apple.ScreenSaver.Engine", ownerName: "ScreenSaverEngine", isBrowserOrTile: false)
+                && isOpenSavePanelOwner(name: "com.apple.appkit.xpc.openAndSavePanelService")
+                && !isOpenSavePanelOwner(name: "Google Chrome", path: "/Applications/Google Chrome.app"),
+            "external stray rescue skips /System/ & Input Method helpers while covering regular apps, auth prompts, and 3rd-party launchers"
+        )
     }
 #endif
