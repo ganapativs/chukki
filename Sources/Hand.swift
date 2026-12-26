@@ -102,7 +102,14 @@ final class Hand: NSObject {
     private let context: CAContext, lock = NSLock(), moved: () -> Void
     // map, pace, quiet, moves: under lock; link, rest, was, still: this thread's
     private var map: HandMap?, loop: CFRunLoop?, link: CADisplayLink!, rest: Timer!
-    private var restingNow = false
+    private var restingNow = false, restStartedAt = 0.0
+    /// Progressive idle-poll interval while resting inside a tile: 30 ms for the first 2 s, 100 ms up to 8 s,
+    /// then 250 ms (4 polls/s) so stationary reading/video watching avoids 33.3/s CoreGraphics IPCs without a tap.
+    static func restInterval(idleFor seconds: Double) -> Double {
+        if seconds < 2.0 { return 0.03 }
+        if seconds < 8.0 { return 0.10 }
+        return 0.25
+    }
     // Dedicated serial queue for put() so usleep and CGEvent polling never block the main thread.
     private let putQueue = DispatchQueue(label: "chukki.hand.put", qos: .userInteractive)
     private var putGen: UInt64 = 0, activePutToken: UInt64 = 0
@@ -130,9 +137,9 @@ final class Hand: NSObject {
         link = view.displayLink(target: self, selector: #selector(beat(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 120, maximum: 120, preferred: 120)
         link.isPaused = true
-        // 30 ms poll ONLY while resting inside a tile (0 wakeups otherwise), avoiding global CGEvent.tapCreate
-        // which registers persistent AXVisualSupportAgent Live Activity scenes in MenuBarAgent.
-        rest = Timer(fire: .distantFuture, interval: 0.03, repeats: true) { [weak self] _ in self?.look() }
+        // Backoff-scheduled poll ONLY while resting inside a tile (0 wakeups otherwise), avoiding global
+        // CGEvent.tapCreate which registers persistent AXVisualSupportAgent Live Activity scenes in MenuBarAgent.
+        rest = Timer(fire: .distantFuture, interval: 1_000_000, repeats: true) { [weak self] _ in self?.look() }
         rest.tolerance = 0.01
         let t = Thread { [self] in
             link.add(to: .current, forMode: .common)
@@ -395,13 +402,40 @@ final class Hand: NSObject {
             self.lock.unlock()
         }
     }
+    /// Wakes a backed-off resting cursor immediately on click, scroll, key, or modifier activity.
+    func wakeFromInput() {
+        lock.lock()
+        let l = loop
+        lock.unlock()
+        guard let l else { return }
+        CFRunLoopPerformBlock(l, CFRunLoopMode.commonModes.rawValue) { [weak self] in
+            guard let self, self.restingNow else { return }
+            self.restStartedAt = CACurrentMediaTime()
+            if let p = CGEvent(source: nil)?.location, p != self.was {
+                self.run(true)
+                DispatchQueue.main.async(execute: self.moved)
+            } else {
+                let dt = Self.restInterval(idleFor: 0)
+                self.rest.tolerance = dt * 0.25
+                self.rest.fireDate = Date(timeIntervalSinceNow: dt)
+            }
+        }
+        CFRunLoopWakeUp(l)
+    }
     private func run(_ on: Bool, resting: Bool = false) {
         still = 0
         stillSince = 0
         was = .zero
         restingNow = resting
         link.isPaused = !on
-        rest.fireDate = resting ? Date() : .distantFuture
+        if resting {
+            restStartedAt = CACurrentMediaTime()
+            let dt = Self.restInterval(idleFor: 0)
+            rest.tolerance = dt * 0.25
+            rest.fireDate = Date(timeIntervalSinceNow: dt)
+        } else {
+            rest.fireDate = .distantFuture
+        }
     }
     @objc private func beat(_ link: CADisplayLink) {
         // as the main thread's frames (CanvasView.tick); only this thread sleeps
@@ -517,16 +551,21 @@ final class Hand: NSObject {
         }
         return false
     }
-    /// At rest inside a tile: polls cursor position at 30 ms intervals with the display link paused so the screen
-    /// can drop refresh rate without installing a global event tap.
+    /// At rest inside a tile: polls cursor position with progressive backoff (30 ms -> 100 ms -> 250 ms) while
+    /// the display link stays paused so the screen can drop refresh rate without installing a global event tap.
     private func look() {
         lock.lock()
         let on = map != nil
         lock.unlock()
         guard on else { return run(false) }
-        guard let p = CGEvent(source: nil)?.location, p != was else { return }
-        run(true)
-        DispatchQueue.main.async(execute: moved)
+        if let p = CGEvent(source: nil)?.location, p != was {
+            run(true)
+            DispatchQueue.main.async(execute: moved)
+            return
+        }
+        let dt = Self.restInterval(idleFor: CACurrentMediaTime() - restStartedAt)
+        rest.tolerance = dt * 0.25
+        rest.fireDate = Date(timeIntervalSinceNow: dt)
     }
 }
 // main thread, set once (CanvasView.init); nil: the classes are gone from macOS, and the main thread draws the

@@ -34,7 +34,21 @@ struct LastHand {
         return LastHand(flags: at(.flagsChanged), click: max(at(.leftMouseDown), at(.leftMouseUp)))
     }
 }
-var fingersAt = 0.0  // main thread: the last time 3 or more fingers moved on a trackpad (a swipe between desktops)
+private let fingersAtLock = NSLock()
+private var _fingersAt = 0.0
+/// Last time 3 or more fingers moved on a trackpad (Space swipe). Thread-safe across main and background queues.
+var fingersAt: Double {
+    get {
+        fingersAtLock.lock()
+        defer { fingersAtLock.unlock() }
+        return _fingersAt
+    }
+    set {
+        fingersAtLock.lock()
+        _fingersAt = newValue
+        fingersAtLock.unlock()
+    }
+}
 var onFingers: ((Int32) -> Void)?
 var onFingersEnd: (() -> Void)?  // main thread: fingers dropped below swipe threshold after swipeSent
 var onPinch: (() -> Void)?  // four or more fingers close together: macOS opens Spotlight or the apps

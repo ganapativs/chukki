@@ -27,7 +27,9 @@ extension CanvasView {
     /// `CanvasView.bounds.height` spans the entire display.
     func edgeToEdge(_ t: Tile) -> Bool {
         let notch = window?.screen?.safeAreaInsets.top ?? 0
-        let k = reach
+        // Wide-stage PageFull is letterboxed to the viewport width (`shown(t) < reach`): check actual on-screen scale
+        // so letterboxed video does not trigger 4/3 edge-distortion math.
+        let k = page?.id == t.id && pageWideCrop != nil ? shown(t) : reach
         return fills(t) && (t.size.width + 2) * k >= bounds.width && (t.size.height + 2) * k >= bounds.height - notch
             && immersed
     }

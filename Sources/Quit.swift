@@ -253,6 +253,7 @@ extension CanvasView {
         untuck()
         leavePip()
         leaveTile()  // the pointer is not left on a display that goes away
+        cancelCloseProbes()
         saveView()
         savePlaces()
         savePlacesIfChanged(force: true)

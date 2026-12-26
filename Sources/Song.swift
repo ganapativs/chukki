@@ -1928,22 +1928,35 @@ final class NativeMusicBridge {
                 done(nil)
                 return
             }
-            if let c = (NSApp.delegate as? AppDelegate)?.canvas {
-                if c.fly != nil || c.drag != nil {
-                    if retriesLeft > 0 {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                            guard let self else {
-                                done(nil)
-                                return
-                            }
-                            self.captureNativeWindowCover(
-                                app: app, pidHint: pidHint, coverHint: coverHint, retriesLeft: retriesLeft - 1, done)
+            let now = CACurrentMediaTime()
+            let gateWait = max(
+                DisplayGate.remaining(at: now),
+                max(0, 1.0 - (now - Tile.lastSpaceChangeAt)),
+                max(0, 2.0 - (now - fingersAt)))
+            let canvasBusy =
+                (NSApp.delegate as? AppDelegate)?.canvas.map { $0.fly != nil || $0.drag != nil } ?? false
+            let unsafe =
+                Tile.quitting || (Tile.isSystemAsleep?() ?? false) || (Tile.isOutOfSight?() ?? false)
+                || (Ears.isLidAway?() ?? false) || screenLocked()
+            if unsafe {
+                done(nil)
+                return
+            }
+            if canvasBusy || gateWait > 0.01 {
+                if retriesLeft > 0 {
+                    let wait = min(max(0.35, gateWait + 0.05), DisplayGate.quietSeconds + 0.1)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                        guard let self else {
+                            done(nil)
+                            return
                         }
-                        return
+                        self.captureNativeWindowCover(
+                            app: app, pidHint: pidHint, coverHint: coverHint, retriesLeft: retriesLeft - 1, done)
                     }
-                    done(nil)
                     return
                 }
+                done(nil)
+                return
             }
             self.queue.async { [weak self] in
                 guard let self else {

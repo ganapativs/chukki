@@ -2103,13 +2103,14 @@ func renderSwitches() {
                 ok(
                     "duplicate steadyLight calls are idempotent",
                     v.light === firstLight && v.lastSteadyLight == true && v.light?.layer.isHidden == false)
-                // Once our own layer has presented on screen, reading now == 1.2 on a later check does not self-latch.
-                firstLight?.markPresentedForTest(screenID: 1, activeSince: CACurrentMediaTime() - 2.0)
+                // Moving onto a different display while our layer stayed presented refuses to self-latch 1.2 EDR.
+                firstLight?.markPresentedForTest(screenID: 999_999, activeSince: CACurrentMediaTime() - 2.0)
                 v.steadyLight(now: 1.2, lowPower: false)
                 ok(
-                    "SteadyLight refuses to self-latch EDR when its own layer is the sole 1.2 holder",
+                    "SteadyLight refuses to self-latch EDR when moving onto a different display holding 1.2",
                     v.lastSteadyLight == false && v.light?.layer.isHidden == true)
-                // Re-enable cleanly from hidden while in sight, then verify Focus Direct suppresses SteadyLight and restores on exit.
+                // Re-enable cleanly from hidden while in sight; stays steady during Focus Direct scroll (zero XDR flash)
+                // and hides only when out of sight.
                 let prevTestAway = testAway
                 testAway = false
                 v.steadyLight(now: 1.2, lowPower: false)
@@ -2117,15 +2118,19 @@ func renderSwitches() {
                 v.directTile = t
                 fingersAt = -99
                 v.syncSteadyLightForDirectScanout()
-                let hiddenInDirect = v.light?.layer.isHidden == true && v.light?.wanted == true
+                let steadyInDirect = v.light?.layer.isHidden == false && v.light?.wanted == true
+                testAway = true
+                v.syncSteadyLightForDirectScanout()
+                let hiddenOutOfSight = v.light?.layer.isHidden == true && v.light?.wanted == true
+                testAway = false
                 v.directTile = nil
                 v.bg.isHidden = false
                 v.syncSteadyLightForDirectScanout()
-                let restoredAfterDirect = v.light?.layer.isHidden == false
+                let restoredInSight = v.light?.layer.isHidden == false
                 testAway = prevTestAway
                 ok(
-                    "SteadyLight pauses during single-tile solid Focus Direct and restores immediately on exit",
-                    hiddenInDirect && restoredAfterDirect)
+                    "SteadyLight stays steady across Focus Direct scroll without XDR flash and hides out of sight",
+                    steadyInDirect && hiddenOutOfSight && restoredInSight)
                 v.steadyLight(now: 1.2, lowPower: true)
                 ok("not in Low Power Mode", v.light?.layer.isHidden == true && v.lastSteadyLight == false)
             }
@@ -2335,7 +2340,7 @@ private func sharedStage(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Voi
     ok(
         "a page on its way into full screen: pure cinema curtain sits above canvas chrome",
         c?.superview === v && c?.layer?.zPosition == 7)
-    ok("cinema curtain uses pure black with no VideoPart crop double-exposure", c?.film.contents == nil)
+    ok("cinema curtain uses pure black with no VideoPart crop double-exposure", c?.black.backgroundColor == .black)
     ok("cinema curtain never pins tile IOSurfaces", shot.localUseCount == free)
     ok("and every click goes through it", v.pageCover?.hitTest(CGPoint(x: 9, y: 9)) == nil)
     v.page = nil
@@ -2344,7 +2349,9 @@ private func sharedStage(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Voi
     a.videoPart = .null
     v.full = nil
     v.pageStart(a)
-    ok("with no video found: black alone", v.pageCover != nil && v.pageCover?.film.contents == nil)
+    ok(
+        "with no video found: black alone",
+        v.pageCover != nil && v.pageCover?.black.backgroundColor == .black && v.pageCover?.layer?.zPosition == 7)
     let placed = a.staged
     a.staged = true
     v.lookAgain(a)  // the look after the click on the page's own full-screen button
@@ -3026,7 +3033,7 @@ private func wsLaunchSafetyChecks(_ ok: (String, Bool) -> Void) {
     let fullSz = CGSize(width: 1704, height: 1041)
     let splitSz = CGSize(width: 861, height: 1084)
     cache.storeSong(
-        for: 9802, title: "Example Song", playing: true, size: fullSz, at: 50.0, hasPlayer: true, song: song)
+        for: 9802, title: "Example Song", playing: true, size: fullSz, at: 50.0, song: song)
     let resizeHit = cache.cachedSong(for: 9802, title: "Example Song", playing: true, size: splitSz, now: 54.0) == song
     let resizeExpired =
         cache.cachedSong(for: 9802, title: "Example Song", playing: true, size: splitSz, now: 60.0) == nil
@@ -3092,6 +3099,41 @@ private func wsLaunchSafetyChecks(_ ok: (String, Bool) -> Void) {
             "priority: true upgrade shortens an in-flight hardware-gated deferral timer to the Space fence",
             !nonPrioDeferred && !prioUpgraded && firedEarly)
     }
+
+    // 9. syncVisibilityState preserves pending screenSettleNeeded when cancelled while going out of sight,
+    //    and cancels handWatchTimer cleanly; setPaused(.shared) preserves waking skeleton when blank.
+    do {
+        let prevAway = testAway
+        defer { testAway = prevAway }
+        testAway = false
+        v.scheduleScreenSettle(delay: 0.55)
+        let clearedWhileScheduled = !v.screenSettleNeeded
+        v.armHandWatch()
+        let armedWatch = v.handWatchTimer != nil
+        testAway = true
+        _ = v.syncVisibilityState()
+        let restoredSettleFlag = v.screenSettleNeeded && v.handWatchTimer == nil
+        testAway = false
+        _ = v.syncVisibilityState()
+        ok(
+            "syncVisibilityState preserves screenSettleNeeded on OOS cancel and stops handWatchTimer",
+            clearedWhileScheduled && armedWatch && restoredSettleFlag)
+
+        let blankShared = v.add(
+            id: 9898, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 5000, y: 0),
+            appearing: false)
+        blankShared.layer.contents = nil
+        blankShared.sneak = nil
+        let face = CALayer()
+        let says = CATextLayer()
+        face.addSublayer(says)
+        blankShared.layer.addSublayer(face)
+        blankShared.says = says
+        v.setPaused(blankShared, .shared)
+        ok(
+            "setPaused(.shared) preserves waking skeleton when tile has no live contents yet",
+            blankShared.says != nil)
+    }
 }
 
 /// PageFull origin preservation and zero-ghosting across Split Focus (1-place & 2-place), Collapsed Stack,
@@ -3131,7 +3173,23 @@ private func pageFullOriginsChecks(_ ok: (String, Bool) -> Void) {
         "1-place Split Focus places halves side-by-side non-overlapping with stage regions on both",
         preLeftPlace != nil && preRightPlace != nil && preLeftPlace?.intersects(preRightPlace!) == false
             && sa.region == preLeftPlace && sb.region == preRightPlace)
+    // Clicking the right half in 1-place Split keeps BOTH halves live (`region != nil`, `paused == nil`).
+    v.focusOn(sb)
+    let bothKeptLiveOnFocus =
+        sa.region != nil && sb.region != nil && sa.paused == nil && sb.paused == nil
+    // Changing Split ratio updates `sb.region.origin` to match the new right-half origin (no left-half bleed).
+    let oldRightX = sb.region?.minX ?? -1
+    v.setSplitRatio(.wideLeft)
+    let rightOriginShifted =
+        sb.region?.origin == v.place(sb)?.origin && (sb.region?.minX ?? -1) > oldRightX
+        && sa.region?.intersects(sb.region ?? .zero) == false
+    v.setSplitRatio(.even)
+    ok(
+        "1-place Split keeps both halves live on focus switch and updates right region origin on ratio change",
+        bothKeptLiveOnFocus && rightOriginShifted)
     v.pageStart(sa)
+    let frame0Steady = v.splitSeam?.isHidden == false && v.pageCover?.layer?.zPosition == 7
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: PageCover.enterBlack + 0.03))
     let splitSuspended =
         v.page?.id == sa.id && v.splitPair == nil && v.splitSeam?.isHidden == true && sa.strip.isHidden
         && v.pageCover?.layer?.zPosition == 7 && v.fly == nil
@@ -3140,7 +3198,9 @@ private func pageFullOriginsChecks(_ ok: (String, Bool) -> Void) {
         v.page == nil && v.splitPair == sp && v.splitSeam?.isHidden == false
         && v.place(sa)?.intersects(v.place(sb) ?? .zero) == false
         && sa.region == v.place(sa) && sb.region == v.place(sb)
-    ok("Split Focus pageStart suspends Split UI cleanly without glide or endSplitPair self-abort", splitSuspended)
+    ok(
+        "Split Focus pageStart keeps frame-0 steady under fade-in then suspends Split UI behind opaque curtain",
+        frame0Steady && splitSuspended)
     ok("Split Focus pageEnd restores Split Focus even when places.count == 1", splitRestored)
     v.pageCover?.removeFromSuperview()
     v.pageCover = nil
@@ -3166,13 +3226,16 @@ private func pageFullOriginsChecks(_ ok: (String, Bool) -> Void) {
     v.apply()
     v.focus = c0
     v.pageStart(c0)
+    let stackFrame0Steady = !c0.strip.isHidden && !c1.layer.isHidden
     // Simulate entry curtain finished and resize to stage dimensions; layPiles must not unhide under-cards.
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: PageCover.enterBlack + 0.03))
     v.pageGlidePending = nil
     v.solid(true)
     v.cam = v.tileView(c0)
     v.apply()
     v.layPiles()
-    let underStayedHidden = c1.layer.isHidden && c2.layer.isHidden && c0.strip.isHidden && v.page?.id == c0.id
+    let underStayedHidden =
+        stackFrame0Steady && c1.layer.isHidden && c2.layer.isHidden && c0.strip.isHidden && v.page?.id == c0.id
     v.pageEnd(c0)
     let collapsedRestored =
         v.page == nil && !c1.layer.isHidden && !c0.strip.isHidden && v.cam.near(stackCam)
@@ -3187,6 +3250,7 @@ private func pageFullOriginsChecks(_ ok: (String, Bool) -> Void) {
     let fanCam = v.cam
     v.focus = c0
     v.pageStart(c0)
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: PageCover.enterBlack + 0.03))
     v.refan()
     let fanPreserved =
         v.page?.id == c0.id && v.fan?.pile == fanBefore?.pile && v.shade.isHidden && c0.strip.isHidden
@@ -3197,6 +3261,14 @@ private func pageFullOriginsChecks(_ ok: (String, Bool) -> Void) {
     ok("Fanned Stack pageEnd restores fan, shade, and camera cleanly", fanRestored)
     v.pageCover?.removeFromSuperview()
     v.pageCover = nil
+    // Closing the fullscreen tile mid-PageFull (forget) restores backdrop, fan shade, and clears PageFull state.
+    v.pageStart(c0)
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: PageCover.enterBlack + 0.03))
+    v.forget(c0)
+    let forgotCleanedUp =
+        v.page == nil && v.pageOrigin == nil && v.pageExiting == nil && v.full == nil
+        && !v.bg.isHidden && !v.shade.isHidden
+    ok("forget(t) mid-PageFull restores backdrop/shade and clears pageOrigin/full cleanly", forgotCleanedUp)
     v.gather(follow: false)
 
     // 4. Standalone Overview + Focus Mode + grow() suppression + wide-stage crop + viewed + SystemPressure snap guard.
@@ -3288,6 +3360,8 @@ private func tileCornerBackgroundChecks(_ ok: (String, Bool) -> Void) {
         live.layer.contents = surf
     }
     v.focus = live
+    let prevAwayTC = testAway
+    testAway = false
     if let sl = SteadyLight() {
         sl.wanted = true
         sl.markPresentedForTest()
@@ -3297,17 +3371,18 @@ private func tileCornerBackgroundChecks(_ ok: (String, Bool) -> Void) {
     }
     v.solid(true)
     let focusBlack = live.layer.backgroundColor == CGColor.black
-    let lightSuppressedOnSolid = v.light.map { $0.layer.isHidden } ?? true
+    let lightSteadyOnSolid = v.light.map { !$0.layer.isHidden } ?? true
     v.solid(false)
     let clearedOnLiveKeptOnEmpty = live.layer.backgroundColor == nil && empty.layer.backgroundColor != nil
-    let lightRestoredOnOverview = v.light.map { !$0.layer.isHidden } ?? true
+    let lightStillVisible = v.light.map { !$0.layer.isHidden } ?? true
     v.directTile = nil
     v.light = nil
+    testAway = prevAwayTC
     v.settingChanged(.theme)
     let themePreservesClearLive = live.layer.backgroundColor == nil && empty.layer.backgroundColor != nil
     ok(
-        "solid(true) keeps focused tile background black, suppresses SteadyLight on direct scanout, and solid(false) restores both",
-        focusBlack && clearedOnLiveKeptOnEmpty && lightSuppressedOnSolid && lightRestoredOnOverview)
+        "solid(true) keeps focused tile background black and SteadyLight steady, and solid(false) clears live tile corners",
+        focusBlack && clearedOnLiveKeptOnEmpty && lightSteadyOnSolid && lightStillVisible)
     ok(
         "SettingsDispatch theme change updates placeholder only on empty tiles, keeping live tile corners clear",
         themePreservesClearLive)

@@ -8,8 +8,8 @@ import AppKit
 enum PageOrigin {
     case focus(was: CGSize)
     case overview(was: CGSize, cam: Camera, nearFull: Bool)
-    case split(pair: SplitPair, was: CGSize, open: Bool, from: Camera, mid: CGPoint, zoom: CGFloat)
-    case stack(was: CGSize, cam: Camera, wasFan: Fan?, fittedZoom: (own: CGFloat, fit: CGFloat)?, wasUnder: Bool)
+    case split(pair: SplitPair, was: CGSize, from: Camera, mid: CGPoint, zoom: CGFloat)
+    case stack(was: CGSize, cam: Camera, wasFan: Fan?, fittedZoom: (own: CGFloat, fit: CGFloat)?)
 }
 
 extension CanvasView {
@@ -32,9 +32,11 @@ extension CanvasView {
     static func measureVideoSpan(in surface: IOSurface, cropWidth: CGFloat) -> CGFloat? {
         let w = surface.width
         let h = surface.height
-        guard w >= 16, h >= 16, cropWidth > 0, let base = surface.lockedPixels() else { return nil }
-        defer { surface.unlock(options: .readOnly, seed: nil) }
         let bpr = surface.bytesPerRow
+        guard w >= 16, h >= 16, cropWidth > 0, surface.bytesPerElement == 4, bpr >= w * 4,
+            let base = surface.lockedPixels()
+        else { return nil }
+        defer { surface.unlock(options: .readOnly, seed: nil) }
         let rows = [h * 28 / 100, h / 2, h * 72 / 100]
         let step = max(1, w / 512)
         var minX = w
@@ -80,8 +82,7 @@ extension CanvasView {
             wasSize = t.want ?? t.size
             mine = true
             origin = .split(
-                pair: sp, was: wasSize, open: splitSeam != nil,
-                from: splitState.from, mid: splitState.mid, zoom: splitState.zoom)
+                pair: sp, was: wasSize, from: splitState.from, mid: splitState.mid, zoom: splitState.zoom)
         } else if let f = full, f.id == t.id {
             wasSize = t.want ?? t.size
             mine = false
@@ -89,11 +90,11 @@ extension CanvasView {
         } else if let f = fan, f.pile.contains(t.id) {
             wasSize = t.want ?? t.size
             mine = true
-            origin = .stack(was: wasSize, cam: preCam, wasFan: f, fittedZoom: fitted[t.id], wasUnder: false)
+            origin = .stack(was: wasSize, cam: preCam, wasFan: f, fittedZoom: fitted[t.id])
         } else if pile(t) != nil, split(of: t) == nil {
             wasSize = t.want ?? t.size
             mine = true
-            origin = .stack(was: wasSize, cam: preCam, wasFan: nil, fittedZoom: fitted[t.id], wasUnder: isUnder(t))
+            origin = .stack(was: wasSize, cam: preCam, wasFan: nil, fittedZoom: fitted[t.id])
         } else {
             wasSize = t.want ?? t.size
             mine = true
@@ -108,31 +109,14 @@ extension CanvasView {
         pageExiting = nil
         pageWideCrop = nil
 
-        // Suspend Split / Stack chrome without destroying SplitPair or Fan state.
+        // Suspend Split model state immediately without popping chrome on frame 0; visual hides run inside
+        // `snapBehindPageCurtain(t)` once the opaque cinema curtain covers the screen.
         if case .split = origin {
             splitState.gen += 1
-            splitSeam?.isHidden = true
             splitPair = nil
         }
-        if case .stack(_, _, let wasFan, _, _) = origin, wasFan != nil {
-            shade.isHidden = true
-        }
-        hideNearShade()
         hideBars()
         hideHead()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        t.strip.isHidden = true
-        t.opener?.isHidden = true
-        t.badge?.isHidden = true
-        t.shadow.isHidden = true
-        if t.tilt != 0 {
-            t.tilt = 0
-            t.layer.transform = CATransform3DIdentity
-            t.shadow.transform = CATransform3DIdentity
-        }
-        raise(t)
-        CATransaction.commit()
 
         if mine { full = (t.id, wasSize) }
         page = (t.id, wasSize, mine)
@@ -176,10 +160,11 @@ extension CanvasView {
     /// Atomically snaps tile visibility, black backdrop, and camera behind the opaque cinema black curtain.
     private func snapBehindPageCurtain(_ t: Tile) {
         guard page?.id == t.id, tiles[t.id] === t else { return }
+        hideNearShade()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if case .split = pageOrigin { splitSeam?.isHidden = true }
-        if case .stack(_, _, let wasFan, _, _) = pageOrigin, wasFan != nil { shade.isHidden = true }
+        if case .stack(_, _, let wasFan, _) = pageOrigin, wasFan != nil { shade.isHidden = true }
         for u in tiles.values where u !== t {
             u.layer.isHidden = true
             u.shadow.isHidden = true
@@ -190,6 +175,11 @@ extension CanvasView {
         t.strip.isHidden = true
         t.opener?.isHidden = true
         t.badge?.isHidden = true
+        if t.tilt != 0 {
+            t.tilt = 0
+            t.layer.transform = CATransform3DIdentity
+            t.shadow.transform = CATransform3DIdentity
+        }
         raise(t)
         solid(true)
         syncFocusTileScanout(t)
@@ -213,10 +203,10 @@ extension CanvasView {
         CATransaction.commit()
     }
 
-    /// Breakthrough #1 (`stageParts > 1`): reveals live centered full-screen video at ~420 ms without waiting 3 s for
-    /// `narrowStage`. Waits for macOS Space completion + wide-stage AX frame, captures inside the centered 16:9 window,
-    /// measures the non-black video span off-main in < 0.05 ms, refines the crop if narrower (e.g. 9:16 -> 1808x1135),
-    /// snaps tile & camera behind the curtain, and reveals immediately.
+    /// On a multi-place stage (`stageParts > 1`), reveals live centered full-screen video at ~420 ms without waiting
+    /// 3 s for `narrowStage`. Waits for macOS Space completion + wide-stage AX frame, captures inside the centered
+    /// 16:9 window, measures the non-black video span off-main in < 0.05 ms, refines the crop if narrower (e.g.
+    /// 9:16 -> 1808x1135), snaps tile & camera behind the curtain, and reveals immediately.
     func pageLookWide(_ t: Tile, startAt: Double, _ n: Int = 0) {
         guard !Tile.quitting, page?.id == t.id, tiles[t.id] === t, stageParts > 1,
             let ax = t.ax, let fullStage = stageBounds.each.first, let part = stageRect(t)
@@ -348,7 +338,9 @@ extension CanvasView {
                 t.region = to
                 t.hold(0)
                 self.takeSize(t, to.size)
-                self.snapPageCamera(t)
+                // Only snap camera immediately if `t.sizing == nil`; otherwise `sized(t)` snaps `cam` atomically with
+                // `setSize(t)` when the narrowed frame arrives, preventing a temporary +11.6% zoom-crop pop.
+                if t.sizing == nil { self.snapPageCamera(t) }
                 if self.inside === t { hand?.aim(self.handMap(t, to)) }
                 self.fadeBars()
                 self.wake()
@@ -538,7 +530,7 @@ extension CanvasView {
         case .focus:
             rawSize = bounds.isEmpty ? p.was : focusSize
             isWhole = true
-        case .split(let pair, let was, _, _, _, _):
+        case .split(let pair, let was, _, _, _):
             if tiles[pair.left] != nil, tiles[pair.right] != nil, splits.contains(where: pair.same) {
                 let s = halves(pair.ratio)
                 rawSize = t.id == pair.left ? s.left : s.right
@@ -547,7 +539,7 @@ extension CanvasView {
                 rawSize = was
                 isWhole = split(of: t) != nil
             }
-        case .stack(let was, _, _, _, _):
+        case .stack(let was, _, _, _):
             rawSize = was
             isWhole = false
         case .overview(let was, _, _):
@@ -580,7 +572,7 @@ extension CanvasView {
                 steering = nil
                 apply()
             }
-        case .split(let pair, _, _, let from, let mid, let zoom):
+        case .split(let pair, _, let from, let mid, let zoom):
             full = nil
             dwellAt = 0
             hideBars()
@@ -590,8 +582,9 @@ extension CanvasView {
             splitState.zoom = zoom
             if let lt = tiles[pair.left], let rt = tiles[pair.right], splits.contains(where: pair.same) {
                 splitPair = pair
-                liveHalves(lt, rt)
+                // Layout before liveHalves so `l.want` reflects the current screen geometry before `place(rt)` runs.
                 layoutSplitPair(pair, animated: false)
+                liveHalves(lt, rt)
                 // Sizes already match restored split geometry; drop any redundant holdPart overlays.
                 dropHold(lt)
                 dropHold(rt)
@@ -615,7 +608,7 @@ extension CanvasView {
                     apply()
                 }
             }
-        case .stack(_, let savedCam, let wasFan, let fittedZoom, _):
+        case .stack(_, let savedCam, let wasFan, let fittedZoom):
             full = nil
             dwellAt = 0
             hideBars()
@@ -668,7 +661,7 @@ extension CanvasView {
         CATransaction.commit()
 
         switch origin {
-        case .stack(_, _, let wasFan, _, _):
+        case .stack(_, _, let wasFan, _):
             if wasFan != nil, fan != nil {
                 refan()
             } else {

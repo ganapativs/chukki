@@ -783,25 +783,46 @@ extension CanvasView {
     /// strip: this launch turned Stage Manager off (or recovered a prior Stage Manager run). Honor >= 0.45 s since
     /// launch so WindowManager finishes dismissing 3D perspective thumbnails before capturing, reject any skewed-corner
     /// capture, and never count skipped windows against the 24-capture budget.
+    /// Pure gate for launch `sneakPictures`: requires visibility, unlocked/active session, Space/gesture quiet
+    /// (`>= 0.5 s` / `>= 1.5 s`), and no imminent virtual-stage creation collision.
+    static func sneakPicturesDelay(
+        now: Double, lastSpaceChangeAt: Double, lastFingersAt: Double,
+        hasStage: Bool, deferredForFullScreen: Bool, stageLaunchRemaining: Double
+    ) -> Double? {
+        // Never overlap SCScreenshotManager with an imminent launch makeStage() call.
+        if !hasStage, deferredForFullScreen, stageLaunchRemaining < 0.25 { return nil }
+        let spaceWait = max(0, 0.5 - (now - lastSpaceChangeAt))
+        let fingerWait = max(0, 1.5 - (now - lastFingersAt))
+        // Windowed launch starts makeStage() right after showSaved(); wait for stage creation to settle first.
+        let stageWait = !hasStage && !deferredForFullScreen ? max(0.35, stageLaunchRemaining) : 0
+        return max(spaceWait, fingerWait, stageWait)
+    }
+
     private func sneakPictures(
         again: Bool = false, pass: Int = 0, taken: Int = 0, left: Int = 0, settled: Bool = false
     ) {
-        guard !hooks, !Tile.quitting, !systemAsleep, !lidAway, CGPreflightScreenCaptureAccess(), taken < 24 else {
-            return
-        }
-        // Never overlap SCScreenshotManager retries with an imminent launch makeStage().
-        if pass > 0, stages.isEmpty, DisplayGate.remainingForStageLaunch() < 0.25 { return }
+        guard !hooks, !Tile.quitting, !systemAsleep, !sessionInactive, !lidAway, !isScreenLocked, !screenLocked(),
+            !outOfSight, CGPreflightScreenCaptureAccess(), taken < 24
+        else { return }
+        let now = CACurrentMediaTime()
+        guard
+            let gateDelay = Self.sneakPicturesDelay(
+                now: now, lastSpaceChangeAt: Tile.lastSpaceChangeAt, lastFingersAt: fingersAt,
+                hasStage: !stages.isEmpty, deferredForFullScreen: AppDelegate.deferStageForFullScreenLaunch,
+                stageLaunchRemaining: DisplayGate.remainingForStageLaunch(at: now))
+        else { return }
         let strip =
             (NSApp.delegate as? AppDelegate)?.switchedStageManager == true
             || UserDefaults.standard.bool(forKey: "stageManagerWasOn")
-        if !again, pass == 0, !settled, strip {
-            let wait = max(0, 0.45 - Date().timeIntervalSince(started))
-            if wait > 0.01 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
-                    self?.sneakPictures(again: false, pass: 0, taken: taken, left: left, settled: true)
-                }
-                return
+        let stripWait =
+            (!again && pass == 0 && !settled && strip) ? max(0, 0.45 - Date().timeIntervalSince(started)) : 0
+        let totalWait = max(gateDelay, stripWait)
+        if totalWait > 0.01 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + totalWait + 0.02) { [weak self] in
+                self?.sneakPictures(
+                    again: again, pass: pass, taken: taken, left: left, settled: settled || stripWait <= 0.01)
             }
+            return
         }
         let room = min(12, 24 - taken)
         let due = sneakDue(limit: room).map {
@@ -813,8 +834,8 @@ extension CanvasView {
         let retries = strip ? 4 : 1
         let more = again ? left : retries
         SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) { [weak self] c, _ in
-            let group = DispatchGroup()
-            var accepted = 0
+            guard let self, !Tile.quitting else { return }
+            var jobs: [(id: CGWindowID, tile: Tile, win: SCWindow, cfg: SCStreamConfiguration)] = []
             for d in due {
                 // the number may be another app's window by now
                 guard let w = c?.windows.first(where: { $0.windowID == d.id }), !onShelf(w.frame.size),
@@ -846,52 +867,82 @@ extension CanvasView {
                 cfg.showsCursor = false
                 cfg.ignoreShadowsSingleWindow = true
                 cfg.backgroundColor = CGColor.clear
-                group.enter()
-                SCScreenshotManager.captureImage(
-                    contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: cfg
-                ) { img, err in
-                    guard let img else {
-                        log("launch: no picture of window \(d.id): \(err?.localizedDescription ?? "?")")
-                        group.leave()
-                        return
-                    }
-                    guard !looksSkewed(img) else {
-                        log("launch: window \(d.id) preview is still skewed, retrying")
-                        group.leave()
-                        return
-                    }
-                    DispatchQueue.main.async {
-                        defer { group.leave() }
-                        guard let self, !Tile.quitting, self.loaders.contains(where: { $0 === d.tile }),
-                            d.tile.sneak == nil
-                        else { return }
-                        self.sneak(img, over: d.tile)
-                        accepted += 1
-                        log("launch: window \(d.id) shown after \(Int((CACurrentMediaTime() - t0) * 1000)) ms")
-                    }
-                }
+                jobs.append((d.id, d.tile, w, cfg))
             }
-            group.notify(queue: .main) { [weak self] in
+            // Bound concurrent SCScreenshotManager IPCs to <= 2 in flight so WindowServer never sees a 12-way burst.
+            DispatchQueue.main.async { [weak self] in
                 guard let self, !Tile.quitting else { return }
-                let nextTaken = taken + accepted
-                guard nextTaken < 24 else { return }
-                let remainingVisible = self.loaders.contains {
-                    $0.expect != 0 && $0.sneak == nil && !$0.layer.isHidden && !self.isConcealed($0)
-                        && !self.savedLoaderHidden.contains(ObjectIdentifier($0))
-                        && self.cam.toView($0.layer.frame).intersects(self.bounds)
-                }
-                if pass == 0, remainingVisible, accepted > 0 {
-                    let nextLeft = accepted == due.count ? retries : max(more - 1, 0)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                        self?.sneakPictures(
-                            again: accepted < due.count, pass: 1, taken: nextTaken, left: nextLeft, settled: true)
+                var nextIdx = 0
+                var inFlight = 0
+                var accepted = 0
+                func finishBatch() {
+                    guard !Tile.quitting else { return }
+                    let nextTaken = taken + accepted
+                    guard nextTaken < 24 else { return }
+                    let remainingVisible = self.loaders.contains {
+                        $0.expect != 0 && $0.sneak == nil && !$0.layer.isHidden && !self.isConcealed($0)
+                            && !self.savedLoaderHidden.contains(ObjectIdentifier($0))
+                            && self.cam.toView($0.layer.frame).intersects(self.bounds)
                     }
-                } else if more > 0, !self.sneakDue(limit: 1).isEmpty {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
-                        self?.sneakPictures(
-                            again: true, pass: 2, taken: nextTaken, left: more - 1, settled: true)
+                    if pass == 0, remainingVisible, accepted > 0 {
+                        let nextLeft = accepted == due.count ? retries : max(more - 1, 0)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                            self?.sneakPictures(
+                                again: accepted < due.count, pass: 1, taken: nextTaken, left: nextLeft, settled: true)
+                        }
+                    } else if more > 0, !self.sneakDue(limit: 1).isEmpty {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+                            self?.sneakPictures(
+                                again: true, pass: 2, taken: nextTaken, left: more - 1, settled: true)
+                        }
                     }
                 }
+                func pump() {
+                    while inFlight < 2, nextIdx < jobs.count {
+                        let capNow = CACurrentMediaTime()
+                        if Tile.quitting || self.systemAsleep || self.sessionInactive || self.lidAway
+                            || self.isScreenLocked || self.outOfSight
+                            || capNow - Tile.lastSpaceChangeAt < 0.5 || capNow - fingersAt < 1.5
+                            || (self.stages.isEmpty && AppDelegate.deferStageForFullScreenLaunch
+                                && DisplayGate.remainingForStageLaunch(at: capNow) < 0.25)
+                        {
+                            nextIdx = jobs.count
+                            break
+                        }
+                        let job = jobs[nextIdx]
+                        nextIdx += 1
+                        guard self.loaders.contains(where: { $0 === job.tile }), job.tile.sneak == nil else {
+                            continue
+                        }
+                        inFlight += 1
+                        SCScreenshotManager.captureImage(
+                            contentFilter: SCContentFilter(desktopIndependentWindow: job.win), configuration: job.cfg
+                        ) { [weak self] img, err in
+                            let valid = img.flatMap { !looksSkewed($0) ? $0 : nil }
+                            if img == nil {
+                                log("launch: no picture of window \(job.id): \(err?.localizedDescription ?? "?")")
+                            } else if valid == nil {
+                                log("launch: window \(job.id) preview is still skewed, retrying")
+                            }
+                            DispatchQueue.main.async {
+                                guard let self else { return }
+                                if let valid, !Tile.quitting, self.loaders.contains(where: { $0 === job.tile }),
+                                    job.tile.sneak == nil
+                                {
+                                    self.sneak(valid, over: job.tile)
+                                    accepted += 1
+                                    log(
+                                        "launch: window \(job.id) shown after \(Int((CACurrentMediaTime() - t0) * 1000)) ms"
+                                    )
+                                }
+                                inFlight -= 1
+                                pump()
+                            }
+                        }
+                    }
+                    if inFlight == 0, nextIdx >= jobs.count { finishBatch() }
+                }
+                pump()
             }
         }
     }
@@ -909,6 +960,7 @@ extension CanvasView {
         let l = CALayer()
         l.contents = img
         l.cornerRadius = t.layer.cornerRadius
+        l.cornerCurve = .continuous
         l.masksToBounds = true
         l.zPosition = 1
         l.staysSharpWhenSmaller()
@@ -933,6 +985,7 @@ extension CanvasView {
     func fitSneak(_ t: Tile) {
         guard let l = t.sneak, let p = asCGImage(l.contents) else { return }
         l.frame = t.layer.bounds
+        l.cornerRadius = t.layer.cornerRadius
         l.contentsRect = fillPart(CGSize(width: p.width, height: p.height), into: l.bounds.size)
     }
 
@@ -1328,9 +1381,9 @@ extension CanvasView {
                 t.lod = LOD(res: 0, fps: 0)
             }
         }
-        // a new window that never sent a picture: the paused look, not the skeleton under it
-        // One that only waits for its turn keeps its launch picture until it has a real one (firstPicture).
-        if kind != nil, kind != .shared || t.sneak == nil || t.layer.contents != nil { dropFace(t) }
+        // a new window that never sent a picture: the paused look, not the skeleton under it.
+        // Shared tiles with no live contents yet keep their waking skeleton until `peekSaver` lands.
+        if kind != nil, kind != .shared || t.layer.contents != nil { dropFace(t) }
         if kind == .shared, t.staged, isWaking(t) {
             finishWaking(t, animated: true)
         } else if kind != nil, kind != .shared, isWaking(t) {
@@ -1389,7 +1442,8 @@ extension CanvasView {
                 t,
                 m
                     ? .minimized
-                    : t.staged && t.region == nil && sharesPlace(t) && front[t.slot % places.count] != t.id
+                    : t.staged && t.region == nil && !inSplit(t) && sharesPlace(t)
+                        && front[t.slot % places.count] != t.id
                         ? .shared : nil)
         }
     }

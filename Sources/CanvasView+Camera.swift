@@ -7,19 +7,6 @@ func linkHolds(
     visible && proMotion && idleFor <= hold
 }
 
-/// Lightweight 30 Hz edge/bar/cursor-shape watcher used while `Hand` already draws the 120 Hz cursor on
-/// `chukki.hand` and the main-thread `CADisplayLink` stays paused. Self-stops after ~250 ms of stillness (0 wakeups/s
-/// at rest) and cancels cleanly in `deinit`.
-private final class HandWatchBox {
-    var timer: DispatchSourceTimer?
-    var stillTicks = 0
-    deinit {
-        timer?.cancel()
-        timer = nil
-    }
-}
-private var handWatchAssocKey: UInt8 = 0
-
 extension CanvasView {
     private static var pendingSwap: [CGWindowID: Any] = [:]
     private static var onesSwap: [CGWindowID: (Any, UInt64)] = [:]
@@ -207,31 +194,22 @@ extension CanvasView {
         return nil
     }
 
-    private var handWatchBox: HandWatchBox {
-        if let box = objc_getAssociatedObject(self, &handWatchAssocKey) as? HandWatchBox { return box }
-        let box = HandWatchBox()
-        objc_setAssociatedObject(self, &handWatchAssocKey, box, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-        return box
-    }
-
-    private func stopHandWatch() {
-        let box = handWatchBox
-        box.timer?.cancel()
-        box.timer = nil
-        box.stillTicks = 0
+    func stopHandWatch() {
+        handWatchTimer?.cancel()
+        handWatchTimer = nil
+        handWatchStill = 0
     }
 
     /// Runs lightweight 30 Hz edge/bar/cursor-shape checks without main-thread `CATransaction`s while `Hand` draws
     /// the 120 Hz cursor off-main and `CADisplayLink` is paused; cancels itself after ~250 ms of cursor stillness.
-    private func armHandWatch() {
-        let box = handWatchBox
-        box.stillTicks = 0
-        guard box.timer == nil else { return }
+    func armHandWatch() {
+        handWatchStill = 0
+        guard handWatchTimer == nil else { return }
         let t = DispatchSource.makeTimerSource(queue: .main)
         t.schedule(deadline: .now() + .milliseconds(33), repeating: .milliseconds(33), leeway: .milliseconds(5))
-        t.setEventHandler { [weak self, weak box] in
-            guard let self, let box else { return }
-            guard self.inside != nil, hand != nil, !self.outOfSight, !self.systemAsleep,
+        t.setEventHandler { [weak self] in
+            guard let self else { return }
+            guard self.inside != nil, hand != nil, !self.outOfSight, !self.systemAsleep, !self.isScreenLocked,
                 self.link?.isPaused != false
             else {
                 self.stopHandWatch()
@@ -239,19 +217,19 @@ extension CanvasView {
             }
             if let p = CGEvent(source: nil)?.location {
                 if p != self.handWas {
-                    box.stillTicks = 0
+                    self.handWatchStill = 0
                     Tile.noteDirectInput(scroll: false)
                     self.followHand(stagePoint: p)
                     if self.inside != nil { self.refreshCursorShape() }
                 } else {
-                    box.stillTicks += 1
-                    if box.stillTicks >= 8 { self.stopHandWatch() }
+                    self.handWatchStill += 1
+                    if self.handWatchStill >= 8 { self.stopHandWatch() }
                 }
             } else {
                 self.stopHandWatch()
             }
         }
-        box.timer = t
+        handWatchTimer = t
         t.resume()
     }
 
@@ -837,6 +815,9 @@ extension CanvasView {
                 if !awake.isHidden { awake.isHidden = true }
                 lastTick = 0
                 link.isPaused = true
+                // Keep 30 Hz edge/bar/cursor-shape watching alive across the link pause during continuous motion
+                // inside a tile so cursor shapes and edge/seam/FocusBar exits never stall up to 500 ms.
+                if handOwnsCursor, !outOfSight, !systemAsleep, !isScreenLocked { armHandWatch() }
             } else {
                 stir()
             }

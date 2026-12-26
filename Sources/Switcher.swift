@@ -1108,6 +1108,7 @@ extension CanvasView {
         let cachedPreviews = switcher?.modalPreviewCache ?? [:]
         switcher?.modalPreviewCache.removeAll()
         switcher = nil
+        if m.kind == .switcher { cancelCloseProbes() }
         if !cachedPreviews.isEmpty {
             CATransaction.begin()
             CATransaction.setDisableActions(true)

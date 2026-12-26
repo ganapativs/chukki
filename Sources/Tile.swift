@@ -123,12 +123,6 @@ final class Tile: NSObject, SCStreamOutput {
             Tile.lock.unlock()
         }
     }
-    /// Remaining WindowServer quiet time for `0 -> 1` stream starts (2.0 s after stage creation, 1.5 s after
-    /// full-screen enter, 2.6 s after hardware display changes; ignores XDR brightness-fade notices).
-    static var streamGateRemaining: () -> Double = { DisplayGate.remainingForStreamStart() }
-    /// Remaining WindowServer quiet time for `1 -> N` non-priority stream starts: matches `remainingForStreamStart()`
-    /// so real display transitions wait 2.6 s, stage creation waits 2.0 s, and XDR brightness fades never stall streams.
-    static var hardwareGateRemaining: () -> Double = { DisplayGate.remainingForStreamStart() }
     static var onStreamSlotFreed: (() -> Void)?  // main thread: wakes deferred tiles when a live stream ends
     static var isSystemAsleep: (() -> Bool)?  // main thread: blocks stream churn while entering sleep
     static var isOutOfSight: (() -> Bool)?  // main thread: blocks deferred fresh stream starts after leaving Space
@@ -967,11 +961,12 @@ final class Tile: NSObject, SCStreamOutput {
         #endif
         if shouldGate, willStartNewStream {
             let now = CACurrentMediaTime()
+            let gateRemaining = DisplayGate.remainingForStreamStart(at: now)
             let delay = Tile.streamStartDelay(
                 activeStreams: curActiveStreams,
-                displayGateRemaining: Tile.streamGateRemaining(),
+                displayGateRemaining: gateRemaining,
                 sinceSpaceChange: now - lastSpace,
-                hardwareGateRemaining: Tile.hardwareGateRemaining(),
+                hardwareGateRemaining: gateRemaining,
                 priority: priority || isPriority)
             if delay > 0.005 {
                 deferredFresh = deferredFresh || fresh
@@ -1315,11 +1310,13 @@ final class Tile: NSObject, SCStreamOutput {
                 // Re-check the Space/display CA-fence gate inside startQueue so a transition landing while this
                 // tile waited behind another tile's startCapture never launches mid-fence.
                 let activeBeforeMe = max(0, Tile.activeStreams - (reservedSlot ? 1 : 0))
+                let nowInFlight = CACurrentMediaTime()
+                let gateRemaining = DisplayGate.remainingForStreamStart(at: nowInFlight)
                 let inFlightDelay = Tile.streamStartDelay(
                     activeStreams: activeBeforeMe,
-                    displayGateRemaining: Tile.streamGateRemaining(),
-                    sinceSpaceChange: CACurrentMediaTime() - Tile._lastSpaceChangeAt,
-                    hardwareGateRemaining: Tile.hardwareGateRemaining(),
+                    displayGateRemaining: gateRemaining,
+                    sinceSpaceChange: nowInFlight - Tile._lastSpaceChangeAt,
+                    hardwareGateRemaining: gateRemaining,
                     priority: priority || self._priority)
                 if inFlightDelay > 0.005 {
                     if reservedSlot { Tile.activeStreams = max(0, Tile.activeStreams - 1) }

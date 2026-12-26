@@ -195,7 +195,7 @@ final class CloseConfirmCheckbox: NSView {
     private let check = NSImageView()
     private let label: NSTextField
     private var currentTheme = Settings.shared.theme
-    private var hovered = false
+    private var hovered = false, pressed = false
 
     init(title: String, theme: Theme) {
         self.currentTheme = theme
@@ -205,7 +205,7 @@ final class CloseConfirmCheckbox: NSView {
         box.cornerRadius = 4
         box.cornerCurve = .continuous
         box.frame = CGRect(x: 0, y: 8, width: 14, height: 14)
-        box.actions = Chrome.still("backgroundColor", "borderColor", "borderWidth")
+        box.actions = Chrome.still("backgroundColor", "borderColor", "borderWidth", "transform", "opacity")
         layer!.addSublayer(box)
 
         check.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)?
@@ -245,8 +245,31 @@ final class CloseConfirmCheckbox: NSView {
         hovered = false
         paint(theme: currentTheme)
     }
+    private func applyPressedVisual(_ down: Bool) {
+        if calm {
+            box.opacity = down ? 0.6 : 1
+            box.transform = CATransform3DIdentity
+        } else {
+            box.opacity = 1
+            box.transform = down ? CATransform3DMakeScale(0.94, 0.94, 1) : CATransform3DIdentity
+        }
+    }
     override func mouseDown(with e: NSEvent) {
-        toggle()
+        pressed = true
+        applyPressedVisual(true)
+    }
+    override func mouseDragged(with e: NSEvent) {
+        let inside = bounds.contains(convert(e.locationInWindow, from: nil))
+        if inside != pressed {
+            pressed = inside
+            applyPressedVisual(inside)
+        }
+    }
+    override func mouseUp(with e: NSEvent) {
+        let inside = pressed && bounds.contains(convert(e.locationInWindow, from: nil))
+        pressed = false
+        applyPressedVisual(false)
+        if inside { toggle() }
     }
     override func accessibilityPerformPress() -> Bool {
         toggle()
@@ -322,7 +345,6 @@ final class CloseConfirmController: NSObject {
     private var headerIconWellLayer: CALayer?
     private var headerSymbolView: NSImageView?
     private var headerBadgeLayer: CALayer?
-    private var headerBadgeCutout: CALayer?
 
     private let headlineField: NSTextField
     private let subtitleField: NSTextField
@@ -474,16 +496,11 @@ final class CloseConfirmController: NSObject {
                 headerSymbolView = sym
             }
 
-            // Crisp 16x16 destructive badge anchored bottom-right over the browser icon.
-            let cutout = CALayer()
-            cutout.frame = CGRect(x: 22, y: 0, width: 18, height: 18)
-            cutout.cornerRadius = 9
-            headerIconBox.layer!.addSublayer(cutout)
-            headerBadgeCutout = cutout
-
+            // Crisp 16x16 destructive badge anchored bottom-right over the browser icon with a subtle hairline ring.
             let badge = CALayer()
             badge.frame = CGRect(x: 23, y: 1, width: 16, height: 16)
             badge.cornerRadius = 8
+            badge.borderWidth = 1
             headerIconBox.layer!.addSublayer(badge)
             headerBadgeLayer = badge
 
@@ -646,8 +663,8 @@ final class CloseConfirmController: NSObject {
             headerIconWellLayer?.borderWidth = highContrast ? 1 : Tokens.hairline
             headerIconWellLayer?.borderColor = th.ink(highContrast ? 0.40 : 0.14).cgColor
             headerSymbolView?.contentTintColor = th.ink(secondary)
-            headerBadgeCutout?.backgroundColor = Tokens.solid(light: light).cgColor
             headerBadgeLayer?.backgroundColor = dangerFill.cgColor
+            headerBadgeLayer?.borderColor = th.ink(light ? 0.08 : 0.14).cgColor
         } else {
             headerIconWellLayer?.backgroundColor = danger.withAlphaComponent(0.14).cgColor
             headerIconWellLayer?.borderWidth = highContrast ? 1 : Tokens.hairline
@@ -663,7 +680,7 @@ final class CloseConfirmController: NSObject {
         for iv in rowFallbackIcons { iv.contentTintColor = th.ink(secondary) }
         for pill in rowPills {
             if pill.danger {
-                pill.container.layer?.backgroundColor = danger.withAlphaComponent(0.14).cgColor
+                pill.container.layer?.backgroundColor = danger.withAlphaComponent(0.12).cgColor
                 pill.container.layer?.borderWidth = highContrast ? 1 : 0
                 pill.container.layer?.borderColor = danger.withAlphaComponent(0.55).cgColor
                 pill.label.textColor = danger
@@ -700,14 +717,15 @@ final class CloseConfirmController: NSObject {
         let radius: CGFloat
         switch focused {
         case .cancel:
-            targetFrame = cancelButton.frame.insetBy(dx: -2.5, dy: -2.5)
-            radius = 17.5
+            targetFrame = cancelButton.frame.insetBy(dx: -3.5, dy: -3.5)
+            radius = 18.5
         case .confirm:
-            targetFrame = confirmButton.frame.insetBy(dx: -2.5, dy: -2.5)
-            radius = 17.5
+            targetFrame = confirmButton.frame.insetBy(dx: -3.5, dy: -3.5)
+            radius = 18.5
         case .dontAsk:
-            targetFrame = checkbox.frame.insetBy(dx: -3, dy: -1)
-            radius = 7
+            targetFrame = CGRect(
+                x: checkbox.frame.minX - 2, y: checkbox.frame.minY + 4, width: checkbox.frame.width + 2, height: 22)
+            radius = 6
         }
         focusRing.frame = targetFrame
         focusRing.cornerRadius = radius
@@ -866,6 +884,11 @@ extension CanvasView {
         requestClose([t], onImmediateClose: nil)
     }
 
+    /// Cancels all in-flight Tier 2 close-confirmation AX probes (on quit, Switcher dismiss, or sheet open).
+    func cancelCloseProbes() {
+        closeProbes.removeAll()
+    }
+
     /// Routes every user-initiated close through a 3-tier non-blocking tab-count pipeline:
     /// - Tier 0 (0 ms sync): setting OFF or all targets are standalone web apps -> closeAll immediately.
     /// - Tier 1 (< 0.5 ms sync): `#if HOOKS` provider or connected ExtensionBridge (unambiguous titles).
@@ -879,13 +902,18 @@ extension CanvasView {
 
         // Coalesce rapid double-clicks on the same window(s) while an AX probe is already in flight.
         let targetIDs = Set(targets.map(\.id))
-        if !closeProbePendingIDs.isEmpty, targetIDs.isSubset(of: closeProbePendingIDs) { return }
+        if closeProbes.values.contains(where: { targetIDs.isSubset(of: $0) }) { return }
 
-        // Tier 0: 0 ms sync fast path — zero allocations, zero IPC.
+        func cancelOverlappingProbes() {
+            for (k, ids) in closeProbes where !ids.isDisjoint(with: targetIDs) {
+                closeProbes.removeValue(forKey: k)
+            }
+        }
+
+        // Tier 0: 0 ms sync fast path — zero allocations, zero IPC. Keep disjoint in-flight probes intact.
         let confirmEnabled = Settings.shared.bool(.confirmCloseMultiTab)
         if !confirmEnabled || targets.allSatisfy(\.isWeb) {
-            closeProbeGen &+= 1
-            closeProbePendingIDs.removeAll()
+            cancelOverlappingProbes()
             onImmediateClose?()
             closeAll(targets)
             return
@@ -930,26 +958,25 @@ extension CanvasView {
         }
 
         if toProbe.isEmpty {
-            closeProbeGen &+= 1
-            closeProbePendingIDs.removeAll()
+            cancelOverlappingProbes()
             finishCloseProbe(targets: targets, results: resolved, onImmediateClose: onImmediateClose)
             return
         }
 
-        // Tier 2: off-main parallel AX probe with a hard 120 ms deadline.
-        closeProbeGen &+= 1
-        let gen = closeProbeGen
+        // Tier 2: off-main parallel AX probe with a hard 120 ms deadline, tracked per-request so unrelated
+        // simultaneous closes are never cancelled and weak timeoutWork avoids retaining CloseProbeCollector.
+        closeProbeSeq &+= 1
+        let reqID = closeProbeSeq
         let orderedIDs = targets.map(\.id)
-        closeProbePendingIDs = targetIDs
+        closeProbes[reqID] = targetIDs
         let collector = CloseProbeCollector(initial: resolved, pending: toProbe.count)
         let axDeadline = CACurrentMediaTime() + 0.115
 
-        var timeoutWork: DispatchWorkItem?
+        weak var timeoutWork: DispatchWorkItem?
         let completeOnMain = { [weak self] in
-            guard let self, self.closeProbeGen == gen, !Tile.quitting else { return }
-            self.closeProbeGen &+= 1
+            guard let self, self.closeProbes.removeValue(forKey: reqID) != nil else { return }
             timeoutWork?.cancel()
-            self.closeProbePendingIDs.removeAll()
+            guard !Tile.quitting else { return }
 
             collector.lock.lock()
             let finalResults = collector.results
@@ -976,10 +1003,13 @@ extension CanvasView {
                 var count: TabCountResult = .unknown
                 var foundStrip: AXUIElement?
                 if CACurrentMediaTime() < axDeadline {
+                    let ownedAX = input.ax == nil
                     let winAX = input.ax ?? input.pid.flatMap { axWindow(input.id, pid: $0, known: nil) }
                     if let winAX {
-                        AXUIElementSetMessagingTimeout(winAX, 0.12)
-                        defer { AXUIElementSetMessagingTimeout(winAX, 0) }
+                        // Never mutate AX messaging timeout on shared `t.ax` (used concurrently by axQueue/pidAXQueue);
+                        // only set it on freshly constructed elements owned by this probe.
+                        if ownedAX { AXUIElementSetMessagingTimeout(winAX, 0.12) }
+                        defer { if ownedAX { AXUIElementSetMessagingTimeout(winAX, 0) } }
                         let probe = BrowserRegistry.shared.fastTabCount(
                             for: input.id, windowTitle: input.windowTitle, ax: winAX,
                             cachedStrip: input.cachedStrip, pid: input.pid ?? 0, bundleID: input.bundleID,
@@ -1044,6 +1074,7 @@ extension CanvasView {
     }
 
     func openCloseConfirm(_ model: CloseConfirmModel, targets: [Tile]) {
+        cancelCloseProbes()
         let controller = CloseConfirmController(canvas: self, model: model, targets: targets)
         openModal(.closeConfirm, controller.panel)
         closeConfirm = controller

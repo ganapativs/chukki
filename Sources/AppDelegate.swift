@@ -593,24 +593,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             case .leaveFullScreen:
                 canvas?.letGo()
                 canvas?.homeFirst()
-                // Wait for DisplayGate (any hardware display or fullscreen transition) as well as recent stageAt so
-                // full-screen exit never overlaps a display change.
-                let gateWait = DisplayGate.remaining()
-                let stageWait = DisplayGate.quietSeconds - (CACurrentMediaTime() - (canvas?.stageAt ?? -99))
-                let rawWait = max(gateWait, stageWait)
-                let wait = rawWait > 0 ? min(DisplayGate.quietSeconds + 0.05, rawWait + 0.05) : 0
-                let go = { [weak self] in
-                    guard let self, self.leaving else { return }
-                    self.leftAt = CACurrentMediaTime()
-                    self.window.toggleFullScreen(nil)
-                    self.leaveTimeout()
-                }
-                guard wait > 0 else {
-                    go()
-                    continue
-                }
-                log("quit: waits \(Int(wait * 1000)) ms for the hidden display's change")
-                RunLoop.main.add(Timer(timeInterval: wait, repeats: false) { _ in go() }, forMode: .common)
+                // Wait for DisplayGate (any hardware display or fullscreen transition) as well as recent stageAt,
+                // re-checking when the timer fires so a mid-wait display change never overlaps full-screen exit.
+                leaveFullScreenWhenQuiet()
             case .vanish:
                 canvas?.letGo()
                 vanish()
@@ -644,6 +629,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 }
             }
         }
+    }
+    /// Waits for both `DisplayGate.remaining()` and recent `stageAt`, re-checking when the timer fires so a
+    /// mid-wait hardware display reconfiguration never overlaps `toggleFullScreen(nil)` on quit.
+    private func leaveFullScreenWhenQuiet() {
+        guard leaving else { return }
+        let gateWait = DisplayGate.remaining()
+        let stageWait = DisplayGate.quietSeconds - (CACurrentMediaTime() - (canvas?.stageAt ?? -99))
+        let rawWait = max(gateWait, stageWait)
+        if rawWait > 0.01 {
+            let wait = min(DisplayGate.quietSeconds + 0.05, rawWait + 0.05)
+            log("quit: waits \(Int(wait * 1000)) ms for the hidden display's change")
+            RunLoop.main.add(
+                Timer(timeInterval: wait, repeats: false) { [weak self] _ in
+                    self?.leaveFullScreenWhenQuiet()
+                }, forMode: .common)
+            return
+        }
+        leftAt = CACurrentMediaTime()
+        window.toggleFullScreen(nil)
+        leaveTimeout()
     }
     private func spawnRestartOnce() {
         guard !restartSpawned else { return }

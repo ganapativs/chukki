@@ -14,14 +14,14 @@ Mode: Operate. Frame rule: while the view moves, the app sets only position, tra
 | key cap fill | ink 0.10 |
 | accent | `NSColor.controlAccentColor` for rings, lines and marks; text on the accent sits on `selectedContentBackgroundColor` in `alternateSelectedControlTextColor` |
 | modal veil | black 0.30 over the blur (Paper 0.10) |
-| danger | dark #FF5F57, Paper #C62828 (icon and pill ink, 4.5:1+); destructive button fill dark #CE302A, Paper #C62828 with pure white text (5.1:1 / 5.6:1) |
+| danger | dark #FF7870, Paper #A61C1C (icon and pill ink, 4.5:1+ over composited danger pill + context box); destructive button fill dark #CE302A, Paper #C62828 with pure white text (5.1:1 / 5.6:1) |
 | scrim | black 0.35 |
 
 Tile colours, dark themes: Red #F65A5C, Orange #FA9A1E, Yellow #F7E05A, Green #2CC76F, Mint #7DF0E0, Blue #7FB5FF, Purple #BC69F2, Pink #FF8CC8. Paper: Red #C01A3A, Orange #B85A08, Yellow #9A8600, Green #12934F, Mint #0B7068, Blue #0A86B8, Purple #6A2BC4, Pink #DE3F95. And None. Each is 3:1 or better on every surface of its themes, and text on it 4.5:1 (`--selfcheck`).
 
 **Type.** System font, tabular numbers. Switcher field 20 regular (tracking -0.3). Empty-state title 22 semibold (-0.4). Sheet title 17 semibold (-0.2). Placeholder letter 24 semibold, strip letter 10 semibold. Panel title 13 semibold. Body and rows 13 regular; text on glass (toast, coach line) 13 medium. Name strip 12 medium. Key caps 11 semibold, sheet group heads 11 semibold (+0.3, secondary), captions 11 regular, badges 10 semibold.
 
-**Spacing** 2, 4, 8, 12, 16, 24, 32, 48 pt. **Radii** (continuous): map block 2, key cap 5, button 8, tile 10, swatch 10, switcher 16, toolbar 18, map and sheet 20.
+**Spacing** 2, 4, 8, 12, 16, 24, 32, 48 pt. **Radii** (continuous): map block 2, key cap 5, button 8, tile 17 on macOS 26+ (10 on older macOS, `Chrome.radius`), swatch 10, switcher 16, toolbar 18, map and sheet 20.
 
 **Edges.** Every glass panel has one static bezel: inside, a 1 pt ring white 0.16 at the top to 0.04 at the bottom; outside, a 0.5 pt line black 0.45 (Paper: ring white 0.70, line black 0.10). Increase Contrast: a 1 pt line of the ink at 0.5 instead.
 

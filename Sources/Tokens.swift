@@ -84,9 +84,9 @@ enum Tokens {
         }
         return c
     }
-    /// Destructive icon/pill ink (>= 4.5:1 on both dark and light glass/solid surfaces) and destructive button fill
-    /// paired with pure white text (5.1:1 dark / 5.6:1 light; #FF5F57 with white text is only 2.99:1).
-    static func danger(light: Bool) -> NSColor { light ? hex(0xC62828) : hex(0xFF5F57) }
+    /// Destructive icon/pill ink (>= 4.5:1 even over composited danger pill + context card on dark and light glass)
+    /// and destructive button fill paired with pure white text (5.1:1 dark / 5.6:1 light).
+    static func danger(light: Bool) -> NSColor { light ? hex(0xA61C1C) : hex(0xFF7870) }
     static func dangerFill(light: Bool) -> NSColor { light ? hex(0xC62828) : hex(0xCE302A) }
     /// A window's colours: the names in the menu and in UserDefaults, and one set for the dark themes, one for
     /// Paper. Every colour is 3:1 or better on its canvas, and text on it 4.5:1 (selfCheck).
@@ -193,10 +193,6 @@ enum Tokens {
     static var stripChange: Double { time(0.16) }  // a new name or colour on the strip
     static var fanDimIn: Double { time(0.14) }  // the windows outside an open stack
     static var fanDimOut: Double { time(0.2) }
-    // a page's full screen (PageFilm.swift): the film grows and goes back, black comes round it, still turns into moving
-    static var filmGrow: Double { time(0.34) }
-    static var filmBlack: Double { time(0.16) }
-    static var filmFade: Double { time(0.25) }
     // the pour does not run with motion off; peekWait: the stack peek, a wait and no motion
     static let pour = 0.36, peekWait = 0.25
     /// The ripple of a click on the empty canvas (DESIGN.md 12, item 7): the mesh within `radius` points cut

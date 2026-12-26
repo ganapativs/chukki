@@ -1076,19 +1076,18 @@ func renderNextGen() {
                 let openedCover = dv.pageCover
                 let openCurtainOk =
                     openedCover?.closing == false && openedCover?.layer?.zPosition == 7
-                    && openedCover?.film.contents == nil
+                    && openedCover?.black.backgroundColor == .black
                 openedCover?.wait(2.0)
                 CATransaction.flush()
                 snap(dv, "\(dir)/pagefilm-wait.png")
-                dv.pageCover?.releaseHeld()
                 dv.pageCover?.removeFromSuperview()
                 dv.pageCover = nil
                 // Null videoPart: enter shows pure black curtain at zPosition 7 with zero crop ghosting.
                 vt.videoPart = .null
                 dv.openFilm(vt)
                 let blackAloneEnter =
-                    dv.pageCover != nil && dv.pageCover?.film.contents == nil && dv.pageCover?.layer?.zPosition == 7
-                dv.pageCover?.releaseHeld()
+                    dv.pageCover != nil && dv.pageCover?.black.backgroundColor == .black
+                    && dv.pageCover?.layer?.zPosition == 7
                 dv.pageCover?.removeFromSuperview()
                 dv.pageCover = nil
                 dv.page = (vt.id, vt.size, false)
@@ -1097,8 +1096,7 @@ func renderNextGen() {
                 dv.page = nil  // Must NOT tear down an active closing cover
                 let closeSurvivesPageNil =
                     earlyCloseCover?.closing == true && dv.pageCover === earlyCloseCover
-                    && earlyCloseCover?.layer?.zPosition == 7 && earlyCloseCover?.film.contents == nil
-                dv.pageCover?.releaseHeld()
+                    && earlyCloseCover?.layer?.zPosition == 7 && earlyCloseCover?.black.backgroundColor == .black
                 dv.pageCover?.removeFromSuperview()
                 dv.pageCover = nil
                 ok(
@@ -2838,6 +2836,25 @@ func renderNextGen() {
                 ok("Switcher located 1-tab window row", false)
             }
             msView.closeModal(animated: false)
+            // Dismissing Switcher cancels in-flight Tier 2 close probes so sheet never pops after Switcher closed;
+            // closing a disjoint web app (Tier 0) does not cancel an unrelated pending probe.
+            msView.openSwitcher()
+            msView.closeProbes[777] = [msTiles[0].id]
+            msView.closeModal(animated: false)
+            let switcherClearedProbe = msView.closeProbes.isEmpty
+            msView.closeProbes[778] = [msTiles[0].id]
+            let webTile = msView.add(
+                id: 99_779, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 900, y: 0),
+                appearing: false)
+            webTile.ownerPid = 99_999_999
+            hookWeb.insert(webTile.id)
+            defer { hookWeb.remove(webTile.id) }
+            msView.requestClose(webTile)
+            let disjointKept = msView.closeProbes[778] == [msTiles[0].id] && webTile.closing
+            msView.cancelCloseProbes()
+            ok(
+                "Switcher closeModal cancels pending probes and disjoint Tier 0 web-app close preserves unrelated probes",
+                switcherClearedProbe && disjointKept)
             msView.concealed.remove(String(msTiles[1].id))
             // Focus Mode bar hides cleanly when a confirmation modal opens.
             msView.fly = nil

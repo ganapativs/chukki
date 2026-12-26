@@ -219,19 +219,14 @@ enum DisplayGate {
     /// Remaining wait before creating the launch virtual stage: 1.5 s past full-screen entry, 2.0 s past stage
     /// creation, and full 2.6 s past any real hardware display, lid, wake, or teardown change.
     static func remainingForStageLaunch(at now: Double = CACurrentMediaTime()) -> Double {
-        lock.lock()
-        let hw = _lastHardware
-        let fs = _lastFullScreen
-        let sc = _lastStageCreated
-        lock.unlock()
-        return max(
-            0, hw + quietSeconds - now, fs + fullScreenQuietSeconds - now, sc + stageCreateQuietSeconds - now)
+        remainingForStreamStart(at: now)
     }
     static func isQuietForStageLaunch(at now: Double = CACurrentMediaTime()) -> Bool {
         remainingForStageLaunch(at: now) <= 0
     }
-    /// Remaining wait before a 0->1 `SCStream` start: 2.0 s past virtual-stage creation (past MenuBarAgent's
-    /// virtual-display update source settle), 1.5 s past full-screen entry, and 2.6 s past hardware changes.
+    /// Remaining wait before a 0->1 `SCStream` start (or launch stage creation): 2.0 s past virtual-stage creation
+    /// (past MenuBarAgent's virtual-display update source settle), 1.5 s past full-screen entry, and 2.6 s past
+    /// real hardware display changes.
     static func remainingForStreamStart(at now: Double = CACurrentMediaTime()) -> Double {
         lock.lock()
         let hw = _lastHardware

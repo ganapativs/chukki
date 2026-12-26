@@ -623,7 +623,9 @@ extension CanvasView {
             stage: base.map { d in t.reach?.union(d) ?? d } ?? .zero)
     }
     /// The pointer at stage point p, drawn at `at`, is past the part of the window that is Chrome's.
+    /// In PageFull Chrome has no resize corners, so bottom-left Play and bottom-right Exit-Fullscreen stay clickable.
     func pastEdge(_ t: Tile, _ p: CGPoint, _ r: CGRect, _ at: CGPoint) -> Bool {
+        if page?.id == t.id { return !r.contains(p) }
         let v = cam.toView(t.layer.frame)
         let k = shown(t)
         return edgeToEdge(t) ? !r.contains(p) || atCorner(at, of: v, k) : !inPage(at, of: v, k)
@@ -1046,6 +1048,8 @@ extension CanvasView {
             if hypot(p.x - d.at.x, p.y - d.at.y) < 6 { clickFocus(t) }
         }  // a drag selects text, no click
         if type == .leftMouseUp {  // you may have dragged the real window by its tab strip: put it back at its place
+            // A full-screen page owns the whole display (and may be center-cropped while wide); never snap it to a crop.
+            guard page?.id != t.id else { return }
             // Only ask Chrome for its window geometry when the press could have moved the window (top 100 pt chrome
             // header, a drag > 4 pt, or an active header grab/pull), avoiding cross-process AX IPC on normal page clicks.
             let mayHaveMovedWindow =
@@ -1054,7 +1058,9 @@ extension CanvasView {
             if mayHaveMovedWindow, let ax = t.ax {
                 axQueue.async {
                     if let f = axFrame(ax), !near(f, r) {
-                        DispatchQueue.main.async { if let q = self.place(t) { self.move(ax, to: q) { t.lookBack() } } }
+                        DispatchQueue.main.async {
+                            if self.page?.id != t.id, let q = self.place(t) { self.move(ax, to: q) { t.lookBack() } }
+                        }
                     }
                 }
             }

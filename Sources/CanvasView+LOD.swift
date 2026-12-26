@@ -274,7 +274,12 @@ extension CanvasView {
         // instead of waiting on NSView.displayLink (which macOS pauses off-Space), keep crisp 2x heldPictures for
         // visible tiles, cover every staged window so Chrome halts GPU painting, and leave CGVirtualDisplay alive
         // for zero DisplayGate churn on return.
+        // Out of sight: drop to 1 fps/60 s anchor, clear focus-grace timers, and hide SteadyLight.
         if outOfSight {
+            for t in tiles.values where t.focusLeftInsideAt != 0 {
+                t.focusLeftInsideAt = 0
+                t.wasFocusInside = false
+            }
             let now = CACurrentMediaTime()
             // Snap only flights/steering that were already running before leaving sight (never a brand-new flight).
             if let target = (fly.flatMap { now - $0.t0 > 0.5 ? $0.to : nil })
@@ -422,8 +427,8 @@ extension CanvasView {
                         let leftAt = now
                         DispatchQueue.main.asyncAfter(deadline: .now() + Self.focusInsideGrace + 0.02) {
                             [weak self, weak t] in
-                            guard let self, let t, self.focus === t, self.inside !== t,
-                                t.focusLeftInsideAt == leftAt
+                            guard let self, let t, !Tile.quitting, !self.outOfSight, !self.systemAsleep,
+                                self.focus === t, self.inside !== t, t.focusLeftInsideAt == leftAt
                             else { return }
                             t.wasFocusInside = false
                             t.focusLeftInsideAt = 0

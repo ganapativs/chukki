@@ -676,8 +676,9 @@ extension CanvasView {
         splits = splits.map { $0.same(was) ? p : $0 }
         splitPair = p
         guard splitSeam != nil else { return }  // still on the way in: the landing lays it out
-        if places.count == 1, let l = tiles[p.left], let r = tiles[p.right] { liveHalves(l, r) }
+        // Layout before liveHalves so `l.want` reflects the new ratio/swap before `place(r)` computes the right origin.
         layoutSplitPair(p, animated: true)
+        if places.count == 1, let l = tiles[p.left], let r = tiles[p.right] { liveHalves(l, r) }
         savePlaces()
     }
     func setSplitRatio(_ ratio: SplitRatio) {

@@ -132,13 +132,17 @@ func axWindows(_ pid: pid_t) -> [AXUIElement] {
 }
 
 /// All tab lists of a browser window (horizontal top bar and vertical sidebar), non-empty strips first.
-func findTabStrips(_ w: AXUIElement) -> [AXUIElement] {
+/// Pass a finite `deadline` (`CACurrentMediaTime()` clock) for bounded close-confirmation probes.
+func findTabStrips(_ w: AXUIElement, deadline: Double = .infinity) -> [AXUIElement] {
     var q = [w]
+    var qi = 0
     var n = 0
     var strips: [AXUIElement] = []
     // Never enter AXWebArea: asking a web area for its children turns on page accessibility for every tab.
-    while !q.isEmpty, n < 360 {
-        let e = q.removeFirst()
+    while qi < q.count, n < 360 {
+        if deadline.isFinite, CACurrentMediaTime() >= deadline { break }
+        let e = q[qi]
+        qi += 1
         let role = axString(e, kAXRoleAttribute)
         n += 1
         if role == kAXTabGroupRole {
@@ -147,7 +151,7 @@ func findTabStrips(_ w: AXUIElement) -> [AXUIElement] {
         }
         if role != "AXWebArea", role != "AXMenuBar", role != "AXMenu" { q += axKids(e) }
     }
-    guard strips.count > 1 else { return strips }
+    guard strips.count > 1, !deadline.isFinite || CACurrentMediaTime() < deadline else { return strips }
     let tagged = strips.map { ($0, !axKids($0).isEmpty) }
     return tagged.filter(\.1).map(\.0) + tagged.filter { !$0.1 }.map(\.0)
 }

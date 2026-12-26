@@ -3382,19 +3382,22 @@
                     && abs(DisplayGate.remaining(at: 502.0) - 0.6) < 0.001,
                 "DisplayGate stage creation enforces 2.0 s stream start floor and 2.6 s general quiet window")
 
-            // Tile stream/hardware gate closures route through DisplayGate.remainingForStreamStart(), ignoring
-            // XDR brightness-fade notices (`real: false`) while respecting 2.0 s stage-create and 2.6 s hardware gates.
+            // DisplayGate.remainingForStreamStart() ignores non-real XDR brightness-fade marks while honoring
+            // 2.0 s stage-create and 2.6 s hardware quiet windows (and matches remainingForStageLaunch).
             let nowGate = CACurrentMediaTime()
             DisplayGate.lastChange = nowGate - 10.0
             DisplayGate.markChanged(at: nowGate, real: false)
             assert(
-                Tile.streamGateRemaining() == 0 && Tile.hardwareGateRemaining() == 0,
-                "Tile stream/hardware gates ignore non-real XDR brightness-fade DisplayGate marks")
+                DisplayGate.remainingForStreamStart(at: nowGate) == 0
+                    && DisplayGate.remainingForStageLaunch(at: nowGate) == 0,
+                "DisplayGate launch/stream gates ignore non-real XDR brightness-fade marks")
             DisplayGate.markStageCreated(at: nowGate - 1.0)
             assert(
-                Tile.streamGateRemaining() > 0.5 && Tile.streamGateRemaining() <= 1.05
-                    && Tile.hardwareGateRemaining() > 0.5 && Tile.hardwareGateRemaining() <= 1.05,
-                "Tile stream/hardware gates honor DisplayGate.remainingForStreamStart() 2.0 s stage-create window")
+                DisplayGate.remainingForStreamStart(at: nowGate) > 0.5
+                    && DisplayGate.remainingForStreamStart(at: nowGate) <= 1.05
+                    && DisplayGate.remainingForStageLaunch(at: nowGate)
+                        == DisplayGate.remainingForStreamStart(at: nowGate),
+                "DisplayGate launch/stream gates honor 2.0 s stage-create window consistently")
         }
 
         // Virtual-display vendor check, mirrored slave exclusion, and own-stage topology classification.
@@ -3455,7 +3458,7 @@
             let track = Song(title: "Track A", by: "Artist A")
             let s1 = CGSize(width: 1704, height: 1041)
             let s2 = CGSize(width: 861, height: 1084)
-            cache.storeSong(for: 42, title: "Track A", playing: true, size: s1, at: 100.0, hasPlayer: true, song: track)
+            cache.storeSong(for: 42, title: "Track A", playing: true, size: s1, at: 100.0, song: track)
             assert(
                 cache.cachedSong(for: 42, title: "Track A", playing: true, size: s1, now: 110.0) == track
                     && cache.cachedSong(for: 42, title: "Track A", playing: true, size: s2, now: 105.0) == track
@@ -3481,9 +3484,65 @@
                     sinceSpaceChange: 2.0)
                 && CanvasView.shouldDeferSetLive(
                     outOfSight: false, stageNarrow: false, systemAsleep: false, screenLocked: false,
-                    sinceSpaceChange: 0.2),
-            "CanvasView.shouldDeferSetLive defers OOS stageNarrow widening, sleep, inactive session, lock, and Space switches"
+                    sinceSpaceChange: 0.2)
+                && CanvasView.shouldDeferSetLive(
+                    outOfSight: false, stageNarrow: false, systemAsleep: false, screenLocked: false,
+                    sinceSpaceChange: 2.0, sinceFingers: 0.5),
+            "CanvasView.shouldDeferSetLive defers OOS stageNarrow widening, sleep, inactive session, lock, Space, and trackpad swipes"
         )
+        // P0/P1 safety gates: fitProbe no sync recursion, narrowStage Space/OOS/lock/swipe, sneakPictures launch
+        // quiet deferral, and Hand progressive rest backoff.
+        assert(
+            Perf.fitProbeGate(displayQuiet: false, asleep: false, lidAway: false) == .waitDisplayGate
+                && Perf.fitProbeGate(displayQuiet: true, asleep: true, lidAway: false) == .deferRetry
+                && Perf.fitProbeGate(displayQuiet: true, asleep: false, lidAway: true) == .deferRetry
+                && Perf.fitProbeGate(displayQuiet: true, asleep: false, lidAway: false) == .ready,
+            "Perf.fitProbeGate defers async when DisplayGate is quiet during sleep/lidAway instead of recursing")
+        assert(
+            CanvasView.mayNarrowStage(
+                displayQuiet: true, outsEmpty: true, dyingEmpty: true, systemAsleep: false, sessionInactive: false,
+                outOfSight: false, lidClosed: false, screenLocked: false, hasRealDisplay: true,
+                sinceSpaceChange: 1.0, sinceFingers: 2.0)
+                && !CanvasView.mayNarrowStage(
+                    displayQuiet: true, outsEmpty: true, dyingEmpty: true, systemAsleep: false, sessionInactive: false,
+                    outOfSight: true, lidClosed: false, screenLocked: false, hasRealDisplay: true,
+                    sinceSpaceChange: 1.0, sinceFingers: 2.0)
+                && !CanvasView.mayNarrowStage(
+                    displayQuiet: true, outsEmpty: true, dyingEmpty: true, systemAsleep: false, sessionInactive: false,
+                    outOfSight: false, lidClosed: false, screenLocked: true, hasRealDisplay: true,
+                    sinceSpaceChange: 1.0, sinceFingers: 2.0)
+                && !CanvasView.mayNarrowStage(
+                    displayQuiet: true, outsEmpty: true, dyingEmpty: true, systemAsleep: false, sessionInactive: false,
+                    outOfSight: false, lidClosed: false, screenLocked: false, hasRealDisplay: true,
+                    sinceSpaceChange: 0.2, sinceFingers: 2.0)
+                && !CanvasView.mayNarrowStage(
+                    displayQuiet: true, outsEmpty: true, dyingEmpty: true, systemAsleep: false, sessionInactive: false,
+                    outOfSight: false, lidClosed: false, screenLocked: false, hasRealDisplay: true,
+                    sinceSpaceChange: 1.0, sinceFingers: 0.8),
+            "CanvasView.mayNarrowStage blocks narrowStage when outOfSight, locked, mid-Space, or mid-swipe")
+        let spaceDelay = CanvasView.sneakPicturesDelay(
+            now: 10.0, lastSpaceChangeAt: 9.8, lastFingersAt: 0, hasStage: false, deferredForFullScreen: true,
+            stageLaunchRemaining: 1.2)
+        let fingerDelay = CanvasView.sneakPicturesDelay(
+            now: 10.0, lastSpaceChangeAt: 5.0, lastFingersAt: 9.2, hasStage: true, deferredForFullScreen: false,
+            stageLaunchRemaining: 0)
+        assert(
+            spaceDelay.map { abs($0 - 0.3) < 0.001 } == true
+                && fingerDelay.map { abs($0 - 0.7) < 0.001 } == true
+                && CanvasView.sneakPicturesDelay(
+                    now: 10.0, lastSpaceChangeAt: 5.0, lastFingersAt: 0, hasStage: false, deferredForFullScreen: true,
+                    stageLaunchRemaining: 0.1) == nil
+                && (CanvasView.sneakPicturesDelay(
+                    now: 10.0, lastSpaceChangeAt: 5.0, lastFingersAt: 0, hasStage: false, deferredForFullScreen: false,
+                    stageLaunchRemaining: 0) ?? 0) >= 0.35,
+            "sneakPicturesDelay defers past Space/swipe/windowed-stage creation and skips imminent makeStage")
+        assert(
+            Hand.restInterval(idleFor: 0.0) == 0.03
+                && Hand.restInterval(idleFor: 1.9) == 0.03
+                && Hand.restInterval(idleFor: 2.0) == 0.10
+                && Hand.restInterval(idleFor: 7.9) == 0.10
+                && Hand.restInterval(idleFor: 8.0) == 0.25,
+            "Hand.restInterval steps idle polling cleanly 30 ms -> 100 ms -> 250 ms")
 
         // 11l. Capture/LOD/Camera/Presenter perf & safety checks: 60 Hz external gate/dedup, decoupled fastVideo +
         // sparse 1-2 Hz caret deepIdle, continuous scroll 16 KB digest stride, multi-monitor lid overlap, secondary
@@ -3585,19 +3644,10 @@
         assert(
             !SteadyLight.holds(now: 1.2, lowPower: false, maxPotential: 2.0, selfHolding: true)
                 && SteadyLight.holds(now: 1.5, lowPower: false, maxPotential: 2.0, selfHolding: true)
-                && CanvasView.shouldSuppressSteadyLight(
-                    solidActive: true, splitActive: false, directActive: true, pageFullActive: false,
-                    recentFingers: false)
-                && !CanvasView.shouldSuppressSteadyLight(
-                    solidActive: true, splitActive: false, directActive: true, pageFullActive: false,
-                    recentFingers: true)
-                && !CanvasView.shouldSuppressSteadyLight(
-                    solidActive: false, splitActive: false, directActive: true, pageFullActive: false,
-                    recentFingers: false)
-                && !CanvasView.shouldSuppressSteadyLight(
-                    solidActive: true, splitActive: true, directActive: true, pageFullActive: false,
-                    recentFingers: false),
-            "SteadyLight prevents EDR self-latching and suppresses FP16 overlay during single-tile solid direct scanout"
+                && !CanvasView.shouldHideSteadyLight(wanted: true, outOfSight: false)
+                && CanvasView.shouldHideSteadyLight(wanted: true, outOfSight: true)
+                && CanvasView.shouldHideSteadyLight(wanted: false, outOfSight: false),
+            "SteadyLight prevents cross-screen EDR self-latching and hides only when unwanted or out of sight"
         )
         assert(
             CanvasView.mayStir(solidActive: false, directActive: false)
@@ -3712,15 +3762,32 @@
         closeConfirmCheck()
     }
 
-    /// Multi-tab close confirmation: WCAG AA danger token contrast, pure CloseConfirmModel rules, and adapter helpers.
+    /// Multi-tab close confirmation: WCAG AA danger token contrast (including composited danger pill over context box),
+    /// pure CloseConfirmModel rules, and adapter helpers.
     private func closeConfirmCheck() {
+        func blend(_ fg: NSColor, alpha a: CGFloat, over bg: NSColor) -> NSColor {
+            let f = fg.usingColorSpace(.sRGB)!
+            let b = bg.usingColorSpace(.sRGB)!
+            return NSColor(
+                srgbRed: f.redComponent * a + b.redComponent * (1 - a),
+                green: f.greenComponent * a + b.greenComponent * (1 - a),
+                blue: f.blueComponent * a + b.blueComponent * (1 - a),
+                alpha: 1)
+        }
         for light in [false, true] {
             let surf = Tokens.solid(light: light)
+            let inkBase = light ? NSColor.black : NSColor.white
+            let contextBg = blend(inkBase, alpha: 0.055, over: surf)
             let dangerInk = Tokens.danger(light: light)
             let dangerFill = Tokens.dangerFill(light: light)
+            let pillBg = blend(dangerInk, alpha: 0.12, over: contextBg)
             assert(
                 contrast(dangerInk, 1, on: surf) >= 4.5,
                 "Tokens.danger(light: \(light)) must be >= 4.5:1 on solid surface, got \(contrast(dangerInk, 1, on: surf))"
+            )
+            assert(
+                contrast(dangerInk, 1, on: pillBg) >= 4.5,
+                "Tokens.danger(light: \(light)) must be >= 4.5:1 on composited danger pillBg, got \(contrast(dangerInk, 1, on: pillBg))"
             )
             assert(
                 contrast(.white, 1, on: dangerFill) >= 4.5,
@@ -3819,6 +3886,24 @@
                 && !ChromiumAdapter.indicatesCollapsedTabGroup("Work, tab group, expanded")
                 && !ChromiumAdapter.indicatesCollapsedTabGroup("New Tab"),
             "Chromium collapsed tab group classifier avoids false positives on expanded groups and regular buttons")
+        assert(
+            ChromiumAdapter.resolveChromiumTabCount(
+                stripCount: .exact(0), hasStrip: true, hasCollapsedGroup: true, hasWindowChildren: true)
+                == .atLeast(2)
+                && ChromiumAdapter.resolveChromiumTabCount(
+                    stripCount: .exact(0), hasStrip: true, hasCollapsedGroup: false, hasWindowChildren: true)
+                    == .unknown
+                && ChromiumAdapter.resolveChromiumTabCount(
+                    stripCount: .exact(1), hasStrip: true, hasCollapsedGroup: true, hasWindowChildren: true)
+                    == .atLeast(2)
+                && ChromiumAdapter.resolveChromiumTabCount(
+                    stripCount: .exact(0), hasStrip: false, hasCollapsedGroup: false, hasWindowChildren: true)
+                    == .exact(1)
+                && ChromiumAdapter.resolveChromiumTabCount(
+                    stripCount: .exact(0), hasStrip: false, hasCollapsedGroup: false, hasWindowChildren: false)
+                    == .unknown,
+            "ChromiumAdapter resolves collapsed tab groups (0 or 1 visible tab) and collapsed sidebars safely without silent close"
+        )
         assert(
             SafariAdapter.isTabSidebarOutline(
                 role: "AXOutline", identifier: "SidebarTabGroupsOutline", description: nil)

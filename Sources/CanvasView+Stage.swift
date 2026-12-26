@@ -403,7 +403,6 @@ extension CanvasView {
             // in its corner before the canvas goes full screen: a display change in the middle of
             // that took the canvas off the screen for 0.5 to 0.8 s
             placeDisplays(Array(zip(stageIDs, stageHomes)), markAsStageCreate: true)
-            DisplayGate.markStageCreated()
             stageShapeSeen = stageIDs.map(stageShape)  // the streams start on these shapes
         }
         guard !stages.isEmpty else {
@@ -558,13 +557,14 @@ extension CanvasView {
 
     var liveWanted: Int { Int(Settings.shared.string(.liveWindows)) ?? 2 }
     /// Pure gate for `setLive()`: defers stage swaps during sleep, inactive GUI sessions, lock screen, recent Space
-    /// switches, or automatic `stageNarrow` widening while Chukki is out of sight (preventing background display
-    /// reconfigs on other Spaces).
+    /// switches or trackpad swipes, or automatic `stageNarrow` widening while Chukki is out of sight.
     static func shouldDeferSetLive(
         outOfSight: Bool, stageNarrow: Bool, systemAsleep: Bool, sessionInactive: Bool = false,
-        screenLocked: Bool, sinceSpaceChange: Double
+        screenLocked: Bool, sinceSpaceChange: Double, sinceFingers: Double = 2.0
     ) -> Bool {
-        if systemAsleep || sessionInactive || screenLocked || sinceSpaceChange < 0.5 { return true }
+        if systemAsleep || sessionInactive || screenLocked || sinceSpaceChange < 0.5 || sinceFingers < 1.5 {
+            return true
+        }
         return stageNarrow && outOfSight
     }
     /// The hidden display in the shape it should have: Live windows changed in Settings, or a page's full screen made
@@ -596,10 +596,11 @@ extension CanvasView {
         if lidClosed()
             || Self.shouldDeferSetLive(
                 outOfSight: outOfSight, stageNarrow: stageNarrow, systemAsleep: systemAsleep,
-                sessionInactive: sessionInactive, screenLocked: screenLocked(),
-                sinceSpaceChange: now - Tile.lastSpaceChangeAt)
+                sessionInactive: sessionInactive, screenLocked: isScreenLocked || screenLocked(),
+                sinceSpaceChange: now - Tile.lastSpaceChangeAt, sinceFingers: now - fingersAt)
         {
-            return later(systemAsleep || sessionInactive || lidClosed() || screenLocked() ? 5 : 0.6)
+            return later(
+                systemAsleep || sessionInactive || lidClosed() || isScreenLocked || screenLocked() ? 5 : 0.6)
         }
         // you often go back into a video's full screen: a minute with none
         let rest = 60 - (now - pageOutAt)
@@ -680,6 +681,17 @@ extension CanvasView {
             }
         }
     }
+    /// Pure safety gate for `narrowStage()` before calling `CGVirtualDisplay.apply`: requires DisplayGate quiet,
+    /// visibility, unlocked/active session, open lid with a real display, and Space/trackpad-swipe quiet windows.
+    static func mayNarrowStage(
+        displayQuiet: Bool, outsEmpty: Bool, dyingEmpty: Bool, systemAsleep: Bool, sessionInactive: Bool,
+        outOfSight: Bool, lidClosed: Bool, screenLocked: Bool, hasRealDisplay: Bool,
+        sinceSpaceChange: Double, sinceFingers: Double
+    ) -> Bool {
+        displayQuiet && outsEmpty && dyingEmpty && !systemAsleep && !sessionInactive && !outOfSight
+            && !lidClosed && !screenLocked && hasRealDisplay && sinceSpaceChange >= 0.5 && sinceFingers >= 1.5
+    }
+
     /// A page's full screen takes the shape of its display, and the one the windows share is 3 to 1 or wider. So it
     /// becomes one window wide under the page: a single display change, 2.6 s after the page's own. The page follows
     /// it, and nothing has to press f again. The other windows share that one place until setLive has a wide one.
@@ -698,8 +710,15 @@ extension CanvasView {
                     else { return }
                     if on == false { return self.pageCheck(t) }
                     // nothing is removed, so not mayDropMainStage: its 12 s after a wake were a frozen video
-                    guard on == true, DisplayGate.isQuiet(), self.outs.isEmpty, self.dying.isEmpty, !self.systemAsleep,
-                        !self.sessionInactive, !lidClosed(), hasRealDisplay(not: self.hiddenIDs),
+                    let now = CACurrentMediaTime()
+                    guard on == true,
+                        Self.mayNarrowStage(
+                            displayQuiet: DisplayGate.isQuiet(at: now), outsEmpty: self.outs.isEmpty,
+                            dyingEmpty: self.dying.isEmpty, systemAsleep: self.systemAsleep,
+                            sessionInactive: self.sessionInactive, outOfSight: self.outOfSight,
+                            lidClosed: lidClosed(), screenLocked: self.isScreenLocked || screenLocked(),
+                            hasRealDisplay: hasRealDisplay(not: self.hiddenIDs),
+                            sinceSpaceChange: now - Tile.lastSpaceChangeAt, sinceFingers: now - fingersAt),
                         let d = self.stages.first, d.displayID != CGMainDisplayID(),
                         let b = self.stageBounds.each.first
                     else { return again() }
@@ -726,9 +745,9 @@ extension CanvasView {
                     log("stage: \(Int(b.width)) to \(Int(s.width)) points wide for a page's full screen")
                     self.stageParts = 1
                     self.stageNarrow = true
-                    // said now, not when macOS says so: the page counts as there only once it has the new size
+                    // Leave `self.places` untouched until `layoutStage()` sees `new != places` and migrates `slot >= 1`
+                    // siblings cleanly onto `places[0]` instead of stranding them on off-stage rects.
                     self.stageBounds = Area(each: [CGRect(origin: b.origin, size: s)])
-                    if self.places.count > 1 { self.places = Array(self.places.prefix(1)) }
                     t.region = self.stageRect(t)
                     self.pageLook(t, startAt: CACurrentMediaTime(), afterNarrow: true)
                 }
@@ -820,20 +839,19 @@ extension CanvasView {
             if moved {
                 let now = CACurrentMediaTime()
                 let blocked =
-                    systemAsleep || sessionInactive || lidClosed() || lidAway
-                    || (fromScreenChange
-                        && (!DisplayGate.isQuiet(at: now) || now - Tile.lastSpaceChangeAt < 0.5
-                            || now - fingersAt < 1.5))
+                    systemAsleep || sessionInactive || lidClosed() || lidAway || isScreenLocked || screenLocked()
+                    || !DisplayGate.isQuiet(at: now) || now - Tile.lastSpaceChangeAt < 0.5
+                    || now - fingersAt < 1.5
                 if blocked {
                     whereStages()
-                    if fromScreenChange, !stageMoveDeferred {
+                    if !stageMoveDeferred {
                         stageMoveDeferred = true
                         DisplayGate.whenQuiet { [weak self] in
                             guard let self else { return }
                             self.stageMoveDeferred = false
                             let t = CACurrentMediaTime()
                             guard !Tile.quitting, !self.stages.isEmpty, !self.systemAsleep, !self.sessionInactive,
-                                !lidClosed(), !self.lidAway
+                                !lidClosed(), !self.lidAway, !self.isScreenLocked, !screenLocked()
                             else { return }
                             let extra = max(0, 0.5 - (t - Tile.lastSpaceChangeAt), 1.5 - (t - fingersAt))
                             if extra > 0.01 {
@@ -978,7 +996,8 @@ extension CanvasView {
                 dying.isEmpty && !stageIDs.isEmpty
                 && prevShapes.filter { !isChukkiStage($0.key) } == now.filter { !isChukkiStage($0.key) }
                 && Set(prevShapes.keys).isSubset(of: Set(now.keys))
-                && now.filter { prevShapes[$0.key] != $0.value }.keys.allSatisfy { stageIDs.contains($0) }
+                && prevShapes.allSatisfy { now[$0.key] == $0.value }
+                && now.keys.filter { prevShapes[$0] == nil }.allSatisfy { stageIDs.contains($0) }
             if ownStageCreateOnly {
                 DisplayGate.markStageCreated()
             } else {
@@ -1576,8 +1595,8 @@ extension CanvasView {
             focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) }
         }
         t.region = r
-        // T's window is raised over theirs at this place
-        for u in tiles.values where u !== t && samePlace(u, t) { u.region = nil }
+        // T's window is raised over theirs at this place (keep Split Focus halves' side-by-side regions intact).
+        for u in tiles.values where u !== t && !inSplit(u) && samePlace(u, t) { u.region = nil }
         raise(t)  // the tile you work in lies on top of the others
         fadeBars()
         pausedLooks()  // clear `.shared` on the newly raised tile BEFORE LOD evaluates stream work
@@ -2645,15 +2664,36 @@ extension CanvasView {
         }
     }
 
+    /// Restores canvas backdrop, chrome, and PageFull state cleanly when an active PageFull tile closes or
+    /// the lid falls mid-PageFull so the canvas is never stranded in `solid(true)` with stale state.
+    func cleanupInterruptedPageFull(_ t: Tile?, clearFocusFull: Bool) {
+        let p = page
+        page = nil
+        pageOrigin = nil
+        pageExiting = nil
+        pageWideCrop = nil
+        pageGlidePending = nil
+        pageOutAt = CACurrentMediaTime()
+        uncoverPage()
+        t?.setSkipVideoLook(false)
+        if clearFocusFull, let id = p?.id ?? t?.id, full?.id == id { full = nil }
+        if splitPair == nil, splitSeam != nil {
+            splitSeam?.removeFromSuperview()
+            splitSeam = nil
+        }
+        if fan != nil { shade.isHidden = false }
+        solid(false)
+        settled = false
+        wake()
+    }
+
     /// A tile goes: its window closed, or you moved it out (MoveOut.swift).
     func forget(_ t: Tile) {
         // before it goes: the other half of a split you aim at is shown at 0.98 too
         if let g = target, g === t || split(of: t)?.has(g.id) == true { aim(nil, skip: []) }
         if let p = page, p.id == t.id {
-            page = nil
-            pageOutAt = CACurrentMediaTime()
+            cleanupInterruptedPageFull(t, clearFocusFull: true)
             setLive()
-            if p.mine, full?.id == t.id { full = nil }
         }  // the focus it brought goes with it
         if lidPageWas?.id == t.id { lidPageWas = nil }
         t.stop()

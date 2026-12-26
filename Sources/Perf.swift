@@ -181,13 +181,36 @@ final class Perf {
             }
         }
     }
+    enum FitProbeGate: Equatable { case ready, waitDisplayGate, deferRetry }
+    /// Pure retry decision for `fitProbe()` so `DisplayGate.whenQuiet` is only called when `!displayQuiet`,
+    /// preventing synchronous infinite recursion when DisplayGate is quiet while asleep or `lidAway`.
+    static func fitProbeGate(displayQuiet: Bool, asleep: Bool, lidAway: Bool) -> FitProbeGate {
+        if !displayQuiet { return .waitDisplayGate }
+        if asleep || lidAway { return .deferRetry }
+        return .ready
+    }
     /// The dot is on the canvas's screen and counts by its rate: another screen gets another dot.
     private func fitProbe() {
         guard running else { return }
-        guard DisplayGate.isQuiet(), !(Tile.isSystemAsleep?() ?? false), !(Ears.isLidAway?() ?? false) else {
+        let gate = Self.fitProbeGate(
+            displayQuiet: DisplayGate.isQuiet(),
+            asleep: Tile.isSystemAsleep?() ?? false,
+            lidAway: Ears.isLidAway?() ?? false)
+        switch gate {
+        case .ready: break
+        case .waitDisplayGate:
             guard !probeRetryPending else { return }
             probeRetryPending = true
             DisplayGate.whenQuiet { [weak self] in
+                guard let self else { return }
+                self.probeRetryPending = false
+                self.fitProbe()
+            }
+            return
+        case .deferRetry:
+            guard !probeRetryPending else { return }
+            probeRetryPending = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
                 guard let self else { return }
                 self.probeRetryPending = false
                 self.fitProbe()

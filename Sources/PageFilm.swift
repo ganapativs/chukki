@@ -34,10 +34,8 @@ extension CanvasView {
     }
     /// The way in, before the view and the window change: pure cinema black curtain above all canvas chrome.
     func openFilm(_ t: Tile) {
-        pageCover?.releaseHeld()
         pageCover?.removeFromSuperview()
         endDirect(keep: true)
-        film = nil
         let c = PageCover(frame: bounds, closing: false)
         pageCover = c
         addSubview(c)
@@ -75,7 +73,6 @@ extension CanvasView {
         if pageCover?.closing == true { return }
         let hadOpenCover = pageCover != nil
         if let old = pageCover {
-            old.releaseHeld()
             old.removeFromSuperview()
             pageCover = nil
         }
@@ -164,9 +161,9 @@ final class PageCover: NSView {
     static var exitBlack: Double { Tokens.time(0.12) }
     static var exitReveal: Double { Tokens.time(0.14) }
 
-    let black = CALayer(), film = CALayer(), closing: Bool
-    private let dim = CALayer(), track = CALayer(), fill = CALayer(), words = CATextLayer()
-    private var held: IOSurface?, opened = 0.0, waits = false
+    let black = CALayer(), closing: Bool
+    private let track = CALayer(), fill = CALayer(), words = CATextLayer()
+    private var opened = 0.0, waits = false
     var age: Double { CACurrentMediaTime() - opened }
     private static let long: CGFloat = 160
     init(frame: NSRect, closing: Bool = false) {
@@ -177,20 +174,14 @@ final class PageCover: NSView {
         layer?.zPosition = 7
         let still = Chrome.still(
             "bounds", "position", "transform", "opacity", "contents", "contentsRect", "hidden")
-        for l in [black, film, dim, track, fill] {
+        for l in [black, track, fill] {
             l.actions = still
             if l !== fill { layer?.addSublayer(l) }
         }
-        film.contentsGravity = .resizeAspect
-        film.masksToBounds = true
-        film.backgroundColor = .black
-        film.opacity = 0
-        [black, dim].forEach {
-            $0.backgroundColor = .black
-            $0.frame = bounds
-            $0.opacity = 0
-            $0.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-        }
+        black.backgroundColor = .black
+        black.frame = bounds
+        black.opacity = 0
+        black.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         // Subtle stall-fallback bar matching Loader.swift, shown only if Chrome stalls past 1.5 s.
         track.frame = CGRect(x: bounds.midX - Self.long / 2, y: bounds.midY - 12, width: Self.long, height: 2)
         track.backgroundColor = NSColor(white: 1, alpha: 0.22).cgColor
@@ -218,13 +209,7 @@ final class PageCover: NSView {
         layer?.addSublayer(words)
     }
     required init?(coder: NSCoder) { fatalError() }
-    deinit { releaseHeld() }
     override func hitTest(_ p: NSPoint) -> NSView? { nil }
-    /// Releases any pinned IOSurface use count back to the stream pool immediately.
-    func releaseHeld() {
-        held?.decrementUseCount()
-        held = nil
-    }
     /// Fades the cinema curtain to opaque black (140 ms enter, 120 ms exit, 1 ms under Reduce Motion).
     func open(instantBlack: Bool = false) {
         opened = CACurrentMediaTime()
@@ -238,10 +223,9 @@ final class PageCover: NSView {
     func wait(_ seconds: Double) {
         guard superview != nil, !waits else { return }
         waits = true
-        fade(dim, to: 0.48, Self.enterReveal)
         fade(track, to: 1, Self.enterReveal)
         fade(words, to: 1, Self.enterReveal)
-        fillLine(to: 0.92, max(seconds, 0.2), CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1))
+        fillLine(to: 0.92, Tokens.time(max(seconds, 0.2)), CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1))
         NSAccessibility.post(
             element: self, notification: .announcementRequested, userInfo: [.announcement: Copy.Toast.pageGrows])
     }
@@ -261,15 +245,9 @@ final class PageCover: NSView {
     }
     private func leave(_ seconds: Double, after: Double) {
         DispatchQueue.main.asyncAfter(deadline: .now() + after) { [self] in
-            guard let l = layer else {
-                releaseHeld()
-                film.contents = nil
-                return removeFromSuperview()
-            }
+            guard let l = layer else { return removeFromSuperview() }
             fade(l, to: 0, seconds)
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [self] in
-                releaseHeld()
-                film.contents = nil
                 removeFromSuperview()
             }
         }

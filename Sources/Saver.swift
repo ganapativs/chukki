@@ -122,7 +122,8 @@ extension CanvasView {
         let videoPlaying = tiles.values.contains {
             $0.lod.fps >= 30 && moving($0) && cam.toView($0.layer.frame).intersects(bounds)
         }
-        guard peeking == nil, atRest, !outOfSight, modal == nil, !Tile.held,
+        guard peeking == nil, atRest, !outOfSight, !systemAsleep, !sessionInactive, !lidAway,
+            !isScreenLocked, !screenLocked(), !Tile.quitting, modal == nil, !Tile.held,
             page == nil, directTile == nil, mini == nil, !SystemPressure.isActive(),
             !videoPlaying,
             DisplayGate.isQuiet(at: now), now - Tile.lastSpaceChangeAt >= 1.0, now - fingersAt >= 2.0,
@@ -154,9 +155,11 @@ extension CanvasView {
             guard let self else { return }
             guard self.peeking == t.id, t.peekAt == now else { return }
             guard self.tiles[t.id] === t, t.paused == .shared else { return self.peekEnd(t, ax) }
-            // you moved on or a Space/display transition started meanwhile: no SCScreenshotManager collision
+            // you moved on or a Space/display/sleep/lock transition started meanwhile: no SCScreenshotManager collision
             let capNow = CACurrentMediaTime()
-            guard self.atRest, DisplayGate.isQuiet(at: capNow),
+            guard self.atRest, !self.outOfSight, !self.systemAsleep, !self.sessionInactive, !self.lidAway,
+                !self.isScreenLocked, !screenLocked(), !Tile.quitting, !Tile.held,
+                DisplayGate.isQuiet(at: capNow),
                 capNow - Tile.lastSpaceChangeAt >= 1.0, capNow - fingersAt >= 2.0
             else {
                 t.reshaped = true

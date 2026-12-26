@@ -230,9 +230,7 @@ extension CanvasView {
                     // Skip `takeSize(t, p.was)` while Chrome is still in native full screen; restore cleanly
                     // on wake after `pagesOut` completes.
                     self.lidPageWas = (id: p.id, size: p.was)
-                    self.page = nil
-                    self.pageOutAt = CACurrentMediaTime()
-                    if p.mine, self.full?.id == p.id { self.full = nil }
+                    self.cleanupInterruptedPageFull(self.tiles[p.id], clearFocusFull: p.mine)
                 }
             } else {
                 // too late: it stays, and layoutStage goes on with it
@@ -289,14 +287,17 @@ extension CanvasView {
             let shut = lidClosed()
             self.lidRest(shut: shut, outside: outsideScreen(), locked: screenLocked())
             if !self.lidRests { self.tuckAway() }
-            // behind the lock screen too: the windows are back before you are
-            guard !Tile.quitting, !self.systemAsleep, hasRealDisplay(not: []),
-                mayComeBack(angle: lid.angle, shut: shut, sinceFall: CACurrentMediaTime() - self.fellAt),
+            // behind the lock screen too: the windows are back before you are, but never while another Fast User
+            // Switch session owns the console or mid-Space/swipe transition.
+            let now = CACurrentMediaTime()
+            guard !Tile.quitting, !self.systemAsleep, !self.sessionInactive, hasRealDisplay(not: []),
+                mayComeBack(angle: lid.angle, shut: shut, sinceFall: now - self.fellAt),
                 // not isQuiet: the brightness fades and the unlock after a lid opens kept it waiting for 5 to 9 s
-                CACurrentMediaTime() - DisplayGate.lastReal > DisplayGate.quietSeconds
+                now - DisplayGate.lastReal > DisplayGate.quietSeconds,
+                now - Tile.lastSpaceChangeAt >= 0.5, now - fingersAt >= 1.5
             else {
-                // Back off to 1 s while the lid stays shut (woken immediately by wake/display notices).
-                return self.lidBack(delay: shut || self.systemAsleep ? 1.0 : 0.3)
+                // Back off to 1 s while the lid stays shut or session is inactive (woken immediately by wake/session).
+                return self.lidBack(delay: shut || self.systemAsleep || self.sessionInactive ? 1.0 : 0.3)
             }
             // a page still in full screen: out first, a change of its own
             if self.lidPage {
@@ -404,7 +405,7 @@ extension CanvasView {
     /// No stream starts while the Mac sleeps, nor for a hidden display that goes.
     /// Nor while a hidden display is the main one: no screen is on then, a stream of it sends nothing, and the watch for
     /// streams that stopped made two more every 10 s for as long as the lid was shut.
-    var streamsRest: Bool { systemAsleep || lidAway || stageMain || sessionInactive }
+    var streamsRest: Bool { systemAsleep || lidAway || stageMain || sessionInactive || isScreenLocked }
     func untuckWhenPlaced() {
         guard picturesKept, !lidAway, !places.isEmpty else { return }
         if !tiles.values.contains(where: { t in

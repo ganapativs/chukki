@@ -10,7 +10,6 @@ final class MediaLookupCache {
         var playing: Bool
         var size: CGSize
         var at: Double
-        var hasPlayer: Bool
         var song: Song
     }
     private let lock = NSLock()
@@ -71,17 +70,10 @@ final class MediaLookupCache {
     }
 
     func storeSong(
-        for id: CGWindowID, title: String, playing: Bool, size: CGSize, at now: Double, hasPlayer: Bool, song: Song
+        for id: CGWindowID, title: String, playing: Bool, size: CGSize, at now: Double, song: Song
     ) {
         lock.lock()
-        songByID[id] = SongCacheEntry(
-            title: title, playing: playing, size: size, at: now, hasPlayer: hasPlayer, song: song)
-        lock.unlock()
-    }
-
-    func invalidateSong(for id: CGWindowID) {
-        lock.lock()
-        songByID.removeValue(forKey: id)
+        songByID[id] = SongCacheEntry(title: title, playing: playing, size: size, at: now, song: song)
         lock.unlock()
     }
 
@@ -1136,8 +1128,7 @@ extension CanvasView {
                 cover: p.song.cover)
         let playingNow = p.keys[1].flatMap(keyPlays) ?? playing
         mediaState.cache.storeSong(
-            for: t.id, title: title, playing: playingNow, size: size, at: now, hasPlayer: p.name != nil,
-            song: t.songHeard)
+            for: t.id, title: title, playing: playingNow, size: size, at: now, song: t.songHeard)
         log(
             "song: window \(t.id), \(p.asked) elements in \(Int((CACurrentMediaTime() - now) * 1000)) ms, player \(p.name != nil), artist \(!t.songHeard.by.isEmpty), cover \(p.song.cover.map { "\(Int($0.width * size.width))x\(Int($0.height * size.height))" } ?? "none"), buttons \(p.keys.filter { $0 != nil }.count), can seek \(t.songSlides), its button says \(p.keys[1].flatMap(keyPlays).map { $0 ? "it plays" : "it stands" } ?? "nothing")"
         )

@@ -202,29 +202,6 @@ extension BrowserAdapter {
     }
 }
 
-/// Deadline-bounded AXTabGroup discovery for close-confirmation probes (never enters AXWebArea).
-func findTabStripsFast(_ w: AXUIElement, deadline: Double) -> [AXUIElement] {
-    var q = [w]
-    var qi = 0
-    var n = 0
-    var strips: [AXUIElement] = []
-    while qi < q.count, n < 360 {
-        if CACurrentMediaTime() >= deadline { break }
-        let e = q[qi]
-        qi += 1
-        let role = axString(e, kAXRoleAttribute)
-        n += 1
-        if role == kAXTabGroupRole {
-            strips.append(e)
-            continue
-        }
-        if role != "AXWebArea", role != "AXMenuBar", role != "AXMenu" { q += axKids(e) }
-    }
-    guard strips.count > 1, CACurrentMediaTime() < deadline else { return strips }
-    let tagged = strips.map { ($0, !axKids($0).isEmpty) }
-    return tagged.filter(\.1).map(\.0) + tagged.filter { !$0.1 }.map(\.0)
-}
-
 /// Counts tab elements inside one AXTabGroup by reading [kAXRoleAttribute, kAXSubroleAttribute] only (skipping titles
 /// and fallbacks) with a hard node/tab/deadline cap so multi-tab close checks complete in a few milliseconds.
 func countTabElements(in strip: AXUIElement, deadline: Double, cap: Int = 200) -> TabCountResult {
@@ -275,22 +252,29 @@ func countTabStrips(
             break  // stale or collapsed cached strip: rescan window strips below
         }
     }
-    let strips = findTabStripsFast(ax, deadline: deadline)
+    let strips = findTabStrips(ax, deadline: deadline)
     if CACurrentMediaTime() >= deadline { return (.unknown, nil) }
     var total = 0
     var primaryStrip: AXUIElement?
+    var primaryHasTabs = false
     for strip in strips {
         let remainingCap = max(2, 200 - total)
         switch countTabElements(in: strip, deadline: deadline, cap: remainingCap) {
         case .exact(let n):
-            if n > 0, primaryStrip == nil { primaryStrip = strip }
+            if primaryStrip == nil || (n > 0 && !primaryHasTabs) {
+                primaryStrip = strip
+                if n > 0 { primaryHasTabs = true }
+            }
             total += n
             if total >= 200 { return (.atLeast(total), primaryStrip) }
         case .atLeast(let n):
-            if primaryStrip == nil { primaryStrip = strip }
+            if primaryStrip == nil || !primaryHasTabs {
+                primaryStrip = strip
+                primaryHasTabs = true
+            }
             return (.atLeast(total + n), primaryStrip)
         case .unknown:
-            return (total >= 2 ? .atLeast(total) : .unknown, primaryStrip)
+            return (total >= 2 ? .atLeast(total) : .unknown, primaryStrip ?? strip)
         }
     }
     return (.exact(total), primaryStrip)
@@ -1047,19 +1031,38 @@ struct ChromiumAdapter: BrowserAdapter {
         return false
     }
 
+    /// Pure Chromium tab-count resolution from strip discovery: collapsed tab groups with 0 or 1 visible ungrouped
+    /// tab resolve to `.atLeast(2)`, a present strip with 0 visible tabs (e.g. collapsed vertical sidebar) resolves
+    /// to `.unknown`, and only a strip-less responsive window resolves to `.exact(1)` (tabless popup).
+    static func resolveChromiumTabCount(
+        stripCount: TabCountResult, hasStrip: Bool, hasCollapsedGroup: Bool, hasWindowChildren: Bool
+    ) -> TabCountResult {
+        switch stripCount {
+        case .exact(0):
+            if hasCollapsedGroup { return .atLeast(2) }
+            if hasStrip { return .unknown }
+            return hasWindowChildren ? .exact(1) : .unknown
+        case .exact(1):
+            return hasCollapsedGroup ? .atLeast(2) : .exact(1)
+        default:
+            return stripCount
+        }
+    }
+
     func fastTabCount(
         windowID: CGWindowID, windowTitle: String, ax: AXUIElement?, cachedStrip: AXUIElement?, pid: pid_t,
         bundleID: String?, deadline: Double
     ) -> (count: TabCountResult, strip: AXUIElement?) {
         guard let ax else { return (.unknown, nil) }
         let (res, strip) = countTabStrips(in: ax, cachedStrip: cachedStrip, deadline: deadline)
-        if case .exact(1) = res, let strip, stripHasCollapsedTabGroup(strip, deadline: deadline) {
-            return (.atLeast(2), strip)
-        }
-        if res != .exact(0) { return (res, strip) }
-        if CACurrentMediaTime() >= deadline { return (.unknown, nil) }
-        // No tab strip on a responsive Chromium window means a tabless popup (1 page); empty children means AX failed.
-        return !axKids(ax).isEmpty ? (.exact(1), nil) : (.unknown, nil)
+        let needsCollapsedCheck = (res == .exact(0) || res == .exact(1)) && strip != nil
+        let hasCollapsed =
+            needsCollapsedCheck && strip.map { stripHasCollapsedTabGroup($0, deadline: deadline) } == true
+        if res == .exact(0), strip == nil, CACurrentMediaTime() >= deadline { return (.unknown, nil) }
+        let hasKids = res == .exact(0) && strip == nil ? !axKids(ax).isEmpty : false
+        let resolved = Self.resolveChromiumTabCount(
+            stripCount: res, hasStrip: strip != nil, hasCollapsedGroup: hasCollapsed, hasWindowChildren: hasKids)
+        return (resolved, strip)
     }
 
     func activateTab(_ tab: BrowserTab, ax: AXUIElement?, pid: pid_t) -> Bool {

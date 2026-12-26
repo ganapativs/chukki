@@ -380,26 +380,20 @@ final class SteadyLight {
 extension CanvasView {
     private static var lastReportedPressure = false
 
-    /// Pure rule: hide `SteadyLight`'s FP16 EDR layer while a single non-split Focus tile is in `solid(true)` direct
-    /// Metal scanout and no Space swipe is starting, letting WindowServer stay on SDR direct scanout (~15% WS savings).
-    static func shouldSuppressSteadyLight(
-        solidActive: Bool, splitActive: Bool, directActive: Bool, pageFullActive: Bool, recentFingers: Bool
-    ) -> Bool {
-        solidActive && !splitActive && !pageFullActive && directActive && !recentFingers
+    /// Pure rule: `SteadyLight` stays hidden only when not wanted or out of sight (never toggling off/on across
+    /// transient Focus Mode `directTile` scroll sessions, which would trigger 2-3 s XDR brightness ramps and
+    /// 120 Hz screen-change storms).
+    static func shouldHideSteadyLight(wanted: Bool, outOfSight: Bool) -> Bool {
+        !wanted || outOfSight
     }
 
-    /// Reconciles `SteadyLight.layer.isHidden` against `solid(true)` Focus Direct scanout without changing `wanted`.
+    /// Reconciles `SteadyLight.layer.isHidden` against `wanted` and visibility without toggling during scrolling.
     func syncSteadyLightForDirectScanout() {
         guard let l = light else { return }
-        let suppress =
-            outOfSight
-            || Self.shouldSuppressSteadyLight(
-                solidActive: bg.isHidden, splitActive: splitPair != nil, directActive: directTile != nil,
-                pageFullActive: page != nil, recentFingers: CACurrentMediaTime() - fingersAt < 1.5)
-        let shouldHide = !l.wanted || suppress
+        let shouldHide = Self.shouldHideSteadyLight(wanted: l.wanted, outOfSight: outOfSight)
         if l.layer.isHidden != shouldHide {
             l.layer.isHidden = shouldHide
-            if !shouldHide {
+            if !shouldHide, !slidingIn {
                 l.activeSince = CACurrentMediaTime()
                 if !l.presented { l.draw() }
             }
@@ -413,20 +407,17 @@ extension CanvasView {
             settled = false
         }
         let screen = window?.screen
-        let curScreenID =
-            (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+        let curScreenID = screen?.displayID ?? 0
         let maxPotential = screen?.maximumPotentialExtendedDynamicRangeColorComponentValue ?? 2.0
         let tNow = CACurrentMediaTime()
+        // Only treat the headroom as self-held when the window moved to a different display while our layer stayed
+        // visible; on the same display, `1.20x` headroom is our own steady hold and must not self-disable at +0.55 s.
         let selfHolding =
             light != nil && light?.presented == true && light?.layer.isHidden == false
-            && (curScreenID != light?.screenID || tNow - (light?.activeSince ?? tNow) >= 0.5)
+            && curScreenID != light?.screenID
         let on = SteadyLight.holds(
             now: now, lowPower: lowPower, maxPotential: maxPotential, selfHolding: selfHolding)
-        let suppress =
-            Self.shouldSuppressSteadyLight(
-                solidActive: bg.isHidden, splitActive: splitPair != nil, directActive: directTile != nil,
-                pageFullActive: page != nil, recentFingers: tNow - fingersAt < 1.5)
-        let wantHidden = !on || suppress
+        let wantHidden = !on
         if lastSteadyLight == on, !on || (light != nil && light?.wanted == on && light?.layer.isHidden == wantHidden) {
             return
         }
@@ -440,7 +431,7 @@ extension CanvasView {
             l.wanted = on
             l.screenID = curScreenID
             l.layer.isHidden = wantHidden
-            if !wantHidden {
+            if !wantHidden, !outOfSight, !slidingIn {
                 if wasHidden || l.activeSince == 0 { l.activeSince = tNow }
                 if !l.presented { l.draw() }
             }

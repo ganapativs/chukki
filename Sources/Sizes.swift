@@ -587,8 +587,8 @@ extension CanvasView {
         if directTile === t { endDirect(keep: true) }
         newShape(t)
         t.sizing = (at, nil, old, t.morphHold?.firstSig)
-        // a part of the stage: the new size's part, before the stream changes below
-        if let r = t.region { t.region = CGRect(origin: r.origin, size: s) }
+        // a part of the stage: update origin from `place(t)` as well as size so 1-place Split ratio/swap moves align.
+        if let r = t.region { t.region = CGRect(origin: place(t)?.origin ?? r.origin, size: s) }
         // into focus: the sharper picture and the new size in one change of the stream, not two 10 to 60 ms
         // apart (tick waits while the size is asked)
         if t.lod.res > 0, t.wanted.fps > 0 { t.lod = t.wanted }
