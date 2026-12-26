@@ -36,6 +36,29 @@ func glass(_ size: NSSize, radius: CGFloat) -> (panel: NSView, content: NSView) 
     panel.frame = NSRect(origin: .zero, size: size)
     return (panel, content)
 }
+/// Pauses live backdrop blur sampling on glass bars while keeping `view.isHidden == false` so VoiceOver and keyboard
+/// shortcuts stay intact. On macOS 26+, `NSGlassEffectView` owns the bar's content sublayers, so only hide its layer
+/// when the bar is faded out or hidden (`allowHideLayer` and `alphaValue < 0.01 || isHidden`), never while visible
+/// out-of-sight (which would pop in during a Space swipe back to Chukki).
+func setGlassActive(_ view: NSView?, _ active: Bool, allowHideLayer: Bool = true) {
+    guard let view else { return }
+    let hideGlassLayer = !active && allowHideLayer && (view.alphaValue < 0.01 || view.isHidden)
+    func apply(_ target: NSView) {
+        if let v = target as? NSVisualEffectView {
+            let want: NSVisualEffectView.State = active ? .active : .inactive
+            if v.state != want { v.state = want }
+        } else if #available(macOS 26.0, *), target is NSGlassEffectView {
+            if let l = target.layer, l.isHidden != hideGlassLayer {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                l.isHidden = hideGlassLayer
+                CATransaction.commit()
+            }
+        }
+    }
+    apply(view)
+    for sub in view.subviews { apply(sub) }
+}
 /// Machined edges: one static bezel on every glass panel. Inside, a 1 point ring of light (white 0.16 at the top to
 /// 0.04 at the bottom); outside, a 0.5 point dark line (Paper: a light ring 0.70, a black line 0.10), so the edge
 /// holds on any background. Increase Contrast: a 1 point line of the ink at 0.5. Set at creation and by paintInk.

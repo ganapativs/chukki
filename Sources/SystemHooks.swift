@@ -1,6 +1,7 @@
 // System hooks: cursor seed, finger watcher, menu-bar display, system keys, Stage Manager.
 import AppKit
 import Carbon.HIToolbox
+import os
 
 /// A number that changes when the pointer's shape changes (a private call of the window server; nil when this macOS
 /// does not have it).
@@ -35,6 +36,7 @@ struct LastHand {
 }
 var fingersAt = 0.0  // main thread: the last time 3 or more fingers moved on a trackpad (a swipe between desktops)
 var onFingers: ((Int32) -> Void)?
+var onFingersEnd: (() -> Void)?  // main thread: fingers dropped below swipe threshold after swipeSent
 var onPinch: (() -> Void)?  // four or more fingers close together: macOS opens Spotlight or the apps
 var fingers: Int32 = 0
 var touchDevices: [AnyObject] = []  // ponytail: turn three-finger drag on and it leaves the tile too
@@ -74,6 +76,34 @@ func pinches(_ at: [(x: Float, y: Float)]) -> Bool {
 // ponytail: tune if a slow swipe is missed
 let swipeMove: Float = 0.015
 let tapLock = NSLock()
+/// Atomic gate so the 50-120 Hz MultitouchSupport callback exits immediately while Chukki is out of sight and no
+/// tile holds the pointer. Resetting touch state when going inactive ensures instant, clean gesture tracking on return.
+private let canvasTouchActive = OSAllocatedUnfairLock(initialState: true)
+func setCanvasTouchActive(_ on: Bool) {
+    let changed = canvasTouchActive.withLock { state -> Bool in
+        let diff = state != on
+        state = on
+        return diff
+    }
+    if changed, !on {
+        tapLock.lock()
+        swipeFrom.removeAll(keepingCapacity: true)
+        fingers = 0
+        swipeSent = false
+        pinchSent = false
+        tapMost = 0
+        tapAt.removeAll(keepingCapacity: true)
+        pinchFrom = (0, 0)
+        tapLock.unlock()
+    }
+}
+func isCanvasTouchActive() -> Bool { canvasTouchActive.withLock { $0 } }
+/// Thread-safe snapshot of the current trackpad finger count (`fingers` is mutated on the MultitouchSupport thread).
+func currentFingers() -> Int32 {
+    tapLock.lock()
+    defer { tapLock.unlock() }
+    return fingers
+}
 /// Per trackpad (each numbers its own touches): its touch count, and where each finger was when that count last
 /// changed. A finger that lands or lifts starts every finger again: a thumb that rests through a minute of scroll
 /// strokes drifts past swipeMove since it landed, but not within one stroke.
@@ -120,11 +150,13 @@ func watchFingers() {
     // the trackpad's thread, about 50 times a second: only 3 moving fingers, and a tap of 4, go to the main
     // thread
     let frame: Frame = { dev, touches, n, at, _ in
+        guard isCanvasTouchActive() else { return 0 }
         tapLock.lock()
         defer { tapLock.unlock() }
         let pad = Int(bitPattern: dev)
         if n == 0 { swipeFrom[pad] = nil }
         if n > 0 {
+            if n < swipeFingers { Tile.noteDirectInput(scroll: n == 2) }
             if fingers == 0 {
                 tapFrom = at
                 tapMost = 0
@@ -174,16 +206,26 @@ func watchFingers() {
             }
             // all fingers up after 4 or more: a row in the log each time, so a tap that did nothing can
             // be explained
-        } else if fingers > 0, tapMost >= 4 {
-            let most = tapMost
-            let moved = tapMoved
-            let held = at - tapFrom
-            let tap = isTap4(most: most, moved: moved, held: held)
-            DispatchQueue.main.async {
-                log(
-                    "touch: \(most) fingers for \(Int(held * 1000)) ms, moved \(moved) of the trackpad: \(tap ? "a tap, all windows" : "no tap")"
-                )
-                if tap { onTap4?() }
+            if swipeSent, n < swipeFingers {
+                swipeSent = false
+                DispatchQueue.main.async { onFingersEnd?() }
+            }
+        } else {
+            if swipeSent {
+                swipeSent = false
+                DispatchQueue.main.async { onFingersEnd?() }
+            }
+            if fingers > 0, tapMost >= 4 {
+                let most = tapMost
+                let moved = tapMoved
+                let held = at - tapFrom
+                let tap = isTap4(most: most, moved: moved, held: held)
+                DispatchQueue.main.async {
+                    log(
+                        "touch: \(most) fingers for \(Int(held * 1000)) ms, moved \(moved) of the trackpad: \(tap ? "a tap, all windows" : "no tap")"
+                    )
+                    if tap { onTap4?() }
+                }
             }
         }
         fingers = n
@@ -282,10 +324,16 @@ func holdQuitKey(_ on: Bool) {
 /// The workbench needs Stage Manager off: with it on, only the focused tile stays live (measured: the other windows
 /// go to its strip at 143x97, one at 0 pictures per second). This app turns it off at launch and back on at quit.
 /// The note in this app's own settings survives a crash, so the next launch still puts it back.
-func stageManager(on: Bool) {
+func stageManager(on: Bool, asyncSync: Bool = false) {
     CFPreferencesSetAppValue(
         "GloballyEnabled" as CFString, on ? kCFBooleanTrue : kCFBooleanFalse, "com.apple.WindowManager" as CFString)
-    CFPreferencesAppSynchronize("com.apple.WindowManager" as CFString)
+    if asyncSync {
+        DispatchQueue.global(qos: .utility).async {
+            CFPreferencesAppSynchronize("com.apple.WindowManager" as CFString)
+        }
+    } else {
+        CFPreferencesAppSynchronize("com.apple.WindowManager" as CFString)
+    }
 }
 func stageManagerIsOn() -> Bool {
     CFPreferencesGetAppBooleanValue("GloballyEnabled" as CFString, "com.apple.WindowManager" as CFString, nil)

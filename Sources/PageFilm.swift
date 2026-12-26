@@ -54,18 +54,20 @@ extension CanvasView {
         pageCover?.removeFromSuperview()
         let shot = still(t)
         endDirect(keep: true)
-        let c = PageCover(frame: bounds)
+        let c = PageCover(frame: bounds, closing: false)
         film = nil
+        var targetRect: CGRect?
         if let (s, rect) = shot, let part = filmPart(t.videoPart, window: t.size) {
             let size = CGSize(width: part.width * t.size.width, height: part.height * t.size.height)
             film = (part, size)
             c.show(
                 s, miniContentsRect(videoPart: part, tileContentsRect: rect),
                 at: filmRect(part, in: cam.toView(t.layer.frame)))
+            targetRect = filmFull(size)
         }
         pageCover = c
         addSubview(c)
-        c.open(to: film.map { filmFull($0.size) })
+        c.open(to: targetRect, reduceMotion: calm)
         // The first time: 2.6 s after the page's own change (narrowStage), then the hidden display's. Else it takes about
         // a second, and a line that comes and goes in that time is only unrest.
         let (says, whole) = Self.filmWait(first: stageParts > 1)
@@ -91,27 +93,39 @@ extension CanvasView {
         }
     }
     /// The way out, before the window and the view change: the film lies still in full screen until the window is at its
-    /// place again, then goes back to its place in the page.
+    /// place again, then goes back to its place in the page (or smoothly cross-fades if entered without known video
+    /// bounds, so Chrome's raw exit stretch is never exposed).
     func closeFilm(_ t: Tile) {
-        guard pageCover == nil, let film, let (s, rect) = still(t) else { return }
+        guard pageCover == nil, let (s, rect) = still(t) else { return }
         endDirect(keep: true)
         let v = cam.toView(t.layer.frame)
-        let full = filmFull(film.size).intersection(v)
-        guard full.width > 1, full.height > 1 else { return }
-        let part = CGRect(
-            x: (full.minX - v.minX) / v.width, y: (v.maxY - full.maxY) / v.height, width: full.width / v.width,
-            height: full.height / v.height)
-        let c = PageCover(frame: bounds)
-        c.show(s, miniContentsRect(videoPart: part, tileContentsRect: rect), at: full)
+        let c = PageCover(frame: bounds, closing: true)
+        let savedFilm = film
+        if let savedFilm {
+            let full = filmFull(savedFilm.size).intersection(v)
+            guard full.width > 1, full.height > 1 else { return }
+            let part = CGRect(
+                x: (full.minX - v.minX) / v.width, y: (v.maxY - full.maxY) / v.height, width: full.width / v.width,
+                height: full.height / v.height)
+            c.show(s, miniContentsRect(videoPart: part, tileContentsRect: rect), at: full)
+        } else {
+            let full = filmFit(t.size, in: v.intersection(bounds))
+            guard full.width > 1, full.height > 1 else { return }
+            c.show(s, rect, at: full)
+        }
         c.black.opacity = 1
         pageCover = c
         addSubview(c)
-        whenCalm(t, until: CACurrentMediaTime() + 1.4) {
-            $0.staged
+        whenCalm(t, until: CACurrentMediaTime() + 1.4) { [weak self] tile in
+            self?.page == nil && tile.staged
         } then: { [weak self, weak t] in
             guard let self, let t else { return }
             self.pageCover = nil
-            c.close(to: filmRect(film.part, in: self.cam.toView(t.layer.frame)))
+            if self.page == nil, let savedFilm {
+                c.close(to: filmRect(savedFilm.part, in: self.cam.toView(t.layer.frame)), reduceMotion: calm)
+            } else {
+                c.close(to: nil, reduceMotion: calm)
+            }
         }
     }
     /// The film ends here: the page plays under it, or something else came in between.
@@ -144,20 +158,25 @@ extension CanvasView {
 
 /// The film and what lies round it. Every press goes through.
 final class PageCover: NSView {
-    let black = CALayer(), film = CALayer()
+    let black = CALayer(), film = CALayer(), closing: Bool
     private let dim = CALayer(), track = CALayer(), fill = CALayer(), words = CATextLayer()
     private var held: IOSurface?, opened = 0.0, waits = false
     var age: Double { CACurrentMediaTime() - opened }
     private static let long: CGFloat = 160
-    override init(frame: NSRect) {
+    init(frame: NSRect, closing: Bool = false) {
+        self.closing = closing
         super.init(frame: frame)
         autoresizingMask = [.width, .height]
         wantsLayer = true
-        let still = Chrome.still("bounds", "position", "transform", "opacity", "contents", "contentsRect", "hidden")
+        let still = Chrome.still(
+            "bounds", "position", "transform", "opacity", "contents", "contentsRect", "hidden")
         for l in [black, film, dim, track, fill] {
             l.actions = still
             if l !== fill { layer?.addSublayer(l) }
         }
+        film.contentsGravity = .resizeAspect
+        film.masksToBounds = true
+        film.backgroundColor = .black
         [black, dim].forEach {
             $0.backgroundColor = .black
             $0.frame = bounds
@@ -211,19 +230,29 @@ final class PageCover: NSView {
         film.frame = r
     }
     /// The film grows to r, and all round it goes black. With no film: black alone.
-    func open(to r: CGRect?) {
+    func open(to r: CGRect?, reduceMotion: Bool = false) {
         opened = CACurrentMediaTime()
         fade(black, to: 1, Tokens.filmBlack)
-        if let r { go(to: r) }
+        if let r {
+            if reduceMotion {
+                film.transform = CATransform3DIdentity
+                film.frame = r
+                film.opacity = 0
+                fade(film, to: 1, Tokens.filmBlack)
+            } else {
+                go(to: r)
+            }
+        }
     }
-    /// It takes longer than a blink: a line that fills in the time it takes. The film stands still, so it is dimmed.
+    /// It takes longer than a blink: a line that fills in the time it takes. The film stands still, so it is gently
+    /// dimmed while keeping the video frame recognizable behind the progress bar.
     func wait(_ seconds: Double) {
         guard superview != nil, !waits else { return }
         waits = true
-        fade(dim, to: 0.6, Tokens.filmFade)
+        fade(dim, to: 0.48, Tokens.filmFade)
         fade(track, to: 1, Tokens.filmFade)
         fade(words, to: 1, Tokens.filmFade)
-        fillLine(to: 0.92, seconds, .init(name: .linear))
+        fillLine(to: 0.92, seconds, CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1))
         NSAccessibility.post(
             element: self, notification: .announcementRequested, userInfo: [.announcement: Copy.Toast.pageGrows])
     }
@@ -236,11 +265,15 @@ final class PageCover: NSView {
             leave(Tokens.filmFade, after: waits ? Tokens.filmBlack : 0)
         }
     }
-    /// Back to its place in the page, the black going with it.
-    func close(to r: CGRect) {
-        go(to: r)
-        fade(black, to: 0, Tokens.filmGrow)
-        leave(Tokens.filmBlack, after: Tokens.filmGrow)
+    /// Back to its place in the page, the black going with it (or clean cross-fade when video bounds weren't locked).
+    func close(to r: CGRect?, reduceMotion: Bool = false) {
+        if let r, !reduceMotion {
+            go(to: r)
+            fade(black, to: 0, Tokens.filmGrow)
+            leave(Tokens.filmBlack, after: Tokens.filmGrow)
+        } else {
+            leave(Tokens.filmFade, after: 0)
+        }
     }
     private func leave(_ seconds: Double, after: Double) {
         DispatchQueue.main.asyncAfter(deadline: .now() + after) { [self] in
@@ -257,7 +290,7 @@ final class PageCover: NSView {
             }
         }
     }
-    /// GPU-composite position + transform animation (never animates bounds.size).
+    /// GPU-composite position + uniform scale animation (never animates bounds.size or non-uniformly stretches video).
     private func go(to r: CGRect) {
         guard r.width > 0, r.height > 0 else {
             film.transform = CATransform3DIdentity
@@ -267,13 +300,15 @@ final class PageCover: NSView {
         let fromFrame = (film.presentation() ?? film).frame
         let sx = fromFrame.width > 0 ? fromFrame.width / r.width : 1
         let sy = fromFrame.height > 0 ? fromFrame.height / r.height : 1
+        // Uniform scale prevents aspect stretching if the source and target frames differ by a few pixels.
+        let scale = min(sx, sy)
         let posAnim = CABasicAnimation(keyPath: "position")
         posAnim.fromValue = NSValue(point: CGPoint(x: fromFrame.midX, y: fromFrame.midY))
         posAnim.toValue = NSValue(point: CGPoint(x: r.midX, y: r.midY))
         posAnim.duration = Tokens.filmGrow
         posAnim.timingFunction = Tokens.settle
         let xformAnim = CABasicAnimation(keyPath: "transform")
-        xformAnim.fromValue = NSValue(caTransform3D: CATransform3DMakeScale(sx, sy, 1))
+        xformAnim.fromValue = NSValue(caTransform3D: CATransform3DMakeScale(scale, scale, 1))
         xformAnim.toValue = NSValue(caTransform3D: CATransform3DIdentity)
         xformAnim.duration = Tokens.filmGrow
         xformAnim.timingFunction = Tokens.settle

@@ -11,6 +11,9 @@ final class Presenter {
     private struct CropUniforms {
         var origin: SIMD2<Float>
         var size: SIMD2<Float>
+        var pixelOrigin: SIMD2<UInt32>
+        var exact: UInt32
+        var pad: UInt32 = 0
     }
 
     private static let shaderSource = """
@@ -23,6 +26,9 @@ final class Presenter {
         struct CropUniforms {
             float2 origin;
             float2 size;
+            uint2 pixelOrigin;
+            uint exact;
+            uint pad;
         };
         vertex VOut presenter_vs(uint vid [[vertex_id]], constant CropUniforms &u [[buffer(0)]]) {
             float2 p = float2((vid == 1) ? 2.0 : 0.0, (vid == 2) ? 2.0 : 0.0);
@@ -31,7 +37,12 @@ final class Presenter {
             o.uv = u.origin + p * u.size;
             return o;
         }
-        fragment half4 presenter_fs(VOut in [[stage_in]], texture2d<half> tex [[texture(0)]]) {
+        fragment half4 presenter_fs(
+            VOut in [[stage_in]], texture2d<half> tex [[texture(0)]], constant CropUniforms &u [[buffer(0)]]) {
+            if (u.exact != 0) {
+                uint2 coord = min(uint2(in.pos.xy) + u.pixelOrigin, uint2(tex.get_width() - 1, tex.get_height() - 1));
+                return half4(tex.read(coord).rgb, 1.0h);
+            }
             constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
             return half4(tex.sample(s, in.uv).rgb, 1.0h);
         }
@@ -51,9 +62,16 @@ final class Presenter {
         return try? device.makeRenderPipelineState(descriptor: desc)
     }()
 
+    /// Precompiles the Metal pipeline off the main thread at startup so the first focus entry never stalls a tick.
+    static func warmPipeline() {
+        guard device != nil else { return }
+        DispatchQueue.global(qos: .utility).async { _ = pipeline }
+    }
+
     let layer = CAMetalLayer()
     private let work = DispatchQueue(label: "chukki.present", qos: .userInteractive), lock = NSLock()
     private var next: (IOSurface, CGRect)?, busy = false, onScreen = false, stopped = false
+    private var inFlight = 0, workDrained = false, tornDownOnMain = false
     // Bounded per-IOSurfaceID MTLTexture cache (work queue only) avoids 120 makeTexture allocations/s.
     private var texCache: [IOSurfaceID: MTLTexture] = [:]
     private let desc: MTLTextureDescriptor = {
@@ -61,6 +79,13 @@ final class Presenter {
             pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
         d.usage = .shaderRead
         return d
+    }()
+    // Reused on `work` serial queue so 120 Hz Metal presentation allocates zero MTLRenderPassDescriptors per frame.
+    private let renderPass: MTLRenderPassDescriptor = {
+        let p = MTLRenderPassDescriptor()
+        p.colorAttachments[0].loadAction = .dontCare
+        p.colorAttachments[0].storeAction = .store
+        return p
     }()
     deinit {
         lock.lock()
@@ -93,12 +118,36 @@ final class Presenter {
         layer.maximumDrawableCount = 3  // Triple buffering prevents 120 -> 60 FPS lockstep stalls under GPU load.
         layer.allowsNextDrawableTimeout = true
         if let space { layer.colorspace = space }
-        layer.staysSharpWhenSmaller()
+        // Presenter targets the focused tile at on-screen resolution, so linear avoids per-frame GPU mipmap passes;
+        // keep the -0.75 bias ready in case direct() switches to trilinear while zoomed below 60%.
+        layer.minificationFilter = .linear
+        layer.minificationFilterBias = -0.75
         layer.actions = Chrome.still("contents", "bounds", "position", "hidden", "opaque")
     }
+
+    /// Target Metal drawable size in physical pixels. Keeps exact 1:1 `cropSize` for focused desktop tiles down to
+    /// 85% scale so near-1:1 focus never suffers a double bilinear resample, while capping genuinely zoomed-out tiles
+    /// or oversized full-screen video to on-screen pixel bounds with aspect ratio preserved.
+    static func drawableTarget(cropSize: CGSize, shownPixels: CGSize, isPageFull: Bool) -> CGSize {
+        guard cropSize.width > 0, cropSize.height > 0, shownPixels.width >= 1, shownPixels.height >= 1 else {
+            return cropSize
+        }
+        let k = min(1, min(shownPixels.width / cropSize.width, shownPixels.height / cropSize.height))
+        let threshold: CGFloat = isPageFull ? 0.99 : 0.85
+        guard k < threshold else { return cropSize }
+        return CGSize(
+            width: max(1, (cropSize.width * k).rounded()),
+            height: max(1, (cropSize.height * k).rounded()))
+    }
+
+    /// Matches Tile.pickFilter: linear at >= 60% avoids GPU mipmap passes in focus while trilinear (-0.75 bias)
+    /// keeps heavily zoomed-out Metal layers free of shimmer.
+    static func filterForScale(shownWidth: CGFloat, drawableWidth: CGFloat) -> CALayerContentsFilter {
+        drawableWidth > 0 && shownWidth >= 0.6 * drawableWidth ? .linear : .trilinear
+    }
     /// Main thread. Stops pending draws, releases any queued IOSurface use count, detaches the layer immediately,
-    /// and drains `work` before clearing cached textures and severing `CAMetalLayer` so `nextDrawable()` never
-    /// races `layer.device = nil` while freeing its drawable IOSurface pool back to WindowServer.
+    /// and waits for both `work` and any in-flight GPU command buffers to finish before shrinking `drawableSize` and
+    /// clearing `layer.device` so Metal never tries to present a drawable after `device = nil`.
     func teardown() {
         lock.lock()
         stopped = true
@@ -107,15 +156,23 @@ final class Presenter {
         next = nil
         lock.unlock()
         leftover?.0.decrementUseCount()
+        // Never mutate `layer.contents` on a CAMetalLayer (CoreAnimation logs an API error on every write).
         layer.removeFromSuperlayer()
-        layer.contents = nil
-        let deadLayer = layer
         work.async { [self] in
             texCache.removeAll()
-            DispatchQueue.main.async {
-                deadLayer.drawableSize = CGSize(width: 1, height: 1)
-                deadLayer.device = nil
-            }
+            lock.lock()
+            workDrained = true
+            let shouldRelease = inFlight == 0 && !tornDownOnMain
+            if shouldRelease { tornDownOnMain = true }
+            lock.unlock()
+            if shouldRelease { finishLayerTeardownOnMain() }
+        }
+    }
+    private func finishLayerTeardownOnMain() {
+        let deadLayer = layer
+        DispatchQueue.main.async {
+            deadLayer.drawableSize = CGSize(width: 1, height: 1)
+            deadLayer.device = nil
         }
     }
     /// Any thread (main or `.userInteractive` capture queue). Renders `crop` (pixels from top-left) into the
@@ -187,39 +244,59 @@ final class Presenter {
             let cy = min(max(0, crop.origin.y.isFinite ? crop.origin.y : 0), sh - 1)
             let cw = min(max(1, crop.width.isFinite ? crop.width : sw), sw - cx)
             let ch = min(max(1, crop.height.isFinite ? crop.height : sh), sh - cy)
-            let pass = MTLRenderPassDescriptor()
-            pass.colorAttachments[0].texture = d.texture
-            pass.colorAttachments[0].loadAction = .dontCare
-            pass.colorAttachments[0].storeAction = .store
-            guard let e = b.makeRenderCommandEncoder(descriptor: pass) else { return s.decrementUseCount() }
+            renderPass.colorAttachments[0].texture = d.texture
+            guard let e = b.makeRenderCommandEncoder(descriptor: renderPass) else { return s.decrementUseCount() }
+            let isExact =
+                d.texture.width == Int(cw.rounded()) && d.texture.height == Int(ch.rounded())
+                && abs(cx - cx.rounded()) < 1e-3 && abs(cy - cy.rounded()) < 1e-3
+                && abs(cw - cw.rounded()) < 1e-3 && abs(ch - ch.rounded()) < 1e-3
             var uniforms = CropUniforms(
                 origin: SIMD2<Float>(Float(cx / sw), Float(cy / sh)),
-                size: SIMD2<Float>(Float(cw / sw), Float(ch / sh)))
+                size: SIMD2<Float>(Float(cw / sw), Float(ch / sh)),
+                pixelOrigin: SIMD2<UInt32>(UInt32(cx.rounded()), UInt32(cy.rounded())),
+                exact: isExact ? 1 : 0)
             e.setRenderPipelineState(pipeline)
             e.setVertexBytes(&uniforms, length: MemoryLayout<CropUniforms>.stride, index: 0)
+            e.setFragmentBytes(&uniforms, length: MemoryLayout<CropUniforms>.stride, index: 0)
             e.setFragmentTexture(from, index: 0)
             e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             e.endEncoding()
-            b.addCompletedHandler { cb in
+            lock.lock()
+            if stopped {
+                lock.unlock()
+                return s.decrementUseCount()
+            }
+            inFlight += 1
+            lock.unlock()
+            b.addCompletedHandler { [self] cb in
                 s.decrementUseCount()
                 if cb.status == .error, let err = cb.error {
                     log("presenter: Metal render error: \(err.localizedDescription)")
                 }
+                lock.lock()
+                inFlight -= 1
+                let shouldRelease = stopped && workDrained && inFlight == 0 && !tornDownOnMain
+                if shouldRelease { tornDownOnMain = true }
+                lock.unlock()
+                if shouldRelease { finishLayerTeardownOnMain() }
             }
-            d.addPresentedHandler { [weak self] d in
-                if Perf.on, d.presentedTime > 0 { Perf.shared.shown(at: d.presentedTime, via: "metal") }
-                if let self, d.presentedTime > 0 {
-                    self.lock.lock()
-                    let becameLive = !self.stopped && !self.onScreen
-                    if becameLive { self.onScreen = true }
-                    self.lock.unlock()
-                    if becameLive {
-                        DispatchQueue.main.async { [weak self] in
-                            guard let self, self.live else { return }
-                            CATransaction.begin()
-                            CATransaction.setDisableActions(true)
-                            self.layer.isOpaque = true
-                            CATransaction.commit()
+            // Skip allocating 120 presented-handler closures/s once onScreen is established and Debug Mode is off.
+            if !live || Perf.on {
+                d.addPresentedHandler { [weak self] d in
+                    if Perf.on, d.presentedTime > 0 { Perf.shared.shown(at: d.presentedTime, via: "metal") }
+                    if let self, d.presentedTime > 0 {
+                        self.lock.lock()
+                        let becameLive = !self.stopped && !self.onScreen
+                        if becameLive { self.onScreen = true }
+                        self.lock.unlock()
+                        if becameLive {
+                            DispatchQueue.main.async { [weak self] in
+                                guard let self, self.live else { return }
+                                CATransaction.begin()
+                                CATransaction.setDisableActions(true)
+                                self.layer.isOpaque = true
+                                CATransaction.commit()
+                            }
                         }
                     }
                 }
@@ -237,8 +314,12 @@ final class Presenter {
 final class SteadyLight {
     static let level: CGFloat = 1.2
     let layer = CAMetalLayer()
-    /// now: the level the screen has as the canvas comes into sight. At plain white nothing fades, and nothing is held.
-    static func holds(now: CGFloat, lowPower: Bool) -> Bool { !lowPower && now > 1.01 }
+    var wanted = false
+    /// now: the level the screen has as the canvas comes into sight; maxPotential: the display's EDR headroom
+    /// ceiling (<= 1.01 on SDR monitors, where hiding the translucent EDR speck unlocks hardware direct scanout).
+    static func holds(now: CGFloat, lowPower: Bool, maxPotential: CGFloat = 2.0) -> Bool {
+        !lowPower && maxPotential > 1.01 && now > 1.01
+    }
     init?() {
         guard #available(macOS 26.0, *), let device = Presenter.device, Presenter.queue != nil else { return nil }
         layer.device = device
@@ -274,12 +355,22 @@ extension CanvasView {
 
     /// The canvas comes into sight. `now`: the screen's level.
     func steadyLight(now: CGFloat, lowPower: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled) {
-        let on = SteadyLight.holds(now: now, lowPower: lowPower)
+        if slidingIn, !lids.isEmpty {
+            unlidVisibleForSlide()
+            settled = false
+        }
+        let maxPotential = window?.screen?.maximumPotentialExtendedDynamicRangeColorComponentValue ?? 2.0
+        let on = SteadyLight.holds(now: now, lowPower: lowPower, maxPotential: maxPotential)
+        if lastSteadyLight == on, !on || (light != nil && light?.wanted == on && light?.layer.isHidden == !on) {
+            return
+        }
+        lastSteadyLight = on
         if on, light == nil, let l = SteadyLight() {
             light = l
             layer?.addSublayer(l.layer)
             l.draw()
         }
+        light?.wanted = on
         light?.layer.isHidden = !on
         log(String(format: "light: the screen is at %.2f times white, %@", now, on ? "held" : "not held"))
     }
@@ -308,14 +399,27 @@ extension CanvasView {
         return (t.layer.contents, t.layer.contentsRect)
     }
 
+    /// Pure eligibility gate for triple-buffered Metal presentation: forbids activating or recreating a Metal layer
+    /// during active camera flights, pans, or drags so shrinking overview flights never churn `CAMetalLayer` at 120 Hz.
+    static func mayUseDirect(
+        focused: Bool, flying: Bool, steering: Bool, dragging: Bool, lastMove: Double, now: Double
+    ) -> Bool {
+        focused && !flying && !steering && !dragging && lastMove <= now
+    }
+
     /// True: the picture goes straight to your screen via Metal, and `t.layer.contents` is only copied on
     /// `endDirect()` (not every 1 s underneath the opaque Metal layer). Once live and steady, arms the direct
     /// background fast-path so `Tile`'s `.userInteractive` capture queue feeds `Presenter.show` without hopping
     /// through `Tile.paced`, the main thread, or the 4 ms `frameTimer`.
     func direct(_ t: Tile, _ s: IOSurface, crop: CGRect, rect: CGRect) -> Bool {
-        guard t === focus, lastMove <= CACurrentMediaTime(), t.sizing == nil, t.morphHold == nil, t.paused == nil,
-            !t.closing, modal == nil, pageCover == nil, t.lod.fps >= stageHz, crop.width.isFinite, crop.height.isFinite,
-            crop.width > 0, crop.height > 0, crop.width <= 16384, crop.height <= 16384
+        let now = CACurrentMediaTime()
+        guard
+            Self.mayUseDirect(
+                focused: t === focus, flying: fly != nil, steering: steering != nil, dragging: drag != nil,
+                lastMove: lastMove, now: now),
+            t.sizing == nil, t.morphHold == nil, t.paused == nil,
+            !t.closing, modal == nil, pageCover == nil, t.lod.fps >= effectiveMaxHz, crop.width.isFinite,
+            crop.height.isFinite, crop.width > 0, crop.height > 0, crop.width <= 16384, crop.height <= 16384
         else {
             if directTile === t { endDirect(keep: false) }
             return false
@@ -326,28 +430,25 @@ extension CanvasView {
                 self.syncDirectFromTile(dt)
             }
         }
-        let now = CACurrentMediaTime()
-        // Metal is for what moves: it takes a frame longer to your screen (31 ms from the page, 22 as contents, measured).
-        // Typing is one or two pictures a key, or up to 26 where a page fades each letter in, and on Metal each letter came
-        // that frame later: so 30 in a row. 60 ms: a film's 42 and a frame of jitter; while you type only a scroll's 8.
-        directRun = now - directAt < (Self.typing ? 0.02 : 0.06) ? directRun + 1 : 0
+        // Keep non-interactive 24/30/60 fps video on zero-copy CALayer.contents (dt < 15 ms), while admitting
+        // Chrome scrolling across occasional 16-33 ms paint/momentum frames (dt < 35 ms) into triple-buffered Metal.
+        directRun = Self.directStep(
+            run: directRun, dt: now - directAt, scrolling: Tile.recentScroll(within: 0.5, now: now))
         let moves = Self.runs(directRun)
         directAt = now
         directN += 1
-        // Cap full-screen video drawable size to native display pixel bounds while preserving exact aspect ratio.
+        // Keep exact 1:1 capture pixels for focused tiles so Presenter never double-resamples Retina text, while
+        // still capping genuinely zoomed-out tiles (< 85%) and oversized full-screen video to on-screen pixel bounds.
         var targetSize = crop.size
-        if page?.id == t.id, let screen = window?.screen ?? NSScreen.main {
+        var shownWidthPx: CGFloat = crop.width
+        if let screen = window?.screen ?? NSScreen.main {
             let scale = max(window?.backingScaleFactor ?? screen.backingScaleFactor, 1)
-            let maxW = (bounds.width * scale).rounded()
-            let maxH = (bounds.height * scale).rounded()
-            if maxW >= 1, maxH >= 1, targetSize.width > 0, targetSize.height > 0 {
-                let k = min(1, min(maxW / targetSize.width, maxH / targetSize.height))
-                if k < 1 {
-                    targetSize = CGSize(
-                        width: max(1, (targetSize.width * k).rounded()),
-                        height: max(1, (targetSize.height * k).rounded()))
-                }
-            }
+            let isPageFull = page?.id == t.id
+            let shown = isPageFull ? bounds.size : cam.toView(t.layer.frame).size
+            let shownPixels = CGSize(width: (shown.width * scale).rounded(), height: (shown.height * scale).rounded())
+            shownWidthPx = shownPixels.width
+            targetSize = Presenter.drawableTarget(
+                cropSize: crop.size, shownPixels: shownPixels, isPageFull: isPageFull)
         }
         if directTile !== t || presenter?.layer.drawableSize != targetSize {
             endDirect()
@@ -359,6 +460,8 @@ extension CanvasView {
                         CGColorSpace(propertyListPlist: $0)
                     })
             else { return false }
+            p.layer.minificationFilter = Presenter.filterForScale(
+                shownWidth: shownWidthPx, drawableWidth: targetSize.width)
             p.layer.frame = t.layer.bounds
             t.layer.insertSublayer(p.layer, at: 0)
             presenter = p
@@ -367,6 +470,8 @@ extension CanvasView {
             directN = 1
         }
         guard let p = presenter else { return false }
+        let wantFilter = Presenter.filterForScale(shownWidth: shownWidthPx, drawableWidth: targetSize.width)
+        if p.layer.minificationFilter != wantFilter { p.layer.minificationFilter = wantFilter }
         directLast = (s, rect)
         p.show(s, from: crop)
         let isLive = p.live
@@ -384,6 +489,13 @@ extension CanvasView {
             _ = t.clearDirectFeed()
         }
         return isLive
+    }
+    /// Consecutive inter-frame gap rule for entering triple-buffered Metal: non-interactive video requires
+    /// gaps < 15 ms (> 66 fps) so 24/30/60 fps video stays on zero-copy CALayer scanout, while active Chrome
+    /// scrolling allows gaps < 35 ms so 120 Hz scroll enters Metal cleanly across paint/momentum frames.
+    static func directStep(run: Int, dt: Double, scrolling: Bool = false) -> Int {
+        let maxGap = scrolling ? 0.035 : 0.015
+        return dt >= 0 && dt < maxGap ? run + 1 : 0
     }
     /// Pictures that followed each other closely: enough for a scroll, a film or an animation, not for a key.
     static func runs(_ n: Int) -> Bool { n >= 30 }
@@ -417,6 +529,7 @@ extension CanvasView {
         presenter = nil
         directTile = nil
         directLast = nil
+        directRun = 0
         directStill = 0
         CATransaction.commit()
     }
@@ -448,15 +561,11 @@ extension CanvasView {
             directN = 0
             directFrom = now
         }
-        // A page's full screen waits longer: a film can stand still. A window you work in does not: you type there next.
-        let idleLimit = page?.id == t.id ? 8 : 1
+        // A page's full screen waits longer: a film can stand still. Active scrolling holds 4 s across momentum
+        // pauses; idle windows release Metal after 1 s so typing returns to zero-latency CALayer.
+        let idleLimit = page?.id == t.id ? 8 : (Tile.recentScroll(within: 2.0, now: now) ? 4 : 1)
         if directStill >= idleLimit {
             endDirect()
-        } else {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            keepDirect()
-            CATransaction.commit()
         }
     }
     func keepDirect() {

@@ -31,6 +31,47 @@ enum Chrome {
         c.fillPath()
         return c.makeImage()
     }()
+    /// Pre-baked 9-slice focus glow per colour (blur 8, alpha 0.30, centre cleared): gives the same soft halo around
+    /// the focused window without a live offscreen shadow pass over a 120 Hz tile.
+    static let glowMargin: CGFloat = 20, glowRadius: CGFloat = 12, glowSide = 2 * (glowMargin + glowRadius) + 2
+    private static var glowCache: [String: CGImage] = [:]
+    static func glow(for color: NSColor) -> CGImage? {
+        let s = color.usingColorSpace(.sRGB) ?? color
+        let key = String(
+            format: "%.3f,%.3f,%.3f", s.redComponent, s.greenComponent, s.blueComponent)
+        if let hit = glowCache[key] { return hit }
+        if glowCache.count >= 16 { glowCache.removeAll(keepingCapacity: true) }
+        let k: CGFloat = 2
+        let inner = (glowSide - 2 * glowMargin) * k
+        guard let c = Backgrounds.context(Int(glowSide * k), Int(glowSide * k)) else { return nil }
+        let shape = CGPath(
+            roundedRect: CGRect(x: glowMargin * k, y: glowMargin * k, width: inner, height: inner),
+            cornerWidth: glowRadius * k, cornerHeight: glowRadius * k, transform: nil)
+        c.setShadow(offset: .zero, blur: 8 * k, color: s.withAlphaComponent(0.30).cgColor)
+        c.addPath(shape)
+        c.setFillColor(s.cgColor)
+        c.fillPath()
+        c.setShadow(offset: .zero, blur: 0, color: nil)
+        c.setBlendMode(.clear)
+        c.addPath(shape)
+        c.fillPath()
+        guard let img = c.makeImage() else { return nil }
+        glowCache[key] = img
+        return img
+    }
+    /// Per-ring 9-slice glow sublayer so multiple CanvasView instances never share a single CALayer.
+    static func ringGlow(in ring: CALayer) -> CALayer {
+        if let existing = ring.sublayers?.first(where: { $0.name == "ringGlow" }) { return existing }
+        let l = CALayer()
+        l.name = "ringGlow"
+        l.contentsScale = 2
+        let c = (glowMargin + glowRadius) / glowSide
+        l.contentsCenter = CGRect(x: c, y: c, width: 2 / glowSide, height: 2 / glowSide)
+        l.actions = still("position", "bounds", "transform", "contents", "opacity", "hidden")
+        l.isHidden = true
+        ring.insertSublayer(l, at: 0)
+        return l
+    }
     /// A layer's actions with no implicit animation for the keys named: a change of them shows at once.
     static func still(_ keys: String...) -> [String: CAAction] {
         Dictionary(uniqueKeysWithValues: keys.map { ($0, NSNull() as CAAction) })
@@ -169,13 +210,22 @@ extension CanvasView {
         // Origin at the strip's, so the label keeps its coordinates; a bounds change here draws nothing
         // (layoutLabel).
         clip.addSublayer(t.label)
+        t.actionsBox.anchorPoint = .zero
+        t.actionsBox.position = .zero
+        t.actionsBox.actions = still
+        t.actionsBox.isHidden = true
         for l in [
             t.keyCap, t.keyText, t.browserMark, t.mono, t.monoText, t.dot, clip, t.label, t.stateMark,
             t.hideMark, t.focusMark, t.moreMark, t.closer,
         ] {
             l.actions = still
-            if l !== t.keyText, l !== t.monoText, l !== t.label { t.strip.addSublayer(l) }
+            if l === t.hideMark || l === t.focusMark || l === t.moreMark || l === t.closer {
+                t.actionsBox.addSublayer(l)
+            } else if l !== t.keyText, l !== t.monoText, l !== t.label {
+                t.strip.addSublayer(l)
+            }
         }
+        t.strip.addSublayer(t.actionsBox)
         t.keyCap.actions?["backgroundColor"] = nil  // the cap's colour eases with the focus (focusRingFade)
         world.addSublayer(t.strip)
         paintCap(t)
@@ -359,11 +409,21 @@ extension CanvasView {
             if !moving || abs(r.borderWidth * s / w - 1) > 0.1 {
                 r.borderWidth = w / s
                 r.cornerRadius = Chrome.radius * t.zoom + out
-                if r === ring {
-                    let glow = !solidMaterials && !highContrast && !HotSettings.shared.themeLight
-                    r.shadowOpacity = glow ? 0.30 : 0
-                    r.shadowRadius = glow ? 8 / s : 0
-                    r.shadowOffset = .zero
+            }
+            if r === ring {
+                if r.shadowOpacity != 0 { r.shadowOpacity = 0 }
+                let glowOn = !solidMaterials && !highContrast && !HotSettings.shared.themeLight
+                let g = Chrome.ringGlow(in: r)
+                if glowOn {
+                    if g.contents == nil { g.contents = Chrome.glow(for: focus.flatMap(colour) ?? Tokens.accent) }
+                    g.isHidden = false
+                    g.position = CGPoint(x: r.bounds.midX, y: r.bounds.midY)
+                    g.bounds = CGRect(
+                        x: 0, y: 0, width: r.bounds.width * s + 2 * Chrome.glowMargin,
+                        height: r.bounds.height * s + 2 * Chrome.glowMargin)
+                    g.setAffineTransform(CGAffineTransform(scaleX: 1 / s, y: 1 / s))
+                } else if !g.isHidden {
+                    g.isHidden = true
                 }
             }
         }
@@ -383,9 +443,18 @@ extension CanvasView {
         }
     }
     func paintRing(_ d: Double = 0) {
-        let col = (focus.flatMap(colour) ?? Tokens.accent).cgColor
-        ring.tint(col, d)
-        ring.shadowColor = col
+        let color = focus.flatMap(colour) ?? Tokens.accent
+        ring.tint(color.cgColor, d)
+        ring.shadowOpacity = 0
+        let g = Chrome.ringGlow(in: ring)
+        if d > 0, !calm, !g.isHidden {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = d
+            fade.timingFunction = easeOut
+            g.add(fade, forKey: "glowTint")
+        }
+        g.contents = Chrome.glow(for: color)
     }
     /// The key cap: the window's colour, or the accent fill, with its text colour for the tile with the
     /// keyboard; else a tint of the colour, or the ink's faint fill.
@@ -580,6 +649,14 @@ extension CanvasView {
                 on ? Tokens.hoverIn : Tokens.hoverOut)
             // The centre mark hides too, like the other responsive buttons.
             let showActions = on && u.id != 0 && !isWaking(u)
+            if showActions {
+                u.actionsBox.isHidden = false
+            } else {
+                CATransaction.setCompletionBlock { [weak u] in
+                    guard let u, u.closer.opacity == 0 else { return }
+                    u.actionsBox.isHidden = true
+                }
+            }
             for m in [u.closer, u.moreMark, u.focusMark, u.hideMark] { m.opacity = showActions ? 1 : 0 }
             CATransaction.commit()
         }

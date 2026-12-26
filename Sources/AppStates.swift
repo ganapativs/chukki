@@ -35,6 +35,7 @@ private var cachedAccessOK = false
 private var cachedInstalledOK = false
 private var stateCacheAt = -99.0
 private var stateCacheRefreshing = false
+private var appStateDeferredAway = false
 
 func shouldUseCachedAppState(shownState: AppState, isFirstRunModal: Bool, forced: Bool, warm: Bool) -> Bool {
     warm && !forced && !isFirstRunModal && shownState != .firstRun && shownState != .notInstalled
@@ -76,23 +77,32 @@ extension CanvasView {
     }
 
     /// Once a second: the card of the state, or none. do=state forces a look (forcedState); the real state then waits.
-    /// After permissions and browser install are confirmed, TCC and LaunchServices checks refresh asynchronously
-    /// every 5 s so the 1 s `report()` path stays under 1 ms on the main thread.
+    /// After permissions and browser install are confirmed, TCC and LaunchServices checks pause completely out of sight
+    /// and refresh asynchronously every 30 s in sight (and once on return) so the 1 s `report()` path stays under 1 ms.
     func checkState() {
-        let running = chrome != nil || BrowserRegistry.shared.anyEnabledBrowserRunning
-        if running { chromeLate = false }
         let isFirstRunModal = modal?.kind == .firstRun
         let forced = forcedState != nil
-        let screen: Bool
-        let access: Bool
-        let installed: Bool
+        let away = isMediaAway
+        setCanvasMediaAway(away)
         let now = CACurrentMediaTime()
         stateCacheLock.lock()
         let warm = cachedScreenOK && cachedAccessOK && cachedInstalledOK
-        let stale = now - stateCacheAt >= 5.0
-        if !shouldUseCachedAppState(
+        let useCached = shouldUseCachedAppState(
             shownState: shownState, isFirstRunModal: isFirstRunModal, forced: forced, warm: warm)
-        {
+        if useCached, away {
+            appStateDeferredAway = true
+            stateCacheLock.unlock()
+            return
+        }
+        let returning = appStateDeferredAway
+        if returning { appStateDeferredAway = false }
+        let stale = returning || now - stateCacheAt >= 30.0
+        let running = chrome != nil || BrowserRegistry.shared.anyEnabledBrowserRunning
+        if running { chromeLate = false }
+        let screen: Bool
+        let access: Bool
+        let installed: Bool
+        if !useCached {
             stateCacheLock.unlock()
             screen = CGPreflightScreenCaptureAccess()
             access = AXIsProcessTrusted()

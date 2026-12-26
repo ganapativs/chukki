@@ -98,9 +98,15 @@ extension CanvasView {
         guard t.sizing == nil, t.morphHold == nil else { return }
         let now = CACurrentMediaTime()
         if let cur = forFocus ? t.focusSnap : t.canvasSnap,
-            snapMatches(cur, target: t.size, tile: t), now - cur.at < minAge
+            snapMatches(cur, target: t.size, tile: t)
         {
-            return
+            Tile.lock.lock()
+            let lastPic = t.lastPicture
+            Tile.lock.unlock()
+            // Skip copying a 30 MB Retina surface when the tile has received no new frame since the cached snap.
+            if now - cur.at < minAge || (lastPic > 0 && lastPic <= cur.at) {
+                return
+            }
         }
         let (latest, rect) = latestSurface(for: t)
         guard let src = latest else { return }
@@ -144,10 +150,11 @@ extension CanvasView {
         snapOrder.removeAll()
     }
     func snapMatches(_ snap: TileSnap, target: CGSize, tile t: Tile) -> Bool {
+        // Match the active display's capture scale so 1x 4K snapshots match cleanly while Retina and 4K Focus stay sharp.
         guard abs(snap.size.width - target.width) < 6, abs(snap.size.height - target.height) < 6,
             CACurrentMediaTime() - snap.at < 180,
             // as many pixels as the real picture will have, or it is a blur until that one comes
-            CGFloat(snap.px.w) >= target.width * 2 * 0.95
+            CGFloat(snap.px.w) >= target.width * tileCaptureScale * 0.95
         else { return false }
         if let app = t.appName, snap.appName == app { return true }
         return !snap.title.isEmpty && snap.title == (t.tabTitle ?? "")
@@ -166,7 +173,7 @@ extension CanvasView {
             last: t.morphHold?.last ?? latestSurface(for: t).0)
         let a = t.layer.presentation()?.frame ?? t.layer.frame
         let c = t.layer.position
-        let n = CGSize(width: (target.width * t.zoom).rounded(), height: (target.height * t.zoom).rounded())
+        let n = CGSize(width: target.width * t.zoom, height: target.height * t.zoom)
         let b = CGRect(
             x: (c.x - n.width / 2).rounded(), y: (c.y - n.height / 2).rounded(), width: n.width, height: n.height)
         CATransaction.begin()
@@ -441,6 +448,19 @@ extension CanvasView {
         hand?.aim(handMap(t, r))
         return home
     }
+    /// Updates direct-scanout layer flags for one tile: drops rounded-corner masking and marks opaque only for a
+    /// single live full-screen Focus tile with no pause, frost, or active veil so Presenter/CALayer can scan out
+    /// directly even on launch-restored tiles whose `t.veil` remains attached at opacity 0.
+    func syncFocusTileScanout(_ t: Tile) {
+        let veilClear = t.veil.map { $0.opacity < 0.01 && ($0.animationKeys()?.isEmpty ?? true) } ?? true
+        let directScanout =
+            bg.isHidden && splitPair == nil && t === focus && t.paused == nil && t.frost == nil && veilClear
+        let wantRadius: CGFloat = directScanout ? 0 : Chrome.radius * t.zoom
+        if t.layer.cornerRadius != wantRadius { t.layer.cornerRadius = wantRadius }
+        if t.layer.masksToBounds != !directScanout { t.layer.masksToBounds = !directScanout }
+        if t.layer.isOpaque != directScanout { t.layer.isOpaque = directScanout }
+    }
+
     /// At rest in focus mode there is black behind the window, as in the Mac's full screen: the theme showed in
     /// the window's round corners, light ones on a dark page with Paper. The canvas's layers are not drawn
     /// then.
@@ -451,6 +471,7 @@ extension CanvasView {
         defer { CATransaction.commit() }
         bg.isHidden = on
         layer?.backgroundColor = on ? .black : nil
+        layer?.isOpaque = on || !glassOn
         layGlass()  // macOS blurs nothing behind black
         for t in tiles.values {
             let kept =
@@ -466,6 +487,7 @@ extension CanvasView {
                 t.shadow.isHidden = t.layer.isHidden
                 t.strip.isHidden = under
             }
+            syncFocusTileScanout(t)
             t.layer.backgroundColor =
                 on && kept ? .black : Tokens.placeholder(light: HotSettings.shared.themeLight).cgColor
         }
@@ -513,6 +535,7 @@ extension CanvasView {
         }
         headUp = true
         headGenState &+= 1
+        setGlassActive(bar, true)
         log("title: over the page")
         slide(bar, in: true, by: bounds.maxY - bar.frame.minY)
         linger()

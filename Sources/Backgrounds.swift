@@ -75,7 +75,6 @@ enum Backgrounds {
     private static var swatchOrder: [String] = []
     private static var swatchBytes = 0
     private static var pressureSource: DispatchSourceMemoryPressure?
-    private static var ditherTileCache: CGImage?
 
     static var cachedBytes: Int {
         cacheLock.withLock { (activeWorld?.bytes ?? 0) + swatchBytes }
@@ -85,14 +84,13 @@ enum Backgrounds {
         cacheLock.withLock { activeWorld == nil ? 0 : 1 }
     }
 
-    /// Drops the cached full-screen world, swatch planes, active MetalFX plate, texture tiles, dither tile, and Core Image pools.
+    /// Drops the cached full-screen world, swatch planes, active MetalFX plate, texture tiles, and Core Image pools.
     static func clearCache() {
         cacheLock.withLock {
             activeWorld = nil
             swatchStore.removeAll()
             swatchOrder.removeAll()
             swatchBytes = 0
-            ditherTileCache = nil
         }
         if Thread.isMainThread { worldPlanesReady = nil } else { DispatchQueue.main.async { worldPlanesReady = nil } }
         MetalWorldRenderer.shared?.clearActivePlate()
@@ -272,39 +270,69 @@ enum Backgrounds {
         }
     }
 
-    /// Seamless 256×256 interleaved-gradient-noise anti-banding tile (±1.5/255 alpha-modulated) for classic
-    /// `CAGradientLayer`, mesh, and blurred backdrops so 8-bit dark fades show zero concentric Mach bands on Retina.
-    static func ditherTile() -> CGImage? {
-        if let hit = cacheLock.withLock({ ditherTileCache }) { return hit }
-        let n = 256
-        guard let c = context(n, n), let p = c.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
-        for y in 0..<n {
-            let row = p + y * c.bytesPerRow
-            for x in 0..<n {
-                // Interleaved gradient noise (Jimenez) produces uniform high-frequency blue-like distribution.
-                let fx = Double(x)
-                let fy = Double(y)
-                let ign = (52.9829189 * ((0.06711056 * fx + 0.00583715 * fy).truncatingRemainder(dividingBy: 1.0)))
+    /// Applies ±1 LSB interleaved gradient noise (Jimenez) directly into an opaque 8-bit sRGB pixel buffer so smooth
+    /// gradients and blurred backdrops show zero Mach bands without needing a separate tiled replicator overlay.
+    static func applyIGNDither(_ c: CGContext) {
+        guard let p = c.data?.assumingMemoryBound(to: UInt8.self) else { return }
+        let w = c.width
+        let h = c.height
+        let stride = c.bytesPerRow
+        for y in 0..<h {
+            let row = p + y * stride
+            let fy = 0.00583715 * Double(y)
+            for x in 0..<w {
+                let ign = (52.9829189 * ((0.06711056 * Double(x) + fy).truncatingRemainder(dividingBy: 1.0)))
                     .truncatingRemainder(dividingBy: 1.0)
-                let centered = ign - 0.5
+                // Symmetric {-1, 0, +1} LSB keeps flat fills within <= 2/255 across edges while eliminating 8-bit banding.
+                let d = ign < (1.0 / 3.0) ? -1 : (ign > (2.0 / 3.0) ? 1 : 0)
+                if d == 0 { continue }
                 let q = row + x * 4
-                let a = UInt8(min(max(abs(centered) * 6.0, 0), 3.0).rounded())
-                if centered >= 0 {
-                    q[0] = a
-                    q[1] = a
-                    q[2] = a
-                    q[3] = a
-                } else {
-                    q[0] = 0
-                    q[1] = 0
-                    q[2] = 0
-                    q[3] = a
-                }
+                q[0] = UInt8(clamping: Int(q[0]) + d)
+                q[1] = UInt8(clamping: Int(q[1]) + d)
+                q[2] = UInt8(clamping: Int(q[2]) + d)
             }
         }
-        guard let img = c.makeImage() else { return nil }
-        cacheLock.withLock { ditherTileCache = img }
-        return img
+    }
+
+    /// Pre-bakes a static radial or axial drawn background (base + light + IGN dither) once off the main thread into
+    /// an opaque CGImage so WindowServer composites a single opaque texture instead of per-frame gradient shaders and
+    /// hundreds of replicator dither quads.
+    static func bakeDrawnLight(_ th: Theme, size: CGSize, gradient: Gradient, wide: Bool) -> CGImage? {
+        guard size.width > 0, size.height > 0 else { return nil }
+        // Cap long edge at 2560 px so 4K/5K HiDPI screens keep full 1:1 point resolution matching mesh themes.
+        let maxSide: CGFloat = 2560
+        let k = min(1, maxSide / max(size.width, size.height))
+        let w = max(64, Int((size.width * k).rounded()))
+        let h = max(64, Int((size.height * k).rounded()))
+        guard let c = context(w, h) else { return nil }
+        let r = CGRect(x: 0, y: 0, width: w, height: h)
+        c.setFillColor(th.base.cgColor)
+        c.fill(r)
+        let at = { (p: CGPoint) in CGPoint(x: r.minX + p.x * r.width, y: r.minY + p.y * r.height) }
+        switch th.backdrop {
+        case .radial(let light, let a, let b):
+            let scale: CGFloat = wide ? 1.8 : 1.0
+            let col = wide ? mix(light, over: th.base, 0.6) : light
+            let rx = max(abs(b.x - a.x) * scale * r.width, 1)
+            let ry = max(abs(b.y - a.y) * scale * r.height, 1)
+            c.saveGState()
+            c.translateBy(x: at(a).x, y: at(a).y)
+            c.scaleBy(x: rx, y: ry)
+            c.drawRadialGradient(
+                cg([col, th.base]), startCenter: .zero, startRadius: 0, endCenter: .zero, endRadius: 1,
+                options: .drawsAfterEndLocation)
+            c.restoreGState()
+        case .axial:
+            guard !wide else { return nil }
+            let (a, b) = gradient.points
+            c.drawLinearGradient(
+                cg(gradient.shown.colors), start: at(a), end: at(b),
+                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        default:
+            return nil
+        }
+        applyIGNDither(c)
+        return c.makeImage()
     }
 
     // MARK: Retina-Parallel Spring Parallax Engine (m34 = 0, Zero Tilt Blur, 0% Idle CPU)
@@ -1166,7 +1194,7 @@ enum Backgrounds {
                 cg(soft.map { b.color.withAlphaComponent(alpha * $0) }), startCenter: at, startRadius: 0, endCenter: at,
                 endRadius: b.r * CGFloat(w), options: [])
         }
-        if addGrain { grain(c) }
+        if addGrain { grain(c) } else { applyIGNDither(c) }
         return c.makeImage()
     }
 
@@ -1371,6 +1399,7 @@ enum Backgrounds {
         self.dark = need + max(0, 0.9 - need) * dark
         c.setFillColor(gray: th.light ? 1 : 0, alpha: self.dark)
         c.fill(all)
+        applyIGNDither(c)
         return c.makeImage()
     }
     /// How much black (light: white) must lie over a picture, 0...1, for Tokens.inkPrimary to be 4.5:1 on all but the worst
@@ -2531,36 +2560,41 @@ private var inkLook = ("", false, false)
 private weak var bgHookOwner: CanvasView?
 private var bgPointerMonitor: Any?
 private var worldPlanesReady: (key: String, planes: [Backgrounds.ParallaxPlane])?
-private struct DitherHostEntry {
+private struct BakedLightEntry {
     weak var bg: CALayer?
-    let host: CAReplicatorLayer
-    let row: CAReplicatorLayer
-    let cell: CALayer
-    var lastSize: CGSize = .zero
-    var lastBacking: CGFloat = 0
+    let wideLayer: CALayer
+    let glowLayer: CALayer
+    var hasLight = false
+    var hasWide = false
+    var vignetteEnabled = false
+    var ready = false
+    var colorKey = ""
+    var key = ""
+    var gen: UInt64 = 0
 }
-private var ditherHosts: [ObjectIdentifier: DitherHostEntry] = [:]
-private var wideGlowFlags: [ObjectIdentifier: Bool] = [:]
+private var bakedLightHosts: [ObjectIdentifier: BakedLightEntry] = [:]
 private var gridLayoutBounds: [ObjectIdentifier: CGSize] = [:]
 private var lastGridScale: CGFloat = 0
 private var gridGen = 0
 private var rippleGen = 0
 
 extension CanvasView {
-    /// Built once in init. Under the world: base colour, gradients, multi-plane Retina world or texture,
-    /// full-Retina anti-banding dither, grid, and vignette.
+    /// Built once in init. Under the world: base colour, pre-baked anti-banded gradients, multi-plane Retina world
+    /// or texture, grid, and vignette.
     func makeBackground() {
         let still = Chrome.still("position", "bounds", "contents", "opacity", "hidden", "transform")
         bg.frame = bounds
         bg.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         bg.actions = still
+        bg.isOpaque = !glassOn
+        layer?.isOpaque = !glassOn
         for l in [wideGlow, glow, backdrop, texHost, gridHost, vignette] {
             l.frame = bounds
             l.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
             l.actions = still
             bg.addSublayer(l)
         }
-        installDitherLayer()
+        installBakedLightLayers()
         Backgrounds.registerPrimaryParallaxHost(backdrop)
         var gridActions = gridRows.actions ?? [:]
         gridActions["transform"] = NSNull()
@@ -2576,49 +2610,114 @@ extension CanvasView {
         installBackgroundHooks()
     }
 
-    private func installDitherLayer() {
-        ditherHosts = ditherHosts.filter { $0.value.bg != nil }
+    private func installBakedLightLayers() {
+        bakedLightHosts = bakedLightHosts.filter { $0.value.bg != nil }
         let id = ObjectIdentifier(bg)
-        guard ditherHosts[id] == nil else { return }
+        guard bakedLightHosts[id] == nil else { return }
         let still = Chrome.still("position", "bounds", "contents", "opacity", "hidden", "transform")
-        let rows = CAReplicatorLayer()
-        let row = CAReplicatorLayer()
-        let cell = CALayer()
-        for l in [rows, row, cell] {
-            l.anchorPoint = .zero
+        let wideLayer = CALayer()
+        let glowLayer = CALayer()
+        for l in [wideLayer, glowLayer] {
+            l.frame = bounds
+            l.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
             l.actions = still
+            l.contentsScale = 1
+            l.isOpaque = true
+            l.isHidden = true
+            l.magnificationFilter = .linear
+            l.minificationFilter = .linear
         }
-        rows.frame = bounds
-        rows.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-        rows.addSublayer(row)
-        row.addSublayer(cell)
-        bg.insertSublayer(rows, below: gridHost)
-        ditherHosts[id] = DitherHostEntry(bg: bg, host: rows, row: row, cell: cell)
+        bg.insertSublayer(wideLayer, above: wideGlow)
+        bg.insertSublayer(glowLayer, above: glow)
+        bakedLightHosts[id] = BakedLightEntry(bg: bg, wideLayer: wideLayer, glowLayer: glowLayer)
     }
 
-    private func updateDitherLayer(for th: Theme, backing: CGFloat) {
+    /// Pre-bakes radial/axial drawn lights with IGN dither off-main-thread. Live CAGradientLayers render frame 0
+    /// synchronously (preserving headless render parity) and swap seamlessly to opaque bitmaps once ready.
+    private func scheduleBakedLight(
+        for th: Theme, gradient: Gradient, tint: String, hasLight: Bool, hasWide: Bool, vignetteEnabled: Bool
+    ) {
         let id = ObjectIdentifier(bg)
-        guard var entry = ditherHosts[id] else { return }
-        let want =
-            th.name != "Void" && th.name != "Halftone" && !th.multiPlane
-            && (!th.supportsFinish || Settings.shared.finish != .sharp)
-        entry.host.isHidden = !want
-        guard want, bounds.width > 0, bounds.height > 0, let img = Backgrounds.ditherTile() else { return }
-        if entry.host.frame != bounds { entry.host.frame = bounds }
-        guard entry.lastSize != bounds.size || abs(entry.lastBacking - backing) > 0.01 || entry.cell.contents == nil
-        else { return }
-        let ptSide = CGFloat(img.width) / max(backing, 1)
-        entry.cell.bounds = CGRect(origin: .zero, size: CGSize(width: ptSide, height: ptSide))
-        entry.cell.contents = img
-        entry.cell.contentsScale = backing
-        entry.cell.magnificationFilter = .nearest
-        entry.row.instanceCount = Int((bounds.width / ptSide).rounded(.up)) + 1
-        entry.row.instanceTransform = CATransform3DMakeTranslation(ptSide, 0, 0)
-        entry.host.instanceCount = Int((bounds.height / ptSide).rounded(.up)) + 1
-        entry.host.instanceTransform = CATransform3DMakeTranslation(0, ptSide, 0)
-        entry.lastSize = bounds.size
-        entry.lastBacking = backing
-        ditherHosts[id] = entry
+        guard var entry = bakedLightHosts[id] else { return }
+        entry.hasLight = hasLight
+        entry.hasWide = hasWide
+        entry.vignetteEnabled = vignetteEnabled
+        guard hasLight else {
+            entry.ready = false
+            entry.colorKey = ""
+            entry.key = ""
+            entry.gen &+= 1
+            entry.wideLayer.isHidden = true
+            entry.wideLayer.contents = nil
+            entry.glowLayer.isHidden = true
+            entry.glowLayer.contents = nil
+            bakedLightHosts[id] = entry
+            return
+        }
+        let gradTag = {
+            if case .axial = th.backdrop { return gradient.text }
+            return ""
+        }()
+        let colorKey = "\(th.name)|\(tint)|\(gradTag)|\(hasWide ? 1 : 0)"
+        let bakeKey = "\(colorKey)|\(Int(bounds.width.rounded()))x\(Int(bounds.height.rounded()))"
+        if entry.ready, entry.key == bakeKey, entry.glowLayer.contents != nil,
+            !hasWide || entry.wideLayer.contents != nil
+        {
+            glow.isHidden = true
+            wideGlow.isHidden = true
+            bakedLightHosts[id] = entry
+            return
+        }
+        let canKeepStretched =
+            entry.colorKey == colorKey && entry.glowLayer.contents != nil
+            && (!hasWide || entry.wideLayer.contents != nil)
+        if canKeepStretched {
+            // Pure resize or display move with identical colours: keep stretched baked layers visible until the
+            // newly sized bitmap swaps in atomically so drawn themes never flash flat base/black.
+            entry.ready = true
+        } else {
+            entry.ready = false
+            entry.colorKey = ""
+            entry.glowLayer.isHidden = true
+            entry.wideLayer.isHidden = true
+        }
+        guard bounds.width > 0, bounds.height > 0 else {
+            entry.key = ""
+            bakedLightHosts[id] = entry
+            if !canKeepStretched { layoutDepth() }
+            return
+        }
+        guard entry.key != bakeKey else {
+            bakedLightHosts[id] = entry
+            if !canKeepStretched { layoutDepth() }
+            return
+        }
+        entry.key = bakeKey
+        entry.gen &+= 1
+        let gen = entry.gen
+        let size = bounds.size
+        bakedLightHosts[id] = entry
+        if !canKeepStretched { layoutDepth() }
+        Backgrounds.queue.async { [weak self] in
+            let glowImg = Backgrounds.bakeDrawnLight(th, size: size, gradient: gradient, wide: false)
+            let wideImg = hasWide ? Backgrounds.bakeDrawnLight(th, size: size, gradient: gradient, wide: true) : nil
+            DispatchQueue.main.async {
+                guard let self, var cur = bakedLightHosts[id], cur.gen == gen, cur.key == bakeKey, let glowImg,
+                    !hasWide || wideImg != nil
+                else { return }
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                cur.glowLayer.contents = glowImg
+                cur.wideLayer.contents = wideImg
+                cur.colorKey = colorKey
+                cur.ready = true
+                bakedLightHosts[id] = cur
+                self.glow.isHidden = true
+                self.wideGlow.isHidden = true
+                self.layoutDepth()
+                CATransaction.commit()
+            }
+        }
     }
 
     /// Event-driven critically-damped pointer parallax without polling or touching sibling files.
@@ -2641,7 +2740,7 @@ extension CanvasView {
                     }
                     return event
                 }
-                if !calm, self.inside == nil, self.modal == nil,
+                if !calm, !self.outOfSight, self.inside == nil, self.modal == nil,
                     !self.bg.isHidden, !self.immersed, self.fly == nil, self.steering == nil,
                     self.drag == nil, self.resizing == nil,
                     self.window?.isVisible == true, event.window === self.window,
@@ -2880,7 +2979,8 @@ extension CanvasView {
         layer?.backgroundColor = th.base.cgColor
         glow.isHidden = false
         glow.locations = nil
-        vignette.isHidden = !s.bool(.depth) || calm || th.isDesktop
+        let vignetteOn = s.bool(.depth) && !calm && !th.isDesktop
+        vignette.isHidden = !vignetteOn
         var wide = false
         switch th.backdrop {
         case .radial(let light, let a, let b):
@@ -2901,8 +3001,8 @@ extension CanvasView {
             (glow.startPoint, glow.endPoint) = g.points
         default: glow.isHidden = true
         }
-        let hasWide = wide && !glow.isHidden && !vignette.isHidden
-        wideGlowFlags[ObjectIdentifier(bg)] = hasWide
+        let hasLight = !glow.isHidden
+        let hasWide = wide && hasLight && vignetteOn
         wideGlow.isHidden = !hasWide
         if !hasWide { glow.opacity = 1 }
         backdrop.isHidden = !th.bitmap || th.texture != nil
@@ -2949,7 +3049,9 @@ extension CanvasView {
 
         layoutDesk()
         putTexture(th)
-        updateDitherLayer(for: th, backing: backing)
+        scheduleBakedLight(
+            for: th, gradient: s.gradient, tint: tint, hasLight: hasLight, hasWide: hasWide,
+            vignetteEnabled: vignetteOn)
         let edge = th.light ? hex(0x8C7650, 0.10) : NSColor(white: 0, alpha: 0.45)
         vignette.colors = [edge.withAlphaComponent(0).cgColor, edge.withAlphaComponent(0).cgColor, edge.cgColor]
         let g = (style: style, color: th.gridColor, minor: th.minor, major: th.major)
@@ -3019,7 +3121,11 @@ extension CanvasView {
         let old = CALayer()
         old.frame = bounds
         old.backgroundColor = bg.backgroundColor
-        for l in [wideGlow, glow, backdrop, texHost] where !l.isHidden {
+        let baked = bakedLightHosts[ObjectIdentifier(bg)]
+        let sources: [CALayer] = [wideGlow, baked?.wideLayer, glow, baked?.glowLayer, backdrop, texHost].compactMap {
+            $0
+        }
+        for l in sources where !l.isHidden {
             let c: CALayer
             if l === texHost {
                 c = CALayer()
@@ -3355,6 +3461,44 @@ extension CanvasView {
         return c.makeImage()
     }
 
+    private static let initialGridLock = NSLock()
+    private static var initialGridCache:
+        (
+            step: Int, style: GridStyle, colorHex: String, minor: CGFloat, major: CGFloat, backing: CGFloat,
+            image: CGImage
+        )?
+
+    /// Renders bucket-0's initial grid tile off the main thread during launch so `layoutGrid()` hits cache instead
+    /// of synchronously rasterizing a 640x640 RGBA bitmap on the main thread.
+    static func prewarmInitialGridTile() {
+        let s = Settings.shared
+        let style = s.gridStyle
+        guard style != .off else { return }
+        let th = s.theme
+        let backing = NSScreen.main?.backingScaleFactor ?? 2
+        let img = renderGridTile(
+            step: 0, style: style, color: th.gridColor, minor: th.minor, major: th.major, backing: backing)
+        guard let img else { return }
+        let colorHex = hexText(th.gridColor)
+        initialGridLock.withLock {
+            initialGridCache = (0, style, colorHex, th.minor, th.major, backing, img)
+        }
+    }
+
+    private static func takePrewarmedGridTile(
+        step: Int, look g: (style: GridStyle, color: NSColor, minor: CGFloat, major: CGFloat), backing: CGFloat
+    ) -> CGImage? {
+        let colorHex = hexText(g.color)
+        return initialGridLock.withLock {
+            guard let hit = initialGridCache, hit.step == step, hit.style == g.style, hit.colorHex == colorHex,
+                abs(hit.minor - g.minor) < 0.0001, abs(hit.major - g.major) < 0.0001,
+                abs(hit.backing - backing) < 0.01
+            else { return nil }
+            initialGridCache = nil
+            return hit.image
+        }
+    }
+
     /// Pre-bakes all 8 zoom-level grid tiles off the main thread so zooming flights never stall mid-animation
     /// drawing 640x640 RGBA bitmaps synchronously on the main thread.
     private func prewarmGridPictures(
@@ -3420,23 +3564,25 @@ extension CanvasView {
                     gridCell.contents = fallback
                     gridCell.contentsScale = backing
                     gridCell.magnificationFilter = .linear
-                    gridCell.staysSharpWhenSmaller()
+                    gridCell.minificationFilter = .linear
                 } else {
                     gridStep = i
                     let g = gridLook
-                    gridPictures[i] = CanvasView.renderGridTile(
-                        step: i, style: g.style, color: g.color, minor: g.minor, major: g.major, backing: backing)
+                    gridPictures[i] =
+                        CanvasView.takePrewarmedGridTile(step: i, look: g, backing: backing)
+                        ?? CanvasView.renderGridTile(
+                            step: i, style: g.style, color: g.color, minor: g.minor, major: g.major, backing: backing)
                     gridCell.contents = gridPictures[i]
                     gridCell.contentsScale = backing
                     gridCell.magnificationFilter = .linear
-                    gridCell.staysSharpWhenSmaller()
+                    gridCell.minificationFilter = .linear
                 }
             } else {
                 gridStep = i
                 gridCell.contents = gridPictures[i]
                 gridCell.contentsScale = backing
                 gridCell.magnificationFilter = .linear
-                gridCell.staysSharpWhenSmaller()
+                gridCell.minificationFilter = .linear
             }
         }
         let bgID = ObjectIdentifier(bg)
@@ -3458,13 +3604,37 @@ extension CanvasView {
 
     func layoutDepth() {
         let u = Float(min(max(log(cam.scale / 0.2) / log(5), 0), 1))
-        if !vignette.isHidden, abs(vignette.opacity - (1 - u)) > 0.004 { vignette.opacity = 1 - u }
-        if wideGlowFlags[ObjectIdentifier(bg)] == true {
-            let hideGlow = u <= 0.004
-            let hideWide = u >= 0.996
-            if glow.isHidden != hideGlow { glow.isHidden = hideGlow }
-            if wideGlow.isHidden != hideWide { wideGlow.isHidden = hideWide }
-            if !hideGlow, abs(glow.opacity - u) > 0.004 { glow.opacity = u }
+        let entry = bakedLightHosts[ObjectIdentifier(bg)]
+        let vignetteOn = entry?.vignetteEnabled ?? !vignette.isHidden
+        let hideVignette = !vignetteOn || (1 - u) <= 0.004
+        if vignette.isHidden != hideVignette { vignette.isHidden = hideVignette }
+        if !hideVignette, abs(vignette.opacity - (1 - u)) > 0.004 { vignette.opacity = 1 - u }
+        if let entry, entry.hasLight {
+            let activeGlow = entry.ready ? entry.glowLayer : glow
+            let activeWide = entry.ready ? entry.wideLayer : wideGlow
+            if entry.ready {
+                if !glow.isHidden { glow.isHidden = true }
+                if !wideGlow.isHidden { wideGlow.isHidden = true }
+            } else {
+                if !entry.glowLayer.isHidden { entry.glowLayer.isHidden = true }
+                if !entry.wideLayer.isHidden { entry.wideLayer.isHidden = true }
+            }
+            if entry.hasWide {
+                let hideGlow = u <= 0.004
+                let hideWide = u >= 0.996
+                if activeGlow.isHidden != hideGlow { activeGlow.isHidden = hideGlow }
+                if activeWide.isHidden != hideWide { activeWide.isHidden = hideWide }
+                if !hideGlow, abs(activeGlow.opacity - u) > 0.004 { activeGlow.opacity = u }
+                if entry.ready {
+                    let opaqueGlow = u >= 0.996
+                    if activeGlow.isOpaque != opaqueGlow { activeGlow.isOpaque = opaqueGlow }
+                }
+            } else {
+                if activeGlow.isHidden { activeGlow.isHidden = false }
+                if !activeWide.isHidden { activeWide.isHidden = true }
+                if activeGlow.opacity != 1 { activeGlow.opacity = 1 }
+                if entry.ready, !activeGlow.isOpaque { activeGlow.isOpaque = true }
+            }
         }
 
         if backdrop.sublayers?.isEmpty == false {
@@ -3537,8 +3707,7 @@ extension CanvasView {
         endRipple()
         gridP = -1
         layoutGrid()
-        let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        updateDitherLayer(for: Settings.shared.theme, backing: backing)
+        if !inLiveResize { refreshBakedLight() }
         if Backgrounds.hasParallaxPlanes(in: backdrop) {
             Backgrounds.resizeParallaxPlanes(in: backdrop, bounds: bounds)
         }
@@ -3550,9 +3719,22 @@ extension CanvasView {
             applyTheme(animated: false)
         }
     }
+
+    private func refreshBakedLight() {
+        guard let entry = bakedLightHosts[ObjectIdentifier(bg)], entry.hasLight else { return }
+        let s = Settings.shared
+        let th = s.theme
+        scheduleBakedLight(
+            for: th, gradient: s.gradient, tint: s.string(Settings.tintKey(th)), hasLight: true,
+            hasWide: entry.hasWide, vignetteEnabled: entry.vignetteEnabled)
+    }
+
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         updateBackingScale()
+        // Re-reconcile tile capture scales immediately when moving between 1x and 2x displays so tiles stay crisp.
+        settled = false
+        updateLOD(force: true)
         // the other screen's size came first, with this one's scale
         if let r = refilled, r.view == cam, fly == nil, let t = focus, t.id == r.id { refill(t) }
         gridPictures = [:]
@@ -3569,6 +3751,8 @@ extension CanvasView {
         if splitPair == nil, let t = viewed { refill(t) }
         if Settings.shared.theme.bitmap, !systemAsleep, !lidClosed(), !stageIDs.contains(CGMainDisplayID()) {
             applyTheme(animated: false)
+        } else {
+            refreshBakedLight()
         }
     }
 
@@ -3586,6 +3770,8 @@ extension CanvasView {
         let th = s.theme
         // behind a window in focus the canvas is black (solid)
         layer?.backgroundColor = bg.isHidden ? .black : on ? nil : th.base.cgColor
+        bg.isOpaque = !on
+        layer?.isOpaque = bg.isHidden || !on
         guard on || glassOn else { return }
         let changed = on != glassOn
         glassOn = on
@@ -3649,7 +3835,9 @@ extension CanvasView {
                     seen: wallSeen.url, now: (window?.screen).flatMap(NSWorkspace.shared.desktopImageURL),
                     age: CACurrentMediaTime() - wallSeen.at)
         else { return }
-        guard fly == nil, steering == nil, drag == nil else { return wallAgain() }
+        guard fly == nil, steering == nil, drag == nil, CACurrentMediaTime() - fingersAt > 2.0 else {
+            return wallAgain()
+        }
         picKey = nil
         picWanted = nil
         applyTheme()

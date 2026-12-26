@@ -6,7 +6,29 @@ import AppKit
 
 final class MiniPlayer: NSView {
     let tile: Tile, picture = CALayer(), controls = NSView(), pipBar = NSView()
+    private let shadowLayer = CALayer()
     private(set) var closer: Press!, player: Press!
+    private static let shadowMargin: CGFloat = 44, shadowSide = 2 * (shadowMargin + radius) + 2
+    /// Pre-baked 9-slice drop shadow matching `radius=12, blur=18, offset=(0,-6), alpha=0.4` so 60 fps corner video
+    /// never triggers a live offscreen CoreAnimation shadow blur pass.
+    private static let shadowImage: CGImage? = {
+        let k: CGFloat = 2
+        let side = Int(shadowSide * k)
+        let inner = (shadowSide - 2 * shadowMargin) * k
+        guard let c = Backgrounds.context(side, side) else { return nil }
+        let rect = CGRect(x: shadowMargin * k, y: shadowMargin * k, width: inner, height: inner)
+        let shape = CGPath(roundedRect: rect, cornerWidth: radius * k, cornerHeight: radius * k, transform: nil)
+        c.setShadow(
+            offset: CGSize(width: 0, height: -6 * k), blur: 18 * k, color: NSColor(white: 0, alpha: 0.4).cgColor)
+        c.addPath(shape)
+        c.setFillColor(NSColor.black.cgColor)
+        c.fillPath()
+        c.setShadow(offset: .zero, blur: 0, color: nil)
+        c.setBlendMode(.clear)
+        c.addPath(shape)
+        c.fillPath()
+        return c.makeImage()
+    }()
     private weak var canvas: CanvasView?
     private var pipBarShown = false, pipMore: Press?, pipHide: Press?, pipGrip: NSImageView?, pipDivider: NSView?
     private var drawn = 0, lateOnes = 0, since = 0.0  // frames of this drag, for its row
@@ -36,9 +58,13 @@ final class MiniPlayer: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         layer!.masksToBounds = false
-        layer!.shadowOpacity = 0.4
-        layer!.shadowRadius = 18
-        layer!.shadowOffset = CGSize(width: 0, height: -6)
+        let sc = (MiniPlayer.shadowMargin + MiniPlayer.radius) / MiniPlayer.shadowSide
+        shadowLayer.contents = MiniPlayer.shadowImage
+        shadowLayer.contentsScale = 2
+        shadowLayer.contentsCenter = CGRect(
+            x: sc, y: sc, width: 2 / MiniPlayer.shadowSide, height: 2 / MiniPlayer.shadowSide)
+        shadowLayer.actions = Chrome.still("bounds", "position", "frame", "contents", "opacity", "hidden")
+        layer!.addSublayer(shadowLayer)
         picture.cornerRadius = MiniPlayer.radius
         picture.cornerCurve = .continuous
         picture.masksToBounds = true
@@ -46,7 +72,8 @@ final class MiniPlayer: NSView {
         picture.borderWidth = highContrast ? 1 : Tokens.hairline
         picture.borderColor = NSColor(white: 1, alpha: highContrast ? 0.6 : 0.22).cgColor
         picture.contentsGravity = .resizeAspect
-        picture.staysSharpWhenSmaller()
+        // Linear avoids per-frame GPU mipmap generation at 60 fps on a corner video box.
+        picture.minificationFilter = .linear
         picture.actions = Chrome.still("contents", "contentsRect", "bounds", "position")
         layer!.addSublayer(picture)
         controls.wantsLayer = true
@@ -199,7 +226,7 @@ final class MiniPlayer: NSView {
         }
         if pic != lastShadowPicRect {
             lastShadowPicRect = pic
-            layer!.shadowPath = CGPath(roundedRect: pic, cornerWidth: r, cornerHeight: r, transform: nil)
+            shadowLayer.frame = pic.insetBy(dx: -MiniPlayer.shadowMargin, dy: -MiniPlayer.shadowMargin)
         }
         CATransaction.commit()
         if isPip, canvas?.pipInside == true { canvas?.syncPipHand(in: self) }
@@ -539,18 +566,46 @@ extension CanvasView {
     /// it (sound alone is music) and where in the window it moves (VideoPart.swift).
     func watchMini() {
         let now = CACurrentMediaTime()
-        let busy = fly != nil || drag != nil || window?.occlusionState.contains(.visible) == false
+        let away = outOfSight
+        let busy = fly != nil || drag != nil
         for t in tiles.values {
             let fullVideo = page?.id == t.id
+            let title = t.tabTitle ?? t.window?.title ?? ""
+            let offView = away || inView(t) < 0.35
+            var meta = t.videoWatchMeta
+            let contentChanged = !away && (meta.map { $0.title != title || $0.size != t.size } ?? false)
+            if !away, contentChanged || meta == nil {
+                meta = (title: title, size: t.size, offViewRetried: false)
+                t.videoWatchMeta = meta
+            }
             Tile.lock.lock()
+            if away {
+                t.watched = false
+            } else {
+                if contentChanged {
+                    t.video = VideoPart()
+                    t.videoGen &+= 1
+                }
+                if offView, t.media == .audio, !fullVideo, t.videoPart.isNull, t.video.quietRounds >= 10,
+                    meta?.offViewRetried == false
+                {
+                    t.video = VideoPart()
+                    t.videoGen &+= 1
+                    t.videoWatchMeta = (title: title, size: t.size, offViewRetried: true)
+                }
+                // Stop 8 Hz IOSurface scans once the video box is stable (3 rounds) or an audio-only tab stays still
+                // (10 s), and never scan while the video is in full screen. Keep watching regardless of MiniPlayer
+                // setting because PlayBar thumbnails, PageFilm, MediaCoordinator, and DRM checks also read `t.video`.
+                t.watched = t.media == .audio && !fullVideo && t.video.stableRounds < 3 && t.video.quietRounds < 10
+            }
             let v = t.video
-            t.watched = t.media == .audio && !fullVideo
             if t.media == .quiet, now - t.quietAt > 10, t !== mini?.tile {
                 t.video = VideoPart()
                 t.videoGen &+= 1
             }
             Tile.lock.unlock()
-            if inView(t) >= 0.35 {
+            if contentChanged, t.media == .audio, t.lod.fps == 0 { settled = false }
+            if !offView {
                 miniClosed.remove(t.id)
                 if !busy { lookProtected(t) }
             }
@@ -571,12 +626,12 @@ extension CanvasView {
                 if t === mini?.tile { settled = false }
             }
         }
-        if !busy {
+        if !busy && !away {
             discoverFloatingPipIfNeeded()
         }
         watchProtectedDesktopReturn()  // also out of sight: that is where you watch it
         mini?.showState()
-        if pickMini() !== mini?.tile { settled = false }  // the pass at rest changes it (updateLOD)
+        if !away, pickMini() !== mini?.tile { settled = false }  // the pass at rest changes it (updateLOD)
     }
     private func pickMini() -> Tile? {
         if let pip, !miniClosed.contains(pip.id) { return pip }
@@ -618,15 +673,17 @@ extension CanvasView {
             mini!.showState()
         }
         let m = mini!
-        // Compose the window-normalized video crop with the tile's own contentsRect so stage padding or Chrome
-        // status bubbles never bleed into MiniPlayer or clobber a PiP frame's partKey crop.
-        m.picture.contentsRect = miniContentsRect(videoPart: r, tileContentsRect: t.layer.contentsRect)
+        // Compose the window-normalized video crop with the tile's own contentsRect when showing uncropped tile
+        // surfaces; cropped off-screen MiniPlayer streams already match the video sub-rect directly.
+        if fresh || (t.miniCrop == nil && (m.picture.contents as AnyObject?) === (t.layer.contents as AnyObject?)) {
+            m.picture.contentsRect = miniContentsRect(videoPart: r, tileContentsRect: t.layer.contentsRect)
+        }
         let f = miniFrame(m)
         if m.placed != f, !m.held {
             m.placed = f
             m.frame = f
         }
-        if t === pip { t.setLOD(LOD(res: miniLOD(t).res, fps: min(stageHz, 60))) }
+        if t === pip { t.setLOD(LOD(res: miniLOD(t).res, fps: min(effectiveMaxHz, 60))) }
         guard fresh else { return }
         addSubview(m)
         rise(m)
@@ -686,13 +743,14 @@ extension CanvasView {
     func miniLOD(_ t: Tile) -> LOD {
         LOD(
             res: LOD.pick(zoom: (mini?.frame.width ?? 400) / max(miniPart(t).width * t.size.width, 1), visible: 1).res,
-            fps: min(stageHz, 60))
+            fps: min(effectiveMaxHz, 60))
         // No video has more than 60 pictures a second; a page that draws 120 beside it cost the window
         // server a second full stream (800 Mpx/s).
     }
     func endMini() {
         guard let m = mini else { return }
         let wasPip = m.tile === pip
+        m.tile.miniCrop = nil
         leavePip()
         mini = nil
         if wasPip { m.tile.stop() }

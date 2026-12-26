@@ -260,6 +260,7 @@ extension CanvasView {
             guard let self, let t, t.frost === f, !self.isConcealed(t) else { return }
             f.removeFromSuperlayer()
             t.frost = nil
+            self.syncFocusTileScanout(t)
         }
     }
     @objc func concealItem(_ i: NSMenuItem) { toggleConcealed(meant(i)) }

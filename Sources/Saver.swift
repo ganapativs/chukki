@@ -73,9 +73,14 @@ extension CanvasView {
         layoutLabel(t)
         CATransaction.commit()
     }
-    /// How many pixels a waiting window's picture has, as a part of its full 2x size. From the size it has now: one that
-    /// grew kept the word "sharp" from its old size, and was a blur for half a minute.
-    func sharpness(_ t: Tile) -> CGFloat { t.peekPx / (2 * max(t.size.width, 1)) }
+    /// How many pixels a waiting window's picture has, as a part of its full stage size. From the size it has now: one
+    /// that grew kept the word "sharp" from its old size, and was a blur for half a minute.
+    func sharpness(_ t: Tile) -> CGFloat { t.peekPx / (tileCaptureScale * max(t.size.width, 1)) }
+    /// True only when a `.shared` tile carries cover artwork metadata (`song.cover != nil`) whose cached album art
+    /// is missing or belongs to a different track; coverless audio tabs skip the full-scale `captureImage` path.
+    static func sharedPeekNeedsArt(hasCover: Bool, hasArt: Bool, artOf: String?, songTitle: String?) -> Bool {
+        hasCover && (!hasArt || artOf != songTitle)
+    }
     /// How many it should have. In your view: what your screen shows of it, so it is never a blur. The cards under a
     /// stack's top one lie on one spot and show an edge: they get less, 30 full ones would be 0.9 GB.
     func waitRes(_ t: Tile, seen: Bool, waiting: Int) -> CGFloat {
@@ -114,27 +119,29 @@ extension CanvasView {
     /// wait for a gesture long gone, nor for a page that never stops moving.
     func peekSaver() {
         let now = CACurrentMediaTime()
-        guard peeking == nil, atRest, window?.occlusionState.contains(.visible) == true, modal == nil, !Tile.held,
+        let videoPlaying = tiles.values.contains {
+            $0.lod.fps >= 30 && moving($0) && cam.toView($0.layer.frame).intersects(bounds)
+        }
+        guard peeking == nil, atRest, !outOfSight, modal == nil, !Tile.held,
             page == nil, directTile == nil, mini == nil, !SystemPressure.isActive(),
+            !videoPlaying,
             !popups.contains(where: { $0.layer == 101 }), NSEvent.pressedMouseButtons == 0,
             let (t, k, quick) = nextPeek(now),
-            quick
-                || now - lastMove > 3 && !(Settings.shared.bool(.batterySaver) && onBattery())
-                    && !tiles.values.contains(where: {
-                        $0.lod.fps >= 30 && moving($0) && cam.toView($0.layer.frame).intersects(bounds)
-                    })
+            quick || (now - lastMove > 3 && !(Settings.shared.bool(.batterySaver) && onBattery()))
         else { return }
         // set before it is taken: one that fails, or has no room to step out, is tried again after 30 s, not at each look
+        let pxScale = tileCaptureScale
         t.peekAt = now
-        t.peekPx = k * 2 * t.size.width
+        t.peekPx = k * pxScale * t.size.width
         t.reshaped = false
         t.halfPainted = !painted(t)  // a page that is slow with its new size: once more when it had its time
         guard let ax = t.ax, let w = t.window, let r = place(t), let s = stageRect(t),
             let p = peekSpot(t.size, place: r, stage: s)
         else { return }
-        // Capture full 2x Retina when reading album art for an audio/player web app so covers stay razor crisp,
-        // then immediately re-compact the waiting tile's retained canvas layer back to `k`.
-        let captureK: CGFloat = (t.media == .audio || t.song?.cover != nil) ? 1.0 : k
+        // Capture full stage resolution only when an artwork-bearing song is missing or stale cover art.
+        let needsArt = Self.sharedPeekNeedsArt(
+            hasCover: t.song?.cover != nil, hasArt: t.art != nil, artOf: t.artOf, songTitle: t.song?.title)
+        let captureK: CGFloat = needsArt ? 1.0 : k
         peeking = t.id
         axQueue.async { axSet(ax, at: p) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
@@ -152,24 +159,53 @@ extension CanvasView {
                 return self.peekEnd(t, ax)
             }
             let cfg = SCStreamConfiguration()
-            cfg.width = max(64, Int((t.size.width * 2 * captureK).rounded()))
-            cfg.height = max(64, Int((t.size.height * 2 * captureK).rounded()))
+            cfg.width = max(64, Int((t.size.width * pxScale * captureK).rounded()))
+            cfg.height = max(64, Int((t.size.height * pxScale * captureK).rounded()))
             cfg.showsCursor = false
             cfg.ignoreShadowsSingleWindow = true
-            SCScreenshotManager.captureImage(
-                contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: cfg
-            ) { [weak self] img, _ in
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    if self.peeking == t.id, t.peekAt == now { self.peekEnd(t, ax) }
-                    guard let img, self.tiles[t.id] === t, t.paused == .shared else { return }
-                    self.takeCover(t, img, fromStageRegion: t.part != nil)
-                    CATransaction.begin()
-                    CATransaction.setDisableActions(true)
-                    self.show(t, img)
-                    CATransaction.commit()
-                    if captureK > k { self.compactSharedPicture(t) }
-                    if hooks { log("saver: window \(t.id) has a new picture, \(img.width)x\(img.height)") }
+            if #available(macOS 14.2, *) {
+                cfg.includeChildWindows = false
+                // Keep `shouldBeOpaque` false so rounded Chrome window corners stay transparent instead of white.
+            }
+            if needsArt {
+                SCScreenshotManager.captureImage(
+                    contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: cfg
+                ) { [weak self] img, _ in
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        if self.peeking == t.id, t.peekAt == now { self.peekEnd(t, ax) }
+                        guard let img, self.tiles[t.id] === t, t.paused == .shared else { return }
+                        self.takeCover(t, img, fromStageRegion: t.part != nil)
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        self.show(t, img)
+                        CATransaction.commit()
+                        if captureK > k { self.compactSharedPicture(t) }
+                        if hooks { log("saver: window \(t.id) has a new picture, \(img.width)x\(img.height)") }
+                    }
+                }
+            } else {
+                // Capture directly into a display-native BGRA IOSurface so CoreAnimation displays it without
+                // converting to a CGImage via vImage on the main thread.
+                cfg.pixelFormat = kCVPixelFormatType_32BGRA
+                SCScreenshotManager.captureSampleBuffer(
+                    contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: cfg
+                ) { [weak self] sb, _ in
+                    let surf: IOSurface? =
+                        sb
+                        .flatMap { CMSampleBufferGetImageBuffer($0) }
+                        .flatMap { CVPixelBufferGetIOSurface($0)?.takeUnretainedValue() }
+                        .map { unsafeBitCast($0, to: IOSurface.self) }
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        if self.peeking == t.id, t.peekAt == now { self.peekEnd(t, ax) }
+                        guard let surf, self.tiles[t.id] === t, t.paused == .shared else { return }
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        self.show(t, surf)
+                        CATransaction.commit()
+                        if hooks { log("saver: window \(t.id) has a new picture, \(surf.width)x\(surf.height)") }
+                    }
                 }
             }
         }
@@ -186,8 +222,9 @@ extension CanvasView {
         // a flight into it shows this picture until its stream is back
         if visible, !forceLow, isSurface, t === focus || t.id == fullBefore { return }
         let res = forceLow ? 0.125 : waitRes(t, seen: visible, waiting: waiting)
-        let targetW = max(96, Int((t.size.width * 2 * res).rounded()))
-        let targetH = max(64, Int((t.size.height * 2 * res).rounded()))
+        let pxScale = tileCaptureScale
+        let targetW = max(96, Int((t.size.width * pxScale * res).rounded()))
+        let targetH = max(64, Int((t.size.height * pxScale * res).rounded()))
         guard isSurface || srcW > targetW + 64 else { return }
         let id = t.id
         guard compactingTiles.insert(id).inserted else { return }

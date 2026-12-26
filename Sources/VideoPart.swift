@@ -21,6 +21,8 @@ struct VideoPart {
 
     private(set) var part = CGRect.null  // units, y down. Null: a video whose edges were not found
     private(set) var rounds = 0  // rounds in a row with a moving patch: 2 make a video
+    private(set) var stableRounds = 0  // consecutive rounds where a locked video box stayed unchanged
+    private(set) var quietRounds = 0  // consecutive rounds with no moving patch (audio-only tabs)
     private(set) var sampleSeq = 0  // monotonic frame counter so onset scans never clobber newer capture reads
     private var was: [UInt8] = [], hits = [UInt8](repeating: 0, count: cols * rows), n = 0, size = (0, 0),
         next = CGRect.null
@@ -29,6 +31,8 @@ struct VideoPart {
     mutating func skip() {
         was.removeAll(keepingCapacity: true)
         n = 0
+        stableRounds = 0
+        quietRounds = 0
         hits.withUnsafeMutableBufferPointer { $0.initialize(repeating: 0) }
     }
     /// p: BGRA.
@@ -73,9 +77,12 @@ struct VideoPart {
         hits.withUnsafeMutableBufferPointer { $0.initialize(repeating: 0) }
         guard let m else {
             rounds = 0
+            stableRounds = 0
+            quietRounds += 1
             next = .null
             return
         }
+        quietRounds = 0
         rounds += 1
         let kx = CGFloat(w) / CGFloat(VideoPart.cols)
         let ky = CGFloat(h) / CGFloat(VideoPart.rows)
@@ -92,10 +99,19 @@ struct VideoPart {
         if !part.isNull, part.insetBy(dx: -0.01, dy: -0.01).contains(r),
             known.insetBy(dx: -6, dy: -6).contains(VideoPart.grow(known, p, w, h, row))
         {
+            stableRounds += 1
             next = .null
         } else if !next.isNull,
             abs(next.minX - r.minX) + abs(next.minY - r.minY) + abs(next.maxX - r.maxX) + abs(next.maxY - r.maxY) < 0.04
         {
+            if !part.isNull,
+                abs(part.minX - r.minX) + abs(part.minY - r.minY) + abs(part.maxX - r.maxX) + abs(part.maxY - r.maxY)
+                    < 0.04
+            {
+                stableRounds += 1
+            } else {
+                stableRounds = 0
+            }
             part = r
             next = .null
         } else if part.isNull, rounds == 1, r.width >= 0.14, r.height >= 0.12,
@@ -104,7 +120,9 @@ struct VideoPart {
             // Lock in a clean provisional video frame on round 1 so PlayBar and MiniPlayer frame it on onset.
             part = r
             next = r
+            stableRounds = 0
         } else {
+            stableRounds = 0
             next = r
         }
     }

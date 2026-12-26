@@ -450,9 +450,33 @@ func isBrowserWindow(_ title: String?, bundleID: String? = chromeID) -> Bool {
 private var otherDesktops: [CGWindowID: AXUIElement] = [:]
 private var otherScanAt = 0.0
 private var otherMissed: [CGWindowID: (at: Double, n: Int)] = [:]
+private var otherFailed: Set<CGWindowID> = []
+private var otherLastWant: Set<CGWindowID> = []
 private var otherScanning = false
 private let otherLock = NSLock()
 private let otherDesktopQueue = DispatchQueue(label: "chukki.other.desktops", qos: .utility)
+
+private let canvasAwayLock = NSLock()
+private var canvasAwayFlag = false
+
+/// Thread-safe mirror of CanvasView's out-of-sight state so background AX, CoreAudio, and MediaRemote
+/// queues can pause work off the main thread without touching AppKit windows.
+func setCanvasMediaAway(_ away: Bool) {
+    canvasAwayLock.lock()
+    canvasAwayFlag = away
+    canvasAwayLock.unlock()
+}
+
+func isCanvasMediaAway() -> Bool {
+    canvasAwayLock.lock()
+    defer { canvasAwayLock.unlock() }
+    return canvasAwayFlag
+}
+
+/// True when off-Space AX token brute-force scanning must stand down (canvas out of sight or screen locked, where
+/// macOS hides AX windows and scanning would waste 15,000+ IPC tries finding nothing).
+func shouldSkipOtherDesktopScan(away: Bool, locked: Bool) -> Bool { away || locked }
+
 /// Seconds before a window missed n scans in a row is looked for again.
 func missWait(_ n: Int) -> Double { 60 * Double(1 << min(max(n - 1, 0), 5)) }
 /// Non-blocking cache lookup that kicks off the 5,000-token scan on an independent `.utility` queue when due,
@@ -469,10 +493,21 @@ func otherDesktopWindowsAsync(
     otherLock.lock()
     otherDesktops = otherDesktops.filter { want.contains($0.key) }
     otherMissed = otherMissed.filter { want.contains($0.key) || now - $0.value.at < 60 }
-    let due = want.subtracting(otherDesktops.keys).filter { m in
-        otherMissed[m].map { now - $0.at >= missWait($0.n) + (rest ? 0 : 60) } ?? true
+    if want != otherLastWant {
+        otherFailed.removeAll()
+        otherLastWant = want
+    } else {
+        otherFailed.formIntersection(want)
     }
     let snapshot = otherDesktops
+    // Never run the 5,000-token AX brute-force scan while Chukki is out of sight or behind the lock screen.
+    if shouldSkipOtherDesktopScan(away: isCanvasMediaAway(), locked: screenLocked()) {
+        otherLock.unlock()
+        return snapshot
+    }
+    let due = want.subtracting(otherDesktops.keys).subtracting(otherFailed).filter { m in
+        otherMissed[m].map { now - $0.at >= missWait($0.n) + (rest ? 0 : 60) } ?? true
+    }
     guard !due.isEmpty, !otherScanning, now - otherScanAt > 10 else {
         otherLock.unlock()
         return snapshot
@@ -486,6 +521,7 @@ func otherDesktopWindowsAsync(
         var tried = 0
         var found: [CGWindowID: AXUIElement] = [:]
         var notFound: [CGWindowID] = []
+        var abortedAway = false
         for (pid, ids) in wanted {
             var missing = due.intersection(ids)
             guard !missing.isEmpty else { continue }
@@ -495,6 +531,10 @@ func otherDesktopWindowsAsync(
             let isDiaLike =
                 NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map(DiaAdapter.ownsBundle) == true
             for n in UInt64(0)..<5000 where !missing.isEmpty {
+                if n & 63 == 0, shouldSkipOtherDesktopScan(away: isCanvasMediaAway(), locked: screenLocked()) {
+                    abortedAway = true
+                    break
+                }
                 tried += 1
                 token.replaceSubrange(12..<20, with: withUnsafeBytes(of: n) { Data($0) })
                 guard let e = _AXUIElementCreateWithRemoteToken(token as CFData)?.takeRetainedValue(),
@@ -505,6 +545,7 @@ func otherDesktopWindowsAsync(
                 if isDiaLike { DiaAdapter.recordWindowAX(id: id, element: e) }
                 missing.remove(id)
             }
+            if abortedAway { break }
             notFound += missing
         }
         let finishedAt = CACurrentMediaTime()
@@ -512,13 +553,19 @@ func otherDesktopWindowsAsync(
         for (id, e) in found {
             otherDesktops[id] = e
             otherMissed[id] = nil
+            otherFailed.remove(id)
         }
-        for id in notFound { otherMissed[id] = (finishedAt, (otherMissed[id]?.n ?? 0) + 1) }
+        if !abortedAway {
+            for id in notFound {
+                otherMissed[id] = (finishedAt, (otherMissed[id]?.n ?? 0) + 1)
+                otherFailed.insert(id)
+            }
+        }
         otherScanning = false
         let totalCount = otherDesktops.count
         otherLock.unlock()
         log(
-            "chrome: \(totalCount) window(s) on other desktops found in \(tried) tries, \(Int((finishedAt - t0) * 1000)) ms\(notFound.isEmpty ? "" : ", not found: \(notFound.sorted())")"
+            "chrome: \(totalCount) window(s) on other desktops found in \(tried) tries, \(Int((finishedAt - t0) * 1000)) ms\(abortedAway ? " (paused away)" : notFound.isEmpty ? "" : ", not found: \(notFound.sorted())")"
         )
         if !found.isEmpty { onFound() }
     }

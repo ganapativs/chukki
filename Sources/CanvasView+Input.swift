@@ -9,6 +9,7 @@ extension CanvasView {
     /// 55 = Command-Q while it would quit a tile's app (quitHeld): Chukki quits instead, 54 =
     /// control-option-backtick (the window you worked in last, and back).
     func hotKey(_ id: Int) {
+        clearSwipeFreeze()
         // Command-Q with the keyboard in a window showed a toast and quit nothing. You see one app, Chukki:
         // it quits, Chrome stays.
         if id == 55, let t = inside ?? focus {
@@ -199,6 +200,8 @@ extension CanvasView {
         c.post(tap: .cghidEventTap)
     }
     override func scrollWheel(with e: NSEvent) {
+        Tile.noteDirectInput(scroll: true)
+        clearSwipeFreeze()
         if e.phase == .ended || e.phase == .cancelled {
             held = false
             rawL = nil
@@ -289,6 +292,8 @@ extension CanvasView {
         }  // else when the steering (or the coast after it) ends: tick
     }
     override func magnify(with e: NSEvent) {
+        Tile.noteDirectInput(scroll: false)
+        clearSwipeFreeze()
         if e.phase == .ended || e.phase == .cancelled {
             held = false
             rawL = nil
@@ -676,6 +681,8 @@ extension CanvasView {
         goPointed()
     }
     override func keyDown(with e: NSEvent) {
+        Tile.noteDirectInput(scroll: false)
+        clearSwipeFreeze()
         if newWindowPopover != nil {
             if Int(e.keyCode) == kVK_Escape { closeNewWindowPopover(animated: true) }
             return

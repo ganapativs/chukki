@@ -25,13 +25,26 @@ extension CanvasView {
             full = (t.id, t.want ?? t.size)
         }
         page = (t.id, t.want ?? t.size, mine)
+        t.isPageFull = true
         t.setSkipVideoLook(true)
+        playBar?.hear()
         DisplayGate.markChanged()
         t.want = nil
         t.region = d
         log("full screen: window \(t.id) stays, on a hidden display of \(Int(d.width))x\(Int(d.height))")
         openFilm(t)
-        glide(to: tileView(t))
+        // When entering from overview (`mine`), wait until the black scrim is opaque before gliding the canvas behind it
+        // so surrounding tiles and canvas background never move visibly behind the scaling video.
+        if mine {
+            pageGlidePending = t.id
+            DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.filmBlack) { [weak self, weak t] in
+                guard let self, let t, self.pageGlidePending == t.id, self.page?.id == t.id else { return }
+                self.pageGlidePending = nil
+                if self.fly == nil, !self.cam.near(self.tileView(t)) { self.glide(to: self.tileView(t)) }
+            }
+        } else {
+            glide(to: tileView(t))
+        }
         if stageParts > 1 {
             narrowStage(t)  // then pageLook
         } else {
@@ -165,7 +178,13 @@ extension CanvasView {
             let full = axFull(ax)
             DispatchQueue.main.async {
                 guard let self, let t, !Tile.quitting, self.tiles[t.id] === t else { return }
-                if full == false { self.pageEnd(t) }
+                if full == false {
+                    self.pageEnd(t)
+                } else if full == true, self.page?.id == t.id, self.pageCover?.closing == true {
+                    // False-alarm resize while Chrome stayed in full screen: release any early exit hold/cover.
+                    t.hold(0)
+                    self.uncoverPage()
+                }
             }
         }
     }
@@ -176,10 +195,12 @@ extension CanvasView {
         // read before its size changes. You went to all windows meanwhile (Option-Tab): the view stays with
         // you
         let there = focus === t && (fly?.to ?? cam).near(tileView(t))
-        let covered = pageCover != nil  // out again before the page played: no film to go back
+        let enterCovered = pageCover?.closing == false  // out again before the page played: no film to go back
         page = nil
+        t.isPageFull = false
         t.setSkipVideoLook(false)
-        if there, !covered { closeFilm(t) }
+        playBar?.hear()
+        if there, !enterCovered, pageCover == nil { closeFilm(t) }
         pageOutAt = CACurrentMediaTime()
         setLive()  // the wide display again, a minute from now
         DisplayGate.markChanged()
@@ -209,6 +230,14 @@ class CanvasWindow: NSWindow {
     var toggledAt = 0.0  // when the last change really began: the quit's timer counts from here
     private var turn = false  // this call is the wait's own (pagesOut), not a new one
     private var waiting = false  // for DisplayGate: more presses in the wait are the same one
+    private var waitGen = 0
+    /// True while a full-screen toggle is queued waiting for DisplayGate's quiet window.
+    var isWaitingForFullScreen: Bool { waiting }
+    /// Invalidates any pending DisplayGate full-screen wait so a fresh revive or launch toggle is never dropped.
+    func cancelPendingFullScreen() {
+        waitGen += 1
+        waiting = false
+    }
     override func toggleFullScreen(_ sender: Any?) {
         guard let v = contentView as? CanvasView, v.pageUp || !turn && v.outs.contains(where: { !$0.quick }) else {
             guard DisplayGate.isQuiet() || (NSApp.delegate as? AppDelegate)?.leaving == true else {
@@ -235,10 +264,12 @@ class CanvasWindow: NSWindow {
     private func toggleWhenQuiet(_ sender: Any?) {
         guard !waiting else { return }
         waiting = true
+        waitGen += 1
+        let gen = waitGen
         let full = styleMask.contains(.fullScreen)
         log("full screen: waits \(Int(DisplayGate.remaining() * 1000)) ms for the last display change")
         DisplayGate.whenQuiet { [weak self] in
-            guard let self else { return }
+            guard let self, self.waitGen == gen else { return }
             self.waiting = false
             let app = NSApp.delegate as? AppDelegate
             // a quit began, or the launch or Settings made the same change in the wait

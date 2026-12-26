@@ -513,17 +513,53 @@ extension CanvasView {
         layoutRing()
         CATransaction.commit()
     }
-    /// While a tile is dragged: the tile it covers by over 40% (of the smaller of the two, so a small window can
-    /// take the place of a large one) becomes the target of a stack or a swap, with the ring and a scale of 0.98 (120 ms). Sets a transform and the ring's frame on a change of target only.
+    /// Picks the candidate with the largest overlap ratio (`> 0.4` of the smaller rect), breaking near-ties (`< 0.02`)
+    /// in favor of the higher z-order index so coincident or stacked tiles still prefer frontmost order.
+    static func bestDropTargetIndex(for dragged: CGRect, among candidates: [CGRect]) -> Int? {
+        let fArea = dragged.width * dragged.height
+        guard fArea > 0 else { return nil }
+        var bestIdx: Int?
+        var bestRatio: CGFloat = 0.4
+        for (idx, rect) in candidates.enumerated() {
+            let uArea = rect.width * rect.height
+            guard uArea > 0 else { continue }
+            let inter = rect.intersection(dragged)
+            guard !inter.isNull else { continue }
+            let ratio = (inter.width * inter.height) / min(uArea, fArea)
+            guard ratio > 0.4 else { continue }
+            // Near-ties (< 2% difference) favor later candidates (higher z-order in `stacked`).
+            if bestIdx == nil || ratio >= bestRatio - 0.02 {
+                bestRatio = max(bestRatio, ratio)
+                bestIdx = idx
+            }
+        }
+        return bestIdx
+    }
+
+    /// While a tile is dragged: the tile it covers most (over 40% of the smaller of the two, so a small window can
+    /// take the place of a large one) becomes the target of a stack or a swap, with the ring and a scale of 0.98
+    /// (120 ms). Sets a transform and the ring's frame on a change of target only.
     /// hand: your pointer in the view, which says which half of a split.
     func aim(_ f: CGRect?, skip: [Tile], hand: CGPoint? = nil) {
-        let hit = f.flatMap { f in
-            stacked.last { u in
-                guard !skip.contains(where: { $0 === u }), !isHiddenCard(u), !fanned(u.id) else { return false }
-                let i = u.layer.frame.intersection(f)
-                let of = u.layer.bounds
-                return !i.isNull && i.width * i.height > 0.4 * min(of.width * of.height, f.width * f.height)
-            }.map { half(of: $0, under: hand) }
+        let hit: Tile? = f.flatMap { f in
+            var eligible: [Tile] = []
+            var rects: [CGRect] = []
+            let ordered = zOrdered
+            eligible.reserveCapacity(ordered.count)
+            rects.reserveCapacity(ordered.count)
+            // Single pass over zOrdered using unscaled model rects so an already-targeted tile scaled to 0.98 does
+            // not lose 4% area to neighbors.
+            for u in ordered
+            where u.layer.opacity > 0 && !u.layer.isHidden && !skip.contains(where: { $0 === u }) && !isHiddenCard(u)
+                && !fanned(u.id)
+            {
+                let s = u.layer.bounds.size
+                let p = u.layer.position
+                eligible.append(u)
+                rects.append(CGRect(x: p.x - s.width / 2, y: p.y - s.height / 2, width: s.width, height: s.height))
+            }
+            guard let idx = Self.bestDropTargetIndex(for: f, among: rects) else { return nil }
+            return half(of: eligible[idx], under: hand)
         }
         guard hit !== target else { return }
         drag?.rooms = [:]

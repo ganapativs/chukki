@@ -559,6 +559,20 @@ final class ExtensionBridge: ObservableObject {
         }
     }
 
+    /// Compact signature of unmuted audible tabs so snapshot pushes only wake media reconciliation when audio changes.
+    func audibleSignature() -> String {
+        stateLock.lock()
+        let snapshot = windows
+        stateLock.unlock()
+        var parts: [String] = []
+        for w in snapshot {
+            for t in w.tabs where t.audible && !t.muted {
+                parts.append("\(w.id):\(t.id):\(t.active ? 1 : 0):\(t.title)")
+            }
+        }
+        return parts.joined(separator: "\n")
+    }
+
     func allTabsSnapshot() -> [BridgeWindowPayload] {
         stateLock.lock()
         defer { stateLock.unlock() }

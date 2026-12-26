@@ -34,9 +34,9 @@ final class Perf {
     // the queue's
     private var file: FileHandle?, day = "", size: UInt64 = 0, waiting = Data(), flushDue = false, triedAt = -99.0
     private var screensWere = "", system = SystemLoad(), sampler: DispatchSourceTimer?, watchdog: DispatchSourceTimer?,
-        askedAt = 0.0
+        askedAt = 0.0, samplerAway = false
     // the main thread's
-    private var running = false, screensDue = false, probe: GlassProbe?,
+    private var running = false, away = false, screensDue = false, probe: GlassProbe?,
         observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var move: (kind: String, from: Double, to: Double, gaps: [Double], work: Double, commit: Double)?
     private var swipe: (from: Double, until: Double, changed: Bool, seen: Bool, server: Double?)?
@@ -69,8 +69,7 @@ final class Perf {
             row("off", [:])
             observers.forEach { $0.0.removeObserver($0.1) }
             observers = []
-            keyMonitor.map(NSEvent.removeMonitor)
-            keyMonitor = nil
+            removeKeyMonitor()
             probe?.close()
             probe = nil
             return queue.async { [self] in
@@ -82,12 +81,7 @@ final class Perf {
             }
         }
         fitProbe()
-        // The time of a key and nothing else of it: macOS gives every other way to ask half a second late.
-        keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            guard let self, !e.isARepeat else { return }
-            let w = self.keysWindow()
-            if w != 0 { self.pressed(at: e.timestamp, in: w) }
-        }
+        if !away { installKeyMonitor() }
         let ws = NSWorkspace.shared.notificationCenter
         observers = [
             (
@@ -103,20 +97,67 @@ final class Perf {
                 ) { [weak self] _ in self?.screensChanged() }
             ),
         ]
+        let startAway = away
         queue.async { [self] in
+            samplerAway = startAway
             let s = DispatchSource.makeTimerSource(queue: queue)
-            s.schedule(deadline: .now() + 0.2, repeating: 2, leeway: .milliseconds(100))
+            if startAway {
+                s.schedule(deadline: .now() + 12, repeating: 12, leeway: .seconds(1))
+            } else {
+                s.schedule(deadline: .now() + 0.2, repeating: 2, leeway: .milliseconds(100))
+            }
             s.setEventHandler { [weak self] in
                 guard let self else { return }
-                self.write("sys", self.system.sample(), at: Date().timeIntervalSince1970)
+                self.write("sys", self.system.sample(light: self.samplerAway), at: Date().timeIntervalSince1970)
             }
             s.activate()
             sampler = s
             let w = DispatchSource.makeTimerSource(queue: queue)
-            w.schedule(deadline: .now() + 1, repeating: 0.05, leeway: .milliseconds(5))
+            if startAway {
+                w.schedule(deadline: .distantFuture)
+            } else {
+                // 200 ms cadence catches >50 ms main-thread stalls with 4x fewer idle wakeups than 50 ms.
+                w.schedule(deadline: .now() + 1, repeating: 0.2, leeway: .milliseconds(25))
+            }
             w.setEventHandler { [weak self] in self?.askMain() }
             w.activate()
             watchdog = w
+        }
+    }
+    private func installKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        // The time of a key and nothing else of it: macOS gives every other way to ask half a second late.
+        keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            guard let self, !e.isARepeat else { return }
+            let w = self.keysWindow()
+            if w != 0 { self.pressed(at: e.timestamp, in: w) }
+        }
+    }
+    private func removeKeyMonitor() {
+        keyMonitor.map(NSEvent.removeMonitor)
+        keyMonitor = nil
+    }
+    /// Suspends high-frequency probes (watchdog, global key monitor) and switches the system sampler to a lightweight
+    /// 12 s heartbeat (zero /bin/ps forks, zero full-PID scans) while Chukki is out of sight.
+    func setOutOfSight(_ isAway: Bool) {
+        guard away != isAway else { return }
+        away = isAway
+        guard running else { return }
+        if isAway {
+            removeKeyMonitor()
+        } else {
+            installKeyMonitor()
+        }
+        queue.async { [self] in
+            samplerAway = isAway
+            if isAway {
+                watchdog?.schedule(deadline: .distantFuture)
+                askedAt = 0
+                sampler?.schedule(deadline: .now() + 12, repeating: 12, leeway: .seconds(1))
+            } else {
+                watchdog?.schedule(deadline: .now() + 0.5, repeating: 0.2, leeway: .milliseconds(25))
+                sampler?.schedule(deadline: .now() + 0.5, repeating: 2, leeway: .milliseconds(100))
+            }
         }
     }
     /// macOS says so 120 times a second while an XDR screen fades its brightness: one look, a second after the first, when
@@ -129,7 +170,8 @@ final class Perf {
             fitProbe()
             queue.async { [self] in
                 let a = Perf.about()
-                if "\(a["screens"] ?? "")" != screensWere { write("run", a, at: Date().timeIntervalSince1970) }
+                // Canonical sorted JSON avoids Swift dictionary hash-order churn from emitting bogus `run` rows on XDR notices.
+                if Perf.json(a["screens"] ?? []) != screensWere { write("run", a, at: Date().timeIntervalSince1970) }
             }
         }
     }
@@ -182,7 +224,7 @@ final class Perf {
         queue.async { self.write(kind, fields(), at: t) }
     }
     private func write(_ kind: String, _ fields: [String: Any], at t: Double) {
-        if kind == "run" { screensWere = "\(fields["screens"] ?? "")" }
+        if kind == "run" { screensWere = Perf.json(fields["screens"] ?? []) }
         let line = Perf.line(kind, fields, at: t)
         let today = Perf.dayName(Date(timeIntervalSince1970: t))
         if file == nil || today != day || size + UInt64(waiting.count + line.count) > fileMost {
@@ -193,7 +235,7 @@ final class Perf {
             // each file says for itself what made it
             if kind != "run" {
                 let a = Perf.about()
-                screensWere = "\(a["screens"] ?? "")"
+                screensWere = Perf.json(a["screens"] ?? [])
                 waiting.append(Perf.line("run", a, at: t))
             }
         }
@@ -397,6 +439,9 @@ final class Perf {
     /// Three fingers move, or another desktop is there. The window server's own work in it is counted, not only this app's.
     func swiping(changed: Bool = false) {
         guard running, !screenLocked() else { return }  // behind the lock screen nothing is on the glass
+        let seen = canvasSeen()
+        // Keep GlassProbe asleep for Space swipes that neither start on nor land on Chukki's Space.
+        if swipe == nil, !seen { return }
         let now = CACurrentMediaTime()
         probe?.watch(until: now + 1.6)
         if swipe != nil {
@@ -404,9 +449,10 @@ final class Perf {
             swipe!.changed = swipe!.changed || changed
             return
         }
-        swipe = (now, now + 1.5, changed, canvasSeen(), nil)
+        swipe = (now, now + 1.5, changed, seen, nil)
         queue.async { [self] in
-            let used = system.serverSeconds()
+            // Never fork /bin/ps during a live Space swipe; read cheap rusage only if permitted.
+            let used = system.serverSecondsCheap()
             DispatchQueue.main.async { self.swipe?.server = used }
         }
         swipeEnds()
@@ -424,7 +470,11 @@ final class Perf {
         ]
         f.merge(glass(from: s.from, to: to)) { $1 }
         queue.async { [self] in
-            if let a = s.server, let b = system.serverSeconds() { f["serverCpu"] = (b - a) / (to - s.from) * 100 }
+            if let a = s.server, let b = system.serverSecondsCheap() {
+                f["serverCpu"] = (b - a) / max(to - s.from, 0.001) * 100
+            } else if let recent = system.recentServerCpu(maxAge: 12) {
+                f["serverCpu"] = recent
+            }
             write("swipe", f, at: Date().timeIntervalSince1970)
         }
     }
@@ -547,10 +597,16 @@ final class GlassProbe: NSObject, CAMetalDisplayLinkDelegate {
         return Self.count(on, lost: gone, period: period)
     }
     static func count(_ on: [Double], lost: Int, period: Double) -> [String: Any] {
-        let gaps = zip(on.dropFirst(), on).map { ($0 - $1) * 1000 }
+        let allGaps = zip(on.dropFirst(), on).map { ($0 - $1) * 1000 }
+        // Separate > 250 ms Space/Mission-Control probe pauses from real compositor frame drops.
+        let realGaps = allGaps.filter { $0 <= 250 }
+        let blackouts = allGaps.count - realGaps.count
         return [
-            "glass": gaps, "glassLost": lost, "glassLate": gaps.filter { $0 > period * 1500 }.count,
-            "glassWorst": gaps.max() ?? 0, "hz": Int((1 / period).rounded()),
+            "glass": realGaps, "glassLost": lost,
+            "glassLate": realGaps.filter { $0 > period * 1500 }.count,
+            "glassWorst": realGaps.max() ?? 0,
+            "glassBlackouts": blackouts,
+            "hz": Int((1 / period).rounded()),
         ]
     }
 }
@@ -558,9 +614,15 @@ final class GlassProbe: NSObject, CAMetalDisplayLinkDelegate {
 /// The Mac's own load. The perf queue's.
 final class SystemLoad {
     private var ticks: [[UInt32]] = [], used: [pid_t: (ns: UInt64, name: String)] = [:], at = 0.0
-    private var serverPid: pid_t = 0, server: (at: Double, seconds: Double)?
+    private var serverPid: pid_t = 0, server: (at: Double, seconds: Double)?, lastPsAt = -99.0
+    private var lastServerCpu: (at: Double, cpu: Double)?
     private let mine = EnergyTracker()
     private var pageins = 0
+    private var busiestTick = 0
+    private var busiestAt = 0.0
+    private var lastTop: [[String: Any]] = []
+    private var epermPIDs = Set<pid_t>()
+    private var epermResetAt = 0.0
 
     static func text(_ name: String) -> String {
         var n = 0
@@ -574,7 +636,7 @@ final class SystemLoad {
         return sysctlbyname(name, &v, &n, nil, 0) == 0 ? Int(v) : -1
     }
 
-    func sample() -> [String: Any] {
+    func sample(light: Bool = false) -> [String: Any] {
         let now = CACurrentMediaTime()
         let dt = at > 0 ? now - at : 0
         at = now
@@ -597,13 +659,41 @@ final class SystemLoad {
                 "cpu": e.cpuPct, "sys": e.sysPct, "mb": e.memMB, "wakeups": e.wakeupsPerSec, "diskKB": e.diskKBPerSec,
             ]
         }
+        if light {
+            // Out-of-sight heartbeat: skip /bin/ps fork+exec and 8192-PID scan while still reading our own pageins.
+            var info = rusage_info_v4()
+            let ok = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                    proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0)
+                }
+            }
+            if ok == 0 { pageins = Int(info.ri_pageins) }
+            f["pageins"] = pageins
+            return f
+        }
         if let s = serverUse() {
             if let old = server, s.at > old.at {
-                f["server"] = ["cpu": (s.seconds - old.seconds) / (s.at - old.at) * 100, "mb": s.mb]
+                let cpu = (s.seconds - old.seconds) / (s.at - old.at) * 100
+                lastServerCpu = (s.at, cpu)
+                f["server"] = ["cpu": cpu, "mb": s.mb]
             }
             server = (s.at, s.seconds)
         }
-        f["top"] = busiest(dt)
+        busiestTick &+= 1
+        if busiestAt == 0 || busiestTick % 3 == 0 {
+            let bdt = busiestAt > 0 ? now - busiestAt : dt
+            busiestAt = now
+            lastTop = busiest(bdt, now: now)
+        } else {
+            var info = rusage_info_v4()
+            let ok = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                    proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0)
+                }
+            }
+            if ok == 0 { pageins = Int(info.ri_pageins) }
+        }
+        f["top"] = lastTop
         f["pageins"] = pageins  // of this app, since its start: a stall with these is memory that was swapped out
         return f
     }
@@ -671,17 +761,25 @@ final class SystemLoad {
         ]
     }
     /// Your own processes, those of one name as one: the ten that used most of the CPU, and the five largest.
-    private func busiest(_ dt: Double) -> [[String: Any]] {
+    private func busiest(_ dt: Double, now: Double) -> [[String: Any]] {
+        if now - epermResetAt >= 60 {
+            epermPIDs.removeAll(keepingCapacity: true)
+            epermResetAt = now
+        }
         var pids = [pid_t](repeating: 0, count: 8192)
         let n = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)))
         var next: [pid_t: (ns: UInt64, name: String)] = [:]
         var sum: [String: (cpu: Double, mb: Int, n: Int)] = [:]
         for pid in pids.prefix(max(n, 0)) where pid > 0 {
+            if epermPIDs.contains(pid) { continue }
             var i = rusage_info_v4()
             let ok = withUnsafeMutablePointer(to: &i) {
                 $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
             }
-            guard ok == 0 else { continue }  // another user's
+            guard ok == 0 else {
+                if errno == EPERM { epermPIDs.insert(pid) }
+                continue
+            }  // another user's
             if pid == getpid() { pageins = Int(i.ri_pageins) }
             let ns = EnergyTracker.machToNs(i.ri_user_time &+ i.ri_system_time)
             let old = used[pid]
@@ -706,9 +804,41 @@ final class SystemLoad {
         return (String(cString: b) as NSString).lastPathComponent
     }
 
-    // The window server belongs to another user: only ps, which may ask for all, says what it uses.
-    func serverSeconds() -> Double? { serverUse()?.seconds }
+    func recentServerCpu(maxAge: Double) -> Double? {
+        guard let last = lastServerCpu, CACurrentMediaTime() - last.at <= maxAge else { return nil }
+        return last.cpu
+    }
+    /// Zero-fork WindowServer CPU lookup via proc_pid_rusage when permissions allow; returns nil on EPERM without
+    /// spawning /bin/ps.
+    func serverSecondsCheap() -> Double? {
+        guard serverPid != 0 else { return nil }
+        var info = rusage_info_v4()
+        let ok = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(serverPid, RUSAGE_INFO_V4, $0)
+            }
+        }
+        guard ok == 0 else { return nil }
+        return Double(EnergyTracker.machToNs(info.ri_user_time &+ info.ri_system_time)) / 1e9
+    }
+    // The window server belongs to another user: try zero-fork proc_pid_rusage first, and only fall back to /bin/ps
+    // at most once every 8 s while in sight so debug telemetry never adds constant fork+exec overhead.
     private func serverUse() -> (at: Double, seconds: Double, mb: Int)? {
+        let now = CACurrentMediaTime()
+        if serverPid != 0 {
+            var info = rusage_info_v4()
+            let ok = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                    proc_pid_rusage(serverPid, RUSAGE_INFO_V4, $0)
+                }
+            }
+            if ok == 0 {
+                let sec = Double(EnergyTracker.machToNs(info.ri_user_time &+ info.ri_system_time)) / 1e9
+                return (now, sec, Int(info.ri_phys_footprint / 1_048_576))
+            }
+        }
+        guard server == nil || now - lastPsAt >= 8 else { return nil }
+        lastPsAt = now
         if serverPid == 0 {
             serverPid =
                 Self.ps(["-axo", "pid=,comm="]).split(separator: "\n").first { $0.hasSuffix("/WindowServer") }
