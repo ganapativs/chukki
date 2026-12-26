@@ -25,9 +25,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     var leaving: Bool { quitPhase.isLeaving }
     // who asked the app to quit, for the "quit:" log row; leftAt: when full screen exit started
     var quitBy = "", leftAt = 0.0, quitAt = 0.0
+    enum HotKeyMode: Equatable {
+        case all
+        case bringBackOnly
+        case none
+    }
+    /// Determines which global Carbon hot keys should be active: all shortcuts while the canvas is active on the
+    /// current Space, only `bringBack` (`id == 61`) while off-Space/hidden/miniaturized with moved-out windows, or
+    /// none so off-Space apps keep their native Option-Tab / Ctrl-Option shortcuts.
+    static func desiredHotKeyMode(
+        gone: Bool, onActiveSpace: Bool, appHidden: Bool, miniaturized: Bool,
+        isOurFront: Bool, hasMovedOut: Bool
+    ) -> HotKeyMode {
+        guard !gone, isOurFront else { return .none }
+        if onActiveSpace && !appHidden && !miniaturized { return .all }
+        return hasMovedOut ? .bringBackOnly : .none
+    }
     // keysTold: the toast of keys another app has, once per launch
     var hotKeys: [EventHotKeyRef] = [], keysTold = false
     private var hotKeyGen: UInt64 = 0
+    private var hotKeyMode: HotKeyMode = .none
+    private var hotKeyVoiceOver = false
     /// Defers synchronous `RegisterEventHotKey` Mach RPCs (`SLSSetHotKeyWithOptions`) when returning during a Space
     /// swipe so WindowServer's transition frames are never stalled by 15 blocking hotkey registrations.
     static func shouldDeferHotKeyRegistration(sinceFingers: Double) -> Bool {
@@ -42,13 +60,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         hotKeyGen &+= 1
         hotKeys.forEach { UnregisterEventHotKey($0) }
         hotKeys = []
+        hotKeyMode = .none
     }
-    private func registerHotKeys() {
-        guard !gone, hotKeys.isEmpty else { return }
-        // Settings > Shortcuts: control-option, or control-option-command for people whose
-        // VoiceOver owns control-option. Option-tab stays.
-        let both = controlKey | optionKey | (Settings.shared.withCommand ? cmdKey : 0)
-        let keys = Self.hotKeyTable(both)
+    func syncHotKeys(
+        front app: NSRunningApplication? = NSWorkspace.shared.frontmostApplication, deferOnSwipe: Bool = false
+    ) {
+        let vo = NSWorkspace.shared.isVoiceOverEnabled
+        let mode = Self.desiredHotKeyMode(
+            gone: gone, onActiveSpace: window?.isOnActiveSpace == true, appHidden: NSApp.isHidden,
+            miniaturized: window?.isMiniaturized == true, isOurFront: isOurFrontApp(app),
+            hasMovedOut: canvas?.movedOut.isEmpty == false)
+        if mode == hotKeyMode, mode == .none || (vo == hotKeyVoiceOver && !hotKeys.isEmpty) { return }
+        unregisterHotKeys()
+        guard mode != .none else { return }
+        if deferOnSwipe, Self.shouldDeferHotKeyRegistration(sinceFingers: CACurrentMediaTime() - fingersAt) {
+            let gen = hotKeyGen
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                guard let self, self.hotKeyGen == gen else { return }
+                self.syncHotKeys(deferOnSwipe: false)
+            }
+            return
+        }
+        registerHotKeys(mode: mode, voiceOver: vo)
+    }
+    private func registerHotKeys(mode: HotKeyMode = .all, voiceOver: Bool = NSWorkspace.shared.isVoiceOverEnabled) {
+        guard !gone, mode != .none, hotKeys.isEmpty else { return }
+        // Settings > Shortcuts: control-option, or control-option-command when VoiceOver owns control-option.
+        // Option-tab stays when all hot keys are active; off-Space keeps only bringBack (id 61) if windows moved out.
+        let withCmd = Settings.shared.withCommand || voiceOver
+        let both = controlKey | optionKey | (withCmd ? cmdKey : 0)
+        let allKeys = Self.hotKeyTable(both)
+        let keys = mode == .bringBackOnly ? allKeys.filter { $0.2 == 61 } : allKeys
+        hotKeyMode = mode
+        hotKeyVoiceOver = voiceOver
         var taken = 0
         for (code, mods, id) in keys {
             var r: EventHotKeyRef?
@@ -67,8 +111,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         if taken > 0, !keysTold, let v = canvas {
             keysTold = true
             v.showToast(
-                Copy.Toast.keysTaken(taken, command: Settings.shared.withCommand),
-                action: Settings.shared.withCommand ? nil : Copy.Pref.shortcuts
+                Copy.Toast.keysTaken(taken, command: withCmd),
+                action: withCmd ? nil : Copy.Pref.shortcuts
                 // With command already on, Settings has nothing to offer
             ) {
                 SettingsWindow.show(pane: SettingsWindow.paneNames.firstIndex(of: "shortcuts"))
@@ -189,7 +233,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 it("about", #selector(NSApplication.orderFrontStandardAboutPanel(_:))), nil,
                 it("update", #selector(checkForUpdates)), nil, it("settings", #selector(openSettings)), nil,
                 it("hide", #selector(NSApplication.hide(_:))),
-                it("hideOthers", #selector(NSApplication.hideOtherApplications(_:))),
+                it("hideOthers", #selector(hideOtherApps)),
                 it("showAll", #selector(NSApplication.unhideAllApplications(_:))), nil,
                 it("quit", #selector(NSApplication.terminate(_:))),
             ])
@@ -335,7 +379,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             ) { [weak self] _ in
                 self?.updateActivityToken()
                 self?.triggerPendingFillIfReady()
+                self?.syncHotKeys(deferOnSwipe: true)
             })
+        for name in [
+            NSApplication.didHideNotification, NSApplication.didUnhideNotification,
+            NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+        ] {
+            activityObservers.append(
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    self?.syncHotKeys()
+                })
+        }
         activityObservers.append(
             NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
@@ -406,25 +460,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             // or Brave with no tile: their keys are theirs (BREAK-IT 2)
             // The app of a window you moved out has them too: one of them brings it back.
             let ours = self.isOurFrontApp(app)
-            if ours, self.hotKeys.isEmpty {
-                let sinceFingers = CACurrentMediaTime() - fingersAt
-                if Self.shouldDeferHotKeyRegistration(sinceFingers: sinceFingers) {
-                    self.hotKeyGen &+= 1
-                    let gen = self.hotKeyGen
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-                        guard let self, self.hotKeyGen == gen,
-                            self.isOurFrontApp(NSWorkspace.shared.frontmostApplication)
-                        else { return }
-                        self.registerHotKeys()
-                    }
-                } else {
-                    self.hotKeyGen &+= 1
-                    self.registerHotKeys()
-                }
-            }
+            self.syncHotKeys(front: app, deferOnSwipe: true)
             if !ours {
                 self.canvas?.closeNewWindowPopover(animated: false)
-                self.unregisterHotKeys()
                 if let v = self.canvas, let t = v.inside, let p = CGEvent(source: nil)?.location {
                     v.noteDrag()
                     v.leaveForAWhile(t, p) { v.leaveTile(why: "other app") }
@@ -435,22 +473,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             }  // The pointer comes back from the stage for the other app
             // When Chukki is hidden, minimized or on another Space and Chrome comes to the front with a
             // workbench window focused, your keys would go to a window nobody sees. So the canvas comes
-            // back, asked off the main thread. Only by your hand (Command-Tab, a click in the Dock or
-            // on a link in another app); your own Chrome windows leave the canvas where it is. While
-            // you swipe to another desktop macOS can name Chrome the front app for a moment, and
-            // another program can bring Chrome forward.
+            // back, asked off the main thread. Only by your hand (Command-Tab, Return in a launcher, a click in
+            // the Dock or on a link in another app); your own Chrome windows leave the canvas where it is.
             let now = CACurrentMediaTime()
             if !self.gone, self.awayFromYou, isChromiumApp(app), !NSEvent.modifierFlags.contains(.control),
                 now - fingersAt > 1.5, let pid = app?.processIdentifier
             {
-                if self.canvas?.lastHand.changedApp(now) == true { self.browserFront(pid, sure: false) }
+                if isReturnKeyDown() { self.canvas?.lastHand.noteReturn(now) }
+                if self.canvas?.lastHand.changedApp(now, clickWindow: 1.2) == true {
+                    self.browserFront(pid, sure: false)
+                }
                 // macOS's app switcher can keep the Command key you let go to itself. The system's own clock has it, half
                 // a second late, and by then a window that Chrome has on another desktop is on your screen.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
                     guard let self, let v = self.canvas, fingersAt < now, self.awayFromYou,
                         NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
                     else { return }
-                    guard v.lastHand.changedApp(now) || LastHand.told().changedApp(now) else {
+                    guard
+                        v.lastHand.changedApp(now, clickWindow: 1.2)
+                            || LastHand.told().changedApp(now, clickWindow: 1.2)
+                    else {
                         return log("front: a browser came to the front, not by your hand: the canvas stays away")
                     }
                     self.browserFront(pid, sure: true)
@@ -464,14 +506,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             self?.canvas?.quitHeld()
         }  // Command-Q follows the front app
         // Attach AXObserver immediately when any enabled browser or web app launches cold so its first window is
-        // intercepted directly into Chukki without waiting for the 2 s refresh poll.
+        // intercepted directly into Chukki without waiting for the 2 s refresh poll. For non-browser apps while a
+        // virtual stage exists, rescue any window that opens on the hidden display.
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main
         ) { [weak self] n in
             guard let self, !self.gone, !self.leaving,
                 let launched = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             else { return }
-            self.canvas?.onBrowserLaunched(launched)
+            if isChromiumApp(launched) {
+                self.canvas?.onBrowserLaunched(launched)
+            } else if launched.processIdentifier != getpid(), self.canvas?.stages.isEmpty == false {
+                self.canvas?.rescueActivatedAppStrays(pid: launched.processIdentifier, delays: [0.15, 0.6, 1.5])
+            }
         }
         front(NSWorkspace.shared.frontmostApplication)
         onFront = front
@@ -1047,6 +1094,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         log("Stage Manager: back on, read back as \(stageManagerIsOn() ? "on" : "OFF")")
     }
     @objc func openSettings() { SettingsWindow.show() }
+    /// Hides every regular app except Chukki and browsers that own live tiles (standard `hideOtherApplications`
+    /// would hide Chrome too and turn every tile blank).
+    @objc func hideOtherApps() {
+        let myPid = getpid()
+        for app in NSWorkspace.shared.runningApplications
+        where app.activationPolicy == .regular && app.processIdentifier != myPid
+            && !app.isHidden && canvas?.ownsTile(app) != true
+        {
+            app.hide()
+        }
+    }
     /// Debug Mode on or off (Perf.swift): at the start and when the setting changes.
     func syncPerf() {
         Perf.shared.canvasSeen = { [weak self] in self?.canvas?.outOfSight == false }
@@ -1387,6 +1445,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     /// listed every window and Chrome answered for each of its own in the first frames of that zoom or drag (9
     /// late frames in one drag).
     func applicationDidBecomeActive(_ n: Notification) {
+        refreshVoiceOverState()
+        refreshSwipeFingers()
+        syncHotKeys()
         triggerPendingFillIfReady()
         canvas?.retryAccess()
         canvas?.resumeTile()

@@ -3760,6 +3760,7 @@
                 && !CanvasView.isPageFullHelperOverlay(sameOwner: false, layer: 999, height: 50),
             "isPageFullHelperOverlay filters Chrome FS overlays only")
         closeConfirmCheck()
+        interopAndScreenshotCheck()
     }
 
     /// Multi-tab close confirmation: WCAG AA danger token contrast (including composited danger pill over context box),
@@ -3914,5 +3915,166 @@
                     role: "AXOutline", identifier: "ReadingList", description: "Reading List")
                 && !SafariAdapter.isTabSidebarOutline(role: "AXGroup", identifier: "TabGroup", description: "Tabs"),
             "Safari tab sidebar classifier excludes Bookmarks and Reading List outlines")
+    }
+
+    /// macOS screenshot corner clamping, interactive capture classification, HandMap bounds, system XPC sheet
+    /// capture filter, Passkey/TCC auth owners, LastHand Return/click windows, Bluetooth trackpad swipe count,
+    /// off-Space hotkey policy, and edge-release grace.
+    private func interopAndScreenshotCheck() {
+        // 1. nearestRealPoint: single display + dual display (built-in below 4K, both bottom-right and top-left corners).
+        let laptop = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        let monitor4K = CGRect(x: -1000, y: -2160, width: 3840, height: 2160)
+        assert(
+            nearestRealPoint(to: CGPoint(x: 1900, y: 1200), in: [laptop]) == CGPoint(x: 1727, y: 1116),
+            "nearestRealPoint clamps bottom-right stage escape back to real display corner")
+        assert(
+            nearestRealPoint(to: CGPoint(x: 1900, y: 1200), in: [laptop, monitor4K]) == CGPoint(x: 1727, y: 1116)
+                && nearestRealPoint(to: CGPoint(x: -1200, y: -2300), in: [laptop, monitor4K])
+                    == CGPoint(x: -999, y: -2159)
+                && nearestRealPoint(to: CGPoint(x: 100, y: 100), in: []) == nil,
+            "nearestRealPoint picks the closest real display interior corner across multi-display layouts")
+
+        // 2. isInteractiveScreenCaptureWindow: interactive tool & full-screen overlay vs floating preview thumbnail.
+        let areas: [CGFloat] = [1728 * 1117]
+        func capWin(_ owner: String, w: CGFloat, h: CGFloat) -> [String: Any] {
+            [
+                kCGWindowOwnerName as String: owner,
+                kCGWindowBounds as String: CGRect(x: 0, y: 0, width: w, height: h).dictionaryRepresentation,
+            ]
+        }
+        assert(
+            isInteractiveScreenCaptureWindow(capWin("screencapture", w: 100, h: 100), screenAreas: areas)
+                && isInteractiveScreenCaptureWindow(capWin("screencaptureui", w: 1728, h: 1117), screenAreas: areas)
+                && !isInteractiveScreenCaptureWindow(capWin("screencaptureui", w: 260, h: 160), screenAreas: areas)
+                && !isInteractiveScreenCaptureWindow(capWin("Finder", w: 1728, h: 1117), screenAreas: areas),
+            "isInteractiveScreenCaptureWindow matches active capture overlays and ignores the floating thumbnail")
+
+        // 3. HandMap.holds: rejects points off-stage under up:true staggered displays and empty stages.
+        let stageR = CGRect(x: 1728, y: 1117, width: 1808, height: 1135)
+        let hm = HandMap(
+            r: CGRect(x: 1760, y: 1150, width: 1728, height: 1085),
+            v: CGRect(x: 0, y: 0, width: 1728, height: 1085),
+            b: CGRect(x: 0, y: 0, width: 1728, height: 1117),
+            k: 1, whole: false, stage: stageR)
+        let emptyHM = HandMap(
+            r: .zero, v: .zero, b: CGRect(x: 0, y: 0, width: 1728, height: 1117), k: 1, whole: false, stage: .zero)
+        assert(
+            hm.holds(CGPoint(x: 1728, y: 1117)) && hm.holds(CGPoint(x: 1726, y: 1115))
+                && !hm.holds(CGPoint(x: 1700, y: 1080)) && !hm.holds(CGPoint(x: -20, y: -20))
+                && !emptyHM.holds(.zero),
+            "HandMap.holds stays strictly inside stage.insetBy(-2) and rejects empty stage")
+
+        // 4. Tile.shouldUseAloneFilter: foreign XPC overlays always disable browser-only capture even when reach != nil.
+        assert(
+            Tile.shouldUseAloneFilter(hasOwner: true, wide: false, foreign: false)
+                && Tile.shouldUseAloneFilter(hasOwner: true, wide: true, foreign: false)
+                && !Tile.shouldUseAloneFilter(hasOwner: true, wide: true, foreign: true)
+                && !Tile.shouldUseAloneFilter(hasOwner: false, wide: false, foreign: false),
+            "Tile.alone turns off whenever wide && foreign so Open/Save, Emoji, Dictation, and IME remain visible")
+
+        // 5. strayPanels: detects compact launchers (220x44) and high-layer overlays (layer 200), excludes /System/ & dots.
+        let hidden = Area(each: [CGRect(x: 1728, y: 1117, width: 3616, height: 1135)])
+        func panelWin(_ id: Int, _ pid: Int, _ layer: Int, w: CGFloat, h: CGFloat, owner: String = "Launcher")
+            -> [String: Any]
+        {
+            [
+                kCGWindowNumber as String: CGWindowID(id), kCGWindowOwnerPID as String: pid_t(pid),
+                kCGWindowLayer as String: layer, kCGWindowAlpha as String: 1.0,
+                kCGWindowOwnerName as String: owner,
+                kCGWindowBounds as String: CGRect(x: 2000, y: 1300, width: w, height: h).dictionaryRepresentation,
+            ]
+        }
+        let strayFound = strayPanels(
+            [
+                panelWin(10, 92001, 200, w: 220, h: 44),
+                panelWin(11, 92001, 25, w: 70, h: 44),
+                panelWin(12, 92001, 25, w: 220, h: 20),
+                panelWin(13, 92002, 200, w: 300, h: 120, owner: "SystemUIServer"),
+                panelWin(14, 92003, 1500, w: 320, h: 180, owner: "AuthenticationServicesAgent"),
+            ], on: hidden, not: []
+        ) { pid in
+            switch pid {
+            case 92002: return ("/System/Library/CoreServices/SystemUIServer.app", "com.apple.systemuiserver")
+            case 92003:
+                return (
+                    "/System/Library/Frameworks/AuthenticationServices.framework",
+                    "com.apple.authenticationservicescore"
+                )
+            default: return ("/Applications/Launcher.app", "com.example.launcher")
+            }
+        }
+        assert(
+            strayFound.map(\.id) == [10, 14] && !strayFound[0].auth && strayFound[1].auth,
+            "strayPanels catches compact high-layer launchers and Passkey prompts while ignoring tiny dots and system UI"
+        )
+
+        // 6. isSystemAuthOwner: Passkey, TCC, and Keychain prompts.
+        assert(
+            isSystemAuthOwner(name: "AuthenticationServicesAgent", bundleID: nil)
+                && isSystemAuthOwner(name: nil, bundleID: "com.apple.authenticationservicescore")
+                && isSystemAuthOwner(name: "UserNotificationCenter", bundleID: "com.apple.UserNotificationCenter")
+                && isSystemAuthOwner(name: "coreautha", bundleID: nil)
+                && !isSystemAuthOwner(name: "Google Chrome", bundleID: "com.google.Chrome"),
+            "isSystemAuthOwner recognizes Passkey, Keychain/TCC, and Touch ID prompts")
+
+        // 7. LastHand Return/Enter window (1.0 s) and widened clickWindow (1.2 s) without weakening default 0.7 s.
+        var lh = LastHand()
+        lh.noteReturn(200.0)
+        assert(
+            lh.changedApp(200.9) && !lh.changedApp(201.1),
+            "LastHand.noteReturn marks Return/Enter app launches for 1.0 s")
+        lh = LastHand()
+        lh.note(.leftMouseUp, 300.0)
+        assert(
+            lh.changedApp(300.6) && !lh.changedApp(300.8) && lh.changedApp(301.1, clickWindow: 1.2)
+                && !lh.changedApp(301.3, clickWindow: 1.2),
+            "LastHand keeps 0.7 s default clickWindow while supporting 1.2 s for Dock/link browser launches")
+
+        // 8. Bluetooth Magic Trackpad 3-finger drag detection.
+        let builtIn = UserDefaults(suiteName: "chukki.selfcheck.builtin")!
+        let bt = UserDefaults(suiteName: "chukki.selfcheck.bt")!
+        builtIn.removePersistentDomain(forName: "chukki.selfcheck.builtin")
+        bt.removePersistentDomain(forName: "chukki.selfcheck.bt")
+        bt.set(true, forKey: "TrackpadThreeFingerDrag")
+        let combinedFingers = swipeFingersNeeded(builtIn: builtIn, bluetooth: bt)
+        builtIn.removePersistentDomain(forName: "chukki.selfcheck.builtin")
+        bt.removePersistentDomain(forName: "chukki.selfcheck.bt")
+        assert(
+            combinedFingers == 4,
+            "swipeFingersNeeded checks both built-in and external Bluetooth trackpad suites")
+
+        // 9. Off-Space global Carbon hot-key policy.
+        assert(
+            AppDelegate.desiredHotKeyMode(
+                gone: false, onActiveSpace: true, appHidden: false, miniaturized: false, isOurFront: true,
+                hasMovedOut: false) == .all
+                && AppDelegate.desiredHotKeyMode(
+                    gone: false, onActiveSpace: false, appHidden: false, miniaturized: false, isOurFront: true,
+                    hasMovedOut: false) == .none
+                && AppDelegate.desiredHotKeyMode(
+                    gone: false, onActiveSpace: false, appHidden: false, miniaturized: false, isOurFront: true,
+                    hasMovedOut: true) == .bringBackOnly
+                && AppDelegate.desiredHotKeyMode(
+                    gone: false, onActiveSpace: true, appHidden: true, miniaturized: false, isOurFront: true,
+                    hasMovedOut: true) == .bringBackOnly
+                && AppDelegate.desiredHotKeyMode(
+                    gone: false, onActiveSpace: true, appHidden: false, miniaturized: true, isOurFront: true,
+                    hasMovedOut: false) == .none
+                && AppDelegate.desiredHotKeyMode(
+                    gone: true, onActiveSpace: true, appHidden: false, miniaturized: false, isOurFront: true,
+                    hasMovedOut: true) == .none,
+            "AppDelegate.desiredHotKeyMode releases global hot keys off-Space except bringBack when movedOut exists")
+
+        // 10. Edge-release grace along released edge vs interior move vs expiry.
+        assert(
+            CanvasView.isInEdgeReleaseGrace(
+                at: CGPoint(x: 420, y: 1114), now: 50.2, releasedAt: 50.0, edgeX: nil, edgeY: 1116)
+                && !CanvasView.isInEdgeReleaseGrace(
+                    at: CGPoint(x: 420, y: 1100), now: 50.2, releasedAt: 50.0, edgeX: nil, edgeY: 1116)
+                && !CanvasView.isInEdgeReleaseGrace(
+                    at: CGPoint(x: 420, y: 1116), now: 50.45, releasedAt: 50.0, edgeX: nil, edgeY: 1116)
+                && CanvasView.isInEdgeReleaseGrace(
+                    at: CGPoint(x: 3, y: 400), now: 50.1, releasedAt: 50.0, edgeX: 0, edgeY: nil),
+            "edge release grace holds backIn for 0.4 s along the released edge and releases immediately inward")
     }
 #endif

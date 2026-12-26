@@ -511,18 +511,22 @@ private func askOpenLocked(_ pid: pid_t) -> Bool {
     guard !Tile.quitting, t - (opened[pid] ?? -99) > 60 else { return false }
     // On, on, off: Chromium counts the asks of 2 s and opens, as one is left over. macOS keeps the last, off:
     // while it stands on, macOS animates each move of a window and a new size straight after cancels it
-    // (tests/players.sh moves).
+    // (tests/players.sh moves). Never write `false` while VoiceOver is enabled so browser AX stays intact.
     opened[pid] = t
-    for on in [kCFBooleanTrue, kCFBooleanTrue, kCFBooleanFalse] {
-        AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), "AXEnhancedUserInterface" as CFString, on!)
+    let seq: [CFBoolean] =
+        isVoiceOverEnabledCached()
+        ? [kCFBooleanTrue, kCFBooleanTrue]
+        : [kCFBooleanTrue, kCFBooleanTrue, kCFBooleanFalse]
+    for on in seq {
+        AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), "AXEnhancedUserInterface" as CFString, on)
     }
     return true
 }
 private var cleanedBrowserPIDs: Set<pid_t> = []
 /// Clears any stale AXEnhancedUserInterface flag once per non-web Chromium browser PID only when it is
-/// actually set to `true`, guaranteeing zero AXEnhancedUserInterface writes on clean quiet/focused browsers.
+/// actually set to `true` (never while VoiceOver is active), guaranteeing zero writes on clean browsers.
 func ensureBrowserAXClean(_ pid: pid_t, isWeb: Bool) {
-    guard !isWeb, pid > 1 else { return }
+    guard !isWeb, pid > 1, !isVoiceOverEnabledCached() else { return }
     openLock.lock()
     let shouldCheck = opened[pid] == nil && cleanedBrowserPIDs.insert(pid).inserted
     openLock.unlock()
@@ -534,9 +538,11 @@ func ensureBrowserAXClean(_ pid: pid_t, isWeb: Bool) {
 func closeKeys() {
     openLock.lock()
     defer { openLock.unlock() }
-    for p in opened.keys {
-        AXUIElementSetAttributeValue(
-            AXUIElementCreateApplication(p), "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
+    if !isVoiceOverEnabledCached() {
+        for p in opened.keys {
+            AXUIElementSetAttributeValue(
+                AXUIElementCreateApplication(p), "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
+        }
     }
     opened = [:]
     cleanedBrowserPIDs = []

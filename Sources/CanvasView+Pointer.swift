@@ -184,33 +184,49 @@ extension CanvasView {
         }
     }
 
-    /// Returns whether the canvas window was topmost near `screenPt` from the recent off-main cache, or `nil` on a miss.
-    func cachedTopWindowIsCanvas(
-        at screenPt: NSPoint, maxAge: Double = 0.25, tolerance: CGFloat = 48
+    /// Pure cache-validity rule for `cachedTopWindowIsCanvas`: misses immediately whenever any foreign overlay
+    /// panel exists over the canvas, or when the cached probe is older than `maxAge` (0.08 s) or farther than `tolerance` (8 pt).
+    static func cachedTopWindowHit(
+        cache: (number: Int, point: CGPoint, at: Double), at screenPt: NSPoint, windowNumber me: Int,
+        panelsEmpty: Bool, now: Double, maxAge: Double = 0.08, tolerance: CGFloat = 8
     ) -> Bool? {
+        guard panelsEmpty else { return nil }
+        guard now - cache.at <= maxAge, hypot(cache.point.x - screenPt.x, cache.point.y - screenPt.y) <= tolerance
+        else { return nil }
+        return cache.number == me
+    }
+
+    /// Returns whether the canvas window was topmost near `screenPt` from the recent off-main cache, or `nil` on a miss.
+    /// Always misses when any foreign overlay panel is visible over the canvas so Spotlight/Raycast/screenshot overlays
+    /// are never bypassed by a stale cached hit.
+    func cachedTopWindowIsCanvas(
+        at screenPt: NSPoint, maxAge: Double = 0.08, tolerance: CGFloat = 8
+    ) -> Bool? {
+        guard panels.isEmpty else { return nil }
         guard let me = window?.windowNumber else { return false }
-        let now = CACurrentMediaTime()
-        let c = topWindowCache
-        guard now - c.at <= maxAge, hypot(c.point.x - screenPt.x, c.point.y - screenPt.y) <= tolerance else {
-            return nil
-        }
-        if now - c.at > 0.08 { refreshTopWindowAsync(at: screenPt) }
-        return c.number == me
+        return Self.cachedTopWindowHit(
+            cache: topWindowCache, at: screenPt, windowNumber: me, panelsEmpty: true,
+            now: CACurrentMediaTime(), maxAge: maxAge, tolerance: tolerance)
     }
 
     private func verifyBackInAsync(_ t: Tile, at screenPt: NSPoint, edge: Bool) {
         guard !topWindowFetching, let me = window?.windowNumber else { return }
         topWindowFetching = true
         let pt = CGPoint(x: screenPt.x, y: screenPt.y)
+        let areas = realScreenAreas()
         Self.topQueue.async { [weak self] in
             let n = NSWindow.windowNumber(at: screenPt, belowWindowWithWindowNumber: 0)
+            let hasCapture = ((CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]]) ?? [])
+                .contains { isInteractiveScreenCaptureWindow($0, screenAreas: areas) }
             let now = CACurrentMediaTime()
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.topWindowFetching = false
                 self.topWindowCache = (number: n, point: pt, at: now)
-                guard n == me, self.inside == nil, self.away === t,
-                    let curP = CGEvent(source: nil)?.location
+                guard !hasCapture, CACurrentMediaTime() >= self.shotGuardUntil, !shotKeysDown(),
+                    NSEvent.pressedMouseButtons == 0, n == me, self.inside == nil, self.away === t,
+                    let curP = CGEvent(source: nil)?.location,
+                    !self.panels.contains(where: { $0.contains(curP) })
                 else { return }
                 self.backIn(t, curP, edge: edge, syncFallback: false)
             }
@@ -247,6 +263,7 @@ extension CanvasView {
     /// The pointer comes back from the hidden display, to the spot where you see it: only your hand moves the
     /// pointer you see.
     func leaveTile(why: String = #function) {
+        topWindowCache = (0, .zero, -99)
         guard let t = inside else {
             hold = holdStep(hold, .end)
             return
@@ -316,26 +333,30 @@ extension CanvasView {
             hold = holdStep(hold, .spotDone)
             return
         }  // another app stayed in front: forget the spot, and the window list below every 2 s
+        guard CACurrentMediaTime() >= shotGuardUntil, !shotKeysDown(), NSEvent.pressedMouseButtons == 0 else {
+            return
+        }
         // Run 30: this app came to the front before its Space was on screen. Not yet: wait (the Space
         // change and the 2 s look ask again). Over: forget the spot.
         if window?.isOnActiveSpace != true || !(NSApp.isActive || familyFront) || held(t) { return }
         let ownerKey = ObjectIdentifier(self)
         guard Self.resumeChecking.insert(ownerKey).inserted else { return }
         let tileID = t.id
+        let areas = realScreenAreas()
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
             let hasCapture = ((CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]]) ?? [])
-                .contains {
-                    ($0[kCGWindowOwnerName as String] as? String)?.lowercased().contains("screencapture") == true
-                }
+                .contains { isInteractiveScreenCaptureWindow($0, screenAreas: areas) }
             DispatchQueue.main.async {
                 Self.resumeChecking.remove(ownerKey)
-                guard let self, !hasCapture,
+                guard let self, !hasCapture, CACurrentMediaTime() >= self.shotGuardUntil, !shotKeysDown(),
+                    NSEvent.pressedMouseButtons == 0,
                     self.fly == nil, self.steering == nil, self.drag == nil, self.resizing == nil,
                     case .away(let curTile, let curSpot?) = self.hold, curTile.id == tileID, curSpot == s,
                     self.window?.isOnActiveSpace == true, NSApp.isActive || self.familyFront, !self.held(curTile)
                 else { return }
-                self.hold = holdStep(self.hold, .spotDone)
                 let p = CGEvent(source: nil)?.location ?? .zero
+                guard !self.panels.contains(where: { $0.contains(p) }) else { return }
+                self.hold = holdStep(self.hold, .spotDone)
                 guard hypot(p.x - curSpot.at.x, p.y - curSpot.at.y) < 40, self.tiles[curTile.id] === curTile,
                     curTile.staged, curTile.paused != .minimized, self.modal == nil, self.newWindowPopover == nil
                 else { return }  // minimized: its window is in the Dock
@@ -484,9 +505,38 @@ extension CanvasView {
     /// tile. In and out use the same line (inPage): with 6 in and 4 out the pointer crossed a band of 10 points
     /// twice at each edge. Returns whether the pointer went in. edge: a scroll at the window's edge is the
     /// page's too.
+    /// Pure grace check after releasing to a physical screen edge for Dock, Menu Bar, Hot Corners, or Universal Control:
+    /// suppresses `backIn` for 0.4 s while the cursor stays within 6 pt of the released edge.
+    static func isInEdgeReleaseGrace(
+        at p: CGPoint, now: Double, releasedAt: Double, edgeX: CGFloat?, edgeY: CGFloat?,
+        grace: Double = 0.4, margin: CGFloat = 6
+    ) -> Bool {
+        guard now - releasedAt < grace else { return false }
+        if let x = edgeX, abs(p.x - x) <= margin { return true }
+        if let y = edgeY, abs(p.y - y) <= margin { return true }
+        return false
+    }
+
+    /// Pure pre-entry overlay/screenshot/edge gate shared by `backIn` and tests.
+    static func mayAttemptBackIn(
+        at p: CGPoint, now: Double, shotGuardUntil: Double, shotKeysHeld: Bool, pressedButtons: Int,
+        panels: [CGRect], edgeReleaseAt: Double, edgeX: CGFloat?, edgeY: CGFloat?
+    ) -> Bool {
+        now >= shotGuardUntil && !shotKeysHeld && pressedButtons == 0
+            && !panels.contains(where: { $0.contains(p) })
+            && !isInEdgeReleaseGrace(at: p, now: now, releasedAt: edgeReleaseAt, edgeX: edgeX, edgeY: edgeY)
+    }
+
     @discardableResult func backIn(
         _ t: Tile, _ p: CGPoint, edge: Bool = false, syncFallback: Bool = true
     ) -> Bool {
+        let now = CACurrentMediaTime()
+        guard
+            Self.mayAttemptBackIn(
+                at: p, now: now, shotGuardUntil: shotGuardUntil, shotKeysHeld: shotKeysDown(),
+                pressedButtons: NSEvent.pressedMouseButtons, panels: panels,
+                edgeReleaseAt: edgeReleaseAt, edgeX: edgeReleaseX, edgeY: edgeReleaseY)
+        else { return false }
         let f = screenRect(t)
         guard f.contains(p), edge || (edgeToEdge(t) ? !atCorner(p, of: f, shown(t)) : inPage(p, of: f, shown(t))),
             let w = window,
@@ -526,6 +576,7 @@ extension CanvasView {
         // grabHeader's mouse-up is on its way: that no button is down is its doing, and carry needs the pointer in here
         if grab?.id == t.id, ["edge", "bar", "own window", "other window"].contains(why), handHolds() { return }
         let f = screenRect(t)
+        topWindowCache = (0, .zero, -99)
         guard var to = onCanvas(t, p) else { return endInside(why: why, yours: true) }
         // For 1.5 ms after an added move, Hand.seen is the last frame's place, still inside for a fast
         // hand: the pointer landed in the window and went in again. p is past the edge.
@@ -534,7 +585,122 @@ extension CanvasView {
         endInside(why: why, to: to, yours: true)
         warp(to)
         seenAt = to
-        refreshTopWindowAsync(at: NSPoint(x: to.x, y: mainTop() - to.y))
+    }
+
+    /// Releases the pointer right onto the exact physical display boundary (without the 2 pt interior inset) so
+    /// macOS Dock auto-hide, Menu Bar, Hot Corners, and Universal Control trigger natively while `backIn` observes
+    /// a brief 0.4 s edge grace.
+    func goOutAtExactEdge(_ t: Tile, _ p: CGPoint, at: CGPoint, why: String) {
+        guard let win = window else { return goOut(t, p, why: why) }
+        let clampedX = min(max(at.x, bounds.minX), bounds.maxX)
+        let clampedY = min(max(at.y, bounds.minY), bounds.maxY)
+        let q = win.convertPoint(toScreen: convert(CGPoint(x: clampedX, y: clampedY), to: nil))
+        let screenFrame = realScreenFrame(visible: false)
+        var to = CGPoint(x: q.x, y: mainTop() - q.y)
+        var ex: CGFloat?
+        var ey: CGFloat?
+        if at.x <= bounds.minX + 0.5 {
+            to.x = screenFrame.minX
+            ex = to.x
+        } else if at.x >= bounds.maxX - 0.5 {
+            to.x = screenFrame.maxX - 1
+            ex = to.x
+        }
+        if at.y <= bounds.minY + 0.5 {
+            to.y = screenFrame.maxY - 1
+            ey = to.y
+        } else if at.y >= bounds.maxY - 0.5 {
+            to.y = screenFrame.minY
+            ey = to.y
+        }
+        edgeReleaseAt = CACurrentMediaTime()
+        edgeReleaseX = ex
+        edgeReleaseY = ey
+        edgeDwellStart = 0
+        edgePast = 0
+        topWindowCache = (0, .zero, -99)
+        endInside(why: why, to: to, yours: true)
+        warp(to)
+        seenAt = to
+    }
+
+    /// Warps a cursor that crossed onto the hidden virtual stage back to the nearest real-display point (using
+    /// `seenAt + delta` only for in-flight warps within 50 ms so screenshot corner drags never teleport).
+    func clampPointerOffStage(_ p: CGPoint, delta: CGPoint = .zero, jumped: Bool = false) {
+        let realRects = NSScreen.screens.filter { !isChukkiStage($0.displayID) }.map { flipY($0.frame) }
+        let to: CGPoint
+        if jumped, CACurrentMediaTime() - lastWarp < 0.05, seenAt != .zero,
+            let b = realRects.first(where: { $0.contains(seenAt) && !stageBounds.contains(seenAt) })
+        {
+            let d = handStep(delta.x, delta.y, jumped: true)
+            to = CGPoint(
+                x: min(max(seenAt.x + d.x, b.minX + 1), b.maxX - 2),
+                y: min(max(seenAt.y + d.y, b.minY + 1), b.maxY - 2))
+        } else if let nearest = nearestRealPoint(to: p, in: realRects) {
+            to = nearest
+        } else {
+            let b = realScreenFrame(visible: false)
+            to = CGPoint(
+                x: min(max(p.x, b.minX + 1), b.maxX - 2),
+                y: min(max(p.y, b.minY + 1), b.maxY - 2))
+        }
+        log(
+            "pointer: on the hidden display with no window holding it, back to \(Int(to.x)),\(Int(to.y))"
+        )
+        warp(to)
+        seenAt = to
+    }
+
+    func stopShotCornerGuard() {
+        shotCornerTimer?.cancel()
+        shotCornerTimer = nil
+        shotCornerActive = false
+    }
+
+    /// Runs a lightweight 30 Hz corner clamp ONLY while an interactive macOS screenshot (`Cmd+Shift+3/4/5`) is
+    /// starting or active (even when out of sight), self-cancelling to 0 idle wakeups as soon as capture ends.
+    func armShotCornerGuard() {
+        shotCornerActive = true
+        shotCornerCheckAt = CACurrentMediaTime()
+        guard shotCornerTimer == nil else { return }
+        var checking = false
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + .milliseconds(33), repeating: .milliseconds(33), leeway: .milliseconds(5))
+        timer.setEventHandler { [weak self] in
+            guard let self, !Tile.quitting, !self.stageBounds.isEmpty else {
+                self?.stopShotCornerGuard()
+                return
+            }
+            let now = CACurrentMediaTime()
+            if self.inside != nil || self.pipInside {
+                if now >= self.shotGuardUntil, !shotKeysDown() { self.stopShotCornerGuard() }
+                return
+            }
+            if let p = CGEvent(source: nil)?.location, self.stageBounds.contains(p) {
+                self.clampPointerOffStage(p)
+            }
+            if !checking, now - self.shotCornerCheckAt >= 0.35 {
+                checking = true
+                self.shotCornerCheckAt = now
+                let areas = realScreenAreas()
+                DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                    let active = ((CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]]) ?? [])
+                        .contains { isInteractiveScreenCaptureWindow($0, screenAreas: areas) }
+                    DispatchQueue.main.async {
+                        checking = false
+                        guard let self else { return }
+                        self.shotCornerActive = active
+                        if !active, CACurrentMediaTime() >= self.shotGuardUntil, !shotKeysDown() {
+                            self.stopShotCornerGuard()
+                        }
+                    }
+                }
+            } else if !self.shotCornerActive, now >= self.shotGuardUntil, !shotKeysDown() {
+                self.stopShotCornerGuard()
+            }
+        }
+        shotCornerTimer = timer
+        timer.resume()
     }
 
     /// You went to another desktop and Chrome is still the front app: it has windows on the hidden display, so
@@ -892,23 +1058,9 @@ extension CanvasView {
             if inside != nil { endInside(why: "off the stage") }  // its didSet is not run on every move over the canvas
             if !stageBounds.contains(p) { seenAt = p }
             // a fast hand crossed the one point where the two displays meet, or a jump out of a tile
-            // has not landed yet: back to where you saw it last, moved on by your hand.
+            // has not landed yet: clamp back to the nearest real display corner (or warp-in-flight spot).
             if stageBounds.contains(p) {
-                // Goes to the real screen where you last saw the pointer, falling back to the canvas window's real
-                // screen (never a 0x7AB virtual stage).
-                let realRects = NSScreen.screens.filter { !isChukkiStage($0.displayID) }.map { flipY($0.frame) }
-                let b =
-                    realRects.first { $0.contains(seenAt) && !stageBounds.contains(seenAt) }
-                    ?? realScreenFrame(visible: false)
-                let d = handStep(delta.x, delta.y, jumped: jumped)
-                let to = CGPoint(
-                    x: min(max(seenAt.x + d.x, b.minX + 1), b.maxX - 2),
-                    y: min(max(seenAt.y + d.y, b.minY + 1), b.maxY - 2))
-                log(
-                    "pointer: on the hidden display with no window holding it, back to \(Int(to.x)),\(Int(to.y)) where you saw it"
-                )
-                warp(to)
-                seenAt = to
+                clampPointerOffStage(p, delta: delta, jumped: jumped)
             } else if mine, type == .leftMouseDown {
                 let pt = convert(windowPoint, from: nil)
                 // Only dismiss from the monitor when clicking another bar; empty-canvas and tile clicks are
@@ -950,20 +1102,36 @@ extension CanvasView {
                     let pt = viewPoint(p)
                     if pt.x >= 96 || pt.y >= 72 { cancelToolbarDefer() }
                 }
-            } else if type == .flagsChanged, focus != nil,
-                !modifiers.intersection([.command, .control]).isEmpty, familyFront
-            {
-                wake()
-                // Command or Control with the keyboard in a tile and the pointer on the canvas:
-                // tick polls the system keys. Not a Shift in another app
+            } else if type == .flagsChanged {
+                let cmdCtrl = !modifiers.intersection([.command, .control]).isEmpty
+                if !cmdCtrl {
+                    keysSent = false
+                    shotKeysSent = false
+                }
+                if cmdCtrl, (focus != nil || away != nil), NSApp.isActive || familyFront {
+                    topWindowCache = (0, .zero, -99)
+                    wake(force: true)
+                    checkSystemAndShotKeysNow()
+                }
             }
             return
         }
         if type == .flagsChanged {  // a shortcut may open another app's panel: looks for it (bringHome)
+            let cmdCtrl = !modifiers.intersection([.command, .control]).isEmpty
+            if !cmdCtrl {
+                keysSent = false
+                shotKeysSent = false
+            }
+            if !modifiers.intersection([.command, .control, .option]).isEmpty {
+                topWindowCache = (0, .zero, -99)
+            }
             // Only Command or Control needs the display link awake for tick()'s system-key poll; plain Shift while
             // typing must never wake the 120 Hz display link or ProMotion hold.
-            if !modifiers.intersection([.command, .control]).isEmpty { wake() }
-            if !modifiers.intersection([.command, .control, .option]).isEmpty {
+            if cmdCtrl {
+                wake(force: true)
+                checkSystemAndShotKeysNow()
+            }
+            if !modifiers.intersection([.command, .control, .option, .function]).isEmpty {
                 lookSoon = max(lookSoon, t0 + 1)
                 wakeLookTimer()
             }
@@ -985,10 +1153,48 @@ extension CanvasView {
         if !onView(at), !held(t), type != .leftMouseUp {  // a mouse-up always ends its press, below
             // held: in full screen the window covers the hidden display and the pointer may be anywhere
             // on it.
+            let past = max(bounds.minX - at.x, at.x - bounds.maxX, bounds.minY - at.y, at.y - bounds.maxY, 0.01)
             // the title is out: from here a move up goes on to the Mac's menu bar
-            if type == .mouseMoved, headUp, at.y > bounds.maxY - 4 { return goOut(t, p, why: "top") }
+            if type == .mouseMoved, headUp, at.y > bounds.maxY - 4 {
+                return goOutAtExactEdge(t, p, at: at, why: "top")
+            }
             // another app's drag, at the edge of your screen: the Dock, a hot corner, another desktop
             if dropping, NSEvent.pressedMouseButtons != 0 { return goOut(t, p, why: "drag") }
+            // Intentional push past any screen edge (> 18 pt) or 150 ms corner dwell releases the real pointer
+            // right onto the physical edge for macOS Dock auto-hide, Menu Bar, Hot Corners, and Universal Control,
+            // while gentle top-edge dwells still trigger Focus Mode's Focus Bar.
+            if type == .mouseMoved, NSEvent.pressedMouseButtons == 0 {
+                let atCornerEdge =
+                    (at.x <= bounds.minX + 16 || at.x >= bounds.maxX - 16)
+                    && (at.y <= bounds.minY + 16 || at.y >= bounds.maxY - 16)
+                if past > 18 {
+                    let why = at.y >= bounds.maxY - 4 ? "top" : "edge"
+                    return goOutAtExactEdge(t, p, at: at, why: why)
+                }
+                if atCornerEdge {
+                    if edgeDwellStart == 0 {
+                        edgeDwellStart = t0
+                        let stamp = t0
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                            guard let self, self.inside === t, self.edgeDwellStart == stamp,
+                                NSEvent.pressedMouseButtons == 0,
+                                let curP = CGEvent(source: nil)?.location, let curR = self.place(t)
+                            else { return }
+                            let curAt = self.drawn(curP, t, curR)
+                            guard !self.onView(curAt) else { return }
+                            let why = curAt.y >= self.bounds.maxY - 4 ? "top" : "edge"
+                            self.goOutAtExactEdge(t, curP, at: curAt, why: why)
+                        }
+                    } else if t0 - edgeDwellStart >= 0.15 {
+                        let why = at.y >= bounds.maxY - 4 ? "top" : "edge"
+                        return goOutAtExactEdge(t, p, at: at, why: why)
+                    }
+                } else {
+                    edgeDwellStart = 0
+                }
+            } else {
+                edgeDwellStart = 0
+            }
             dwell(at)  // FocusMode.swift
             if type == .leftMouseDown || type == .rightMouseDown {
                 pressedPage()
@@ -999,10 +1205,10 @@ extension CanvasView {
                     return madeClick(at: q) { self.inside === t }
                 }
             }
-            return pullBack(
-                t, past: max(bounds.minX - at.x, at.x - bounds.maxX, bounds.minY - at.y, at.y - bounds.maxY, 0.01))
+            return pullBack(t, past: past)
         }
         edgePast = 0
+        edgeDwellStart = 0
         // Settings lay over the tile, the real pointer stayed on the stage, and every click was Chrome's.
         // On another window of this app the pointer comes out too, at the same spot, so the click is that
         // window's.
@@ -1206,6 +1412,7 @@ extension CanvasView {
     /// (CGSSetActiveMenuBarDisplayIdentifier returns 0 and does nothing). So the panel is moved to your screen,
     /// at the same place there, no wider than it.
     func bringHome(_ id: CGWindowID, _ pid: pid_t, _ f: CGRect, _ name: String) {
+        if inside != nil { leaveTile(why: "other window") }
         let s = realScreenFrame(visible: false)
         let to = homeFrame(f, from: stageBounds.at(CGPoint(x: f.midX, y: f.midY)) ?? f, to: s)
         axQueue.async {
@@ -1219,13 +1426,12 @@ extension CanvasView {
             }
         }
     }
-    /// Command-Space is another launcher's (Tinycast, Raycast, Alfred). It is faster than this app and opens at once on the
-    /// display under the pointer, the hidden one while you work in a window, and there it kept the keyboard, unseen. Moved
-    /// home by Accessibility it goes back at your first letter, because it keeps the place it opened at. So the pointer
-    /// comes out, and the key is pressed twice more: the first closes it, the second opens it under the pointer, where you
-    /// see it. This app does not come to the front: the browser gets the keyboard back when the launcher closes.
+    /// Command-Space is another launcher's (Tinycast, Raycast, Alfred). Leave the tile immediately so hovering or
+    /// clicking a launcher on the real screen never triggers `backIn`; if it opened on the hidden display, close
+    /// and reopen it on the real screen under the pointer.
     // ponytail: letters typed in the first 0.2 s go to the panel that closes
     func launcherHere() {
+        if inside != nil { leaveTile(why: "system key") }
         guard !launching else { return }
         launching = true
         let hidden = stageBounds
@@ -1253,8 +1459,8 @@ extension CanvasView {
             // none: it opened on your screen, or the key is nobody's
             guard let panel else { return DispatchQueue.main.async { self?.launching = false } }
             DispatchQueue.main.sync {
-                guard let self, let t = self.inside, let p = CGEvent(source: nil)?.location else { return }
-                self.goOut(t, p, why: "system key")
+                guard let self, self.inside != nil else { return }
+                self.leaveTile(why: "system key")
             }
             var closed = false
             if wait(1, { !spaceDown() }) {
@@ -1408,37 +1614,23 @@ extension CanvasView {
         let draggingLeft = (NSEvent.pressedMouseButtons & 1) != 0
         // the menus of the tile's own process: Chrome's, or X's
         let here = window?.screen.map { flipY($0.frame) } ?? .zero
+        let screenAreas = realScreenAreas()
         DispatchQueue.global(qos: .userInteractive).async {
             // Only the tile's window and what lies above it (audit perf 3): a window below the tile
             // cannot be over it, and the list is 3 to 5 times shorter.
             let list =
                 (CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .optionIncludingWindow], tid)
                     as? [[String: Any]]) ?? []
-            // The screenshot's own window shows 190 ms after Command-Shift-4. The keys themselves are
-            // seen at the next look (30 a second while Command is held): Command and Shift with 3, 4 or
-            // 5 down. A read of key state, no event tap.
-            let keys =
-                CGEventSource.flagsState(.combinedSessionState).isSuperset(of: [.maskCommand, .maskShift])
-                && [20, 21, 23].contains { CGEventSource.keyState(.combinedSessionState, key: $0) }
-            let cap = list.contains {
-                ($0[kCGWindowOwnerName as String] as? String)?.lowercased().contains("screencapture") == true
-            }  // the tool's window: a new one is a screenshot starting (main block, capWas)
+            let keys = shotKeysDown()
+            let cap = list.contains { isInteractiveScreenCaptureWindow($0, screenAreas: screenAreas) }
             // menuReach drops what is no menu (full screen's strips across the whole stage).
-            let mine = popupsOf(pid, not: ids, in: list)
+            let browserPopups = popupsOf(pid, not: ids, in: list)
             // Chrome's full-screen notice ("Press Esc to exit full screen", 449x50 pt) would grow the
             // picture, and the hold that full screen sets came after the grow. So the picture grows
             // only while the tile's own window is at its place, judged from this same list.
             let own = list.first { ($0[kCGWindowNumber as String] as? CGWindowID) == t.id }
             let real = own.flatMap(wsFrame)
             let home = real.map { near($0, r) } ?? false
-            let g =
-                home
-                ? menuReach(
-                    place: r, popups: mine.map(\.frame), stage: stage,
-                    ahead: mine.filter { $0.layer == 101 && $0.frame.intersects(r) }.map(\.frame)) : nil
-            let past = g.map { g in
-                (mine.filter { $0.frame.intersects(g) }.map(\.frame.maxX).max() ?? r.maxX) - r.maxX
-            }
             let gone = own == nil
             // Identify stray panels before scanning `over` so third-party launchers/clipboard shelves being moved
             // off the hidden display never flip the tile into stage-capture mode.
@@ -1449,6 +1641,8 @@ extension CanvasView {
             // system XPC sheets (Open/Save file picker, AutoFill, Passkey, Input Methods, Dictation),
             // and compact third-party popovers that stay inside the tile.
             var alien = false
+            var systemOverlayPopups: [(frame: CGRect, layer: Int)] = []
+            var hasSystemSheet = false
             let me = getpid()
             let over = list.compactMap { w -> String? in
                 guard let n = w[kCGWindowNumber as String] as? CGWindowID, !ids.contains(n),
@@ -1484,7 +1678,16 @@ extension CanvasView {
                     let isSystemOverlay =
                         info.path.hasPrefix("/System/") || info.path.contains("/Input Methods/")
                         || isSystemAuthOwner(name: owner, bundleID: info.bundleID)
-                    if !isSystemOverlay {
+                    if isSystemOverlay {
+                        systemOverlayPopups.append((b, layer))
+                        let lowOwner = owner.lowercased()
+                        let lowPath = info.path.lowercased()
+                        if lowOwner.contains("openandsavepanelservice") || lowPath.contains("openandsavepanelservice")
+                            || lowOwner.contains("savepanel") || lowOwner.contains("openpanel")
+                        {
+                            hasSystemSheet = true
+                        }
+                    } else {
                         // Ignore tiny third-party HUDs/tooltips, high-layer overlays, and panels extending beyond
                         // the tile view so unrelated utility overlays never thrash stage capture.
                         guard layer <= 101, b.width > 60, b.height > 60, tileMap.shows(b) else { return nil }
@@ -1494,7 +1697,27 @@ extension CanvasView {
                 return
                     "\(w[kCGWindowOwnerName as String] as? String ?? "?") layer \(layer) \(Int(b.width))x\(Int(b.height)) at \(Int(b.minX - r.minX)),\(Int(b.minY - r.minY))"
             }
+            let mine = browserPopups + systemOverlayPopups
+            let g =
+                home
+                ? menuReach(
+                    place: r, popups: mine.map(\.frame), stage: stage,
+                    ahead: browserPopups.filter { $0.layer == 101 && $0.frame.intersects(r) }.map(\.frame)) : nil
+            let past = g.map { g in
+                (mine.filter { $0.frame.intersects(g) }.map(\.frame.maxX).max() ?? r.maxX) - r.maxX
+            }
             let foreign = alien
+            let ncOnStage = Set(
+                list.compactMap { w -> CGWindowID? in
+                    guard let id = w[kCGWindowNumber as String] as? CGWindowID,
+                        let owner = (w[kCGWindowOwnerName as String] as? String)?.lowercased(),
+                        owner == "notification center" || owner == "notificationcenter",
+                        (w[kCGWindowLayer as String] as? Int ?? 0) > 0,
+                        (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
+                        let b = wsFrame(w), hidden.contains(CGPoint(x: b.midX, y: b.midY))
+                    else { return nil }
+                    return id
+                })
             let panels = list.compactMap { w -> CGRect? in
                 guard let o = w[kCGWindowOwnerPID as String] as? pid_t, o != me,
                     (w[kCGWindowLayer as String] as? Int ?? 0) > 0,
@@ -1504,8 +1727,18 @@ extension CanvasView {
             }
             DispatchQueue.main.async {
                 self.looking = false
-                self.panels = panels
+                if self.panels != panels {
+                    self.panels = panels
+                    self.topWindowCache = (0, .zero, -99)
+                }
                 self.straysSeen = Set(strays.map(\.id))
+                let newNCBanner = !ncOnStage.subtracting(self.ncBannersSeen).isEmpty
+                self.ncBannersSeen = ncOnStage
+                if hasSystemSheet {
+                    self.systemSheetOver = t.id
+                } else if self.systemSheetOver == t.id {
+                    self.systemSheetOver = 0
+                }
                 // A screen recording pushed the pointer out about 20 times in 8 s (why=screenshot),
                 // because the recording keeps the tool's window up. So only a window that is new
                 // since the last look starts a screenshot, and only a new press of the keys: held,
@@ -1537,8 +1770,14 @@ extension CanvasView {
                 if gone { self.pollFast = max(self.pollFast, CACurrentMediaTime() + 1) }
 
                 if shot, let p = CGEvent(source: nil)?.location {
+                    self.shotGuardUntil = max(self.shotGuardUntil, CACurrentMediaTime() + 0.6)
+                    self.armShotCornerGuard()
                     log("screenshot: the system's screenshot started, pointer back on the canvas")
                     return self.leaveForAWhile(t, p) { self.goOut(t, p, why: "screenshot") }
+                }
+                if newNCBanner {
+                    log("panel: Notification Center appeared on the hidden display, pointer back on the canvas")
+                    return self.leaveTile(why: "other window")
                 }
                 // The pointer past the window's edge with no menu there (pointer() asked this
                 // look), or a menu that held it has closed: out. There is no hold at the edge,
@@ -1609,7 +1848,7 @@ func strayPanels(
         guard let n = w[kCGWindowNumber as String] as? CGWindowID,
             let o = w[kCGWindowOwnerPID as String] as? pid_t, o != me, !pids.contains(o),
             let l = w[kCGWindowLayer as String] as? Int,
-            (w[kCGWindowAlpha as String] as? Double ?? 1) > 0, let b = wsFrame(w), b.width > 60, b.height > 60,
+            (w[kCGWindowAlpha as String] as? Double ?? 1) > 0, let b = wsFrame(w), b.width > 80, b.height > 28,
             // System authentication prompts (Touch ID / password unlock) belong on the visible screen
             // even though they live under /System/ and can appear at high security window layers.
             hidden.contains(CGPoint(x: b.midX, y: b.midY)),
@@ -1620,7 +1859,7 @@ func strayPanels(
         if auth {
             guard (0...2000).contains(l) else { return nil }
         } else {
-            guard (1...101).contains(l), let path = a.path, !path.hasPrefix("/System/"),
+            guard (1...1000).contains(l), let path = a.path, !path.hasPrefix("/System/"),
                 !path.contains("/Input Methods/")
             else { return nil }
         }

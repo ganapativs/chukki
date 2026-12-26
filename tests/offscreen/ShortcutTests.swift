@@ -1564,6 +1564,7 @@ func renderSwitches() {
     wsLaunchSafetyChecks(ok)
     pageFullOriginsChecks(ok)
     tileCornerBackgroundChecks(ok)
+    interopAndScreenshotChecks(ok)
 
     // A video stopped and another tab came to the front: its title is not what played.
     let clip = vc.add(id: 9605, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 0, y: 2400))
@@ -3386,4 +3387,82 @@ private func tileCornerBackgroundChecks(_ ok: (String, Bool) -> Void) {
     ok(
         "SettingsDispatch theme change updates placeholder only on empty tiles, keeping live tile corners clear",
         themePreservesClearLive)
+}
+
+/// Behavioral checks for macOS screenshot guards, foreign overlay cache bypass, systemSheetOver persistence,
+/// edge-release grace, and skipping out-of-sight lidding on active microphone/camera recording tiles.
+private func interopAndScreenshotChecks(_ ok: (String, Bool) -> Void) {
+    let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+    let t = v.add(id: 9871, window: nil2(), size: CGSize(width: 900, height: 600), centre: .zero, appearing: false)
+    t.staged = true
+
+    // 1. hold.didSet resets stale screenshot latches on exit and preserves wide/foreign/reach while systemSheetOver matches.
+    v.hold = holdStep(v.hold, .enter(t))
+    v.keysWas = true
+    v.capWas = true
+    v.setWide(t, true, ["OpenPanel"], foreign: true)
+    v.setReach(t, CGRect(x: 0, y: 0, width: 1000, height: 700))
+    v.systemSheetOver = t.id
+    v.hold = holdStep(v.hold, .end)
+    let sheetPreservedAndLatchesReset =
+        !v.keysWas && !v.capWas && t.wide && t.foreign && t.reach != nil
+    // Without systemSheetOver, leaving the tile clears wide/foreign/reach as usual.
+    v.systemSheetOver = 0
+    v.hold = holdStep(v.hold, .enter(t))
+    v.hold = holdStep(v.hold, .end)
+    let normalCleared = !t.wide && !t.foreign && t.reach == nil
+    ok(
+        "hold.didSet resets screenshot latches on exit and keeps Open/Save sheet capture alive across systemSheetOver",
+        sheetPreservedAndLatchesReset && normalCleared)
+
+    // 2. backIn pre-entry gate and topWindowCache tightness (0.08 s, 8 pt, foreign panel bypass).
+    let nowT = 500.0
+    let pt = CGPoint(x: 600, y: 400)
+    let clearAllowed = CanvasView.mayAttemptBackIn(
+        at: pt, now: nowT, shotGuardUntil: 499.0, shotKeysHeld: false, pressedButtons: 0, panels: [],
+        edgeReleaseAt: 0, edgeX: nil, edgeY: nil)
+    let blockedByShotGuard = !CanvasView.mayAttemptBackIn(
+        at: pt, now: nowT, shotGuardUntil: 500.6, shotKeysHeld: false, pressedButtons: 0, panels: [],
+        edgeReleaseAt: 0, edgeX: nil, edgeY: nil)
+    let blockedByShotKeys = !CanvasView.mayAttemptBackIn(
+        at: pt, now: nowT, shotGuardUntil: 0, shotKeysHeld: true, pressedButtons: 0, panels: [],
+        edgeReleaseAt: 0, edgeX: nil, edgeY: nil)
+    let blockedByMouseDown = !CanvasView.mayAttemptBackIn(
+        at: pt, now: nowT, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 1, panels: [],
+        edgeReleaseAt: 0, edgeX: nil, edgeY: nil)
+    let blockedByPanel = !CanvasView.mayAttemptBackIn(
+        at: pt, now: nowT, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
+        panels: [CGRect(x: 500, y: 300, width: 200, height: 200)], edgeReleaseAt: 0, edgeX: nil, edgeY: nil)
+    let blockedByEdgeGrace = !CanvasView.mayAttemptBackIn(
+        at: CGPoint(x: 600, y: 798), now: nowT, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
+        panels: [], edgeReleaseAt: 499.8, edgeX: nil, edgeY: 799)
+    let freshCache = (number: 42, point: CGPoint(x: 600, y: 400), at: nowT - 0.05)
+    let cacheHitFresh =
+        CanvasView.cachedTopWindowHit(
+            cache: freshCache, at: NSPoint(x: 604, y: 404), windowNumber: 42, panelsEmpty: true, now: nowT) == true
+    let cacheMissStale =
+        CanvasView.cachedTopWindowHit(
+            cache: freshCache, at: NSPoint(x: 600, y: 400), windowNumber: 42, panelsEmpty: true, now: nowT + 0.05)
+        == nil
+    let cacheMissFar =
+        CanvasView.cachedTopWindowHit(
+            cache: freshCache, at: NSPoint(x: 612, y: 400), windowNumber: 42, panelsEmpty: true, now: nowT) == nil
+    let cacheBypassedWithPanel =
+        CanvasView.cachedTopWindowHit(
+            cache: freshCache, at: NSPoint(x: 600, y: 400), windowNumber: 42, panelsEmpty: false, now: nowT) == nil
+    ok(
+        "backIn gate rejects shotGuard, shotKeys, pressed mouse, foreign panels, and edge-release grace while allowing clear moves",
+        clearAllowed && blockedByShotGuard && blockedByShotKeys && blockedByMouseDown && blockedByPanel
+            && blockedByEdgeGrace)
+    ok(
+        "cachedTopWindowHit enforces 0.08 s / 8 pt freshness and bypasses immediately whenever any foreign panel exists",
+        cacheHitFresh && cacheMissStale && cacheMissFar && cacheBypassedWithPanel)
+
+    // 3. Out-of-sight lidding skips tiles with active microphone/camera recording while lidding quiet/audio tiles.
+    let recordingSkipped =
+        !CanvasView.shouldLidOutOfSight(staged: true, hasWindow: true, painted: true, media: .recording)
+        && CanvasView.shouldLidOutOfSight(staged: true, hasWindow: true, painted: true, media: .quiet)
+        && CanvasView.shouldLidOutOfSight(staged: true, hasWindow: true, painted: true, media: .audio)
+        && !CanvasView.shouldLidOutOfSight(staged: false, hasWindow: true, painted: true, media: .quiet)
+    ok("out-of-sight lidding skips active recording tiles while covering quiet/audio tiles", recordingSkipped)
 }

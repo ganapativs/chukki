@@ -39,14 +39,17 @@ func foreignOver(_ id: CGWindowID, pid: pid_t?, at p: CGPoint) -> String? {
 func isWebApp(_ a: NSRunningApplication?) -> Bool {
     a.map { isWebApp($0.bundleIdentifier, exe: $0.executableURL?.lastPathComponent) } ?? false
 }
-/// Recognizes macOS authentication UI processes (Touch ID / password unlock sheets for Safari Private Browsing).
+/// Recognizes macOS authentication UI processes (Touch ID, password unlock, Passkey/WebAuthn, TCC/Keychain prompts).
 func isSystemAuthOwner(name: String?, bundleID: String?) -> Bool {
     let bid = bundleID?.lowercased() ?? ""
-    if bid == "com.apple.localauthentication.uiagent" || bid == "com.apple.securityagent" || bid.contains("coreautha") {
+    if bid == "com.apple.localauthentication.uiagent" || bid == "com.apple.securityagent" || bid.contains("coreautha")
+        || bid == "com.apple.authenticationservicescore" || bid == "com.apple.usernotificationcenter"
+    {
         return true
     }
     let low = name?.lowercased() ?? ""
     return low.contains("coreautha") || low.contains("securityagent") || low.contains("localauthentication")
+        || low.contains("authenticationservicesagent") || low.contains("usernotificationcenter")
 }
 func isSystemAuthApp(_ app: NSRunningApplication?) -> Bool {
     guard let app else { return false }

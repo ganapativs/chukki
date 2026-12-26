@@ -112,6 +112,12 @@ extension CanvasView {
         return bestRes
     }
 
+    /// Pure out-of-sight lidding gate: skips tiles actively recording/screen-sharing so shared browser tabs
+    /// keep painting on the hidden display while the user is on another Space.
+    static func shouldLidOutOfSight(staged: Bool, hasWindow: Bool, painted: Bool, media: Media) -> Bool {
+        staged && hasWindow && painted && media != .recording
+    }
+
     /// Real hardware screen frames (excluding Chukki's `0x7AB` virtual stage displays) for multi-monitor lid guards.
     static func realScreenFrames() -> [NSRect] {
         NSScreen.screens.compactMap { s in
@@ -303,9 +309,16 @@ extension CanvasView {
             endDirect(keep: true)
             light?.layer.isHidden = true
             Backgrounds.markActiveWorldVolatile()
+            // Never cover tiles actively screen-sharing/recording (Zoom/Slack/Teams) out of sight so shared tabs
+            // keep painting cleanly on the hidden display.
             lid(
                 modal != nil
-                    ? [] : Set(tiles.values.filter { $0.staged && $0.window != nil && painted($0) }.map(\.id)))
+                    ? []
+                    : Set(
+                        tiles.values.filter {
+                            Self.shouldLidOutOfSight(
+                                staged: $0.staged, hasWindow: $0.window != nil, painted: painted($0), media: $0.media)
+                        }.map(\.id)))
             // Keep one anchor stream alive in place at 1 frame / 60 s (under lids -> 0 frames painted) so macOS
             // never tears down and rebuilds its screen-sharing menu-bar Live Activity across Space switches;
             // always prefer a tile with a live SCStream over a non-streaming tile so activeStreams never hits 0.

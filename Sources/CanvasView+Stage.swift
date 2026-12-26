@@ -1704,6 +1704,8 @@ extension CanvasView {
         let inFullScreen = window?.styleMask.contains(.fullScreen) == true
         let returning = comingBack  // read here: main thread
         let adoptedPipID = pip?.id
+        let sheetTileID = systemSheetOver
+        let sheetPlace = sheetTileID != 0 ? tiles[sheetTileID].flatMap { place($0) } : nil
         let refreshStart = nowRefresh
         // Off the main thread: it stalled it 15 to 70 ms (measured). Runs at `.utility` when not `pollFast`
         // so background discovery never competes with 120 FPS capture/setup threads.
@@ -2007,6 +2009,18 @@ extension CanvasView {
                                 && $0.owningApplication?.processID != me
                                 && stageNow.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY))
                         }
+                    let sheetStillUp: Bool = {
+                        guard sheetTileID != 0, let sr = sheetPlace else { return false }
+                        let inset = sr.insetBy(dx: 1, dy: 1)
+                        return every.contains { w in
+                            guard w.windowLayer >= 0, w.frame.intersects(inset) else { return false }
+                            let appName = (w.owningApplication?.applicationName ?? "").lowercased()
+                            let bid = (w.owningApplication?.bundleIdentifier ?? "").lowercased()
+                            return appName.contains("openandsavepanelservice")
+                                || bid.contains("openandsavepanelservice")
+                                || appName.contains("savepanel") || appName.contains("openpanel")
+                        }
+                    }()
                     let displays = content?.displays  // only these go on: the whole content holds thousands of windows
                     self.landed { [weak self] in  // Not in a flight: its commit cost 11 ms there.
                         // review: an answer that came after the 10 s watchdog asked again
@@ -2534,6 +2548,16 @@ extension CanvasView {
                             d.onFront?(frontApp ?? NSWorkspace.shared.frontmostApplication)
                         }
                         self.rescueStrays(strays)
+                        if self.systemSheetOver != 0, self.systemSheetOver == sheetTileID,
+                            self.inside?.id != sheetTileID, !sheetStillUp
+                        {
+                            let tid = self.systemSheetOver
+                            self.systemSheetOver = 0
+                            if let t = self.tiles[tid] {
+                                if t.reach != nil { self.setReach(t, nil) }
+                                self.setWide(t, false)
+                            }
+                        }
                         self.finalizeRefresh(
                             maxID: maxID, alive: alive, was: was, pileChange: &pileChange, prevSeeded: prevSeeded,
                             prevZ: prevZ, prevStaged: prevStaged, prevMini: prevMini, z: z, mini: mini, apps: apps,
@@ -2567,19 +2591,72 @@ extension CanvasView {
 
     private func rescueStrays(_ strays: [SCWindow]) {
         // Another app's window that opened on the hidden display (macOS opens new windows where the active window
-        // is): bring it onto the canvas window's real screen instead of hardcoded (80, 80).
+        // is): bring it onto the canvas window's real screen using homeFrame so proportions stay inside visibleFrame.
         let home = realScreenFrame(visible: true)
-        let dest = CGPoint(x: (home.minX + 80).rounded(), y: (home.minY + 80).rounded())
+        let stageNow = stageBounds
         for w in strays where tiles[w.windowID] == nil {
             guard let pid = w.owningApplication?.processID else { continue }
             let id = w.windowID
+            let fromStage = stageNow.at(CGPoint(x: w.frame.midX, y: w.frame.midY)) ?? w.frame
+            let to = homeFrame(w.frame, from: fromStage, to: home)
             let who =
                 "\(w.owningApplication?.applicationName ?? "?") (process \(pid), bundle \(w.owningApplication?.bundleIdentifier ?? "?"))"
             // that app answers when it can; this app's main thread does not wait for it
             axQueue.async {
                 guard let e = axMap(pid)[id] else { return }
-                _ = axSet(e, at: dest)
-                log("rescued window \(id) of \(who) from the hidden display")
+                _ = axSet(e, at: to.origin)
+                if abs(to.width - w.frame.width) > 2 || abs(to.height - w.frame.height) > 2 {
+                    _ = axSet(e, size: to.size)
+                    _ = axSet(e, at: to.origin)
+                }
+                log("rescued window \(id) of \(who) from the hidden display to \(Int(to.minX)),\(Int(to.minY))")
+            }
+        }
+    }
+
+    /// Event-driven stray rescue for non-browser apps activated or launched while a virtual stage exists (runs even
+    /// when Chukki is out of sight, with zero periodic polling).
+    func rescueActivatedAppStrays(pid: pid_t, delays: [Double]) {
+        guard !Tile.quitting, !stages.isEmpty, pid > 1, pid != getpid() else { return }
+        for delay in delays {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, !Tile.quitting, !self.stages.isEmpty else { return }
+                let stageNow = self.stageBounds
+                guard !stageNow.isEmpty else { return }
+                let home = self.realScreenFrame(visible: true)
+                DispatchQueue.global(qos: .utility).async { [weak self] in
+                    let list =
+                        (CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]]) ?? []
+                    let hits: [(id: CGWindowID, frame: CGRect, name: String)] = list.compactMap { w in
+                        guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid,
+                            let id = w[kCGWindowNumber as String] as? CGWindowID,
+                            ((w[kCGWindowLayer as String] as? Int) ?? -1) >= 0,
+                            ((w[kCGWindowAlpha as String] as? Double) ?? 1) > 0,
+                            let b = wsFrame(w), b.width > 80, b.height > 28,
+                            stageNow.contains(CGPoint(x: b.midX, y: b.midY))
+                        else { return nil }
+                        return (id, b, (w[kCGWindowOwnerName as String] as? String) ?? "?")
+                    }
+                    guard !hits.isEmpty else { return }
+                    axQueue.async {
+                        for h in hits {
+                            guard let e = axWindow(h.id, pid: pid, known: nil) else { continue }
+                            let fromStage = stageNow.at(CGPoint(x: h.frame.midX, y: h.frame.midY)) ?? h.frame
+                            let to = homeFrame(h.frame, from: fromStage, to: home)
+                            _ = axSet(e, at: to.origin)
+                            if abs(to.width - h.frame.width) > 2 || abs(to.height - h.frame.height) > 2 {
+                                _ = axSet(e, size: to.size)
+                                _ = axSet(e, at: to.origin)
+                            }
+                            log(
+                                "rescued activated window \(h.id) of \(h.name) (pid \(pid)) from hidden display to \(Int(to.minX)),\(Int(to.minY))"
+                            )
+                        }
+                        DispatchQueue.main.async {
+                            if self?.inside != nil { self?.leaveTile(why: "other window") }
+                        }
+                    }
+                }
             }
         }
     }
@@ -2696,6 +2773,7 @@ extension CanvasView {
             setLive()
         }  // the focus it brought goes with it
         if lidPageWas?.id == t.id { lidPageWas = nil }
+        if systemSheetOver == t.id { systemSheetOver = 0 }
         t.stop()
         if let w = lids.removeValue(forKey: t.id) {
             t.setLidded(false)
@@ -3413,10 +3491,25 @@ extension CanvasView {
                     role: role, subrole: subrole, isModal: isModal, isFullScreen: isFull, layer: layer,
                     size: frame.size, title: title, documentURL: docURL, bundleID: bid, isWebApp: isWeb)
             else {
-                DispatchQueue.main.async { Self.excludedPopups[id] = CACurrentMediaTime() }
-                log(
-                    "new: left popup/dialog window \(id) (\(Int(frame.width))x\(Int(frame.height))) on your screen"
-                )
+                DispatchQueue.main.async {
+                    Self.excludedPopups[id] = CACurrentMediaTime()
+                    guard let self, !Tile.quitting else { return }
+                    if stageNow.contains(CGPoint(x: frame.midX, y: frame.midY)) {
+                        let fromStage = stageNow.at(CGPoint(x: frame.midX, y: frame.midY)) ?? frame
+                        let home = self.realScreenFrame(visible: true)
+                        let dest = homeFrame(frame, from: fromStage, to: home)
+                        if self.inside != nil { self.leaveTile(why: "other window") }
+                        let sizeMatches =
+                            abs(dest.width - frame.width) <= 2 && abs(dest.height - frame.height) <= 2
+                        self.move(e, to: dest, sizeMatches: sizeMatches) {
+                            log(
+                                "new: rescued excluded popup window \(id) (\(Int(frame.width))x\(Int(frame.height))) from hidden display to \(Int(dest.minX)),\(Int(dest.minY))"
+                            )
+                        }
+                        return
+                    }
+                    log("new: left popup/dialog window \(id) (\(Int(frame.width))x\(Int(frame.height))) on your screen")
+                }
                 return
             }
             recordDesktopHome(id: id, pid: pid, frame: frame, minimized: false, stageBounds: stageNow)

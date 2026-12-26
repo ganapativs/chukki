@@ -820,7 +820,18 @@ final class Tile: NSObject, SCStreamOutput {
         strange = nil
         Tile.lock.unlock()
     }
-    var alone: Bool { window?.owningApplication != nil && (reach != nil || !(wide && foreign)) }
+    // Drop window-only filter whenever a foreign overlay (e.g. NSOpenPanel/Emoji/Dictation XPC sheet) lies over
+    // the tile, even when `reach != nil`, so out-of-process system sheets stay visible in stage capture.
+    /// Pure filter-mode predicate for `Tile.alone`: uses the browser-only capture filter unless another app's
+    /// window (`wide && foreign`, such as an Open/Save sheet, Emoji Picker, Dictation, or IME popover) lies over
+    /// the tile, even when `reach != nil` grows the captured region past the tile border.
+    static func shouldUseAloneFilter(hasOwner: Bool, wide: Bool, foreign: Bool) -> Bool {
+        hasOwner && !(wide && foreign)
+    }
+
+    var alone: Bool {
+        Self.shouldUseAloneFilter(hasOwner: window?.owningApplication != nil, wide: wide, foreign: foreign)
+    }
     /// The running stream shows the right part, but not the right windows.
     var filterDue: Bool { part != nil && part == shown && (newcomer || alone != filterAlone) }
     /// What the picture must show: the window's part of its hidden display once the window is at its place,

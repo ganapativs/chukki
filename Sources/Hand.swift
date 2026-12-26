@@ -19,9 +19,9 @@ struct HandMap: Equatable {
         r.insetBy(dx: -2, dy: -2).contains(f)
             && [f.origin, CGPoint(x: f.maxX, y: f.maxY)].allSatisfy { b.insetBy(dx: -2, dy: -2).contains(drawn($0)) }
     }
-    /// A push at the screen's edge runs the real one past it until warp() has it back: you see it stay at the edge.
-    // on the hidden display, past your screen's bottom right corner
-    func holds(_ p: CGPoint) -> Bool { p.x >= stage.minX && p.y >= stage.minY }
+    /// True while `p` lies on the hidden stage rect (with 2 pt slack for edge pushes); checking full rect bounds
+    /// instead of `minX/minY` alone avoids misclassifying real-monitor points under staggered `up: true` layouts.
+    func holds(_ p: CGPoint) -> Bool { !stage.isEmpty && stage.insetBy(dx: -2, dy: -2).contains(p) }
     func onGlass(_ at: CGPoint) -> CGPoint {
         CGPoint(x: min(max(at.x, b.minX + 1), b.maxX - 1), y: min(max(at.y, b.minY + 1), b.maxY - 1))
     }

@@ -19,13 +19,17 @@ func handsOff(since t: Double) -> Bool {
 /// When you last pressed a modifier key or the button, from the listeners. macOS 27 tells CGEventSource's ages half a second
 /// late, so a rule that asks them for less never holds.
 struct LastHand {
-    var flags = 0.0, click = 0.0
+    var flags = 0.0, click = 0.0, enter = 0.0
     mutating func note(_ type: NSEvent.EventType, _ at: Double) {
         if type == .flagsChanged { flags = max(flags, at) }
         if type == .leftMouseDown || type == .leftMouseUp { click = max(click, at) }
     }
-    /// Command-Tab, or a click in the Dock or on a link, brought the app change of that time.
-    func changedApp(_ at: Double) -> Bool { (-0.1..<0.4).contains(at - flags) || (-0.1..<0.7).contains(at - click) }
+    mutating func noteReturn(_ at: Double) { enter = max(enter, at) }
+    /// Command-Tab, a Return/Enter launch (Spotlight/Raycast), or a click in the Dock/link brought the app change.
+    func changedApp(_ at: Double, clickWindow: Double = 0.7) -> Bool {
+        (-0.1..<0.4).contains(at - flags) || (-0.1..<clickWindow).contains(at - click)
+            || (-0.1..<1.0).contains(at - enter)
+    }
     /// What macOS says now: right, but nothing of the last half second.
     static func told() -> LastHand {
         let at = { (e: CGEventType) in
@@ -33,6 +37,20 @@ struct LastHand {
         }
         return LastHand(flags: at(.flagsChanged), click: max(at(.leftMouseDown), at(.leftMouseUp)))
     }
+}
+private let voiceOverLock = NSLock()
+private var _voiceOverEnabled = false
+/// Thread-safe cached VoiceOver state refreshed on main so background AX queues never query NSWorkspace off-main.
+func isVoiceOverEnabledCached() -> Bool {
+    voiceOverLock.lock()
+    defer { voiceOverLock.unlock() }
+    return _voiceOverEnabled
+}
+func refreshVoiceOverState() {
+    let on = NSWorkspace.shared.isVoiceOverEnabled
+    voiceOverLock.lock()
+    _voiceOverEnabled = on
+    voiceOverLock.unlock()
 }
 private let fingersAtLock = NSLock()
 private var _fingersAt = 0.0
@@ -63,6 +81,20 @@ var onTap4: (() -> Void)?
 /// screenshot.
 func shotStarts(_ keys: Bool, _ keysWas: Bool, _ cap: Bool, _ capWas: Bool) -> Bool {
     (keys && !keysWas) || (cap && !capWas && !keysWas)
+}
+/// True when `w` belongs to an active interactive macOS screenshot session (`/usr/sbin/screencapture` or a
+/// full-screen `screencaptureui` overlay covering > 50% of a screen), ignoring the 5 s floating preview thumbnail
+/// and small recording indicator pill.
+func isInteractiveScreenCaptureWindow(_ w: [String: Any], screenAreas: [CGFloat]) -> Bool {
+    guard let owner = (w[kCGWindowOwnerName as String] as? String)?.lowercased() else { return false }
+    if owner == "screencapture" { return true }
+    guard owner.contains("screencapture") else { return false }
+    guard let f = wsFrame(w), f.width > 0, f.height > 0 else { return false }
+    let area = f.width * f.height
+    return screenAreas.contains { $0 > 0 && area > $0 * 0.5 }
+}
+func realScreenAreas() -> [CGFloat] {
+    NSScreen.screens.filter { !isChukkiStage($0.displayID) }.map { $0.frame.width * $0.frame.height }
 }
 func isTap4(most: Int32, moved: Float, held: Double) -> Bool { most == 4 && moved < 0.075 && held < 0.35 }
 var tapFrom = 0.0
@@ -146,7 +178,26 @@ func swipeFingersNeeded(_ p: UserDefaults?) -> Int32 {
     }
     return p.bool(forKey: "TrackpadThreeFingerDrag") || !three ? 4 : 3
 }
-let swipeFingers = swipeFingersNeeded(UserDefaults(suiteName: "com.apple.AppleMultitouchTrackpad"))
+func swipeFingersNeeded(builtIn: UserDefaults?, bluetooth: UserDefaults?) -> Int32 {
+    max(swipeFingersNeeded(builtIn), swipeFingersNeeded(bluetooth))
+}
+private let swipeFingersLock = NSLock()
+private var _swipeFingers: Int32 = swipeFingersNeeded(
+    builtIn: UserDefaults(suiteName: "com.apple.AppleMultitouchTrackpad"),
+    bluetooth: UserDefaults(suiteName: "com.apple.driver.AppleBluetoothMultitouch.trackpad"))
+var swipeFingers: Int32 {
+    swipeFingersLock.lock()
+    defer { swipeFingersLock.unlock() }
+    return _swipeFingers
+}
+func refreshSwipeFingers() {
+    let n = swipeFingersNeeded(
+        builtIn: UserDefaults(suiteName: "com.apple.AppleMultitouchTrackpad"),
+        bluetooth: UserDefaults(suiteName: "com.apple.driver.AppleBluetoothMultitouch.trackpad"))
+    swipeFingersLock.lock()
+    _swipeFingers = n
+    swipeFingersLock.unlock()
+}
 func watchFingers() {
     guard touchDevices.isEmpty else { return }
     typealias Frame = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, Int32, Double, Int32) -> Int32
@@ -289,6 +340,21 @@ func systemKeysDown() -> Bool {
             // Control alone: Control-Shift-arrow is a page's.
             == .maskControl
             && (down(kVK_LeftArrow) || down(kVK_RightArrow) || down(kVK_UpArrow) || down(kVK_DownArrow)))
+}
+/// Command-Shift-3, 4 or 5 is down (interactive macOS screenshot / recording). Polled only while Command is held.
+func shotKeysDown() -> Bool {
+    let f = CGEventSource.flagsState(.combinedSessionState)
+    guard f.isSuperset(of: [.maskCommand, .maskShift]) else { return false }
+    return [kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5].contains {
+        CGEventSource.keyState(.combinedSessionState, key: CGKeyCode($0))
+    }
+}
+func isReturnKeyCode(_ code: UInt16) -> Bool {
+    code == UInt16(kVK_Return) || code == UInt16(kVK_ANSI_KeypadEnter)
+}
+func isReturnKeyDown() -> Bool {
+    CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Return))
+        || CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_ANSI_KeypadEnter))
 }
 func spaceDown() -> Bool { CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Space)) }
 /// Is Command-Space macOS's Spotlight? No: you gave the key to another launcher and turned Spotlight's off (Keyboard

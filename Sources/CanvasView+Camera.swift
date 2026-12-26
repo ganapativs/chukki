@@ -984,19 +984,20 @@ extension CanvasView {
         inside ?? (!NSApp.isActive && familyFront && window?.isOnActiveSpace == true ? focus : nil)
     }
     /// macOS is about to show a panel of its own (Spotlight, the app switcher). With Chrome active its window makes
-    /// the stage the active display (log: "menu bar on stage") and the panel opens there, unseen. This app becomes
-    /// the active one, so it opens on your screen, and a command-tab back lands on the canvas.
+    /// the stage the active display (log: "menu bar on stage") and the panel opens there, unseen. Leaving the tile
+    /// cleanly clears `away` so hovering Spotlight never jumps back into the stage, and activating this app puts
+    /// the panel on your screen.
     func systemPanelHere(_ why: String) {
-        if let t = inside, let p = CGEvent(source: nil)?.location { goOut(t, p, why: why) }
+        if inside != nil { leaveTile(why: why) }
         if pipInside { leavePip() }
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func stepPointerOverlay(stageCursor: CGPoint?) -> (keysIn: Tile?, mods: Bool) {
-        // Your pointer in a tile, drawn at the same point of the picture from the pointer's current
-        // position (one picture behind your hand). Keys also go to a tile with the pointer parked on the
-        // canvas, because Chrome is the active app and its menu bar is on the stage. Modifiers are checked
-        // first: the app asks only while Command or Control is down.
+    /// Checks system shortcuts (Cmd+Tab, Cmd+Space, Ctrl+Arrow) and screenshot chords (Cmd+Shift+3/4/5) sub-frame.
+    /// Callable from display-link ticks as well as `.flagsChanged`/`.keyDown` monitors so screenshot and launcher
+    /// shortcuts leave the hidden stage in < 1 ms instead of waiting for a 200 ms poll.
+    @discardableResult
+    func checkSystemAndShotKeysNow() -> (keysIn: Tile?, mods: Bool) {
         let mods = !NSEvent.modifierFlags.intersection([.command, .control]).isEmpty
         let keysIn = inside ?? (mods ? keysTile : nil)
         // One action per press: activate is not immediate, so for a few ticks the keys still count through
@@ -1020,6 +1021,27 @@ extension CanvasView {
             }
         }
         keysSent = keysHit
+        let shotHit = mods && shotKeysDown()
+        if shotHit, !shotKeysSent {
+            let now = CACurrentMediaTime()
+            shotGuardUntil = max(shotGuardUntil, now + 0.6)
+            keysWas = true
+            armShotCornerGuard()
+            if let t = inside, let p = CGEvent(source: nil)?.location {
+                log("screenshot: command-shift-3/4/5 in window \(t.id), pointer back on the canvas")
+                leaveForAWhile(t, p) { goOut(t, p, why: "screenshot") }
+            }
+        }
+        shotKeysSent = shotHit
+        return (keysIn, mods)
+    }
+
+    private func stepPointerOverlay(stageCursor: CGPoint?) -> (keysIn: Tile?, mods: Bool) {
+        // Your pointer in a tile, drawn at the same point of the picture from the pointer's current
+        // position (one picture behind your hand). Keys also go to a tile with the pointer parked on the
+        // canvas, because Chrome is the active app and its menu bar is on the stage. Modifiers are checked
+        // first: the app asks only while Command or Control is down.
+        let (keysIn, mods) = checkSystemAndShotKeysNow()
         if let t = inside, tiles[t.id] === t, let r = place(t) {
             refreshCursorShape()
             let at = drawnPointer(t, r, stagePoint: stageCursor)
