@@ -2635,4 +2635,32 @@ private func focusCrispnessChecks(_ ok: (String, Bool) -> Void) {
     ok(
         "edge-to-edge Focus Mode lands at exact 1:1 focusSize pixels for scaled tiles",
         abs(fShown.width - v.focusSize.width) < 1e-3 && abs(fShown.height - v.focusSize.height) < 1e-3)
+
+    // Metal Presenter stays off during active flights (no 120 Hz CAMetalLayer churn) and endDirect resets directRun.
+    if let surf = IOSurface(properties: [
+        .width: 64, .height: 64, .bytesPerElement: 4, .bytesPerRow: 256,
+        .pixelFormat: kCVPixelFormatType_32BGRA,
+    ]) {
+        v.focus = f
+        f.lod = LOD(res: 1, fps: 120)
+        v.directRun = 40
+        v.directAt = CACurrentMediaTime() - 0.008
+        v.lastMove = CACurrentMediaTime() - 1
+        v.fly = Fly(
+            from: v.cam, around: nil, to: Camera(scale: 0.6, offset: .zero),
+            view: v.bounds.size, at: CACurrentMediaTime())
+        let enteredDuringFlight = v.direct(
+            f, surf, crop: CGRect(x: 0, y: 0, width: 64, height: 64),
+            rect: CGRect(x: 0, y: 0, width: 1, height: 1))
+        ok(
+            "CanvasView.direct refuses Metal activation during an active flight",
+            !enteredDuringFlight && v.presenter == nil && v.directTile == nil)
+        v.fly = nil
+        v.directTile = f
+        v.directRun = 40
+        v.endDirect(keep: false)
+        ok(
+            "CanvasView.endDirect resets directRun so re-entry honors hysteresis",
+            v.directRun == 0 && v.directTile == nil)
+    }
 }

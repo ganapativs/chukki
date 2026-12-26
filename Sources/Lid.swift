@@ -192,6 +192,7 @@ extension CanvasView {
                 "lid: it falls, the hidden display stays (\(why)\(dying.isEmpty ? "" : ", another one is ending"))")
         }
         lidAway = true
+        syncPerfOutOfSight()
         log("lid: it falls, the hidden display goes (\(why))")
         lidPage = page != nil
         tuckedOnce = false
@@ -235,6 +236,7 @@ extension CanvasView {
                 // too late: it stays, and layoutStage goes on with it
                 self.stages = [d]
                 self.lidAway = false
+                self.syncPerfOutOfSight()
                 self.lidPage = false
                 self.lidPageWas = nil
                 self.whereStages()
@@ -316,6 +318,7 @@ extension CanvasView {
                 }
             }
             self.lidAway = false
+            self.syncPerfOutOfSight()
             log("lid: open, a new hidden display")
             self.makeStage()
             self.untuckLater()

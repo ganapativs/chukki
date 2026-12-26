@@ -1511,13 +1511,19 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             && !stageIsMain
     }
 
+    /// Keeps Debug Mode's 2 s full `SystemLoad` sampler and 200 ms watchdog parked whenever the canvas is away or
+    /// the hidden stage display is down behind a closed/tilted lid (`lidAway`).
+    func syncPerfOutOfSight() {
+        Perf.shared.setOutOfSight(outOfSight || NSApp.isHidden || systemAsleep || lidAway)
+    }
+
     /// Suspends non-essential timers, display links, glass blur sampling, touch callbacks, and Debug Mode probes while
     /// the canvas is out of sight, and restores everything immediately upon return. Returns true when transitioning
     /// from suspended to visible so callers avoid running duplicate LOD passes.
     @discardableResult
     func syncVisibilityState() -> Bool {
         let away = outOfSight || NSApp.isHidden || systemAsleep
-        Perf.shared.setOutOfSight(away)
+        syncPerfOutOfSight()
         setCanvasTouchActive(!systemAsleep && (!away || inside != nil))
         setCanvasMediaAway(away)
         NowPlayingBridge.shared.setSuspended(away)

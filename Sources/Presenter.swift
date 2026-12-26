@@ -62,9 +62,16 @@ final class Presenter {
         return try? device.makeRenderPipelineState(descriptor: desc)
     }()
 
+    /// Precompiles the Metal pipeline off the main thread at startup so the first focus entry never stalls a tick.
+    static func warmPipeline() {
+        guard device != nil else { return }
+        DispatchQueue.global(qos: .utility).async { _ = pipeline }
+    }
+
     let layer = CAMetalLayer()
     private let work = DispatchQueue(label: "chukki.present", qos: .userInteractive), lock = NSLock()
     private var next: (IOSurface, CGRect)?, busy = false, onScreen = false, stopped = false
+    private var inFlight = 0, workDrained = false, tornDownOnMain = false
     // Bounded per-IOSurfaceID MTLTexture cache (work queue only) avoids 120 makeTexture allocations/s.
     private var texCache: [IOSurfaceID: MTLTexture] = [:]
     private let desc: MTLTextureDescriptor = {
@@ -139,8 +146,8 @@ final class Presenter {
         drawableWidth > 0 && shownWidth >= 0.6 * drawableWidth ? .linear : .trilinear
     }
     /// Main thread. Stops pending draws, releases any queued IOSurface use count, detaches the layer immediately,
-    /// and drains `work` before clearing cached textures and severing `CAMetalLayer` so `nextDrawable()` never
-    /// races `layer.device = nil` while freeing its drawable IOSurface pool back to WindowServer.
+    /// and waits for both `work` and any in-flight GPU command buffers to finish before shrinking `drawableSize` and
+    /// clearing `layer.device` so Metal never tries to present a drawable after `device = nil`.
     func teardown() {
         lock.lock()
         stopped = true
@@ -149,15 +156,23 @@ final class Presenter {
         next = nil
         lock.unlock()
         leftover?.0.decrementUseCount()
+        // Never mutate `layer.contents` on a CAMetalLayer (CoreAnimation logs an API error on every write).
         layer.removeFromSuperlayer()
-        layer.contents = nil
-        let deadLayer = layer
         work.async { [self] in
             texCache.removeAll()
-            DispatchQueue.main.async {
-                deadLayer.drawableSize = CGSize(width: 1, height: 1)
-                deadLayer.device = nil
-            }
+            lock.lock()
+            workDrained = true
+            let shouldRelease = inFlight == 0 && !tornDownOnMain
+            if shouldRelease { tornDownOnMain = true }
+            lock.unlock()
+            if shouldRelease { finishLayerTeardownOnMain() }
+        }
+    }
+    private func finishLayerTeardownOnMain() {
+        let deadLayer = layer
+        DispatchQueue.main.async {
+            deadLayer.drawableSize = CGSize(width: 1, height: 1)
+            deadLayer.device = nil
         }
     }
     /// Any thread (main or `.userInteractive` capture queue). Renders `crop` (pixels from top-left) into the
@@ -246,11 +261,24 @@ final class Presenter {
             e.setFragmentTexture(from, index: 0)
             e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             e.endEncoding()
-            b.addCompletedHandler { cb in
+            lock.lock()
+            if stopped {
+                lock.unlock()
+                return s.decrementUseCount()
+            }
+            inFlight += 1
+            lock.unlock()
+            b.addCompletedHandler { [self] cb in
                 s.decrementUseCount()
                 if cb.status == .error, let err = cb.error {
                     log("presenter: Metal render error: \(err.localizedDescription)")
                 }
+                lock.lock()
+                inFlight -= 1
+                let shouldRelease = stopped && workDrained && inFlight == 0 && !tornDownOnMain
+                if shouldRelease { tornDownOnMain = true }
+                lock.unlock()
+                if shouldRelease { finishLayerTeardownOnMain() }
             }
             // Skip allocating 120 presented-handler closures/s once onScreen is established and Debug Mode is off.
             if !live || Perf.on {
@@ -371,12 +399,25 @@ extension CanvasView {
         return (t.layer.contents, t.layer.contentsRect)
     }
 
+    /// Pure eligibility gate for triple-buffered Metal presentation: forbids activating or recreating a Metal layer
+    /// during active camera flights, pans, or drags so shrinking overview flights never churn `CAMetalLayer` at 120 Hz.
+    static func mayUseDirect(
+        focused: Bool, flying: Bool, steering: Bool, dragging: Bool, lastMove: Double, now: Double
+    ) -> Bool {
+        focused && !flying && !steering && !dragging && lastMove <= now
+    }
+
     /// True: the picture goes straight to your screen via Metal, and `t.layer.contents` is only copied on
     /// `endDirect()` (not every 1 s underneath the opaque Metal layer). Once live and steady, arms the direct
     /// background fast-path so `Tile`'s `.userInteractive` capture queue feeds `Presenter.show` without hopping
     /// through `Tile.paced`, the main thread, or the 4 ms `frameTimer`.
     func direct(_ t: Tile, _ s: IOSurface, crop: CGRect, rect: CGRect) -> Bool {
-        guard t === focus, lastMove <= CACurrentMediaTime(), t.sizing == nil, t.morphHold == nil, t.paused == nil,
+        let now = CACurrentMediaTime()
+        guard
+            Self.mayUseDirect(
+                focused: t === focus, flying: fly != nil, steering: steering != nil, dragging: drag != nil,
+                lastMove: lastMove, now: now),
+            t.sizing == nil, t.morphHold == nil, t.paused == nil,
             !t.closing, modal == nil, pageCover == nil, t.lod.fps >= effectiveMaxHz, crop.width.isFinite,
             crop.height.isFinite, crop.width > 0, crop.height > 0, crop.width <= 16384, crop.height <= 16384
         else {
@@ -389,7 +430,6 @@ extension CanvasView {
                 self.syncDirectFromTile(dt)
             }
         }
-        let now = CACurrentMediaTime()
         // Keep non-interactive 24/30/60 fps video on zero-copy CALayer.contents (dt < 15 ms), while admitting
         // Chrome scrolling across occasional 16-33 ms paint/momentum frames (dt < 35 ms) into triple-buffered Metal.
         directRun = Self.directStep(
@@ -489,6 +529,7 @@ extension CanvasView {
         presenter = nil
         directTile = nil
         directLast = nil
+        directRun = 0
         directStill = 0
         CATransaction.commit()
     }

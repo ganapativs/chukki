@@ -1037,10 +1037,8 @@ final class Tile: NSObject, SCStreamOutput {
                     }
                 }
             }
-        if #available(macOS 14.2, *) {
-            // Mark capture opaque whenever Dock corner-alpha detection (`sides`) and grown menu spill (`reach`) are off.
-            cfg.shouldBeOpaque = (sides == nil && reach == nil)
-        }
+        // Keep `shouldBeOpaque` false (ScreenCaptureKit default): Chrome's macOS 27 window corners are rounder than
+        // `Chrome.radius`, so forcing opaque capture fills the corner gap with solid white on every tile.
         Tile.lock.lock()
         let prevEdges = edges
         edges = sides.map { (cfg.width, cfg.height, $0) }
@@ -1810,7 +1808,7 @@ final class Tile: NSObject, SCStreamOutput {
         }
     }
 
-    private static func copyStreamCfg(
+    static func copyStreamCfg(
         _ base: SCStreamConfiguration, interval: CMTime, queueDepth: Int? = nil
     ) -> SCStreamConfiguration {
         let c = SCStreamConfiguration()
@@ -1825,7 +1823,7 @@ final class Tile: NSObject, SCStreamOutput {
         c.queueDepth = queueDepth ?? base.queueDepth
         if #available(macOS 14.2, *) {
             c.includeChildWindows = base.includeChildWindows
-            c.shouldBeOpaque = base.shouldBeOpaque
+            c.shouldBeOpaque = false
         }
         if base.sourceRect != .zero { c.sourceRect = base.sourceRect }
         c.minimumFrameInterval = interval

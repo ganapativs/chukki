@@ -27,6 +27,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     var quitBy = "", leftAt = 0.0, quitAt = 0.0
     // keysTold: the toast of keys another app has, once per launch
     var hotKeys: [EventHotKeyRef] = [], keysTold = false
+    private var hotKeyGen: UInt64 = 0
+    /// Defers synchronous `RegisterEventHotKey` Mach RPCs (`SLSSetHotKeyWithOptions`) when returning during a Space
+    /// swipe so WindowServer's transition frames are never stalled by 15 blocking hotkey registrations.
+    static func shouldDeferHotKeyRegistration(sinceFingers: Double) -> Bool {
+        sinceFingers >= 0 && sinceFingers < 0.8
+    }
+    private func isOurFrontApp(_ app: NSRunningApplication?) -> Bool {
+        !gone
+            && (app?.processIdentifier == getpid() || canvas?.ownsTile(app) == true
+                || app.map { canvas?.hasOut($0.processIdentifier) == true } == true)
+    }
+    private func unregisterHotKeys() {
+        hotKeyGen &+= 1
+        hotKeys.forEach { UnregisterEventHotKey($0) }
+        hotKeys = []
+    }
+    private func registerHotKeys() {
+        guard !gone, hotKeys.isEmpty else { return }
+        // Settings > Shortcuts: control-option, or control-option-command for people whose
+        // VoiceOver owns control-option. Option-tab stays.
+        let both = controlKey | optionKey | (Settings.shared.withCommand ? cmdKey : 0)
+        let keys = Self.hotKeyTable(both)
+        var taken = 0
+        for (code, mods, id) in keys {
+            var r: EventHotKeyRef?
+            if RegisterEventHotKey(
+                UInt32(code), UInt32(mods), EventHotKeyID(signature: 0x5443_4B59, id: UInt32(id)),
+                GetEventDispatcherTarget(), 0, &r) == noErr, let r
+            {
+                hotKeys.append(r)
+            } else {
+                taken += 1
+                log("hot key: key \(id) could not be taken (another app has it)")
+            }
+        }
+        // A key another app owns failed with a log row only, while the sheet and
+        // the coach line still showed it. Say so once, with the way out.
+        if taken > 0, !keysTold, let v = canvas {
+            keysTold = true
+            v.showToast(
+                Copy.Toast.keysTaken(taken, command: Settings.shared.withCommand),
+                action: Settings.shared.withCommand ? nil : Copy.Pref.shortcuts
+                // With command already on, Settings has nothing to offer
+            ) {
+                SettingsWindow.show(pane: SettingsWindow.paneNames.firstIndex(of: "shortcuts"))
+            }
+        }
+    }
     var onFront: ((NSRunningApplication?) -> Void)?  // takes or gives back the jump keys for the app now in front
     var stageGuard: Pipe?  // held until the app ends (guardStageManager)
     private var stageGuardStarting = false
@@ -58,6 +106,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     func applicationDidFinishLaunching(_ n: Notification) {
         awake = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiatedAllowingIdleSystemSleep], reason: "live windows on the canvas")
+        // Precompile Presenter's Metal shader off the main thread after launch UI paints so the first focus entry
+        // never hits a ~280 ms synchronous MTLCompilerService stall inside a frame tick.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { Presenter.warmPipeline() }
         // The log starts fresh where logURL is first read (Support.swift): a delete here was a no-op, or
         // dropped any row written before it
         log("start: screen recording=\(CGPreflightScreenCaptureAccess()) accessibility=\(AXIsProcessTrusted())")
@@ -327,8 +378,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                     v.authReturn = (t, CACurrentMediaTime())
                     log("auth: \(app?.localizedName ?? "system auth") activated for window \(t.id)")
                 }
-                self.hotKeys.forEach { UnregisterEventHotKey($0) }
-                self.hotKeys = []
+                self.unregisterHotKeys()
                 if let t = v.inside, let p = CGEvent(source: nil)?.location {
                     v.noteDrag()
                     v.leaveForAWhile(t, p) { v.leaveTile(why: "other app") }
@@ -354,45 +404,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             // a tile's app in front (Chrome, X): the hot keys stay, the pointer stays in the tile. Edge
             // or Brave with no tile: their keys are theirs (BREAK-IT 2)
             // The app of a window you moved out has them too: one of them brings it back.
-            let ours =
-                !self.gone
-                && (app?.processIdentifier == getpid() || self.canvas?.ownsTile(app) == true
-                    || app.map { self.canvas?.hasOut($0.processIdentifier) == true } == true)
+            let ours = self.isOurFrontApp(app)
             if ours, self.hotKeys.isEmpty {
-                // Settings > Shortcuts: control-option, or control-option-command for people whose
-                // VoiceOver owns control-option. Option-tab stays.
-                let both = controlKey | optionKey | (Settings.shared.withCommand ? cmdKey : 0)
-                let keys = Self.hotKeyTable(both)
-                var taken = 0
-                for (code, mods, id) in keys {
-                    var r: EventHotKeyRef?
-                    if RegisterEventHotKey(
-                        UInt32(code), UInt32(mods), EventHotKeyID(signature: 0x5443_4B59, id: UInt32(id)),
-                        GetEventDispatcherTarget(), 0, &r) == noErr, let r
-                    {
-                        self.hotKeys.append(r)
-                    } else {
-                        taken += 1
-                        log("hot key: key \(id) could not be taken (another app has it)")
+                let sinceFingers = CACurrentMediaTime() - fingersAt
+                if Self.shouldDeferHotKeyRegistration(sinceFingers: sinceFingers) {
+                    self.hotKeyGen &+= 1
+                    let gen = self.hotKeyGen
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                        guard let self, self.hotKeyGen == gen,
+                            self.isOurFrontApp(NSWorkspace.shared.frontmostApplication)
+                        else { return }
+                        self.registerHotKeys()
                     }
-                }
-                // A key another app owns failed with a log row only, while the sheet and
-                // the coach line still showed it. Say so once, with the way out.
-                if taken > 0, !self.keysTold, let v = self.canvas {
-                    self.keysTold = true
-                    v.showToast(
-                        Copy.Toast.keysTaken(taken, command: Settings.shared.withCommand),
-                        action: Settings.shared.withCommand ? nil : Copy.Pref.shortcuts
-                        // With command already on, Settings has nothing to offer
-                    ) {
-                        SettingsWindow.show(pane: SettingsWindow.paneNames.firstIndex(of: "shortcuts"))
-                    }
+                } else {
+                    self.hotKeyGen &+= 1
+                    self.registerHotKeys()
                 }
             }
             if !ours {
                 self.canvas?.closeNewWindowPopover(animated: false)
-                self.hotKeys.forEach { UnregisterEventHotKey($0) }
-                self.hotKeys = []
+                self.unregisterHotKeys()
                 if let v = self.canvas, let t = v.inside, let p = CGEvent(source: nil)?.location {
                     v.noteDrag()
                     v.leaveForAWhile(t, p) { v.leaveTile(why: "other app") }
@@ -460,8 +491,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 ExtensionBridge.shared.syncWithSetting()
             case .debugMode: self.syncPerf()
             case .hotKeyMods:
-                self.hotKeys.forEach { UnregisterEventHotKey($0) }
-                self.hotKeys = []
+                self.unregisterHotKeys()
                 self.onFront?(NSWorkspace.shared.frontmostApplication)
                 log("hot keys: now \(Settings.shared.string(.hotKeyMods))")
                 func updateMenuKeys(_ items: [NSMenuItem]) {

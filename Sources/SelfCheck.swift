@@ -3198,5 +3198,42 @@
                 "Presenter compiles exact 1:1 Metal shader and configures crisp minification bias")
             p?.teardown()
         }
+        // ScreenCaptureKit stream configs must leave `shouldBeOpaque` false so rounded Chrome window corners stay
+        // transparent instead of filling with white crescents around `Chrome.radius`.
+        if #available(macOS 14.2, *) {
+            let baseCfg = SCStreamConfiguration()
+            baseCfg.shouldBeOpaque = true
+            let copied = Tile.copyStreamCfg(baseCfg, interval: CMTime(value: 1, timescale: 60))
+            assert(!copied.shouldBeOpaque, "Tile.copyStreamCfg keeps shouldBeOpaque false to avoid white tile corners")
+        }
+        // Metal Presenter must stay disengaged during flights, pans, and drags so shrinking camera moves never churn
+        // CAMetalLayer drawables at 120 Hz.
+        assert(
+            CanvasView.mayUseDirect(focused: true, flying: false, steering: false, dragging: false, lastMove: 5, now: 6)
+                && !CanvasView.mayUseDirect(
+                    focused: false, flying: false, steering: false, dragging: false, lastMove: 5, now: 6)
+                && !CanvasView.mayUseDirect(
+                    focused: true, flying: true, steering: false, dragging: false, lastMove: 5, now: 6)
+                && !CanvasView.mayUseDirect(
+                    focused: true, flying: false, steering: true, dragging: false, lastMove: 5, now: 6)
+                && !CanvasView.mayUseDirect(
+                    focused: true, flying: false, steering: false, dragging: true, lastMove: 5, now: 6)
+                && !CanvasView.mayUseDirect(
+                    focused: true, flying: false, steering: false, dragging: false, lastMove: 7, now: 6),
+            "CanvasView.mayUseDirect rejects active flights, pans, drags, and unfocused tiles")
+        // Hotkey registration defers briefly during Space swipes to avoid blocking WindowServer mid-transition.
+        assert(
+            AppDelegate.shouldDeferHotKeyRegistration(sinceFingers: 0.05)
+                && AppDelegate.shouldDeferHotKeyRegistration(sinceFingers: 0.79)
+                && !AppDelegate.shouldDeferHotKeyRegistration(sinceFingers: 0.80)
+                && !AppDelegate.shouldDeferHotKeyRegistration(sinceFingers: -1),
+            "AppDelegate.shouldDeferHotKeyRegistration defers only during active Space swipes")
+        // Off-Space AX brute-force scanning stands down when away or behind the lock screen.
+        assert(
+            !shouldSkipOtherDesktopScan(away: false, locked: false)
+                && shouldSkipOtherDesktopScan(away: true, locked: false)
+                && shouldSkipOtherDesktopScan(away: false, locked: true)
+                && shouldSkipOtherDesktopScan(away: true, locked: true),
+            "shouldSkipOtherDesktopScan skips when out of sight or screen locked")
     }
 #endif

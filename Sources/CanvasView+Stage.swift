@@ -1495,6 +1495,7 @@ extension CanvasView {
         }
         let many = !places.isEmpty && tiles.count > places.count  // The order is needed only when places are shared.
         let closing = Set(tiles.values.filter(\.closing).map(\.id))
+        let stagedAX = Set(tiles.values.filter { $0.staged && $0.ax != nil }.map(\.id))
         let stageNow = stageBounds
         let gen0 = stageGen
         let yourScreen = canvasScreen().map { flipY($0.visibleFrame) }
@@ -1591,7 +1592,7 @@ extension CanvasView {
                             && ($0.windowLayer == 0 && $0.frame.height > 300
                                 && ($0.title?.isEmpty == false || ax[$0.windowID] != nil)
                                 && !closing.contains($0.windowID) || behind($0))
-                            && ax[$0.windowID] == nil
+                            && ax[$0.windowID] == nil && !stagedAX.contains($0.windowID)
                     }
                     var elsewhere: [pid_t: Set<CGWindowID>] = [:]
                     for w in away {

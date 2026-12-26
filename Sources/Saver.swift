@@ -165,7 +165,7 @@ extension CanvasView {
             cfg.ignoreShadowsSingleWindow = true
             if #available(macOS 14.2, *) {
                 cfg.includeChildWindows = false
-                cfg.shouldBeOpaque = true
+                // Keep `shouldBeOpaque` false so rounded Chrome window corners stay transparent instead of white.
             }
             if needsArt {
                 SCScreenshotManager.captureImage(

@@ -473,6 +473,10 @@ func isCanvasMediaAway() -> Bool {
     return canvasAwayFlag
 }
 
+/// True when off-Space AX token brute-force scanning must stand down (canvas out of sight or screen locked, where
+/// macOS hides AX windows and scanning would waste 15,000+ IPC tries finding nothing).
+func shouldSkipOtherDesktopScan(away: Bool, locked: Bool) -> Bool { away || locked }
+
 /// Seconds before a window missed n scans in a row is looked for again.
 func missWait(_ n: Int) -> Double { 60 * Double(1 << min(max(n - 1, 0), 5)) }
 /// Non-blocking cache lookup that kicks off the 5,000-token scan on an independent `.utility` queue when due,
@@ -496,8 +500,8 @@ func otherDesktopWindowsAsync(
         otherFailed.formIntersection(want)
     }
     let snapshot = otherDesktops
-    // Never run the 5,000-token AX brute-force scan while Chukki is out of sight.
-    if isCanvasMediaAway() {
+    // Never run the 5,000-token AX brute-force scan while Chukki is out of sight or behind the lock screen.
+    if shouldSkipOtherDesktopScan(away: isCanvasMediaAway(), locked: screenLocked()) {
         otherLock.unlock()
         return snapshot
     }
@@ -527,7 +531,7 @@ func otherDesktopWindowsAsync(
             let isDiaLike =
                 NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map(DiaAdapter.ownsBundle) == true
             for n in UInt64(0)..<5000 where !missing.isEmpty {
-                if n & 63 == 0, isCanvasMediaAway() {
+                if n & 63 == 0, shouldSkipOtherDesktopScan(away: isCanvasMediaAway(), locked: screenLocked()) {
                     abortedAway = true
                     break
                 }
