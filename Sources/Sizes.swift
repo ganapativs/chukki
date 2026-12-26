@@ -549,7 +549,7 @@ extension CanvasView {
         let s = CGSize(width: min(want.width, cap.width).rounded(), height: min(want.height, cap.height).rounded())
         guard page?.id != t.id else { return }  // the whole hidden display is its size until its page is out (pageEnd)
         guard let ax = t.ax, !places.isEmpty else { return showToast(Copy.Toast.stillOpening) }
-        let at = places[t.slot % places.count].origin
+        let at = place(t)?.origin ?? places[t.slot % places.count].origin
         let id = t.id
         log("size: window \(id) asked \(Int(s.width))x\(Int(s.height))")
         if let w = t.want {
@@ -571,7 +571,8 @@ extension CanvasView {
     func takeSize(_ t: Tile, _ got: CGSize) {
         let cap =
             page?.id == t.id
-            ? stageRect(t)?.size ?? t.size : whole(t) ? CanvasView.tileSize : CanvasView.workSize
+            ? (pageWideCrop?.size ?? stageRect(t)?.size ?? t.size)
+            : whole(t) ? CanvasView.tileSize : CanvasView.workSize
         // 64: a 0 size from Accessibility gave Int(inf) in a stream size, a trap (BREAK-IT 15)
         let s = CGSize(width: min(max(got.width, 64), cap.width), height: min(max(got.height, 64), cap.height))
         let old = t.size
@@ -659,7 +660,14 @@ extension CanvasView {
             warp(q)
             seenAt = at
         }  // the window grew or shrank about its middle: the pointer you see stays where it is
-        if seen, !cam.near(tileView(t)) { glide(to: tileView(t)) }  // Chrome gave another size than asked
+        if page?.id == t.id {
+            cam = tileView(t)
+            fly = nil
+            steering = nil
+            apply()
+        } else if pageCover == nil, pageExiting != t.id, seen, !cam.near(tileView(t)) {
+            glide(to: tileView(t))
+        }  // Chrome gave another size than asked
         log(
             "size: window \(t.id) shown at \(Int(t.size.width))x\(Int(t.size.height)) after \(Int((CACurrentMediaTime() - w.at) * 1000)) ms\(late ? ", no picture of that size came" : "")"
         )
@@ -673,6 +681,8 @@ extension CanvasView {
     /// (e.g. narrow mobile/tablet ↔ full screen) cross-dissolve a ghost of the previous picture while the new
     /// layout fades in, eliminating stretched-pixel flicker completely.
     private func grow(_ t: Tile, from a: CGRect, oldPicture: Any?, oldRect: CGRect) {
+        // Full-screen enter/exit snaps atomically behind the opaque cinema curtain so no ghost crossfade or scale wobble runs.
+        guard page == nil, pageCover == nil else { return }
         let b = t.layer.frame
         let kx = a.width / max(b.width, 1)
         let ky = a.height / max(b.height, 1)

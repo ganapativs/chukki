@@ -7,7 +7,8 @@ import ServiceManagement
 
 /// Typed settings keys so listeners and callers cannot silently mismatch string names.
 enum SettingKey: String, CaseIterable {
-    case theme, gradient, gridStyle, depth, motion, snapGrid, guides, miniVideo, newWindowProfile, fullScreen
+    case theme, gradient, gridStyle, depth, motion, snapGrid, guides, miniVideo, newWindowProfile,
+        confirmCloseMultiTab, fullScreen
     case hotKeyMods, batterySaver, openAtLogin, updates, haptics, liveWindows, clock, showMap, mapOpen, clickFocus,
         ripple
     case focusBackdrop, finish, glassStrength, glassTint, seeThrough
@@ -27,7 +28,7 @@ final class Settings: ObservableObject {
     static let defaults: [String: Any] = [
         "theme": "Graphite", "gradient": Gradient.dusk.text, "gridStyle": "", "depth": true, "motion": true,
         "snapGrid": true, "guides": true, "miniVideo": true,
-        "newWindowProfile": "", "fullScreen": true,
+        "newWindowProfile": "", "confirmCloseMultiTab": true, "fullScreen": true,
         "hotKeyMods": NSWorkspace.shared.isVoiceOverEnabled ? "Control-Option-Command" : "Control-Option",
         // VoiceOver owns Control-Option. register(defaults:) fills only unset keys, so a choice made in
         // Settings stays.

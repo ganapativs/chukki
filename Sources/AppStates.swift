@@ -307,7 +307,7 @@ extension CanvasView {
         sh.opacity = shadowRest
         g.frame = r
         g.backgroundColor = Tokens.placeholder(light: light).cgColor
-        g.cornerRadius = Tokens.Radius.tile
+        g.cornerRadius = Chrome.radius
         g.cornerCurve = .continuous
         icon.frame = g.bounds
         icon.contentsGravity = .center

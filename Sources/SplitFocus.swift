@@ -512,10 +512,42 @@ extension CanvasView {
         springMove(t, by: CGPoint(x: from.x - t.layer.position.x, y: from.y - t.layer.position.y), Tokens.pileStack)
         holdPart(t, size)
     }
-    /// Both halves live: each has a place of its own on the hidden display and lies on top there. On one place only the
-    /// front window paints, and the other half stood still.
-    private func liveHalves(_ a: Tile, _ b: Tile) {
-        guard places.count > 1 else { return }
+    /// Non-overlapping side-by-side stage rects for an open split sharing a single hidden-display place.
+    static func splitSinglePlaceRects(
+        place: CGRect, leftSize: CGSize, rightSize: CGSize, seam: CGFloat = SplitSeamView.seamWidth
+    ) -> (left: CGRect, right: CGRect) {
+        let left = CGRect(origin: place.origin, size: leftSize)
+        let right = CGRect(
+            origin: CGPoint(x: place.minX + leftSize.width + seam, y: place.minY),
+            size: rightSize)
+        return (left, right)
+    }
+    /// Stage rect for one half of `sp` when only a single hidden-display place is available.
+    func splitSinglePlaceRect(for t: Tile, in sp: SplitPair, place: CGRect) -> CGRect {
+        let leftSize = tiles[sp.left].map { $0.want ?? $0.size } ?? halves(sp.ratio).left
+        let rects = Self.splitSinglePlaceRects(place: place, leftSize: leftSize, rightSize: t.size)
+        return t.id == sp.left ? CGRect(origin: rects.left.origin, size: t.size) : rects.right
+    }
+    /// Both halves live: each has its own non-overlapping rect on the hidden display and keeps stage-part capture.
+    /// When `places.count == 1` (after narrowStage or Live Windows = 1), both halves sit side-by-side inside
+    /// `places[0]` so neither occludes the other and Split Focus opens immediately without a display swap.
+    func liveHalves(_ a: Tile, _ b: Tile) {
+        guard !places.isEmpty else { return }
+        if places.count == 1 {
+            for u in tiles.values where u !== a && u !== b && samePlace(u, a) { u.region = nil }
+            for t in [a, b] {
+                t.slot = 0
+                let dest = place(t)
+                let moved = t.region?.origin != dest?.origin
+                if t.staged { t.region = dest }
+                if t.staged, page?.id != t.id, moved, t.ax != nil {
+                    t.staged = false
+                    stageIt(t)
+                }
+            }
+            streamsCheckDue = true
+            return
+        }
         if samePlace(a, b) {
             let (t, other) = isPinnedLive(b) ? (a, b) : (b, a)
             let n = places.count
@@ -558,18 +590,12 @@ extension CanvasView {
         let byRecent = staged.sorted { $0.used > $1.used }
         return (byRecent[0], byRecent[1])
     }
-    /// A split needs two places on the hidden display. With one because a page's full screen made it narrow, the wide
-    /// one is asked for now, not when the Mac is left alone, and the message says that it comes: Live windows is 2
-    /// or more already.
+    /// With a single hidden-display place (after a page's full screen narrowed the stage, or with Live Windows = 1),
+    /// both halves sit side-by-side non-overlapping inside `places[0]` while `setLive()` lazily restores 2 overview
+    /// slots at rest without blocking Split Focus.
     func splitHasRoom() -> Bool {
-        guard places.count == 1 else { return true }
-        guard stageNarrow || growing else {
-            showToast(Copy.Toast.splitNeedsTwo)
-            return false
-        }
-        setLiveNow()
-        showToast(Copy.Toast.splitSoon)
-        return false
+        if places.count == 1, stageNarrow { setLive() }
+        return true
     }
     /// Open Split (`⌃⌥D`): the split you point at or work in opens, or a new one is made and opens. Again: out.
     func focusSplitPair(_ ratio: SplitRatio = .even) {
@@ -608,12 +634,12 @@ extension CanvasView {
         let r = block(a)
         splitState.mid = CGPoint(x: r.midX, y: r.midY)
         askHalves(p)  // your screen may have another size than when it was last open
-        liveHalves(a, b)
         let other = t === a ? b : a
         // on top at its place, before the other half takes the keyboard: a browser keeps one front window for both
         if let ax = other.ax { focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) } }
         glide(to: splitView(a), deferLOD: true)
         splitPair = p  // after its own flight: any later one ends it (glide)
+        liveHalves(a, b)
         lookout = home  // a tap goes back to the view you came from
         focusOn(t)
         focus = t  // also while its window is not at its place yet
@@ -650,6 +676,7 @@ extension CanvasView {
         splits = splits.map { $0.same(was) ? p : $0 }
         splitPair = p
         guard splitSeam != nil else { return }  // still on the way in: the landing lays it out
+        if places.count == 1, let l = tiles[p.left], let r = tiles[p.right] { liveHalves(l, r) }
         layoutSplitPair(p, animated: true)
         savePlaces()
     }
@@ -736,6 +763,16 @@ extension CanvasView {
                 cam = splitState.from
                 fly = nil
                 apply()
+            }
+        }
+        if places.count == 1 {
+            if let l = tiles[p.left] { l.region = focus === l ? place(l) : (sharesPlace(l) ? nil : place(l)) }
+            if let r = tiles[p.right] {
+                r.region = focus === r ? place(r) : (sharesPlace(r) ? nil : place(r))
+                if r.staged, r.ax != nil {
+                    r.staged = false
+                    stageIt(r)
+                }
             }
         }
         settlePiles()

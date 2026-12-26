@@ -48,8 +48,11 @@ extension CanvasView {
         // the interactive tour's own small desk answers the key, and your windows stay where they are
         if modal != nil, let tour { return tour.input.send(.key(id)) }
         if let m = modal {  // a hot key closes the modal panel; the one that opened it only closes it
+            let isCloseHotKey =
+                id >= 60 && id - 60 < AppDelegate.menuKeys.count && AppDelegate.menuKeys[id - 60].id == "closeWindow"
             let again =
                 (id == 52 && m.kind == .switcher) || (id == 53 && m.kind == .sheet) || (id == 43 && m.kind == .scenes)
+                || (isCloseHotKey && m.kind == .closeConfirm)
             closeModal()
             if again { return }
         }
@@ -640,7 +643,7 @@ extension CanvasView {
         headerClicked = nil
         if let t = dragTile, onHeader {
             switch headerPart(t, p) {
-            case "close": closeWindow(t)
+            case "close": requestClose(t)
             case "more": popTileMoreMenu(t)
             case "focus": focusWindow(t)
             case "conceal": toggleConcealed([t], at: p)
@@ -687,7 +690,8 @@ extension CanvasView {
             if Int(e.keyCode) == kVK_Escape { closeNewWindowPopover(animated: true) }
             return
         }
-        if modal != nil {
+        if let m = modal {
+            if m.kind == .closeConfirm, closeConfirm?.handleKeyDown(e) == true { return }
             if Int(e.keyCode) == kVK_Escape {
                 closeModal()
                 log("modal: closed with Escape")
@@ -702,7 +706,7 @@ extension CanvasView {
         // the selection (Picks.swift): Escape ends it, Command-Delete closes it, as Finder's keys
         if !chosen.isEmpty, fan == nil {
             if Int(e.keyCode) == kVK_Escape { return choose([]) }
-            if Int(e.keyCode) == kVK_Delete, e.modifierFlags.contains(.command) { return closeAll(picks) }
+            if Int(e.keyCode) == kVK_Delete, e.modifierFlags.contains(.command) { return requestClose(picks) }
         }
         if fanKey(Int(e.keyCode)) { return }  // Stacks.swift: arrows, Return and Escape while a fan is open, only
         if splitPair != nil, Int(e.keyCode) == kVK_Escape {

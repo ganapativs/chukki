@@ -81,6 +81,14 @@ struct Bar {
 final class Ears: NSObject, SCStreamOutput, SCStreamDelegate {
     private static let queue = DispatchQueue(label: "chukki.ears", qos: .userInitiated)
     private static let setupQueue = DispatchQueue(label: "chukki.ears.setup", qos: .utility)
+    /// Main-thread hook matching `CanvasView.lidAway` so audio stream starts stay blocked while the lid is falling.
+    static var isLidAway: (() -> Bool)?
+
+    /// Minimum wait before starting an audio SCStream so `replayd` never collides with Space or display fences.
+    static func startDelay(displayGateRemaining: Double, sinceSpaceChange: Double) -> Double {
+        let spaceWait = sinceSpaceChange >= 0 && sinceSpaceChange < 0.5 ? 0.5 - sinceSpaceChange : 0
+        return max(max(0, displayGateRemaining), spaceWait)
+    }
 
     /// Enters `group` and leaves once every start/stop block already queued on `Ears.setupQueue` has run.
     static func drainSetup(in group: DispatchGroup) {
@@ -91,14 +99,47 @@ final class Ears: NSObject, SCStreamOutput, SCStreamDelegate {
     private var stream: SCStream?, run = 0  // under Tile.lock: a stream that comes after stop is never started
     private var apps: Set<String> = [], notBefore = 0.0  // main thread
 
+    private static func isBlocked() -> Bool {
+        Tile.lock.lock()
+        let quitting = Tile.quitting
+        Tile.lock.unlock()
+        if quitting || Tile.held { return true }
+        if Thread.isMainThread {
+            return (Tile.isSystemAsleep?() ?? false) || (Ears.isLidAway?() ?? false)
+        }
+        return false
+    }
+
     func start(_ ids: Set<String>) {
         // held: you stopped the sharing in the menu bar
-        guard ids != apps, !Tile.held, CACurrentMediaTime() >= notBefore else { return }
+        guard ids != apps, !Self.isBlocked(), CACurrentMediaTime() >= notBefore else { return }
         stop()
         apps = ids
         Tile.lock.lock()
         let mine = run
         Tile.lock.unlock()
+        scheduleStart(ids, mine: mine)
+    }
+
+    private func scheduleStart(_ ids: Set<String>, mine: Int) {
+        Tile.lock.lock()
+        let stillMine = !Tile.quitting && mine == run
+        Tile.lock.unlock()
+        guard stillMine else { return }
+        guard !Self.isBlocked() else {
+            apps = []
+            return
+        }
+        let now = CACurrentMediaTime()
+        let delay = Self.startDelay(
+            displayGateRemaining: DisplayGate.remainingForStreamStart(at: now),
+            sinceSpaceChange: now - Tile.lastSpaceChangeAt)
+        if delay > 0.005 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay + 0.02) { [weak self] in
+                self?.scheduleStart(ids, mine: mine)
+            }
+            return
+        }
         let failed = { [weak self] (why: String) in
             log("eq: no sound, \(why)")
             DispatchQueue.main.async {
@@ -113,9 +154,12 @@ final class Ears: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         }  // not sooner: each failed start leaves pipes in replayd (Tile.swift)
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self] c, _ in
-            guard let self, let c,
-                let d = c.displays.first(where: { CGDisplayIsBuiltin($0.displayID) != 0 }) ?? c.displays.first
-            else { return failed("no display") }
+            guard let self, let c else { return failed("no display") }
+            // Never bind Ears' SCStream to Chukki's 0x7AB virtual stage or a mirrored slave display.
+            let real = c.displays.filter { !isChukkiStage($0.displayID) && !isMirroredSlave($0.displayID) }
+            guard let d = real.first(where: { CGDisplayIsBuiltin($0.displayID) != 0 }) ?? real.first else {
+                return failed("no display")
+            }
             let heard = c.applications.filter { app in
                 ids.contains { app.bundleIdentifier == $0 || app.bundleIdentifier.hasPrefix($0 + ".") }
             }
@@ -128,6 +172,7 @@ final class Ears: NSObject, SCStreamOutput, SCStreamDelegate {
             cfg.minimumFrameInterval = CMTime(value: 60, timescale: 1)
             cfg.queueDepth = 1
             cfg.showsCursor = false
+            cfg.backgroundColor = CGColor.clear
             cfg.capturesAudio = true
             cfg.sampleRate = Int(Spectrum.rate)
             cfg.channelCount = 1
@@ -138,25 +183,43 @@ final class Ears: NSObject, SCStreamOutput, SCStreamDelegate {
             do { try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: Ears.queue) } catch {
                 return failed(error.localizedDescription)
             }
-            Ears.setupQueue.async {  // dedicated queue so up.wait never blocks Tile.setup SCStreams
-                Tile.lock.lock()
-                let ok = !Tile.quitting && mine == self.run
-                if ok { self.stream = s }
-                Tile.lock.unlock()
-                guard ok else { return }
-                let up = DispatchSemaphore(value: 0)
-                s.startCapture { e in
-                    if let e {
-                        failed(e.localizedDescription)
-                    } else {
-                        Tile.lock.lock()
-                        let orphan = self.stream !== s
-                        Tile.lock.unlock()
-                        if orphan { Tile.end(s) }
+            Ears.setupQueue.async { [weak self] in  // dedicated queue so up.wait never blocks Tile.setup SCStreams
+                guard let self else { return }
+                // Serialize brand-new startCapture through Tile.startQueue so Ears never races Tile starts into replayd.
+                var retryDelay = 0.0
+                Tile.startQueue.sync {
+                    let checkNow = CACurrentMediaTime()
+                    let inFlightDelay = Self.startDelay(
+                        displayGateRemaining: DisplayGate.remainingForStreamStart(at: checkNow),
+                        sinceSpaceChange: checkNow - Tile.lastSpaceChangeAt)
+                    Tile.lock.lock()
+                    let ok = !Tile.quitting && mine == self.run
+                    if ok, inFlightDelay <= 0.005 { self.stream = s }
+                    Tile.lock.unlock()
+                    guard ok else { return }
+                    if inFlightDelay > 0.005 {
+                        retryDelay = inFlightDelay
+                        return
                     }
-                    up.signal()
+                    let up = DispatchSemaphore(value: 0)
+                    s.startCapture { e in
+                        if let e {
+                            failed(e.localizedDescription)
+                        } else {
+                            Tile.lock.lock()
+                            let orphan = self.stream !== s
+                            Tile.lock.unlock()
+                            if orphan { Tile.end(s) }
+                        }
+                        up.signal()
+                    }
+                    _ = up.wait(timeout: .now() + 1)
                 }
-                _ = up.wait(timeout: .now() + 1)
+                if retryDelay > 0.005 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + retryDelay + 0.02) { [weak self] in
+                        self?.scheduleStart(ids, mine: mine)
+                    }
+                }
             }
         }
     }

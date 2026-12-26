@@ -84,6 +84,10 @@ enum Tokens {
         }
         return c
     }
+    /// Destructive icon/pill ink (>= 4.5:1 on both dark and light glass/solid surfaces) and destructive button fill
+    /// paired with pure white text (5.1:1 dark / 5.6:1 light; #FF5F57 with white text is only 2.99:1).
+    static func danger(light: Bool) -> NSColor { light ? hex(0xC62828) : hex(0xFF5F57) }
+    static func dangerFill(light: Bool) -> NSColor { light ? hex(0xC62828) : hex(0xCE302A) }
     /// A window's colours: the names in the menu and in UserDefaults, and one set for the dark themes, one for
     /// Paper. Every colour is 3:1 or better on its canvas, and text on it 4.5:1 (selfCheck).
     static var tileColours: [(name: String, color: NSColor?)] {

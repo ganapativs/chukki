@@ -79,6 +79,10 @@ protocol BrowserAdapter {
     func tabs(for windowID: CGWindowID, windowTitle: String, ax: AXUIElement?, pid: pid_t) -> [BrowserTab]
     func activateTab(_ tab: BrowserTab, ax: AXUIElement?, pid: pid_t) -> Bool
     func tabElements(in window: AXUIElement) -> [AXUIElement]
+    func fastTabCount(
+        windowID: CGWindowID, windowTitle: String, ax: AXUIElement?, cachedStrip: AXUIElement?, pid: pid_t,
+        bundleID: String?, deadline: Double
+    ) -> (count: TabCountResult, strip: AXUIElement?)
 }
 
 extension BrowserAdapter {
@@ -106,6 +110,14 @@ extension BrowserAdapter {
     }
     func tabElements(in window: AXUIElement) -> [AXUIElement] {
         collectTabGroupElements(in: window)
+    }
+    func fastTabCount(
+        windowID: CGWindowID, windowTitle: String, ax: AXUIElement?, cachedStrip: AXUIElement?, pid: pid_t,
+        bundleID: String?, deadline: Double
+    ) -> (count: TabCountResult, strip: AXUIElement?) {
+        guard let ax else { return (.unknown, nil) }
+        let (res, strip) = countTabStrips(in: ax, cachedStrip: cachedStrip, deadline: deadline)
+        return res == .exact(0) ? (.unknown, nil) : (res, strip)
     }
     func tabs(for windowID: CGWindowID, windowTitle: String, ax: AXUIElement?, pid: pid_t) -> [BrowserTab] {
         axTabs(for: windowID, windowTitle: windowTitle, ax: ax)
@@ -188,6 +200,100 @@ extension BrowserAdapter {
         }
         return false
     }
+}
+
+/// Deadline-bounded AXTabGroup discovery for close-confirmation probes (never enters AXWebArea).
+func findTabStripsFast(_ w: AXUIElement, deadline: Double) -> [AXUIElement] {
+    var q = [w]
+    var qi = 0
+    var n = 0
+    var strips: [AXUIElement] = []
+    while qi < q.count, n < 360 {
+        if CACurrentMediaTime() >= deadline { break }
+        let e = q[qi]
+        qi += 1
+        let role = axString(e, kAXRoleAttribute)
+        n += 1
+        if role == kAXTabGroupRole {
+            strips.append(e)
+            continue
+        }
+        if role != "AXWebArea", role != "AXMenuBar", role != "AXMenu" { q += axKids(e) }
+    }
+    guard strips.count > 1, CACurrentMediaTime() < deadline else { return strips }
+    let tagged = strips.map { ($0, !axKids($0).isEmpty) }
+    return tagged.filter(\.1).map(\.0) + tagged.filter { !$0.1 }.map(\.0)
+}
+
+/// Counts tab elements inside one AXTabGroup by reading [kAXRoleAttribute, kAXSubroleAttribute] only (skipping titles
+/// and fallbacks) with a hard node/tab/deadline cap so multi-tab close checks complete in a few milliseconds.
+func countTabElements(in strip: AXUIElement, deadline: Double, cap: Int = 200) -> TabCountResult {
+    var q = [strip]
+    var qi = 0
+    var seen = 0
+    var count = 0
+    let maxNodes = 350
+    while qi < q.count, seen < maxNodes {
+        if CACurrentMediaTime() >= deadline { return count >= 2 ? .atLeast(count) : .unknown }
+        let el = q[qi]
+        qi += 1
+        for kid in axKids(el) {
+            if CACurrentMediaTime() >= deadline { return count >= 2 ? .atLeast(count) : .unknown }
+            seen += 1
+            let v = axValues(kid, [kAXRoleAttribute, kAXSubroleAttribute])
+            let role = v[0] as? String ?? ""
+            let subrole = v[1] as? String ?? ""
+            if role == kAXRadioButtonRole || subrole == "AXTabButton" || role == "AXTab" {
+                count += 1
+                if count >= cap { return .atLeast(count) }
+            } else if role != kAXButtonRole, role != "AXWebArea", role != "AXMenuBar", role != "AXMenu" {
+                q.append(kid)
+            }
+            if seen >= maxNodes {
+                return count >= 2 ? .atLeast(count) : .unknown
+            }
+        }
+    }
+    return .exact(count)
+}
+
+/// Shared fast tab-strip counter: reuses a cached AXTabGroup first, then discovers strips on demand within `deadline`.
+/// Returns `.exact(0)` only when no tab strips yielded tabs before `deadline` so each adapter can apply its own
+/// single-tab hidden-bar vs unknown rule.
+func countTabStrips(
+    in ax: AXUIElement, cachedStrip: AXUIElement?, deadline: Double
+) -> (count: TabCountResult, strip: AXUIElement?) {
+    if CACurrentMediaTime() >= deadline { return (.unknown, cachedStrip) }
+    if let strip = cachedStrip {
+        let res = countTabElements(in: strip, deadline: deadline)
+        switch res {
+        case .exact(let n) where n >= 1: return (.exact(n), strip)
+        case .atLeast(let n): return (.atLeast(n), strip)
+        case .unknown:
+            if CACurrentMediaTime() >= deadline { return (.unknown, strip) }
+        case .exact:
+            break  // stale or collapsed cached strip: rescan window strips below
+        }
+    }
+    let strips = findTabStripsFast(ax, deadline: deadline)
+    if CACurrentMediaTime() >= deadline { return (.unknown, nil) }
+    var total = 0
+    var primaryStrip: AXUIElement?
+    for strip in strips {
+        let remainingCap = max(2, 200 - total)
+        switch countTabElements(in: strip, deadline: deadline, cap: remainingCap) {
+        case .exact(let n):
+            if n > 0, primaryStrip == nil { primaryStrip = strip }
+            total += n
+            if total >= 200 { return (.atLeast(total), primaryStrip) }
+        case .atLeast(let n):
+            if primaryStrip == nil { primaryStrip = strip }
+            return (.atLeast(total + n), primaryStrip)
+        case .unknown:
+            return (total >= 2 ? .atLeast(total) : .unknown, primaryStrip)
+        }
+    }
+    return (.exact(total), primaryStrip)
 }
 
 /// Extracts tab elements across all AXTabGroup strips (both top horizontal and vertical sidebar tab groups).
@@ -738,6 +844,66 @@ struct DiaAdapter: BrowserAdapter {
         if BrowserRegistry.externalTabActivator?(tab) == true { return true }
         return axActivateTab(tab, ax: ax)
     }
+    func fastTabCount(
+        windowID: CGWindowID, windowTitle: String, ax: AXUIElement?, cachedStrip: AXUIElement?, pid: pid_t,
+        bundleID: String?, deadline: Double
+    ) -> (count: TabCountResult, strip: AXUIElement?) {
+        guard let ax else { return (.unknown, nil) }
+        let (stripRes, strip) = countTabStrips(in: ax, cachedStrip: cachedStrip, deadline: deadline)
+        if stripRes != .exact(0) { return (stripRes, strip) }
+        var count = 0
+        var q: [(el: AXUIElement, inContainer: Bool)] = [(ax, false)]
+        var qi = 0
+        var seen = 0
+        let maxNodes = 350
+        while qi < q.count, seen < maxNodes {
+            if CACurrentMediaTime() >= deadline { return (count >= 2 ? .atLeast(count) : .unknown, nil) }
+            let (cur, inContainer) = q[qi]
+            qi += 1
+            for kid in axKids(cur) {
+                if CACurrentMediaTime() >= deadline { return (count >= 2 ? .atLeast(count) : .unknown, nil) }
+                seen += 1
+                let v = axValues(
+                    kid,
+                    [
+                        kAXRoleAttribute, kAXSubroleAttribute, kAXRoleDescriptionAttribute,
+                        kAXIdentifierAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
+                    ])
+                let role = v[0] as? String ?? ""
+                if role == "AXWebArea" || role == "AXMenuBar" || role == "AXMenu" { continue }
+                let subrole = v[1] as? String
+                let roleDesc = v[2] as? String
+                let ident = v[3] as? String
+                let directLabel =
+                    [v[4], v[5]].compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .first { !$0.isEmpty } ?? ""
+                let nextContainer =
+                    inContainer || role == "AXOutline" || role == kAXListRole || role == "AXToolbar"
+                    || (ident?.lowercased().contains("sidebar") == true)
+                    || (ident?.lowercased().contains("tabbar") == true)
+                let label =
+                    !directLabel.isEmpty
+                    ? directLabel
+                    : (nextContainer && (role == "AXOutlineRow" || role == "AXRow" || subrole == "AXTabButton"))
+                        ? axTabTitleFallback(kid) : ""
+                if nextContainer,
+                    DiaAdapter.isSidebarOrToolbarTabNode(
+                        role: role, subrole: subrole, roleDescription: roleDesc, identifier: ident, label: label)
+                {
+                    count += 1
+                    if count >= 200 { return (.atLeast(count), nil) }
+                } else {
+                    q.append((kid, nextContainer))
+                }
+                if seen >= maxNodes { return (count >= 2 ? .atLeast(count) : .unknown, nil) }
+            }
+        }
+        if count >= 1 { return (.exact(count), nil) }
+        if CACurrentMediaTime() >= deadline { return (.unknown, nil) }
+        // Arc collapses its sidebar while tabs stay open inside; Dia hides its horizontal tab bar when only 1 tab exists.
+        if bundleID == "company.thebrowser.Browser" { return (.unknown, nil) }
+        return !axKids(ax).isEmpty ? (.exact(1), nil) : (.unknown, nil)
+    }
 }
 
 /// Chromium-family adapter: Chrome, Beta/Dev/Canary, Chromium, Edge, Brave, Arc, Dia, Vivaldi, Opera, Opera GX, PWAs.
@@ -846,6 +1012,56 @@ struct ChromiumAdapter: BrowserAdapter {
         }
         return axTabs(for: windowID, windowTitle: windowTitle, ax: ax)
     }
+    /// True when an AXButton inside a Chromium tab strip describes a collapsed tab group whose hidden tabs are not
+    /// exposed as AXRadioButton/AXTab nodes.
+    static func indicatesCollapsedTabGroup(_ text: String) -> Bool {
+        let low = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !low.isEmpty else { return false }
+        if low.contains("collapsed") { return true }
+        return low.contains("tab group") && !low.contains("expanded")
+    }
+
+    private func stripHasCollapsedTabGroup(_ strip: AXUIElement, deadline: Double) -> Bool {
+        var q = [strip]
+        var qi = 0
+        var seen = 0
+        while qi < q.count, seen < 48 {
+            if CACurrentMediaTime() >= deadline { return false }
+            let cur = q[qi]
+            qi += 1
+            for kid in axKids(cur) {
+                if CACurrentMediaTime() >= deadline { return false }
+                seen += 1
+                let v = axValues(kid, [kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute])
+                let role = v[0] as? String ?? ""
+                if role == kAXButtonRole {
+                    for raw in [v[1], v[2], v[3]] {
+                        if let s = raw as? String, ChromiumAdapter.indicatesCollapsedTabGroup(s) { return true }
+                    }
+                } else if role != kAXRadioButtonRole, role != "AXTab", role != "AXWebArea" {
+                    q.append(kid)
+                }
+                if seen >= 48 { break }
+            }
+        }
+        return false
+    }
+
+    func fastTabCount(
+        windowID: CGWindowID, windowTitle: String, ax: AXUIElement?, cachedStrip: AXUIElement?, pid: pid_t,
+        bundleID: String?, deadline: Double
+    ) -> (count: TabCountResult, strip: AXUIElement?) {
+        guard let ax else { return (.unknown, nil) }
+        let (res, strip) = countTabStrips(in: ax, cachedStrip: cachedStrip, deadline: deadline)
+        if case .exact(1) = res, let strip, stripHasCollapsedTabGroup(strip, deadline: deadline) {
+            return (.atLeast(2), strip)
+        }
+        if res != .exact(0) { return (res, strip) }
+        if CACurrentMediaTime() >= deadline { return (.unknown, nil) }
+        // No tab strip on a responsive Chromium window means a tabless popup (1 page); empty children means AX failed.
+        return !axKids(ax).isEmpty ? (.exact(1), nil) : (.unknown, nil)
+    }
+
     func activateTab(_ tab: BrowserTab, ax: AXUIElement?, pid: pid_t) -> Bool {
         if BrowserRegistry.externalTabActivator?(tab) == true { return true }
         return axActivateTab(tab, ax: ax)
@@ -923,6 +1139,73 @@ struct SafariAdapter: BrowserAdapter {
         if subrole == "AXTabButton" || role == "AXTab" { return true }
         if role == kAXRadioButtonRole { return true }
         return inSidebarOutline && (role == "AXOutlineRow" || role == "AXRow")
+    }
+
+    /// Strictly recognizes Safari's Tab Groups sidebar AXOutline so Bookmarks or Reading List outlines never trigger
+    /// false multi-tab close confirmations.
+    static func isTabSidebarOutline(role: String, identifier: String?, description: String?) -> Bool {
+        guard role == "AXOutline" else { return false }
+        let idLow = (identifier ?? "").lowercased()
+        let descLow = (description ?? "").lowercased()
+        return idLow.contains("tab") || descLow.contains("tab")
+    }
+
+    func fastTabCount(
+        windowID: CGWindowID, windowTitle: String, ax: AXUIElement?, cachedStrip: AXUIElement?, pid: pid_t,
+        bundleID: String?, deadline: Double
+    ) -> (count: TabCountResult, strip: AXUIElement?) {
+        guard let ax else { return (.unknown, nil) }
+        let (stripRes, strip) = countTabStrips(in: ax, cachedStrip: cachedStrip, deadline: deadline)
+        if stripRes != .exact(0) { return (stripRes, strip) }
+        var compactCount = 0
+        var sidebarCount = 0
+        var q: [(el: AXUIElement, inToolbar: Bool, inTabSidebar: Bool)] = [(ax, false, false)]
+        var qi = 0
+        var seen = 0
+        let maxNodes = 350
+        while qi < q.count, seen < maxNodes {
+            if CACurrentMediaTime() >= deadline {
+                let best = max(compactCount, sidebarCount)
+                return (best >= 2 ? .atLeast(best) : .unknown, nil)
+            }
+            let (cur, inToolbar, inTabSidebar) = q[qi]
+            qi += 1
+            for kid in axKids(cur) {
+                if CACurrentMediaTime() >= deadline {
+                    let best = max(compactCount, sidebarCount)
+                    return (best >= 2 ? .atLeast(best) : .unknown, nil)
+                }
+                seen += 1
+                let v = axValues(
+                    kid, [kAXRoleAttribute, kAXSubroleAttribute, kAXIdentifierAttribute, kAXDescriptionAttribute])
+                let role = v[0] as? String ?? ""
+                if role == "AXWebArea" || role == "AXMenuBar" || role == "AXMenu" { continue }
+                let subrole = v[1] as? String
+                let ident = v[2] as? String
+                let desc = v[3] as? String
+                let nextToolbar = inToolbar || role == "AXToolbar"
+                let nextTabSidebar =
+                    inTabSidebar || SafariAdapter.isTabSidebarOutline(role: role, identifier: ident, description: desc)
+                if nextToolbar, SafariAdapter.isSafariTabNode(role: role, subrole: subrole, inSidebarOutline: false) {
+                    compactCount += 1
+                    if compactCount >= 200 { return (.atLeast(compactCount), nil) }
+                } else if inTabSidebar, (role == "AXOutlineRow" || role == "AXRow") {
+                    sidebarCount += 1
+                    if sidebarCount >= 200 { return (.atLeast(sidebarCount), nil) }
+                } else {
+                    q.append((kid, nextToolbar, nextTabSidebar))
+                }
+                if seen >= maxNodes {
+                    let best = max(compactCount, sidebarCount)
+                    return (best >= 2 ? .atLeast(best) : .unknown, nil)
+                }
+            }
+        }
+        if compactCount >= 1 { return (.exact(compactCount), nil) }
+        if sidebarCount >= 1 { return (.exact(sidebarCount), nil) }
+        if CACurrentMediaTime() >= deadline { return (.unknown, nil) }
+        // Safari hides the tab bar completely when only 1 tab is open in a responsive window.
+        return !axKids(ax).isEmpty ? (.exact(1), nil) : (.unknown, nil)
     }
 
     func tabElements(in window: AXUIElement) -> [AXUIElement] {
@@ -1055,6 +1338,41 @@ struct FirefoxAdapter: BrowserAdapter {
     func tabs(for windowID: CGWindowID, windowTitle: String, ax: AXUIElement?, pid: pid_t) -> [BrowserTab] {
         // Never write AXManualAccessibility on quiet/focused multi-tab Gecko processes; read exposed AX tabs directly.
         axTabs(for: windowID, windowTitle: windowTitle, ax: ax)
+    }
+    func fastTabCount(
+        windowID: CGWindowID, windowTitle: String, ax: AXUIElement?, cachedStrip: AXUIElement?, pid: pid_t,
+        bundleID: String?, deadline: Double
+    ) -> (count: TabCountResult, strip: AXUIElement?) {
+        guard let ax else { return (.unknown, nil) }
+        // Honor the no-AXManualAccessibility invariant: read exposed AX tabs only, and return .unknown when unexposed.
+        let (stripRes, strip) = countTabStrips(in: ax, cachedStrip: cachedStrip, deadline: deadline)
+        if stripRes != .exact(0) { return (stripRes, strip) }
+        var count = 0
+        var q = [ax]
+        var qi = 0
+        var seen = 0
+        let maxNodes = 350
+        while qi < q.count, seen < maxNodes {
+            if CACurrentMediaTime() >= deadline { return (count >= 2 ? .atLeast(count) : .unknown, nil) }
+            let cur = q[qi]
+            qi += 1
+            for kid in axKids(cur) {
+                if CACurrentMediaTime() >= deadline { return (count >= 2 ? .atLeast(count) : .unknown, nil) }
+                seen += 1
+                let v = axValues(kid, [kAXRoleAttribute, kAXSubroleAttribute])
+                let role = v[0] as? String ?? ""
+                if role == "AXWebArea" || role == "AXMenuBar" || role == "AXMenu" || role == kAXButtonRole { continue }
+                let subrole = v[1] as? String
+                if FirefoxAdapter.isFirefoxTabNode(role: role, subrole: subrole) {
+                    count += 1
+                    if count >= 200 { return (.atLeast(count), nil) }
+                } else {
+                    q.append(kid)
+                }
+                if seen >= maxNodes { return (count >= 2 ? .atLeast(count) : .unknown, nil) }
+            }
+        }
+        return count >= 1 ? (.exact(count), nil) : (.unknown, nil)
     }
     func activateTab(_ tab: BrowserTab, ax: AXUIElement?, pid: pid_t) -> Bool {
         axActivateTab(tab, ax: ax)
@@ -1267,6 +1585,15 @@ final class BrowserRegistry {
     {
         let a = adapter(for: bundleID) ?? BrowserRegistry.chromiumAdapter
         return a.tabs(for: windowID, windowTitle: windowTitle, ax: ax, pid: pid)
+    }
+    func fastTabCount(
+        for windowID: CGWindowID, windowTitle: String, ax: AXUIElement?, cachedStrip: AXUIElement?, pid: pid_t,
+        bundleID: String?, deadline: Double
+    ) -> (count: TabCountResult, strip: AXUIElement?) {
+        let a = adapter(for: bundleID) ?? anyAdapter(for: bundleID) ?? BrowserRegistry.chromiumAdapter
+        return a.fastTabCount(
+            windowID: windowID, windowTitle: windowTitle, ax: ax, cachedStrip: cachedStrip, pid: pid,
+            bundleID: bundleID, deadline: deadline)
     }
     func activateTab(_ tab: BrowserTab, ax: AXUIElement?, pid: pid_t, bundleID: String?) -> Bool {
         let a = adapter(for: bundleID) ?? BrowserRegistry.chromiumAdapter

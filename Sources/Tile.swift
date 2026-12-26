@@ -108,6 +108,27 @@ final class Tile: NSObject, SCStreamOutput {
             Tile.lock.unlock()
         }
     }
+    /// Active display's capture pixel scale (`CanvasView.tileCaptureScale`), clamped to `currentStageScale` in
+    /// `setLOD` so a 1x external monitor beside a 2x Retina MacBook never captures 4x wasted pixels.
+    private static var _captureScale: CGFloat?
+    static var captureScale: CGFloat {
+        get {
+            Tile.lock.lock()
+            defer { Tile.lock.unlock() }
+            return _captureScale ?? CGFloat(currentStageScale)
+        }
+        set {
+            Tile.lock.lock()
+            _captureScale = max(1, newValue)
+            Tile.lock.unlock()
+        }
+    }
+    /// Remaining WindowServer quiet time for `0 -> 1` stream starts (2.0 s after stage creation, 1.5 s after
+    /// full-screen enter, 2.6 s after hardware display changes; ignores XDR brightness-fade notices).
+    static var streamGateRemaining: () -> Double = { DisplayGate.remainingForStreamStart() }
+    /// Remaining WindowServer quiet time for `1 -> N` non-priority stream starts: matches `remainingForStreamStart()`
+    /// so real display transitions wait 2.6 s, stage creation waits 2.0 s, and XDR brightness fades never stall streams.
+    static var hardwareGateRemaining: () -> Double = { DisplayGate.remainingForStreamStart() }
     static var onStreamSlotFreed: (() -> Void)?  // main thread: wakes deferred tiles when a live stream ends
     static var isSystemAsleep: (() -> Bool)?  // main thread: blocks stream churn while entering sleep
     static var isOutOfSight: (() -> Bool)?  // main thread: blocks deferred fresh stream starts after leaving Space
@@ -164,8 +185,9 @@ final class Tile: NSObject, SCStreamOutput {
     }
     private var streamFps = 0  // under Tile.lock: target fps of the active stream for cadence-aware diffing
     var pointerActive = false  // under Tile.lock: true while pointer is inside or hovering this tile
-    // Main-thread hover dwell (130 ms) and cooldown (300 ms) timestamps for warmth(_:).
+    // Main-thread hover dwell (130 ms) and cooldown (300 ms) timestamps for warmth(_:), plus 1.2 s focus inside-loss grace.
     var hoverEnterAt = 0.0, hoverLeaveAt = 0.0, hoverWarmed = false
+    var focusLeftInsideAt = 0.0, wasFocusInside = false
     static let lock = NSLock()  // guards pending, pixels and every tile's frames
     static var pending: [CGWindowID: Any] = [:]  // newest picture per tile, shown on the next display tick
     static var pixels = 0, reconfigs = 0  // since the last report
@@ -188,14 +210,22 @@ final class Tile: NSObject, SCStreamOutput {
     static func pool(_ fps: Int, maxHz: Int = min(stageHz, activeMaxHz)) -> Int {
         fps >= maxHz ? 8 : fps >= 30 ? 5 : fps > 1 ? 3 : 2
     }
-    /// The gate of every other stream: half a stage frame at the stage's rate (setLOD), 10% headroom for 30-60 fps
-    /// video (66 Hz = 15.15 ms admits 16.67 ms frames cleanly without 3:2 judder), and the asked rate below 30 fps.
-    static func gate(_ fps: Int) -> Int {
+    /// The gate of every other stream: half a display frame at the active display's full rate (`min(stageHz, activeMaxHz)`),
+    /// 10% headroom for 30-60 fps video (66 Hz = 15.15 ms admits 16.67 ms frames cleanly without 3:2 judder), and the
+    /// asked rate below 30 fps.
+    static func gate(_ fps: Int, maxHz: Int = min(stageHz, activeMaxHz)) -> Int {
         // Never return 0: CMTime(value: 1, timescale: 0) is kCMTimeInvalid (uncapped 120+ Hz capture).
         let f = max(fps, 1)
-        if f >= stageHz { return stageHz * 2 }
+        let cap = max(maxHz, 1)
+        if f >= cap { return cap * 2 }
         if f >= 30 { return f * 11 / 10 }
         return f
+    }
+    /// Dedup window (mach ticks) for paced frames: two stage frames closer than half one display frame belong to the
+    /// same screen refresh and coalesce in place. Uses `min(stageHz, activeMaxHz)` so 60 Hz external monitors beside
+    /// a 120 Hz stage coalesce at 8.33 ms instead of 4.16 ms.
+    static func pacedDedupWindow(maxHz: Int = min(stageHz, activeMaxHz)) -> UInt64 {
+        Tile.second / UInt64(2 * max(maxHz, 1))
     }
     var window: SCWindow?  // nil = a placeholder (Loader.swift)
     let id: CGWindowID
@@ -318,9 +348,13 @@ final class Tile: NSObject, SCStreamOutput {
     var lod = LOD(res: 0, fps: 0), wanted = LOD(res: 0, fps: 0)  // wanted is applied a few tiles per frame
     // under Tile.lock: the width in pixels of the newest picture. The proof of how sharp the tile really is.
     var got = 0
-    // when lod was last set; the width a new stream was already made for; the window size the stream was set
-    // for
+    // when lod was last set; the width a new stream was already made for; the window size and pixel scale the stream
+    // was set for
     var lodAt = 0.0, healed = 0, streamSize = CGSize.zero
+    private var streamScale: CGFloat = 0
+    var scaleDue: Bool {
+        streamScale > 0 && max(1, min(CGFloat(currentStageScale), Tile.captureScale)) != streamScale
+    }
     private var lodGen = 0  // main thread: guards async overCap deferral reset against stale overwrites
     private var offSpaceDesired = false  // under Tile.lock: tracks intended off-space 0.2 fps state across setup hops
     static var repairs = 0
@@ -416,6 +450,10 @@ final class Tile: NSObject, SCStreamOutput {
         }
         if (layer.contents as AnyObject?) !== (content as AnyObject?) {
             layer.contents = content
+        }
+        // Clear placeholder charcoal behind live non-opaque tiles so transparent macOS window corners never bleed.
+        if content != nil, !layer.isOpaque, layer.backgroundColor != nil {
+            layer.backgroundColor = nil
         }
         if let rect, layer.contentsRect != rect {
             layer.contentsRect = rect
@@ -859,16 +897,19 @@ final class Tile: NSObject, SCStreamOutput {
     /// Minimum delay (seconds) before starting a brand-new `SCStream` (`startCapture`) so `replayd`'s
     /// sharing-session menu-bar update never collides with WindowServer's Space or display CA fence batches.
     /// - `0 -> 1` (no active stream yet): wait for `DisplayGate` quiet AND >= 0.5 s after Space change.
-    /// - `1 -> N` (anchor already live): wait >= 0.3 s after Space change so secondary starts stay clear of
-    ///   Space-switch menu-bar rebuilds while the anchor tile resumes immediately in place.
+    /// - `1 -> N` (anchor already live): wait >= 0.5 s after Space change AND defer past real hardware display
+    ///   reconfigs (`hardwareGateRemaining`), while allowing a single `priority` (focus / PageFull) replacement
+    ///   stream to proceed smoothly once an active stream already holds the sharing session.
     static func streamStartDelay(
-        activeStreams: Int, displayGateRemaining: Double, sinceSpaceChange: Double
+        activeStreams: Int, displayGateRemaining: Double, sinceSpaceChange: Double,
+        hardwareGateRemaining: Double = 0, priority: Bool = false
     ) -> Double {
+        let spaceWait = sinceSpaceChange >= 0 && sinceSpaceChange < 0.5 ? 0.5 - sinceSpaceChange : 0
         if activeStreams == 0 {
-            let spaceWait = sinceSpaceChange >= 0 && sinceSpaceChange < 0.5 ? 0.5 - sinceSpaceChange : 0
             return max(max(0, displayGateRemaining), spaceWait)
         }
-        return sinceSpaceChange >= 0 && sinceSpaceChange < 0.3 ? 0.3 - sinceSpaceChange : 0
+        let hwWait = priority ? 0 : max(0, hardwareGateRemaining)
+        return max(hwWait, spaceWait)
     }
     static var quitting = false  // under Tile.lock: no new stream from here on (applicationWillTerminate)
     static var held = false, hold: (() -> Void)?
@@ -903,8 +944,10 @@ final class Tile: NSObject, SCStreamOutput {
         let overCap = !bypassCap && !curHasStream && curActiveStreams >= Tile.maxLiveStreams
         Tile.lock.unlock()
         let wantOffSpaceDesired = offSpaceSlow && l.fps == 1
+        let pxScale = max(1, min(CGFloat(currentStageScale), Tile.captureScale))
         guard
-            fresh || needsFastQueuePromotion || l != lod || part != shown || size != streamSize || filterDue
+            fresh || needsFastQueuePromotion || l != lod || part != shown || size != streamSize
+                || (streamScale > 0 && pxScale != streamScale) || filterDue
                 || activeMiniCrop != shownMiniCrop || wasOffSpaceDesired != wantOffSpaceDesired
         else { return false }
         // Enforce the replayd-safe live stream cap and Space/display CA-fence start gate before mutating lod/shown
@@ -926,14 +969,19 @@ final class Tile: NSObject, SCStreamOutput {
             let now = CACurrentMediaTime()
             let delay = Tile.streamStartDelay(
                 activeStreams: curActiveStreams,
-                displayGateRemaining: DisplayGate.remaining(),
-                sinceSpaceChange: now - lastSpace)
+                displayGateRemaining: Tile.streamGateRemaining(),
+                sinceSpaceChange: now - lastSpace,
+                hardwareGateRemaining: Tile.hardwareGateRemaining(),
+                priority: priority || isPriority)
             if delay > 0.005 {
                 deferredFresh = deferredFresh || fresh
                 deferredPriority = deferredPriority || priority
                 deferredLOD = l
-                if startDeferUntil <= now || now + delay > startDeferUntil + 0.02 {
-                    startDeferUntil = now + delay
+                // Reschedule if the deadline extended OR tightened (e.g. a deferred non-priority tile gets focused
+                // and upgraded to `priority: true`, dropping the 2.6 s hardware gate down to the 0.5 s Space gate).
+                let targetAt = now + delay
+                if startDeferUntil <= now || targetAt > startDeferUntil + 0.02 || targetAt + 0.02 < startDeferUntil {
+                    startDeferUntil = targetAt
                     startDeferGen &+= 1
                     let myDeferGen = startDeferGen
                     let deferLodGen = lodGen
@@ -976,6 +1024,7 @@ final class Tile: NSObject, SCStreamOutput {
         let prevShown = shown
         let prevShownMiniCrop = shownMiniCrop
         let prevStreamSize = streamSize
+        let prevStreamScale = streamScale
         let prevPx = px
         let prevFilterAlone = filterAlone
         let prevFilterOn = filterOn
@@ -989,6 +1038,7 @@ final class Tile: NSObject, SCStreamOutput {
         let gen = lodGen
         lodAt = CACurrentMediaTime()
         streamSize = size
+        streamScale = pxScale
         // No gap is counted across a stream change. The waiting pictures go only at a new rate: a menu's
         // grow or a heal kept them, and dropping them showed 1 to 2 repeats. The newest stays: on a page
         // that went still it may be the last one sent.
@@ -1009,7 +1059,6 @@ final class Tile: NSObject, SCStreamOutput {
         Tile.lock.unlock()
         // Every change of this tile's stream (the load row's reconfigs= counts every tile, per second).
         if hooks { log("reconfig: window \(id)") }
-        let pxScale = CGFloat(currentStageScale)
         let w = max(64, Int(size.width * pxScale * l.res))
         let h = max(64, Int(size.height * pxScale * l.res))
         guard let window else { return true }
@@ -1051,22 +1100,27 @@ final class Tile: NSObject, SCStreamOutput {
         // refused frames that came a little early (measured: gate 1/120 sent 97 to 111 of 120, 1/240 116 to
         // 120). The window's own surface: windowGate. Off-space anchor holds 1 frame / 60 s so macOS keeps
         // its sharing session alive across Space switches without rebuilding the menu-bar Live Activity.
+        let capHz = max(1, min(stageHz, Tile.activeMaxHz))
         cfg.minimumFrameInterval =
             offSpaceSlow && l.fps == 1
             ? CMTime(value: 60, timescale: 1)
             : CMTime(
-                value: 1, timescale: CMTimeScale(part == nil && l.fps >= stageHz ? Tile.windowGate : Tile.gate(l.fps)))
+                value: 1,
+                timescale: CMTimeScale(
+                    part == nil && l.fps >= capHz ? capHz * 11 / 10 : Tile.gate(l.fps, maxHz: capHz)))
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
+        cfg.backgroundColor = CGColor.clear
         // the canvas draws the pointer itself, one picture behind your hand: a pointer inside the capture
         // is about 3 behind
         cfg.showsCursor = false
         // Live in-sight streams keep >= 3 pool buffers so Switcher's modalPreviewCache + t.layer.contents never
         // starve a 1 fps stream, while the OOS anchor stays compact at queueDepth = 2.
-        cfg.queueDepth = offSpaceSlow && l.fps == 1 ? 2 : max(Tile.pool(l.fps), 3)
+        cfg.queueDepth = offSpaceSlow && l.fps == 1 ? 2 : max(Tile.pool(l.fps, maxHz: capHz), 3)
         cfg.ignoreShadowsSingleWindow = true
         cfg.scalesToFit = true
-        if #available(macOS 14.2, *), part == nil {
-            cfg.includeChildWindows = false
+        if #available(macOS 14.2, *) {
+            if part == nil { cfg.includeChildWindows = false }
+            cfg.shouldBeOpaque = false
         }
         if let sub = cropSubRect, let o = on?.at {
             cfg.sourceRect = sub.offsetBy(dx: -o.x, dy: -o.y)
@@ -1163,6 +1217,7 @@ final class Tile: NSObject, SCStreamOutput {
                     self.shown = clearToZero ? nil : prevShown
                     self.shownMiniCrop = clearToZero ? nil : prevShownMiniCrop
                     self.streamSize = prevStreamSize
+                    self.streamScale = prevStreamScale
                     self.px = prevPx
                     self.filterAlone = prevFilterAlone
                     self.filterOn = prevFilterOn
@@ -1262,8 +1317,10 @@ final class Tile: NSObject, SCStreamOutput {
                 let activeBeforeMe = max(0, Tile.activeStreams - (reservedSlot ? 1 : 0))
                 let inFlightDelay = Tile.streamStartDelay(
                     activeStreams: activeBeforeMe,
-                    displayGateRemaining: DisplayGate.remaining(),
-                    sinceSpaceChange: CACurrentMediaTime() - Tile._lastSpaceChangeAt)
+                    displayGateRemaining: Tile.streamGateRemaining(),
+                    sinceSpaceChange: CACurrentMediaTime() - Tile._lastSpaceChangeAt,
+                    hardwareGateRemaining: Tile.hardwareGateRemaining(),
+                    priority: priority || self._priority)
                 if inFlightDelay > 0.005 {
                     if reservedSlot { Tile.activeStreams = max(0, Tile.activeStreams - 1) }
                     rollbackLocked()
@@ -1468,17 +1525,40 @@ final class Tile: NSObject, SCStreamOutput {
         cfRectFromRaw(cfValue(d, key))
     }
 
-    /// Skip bitmask for deeply idle static frames (strictly gated on > 2 s input, scroll & key idle):
-    /// focused/interacted tiles (`pointerActive`) cap at ~60 Hz (120 Hz) / full rate (60 Hz) so first-frame
-    /// scroll/hover responsiveness never sees 133-200 ms blind gaps; background tiles step down to ~15 Hz / ~7.5 Hz.
-    static func deepIdleSkipMask(quiet: Int, activeHz: Int, pointerActive: Bool = false) -> Int {
+    /// Pure gate for the 16 KB `videoDigestChange` fast path: decoupled from static `pointerActive` (`inside === t`)
+    /// so hands-off focused video/animation uses WyHash instead of full-frame `crc32_z`, while any mouse, scroll, or
+    /// key event wakes full-density scanning on frame 0 via `recentDirectInput`.
+    static func allowFastVideoPath(
+        sure: Bool, inputIdle: Double, scrollIdle: Double, keyIdle: Double, recentDirectInput: Bool, sinceLast: Double
+    ) -> Bool {
+        !sure && !recentDirectInput && inputIdle > 1.5 && scrollIdle > 1.5 && keyIdle > 1.5 && sinceLast < 0.07
+    }
+
+    /// Skip bitmask for deeply idle static or low-frequency (1–2 Hz caret/clock) frames once hands have been idle > 2 s:
+    /// - Pure static (`quiet > activeHz * 2`): ~15 Hz (`7` at 120 Hz) after 2 s, ~7.5 Hz (`15`) after 5 s.
+    /// - Sparse 1–2 Hz caret/clock (`sparseIdle > activeHz * 2`, `recentDiffCount <= 2`): steps `3 -> 7 -> 15` at
+    ///   120 Hz (`1 -> 3 -> 7` at 60 Hz), waking instantly on any direct input or > 2 diff burst.
+    /// - `pointerActive`: caps conservatively only when explicitly passed `true` for active interaction.
+    static func deepIdleSkipMask(
+        quiet: Int, activeHz: Int, pointerActive: Bool = false, sparseIdle: Int = 0, recentDiffCount: Int = 0
+    ) -> Int {
         if pointerActive {
             return activeHz >= 100 ? 1 : 0
         }
-        if quiet > activeHz * 5 {
+        if quiet > activeHz * 2 {
+            if quiet > activeHz * 5 {
+                return activeHz >= 100 ? 15 : activeHz >= 50 ? 7 : 3
+            }
+            return activeHz >= 100 ? 7 : activeHz >= 50 ? 3 : 1
+        }
+        guard sparseIdle > activeHz * 2, recentDiffCount <= 2 else { return 0 }
+        if sparseIdle > activeHz * 6 {
             return activeHz >= 100 ? 15 : activeHz >= 50 ? 7 : 3
         }
-        return activeHz >= 100 ? 7 : activeHz >= 50 ? 3 : 1
+        if sparseIdle > activeHz * 4 {
+            return activeHz >= 100 ? 7 : activeHz >= 50 ? 3 : 1
+        }
+        return activeHz >= 100 ? 3 : activeHz >= 50 ? 1 : 0
     }
 
     /// Under Tile.lock, at the stage's rate only. The stage frame's time (mach units) gives the frames the
@@ -1543,7 +1623,6 @@ final class Tile: NSObject, SCStreamOutput {
         let mine = (cur || s === retiring) && !lid && !odd
         let quick = fast
         let curFps = streamFps
-        let interacting = pointerActive
         let sides = cur ? edges : (s === retiring ? retiringEdges : nil)
         let watch = watched && !skipVideoLook
         let timed = Tile.recording && (fast || _priority)
@@ -1585,9 +1664,12 @@ final class Tile: NSObject, SCStreamOutput {
             appliedResetGen = resetGen
             digestValid = false
             videoDigestValid = false
+            scrollBandIndex = -1
             videoDigestBanUntil = 0
             videoDigestBanProbe = 0
             recentDiffs = 0
+            sparseIdle = 0
+            diffClock = (-99.0, -99.0, -99.0)
             unsure = nil
             sure = false
         }
@@ -1619,18 +1701,34 @@ final class Tile: NSObject, SCStreamOutput {
             wholeAt = now
             let activeHz = min(stageHz, max(curFps, 1))
             let fastCadence = quick || curFps >= 20
-            let deepIdle =
-                old == nil && all && fastCadence && !sure && quiet > activeHz * 2
-                && directIdle2s && scrollIdle > 2.0
+            let handsIdle2s =
+                directIdle2s && scrollIdle > 2.0
                 && Tile.restsDeep(inputIdle: inputIdle, keyIdle: keyIdle, sinceLast: sinceLast, hz: activeHz)
-            if deepIdle {
+            if !handsIdle2s {
+                sparseIdle = 0
+            }
+            let diffsInWindow =
+                (now - diffClock.t2 < 0.85 ? 1 : 0) + (now - diffClock.t1 < 0.85 ? 1 : 0)
+                + (now - diffClock.t0 < 0.85 ? 1 : 0)
+            let effectiveDiffCount = staticSkip == 0 ? max(recentDiffs.nonzeroBitCount, diffsInWindow) : diffsInWindow
+            let effectiveSparse = max(sparseIdle, quiet)
+            let canDeepIdle =
+                old == nil && all && fastCadence && !sure && handsIdle2s
+                && (quiet > activeHz * 2 || (effectiveSparse > activeHz * 2 && effectiveDiffCount <= 2))
+            let deepIdle: Bool
+            if canDeepIdle {
                 staticSkip &+= 1
-                let skipMask = Tile.deepIdleSkipMask(quiet: quiet, activeHz: activeHz, pointerActive: interacting)
+                let skipMask = Tile.deepIdleSkipMask(
+                    quiet: quiet, activeHz: activeHz, pointerActive: false,
+                    sparseIdle: effectiveSparse, recentDiffCount: effectiveDiffCount)
+                deepIdle = skipMask > 0
                 if skipMask > 0, (staticSkip & skipMask) != 0 {
                     stillFrame = true
                     quiet += 1
+                    sparseIdle += 1
                 }
             } else {
+                deepIdle = false
                 staticSkip = 0
             }
             var usedFastVideo = false
@@ -1647,17 +1745,33 @@ final class Tile: NSObject, SCStreamOutput {
                         digestValid = false
                         videoDigestValid = false
                         recentDiffs = (recentDiffs << 1) | 1
+                        diffClock = (diffClock.t1, diffClock.t2, now)
+                        sparseIdle = 0
                         row = 0
                         quiet = 0
                     }
                 } else {
-                    let allowFastVideo =
-                        !sure && !interacting && inputIdle > 1.5 && scrollIdle > 1.5 && keyIdle > 1.5
-                        && !Tile.recentDirectInput(within: 1.5, now: now) && sinceLast < 0.07
+                    let allowFastVideo = Tile.allowFastVideoPath(
+                        sure: sure, inputIdle: inputIdle, scrollIdle: scrollIdle, keyIdle: keyIdle,
+                        recentDirectInput: Tile.recentDirectInput(within: 1.5, now: now), sinceLast: sinceLast)
                     row = look(
                         surface, flowing: !sure && sinceLast < 2.1 / Double(max(activeHz, 1)),
                         fastVideo: allowFastVideo, now: now,
                         sides: sides, gapChecked: &gapChecked, isGapped: &isGapped, usedFastVideo: &usedFastVideo)
+                    if !isGapped {
+                        if row == nil {
+                            if handsIdle2s { sparseIdle += 1 }
+                        } else {
+                            let rapidBurst = now - diffClock.t2 < 0.25 || now - diffClock.t1 < 0.85
+                            diffClock = (diffClock.t1, diffClock.t2, now)
+                            if !handsIdle2s || rapidBurst {
+                                sparseIdle = 0
+                                staticSkip = 0
+                            } else {
+                                sparseIdle += 1
+                            }
+                        }
+                    }
                 }
                 if isGapped {
                     sure = false
@@ -1777,7 +1891,7 @@ final class Tile: NSObject, SCStreamOutput {
                         // and its other layers land apart in one frame. Two pictures less than half a frame apart are one
                         // frame: the newer replaces the older.
                         if let last = q.last, last.1 > 0, stageTime > last.1,
-                            stageTime - last.1 < Tile.second / UInt64(2 * stageHz)
+                            stageTime - last.1 < Tile.pacedDedupWindow(maxHz: min(stageHz, Tile._activeMaxHz))
                         {
                             q[q.count - 1] = (surface, stageTime)
                             overwritten += 1
@@ -1828,7 +1942,8 @@ final class Tile: NSObject, SCStreamOutput {
         if mine, cur, watch, !isMiniCropped { look(surface, now: now) }
     }
     private var head = HeadWatch()  // captureStateLock
-    private var inputIdle = 0.0, keyIdle = 0.0, staticSkip = 0  // captureStateLock
+    private var inputIdle = 0.0, keyIdle = 0.0, staticSkip = 0, sparseIdle = 0  // captureStateLock
+    private var diffClock = (t0: -99.0, t1: -99.0, t2: -99.0)  // captureStateLock: timestamps of last 3 diffs
     private var wholeAt = 0.0  // captureStateLock: when the picture before this one came
     private var lastCfg: SCStreamConfiguration?  // setupQueue
     var videoWatchMeta: (title: String, size: CGSize, offViewRetried: Bool)?  // main thread: MiniPlayer.watchMini
@@ -1859,6 +1974,7 @@ final class Tile: NSObject, SCStreamOutput {
             setupQueue.async {
                 self.captureStateLock.lock()
                 self.staticSkip = 0
+                self.sparseIdle = 0
                 self.captureStateLock.unlock()
             }
         }
@@ -1913,6 +2029,7 @@ final class Tile: NSObject, SCStreamOutput {
         c.scalesToFit = base.scalesToFit
         c.showsCursor = base.showsCursor
         c.pixelFormat = base.pixelFormat
+        c.backgroundColor = CGColor.clear
         c.queueDepth = queueDepth ?? base.queueDepth
         if #available(macOS 14.2, *) {
             c.includeChildWindows = base.includeChildWindows
@@ -2100,6 +2217,9 @@ final class Tile: NSObject, SCStreamOutput {
     private var videoDigestValid = false
     private var videoDigestShape = (w: 0, h: 0, bpr: 0)
     private var lastChangedVideoRow = 0
+    private var scrollBandDigest: UInt64 = 0
+    private var scrollBandIndex = -1
+    private var scrollBandShape = (w: 0, h: 0, bpr: 0)
     private var videoDigestBanUntil = 0.0
     private var videoDigestBanProbe = 0
     private var recentDiffs: UInt32 = 0
@@ -2121,6 +2241,7 @@ final class Tile: NSObject, SCStreamOutput {
         return now - last < seconds
     }
     #if HOOKS
+        private var lastLookUsedFullDigest = false
         static func resetDirectInputForTest() {
             directInputState.withLock { $0 = (-99.0, -99.0) }
         }
@@ -2128,6 +2249,11 @@ final class Tile: NSObject, SCStreamOutput {
             captureStateLock.lock()
             defer { captureStateLock.unlock() }
             return CACurrentMediaTime() < videoDigestBanUntil
+        }
+        var testLastLookUsedFullDigest: Bool {
+            captureStateLock.lock()
+            defer { captureStateLock.unlock() }
+            return lastLookUsedFullDigest
         }
     #endif
     // Shared 100 ms HID idle-time cache so all capture queues and VideoPart share one CGEventSource sample.
@@ -2202,17 +2328,48 @@ final class Tile: NSObject, SCStreamOutput {
     ) -> Int? {
         turn &+= 1
         flow = flowing ? flow + 1 : 0
-        if moved >= 8, turn % 7 < 5 {
-            if let sides {
-                gapChecked = true
-                if Tile.gap(s, sides) {
-                    isGapped = true
-                    return nil
+        #if HOOKS
+            lastLookUsedFullDigest = false
+        #endif
+        if moved >= 8 {
+            if turn % 7 < 5 {
+                if let sides {
+                    gapChecked = true
+                    if Tile.gap(s, sides) {
+                        isGapped = true
+                        return nil
+                    }
                 }
+                digestValid = false
+                videoDigestValid = false
+                return 0
             }
-            digestValid = false
-            videoDigestValid = false
-            return 0
+            // While continuous scroll/animation persists (`moved >= 8`), probe frames 5 and 6 with the 16 KB
+            // 16-strip WyHash digest plus the single `lastChangedBand` (~1.5% of frame) instead of running two
+            // 15 MB full-frame `crc32_z` scans back-to-back, preserving 100% of thin-line and sidebar scroll frames.
+            if now >= videoDigestBanUntil {
+                let isSeed =
+                    !videoDigestValid || videoDigestShape != (s.width, s.height, s.bytesPerRow)
+                    || scrollBandIndex != lastChangedBand || scrollBandShape != (s.width, s.height, s.bytesPerRow)
+                let probeRow = scrollProbeChange(
+                    s, seed: isSeed, sides: sides, gapChecked: &gapChecked, isGapped: &isGapped)
+                if isGapped { return nil }
+                digestValid = false
+                if !isSeed {
+                    recentDiffs = (recentDiffs << 1) | (probeRow == nil ? 0 : 1)
+                }
+                if probeRow == nil {
+                    videoDigestValid = false
+                    scrollBandIndex = -1
+                    moved = 0
+                    quiet += 1
+                    usedFastVideo = true
+                } else {
+                    quiet = 0
+                    moved += 1
+                }
+                return probeRow
+            }
         }
         let useFastVideo =
             fastVideo && now >= videoDigestBanUntil && quiet < 6
@@ -2242,6 +2399,9 @@ final class Tile: NSObject, SCStreamOutput {
             let seedVideo = fastVideo && now >= videoDigestBanUntil && (moved == 3 || recentDiffs.nonzeroBitCount == 4)
             // During the 6-frame false-negative probe window, scan full 64 bands (`part: nil`) so 24/30 fps
             // off-strip animations at 120 Hz cannot slip past a 1-frame or quarter-band check.
+            #if HOOKS
+                lastLookUsedFullDigest = true
+            #endif
             row = digestChange(
                 s, part: probingFalseNegative ? nil : (flow >= 16 ? turn & 3 : nil), seedVideo: seedVideo,
                 sides: sides, gapChecked: &gapChecked, isGapped: &isGapped)
@@ -2282,6 +2442,69 @@ final class Tile: NSObject, SCStreamOutput {
             hAcc = Tile.wyMix(hAcc ^ Tile.hashStrip64(rowPtr + off, count: stripBytes), 0x8bb8_4b93_962e_acc9)
         }
         return hAcc
+    }
+
+    /// Single-lock probe for `moved >= 8` frames 5 and 6: checks 16-row x 16-strip WyHash (16 KB) first so
+    /// continuous scrolling exits immediately without touching full-frame `crc32_z`, and falls back to the single
+    /// `lastChangedBand` (~1.5% of frame) when video rows match so thin progress bars never drop frames.
+    private func scrollProbeChange(
+        _ s: IOSurface, seed: Bool, sides: EdgeCheck?, gapChecked: inout Bool, isGapped: inout Bool
+    ) -> Int? {
+        let w = s.width
+        let h = s.height
+        let bpr = s.bytesPerRow
+        guard w > 0, h > 0, bpr >= w * 4,
+            s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241 || s.bytesPerElement == 4,
+            let base = s.lockedPixels()
+        else {
+            videoDigestValid = false
+            scrollBandIndex = -1
+            return 0
+        }
+        defer { s.unlock(options: .readOnly, seed: nil) }
+        gapChecked = true
+        if Tile.hasGap(base, w: w, h: h, bpr: bpr, sides) {
+            isGapped = true
+            return nil
+        }
+        let rowBytes = w * 4
+        var firstRow: Int?
+        var firstSlot: Int?
+        for i in 0..<16 {
+            let slot = (lastChangedVideoRow &+ i) & 15
+            let y = min(h - 1, (slot * 2 + 1) * h / 32)
+            let hash = Tile.hashVideoRow(base + y * bpr, rowBytes: rowBytes)
+            if seed || hash != videoRowDigests[slot] {
+                videoRowDigests[slot] = hash
+                if !seed, firstRow == nil {
+                    firstRow = max(1, y)
+                    firstSlot = slot
+                }
+            }
+        }
+        if let firstSlot { lastChangedVideoRow = firstSlot }
+        videoDigestShape = (w, h, bpr)
+        videoDigestValid = true
+        if !seed, let firstRow {
+            // Normal scroll hit in 16 KB: skip band CRC entirely.
+            scrollBandIndex = -1
+            return firstRow
+        }
+        let band = lastChangedBand & 63
+        let every = h >= 1200 ? 2 : 1
+        let y0 = band * h / 64
+        let y1 = max(y0 + 1, (band + 1) * h / 64)
+        var c: uLong = 0
+        for y in stride(from: y0, to: y1, by: every) {
+            c = crc32_z(c, base + y * bpr, rowBytes)
+        }
+        let digest = UInt64(c)
+        let bandChanged = !seed && digest != scrollBandDigest
+        scrollBandDigest = digest
+        scrollBandIndex = band
+        scrollBandShape = (w, h, bpr)
+        if seed { return 0 }
+        return bandChanged ? max(1, y0) : nil
     }
 
     /// Lightweight 16-row x 16-strip inline WyHash digest (~16 KB/frame, zero C FFI) for hands-off active
@@ -2555,10 +2778,13 @@ final class Tile: NSObject, SCStreamOutput {
     func rest(notifySlotFreed: Bool = true) {
         shown = nil
         shownMiniCrop = nil
+        streamScale = 0
         lod = LOD(res: 0, fps: 0)
         lodGen += 1
         let restGen = lodGen
         offSpaceSlow = false
+        focusLeftInsideAt = 0
+        wasFocusInside = false
         startDeferUntil = 0
         startDeferGen &+= 1
         deferredFresh = false
@@ -2581,9 +2807,12 @@ final class Tile: NSObject, SCStreamOutput {
             self.captureStateLock.lock()
             self.digestValid = false
             self.videoDigestValid = false
+            self.scrollBandIndex = -1
             self.videoDigestBanUntil = 0
             self.videoDigestBanProbe = 0
             self.recentDiffs = 0
+            self.sparseIdle = 0
+            self.diffClock = (-99.0, -99.0, -99.0)
             self.unsure = nil
             self.captureStateLock.unlock()  // the next stream's first picture is new, also of a page that stood still
             Tile.lock.lock()

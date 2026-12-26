@@ -5,9 +5,18 @@ import ScreenCaptureKit
 /// Thread-safe caches for browser AX lookups on `mediaQueue` so missing tab strips and unchanged video pages
 /// are not re-walked on every 2 s poll.
 final class MediaLookupCache {
+    struct SongCacheEntry {
+        var title: String
+        var playing: Bool
+        var size: CGSize
+        var at: Double
+        var hasPlayer: Bool
+        var song: Song
+    }
     private let lock = NSLock()
     private var tabStripMissAt: [CGWindowID: Double] = [:]
     private var postedByID: [CGWindowID: (title: String, part: String, at: Double, song: Song?)] = [:]
+    private var songByID: [CGWindowID: SongCacheEntry] = [:]
 
     func shouldSkipTabStripSearch(for id: CGWindowID, now: Double, ttl: Double = 10.0) -> Bool {
         lock.lock()
@@ -46,10 +55,41 @@ final class MediaLookupCache {
         lock.unlock()
     }
 
+    /// Returns a cached `songOf()` result for `(windowID, title, playing)` with a cooldown on resize-only
+    /// changes so Focus/Split/fullscreen resizes never re-walk 1,000+ AX nodes when the track did not change.
+    func cachedSong(
+        for id: CGWindowID, title: String, playing: Bool, size: CGSize, now: Double,
+        resizeCooldown: Double = 8.0, stableTTL: Double = 15.0
+    ) -> Song? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = songByID[id], entry.title == title, entry.playing == playing else { return nil }
+        let sameSize = abs(entry.size.width - size.width) <= 2 && abs(entry.size.height - size.height) <= 2
+        let ttl = sameSize ? stableTTL : resizeCooldown
+        guard now - entry.at < ttl else { return nil }
+        return entry.song
+    }
+
+    func storeSong(
+        for id: CGWindowID, title: String, playing: Bool, size: CGSize, at now: Double, hasPlayer: Bool, song: Song
+    ) {
+        lock.lock()
+        songByID[id] = SongCacheEntry(
+            title: title, playing: playing, size: size, at: now, hasPlayer: hasPlayer, song: song)
+        lock.unlock()
+    }
+
+    func invalidateSong(for id: CGWindowID) {
+        lock.lock()
+        songByID.removeValue(forKey: id)
+        lock.unlock()
+    }
+
     func prune(keeping validIDs: Set<CGWindowID>) {
         lock.lock()
         tabStripMissAt = tabStripMissAt.filter { validIDs.contains($0.key) }
         postedByID = postedByID.filter { validIDs.contains($0.key) }
+        songByID = songByID.filter { validIDs.contains($0.key) }
         lock.unlock()
     }
 }
@@ -1026,13 +1066,28 @@ extension CanvasView {
         let now = CACurrentMediaTime()
         let said = songIn(title, app: app, profile: profile)
         let size = axFrame(ax)?.size ?? .zero
+        let playing = t.keySaid ?? (t.media == .audio)
         // Keep the last real song read from this player if a transient AX pass returns nothing and the window
         // title is only the bare app name (e.g. YouTube Music or Spotify Web Player).
         let kept = shouldKeepKnownSong(known: t.songHeard, fallback: said, app: app) ? t.songHeard : nil
         if let n = t.songName {
-            if t.songTitle == title, t.songSize == size, t.songSure || now - t.songAt < 1.5, axWords(n) == t.songSaid {
-                return t.songHeard
+            let sameTitle = t.songTitle == title && (t.songSure || now - t.songAt < 1.5) && axWords(n) == t.songSaid
+            if sameTitle {
+                if t.songSize == size { return t.songHeard }
+                // Resize-only change (e.g. Split/Focus/fullscreen): keep cached song within cooldown instead of
+                // re-walking 1,000+ AX nodes when neither title nor playback state changed.
+                if t.songAt > 0,
+                    let hit = mediaState.cache.cachedSong(
+                        for: t.id, title: title, playing: playing, size: size, now: now)
+                {
+                    t.songSize = size
+                    return hit
+                }
             }
+        } else if t.songAt > 0, !t.songThin,
+            let hit = mediaState.cache.cachedSong(for: t.id, title: title, playing: playing, size: size, now: now)
+        {
+            return posted(t, ax, title: title, isWeb: true) ?? (kept ?? hit)
         } else if now - t.songAt < (t.songThin ? 1.5 : t.songBar == nil && t.songBlanks > 10 ? 30 : 3) {
             return posted(t, ax, title: title, isWeb: true) ?? (kept ?? (t.songTitle == title ? t.songHeard : said))
         }  // a slider with no name: a song is there, so soon again
@@ -1079,6 +1134,10 @@ extension CanvasView {
             : Song(
                 title: p.song.title.isEmpty ? said.title : p.song.title, by: p.song.by.isEmpty ? said.by : p.song.by,
                 cover: p.song.cover)
+        let playingNow = p.keys[1].flatMap(keyPlays) ?? playing
+        mediaState.cache.storeSong(
+            for: t.id, title: title, playing: playingNow, size: size, at: now, hasPlayer: p.name != nil,
+            song: t.songHeard)
         log(
             "song: window \(t.id), \(p.asked) elements in \(Int((CACurrentMediaTime() - now) * 1000)) ms, player \(p.name != nil), artist \(!t.songHeard.by.isEmpty), cover \(p.song.cover.map { "\(Int($0.width * size.width))x\(Int($0.height * size.height))" } ?? "none"), buttons \(p.keys.filter { $0 != nil }.count), can seek \(t.songSlides), its button says \(p.keys[1].flatMap(keyPlays).map { $0 ? "it plays" : "it stands" } ?? "nothing")"
         )

@@ -95,7 +95,7 @@ extension CanvasView {
     /// Refreshes `canvasSnap` or `focusSnap` asynchronously on `Backgrounds.queue` so `enterFull`/`endFull` never
     /// lock a 30 MB Retina IOSurface or copy pixels on the main thread.
     func scheduleTileSnap(_ t: Tile, forFocus: Bool, minAge: Double = 1.5) {
-        guard t.sizing == nil, t.morphHold == nil else { return }
+        guard !SystemPressure.isActive(), t.sizing == nil, t.morphHold == nil else { return }
         let now = CACurrentMediaTime()
         if let cur = forFocus ? t.focusSnap : t.canvasSnap,
             snapMatches(cur, target: t.size, tile: t)
@@ -308,15 +308,17 @@ extension CanvasView {
     /// The canvas has another size: it went to another screen, or into full screen. The view of a window in it fills that
     /// too. The browser follows at the end of a drag of the canvas's edge.
     func refill(_ t: Tile) {
-        if !inLiveResize, fills(t) { sizeLanded(t, focusSize, immediate: true) }
+        if !inLiveResize, fills(t), page?.id != t.id { sizeLanded(t, focusSize, immediate: true) }
         cam = tileView(t)
         apply()
+        layoutHeadBar()
         refilled = (t.id, cam)
     }
     /// The window whose view the canvas shows, at rest.
     var viewed: Tile? {
         focus.flatMap {
-            !Tile.quitting && fly == nil && steering == nil && page == nil && cam.near(tileView($0)) ? $0 : nil
+            !Tile.quitting && fly == nil && steering == nil && (page == nil || page?.id == $0.id)
+                && cam.near(tileView($0)) ? $0 : nil
         }
     }
     /// Focus is over, whatever ended it: the window gets its own size back immediately so it morphs with the
@@ -432,8 +434,11 @@ extension CanvasView {
     }
     @discardableResult func edgeHome(_ t: Tile) -> CGPoint? {
         edgePast = 0
-        guard let r = place(t), let d = stageRect(t), var p = CGEvent(source: nil)?.location, p.x >= d.minX,
-            p.y >= d.minY
+        guard let r = place(t),
+            let d =
+                (page?.id == t.id && pageWideCrop != nil
+                    ? stageBounds.at(CGPoint(x: r.midX, y: r.midY)) ?? r : stageRect(t)),
+            var p = CGEvent(source: nil)?.location, p.x >= d.minX, p.y >= d.minY
         else { return nil }
         // as pointer() does: a push can stand past the last display
         p = CGPoint(x: min(p.x, d.maxX - 1), y: min(p.y, d.maxY - 1))
@@ -453,7 +458,8 @@ extension CanvasView {
     func syncFocusTileScanout(_ t: Tile) {
         let veilClear = t.veil.map { $0.opacity < 0.01 && ($0.animationKeys()?.isEmpty ?? true) } ?? true
         let directScanout =
-            bg.isHidden && splitPair == nil && t === focus && t.paused == nil && t.frost == nil && veilClear
+            bg.isHidden && splitPair == nil && (page != nil ? t.id == page?.id : t === focus) && t.paused == nil
+            && t.frost == nil && veilClear
         let wantRadius: CGFloat = directScanout ? 0 : Chrome.radius * t.zoom
         if t.layer.cornerRadius != wantRadius { t.layer.cornerRadius = wantRadius }
         if t.layer.masksToBounds != !directScanout { t.layer.masksToBounds = !directScanout }
@@ -464,6 +470,8 @@ extension CanvasView {
     /// the window's round corners, light ones on a dark page with Paper. The canvas's layers are not drawn
     /// then.
     func solid(_ on: Bool) {
+        // Hold off snapping the canvas background to black while the entry cinema curtain is still fading in.
+        if on, pageGlidePending != nil { return }
         guard bg.isHidden != on else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -474,13 +482,18 @@ extension CanvasView {
         layGlass()  // macOS blurs nothing behind black
         for t in tiles.values {
             let kept =
-                splitPair == nil ? t === focus : inSplit(t)
+                page != nil ? t.id == page?.id : (splitPair == nil ? t === focus : inSplit(t))
             let other = on && !kept
             if other {
                 t.layer.isHidden = true
                 t.shadow.isHidden = true
                 t.strip.isHidden = true
-            } else if !on, !t.closing {
+            } else if on {
+                if page != nil {
+                    t.strip.isHidden = true
+                    t.shadow.isHidden = true
+                }
+            } else if !t.closing {
                 let under = isHiddenCard(t)
                 t.layer.isHidden = under && (pile(t)?.firstIndex(of: t) ?? 0) > 3
                 t.shadow.isHidden = t.layer.isHidden
@@ -488,9 +501,12 @@ extension CanvasView {
             }
             syncFocusTileScanout(t)
             t.layer.backgroundColor =
-                on && kept ? .black : Tokens.placeholder(light: HotSettings.shared.themeLight).cgColor
+                on && kept
+                ? .black
+                : (t.layer.contents == nil ? Tokens.placeholder(light: HotSettings.shared.themeLight).cgColor : nil)
         }
         layoutRing()
+        syncSteadyLightForDirectScanout()
     }
     /// The toolbar and the map, for as long as you use them.
     func showBars() {
@@ -532,6 +548,7 @@ extension CanvasView {
             addSubview(bar)
             focusBar = bar
         }
+        layoutHeadBar()
         headUp = true
         headGenState &+= 1
         setGlassActive(bar, true)
@@ -600,6 +617,15 @@ extension CanvasView {
     /// With the title out, the last 4 points at the top: the pointer is the canvas's there, so one more push
     /// goes on to the Mac's menu bar.
     var headRim: CGRect? { headUp ? CGRect(x: 0, y: bounds.maxY - 4, width: bounds.width, height: 4) : nil }
+    /// Repositions the Focus Bar vertically so notch vs notchless menu-bar clearance stays exact across displays.
+    func layoutHeadBar() {
+        guard let bar = focusBar else { return }
+        let menuBar = (window?.screen?.safeAreaInsets.top ?? 0) > 0 ? 0 : NSStatusBar.system.thickness + 6
+        let origin = NSPoint(
+            x: ((bounds.width - bar.frame.width) / 2).rounded(), y: bounds.height - menuBar - 6 - bar.frame.height)
+        if bar.frame.origin != origin { bar.setFrameOrigin(origin) }
+    }
+
     /// Unified Top Focus Bar: Exit focus (Press[0]), window name + menu (Press[1]), compact Now Playing toggle
     /// when audio is present, consolidated `⋯` overflow, and Close.
     private func headView(_ t: Tile) -> NSView {
@@ -676,7 +702,7 @@ extension CanvasView {
         menu.setAccessibilityRole(.menuButton)
         var rx = W - 32
         _ = button(rx, 28, Copy.Tip.close, "xmark") { [weak self] in
-            if let s = self, let t = s.tiles[id] { s.closeWindow(t) }
+            if let s = self, let t = s.tiles[id] { s.requestClose(t) }
         }
         rx -= moreW + 2
         _ = button(rx, moreW, Copy.Tip.more, "ellipsis") { [weak self] in

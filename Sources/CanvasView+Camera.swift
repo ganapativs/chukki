@@ -7,6 +7,19 @@ func linkHolds(
     visible && proMotion && idleFor <= hold
 }
 
+/// Lightweight 30 Hz edge/bar/cursor-shape watcher used while `Hand` already draws the 120 Hz cursor on
+/// `chukki.hand` and the main-thread `CADisplayLink` stays paused. Self-stops after ~250 ms of stillness (0 wakeups/s
+/// at rest) and cancels cleanly in `deinit`.
+private final class HandWatchBox {
+    var timer: DispatchSourceTimer?
+    var stillTicks = 0
+    deinit {
+        timer?.cancel()
+        timer = nil
+    }
+}
+private var handWatchAssocKey: UInt8 = 0
+
 extension CanvasView {
     private static var pendingSwap: [CGWindowID: Any] = [:]
     private static var onesSwap: [CGWindowID: (Any, UInt64)] = [:]
@@ -194,10 +207,81 @@ extension CanvasView {
         return nil
     }
 
+    private var handWatchBox: HandWatchBox {
+        if let box = objc_getAssociatedObject(self, &handWatchAssocKey) as? HandWatchBox { return box }
+        let box = HandWatchBox()
+        objc_setAssociatedObject(self, &handWatchAssocKey, box, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return box
+    }
+
+    private func stopHandWatch() {
+        let box = handWatchBox
+        box.timer?.cancel()
+        box.timer = nil
+        box.stillTicks = 0
+    }
+
+    /// Runs lightweight 30 Hz edge/bar/cursor-shape checks without main-thread `CATransaction`s while `Hand` draws
+    /// the 120 Hz cursor off-main and `CADisplayLink` is paused; cancels itself after ~250 ms of cursor stillness.
+    private func armHandWatch() {
+        let box = handWatchBox
+        box.stillTicks = 0
+        guard box.timer == nil else { return }
+        let t = DispatchSource.makeTimerSource(queue: .main)
+        t.schedule(deadline: .now() + .milliseconds(33), repeating: .milliseconds(33), leeway: .milliseconds(5))
+        t.setEventHandler { [weak self, weak box] in
+            guard let self, let box else { return }
+            guard self.inside != nil, hand != nil, !self.outOfSight, !self.systemAsleep,
+                self.link?.isPaused != false
+            else {
+                self.stopHandWatch()
+                return
+            }
+            if let p = CGEvent(source: nil)?.location {
+                if p != self.handWas {
+                    box.stillTicks = 0
+                    Tile.noteDirectInput(scroll: false)
+                    self.followHand(stagePoint: p)
+                    if self.inside != nil { self.refreshCursorShape() }
+                } else {
+                    box.stillTicks += 1
+                    if box.stillTicks >= 8 { self.stopHandWatch() }
+                }
+            } else {
+                self.stopHandWatch()
+            }
+        }
+        box.timer = t
+        t.resume()
+    }
+
+    /// True when `Hand` owns 120 Hz cursor drawing inside a tile and nothing else needs the main-thread `CADisplayLink`,
+    /// so pointer movement can stay on the lightweight 30 Hz edge/bar watcher instead of spinning 120 CA commits/s.
+    func shouldDeferLinkToHand(now: Double) -> Bool {
+        guard inside != nil, hand != nil, !pipInside, fly == nil, steering == nil, !landingLODDue,
+            !streamsCheckDue, drag == nil, mini?.held != true, mapPart == mapWant, playBar?.moving != true,
+            lastMove <= now, !Backgrounds.isParallaxSpringRunning, afterFlight == nil, !dipped,
+            cursorHasArtwork, !cursor.isHidden, now - inAt >= 0.05,
+            NSEvent.modifierFlags.intersection([.command, .control]).isEmpty
+        else { return false }
+        Tile.lock.lock()
+        let pacing = !Tile.paced.isEmpty || now - Tile.pacedAt < 0.05
+        Tile.lock.unlock()
+        return !pacing
+    }
+
     /// The display link sleeps when nothing moves (tick, idle). A camera move, the pointer in a tile or a
     /// level-of-detail change wakes it; a picture does not. Suppressed while a Space-swipe freeze is active.
-    func wake() {
-        guard !systemAsleep, CACurrentMediaTime() >= swipeFreezeUntil else { return }
+    /// When `Hand` already draws the 120 Hz cursor inside a tile and nothing else needs main-thread ticks, keeps the
+    /// main `CADisplayLink` paused and runs the lightweight self-stopping 30 Hz edge/bar/cursor-shape watcher instead.
+    func wake(force: Bool = false) {
+        let now = CACurrentMediaTime()
+        guard !systemAsleep, now >= swipeFreezeUntil else { return }
+        if !force, link?.isPaused != false, shouldDeferLinkToHand(now: now) {
+            armHandWatch()
+            return
+        }
+        stopHandWatch()
         idle = 0
         Tile.lock.lock()
         Tile.asleep = false
@@ -266,7 +350,9 @@ extension CanvasView {
         // isolated blinking carets stay asleep.
         if !tick, !Self.onesSwap.isEmpty || more {
             let now = CACurrentMediaTime()
-            if more || now - lastPacedWakeAt < 0.08 || Tile.recentDirectInput(within: 0.5, now: now) { wake() }
+            if more || now - lastPacedWakeAt < 0.08 || Tile.recentDirectInput(within: 0.5, now: now) {
+                wake(force: true)
+            }
             if !Self.onesSwap.isEmpty { lastPacedWakeAt = now }
         }
         guard !Self.pendingSwap.isEmpty else { return pacing }
@@ -393,10 +479,11 @@ extension CanvasView {
     private func uncoverForCamera(_ target: Camera) {
         guard !lids.isEmpty else { return }
         let near = bounds.insetBy(dx: -bounds.width / 2, dy: -bounds.height / 2)
-        let mainFrame = window?.screen?.frame ?? NSScreen.main?.frame ?? .zero
+        let real = Self.realScreenFrames()
+        let realFrames = real.isEmpty ? [window?.screen?.frame ?? NSScreen.main?.frame ?? .zero] : real
         var anyUncover = false
         for (id, w) in lids {
-            if CanvasView.lidOverlapsMain(w.frame, mainFrame: mainFrame) {
+            if CanvasView.lidOverlapsAnyRealScreen(w.frame, realFrames: realFrames) {
                 anyUncover = true
                 break
             }
@@ -736,14 +823,19 @@ extension CanvasView {
         // zoom had late frames.
         if idle > 3 {
             let now = CACurrentMediaTime()
-            // Keep ProMotion warm only on VRR displays (> 60 Hz), never during a Space swipe, and hold for 2.0 s
-            // inside a tile after recent scroll/input (dropping to 0.5 s when hands are idle).
+            // Keep ProMotion warm only on VRR overview when neither `solid(true)` nor `directTile` is active, never
+            // during a Space swipe, and pause immediately when `Hand` owns 120 Hz cursor drawing inside a tile.
             let proMotion = (window?.screen?.maximumFramesPerSecond ?? 60) > 60
             let swipeQuiet = now - fingersAt >= 1.5
+            let canStir = Self.mayStir(solidActive: bg.isHidden, directActive: directTile != nil)
+            let handOwnsCursor = inside != nil && hand != nil
             let hold = inside != nil ? (Tile.recentDirectInput(within: 2.0, now: now) ? 2.0 : 0.5) : Tokens.linkHold
-            if !linkHolds(
-                visible: !outOfSight && swipeQuiet, idleFor: now - restAt, proMotion: proMotion, hold: hold)
+            if !canStir || handOwnsCursor
+                || !linkHolds(
+                    visible: !outOfSight && swipeQuiet, idleFor: now - restAt, proMotion: proMotion, hold: hold)
             {
+                if !awake.isHidden { awake.isHidden = true }
+                lastTick = 0
                 link.isPaused = true
             } else {
                 stir()
@@ -760,17 +852,27 @@ extension CanvasView {
         frameDue = true
         frameTimer.schedule(deadline: .now() + early, leeway: .nanoseconds(0))
     }
+    /// Pure gate for `stir()`: never draw a `zPosition = 9999` translucent layer over `solid(true)` (`bg.isHidden`)
+    /// or active Metal `Presenter` direct scanout (`directTile != nil`).
+    static func mayStir(solidActive: Bool, directActive: Bool) -> Bool {
+        !solidActive && !directActive
+    }
     /// A point nobody sees (black at 1 or 2%) changes in every frame of the hold. The display link alone did
     /// not keep the screen at 120 Hz: with nothing new on it, the next zoom into a window had one 19 ms frame
     /// about 120 ms in (11 of 30 zooms, against 1 of 28 with the point).
     func stir() {
+        guard Self.mayStir(solidActive: bg.isHidden, directActive: directTile != nil) else {
+            if !awake.isHidden { awake.isHidden = true }
+            return
+        }
         if awake.superlayer == nil {
             awake.frame = CGRect(x: 2, y: 2, width: 1, height: 1)
             awake.zPosition = 9999
             awake.backgroundColor = .black
-            awake.actions = Chrome.still("opacity")
+            awake.actions = Chrome.still("opacity", "hidden")
             layer?.addSublayer(awake)
         }
+        if awake.isHidden { awake.isHidden = false }
         awake.opacity = awake.opacity > 0.015 ? 0.01 : 0.02
     }
     func frame(_ link: CADisplayLink) {
@@ -829,10 +931,14 @@ extension CanvasView {
     }
 
     func stepStreams(now: Double, most: Int) -> Int {
-        // Landing frame +1: trigger full LOD and stream reconciliation one frame after the flight commits its landing.
+        // Landing frame +1: dispatch full LOD and stream reconciliation asynchronously right after this tick's
+        // `CATransaction.commit()` so `updateLOD(force: true)` never stalls the display-link frame commit (5-11 ms).
         if fly == nil, steering == nil, landingLODDue {
             landingLODDue = false
-            updateLOD(force: true)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.fly == nil, self.steering == nil else { return }
+                self.updateLOD(force: true)
+            }
         }
         // Keep SCStream reconfigurations completely frozen during active flights so replayd/WindowServer never stall
         // mid-animation; only start a first stream for a blank tile that has no picture at all yet.
@@ -861,10 +967,13 @@ extension CanvasView {
         for visibleFirst in [true, false] {
             for t in tiles.values
             where !Tile.held && !t.rests && (t.want == nil || t.slow || t.lod.res == 0)
-                && t.wanted.fps > 0 && (t.wanted != t.lod || swap(t) || t.miniCropDue || t.offSpaceSlow)
+                && t.wanted.fps > 0
+                && (t.wanted != t.lod || t.scaleDue || swap(t) || t.miniCropDue || t.offSpaceSlow)
                 && (t.wanted.fps > 1) == visibleFirst
             {
-                guard streamMayChange(t.wanted, t.lod, moving: moving) || swap(t) || t.miniCropDue || t.offSpaceSlow
+                guard
+                    streamMayChange(t.wanted, t.lod, moving: moving) || t.scaleDue || swap(t) || t.miniCropDue
+                        || t.offSpaceSlow
                 else {
                     pendingMore = true
                     continue
@@ -936,6 +1045,7 @@ extension CanvasView {
             if at != handAt {
                 handStill = 0
                 handAt = at
+                Tile.noteDirectInput(scroll: false)
             } else {
                 handStill += 1
             }
@@ -952,6 +1062,7 @@ extension CanvasView {
             if at != handAt {
                 handStill = 0
                 handAt = at
+                Tile.noteDirectInput(scroll: false)
             } else {
                 handStill += 1
             }
@@ -1068,6 +1179,10 @@ extension CanvasView {
             && (now >= lastMove || bg.isHidden)
         // not before the window has the screen's size: the theme, not a black rim, shows until then
         solid(splitPair != nil || page != nil || (full && focus.map { edgeToEdge($0) && $0.sizing == nil } == true))
+        if !Self.mayStir(solidActive: bg.isHidden, directActive: directTile != nil), !awake.isHidden {
+            awake.isHidden = true
+        }
+        syncSteadyLightForDirectScanout()
         if idle > 3 {
             Tile.lock.lock()
             Tile.asleep = true
@@ -1159,11 +1274,26 @@ extension CanvasView {
         }
     }
 
+    /// Pure rule for whether the main-thread `CADisplayLink` must stay awake solely for pointer drawing:
+    /// needed for floating PiP, when `Hand` is unavailable, or for the first 50 ms on tile entry (`h.aim` + cursor
+    /// unhide). Once `Hand` owns 120 Hz cursor drawing on `chukki.hand`, main-thread ticks yield to `Hand`.
+    static func needsMainLinkForPointer(
+        inside: Bool, pipInside: Bool, hasHand: Bool, handStill: Int, sinceEnter: Double
+    ) -> Bool {
+        (pipInside && (handStill < 2 || sinceEnter < 0.15))
+            || (inside && (hasHand ? sinceEnter < 0.05 : (handStill < 2 || sinceEnter < 0.15)))
+    }
+
     /// Single predicate owning whether any feature needs the 120 Hz display link to keep ticking.
+    /// When `Hand` already draws the 120 Hz cursor off-main inside a tile (`inside != nil && hand != nil`), the main
+    /// display link does not need to spin at 120 Hz once initial cursor setup (`inAt`) finishes.
     func hasActiveMotion(now: Double, budget: Int, most: Int, keys: Bool, pacing: Bool) -> Bool {
-        fly != nil || steering != nil || landingLODDue || budget < most || keys || pacing || mini?.held == true
+        let mainPointerActive = Self.needsMainLinkForPointer(
+            inside: inside != nil, pipInside: pipInside, hasHand: hand != nil, handStill: handStill,
+            sinceEnter: now - inAt)
+        return fly != nil || steering != nil || landingLODDue || budget < most || keys || pacing || mini?.held == true
             || mapPart != mapWant || playBar?.moving == true || lastMove > now || Backgrounds.isParallaxSpringRunning
-            || ((inside != nil || pipInside) && (handStill < 2 || now - inAt < 0.15))
+            || mainPointerActive
     }
 
     func report() {
@@ -1253,6 +1383,7 @@ extension CanvasView {
             // Use the active display's capture scale (matching Tile.setLOD and snapMatches) so moving from a 1x
             // screen to a 2x Retina or 4K reach > 1 display heals any stale 1x stream immediately.
             let captureScale = tileCaptureScale
+            Tile.captureScale = captureScale
             for (t, got) in widths where still && t.window != nil && got > 0 && t.lod == t.wanted {
                 let want = max(64, Int(t.size.width * captureScale * t.lod.res))
                 guard got + 2 < want, t0 - t.lodAt > 1, t.healed != want else {

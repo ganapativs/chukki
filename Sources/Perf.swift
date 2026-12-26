@@ -36,8 +36,14 @@ final class Perf {
     private var screensWere = "", system = SystemLoad(), sampler: DispatchSourceTimer?, watchdog: DispatchSourceTimer?,
         askedAt = 0.0, samplerAway = false
     // the main thread's
-    private var running = false, away = false, screensDue = false, probe: GlassProbe?,
+    private var running = false, away = false, screensDue = false, probeRetryPending = false, probe: GlassProbe?,
         observers: [(NotificationCenter, NSObjectProtocol)] = []
+    var swipeFingerCount: Int32 = 0
+    /// True when GlassProbe may wake for a Space swipe; skips 4-finger Mission Control swipes to avoid adding
+    /// cross-process Metal fences during Mission Control Space drags.
+    static func shouldWakeGlassProbe(changed: Bool, fingerCount: Int32) -> Bool {
+        changed || fingerCount < 4
+    }
     private var move: (kind: String, from: Double, to: Double, gaps: [Double], work: Double, commit: Double)?
     private var swipe: (from: Double, until: Double, changed: Bool, seen: Bool, server: Double?)?
     private(set) var late = 0
@@ -177,7 +183,18 @@ final class Perf {
     }
     /// The dot is on the canvas's screen and counts by its rate: another screen gets another dot.
     private func fitProbe() {
-        guard running, let s = canvasScreen(), s.localizedName != stageName, probe?.fits(s) != true else { return }
+        guard running else { return }
+        guard DisplayGate.isQuiet(), !(Tile.isSystemAsleep?() ?? false), !(Ears.isLidAway?() ?? false) else {
+            guard !probeRetryPending else { return }
+            probeRetryPending = true
+            DisplayGate.whenQuiet { [weak self] in
+                guard let self else { return }
+                self.probeRetryPending = false
+                self.fitProbe()
+            }
+            return
+        }
+        guard let s = canvasScreen(), !isChukkiStage(s.displayID), probe?.fits(s) != true else { return }
         probe?.close()
         probe = GlassProbe(s)
     }
@@ -439,6 +456,9 @@ final class Perf {
     /// Three fingers move, or another desktop is there. The window server's own work in it is counted, not only this app's.
     func swiping(changed: Bool = false) {
         guard running, !screenLocked() else { return }  // behind the lock screen nothing is on the glass
+        guard Self.shouldWakeGlassProbe(changed: changed, fingerCount: max(swipeFingerCount, currentFingers())) else {
+            return
+        }
         let seen = canvasSeen()
         // Keep GlassProbe asleep for Space swipes that neither start on nor land on Chukki's Space.
         if swipe == nil, !seen { return }

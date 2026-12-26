@@ -9,7 +9,14 @@ enum Chrome {
     /// 0.75 (the dragged strength). A tile shows it at rest by opacity (0.45 of 0.75, Paper 0.24). The middle
     /// is cut out so a fading tile shows no black slab. Then a contact line, blur 1.5 at 0.6, tight on the
     /// edge.
-    static let margin: CGFloat = 56, radius: CGFloat = 10, side = 2 * (margin + radius) + 2
+    static let margin: CGFloat = 56
+    /// Matches macOS 26+ 16 pt continuous window corners plus 1 pt of dark AA fringe so corners clip cleanly
+    /// with zero interior loss and zero extra compositor passes.
+    static let radius: CGFloat = {
+        if #available(macOS 26.0, *) { return 17 }
+        return 10
+    }()
+    static let side = 2 * (margin + radius) + 2
     static let shadow: CGImage? = {
         let k: CGFloat = 2
         let inner = (side - 2 * margin) * k  // pixels: Core Graphics does not scale shadow values by the transform
@@ -33,7 +40,7 @@ enum Chrome {
     }()
     /// Pre-baked 9-slice focus glow per colour (blur 8, alpha 0.30, centre cleared): gives the same soft halo around
     /// the focused window without a live offscreen shadow pass over a 120 Hz tile.
-    static let glowMargin: CGFloat = 20, glowRadius: CGFloat = 12, glowSide = 2 * (glowMargin + glowRadius) + 2
+    static let glowMargin: CGFloat = 20, glowRadius: CGFloat = radius + 2, glowSide = 2 * (glowMargin + glowRadius) + 2
     private static var glowCache: [String: CGImage] = [:]
     static func glow(for color: NSColor) -> CGImage? {
         let s = color.usingColorSpace(.sRGB) ?? color
@@ -1000,7 +1007,7 @@ extension CanvasView {
             rename(t)
         }
     }
-    @objc func closeItem(_ i: NSMenuItem) { closeAll(meant(i)) }
+    @objc func closeItem(_ i: NSMenuItem) { requestClose(meant(i)) }
     @objc func takeOutItem(_ i: NSMenuItem) { if let t = tiles[CGWindowID(i.tag)] { takeOut(t) } }
     @objc func swapSidesItem(_ i: NSMenuItem) { swapSplitPair(of: tiles[CGWindowID(i.tag)]) }
     @objc func stackWithItem(_ i: NSMenuItem) {

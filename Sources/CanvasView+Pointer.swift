@@ -7,26 +7,33 @@ import AppKit
 /// is free 11 ms after a jump instead of 264 ms (do=holdtest). The call is deprecated, not gone; it is found by
 /// name, and a test row fails if it is missing.
 func warp(_ p: CGPoint) {
-    _ = noJumpFreeze
     hand?.aim(nil)  // the next frame, or goIn, says where it is then
     let t0 = CACurrentMediaTime()
     CGWarpMouseCursorPosition(p)
     slow("warp: the jump", t0)
-    let t1 = CACurrentMediaTime()
-    CGAssociateMouseAndMouseCursorPosition(1)
-    slow("warp: the hand joined again", t1)
+    // Skip synchronous CGAssociateMouseAndMouseCursorPosition(1) when suppression interval 0 already succeeded.
+    if !noJumpFreezeOK {
+        let t1 = CACurrentMediaTime()
+        CGAssociateMouseAndMouseCursorPosition(1)
+        slow("warp: the hand joined again", t1)
+    }
     lastWarp = CACurrentMediaTime()
 }
 // Main thread: where you last saw the pointer, always a point of your screen: in a tile where it is drawn, never on
 // the hidden display.
 var seenAt = CGPoint.zero
 var lastWarp = 0.0  // main thread: when the pointer last jumped, 0 after the next move (pointer())
-private let noJumpFreeze: Void = {
+private let noJumpFreezeOK: Bool = {
     guard let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSetLocalEventsSuppressionInterval") else {
-        return log("pointer: CGSetLocalEventsSuppressionInterval not found, a jump may hold the pointer for 0.25 s")
+        log("pointer: CGSetLocalEventsSuppressionInterval not found, a jump may hold the pointer for 0.25 s")
+        return false
     }
     let e = unsafeBitCast(f, to: (@convention(c) (Double) -> Int32).self)(0)
-    if e != 0 { log("pointer: the jump freeze could not be turned off, error \(e)") }
+    if e != 0 {
+        log("pointer: the jump freeze could not be turned off, error \(e)")
+        return false
+    }
+    return true
 }()
 
 /// Notification-driven cache of visible auxiliary titled `NSWindow` frames (Settings, alerts) ordered in front of
@@ -161,6 +168,55 @@ extension CanvasView {
     /// due on every move under a panel (the screenshot tool leaves one over the whole screen). Asked on the main
     /// thread, the pointer's own handling waited that long 4 times a second. So it waits on a queue of its own,
     /// one question at a time, and the pointer goes out when the answer comes.
+    /// Queries WindowServer for the topmost window at `screenPt` off the main thread and updates `topWindowCache`.
+    func refreshTopWindowAsync(at screenPt: NSPoint) {
+        guard !topWindowFetching else { return }
+        topWindowFetching = true
+        let pt = CGPoint(x: screenPt.x, y: screenPt.y)
+        Self.topQueue.async { [weak self] in
+            let n = NSWindow.windowNumber(at: screenPt, belowWindowWithWindowNumber: 0)
+            let now = CACurrentMediaTime()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.topWindowFetching = false
+                self.topWindowCache = (number: n, point: pt, at: now)
+            }
+        }
+    }
+
+    /// Returns whether the canvas window was topmost near `screenPt` from the recent off-main cache, or `nil` on a miss.
+    func cachedTopWindowIsCanvas(
+        at screenPt: NSPoint, maxAge: Double = 0.25, tolerance: CGFloat = 48
+    ) -> Bool? {
+        guard let me = window?.windowNumber else { return false }
+        let now = CACurrentMediaTime()
+        let c = topWindowCache
+        guard now - c.at <= maxAge, hypot(c.point.x - screenPt.x, c.point.y - screenPt.y) <= tolerance else {
+            return nil
+        }
+        if now - c.at > 0.08 { refreshTopWindowAsync(at: screenPt) }
+        return c.number == me
+    }
+
+    private func verifyBackInAsync(_ t: Tile, at screenPt: NSPoint, edge: Bool) {
+        guard !topWindowFetching, let me = window?.windowNumber else { return }
+        topWindowFetching = true
+        let pt = CGPoint(x: screenPt.x, y: screenPt.y)
+        Self.topQueue.async { [weak self] in
+            let n = NSWindow.windowNumber(at: screenPt, belowWindowWithWindowNumber: 0)
+            let now = CACurrentMediaTime()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.topWindowFetching = false
+                self.topWindowCache = (number: n, point: pt, at: now)
+                guard n == me, self.inside == nil, self.away === t,
+                    let curP = CGEvent(source: nil)?.location
+                else { return }
+                self.backIn(t, curP, edge: edge, syncFallback: false)
+            }
+        }
+    }
+
     private func askTop(over t: Tile) {
         guard !Self.topAsked, let me = window?.windowNumber else { return }
         Self.topAsked = true
@@ -168,9 +224,12 @@ extension CanvasView {
         let at = NSPoint(x: asked.x, y: mainTop() - asked.y)
         Self.topQueue.async { [weak self] in
             let n = NSWindow.windowNumber(at: at, belowWindowWithWindowNumber: 0)
+            let now = CACurrentMediaTime()
             DispatchQueue.main.async {
                 Self.topAsked = false
-                guard let self, n > 0, n != me, self.inside === t, Self.sameSpot(self.panels, asked, seenAt),
+                guard let self else { return }
+                self.topWindowCache = (number: n, point: CGPoint(x: at.x, y: at.y), at: now)
+                guard n > 0, n != me, self.inside === t, Self.sameSpot(self.panels, asked, seenAt),
                     let p = CGEvent(source: nil)?.location
                 else { return }
                 DispatchQueue.global(qos: .utility).async {
@@ -425,7 +484,9 @@ extension CanvasView {
     /// tile. In and out use the same line (inPage): with 6 in and 4 out the pointer crossed a band of 10 points
     /// twice at each edge. Returns whether the pointer went in. edge: a scroll at the window's edge is the
     /// page's too.
-    @discardableResult func backIn(_ t: Tile, _ p: CGPoint, edge: Bool = false) -> Bool {
+    @discardableResult func backIn(
+        _ t: Tile, _ p: CGPoint, edge: Bool = false, syncFallback: Bool = true
+    ) -> Bool {
         let f = screenRect(t)
         guard f.contains(p), edge || (edgeToEdge(t) ? !atCorner(p, of: f, shown(t)) : inPage(p, of: f, shown(t))),
             let w = window,
@@ -440,12 +501,19 @@ extension CanvasView {
         // onto it went back in and the toolbar faded away again. Over a bar you stay on the canvas.
         // not under another tile, Settings, the toolbar or the map (under())
         guard underPointer(at).1 === t, opener(at: at) == nil else { return false }
-        // Always verify the canvas window is topmost at this screen point so Stage Manager, Mission Control,
-        // Notification Center, and Spotlight are never bypassed when NSApp.isActive && panels.isEmpty.
-        guard
-            NSWindow.windowNumber(at: NSPoint(x: p.x, y: mainTop() - p.y), belowWindowWithWindowNumber: 0)
-                == w.windowNumber
-        else { return false }
+        // Verify the canvas window is topmost without stalling the main thread on .mouseMoved (async off-main cache
+        // keeps Stage Manager, Mission Control, Notification Center, and Spotlight safe).
+        let nsPt = NSPoint(x: p.x, y: mainTop() - p.y)
+        if let hit = cachedTopWindowIsCanvas(at: nsPt) {
+            guard hit else { return false }
+        } else if syncFallback {
+            let n = NSWindow.windowNumber(at: nsPt, belowWindowWithWindowNumber: 0)
+            topWindowCache = (number: n, point: CGPoint(x: nsPt.x, y: nsPt.y), at: CACurrentMediaTime())
+            guard n == w.windowNumber else { return false }
+        } else {
+            verifyBackInAsync(t, at: nsPt, edge: edge)
+            return false
+        }
         log("back in: window \(t.id), no click outside it since the pointer left it")
         goIn(t, u: (p.x - f.minX) / f.width, v: (p.y - f.minY) / f.height, click: false, fly: false)
         return inside === t
@@ -466,6 +534,7 @@ extension CanvasView {
         endInside(why: why, to: to, yours: true)
         warp(to)
         seenAt = to
+        refreshTopWindowAsync(at: NSPoint(x: to.x, y: mainTop() - to.y))
     }
 
     /// You went to another desktop and Chrome is still the front app: it has windows on the hidden display, so
@@ -545,9 +614,13 @@ extension CanvasView {
         handMap(t, r).drawn(p)
     }
     func handMap(_ t: Tile, _ r: CGRect) -> HandMap {
-        HandMap(
+        let base =
+            page?.id == t.id && pageWideCrop != nil
+            ? (stageBounds.at(CGPoint(x: r.midX, y: r.midY)) ?? r)
+            : stageRect(t)
+        return HandMap(
             r: r, v: cam.toView(t.layer.frame), b: bounds, k: cam.scale * t.zoom, whole: edgeToEdge(t),
-            stage: stageRect(t).map { d in t.reach?.union(d) ?? d } ?? .zero)
+            stage: base.map { d in t.reach?.union(d) ?? d } ?? .zero)
     }
     /// The pointer at stage point p, drawn at `at`, is past the part of the window that is Chrome's.
     func pastEdge(_ t: Tile, _ p: CGPoint, _ r: CGRect, _ at: CGPoint) -> Bool {
@@ -773,7 +846,9 @@ extension CanvasView {
         // jump it is the old place, and the next move says the new one
         // a menu of this window reaches over the next part: the pointer goes along
         let onMenu = popups.contains { $0.frame.insetBy(dx: -8, dy: -8).contains(p) }
-        let part = inside.flatMap(stageRect)
+        let part = inside.flatMap { t in
+            page?.id == t.id && pageWideCrop != nil ? place(t) : stageRect(t)
+        }
         let room = onMenu ? part.flatMap { stageBounds.at(CGPoint(x: $0.midX, y: $0.midY)) } : part
         if let i = inside, let d = room, !d.contains(p), stageBounds.contains(p) {
             // a drag from another app sends no move that ends the jump
@@ -817,12 +892,12 @@ extension CanvasView {
             // a fast hand crossed the one point where the two displays meet, or a jump out of a tile
             // has not landed yet: back to where you saw it last, moved on by your hand.
             if stageBounds.contains(p) {
-                // Goes to the middle of the canvas, not your screen's bottom-right corner, where
-                // the map is.
+                // Goes to the real screen where you last saw the pointer, falling back to the canvas window's real
+                // screen (never a 0x7AB virtual stage).
+                let realRects = NSScreen.screens.filter { !isChukkiStage($0.displayID) }.map { flipY($0.frame) }
                 let b =
-                    NSScreen.screens.map { flipY($0.frame) }.first {
-                        $0.contains(seenAt) && !stageBounds.contains(seenAt)
-                    } ?? CGDisplayBounds(CGMainDisplayID())
+                    realRects.first { $0.contains(seenAt) && !stageBounds.contains(seenAt) }
+                    ?? realScreenFrame(visible: false)
                 let d = handStep(delta.x, delta.y, jumped: jumped)
                 let to = CGPoint(
                     x: min(max(seenAt.x + d.x, b.minX + 1), b.maxX - 2),
@@ -864,7 +939,7 @@ extension CanvasView {
                     // a click on the canvas outside the window: it is no longer yours, and no 2 s look
                     // takes you back. Not a click in another app, on another desktop, or on the PlayBar
                 }
-            } else if type == .mouseMoved, let a = away, !backIn(a, p), immersed, let w = window {
+            } else if type == .mouseMoved, let a = away, !backIn(a, p, syncFallback: false), immersed, let w = window {
                 dwell(convert(w.convertPoint(fromScreen: NSPoint(x: p.x, y: mainTop() - p.y)), from: nil))
             } else if type == .mouseMoved, toolbarDeferred {
                 if HotSettings.shared.toolbarPlace != "Left" {
@@ -1125,7 +1200,7 @@ extension CanvasView {
     /// (CGSSetActiveMenuBarDisplayIdentifier returns 0 and does nothing). So the panel is moved to your screen,
     /// at the same place there, no wider than it.
     func bringHome(_ id: CGWindowID, _ pid: pid_t, _ f: CGRect, _ name: String) {
-        let s = CGDisplayBounds(CGMainDisplayID())
+        let s = realScreenFrame(visible: false)
         let to = homeFrame(f, from: stageBounds.at(CGPoint(x: f.midX, y: f.midY)) ?? f, to: s)
         axQueue.async {
             guard let ax = axWindow(id, pid: pid, known: nil) else {
@@ -1198,6 +1273,8 @@ extension CanvasView {
     /// the window goes back to its place when no button is down and no menu is open (a move closes Chrome's
     /// lists), at most every 2 s.
     func followFrame(_ t: Tile, _ f: CGRect?, _ r: CGRect, menus: Bool) {
+        // A full-screen page owns the whole display (and may be center-cropped while wide); never drag or lookAway.
+        guard page?.id != t.id else { return }
         if let f, let d = pageDown, t.staged, !held(t), NSEvent.pressedMouseButtons & 1 == 1,
             let p = CGEvent(source: nil)?.location, handTakes(f, hand: p)
         {
@@ -1298,6 +1375,12 @@ extension CanvasView {
         aside = menuPast > 0 ? to : nil
         if there, !(fly?.to ?? cam).near(to) { glide(to: to) }
     }
+    /// Chrome's full-screen top toolbar (layer 0, <= 120 pt) and Esc toast (layer 999) belong inside the video's
+    /// full-screen Space and should not flip `t.wide` mid-playback.
+    static func isPageFullHelperOverlay(sameOwner: Bool, layer: Int, height: CGFloat) -> Bool {
+        sameOwner && (layer == 999 || (layer == 0 && height <= 120))
+    }
+
     /// One look at a time, off the main thread.
     func lookMenus() {
         if looking {
@@ -1307,6 +1390,7 @@ extension CanvasView {
         guard let t = inside, let r = place(t) else { return }
         looking = true
         let pid = t.pid
+        let isPageFull = page?.id == t.id
         let pids = Set(tiles.values.compactMap(\.pid))
         let ids = Set(tiles.keys)
         let hidden = stageBounds
@@ -1373,6 +1457,9 @@ extension CanvasView {
                 // Skips link bubbles, window buttons, and small hover tooltips (layer != 101, <= 40 pt tall) so
                 // hovering links or UI icons never flips the tile into stage-capture mode.
                 if o == pid, layer != 101, b.height <= 40 { return nil }
+                if isPageFull, Self.isPageFullHelperOverlay(sameOwner: o == pid, layer: layer, height: b.height) {
+                    return nil
+                }
                 // Ignore a detached browser tab window during left-button tab tear-off drag so setWide never churns mid-drag.
                 if draggingLeft, o == pid, layer == 0, b.width >= 300, b.height >= 200 { return nil }
                 if o != pid {

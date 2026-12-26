@@ -14,7 +14,7 @@ Mode: Operate. Frame rule: while the view moves, the app sets only position, tra
 | key cap fill | ink 0.10 |
 | accent | `NSColor.controlAccentColor` for rings, lines and marks; text on the accent sits on `selectedContentBackgroundColor` in `alternateSelectedControlTextColor` |
 | modal veil | black 0.30 over the blur (Paper 0.10) |
-| danger | #FF5F57 |
+| danger | dark #FF5F57, Paper #C62828 (icon and pill ink, 4.5:1+); destructive button fill dark #CE302A, Paper #C62828 with pure white text (5.1:1 / 5.6:1) |
 | scrim | black 0.35 |
 
 Tile colours, dark themes: Red #F65A5C, Orange #FA9A1E, Yellow #F7E05A, Green #2CC76F, Mint #7DF0E0, Blue #7FB5FF, Purple #BC69F2, Pink #FF8CC8. Paper: Red #C01A3A, Orange #B85A08, Yellow #9A8600, Green #12934F, Mint #0B7068, Blue #0A86B8, Purple #6A2BC4, Pink #DE3F95. And None. Each is 3:1 or better on every surface of its themes, and text on it 4.5:1 (`--selfcheck`).
@@ -194,6 +194,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 | Canvas | The small video window when its tab is out of view | on | `miniVideo` |
 | Canvas | Auto-rescue protected video (`autoRescueDRM`) | off | `autoRescueDRM` |
 | Canvas | Profile for new windows: Ask each time, or a profile | Ask each time | `newWindowProfile` |
+| Canvas | Confirm before closing windows with multiple tabs (single-tab windows and standalone web apps close right away) | on | `confirmCloseMultiTab` |
 | General | Open at login | off | `openAtLogin` |
 | General | Show the canvas in full screen: it fills the screen at once, with no growing window and no message | on | `fullScreen` |
 | General | Sound effects: All, Snaps, Off | Snaps | `soundFX` |
@@ -270,7 +271,7 @@ Toast: above the toolbar, glass, 6 s (10 s with a button), newest wins. A cross 
 | Action | First frame | Waits for | Chrome says no |
 | --- | --- | --- | --- |
 | New window | placeholder, flight | window, picture | shake, close, toast (12 s) |
-| Close | `tile.close` | window gone, 1.5 s | tile returns, focused; "The browser is asking before it closes this window." |
+| Close | `tile.close` (browser windows with 2+ or unverified tabs show a glass confirmation sheet first when `confirmCloseMultiTab` is on; single-tab windows and standalone web apps close immediately) | window gone, 1.5 s | tile returns, focused; "The browser is asking before it closes this window." |
 | Jump | flight, ring | focus | 0.9 s, asked twice: "Keys did not reach that window. Click it once." |
 | Move, stack, rename, colour, theme | full result | nothing | none |
 

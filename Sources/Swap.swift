@@ -303,6 +303,7 @@ extension CanvasView {
         haptic(.land)
         undoPiles("Swap", piled, was, halved, z)
         dressStrips()
+        pausedLooks()
         layoutMap()
         savePlaces()
         log("swap: window \(a.id) and window \(b.id)")

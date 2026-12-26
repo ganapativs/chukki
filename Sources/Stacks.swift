@@ -229,6 +229,8 @@ extension CanvasView {
     /// Positions, sizes, transforms and hidden only, no text, so it may run in the middle of a drag (a
     /// tear-off).
     func layPiles(_ s: Tokens.Spring = Tokens.pileGather, step: CGFloat? = nil, after: [CGWindowID: Double]? = nil) {
+        // Never unhide or reposition stack cards while a page owns full screen.
+        guard page == nil else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         pileStep = step ?? pileOffset(cam.scale)
@@ -799,7 +801,7 @@ extension CanvasView {
     /// A card closed, or has a new size, or the canvas has: the others make room or close the gap. Nothing
     /// moves when each is in its place. One card left is no stack.
     func refan() {
-        guard let f = fan else { return }
+        guard page == nil, let f = fan else { return }
         let ids = f.pile.filter { tiles[$0] != nil }
         guard ids.count > 1 else { return gather() }
         let cards = ids.compactMap { tiles[$0] }.filter { !$0.closing }

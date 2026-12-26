@@ -1368,13 +1368,18 @@ enum Backgrounds {
         return (b(s.redComponent), b(s.greenComponent), b(s.blueComponent))
     }
 
+    /// Half-resolution pixel dimensions for `.clear`/`.frosted` baked glass finishes; flooring prevents 1 pt
+    /// notch-clamp differences (e.g. 1084 vs 1085) from invalidating the cache and re-baking at launch.
+    static func glassHalfSize(_ size: CGSize) -> CGSize {
+        CGSize(width: max(8, floor(size.width / 2)), height: max(8, floor(size.height / 2)))
+    }
     /// Clear and Frosted: the theme's picture, blurred at half `size` and as dark as text on it needs (a light theme: as
     /// white). Made once and shown as a still picture, so a frame costs what it does without: nothing is blurred live.
     /// `blur`: in points. `dark`: darker than that, 0...1 of the way to nine tenths.
     static func glass(
         _ th: Theme, _ size: CGSize, _ finish: Finish, blur: CGFloat, dark: CGFloat, shoot: CGRect? = nil
     ) -> CGImage? {
-        let half = CGSize(width: max(8, (size.width / 2).rounded()), height: max(8, (size.height / 2).rounded()))
+        let half = glassHalfSize(size)
         let src: CGImage?
         switch th.backdrop {
         case .desktop: src = desk(shoot: shoot, small: Int(max(half.width, half.height)) * 2)
@@ -1451,6 +1456,13 @@ enum Backgrounds {
     static func shootWall(on r: CGRect, until end: DispatchTime) -> CGImage? {
         guard CGPreflightScreenCaptureAccess() else {  // never asks: a background is no reason for a system dialog
             why = "no permission to record the screen"
+            return nil
+        }
+        // Never fire SCScreenshotManager during display, Space, or swipe transitions where replayd's menu-bar
+        // update can collide with WindowServer fence batches.
+        let now = CACurrentMediaTime()
+        guard DisplayGate.isQuiet(at: now), now - Tile.lastSpaceChangeAt >= 1.0, now - fingersAt >= 2.0 else {
+            why = "display or Space transition in progress"
             return nil
         }
         let gotLock = NSLock()
@@ -2796,8 +2808,9 @@ extension CanvasView {
                 key = desk + glass
             } else {
                 let vTag = variant == 0 ? "" : " v\(variant)"
+                let keySize = finish == .sharp ? size : Backgrounds.glassHalfSize(size)
                 key =
-                    "\(th.name) \(tint)\(vTag) \(Int(size.width))x\(Int(size.height))"
+                    "\(th.name) \(tint)\(vTag) \(Int(keySize.width))x\(Int(keySize.height))"
                     + (th.name == "Halftone"
                         ? " \(cell) @\(Int(backing))x \(at.x),\(at.y)" : " @\(Int(backing))x\(glass)")
             }
@@ -2881,7 +2894,10 @@ extension CanvasView {
                         DispatchQueue.main.async {
                             guard let self else { return }
                             // none taken (a full screen Space has no wallpaper): the next Space is asked again
-                            if shoot != nil, !shot { self.wallSeen.url = nil }
+                            if shoot != nil, !shot {
+                                self.wallSeen.url = nil
+                                if why == "display or Space transition in progress" { self.wallAgain() }
+                            }
                             guard self.picWanted == key else { return }
                             let logName = t.isCustom ? "Custom" : t.name
                             log(
@@ -3413,6 +3429,7 @@ extension CanvasView {
             content?.wantsLayer = true
             content?.layer?.backgroundColor = solidMaterials ? Tokens.solid(light: th.light).cgColor : nil
             if let content { machine(content, th, system: system) }
+            if m.kind == .closeConfirm { closeConfirm?.paint(theme: th) }
         }
         mini?.paintPipBar(th)
         if let b = playBar {
@@ -3713,10 +3730,12 @@ extension CanvasView {
         }
         if Settings.shared.theme.texture != nil { putTexture(Settings.shared.theme) }
         layoutDesk()
-        if !inLiveResize, Settings.shared.theme.bitmap, !systemAsleep, !lidClosed(),
+        if !inLiveResize, !outOfSight, !enteringFullScreen, Settings.shared.theme.bitmap, !systemAsleep, !lidClosed(),
             !stageIDs.contains(CGMainDisplayID())
         {
-            applyTheme(animated: false)
+            scheduleScreenSettle()
+        } else if outOfSight || enteringFullScreen {
+            screenSettleNeeded = true
         }
     }
 
@@ -3731,25 +3750,29 @@ extension CanvasView {
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        updateBackingScale()
-        // Re-reconcile tile capture scales immediately when moving between 1x and 2x displays so tiles stay crisp.
-        settled = false
-        updateLOD(force: true)
         // the other screen's size came first, with this one's scale
         if let r = refilled, r.view == cam, fly == nil, let t = focus, t.id == r.id { refill(t) }
         gridPictures = [:]
         lastGridScale = 0
         gridP = -1
         layoutGrid()
-        if Settings.shared.theme.bitmap, !systemAsleep, !lidClosed(), !stageIDs.contains(CGMainDisplayID()) {
-            applyTheme(animated: false)
+        // Route backing-scale LOD and theme re-baking through the debounced 0.55 s screen-settle pass so
+        // cross-display Space drags never decode HEIC or mutate SCStreams inside MenuBarAgent fence windows.
+        if !inLiveResize, !outOfSight, !enteringFullScreen, !systemAsleep, !lidClosed(),
+            !stageIDs.contains(CGMainDisplayID())
+        {
+            scheduleScreenSettle()
+        } else {
+            screenSettleNeeded = true
         }
     }
 
     override func viewDidEndLiveResize() {
         super.viewDidEndLiveResize()
         if splitPair == nil, let t = viewed { refill(t) }
-        if Settings.shared.theme.bitmap, !systemAsleep, !lidClosed(), !stageIDs.contains(CGMainDisplayID()) {
+        if !outOfSight, !enteringFullScreen, Settings.shared.theme.bitmap, !systemAsleep, !lidClosed(),
+            !stageIDs.contains(CGMainDisplayID())
+        {
             applyTheme(animated: false)
         } else {
             refreshBakedLight()

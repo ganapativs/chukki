@@ -575,7 +575,7 @@ extension CanvasView {
                             s.leaveTile()
                             s.rename(t)
                         }, act(Copy.A11y.conceal) { s, t in s.toggleConcealed([t]) },
-                        act(Copy.key("closeWindow").title) { s, t in s.closeWindow(t) },
+                        act(Copy.key("closeWindow").title) { s, t in s.requestClose(t) },
                     ])
                     axItems[t.id] = e
                     return e

@@ -1429,6 +1429,11 @@ struct CanvasPane: View {
                     Text(Copy.Pref.newWithNote)
                 }
 
+                Toggle(isOn: s.on(.confirmCloseMultiTab)) {
+                    Text(Copy.Pref.confirmCloseMultiTab)
+                    Text(Copy.Pref.confirmCloseMultiTabNote)
+                }
+
                 SettingsExpandRow(
                     title: Copy.Pref.extBridge,
                     isExpanded: $showBridge

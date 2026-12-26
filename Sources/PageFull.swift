@@ -3,7 +3,60 @@
 // both at once stopped the window server.
 import AppKit
 
+/// Saved layout and camera state from before a page entered full screen so exiting restores the exact origin
+/// behind the opaque exit curtain across Focus Mode, Overview, Split Focus, Collapsed Stack, and Fanned Stack.
+enum PageOrigin {
+    case focus(was: CGSize)
+    case overview(was: CGSize, cam: Camera, nearFull: Bool)
+    case split(pair: SplitPair, was: CGSize, open: Bool, from: Camera, mid: CGPoint, zoom: CGFloat)
+    case stack(was: CGSize, cam: Camera, wasFan: Fan?, fittedZoom: (own: CGFloat, fit: CGFloat)?, wasUnder: Bool)
+}
+
 extension CanvasView {
+    /// Computes the centered wide-stage crop rect on a multi-place hidden display (`stageParts > 1`) from a measured
+    /// non-black video span width: clamps to `[partWidth, min(stageW, ceil(stageH * 16/9))]` so portrait 9:16/4:3
+    /// crops cleanly to 1-place width (`1808x1135`) and landscape 16:9 fits edge-to-edge (`2018x1135`) at ~420 ms.
+    static func centeredWideStageCrop(
+        stage: CGRect, partWidth: CGFloat, contentSpanWidth: CGFloat?
+    ) -> CGRect {
+        let minW = min(stage.width, partWidth)
+        let maxW = min(stage.width, max(minW, ceil(stage.height * 16.0 / 9.0)))
+        let rawW = contentSpanWidth ?? maxW
+        let w = min(max(rawW.rounded(.up), minW), maxW)
+        let x = (stage.midX - w / 2).rounded()
+        return CGRect(x: max(stage.minX, min(x, stage.maxX - w)), y: stage.minY, width: w, height: stage.height)
+    }
+
+    /// Samples 3 interior horizontal rows (clear of top title bar and bottom player controls) to measure the symmetric
+    /// non-black video span around horizontal center in logical points. Runs off-main in < 0.05 ms.
+    static func measureVideoSpan(in surface: IOSurface, cropWidth: CGFloat) -> CGFloat? {
+        let w = surface.width
+        let h = surface.height
+        guard w >= 16, h >= 16, cropWidth > 0, let base = surface.lockedPixels() else { return nil }
+        defer { surface.unlock(options: .readOnly, seed: nil) }
+        let bpr = surface.bytesPerRow
+        let rows = [h * 28 / 100, h / 2, h * 72 / 100]
+        let step = max(1, w / 512)
+        var minX = w
+        var maxX = -1
+        for y in rows {
+            let row = base + y * bpr
+            var x = 0
+            while x < w {
+                let o = x * 4
+                if row[o + 3] > 16 && (row[o] > 16 || row[o + 1] > 16 || row[o + 2] > 16) {
+                    if x < minX { minX = x }
+                    if x > maxX { maxX = x }
+                }
+                x += step
+            }
+        }
+        guard maxX >= minX else { return nil }
+        let mid = Double(w) * 0.5
+        let halfSpan = max(mid - Double(minX), Double(maxX + 1) - mid)
+        return CGFloat((halfSpan * 2.0) / Double(w)) * cropWidth
+    }
+
     /// The window you work in, at its place, one at a time; every other one is asked out as before. keepFull:
     /// the test's own (do=full keep). With one Space for all displays Chrome's would black out yours.
     func keepsPage(_ t: Tile) -> Bool {
@@ -12,46 +65,262 @@ extension CanvasView {
             && stageRect(t) != nil
     }
 
-    /// Chrome says the window is in full screen. Its tile holds its last picture until the window fills the
-    /// display. The view goes to it now: at rest anywhere else focus would end (updateLOD) and ask the page
-    /// out.
+    /// Chrome says the window is in full screen. Saves exact pre-fullscreen origin BEFORE mutating mode state,
+    /// suspends Split/Stack UI cleanly without calling `endSplitPair`/`gather`, opens the opaque cinema black curtain,
+    /// and snaps camera & chrome behind it (never calling `glide`).
     func pageStart(_ t: Tile) {
         // Chrome says each step of its way in and out, and the window list says it every 2 s: one hold only
         guard page == nil, let d = stageRect(t) else { return }
-        t.hold(nil)
-        let mine = !fills(t)
-        if mine {
-            if full != nil { endFull() }
-            full = (t.id, t.want ?? t.size)
+        let startAt = CACurrentMediaTime()
+        let preCam = fly?.to ?? steering?.to ?? cam
+        let origin: PageOrigin
+        let wasSize: CGSize
+        let mine: Bool
+        if let sp = splitPair, sp.has(t.id) {
+            wasSize = t.want ?? t.size
+            mine = true
+            origin = .split(
+                pair: sp, was: wasSize, open: splitSeam != nil,
+                from: splitState.from, mid: splitState.mid, zoom: splitState.zoom)
+        } else if let f = full, f.id == t.id {
+            wasSize = t.want ?? t.size
+            mine = false
+            origin = .focus(was: f.was)
+        } else if let f = fan, f.pile.contains(t.id) {
+            wasSize = t.want ?? t.size
+            mine = true
+            origin = .stack(was: wasSize, cam: preCam, wasFan: f, fittedZoom: fitted[t.id], wasUnder: false)
+        } else if pile(t) != nil, split(of: t) == nil {
+            wasSize = t.want ?? t.size
+            mine = true
+            origin = .stack(was: wasSize, cam: preCam, wasFan: nil, fittedZoom: fitted[t.id], wasUnder: isUnder(t))
+        } else {
+            wasSize = t.want ?? t.size
+            mine = true
+            origin = .overview(was: wasSize, cam: preCam, nearFull: preCam.near(tileView(t)))
         }
-        page = (t.id, t.want ?? t.size, mine)
+
+        t.hold(nil)
+        endRename(commit: true)
+        dropHold(t)
+        if let f = full, f.id != t.id { endFull(skipNearShade: true) }
+        pageOrigin = origin
+        pageExiting = nil
+        pageWideCrop = nil
+
+        // Suspend Split / Stack chrome without destroying SplitPair or Fan state.
+        if case .split = origin {
+            splitState.gen += 1
+            splitSeam?.isHidden = true
+            splitPair = nil
+        }
+        if case .stack(_, _, let wasFan, _, _) = origin, wasFan != nil {
+            shade.isHidden = true
+        }
+        hideNearShade()
+        hideBars()
+        hideHead()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        t.strip.isHidden = true
+        t.opener?.isHidden = true
+        t.badge?.isHidden = true
+        t.shadow.isHidden = true
+        if t.tilt != 0 {
+            t.tilt = 0
+            t.layer.transform = CATransform3DIdentity
+            t.shadow.transform = CATransform3DIdentity
+        }
+        raise(t)
+        CATransaction.commit()
+
+        if mine { full = (t.id, wasSize) }
+        page = (t.id, wasSize, mine)
         t.setSkipVideoLook(true)
         playBar?.hear()
         DisplayGate.markChanged()
         t.want = nil
-        t.region = d
-        log("full screen: window \(t.id) stays, on a hidden display of \(Int(d.width))x\(Int(d.height))")
-        openFilm(t)
-        // When entering from overview (`mine`), wait until the black scrim is opaque before gliding the canvas behind it
-        // so surrounding tiles and canvas background never move visibly behind the scaling video.
-        if mine {
-            pageGlidePending = t.id
-            DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.filmBlack) { [weak self, weak t] in
-                guard let self, let t, self.pageGlidePending == t.id, self.page?.id == t.id else { return }
-                self.pageGlidePending = nil
-                if self.fly == nil, !self.cam.near(self.tileView(t)) { self.glide(to: self.tileView(t)) }
-            }
+        if stageParts > 1, let wideStage = stageBounds.each.first {
+            let initialCrop = Self.centeredWideStageCrop(stage: wideStage, partWidth: d.width, contentSpanWidth: nil)
+            pageWideCrop = initialCrop
+            t.region = initialCrop
         } else {
-            glide(to: tileView(t))
+            t.region = d
         }
-        if stageParts > 1 {
-            narrowStage(t)  // then pageLook
+        log("full screen: window \(t.id) stays, on a hidden display of \(Int(d.width))x\(Int(d.height))")
+
+        // Open opaque cinema black curtain first, then snap chrome/tiles/camera atomically behind it (never glide).
+        openFilm(t)
+        pageGlidePending = t.id
+        fly = nil
+        steering = nil
+        let snapWork = { [weak self, weak t] in
+            guard let self, let t, self.pageGlidePending == t.id, self.page?.id == t.id else { return }
+            self.pageGlidePending = nil
+            self.snapBehindPageCurtain(t)
+        }
+        if bounds.isEmpty {
+            snapWork()
         } else {
-            pageLook(t)
+            DispatchQueue.main.asyncAfter(deadline: .now() + PageCover.enterBlack, execute: snapWork)
+        }
+
+        if stageParts > 1 {
+            pageLookWide(t, startAt: startAt)
+            narrowStage(t)
+        } else {
+            pageLook(t, startAt: startAt)
         }
     }
-    /// Every 50 ms until the window fills the display, at most 3 s: the tile takes that size and the new pictures.
-    func pageLook(_ t: Tile, _ n: Int = 0) {
+
+    /// Atomically snaps tile visibility, black backdrop, and camera behind the opaque cinema black curtain.
+    private func snapBehindPageCurtain(_ t: Tile) {
+        guard page?.id == t.id, tiles[t.id] === t else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if case .split = pageOrigin { splitSeam?.isHidden = true }
+        if case .stack(_, _, let wasFan, _, _) = pageOrigin, wasFan != nil { shade.isHidden = true }
+        for u in tiles.values where u !== t {
+            u.layer.isHidden = true
+            u.shadow.isHidden = true
+            u.strip.isHidden = true
+        }
+        t.layer.isHidden = false
+        t.shadow.isHidden = true
+        t.strip.isHidden = true
+        t.opener?.isHidden = true
+        t.badge?.isHidden = true
+        raise(t)
+        solid(true)
+        syncFocusTileScanout(t)
+        cam = tileView(t)
+        fly = nil
+        steering = nil
+        apply()
+        CATransaction.commit()
+        fadeBars()
+    }
+
+    /// Atomically fits the full-screen tile and camera with zero flight animation.
+    private func snapPageCamera(_ t: Tile) {
+        guard page?.id == t.id, tiles[t.id] === t else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        cam = tileView(t)
+        fly = nil
+        steering = nil
+        apply()
+        CATransaction.commit()
+    }
+
+    /// Breakthrough #1 (`stageParts > 1`): reveals live centered full-screen video at ~420 ms without waiting 3 s for
+    /// `narrowStage`. Waits for macOS Space completion + wide-stage AX frame, captures inside the centered 16:9 window,
+    /// measures the non-black video span off-main in < 0.05 ms, refines the crop if narrower (e.g. 9:16 -> 1808x1135),
+    /// snaps tile & camera behind the curtain, and reveals immediately.
+    func pageLookWide(_ t: Tile, startAt: Double, _ n: Int = 0) {
+        guard !Tile.quitting, page?.id == t.id, tiles[t.id] === t, stageParts > 1,
+            let ax = t.ax, let fullStage = stageBounds.each.first, let part = stageRect(t)
+        else { return }
+        let at = CACurrentMediaTime()
+        axQueue.async { [weak self, weak t] in
+            let there = axFrame(ax).map { near($0, fullStage) } ?? false
+            DispatchQueue.main.async {
+                guard let self, let t, !Tile.quitting, self.page?.id == t.id, self.tiles[t.id] === t,
+                    self.stageParts > 1, self.fills(t)
+                else { return }
+                let now = CACurrentMediaTime()
+                let spaceReady = self.pageSpaceChangedAt > startAt || now - startAt >= 0.65
+                guard (there && spaceReady) || n >= 80 else {
+                    return DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self, weak t] in
+                        guard let self, let t else { return }
+                        self.pageLookWide(t, startAt: startAt, n + 1)
+                    }
+                }
+                if self.pageGlidePending == t.id {
+                    self.pageGlidePending = nil
+                    self.snapBehindPageCurtain(t)
+                }
+                let initialCrop =
+                    self.pageWideCrop
+                    ?? Self.centeredWideStageCrop(stage: fullStage, partWidth: part.width, contentSpanWidth: nil)
+                self.pageWideCrop = initialCrop
+                t.region = initialCrop
+                log(
+                    "full screen: window \(t.id) \(there ? "fills wide stage" : "did NOT fill wide stage") after \(n) looks, \(Int((CACurrentMediaTime() - at) * 1000)) ms"
+                )
+                t.hold(0)
+                self.takeSize(t, initialCrop.size)
+                self.snapPageCamera(t)
+                if t.lod.fps == 0 || t.lod.res == 0 { self.updateLOD(force: true) }
+                self.streamsCheckDue = true
+                self.wake()
+                let since = max(self.pageSpaceChangedAt, startAt)
+                self.waitAndRefineWideCrop(
+                    t, fullStage: fullStage, partWidth: part.width, curCrop: initialCrop, startAt: startAt,
+                    since: since, until: CACurrentMediaTime() + 0.6)
+            }
+        }
+    }
+
+    private func waitAndRefineWideCrop(
+        _ t: Tile, fullStage: CGRect, partWidth: CGFloat, curCrop: CGRect, startAt: Double, since: Double,
+        until end: Double
+    ) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self, weak t] in
+            guard let self, let t, !Tile.quitting, self.page?.id == t.id, self.tiles[t.id] === t,
+                self.stageParts > 1, self.pageWideCrop != nil
+            else { return }
+            Tile.lock.lock()
+            let lastPic = t.lastPicture
+            Tile.lock.unlock()
+            let ready = t.sizing == nil && lastPic > since
+            if !ready, CACurrentMediaTime() < end {
+                return self.waitAndRefineWideCrop(
+                    t, fullStage: fullStage, partWidth: partWidth, curCrop: curCrop, startAt: startAt,
+                    since: since, until: end)
+            }
+            let (surf, _) = self.latestSurface(for: t)
+            guard let surface = surf as? IOSurface else {
+                self.snapPageCamera(t)
+                self.fadeBars()
+                self.wake()
+                self.uncoverPage()
+                return
+            }
+            surface.incrementUseCount()
+            DispatchQueue.global(qos: .userInteractive).async { [weak self, weak t] in
+                let spanW = Self.measureVideoSpan(in: surface, cropWidth: curCrop.width)
+                surface.decrementUseCount()
+                DispatchQueue.main.async {
+                    guard let self, let t, !Tile.quitting, self.page?.id == t.id, self.tiles[t.id] === t,
+                        self.stageParts > 1
+                    else { return }
+                    let refined = Self.centeredWideStageCrop(
+                        stage: fullStage, partWidth: partWidth, contentSpanWidth: spanW)
+                    if abs(refined.width - curCrop.width) > 2 {
+                        self.pageWideCrop = refined
+                        t.region = refined
+                        self.takeSize(t, refined.size)
+                        self.snapPageCamera(t)
+                        self.streamsCheckDue = true
+                        self.fadeBars()
+                        self.wake()
+                        self.filmPlays(t, startAt: startAt, targetSize: refined.size, cap: 0.35)
+                    } else {
+                        self.snapPageCamera(t)
+                        self.fadeBars()
+                        self.wake()
+                        self.uncoverPage()
+                    }
+                    if self.inside === t, let r = self.place(t) { hand?.aim(self.handMap(t, r)) }
+                }
+            }
+        }
+    }
+
+    /// Polls every 25 ms until Chrome fills the 1-place stage (requiring `pageSpaceChangedAt > startAt` on fresh entry,
+    /// or AX size match alone after silent `narrowStage`), then snaps tile & camera and lifts any active curtain.
+    func pageLook(_ t: Tile, startAt: Double = 0, afterNarrow: Bool = false, _ n: Int = 0) {
         guard !Tile.quitting, page?.id == t.id, tiles[t.id] === t, let ax = t.ax, let to = stageRect(t) else { return }
         let at = CACurrentMediaTime()
         axQueue.async { [weak self, weak t] in
@@ -60,21 +329,30 @@ extension CanvasView {
                 // you left it meanwhile: askPageOut has it
                 guard let self, let t, !Tile.quitting, self.page?.id == t.id, self.tiles[t.id] === t, self.fills(t)
                 else { return }
-                guard there || n >= 60 else {
-                    return DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak t] in
+                let now = CACurrentMediaTime()
+                let spaceReady =
+                    afterNarrow || startAt <= 0 || self.pageSpaceChangedAt > startAt || now - startAt >= 0.65
+                guard (there && spaceReady) || n >= 80 else {
+                    return DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self, weak t] in
                         guard let self, let t else { return }
-                        self.pageLook(t, n + 1)
+                        self.pageLook(t, startAt: startAt, afterNarrow: afterNarrow, n + 1)
                     }
+                }
+                if !afterNarrow, self.pageGlidePending == t.id {
+                    self.pageGlidePending = nil
+                    self.snapBehindPageCurtain(t)
                 }
                 log(
                     "full screen: window \(t.id) \(there ? "fills the hidden display" : "did NOT fill it") after \(n) looks, \(Int((CACurrentMediaTime() - at) * 1000)) ms for the last"
                 )
+                t.region = to
                 t.hold(0)
                 self.takeSize(t, to.size)
-                if self.focus === t { self.glide(to: self.tileView(t)) }
+                self.snapPageCamera(t)
+                if self.inside === t { hand?.aim(self.handMap(t, to)) }
                 self.fadeBars()
                 self.wake()
-                self.filmPlays(t)
+                if !afterNarrow { self.filmPlays(t, startAt: startAt, targetSize: to.size) }
             }
         }
     }
@@ -82,13 +360,18 @@ extension CanvasView {
     /// follows on Chrome's word.
     func askPageOut(_ t: Tile) {
         log("full screen: window \(t.id) asked out, focus is over")
-        uncoverPage()
+        if focus === t { closeFilm(t) } else { uncoverPage() }
         t.hold(nil)
         pagesOut(quick: true) { [weak self, weak t] ok in
             guard let self, let t, self.page?.id == t.id else { return }
             // Chrome keeps it there: its live picture, not a frozen one. The window list asks again
             // (refresh)
-            if ok { self.pageEnd(t) } else { t.hold(0) }
+            if ok {
+                self.pageEnd(t)
+            } else {
+                t.hold(0)
+                self.uncoverPage()
+            }
         }
     }
     /// A window in a page's full screen, or on its way in or out. The window you work in is asked directly:
@@ -187,35 +470,231 @@ extension CanvasView {
             }
         }
     }
-    /// Chrome's window is out of full screen (Escape, f, the page's button, askPageOut): back to its place, its
-    /// size and the view it had. The hold ends when it is there (reached).
+    /// Chrome's window is out of full screen (Escape, f, the page's button, askPageOut): covers cleanly with the
+    /// cinema exit curtain, restores the exact saved `PageOrigin` (Split, Fanned Stack, Collapsed Stack, Overview,
+    /// or Focus Mode) atomically behind the curtain, stages the window back at its restored size, and lifts the
+    /// curtain once a clean post-Space frame lands.
     func pageEnd(_ t: Tile) {
         guard let p = page, p.id == t.id else { return }
-        // read before its size changes. You went to all windows meanwhile (Option-Tab): the view stays with
-        // you
-        let there = focus === t && (fly?.to ?? cam).near(tileView(t))
-        let enterCovered = pageCover?.closing == false  // out again before the page played: no film to go back
+        let savedOrigin = pageOrigin
+        let there = focus === t && (pageGlidePending == t.id || (fly?.to ?? cam).near(tileView(t)))
+        let enterCovered = pageCover?.closing == false
+        let exitStartAt = CACurrentMediaTime()
+
+        pageOrigin = nil
+        pageWideCrop = nil
+        pageExiting = t.id
+        if there || enterCovered {
+            closeFilm(t, instantBlack: enterCovered)
+        }
         page = nil
         t.setSkipVideoLook(false)
         playBar?.hear()
-        if there, !enterCovered, pageCover == nil { closeFilm(t) }
-        pageOutAt = CACurrentMediaTime()
-        setLive()  // the wide display again, a minute from now
+        pageOutAt = exitStartAt
+        setLive()  // lazily restore multi-slot display when idle
         DisplayGate.markChanged()
         t.hold(nil)
         log("full screen: window \(t.id) is out, back to its place")
-        if p.mine, fills(t) {
+
+        let restore = { [weak self, weak t] in
+            guard let self else { return }
+            guard let t, self.tiles[t.id] === t else {
+                if self.pageExiting == p.id { self.pageExiting = nil }
+                if p.mine { self.full = nil }
+                self.solid(false)
+                self.uncoverPage()
+                return
+            }
+            self.restorePageOrigin(savedOrigin, fallback: p, for: t, there: there)
+            self.finishCloseFilm(t, exitStartAt: exitStartAt)
+        }
+
+        let curtainWait: Double
+        if !there || enterCovered || calm || bounds.isEmpty {
+            curtainWait = 0
+        } else if let c = pageCover, c.closing {
+            curtainWait = max(0, PageCover.exitBlack - c.age)
+        } else {
+            curtainWait = 0
+        }
+        if curtainWait <= 0.002 {
+            restore()
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + curtainWait, execute: restore)
+        }
+    }
+
+    private func restorePageOrigin(
+        _ origin: PageOrigin?, fallback p: (id: CGWindowID, was: CGSize, mine: Bool), for t: Tile, there: Bool
+    ) {
+        let origin =
+            origin
+            ?? (p.mine
+                ? .overview(was: p.was, cam: viewHome ?? tileView(t), nearFull: false)
+                : .focus(was: full?.was ?? p.was))
+        let rawSize: CGSize
+        let isWhole: Bool
+        switch origin {
+        case .focus:
+            rawSize = bounds.isEmpty ? p.was : focusSize
+            isWhole = true
+        case .split(let pair, let was, _, _, _, _):
+            if tiles[pair.left] != nil, tiles[pair.right] != nil, splits.contains(where: pair.same) {
+                let s = halves(pair.ratio)
+                rawSize = t.id == pair.left ? s.left : s.right
+                isWhole = true
+            } else {
+                rawSize = was
+                isWhole = split(of: t) != nil
+            }
+        case .stack(let was, _, _, _, _):
+            rawSize = was
+            isWhole = false
+        case .overview(let was, _, _):
+            rawSize = was
+            isWhole = split(of: t) != nil
+        }
+
+        let cap = isWhole ? CanvasView.tileSize : CanvasView.workSize
+        let restoredSize = CGSize(
+            width: min(max(rawSize.width, 64), cap.width), height: min(max(rawSize.height, 64), cap.height))
+        t.sizing = nil
+        t.want = nil
+        t.morphHold = nil
+        t.size = restoredSize
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        switch origin {
+        case .focus(let origWas):
+            full = (t.id, origWas)
+            setSize(t, zoom: t.zoom, centre: t.layer.position)
+            t.layer.isHidden = false
+            t.shadow.isHidden = true
+            t.strip.isHidden = true
+            solid(true)
+            syncFocusTileScanout(t)
+            if there {
+                cam = tileView(t)
+                fly = nil
+                steering = nil
+                apply()
+            }
+        case .split(let pair, _, _, let from, let mid, let zoom):
             full = nil
             dwellAt = 0
             hideBars()
             hideHead()
+            splitState.from = from
+            splitState.mid = mid
+            splitState.zoom = zoom
+            if let lt = tiles[pair.left], let rt = tiles[pair.right], splits.contains(where: pair.same) {
+                splitPair = pair
+                liveHalves(lt, rt)
+                layoutSplitPair(pair, animated: false)
+                // Sizes already match restored split geometry; drop any redundant holdPart overlays.
+                dropHold(lt)
+                dropHold(rt)
+                solid(true)
+                for h in [lt, rt] {
+                    h.layer.backgroundColor = .black
+                    syncFocusTileScanout(h)
+                }
+                let other = t === lt ? rt : lt
+                if let ax = other.ax { focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) } }
+            } else {
+                splitSeam?.removeFromSuperview()
+                splitSeam = nil
+                splitPair = nil
+                solid(false)
+                setSize(t, zoom: ownZoom(t), centre: t.layer.position)
+                if there {
+                    cam = from
+                    fly = nil
+                    steering = nil
+                    apply()
+                }
+            }
+        case .stack(_, let savedCam, let wasFan, let fittedZoom, _):
+            full = nil
+            dwellAt = 0
+            hideBars()
+            hideHead()
+            solid(false)
+            fitted[t.id] = fittedZoom
+            if let f = wasFan, fan != nil {
+                setSize(t, zoom: fittedZoom?.fit ?? t.zoom, centre: t.layer.position)
+                shade.isHidden = false
+                for id in f.pile {
+                    if let c = tiles[id] {
+                        c.layer.isHidden = false
+                        c.shadow.isHidden = false
+                        c.strip.isHidden = false
+                    }
+                }
+                dimOthers(fan)
+                if there {
+                    cam = savedCam
+                    fly = nil
+                    steering = nil
+                    apply()
+                }
+            } else {
+                setSize(t, zoom: fittedZoom?.fit ?? ownZoom(t), centre: t.layer.position)
+                if there {
+                    cam = savedCam
+                    fly = nil
+                    steering = nil
+                    apply()
+                }
+            }
+        case .overview(_, let savedCam, let nearFull):
+            full = nil
+            dwellAt = 0
+            hideBars()
+            hideHead()
+            solid(false)
+            setSize(t, zoom: t.zoom, centre: t.layer.position)
+            t.layer.isHidden = false
+            t.shadow.isHidden = false
+            t.strip.isHidden = false
+            if there {
+                cam = nearFull ? tileView(t) : savedCam
+                fly = nil
+                steering = nil
+                apply()
+            }
         }
+        CATransaction.commit()
+
+        switch origin {
+        case .stack(_, _, let wasFan, _, _):
+            if wasFan != nil, fan != nil {
+                refan()
+            } else {
+                layPiles()
+                dressStrips()
+                updateNearShade()
+            }
+        case .overview:
+            if split(of: t) != nil || pile(t) != nil {
+                layPiles()
+                dressStrips()
+            }
+            updateNearShade()
+        case .focus, .split:
+            break
+        }
+
         t.region = place(t)
-        takeSize(t, p.was)
-        // as jump: a locked view comes back
-        if there { glide(to: full == nil ? viewHome ?? tileView(t) : tileView(t)) }
-        t.staged = false
-        stageIt(t)
+        if t.ax != nil {
+            t.staged = false
+            stageIt(t)
+        }
+        // Resume any sibling streams suspended during narrowStage and refresh chrome cleanly.
+        settled = false
+        streamsCheckDue = true
+        updateLOD(force: true)
         fadeBars()
         wake()
     }
@@ -260,7 +739,7 @@ class CanvasWindow: NSWindow {
         }
     }
     private func toggleWhenQuiet(_ sender: Any?) {
-        guard !waiting else { return }
+        guard !waiting, (contentView as? CanvasView)?.systemAsleep != true else { return }
         waiting = true
         waitGen += 1
         let gen = waitGen
@@ -270,8 +749,11 @@ class CanvasWindow: NSWindow {
             guard let self, self.waitGen == gen else { return }
             self.waiting = false
             let app = NSApp.delegate as? AppDelegate
-            // a quit began, or the launch or Settings made the same change in the wait
-            guard app?.leaving != true, app?.gone != true, self.styleMask.contains(.fullScreen) == full else { return }
+            // a quit began, the Mac went to sleep, or the launch or Settings made the same change in the wait
+            guard app?.leaving != true, app?.gone != true,
+                (self.contentView as? CanvasView)?.systemAsleep != true,
+                self.styleMask.contains(.fullScreen) == full
+            else { return }
             self.toggleFullScreen(sender)
         }
     }

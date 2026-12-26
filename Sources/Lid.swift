@@ -176,7 +176,8 @@ extension CanvasView {
         var why = ""
         let ready = {
             let (angle, shut, now) = (lid.angle, lidClosed(), CACurrentMediaTime())
-            let (screens, since) = (realDisplays(not: self.hiddenIDs).count, now - DisplayGate.lastReal)
+            let since = min(now - DisplayGate.lastReal, now - Tile.lastSpaceChangeAt)
+            let screens = realDisplays(not: self.hiddenIDs).count
             // how late this thread was: a lid shut in a hurry leaves 0.4 s in all
             why = String(
                 format: "seen at %d degrees %.0f ms ago, now %d degrees, shut %d, %d screens, last change %.1f s ago",
@@ -208,10 +209,10 @@ extension CanvasView {
             picturesKept = true
             // Defer clearing `page`/`full` and restoring `p.was` until `go` confirms the hidden display actually
             // drops so an aborted partial lid close preserves active full-screen video cleanly.
+            playBar?.eq.end()
             tiles.values.forEach { $0.rest() }
             pip?.rest()
         }
-        clearStage()
         pipAt = nil
         stages = []
         places = []
@@ -224,6 +225,7 @@ extension CanvasView {
             gone = nil
             if ready() {
                 log("lid: the hidden display goes now, at \(lid.angle) degrees")
+                self.clearStage()
                 if !Tile.quitting, let p = self.page {  // its Space goes to your screen
                     // Skip `takeSize(t, p.was)` while Chrome is still in native full screen; restore cleanly
                     // on wake after `pagesOut` completes.
@@ -267,7 +269,9 @@ extension CanvasView {
     }
     /// The lid is watched while there is a hidden display, also with your screen asleep: shut then, it is the same freeze.
     /// And while the display is away: a lid that goes on falling must not look as if it had stood still (mayComeBack).
-    func watchLid() { lidWatch?.setPaused(!CanvasView.lidNeeded(stages: stages.count, away: lidAway)) }
+    func watchLid() {
+        lidWatch?.setPaused(!CanvasView.lidNeeded(stages: stages.count, away: lidAway) || sessionInactive)
+    }
     static func lidNeeded(stages: Int, away: Bool) -> Bool { stages > 0 || away }
     /// Wakes `lidBack()` immediately on system wake or display parameter changes instead of waiting for 1 s backoff.
     func nudgeLidBack() {
@@ -319,6 +323,10 @@ extension CanvasView {
             }
             self.lidAway = false
             self.syncPerfOutOfSight()
+            let wantScale = currentStagePixelScale(slotWidth: CanvasView.tileSize.width)
+            if wantScale != currentStageScale {
+                log("lid: stage scale promoted from \(currentStageScale)x to \(wantScale)x on lid open")
+            }
             log("lid: open, a new hidden display")
             self.makeStage()
             self.untuckLater()
@@ -396,7 +404,7 @@ extension CanvasView {
     /// No stream starts while the Mac sleeps, nor for a hidden display that goes.
     /// Nor while a hidden display is the main one: no screen is on then, a stream of it sends nothing, and the watch for
     /// streams that stopped made two more every 10 s for as long as the lid was shut.
-    var streamsRest: Bool { systemAsleep || lidAway || stageMain }
+    var streamsRest: Bool { systemAsleep || lidAway || stageMain || sessionInactive }
     func untuckWhenPlaced() {
         guard picturesKept, !lidAway, !places.isEmpty else { return }
         if !tiles.values.contains(where: { t in

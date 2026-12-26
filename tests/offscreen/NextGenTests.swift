@@ -1074,19 +1074,20 @@ func renderNextGen() {
                 dv.apply()
                 dv.openFilm(vt)
                 let openedCover = dv.pageCover
-                let openGravityOk =
-                    openedCover?.closing == false && openedCover?.film.contentsGravity == .resizeAspect
-                    && openedCover?.film.masksToBounds == true
+                let openCurtainOk =
+                    openedCover?.closing == false && openedCover?.layer?.zPosition == 7
+                    && openedCover?.film.contents == nil
                 openedCover?.wait(2.0)
                 CATransaction.flush()
                 snap(dv, "\(dir)/pagefilm-wait.png")
                 dv.pageCover?.releaseHeld()
                 dv.pageCover?.removeFromSuperview()
                 dv.pageCover = nil
-                // Null videoPart: enter shows black alone (no browser chrome), while exit still covers fullscreen.
+                // Null videoPart: enter shows pure black curtain at zPosition 7 with zero crop ghosting.
                 vt.videoPart = .null
                 dv.openFilm(vt)
-                let blackAloneEnter = dv.pageCover != nil && dv.pageCover?.film.contents == nil
+                let blackAloneEnter =
+                    dv.pageCover != nil && dv.pageCover?.film.contents == nil && dv.pageCover?.layer?.zPosition == 7
                 dv.pageCover?.releaseHeld()
                 dv.pageCover?.removeFromSuperview()
                 dv.pageCover = nil
@@ -1096,13 +1097,13 @@ func renderNextGen() {
                 dv.page = nil  // Must NOT tear down an active closing cover
                 let closeSurvivesPageNil =
                     earlyCloseCover?.closing == true && dv.pageCover === earlyCloseCover
-                    && earlyCloseCover?.film.contents != nil
+                    && earlyCloseCover?.layer?.zPosition == 7 && earlyCloseCover?.film.contents == nil
                 dv.pageCover?.releaseHeld()
                 dv.pageCover?.removeFromSuperview()
                 dv.pageCover = nil
                 ok(
-                    "PageFilm locks aspect ratio on enter/wait, keeps black-alone null enter, and preserves early exit cover across page = nil",
-                    openGravityOk && blackAloneEnter && closeSurvivesPageNil)
+                    "PageFilm uses pure cinema black curtain at zPosition 7 on enter/exit and preserves early exit cover across page = nil",
+                    openCurtainOk && blackAloneEnter && closeSurvivesPageNil)
             }
         }
 
@@ -1335,9 +1336,18 @@ func renderNextGen() {
             "both halves are live, each at its own place, also where another window was in front",
             !v.samePlace(a, b) && a.paused == nil && b.paused == nil)
         v.endSplitPair(animated: false)
+        a.staged = true
+        b.staged = true
         v.places = [CGRect(x: 0, y: 0, width: 1440, height: 900)]
         v.openSplit(p, on: a)
-        ok("with one live window it says why, and opens nothing", v.splitPair == nil && v.toast != nil)
+        v.pausedLooks()
+        let leftOne = v.place(a)
+        let rightOne = v.place(b)
+        ok(
+            "with one live place, split opens side-by-side non-overlapping inside places[0] with both halves live",
+            v.splitPair == p && leftOne != nil && rightOne != nil && leftOne?.intersects(rightOne!) == false
+                && a.region == leftOne && b.region == rightOne && a.paused == nil && b.paused == nil)
+        v.endSplitPair(animated: false)
         v.places = []
         let small = CanvasView(frame: CGRect(x: 0, y: 0, width: 1180, height: 760)).halves(.wideRight)
         let least = CanvasView(frame: CGRect(x: 0, y: 0, width: 860, height: 600)).halves(.wideLeft)
@@ -2653,6 +2663,226 @@ func renderNextGen() {
                 sameItemTop && boldWhenQueried && boldCleared)
             hlWin.contentView = nil
             hlWin.close()
+        }
+
+        // MARK: 9. Multi-tab close confirmation end-to-end, keyboard safety, privacy & dark/light visual snapshots
+        do {
+            let oldSetting = Settings.shared.bool(.confirmCloseMultiTab)
+            Settings.shared.set(.confirmCloseMultiTab, true)
+            defer {
+                CloseConfirm.testTabCountProvider = nil
+                Settings.shared.set(.confirmCloseMultiTab, oldSetting)
+            }
+
+            func keyEvt(_ code: Int, mods: NSEvent.ModifierFlags = [], chars: String = "") -> NSEvent {
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: mods, timestamp: 0, windowNumber: 0, context: nil,
+                    characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: UInt16(code))!
+            }
+
+            // 9a. Tier 0 bypass: standalone web app & setting OFF close immediately with zero probe calls.
+            let (ccWin, ccView, ccTiles) = makeCanvas(theme: "Graphite")
+            for t in ccTiles { t.ownerPid = 99_999_999 }
+            var probeCalls = 0
+            CloseConfirm.testTabCountProvider = { _ in
+                probeCalls += 1
+                return .exact(14)
+            }
+
+            hookWeb.insert(ccTiles[2].id)
+            defer { hookWeb.remove(ccTiles[2].id) }
+            ccView.requestClose(ccTiles[2])
+            hookWeb.remove(ccTiles[2].id)
+            ok(
+                "CloseConfirm Tier 0: standalone web app closes immediately without probing or opening sheet",
+                ccTiles[2].closing && ccView.modal == nil && probeCalls == 0)
+
+            Settings.shared.set(.confirmCloseMultiTab, false)
+            ccView.requestClose(ccTiles[3])
+            ok(
+                "CloseConfirm Tier 0: setting OFF closes immediately without probing or opening sheet",
+                ccTiles[3].closing && ccView.modal == nil && probeCalls == 0)
+            Settings.shared.set(.confirmCloseMultiTab, true)
+
+            // 9b. Tier 1 single-tab instant close.
+            CloseConfirm.testTabCountProvider = { t in
+                t.id == ccTiles[1].id ? .exact(1) : .exact(14)
+            }
+            ccView.requestClose(ccTiles[1])
+            ok(
+                "CloseConfirm Tier 1: confirmed single-tab window closes immediately",
+                ccTiles[1].closing && ccView.modal == nil)
+
+            // 9c. Multi-tab single window opens confirmation sheet; keyboard safety checks.
+            ccTiles[0].tabTitle = "Design System — Documentation"
+            ccView.requestClose(ccTiles[0])
+            let openedSingle =
+                ccView.modal?.kind == .closeConfirm
+                && ccView.closeConfirm?.model.headline == "Close window with 14 tabs?"
+                && ccView.closeConfirm?.focused == .cancel && !ccTiles[0].closing
+            ok("CloseConfirm opens glass sheet for 14-tab window with safe Cancel focus", openedSingle)
+            snap(ccView, "\(dir)/close-confirm-single-dark.png")
+
+            // Escape cancels without closing.
+            ccView.keyDown(with: keyEvt(kVK_Escape))
+            ok("CloseConfirm Escape cancels safely without closing tile", ccView.modal == nil && !ccTiles[0].closing)
+
+            // Bare Return on default Cancel focus cancels safely; "Don't ask again" must NOT commit on Cancel.
+            ccView.requestClose(ccTiles[0])
+            ccView.closeConfirm?.checkbox.toggle()
+            let checkedBeforeCancel = ccView.closeConfirm?.dontAskAgain == true
+            ccView.keyDown(with: keyEvt(kVK_Return, chars: "\r"))
+            ok(
+                "CloseConfirm bare Return cancels safely and never commits Don't ask again",
+                checkedBeforeCancel && ccView.modal == nil && !ccTiles[0].closing
+                    && Settings.shared.bool(.confirmCloseMultiTab))
+
+            // Pressing close hotKey (⌃⌥W, index 3 -> id 63) while sheet is open cancels without re-opening.
+            ccView.requestClose(ccTiles[0])
+            ccView.hotKey(63)
+            ok(
+                "CloseConfirm ⌃⌥W while open cancels cleanly without flicker loop",
+                ccView.modal == nil && !ccTiles[0].closing)
+
+            // Tab moves focus Cancel -> Confirm -> Don't ask again -> Cancel; Cmd+Return confirms & commits Don't ask again.
+            ccView.requestClose(ccTiles[0])
+            ccView.keyDown(with: keyEvt(kVK_Tab, chars: "\t"))
+            let tabbedToConfirm = ccView.closeConfirm?.focused == .confirm
+            ccView.keyDown(with: keyEvt(kVK_Tab, chars: "\t"))
+            let tabbedToCheck = ccView.closeConfirm?.focused == .dontAsk
+            ccView.keyDown(with: keyEvt(kVK_Space, chars: " "))
+            let toggledBySpace = ccView.closeConfirm?.dontAskAgain == true
+            ccView.keyDown(with: keyEvt(kVK_Tab, mods: .shift, chars: "\t"))
+            let shiftTabbedBack = ccView.closeConfirm?.focused == .confirm
+            ccView.keyDown(with: keyEvt(kVK_Return, mods: .command, chars: "\r"))
+            ok(
+                "CloseConfirm Tab/Shift-Tab/Space focus loop and Cmd+Return confirm + commit Don't ask again",
+                tabbedToConfirm && tabbedToCheck && toggledBySpace && shiftTabbedBack
+                    && ccView.modal == nil && ccTiles[0].closing && !Settings.shared.bool(.confirmCloseMultiTab))
+            Settings.shared.set(.confirmCloseMultiTab, true)
+            ccWin.contentView = nil
+            ccWin.close()
+
+            // 9d. Multi-select (3 windows / 14 tabs), selection preservation on Cancel, concealed privacy, unknown fallback,
+            // Switcher closeCurrent integration, and Dark + Light visual snapshots.
+            let (msWin, msView, msTiles) = makeCanvas(theme: "Graphite")
+            for t in msTiles { t.ownerPid = 99_999_999 }
+            msTiles[0].tabTitle = "Roadmap & Specs"
+            msTiles[1].tabTitle = "Top Secret Page Title"
+            msTiles[2].tabTitle = "Pull Requests"
+            msTiles[3].appName = "Firefox"
+            msTiles[3].tabTitle = "Release Notes"
+            msView.concealed.insert(String(msTiles[1].id))
+            defer { msView.concealed.remove(String(msTiles[1].id)) }
+
+            CloseConfirm.testTabCountProvider = { t in
+                switch t.id {
+                case msTiles[0].id: return .exact(8)
+                case msTiles[1].id: return .exact(5)
+                case msTiles[2].id: return .exact(1)
+                default: return .unknown
+                }
+            }
+            msView.choose([msTiles[0].id, msTiles[1].id, msTiles[2].id])
+            msView.requestClose(msView.picks)
+            let multiModel = msView.closeConfirm?.model
+            let concealedRow = multiModel?.rows.first { $0.id == msTiles[1].id }
+            ok(
+                "CloseConfirm multi-select aggregates 3 windows / 14 tabs and masks concealed window title",
+                msView.modal?.kind == .closeConfirm && multiModel?.headline == "Close 3 windows with 14 tabs?"
+                    && multiModel?.rows.map(\.id) == [msTiles[0].id, msTiles[1].id, msTiles[2].id]
+                    && concealedRow?.displayName == Copy.Strip.hiddenTitle
+                    && concealedRow?.displayName.contains("Top Secret") == false)
+            snap(msView, "\(dir)/close-confirm-multi-dark.png")
+
+            msView.closeConfirm?.cancel()
+            ok(
+                "CloseConfirm Cancel preserves multi-select chosen set and pickBar intact",
+                msView.modal == nil && msView.chosen == Set([msTiles[0].id, msTiles[1].id, msTiles[2].id])
+                    && msView.pickBar != nil && msTiles.prefix(3).allSatisfy { !$0.closing })
+            msView.choose([])
+
+            // Unknown fallback (e.g. Firefox without AXManualAccessibility).
+            msView.requestClose(msTiles[3])
+            ok(
+                "CloseConfirm unknown tab count opens honest Firefox fallback sheet",
+                msView.modal?.kind == .closeConfirm
+                    && msView.closeConfirm?.model.headline == "Close this Firefox window?"
+                    && msView.closeConfirm?.model.subtitle.contains(Copy.CloseConfirm.unknownSubtitle) == true)
+            msView.closeModal(animated: false)
+
+            // Switcher closeCurrent: multi-tab opens confirmation sheet (replaces Switcher); 1-tab prunes immediately.
+            msView.openSwitcher()
+            if let sw = msView.switcher,
+                let idx = sw.shownItems.firstIndex(where: { $0.tile.id == msTiles[0].id && $0.browserTab == nil })
+            {
+                sw.pick = idx
+                sw.closeCurrent()
+            }
+            ok(
+                "Switcher closeCurrent on multi-tab window opens closeConfirm without closing tile yet",
+                msView.modal?.kind == .closeConfirm && !msTiles[0].closing)
+            msView.closeModal(animated: false)
+
+            msView.openSwitcher()
+            if let sw = msView.switcher,
+                let idx = sw.shownItems.firstIndex(where: { $0.tile.id == msTiles[2].id && $0.browserTab == nil })
+            {
+                sw.pick = idx
+                sw.closeCurrent()
+                let pruned = !sw.windowItems.contains { $0.tile.id == msTiles[2].id }
+                ok(
+                    "Switcher closeCurrent on 1-tab window closes immediately and prunes Switcher row",
+                    msTiles[2].closing && msView.modal?.kind == .switcher && pruned)
+            } else {
+                ok("Switcher located 1-tab window row", false)
+            }
+            msView.closeModal(animated: false)
+            msView.concealed.remove(String(msTiles[1].id))
+            // Focus Mode bar hides cleanly when a confirmation modal opens.
+            msView.fly = nil
+            msView.focus = msTiles[0]
+            msView.full = (msTiles[0].id, msTiles[0].size)
+            msView.cam = msView.tileView(msTiles[0])
+            msView.showHead(msTiles[0])
+            let headShownBefore = msView.headUp && msView.focusBar != nil
+            msView.requestClose(msTiles[0])
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            ok(
+                "openModal(.closeConfirm) hides Focus Mode top bar cleanly",
+                headShownBefore && msView.modal?.kind == .closeConfirm && !msView.headUp && msView.focusBar == nil)
+            msView.closeModal(animated: false)
+            msView.full = nil
+            msWin.contentView = nil
+            msWin.close()
+
+            // Light theme (Paper) single-window + multi-window PNG snapshots + live paintInk verification.
+            let (ltWin, ltView, ltTiles) = makeCanvas(theme: "Paper")
+            for t in ltTiles { t.ownerPid = 99_999_999 }
+            ltTiles[0].tabTitle = "Architecture Specification"
+            ltTiles[1].tabTitle = "Private Research"
+            ltTiles[1].incognito = true
+            ltTiles[2].tabTitle = "Pull Requests"
+            CloseConfirm.testTabCountProvider = { t in
+                switch t.id {
+                case ltTiles[0].id: return .exact(14)
+                case ltTiles[1].id: return .atLeast(45)
+                default: return .exact(1)
+                }
+            }
+            ltView.requestClose(ltTiles[0])
+            snap(ltView, "\(dir)/close-confirm-single-light.png")
+            ltView.closeModal(animated: false)
+
+            ltView.requestClose([ltTiles[0], ltTiles[1], ltTiles[2]])
+            ltView.paintInk(Settings.shared.theme)
+            snap(ltView, "\(dir)/close-confirm-multi-light.png")
+            ok(
+                "CloseConfirm renders cleanly in Paper light theme with private/atLeast multi-window rows",
+                ltView.modal?.kind == .closeConfirm && ltView.closeConfirm?.model.hasPrivateWindow == true)
+            ltView.closeModal(animated: false)
+            ltWin.contentView = nil
+            ltWin.close()
         }
     }
 

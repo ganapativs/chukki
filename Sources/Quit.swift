@@ -351,7 +351,6 @@ extension CanvasView {
         lids = [:]
         lidPool = []
         tiles.values.forEach { $0.setLidded(false) }
-        CATransaction.flush()
     }
     /// The next hidden display ends, your main one last. The pool: it ends here, not with the process.
     private func endOne() {
@@ -389,17 +388,18 @@ extension CanvasView {
         DisplayGate.markChanged()
         let clock = Timer(timeInterval: 0.2, repeats: true) { [weak self] c in
             guard let self else { return c.invalidate() }
-            if lidClosed() {
-                DisplayGate.markChanged()
-                return
-            }  // none ends behind a closed lid, nor in the first moments after it opened (dropStage)
-            guard DisplayGate.isQuiet() else {
-                return
-            }
-            guard !self.stages.isEmpty || !self.dying.isEmpty else {
+            if self.stages.isEmpty, self.dying.isEmpty {
+                guard DisplayGate.isQuiet() else { return }
                 c.invalidate()
                 self.windClock = nil
                 return over()
+            }
+            if lidClosed() || self.systemAsleep || screenLocked() {
+                DisplayGate.markChanged()
+                return
+            }  // none ends behind a closed lid, sleep, or lock screen (dropStage)
+            guard DisplayGate.isQuiet(), CACurrentMediaTime() - Tile.lastSpaceChangeAt >= 0.5 else {
+                return
             }
             let nextID: CGDirectDisplayID? =
                 self.dying.first?.displayID

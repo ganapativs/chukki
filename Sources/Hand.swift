@@ -100,9 +100,9 @@ struct Pace {
 final class Hand: NSObject {
     let layer = CALayer(), host = CALayerHost()
     private let context: CAContext, lock = NSLock(), moved: () -> Void
-    // map, pace, quiet, moves: under lock; link, rest, restTap, was, still: this thread's
+    // map, pace, quiet, moves: under lock; link, rest, was, still: this thread's
     private var map: HandMap?, loop: CFRunLoop?, link: CADisplayLink!, rest: Timer!
-    private var restTap: CFMachPort?, restingNow = false
+    private var restingNow = false
     // Dedicated serial queue for put() so usleep and CGEvent polling never block the main thread.
     private let putQueue = DispatchQueue(label: "chukki.hand.put", qos: .userInteractive)
     private var putGen: UInt64 = 0, activePutToken: UInt64 = 0
@@ -130,40 +130,13 @@ final class Hand: NSObject {
         link = view.displayLink(target: self, selector: #selector(beat(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 120, maximum: 120, preferred: 120)
         link.isPaused = true
-        rest = Timer(fire: .distantFuture, interval: 1.0 / 20, repeats: true) { [weak self] _ in self?.look() }
+        // 30 ms poll ONLY while resting inside a tile (0 wakeups otherwise), avoiding global CGEvent.tapCreate
+        // which registers persistent AXVisualSupportAgent Live Activity scenes in MenuBarAgent.
+        rest = Timer(fire: .distantFuture, interval: 0.03, repeats: true) { [weak self] _ in self?.look() }
         rest.tolerance = 0.01
         let t = Thread { [self] in
             link.add(to: .current, forMode: .common)
             RunLoop.current.add(rest, forMode: .common)
-            // Passive listen-only tap wakes Hand on pointer moves/drags with 0 idle wakeups/s, and on stationary
-            // scrollWheel events stamps Tile's lock-free scroll timestamp + wakes CanvasView.link without waking
-            // Hand's own cursor-drawing link.
-            let mask: CGEventMask =
-                (1 << CGEventType.mouseMoved.rawValue) | (1 << CGEventType.leftMouseDragged.rawValue)
-                | (1 << CGEventType.rightMouseDragged.rawValue) | (1 << CGEventType.otherMouseDragged.rawValue)
-                | (1 << CGEventType.scrollWheel.rawValue)
-            let me = Unmanaged.passUnretained(self).toOpaque()
-            if let tap = CGEvent.tapCreate(
-                tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly, eventsOfInterest: mask,
-                callback: { _, type, event, refcon in
-                    guard let refcon else { return Unmanaged.passUnretained(event) }
-                    let h = Unmanaged<Hand>.fromOpaque(refcon).takeUnretainedValue()
-                    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                        if h.restingNow, let port = h.restTap { CGEvent.tapEnable(tap: port, enable: true) }
-                    } else if type == .scrollWheel {
-                        Tile.noteDirectInput(scroll: true)
-                    } else {
-                        Tile.noteDirectInput(scroll: false)
-                        h.wakeFromTap()
-                    }
-                    return Unmanaged.passUnretained(event)
-                }, userInfo: me)
-            {
-                restTap = tap
-                let src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-                CFRunLoopAddSource(CFRunLoopGetCurrent(), src, .commonModes)
-                CGEvent.tapEnable(tap: tap, enable: false)
-            }
             lock.lock()
             loop = CFRunLoopGetCurrent()
             let due = map != nil
@@ -210,7 +183,7 @@ final class Hand: NSObject {
             self.lock.unlock()
         }
     }
-    /// Tears down the display link, idle timer, passive event tap, and dedicated run loop so multiple canvases never leak.
+    /// Tears down the display link, idle timer, and dedicated run loop so multiple canvases never leak.
     func stop() {
         lock.lock()
         let l = loop
@@ -223,18 +196,13 @@ final class Hand: NSObject {
             guard let self else { return }
             self.link.invalidate()
             self.rest.invalidate()
-            if let tap = self.restTap {
-                CGEvent.tapEnable(tap: tap, enable: false)
-                CFMachPortInvalidate(tap)
-                self.restTap = nil
-            }
             CFRunLoopStop(l)
         }
         CFRunLoopWakeUp(l)
     }
-    /// Caps the hand display link to the current display's refresh rate (e.g. 60 Hz on a 60 Hz 4K monitor).
+    /// Caps the hand display link to the current display's refresh rate (e.g. 30-60 Hz on 4K HDMI, 120 Hz on ProMotion).
     func setPreferredRate(_ hz: Float) {
-        let clamped = max(min(hz, 120), 60)
+        let clamped = max(min(hz, 120), 30)
         lock.lock()
         let l = loop
         if l == nil { pendingRate = clamped }
@@ -427,28 +395,13 @@ final class Hand: NSObject {
             self.lock.unlock()
         }
     }
-    private func wakeFromTap() {
-        guard restingNow else { return }
-        lock.lock()
-        let on = map != nil
-        lock.unlock()
-        guard on else { return run(false) }
-        run(true)
-        DispatchQueue.main.async(execute: moved)
-    }
     private func run(_ on: Bool, resting: Bool = false) {
         still = 0
         stillSince = 0
         was = .zero
         restingNow = resting
         link.isPaused = !on
-        if resting, let tap = restTap {
-            rest.fireDate = .distantFuture
-            CGEvent.tapEnable(tap: tap, enable: true)
-        } else {
-            if let tap = restTap { CGEvent.tapEnable(tap: tap, enable: false) }
-            rest.fireDate = resting ? Date() : .distantFuture
-        }
+        rest.fireDate = resting ? Date() : .distantFuture
     }
     @objc private func beat(_ link: CADisplayLink) {
         // as the main thread's frames (CanvasView.tick); only this thread sleeps
@@ -564,7 +517,8 @@ final class Hand: NSObject {
         }
         return false
     }
-    /// At rest: 120 looks a second at where the hand is, and no display link, so the screen may slow down.
+    /// At rest inside a tile: polls cursor position at 30 ms intervals with the display link paused so the screen
+    /// can drop refresh rate without installing a global event tap.
     private func look() {
         lock.lock()
         let on = map != nil

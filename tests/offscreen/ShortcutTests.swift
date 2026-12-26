@@ -1063,6 +1063,13 @@ func renderSwitches() {
     defer { NotificationCenter.default.removeObserver(typedToken) }
     ok("typed SettingKey set/bool round-trip", s.set(.showMap, true) && s.bool(.showMap) && typedHeard == [.showMap])
     s.set(.showMap, false)
+    typedHeard.removeAll()
+    let closeDefaultOn = s.bool(.confirmCloseMultiTab)
+    let closeRoundTrip =
+        s.set(.confirmCloseMultiTab, false) && !s.bool(.confirmCloseMultiTab)
+        && s.set(.confirmCloseMultiTab, true) && s.bool(.confirmCloseMultiTab)
+        && typedHeard == [.confirmCloseMultiTab, .confirmCloseMultiTab]
+    ok("confirmCloseMultiTab defaults true and round-trips via SettingKey", closeDefaultOn && closeRoundTrip)
 
     let savedGate = DisplayGate.lastChange
     DisplayGate.markChanged(at: 100.0)
@@ -1554,6 +1561,9 @@ func renderSwitches() {
     sharpWaiting(ok)
     focusScanoutChecks(ok)
     focusCrispnessChecks(ok)
+    wsLaunchSafetyChecks(ok)
+    pageFullOriginsChecks(ok)
+    tileCornerBackgroundChecks(ok)
 
     // A video stopped and another tab came to the front: its title is not what played.
     let clip = vc.add(id: 9605, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 0, y: 2400))
@@ -1923,7 +1933,7 @@ func renderSwitches() {
                     appearing: false)
                 deferTile.testForceDeferWindow = true
                 deferTile.wanted = LOD(res: 1, fps: 20)
-                Tile.lastSpaceChangeAt = CACurrentMediaTime() - 0.15  // ~150 ms remaining in 0.3 s secondary gate
+                Tile.lastSpaceChangeAt = CACurrentMediaTime() - 0.30  // ~200 ms remaining in 0.5 s secondary gate
                 v3.streamsCheckDue = true
                 let budgetLeft = v3.stepStreams(now: CACurrentMediaTime(), most: 6)
                 ok(
@@ -2008,12 +2018,12 @@ func renderSwitches() {
                     id: 16, window: nil2(), size: CGSize(width: 800, height: 600), origin: .zero)
                 bgHiddenTile.wanted = LOD(res: 1, fps: 20)
                 bgHiddenTile.testForceDeferWindow = true
-                Tile.lastSpaceChangeAt = CACurrentMediaTime() - 0.15
+                Tile.lastSpaceChangeAt = CACurrentMediaTime() - 0.30
                 let pipDeferred = pipTile.setLOD(LOD(res: 1, fps: 60))
                 let bgDeferred = bgHiddenTile.setLOD(LOD(res: 1, fps: 20))
                 bgHiddenTile.wanted = LOD(res: 1, fps: 0)  // singleFull suspended it while deferred
                 ok(
-                    "deferred pipOnly & bg setLOD return false inside 0.3 s Space gate",
+                    "deferred pipOnly & bg setLOD return false inside 0.5 s Space gate",
                     !pipDeferred && pipTile.lod.fps == 0 && !bgDeferred && bgHiddenTile.lod.fps == 0)
                 RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.35))
                 ok(
@@ -2084,13 +2094,38 @@ func renderSwitches() {
             if #available(macOS 26.0, *), Presenter.device != nil {
                 let firstLight = v.light
                 ok(
-                    "a screen above white keeps its level",
+                    "a screen above white keeps its level with an opaque 1x1 corner speck",
                     v.light?.layer.superlayer === v.layer && v.light?.layer.isHidden == false
-                        && v.light?.layer.contentsHeadroom == 1.2 && (v.light?.layer.opacity ?? 1) < 0.03)
+                        && v.light?.layer.contentsHeadroom == 1.2 && v.light?.layer.isOpaque == true
+                        && v.light?.layer.frame == CGRect(x: 0, y: 0, width: 1, height: 1)
+                        && v.light?.presented == false)
                 v.steadyLight(now: 1.2, lowPower: false)
                 ok(
                     "duplicate steadyLight calls are idempotent",
                     v.light === firstLight && v.lastSteadyLight == true && v.light?.layer.isHidden == false)
+                // Once our own layer has presented on screen, reading now == 1.2 on a later check does not self-latch.
+                firstLight?.markPresentedForTest(screenID: 1, activeSince: CACurrentMediaTime() - 2.0)
+                v.steadyLight(now: 1.2, lowPower: false)
+                ok(
+                    "SteadyLight refuses to self-latch EDR when its own layer is the sole 1.2 holder",
+                    v.lastSteadyLight == false && v.light?.layer.isHidden == true)
+                // Re-enable cleanly from hidden while in sight, then verify Focus Direct suppresses SteadyLight and restores on exit.
+                let prevTestAway = testAway
+                testAway = false
+                v.steadyLight(now: 1.2, lowPower: false)
+                v.bg.isHidden = true
+                v.directTile = t
+                fingersAt = -99
+                v.syncSteadyLightForDirectScanout()
+                let hiddenInDirect = v.light?.layer.isHidden == true && v.light?.wanted == true
+                v.directTile = nil
+                v.bg.isHidden = false
+                v.syncSteadyLightForDirectScanout()
+                let restoredAfterDirect = v.light?.layer.isHidden == false
+                testAway = prevTestAway
+                ok(
+                    "SteadyLight pauses during single-tile solid Focus Direct and restores immediately on exit",
+                    hiddenInDirect && restoredAfterDirect)
                 v.steadyLight(now: 1.2, lowPower: true)
                 ok("not in Low Power Mode", v.light?.layer.isHidden == true && v.lastSteadyLight == false)
             }
@@ -2295,17 +2330,13 @@ private func sharedStage(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Voi
     a.layer.contents = shot
     a.videoPart = CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
     let free = shot.localUseCount
-    let start = v.cam.toView(a.layer.frame)
     v.pageStart(a)
     let c = v.pageCover
-    ok("a page on its way into full screen: a film over the old and stretched pictures", c?.superview === v)
     ok(
-        "it grows from the video's place to the middle of the canvas",
-        c.map {
-            abs($0.film.frame.midX - v.bounds.midX) < 1 && v.bounds.insetBy(dx: -1, dy: -1).contains($0.film.frame)
-        }
-            == true && c?.film.animation(forKey: "position") != nil && start.width > 0)
-    ok("and its picture stays its own", shot.localUseCount == free + 1)
+        "a page on its way into full screen: pure cinema curtain sits above canvas chrome",
+        c?.superview === v && c?.layer?.zPosition == 7)
+    ok("cinema curtain uses pure black with no VideoPart crop double-exposure", c?.film.contents == nil)
+    ok("cinema curtain never pins tile IOSurfaces", shot.localUseCount == free)
     ok("and every click goes through it", v.pageCover?.hitTest(CGPoint(x: 9, y: 9)) == nil)
     v.page = nil
     ok("the page is out again: no black stays", v.pageCover == nil)
@@ -2323,19 +2354,19 @@ private func sharedStage(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Voi
     v.places = Array(v.places.prefix(1))
     v.stageNarrow = true
     ok(
-        "a split asked for on the narrow display of a page's full screen: no split yet, and the wide one need not wait",
-        v.places.count == 1 && !v.splitHasRoom() && !v.stageNarrow)
+        "a split asked for on the narrow 1-place stage opens immediately side-by-side without blocking",
+        v.places.count == 1 && v.splitHasRoom())
     ok(
         "a window still drawn as a Stage Manager thumbnail gets no launch picture; one at its own size does",
         drawnSmall(CGSize(width: 260, height: 160), own: CGSize(width: 1728, height: 1085))
             && !drawnSmall(CGSize(width: 1728, height: 1085), own: CGSize(width: 1728, height: 1085))
             && !drawnSmall(CGSize(width: 260, height: 160), own: nil))
     v.places = Array(v.places.prefix(1))
-    (v.stageNarrow, v.growing, v.pageOutAt) = (true, true, CACurrentMediaTime())
-    _ = v.splitHasRoom()
+    (v.stageNarrow, v.growing, v.pageOutAt) = (true, false, CACurrentMediaTime())
+    let allowedOnNarrow = v.splitHasRoom()
     ok(
-        "a split asked for in the minute after a page's full screen: the wide display waits for neither the minute nor a wait that runs",
-        !v.growing && CACurrentMediaTime() - v.pageOutAt > 60 && v.liveAsk > 0)
+        "a split asked for in the minute after a page's full screen stays allowed on 1 place",
+        allowedOnNarrow && v.stageNarrow)
     (v.places, v.stageNarrow, v.pageOutAt) = (hadPlaces, hadNarrow, -99)
     v.pageCover?.removeFromSuperview()
     v.page = nil
@@ -2567,7 +2598,7 @@ private func focusScanoutChecks(_ ok: (String, Bool) -> Void) {
     t.layer.addSublayer(veil)
     t.veil = veil
     v.syncFocusTileScanout(t)
-    ok("visible waking veil disables direct scanout", !t.layer.isOpaque && t.layer.cornerRadius == Tokens.Radius.tile)
+    ok("visible waking veil disables direct scanout", !t.layer.isOpaque && t.layer.cornerRadius == Chrome.radius)
 
     veil.opacity = 0
     v.syncFocusTileScanout(t)
@@ -2576,7 +2607,7 @@ private func focusScanoutChecks(_ ok: (String, Bool) -> Void) {
     v.setPaused(t, .stale)
     ok(
         "paused badge disables direct scanout on focused tile",
-        !t.layer.isOpaque && t.layer.cornerRadius == Tokens.Radius.tile)
+        !t.layer.isOpaque && t.layer.cornerRadius == Chrome.radius)
 
     v.setPaused(t, nil)
     ok("clearing paused state restores direct scanout on focused tile", t.layer.isOpaque && t.layer.cornerRadius == 0)
@@ -2720,18 +2751,26 @@ private func focusCrispnessChecks(_ ok: (String, Bool) -> Void) {
         shiftedDown.unlock(options: [], seed: nil)
         ok("top-center gap probe catches vertical Exposé shift from frame 1", Tile.gap(shiftedDown, edges))
 
-        // Verify Tile.setDisplayedContents, Tile.deinit, CanvasView.directLast, and directFeed handoff pin cleanly.
+        // Verify Tile.setDisplayedContents clears placeholder backgroundColor on non-opaque tiles, keeps it on opaque
+        // tiles, and pins/unpins IOSurface useCount cleanly.
         let goodA = makeExposeSurface(200, 120, true, false, 40)
         let goodB = makeExposeSurface(200, 120, true, false, 80)
+        let hadPlaceholderBG = exposeTile.layer.backgroundColor != nil
+        exposeTile.layer.isOpaque = false
         exposeTile.setDisplayedContents(goodA, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let clearedBG = hadPlaceholderBG && exposeTile.layer.backgroundColor == nil
         let pinnedA = goodA.isInUse
+        exposeTile.layer.backgroundColor = .black
+        exposeTile.layer.isOpaque = true
         exposeTile.setDisplayedContents(goodB)
+        let keptOpaqueBG = exposeTile.layer.backgroundColor == .black
+        exposeTile.layer.isOpaque = false
         let swappedPin = !goodA.isInUse && goodB.isInUse
         exposeTile.setDisplayedContents(nil)
         let releasedPin = !goodB.isInUse
         ok(
-            "Tile.setDisplayedContents pins displayed IOSurface against replayd pool overwrite",
-            pinnedA && swappedPin && releasedPin)
+            "Tile.setDisplayedContents pins displayed IOSurface and clears placeholder backgroundColor on non-opaque tiles",
+            pinnedA && swappedPin && releasedPin && clearedBG && keptOpaqueBG)
 
         // Verify Tile.deinit releases displayedSurface and directFeed pins without explicit clearing.
         let deinitSurf = makeExposeSurface(200, 120, true, false, 60)
@@ -2763,5 +2802,513 @@ private func focusCrispnessChecks(_ ok: (String, Bool) -> Void) {
         let directLastPinned = directSurf.isInUse
         v.directLast = nil
         ok("CanvasView.directLast pins and releases IOSurface useCount", directLastPinned && !directSurf.isInUse)
+
+        // Capture/LOD/Camera performance & PageFull safety regression suite.
+        do {
+            let vp = CanvasView(frame: NSRect(x: 0, y: 0, width: 1440, height: 900))
+            let a = vp.add(id: 9801, window: nil2(), size: CGSize(width: 900, height: 600), centre: .zero)
+            let b = vp.add(
+                id: 9802, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 960, y: 0))
+            a.lod = LOD(res: 1.0, fps: vp.effectiveMaxHz)
+            b.lod = LOD(res: 1.0, fps: 5)
+            b.media = .audio
+            b.videoAt = 0
+            vp.focus = a
+            vp.cam = Camera(scale: 0.75, offset: CGPoint(x: 400, y: 450))
+            // Focus tile stays full maxHz while non-focus audio-only tile caps at <= 30 fps and preferWindowCapture never thrashes.
+            vp.hold = .inside(a)
+            vp.updateLOD(force: true)
+            let focusFullRate = a.wanted.fps == vp.effectiveMaxHz
+            let audioCapped30 = b.wanted.fps <= 30
+            let noPreferWindowThrash = !a.preferWindowCapture && !b.preferWindowCapture
+            ok(
+                "non-focus audio-only tile caps at <= 30 fps while focused stays maxHz and preferWindowCapture stays off",
+                focusFullRate && audioCapped30 && noPreferWindowThrash)
+
+            // Focus inside-loss 1.2 s grace keeps maxHz when away === focus (e.g. Split divider / edge crossing)
+            // and drops immediately when away == nil (explicit clickOutside / overview).
+            vp.exiting = true
+            vp.hold = .away(a, nil)
+            vp.exiting = false
+            vp.updateLOD(force: true)
+            let keptDuringGrace = a.wanted.fps == vp.effectiveMaxHz && a.focusLeftInsideAt > 0
+            a.focusLeftInsideAt = CACurrentMediaTime() - CanvasView.focusInsideGrace - 0.1
+            vp.updateLOD(force: true)
+            let droppedAfterGrace = a.wanted.fps < vp.effectiveMaxHz || vp.effectiveMaxHz <= 60
+            // Re-enter and exit with away == nil -> drops immediately without grace.
+            vp.hold = .inside(a)
+            vp.updateLOD(force: true)
+            vp.exiting = true
+            vp.hold = .free
+            vp.exiting = false
+            vp.updateLOD(force: true)
+            let droppedNoAway = a.focusLeftInsideAt == 0
+            ok(
+                "focus inside-loss 1.2 s grace preserves maxHz on Split/edge crossing and clears after grace or explicit exit",
+                keptDuringGrace && droppedAfterGrace && droppedNoAway)
+
+            // PageFull updateLOD guards: while page != nil, updateLOD never fires endFull() or unhides stack siblings.
+            let c = vp.add(
+                id: 9803, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 1920, y: 0))
+            vp.piles = [[a.id, c.id]]
+            c.layer.isHidden = true
+            vp.full = (a.id, a.size)
+            vp.page = (a.id, a.size, true)
+            vp.cam = Camera(scale: 0.2, offset: CGPoint(x: -5000, y: -5000))  // deliberately off tileView(a)
+            vp.updateLOD(force: true)
+            let pageKeptFull = vp.full?.id == a.id && vp.page?.id == a.id && c.layer.isHidden
+            vp.page = nil
+            vp.full = nil
+            vp.piles = []
+            ok("PageFull guards prevent updateLOD from aborting full or unhiding stack siblings", pageKeptFull)
+
+            // stir() skipped and awake hidden during solid(true) or directTile != nil.
+            vp.bg.isHidden = false
+            vp.directTile = nil
+            vp.stir()
+            let stirShownOverview = !vp.awake.isHidden
+            vp.bg.isHidden = true
+            vp.stir()
+            let stirHiddenSolid = vp.awake.isHidden
+            vp.bg.isHidden = false
+            vp.stir()
+            vp.directTile = a
+            vp.stir()
+            let stirHiddenDirect = vp.awake.isHidden
+            vp.directTile = nil
+            ok(
+                "stir() hides awake during solid(true) and directTile while staying available in overview",
+                stirShownOverview && stirHiddenSolid && stirHiddenDirect)
+
+            // Main display link pauses when inside != nil && hand != nil past initial entry settle; lastTick resets on OOS pause.
+            vp.hold = .inside(a)
+            vp.handStill = 0
+            vp.inAt = CACurrentMediaTime() - 0.2
+            vp.fly = nil
+            vp.steering = nil
+            vp.landingLODDue = false
+            vp.lastMove = 0
+            let linkPausedForHand =
+                hand != nil
+                ? !vp.hasActiveMotion(now: CACurrentMediaTime(), budget: 6, most: 6, keys: false, pacing: false)
+                : true
+            vp.exiting = true
+            vp.hold = .free
+            vp.exiting = false
+            vp.lastTick = CACurrentMediaTime()
+            testAway = true
+            vp.awayAt = CACurrentMediaTime() - 60
+            vp.updateLOD(force: true)
+            let isAsleep: Bool = {
+                Tile.lock.lock()
+                defer { Tile.lock.unlock() }
+                return Tile.asleep
+            }()
+            let clearedLastTick = vp.lastTick == 0 && isAsleep && vp.link?.isPaused != false
+            testAway = false
+            vp.awayAt = 0
+            ok(
+                "main link yields to Hand inside a tile and resets lastTick = 0 when pausing out of sight",
+                linkPausedForHand && clearedLastTick)
+
+            // landingLODDue dispatches updateLOD asynchronously after stepStreams instead of stalling the tick commit.
+            vp.fly = nil
+            vp.steering = nil
+            vp.settled = true
+            vp.landingLODDue = true
+            _ = vp.stepStreams(now: CACurrentMediaTime(), most: 6)
+            let clearedSync = !vp.landingLODDue
+            ok("stepStreams dispatches landingLODDue asynchronously outside the frame commit", clearedSync)
+        }
     }
+}
+
+/// Regression checks for DisplayGate transition classes, deterministic pausedLooks front-tile fallback, Swap
+/// pausedLooks, watchMissed backoff/pruning, songOf cache, topWindowCache, and OOS setLive deferral.
+private func wsLaunchSafetyChecks(_ ok: (String, Bool) -> Void) {
+    // 1. DisplayGate.whenQuietForStageLaunch honors 1.5 s fullscreen window (independent of 2.6 s hardware)
+    //    and still waits full 2.6 s for real hardware display transitions.
+    let savedGate = DisplayGate.lastChange
+    defer { DisplayGate.lastChange = savedGate }
+    let now = CACurrentMediaTime()
+    DisplayGate.lastChange = now - 10
+    DisplayGate.markFullScreenChanged(at: now - 1.42)
+    var stageFired = 0
+    DisplayGate.whenQuietForStageLaunch { stageFired += 1 }
+    let waitedBeforeFS = stageFired == 0
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.20))
+    let firedAfterFS = stageFired == 1
+    DisplayGate.lastChange = now - 10
+    DisplayGate.markChanged(at: CACurrentMediaTime() - 1.42, real: true)
+    let hardwareStillBlocks = !DisplayGate.isQuietForStageLaunch()
+    ok(
+        "DisplayGate.whenQuietForStageLaunch fires after 1.5 s fullscreen quiet while honoring 2.6 s hardware",
+        waitedBeforeFS && firedAfterFS && hardwareStillBlocks)
+
+    // 2. pausedLooks() deterministic front-tile fallback when zOrder is empty (cold launch with 5 tiles / 2 places).
+    let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1084))
+    v.places = [
+        CGRect(x: 4000, y: 0, width: 1728, height: 1084),
+        CGRect(x: 5800, y: 0, width: 1728, height: 1084),
+    ]
+    var ts: [Tile] = []
+    let usedTimes: [Double] = [10, 20, 50, 50, 30]
+    for i in 0..<5 {
+        let t = v.add(
+            id: CGWindowID(9800 + i), window: nil2(), size: CGSize(width: 1704, height: 1041),
+            centre: CGPoint(x: CGFloat(i) * 1800, y: 0), appearing: false)
+        t.slot = i % 2
+        t.staged = true
+        t.region = nil
+        t.used = usedTimes[i]
+        ts.append(t)
+    }
+    v.focus = nil
+    v.zOrder = []
+    v.pausedLooks()
+    let liveIDs = Set(ts.filter { $0.paused == nil }.map(\.id))
+    let sharedIDs = Set(ts.filter { $0.paused == .shared }.map(\.id))
+    // Slot 0 has tiles 9800 (used 10), 9802 (used 50), 9804 (used 30) -> winner 9802.
+    // Slot 1 has tiles 9801 (used 20), 9803 (used 50) -> winner 9803.
+    ok(
+        "pausedLooks picks 1 deterministic front tile per slot when zOrder is empty (highest used, tie-break id)",
+        liveIDs == Set([9802, 9803]) && sharedIDs == Set([9800, 9801, 9804]))
+
+    // Tie-break on equal `used` chooses highest window ID deterministically.
+    ts[0].used = 50
+    ts[2].used = 50
+    ts[4].used = 50
+    v.pausedLooks()
+    ok(
+        "pausedLooks breaks equal-used ties deterministically by highest window ID",
+        ts[4].paused == nil && ts[0].paused == .shared && ts[2].paused == .shared)
+
+    // 3. reached() calls pausedLooks() when tiles.count > places.count so newly staged shared tiles pause immediately.
+    let newcomer = v.add(
+        id: 9810, window: nil2(), size: CGSize(width: 1704, height: 1041),
+        centre: CGPoint(x: 9000, y: 0), appearing: false)
+    newcomer.slot = 0
+    newcomer.used = 5  // older than existing slot 0 front tile 9804 (used 50)
+    v.reached(newcomer, v.place(newcomer)!, 0)
+    ok(
+        "reached pauses covered same-place tiles via pausedLooks before updateLOD",
+        newcomer.paused == .shared && v.tiles.values.filter { $0.paused == nil }.count == 2)
+
+    // 4. Swap.exchange() runs pausedLooks() so covered same-place tiles stay <= places.
+    ts[0].paused = nil
+    ts[0].region = nil
+    v.exchange(ts[0], ts[1])
+    ok(
+        "Swap.exchange invokes pausedLooks keeping live unpaused tiles <= places",
+        v.tiles.values.filter { $0.paused == nil }.count <= v.places.count)
+
+    // 5. watchMissed prunes dead/non-UI PIDs and respects backoff timestamps in hasDueWatchMissed().
+    let deadPid: pid_t = 999_992
+    v.watchMissed.insert(deadPid)
+    v.watchMissedBackoff[deadPid] = (tries: 1, nextAt: 0)
+    let deadDue = v.hasDueWatchMissed(at: CACurrentMediaTime())
+    let deadPruned = !v.watchMissed.contains(deadPid) && v.watchMissedBackoff[deadPid] == nil
+    let selfPid = getpid()
+    let nowCheck = CACurrentMediaTime()
+    v.watchMissed.insert(selfPid)
+    v.watchMissedBackoff[selfPid] = (tries: 2, nextAt: nowCheck + 10)
+    let deferredWhileBackedOff = !v.hasDueWatchMissed(at: nowCheck)
+    let dueAfterBackoff = v.hasDueWatchMissed(at: nowCheck + 11)
+    v.watchMissed.remove(selfPid)
+    v.watchMissedBackoff.removeValue(forKey: selfPid)
+    ok(
+        "watchMissed prunes dead PIDs and respects exponential backoff in hasDueWatchMissed",
+        !deadDue && deadPruned && deferredWhileBackedOff && dueAfterBackoff)
+
+    // 6. MediaLookupCache songOf cache deduplicates resize-only changes and invalidates on title/playing change.
+    let cache = v.mediaState.cache
+    let song = Song(title: "Example Song", by: "Example Artist")
+    let fullSz = CGSize(width: 1704, height: 1041)
+    let splitSz = CGSize(width: 861, height: 1084)
+    cache.storeSong(
+        for: 9802, title: "Example Song", playing: true, size: fullSz, at: 50.0, hasPlayer: true, song: song)
+    let resizeHit = cache.cachedSong(for: 9802, title: "Example Song", playing: true, size: splitSz, now: 54.0) == song
+    let resizeExpired =
+        cache.cachedSong(for: 9802, title: "Example Song", playing: true, size: splitSz, now: 60.0) == nil
+    let titleMiss = cache.cachedSong(for: 9802, title: "Next Song", playing: true, size: fullSz, now: 51.0) == nil
+    let playMiss = cache.cachedSong(for: 9802, title: "Example Song", playing: false, size: fullSz, now: 51.0) == nil
+    ok(
+        "MediaLookupCache caches songOf across split/focus resizes and misses on title, play-state, or cooldown expiry",
+        resizeHit && resizeExpired && titleMiss && playMiss)
+
+    // 7. OOS setLive deferral: stageNarrow while outOfSight defers without waking a background swap.
+    let savedAway = testAway
+    defer { testAway = savedAway }
+    testAway = true
+    v.stageNarrow = true
+    v.deferredSetLive = false
+    let deferredPredicate = CanvasView.shouldDeferSetLive(
+        outOfSight: v.outOfSight, stageNarrow: v.stageNarrow, systemAsleep: false, screenLocked: false,
+        sinceSpaceChange: 5.0)
+    testAway = false
+    let allowedVisible = !CanvasView.shouldDeferSetLive(
+        outOfSight: v.outOfSight, stageNarrow: v.stageNarrow, systemAsleep: false, screenLocked: false,
+        sinceSpaceChange: 5.0)
+    ok(
+        "setLive deferral blocks automatic stageNarrow widening while out of sight and permits it when visible",
+        deferredPredicate && allowedVisible)
+
+    // 8. Priority upgrade shortens an in-flight hardware-gated deferral timer to the shorter Space fence.
+    do {
+        let prevSpaceAt = Tile.lastSpaceChangeAt
+        let prevActive: Int = {
+            Tile.lock.lock()
+            defer { Tile.lock.unlock() }
+            return Tile.activeStreams
+        }()
+        let prevAsleep = Tile.isSystemAsleep
+        let prevAway = Tile.isOutOfSight
+        defer {
+            Tile.lastSpaceChangeAt = prevSpaceAt
+            Tile.lock.lock()
+            Tile.activeStreams = prevActive
+            Tile.lock.unlock()
+            Tile.isSystemAsleep = prevAsleep
+            Tile.isOutOfSight = prevAway
+        }
+        Tile.isSystemAsleep = { false }
+        Tile.isOutOfSight = { false }
+        Tile.lock.lock()
+        Tile.activeStreams = 1
+        Tile.lock.unlock()
+        let prioTile = Tile(id: 9899, window: nil2(), size: CGSize(width: 900, height: 600), origin: .zero)
+        prioTile.testForceDeferWindow = true
+        prioTile.wanted = LOD(res: 1, fps: 30)
+        let tNow = CACurrentMediaTime()
+        DisplayGate.lastChange = tNow - 10
+        DisplayGate.markChanged(at: tNow, real: true)  // ~2.6 s hardware gate
+        Tile.lastSpaceChangeAt = tNow - 0.35  // ~0.15 s Space gate
+        let nonPrioDeferred = prioTile.setLOD(LOD(res: 1, fps: 30), fresh: true, priority: false)
+        let prioUpgraded = prioTile.setLOD(LOD(res: 1, fps: 30), fresh: true, priority: true)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25))
+        let firedEarly = prioTile.lod == LOD(res: 1, fps: 30)
+        prioTile.testForceDeferWindow = false
+        ok(
+            "priority: true upgrade shortens an in-flight hardware-gated deferral timer to the Space fence",
+            !nonPrioDeferred && !prioUpgraded && firedEarly)
+    }
+}
+
+/// PageFull origin preservation and zero-ghosting across Split Focus (1-place & 2-place), Collapsed Stack,
+/// Fanned Stack, Standalone Overview, and Standalone Focus Mode, plus grow() suppression and SystemPressure snap guard.
+private func pageFullOriginsChecks(_ ok: (String, Bool) -> Void) {
+    let savedGate = DisplayGate.lastChange
+    defer { DisplayGate.lastChange = savedGate }
+    let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+    let stage = CGRect(x: 4000, y: 1000, width: 1808, height: 1135)
+    v.stageBounds = Area(each: [stage])
+    v.stageParts = 1
+    v.places = [CGRect(x: 4072, y: 1042, width: 1728, height: 1085)]
+
+    // 1. Split Focus -> pageStart -> pageEnd (on a 1-place stage: zero self-abort, restores Split side-by-side).
+    let sa = v.add(
+        id: 9801, window: nil2(), size: CGSize(width: 597, height: 800), centre: CGPoint(x: 0, y: 0), appearing: false)
+    let sb = v.add(
+        id: 9802, window: nil2(), size: CGSize(width: 597, height: 800), centre: CGPoint(x: 700, y: 0), appearing: false
+    )
+    sa.staged = true
+    sb.staged = true
+    let sp = SplitPair(
+        left: sa.id, right: sb.id, leftWas: CGSize(width: 900, height: 700), rightWas: CGSize(width: 900, height: 700),
+        leftZoom: 1, rightZoom: 1, ratio: .even)
+    v.piles = [sp.pile]
+    v.splits = [sp]
+    v.splitPair = sp
+    v.splitState.from = Camera(scale: 0.5, offset: CGPoint(x: 100, y: 80))
+    v.splitState.mid = CGPoint(x: 350, y: 0)
+    v.splitState.zoom = 1
+    v.layoutSplitPair(sp, animated: false)
+    v.liveHalves(sa, sb)
+    v.focus = sa
+    let preLeftPlace = v.place(sa)
+    let preRightPlace = v.place(sb)
+    ok(
+        "1-place Split Focus places halves side-by-side non-overlapping with stage regions on both",
+        preLeftPlace != nil && preRightPlace != nil && preLeftPlace?.intersects(preRightPlace!) == false
+            && sa.region == preLeftPlace && sb.region == preRightPlace)
+    v.pageStart(sa)
+    let splitSuspended =
+        v.page?.id == sa.id && v.splitPair == nil && v.splitSeam?.isHidden == true && sa.strip.isHidden
+        && v.pageCover?.layer?.zPosition == 7 && v.fly == nil
+    v.pageEnd(sa)
+    let splitRestored =
+        v.page == nil && v.splitPair == sp && v.splitSeam?.isHidden == false
+        && v.place(sa)?.intersects(v.place(sb) ?? .zero) == false
+        && sa.region == v.place(sa) && sb.region == v.place(sb)
+    ok("Split Focus pageStart suspends Split UI cleanly without glide or endSplitPair self-abort", splitSuspended)
+    ok("Split Focus pageEnd restores Split Focus even when places.count == 1", splitRestored)
+    v.pageCover?.removeFromSuperview()
+    v.pageCover = nil
+    v.endSplitPair(animated: false)
+
+    // 2. Collapsed Stack -> pageStart -> updateLOD/layPiles keeps under-cards hidden -> pageEnd restores stack.
+    let c0 = v.add(
+        id: 9811, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 2000, y: 0),
+        appearing: false)
+    let c1 = v.add(
+        id: 9812, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 2000, y: 0),
+        appearing: false)
+    let c2 = v.add(
+        id: 9813, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 2000, y: 0),
+        appearing: false)
+    for c in [c0, c1, c2] { c.staged = true }
+    v.piles = [[c0.id, c1.id, c2.id]]
+    v.splits = []
+    v.layPiles()
+    v.dressStrips()
+    let stackCam = Camera(scale: 0.65, offset: CGPoint(x: -700, y: 200))
+    v.cam = stackCam
+    v.apply()
+    v.focus = c0
+    v.pageStart(c0)
+    // Simulate entry curtain finished and resize to stage dimensions; layPiles must not unhide under-cards.
+    v.pageGlidePending = nil
+    v.solid(true)
+    v.cam = v.tileView(c0)
+    v.apply()
+    v.layPiles()
+    let underStayedHidden = c1.layer.isHidden && c2.layer.isHidden && c0.strip.isHidden && v.page?.id == c0.id
+    v.pageEnd(c0)
+    let collapsedRestored =
+        v.page == nil && !c1.layer.isHidden && !c0.strip.isHidden && v.cam.near(stackCam)
+    ok("Collapsed Stack keeps sibling cards and strip hidden behind PageFull across layPiles", underStayedHidden)
+    ok("Collapsed Stack pageEnd restores stack cards, strip, and pre-fullscreen camera", collapsedRestored)
+    v.pageCover?.removeFromSuperview()
+    v.pageCover = nil
+
+    // 3. Fanned Stack -> pageStart preserves fan & hides shade -> refan blocked -> pageEnd restores fan & shade.
+    v.fanOut(c0)
+    let fanBefore = v.fan
+    let fanCam = v.cam
+    v.focus = c0
+    v.pageStart(c0)
+    v.refan()
+    let fanPreserved =
+        v.page?.id == c0.id && v.fan?.pile == fanBefore?.pile && v.shade.isHidden && c0.strip.isHidden
+    v.pageEnd(c0)
+    let fanRestored =
+        v.page == nil && v.fan?.pile == fanBefore?.pile && !v.shade.isHidden && v.cam.near(fanCam)
+    ok("Fanned Stack pageStart preserves fan state, hides shade, and suppresses refan aborts", fanPreserved)
+    ok("Fanned Stack pageEnd restores fan, shade, and camera cleanly", fanRestored)
+    v.pageCover?.removeFromSuperview()
+    v.pageCover = nil
+    v.gather(follow: false)
+
+    // 4. Standalone Overview + Focus Mode + grow() suppression + wide-stage crop + viewed + SystemPressure snap guard.
+    let solo = v.add(
+        id: 9821, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 4000, y: 500),
+        appearing: false)
+    solo.staged = true
+    let overviewCam = Camera(scale: 0.42, offset: CGPoint(x: -1100, y: 120))
+    v.cam = overviewCam
+    v.apply()
+    v.focus = solo
+    v.stageBounds = Area(each: [CGRect(x: 4000, y: 1000, width: 3616, height: 1135)])
+    v.stageParts = 2
+    v.places = v.stageCuts.map { CGRect(x: $0.maxX - 1736, y: $0.maxY - 1093, width: 1728, height: 1085) }
+    v.pageStart(solo)
+    let wideCropActive =
+        v.pageWideCrop?.size == CGSize(width: 2018, height: 1135) && v.place(solo) == v.pageWideCrop
+    // Suppresses grow() ghost/scale animations during active page/pageCover.
+    let subBefore = v.world.sublayers?.count ?? 0
+    v.takeSize(solo, CGSize(width: 1808, height: 1135))
+    v.sized(solo)
+    let noGrowGhost =
+        solo.layer.animation(forKey: "morphIn") == nil
+        && solo.layer.animation(forKey: "transform.scale.x") == nil
+        && (v.world.sublayers?.count ?? 0) == subBefore
+    // viewed includes active page full-screen tile when resting at tileView.
+    v.pageGlidePending = nil
+    v.cam = v.tileView(solo)
+    v.apply()
+    let viewedInPage = v.viewed === solo
+    v.pageEnd(solo)
+    let overviewRestored =
+        v.page == nil && v.full == nil && v.pageWideCrop == nil
+        && solo.size == CGSize(width: 900, height: 600) && v.cam.near(overviewCam)
+    ok(
+        "wide-stage pageStart activates centered pageWideCrop immediately without waiting for narrowStage",
+        wideCropActive)
+    ok("Sizes.grow() spawns zero ghost layers or scale springs during PageFull", noGrowGhost)
+    ok("CanvasView.viewed tracks the active PageFull tile for screen changes", viewedInPage)
+    ok("Standalone Overview pageEnd restores exact size and overview camera", overviewRestored)
+    v.pageCover?.removeFromSuperview()
+    v.pageCover = nil
+
+    // Standalone Focus Mode -> pageStart -> pageEnd preserves Focus Mode & original pre-Focus size.
+    v.stageBounds = Area(each: [stage])
+    v.stageParts = 1
+    v.places = [CGRect(x: 4072, y: 1042, width: 1728, height: 1085)]
+    v.full = (solo.id, CGSize(width: 900, height: 600))
+    solo.size = v.focusSize
+    v.cam = v.tileView(solo)
+    v.apply()
+    v.pageStart(solo)
+    v.pageEnd(solo)
+    ok(
+        "Standalone Focus Mode pageEnd preserves Focus Mode and original pre-Focus size",
+        v.page == nil && v.full?.id == solo.id && v.full?.was == CGSize(width: 900, height: 600)
+            && solo.size == v.focusSize)
+    v.pageCover?.removeFromSuperview()
+    v.pageCover = nil
+
+    // SystemPressure blocks scheduleTileSnap from copying 30 MB Retina IOSurfaces under memory pressure.
+    if let surf = IOSurface(properties: [
+        .width: 64, .height: 64, .bytesPerElement: 4, .bytesPerRow: 256,
+        .pixelFormat: kCVPixelFormatType_32BGRA,
+    ]) {
+        solo.layer.contents = surf
+        solo.canvasSnap = nil
+        SystemPressure.noteMemoryPressure()
+        v.scheduleTileSnap(solo, forFocus: false, minAge: 0)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        let blockedUnderPressure = solo.canvasSnap == nil
+        SystemPressure.resetForTesting()
+        ok("scheduleTileSnap skips snapshot copy while SystemPressure is active", blockedUnderPressure)
+    }
+}
+
+/// Zero-overhead tile corner lifecycle: Chrome.radius matches OS, solid(false) clears backgroundColor on live tiles
+/// while preserving placeholder on empty tiles, and theme changes never re-apply placeholder behind live tiles.
+private func tileCornerBackgroundChecks(_ ok: (String, Bool) -> Void) {
+    let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+    let live = v.add(id: 9851, window: nil2(), size: CGSize(width: 800, height: 500), centre: .zero, appearing: false)
+    let empty = v.add(
+        id: 9852, window: nil2(), size: CGSize(width: 800, height: 500), centre: CGPoint(x: 900, y: 0),
+        appearing: false)
+    if let surf = IOSurface(properties: [
+        .width: 64, .height: 64, .bytesPerElement: 4, .bytesPerRow: 256,
+        .pixelFormat: kCVPixelFormatType_32BGRA,
+    ]) {
+        live.layer.contents = surf
+    }
+    v.focus = live
+    if let sl = SteadyLight() {
+        sl.wanted = true
+        sl.markPresentedForTest()
+        sl.layer.isHidden = false
+        v.light = sl
+        v.directTile = live
+    }
+    v.solid(true)
+    let focusBlack = live.layer.backgroundColor == CGColor.black
+    let lightSuppressedOnSolid = v.light.map { $0.layer.isHidden } ?? true
+    v.solid(false)
+    let clearedOnLiveKeptOnEmpty = live.layer.backgroundColor == nil && empty.layer.backgroundColor != nil
+    let lightRestoredOnOverview = v.light.map { !$0.layer.isHidden } ?? true
+    v.directTile = nil
+    v.light = nil
+    v.settingChanged(.theme)
+    let themePreservesClearLive = live.layer.backgroundColor == nil && empty.layer.backgroundColor != nil
+    ok(
+        "solid(true) keeps focused tile background black, suppresses SteadyLight on direct scanout, and solid(false) restores both",
+        focusBlack && clearedOnLiveKeptOnEmpty && lightSuppressedOnSolid && lightRestoredOnOverview)
+    ok(
+        "SettingsDispatch theme change updates placeholder only on empty tiles, keeping live tile corners clear",
+        themePreservesClearLive)
 }

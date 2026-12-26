@@ -480,6 +480,8 @@ enum Copy {
             videoNote = "Keeps active video visible when you pan away. Drag to any corner or pinch to resize.",
             newWith = "Profile for new windows", askEachTime = "Ask each time",
             newWithNote = "Ask each time opens the multi-browser launcher.",
+            confirmCloseMultiTab = "Confirm before closing windows with multiple tabs",
+            confirmCloseMultiTabNote = "Single-tab windows and standalone web apps still close right away.",
             fullScreen = "Open canvas in full screen"
         static let feedback = "Haptics and sound",
             haptics = "Trackpad haptics",
@@ -547,6 +549,53 @@ enum Copy {
         }
         static var versionDisplay: String {
             buildID.map { "\(versionNumber) (\($0))" } ?? versionNumber
+        }
+    }
+    enum CloseConfirm {
+        static let cancel = "Cancel"
+        static let dontAskAgain = "Don't ask again"
+        static let unknownSubtitle = "Chukki couldn't check how many tabs are open."
+        static let privateSingleNote = "Private tabs can't be reopened after closing."
+        static let privateMultiNote = "Includes private windows that can't be reopened."
+        static let pillWebApp = "Web app"
+        static let pillUnknown = "Tabs unknown"
+
+        static func confirmButton(_ windows: Int) -> String {
+            windows == 1 ? "Close Window" : "Close \(windows) Windows"
+        }
+        static func singleKnown(_ tabs: Int) -> String {
+            tabs == 1 ? "Close window with 1 tab?" : "Close window with \(tabs) tabs?"
+        }
+        static func singleAtLeast(_ tabs: Int) -> String {
+            "Close window with \(tabs)+ tabs?"
+        }
+        static func singleUnknown(_ browser: String) -> String {
+            "Close this \(browser) window?"
+        }
+        static func multiKnown(windows: Int, tabs: Int) -> String {
+            "Close \(windows) windows with \(tabs) tabs?"
+        }
+        static func multiAtLeast(windows: Int, tabs: Int) -> String {
+            "Close \(windows) windows with \(tabs)+ tabs?"
+        }
+        static func multiMixed(windows: Int) -> String {
+            "Close \(windows) windows?"
+        }
+        static func reopenNote(_ shortcut: String) -> String {
+            "You can reopen closed windows anytime with \(shortcut)."
+        }
+        static func multiUnknownDetail(knownTabs: Int, unknownCount: Int) -> String {
+            let tabWord = knownTabs == 1 ? "tab" : "tabs"
+            return "At least \(knownTabs) \(tabWord) open; \(unknownCount) couldn't be checked."
+        }
+        static func pillTabs(_ count: Int) -> String {
+            count == 1 ? "1 tab" : "\(count) tabs"
+        }
+        static func pillAtLeast(_ count: Int) -> String {
+            "\(count)+ tabs"
+        }
+        static func moreWindows(_ count: Int) -> String {
+            count == 1 ? "+ 1 more window" : "+ \(count) more windows"
         }
     }
     enum Issue {

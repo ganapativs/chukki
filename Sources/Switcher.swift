@@ -101,7 +101,7 @@ func switcherFirstPick(rows: Int, query: String, topIsFocus: Bool) -> Int {
     query.isEmpty && topIsFocus && rows > 1 ? 1 : 0
 }
 
-enum ModalKind { case switcher, scenes, sheet, tour, issue, firstRun }
+enum ModalKind { case switcher, scenes, sheet, tour, issue, firstRun, closeConfirm }
 
 /// The blur under a modal panel, over the whole window: the full-screen material, dimmed (black 0.30, Paper 0.10),
 /// so the panel's glass is not glass on grey glass. A click on it closes the panel; scroll and pinch stop here, so
@@ -928,15 +928,17 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             return
         }
         let t = item.tile
-        windowItems.removeAll { $0.tile.id == t.id }
-        tabItems.removeAll { $0.tile.id == t.id }
-        byID[t.id] = nil
-        v.closeWindow(t)
-        let oldPick = pick
-        filter()
-        if !shownItems.isEmpty {
-            pick = min(oldPick, shownItems.count - 1)
-            show()
+        v.requestClose([t]) { [weak self] in
+            guard let self else { return }
+            self.windowItems.removeAll { $0.tile.id == t.id }
+            self.tabItems.removeAll { $0.tile.id == t.id }
+            self.byID[t.id] = nil
+            let oldPick = self.pick
+            self.filter()
+            if !self.shownItems.isEmpty {
+                self.pick = min(oldPick, self.shownItems.count - 1)
+                self.show()
+            }
         }
     }
 
@@ -1024,6 +1026,7 @@ extension CanvasView {
         endDirect(keep: true)
         leavePip()
         hideNearShade()
+        hideHead()
         motion = .rest  // locked: the blur is over still content
         held = false
         rawL = nil
@@ -1118,6 +1121,7 @@ extension CanvasView {
             CATransaction.commit()
         }
         scenesPanel = nil
+        closeConfirm = nil
         tour = nil
         if let active = issueSession {
             issueSession = nil

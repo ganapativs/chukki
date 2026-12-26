@@ -125,6 +125,7 @@ extension CanvasView {
         guard peeking == nil, atRest, !outOfSight, modal == nil, !Tile.held,
             page == nil, directTile == nil, mini == nil, !SystemPressure.isActive(),
             !videoPlaying,
+            DisplayGate.isQuiet(at: now), now - Tile.lastSpaceChangeAt >= 1.0, now - fingersAt >= 2.0,
             !popups.contains(where: { $0.layer == 101 }), NSEvent.pressedMouseButtons == 0,
             let (t, k, quick) = nextPeek(now),
             quick || (now - lastMove > 3 && !(Settings.shared.bool(.batterySaver) && onBattery()))
@@ -153,8 +154,11 @@ extension CanvasView {
             guard let self else { return }
             guard self.peeking == t.id, t.peekAt == now else { return }
             guard self.tiles[t.id] === t, t.paused == .shared else { return self.peekEnd(t, ax) }
-            // you moved on meanwhile: no stall in your gesture, its picture is taken when you rest
-            guard self.atRest else {
+            // you moved on or a Space/display transition started meanwhile: no SCScreenshotManager collision
+            let capNow = CACurrentMediaTime()
+            guard self.atRest, DisplayGate.isQuiet(at: capNow),
+                capNow - Tile.lastSpaceChangeAt >= 1.0, capNow - fingersAt >= 2.0
+            else {
                 t.reshaped = true
                 return self.peekEnd(t, ax)
             }
@@ -163,6 +167,7 @@ extension CanvasView {
             cfg.height = max(64, Int((t.size.height * pxScale * captureK).rounded()))
             cfg.showsCursor = false
             cfg.ignoreShadowsSingleWindow = true
+            cfg.backgroundColor = CGColor.clear
             if #available(macOS 14.2, *) {
                 cfg.includeChildWindows = false
                 // Keep `shouldBeOpaque` false so rounded Chrome window corners stay transparent instead of white.
@@ -180,6 +185,7 @@ extension CanvasView {
                         CATransaction.setDisableActions(true)
                         self.show(t, img)
                         CATransaction.commit()
+                        if t.sneak != nil || t.says != nil { self.finishWaking(t, animated: true) }
                         if captureK > k { self.compactSharedPicture(t) }
                         if hooks { log("saver: window \(t.id) has a new picture, \(img.width)x\(img.height)") }
                     }
@@ -204,6 +210,7 @@ extension CanvasView {
                         CATransaction.setDisableActions(true)
                         self.show(t, surf)
                         CATransaction.commit()
+                        if t.sneak != nil || t.says != nil { self.finishWaking(t, animated: true) }
                         if hooks { log("saver: window \(t.id) has a new picture, \(surf.width)x\(surf.height)") }
                     }
                 }

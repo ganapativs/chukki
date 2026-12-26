@@ -308,51 +308,103 @@ final class Presenter {
     }
 }
 
-/// A speck that nobody sees (black, 2%), marked as 1.2 times white. An XDR screen that shows something above white, as
-/// macOS and many apps do, fades its brightness for 2 to 3 seconds when that leaves the screen or comes back. A canvas
-/// with nothing above white made that fade at each swipe in and out, and the window server dropped 3 to 4 times the
-/// frames in it (measured). With the speck the level stays as it is.
+/// A 1x1 opaque black speck at origin (0, 0), marked as 1.2 times white. An XDR screen that shows something above
+/// white fades its brightness for 2 to 3 seconds when that leaves the screen or comes back. A canvas with nothing
+/// above white made that fade at each swipe in and out, and the window server dropped 3 to 4 times the frames in it
+/// (measured). Using an opaque 1x1 layer eliminates alpha blending, async coalesced drawing avoids blocking
+/// WindowServer notifications with `CATransaction.flush()`, and hiding during `solid(true)` Focus Direct scanout
+/// reclaims ~15% WindowServer CPU while keeping XDR Space-swipe stability.
 final class SteadyLight {
     static let level: CGFloat = 1.2
     let layer = CAMetalLayer()
     var wanted = false
+    var screenID: CGDirectDisplayID = 0
+    var activeSince: Double = 0
+    private(set) var presented = false
+    private var drawScheduled = false
     /// now: the level the screen has as the canvas comes into sight; maxPotential: the display's EDR headroom
-    /// ceiling (<= 1.01 on SDR monitors, where hiding the translucent EDR speck unlocks hardware direct scanout).
-    static func holds(now: CGFloat, lowPower: Bool, maxPotential: CGFloat = 2.0) -> Bool {
-        !lowPower && maxPotential > 1.01 && now > 1.01
+    /// ceiling (<= 1.01 on SDR monitors); selfHolding: true when our own `SteadyLight.layer` is already presented and
+    /// visible on screen, in which case `now <= level + 0.02` is self-reported and must not self-latch EDR.
+    static func holds(
+        now: CGFloat, lowPower: Bool, maxPotential: CGFloat = 2.0, selfHolding: Bool = false
+    ) -> Bool {
+        guard !lowPower && maxPotential > 1.01 else { return false }
+        if selfHolding { return now > level + 0.02 }
+        return now > 1.01
     }
     init?() {
         guard #available(macOS 26.0, *), let device = Presenter.device, Presenter.queue != nil else { return nil }
         layer.device = device
+        layer.isOpaque = true
         layer.pixelFormat = .rgba16Float
         layer.colorspace = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)
         layer.wantsExtendedDynamicRangeContent = true
         layer.preferredDynamicRange = .high
         layer.contentsHeadroom = Self.level
-        layer.drawableSize = CGSize(width: 4, height: 4)
-        layer.frame = CGRect(x: 40, y: 40, width: 2, height: 2)
+        layer.drawableSize = CGSize(width: 1, height: 1)
+        layer.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
         layer.zPosition = 9999
-        layer.opacity = 0.02
+        layer.opacity = 1
         layer.actions = Chrome.still("hidden", "contents")
     }
-    /// Once, with the layer in the window: macOS drops the picture of a layer that is in none, and an empty one holds
-    /// nothing.
+    #if HOOKS
+        func markPresentedForTest(screenID: CGDirectDisplayID = 0, activeSince: Double = 0) {
+            presented = true
+            self.screenID = screenID
+            self.activeSince = activeSince
+        }
+    #endif
+    /// Schedules one coalesced Metal clear-to-black draw asynchronously on main without synchronous
+    /// `CATransaction.flush()`, so display/occlusion notifications never stall WindowServer.
     func draw() {
-        CATransaction.flush()
-        guard let d = layer.nextDrawable(), let b = Presenter.queue?.makeCommandBuffer() else { return }
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = d.texture
-        pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].storeAction = .store
-        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        b.makeRenderCommandEncoder(descriptor: pass)?.endEncoding()
-        b.present(d)
-        b.commit()
+        guard !drawScheduled else { return }
+        drawScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.drawScheduled = false
+            guard self.wanted, !self.layer.isHidden, self.layer.superlayer != nil else { return }
+            guard let d = self.layer.nextDrawable(), let b = Presenter.queue?.makeCommandBuffer() else { return }
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = d.texture
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+            b.makeRenderCommandEncoder(descriptor: pass)?.endEncoding()
+            b.present(d)
+            b.commit()
+            self.presented = true
+        }
     }
 }
 
 extension CanvasView {
     private static var lastReportedPressure = false
+
+    /// Pure rule: hide `SteadyLight`'s FP16 EDR layer while a single non-split Focus tile is in `solid(true)` direct
+    /// Metal scanout and no Space swipe is starting, letting WindowServer stay on SDR direct scanout (~15% WS savings).
+    static func shouldSuppressSteadyLight(
+        solidActive: Bool, splitActive: Bool, directActive: Bool, pageFullActive: Bool, recentFingers: Bool
+    ) -> Bool {
+        solidActive && !splitActive && !pageFullActive && directActive && !recentFingers
+    }
+
+    /// Reconciles `SteadyLight.layer.isHidden` against `solid(true)` Focus Direct scanout without changing `wanted`.
+    func syncSteadyLightForDirectScanout() {
+        guard let l = light else { return }
+        let suppress =
+            outOfSight
+            || Self.shouldSuppressSteadyLight(
+                solidActive: bg.isHidden, splitActive: splitPair != nil, directActive: directTile != nil,
+                pageFullActive: page != nil, recentFingers: CACurrentMediaTime() - fingersAt < 1.5)
+        let shouldHide = !l.wanted || suppress
+        if l.layer.isHidden != shouldHide {
+            l.layer.isHidden = shouldHide
+            if !shouldHide {
+                l.activeSince = CACurrentMediaTime()
+                if !l.presented { l.draw() }
+            }
+        }
+    }
 
     /// The canvas comes into sight. `now`: the screen's level.
     func steadyLight(now: CGFloat, lowPower: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled) {
@@ -360,19 +412,39 @@ extension CanvasView {
             unlidVisibleForSlide()
             settled = false
         }
-        let maxPotential = window?.screen?.maximumPotentialExtendedDynamicRangeColorComponentValue ?? 2.0
-        let on = SteadyLight.holds(now: now, lowPower: lowPower, maxPotential: maxPotential)
-        if lastSteadyLight == on, !on || (light != nil && light?.wanted == on && light?.layer.isHidden == !on) {
+        let screen = window?.screen
+        let curScreenID =
+            (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+        let maxPotential = screen?.maximumPotentialExtendedDynamicRangeColorComponentValue ?? 2.0
+        let tNow = CACurrentMediaTime()
+        let selfHolding =
+            light != nil && light?.presented == true && light?.layer.isHidden == false
+            && (curScreenID != light?.screenID || tNow - (light?.activeSince ?? tNow) >= 0.5)
+        let on = SteadyLight.holds(
+            now: now, lowPower: lowPower, maxPotential: maxPotential, selfHolding: selfHolding)
+        let suppress =
+            Self.shouldSuppressSteadyLight(
+                solidActive: bg.isHidden, splitActive: splitPair != nil, directActive: directTile != nil,
+                pageFullActive: page != nil, recentFingers: tNow - fingersAt < 1.5)
+        let wantHidden = !on || suppress
+        if lastSteadyLight == on, !on || (light != nil && light?.wanted == on && light?.layer.isHidden == wantHidden) {
             return
         }
         lastSteadyLight = on
         if on, light == nil, let l = SteadyLight() {
             light = l
             layer?.addSublayer(l.layer)
-            l.draw()
         }
-        light?.wanted = on
-        light?.layer.isHidden = !on
+        if let l = light {
+            let wasHidden = l.layer.isHidden
+            l.wanted = on
+            l.screenID = curScreenID
+            l.layer.isHidden = wantHidden
+            if !wantHidden {
+                if wasHidden || l.activeSince == 0 { l.activeSince = tNow }
+                if !l.presented { l.draw() }
+            }
+        }
         log(String(format: "light: the screen is at %.2f times white, %@", now, on ? "held" : "not held"))
     }
 
@@ -479,6 +551,8 @@ extension CanvasView {
             directTile = t  // frameTile keeps its size
             directFrom = now
             directN = 1
+            if !awake.isHidden { awake.isHidden = true }
+            syncSteadyLightForDirectScanout()
         }
         guard let p = presenter else { return false }
         let wantFilter = Presenter.filterForScale(shownWidth: shownWidthPx, drawableWidth: targetSize.width)
@@ -546,6 +620,7 @@ extension CanvasView {
         directLast = nil
         directRun = 0
         directStill = 0
+        syncSteadyLightForDirectScanout()
         CATransaction.commit()
     }
     /// Once a second: a new pass when the pressure on the Mac changed, the direct fast-path counters, and tears
