@@ -1494,6 +1494,13 @@ final class Tile: NSObject, SCStreamOutput {
 
         let bw = CVPixelBufferGetWidth(pb)
         let bh = CVPixelBufferGetHeight(pb)
+        // Drop single-window frames whose source contentRect aspect ratio diverges > 15% from the capture buffer
+        // (Chrome stretching across a 2-slot wide hidden display before AXFullScreen flips).
+        if mine, sides == nil, let a, let cr = Tile.cfRect(a, Tile.kSCContentRect),
+            Tile.isStretchedFrame(contentRect: cr, bufferWidth: bw, bufferHeight: bh)
+        {
+            return
+        }
         var accounted = false
         var stillFrame = false
         var showFrame = false
@@ -2319,6 +2326,17 @@ final class Tile: NSObject, SCStreamOutput {
     /// window you had left sent 120 "new" pictures a second of its still page to the overview (the app at 24%
     /// of a core, the window server at 48%).
     static func whole(_ r: CGSize, _ w: Int, _ h: Int) -> Bool { r.width * r.height >= 0.95 * CGFloat(w * h) }
+    /// True when a single-window SCK frame's source `contentRect` aspect ratio diverges sharply (> 15%) from the
+    /// configured capture buffer aspect ratio (e.g. Chrome mid-fullscreen animation across a 2-slot wide stage).
+    static func isStretchedFrame(contentRect: CGRect, bufferWidth: Int, bufferHeight: Int) -> Bool {
+        guard contentRect.width >= 64, contentRect.height >= 64, bufferWidth >= 64, bufferHeight >= 64 else {
+            return false
+        }
+        let srcAspect = contentRect.width / contentRect.height
+        let dstAspect = CGFloat(bufferWidth) / CGFloat(bufferHeight)
+        let ratio = srcAspect / dstAspect
+        return ratio > 1.15 || ratio < (1.0 / 1.15)
+    }
     /// How many rows apart `same` looks. A small picture has small letters and costs little: every row of it.
     /// `rest` (the still page at the stage's rate): 8 times as far apart. A slow window never rests: at 5
     /// pictures a second a walk of 64 rows takes 13 s, and a small change would show that late.

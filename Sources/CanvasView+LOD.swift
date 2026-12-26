@@ -203,7 +203,7 @@ extension CanvasView {
             layoutRing()
             CATransaction.commit()
         }
-        if full, fly == nil, steering == nil, modal == nil, let f = self.full,
+        if full, fly == nil, steering == nil, modal == nil, let f = self.full, pageGlidePending != f.id,
             tiles[f.id].map({ $0.want == nil && !cam.near(tileView($0)) }) ?? true
         {
             log("focus: the view left window \(f.id)")

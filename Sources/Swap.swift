@@ -46,6 +46,8 @@ final class DropBar: CALayer {
         cornerRadius = (p.height + 6) / 2
         cornerCurve = .continuous
         borderWidth = 1
+        shadowOffset = CGSize(width: 0, height: -4)
+        shadowRadius = 12
         plate.actions = still
         plate.frame = CGRect(origin: CGPoint(x: 3, y: 3), size: p)
         plate.cornerRadius = p.height / 2
@@ -68,6 +70,9 @@ final class DropBar: CALayer {
     private func lay() {
         let p = Self.part
         bounds = CGRect(x: 0, y: 0, width: p.width * CGFloat(parts.count) + 6, height: p.height + 6)
+        // Explicit shadowPath avoids an offscreen alpha-mask pass over live 120 Hz tiles while keeping the pill legible
+        // over dark or busy window content.
+        shadowPath = CGPath(roundedRect: bounds, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
         for (i, d) in Drop.allCases.enumerated() {
             let n = parts.firstIndex(of: d)
             marks[i].isHidden = n == nil
@@ -84,6 +89,8 @@ final class DropBar: CALayer {
         let th = Settings.shared.theme
         backgroundColor = Tokens.solid(light: th.light).cgColor
         borderColor = th.ink.withAlphaComponent(highContrast ? 0.5 : 0.18).cgColor
+        shadowColor = NSColor.black.cgColor
+        shadowOpacity = solidMaterials ? 0 : (th.light ? 0.14 : 0.30)
         plate.backgroundColor = Tokens.accentFill(v)
         for (i, d) in Drop.allCases.enumerated() {
             let lit = d == choice
@@ -160,30 +167,53 @@ extension CanvasView {
         let parts = pair != nil || split(of: g.tile) != nil ? [.stack, .swap] : Drop.allCases
         let hidden = dropBar.isHidden
         let fresh = hidden || dropBar.parts != parts
-        // under the bar's own parts; on a small window its thirds or halves
-        let d = Drop.at(
-            hand.map { $0.x - seen.midX } ?? -.infinity,
-            part: min(DropBar.part.width, seen.width / CGFloat(parts.count)),
-            of: parts, now: fresh ? nil : dropBar.choice)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         if dropBar.superlayer == nil { layer!.insertSublayer(dropBar, above: lens) }
         dropBar.parts = parts
         let half = CGSize(width: dropBar.bounds.width / 2 + 8, height: dropBar.bounds.height / 2 + 8)
+        let barX = min(max(seen.midX, half.width), max(half.width, bounds.width - half.width)).rounded()
+        var minY = half.height
+        var maxY = max(minY, bounds.height - half.height)
+        // Keep the capsule clear of the visible floating toolbar (or Zen Mode pill) so tiles near the top or
+        // bottom-left never tuck Stack/Split/Swap behind it.
+        let topChrome = zenMode ? zenPill : toolbar
+        if let bar = topChrome, !bar.isHidden, bar.alphaValue > 0.01,
+            barX + half.width > bar.frame.minX, barX - half.width < bar.frame.maxX
+        {
+            if bar.frame.minY > bounds.height / 2 {
+                maxY = max(minY, min(maxY, bar.frame.minY - half.height))
+            } else {
+                minY = min(maxY, max(minY, bar.frame.maxY + half.height))
+            }
+        }
+        let barY = min(max(seen.midY, minY), maxY).rounded()
+        let pos = CGPoint(x: barX, y: barY)
+        // Match choice hit zones to the clamped capsule position so hovering over a button near a screen edge always
+        // lights the button under the pointer; on small unclamped tiles, split across the tile's own thirds/halves.
+        let clampedX = abs(barX - seen.midX) > 0.5
+        let hitPart = clampedX ? DropBar.part.width : min(DropBar.part.width, seen.width / CGFloat(parts.count))
+        let d = Drop.at(
+            hand.map { $0.x - barX } ?? -.infinity, part: hitPart, of: parts, now: fresh ? nil : dropBar.choice)
         // from one half to the other the bar goes along with your hand
         if !hidden, !calm, dropBar.about != t.id, let from = dropBar.presentation()?.position {
             let m = CABasicAnimation(keyPath: "position")
-            (m.fromValue, m.duration, m.timingFunction) = (NSValue(point: from), Tokens.hoverOut, easeOut)
+            (m.fromValue, m.toValue, m.duration, m.timingFunction) = (
+                NSValue(point: from), NSValue(point: pos), Tokens.hoverOut, easeOut
+            )
             dropBar.add(m, forKey: "along")
         }
         dropBar.about = t.id
-        dropBar.position = CGPoint(
-            x: min(max(seen.midX, half.width), bounds.width - half.width).rounded(),
-            y: min(max(seen.midY, half.height), bounds.height - half.height).rounded())
+        dropBar.position = pos
         if fresh || d != dropBar.choice {
             dropBar.choose(d, in: self, scale: scale, slides: !fresh && !calm)
             if !hidden { haptic(.pass) }
+        }
+        if hidden, !calm {
+            let pop = CABasicAnimation(keyPath: "transform.scale")
+            (pop.fromValue, pop.toValue, pop.duration, pop.timingFunction) = (0.95, 1.0, Tokens.hoverIn, easeOut)
+            dropBar.add(pop, forKey: "appear")
         }
         dropBar.blend(hidden: false, Tokens.hoverIn)
         if d != .stack {

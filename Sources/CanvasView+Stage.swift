@@ -2682,15 +2682,44 @@ extension CanvasView {
     func chromeResized(_ e: AXUIElement) {
         axQueue.async { [weak self] in
             guard let self, let id = axWindowID(e) else { return }
+            let isFull = axBool(e, "AXFullScreen")
+            let f = axFrame(e)
             // Chrome sized the window itself (a double-click on its tab strip zooms it, Window > Zoom).
-            guard axBool(e, "AXFullScreen") else {
-                // A size Chrome holds, not a step: read again after 150 ms (a zoom's motion, a full
-                // screen before AXFullScreen flips, a display change).
+            guard isFull else {
+                // Freeze immediately on sudden full-screen enter/exit size jumps before AXFullScreen flips so SCStream
+                // never overwrites the tile with stretched 2-slot or Space-transition frames.
                 DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    if self.page?.id == id, let t = self.tiles[id] { self.pageCheck(t) }
+                    guard let self, !Tile.quitting, let t = self.tiles[id] else { return }
+                    if self.page?.id == id {
+                        if self.pageCover?.closing != false, let f, let stage = self.stageRect(t),
+                            abs(f.width - stage.width) > 40 || abs(f.height - stage.height) > 40
+                        {
+                            if self.pageCover == nil, self.focus === t { self.closeFilm(t) }
+                            t.hold(1.5)
+                        }
+                        self.pageCheck(t)
+                    } else if self.page == nil, let f, self.keepsPage(t),
+                        f.width > t.size.width + 80 || f.height > t.size.height + 80
+                    {
+                        t.hold(1.0)
+                        // Re-check AXFullScreen quickly: if Chrome entered full screen, pageStart takes over cleanly
+                        // using the frozen pre-transition frame; otherwise release the hold so normal Window > Zoom
+                        // completes at 150 ms via settled -> chromeSized.
+                        axQueue.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                            guard let self, !Tile.quitting else { return }
+                            let nowFull = axBool(e, "AXFullScreen")
+                            DispatchQueue.main.async { [weak self] in
+                                guard let self, !Tile.quitting, self.page == nil, let t = self.tiles[id] else { return }
+                                if nowFull, self.keepsPage(t) {
+                                    self.pageStart(t)
+                                } else if !nowFull {
+                                    t.hold(0)
+                                }
+                            }
+                        }
+                    }
                 }
-                guard let f = axFrame(e) else { return }
+                guard let f else { return }
                 return self.settled(e, id, f.size)
             }
             // the hold before the ask: the menu look must not grow the picture for full screen's notice

@@ -32,6 +32,7 @@ struct VideoPart {
         was.removeAll(keepingCapacity: true)
         n = 0
         stableRounds = 0
+        quietRounds = 0
         hits.withUnsafeMutableBufferPointer { $0.initialize(repeating: 0) }
     }
     /// p: BGRA.

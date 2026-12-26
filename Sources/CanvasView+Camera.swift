@@ -127,6 +127,7 @@ extension CanvasView {
         to c: Camera, about: CGPoint? = nil, response: CGFloat? = nil, coast: CGFloat? = nil, deferLOD: Bool = false
     ) {
         guard modal == nil, !viewHeld(c) else { return }  // Lock.swift: pan and zoom locked, the view stays
+        pageGlidePending = nil
         // a new window, one that comes back, a page's full screen: the view goes elsewhere, so the split is over
         if splitPair != nil { endSplitPair(stay: true) }
         var isTileView = false

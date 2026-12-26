@@ -3140,5 +3140,29 @@
                 && probeWithBlackout["glassLate"] as? Int == 1
                 && (probeWithBlackout["glassWorst"] as? Double ?? 999) < 30,
             "GlassProbe.count separates > 250 ms probe blackouts from real frame drops")
+        // Drop-target selection prefers largest overlap over z-order, breaking < 2% ties by z-order.
+        let topMid = CGRect(x: 680, y: 200, width: 600, height: 380)
+        let topLeftHigherZ = CGRect(x: 40, y: 200, width: 600, height: 380)
+        let draggedWide = CGRect(x: 340, y: 180, width: 920, height: 560)  // ~87% over topMid, ~45% over topLeft
+        assert(
+            CanvasView.bestDropTargetIndex(for: draggedWide, among: [topMid, topLeftHigherZ]) == 0
+                && CanvasView.bestDropTargetIndex(for: draggedWide, among: [topLeftHigherZ, topMid]) == 1,
+            "bestDropTargetIndex picks highest overlap (middle tile) even when another >40% tile has higher z-order")
+        let tiedA = CGRect(x: 0, y: 0, width: 400, height: 400)
+        let tiedB = CGRect(x: 4, y: 0, width: 400, height: 400)  // ~1% diff: higher z-order wins
+        assert(
+            CanvasView.bestDropTargetIndex(for: CGRect(x: 0, y: 0, width: 400, height: 400), among: [tiedA, tiedB]) == 1
+                && CanvasView.bestDropTargetIndex(for: CGRect(x: 2000, y: 0, width: 400, height: 400), among: [tiedA])
+                    == nil,
+            "bestDropTargetIndex breaks near-ties by z-order and rejects <= 40% overlap")
+        // Single-window SCK frames stretched across a 2-slot wide stage (>15% aspect divergence) are dropped.
+        assert(
+            Tile.isStretchedFrame(
+                contentRect: CGRect(x: 0, y: 0, width: 3616, height: 1135), bufferWidth: 3456, bufferHeight: 2170)
+                && !Tile.isStretchedFrame(
+                    contentRect: CGRect(x: 0, y: 0, width: 1728, height: 1085), bufferWidth: 3456, bufferHeight: 2170)
+                && !Tile.isStretchedFrame(
+                    contentRect: CGRect(x: 0, y: 0, width: 40, height: 40), bufferWidth: 3456, bufferHeight: 2170),
+            "Tile.isStretchedFrame rejects >15% stretched fullscreen frames and keeps valid window frames")
     }
 #endif

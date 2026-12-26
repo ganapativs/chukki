@@ -230,6 +230,11 @@ func renderNextGen() {
         host.render(in: c)
         v.world.removeFromSuperlayer()
         v.lens.addSublayer(v.world)
+        if !v.guideLayer.isHidden, v.guideLayer.opacity > 0.01 {
+            c.saveGState()
+            v.guideLayer.render(in: c)
+            c.restoreGState()
+        }
         if !v.dropBar.isHidden {  // Stack, Split or Swap, above the canvas
             c.saveGState()
             c.translateBy(x: v.dropBar.frame.minX, y: v.dropBar.frame.minY)
@@ -899,6 +904,207 @@ func renderNextGen() {
         win.undoManager?.undo()
         answer(v, ts)
         ok("and Undo makes the split again", v.splits.map(\.pile) == [[u0.id, h0.id]] && v.splitPair == nil)
+
+        // Regression checks + visual verification shots for drag-drop target selection, clamped DropBar hit zones,
+        // whole-split drag snapping/targeting, and companion strip hiding.
+        do {
+            let savedToolbarPlace = UserDefaults.standard.string(forKey: "toolbarPlace")
+            UserDefaults.standard.set("Top", forKey: "toolbarPlace")
+            defer {
+                if let savedToolbarPlace {
+                    UserDefaults.standard.set(savedToolbarPlace, forKey: "toolbarPlace")
+                } else {
+                    UserDefaults.standard.removeObject(forKey: "toolbarPlace")
+                }
+            }
+            let (dw, dv, _) = makeCanvas(theme: "Midnight")
+            defer { dw.contentView = nil }
+            dv.layoutToolbar()
+            for id in Array(dv.tiles.keys) { if let t = dv.tiles[id] { dv.forget(t) } }
+            dv.piles = []
+            dv.setSplits([])
+            let topLeft = dv.add(
+                id: 9750, window: nil2(), size: CGSize(width: 600, height: 380), centre: CGPoint(x: 340, y: 660),
+                appearing: false)
+            let topMid = dv.add(
+                id: 9751, window: nil2(), size: CGSize(width: 600, height: 380), centre: CGPoint(x: 980, y: 660),
+                appearing: false)
+            let topRight = dv.add(
+                id: 9752, window: nil2(), size: CGSize(width: 600, height: 380), centre: CGPoint(x: 1620, y: 660),
+                appearing: false)
+            let botLeft = dv.add(
+                id: 9753, window: nil2(), size: CGSize(width: 920, height: 540), centre: CGPoint(x: 500, y: 120),
+                appearing: false)
+            let botRight = dv.add(
+                id: 9754, window: nil2(), size: CGSize(width: 920, height: 540), centre: CGPoint(x: 1460, y: 120),
+                appearing: false)
+            let labels = ["Left Window", "Center Window", "Right Window", "Bottom Left", "Dragged Wide"]
+            for (idx, t) in [topLeft, topMid, topRight, botLeft, botRight].enumerated() {
+                t.tabTitle = labels[idx]
+                t.layer.contents = mockup(idx, t.size)
+                dv.layoutStrip(t)
+            }
+            dv.raise(topLeft)  // Give topLeft higher z-order than topMid
+            dv.cam = dv.allView()!
+            dv.apply()
+            let midView = dv.cam.toView(topMid.layer.frame)
+            let dragFrom = botRight.layer.position
+            let dragTo = CGPoint(x: 820, y: 550)  // ~87% over topMid, ~45% over topLeft
+            dv.dragBegin(botRight)
+            dv.dragBy(
+                CGPoint(x: (dragTo.x - dragFrom.x) * dv.cam.scale, y: (dragTo.y - dragFrom.y) * dv.cam.scale),
+                free: false, hand: CGPoint(x: midView.midX, y: midView.midY))
+            ok(
+                "wide tile dragged over middle tile targets middle (not higher-z-order left) and centers DropBar on middle",
+                dv.target === topMid && !dv.dropBar.isHidden && dv.dropBar.choice == .split
+                    && abs(dv.dropBar.position.x - midView.midX.rounded()) <= 1
+                    && dv.dropBar.shadowPath != nil)
+            snap(dv, "\(dir)/drag-overlap-middle.png")
+            dv.dragEnd(free: true)
+
+            // Clamped DropBar near left screen edge keeps all 3 hit zones aligned with the visible pill.
+            dv.put(botRight, CGPoint(x: 1460, y: 120))
+            dv.cam = Camera(scale: 1.0, offset: CGPoint(x: -540, y: 20))
+            dv.apply()
+            let edgeStart = botRight.layer.position
+            dv.dragBegin(botRight)
+            dv.dragBy(
+                CGPoint(
+                    x: (topLeft.layer.position.x - edgeStart.x) * dv.cam.scale,
+                    y: (topLeft.layer.position.y - edgeStart.y) * dv.cam.scale),
+                free: false, hand: CGPoint(x: 130, y: 700))
+            let barPos = dv.dropBar.position
+            dv.offer(CGPoint(x: barPos.x, y: barPos.y))
+            let midSplit = dv.dropBar.choice == .split
+            dv.offer(CGPoint(x: barPos.x - 30, y: barPos.y))
+            let midInnerSplit = dv.dropBar.choice == .split
+            dv.offer(CGPoint(x: barPos.x - DropBar.part.width, y: barPos.y))
+            let leftStack = dv.dropBar.choice == .stack
+            dv.offer(CGPoint(x: barPos.x + DropBar.part.width, y: barPos.y))
+            let rightSwap = dv.dropBar.choice == .swap
+            dv.offer(CGPoint(x: barPos.x, y: barPos.y))
+            ok(
+                "clamped DropBar at left screen edge aligns Stack/Split/Swap hit zones to visible pill",
+                dv.target === topLeft && dv.dropBar.parts == Drop.allCases && midSplit && midInnerSplit && leftStack
+                    && rightSwap)
+            snap(dv, "\(dir)/drag-edge-clamp.png")
+            dv.dragEnd(free: true)
+
+            // Target near top-center floating toolbar clamps DropBar cleanly below the toolbar.
+            dv.put(botRight, CGPoint(x: 1460, y: 120))
+            dv.cam = Camera(
+                scale: 1.0, offset: CGPoint(x: 720 - topMid.layer.position.x, y: 880 - topMid.layer.position.y))
+            dv.apply()
+            dv.dragBegin(botRight)
+            dv.dragBy(
+                CGPoint(
+                    x: (topMid.layer.position.x - botRight.layer.position.x) * dv.cam.scale,
+                    y: (topMid.layer.position.y - botRight.layer.position.y) * dv.cam.scale),
+                free: false, hand: CGPoint(x: 720, y: 840))
+            let topBarPos = dv.dropBar.position
+            let clearOfTopBar: Bool = {
+                guard let bar = dv.toolbar, !bar.isHidden, bar.alphaValue > 0.01, bar.frame.minY > dv.bounds.height / 2
+                else { return false }
+                return topBarPos.y + dv.dropBar.bounds.height / 2 + 8 <= bar.frame.minY + 1
+            }()
+            ok(
+                "DropBar over a top-edge tile clamps cleanly below the visible floating toolbar",
+                dv.target === topMid && !dv.dropBar.isHidden && clearOfTopBar)
+            snap(dv, "\(dir)/drag-toolbar-clamp.png")
+            dv.dragEnd(free: true)
+
+            // Whole-split drag targets a tile covered by the right half and hides title strips under both halves.
+            dv.put(botRight, CGPoint(x: 1460, y: 120))
+            let sLeft = dv.add(
+                id: 9755, window: nil2(), size: CGSize(width: 480, height: 360), centre: CGPoint(x: 760, y: 120),
+                appearing: false)
+            let sRight = dv.add(
+                id: 9756, window: nil2(), size: CGSize(width: 480, height: 360), centre: CGPoint(x: 1260, y: 120),
+                appearing: false)
+            for (idx, t) in [sLeft, sRight].enumerated() {
+                t.tabTitle = idx == 0 ? "Split Left" : "Split Right"
+                t.layer.contents = mockup(idx + 5, t.size)
+                dv.layoutStrip(t)
+            }
+            _ = dv.makeSplit(sLeft, sRight, mid: CGPoint(x: 1010, y: 120), zoom: 1)
+            answer(dv, [sLeft, sRight])
+            dv.cam = Camera(scale: 0.45, offset: CGPoint(x: 240, y: 240))
+            dv.apply()
+            let stripVisibleBefore = topRight.strip.opacity == 1
+            let rightStart = sRight.layer.position
+            let targetPos = topRight.layer.position
+            dv.dragBegin(sLeft)
+            dv.dragBy(
+                CGPoint(x: (targetPos.x - rightStart.x) * dv.cam.scale, y: (targetPos.y - rightStart.y) * dv.cam.scale),
+                free: false, hand: dv.cam.toView(topRight.layer.frame).origin)
+            let splitRightHit = dv.target === topRight && !dv.dropBar.isHidden
+            let rightCompanionHidStrip = topRight.strip.opacity == 0
+            ok(
+                "dragging a split pair targets a tile under its right half and fades title strips under companion mates",
+                stripVisibleBefore && splitRightHit && rightCompanionHidStrip)
+            snap(dv, "\(dir)/drag-split-right-half.png")
+            dv.dragEnd(free: true)
+            ok("title strip restores when split drag ends", topRight.strip.opacity == 1)
+
+            // PageFilm enter/wait/close visual verification: aspect-locked film layer, black-alone enter when
+            // videoPart is null, and covered exit that survives page = nil when started early.
+            if let surf = IOSurface(properties: [
+                .width: 960, .height: 600, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+            ]) {
+                surf.lock(options: [], seed: nil)
+                let ptr = surf.baseAddress.assumingMemoryBound(to: UInt8.self)
+                let bpr = surf.bytesPerRow
+                for y in 0..<600 {
+                    for x in 0..<960 {
+                        let o = y * bpr + x * 4
+                        let inVideo = x >= 60 && x < 720 && y >= 70 && y < 440
+                        ptr[o] = inVideo ? UInt8((x * 200) / 960 + 40) : 26
+                        ptr[o + 1] = inVideo ? UInt8((y * 180) / 600 + 30) : 24
+                        ptr[o + 2] = inVideo ? 210 : 28
+                        ptr[o + 3] = 255
+                    }
+                }
+                surf.unlock(options: [], seed: nil)
+                let vt = dv.add(
+                    id: 9757, window: nil2(), size: CGSize(width: 960, height: 600), centre: CGPoint(x: 0, y: 0),
+                    appearing: false)
+                vt.layer.contents = surf
+                vt.videoPart = CGRect(x: 60.0 / 960, y: 70.0 / 600, width: 660.0 / 960, height: 370.0 / 600)
+                dv.cam = dv.tileView(vt)
+                dv.apply()
+                dv.openFilm(vt)
+                let openedCover = dv.pageCover
+                let openGravityOk =
+                    openedCover?.closing == false && openedCover?.film.contentsGravity == .resizeAspect
+                    && openedCover?.film.masksToBounds == true
+                openedCover?.wait(2.0)
+                CATransaction.flush()
+                snap(dv, "\(dir)/pagefilm-wait.png")
+                dv.pageCover?.releaseHeld()
+                dv.pageCover?.removeFromSuperview()
+                dv.pageCover = nil
+                // Null videoPart: enter shows black alone (no browser chrome), while exit still covers fullscreen.
+                vt.videoPart = .null
+                dv.openFilm(vt)
+                let blackAloneEnter = dv.pageCover != nil && dv.pageCover?.film.contents == nil
+                dv.pageCover?.releaseHeld()
+                dv.pageCover?.removeFromSuperview()
+                dv.pageCover = nil
+                dv.page = (vt.id, vt.size, false)
+                dv.closeFilm(vt)
+                let earlyCloseCover = dv.pageCover
+                dv.page = nil  // Must NOT tear down an active closing cover
+                let closeSurvivesPageNil =
+                    earlyCloseCover?.closing == true && dv.pageCover === earlyCloseCover
+                    && earlyCloseCover?.film.contents != nil
+                dv.pageCover?.releaseHeld()
+                dv.pageCover?.removeFromSuperview()
+                dv.pageCover = nil
+                ok(
+                    "PageFilm locks aspect ratio on enter/wait, keeps black-alone null enter, and preserves early exit cover across page = nil",
+                    openGravityOk && blackAloneEnter && closeSurvivesPageNil)
+            }
+        }
 
         // a lock says no at the drop: the card is back in its stack, which looks as before
         v.piles = []

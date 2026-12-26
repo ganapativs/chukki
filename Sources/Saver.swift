@@ -75,7 +75,7 @@ extension CanvasView {
     }
     /// How many pixels a waiting window's picture has, as a part of its full stage size. From the size it has now: one
     /// that grew kept the word "sharp" from its old size, and was a blur for half a minute.
-    func sharpness(_ t: Tile) -> CGFloat { t.peekPx / (CGFloat(currentStageScale) * max(t.size.width, 1)) }
+    func sharpness(_ t: Tile) -> CGFloat { t.peekPx / (tileCaptureScale * max(t.size.width, 1)) }
     /// True only when a `.shared` tile carries cover artwork metadata (`song.cover != nil`) whose cached album art
     /// is missing or belongs to a different track; coverless audio tabs skip the full-scale `captureImage` path.
     static func sharedPeekNeedsArt(hasCover: Bool, hasArt: Bool, artOf: String?, songTitle: String?) -> Bool {
@@ -130,7 +130,7 @@ extension CanvasView {
             quick || (now - lastMove > 3 && !(Settings.shared.bool(.batterySaver) && onBattery()))
         else { return }
         // set before it is taken: one that fails, or has no room to step out, is tried again after 30 s, not at each look
-        let pxScale = CGFloat(currentStageScale)
+        let pxScale = tileCaptureScale
         t.peekAt = now
         t.peekPx = k * pxScale * t.size.width
         t.reshaped = false
@@ -222,7 +222,7 @@ extension CanvasView {
         // a flight into it shows this picture until its stream is back
         if visible, !forceLow, isSurface, t === focus || t.id == fullBefore { return }
         let res = forceLow ? 0.125 : waitRes(t, seen: visible, waiting: waiting)
-        let pxScale = CGFloat(currentStageScale)
+        let pxScale = tileCaptureScale
         let targetW = max(96, Int((t.size.width * pxScale * res).rounded()))
         let targetH = max(64, Int((t.size.height * pxScale * res).rounded()))
         guard isSurface || srcW > targetW + 64 else { return }

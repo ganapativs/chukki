@@ -609,7 +609,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // PageFull.swift: the window whose page is in full screen on the hidden display
     var page: (id: CGWindowID, was: CGSize, mine: Bool)? {
         didSet {
-            if page == nil { uncoverPage() }
+            if page == nil {
+                pageGlidePending = nil
+                if pageCover?.closing != true { uncoverPage() }
+            }
             Tile.lock.lock()
             if let o = oldValue { tiles[o.id]?.partWait = Tile.partWaits.usual }
             if let p = page { tiles[p.id]?.partWait = Tile.partWaits.film }
@@ -617,7 +620,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         }
     }
     // PageFilm.swift: the film over a page's way into full screen; where its video lies in the window, and its size there
-    var pageCover: PageCover?, film: (part: CGRect, size: CGSize)?
+    var pageCover: PageCover?, film: (part: CGRect, size: CGSize)?, pageGlidePending: CGWindowID?
     // outs, outAt: who waits for every page to be out of full screen (pagesOut), and when the last wait
     // ended well
     var outs: [(quick: Bool, done: (Bool) -> Void)] = [], outAt = 0.0
@@ -1428,6 +1431,24 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         }
     }
 
+    private var lastVideoScrollResetAt = 0.0
+
+    /// Re-arms VideoPart after scrolling inside an audio tile so `t.videoPart` stays locked to the post-scroll player
+    /// rect rather than a stale pre-scroll crop when entering full screen.
+    private func noteVideoTileScrolled(_ t: Tile) {
+        guard t.media == .audio, !t.isPageFull else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastVideoScrollResetAt >= 0.4 else { return }
+        lastVideoScrollResetAt = now
+        Tile.lock.lock()
+        if t.video.stableRounds > 0 || t.video.quietRounds >= 10 || !t.video.part.isNull {
+            t.video.skip()
+            t.videoGen &+= 1
+            t.watched = true
+        }
+        Tile.lock.unlock()
+    }
+
     /// Installs lightweight `.keyDown` and `.scrollWheel` monitors only while the canvas is in sight so typing and
     /// scrolling immediately stamp `Tile.noteDirectInput` and clear Space-swipe freezes with zero out-of-sight wakeups.
     private func syncActiveInputMonitors(active: Bool) {
@@ -1439,7 +1460,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     let isScroll = e.type == .scrollWheel
                     Tile.noteDirectInput(scroll: isScroll)
                     self?.clearSwipeFreeze()
-                    if isScroll, let s = self, s.inside != nil { s.wake() }
+                    if isScroll, let s = self, let t = s.inside {
+                        s.noteVideoTileScrolled(t)
+                        s.wake()
+                    }
                 })
             {
                 activeInputMonitors.append(g)
@@ -1450,7 +1474,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     let isScroll = e.type == .scrollWheel
                     Tile.noteDirectInput(scroll: isScroll)
                     self?.clearSwipeFreeze()
-                    if isScroll, let s = self, s.inside != nil { s.wake() }
+                    if isScroll, let s = self, let t = s.inside {
+                        s.noteVideoTileScrolled(t)
+                        s.wake()
+                    }
                     return e
                 })
             {
