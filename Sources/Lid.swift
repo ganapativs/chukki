@@ -226,6 +226,13 @@ extension CanvasView {
             if ready() {
                 log("lid: the hidden display goes now, at \(lid.angle) degrees")
                 self.clearStage()
+                for t in self.tiles.values {
+                    t.staged = false
+                    t.region = nil
+                }
+                self.pip?.staged = false
+                self.pip?.region = nil
+                self.pipStageFrame = nil
                 if !Tile.quitting, let p = self.page {  // its Space goes to your screen
                     // Skip `takeSize(t, p.was)` while Chrome is still in native full screen; restore cleanly
                     // on wake after `pagesOut` completes.
@@ -305,23 +312,13 @@ extension CanvasView {
                 let asked = CACurrentMediaTime()
                 return self.pagesOut { [weak self] _ in
                     guard let self else { return }
-                    if let saved = self.lidPageWas {
-                        self.lidPageWas = nil
-                        if let t = self.tiles[saved.id], self.page == nil, self.full?.id != saved.id {
-                            self.takeSize(t, saved.size)
-                        }
-                    }
+                    self.restoreLidPageWas()
                     // out since the display went (its answer comes after 0.7 s then): no change now, so no wait for one
                     if CACurrentMediaTime() - asked > 1 { DisplayGate.markChanged() }
                     self.lidBack()
                 }
             }
-            if let saved = self.lidPageWas {
-                self.lidPageWas = nil
-                if let t = self.tiles[saved.id], self.page == nil, self.full?.id != saved.id {
-                    self.takeSize(t, saved.size)
-                }
-            }
+            self.restoreLidPageWas()
             self.lidAway = false
             self.syncPerfOutOfSight()
             let wantScale = currentStagePixelScale(slotWidth: CanvasView.tileSize.width)
@@ -333,6 +330,23 @@ extension CanvasView {
             self.untuckLater()
         }
     }
+    /// Restores a window that was in page full screen when the lid closed: resizes to `focusSize` when Focus Mode
+    /// remained active on that tile, else restores its pre-page-full size.
+    func restoreLidPageWas() {
+        guard let saved = lidPageWas else { return }
+        lidPageWas = nil
+        guard let t = tiles[saved.id], page == nil else { return }
+        if full?.id == saved.id {
+            sizeLanded(t, focusSize, immediate: true)
+            cam = tileView(t)
+            fly = nil
+            steering = nil
+            apply()
+        } else {
+            takeSize(t, saved.size)
+        }
+    }
+
     /// The lid is shut and you work on another screen. No hidden display comes there (mayComeBack), so the browsers show
     /// on that screen as plain windows until the lid opens; then they hide once more, until their windows have their
     /// places. The tiles keep their last pictures all the while.

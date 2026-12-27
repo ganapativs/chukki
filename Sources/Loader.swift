@@ -6,9 +6,12 @@ import AppKit
 import ScreenCaptureKit
 
 extension CanvasView {
-    /// Centres of every tile and placeholder (but x): a new tile lies over none of them.
+    /// Centres of every tile and placeholder (but x), plus any fanned stack's collapsed anchor so newly spawned
+    /// tiles never land on the spot the stack will gather back into.
     func occupied(not x: Tile? = nil) -> [CGPoint] {
-        (Array(tiles.values) + loaders).filter { $0 !== x }.map(\.layer.position)
+        var pts = (Array(tiles.values) + loaders).filter { $0 !== x }.map(\.layer.position)
+        if let anchor = fan?.anchor { pts.append(anchor) }
+        return pts
     }
     /// The room a new window needs (freeSpot): a full one, beside the biggest there is (a window you scaled over 100%).
     var spotSize: CGSize {

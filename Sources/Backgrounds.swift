@@ -3709,7 +3709,8 @@ extension CanvasView {
     }
 
     override func setFrameSize(_ s: NSSize) {
-        let resized = s != bounds.size
+        let oldBounds = bounds.size
+        let resized = s != oldBounds
         let fanZoomed = splitPair == nil && resized && fan != nil ? nearCard : nil
         let was = splitPair == nil && resized ? (viewed ?? fanZoomed) : nil
         let flyingFull = splitPair == nil && resized && fly != nil ? full.flatMap { tiles[$0.id] } : nil
@@ -3718,6 +3719,17 @@ extension CanvasView {
             refill(was)
         } else if let t = flyingFull {
             refill(t)
+        } else if resized, splitPair == nil, fan == nil, fly == nil, steering == nil, !tiles.isEmpty,
+            oldBounds.width > 0, oldBounds.height > 0,
+            full == nil
+                && (s.width < oldBounds.width || s.height < oldBounds.height || cam.scale > nearReach
+                    || !showsVisibleTile(at: cam))
+        {
+            // Keep the viewport's world center anchored when shrinking, clamping stale scales, or recovering off-screen tiles.
+            cam.offset.x += (s.width - oldBounds.width) / 2
+            cam.offset.y += (s.height - oldBounds.height) / 2
+            cam = adaptCamera(cam)
+            apply()
         }
         launchView()  // a start gets the whole screen after its first frame
         settled = false
@@ -3728,6 +3740,7 @@ extension CanvasView {
         layoutClock()
         layoutZen()
         layoutHeadBar()
+        layoutTransientOverlays(resized: resized)
         if let sp = splitPair { layoutSplitPair(sp, animated: false) }
         if pickBar != nil { layoutPickBar() }
         if fan != nil {
@@ -3770,6 +3783,40 @@ extension CanvasView {
             hasWide: entry.hasWide, vignetteEnabled: entry.vignetteEnabled)
     }
 
+    /// Reflows or dismisses transient overlays across viewport and display changes so popovers, toasts, mini
+    /// players, rename fields, and top-anchored modals stay clamped inside the current canvas bounds.
+    func layoutTransientOverlays(resized: Bool = false) {
+        if resized, newWindowPopover != nil {
+            closeNewWindowPopover(animated: false)
+        } else if let pop = newWindowPopover {
+            pop.position(in: bounds)
+        }
+        if resized, renaming != nil {
+            endRename(commit: true)
+        }
+        if let m = mini {
+            if bounds.width > 0, miniNow > 0 {
+                miniNow = min(max(miniNow, 240), max(240, bounds.width * 0.6))
+            }
+            if !m.held {
+                let raw = miniFrame(m)
+                let minX = 16 + leftDockClearance()
+                let maxX = max(minX, bounds.maxX - raw.width - 16 - rightDockClearance())
+                let maxY = max(16, bounds.maxY - raw.height - 16 - notchOverlap)
+                let f = CGRect(
+                    x: min(max(raw.minX, minX), maxX).rounded(),
+                    y: min(max(raw.minY, 16), maxY).rounded(),
+                    width: raw.width, height: raw.height)
+                if m.placed != f || m.frame != f {
+                    m.placed = f
+                    m.frame = f
+                }
+            }
+        }
+        layoutToastAndCoach()
+        layoutModal()
+    }
+
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         // the other screen's size came first, with this one's scale
@@ -3777,6 +3824,9 @@ extension CanvasView {
             layoutSplitPair(sp, animated: false)
         } else if let r = refilled, r.view == cam, fly == nil, let t = focus, t.id == r.id {
             refill(t)
+        } else if full == nil, fan == nil, fly == nil, steering == nil, !tiles.isEmpty, cam.scale > nearReach {
+            cam = adaptCamera(cam)
+            apply()
         }
         gridPictures = [:]
         lastGridScale = 0

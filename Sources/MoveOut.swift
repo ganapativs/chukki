@@ -49,7 +49,13 @@ struct DRMOutWatch {
 /// Where a window goes on your screen s: the home it had there, else the middle, no larger than the screen. All
 /// from the top left.
 func outFrame(home: CGRect?, size: CGSize, on s: CGRect) -> CGRect {
-    if let h = home, s.contains(CGPoint(x: h.midX, y: h.midY)) { return h }
+    if let h = home, s.contains(CGPoint(x: h.midX, y: h.midY)) {
+        let w = min(h.width, s.width).rounded(.down)
+        let hgt = min(h.height, s.height).rounded(.down)
+        let x = min(max(h.minX.rounded(), s.minX), s.maxX - w)
+        let y = min(max(h.minY.rounded(), s.minY), s.maxY - hgt)
+        return CGRect(x: x, y: y, width: w, height: hgt)
+    }
     let z = CGSize(width: min(size.width, s.width), height: min(size.height, s.height))
     return CGRect(x: s.midX - z.width / 2, y: s.midY - z.height / 2, width: z.width, height: z.height).integral
 }
@@ -71,13 +77,15 @@ extension CanvasView {
             }
         }
         let go = ts.filter { $0.ax != nil && $0.pid != nil && tiles[$0.id] === $0 }
-        guard !go.isEmpty, let screen = window?.screen.map({ flipY($0.visibleFrame) }) else {
+        let screen = realScreenFrame(visible: true)
+        guard !go.isEmpty, !screen.isEmpty else {
             return showToast(Copy.Toast.stillOpening)
         }
         haptic(.land)
         leaveTile()
         go.forEach { unpinLive($0.id) }
         savePlaces()
+        var exitedFull = false
         for t in go {
             guard let ax = t.ax, let pid = t.pid else { continue }
             movedOut[t.id] = ax
@@ -101,8 +109,14 @@ extension CanvasView {
                     seen.contents = nil
                 }
             }
-            if full?.id == t.id { endFull() }  // after the tile is gone: no order for its old size goes to Chrome
+            if full?.id == t.id {
+                exitedFull = true
+                endFull()
+            }  // after the tile is gone: no order for its old size goes to Chrome
             putOut(t.id, ax, pid, to, front: t === go.last)
+        }
+        if exitedFull, full == nil, splitPair == nil, fan == nil {
+            glide(to: adaptCamera(lookout ?? allWindows() ?? cam))
         }
         refresh()
     }
@@ -228,6 +242,23 @@ extension CanvasView {
         t.layer.position = c
         t.layer.addSublayer(face)
         layoutCard(t)
+        if bg.isHidden { t.layer.isHidden = true }
+        // Keep a card created while a stack is fanned behind the shade and dimmed so gather() restores it cleanly.
+        if fan != nil {
+            if shade.superlayer === world {
+                world.insertSublayer(t.layer, below: shade)
+                invalidateZOrder()
+            }
+            let a = CABasicAnimation(keyPath: "opacity")
+            a.isAdditive = true
+            a.fromValue = 0
+            a.toValue = -1
+            a.duration = Tokens.fanDimIn
+            a.timingFunction = easeOut
+            a.fillMode = .both
+            a.isRemovedOnCompletion = false
+            t.layer.add(a, forKey: "fan")
+        }
         CATransaction.commit()
         markFades(face, in: true)
         return t
@@ -365,7 +396,10 @@ extension CanvasView {
             }
         }
     }
-    func outMark(at p: CGPoint) -> Tile? { outMarks.first { cam.toView($0.layer.frame).contains(p) } }
+    func outMark(at p: CGPoint) -> Tile? {
+        guard full == nil, splitPair == nil, page == nil else { return nil }
+        return outMarks.first { !$0.layer.isHidden && cam.toView($0.layer.frame).contains(p) }
+    }
     /// What the window takes on the canvas when it is back.
     func place(of ph: Tile) -> CGRect {
         let w = ph.size.width * ph.zoom
@@ -451,6 +485,25 @@ extension CanvasView {
         bringBack(movedOut.keys.filter { one == 0 || $0 == one })
     }
     func bringBack(_ ids: [CGWindowID]) {
+        guard !ids.isEmpty else { return }
+        // Without a live hidden display (e.g. lid shut in clamshell mode), refresh cannot adopt windows back;
+        // refuse before mutating movedOut so cards stay clickable once the stage returns.
+        guard !places.isEmpty, !lidAway else { return showToast(Copy.Toast.notReady) }
+        if let p = page {
+            return pagesOut(quick: true) { [weak self] ok in
+                guard let self, !Tile.quitting else { return }
+                if ok {
+                    if let pt = self.tiles[p.id] {
+                        self.pageEnd(pt)
+                    } else {
+                        self.cleanupInterruptedPageFull(nil, clearFocusFull: true)
+                    }
+                    self.bringBack(ids)
+                } else {
+                    self.showToast(Copy.Toast.pageStays)
+                }
+            }
+        }
         log("moved out: \(ids.count) asked back")
         haptic(.land)
         for id in ids {
@@ -465,6 +518,9 @@ extension CanvasView {
             ph.cross?.isHidden = true
             whileWaiting(3, ph) { ph.says?.string = Copy.Strip.stillComing }
         }
+        if full != nil { endFull(skipNearShade: true) }
+        if splitPair != nil { endSplitPair(stay: marks.count == 1) }
+        if fan != nil { gather(follow: false) }
         if marks.count == 1 { glide(to: tileView(marks[0])) }
         pollFast = max(pollFast, CACurrentMediaTime() + 3)
         refresh()

@@ -4286,4 +4286,496 @@ private func exposeAndTelemetryPerfChecks(_ ok: (String, Bool) -> Void) {
             "scheduleMakeStageWhenQuiet skips while lidAway and coalesces burst screen notices via stageMakePending",
             blockedWhileLidAway && armedOnce && stillCoalesced && drainedCleanly)
     }
+
+    scenarioMatrixTests(ok)
+}
+
+/// Cross-scenario regression suite covering move-out/bring-back, display/resolution transitions,
+/// lid/sleep recovery, scenes, graveyard restore, and multi-browser profile matching.
+private func scenarioMatrixTests(_ ok: (String, Bool) -> Void) {
+    // Clamshell / no-stage bringBack keeps movedOut intact and card cross clickable.
+    do {
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        v.wantsLayer = true
+        let id: CGWindowID = 99501
+        let dummyAX = AXUIElementCreateApplication(0)
+        let ph = v.markOut(id, at: .zero, "Docs", CGSize(width: 1100, height: 700), 1, nil)
+        v.movedOut[id] = dummyAX
+        v.places = []
+        v.lidAway = false
+        v.bringBack([id])
+        let emptyPlacesSafe = v.movedOut[id] != nil && v.comingBack[id] == nil && ph.cross?.isHidden == false
+        v.places = [CGRect(x: 4000, y: 4000, width: 1440, height: 900)]
+        v.lidAway = true
+        v.bringBack([id])
+        let lidAwaySafe = v.movedOut[id] != nil && v.comingBack[id] == nil && ph.cross?.isHidden == false
+        v.movedOut.removeAll()
+        ok(
+            "bringBack refuses when places are empty or lidAway without stranding movedOut",
+            emptyPlacesSafe && lidAwaySafe)
+    }
+
+    // solid(true) hides loaders and moved-out marks and disables outMark(at:) hit-testing; solid(false) restores them.
+    do {
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        v.wantsLayer = true
+        let b = v.add(
+            id: 99502, window: nil2(), size: CGSize(width: 1000, height: 700), centre: .zero, appearing: false)
+        b.staged = true
+        let id: CGWindowID = 99503
+        let ph = v.markOut(id, at: .zero, "Video", CGSize(width: 1000, height: 700), 1, nil)
+        v.movedOut[id] = AXUIElementCreateApplication(0)
+        let plainLoader = v.placeholder(
+            at: CGPoint(x: 400, y: 0), "Saved", title: "Saved", letter: nil, incognito: false,
+            size: CGSize(width: 800, height: 600), zoom: 1, appearing: false, expect: 99504)
+        v.savedLoaderHidden.insert(ObjectIdentifier(plainLoader))
+        plainLoader.strip.isHidden = true
+        v.cam = Camera(scale: 1, offset: CGPoint(x: 720, y: 450))
+        v.apply()
+        let hitPt = v.cam.toView(CGRect(origin: ph.layer.position, size: .zero)).origin
+        let hitBefore = v.outMark(at: hitPt) === ph
+        v.solid(true)
+        let hiddenSolid =
+            ph.layer.isHidden && v.outMark(at: hitPt) == nil && plainLoader.layer.isHidden
+            && plainLoader.shadow.isHidden && plainLoader.strip.isHidden
+        v.solid(false)
+        let restored =
+            !ph.layer.isHidden && v.outMark(at: hitPt) === ph && !plainLoader.layer.isHidden
+            && !plainLoader.shadow.isHidden && plainLoader.strip.isHidden
+        v.movedOut.removeAll()
+        ok(
+            "solid(true) hides moved-out marks and loaders and solid(false) restores visibility and hit-testing",
+            hitBefore && hiddenSolid && restored)
+    }
+
+    // outFrame clamps oversized homes, markOut dims behind fan shade, and moveOut exits Focus scale <= nearReach.
+    do {
+        let small = CGRect(x: 0, y: 0, width: 1512, height: 944)
+        let clamped = outFrame(
+            home: CGRect(x: -444, y: -228, width: 2400, height: 1400), size: CGSize(width: 2400, height: 1400),
+            on: small)
+        let clampedOK = small.contains(clamped)
+
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 2560, height: 1440))
+        v.wantsLayer = true
+        v.piles = []
+        v.places = [CGRect(x: 4000, y: 4000, width: 1440, height: 900)]
+        let c1 = v.add(
+            id: 99511, window: nil2(), size: CGSize(width: 900, height: 600), centre: .zero, appearing: false)
+        let c2 = v.add(
+            id: 99512, window: nil2(), size: CGSize(width: 900, height: 600), centre: .zero, appearing: false)
+        let c3 = v.add(
+            id: 99513, window: nil2(), size: CGSize(width: 900, height: 600), centre: .zero, appearing: false)
+        for c in [c1, c2, c3] { c.staged = true }
+        v.piles = [[c1.id, c2.id, c3.id]]
+        v.settlePiles()
+        v.fanOut(c1)
+        let ph = v.markOut(99514, at: CGPoint(x: 1000, y: 0), "Moved", CGSize(width: 900, height: 600), 1, nil)
+        let subs = v.world.sublayers ?? []
+        let phIdx = subs.firstIndex(of: ph.layer) ?? Int.max
+        let shadeIdx = subs.firstIndex(of: v.shade) ?? -1
+        let belowShade = phIdx < shadeIdx && ph.layer.animation(forKey: "fan") != nil
+        v.gather(follow: false)
+        let restoredOnGather =
+            (ph.layer.animation(forKey: "fan") as? CABasicAnimation).flatMap { ($0.toValue as? NSNumber)?.doubleValue }
+            == 0
+
+        // Moving out the focused tile on a scaled viewport exits Focus Mode with target scale <= nearReach.
+        let focusW = max(2560, ceil(CanvasView.tileSize.width * 1.5))
+        let focusH = max(1440, ceil(CanvasView.tileSize.height * 1.5))
+        v.setFrameSize(CGSize(width: focusW, height: focusH))
+        let focused = v.add(
+            id: 99515, window: nil2(), size: CGSize(width: 1200, height: 800), centre: CGPoint(x: 2000, y: 0),
+            appearing: false)
+        focused.staged = true
+        focused.ax = AXUIElementCreateApplication(0)
+        focused.ownerPid = 1
+        v.full = (focused.id, focused.size)
+        v.focus = focused
+        v.cam = v.tileView(focused)
+        v.lookout = nil
+        v.apply()
+        let wasScaledFocus = v.cam.scale > v.nearReach + 0.2
+        v.moveOut([focused])
+        let targetScale = (v.fly?.to ?? v.cam).scale
+        let exitedFocusClean = wasScaledFocus && v.full == nil && targetScale <= v.nearReach + 0.001
+        v.movedOut.removeAll()
+        v.fly = nil
+        ok(
+            "outFrame clamps oversized homes, markOut layers below fan shade, and moveOut exits Focus scale cleanly",
+            clampedOK && belowShade && restoredOnGather && exitedFocusClean)
+    }
+
+    // bringBack during Focus Mode and Fanned Stack exits active modes cleanly and glides to tileView(mark).
+    do {
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        v.wantsLayer = true
+        v.piles = []
+        v.places = [CGRect(x: 4000, y: 4000, width: 1440, height: 900)]
+        let a = v.add(
+            id: 99521, window: nil2(), size: CGSize(width: 1000, height: 700), centre: .zero, appearing: false)
+        let b = v.add(
+            id: 99522, window: nil2(), size: CGSize(width: 1000, height: 700), centre: .zero, appearing: false)
+        a.staged = true
+        b.staged = true
+        let outID1: CGWindowID = 99523
+        let mark1 = v.markOut(outID1, at: CGPoint(x: 2200, y: 0), "FocusOut", CGSize(width: 1000, height: 700), 1, nil)
+        v.movedOut[outID1] = AXUIElementCreateApplication(0)
+        v.focus = a
+        v.full = (a.id, a.size)
+        v.solid(true)
+        v.bringBack([outID1])
+        let fromFocusOK =
+            v.full == nil && !v.bg.isHidden && (v.fly?.to ?? v.cam).near(v.tileView(mark1))
+        v.comingBack.removeAll()
+        v.pollFast = 0
+        v.fly = nil
+
+        v.piles = [[a.id, b.id]]
+        v.settlePiles()
+        v.fanOut(a)
+        let outID2: CGWindowID = 99524
+        let mark2 = v.markOut(outID2, at: CGPoint(x: -2200, y: 0), "FanOut", CGSize(width: 1000, height: 700), 1, nil)
+        v.movedOut[outID2] = AXUIElementCreateApplication(0)
+        v.bringBack([outID2])
+        let fromFanOK =
+            v.fan == nil && !v.bg.isHidden && (v.fly?.to ?? v.cam).near(v.tileView(mark2))
+        v.comingBack.removeAll()
+        v.pollFast = 0
+        v.fly = nil
+        ok(
+            "bringBack cleanly exits Focus Mode and Fanned Stack before gliding to the moved-out card",
+            fromFocusOK && fromFanOK)
+    }
+
+    // focusSize clears notch overlap even when reach == 1, preserves windowed height, and windowed head bar offset is 0.
+    do {
+        let notched = CanvasView.focusSize(
+            bounds: CGSize(width: 1512, height: 982), tileSize: CGSize(width: 3840, height: 2160), notchOverlap: 38)
+        let windowed = CanvasView.focusSize(
+            bounds: CGSize(width: 1512, height: 900), tileSize: CGSize(width: 3840, height: 2160), notchOverlap: 0)
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        v.wantsLayer = true
+        let t = v.add(
+            id: 99531, window: nil2(), size: CGSize(width: 1000, height: 700), centre: .zero, appearing: false)
+        t.staged = true
+        v.focus = t
+        v.full = (t.id, t.size)
+        v.cam = v.tileView(t)
+        v.apply()
+        v.showHead(t)
+        let barTop = v.focusBar.map { abs($0.frame.maxY - (v.bounds.height - 6)) < 1 } ?? false
+        v.hideHead()
+        ok(
+            "focusSize clears notchOverlap on 4K-to-notched moves and windowed Focus Bar omits menu-bar offset",
+            notched == CGSize(width: 1512, height: 944) && windowed == CGSize(width: 1512, height: 900)
+                && v.focusHeadBarTopOffset == 0 && barTop)
+    }
+
+    // focusFilled and solid(true) engage when reach caps at 2.5 even though focusSize * reach < bounds (edgeToEdge == false).
+    do {
+        let wideW = max(3840, ceil(CanvasView.tileSize.width * 2.8))
+        let wideH = max(2160, ceil(CanvasView.tileSize.height * 2.8))
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: wideW, height: wideH))
+        v.wantsLayer = true
+        let t = v.add(
+            id: 99541, window: nil2(), size: v.focusSize, centre: .zero, appearing: false)
+        t.staged = true
+        v.focus = t
+        v.full = (t.id, CGSize(width: 1200, height: 800))
+        v.cam = v.tileView(t)
+        v.apply()
+        let notEdge = !v.edgeToEdge(t) && v.focusSize.width * v.reach < v.bounds.width
+        let filled = v.focusFilled(t)
+        v.lastMove = 0
+        v.testStepIdle(now: CACurrentMediaTime() + 1)
+        let solidEngaged = v.bg.isHidden
+        ok(
+            "focusFilled engages solid(true) on 4K with capped reach even when edgeToEdge is false",
+            notEdge && filled && solidEngaged)
+    }
+
+    // Transient overlays (NewWindowPopover, Toast, MiniPlayer, Renaming, top-anchored Switcher) reflow inside bounds.
+    do {
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 2560, height: 1440))
+        v.wantsLayer = true
+        let t = v.add(
+            id: 99551, window: nil2(), size: CGSize(width: 1000, height: 700), centre: .zero, appearing: false)
+        t.staged = true
+        let desc = BrowserDescriptor(
+            bundleID: chromeID, shortName: "Chrome", fullName: "Google Chrome", engine: .chromium,
+            privateLabel: "Incognito", url: URL(fileURLWithPath: "/Applications/Google Chrome.app"),
+            isRunning: true, pid: 1)
+        let pop = NewWindowPopoverView(
+            model: NewWindowLauncherModel(
+                browsers: [desc], profiles: [:], webApps: [], openWebAppBundleIDs: [],
+                selectedBrowserID: chromeID, query: ""),
+            ink: v.ink, light: false, anchor: CGPoint(x: 500, y: 2000), opensDown: true)
+        pop.position(in: CGRect(x: 0, y: 0, width: 1000, height: 700))
+        let popClamped = pop.frame.maxY <= 700 - 12 && pop.frame.minY >= 12
+        v.addSubview(pop)
+        v.newWindowPopover = pop
+        v.showToast("Checking overlay reflow")
+        let mp = MiniPlayer(t, v)
+        v.mini = mp
+        v.miniNow = 900
+        v.addSubview(mp)
+        v.setFrameSize(CGSize(width: 1000, height: 700))
+        let popoverDismissedOnResize = v.newWindowPopover == nil
+        v.openSwitcher()
+        v.setFrameSize(CGSize(width: 960, height: 680))
+        let shrunkOK =
+            popoverDismissedOnResize
+            && v.miniNow <= 600.1
+            && v.bounds.contains(mp.frame)
+            && (v.toast.map { v.bounds.contains($0.frame) } ?? false)
+            && (v.modal.map { v.bounds.contains($0.panel.frame) } ?? false)
+        v.closeModal(animated: false)
+        v.hideToast()
+
+        // Top-anchored Switcher (0.28) and Scenes (0.22) opened on 860x600 stay at their top anchor on 2560x1440.
+        v.setFrameSize(CGSize(width: 860, height: 600))
+        v.openSwitcher()
+        v.setFrameSize(CGSize(width: 2560, height: 1440))
+        let expandedSwitcherTopOK =
+            v.modal.map {
+                v.bounds.contains($0.panel.frame) && abs($0.panel.frame.maxY - 1440 * 0.72) < 4
+            } ?? false
+        v.closeModal(animated: false)
+        v.setFrameSize(CGSize(width: 860, height: 600))
+        let sceneStoreURL = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "chukki-modal-scenes-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: sceneStoreURL) }
+        v.openScenes(SceneStore(url: sceneStoreURL))
+        v.setFrameSize(CGSize(width: 2560, height: 1440))
+        let expandedScenesTopOK =
+            v.modal.map {
+                v.bounds.contains($0.panel.frame) && abs($0.panel.frame.maxY - 1440 * 0.78) < 4
+            } ?? false
+        v.closeModal(animated: false)
+        ok(
+            "transient overlays dismiss/clamp on resize and top-anchored modals preserve their top anchor",
+            popClamped && shrunkOK && expandedSwitcherTopOK && expandedScenesTopOK)
+    }
+
+    // cleanupInterruptedPageFull restores .overview, .stack, and .focus, and restoreLidPageWas restores focusSize.
+    do {
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1512, height: 944))
+        v.wantsLayer = true
+        let origSize = CGSize(width: 1100, height: 700)
+        let a = v.add(id: 99561, window: nil2(), size: origSize, centre: .zero, appearing: false)
+        let b = v.add(id: 99562, window: nil2(), size: origSize, centre: CGPoint(x: 1300, y: 0), appearing: false)
+        a.staged = true
+        b.staged = true
+
+        // (a) Overview + PageFull restores savedCam.
+        let savedOverviewCam = Camera(scale: 0.55, offset: CGPoint(x: 420, y: 310))
+        v.page = (a.id, origSize, true)
+        v.pageOrigin = .overview(was: origSize, cam: savedOverviewCam, nearFull: false)
+        v.full = (a.id, origSize)
+        v.solid(true)
+        v.cam = Camera(scale: 1.5, offset: .zero)
+        v.apply()
+        v.cleanupInterruptedPageFull(a, clearFocusFull: true)
+        let overviewRestored = !v.bg.isHidden && v.full == nil && v.cam.near(v.adaptCamera(savedOverviewCam))
+
+        // (b) Stack + PageFull restores fittedZoom and savedCam for a stacked tile.
+        let smallTop = v.add(
+            id: 99563, window: nil2(), size: CGSize(width: 880, height: 560), centre: CGPoint(x: 1300, y: 0),
+            appearing: false)
+        smallTop.staged = true
+        v.piles = [[smallTop.id, a.id]]
+        let savedStackCam = Camera(scale: 0.6, offset: CGPoint(x: 500, y: 350))
+        v.page = (a.id, origSize, true)
+        v.pageOrigin = .stack(was: origSize, cam: savedStackCam, wasFan: nil, fittedZoom: (own: 1.0, fit: 0.8))
+        v.full = (a.id, origSize)
+        v.solid(true)
+        v.cleanupInterruptedPageFull(a, clearFocusFull: true)
+        let stackRestored =
+            !v.bg.isHidden && v.fitted[a.id] != nil && v.cam.near(v.adaptCamera(savedStackCam))
+        v.piles = []
+        v.fitted.removeAll()
+        v.forget(smallTop)
+
+        // (c) Focus + PageFull + lid-open restore sets t.want == focusSize (not oversized stage rect) and cam == tileView(t).
+        a.size = CGSize(width: 1808, height: 1135)
+        a.want = nil
+        v.full = (a.id, origSize)
+        v.focus = a
+        v.page = (a.id, origSize, false)
+        v.pageOrigin = .focus(was: origSize)
+        v.cleanupInterruptedPageFull(a, clearFocusFull: false)
+        let clearedAfterInterrupt = a.want == v.focusSize && v.cam.near(v.tileView(a))
+        a.want = nil
+        v.lidPageWas = (id: a.id, size: origSize)
+        v.restoreLidPageWas()
+        let lidOpenFocusOK =
+            clearedAfterInterrupt && v.lidPageWas == nil && a.want == v.focusSize && v.cam.near(v.tileView(a))
+        ok(
+            "cleanupInterruptedPageFull restores overview/stack/focus origins and lid-open restore targets focusSize",
+            overviewRestored && stackRestored && lidOpenFocusOK)
+    }
+
+    // With places empty (clamshell / lid closed), focusSplitPair and openSplit refuse without blacking out canvas.
+    do {
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        v.wantsLayer = true
+        v.places = []
+        let a = v.add(
+            id: 99571, window: nil2(), size: CGSize(width: 1000, height: 700), centre: .zero, appearing: false)
+        let b = v.add(
+            id: 99572, window: nil2(), size: CGSize(width: 1000, height: 700), centre: CGPoint(x: 1200, y: 0),
+            appearing: false)
+        a.staged = true
+        b.staged = true
+        v.focus = a
+        v.focusSplitPair()
+        let focusSplitBlocked = v.splitPair == nil && !v.bg.isHidden
+        let sp = SplitPair(
+            left: a.id, right: b.id, leftWas: a.size, rightWas: b.size, leftZoom: 1, rightZoom: 1, ratio: .even)
+        v.openSplit(sp, on: a)
+        let openSplitBlocked = v.splitPair == nil && !v.bg.isHidden
+        ok(
+            "focusSplitPair and openSplit refuse cleanly when places are empty",
+            focusSplitBlocked && openSplitBlocked)
+    }
+
+    // Non-plain-unlock wake marks lookDue = true even while outOfSight == true so return-to-sight runs refresh().
+    do {
+        let savedAway = testAway
+        let savedGate = DisplayGate.lastChange
+        defer {
+            testAway = savedAway
+            DisplayGate.lastChange = savedGate
+        }
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1200, height: 800))
+        v.wantsLayer = true
+        testAway = true
+        _ = v.syncVisibilityState()
+        v.systemAsleep = true
+        v.lookDue = false
+        v.wakePending = true  // keep test synchronous without spinning delayed wake timers
+        v.handleSystemWakeNotification(Notification(name: NSWorkspace.didWakeNotification))
+        let sleepWakeMarked = v.outOfSight && v.lookDue && !v.systemAsleep
+        v.lookDue = false
+        v.systemAsleep = false
+        v.handleSystemWakeNotification(Notification(name: .init("com.apple.screenIsUnlocked")))
+        let plainUnlockUntouched = !v.lookDue
+        ok(
+            "non-plain-unlock wake sets lookDue while out of sight without affecting plain unlock",
+            sleepWakeMarked && plainUnlockUntouched)
+    }
+
+    // Scenes save viewToSave/centres/sizeKept in Focus & Fan, adapt off-screen cameras, and guard page != nil.
+    do {
+        let storeURL = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "chukki-scenes-test-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: storeURL) }
+        let store = SceneStore(url: storeURL)
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1512, height: 944))
+        v.wantsLayer = true
+        v.piles = []
+        v.places = [CGRect(x: 4000, y: 4000, width: 1512, height: 944)]
+        let origSize = CGSize(width: 1050, height: 680)
+        let a = v.add(
+            id: 99581, window: nil2(), size: origSize, centre: CGPoint(x: 100, y: 50), appearing: false)
+        let b = v.add(
+            id: 99582, window: nil2(), size: origSize, centre: CGPoint(x: 100, y: 50), appearing: false)
+        a.tabTitle = "Alpha"
+        b.tabTitle = "Beta"
+        a.staged = true
+        b.staged = true
+
+        // Save during Focus Mode: camera matches viewToSave and tile size matches sizeKept(a).
+        let preFocus = Camera(scale: 0.5, offset: CGPoint(x: 320, y: 240))
+        v.lookout = preFocus
+        v.full = (a.id, origSize)
+        a.size = v.focusSize
+        v.cam = v.tileView(a)
+        v.apply()
+        let focusScene = v.saveScene(named: "FocusSave", store: store)
+        let expectedFocusView = v.viewToSave
+        let focusCamMatch =
+            abs(focusScene.camera.scale - Double(expectedFocusView.scale)) < 0.001
+            && abs(focusScene.camera.offsetX - Double(expectedFocusView.offset.x)) < 1
+        let focusTileMatch =
+            focusScene.tiles.first { $0.fingerprint.lastWindowID == a.id }.map {
+                abs($0.width - Double(origSize.width)) < 1 && abs($0.height - Double(origSize.height)) < 1
+            } == true
+        let focusSceneOK = focusCamMatch && focusTileMatch
+        v.full = nil
+        a.size = origSize
+
+        // Save during Fanned Stack: camera matches viewToSave and positions match centres().
+        v.piles = [[a.id, b.id]]
+        v.settlePiles()
+        let preFan = Camera(scale: 0.45, offset: CGPoint(x: 200, y: 180))
+        v.cam = preFan
+        v.apply()
+        v.fanOut(a)
+        let fanCentres = v.centres()
+        let fanScene = v.saveScene(named: "FanSave", store: store)
+        let expectedFanView = v.viewToSave
+        let fanCamMatch = abs(fanScene.camera.scale - Double(expectedFanView.scale)) < 0.001
+        let fanPosMatch = fanScene.tiles.allSatisfy { st in
+            guard let c = fanCentres[st.fingerprint.lastWindowID] else { return false }
+            return abs(st.x - Double(c.x)) < 1 && abs(st.y - Double(c.y)) < 1
+        }
+        let fanSceneOK = fanCamMatch && fanPosMatch
+        v.gather(follow: false)
+
+        // Apply with off-screen camera (50000, 50000) adapts onto visible tiles; applying while page != nil returns 0.
+        let offScreenScene = CanvasScene(
+            id: "offscreen-scene", name: "Offscreen", icon: "sparkles", updatedAt: 0,
+            camera: SavedCamera(scale: 0.6, offsetX: 50_000, offsetY: 50_000),
+            tiles: focusScene.tiles)
+        let applied = v.applyScene(offScreenScene)
+        let adaptedCamOK = applied > 0 && v.showsVisibleTile(at: v.fly?.to ?? v.cam)
+        v.fly = nil
+        v.page = (a.id, origSize, false)
+        let blockedInPage = v.applyScene(offScreenScene) == 0
+        v.page = nil
+        ok(
+            "Scenes save overview geometry from Focus/Fan, adapt off-screen cameras, and guard active PageFull",
+            focusSceneOK && fanSceneOK && adaptedCamOK && blockedInPage)
+    }
+
+    // Graveyard restores zoom/size/name/colour after launchIDs expire, and non-Chrome isAskedWindow checks profile.
+    do {
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        v.wantsLayer = true
+        v.seeded = true
+        v.launchIDs = []
+        let customSize = CGSize(width: 1100, height: 700)
+        let old = v.add(
+            id: 99591, window: nil2(), size: customSize, centre: CGPoint(x: 240, y: -120), appearing: false)
+        old.tabTitle = "Project Docs"
+        v.setSize(old, size: customSize, zoom: 0.7, centre: old.layer.position)
+        v.tileNames[String(old.id)] = "Docs"
+        v.tileColours[String(old.id)] = "Amber"
+        v.recordGraveyard(old)
+        v.forget(old)
+        v.savePlaces()
+        let reborn = v.add(
+            id: 99592, window: nil2(), size: CanvasView.workSize, centre: .zero, appearing: false)
+        reborn.tabTitle = "Project Docs"
+        let matched = v.takeGraveyardMatch(title: "Project Docs", bundleID: nil)
+        if let matched { v.applyGraveyardRestore(matched, to: reborn) }
+        let restoredAllFour =
+            matched != nil && abs(reborn.zoom - 0.7) < 0.001 && reborn.size == customSize
+            && v.tileNames[String(reborn.id)] == "Docs" && v.tileColours[String(reborn.id)] == "Amber"
+        v.tileNames.removeValue(forKey: String(reborn.id))
+        v.tileColours.removeValue(forKey: String(reborn.id))
+        UserDefaults.standard.removeObject(forKey: "names")
+        UserDefaults.standard.removeObject(forKey: "colours")
+
+        let braveID = "com.brave.Browser"
+        let rejectsOtherProfile = !isAskedWindow(
+            "New Tab - Brave \u{2013} Personal", profile: "Work", incognito: false, profiles: 2, bundleID: braveID)
+        let acceptsAskedProfile = isAskedWindow(
+            "New Tab - Brave \u{2013} Work", profile: "Work", incognito: false, profiles: 2, bundleID: braveID)
+        ok(
+            "graveyard restores zoom/size/name/colour after launchIDs expire and multi-profile Brave matching filters profiles",
+            restoredAllFour && rejectsOtherProfile && acceptsAskedProfile)
+    }
 }

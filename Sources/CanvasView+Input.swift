@@ -1028,6 +1028,7 @@ extension CanvasView {
                                 axQueue.asyncAfter(deadline: .now() + 0.25) {
                                     // its own first window comes before the press, or not at all (3 s)
                                     let last = axMap(pid).keys.max()
+                                    let count = adapter.profiles(pid: pid).count
                                     let ok =
                                         (last != nil || n > 12)
                                         && (profile.map {
@@ -1039,7 +1040,7 @@ extension CanvasView {
                                         guard ok else { return tryMenu(n + 1) }
                                         guard self.asking === ph else { return }
                                         self.pendingAfter = max(self.pendingAfter, last ?? 0)
-                                        self.pendingProfiles = incognito ? 2 : 1
+                                        self.pendingProfiles = max(count, incognito ? 2 : 1)
                                         self.pollFast = max(self.pollFast, CACurrentMediaTime() + 10)
                                         self.refresh()  // the window can be here before this rule
                                     }
@@ -1062,9 +1063,13 @@ extension CanvasView {
         // Non-Chrome browsers take a direct semantic File / Profile menu press without disturbing Chrome's
         // workbench profile-switching sequence.
         if browserID != chromeID {
+            pendingProfiles = -1
             watchChrome(pid)
-            pendingProfiles = incognito ? 2 : 1
             axQueue.async {
+                let count = adapter.profiles(pid: pid).count
+                DispatchQueue.main.async {
+                    if self.asking === ph { self.pendingProfiles = max(count, incognito ? 2 : 1) }
+                }
                 let ok: Bool
                 if let name = profile,
                     adapter.openProfile(name, incognito: incognito, pid: pid, bundleID: browserID)

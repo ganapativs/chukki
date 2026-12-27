@@ -39,6 +39,13 @@ extension CanvasView {
         focus.flatMap { t in (fills(t) || (inside ?? away) === t) && (fly?.to ?? cam).near(tileView(t)) ? t : nil }
     }
     var immersed: Bool { full != nil && (locked.map(fills) ?? false) }
+    /// True once the focused tile has reached `focusSize` and settled in Focus Mode, even on large displays where
+    /// `reach` caps at 2.5 and `edgeToEdge` remains false.
+    func focusFilled(_ t: Tile) -> Bool {
+        let target = focusSize
+        return fills(t) && immersed && t.sizing == nil
+            && t.size.width + 2 >= target.width && t.size.height + 2 >= target.height
+    }
 
     /// The focus mark, Control-Option-Return, the menus. Again: near full, as a click on the title.
     func focusWindow(_ t: Tile) {
@@ -516,6 +523,14 @@ extension CanvasView {
                 ? .black
                 : (t.layer.contents == nil ? Tokens.placeholder(light: HotSettings.shared.themeLight).cgColor : nil)
         }
+        // Hide placeholder and moved-out cards behind opaque Focus, Split, and PageFull surfaces.
+        for l in loaders {
+            l.layer.isHidden = on
+            if l.card == .zero {
+                l.shadow.isHidden = on
+                l.strip.isHidden = on || savedLoaderHidden.contains(ObjectIdentifier(l))
+            }
+        }
         layoutRing()
         syncSteadyLightForDirectScanout()
     }
@@ -631,10 +646,16 @@ extension CanvasView {
     /// With the title out, the last 4 points at the top: the pointer is the canvas's there, so one more push
     /// goes on to the Mac's menu bar.
     var headRim: CGRect? { headUp ? CGRect(x: 0, y: bounds.maxY - 4, width: bounds.width, height: 4) : nil }
+    /// Menu-bar clearance reserved at the top edge in Focus Mode: only needed in full screen on displays without a
+    /// camera notch, since notched displays place the menu bar in the notch row and windowed canvases sit below it.
+    var focusHeadBarTopOffset: CGFloat {
+        window?.styleMask.contains(.fullScreen) == true && (window?.screen?.safeAreaInsets.top ?? 0) == 0
+            ? NSStatusBar.system.thickness + 6 : 0
+    }
     /// Repositions the Focus Bar vertically so notch vs notchless menu-bar clearance stays exact across displays.
     func layoutHeadBar() {
         guard let bar = focusBar else { return }
-        let menuBar = (window?.screen?.safeAreaInsets.top ?? 0) > 0 ? 0 : NSStatusBar.system.thickness + 6
+        let menuBar = focusHeadBarTopOffset
         let origin = NSPoint(
             x: ((bounds.width - bar.frame.width) / 2).rounded(), y: bounds.height - menuBar - 6 - bar.frame.height)
         if bar.frame.origin != origin { bar.setFrameOrigin(origin) }
@@ -743,9 +764,9 @@ extension CanvasView {
             weakBtn = pbBtn
             pbBtn.contentTintColor = playingNow ? Tokens.accent : ink
         }
-        // With no camera notch the Mac's menu bar comes down over the canvas's top while the pointer is
-        // there: the title lies below it.
-        let menuBar = (window?.screen?.safeAreaInsets.top ?? 0) > 0 ? 0 : NSStatusBar.system.thickness + 6
+        // In full screen on a notchless display the Mac's menu bar drops over the canvas top when the pointer reaches
+        // the edge, so the Focus Bar sits just below it.
+        let menuBar = focusHeadBarTopOffset
         bar.setFrameOrigin(NSPoint(x: ((bounds.width - W) / 2).rounded(), y: bounds.height - menuBar - 6 - 36))
         bar.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin]
         bar.setAccessibilityElement(true)

@@ -592,14 +592,10 @@ extension CanvasView {
                 if text == Copy.Toast.stageManager { self?.stageManagerSeen = true }
                 self?.hideToast()
             })
-        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
-        let tx: CGFloat = 16
-        let ty: CGFloat =
-            (isTop ? 16 : CanvasView.aboveBar) + (coach.map { $0.isHidden ? 0 : $0.frame.height + 8 } ?? 0)
-        p.setFrameOrigin(NSPoint(x: tx, y: ty))
         addSubview(p)
-        rise(p)
         toast = p
+        layoutToastAndCoach()
+        rise(p)
         toastActs = action != nil
         layoutClock()  // the clock steps aside while a toast shows
         NSAccessibility.post(
@@ -686,12 +682,11 @@ extension CanvasView {
         let from = coach?.alphaValue ?? 0
         coach?.removeFromSuperview()  // made again (a new ink, new keys): it goes on from what you see
         let p = pill(Copy.coach())
-        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
-        p.setFrameOrigin(NSPoint(x: 16, y: isTop ? 16 : CanvasView.aboveBar))
         p.alphaValue = from
         p.isHidden = shownState != .ok  // a state card says what to do first
         addSubview(p, positioned: .below, relativeTo: toolbar)  // under a modal's blur too
         coach = p
+        layoutToastAndCoach()
         NSAnimationContext.runAnimationGroup {
             $0.duration = Tokens.hoverOut
             $0.timingFunction = easeOut
@@ -713,6 +708,25 @@ extension CanvasView {
             $0.timingFunction = easeOut
             c.animator().alphaValue = 0
         }) { c.removeFromSuperview() }
+    }
+    /// Positions the toast and coach line clear of a left Dock and clamped inside the current canvas bounds.
+    func layoutToastAndCoach() {
+        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
+        let minX = 16 + leftDockClearance()
+        let baseY: CGFloat = isTop ? 16 : CanvasView.aboveBar
+        if let c = coach {
+            let maxX = max(minX, bounds.maxX - c.frame.width - 16 - rightDockClearance())
+            let maxY = max(16, bounds.maxY - c.frame.height - 16 - notchOverlap)
+            let pt = NSPoint(x: min(minX, maxX).rounded(), y: min(baseY, maxY).rounded())
+            if c.frame.origin != pt { c.setFrameOrigin(pt) }
+        }
+        if let p = toast {
+            let coachOffset = coach.map { $0.isHidden ? 0 : $0.frame.height + 8 } ?? 0
+            let maxX = max(minX, bounds.maxX - p.frame.width - 16 - rightDockClearance())
+            let maxY = max(16, bounds.maxY - p.frame.height - 16 - notchOverlap)
+            let pt = NSPoint(x: min(minX, maxX).rounded(), y: min(baseY + coachOffset, maxY).rounded())
+            if p.frame.origin != pt { p.setFrameOrigin(pt) }
+        }
     }
 }
 

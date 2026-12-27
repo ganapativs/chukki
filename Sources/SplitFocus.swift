@@ -635,6 +635,10 @@ extension CanvasView {
     /// both halves sit side-by-side non-overlapping inside `places[0]` while `setLive()` lazily restores 2 overview
     /// slots at rest without blocking Split Focus.
     func splitHasRoom() -> Bool {
+        guard !places.isEmpty else {
+            showToast(Copy.Toast.stillOpening)
+            return false
+        }
         if places.count == 1, stageNarrow { setLive() }
         return true
     }
@@ -858,6 +862,7 @@ extension CanvasView {
         // The window's size comes with the first picture of that size (takeSize). Until then each half shows the old
         // picture cut to fit, not stretched (holdPart). Defer AX resizes while the canvas window is in live resize.
         if !inLiveResize { askHalves(p) }
+        if !inLiveResize, places.count == 1 { liveHalves(lt, rt) }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for t in [lt, rt] {

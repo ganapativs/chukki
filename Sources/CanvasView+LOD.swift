@@ -422,7 +422,7 @@ extension CanvasView {
         let now = CACurrentMediaTime()
         let singleFull =
             full && splitPair == nil && modal == nil && fly == nil && steering == nil
-            && (page != nil || (immersed && focus.map { edgeToEdge($0) && $0.sizing == nil } == true))
+            && (page != nil || (immersed && focus.map(focusFilled) == true))
         if full, modal == nil { updateMini() }  // not over an open panel
         var covered = Set<CGWindowID>()
         var resumeTiles: [Tile] = []

@@ -1830,5 +1830,224 @@ func renderLayoutAndDisplayFixes() {
         v.endSplitPair(animated: false)
         waitTurn(0.02)
     }
+
+    // Cross-scenario stack, split, overview resize, and smart-rule invariants.
+    do {
+        UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+
+        // Removing one half of a Split Pair calls setSplits to prune the orphan and restore survivor size & zoom.
+        do {
+            let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1512, height: 944))
+            v.wantsLayer = true
+            v.piles = []
+            v.splits = []
+            v.places = [
+                CGRect(x: 4000, y: 4000, width: 1512, height: 944),
+                CGRect(x: 6000, y: 4000, width: 1512, height: 944),
+            ]
+            let a = v.add(
+                id: 8901, window: nil2(), size: CGSize(width: 1400, height: 900), centre: CGPoint(x: 0, y: 0),
+                appearing: false)
+            let b = v.add(
+                id: 8902, window: nil2(), size: CGSize(width: 1400, height: 900), centre: CGPoint(x: 1600, y: 0),
+                appearing: false)
+            a.staged = true
+            b.staged = true
+            v.setSize(a, zoom: 0.85, centre: a.layer.position)
+            v.setSize(b, zoom: 0.9, centre: b.layer.position)
+            let sp = v.makeSplit(a, b, .even, mid: CGPoint(x: 700, y: 0))
+            let wasHalved = sp != nil && v.splits.count == 1 && a.want != CGSize(width: 1400, height: 900)
+            v.tiles[b.id] = nil
+            v.piles = without(v.piles, [b.id])
+            v.setSplits(v.splits)
+            ok(
+                "pruning a split half clears orphaned SplitPair and restores survivor size and zoom",
+                wasHalved && v.splits.isEmpty && a.want == CGSize(width: 1400, height: 900)
+                    && abs(a.zoom - 0.85) < 0.01)
+            UserDefaults.standard.removeObject(forKey: "splits")
+            UserDefaults.standard.removeObject(forKey: "stacks")
+        }
+
+        // Overview resize keeps viewport world center anchored, tiles visible, and stale scale clamped <= nearReach.
+        do {
+            let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 2560, height: 1440))
+            v.wantsLayer = true
+            v.piles = []
+            let a = v.add(
+                id: 8911, window: nil2(), size: CGSize(width: 1100, height: 700), centre: .zero, appearing: false)
+            a.staged = true
+            // Scale 2.0 (> nearReach == 1.0) centered on world origin (0, 0).
+            v.cam = Camera(scale: 2.0, offset: CGPoint(x: 1280, y: 720))
+            v.apply()
+            v.setFrameSize(CGSize(width: 1200, height: 800))
+            let centerAfter = v.cam.toWorld(CGPoint(x: 600, y: 400))
+            let anchored = hypot(centerAfter.x, centerAfter.y) < 1.0
+            let clampedOnResize = v.cam.scale <= v.nearReach + 0.001 && v.showsVisibleTile(at: v.cam)
+            // Same-size backing property change also clamps stale scale > nearReach in Overview.
+            v.cam = Camera(scale: 2.0, offset: CGPoint(x: 600, y: 400))
+            v.apply()
+            v.viewDidChangeBackingProperties()
+            let clampedOnBacking = v.cam.scale <= v.nearReach + 0.001
+            ok(
+                "Overview resize preserves viewport world center and clamps scale <= nearReach on resize and backing change",
+                anchored && clampedOnResize && clampedOnBacking)
+        }
+
+        // 1-place stage Split Focus re-stages the right half cleanly across display/viewport resizes.
+        do {
+            let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1512, height: 944))
+            v.wantsLayer = true
+            v.piles = []
+            v.splits = []
+            v.places = [CGRect(x: 4000, y: 4000, width: 1512, height: 944)]
+            let initHalves = v.halves(.even)
+            let a = v.add(
+                id: 8921, window: nil2(), size: initHalves.left, centre: CGPoint(x: 0, y: 0), appearing: false)
+            let b = v.add(
+                id: 8922, window: nil2(), size: initHalves.right, centre: CGPoint(x: 1000, y: 0), appearing: false)
+            a.staged = true
+            b.staged = true
+            let sp = SplitPair(
+                left: a.id, right: b.id, leftWas: a.size, rightWas: b.size, leftZoom: 1, rightZoom: 1, ratio: .even)
+            v.piles = [sp.pile]
+            v.splits = [sp]
+            v.splitPair = sp
+            v.splitState.mid = CGPoint(x: 500, y: 0)
+            v.layoutSplitPair(sp, animated: false)
+            v.setFrameSize(CGSize(width: 1100, height: 800))
+            let shrunkHalves = v.halves(sp.ratio)
+            let shiftedOnShrink =
+                a.region != nil && b.region != nil
+                && abs(b.region!.minX - (a.region!.minX + shrunkHalves.left.width + SplitSeamView.seamWidth)) < 0.5
+            v.takeSize(a, shrunkHalves.left)
+            v.takeSize(b, shrunkHalves.right)
+            let disjointAfterShrink = a.region != nil && b.region != nil && !a.region!.intersects(b.region!)
+            v.setFrameSize(CGSize(width: 1512, height: 944))
+            let grownHalves = v.halves(sp.ratio)
+            let shiftedOnGrow =
+                a.region != nil && b.region != nil
+                && abs(b.region!.minX - (a.region!.minX + grownHalves.left.width + SplitSeamView.seamWidth)) < 0.5
+                && !a.region!.intersects(b.region!)
+            ok(
+                "1-place Split Focus re-stages right half without overlap across viewport resizes",
+                shiftedOnShrink && disjointAfterShrink && shiftedOnGrow)
+            v.endSplitPair(animated: false)
+            UserDefaults.standard.removeObject(forKey: "splits")
+            UserDefaults.standard.removeObject(forKey: "stacks")
+        }
+
+        // New tile landing & Smart Rules preserve PageFull, Fanned Stack anchor/lookout, active Split Focus, and pinned slots.
+        do {
+            let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+            v.wantsLayer = true
+            v.piles = []
+            v.splits = []
+            v.places = [
+                CGRect(x: 4000, y: 4000, width: 1440, height: 900),
+                CGRect(x: 6000, y: 4000, width: 1440, height: 900),
+                CGRect(x: 8000, y: 4000, width: 1440, height: 900),
+            ]
+            // (a) Active PageFull + unsolicited fresh tile leaves page & full intact and tile hidden behind solid(true).
+            let pa = v.add(
+                id: 8931, window: nil2(), size: CGSize(width: 1200, height: 800), centre: .zero, appearing: false)
+            pa.staged = true
+            v.focus = pa
+            v.full = (pa.id, pa.size)
+            v.page = (pa.id, pa.size, false)
+            v.solid(true)
+            let intruder = v.add(
+                id: 8932, window: nil2(), size: CGSize(width: 1000, height: 700), centre: CGPoint(x: 1500, y: 0),
+                appearing: false)
+            intruder.staged = true
+            intruder.fresh = true
+            intruder.asked = false
+            v.handleFreshTile(intruder)
+            let pageIntact = v.page?.id == pa.id && v.full?.id == pa.id && intruder.layer.isHidden
+            v.page = nil
+            v.full = nil
+            v.solid(false)
+
+            // (b) Open fan + new tile reserves fan.anchor in occupied(), collapses fan, and keeps lookout == fan.from.
+            let f1 = v.add(
+                id: 8933, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 3000, y: 0),
+                appearing: false)
+            let f2 = v.add(
+                id: 8934, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 3000, y: 0),
+                appearing: false)
+            f1.staged = true
+            f2.staged = true
+            v.piles = [[f1.id, f2.id]]
+            v.settlePiles()
+            let preFan = Camera(scale: 0.45, offset: CGPoint(x: 100, y: 200))
+            v.cam = preFan
+            v.apply()
+            v.fanOut(f1)
+            land(v)
+            let fanAnchor = v.fan!.anchor
+            let fanFrom = v.fan!.from
+            let anchorReserved = v.occupied().contains(fanAnchor)
+            let spawnedSpot = freeSpot(near: fanAnchor, among: v.occupied(), size: v.spotSize)
+            let avoidsAnchor = hypot(spawnedSpot.x - fanAnchor.x, spawnedSpot.y - fanAnchor.y) > 100
+            let newcomer = v.add(
+                id: 8935, window: nil2(), size: CGSize(width: 900, height: 600), centre: spawnedSpot, appearing: false)
+            newcomer.staged = true
+            v.handleFreshTile(newcomer)
+            let fanClean =
+                anchorReserved && avoidsAnchor && v.fan == nil && v.lookout?.near(fanFrom) == true
+            v.fly = nil
+
+            // (c) Active splitPair + applySmartRules(interactive: false) skips collapsing split; pinning rebalances slots.
+            let rulesURL = FileManager.default.temporaryDirectory.appendingPathComponent(
+                "chukki-rules-test-\(UUID().uuidString).json")
+            defer { try? FileManager.default.removeItem(at: rulesURL) }
+            let store = SmartRulesStore(url: rulesURL)
+            store.add(
+                SmartRule(
+                    id: "stack-docs", name: "Stack Docs", enabled: true, matchKind: .titleContains, pattern: "docs",
+                    action: .stackGroup("Docs")))
+            store.add(
+                SmartRule(
+                    id: "pin-docs", name: "Pin Docs", enabled: true, matchKind: .titleContains, pattern: "docs",
+                    action: .pinLive))
+            pa.tabTitle = "Docs One"
+            intruder.tabTitle = "Docs Two"
+            pa.slot = 0
+            intruder.slot = 0
+            let sp = SplitPair(
+                left: pa.id, right: intruder.id, leftWas: pa.size, rightWas: intruder.size, leftZoom: 1, rightZoom: 1,
+                ratio: .even)
+            v.piles = [sp.pile]
+            v.splits = [sp]
+            v.splitPair = sp
+            v.splitState.mid = CGPoint(x: 750, y: 0)
+            v.layoutSplitPair(sp, animated: false)
+            _ = v.applySmartRules(store: store, interactive: false)
+            let splitProtected = v.splitPair == sp && v.splits == [sp] && v.piles == [sp.pile]
+            v.endSplitPair(animated: false)
+            v.splits = []
+            v.piles = []
+            v.pinnedLive = []
+            pa.slot = 0
+            intruder.slot = 0
+            let savedLive = UserDefaults.standard.object(forKey: "liveWindows")
+            defer {
+                if let savedLive {
+                    UserDefaults.standard.set(savedLive, forKey: "liveWindows")
+                } else {
+                    UserDefaults.standard.removeObject(forKey: "liveWindows")
+                }
+            }
+            UserDefaults.standard.set("4", forKey: "liveWindows")
+            _ = v.applySmartRules(store: store, interactive: false)
+            let pinsDistinct =
+                v.pinnedLive.contains(pa.id) && v.pinnedLive.contains(intruder.id)
+                && (pa.slot % v.places.count != intruder.slot % v.places.count)
+            UserDefaults.standard.removeObject(forKey: "splits")
+            UserDefaults.standard.removeObject(forKey: "stacks")
+            ok(
+                "fresh tiles preserve PageFull and fan anchor/lookout while Smart Rules protect active Split Focus and rebalance pinned slots",
+                pageIntact && fanClean && splitProtected && pinsDistinct)
+        }
+    }
     Camera.maxScale = 1
 }

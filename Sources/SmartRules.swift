@@ -230,7 +230,10 @@ extension CanvasView {
         store: SmartRulesStore = .shared, interactive: Bool = false
     ) -> SmartRulePlan {
         let empty = SmartRulePlan(stackGroups: [], colours: [:], pins: [])
-        guard drag == nil, fan == nil, full == nil, splitPair == nil else { return empty }
+        guard drag == nil, page == nil, fan == nil, full == nil, splitPair == nil else {
+            if interactive, page != nil { showToast(Copy.Toast.pageStays) }
+            return empty
+        }
         if lock.contains(.arrange) {
             if interactive { lockedTry(.arrange) }
             return empty
@@ -295,6 +298,7 @@ extension CanvasView {
         }
         if changedPins {
             pinnedLive = nextPins
+            rebalancePinnedSlots()
             for id in plan.pins {
                 if let t = tiles[id] {
                     name(t)
@@ -304,6 +308,7 @@ extension CanvasView {
         }
         if changedPiles {
             piles = nextPiles
+            setSplits(splits)
             settlePiles()
         }
         registerSmartUndo(
@@ -349,6 +354,7 @@ extension CanvasView {
                 v.tileColours = snapColours
                 UserDefaults.standard.set(v.tileColours, forKey: "colours")
                 v.pinnedLive = snapPins
+                if curPins != snapPins { v.rebalancePinnedSlots() }
                 var targets: [CGWindowID: (CGPoint, CGFloat)] = [:]
                 for (id, c) in pos where v.tiles[id] != nil {
                     targets[id] = (c, zoom[id] ?? v.tiles[id]!.zoom)

@@ -952,6 +952,7 @@ extension CanvasView {
         if let sp = splitPair, let l = tiles[sp.left], let r = tiles[sp.right] {
             liveHalves(l, r)
         }
+        if pip != nil { parkPip() }
     }
 
     /// It goes to its place: it is not there yet, or its place is another one than `was`. Not a minimized window that was
@@ -1455,41 +1456,73 @@ extension CanvasView {
             t.fresh = false
             if anySmartRuleEnabled { applySmartRules() }
             let front = NSWorkspace.shared.frontmostApplication
-            // BREAK-IT 5: you went to another app while it opened: it joins, the keys stay there
+            // You went to another app while it opened: it joins, the keys stay there
             if front?.processIdentifier != getpid(), !isChromiumApp(front) {
                 return log(
                     "stage: window \(t.id) joined while \(front?.localizedName ?? "another app") is in front: no flight, no keyboard"
                 )
             }
-            freshAt = (t.id, CACurrentMediaTime())
-            // A page opened several windows at once: only the newest gets the keyboard and
-            // the flight
-            guard !tiles.values.contains(where: { $0.id > t.id && $0.fresh }) else { return }
-            // The view flies away from the tile the pointer is in; the pointer goes to the
-            // middle of the screen, where the new tile lands
-            leaveTile()
-            // The view goes where the keyboard went. The flight first, as jump does: focusOn's pass
-            // then only raises what the landing needs and lowers nothing at the start (row 12 of review
-            // code-3).
-            if full != nil { enterFull(t) }
-            glide(to: tileView(t))
-            // Chrome showed one of your own windows on the way (it does that for the first window of a
-            // profile): come back
-            if window?.isOnActiveSpace == false {
-                log("stage: the canvas left the screen while window \(t.id) opened, coming back")
-                (NSApp.delegate as? AppDelegate)?.back()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self, weak t] in
-                    guard let self, let t, !Tile.quitting, self.tiles[t.id] === t else { return }
-                    self.focusOn(t)
-                    self.whenFocused(t) { _ in }
-                }
-            } else {
-                focusOn(t)
-                whenFocused(t) { _ in }
-            }
-            // A change of Space after this look comes back at once through freshAt, in the Space
-            // observer (CanvasView.swift).
+            handleFreshTile(t)
         }
+    }
+
+    /// Routes a newly staged tile into focus/camera without corrupting active PageFull or Fanned Stack state.
+    func handleFreshTile(_ t: Tile) {
+        if let p = page, p.id != t.id {
+            if !t.asked {
+                if bg.isHidden {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    t.layer.isHidden = true
+                    t.shadow.isHidden = true
+                    t.strip.isHidden = true
+                    CATransaction.commit()
+                }
+                return log("stage: window \(t.id) joined quietly while page full screen is active")
+            }
+            return pagesOut(quick: true) { [weak self, weak t] ok in
+                guard let self, let t, !Tile.quitting, self.tiles[t.id] === t else { return }
+                if ok {
+                    if let pt = self.tiles[p.id] {
+                        self.pageEnd(pt)
+                    } else {
+                        self.cleanupInterruptedPageFull(nil, clearFocusFull: true)
+                    }
+                    self.focusFreshTile(t)
+                } else {
+                    self.showToast(Copy.Toast.pageStays)
+                }
+            }
+        }
+        focusFreshTile(t)
+    }
+
+    private func focusFreshTile(_ t: Tile) {
+        freshAt = (t.id, CACurrentMediaTime())
+        // A page opened several windows at once: only the newest gets the keyboard and the flight.
+        guard !tiles.values.contains(where: { $0.id > t.id && $0.fresh }) else { return }
+        // The view flies away from the tile the pointer is in; the pointer goes to the middle of the screen.
+        leaveTile()
+        let fanBefore = fan
+        if fan != nil { gather(follow: false) }
+        // The flight first, as jump does: focusOn's pass then only raises what the landing needs.
+        if full != nil { enterFull(t) }
+        glide(to: tileView(t))
+        if let fb = fanBefore { lookout = fb.from }
+        // Chrome showed one of your own windows on the way (it does that for the first window of a profile): come back
+        if window?.isOnActiveSpace == false {
+            log("stage: the canvas left the screen while window \(t.id) opened, coming back")
+            (NSApp.delegate as? AppDelegate)?.back()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self, weak t] in
+                guard let self, let t, !Tile.quitting, self.tiles[t.id] === t else { return }
+                self.focusOn(t)
+                self.whenFocused(t) { _ in }
+            }
+        } else {
+            focusOn(t)
+            whenFocused(t) { _ in }
+        }
+        // A change of Space after this look comes back at once through freshAt, in the Space observer.
     }
 
     /// A window of Chrome's own goes to its place when your button is up. A tab you drag out of a window is a
@@ -2335,9 +2368,12 @@ extension CanvasView {
                                 if !t.asked, self.inside !== t, CACurrentMediaTime() - t.born < 2,
                                     // A reopened window whose title came late. Within 2 s only, and not under your pointer:
                                     // a new tab that loads "Google" would slide away while you type.
-                                    let i = self.graveyard.lastIndex(where: { $0.title == w.title })
+                                    let grave = self.takeGraveyardMatch(
+                                        title: w.title,
+                                        bundleID: w.owningApplication?.bundleIdentifier ?? t.app?.bundleIdentifier)
                                 {
-                                    let old = self.graveyard.remove(at: i).centre
+                                    let old = grave.centre
+                                    self.applyGraveyardRestore(grave, to: t)
                                     let c = freeSpot(near: old, among: self.occupied(not: t), size: self.spotSize)
                                     // it slides home on the arrange spring, it
                                     // does not jump; whole points
@@ -2431,26 +2467,39 @@ extension CanvasView {
                                 }  // Loader.swift: the placeholder this window fills in
                             // a saved pile: its cards lie over each other on purpose
                             let inPile = self.piles.contains { $0.contains(w.windowID) }
+                            let graveMatch:
+                                (
+                                    title: String, bundleID: String?, centre: CGPoint, zoom: CGFloat, size: CGSize,
+                                    customName: String?, colour: String?
+                                )?
                             if mine, let s = self.pendingSpot {
+                                graveMatch = nil
                                 centre = s
                                 self.pendingSpot = nil
                                 self.pollFast = 0
                                 asked = nil
                             } else if let tearSpot {
+                                graveMatch = nil
                                 centre = tearSpot
                             } else if let ph {
+                                graveMatch = nil
                                 // Exact Frame-0 placeholder position (including laid-out stacks/splits and moved-out marks).
                                 centre = ph.layer.position
                             }
                             // A window that comes back (File > Re-open closed) has a
-                            // new number: same title, newest first. ponytail: title
-                            // match, as above.
+                            // new number: same title, newest first.
                             else if let p = self.savedPlaces[String(w.windowID)], p.count >= 2 {
+                                graveMatch = nil
                                 centre = CGPoint(x: p[0], y: p[1])
                             }  // where it was when this app last ran
-                            else if let i = self.graveyard.lastIndex(where: { $0.title == w.title }) {
-                                centre = self.graveyard.remove(at: i).centre
+                            else if let g = self.takeGraveyardMatch(
+                                title: w.title,
+                                bundleID: w.owningApplication?.bundleIdentifier ?? bidByPID[owner[w.windowID] ?? -1])
+                            {
+                                graveMatch = g
+                                centre = g.centre
                             } else {
+                                graveMatch = nil
                                 centre = self.besideFocus()
                             }
                             // Its own place from the last run, however close you set
@@ -2469,6 +2518,14 @@ extension CanvasView {
                             } else if let p = savedEntry, p.count > 5 {
                                 initSize = self.savedSize(p, of: w.windowID)
                                 initZoom = CGFloat(p[3])
+                            } else if let ph {
+                                initSize = ph.size
+                                initZoom = ph.zoom
+                            } else if let g = graveMatch {
+                                initSize = CGSize(
+                                    width: min(max(g.size.width, 200), CanvasView.workSize.width),
+                                    height: min(max(g.size.height, 200), CanvasView.workSize.height))
+                                initZoom = max(0.1, min(2.0, g.zoom))
                             } else {
                                 initSize = CanvasView.workSize
                                 initZoom = 1
@@ -2481,6 +2538,7 @@ extension CanvasView {
                             t.ax = known[w.windowID]
                             t.asked = mine
                             self.watchClose(t)
+                            if let g = graveMatch { self.applyGraveyardRestore(g, to: t) }
                             // when it last had the keyboard, from the last run
                             if let p = savedEntry, p.count > 2 { t.used = p[2] }
                             if let ph, ph.card != .zero {
@@ -2638,10 +2696,66 @@ extension CanvasView {
         }
     }
 
+    /// Records a closed tile's layout and metadata in the bounded graveyard ring so relaunching a browser or
+    /// reopening a closed window restores its spot, size, zoom, custom name, and colour even after launchIDs expire.
+    func recordGraveyard(_ t: Tile) {
+        let rawTitle = t.window?.title
+        let title = (rawTitle?.isEmpty == false ? rawTitle : t.tabTitle) ?? ""
+        let pos = centres()[t.id] ?? CGPoint(x: t.layer.frame.midX, y: t.layer.frame.midY)
+        let size = split(of: t)?.was(t.id) ?? sizeKept(t)
+        let zoom = ownZoom(t)
+        graveyard.append(
+            (
+                title: title, bundleID: t.app?.bundleIdentifier, centre: pos, zoom: zoom, size: size,
+                customName: tileNames[String(t.id)], colour: tileColours[String(t.id)]
+            ))
+        graveyard.removeFirst(max(0, graveyard.count - 50))
+    }
+
+    func takeGraveyardMatch(title: String?, bundleID: String?) -> (
+        title: String, bundleID: String?, centre: CGPoint, zoom: CGFloat, size: CGSize,
+        customName: String?, colour: String?
+    )? {
+        guard let title, !title.isEmpty else { return nil }
+        if let i = graveyard.lastIndex(where: {
+            $0.title == title && ($0.bundleID == bundleID || $0.bundleID == nil || bundleID == nil)
+        }) {
+            return graveyard.remove(at: i)
+        }
+        return nil
+    }
+
+    func applyGraveyardRestore(
+        _ grave: (
+            title: String, bundleID: String?, centre: CGPoint, zoom: CGFloat, size: CGSize,
+            customName: String?, colour: String?
+        ),
+        to t: Tile
+    ) {
+        let cappedSize = CGSize(
+            width: min(max(grave.size.width, 200), CanvasView.workSize.width),
+            height: min(max(grave.size.height, 200), CanvasView.workSize.height))
+        let restoredZoom = max(0.1, min(2.0, grave.zoom))
+        if t.size != cappedSize || abs(t.zoom - restoredZoom) > 0.001 {
+            setSize(t, size: cappedSize, zoom: restoredZoom, centre: t.layer.position)
+            if t.ax != nil { sizeLanded(t, cappedSize, immediate: true) }
+        }
+        if let customName = grave.customName, !customName.isEmpty, tileNames[String(t.id)] == nil {
+            tileNames[String(t.id)] = customName
+            UserDefaults.standard.set(tileNames, forKey: "names")
+        }
+        if let colour = grave.colour, !colour.isEmpty, tileColours[String(t.id)] == nil {
+            tileColours[String(t.id)] = colour
+            UserDefaults.standard.set(tileColours, forKey: "colours")
+            paintColour(t)
+        }
+        name(t)
+    }
+
     private func reconcileClosedTiles(alive: Set<CGWindowID>, was: Set<CGWindowID>) -> Bool {
         var lostFocus = false
         for (id, t) in tiles where !alive.contains(id) {
-            graveyard.append((t.window?.title ?? "", CGPoint(x: t.layer.frame.midX, y: t.layer.frame.midY)))
+            recordGraveyard(t)
             if isConcealed(t) { hiddenGone.append((t.window?.title ?? "", t.app?.bundleIdentifier, t.pid, nil)) }
             if focus === t {
                 focus = nil
@@ -2654,7 +2768,6 @@ extension CanvasView {
         if pendingSpot == nil, !alive.isSuperset(of: was), !tiles.values.contains(where: \.closing) {
             pollFast = 0
         }
-        graveyard.removeFirst(max(0, graveyard.count - 50))
         hiddenGone.removeFirst(max(0, hiddenGone.count - 50))
         return lostFocus
     }
@@ -2797,6 +2910,7 @@ extension CanvasView {
             let gone = Set(piles.joined()).filter { tiles[$0] == nil && !wait.contains(String($0)) }
             if !gone.isEmpty {
                 piles = without(piles, gone)
+                setSplits(splits)
                 pileChange = true
             }
         }
@@ -2863,7 +2977,8 @@ extension CanvasView {
         if splitPair == nil, splitSeam != nil {
             detachSplitSeam()
         }
-        if case .split(let pair, _, let from, let mid, let zoom) = origin {
+        switch origin {
+        case .split(let pair, _, let from, let mid, let zoom):
             let lt = tiles[pair.left]
             let rt = tiles[pair.right]
             let surviving = [lt, rt].compactMap { $0 }.filter { !(removingTile && $0 === t) }
@@ -2911,6 +3026,70 @@ extension CanvasView {
                 steering = nil
                 apply()
             }
+        case .overview(_, let savedCam, let nearFull):
+            if let t, !removingTile {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                dropHold(t)
+                setSize(t, zoom: t.zoom, centre: t.layer.position)
+                if full == nil, splitPair == nil {
+                    t.layer.isHidden = false
+                    t.shadow.isHidden = false
+                    t.strip.isHidden = isHiddenCard(t)
+                }
+                CATransaction.commit()
+                if full == nil, splitPair == nil {
+                    cam = nearFull ? tileView(t) : adaptCamera(savedCam)
+                    fly = nil
+                    steering = nil
+                    apply()
+                }
+            } else if full == nil, splitPair == nil {
+                cam = adaptCamera(savedCam)
+                fly = nil
+                steering = nil
+                apply()
+            }
+        case .stack(_, let savedCam, let wasFan, let fittedZoom):
+            if let t, !removingTile {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                dropHold(t)
+                if splitPair?.has(t.id) != true { fitted[t.id] = fittedZoom }
+                if let f = wasFan, fan != nil {
+                    setSize(t, zoom: fittedZoom?.fit ?? t.zoom, centre: t.layer.position)
+                    if full == nil, splitPair == nil {
+                        shade.isHidden = false
+                        for id in f.pile {
+                            if let c = tiles[id] {
+                                c.layer.isHidden = false
+                                c.shadow.isHidden = false
+                                c.strip.isHidden = false
+                            }
+                        }
+                        dimOthers(fan)
+                    }
+                } else {
+                    setSize(t, zoom: fittedZoom?.fit ?? ownZoom(t), centre: t.layer.position)
+                }
+                CATransaction.commit()
+            }
+            if full == nil, splitPair == nil {
+                cam = adaptCamera(savedCam)
+                fly = nil
+                steering = nil
+                apply()
+            }
+        case .focus(_):
+            if !clearFocusFull, let t, !removingTile, full?.id == t.id {
+                sizeLanded(t, focusSize, immediate: true)
+                cam = tileView(t)
+                fly = nil
+                steering = nil
+                apply()
+            }
+        case nil:
+            break
         }
         if full == nil, splitPair == nil {
             solid(false)

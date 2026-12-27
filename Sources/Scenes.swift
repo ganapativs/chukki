@@ -599,24 +599,29 @@ extension CanvasView {
         named name: String, icon: String = "sparkles", id: String = UUID().uuidString, store: SceneStore = .shared
     ) -> CanvasScene {
         let fps = currentFingerprints()
+        let at = centres()
         let pileIndex: [CGWindowID: Int] = piles.enumerated().reduce(into: [:]) { acc, entry in
             for wid in entry.element { acc[wid] = entry.offset }
         }
         let savedTiles: [SceneTile] = ordered.compactMap { t in
             guard let fp = fps[t.id] else { return nil }
+            let pos = at[t.id] ?? t.layer.position
+            let sz = sizeKept(t)
             return SceneTile(
                 fingerprint: fp,
-                x: Double(t.layer.position.x), y: Double(t.layer.position.y),
+                x: Double(pos.x), y: Double(pos.y),
                 zoom: Double(ownZoom(t)),
-                width: Double(t.size.width), height: Double(t.size.height),
+                width: Double(sz.width), height: Double(sz.height),
                 colour: tileColours[String(t.id)],
                 customName: tileNames[String(t.id)],
                 pinnedLive: pinnedLive.contains(t.id),
                 stackGroup: pileIndex[t.id])
         }
+        let view = viewToSave
         let scene = CanvasScene(
             id: id, name: name, icon: icon, updatedAt: Date().timeIntervalSince1970,
-            camera: SavedCamera(scale: Double(cam.scale), offsetX: Double(cam.offset.x), offsetY: Double(cam.offset.y)),
+            camera: SavedCamera(
+                scale: Double(view.scale), offsetX: Double(view.offset.x), offsetY: Double(view.offset.y)),
             tiles: savedTiles)
         store.upsert(scene)
         haptic(.snap)
@@ -627,6 +632,10 @@ extension CanvasView {
 
     @discardableResult func applyScene(_ scene: CanvasScene) -> Int {
         guard free(.positions), free(.sizes), free(.arrange), free(.view) else { return 0 }
+        guard page == nil else {
+            showToast(Copy.Toast.pageStays)
+            return 0
+        }
         let liveTiles = Array(tiles.values)
         let matches = matchSceneTiles(scene.tiles, to: liveTiles, fingerprints: currentFingerprints())
         guard !matches.isEmpty else {
@@ -666,6 +675,7 @@ extension CanvasView {
         }
         let changedPinIDs = Set(beforePins).symmetricDifference(newPins)
         pinnedLive = newPins
+        if !changedPinIDs.isEmpty { rebalancePinnedSlots() }
         for id in changedPinIDs {
             if let t = tiles[id] { updateStateMark(t) }
         }
@@ -688,10 +698,8 @@ extension CanvasView {
         let safeScale = scene.camera.scale.isFinite ? max(Camera.minScale, CGFloat(scene.camera.scale)) : cam.scale
         let safeX = scene.camera.offsetX.isFinite ? CGFloat(scene.camera.offsetX) : cam.offset.x
         let safeY = scene.camera.offsetY.isFinite ? CGFloat(scene.camera.offsetY) : cam.offset.y
-        var camTo = Camera(scale: safeScale, offset: CGPoint(x: safeX, y: safeY))
-        // saved on a larger screen
-        if safeScale > nearReach { camTo.zoom(about: CGPoint(x: bounds.midX, y: bounds.midY), to: nearReach) }
-        glide(to: camTo)
+        let camTo = Camera(scale: safeScale, offset: CGPoint(x: safeX, y: safeY))
+        glide(to: adaptCamera(camTo))
         savePlaces()
         layoutMap()
         haptic(.snap)
@@ -727,6 +735,7 @@ extension CanvasView {
                 UserDefaults.standard.set(v.tileColours, forKey: "colours")
                 UserDefaults.standard.set(v.tileNames, forKey: "names")
                 v.pinnedLive = snapPins
+                if curPins != snapPins { v.rebalancePinnedSlots() }
                 var targets: [CGWindowID: (CGPoint, CGFloat)] = [:]
                 for (id, c) in pos where v.tiles[id] != nil {
                     targets[id] = (c, zoom[id] ?? v.tiles[id]!.zoom)
@@ -738,7 +747,7 @@ extension CanvasView {
                     v.updateStateMark(t)
                 }
                 v.settlePiles(Tokens.arrange)
-                v.glide(to: snapCam)
+                v.glide(to: v.adaptCamera(snapCam))
                 v.savePlaces()
                 v.layoutMap()
                 v.registerSceneUndo(

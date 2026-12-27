@@ -1039,10 +1039,6 @@ extension CanvasView {
             self?.closeModal()
             log("modal: closed by a click outside")
         }
-        let s = panel.frame.size
-        let y = top.map { bounds.height * (1 - $0) - s.height } ?? (bounds.height - s.height) / 2
-        // a window narrower than the panel: its left edge stays on screen
-        panel.frame.origin = NSPoint(x: max(16, ((bounds.width - s.width) / 2).rounded()), y: max(16, y.rounded()))
         panel.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
         // The switcher is used a hundred times a day: its panel and backdrop are there on the first frame,
         // with no lens move. The sheet and the first-run card are rare: they fade in over 200 ms and grow
@@ -1056,7 +1052,8 @@ extension CanvasView {
         panel.layer?.zPosition = 9
         addSubview(b)
         addSubview(panel)
-        modal = (kind, b, panel)
+        modal = (kind, b, panel, top)
+        layoutModal()
         if !quick {
             NSAnimationContext.runAnimationGroup {
                 $0.duration = Tokens.backdropIn
@@ -1098,6 +1095,19 @@ extension CanvasView {
         // VoiceOver goes into the panel: what lay behind it left its list
         NSAccessibility.post(element: self, notification: .layoutChanged, userInfo: [.uiElements: [panel]])
         log("modal: \(kind) open")
+    }
+    /// Repositions the active modal panel (honoring its top anchor) and clamps it inside the current canvas bounds.
+    func layoutModal() {
+        guard let m = modal else { return }
+        if m.backdrop.frame != bounds { m.backdrop.frame = bounds }
+        let s = m.panel.frame.size
+        let safe = bounds.insetBy(dx: 16, dy: 16)
+        let rawX = ((bounds.width - s.width) / 2).rounded()
+        let rawY = (m.top.map { bounds.height * (1 - $0) - s.height } ?? (bounds.height - s.height) / 2).rounded()
+        let x = min(max(safe.minX, rawX), max(safe.minX, safe.maxX - s.width))
+        let y = min(max(safe.minY, rawY), max(safe.minY, safe.maxY - s.height))
+        let origin = NSPoint(x: x, y: y)
+        if m.panel.frame.origin != origin { m.panel.setFrameOrigin(origin) }
     }
     /// Closes the modal panel: it and the backdrop fade (140 ms), the lens comes back. The pictures come back
     /// with the next pass at rest (the 0.1 s timer), or with the flight that follows (glide's pass), never by a

@@ -587,17 +587,30 @@ extension CanvasView {
         return Self.capturePixelScale(
             stageScale: currentStageScale, backingScale: win.backingScaleFactor, reach: reach)
     }
-    /// A window in focus: your screen's shape, at `reach` as large as the screen.
-    var focusSize: CGSize {
-        let k = reach
-        let s = k == 1 ? bounds.size : clearScreen
-        return CGSize(
-            width: min((s.width / k).rounded(), CanvasView.tileSize.width),
-            height: min((s.height / k).rounded(), CanvasView.tileSize.height))
+    /// Exact overlap between the canvas window's top edge and the screen's camera-notch inset (0 in windowed mode
+    /// below the menu bar or on notchless displays).
+    var notchOverlap: CGFloat {
+        guard let win = window, let scr = win.screen, scr.safeAreaInsets.top > 0 else { return 0 }
+        return max(0, win.frame.maxY - (scr.frame.maxY - scr.safeAreaInsets.top))
     }
-    /// The canvas without the notch's row.
+    /// Pure Focus Mode target window size: always clears `notchOverlap` (even when `reach == 1`, such as a 4K
+    /// launch moved onto a notched MacBook) and clamps to `tileSize`.
+    static func focusSize(bounds: CGSize, tileSize: CGSize, notchOverlap: CGFloat) -> CGSize {
+        let clearH = bounds.height > 0 ? max(200, bounds.height - max(0, notchOverlap)) : 0
+        let s = CGSize(width: bounds.width, height: clearH)
+        let rawK = max(s.width / max(tileSize.width, 1), s.height / max(tileSize.height, 1))
+        let k: CGFloat = rawK > 1.05 ? min(rawK, 2.5, max(1, s.width / 1006)) : 1
+        return CGSize(
+            width: min((s.width / k).rounded(), tileSize.width),
+            height: min((s.height / k).rounded(), tileSize.height))
+    }
+    /// A window in focus: your screen's shape below any notch overlap, at `reach` as large as the screen.
+    var focusSize: CGSize {
+        Self.focusSize(bounds: bounds.size, tileSize: CanvasView.tileSize, notchOverlap: notchOverlap)
+    }
+    /// The canvas without any camera-notch overlap at the top edge.
     private var clearScreen: CGSize {
-        CGSize(width: bounds.width, height: bounds.height - (window?.screen?.safeAreaInsets.top ?? 0))
+        CGSize(width: bounds.width, height: bounds.height > 0 ? max(200, bounds.height - notchOverlap) : 0)
     }
 
     /// The view of one window, always the same two. Focus: the window from edge to edge. Else near full: its
@@ -1159,6 +1172,9 @@ extension CanvasView {
         func testStepCamera(now: Double, shown: Double) {
             stepCamera(now: now, shown: shown)
         }
+        func testStepIdle(now: Double) {
+            stepIdle(now: now, budget: 0, most: 0, keysIn: nil, mods: false, pacing: false, parallaxActive: false)
+        }
     #endif
 
     private func stepCamera(now: Double, shown: Double) {
@@ -1262,8 +1278,8 @@ extension CanvasView {
         let full =
             fly == nil && steering == nil && drag == nil && (immersed || splitPair != nil)
             && (now >= lastMove || bg.isHidden)
-        // not before the window has the screen's size: the theme, not a black rim, shows until then
-        solid(splitPair != nil || page != nil || (full && focus.map { edgeToEdge($0) && $0.sizing == nil } == true))
+        // not before the window has its focus size: the theme, not a black rim, shows until then
+        solid(splitPair != nil || page != nil || (full && focus.map(focusFilled) == true))
         if !Self.mayStir(solidActive: bg.isHidden, directActive: directTile != nil), !awake.isHidden {
             awake.isHidden = true
         }
