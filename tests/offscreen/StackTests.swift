@@ -2260,6 +2260,165 @@ func renderLayoutAndDisplayFixes() {
                 "quick peek enforces Overview zoom < 0.65, excludes inside/PiP Option-drag/optionless states, clamps to viewport, and dismisses on release",
                 okOverview && blockedZoom && blockedInside && blockedMini && blockedNoOption
                     && peekInBounds && peekShown && peekDismissed)
+
+            // 5. Wave 2B: Cross-Browser Switch In Place (geometry preservation, stack/split slot, timeout rollback).
+            let swA = v.add(
+                id: 9501, window: nil2(), size: CGSize(width: 1120, height: 760),
+                centre: CGPoint(x: 420, y: -260), appearing: false)
+            let swB = v.add(
+                id: 9502, window: nil2(), size: CGSize(width: 900, height: 760),
+                centre: CGPoint(x: 1500, y: -260), appearing: false)
+            let swC = v.add(
+                id: 9503, window: nil2(), size: CGSize(width: 1120, height: 760),
+                centre: CGPoint(x: 2600, y: -260), appearing: false)
+            swA.zoom = 0.75
+            swA.tabTitle = "Example Page"
+            v.tileColours[String(swA.id)] = "Blue"
+            v.tileNames[String(swA.id)] = "Docs"
+            v.piles = [[swA.id, swB.id]]
+            let origSplit = SplitPair(
+                left: swA.id, right: swB.id, leftWas: swA.size, rightWas: swB.size,
+                leftZoom: 0.75, rightZoom: 1, ratio: .wideLeft)
+            v.splits = [origSplit]
+            let fakeBrowser = BrowserDescriptor(
+                bundleID: "com.apple.Safari", shortName: "Safari", fullName: "Safari",
+                engine: .webkit, privateLabel: "Private",
+                url: URL(fileURLWithPath: "/Applications/Safari.app"), isRunning: false, pid: nil)
+            let swapURL = URL(string: "https://example.org/guide")!
+            let webHidden = !CrossBrowserPolicy.canOfferSwitch(isWeb: true, isConcealed: false)
+            let concealedHidden = !CrossBrowserPolicy.canOfferSwitch(isWeb: false, isConcealed: true)
+            let validURL = CrossBrowserPolicy.validatedSwitchURL("example.org/docs") != nil
+            let badJSURL = CrossBrowserPolicy.validatedSwitchURL("javascript:alert(1)") == nil
+            v.testBeginPendingSwap(tile: swA, target: fakeBrowser, url: swapURL, timeout: 0.08)
+            let overlayMounted = v.testOverlayCount(for: swA.id) == 1
+            let pendingCaptured = v.pendingBrowserSwap(for: swA.id)
+            let swapCompleted = v.completeBrowserSwap(sourceID: swA.id, arrivedTile: swC, closeSource: false)
+            let geoPreserved =
+                abs(swC.layer.position.x - 420) < 1 && abs(swC.layer.position.y + 260) < 1
+                && abs(swC.size.width - 1120) < 1 && abs(swC.size.height - 760) < 1
+                && abs(swC.zoom - 0.75) < 0.001
+                && v.tileColours[String(swC.id)] == "Blue"
+                && v.tileNames[String(swC.id)] == "Docs"
+                && v.piles == [[swC.id, swB.id]]
+                && v.splits.first?.left == swC.id && v.splits.first?.ratio == .wideLeft
+                && v.pendingBrowserSwap(for: swA.id) == nil
+            // Timeout rollback restores old tile cleanly without removing it.
+            swA.layer.opacity = 0.4
+            v.testBeginPendingSwap(tile: swA, target: fakeBrowser, url: swapURL, timeout: 0.05)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.14))
+            let rolledBack =
+                v.pendingBrowserSwap(for: swA.id) == nil
+                && v.testOverlayCount(for: swA.id) == 0
+                && abs(swA.layer.opacity - 1.0) < 0.001
+                && v.tiles[swA.id] === swA
+            ok(
+                "switch browser preserves exact geometry/zoom/colour/name/stack/split, validates URLs, and rolls back on timeout",
+                webHidden && concealedHidden && validURL && badJSURL && overlayMounted
+                    && pendingCaptured != nil && swapCompleted && geoPreserved && rolledBack)
+
+            // 6. Wave 2B: Proportional linked scroll scaling, loop guard, and SplitSeamView a11y + zero polling timer.
+            let lsA = v.add(
+                id: 9601, window: nil2(), size: CGSize(width: 800, height: 600), centre: .zero, appearing: false)
+            let lsB = v.add(
+                id: 9602, window: nil2(), size: CGSize(width: 800, height: 1200), centre: .zero, appearing: false)
+            v.piles = [[lsA.id, lsB.id]]
+            v.splits = [
+                SplitPair(
+                    left: lsA.id, right: lsB.id, leftWas: lsA.size, rightWas: lsB.size,
+                    leftZoom: 1, rightZoom: 1, ratio: .even)
+            ]
+            let scaleUp = CanvasView.scaledLinkedScrollDelta(deltaY: 100, fromHeight: 600, toHeight: 1200)
+            let scaleZero = CanvasView.scaledLinkedScrollDelta(deltaY: 100, fromHeight: 0, toHeight: 1200)
+            var forwardedEvents: [(CGWindowID, CGFloat)] = []
+            var reentryAttempt = false
+            v.setLinkedScrollHook { tid, dy in
+                forwardedEvents.append((tid, dy))
+                if !reentryAttempt {
+                    reentryAttempt = true
+                    _ = v.forwardLinkedScroll(deltaY: dy, from: lsB)
+                }
+            }
+            let offIgnored = v.forwardLinkedScroll(deltaY: 50, from: lsA) == 0
+            let toggledOn = v.toggleLinkedScroll()
+            let fwdDelta = v.forwardLinkedScroll(deltaY: 100, from: lsA)
+            let loopGuarded = forwardedEvents.count == 1 && forwardedEvents[0].0 == lsB.id && abs(fwdDelta - 200) < 0.01
+            _ = v.toggleLinkedScroll()
+            v.setLinkedScrollHook(nil)
+            let seam = SplitSeamView(frame: NSRect(x: 0, y: 0, width: SplitSeamView.viewWidth, height: 900))
+            seam.setTitles(left: "Left Doc", right: "Right Doc")
+            seam.setLinkedScroll(true)
+            let a11yOK =
+                seam.testPill.accessibilityRole() == .group
+                && seam.testPill.accessibilityLabel() == "Split controls"
+                && seam.testLeftTitlePill.accessibilityRole() == .group
+                && seam.testRightTitlePill.accessibilityRole() == .group
+                && seam.testLeftCloseBtn.accessibilityRole() == .button
+                && seam.testLeftCloseBtn.accessibilityLabel()?.contains("Left Doc") == true
+                && seam.testRightCloseBtn.accessibilityLabel()?.contains("Right Doc") == true
+                && seam.testLinkedScrollBtn.accessibilityRole() == .checkBox
+                && (seam.testLinkedScrollBtn.accessibilityValue() as? Int) == 1
+                && seam.testReloadBtn.accessibilityRole() == .button
+                && !seam.testHasPollingTimer
+            ok(
+                "linked scroll scales proportionally with re-entrancy guard and SplitSeamView exposes full VO metadata with zero polling timer",
+                abs(scaleUp - 200) < 0.01 && scaleZero == 0 && offIgnored && toggledOn && loopGuarded && a11yOK)
+
+            // 7. Wave 2B: FilterLens matching/dimming, dimmed click clears lens, SmartLinkOpening dedup.
+            let fl1 = v.add(
+                id: 9701, window: nil2(), size: CGSize(width: 800, height: 600), centre: CGPoint(x: 0, y: 0),
+                appearing: false)
+            let fl2 = v.add(
+                id: 9702, window: nil2(), size: CGSize(width: 800, height: 600), centre: CGPoint(x: 1200, y: 0),
+                appearing: false)
+            fl1.profile = "Work"
+            fl1.incognito = false
+            fl2.profile = "Personal"
+            fl2.incognito = true
+            let lenses = FilterLens.availableLenses(for: [
+                (bundleID: "com.google.Chrome", profile: "Work", isPrivate: false),
+                (bundleID: "com.google.Chrome", profile: "Personal", isPrivate: false),
+                (bundleID: "com.apple.Safari", profile: nil, isPrivate: true),
+            ])
+            let lensesOK =
+                lenses.first == .all
+                && lenses.contains(.browser("com.google.Chrome"))
+                && lenses.contains(.browser("com.apple.Safari"))
+                && lenses.contains(.profile("Work"))
+                && lenses.contains(.profile("Personal"))
+                && lenses.contains(.privateOnly)
+            let hcDimOK =
+                abs(FilterLens.dimOpacity(matches: true, highContrast: false) - 1.0) < 0.001
+                && abs(FilterLens.dimOpacity(matches: false, highContrast: false) - 0.22) < 0.001
+                && abs(FilterLens.dimOpacity(matches: false, highContrast: true) - 0.15) < 0.001
+            v.setFilterLens(.privateOnly, announce: false)
+            let dimmedApplied =
+                abs(fl1.layer.opacity - FilterLens.dimOpacity(matches: false)) < 0.01
+                && abs(fl2.layer.opacity - 1.0) < 0.01
+            let clearedByClick = v.handleDimmedTileClick(fl1)
+            let restoredOpacity = v.activeFilterLens == .all && abs(fl1.layer.opacity - 1.0) < 0.01
+            let cands = [
+                OpenTabCandidate(
+                    tileID: fl1.id, tabIndex: 2, url: "https://www.example.com/docs/?a=1#section", title: "Docs"),
+                OpenTabCandidate(tileID: fl2.id, tabIndex: 0, url: "https://example.org/", title: "Home"),
+            ]
+            let dedupHit1 = SmartLinkOpening.findOpenTabMatch(
+                for: URL(string: "https://example.com/docs?a=1")!, in: cands)
+            let dedupHit2 = SmartLinkOpening.findOpenTabMatch(
+                for: URL(string: "HTTPS://EXAMPLE.ORG:443#top")!, in: cands)
+            let dedupMiss = SmartLinkOpening.findOpenTabMatch(
+                for: URL(string: "https://example.com/other")!, in: cands)
+            var openedNew = false
+            let focusHit = v.openOrFocusURL(
+                URL(string: "https://example.com/docs?a=1#intro")!, candidates: cands
+            ) { _ in openedNew = true }
+            var openedMiss = false
+            _ = v.openOrFocusURL(URL(string: "https://example.net/new")!, candidates: cands) { _ in openedMiss = true }
+            ok(
+                "filter lenses apply CALayer.opacity dimming, clicking a dimmed tile clears the lens, and SmartLinkOpening deduplicates normalized URLs",
+                lensesOK && hcDimOK && dimmedApplied && clearedByClick && restoredOpacity
+                    && dedupHit1?.tileID == fl1.id && dedupHit1?.tabIndex == 2
+                    && dedupHit2?.tileID == fl2.id && dedupMiss == nil
+                    && focusHit?.tileID == fl1.id && !openedNew && openedMiss)
         }
     }
     Camera.maxScale = 1
