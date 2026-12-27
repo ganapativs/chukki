@@ -589,7 +589,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         previewCaption = textLabel("", Tokens.caption, ink.withAlphaComponent(Tokens.inkSecondary))
         previewCaption.alignment = .center
         hintBar = textLabel(
-            "\u{21A9} Open \u{00B7} \u{21E7}\u{21A9} Focus \u{00B7} \u{21E5} Filter \u{00B7} \u{2318}\u{232B} Close",
+            "\u{21A9} Open \u{00B7} \u{2325}\u{21A9} Split \u{00B7} \u{21E7}\u{21A9} Focus \u{00B7} \u{2318}\u{232B} Close",
             Tokens.caption, ink.withAlphaComponent(Tokens.inkTertiary))
         hintBar.alignment = .center
         scopePill = ScopePillView(frame: NSRect(x: 16, y: H - 88, width: 196, height: 24), ink: ink, initial: scope)
@@ -749,7 +749,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                         tile: tile, tab: row.tab, windowName: row.winName, detail: row.detail, text: row.text,
                         used: row.used)
                 }
-                self.filter()
+                self.filter(isLiveRefresh: true)
             }
         }
     }
@@ -776,24 +776,35 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         }
     }
 
-    func filter() {
-        let prevID: String? = currentItem.map { item in
-            switch item {
-            case .window(let t, _, _, _, _): return "w:\(t.id)"
-            case .tab(let t, let tab, _, _, _, _): return "t:\(t.id):\(tab.id)"
-            }
+    private static func itemKey(_ item: SwitcherItem) -> String {
+        switch item {
+        case .window(let t, _, _, _, _): return "w:\(t.id)"
+        case .tab(let t, let tab, _, _, _, _): return "t:\(t.id):\(tab.id)"
         }
+    }
+
+    func filter(isLiveRefresh: Bool = false) {
+        let prevID: String? = currentItem.map(Self.itemKey)
+        let prevOrder: [String: Int] =
+            isLiveRefresh && !shownItems.isEmpty
+            ? Dictionary(uniqueKeysWithValues: shownItems.enumerated().map { (Self.itemKey($0.element), $0.offset) })
+            : [:]
         let q = field.stringValue
         let pool = candidateItems()
         let order = switcherOrder(pool.map { (text: $0.searchText, used: $0.used) }, q)
-        shownItems = order.map { pool[$0] }
+        var nextItems = order.map { pool[$0] }
+        // On live background refreshes while the user is typing/navigating, keep already-visible rows in their
+        // existing slots and append newly arrived matches after them so nothing jumps under the cursor or Enter key.
+        if !prevOrder.isEmpty {
+            let kept = nextItems.filter { prevOrder[Self.itemKey($0)] != nil }.sorted {
+                (prevOrder[Self.itemKey($0)] ?? Int.max) < (prevOrder[Self.itemKey($1)] ?? Int.max)
+            }
+            let added = nextItems.filter { prevOrder[Self.itemKey($0)] == nil }
+            nextItems = kept + added
+        }
+        shownItems = nextItems
         if let prevID,
-            let kept = shownItems.firstIndex(where: { item in
-                switch item {
-                case .window(let t, _, _, _, _): return "w:\(t.id)" == prevID
-                case .tab(let t, let tab, _, _, _, _): return "t:\(t.id):\(tab.id)" == prevID
-                }
-            })
+            let kept = shownItems.firstIndex(where: { Self.itemKey($0) == prevID })
         {
             pick = kept
         } else {
@@ -908,6 +919,38 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         }
     }
 
+    /// Opens the selected window side-by-side in Split with the active tile (`⌥↩` in Switcher).
+    func openInSplit() {
+        guard let item = currentItem else { return }
+        let target = item.tile
+        let tab = item.browserTab
+        let v = self.v
+        v.closeModal()
+        if let existing = v.split(of: target) {
+            v.openSplit(existing, on: target)
+        } else if let anchor = (v.focus.flatMap { $0 !== target ? $0 : nil })
+            ?? v.ordered.first(where: { $0 !== target && $0.staged }),
+            v.page == nil,
+            v.splitHasRoom(),
+            let pair = v.makeSplit(anchor, target, .even, mid: anchor.layer.position)
+        {
+            v.openSplit(pair, on: target)
+        } else if v.page != nil {
+            v.showToast(Copy.Toast.pageStays)
+            return
+        } else {
+            v.jump(to: target)
+        }
+        if let tab, let pid = target.pid {
+            let ax = target.ax
+            let bundle = target.app?.bundleIdentifier
+            axQueue.async {
+                _ = BrowserRegistry.shared.activateTab(tab, ax: ax, pid: pid, bundleID: bundle)
+            }
+        }
+        log("switcher: open in split with window \(target.id)")
+    }
+
     func closeCurrent() {
         guard let item = currentItem else { return }
         haptic(.press)
@@ -968,8 +1011,15 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         switch sel {
         case #selector(NSResponder.moveUp(_:)): move(-1)
         case #selector(NSResponder.moveDown(_:)): move(1)
-        case #selector(NSResponder.insertNewline(_:)):
-            withExtendedLifetime(self) { go(focusMode: mods.contains(.shift)) }
+        case #selector(NSResponder.insertNewline(_:)),
+            #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+            withExtendedLifetime(self) {
+                if mods.contains(.option) {
+                    openInSplit()
+                } else {
+                    go(focusMode: mods.contains(.shift))
+                }
+            }
         case #selector(NSResponder.cancelOperation(_:)):
             let v = self.v
             let back = wasApp

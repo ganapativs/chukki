@@ -285,6 +285,73 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
     static let popoverWidth: CGFloat = 408
     static let maxHeight: CGFloat = 580
     static let lastBrowserKey = "lastNewWindowBrowser"
+    static let lastBrowserProfileKey = "lastNewWindowProfile"
+
+    static var lastBrowserBundleID: String? {
+        let s = UserDefaults.standard.string(forKey: lastBrowserKey)
+        return s?.isEmpty == false ? s : nil
+    }
+    static var lastBrowserProfile: String? {
+        let s = UserDefaults.standard.string(forKey: lastBrowserProfileKey)
+        return s?.isEmpty == false ? s : nil
+    }
+
+    /// Remembers the user's most recently focused or opened enabled browser (and optional non-empty profile).
+    /// Clears the stored profile when switching browsers so a Chrome profile name is never passed to Safari or Firefox.
+    static func rememberBrowser(
+        bundleID: String?, profile: String?, defaults: UserDefaults = .standard
+    ) {
+        guard let raw = bundleID, !raw.isEmpty else { return }
+        let host = BrowserRegistry.shared.hostBrowser(of: raw) ?? raw
+        guard BrowserRegistry.shared.anyAdapter(for: host) != nil else { return }
+        let prev = defaults.string(forKey: lastBrowserKey)
+        defaults.set(host, forKey: lastBrowserKey)
+        if let profile, !profile.isEmpty {
+            defaults.set(profile, forKey: lastBrowserProfileKey)
+        } else if prev != host {
+            defaults.removeObject(forKey: lastBrowserProfileKey)
+        }
+    }
+
+    /// Pure browser resolver across all enabled browsers (Chrome, Safari, Firefox, Brave, Edge, Arc, Dia).
+    static func resolveNewWindowTarget(
+        browsers: [BrowserDescriptor],
+        savedBrowserID: String? = lastBrowserBundleID,
+        savedProfile: String? = lastBrowserProfile,
+        focusBrowserID: String? = nil,
+        focusProfile: String? = nil,
+        fixedProfile: String = ""
+    ) -> (bundleID: String, profile: String?)? {
+        guard !browsers.isEmpty else { return nil }
+        let focusHost = focusBrowserID.flatMap { BrowserRegistry.shared.hostBrowser(of: $0) ?? $0 }
+        let savedHost = savedBrowserID.flatMap { BrowserRegistry.shared.hostBrowser(of: $0) ?? $0 }
+        let chosen: BrowserDescriptor =
+            browsers.first(where: { $0.bundleID == savedHost })
+            ?? browsers.first(where: { $0.bundleID == focusHost })
+            ?? browsers[0]
+        if !fixedProfile.isEmpty, chosen.bundleID == chromeID {
+            return (chosen.bundleID, fixedProfile)
+        }
+        if chosen.bundleID == savedHost, let savedProfile, !savedProfile.isEmpty {
+            return (chosen.bundleID, savedProfile)
+        }
+        if chosen.bundleID == focusHost, let focusProfile, !focusProfile.isEmpty {
+            return (chosen.bundleID, focusProfile)
+        }
+        return (chosen.bundleID, nil)
+    }
+
+    static func resolvedBrowserID(
+        browsers: [BrowserDescriptor],
+        focusBrowserID: String? = nil
+    ) -> String? {
+        resolveNewWindowTarget(
+            browsers: browsers,
+            savedBrowserID: lastBrowserBundleID,
+            savedProfile: lastBrowserProfile,
+            focusBrowserID: focusBrowserID
+        )?.bundleID
+    }
 
     private static let sharedIconCache: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
@@ -543,7 +610,7 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             return
         }
         model.selectedBrowserID = bundleID
-        UserDefaults.standard.set(bundleID, forKey: Self.lastBrowserKey)
+        Self.rememberBrowser(bundleID: bundleID, profile: nil)
         pickIndex = 0
         haptic(.change)
         rebuildBody()

@@ -5,12 +5,27 @@ import AppKit
 
 struct TileFingerprint: Codable, Equatable {
     let lastWindowID: UInt32
+    let bundleID: String?
     let appName: String?
     let profile: String?
     let domain: String?
     let customName: String?
     let titleTokens: [String]
     let incognito: Bool
+
+    init(
+        lastWindowID: UInt32, appName: String?, profile: String?, domain: String?, customName: String?,
+        titleTokens: [String], incognito: Bool, bundleID: String? = nil
+    ) {
+        self.lastWindowID = lastWindowID
+        self.bundleID = bundleID
+        self.appName = appName
+        self.profile = profile
+        self.domain = domain
+        self.customName = customName
+        self.titleTokens = titleTokens
+        self.incognito = incognito
+    }
 }
 
 struct SceneTile: Codable, Equatable {
@@ -58,7 +73,117 @@ func makeFingerprint(for t: Tile, customName: String?, domainHint: String? = nil
     let dom = domainHint ?? normalizedDomain(from: rawTitle) ?? t.appName.flatMap(normalizedDomain(from:))
     return TileFingerprint(
         lastWindowID: t.id, appName: t.appName, profile: t.profile, domain: dom, customName: customName,
-        titleTokens: titleTokens(from: rawTitle), incognito: t.incognito)
+        titleTokens: titleTokens(from: rawTitle), incognito: t.incognito, bundleID: t.app?.bundleIdentifier)
+}
+
+/// Shared identity score for both Scene restore and reboot layout matching.
+/// Higher scores indicate stronger `(bundleID, appName, profile, domain, customName, titleTokens)` agreement.
+/// A reused `CGWindowID` alone never beats missing identity.
+func fingerprintMatchScore(_ sf: TileFingerprint, _ lf: TileFingerprint) -> Int {
+    guard sf.incognito == lf.incognito else { return 0 }
+    // Different known browser bundleIDs must never steal each other's saved slot after a reboot.
+    if let sb = sf.bundleID, !sb.isEmpty, let lb = lf.bundleID, !lb.isEmpty, sb != lb {
+        return 0
+    }
+    var score = 0
+    var hasIdentity = false
+    if let sb = sf.bundleID, !sb.isEmpty, sb == lf.bundleID {
+        let profileMatches = sf.profile == lf.profile
+        let domainMatches = sf.domain != nil && !sf.domain!.isEmpty && sf.domain == lf.domain
+        let customMatches = sf.customName != nil && !sf.customName!.isEmpty && sf.customName == lf.customName
+        var tokenScore = 0
+        if !sf.titleTokens.isEmpty && !lf.titleTokens.isEmpty {
+            let sSet = Set(sf.titleTokens)
+            let lSet = Set(lf.titleTokens)
+            let inter = sSet.intersection(lSet).count
+            let union = sSet.union(lSet).count
+            if union > 0 { tokenScore = Int((Double(inter) / Double(union)) * 50.0) }
+        }
+        // When both windows share the same browser bundleID, distinguish windows by profile, domain, custom name,
+        // and title tokens rather than treating every Chrome window as identical.
+        if domainMatches {
+            score = profileMatches ? 95 : 75
+            hasIdentity = true
+        } else if customMatches {
+            score = profileMatches ? 90 : 70
+            hasIdentity = true
+        } else if tokenScore > 0 {
+            score = (profileMatches ? 50 : 30) + tokenScore
+            hasIdentity = true
+        } else if let sa = sf.appName, !sa.isEmpty, sa == lf.appName {
+            score = profileMatches ? 85 : 65
+            hasIdentity = true
+        } else if profileMatches && (sf.profile?.isEmpty == false) {
+            score = 60
+            hasIdentity = true
+        } else if sf.incognito && lf.incognito {
+            score = 45
+            hasIdentity = true
+        } else if sf.domain == nil && sf.titleTokens.isEmpty && lf.titleTokens.isEmpty {
+            score = 40
+            hasIdentity = true
+        } else {
+            score = 20
+        }
+    } else if let sa = sf.appName, !sa.isEmpty, sa == lf.appName {
+        score = (sf.profile == lf.profile) ? 85 : 65
+        hasIdentity = true
+    } else if let sd = sf.domain, !sd.isEmpty, sd == lf.domain {
+        score = (sf.profile == lf.profile) ? 75 : 55
+        hasIdentity = true
+    } else if let sc = sf.customName, !sc.isEmpty, sc == lf.customName {
+        score = 70
+        hasIdentity = true
+    } else if !sf.titleTokens.isEmpty && !lf.titleTokens.isEmpty {
+        let sSet = Set(sf.titleTokens)
+        let lSet = Set(lf.titleTokens)
+        let inter = sSet.intersection(lSet).count
+        let union = sSet.union(lSet).count
+        if union > 0 {
+            score = Int((Double(inter) / Double(union)) * 50.0)
+            hasIdentity = inter > 0
+        }
+    }
+    let savedIsEmpty =
+        (sf.appName ?? "").isEmpty && (sf.domain ?? "").isEmpty && (sf.customName ?? "").isEmpty
+        && sf.titleTokens.isEmpty && (sf.bundleID ?? "").isEmpty
+    // A reused CGWindowID after reboot must never beat app/domain/title identity on its own.
+    if sf.lastWindowID > 0 && sf.lastWindowID == lf.lastWindowID && (hasIdentity || savedIsEmpty) {
+        score += 25
+    }
+    return score
+}
+
+/// Deterministic 1-to-1 best-score matcher between saved window keys (from `layout.json` / `UserDefaults`)
+/// and incoming windows after a Mac reboot when `CGWindowID`s have reset. Reuses `fingerprintMatchScore`.
+func matchSavedWindowKeys(
+    saved: [(key: String, fingerprint: TileFingerprint)],
+    incoming: [(id: CGWindowID, fingerprint: TileFingerprint)],
+    minScore: Int = 35
+) -> [CGWindowID: String] {
+    var candidates: [(score: Int, si: Int, li: Int)] = []
+    for (si, s) in saved.enumerated() {
+        for (li, inc) in incoming.enumerated() {
+            let score = fingerprintMatchScore(s.fingerprint, inc.fingerprint)
+            if score >= minScore { candidates.append((score, si, li)) }
+        }
+    }
+    candidates.sort { a, b in
+        if a.score != b.score { return a.score > b.score }
+        if saved[a.si].key != saved[b.si].key { return saved[a.si].key < saved[b.si].key }
+        return incoming[a.li].id < incoming[b.li].id
+    }
+    var usedSaved = Set<Int>()
+    var usedIncoming = Set<CGWindowID>()
+    var matched: [CGWindowID: String] = [:]
+    for c in candidates {
+        let wid = incoming[c.li].id
+        guard !usedSaved.contains(c.si), !usedIncoming.contains(wid) else { continue }
+        usedSaved.insert(c.si)
+        usedIncoming.insert(wid)
+        matched[wid] = saved[c.si].key
+    }
+    return matched
 }
 
 /// Deterministic 1-to-1 best-score matcher between saved Scene fingerprints and currently open tiles.
@@ -68,37 +193,9 @@ func matchSceneTiles(
 ) -> [(SceneTile, Tile)] {
     var candidates: [(score: Int, si: Int, li: Int)] = []
     for (si, st) in saved.enumerated() {
-        let sf = st.fingerprint
         for (li, lt) in live.enumerated() {
-            guard let lf = fingerprints[lt.id], sf.incognito == lf.incognito else { continue }
-            var score = 0
-            var hasIdentity = false
-            if let sa = sf.appName, !sa.isEmpty, sa == lf.appName {
-                score = (sf.profile == lf.profile) ? 85 : 65
-                hasIdentity = true
-            } else if let sd = sf.domain, !sd.isEmpty, sd == lf.domain {
-                score = (sf.profile == lf.profile) ? 75 : 55
-                hasIdentity = true
-            } else if let sc = sf.customName, !sc.isEmpty, sc == lf.customName {
-                score = 70
-                hasIdentity = true
-            } else if !sf.titleTokens.isEmpty && !lf.titleTokens.isEmpty {
-                let sSet = Set(sf.titleTokens)
-                let lSet = Set(lf.titleTokens)
-                let inter = sSet.intersection(lSet).count
-                let union = sSet.union(lSet).count
-                if union > 0 {
-                    score = Int((Double(inter) / Double(union)) * 50.0)
-                    hasIdentity = inter > 0
-                }
-            }
-            let savedIsEmpty =
-                (sf.appName ?? "").isEmpty && (sf.domain ?? "").isEmpty && (sf.customName ?? "").isEmpty
-                && sf.titleTokens.isEmpty
-            // A reused CGWindowID after reboot must never beat app/domain/title identity on its own.
-            if sf.lastWindowID > 0 && sf.lastWindowID == lf.lastWindowID && (hasIdentity || savedIsEmpty) {
-                score += 25
-            }
+            guard let lf = fingerprints[lt.id] else { continue }
+            let score = fingerprintMatchScore(st.fingerprint, lf)
             if score >= minScore { candidates.append((score, si, li)) }
         }
     }

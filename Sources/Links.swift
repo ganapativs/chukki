@@ -73,7 +73,10 @@ extension CanvasView {
     /// File > Reopen Last Closed: Chrome's own, so a window comes back with its tabs. ponytail: Chrome asks the
     /// profile it used last.
     @objc func reopenClosed() {
-        let bid = BrowserRegistry.shared.hostBrowser(of: focus?.app?.bundleIdentifier) ?? chromeID
+        let bid =
+            NewWindowPopoverView.resolvedBrowserID(
+                browsers: BrowserRegistry.shared.installedBrowsers(),
+                focusBrowserID: focus?.app?.bundleIdentifier) ?? chromeID
         guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: bid).first?.processIdentifier
         else { return }
         axQueue.async { [weak self] in

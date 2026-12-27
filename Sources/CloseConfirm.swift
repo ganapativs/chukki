@@ -14,7 +14,7 @@ enum TabCountResult: Equatable {
         switch self {
         case .exact(let n): n >= CloseConfirmModel.minTabsToConfirm
         case .atLeast(let n): n >= CloseConfirmModel.minTabsToConfirm
-        case .unknown: true
+        case .unknown: false
         }
     }
 
@@ -26,13 +26,12 @@ enum TabCountResult: Equatable {
         }
     }
 
-    /// Descending row-sort priority: multi-tab counts highest, then unknown (which also triggers confirmation), then
-    /// single-tab windows.
+    /// Descending row-sort priority: confirmed multi-tab counts highest, then single-tab windows, then unknown.
     var sortWeight: Int {
         switch self {
         case .atLeast(let n): n * 2 + 1
         case .exact(let n): n * 2
-        case .unknown: 3
+        case .unknown: 1
         }
     }
 }

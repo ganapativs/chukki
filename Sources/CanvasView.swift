@@ -11,16 +11,30 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     /// default.
     static let header: CGFloat = 28
     /// The whole screen, so the tile uses the maximum space: no canvas shows around it and no title above it.
-    /// FocusMode.swift has the ways out.
-    static let tileSize: CGSize = {
+    /// FocusMode.swift has the ways out. Updates cleanly when docking/moving between displays (`adaptToCurrentDisplay`).
+    private static let tileSizeLock = NSLock()
+    private static var _tileSize: CGSize = {
         guard let s = canvasScreen() else { return CGSize(width: 1440, height: 900) }
         return CGSize(width: s.frame.width, height: s.frame.height - s.safeAreaInsets.top)
     }()
+    static var tileSize: CGSize {
+        tileSizeLock.lock()
+        defer { tileSizeLock.unlock() }
+        return _tileSize
+    }
+    static func setTileSize(_ size: CGSize) {
+        let clamped = CGSize(width: max(600, size.width.rounded()), height: max(400, size.height.rounded()))
+        tileSizeLock.lock()
+        _tileSize = clamped
+        tileSizeLock.unlock()
+    }
     /// The size a window has on the canvas: at 100% with its title above it and `margin` of canvas around, near
     /// full screen. Focus (FocusMode.swift) gives it the whole of tileSize.
     static let margin: CGFloat = 12, titleAir: CGFloat = 4
-    static let workSize = CGSize(
-        width: tileSize.width - 2 * margin, height: tileSize.height - header - titleAir - margin)
+    static var workSize: CGSize {
+        let ts = tileSize
+        return CGSize(width: ts.width - 2 * margin, height: ts.height - header - titleAir - margin)
+    }
     let world = CALayer(), timeClock = Clock()  // Clock.swift
     var tiles: [CGWindowID: Tile] = [:] { didSet { invalidateTileCaches() } }
     // O(1) caches invalidated automatically on tiles/piles/z-order/places mutations so 100-500 windows stay 120fps.
@@ -1684,6 +1698,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 return
             }
             self.updateBackingScale()
+            self.adaptToCurrentDisplay()
             self.syncDisplayLinkRate()
             self.steadyLight(now: self.window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1)
             if let sp = self.splitPair {

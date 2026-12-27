@@ -17,13 +17,16 @@ func pipKeep(_ alive: Set<CGWindowID>) {
     pipLock.unlock()
 }
 
-/// Privacy-safe per-window chrome metadata persisted for Frame-0 launch restore (no URLs or titles; omits profile
-/// on incognito windows).
+/// Privacy-safe per-window chrome metadata persisted for Frame-0 launch restore and reboot layout matching
+/// (no URLs or raw titles; omits profile, domain, and title tokens on incognito windows).
 struct LaunchMeta: Codable, Equatable {
     var bundleID: String?
     var profile: String?
     var incognito: Bool
     var number: Int
+    var domain: String? = nil
+    var titleTokens: [String]? = nil
+    var appName: String? = nil
 }
 
 struct SavedLayoutSnapshot: Codable, Equatable {
@@ -579,11 +582,58 @@ extension CanvasView {
     /// screen, behind a closed lid or with the pointer in a window. After a page's full screen it also waits for a Mac
     /// that nobody uses (maySwapStage); a change of Live windows in Settings and a split you ask for (setLiveNow) wait
     /// for neither that nor the minute, since you asked for it.
+    /// Adapts canvas `tileSize` and effective 60/120 Hz stage rate when moving or docking between laptop Retina
+    /// and external 4K monitors, obeying `DisplayGate` 2.6 s quiet intervals and preventing concurrent display swaps.
+    func adaptToCurrentDisplay(screen explicit: NSScreen? = nil) {
+        let candidate = explicit ?? window?.screen
+        guard let screen = (candidate.flatMap { isChukkiStage($0.displayID) ? nil : $0 }) ?? canvasScreen() else {
+            return
+        }
+        let real = NSScreen.screens.filter { !isChukkiStage($0.displayID) }.map {
+            (width: $0.frame.width, backing: $0.backingScaleFactor)
+        }
+        let plan = planDisplayAdaptation(
+            screenSize: screen.frame.size,
+            safeAreaTop: screen.safeAreaInsets.top,
+            screenMaxHz: screen.maximumFramesPerSecond,
+            allRealScreens: real,
+            currentTileSize: CanvasView.tileSize,
+            currentStageScale: currentStageScale,
+            currentActiveHz: Tile.activeMaxHz)
+        if plan.needsRateUpdate {
+            Tile.activeMaxHz = plan.maxHz
+            syncDisplayLinkRate()
+        }
+        guard plan.needsStageSwap else { return }
+        CanvasView.setTileSize(plan.tileSize)
+        stageCutsCache = nil
+        if canAdaptDisplayStage(
+            displayQuiet: DisplayGate.isQuiet(),
+            dyingEmpty: dying.isEmpty,
+            growing: growing,
+            hasStage: !stages.isEmpty,
+            lidClosed: lidClosed(),
+            systemAsleep: systemAsleep,
+            sessionInactive: sessionInactive,
+            pageUp: pageUp,
+            inInteraction: inside != nil || fly != nil || steering != nil || drag != nil)
+        {
+            setLive()
+        } else if !stages.isEmpty {
+            deferredSetLive = true
+        }
+    }
+
     func setLive() {
         guard !stages.isEmpty, !growing, !Tile.quitting else { return }  // no stage: makeStage reads the setting
         trimPinnedLive()
         let scaleChanged = currentStagePixelScale(slotWidth: CanvasView.tileSize.width) != currentStageScale
-        guard stageParts != liveWanted || scaleChanged else { return }
+        let wantWhole = stageWhole(liveWanted)
+        let sizeChanged =
+            stageBounds.each.first.map {
+                abs($0.width - wantWhole.width) >= 2 || abs($0.height - wantWhole.height) >= 2
+            } ?? false
+        guard stageParts != liveWanted || scaleChanged || sizeChanged else { return }
         let later = { [weak self] (s: Double) in
             guard let self else { return }
             self.growing = true
@@ -1112,9 +1162,9 @@ extension CanvasView {
                 return
             }
         }
-        // Promote a 1x clamshell stage cleanly to 2x Retina once a Retina lid opens and displays settle.
-        if !lidClosed(), currentStagePixelScale(slotWidth: CanvasView.tileSize.width) != currentStageScale {
-            setLive()
+        // Adapt canvas tileSize, 60/120 Hz refresh ceiling, and virtual stage pixel scale cleanly when docking or moving.
+        if !lidClosed(), shapesChanged {
+            adaptToCurrentDisplay()
         }
         // After wake or a display change macOS can put the stage elsewhere, where the pointer
         // can wander in. At most 3 moves back to the corner in a row.
@@ -1703,6 +1753,9 @@ extension CanvasView {
             }
         }  // you went to a window outside the open stack (Stacks.swift)
         focus = t  // the ring and the key cap follow (TileChrome.swift)
+        if !t.isWeb, let bid = t.app?.bundleIdentifier {
+            NewWindowPopoverView.rememberBrowser(bundleID: bid, profile: t.incognito ? nil : t.profile)
+        }
         choose([])  // you work in a window now
         // The window that gets the keyboard (its title, the centre mark, a key, the map, a new window) is
         // yours: a move or a scroll over it goes in, no click. Before, clicking a title and then moving
@@ -2407,6 +2460,34 @@ extension CanvasView {
                         } else {
                             orderedWins = wins
                         }
+                        // Pre-match returning windows whose CGWindowIDs changed across a reboot deterministically
+                        // 1-to-1 using `(bundleID, profile, normalized domain/title)` fingerprints from Scenes.
+                        let rebootCandidates:
+                            [(
+                                id: CGWindowID, bundleID: String?, appName: String?, profile: String?,
+                                incognito: Bool, title: String
+                            )] = orderedWins.compactMap { w in
+                                guard self.tiles[w.windowID] == nil, w.windowID != asked,
+                                    Self.tearOffSpots[w.windowID] == nil
+                                else { return nil }
+                                let pid = owner[w.windowID] ?? -1
+                                let bid = w.owningApplication?.bundleIdentifier ?? bidByPID[pid]
+                                let isPriv =
+                                    isPrivateByID[w.windowID]
+                                    ?? BrowserRegistry.shared.isPrivateWindow(
+                                        title: titles[w.windowID] ?? w.title, bundleID: bid)
+                                let directOK = self.savedPlaceCompatible(
+                                    key: String(w.windowID), bundleID: bid, incognito: isPriv)
+                                if directOK { return nil }
+                                let appN = pid != cpid ? appByPID[pid]?.localizedName : nil
+                                return (
+                                    id: w.windowID, bundleID: bid, appName: appN,
+                                    profile: profileByID[w.windowID] ?? profileIn(w.title, bundleID: bid),
+                                    incognito: isPriv, title: titles[w.windowID] ?? w.title ?? ""
+                                )
+                            }
+                        let rebootHeirs = self.rebootHeirMap(
+                            candidates: rebootCandidates, excludingLiveIDs: alive)
                         var deferredColdStage: [(tile: Tile, immediate: Bool, priority: Bool)] = []
                         for w in orderedWins {
                             if let t = self.tiles[w.windowID] {
@@ -2494,22 +2575,21 @@ extension CanvasView {
                             var centre = CGPoint.zero
                             let mine = w.windowID == asked
                             let tearSpot = Self.tearOffSpots.removeValue(forKey: w.windowID)?.point
-                            // After Chrome restarts its windows have new numbers: a
-                            // last-run window not back yet, with the same title, gives
-                            // its place, name and colour to this one. ponytail: title
-                            // match; a page whose title changed while Chrome was closed
-                            // lands beside the tile you work in.
-                            let heir =
-                                mine || tearSpot != nil || self.savedPlaces[String(w.windowID)] != nil
-                                ? nil
-                                : self.launchWaiting().sorted().first { k in
-                                    CGWindowID(k).map { !alive.contains($0) } == true && (w.title ?? "").count > 0
-                                        && self.tileTitles[k]?.hasPrefix(w.title ?? "") == true
-                                }
-                            if heir == nil, !mine, tearSpot == nil, self.savedPlaces[String(w.windowID)] == nil,
+                            // After a Mac restart window numbers change: match deterministically via Scenes fingerprints.
+                            let heir = mine || tearSpot != nil ? nil : rebootHeirs[w.windowID]
+                            let savedKey = String(w.windowID)
+                            let newWinBid =
+                                w.owningApplication?.bundleIdentifier ?? bidByPID[owner[w.windowID] ?? -1]
+                            let newWinPriv =
+                                isPrivateByID[w.windowID]
+                                ?? BrowserRegistry.shared.isPrivateWindow(
+                                    title: titles[w.windowID] ?? w.title, bundleID: newWinBid)
+                            let hasCompatibleSavedPlace = self.savedPlaceCompatible(
+                                key: savedKey, bundleID: newWinBid, incognito: newWinPriv)
+                            if heir == nil, !mine, tearSpot == nil, !hasCompatibleSavedPlace,
                                 self.mayBeConcealed(app: w.owningApplication?.bundleIdentifier, alive: alive.contains)
                             {
-                                self.concealed.insert(String(w.windowID))
+                                self.concealed.insert(savedKey)
                                 log("conceal: window \(w.windowID) may be one you hid in the last run: hidden")
                             }
                             if !mine, tearSpot == nil, let pid = owner[w.windowID],
@@ -2518,13 +2598,13 @@ extension CanvasView {
                                     started: self.hiddenGone.isEmpty
                                         ? nil : NSRunningApplication(processIdentifier: pid)?.launchDate)
                             {
-                                self.concealed.insert(String(w.windowID))
+                                self.concealed.insert(savedKey)
                                 log("conceal: window \(w.windowID) is or may be one you hid before it closed: hidden")
                             }
                             if let k = heir {
-                                self.rekey(k, to: String(w.windowID))
+                                self.rekey(k, to: savedKey)
                                 log(
-                                    "new: window \(w.windowID) takes the place of window \(k) of the last run, same title"
+                                    "new: window \(w.windowID) takes the place of window \(k) of the last run, fingerprint match"
                                 )
                             }
                             let ph =

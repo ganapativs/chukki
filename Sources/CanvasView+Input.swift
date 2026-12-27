@@ -787,7 +787,7 @@ extension CanvasView {
             return showToast(Copy.Toast.chromeDidntStart)
         }
         askAllBrowserProfiles()
-        let savedID = UserDefaults.standard.string(forKey: NewWindowPopoverView.lastBrowserKey) ?? chromeID
+        let savedID = NewWindowPopoverView.lastBrowserBundleID ?? chromeID
         let initialBrowser =
             browsers.first(where: { $0.bundleID == savedID })?.bundleID
             ?? browsers.first(where: { $0.bundleID == focus?.app?.bundleIdentifier })?.bundleID
@@ -982,6 +982,7 @@ extension CanvasView {
         guard !places.isEmpty else { return showToast(Copy.Toast.notReady) }
         let adapter = BrowserRegistry.shared.anyAdapter(for: browserID) ?? ChromiumAdapter()
         let browserLabel = BrowserRegistry.shared.shortName(browserID)
+        NewWindowPopoverView.rememberBrowser(bundleID: browserID, profile: incognito ? nil : profile)
         // Loader.swift: frame 0 is a placeholder at a free spot and the flight to it
         let ph = startLoader(
             at: spot, profile: profile ?? (browserID == chromeID ? nil : browserLabel), incognito: incognito)

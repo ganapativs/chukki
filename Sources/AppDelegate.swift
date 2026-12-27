@@ -1210,13 +1210,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         canvas?.openFirstRun(asked: true)
     }
     @objc func newIncognito() {
-        if let c = canvas {
-            let fallbackBrowser = BrowserRegistry.shared.installedBrowsers().first?.bundleID ?? chromeID
-            c.openWindow(
-                browserID: BrowserRegistry.shared.hostBrowser(of: c.focus?.app?.bundleIdentifier) ?? fallbackBrowser,
-                profile: c.focus?.profile, incognito: true,
-                at: c.cam.toWorld(CGPoint(x: c.bounds.midX, y: c.bounds.midY)))
-        }
+        guard let c = canvas else { return }
+        let spot = c.cam.toWorld(CGPoint(x: c.bounds.midX, y: c.bounds.midY))
+        let target = NewWindowPopoverView.resolveNewWindowTarget(
+            browsers: BrowserRegistry.shared.installedBrowsers(),
+            focusBrowserID: c.focus?.app?.bundleIdentifier,
+            focusProfile: c.focus?.profile)
+        let bid = target?.bundleID ?? chromeID
+        c.openWindow(browserID: bid, profile: target?.profile, incognito: true, at: spot)
     }
     @objc func closeOwnWindow() {
         if let k = NSApp.keyWindow, k !== window {
@@ -1393,7 +1394,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
         return true
     }
-    @objc func newWindow() { if let c = canvas { c.askNewWindow(at: CGPoint(x: c.bounds.midX, y: c.bounds.midY)) } }
+    @objc func newWindow() {
+        guard let c = canvas else { return }
+        let center = CGPoint(x: c.bounds.midX, y: c.bounds.midY)
+        let spot = c.cam.toWorld(center)
+        if let target = NewWindowPopoverView.resolveNewWindowTarget(
+            browsers: BrowserRegistry.shared.installedBrowsers(),
+            focusBrowserID: c.focus?.app?.bundleIdentifier,
+            focusProfile: c.focus?.profile,
+            fixedProfile: Settings.shared.string(.newWindowProfile))
+        {
+            c.openWindow(browserID: target.bundleID, profile: target.profile, incognito: false, at: spot)
+        } else {
+            c.askNewWindow(at: center)
+        }
+    }
     @objc func zoomIn() { canvas?.zoom(by: 1.4) }
     @objc func zoomOut() { canvas?.zoom(by: 1 / 1.4) }
     @objc func fitFocus() { canvas?.fitFocus() }

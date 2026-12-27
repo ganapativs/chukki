@@ -3830,10 +3830,10 @@
             "atLeast count formats with + suffix")
         let unknownWin = CloseConfirmModel(targets: [makeTarget(id: 7, browser: "Firefox", count: .unknown)])
         assert(
-            unknownWin.needsConfirmation && unknownWin.headline == "Close this Firefox window?"
+            !unknownWin.needsConfirmation && unknownWin.headline == "Close this Firefox window?"
                 && unknownWin.subtitle.contains(Copy.CloseConfirm.unknownSubtitle)
                 && unknownWin.rows[0].pillText == Copy.CloseConfirm.pillUnknown,
-            "unknown tab count presents honest browser fallback")
+            "unknown tab count avoids false confirmation while keeping honest browser fallback copy")
 
         // Private / incognito warning copy (single and multi).
         let privSingle = CloseConfirmModel(targets: [makeTarget(id: 8, incognito: true, count: .exact(4))])
@@ -3865,7 +3865,7 @@
             multiMixed.needsConfirmation && multiMixed.headline == "Close 5 windows?"
                 && multiMixed.subtitle.contains("At least 9 tabs open; 1 couldn't be checked.")
                 && multiMixed.subtitle.contains(Copy.CloseConfirm.privateMultiNote)
-                && multiMixed.rows.map(\.id) == [22, 23, 21, 24, 20] && multiMixed.overflowCount == 1,
+                && multiMixed.rows.map(\.id) == [22, 23, 24, 21, 20] && multiMixed.overflowCount == 1,
             "mixed multi-select summarizes known + unknown + private and tracks overflow")
 
         // Concealed window summary keeps masked title intact.

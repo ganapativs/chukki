@@ -67,20 +67,31 @@ extension SplitPair {
 /// hides the window on its side: an open split has no titles.
 final class SplitSeamView: NSView {
     static let seamWidth: CGFloat = 6
-    static let viewWidth: CGFloat = 202
+    static let viewWidth: CGFloat = 524
+    static let titlePillMaxWidth: CGFloat = 152
+    static let titlePillHeight: CGFloat = 28
     var onRatioChange: ((SplitRatio) -> Void)?
     var onSwap: (() -> Void)?
     var onExit: (() -> Void)?
     /// The side, and where in this view its eye is: the glass grows out of it.
     var onHide: ((Bool, NSPoint) -> Void)?
+    /// Quick-close for the left (`true`) or right (`false`) split window.
+    var onCloseSide: ((Bool) -> Void)?
 
     private let bar = CALayer()
     private let grip = CALayer()
     private let pill = NSView()
+    private let leftTitlePill = NSView()
+    private let rightTitlePill = NSView()
+    private let leftTitleLabel = textLabel("", Tokens.caption, .white)
+    private let rightTitleLabel = textLabel("", Tokens.caption, .white)
+    private let leftCloseBtn = Press()
+    private let rightCloseBtn = Press()
     private let ratioBtn = Press()
     private let swapBtn = Press()
     private let exitBtn = Press()
     private let leftEye = Press(), rightEye = Press(), lines = [CALayer(), CALayer()]
+    private var leftTitleText = "", rightTitleText = ""
     private(set) var shown = false
     private var dragging = false
     private var last: NSPoint?, movedAt = 0.0, watch: Timer?
@@ -91,7 +102,17 @@ final class SplitSeamView: NSView {
         var testRatioLabel: String { ratioBtn.attributedTitle.string }
         var testButtons: [Press] { [leftEye, ratioBtn, swapBtn, exitBtn, rightEye] }
         var testPill: NSView { pill }
+        var testLeftTitlePill: NSView { leftTitlePill }
+        var testRightTitlePill: NSView { rightTitlePill }
+        var testLeftTitle: String { leftTitleLabel.stringValue }
+        var testRightTitle: String { rightTitleLabel.stringValue }
+        var testLeftCloseBtn: Press { leftCloseBtn }
+        var testRightCloseBtn: Press { rightCloseBtn }
         func testTriggerCycle() { cycleTapped() }
+        func testSetShown(_ on: Bool) {
+            shown = on
+            updateChrome()
+        }
     #endif
 
     override init(frame: NSRect) {
@@ -112,6 +133,38 @@ final class SplitSeamView: NSView {
         pill.alphaValue = 0
         pill.isHidden = true
         for l in lines { pill.layer!.addSublayer(l) }
+
+        for (tp, label, closeBtn, isLeft) in [
+            (leftTitlePill, leftTitleLabel, leftCloseBtn, true),
+            (rightTitlePill, rightTitleLabel, rightCloseBtn, false),
+        ] {
+            tp.wantsLayer = true
+            tp.layer!.cornerRadius = Self.titlePillHeight / 2
+            tp.layer!.cornerCurve = .continuous
+            tp.layer!.borderWidth = Tokens.hairline
+            tp.layer!.shadowColor = NSColor.black.cgColor
+            tp.layer!.shadowRadius = 8
+            tp.layer!.shadowOffset = CGSize(width: 0, height: -2)
+            tp.alphaValue = 0
+            tp.isHidden = true
+            label.lineBreakMode = .byTruncatingTail
+            label.usesSingleLineMode = true
+            tp.addSubview(label)
+            closeBtn.isBordered = false
+            closeBtn.imagePosition = .imageOnly
+            closeBtn.symbolConfiguration = .init(pointSize: 9.5, weight: .semibold)
+            closeBtn.press = true
+            closeBtn.wantsLayer = true
+            closeBtn.target = closeBtn
+            closeBtn.action = #selector(Press.fire)
+            closeBtn.dress("xmark", isLeft ? "Close left window" : "Close right window")
+            closeBtn.act = { [weak self] in
+                haptic(.press)
+                self?.onCloseSide?(isLeft)
+            }
+            tp.addSubview(closeBtn)
+            addSubview(tp)
+        }
 
         let acts: [(Press, () -> Void)] = [
             (leftEye, { [weak self] in self?.eyeTapped(left: true) }),
@@ -146,32 +199,64 @@ final class SplitSeamView: NSView {
         if !pill.isHidden, pill.alphaValue > 0.1, pill.frame.contains(local) {
             return pill.hitTest(local)
         }
+        for tp in [leftTitlePill, rightTitlePill] where !tp.isHidden && tp.alphaValue > 0.1 && tp.frame.contains(local)
+        {
+            return tp.hitTest(local)
+        }
         return takes(local) ? self : nil
     }
-    /// The line, `wide` across, and the bar while it is out, each for itself: one box round both would take the pointer from
-    /// the pages above and below the bar. p: in this view.
+    /// The line, `wide` across, the center pill, and flanking title pills while out: one box round all would take
+    /// the pointer from the pages above, below, and beside the divider controls. p: in this view.
     func takes(_ p: NSPoint, wide: CGFloat = 22) -> Bool {
-        abs(p.x - bounds.midX) <= wide / 2 && bounds.minY...bounds.maxY ~= p.y
-            || !pill.isHidden && pill.alphaValue > 0.05 && pill.frame.contains(p)
+        if abs(p.x - bounds.midX) <= wide / 2 && bounds.minY...bounds.maxY ~= p.y { return true }
+        for v in [pill, leftTitlePill, rightTitlePill] where !v.isHidden && v.alphaValue > 0.05 {
+            if v.frame.contains(p) { return true }
+        }
+        return false
     }
 
     func paintTheme() {
         let light = Settings.shared.theme.light
         let ink = Settings.shared.theme.ink
+        let surface = (light ? NSColor(white: 0.98, alpha: 0.94) : NSColor(white: 0.13, alpha: 0.94)).cgColor
+        let edgeColor =
+            highContrast
+            ? ink.withAlphaComponent(0.50).cgColor
+            : ink.withAlphaComponent(light ? 0.14 : 0.18).cgColor
+        let edgeWidth: CGFloat = highContrast ? 1 : Tokens.hairline
         bar.backgroundColor = (light ? NSColor(white: 0.92, alpha: 0.85) : NSColor(white: 0.04, alpha: 0.92)).cgColor
         grip.backgroundColor = ink.withAlphaComponent(shown ? 0.72 : 0.36).cgColor
-        pill.layer?.backgroundColor =
-            (light ? NSColor(white: 0.98, alpha: 0.94) : NSColor(white: 0.13, alpha: 0.94)).cgColor
-        pill.layer?.borderColor = ink.withAlphaComponent(light ? 0.14 : 0.18).cgColor
-        pill.layer?.shadowOpacity = light ? 0.16 : 0.42
+        for container in [pill, leftTitlePill, rightTitlePill] {
+            container.layer?.backgroundColor = surface
+            container.layer?.borderColor = edgeColor
+            container.layer?.borderWidth = edgeWidth
+            container.layer?.shadowOpacity = light ? 0.16 : 0.42
+        }
         for b in [leftEye, ratioBtn, swapBtn, exitBtn, rightEye] {
             b.contentTintColor = ink.withAlphaComponent(b === exitBtn ? Tokens.inkSecondary : Tokens.inkPrimary)
             b.hoverInk = ink
             if b.ground != nil { b.ground = ink.withAlphaComponent(Tokens.keyCapFill) }
         }
+        for label in [leftTitleLabel, rightTitleLabel] {
+            label.textColor = ink.withAlphaComponent(Tokens.inkPrimary)
+        }
+        for btn in [leftCloseBtn, rightCloseBtn] {
+            btn.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
+            btn.hoverInk = ink
+        }
         for l in lines { l.backgroundColor = ink.withAlphaComponent(0.16).cgColor }
         setRatio(ratio, force: true)
     }
+
+    func setTitles(left: String, right: String) {
+        let changed = left != leftTitleText || right != rightTitleText
+        leftTitleText = left
+        rightTitleText = right
+        leftTitleLabel.stringValue = left
+        rightTitleLabel.stringValue = right
+        if changed { relayout() }
+    }
+
     /// Resets transient hover/drag/timer state before detaching so the cached seam reopens clean without reallocating.
     func resetForReuse() {
         watch?.invalidate()
@@ -180,10 +265,12 @@ final class SplitSeamView: NSView {
         dragging = false
         last = nil
         movedAt = 0
-        pill.layer?.removeAllAnimations()
-        pill.alphaValue = 0
-        pill.isHidden = true
-        for b in [leftEye, ratioBtn, swapBtn, exitBtn, rightEye] { b.resetHover() }
+        for v in [pill, leftTitlePill, rightTitlePill] {
+            v.layer?.removeAllAnimations()
+            v.alphaValue = 0
+            v.isHidden = true
+        }
+        for b in [leftEye, ratioBtn, swapBtn, exitBtn, rightEye, leftCloseBtn, rightCloseBtn] { b.resetHover() }
         grip.backgroundColor = Settings.shared.theme.ink.withAlphaComponent(0.36).cgColor
     }
 
@@ -205,7 +292,15 @@ final class SplitSeamView: NSView {
             movedAt = now
         }
         if here == nil { last = nil }
-        let on = dragging || here.map { now - movedAt < (shown && pill.frame.contains($0) ? 5 : 1.5) } ?? false
+        let on =
+            dragging
+            || here.map {
+                let onControls =
+                    pill.frame.contains($0)
+                    || (!leftTitlePill.isHidden && leftTitlePill.frame.contains($0))
+                    || (!rightTitlePill.isHidden && rightTitlePill.frame.contains($0))
+                return now - movedAt < (shown && onControls ? 5 : 1.5)
+            } ?? false
         guard on != shown else { return }
         shown = on
         updateChrome()
@@ -319,11 +414,43 @@ final class SplitSeamView: NSView {
             b.frame = NSRect(x: x, y: 3, width: w, height: 24)
         }
         for (l, x) in zip(lines, [33.5, 153.5]) { l.frame = CGRect(x: x, y: 8, width: 1, height: 14) }
+
+        // Compact flanking title pills anchored cleanly to the central divider pill.
+        let tpH = Self.titlePillHeight
+        let tpY = (bounds.midY - tpH / 2).rounded()
+        let gap: CGFloat = 8
+        let font = Tokens.font(Tokens.caption)
+        for (tp, label, closeBtn, text, isLeft) in [
+            (leftTitlePill, leftTitleLabel, leftCloseBtn, leftTitleText, true),
+            (rightTitlePill, rightTitleLabel, rightCloseBtn, rightTitleText, false),
+        ] {
+            let textW = (text as NSString).size(withAttributes: [.font: font]).width.rounded(.up)
+            let w = min(Self.titlePillMaxWidth, max(54, 12 + textW + 4 + 22 + 4))
+            let x = isLeft ? pill.frame.minX - gap - w : pill.frame.maxX + gap
+            tp.frame = NSRect(x: x, y: tpY, width: w, height: tpH)
+            tp.layer?.shadowPath = CGPath(
+                roundedRect: tp.bounds, cornerWidth: tpH / 2, cornerHeight: tpH / 2, transform: nil)
+            let labelW = max(16, w - 12 - 22 - 8)
+            if isLeft {
+                label.alignment = .right
+                label.frame = NSRect(x: 10, y: (tpH - 14) / 2, width: labelW, height: 14)
+                closeBtn.frame = NSRect(x: w - 25, y: 3, width: 22, height: 22)
+            } else {
+                label.alignment = .left
+                closeBtn.frame = NSRect(x: 3, y: 3, width: 22, height: 22)
+                label.frame = NSRect(x: 28, y: (tpH - 14) / 2, width: labelW, height: 14)
+            }
+        }
     }
 
     private func updateChrome() {
         let show = shown
-        if show { pill.isHidden = false }
+        let targets: [(NSView, Bool)] = [
+            (pill, show),
+            (leftTitlePill, show && !leftTitleText.isEmpty),
+            (rightTitlePill, show && !rightTitleText.isEmpty),
+        ]
+        for (view, want) in targets where want { view.isHidden = false }
         watch?.invalidate()
         watch = nil
         if show, window != nil {
@@ -334,14 +461,22 @@ final class SplitSeamView: NSView {
         }
         updateTrackingAreas()
         grip.backgroundColor = Settings.shared.theme.ink.withAlphaComponent(show ? 0.72 : 0.36).cgColor
+        let dur = calm ? Tokens.time(Tokens.hoverIn) : (show ? Tokens.hoverIn : Tokens.hoverOut)
         NSAnimationContext.runAnimationGroup({
-            $0.duration = show ? Tokens.hoverIn : Tokens.hoverOut
+            $0.duration = dur
             $0.timingFunction = easeOut
-            pill.animator().alphaValue = show ? 1 : 0
+            for (view, want) in targets {
+                view.animator().alphaValue = want ? 1 : 0
+            }
         }) { [weak self] in
-            guard let self, !self.shown else { return }
-            self.pill.isHidden = true
-            self.updateTrackingAreas()
+            guard let self else { return }
+            if !self.shown {
+                for v in [self.pill, self.leftTitlePill, self.rightTitlePill] { v.isHidden = true }
+                self.updateTrackingAreas()
+            } else {
+                if self.leftTitleText.isEmpty { self.leftTitlePill.isHidden = true }
+                if self.rightTitleText.isEmpty { self.rightTitlePill.isHidden = true }
+            }
         }
     }
 }
@@ -919,6 +1054,10 @@ extension CanvasView {
                 }
                 self.toggleConcealed([t], at: v.convert(at, to: self))
             }
+            v.onCloseSide = { [weak self] left in
+                guard let self, let p = self.splitPair, let t = self.tiles[left ? p.left : p.right] else { return }
+                self.requestClose([t])
+            }
             addSubview(v)
             splitState.cachedSeam = v
             splitSeam = v
@@ -928,6 +1067,12 @@ extension CanvasView {
         seam.scale = k
         seam.rim = m.x
         seam.setRatio(p.ratio)
+        let titleFor = { (t: Tile) -> String in
+            if self.isConcealed(t) { return self.tileNames[String(t.id)] ?? Copy.Strip.hiddenTitle }
+            let raw = self.baseName(t)
+            return raw.isEmpty ? Copy.Strip.fallback(t.number) : withoutDots(raw)
+        }
+        seam.setTitles(left: titleFor(lt), right: titleFor(rt))
         paintSeamEyes()
         if seam.isHidden { seam.isHidden = false }
         layoutRing()
