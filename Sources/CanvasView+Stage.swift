@@ -737,12 +737,35 @@ extension CanvasView {
                             u.suspendStream(keepRes: keepRes)
                         }
                     }
+                    let keepSeen = self.currentScreenPointerForReanchor(t)
+                    let prevCrop = self.pageWideCrop
                     // Freeze live frame silently during the mode switch (no black curtain or loader).
                     t.hold(nil)
                     self.pageWideCrop = nil
                     self.lid([])  // as before any change of the display
+                    let narrowedRect = CGRect(origin: b.origin, size: s)
+                    // Pre-warp inside the narrowed display bounds before shrinking so macOS never clamps an
+                    // out-of-range wide-stage pointer onto the far edge or kicks the pointer off-stage.
+                    if let keepSeen, self.inside === t {
+                        let f = self.screenRect(t)
+                        let u = f.width > 0 ? min(max((keepSeen.x - f.minX) / f.width, 0.01), 0.99) : 0.5
+                        let v = f.height > 0 ? min(max((keepSeen.y - f.minY) / f.height, 0.01), 0.99) : 0.5
+                        let preTarget = CGPoint(
+                            x: min(
+                                max(narrowedRect.minX + u * narrowedRect.width, narrowedRect.minX + 2),
+                                narrowedRect.maxX - 2),
+                            y: min(
+                                max(narrowedRect.minY + v * narrowedRect.height, narrowedRect.minY + 2),
+                                narrowedRect.maxY - 2))
+                        warp(preTarget)
+                        seenAt = keepSeen
+                    }
                     guard d.apply(stageMode(Int(s.width), Int(s.height))) else {
                         t.hold(0)
+                        self.pageWideCrop = prevCrop
+                        if let keepSeen, self.inside === t {
+                            self.reanchorPointerPreservingSeenAt(t, keep: keepSeen)
+                        }
                         log("stage: it stays wide under the page's full screen")
                         return self.askPageOut(t)
                     }
@@ -753,8 +776,11 @@ extension CanvasView {
                     self.stageNarrow = true
                     // Leave `self.places` untouched until `layoutStage()` sees `new != places` and migrates `slot >= 1`
                     // siblings cleanly onto `places[0]` instead of stranding them on off-stage rects.
-                    self.stageBounds = Area(each: [CGRect(origin: b.origin, size: s)])
+                    self.stageBounds = Area(each: [narrowedRect])
                     t.region = self.stageRect(t)
+                    if let keepSeen, self.inside === t {
+                        self.reanchorPointerPreservingSeenAt(t, keep: keepSeen)
+                    }
                     self.pageLook(t, startAt: CACurrentMediaTime(), afterNarrow: true)
                 }
             }
@@ -871,6 +897,7 @@ extension CanvasView {
                     }
                     return
                 }
+                if inside != nil { releaseInsidePreservingSeenAt(why: "off the stage") }
                 lid([])  // clear lids before moving displays so macOS never clamps one onto the main screen
                 placeDisplays(Array(zip(ids, at)))
             }
@@ -919,6 +946,7 @@ extension CanvasView {
         }
         if let p = page, let t = tiles[p.id] { t.region = place(t) }
         guard new != places else { return }
+        if let t = inside, page?.id != t.id { releaseInsidePreservingSeenAt(why: "off the stage") }
         let was = Dictionary(uniqueKeysWithValues: tiles.values.map { ($0.id, place($0)?.origin) })
         if places.isEmpty {  // the first places of this run: your windows now, not at the next 2 s look
             DispatchQueue.main.async { [weak self] in self?.refresh() }
@@ -952,7 +980,15 @@ extension CanvasView {
         if let sp = splitPair, let l = tiles[sp.left], let r = tiles[sp.right] {
             liveHalves(l, r)
         }
-        if pip != nil { parkPip() }
+        if pip != nil {
+            if pipStageFrame.map({ !isPipOnStage($0, stage: stageBounds) }) ?? true {
+                pipAt = nil
+            }
+            parkPip()
+        }
+        if window?.occlusionState.contains(.visible) == true, window?.isOnActiveSpace == true {
+            pipsHome()
+        }
     }
 
     /// It goes to its place: it is not there yet, or its place is another one than `was`. Not a minimized window that was
@@ -1402,14 +1438,29 @@ extension CanvasView {
         let c = counts[slot] ?? 0
         return t.staged ? c > 1 : c > 0
     }
-    /// You clicked this window while it was on its way (goIn): in now, if you did nothing else since.
+    /// You clicked this window while it was on its way (goIn): in now, if you did nothing else since and the pointer
+    /// is still over the window.
     func goInNow(_ t: Tile) {
         guard let w = goInSoon, w.id == t.id else { return }
         goInSoon = nil
         guard CACurrentMediaTime() - w.at < 6, cam.near(w.cam), inside == nil, modal == nil,
             window?.isOnActiveSpace == true
         else { return }
-        DispatchQueue.main.async { [weak self] in self?.goIn(t, u: w.u, v: w.v, click: false) }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.tiles[t.id] === t, self.inside == nil, self.modal == nil,
+                self.window?.isOnActiveSpace == true,
+                let p = CGEvent(source: nil)?.location
+            else { return }
+            self.enterIfPointerOver(t, at: p)
+        }
+    }
+    /// Enters `t` at the current screen pointer `p` only when `p` still falls on `t` with nothing in front of it.
+    @discardableResult
+    func enterIfPointerOver(_ t: Tile, at p: CGPoint) -> Bool {
+        let f = screenRect(t)
+        guard f.width > 0, f.height > 0, f.contains(p), underPointer(viewPoint(p)).1 === t else { return false }
+        goIn(t, u: (p.x - f.minX) / f.width, v: (p.y - f.minY) / f.height, click: false, fly: false)
+        return inside === t
     }
     /// The window is at its place: the end of a stage look, on the main thread.
     func reached(_ t: Tile, _ r: CGRect, _ tries: Int) {
@@ -1809,6 +1860,7 @@ extension CanvasView {
         let seen = window?.occlusionState.contains(.visible) == true
         let inFullScreen = window?.styleMask.contains(.fullScreen) == true
         let returning = comingBack  // read here: main thread
+        let savedPipAX = pipsOut.mapValues(\.e).merging(knownPipAX) { a, _ in a }
         let adoptedPipID = pip?.id
         let sheetChecks: [(id: CGWindowID, rect: CGRect)] = systemSheetOver.compactMap { id in
             guard id != inside?.id, let t = tiles[id], let r = place(t) else { return nil }
@@ -1887,6 +1939,14 @@ extension CanvasView {
                     // another browser's: your own Edge or Brave stays put. A window with no
                     // title, or on its way out, becomes no tile (the rule for `wins` below), so
                     // Chrome is not asked thousands of questions for it.
+                    // Reuse cached AX handles for known floating PiPs before scanning off-Space tokens so known PiPs
+                    // never trigger 5,000-token scans or fall into `otherFailed`.
+                    for (id, e) in savedPipAX where ax[id] == nil {
+                        var p: pid_t = 0
+                        AXUIElementGetPid(e, &p)
+                        ax[id] = e
+                        owner[id] = p
+                    }
                     let small = { (w: SCWindow) in
                         isFloatingPipLayer(w.windowLayer, title: w.title)
                             && pids.contains(w.owningApplication?.processID ?? -1)
@@ -2028,6 +2088,7 @@ extension CanvasView {
                         if moved {
                             DispatchQueue.main.async { [weak self] in
                                 guard let self, !Tile.quitting else { return }
+                                self.knownPipAX[w.windowID] = e
                                 self.pipsOut[w.windowID] = (e, home)
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                                     self?.pipsHome()
@@ -2224,6 +2285,7 @@ extension CanvasView {
                             there.contains($0.key) || $0.value >= refreshStart
                         }
                         self.pipsOut = self.pipsOut.filter { there.contains($0.key) }
+                        self.knownPipAX = self.knownPipAX.filter { there.contains($0.key) }
                         if !self.loaders.isEmpty {
                             self.outMarks.filter { !there.contains($0.expect) }.forEach(self.unmarkOut)
                         }
@@ -3155,35 +3217,92 @@ extension CanvasView {
         if fanned(t.id) { refan() }  // the other cards close the gap
     }
 
+    enum PipsHomeAction: Equatable {
+        case dropClosed
+        case keepFloatingOnScreen
+        case moveToStage(CGPoint)
+        case deferNoSpot
+    }
+
+    /// Pure decision helper for `pipsHome()`: drops closed windows, leaves genuinely on-screen floating PiPs alone,
+    /// and computes a fresh `pipSpot` (rather than stale `savedHome` from old `places`) when hidden behind Chukki.
+    static func pipsHomeAction(
+        windowExists: Bool, isOnScreen: Bool, curSize: CGSize,
+        places: [CGRect], stage: Area, busySlot: Int?, savedHome: CGPoint
+    ) -> PipsHomeAction {
+        guard windowExists else { return .dropClosed }
+        guard !isOnScreen else { return .keepFloatingOnScreen }
+        if let spot = pipSpot(curSize, places: places, busy: busySlot) {
+            return .moveToStage(spot)
+        }
+        if stage.contains(savedHome) {
+            return .moveToStage(savedHome)
+        }
+        return .deferNoSpot
+    }
+
+    /// Runs `pipsHome()` immediately plus one trailing 250 ms check after Space returns or full-screen entry,
+    /// clearing off-Space AX failures so stranded floating PiPs always recover.
+    func schedulePipsHome() {
+        clearOtherDesktopFailures()
+        pipsHome()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.pipsHome() }
+    }
+
     /// A floating window that does not show over the full-screen canvas goes back to the stage. Meet's small
     /// window lay on the desktop behind the canvas, and Chrome opens the next one where the last one was: on
     /// the desktop, so macOS left the canvas for it. A window that does show over the canvas stays; so does one
     /// on the desktop you are on. Queries WindowServer off the main thread.
     func pipsHome() {
-        guard window?.occlusionState.contains(.visible) == true, !pipsOut.isEmpty else { return }
+        guard window?.occlusionState.contains(.visible) == true,
+            window?.isOnActiveSpace == true,
+            !pipsOut.isEmpty, !places.isEmpty
+        else { return }
         let snapshot = pipsOut
+        let placesNow = places
+        let stageNow = stageBounds
+        let busySlot = (inside ?? focus).map { $0.slot % placesNow.count }
         axQueue.async { [weak self] in
-            var dropIDs: [CGWindowID] = []
-            var movedAny = false
+            var closedIDs: [CGWindowID] = []
+            var movedAX: [CGWindowID: AXUIElement] = [:]
             for (id, pip) in snapshot {
-                guard let i = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first
-                else {
-                    dropIDs.append(id)
+                let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first
+                let exists = info != nil
+                let isOnScreen = info?[kCGWindowIsOnscreen as String] as? Bool == true
+                let curSize = info.flatMap(wsFrame)?.size ?? axFrame(pip.e)?.size ?? CGSize(width: 400, height: 225)
+                switch Self.pipsHomeAction(
+                    windowExists: exists, isOnScreen: isOnScreen, curSize: curSize,
+                    places: placesNow, stage: stageNow, busySlot: busySlot, savedHome: pip.home)
+                {
+                case .dropClosed:
+                    closedIDs.append(id)
+                case .keepFloatingOnScreen, .deferNoSpot:
                     continue
-                }  // closed
-                guard i[kCGWindowIsOnscreen as String] as? Bool != true else { continue }
-                dropIDs.append(id)
-                let ok = axSet(pip.e, at: pip.home)
-                if ok { movedAny = true }
-                log(
-                    "pip: floating window \(id) does not show over the canvas, \(ok ? "back on the stage" : "could not go back to the stage")"
-                )
+                case .moveToStage(let spot):
+                    let ok = axSet(pip.e, at: spot)
+                    if ok { movedAX[id] = pip.e }
+                    log(
+                        "pip: floating window \(id) does not show over the canvas, \(ok ? "back on the stage" : "could not go back to the stage")"
+                    )
+                }
             }
-            guard !dropIDs.isEmpty || movedAny else { return }
+            guard !closedIDs.isEmpty || !movedAX.isEmpty else { return }
             DispatchQueue.main.async {
                 guard let self, !Tile.quitting else { return }
-                for id in dropIDs { self.pipsOut[id] = nil }
-                if movedAny { self.lookDue = true }  // it is drawn on the canvas now (Pip.swift)
+                for id in closedIDs {
+                    self.pipsOut[id] = nil
+                    self.knownPipAX[id] = nil
+                    self.miniClosed.remove(id)
+                }
+                for (id, e) in movedAX {
+                    self.pipsOut[id] = nil
+                    self.knownPipAX[id] = e
+                }
+                if !movedAX.isEmpty {
+                    self.lookDue = true
+                    self.pollFast = max(self.pollFast, CACurrentMediaTime() + 2)
+                    self.refresh()
+                }  // it is drawn on the canvas now (Pip.swift)
             }
         }
     }
@@ -3589,7 +3708,10 @@ extension CanvasView {
         Self.tearOffSpots.removeValue(forKey: id)
         Self.autoStagingIDs.removeValue(forKey: id)
         Self.excludedPopups.removeValue(forKey: id)
-        var tracked = movedOut[id] != nil || comingBack[id] != nil
+        var tracked = movedOut[id] != nil || comingBack[id] != nil || knownPipAX[id] != nil || pipsOut[id] != nil
+        knownPipAX[id] = nil
+        pipsOut[id] = nil
+        miniClosed.remove(id)
         if let p = pip, p.ax.map({ CFEqual($0, e) }) == true || p.id == id {
             tracked = true
             if let pid = p.pid, let o = watchers[pid], let ax = p.ax {
@@ -3827,11 +3949,72 @@ extension CanvasView {
         }
     }
 
+    enum DirectNewWindowFallback: Equatable {
+        case adoptFloatingPip
+        case excludePopup
+    }
+
+    /// Re-classifies a rejected new window using live WindowServer layer/title so a PiP born at layer 0 and
+    /// promoted to layer 3 before settling is adopted instead of permanently dropped into `excludedPopups`.
+    static func classifyDirectNewWindowFallback(
+        liveLayer: Int, frame: CGRect, subrole: String?, title: String?
+    ) -> DirectNewWindowFallback {
+        isFloatingPipCandidate(
+            layer: liveLayer, frame: frame, subrole: subrole, title: title, intersectsNormalWindow: false)
+            ? .adoptFloatingPip : .excludePopup
+    }
+
+    /// Shared adoption/parking path for newly created or promoted floating PiPs (both Document PiP and native
+    /// video PiP), preserving `knownPipAX`, clearing stale `miniClosed`/`excludedPopups`, and parking off-screen
+    /// full-screen PiPs onto the hidden stage immediately.
+    private func handleNewFloatingPip(
+        id: CGWindowID, element e: AXUIElement, frame: CGRect, winTitle: String, isOnScreen: Bool,
+        inFullScreen: Bool, isVisible: Bool, stageNow: Area, placesNow: [CGRect], busySlot: Int?
+    ) {
+        let offStage = !isPipOnStage(frame, stage: stageNow)
+        let spot = pipSpot(frame.size, places: placesNow, busy: busySlot)
+        var parked = false
+        var registerOutSpot: CGPoint?
+        if inFullScreen, isVisible, offStage, let spot {
+            if !isPipTitle(winTitle) {
+                _ = pipFirst(id)
+                parked = axSet(e, at: spot)
+                log(
+                    "pip: caught new floating window \(id) off-stage, parked on hidden display to prevent Space switch"
+                )
+            } else if !isOnScreen {
+                _ = pipFirst(id)
+                parked = axSet(e, at: spot)
+                log("pip: caught off-screen video PiP \(id), parked on hidden display for immediate canvas display")
+            } else {
+                registerOutSpot = spot
+            }
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !Tile.quitting else { return }
+            self.knownPipAX[id] = e
+            self.miniClosed.remove(id)
+            Self.excludedPopups.removeValue(forKey: id)
+            if let outSpot = registerOutSpot {
+                self.pipsOut[id] = (e, outSpot)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.pipsHome() }
+            }
+            if parked {
+                self.lookDue = true
+                self.pollFast = max(self.pollFast, CACurrentMediaTime() + 2)
+                self.refresh()
+            } else {
+                self.lookDue = true
+            }
+        }
+    }
+
     /// Non-blocking bounded retry (`<= 125 ms`) for newly created standard browser windows whose title, URL, or
     /// bounds settle a few frames after `kAXWindowCreatedNotification`, keeping serial `axQueue` unblocked.
     private func settleDirectNewWindow(
         id: CGWindowID, element e: AXUIElement, pid: pid_t, bundleID bid: String?, isWebApp isWeb: Bool,
-        stageNow: Area, role: String?, subrole: String?, isModal: Bool, isFull: Bool, layer: Int,
+        stageNow: Area, placesNow: [CGRect], busySlot: Int?, inFullScreen: Bool, isVisible: Bool,
+        role: String?, subrole: String?, isModal: Bool, isFull: Bool, layer: Int,
         title initialTitle: String?, docURL initialDocURL: String?, frame initialFrame: CGRect, attempt: Int
     ) {
         let evaluate = { [weak self] (title: String?, docURL: String?, frame: CGRect) in
@@ -3840,6 +4023,23 @@ extension CanvasView {
                     role: role, subrole: subrole, isModal: isModal, isFullScreen: isFull, layer: layer,
                     size: frame.size, title: title, documentURL: docURL, bundleID: bid, isWebApp: isWeb)
             else {
+                // Re-read live WindowServer layer & visibility so PiP windows promoted from layer 0 -> 3 after
+                // creation are routed to PiP adoption instead of being excluded as popups.
+                let liveInfo = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first
+                let curLayer = (liveInfo?[kCGWindowLayer as String] as? Int) ?? layer
+                let curOnScreen = (liveInfo?[kCGWindowIsOnscreen as String] as? Bool) == true
+                let liveTitle =
+                    (title?.isEmpty == false ? title : liveInfo?[kCGWindowName as String] as? String) ?? ""
+                let curFrame = liveInfo.flatMap(wsFrame) ?? frame
+                if Self.classifyDirectNewWindowFallback(
+                    liveLayer: curLayer, frame: curFrame, subrole: subrole, title: liveTitle) == .adoptFloatingPip
+                {
+                    self?.handleNewFloatingPip(
+                        id: id, element: e, frame: curFrame, winTitle: liveTitle, isOnScreen: curOnScreen,
+                        inFullScreen: inFullScreen, isVisible: isVisible, stageNow: stageNow,
+                        placesNow: placesNow, busySlot: busySlot)
+                    return
+                }
                 let isExcludedPopup = isExcludedPopupWindow(
                     title: title, documentURL: docURL, size: frame.size, isWebApp: isWeb)
                 DispatchQueue.main.async {
@@ -3897,6 +4097,7 @@ extension CanvasView {
             let nextDocURL = (retry[3] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? initialDocURL
             self.settleDirectNewWindow(
                 id: id, element: e, pid: pid, bundleID: bid, isWebApp: isWeb, stageNow: stageNow,
+                placesNow: placesNow, busySlot: busySlot, inFullScreen: inFullScreen, isVisible: isVisible,
                 role: role, subrole: subrole, isModal: isModal, isFull: isFull, layer: layer,
                 title: nextTitle, docURL: nextDocURL, frame: nextFrame, attempt: attempt + 1)
         }
@@ -4024,16 +4225,15 @@ extension CanvasView {
             let wsRect = info.flatMap(wsFrame)
             let frame = axRect(vals[6], vals[7]) ?? wsRect ?? .zero
 
-            // Case B: Floating Document PiP born off-stage while Chukki is visible in full-screen -> park on stage.
+            // Case B: Floating PiP (both Document PiP and native video PiP) -> cache AX, clear miniClosed, and
+            // park off-stage/off-screen PiPs onto the hidden stage immediately while in full screen.
             let winTitle = (title?.isEmpty == false ? title : info?[kCGWindowName as String] as? String) ?? ""
-            if inFullScreen, isVisible, isFloatingPipLayer(layer, title: winTitle),
-                frame.width >= 160, frame.height >= 90, frame.width <= 1100, frame.height <= 900,
-                !stageNow.contains(CGPoint(x: frame.midX, y: frame.midY)),
-                let spot = pipSpot(frame.size, places: placesNow, busy: busySlot)
+            let isOnScreen = info?[kCGWindowIsOnscreen as String] as? Bool == true
+            if isFloatingPipFrame(frame), isFloatingPipLayer(layer, title: winTitle) || isPipTitle(winTitle),
+                isFloatingPipSubrole(subrole) || isPipTitle(winTitle)
             {
-                let isDocPip = isFloatingPipSubrole(subrole) && !isPipTitle(winTitle)
                 let overlapsNormal: Bool =
-                    subrole == kAXStandardWindowSubrole as String
+                    (subrole == kAXStandardWindowSubrole as String || isPipTitle(winTitle))
                     ? false
                     : ((CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? [])
                         .contains {
@@ -4042,16 +4242,14 @@ extension CanvasView {
                                 && ($0[kCGWindowNumber as String] as? CGWindowID) != id
                                 && wsFrame($0)?.intersects(frame) == true
                         }
-                if isDocPip, !overlapsNormal {
-                    _ = pipFirst(id)
-                    _ = axSet(e, at: spot)
-                    log(
-                        "pip: caught new floating window \(id) off-stage, parked on hidden display to prevent Space switch"
-                    )
-                    DispatchQueue.main.async { self?.lookDue = true }
+                if !overlapsNormal {
+                    self?.handleNewFloatingPip(
+                        id: id, element: e, frame: frame, winTitle: winTitle, isOnScreen: isOnScreen,
+                        inFullScreen: inFullScreen, isVisible: isVisible, stageNow: stageNow,
+                        placesNow: placesNow, busySlot: busySlot)
+                    finishInspect()
+                    return
                 }
-                finishInspect()
-                return
             }
 
             // Case C: Tab tear-off detected while dragging out of an active tile — keep drag coherent until mouse-up.
@@ -4079,6 +4277,7 @@ extension CanvasView {
             else { return }
             self?.settleDirectNewWindow(
                 id: id, element: e, pid: pid, bundleID: bid, isWebApp: isWeb, stageNow: stageNow,
+                placesNow: placesNow, busySlot: busySlot, inFullScreen: inFullScreen, isVisible: isVisible,
                 role: role, subrole: subrole, isModal: isModal, isFull: isFull, layer: layer,
                 title: title, docURL: docURL, frame: frame, attempt: 0)
         }

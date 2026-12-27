@@ -166,6 +166,8 @@ extension CanvasView {
         }
         guard let f = found.max(by: { $0.w.windowID < $1.w.windowID }), !places.isEmpty else { return }
         if let p = pip, p.id == f.w.windowID {
+            knownPipAX[p.id] = f.e
+            pipsOut[p.id] = nil
             p.window = f.w
             var ep: pid_t = 0
             if let pid = f.w.owningApplication?.processID {
@@ -212,6 +214,8 @@ extension CanvasView {
         let initialOnStage = isPipOnStage(f.w.frame, stage: stageBounds)
         t.region = initialOnStage ? f.w.frame : nil
         t.staged = initialOnStage
+        knownPipAX[t.id] = f.e
+        pipsOut[t.id] = nil
         pip = t
         pipAt = nil
         pipStageFrame = f.w.frame
@@ -291,6 +295,7 @@ extension CanvasView {
         let seen = window?.occlusionState.contains(.visible) == true
         let inFullScreen = window?.styleMask.contains(.fullScreen) == true
         let stageNow = stageBounds
+        let savedPipAX = pipsOut.mapValues(\.e).merging(knownPipAX) { a, _ in a }
         guard seen, !stageNow.isEmpty else { return }
         mediaState.pipProbing = true
         mediaState.pipProbeAt = now
@@ -308,12 +313,16 @@ extension CanvasView {
                 }
                 return
             }
-            self?.findPip(pids, gen: probeGen, stage: stageNow, seen: seen, inFullScreen: inFullScreen)
+            self?.findPip(
+                pids, gen: probeGen, stage: stageNow, seen: seen, inFullScreen: inFullScreen,
+                savedPipAX: savedPipAX)
         }
     }
 
-    private func findPip(_ pids: Set<pid_t>, gen probeGen: UInt64, stage stageNow: Area, seen: Bool, inFullScreen: Bool)
-    {
+    private func findPip(
+        _ pids: Set<pid_t>, gen probeGen: UInt64, stage stageNow: Area, seen: Bool, inFullScreen: Bool,
+        savedPipAX: [CGWindowID: AXUIElement]
+    ) {
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self] content, _ in
             guard let self else { return }
             let candidates = (content?.windows ?? []).filter { w in
@@ -350,7 +359,8 @@ extension CanvasView {
                         mapsByPID[pid] = built
                         map = built
                     }
-                    guard let e = map[w.windowID] ?? cachedOtherDesktopWindow(w.windowID) else {
+                    guard let e = map[w.windowID] ?? savedPipAX[w.windowID] ?? cachedOtherDesktopWindow(w.windowID)
+                    else {
                         continue
                     }
                     let vals = axValues(e, [kAXSubroleAttribute, kAXTitleAttribute])
@@ -409,11 +419,13 @@ extension CanvasView {
         let target = CGPoint(x: pf.minX + u * pf.width, y: pf.minY + v * pf.height)
         let stage = stageBounds.at(CGPoint(x: pf.midX, y: pf.midY)) ?? pf
         pipInside = true
+        m.setPipBar(true)
         inAt = CACurrentMediaTime()
         handStill = 0
         wake()
         arrow.position = viewPoint
         cursor.isHidden = false
+        resetTransparentCursorToArrow()
         if arrow.contents == nil { refreshCursorShape() }
         warp(target)
         if let ax = t.ax {
@@ -441,10 +453,11 @@ extension CanvasView {
         }
     }
     /// Returns the live cursor cleanly from the hidden-display PiP window back to the canvas without jumping.
-    func leavePip(to screenPt: CGPoint? = nil) {
+    /// Pass `keepBar: true` when exiting onto the resize perimeter or header bridge so PiP chrome stays visible.
+    func leavePip(to screenPt: CGPoint? = nil, keepBar: Bool = false) {
         guard pipInside else { return }
         pipInside = false
-        mini?.setPipBar(false)
+        if !keepBar { mini?.setPipBar(false) }
         hand?.aim(nil)
         cursor.isHidden = true
         if let back = screenPt {
@@ -479,7 +492,7 @@ extension CanvasView {
         return menu
     }
 
-    private func pipSourceTile() -> Tile? {
+    func pipSourceTile() -> Tile? {
         guard let pipPid = pip?.pid else { return nil }
         let same = tiles.values.filter { $0.window != nil && !$0.closing && $0.pid == pipPid }
         return same.first(where: { $0.media == .recording })
@@ -497,8 +510,7 @@ extension CanvasView {
     /// A click at (u, v) of its picture, v from the top: the pointer goes to that point of the real window,
     /// clicks, and is back at once.
     func pipClick(_ u: CGFloat, _ v: CGFloat) {
-        guard let t = pip, let e = t.ax, !pipBusy, let back = CGEvent(source: nil)?.location else { return }
-        pipBusy = true
+        guard let t = pip, let e = t.ax, !pipBusy else { return }
         let pid = t.pid
         axQueue.async { [weak self, weak t] in
             AXUIElementPerformAction(e, kAXRaiseAction as CFString)
@@ -506,15 +518,13 @@ extension CanvasView {
             let f = t.flatMap { pipWindowFrame($0.id) } ?? axFrame(e)
             DispatchQueue.main.async {
                 guard let self else { return }
-                guard let t, !Tile.quitting, self.pip === t else {
-                    self.pipBusy = false
-                    return
-                }
+                guard let t, !Tile.quitting, self.pip === t, !self.pipBusy else { return }
                 let p = f.map { CGPoint(x: $0.minX + u * $0.width, y: $0.minY + v * $0.height) }
                 guard let p, self.stageBounds.contains(p), pipTop(p, pid: pid, id: t.id) else {
-                    self.pipBusy = false
                     return log("pip: no click, window \(t.id) is not on top at its place")
                 }
+                let back = CGEvent(source: nil)?.location ?? seenAt
+                self.pipBusy = true
                 func post(_ k: CGEventType) {
                     CGEvent(mouseEventSource: nil, mouseType: k, mouseCursorPosition: p, mouseButton: .left)?.post(
                         tap: .cghidEventTap)

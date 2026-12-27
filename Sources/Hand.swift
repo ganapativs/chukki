@@ -10,8 +10,11 @@ struct HandMap: Equatable {
     func drawn(_ p: CGPoint) -> CGPoint {
         let x = p.x - r.minX
         let y = p.y - r.minY
+        let kx = r.width > 0 && v.width > 0 ? v.width / r.width : k
+        let ky = r.height > 0 && v.height > 0 ? v.height / r.height : k
         return CGPoint(
-            x: v.minX + (whole ? edgeOut(x, r.width) : x) * k, y: v.maxY - (whole ? edgeOut(y, r.height) : y) * k)
+            x: v.minX + (whole ? edgeOut(x, r.width) : x) * kx,
+            y: v.maxY - (whole ? edgeOut(y, r.height) : y) * ky)
     }
     /// Another app's panel at f on the hidden display lies in the window, and you see all of it there. Zoomed in you
     /// see a part of the window, and a popover at its bottom is in the part you do not see.
@@ -115,7 +118,8 @@ final class Hand: NSObject {
     private var putGen: UInt64 = 0, activePutToken: UInt64 = 0
     // quiet: until then nothing is added (a click this app makes); sentAt: the last addition; taken: macOS was
     // seen to take one; misses: those it did not, before that; putting: true while put() sleeps outside lock
-    private var pace: Pace?, quiet = 0.0, moves: HIDMoves?, sentAt = 0.0, taken = false, misses = 0, putting = false
+    private var pace: Pace?, quiet = 0.0, moves: HIDMoves?, sentAt = 0.0, lastAdd: (dx: Int32, dy: Int32) = (0, 0),
+        taken = false, misses = 0, putting = false
     private var pendingCursor: (contents: Any?, size: CGSize, anchor: CGPoint, scale: CGFloat)?
     private var pendingScale: CGFloat?
     private var pendingRate: Float?
@@ -221,6 +225,12 @@ final class Hand: NSObject {
         }
         CFRunLoopWakeUp(l)
     }
+    /// True while `Hand` holds an active `HandMap` and drives cursor positioning off the main thread.
+    var isAimed: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return map != nil
+    }
     /// Which window has the pointer, each frame and at each way in; nil: none, or the real pointer is about to
     /// jump (warp).
     func aim(_ m: HandMap?) {
@@ -233,7 +243,15 @@ final class Hand: NSObject {
         if m == nil {
             at = nil
             pace = nil
+            lastAdd = (0, 0)
+            putting = false
             putGen &+= 1
+            activePutToken &+= 1
+        } else if let m, let wasMap,
+            m.r != wasMap.r || m.stage != wasMap.stage || abs(m.k - wasMap.k) > 0.01
+        {
+            pace = nil
+            lastAdd = (0, 0)
         }
         lock.unlock()
         if begins || ends, let l {
@@ -463,7 +481,16 @@ final class Hand: NSObject {
         lastStage = p
         if abs(m.k - 1) < 0.01 || moves == nil || CGEventSource.buttonState(.combinedSessionState, button: .center) {
             c = Pace(p)
+            lastAdd = (0, 0)
+        } else if !stageMoved, lastAdd != (0, 0) {
+            // If WindowServer dropped a relative HID add instead of moving the real cursor, reset pace cleanly
+            // after 20 ms rather than feeding `-add / k` backward into `c.at`.
+            if CACurrentMediaTime() - sentAt > 0.02 {
+                c = Pace(p)
+                lastAdd = (0, 0)
+            }
         } else {
+            if stageMoved { lastAdd = (0, 0) }
             c.take(p, m.k)
             // On scaled-up 4K Focus Mode (k > 1), coalesce sub-0.75 pt residuals while moving so tiny jitter does not
             // fire 120 Hz IOHIDPostEvent calls while keeping cursor-to-page hit-test alignment within ~1.5 screen pt.
@@ -475,6 +502,7 @@ final class Hand: NSObject {
         if add != (0, 0) {
             let tSent = CACurrentMediaTime()
             sentAt = tSent
+            lastAdd = add
             if moves?.move(add.dx, add.dy) != true {
                 misses = 5
             } else if !taken {
@@ -483,6 +511,7 @@ final class Hand: NSObject {
             if misses > 4 {
                 moves = nil
                 c = Pace(p)
+                lastAdd = (0, 0)
                 log("pointer: macOS takes no added moves: in a zoomed-out window it goes at the window's scale")
             }
         }

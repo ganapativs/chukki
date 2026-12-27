@@ -154,7 +154,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // Bottom-left vertical-tabs overshoot grace so bumping Chrome's `+` never flashes Chukki's toolbar over it.
     var toolbarDelay: DispatchWorkItem?, toolbarDeferred = false
     var ticks = 0, worstTick = 0.0, worstNow = 0.0, lastTick = 0.0, cursorSeen = Int32(0), cursorLost = false,
-        cursorReading = false, cursorHasArtwork = false
+        cursorReading = false, cursorHasArtwork = false, lastCursorTransparent = false
     // per second: ms from the stage frame (its displayTime) to the screen frame that shows it
     var lagSum = 0.0, lagN = 0, lagMax = 0.0
     var fpsBox: NSView?, fpsText: [NSTextField] = [], fpsLows: [Int] = []  // Meter.swift
@@ -714,6 +714,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var pip: Tile?, pipAt: CGPoint?, pipBusy = false, pipInside = false, pipStageFrame: CGRect?
     // floating windows moved to your screen, and where they were on the stage (pipsHome)
     var pipsOut: [CGWindowID: (e: AXUIElement, home: CGPoint)] = [:]
+    // persistent AX handles for known floating PiPs across Space switches and pipsOut moves (pruned on close)
+    var knownPipAX: [CGWindowID: AXUIElement] = [:]
     var stageMoves = 0  // Moves of the stage to the corner since it was last there; macOS may refuse it
     // read up to 30 times a second: the list of running apps is asked only when Chrome was not running or quit
     private var chromeApp: NSRunningApplication?
@@ -940,6 +942,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         _ = s.syncVisibilityState()
                     } else {
                         s.clearSwipeFreeze()
+                        s.schedulePipsHome()
                         let restored = s.syncVisibilityState()
                         if !restored, !s.outOfSight, !s.systemAsleep { s.updateLOD(force: true) }
                     }
@@ -1315,6 +1318,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         _ = s.syncVisibilityState()
                     } else {
                         s.clearSwipeFreeze()
+                        s.schedulePipsHome()
                         let restored = s.syncVisibilityState()
                         if !restored, !s.systemAsleep,
                             !s.lids.isEmpty

@@ -778,6 +778,7 @@ extension CanvasView {
             guard let t = tiles[id] else { continue }
             var s = t.slot % count
             if reserved.contains(s), let open = (0..<count).first(where: { !reserved.contains($0) }) {
+                if t === inside { releaseInsidePreservingSeenAt(why: "off the stage") }
                 s = open
                 t.slot = s
                 if t.staged, page?.id != t.id {
@@ -794,6 +795,7 @@ extension CanvasView {
                 (slot, tiles.values.filter { $0 !== t && $0.slot % count == slot }.count)
             }
             if let best = counts.min(by: { $0.1 < $1.1 })?.0 {
+                if t === inside { releaseInsidePreservingSeenAt(why: "off the stage") }
                 t.slot = best
                 if t.staged, page?.id != t.id {
                     t.staged = false

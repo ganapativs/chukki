@@ -3431,7 +3431,7 @@ extension CanvasView {
             if let content { machine(content, th, system: system) }
             if m.kind == .closeConfirm { closeConfirm?.paint(theme: th) }
         }
-        mini?.paintPipBar(th)
+        mini?.restyle(th)
         if let b = playBar {
             playBar = nil
             b.removeFromSuperview()
@@ -3799,14 +3799,7 @@ extension CanvasView {
                 miniNow = min(max(miniNow, 240), max(240, bounds.width * 0.6))
             }
             if !m.held {
-                let raw = miniFrame(m)
-                let minX = 16 + leftDockClearance()
-                let maxX = max(minX, bounds.maxX - raw.width - 16 - rightDockClearance())
-                let maxY = max(16, bounds.maxY - raw.height - 16 - notchOverlap)
-                let f = CGRect(
-                    x: min(max(raw.minX, minX), maxX).rounded(),
-                    y: min(max(raw.minY, 16), maxY).rounded(),
-                    width: raw.width, height: raw.height)
+                let f = miniFrame(m)
                 if m.placed != f || m.frame != f {
                     m.placed = f
                     m.frame = f

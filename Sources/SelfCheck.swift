@@ -4470,6 +4470,120 @@
                     && !CanvasView.shouldDeferLODOnGoIn(
                         hasActiveStream: true, paused: .shared, lod: LOD(res: 0.5, fps: 10)),
                 "20 Hz handWatch, throttled popup-free lookTimer, and live-stream goIn LOD deferral match spec")
+
+            // 13h. Cursor warp-in-flight, display-corner slip, per-axis HandMap, transparent cursor probe,
+            // MiniPlayer hit-zone classifier, pipsHome decision, and promoted-layer PiP fallback.
+            assert(
+                CanvasView.isWarpInFlight(
+                    at: CGPoint(x: 400, y: 300), lastWarp: 10.0, lastWarpTo: CGPoint(x: 2400, y: 1500), now: 10.02)
+                    && !CanvasView.isWarpInFlight(
+                        at: CGPoint(x: 2401, y: 1501), lastWarp: 10.0, lastWarpTo: CGPoint(x: 2400, y: 1500),
+                        now: 10.02)
+                    && !CanvasView.isWarpInFlight(
+                        at: CGPoint(x: 400, y: 300), lastWarp: 10.0, lastWarpTo: CGPoint(x: 2400, y: 1500), now: 10.07)
+                    && !CanvasView.isWarpInFlight(
+                        at: CGPoint(x: 400, y: 300), lastWarp: 0, lastWarpTo: CGPoint(x: 2400, y: 1500), now: 10.02),
+                "isWarpInFlight tracks unsettled warps within 60 ms / 4 pt settle radius")
+
+            let realDisplay = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+            let touchingStage = Area(each: [CGRect(x: 1728, y: 1117, width: 1808, height: 1135)])
+            let upperStage = Area(each: [CGRect(x: 1728, y: -1135, width: 1808, height: 1135)])
+            assert(
+                CanvasView.isDisplayCornerSlip(
+                    at: CGPoint(x: 1727, y: 1116), seenAt: CGPoint(x: 4, y: 4),
+                    stageBounds: touchingStage, realRects: [realDisplay])
+                    && CanvasView.isDisplayCornerSlip(
+                        at: CGPoint(x: 1727, y: 1), seenAt: CGPoint(x: 4, y: 1113),
+                        stageBounds: upperStage, realRects: [realDisplay])
+                    && !CanvasView.isDisplayCornerSlip(
+                        at: CGPoint(x: 1720, y: 1110), seenAt: CGPoint(x: 1715, y: 1105),
+                        stageBounds: touchingStage, realRects: [realDisplay])
+                    && !CanvasView.isDisplayCornerSlip(
+                        at: CGPoint(x: 500, y: 500), seenAt: CGPoint(x: 4, y: 4),
+                        stageBounds: touchingStage, realRects: [realDisplay]),
+                "isDisplayCornerSlip distinguishes opposite-corner stage escapes from ordinary moves")
+
+            // Per-axis HandMap.drawn preserves exact screen mapping while t.size != r.size mid-transition.
+            let transMap = HandMap(
+                r: CGRect(x: 2527, y: 1117, width: 2018, height: 1135),
+                v: CGRect(x: 0, y: 0, width: 1728, height: 1117),
+                b: CGRect(x: 0, y: 0, width: 1728, height: 1117), k: 1.0, whole: false,
+                stage: CGRect(x: 1728, y: 1117, width: 3616, height: 1135))
+            let midDrawn = transMap.drawn(CGPoint(x: 2527 + 1009, y: 1117 + 567.5))
+            assert(
+                abs(midDrawn.x - 864) < 0.01 && abs(midDrawn.y - 558.5) < 0.01,
+                "HandMap.drawn derives per-axis scale from v/r so mid-transition mappings never overshoot")
+
+            // Transparent cursor bitmap detection (CSS cursor: none vs visible arrow).
+            if let clearCtx = CGContext(
+                data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 128,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                let clearImg = clearCtx.makeImage(),
+                let arrowCG = NSCursor.arrow.image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            {
+                assert(
+                    CanvasView.isTransparentCGImage(clearImg) && !CanvasView.isTransparentCGImage(arrowCG),
+                    "isTransparentCGImage flags all-zero alpha bitmaps without false positives on visible cursors")
+            }
+
+            // MiniPlayer.classifyHit: exterior halo, 20x20 corners, 14 pt edges, 4 pt bridge, wings, and hysteresis.
+            let mBounds = CGRect(x: 0, y: 0, width: 412, height: 261)  // 400x225 pic + 6 halo + 30 pipHeader
+            let mBar = CGRect(x: 157, y: 235, width: 98, height: 26)
+            assert(
+                MiniPlayer.classifyHit(
+                    local: CGPoint(x: 6, y: 255), bounds: mBounds, isPip: true, pipBarFrame: mBar, pipBarVisible: true)
+                    == .outside
+                    && MiniPlayer.classifyHit(
+                        local: CGPoint(x: 406, y: 255), bounds: mBounds, isPip: true, pipBarFrame: mBar,
+                        pipBarVisible: true) == .outside
+                    && MiniPlayer.classifyHit(
+                        local: CGPoint(x: 2, y: 120), bounds: mBounds, isPip: true, pipBarFrame: mBar,
+                        pipBarVisible: true) == .resize(dx: -1, dy: 0)
+                    && MiniPlayer.classifyHit(
+                        local: CGPoint(x: 19, y: 19), bounds: mBounds, isPip: true, pipBarFrame: mBar,
+                        pipBarVisible: true) == .resize(dx: -1, dy: -1)
+                    && MiniPlayer.classifyHit(
+                        local: CGPoint(x: 190, y: 233), bounds: mBounds, isPip: true, pipBarFrame: mBar,
+                        pipBarVisible: true) == .pipBridge
+                    && MiniPlayer.classifyHit(
+                        local: CGPoint(x: 180, y: 248), bounds: mBounds, isPip: true, pipBarFrame: mBar,
+                        pipBarVisible: true) == .pipBar
+                    && MiniPlayer.classifyHit(
+                        local: CGPoint(x: 15, y: 120), bounds: mBounds, isPip: true, pipBarFrame: mBar,
+                        pipBarVisible: true, inset: MiniPlayer.edge + 2, corner: MiniPlayer.cornerEdge + 2)
+                        == .resize(dx: -1, dy: 0)
+                    && MiniPlayer.classifyHit(
+                        local: CGPoint(x: 15, y: 120), bounds: mBounds, isPip: true, pipBarFrame: mBar,
+                        pipBarVisible: true, inset: MiniPlayer.edge, corner: MiniPlayer.cornerEdge) == .videoBody,
+                "MiniPlayer.classifyHit handles exterior halo, corners, edges, bridge, wings, and 2 pt hysteresis")
+
+            // pipsHomeAction and promoted-layer direct new-window fallback.
+            let freshPlaces = [CGRect(x: 1800, y: 1159, width: 1704, height: 1041)]
+            let freshStage = Area(each: [CGRect(x: 1728, y: 1117, width: 1808, height: 1135)])
+            let staleHome = CGPoint(x: 4200, y: 1900)
+            let pipSz = CGSize(width: 479, height: 221)
+            let expectedSpot = pipSpot(pipSz, places: freshPlaces, busy: 0)!
+            assert(
+                CanvasView.pipsHomeAction(
+                    windowExists: false, isOnScreen: false, curSize: pipSz, places: freshPlaces, stage: freshStage,
+                    busySlot: 0, savedHome: staleHome) == .dropClosed
+                    && CanvasView.pipsHomeAction(
+                        windowExists: true, isOnScreen: true, curSize: pipSz, places: freshPlaces, stage: freshStage,
+                        busySlot: 0, savedHome: staleHome) == .keepFloatingOnScreen
+                    && CanvasView.pipsHomeAction(
+                        windowExists: true, isOnScreen: false, curSize: pipSz, places: freshPlaces, stage: freshStage,
+                        busySlot: 0, savedHome: staleHome) == .moveToStage(expectedSpot)
+                    && CanvasView.pipsHomeAction(
+                        windowExists: true, isOnScreen: false, curSize: pipSz, places: [], stage: freshStage,
+                        busySlot: nil, savedHome: staleHome) == .deferNoSpot
+                    && CanvasView.classifyDirectNewWindowFallback(
+                        liveLayer: 3, frame: CGRect(x: 1200, y: 800, width: 479, height: 221),
+                        subrole: kAXStandardWindowSubrole as String, title: "Picture-in-Picture")
+                        == .adoptFloatingPip
+                    && CanvasView.classifyDirectNewWindowFallback(
+                        liveLayer: 0, frame: CGRect(x: 1200, y: 800, width: 320, height: 120),
+                        subrole: kAXStandardWindowSubrole as String, title: "") == .excludePopup,
+                "pipsHomeAction computes fresh stage spots and promoted layer-3 PiPs bypass excludedPopups")
         }
     }
 #endif

@@ -6,8 +6,19 @@ import AppKit
 /// window's edge Chrome is in front, not this app. So the interval itself is set to 0 for this app, once: the hand
 /// is free 11 ms after a jump instead of 264 ms (do=holdtest). The call is deprecated, not gone; it is found by
 /// name, and a test row fails if it is missing.
+#if HOOKS
+    var warpHook: ((CGPoint) -> Void)?
+#endif
 func warp(_ p: CGPoint) {
     hand?.aim(nil)  // the next frame, or goIn, says where it is then
+    lastWarpTo = p
+    #if HOOKS
+        if let hook = warpHook {
+            hook(p)
+            lastWarp = CACurrentMediaTime()
+            return
+        }
+    #endif
     let t0 = CACurrentMediaTime()
     CGWarpMouseCursorPosition(p)
     slow("warp: the jump", t0)
@@ -22,7 +33,8 @@ func warp(_ p: CGPoint) {
 // Main thread: where you last saw the pointer, always a point of your screen: in a tile where it is drawn, never on
 // the hidden display.
 var seenAt = CGPoint.zero
-var lastWarp = 0.0  // main thread: when the pointer last jumped, 0 after the next move (pointer())
+var lastWarp = 0.0  // main thread: when the pointer last jumped, cleared once landed (!isWarpInFlight)
+var lastWarpTo = CGPoint.zero  // main thread: target screen/stage coordinate of the most recent warp()
 private let noJumpFreezeOK: Bool = {
     guard let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSetLocalEventsSuppressionInterval") else {
         log("pointer: CGSetLocalEventsSuppressionInterval not found, a jump may hold the pointer for 0.25 s")
@@ -255,9 +267,100 @@ extension CanvasView {
             seenAt = to
         }
     }
+    /// True while a recent `warp(_:)` to `lastWarpTo` has not yet landed in WindowServer.
+    static func isWarpInFlight(
+        at p: CGPoint, lastWarp: Double, lastWarpTo: CGPoint, now: Double,
+        window: Double = 0.06, settleRadius: CGFloat = 4
+    ) -> Bool {
+        lastWarp > 0 && now - lastWarp < window && hypot(p.x - lastWarpTo.x, p.y - lastWarpTo.y) > settleRadius
+    }
+
+    /// True when `p` slipped off-stage through the shared display-join corner onto the opposite real-display
+    /// corner far (`> 120 pt`) from the visible cursor `seenAt`.
+    static func isDisplayCornerSlip(
+        at p: CGPoint, seenAt: CGPoint, stageBounds: Area, realRects: [CGRect]
+    ) -> Bool {
+        guard seenAt != .zero, hypot(p.x - seenAt.x, p.y - seenAt.y) > 120,
+            !stageBounds.isEmpty, !stageBounds.contains(p)
+        else { return false }
+        let stageCorners = stageBounds.each.flatMap { s in
+            [
+                CGPoint(x: s.minX, y: s.minY), CGPoint(x: s.maxX, y: s.minY),
+                CGPoint(x: s.minX, y: s.maxY), CGPoint(x: s.maxX, y: s.maxY),
+            ]
+        }
+        for real in realRects {
+            let corners = [
+                CGPoint(x: real.minX, y: real.minY), CGPoint(x: real.maxX, y: real.minY),
+                CGPoint(x: real.minX, y: real.maxY), CGPoint(x: real.maxX, y: real.maxY),
+            ]
+            for c in corners where hypot(p.x - c.x, p.y - c.y) <= 24 {
+                if stageCorners.contains(where: { hypot(c.x - $0.x, c.y - $0.y) <= 4 }) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /// Captures the visible screen coordinate of the cursor in `t` before a stage, crop, size, or camera transition.
+    func currentScreenPointerForReanchor(_ t: Tile) -> CGPoint? {
+        guard inside === t else { return nil }
+        if let p = CGEvent(source: nil)?.location, stageBounds.contains(p),
+            !Self.isWarpInFlight(at: p, lastWarp: lastWarp, lastWarpTo: lastWarpTo, now: CACurrentMediaTime()),
+            let q = onCanvas(t, p, atStage: p)
+        {
+            return q
+        }
+        if seenAt != .zero { return seenAt }
+        return CGEvent(source: nil).flatMap { onCanvas(t, $0.location) }
+    }
+
+    /// Warps the real pointer into `t`'s current stage rect so the visible cursor stays anchored at `keep`,
+    /// preserves `seenAt = keep`, and immediately re-aims `hand` against the final `HandMap`.
+    @discardableResult
+    func reanchorPointerPreservingSeenAt(_ t: Tile, keep: CGPoint) -> CGPoint? {
+        guard inside === t, keep != .zero, let r = place(t), r.width > 4, r.height > 4,
+            let raw = onStage(t, keep)
+        else { return nil }
+        let q = CGPoint(
+            x: min(max(raw.x, r.minX + 2), r.maxX - 2),
+            y: min(max(raw.y, r.minY + 2), r.maxY - 2))
+        warp(q)
+        seenAt = keep
+        let map = handMap(t, r)
+        arrow.position = map.onGlass(map.drawn(q))
+        if hand == nil { cursor.position = arrow.position }
+        cursor.isHidden = false
+        hand?.aim(map)
+        return q
+    }
+
+    /// Exits `inside` cleanly while keeping the cursor pinned at its visible screen point `seenAt` (`yours: true`),
+    /// used before display or slot mutations shift the stage geometry under the pointer.
+    func releaseInsidePreservingSeenAt(why: String) {
+        guard let t = inside else { return }
+        let keep = currentScreenPointerForReanchor(t) ?? (seenAt != .zero ? seenAt : nil)
+        endInside(why: why, to: keep, yours: true)
+        if let keep {
+            warp(keep)
+            seenAt = keep
+        }
+    }
+
     /// Where the pointer at stage point p is drawn on your screen (screen points), 2 points inside the canvas.
     func onCanvas(_ t: Tile, _ p: CGPoint, seen: Bool = true, atStage: CGPoint? = nil) -> CGPoint? {
         guard let r = place(t), let win = window else { return nil }
+        // Never feed an off-stage real-screen point into stage-relative `drawn()`, which would clamp to `(2, 2)`.
+        if !stageBounds.isEmpty, !stageBounds.contains(p) {
+            if seen && t === inside, let hs = hand?.seen(at: atStage) {
+                let q = win.convertPoint(
+                    toScreen: convert(
+                        CGPoint(x: min(max(hs.x, 2), bounds.maxX - 2), y: min(max(hs.y, 2), bounds.maxY - 2)), to: nil))
+                return CGPoint(x: q.x, y: mainTop() - q.y)
+            }
+            return seenAt != .zero && !stageBounds.contains(seenAt) ? seenAt : p
+        }
         let at = (seen && t === inside ? hand?.seen(at: atStage) : nil) ?? drawn(p, t, r)
         let q = win.convertPoint(
             toScreen: convert(
@@ -288,12 +391,13 @@ extension CanvasView {
             (min(max((p.x - r.minX) / r.width, 0), 1), min(max((p.y - r.minY) / r.height, 0), 1))
         }  // no place: yours, with no spot to go back to
         leave()
+        let parked = seenAt != .zero ? seenAt : (CGEvent(source: nil)?.location ?? .zero)
         hold = holdStep(
             hold,
             .paused(
                 t,
                 uv.map {
-                    Spot(u: $0.0, v: $0.1, at: CGEvent(source: nil)?.location ?? .zero, since: CACurrentMediaTime())
+                    Spot(u: $0.0, v: $0.1, at: parked, since: CACurrentMediaTime())
                 }))  // at: where `leave` put the pointer
     }
     func held(_ t: Tile) -> Bool {
@@ -335,13 +439,15 @@ extension CanvasView {
                     case .away(let curTile, let curSpot?) = self.hold, curTile.id == tileID, curSpot == s,
                     self.window?.isOnActiveSpace == true, NSApp.isActive || self.familyFront, !self.held(curTile)
                 else { return }
+                self.topWindowCache = (number: me, point: CGPoint(x: nsPt.x, y: nsPt.y), at: CACurrentMediaTime())
                 let p = CGEvent(source: nil)?.location ?? .zero
                 self.hold = holdStep(self.hold, .spotDone)
                 guard hypot(p.x - curSpot.at.x, p.y - curSpot.at.y) < 40, self.tiles[curTile.id] === curTile,
                     curTile.staged, curTile.paused != .minimized, self.modal == nil, self.newWindowPopover == nil
                 else { return }  // minimized: its window is in the Dock
                 log("resume: back in window \(curTile.id) after a moment out you did not ask for")
-                self.goIn(curTile, u: curSpot.u, v: curSpot.v, click: false, fly: false)
+                // Re-enter at the pointer's actual current screen location so the visible cursor never jumps back.
+                self.backIn(curTile, p, edge: true)
             }
         }
     }
@@ -409,6 +515,7 @@ extension CanvasView {
         wake()
         arrow.position = drawn(target, t, liveRect)
         cursor.isHidden = false  // before the jump: no frame without a pointer
+        resetTransparentCursorToArrow()
         warp(target)
         hand?.aim(handMap(t, liveRect))
         inAt = CACurrentMediaTime()
@@ -427,9 +534,14 @@ extension CanvasView {
     }
     /// A point of the window on the stage, never on Chrome's resize border.
     private func spot(_ t: Tile, _ u: CGFloat, _ v: CGFloat, in r: CGRect) -> CGPoint {
-        let whole = edgeToEdge(t)
         let x = min(max(u, 0), 1) * r.width
         let y = min(max(v, 0), 1) * r.height
+        if page?.id == t.id {
+            return CGPoint(
+                x: r.minX + min(max(x, 1), max(1, r.width - 2)),
+                y: r.minY + min(max(y, 1), max(1, r.height - 2)))
+        }
+        let whole = edgeToEdge(t)
         let e = edgeBand + 1
         return CGPoint(
             x: r.minX + (whole ? edgeIn(x, r.width) : min(max(x, e), r.width - e)),
@@ -533,7 +645,8 @@ extension CanvasView {
                 edgeReleaseAt: edgeReleaseAt, edgeX: edgeReleaseX, edgeY: edgeReleaseY)
         else { return false }
         let f = screenRect(t)
-        guard f.contains(p), edge || (edgeToEdge(t) ? !atCorner(p, of: f, shown(t)) : inPage(p, of: f, shown(t))),
+        guard f.contains(p),
+            edge || page?.id == t.id || (edgeToEdge(t) ? !atCorner(p, of: f, shown(t)) : inPage(p, of: f, shown(t))),
             let w = window,
             // the cheap test first: this runs on every move while away is set
             w.isOnActiveSpace, drag == nil, tiles[t.id] === t, t.staged, t.paused == nil, modal == nil,
@@ -658,10 +771,13 @@ extension CanvasView {
 
     /// Warps a cursor that crossed onto the hidden virtual stage back to the nearest real-display point (using
     /// `seenAt + delta` only for in-flight warps within 50 ms so screenshot corner drags never teleport).
-    func clampPointerOffStage(_ p: CGPoint, delta: CGPoint = .zero, jumped: Bool = false) {
+    func clampPointerOffStage(
+        _ p: CGPoint, delta: CGPoint = .zero, jumped: Bool = false, warpAt: Double? = nil
+    ) {
         let realRects = NSScreen.screens.filter { !isChukkiStage($0.displayID) }.map { flipY($0.frame) }
+        let wAt = warpAt ?? lastWarp
         let to: CGPoint
-        if jumped, CACurrentMediaTime() - lastWarp < 0.05, seenAt != .zero,
+        if jumped, wAt > 0, CACurrentMediaTime() - wAt < 0.05, seenAt != .zero,
             let b = realRects.first(where: { $0.contains(seenAt) && !stageBounds.contains(seenAt) })
         {
             let d = handStep(delta.x, delta.y, jumped: true)
@@ -711,7 +827,13 @@ extension CanvasView {
                 return
             }
             if let p = CGEvent(source: nil)?.location, self.stageBounds.contains(p) {
-                self.clampPointerOffStage(p)
+                if Self.isWarpInFlight(
+                    at: p, lastWarp: lastWarp, lastWarpTo: lastWarpTo, now: now),
+                    !self.stageBounds.contains(lastWarpTo)
+                {
+                    return
+                }
+                self.clampPointerOffStage(p, jumped: lastWarp > 0, warpAt: lastWarp)
             }
             if !checking, now - self.shotCornerCheckAt >= 0.35 {
                 checking = true
@@ -787,9 +909,12 @@ extension CanvasView {
         let x = p.x - f.minX
         let y = p.y - f.minY
         let k = cam.scale * t.zoom
+        let kx = r.width > 0 && f.width > 0 ? f.width / r.width : k
+        let ky = r.height > 0 && f.height > 0 ? f.height / r.height : k
         let whole = edgeToEdge(t)
         return CGPoint(
-            x: r.minX + (whole ? edgeIn(x / k, r.width) : x / k), y: r.minY + (whole ? edgeIn(y / k, r.height) : y / k))
+            x: r.minX + (whole ? edgeIn(x / kx, r.width) : x / kx),
+            y: r.minY + (whole ? edgeIn(y / ky, r.height) : y / ky))
     }
     /// Where the pointer in tile t is drawn on the canvas (view points, y up), from where the real one is on
     /// its place r of the stage. Accepts a pre-read `stagePoint` from `frame()` to avoid redundant cursor IPC.
@@ -976,7 +1101,7 @@ extension CanvasView {
             return v.frame.contains(at)
         }
         if AuxTitledWindowCache.shared.containsInFront(at, of: window, in: self)
-            || (mini?.frame.contains(at) == true)
+            || (mini?.takesPointer(at: at) == true)
         {
             return (.own, nil)
         }
@@ -1025,6 +1150,17 @@ extension CanvasView {
             sourcePID: e.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) ?? 0)
     }
 
+    #if HOOKS
+        func testPointerEvent(
+            type: NSEvent.EventType, mine: Bool = true, delta: CGPoint = .zero,
+            modifiers: NSEvent.ModifierFlags = [], windowPoint: CGPoint = .zero, preReadStage: CGPoint?
+        ) {
+            pointerEvent(
+                type: type, mine: mine, delta: delta, modifiers: modifiers,
+                windowPoint: windowPoint, preReadStage: preReadStage)
+        }
+    #endif
+
     private func pointerEvent(
         type: NSEvent.EventType, mine: Bool, delta: CGPoint, modifiers: NSEvent.ModifierFlags,
         windowPoint: CGPoint, preReadStage: CGPoint?, sourcePID: Int64 = 0
@@ -1036,20 +1172,27 @@ extension CanvasView {
         syncPointerActive()
         let t0 = CACurrentMediaTime()
         defer { slow("pointer", t0) }
-        let jumped = lastWarp > 0  // no move since the last jump
-        if type == .mouseMoved { lastWarp = 0 }
         // where it is now, not where the event was: a move queued before a warp out of a tile still says
         // the stage. No stage (lid closed): no tile holds the pointer
         guard !stageBounds.isEmpty, var p = preReadStage ?? CGEvent(source: nil)?.location else {
             endInside(why: "no stage")
             return
         }
+        let warpInFlight = Self.isWarpInFlight(at: p, lastWarp: lastWarp, lastWarpTo: lastWarpTo, now: t0)
+        let jumped = lastWarp > 0  // no move since the last jump
+        let warpAt = lastWarp
+        if type == .mouseMoved, !warpInFlight { lastWarp = 0 }
         // over the line where two windows' parts of the hidden display meet: back to its own. Right after a
         // jump it is the old place, and the next move says the new one
         // a menu of this window reaches over the next part: the pointer goes along
         let onMenu = popups.contains { $0.frame.insetBy(dx: -8, dy: -8).contains(p) }
-        let part = inside.flatMap { t in
-            page?.id == t.id && pageWideCrop != nil ? place(t) : stageRect(t)
+        let part = inside.flatMap { t -> CGRect? in
+            if page?.id == t.id, let crop = pageWideCrop {
+                // Leave 16 pt of horizontal slack on the wide stage so edge pushes reach `edgeReleaseDecision`.
+                let stage = stageBounds.at(CGPoint(x: crop.midX, y: crop.midY)) ?? crop
+                return crop.insetBy(dx: -16, dy: 0).intersection(stage)
+            }
+            return stageRect(t)
         }
         let room = onMenu ? part.flatMap { stageBounds.at(CGPoint(x: $0.midX, y: $0.midY)) } : part
         if let i = inside, let d = room, !d.contains(p), stageBounds.contains(p) {
@@ -1057,7 +1200,6 @@ extension CanvasView {
             if jumped, type != .leftMouseDragged || t0 - inAt < 0.3 { return }
             p = CGPoint(x: min(max(p.x, d.minX + 1), d.maxX - 2), y: min(max(p.y, d.minY + 1), d.maxY - 2))
             warp(p)
-            lastWarp = 0
             // not a jump: the next crossing, in a drag too, comes back at once
             hand?.aim(place(i).map { handMap(i, $0) })
         } else if let d = room, p.x >= d.minX, p.y >= d.minY {
@@ -1065,6 +1207,9 @@ extension CanvasView {
         }  // past its outer edges lies no display: a hand that pushes there is at the edge
         // Live pointer inside a floating browser PiP (Google Meet): map 1:1 to canvas cursor and let macOS
         // deliver native hover, CSS tooltips, popups, clicks, right-clicks, and scrolling directly to Chrome.
+        if pipInside, !stageBounds.contains(p), warpInFlight, stageBounds.contains(lastWarpTo) {
+            return
+        }
         if pipInside, let m = mini, m.tile === pip, let pf = pipStageFrame, stageBounds.contains(p),
             window?.isOnActiveSpace == true, NSApp.isActive || familyFront
         {
@@ -1072,16 +1217,24 @@ extension CanvasView {
             let k = vf.width / max(pf.width, 1)
             let at = hand?.seen(at: p) ?? CGPoint(x: vf.minX + (p.x - pf.minX) * k, y: vf.maxY - (p.y - pf.minY) * k)
             if hand == nil { cursor.position = at }
-            m.setPipBar(at.y >= vf.maxY - 36)
+            m.setPipBar(true)
             if let w = window {
                 let q = w.convertPoint(toScreen: convert(at, to: nil))
                 seenAt = CGPoint(x: q.x, y: mainTop() - q.y)
             }
+            let local = m.convert(at, from: self)
+            let leaveZone = MiniPlayer.classifyHit(
+                local: local, bounds: m.bounds, isPip: true, pipBarFrame: m.pipBar.frame,
+                pipBarVisible: true, inset: MiniPlayer.edge, corner: MiniPlayer.cornerEdge)
             if NSEvent.pressedMouseButtons == 0,
-                !vf.insetBy(dx: 5, dy: 5).contains(at) || modifiers.contains(.option),
+                leaveZone != .videoBody || modifiers.contains(.option),
                 !holdsPointer(popups, p, place: pf)
             {
-                leavePip(to: seenAt)
+                let keepChrome = leaveZone != .outside
+                leavePip(to: seenAt, keepBar: keepChrome)
+                if keepChrome {
+                    m.updateActiveZone(leaveZone, option: modifiers.contains(.option))
+                }
             }
             return
         }
@@ -1089,23 +1242,39 @@ extension CanvasView {
         // "In a tile" means on the stage: a display change or a wake can move the stage away from under the
         // pointer.
         guard let t = inside, tiles[t.id] === t, let r = place(t), stageBounds.contains(p) else {
-            if inside != nil { endInside(why: "off the stage") }  // its didSet is not run on every move over the canvas
+            if inside != nil {
+                if !stageBounds.contains(p), warpInFlight, stageBounds.contains(lastWarpTo) {
+                    return
+                }
+                if !stageBounds.contains(p) {
+                    let realRects = NSScreen.screens.filter { !isChukkiStage($0.displayID) }.map { flipY($0.frame) }
+                    if Self.isDisplayCornerSlip(at: p, seenAt: seenAt, stageBounds: stageBounds, realRects: realRects) {
+                        let keep = seenAt
+                        endInside(why: "edge", to: keep, yours: true)
+                        warp(keep)
+                        seenAt = keep
+                        return
+                    }
+                }
+                endInside(why: "off the stage")
+            }  // its didSet is not run on every move over the canvas
             if !stageBounds.contains(p) { seenAt = p }
             // a fast hand crossed the one point where the two displays meet, or a jump out of a tile
             // has not landed yet: clamp back to the nearest real display corner (or warp-in-flight spot).
             if stageBounds.contains(p) {
-                clampPointerOffStage(p, delta: delta, jumped: jumped)
+                if warpInFlight, !stageBounds.contains(lastWarpTo) { return }
+                clampPointerOffStage(p, delta: delta, jumped: jumped, warpAt: warpAt)
             } else if mine, type == .leftMouseDown {
                 let pt = convert(windowPoint, from: nil)
                 // Only dismiss from the monitor when clicking another bar; empty-canvas and tile clicks are
                 // dismissed AND consumed inside mouseDown/rightMouseDown so clicks never bleed through.
                 if let pop = newWindowPopover, !pop.frame.contains(pt),
-                    onBars(pt) || mini?.frame.contains(pt) == true,
+                    onBars(pt) || mini?.takesPointer(at: pt) == true,
                     toolButtons.first.map({ $0.convert($0.bounds, to: self).contains(pt) }) != true
                 {
                     closeNewWindowPopover(animated: true)
                 }
-                barPressed = onBars(pt) || mini?.frame.contains(pt) == true
+                barPressed = onBars(pt) || mini?.takesPointer(at: pt) == true
             } else if mine, type == .leftMouseUp || type == .rightMouseDown {
                 let wasBar = barPressed
                 if type == .leftMouseUp {
@@ -1114,14 +1283,14 @@ extension CanvasView {
                 }
                 let pt = convert(windowPoint, from: nil)
                 if type == .rightMouseDown, let pop = newWindowPopover, !pop.frame.contains(pt),
-                    onBars(pt) || mini?.frame.contains(pt) == true,
+                    onBars(pt) || mini?.takesPointer(at: pt) == true,
                     toolButtons.first.map({ $0.convert($0.bounds, to: self).contains(pt) }) != true
                 {
                     closeNewWindowPopover(animated: true)
                 }
                 // the end of a drag by the browser's header is no click outside, whoever saw it first (endLostPress)
                 if !onMap, !wasBar, type == .rightMouseDown || !pressOver, drag?.carried != true, !onBars(pt),
-                    mini?.frame.contains(pt) != true
+                    mini?.takesPointer(at: pt) != true
                 {
                     hold = holdStep(hold, .clickOutside)
                     // a click on the canvas outside the window: it is no longer yours, and no 2 s look
@@ -1249,10 +1418,11 @@ extension CanvasView {
                 fadeBars()
             }  // over the window they only go: out comes from the canvas
             let u = underPointer(at, tiles: false).0
-            // Only leave the tile for a bar when the user actually moved onto it; a PlayBar appearing or growing
-            // under a stationary scrolling pointer must never break tile scroll focus.
+            // Only leave the tile for a bar or mini player when the user actually moved onto it; a PlayBar or
+            // MiniPlayer appearing or settling under a stationary pointer must never kick the pointer out.
             let movedDist = hypot(delta.x, delta.y)
-            if u == .own || (u == .bar && movedDist > 0.5) {
+            let miniHit = mini?.takesPointer(at: at) == true
+            if (u == .own && (!miniHit || movedDist > 0.5)) || (u == .bar && movedDist > 0.5) {
                 return goOut(t, p, why: u == .own ? "own window" : "bar")
             }
             dwell(at)  // Before the panel: out on another app's window the bars go too.
@@ -1821,11 +1991,14 @@ extension CanvasView {
                 // The pointer past the window's edge with no menu there (pointer() asked this
                 // look), or a menu that held it has closed: out. There is no hold at the edge,
                 // since a hold made the pointer stick around the border.
-                if let q = CGEvent(source: nil)?.location, stage.contains(q),
-                    self.pastEdge(t, q, r, self.drawn(q, t, r)), self.onView(self.drawn(q, t, r)),
-                    NSEvent.pressedMouseButtons == 0, !self.held(t), !holdsPointer(mine, q, place: r)
-                {
-                    return self.goOut(t, q, why: "edge")
+                if let q = CGEvent(source: nil)?.location, stage.contains(q) {
+                    let pq = hand?.paced(q) ?? q
+                    let at = self.drawn(pq, t, r)
+                    if self.pastEdge(t, pq, r, at), self.onView(at),
+                        NSEvent.pressedMouseButtons == 0, !self.held(t), !holdsPointer(mine, q, place: r)
+                    {
+                        return self.goOut(t, q, why: "edge")
+                    }
                 }
                 if !over.isEmpty {
                     self.wideTill = max(self.wideTill, CACurrentMediaTime() + 0.5)

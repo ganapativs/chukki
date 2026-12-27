@@ -73,6 +73,7 @@ extension CanvasView {
     func pageStart(_ t: Tile) {
         // Chrome says each step of its way in and out, and the window list says it every 2 s: one hold only
         guard page == nil, let d = stageRect(t) else { return }
+        let keepSeen = currentScreenPointerForReanchor(t)
         let startAt = CACurrentMediaTime()
         let preCam = fly?.to ?? steering?.to ?? cam
         let origin: PageOrigin
@@ -131,6 +132,7 @@ extension CanvasView {
         } else {
             t.region = d
         }
+        if let keepSeen { reanchorPointerPreservingSeenAt(t, keep: keepSeen) }
         log("full screen: window \(t.id) stays, on a hidden display of \(Int(d.width))x\(Int(d.height))")
 
         // Open opaque cinema black curtain first, then snap chrome/tiles/camera atomically behind it (never glide).
@@ -160,6 +162,7 @@ extension CanvasView {
     /// Atomically snaps tile visibility, black backdrop, and camera behind the opaque cinema black curtain.
     private func snapBehindPageCurtain(_ t: Tile) {
         guard page?.id == t.id, tiles[t.id] === t else { return }
+        let keepSeen = currentScreenPointerForReanchor(t)
         hideNearShade()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -188,6 +191,7 @@ extension CanvasView {
         steering = nil
         apply()
         CATransaction.commit()
+        if let keepSeen { reanchorPointerPreservingSeenAt(t, keep: keepSeen) }
         fadeBars()
     }
 
@@ -285,6 +289,7 @@ extension CanvasView {
                     guard let self, let t, !Tile.quitting, self.page?.id == t.id, self.tiles[t.id] === t,
                         self.stageParts > 1
                     else { return }
+                    let keepSeen = self.currentScreenPointerForReanchor(t)
                     let refined = Self.centeredWideStageCrop(
                         stage: fullStage, partWidth: partWidth, contentSpanWidth: spanW)
                     if abs(refined.width - curCrop.width) > 2 {
@@ -302,7 +307,11 @@ extension CanvasView {
                         self.wake()
                         self.uncoverPage()
                     }
-                    if self.inside === t, let r = self.place(t) { hand?.aim(self.handMap(t, r)) }
+                    if let keepSeen {
+                        self.reanchorPointerPreservingSeenAt(t, keep: keepSeen)
+                    } else if self.inside === t, let r = self.place(t) {
+                        hand?.aim(self.handMap(t, r))
+                    }
                 }
             }
         }
@@ -335,13 +344,18 @@ extension CanvasView {
                 log(
                     "full screen: window \(t.id) \(there ? "fills the hidden display" : "did NOT fill it") after \(n) looks, \(Int((CACurrentMediaTime() - at) * 1000)) ms for the last"
                 )
+                let keepSeen = self.currentScreenPointerForReanchor(t)
                 t.region = to
                 t.hold(0)
                 self.takeSize(t, to.size)
                 // Only snap camera immediately if `t.sizing == nil`; otherwise `sized(t)` snaps `cam` atomically with
                 // `setSize(t)` when the narrowed frame arrives, preventing a temporary +11.6% zoom-crop pop.
                 if t.sizing == nil { self.snapPageCamera(t) }
-                if self.inside === t { hand?.aim(self.handMap(t, to)) }
+                if let keepSeen {
+                    self.reanchorPointerPreservingSeenAt(t, keep: keepSeen)
+                } else if self.inside === t {
+                    hand?.aim(self.handMap(t, to))
+                }
                 self.fadeBars()
                 self.wake()
                 if !afterNarrow { self.filmPlays(t, startAt: startAt, targetSize: to.size) }
@@ -468,6 +482,7 @@ extension CanvasView {
     /// curtain once a clean post-Space frame lands.
     func pageEnd(_ t: Tile) {
         guard let p = page, p.id == t.id else { return }
+        let keepSeen = currentScreenPointerForReanchor(t)
         let savedOrigin = pageOrigin
         let there = focus === t && (pageGlidePending == t.id || (fly?.to ?? cam).near(tileView(t)))
         let enterCovered = pageCover?.closing == false
@@ -480,6 +495,8 @@ extension CanvasView {
             closeFilm(t, instantBlack: enterCovered)
         }
         page = nil
+        resetTransparentCursorToArrow()
+        if let keepSeen { reanchorPointerPreservingSeenAt(t, keep: keepSeen) }
         t.setSkipVideoLook(false)
         playBar?.hear()
         pageOutAt = exitStartAt
@@ -497,7 +514,7 @@ extension CanvasView {
                 self.uncoverPage()
                 return
             }
-            self.restorePageOrigin(savedOrigin, fallback: p, for: t, there: there)
+            self.restorePageOrigin(savedOrigin, fallback: p, for: t, there: there, keepSeen: keepSeen)
             self.finishCloseFilm(t, exitStartAt: exitStartAt)
         }
 
@@ -517,8 +534,10 @@ extension CanvasView {
     }
 
     private func restorePageOrigin(
-        _ origin: PageOrigin?, fallback p: (id: CGWindowID, was: CGSize, mine: Bool), for t: Tile, there: Bool
+        _ origin: PageOrigin?, fallback p: (id: CGWindowID, was: CGSize, mine: Bool), for t: Tile, there: Bool,
+        keepSeen: CGPoint?
     ) {
+        let keep = currentScreenPointerForReanchor(t) ?? keepSeen
         let origin =
             origin
             ?? (p.mine
@@ -749,6 +768,21 @@ extension CanvasView {
         }
 
         t.region = place(t)
+        if inside === t, let keep {
+            let f = screenRect(t)
+            let vp = viewPoint(keep)
+            let validInTile =
+                f.width > 0 && f.height > 0 && f.contains(keep)
+                && (edgeToEdge(t) ? !atCorner(keep, of: f, shown(t)) : inPage(keep, of: f, shown(t)))
+                && underPointer(vp).1 === t
+            if validInTile {
+                reanchorPointerPreservingSeenAt(t, keep: keep)
+            } else {
+                endInside(why: "overview", to: keep, yours: false)
+                warp(keep)
+                seenAt = keep
+            }
+        }
         if t.ax != nil {
             t.staged = false
             stageIt(t)

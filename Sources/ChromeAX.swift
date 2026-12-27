@@ -566,9 +566,12 @@ func otherDesktopWindowsAsync(
             for id in notFound {
                 let misses = (otherMissed[id]?.n ?? 0) + 1
                 otherMissed[id] = (finishedAt, misses)
-                // Only park permanently in `otherFailed` after 3 exponential-backoff misses so one transient
-                // AX miss still retries via `missWait`.
-                if misses >= 3 { otherFailed.insert(id) }
+                // Only park permanently in `otherFailed` after 3 exponential-backoff misses, and never permanently
+                // suppress floating PiP windows whose Spaces can change when the user returns to Chukki.
+                if misses >= 3 {
+                    let live = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first
+                    if live.flatMap(pipOwner) == nil { otherFailed.insert(id) }
+                }
             }
         }
         otherScanning = false
@@ -580,6 +583,12 @@ func otherDesktopWindowsAsync(
         if !found.isEmpty { onFound() }
     }
     return snapshot
+}
+/// Clears permanent off-Space AX lookup failures when returning to Chukki's Space so stranded windows can retry.
+func clearOtherDesktopFailures() {
+    otherLock.lock()
+    otherFailed.removeAll()
+    otherLock.unlock()
 }
 /// Read-only lookup into the shared other-desktop AX cache without mutating it or tripping the 10 s global scan gate.
 func cachedOtherDesktopWindow(_ id: CGWindowID) -> AXUIElement? {

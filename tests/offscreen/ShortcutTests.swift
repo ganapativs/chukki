@@ -4288,6 +4288,7 @@ private func exposeAndTelemetryPerfChecks(_ ok: (String, Bool) -> Void) {
     }
 
     scenarioMatrixTests(ok)
+    renderCursorAndPipRegressions(ok)
 }
 
 /// Cross-scenario regression suite covering move-out/bring-back, display/resolution transitions,
@@ -4777,5 +4778,619 @@ private func scenarioMatrixTests(_ ok: (String, Bool) -> Void) {
         ok(
             "graveyard restores zoom/size/name/colour after launchIDs expire and multi-profile Brave matching filters profiles",
             restoredAllFour && rejectsOtherProfile && acceptsAskedProfile)
+    }
+}
+
+private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
+    let savedGate = DisplayGate.lastChange
+    defer { DisplayGate.lastChange = savedGate }
+    func makeCanvas(size: CGSize = CGSize(width: 1728, height: 1117)) -> (CanvasView, NSWindow) {
+        let v = CanvasView(frame: CGRect(origin: .zero, size: size))
+        v.wantsLayer = true
+        let w = CanvasWindow(contentRect: v.bounds, styleMask: .borderless, backing: .buffered, defer: true)
+        w.isReleasedWhenClosed = false
+        w.contentView = v
+        return (v, w)
+    }
+
+    // 1. Warp-in-flight race suite + onCanvas off-stage guard + clampPointerOffStage preserved warpAt.
+    do {
+        let (v, _) = makeCanvas()
+        var warped: [CGPoint] = []
+        let savedSeen = seenAt
+        let savedWarp = lastWarp
+        let savedWarpTo = lastWarpTo
+        warpHook = { warped.append($0) }
+        defer {
+            warpHook = nil
+            seenAt = savedSeen
+            lastWarp = savedWarp
+            lastWarpTo = savedWarpTo
+        }
+        let stage = CGRect(x: 1728, y: 1117, width: 1808, height: 1135)
+        let place0 = CGRect(x: 1800, y: 1159, width: 1704, height: 1041)
+        v.stageBounds = Area(each: [stage])
+        v.places = [place0]
+        v.stageParts = 1
+        let t = v.add(id: 9701, window: nil2(), size: place0.size, centre: .zero, appearing: false)
+        t.staged = true
+        v.focus = t
+        v.cam = v.tileView(t)
+        v.apply()
+
+        // Race A: goIn in flight (real-screen queued .mouseMoved must NOT exit with "off the stage").
+        v.hold = .inside(t)
+        seenAt = CGPoint(x: 800, y: 500)
+        warp(CGPoint(x: 2600, y: 1650))
+        warped.removeAll()
+        v.testPointerEvent(type: .mouseMoved, delta: CGPoint(x: 2, y: 0), preReadStage: CGPoint(x: 802, y: 500))
+        ok(
+            "warpInFlight prevents goIn queued mouseMoved from firing off-the-stage exit",
+            v.inside === t && lastWarp > 0)
+
+        // Race B: goOut/leaveTile in flight (stage queued .mouseMoved must NOT clamp to real corner).
+        v.hold = .away(t, nil)
+        seenAt = CGPoint(x: 800, y: 500)
+        warp(CGPoint(x: 800, y: 500))
+        warped.removeAll()
+        v.testPointerEvent(type: .mouseMoved, delta: CGPoint(x: 1, y: 0), preReadStage: CGPoint(x: 2600, y: 1650))
+        ok("warpInFlight prevents goOut queued mouseMoved from clamping onto corner", warped.isEmpty && lastWarp > 0)
+
+        // Race C: enterPip in flight (real-screen queued .mouseMoved must NOT call leavePip).
+        let pTile = Tile(id: 9702, window: nil2(), size: CGSize(width: 400, height: 225), origin: .zero)
+        v.pip = pTile
+        v.pipStageFrame = CGRect(x: 3000, y: 1800, width: 400, height: 225)
+        v.updateMini()
+        v.pipInside = true
+        warp(CGPoint(x: 3200, y: 1900))
+        warped.removeAll()
+        v.testPointerEvent(type: .mouseMoved, delta: CGPoint(x: 1, y: 0), preReadStage: CGPoint(x: 800, y: 500))
+        ok("warpInFlight prevents enterPip queued mouseMoved from calling leavePip", v.pipInside && warped.isEmpty)
+        v.pipInside = false
+        v.endMini()
+        v.pip = nil
+
+        // onCanvas off-stage guard: passing real-screen p returns seenAt instead of clamping to (2, 2).
+        v.hold = .inside(t)
+        seenAt = CGPoint(x: 780, y: 490)
+        let mappedOffStage = v.onCanvas(t, CGPoint(x: 780, y: 490))
+        ok(
+            "onCanvas off-stage guard returns seenAt instead of clamping to (2, 2)",
+            mappedOffStage == CGPoint(x: 780, y: 490))
+
+        // clampPointerOffStage uses seenAt + delta when jumped with preserved warpAt within 50 ms.
+        v.hold = .free
+        let realScreen = NSScreen.screens.first { !isChukkiStage($0.displayID) }.map { flipY($0.frame) }
+        if let realScreen, !stage.contains(CGPoint(x: realScreen.midX, y: realScreen.midY)) {
+            let safeSeen = CGPoint(x: realScreen.midX, y: realScreen.midY)
+            seenAt = safeSeen
+            let freshWarpAt = CACurrentMediaTime()
+            lastWarp = 0  // even if cleared, preserved warpAt lets seenAt + delta run
+            warped.removeAll()
+            v.clampPointerOffStage(
+                CGPoint(x: stage.minX + 50, y: stage.minY + 50), delta: CGPoint(x: 4, y: -3), jumped: true,
+                warpAt: freshWarpAt)
+            ok(
+                "clampPointerOffStage preserves seenAt when jumped within 50 ms",
+                warped.last.map { hypot($0.x - safeSeen.x, $0.y - safeSeen.y) < 10 } == true)
+        }
+    }
+
+    // 2. PageFull cursor screen-anchor invariance across pageStart, crop refine, narrowStage, Sizes.sized, and pageEnd.
+    do {
+        let (v, _) = makeCanvas()
+        var warped: [CGPoint] = []
+        let savedSeen = seenAt
+        let savedWarp = lastWarp
+        let savedWarpTo = lastWarpTo
+        warpHook = { warped.append($0) }
+        defer {
+            warpHook = nil
+            seenAt = savedSeen
+            lastWarp = savedWarp
+            lastWarpTo = savedWarpTo
+        }
+        let wideStage = CGRect(x: 1728, y: 1117, width: 3616, height: 1135)
+        let p0 = CGRect(x: 1800, y: 1159, width: 1704, height: 1041)
+        let p1 = CGRect(x: 3608, y: 1159, width: 1704, height: 1041)
+        v.stageBounds = Area(each: [wideStage])
+        v.places = [p0, p1]
+        v.stageParts = 2
+        let t = v.add(id: 9710, window: nil2(), size: p0.size, centre: .zero, appearing: false)
+        t.staged = true
+        t.slot = 0
+        v.focus = t
+        v.cam = v.tileView(t)
+        v.apply()
+
+        func screenOfStage(_ tile: Tile, _ stagePt: CGPoint) -> CGPoint? {
+            guard let r = v.place(tile), let win = v.window else { return nil }
+            let at = v.drawn(stagePt, tile, r)
+            let q = win.convertPoint(toScreen: v.convert(at, to: nil))
+            return CGPoint(x: q.x, y: mainTop() - q.y)
+        }
+
+        // Entering PageFull from slot 0 (left half of screen) preserves seenAt <= 1 pt.
+        let keepLeft = v.screenRect(t).origin.applying(.init(translationX: 260, y: 310))
+        v.hold = .inside(t)
+        seenAt = keepLeft
+        warped.removeAll()
+        v.pageStart(t)
+        let afterStartStage = warped.last
+        let afterStartScreen = afterStartStage.flatMap { screenOfStage(t, $0) }
+        let startOK =
+            seenAt == keepLeft
+            && afterStartScreen.map { hypot($0.x - keepLeft.x, $0.y - keepLeft.y) <= 1.0 } == true
+        ok("pageStart wide 2-place slot 0 preserves seenAt within 1 pt", startOK)
+
+        // Wide-stage crop refinement (2018 -> 1808, minX +105) preserves seenAt <= 1 pt.
+        let refined = CGRect(x: 2632, y: 1117, width: 1808, height: 1135)
+        v.pageWideCrop = refined
+        t.region = refined
+        warped.removeAll()
+        v.reanchorPointerPreservingSeenAt(t, keep: keepLeft)
+        let refinedScreen = warped.last.flatMap { screenOfStage(t, $0) }
+        ok(
+            "waitAndRefineWideCrop reanchor preserves seenAt within 1 pt",
+            seenAt == keepLeft && refinedScreen.map { hypot($0.x - keepLeft.x, $0.y - keepLeft.y) <= 1.0 } == true)
+
+        // Narrowing stage (3616 -> 1808) with pointer in right half keeps inside === t and seenAt <= 1 pt.
+        let keepRight = v.screenRect(t).origin.applying(.init(translationX: 1450, y: 520))
+        seenAt = keepRight
+        v.reanchorPointerPreservingSeenAt(t, keep: keepRight)
+        let narrowStage = CGRect(x: 1728, y: 1117, width: 1808, height: 1135)
+        v.pageWideCrop = nil
+        v.stageParts = 1
+        v.stageBounds = Area(each: [narrowStage])
+        t.region = v.stageRect(t)
+        warped.removeAll()
+        v.reanchorPointerPreservingSeenAt(t, keep: keepRight)
+        let narrowTarget = warped.last
+        let narrowScreen = narrowTarget.flatMap { screenOfStage(t, $0) }
+        ok(
+            "narrowStage reanchor lands inside narrowed rect and preserves seenAt within 1 pt",
+            v.inside === t && narrowTarget.map { narrowStage.contains($0) } == true && seenAt == keepRight
+                && narrowScreen.map { hypot($0.x - keepRight.x, $0.y - keepRight.y) <= 1.0 } == true)
+
+        // Sizes.sized during PageFull snaps cam BEFORE reanchor warp, preserves seenAt, and apply() updates lastMove.
+        let prevSize = t.size
+        t.sizing = (CACurrentMediaTime(), nil, prevSize, nil)
+        t.size = narrowStage.size
+        warped.removeAll()
+        v.lastMove = 0
+        v.sized(t)
+        let sizedScreen = warped.last.flatMap { screenOfStage(t, $0) }
+        ok(
+            "Sizes.sized snaps PageFull cam before reanchor warp and updates lastMove",
+            v.cam.near(v.tileView(t)) && seenAt == keepRight && v.lastMove > 0
+                && sizedScreen.map { hypot($0.x - keepRight.x, $0.y - keepRight.y) <= 1.0 } == true)
+        ok(
+            "shouldDeferLinkToHand is false when hand is nil/unaimed or immediately after apply()",
+            !v.shouldDeferLinkToHand(now: CACurrentMediaTime()))
+
+        // PageFull edgeToEdge is false and backIn allows bottom-left / bottom-right corners.
+        ok("edgeToEdge is false during PageFull", !v.edgeToEdge(t))
+
+        // pageEnd back to Overview when keepSeen falls outside restored tile releases cleanly at exact keepSeen.
+        let overviewCam = Camera(scale: 0.35, offset: CGPoint(x: 120, y: 120))
+        v.pageOrigin = .overview(was: p0.size, cam: overviewCam, nearFull: false)
+        let winTopRight = v.window!.convertPoint(toScreen: v.convert(CGPoint(x: 1690, y: 40), to: nil))
+        let outsideKeep = CGPoint(x: winTopRight.x, y: mainTop() - winTopRight.y)
+        seenAt = outsideKeep
+        v.hold = .inside(t)
+        warped.removeAll()
+        v.pageCover = nil
+        v.pageEnd(t)
+        let endDeadline = CACurrentMediaTime() + 0.5
+        while v.inside != nil && CACurrentMediaTime() < endDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        ok(
+            "pageEnd to Overview releases inside cleanly at exact keepSeen when outside restored tile",
+            v.inside == nil && v.away == nil && seenAt == outsideKeep && warped.last == outsideKeep)
+    }
+
+    // 3. PageFull display-corner slip + wide-stage 16 pt horizontal slack + transparent cursor recovery.
+    do {
+        let (v, _) = makeCanvas()
+        var warped: [CGPoint] = []
+        let savedSeen = seenAt
+        let savedWarp = lastWarp
+        let savedWarpTo = lastWarpTo
+        warpHook = { warped.append($0) }
+        defer {
+            warpHook = nil
+            seenAt = savedSeen
+            lastWarp = savedWarp
+            lastWarpTo = savedWarpTo
+        }
+        let realRect =
+            NSScreen.screens.first { !isChukkiStage($0.displayID) }.map { flipY($0.frame) }
+            ?? CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        let stage = CGRect(x: realRect.maxX, y: realRect.maxY, width: 1808, height: 1135)
+        v.stageBounds = Area(each: [stage])
+        v.places = [CGRect(x: stage.minX + 72, y: stage.minY + 42, width: 1704, height: 1041)]
+        v.stageParts = 1
+        let t = v.add(id: 9715, window: nil2(), size: stage.size, centre: .zero, appearing: false)
+        t.staged = true
+        v.focus = t
+        v.full = (t.id, stage.size)
+        v.page = (t.id, stage.size, false)
+        v.cam = v.tileView(t)
+        v.apply()
+        v.hold = .inside(t)
+        lastWarp = 0
+        let cornerSeen = CGPoint(x: realRect.minX + 4, y: realRect.minY + 4)
+        seenAt = cornerSeen
+        warped.removeAll()
+        v.testPointerEvent(
+            type: .mouseMoved, delta: CGPoint(x: -1, y: -1),
+            preReadStage: CGPoint(x: realRect.maxX - 1, y: realRect.maxY - 1))
+        ok(
+            "display-corner slip exits cleanly at seenAt with yours=true instead of stranding at opposite corner",
+            v.inside == nil && v.away === t && seenAt == cornerSeen && warped.last == cornerSeen)
+
+        // Wide-stage pageWideCrop 16 pt horizontal slack reaches edgeReleaseDecision without warp-clamping back.
+        let wideStage = CGRect(x: realRect.maxX, y: realRect.maxY, width: 3616, height: 1135)
+        let crop = CGRect(x: wideStage.minX + 799, y: wideStage.minY, width: 2018, height: 1135)
+        v.stageBounds = Area(each: [wideStage])
+        v.stageParts = 2
+        v.pageWideCrop = crop
+        t.size = crop.size
+        v.setSize(t, centre: .zero)
+        v.cam = v.tileView(t)
+        v.apply()
+        v.hold = .inside(t)
+        v.edgeDwellStart = 0
+        lastWarp = 0
+        warped.removeAll()
+        // Push 8 pt past left edge of crop (inside 16 pt slack): must arm edgeDwellStart instead of warping back.
+        v.testPointerEvent(
+            type: .mouseMoved, delta: CGPoint(x: -8, y: 0),
+            preReadStage: CGPoint(x: crop.minX - 8, y: crop.midY))
+        ok(
+            "wide-stage pageWideCrop 16 pt slack lets edge pushes arm edgeReleaseDecision without clamping",
+            v.inside === t && v.edgeDwellStart > 0 && warped.isEmpty)
+
+        // Transparent cursor recovery: resetTransparentCursorToArrow restores .arrow immediately on frame 0,
+        // and refreshCursorShape is not blocked by edgePast != 0 while lastCursorTransparent is true.
+        v.lastCursorTransparent = true
+        v.edgePast = 12
+        v.cursor.contents = nil
+        v.resetTransparentCursorToArrow()
+        let recoveredArrow = !v.lastCursorTransparent && v.cursorHasArtwork && (hand != nil || v.cursor.contents != nil)
+        v.edgePast = 0
+        ok("resetTransparentCursorToArrow clears transparent flag and paints arrow immediately", recoveredArrow)
+
+        // Hand.isAimed, Hand.aim(nil) clearing putting/token, and Hand.aim(changedMap) pace reset.
+        if let testHand = Hand(v, moved: {}) {
+            defer { testHand.stop() }
+            let initiallyUnaimed = !testHand.isAimed
+            let m1 = HandMap(
+                r: CGRect(x: 1800, y: 1159, width: 1704, height: 1041),
+                v: CGRect(x: 0, y: 0, width: 1728, height: 1117),
+                b: v.bounds, k: 1.0, whole: false,
+                stage: CGRect(x: 1728, y: 1117, width: 1808, height: 1135))
+            testHand.aim(m1)
+            let aimedNow = testHand.isAimed
+            testHand.put(CGPoint(x: 2200, y: 1500)) {}
+            testHand.aim(nil)
+            let unaimedAfterNil = !testHand.isAimed
+            let m2 = HandMap(
+                r: CGRect(x: 2527, y: 1117, width: 2018, height: 1135),
+                v: CGRect(x: 0, y: 0, width: 1728, height: 1117),
+                b: v.bounds, k: 0.85, whole: false,
+                stage: CGRect(x: 1728, y: 1117, width: 3616, height: 1135))
+            testHand.aim(m1)
+            testHand.aim(m2)
+            let reAimedOnChange = testHand.isAimed
+            testHand.aim(nil)
+            ok(
+                "Hand.isAimed tracks aim state and aim(nil) cleanly clears active put state",
+                initiallyUnaimed && aimedNow && unaimedAfterNil && reAimedOnChange && !testHand.isAimed)
+        }
+    }
+
+    // 4. Idle / normal-tile zero-reposition suite: leaveForAWhile, enterIfPointerOver (goInNow), idle mini, rebalancePinnedSlots.
+    do {
+        let (v, _) = makeCanvas()
+        var warped: [CGPoint] = []
+        let savedSeen = seenAt
+        let savedWarp = lastWarp
+        let savedWarpTo = lastWarpTo
+        warpHook = { warped.append($0) }
+        defer {
+            warpHook = nil
+            seenAt = savedSeen
+            lastWarp = savedWarp
+            lastWarpTo = savedWarpTo
+        }
+        let stage = CGRect(x: 1728, y: 1117, width: 3616, height: 1135)
+        let p0 = CGRect(x: 1800, y: 1159, width: 1704, height: 1041)
+        let p1 = CGRect(x: 3608, y: 1159, width: 1704, height: 1041)
+        v.stageBounds = Area(each: [stage])
+        v.places = [p0, p1]
+        v.stageParts = 2
+        let a = v.add(id: 9720, window: nil2(), size: CGSize(width: 900, height: 600), centre: .zero, appearing: false)
+        let b = v.add(
+            id: 9721, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 1100, y: 0),
+            appearing: false)
+        a.staged = true
+        b.staged = true
+        a.slot = 0
+        b.slot = 0
+        v.cam = v.allView()!
+        v.apply()
+
+        // leaveForAWhile saves seenAt (not stage coords).
+        let parkedPt = CGPoint(x: 512, y: 410)
+        v.hold = .inside(a)
+        v.leaveForAWhile(a, CGPoint(x: 2000, y: 1300)) {
+            v.endInside(why: "screenshot", to: parkedPt, yours: true)
+            seenAt = parkedPt
+        }
+        let savedSpotAt: CGPoint? = if case .away(_, let s?) = v.hold { s.at } else { nil }
+        ok("leaveForAWhile saves seenAt rather than async stage coords", savedSpotAt == parkedPt)
+
+        // enterIfPointerOver (backing goInNow) drops when pointer moved off tile a, enters when over tile a.
+        v.hold = .free
+        let offTilePt = CGPoint(x: 20, y: 20)
+        warped.removeAll()
+        let enteredOff = v.enterIfPointerOver(a, at: offTilePt)
+        let aRect = v.screenRect(a)
+        let onTilePt = CGPoint(x: aRect.midX, y: aRect.midY)
+        let enteredOn = v.enterIfPointerOver(a, at: onTilePt)
+        ok(
+            "enterIfPointerOver rejects pointer moved off tile and enters at current point when on tile",
+            !enteredOff && enteredOn && v.inside === a)
+
+        // Idle pointer under MiniPlayer (.own with movedDist == 0) must NOT be kicked out of tile.
+        let pTile = Tile(id: 9722, window: nil2(), size: CGSize(width: 400, height: 225), origin: .zero)
+        v.pip = pTile
+        v.pipStageFrame = CGRect(x: 4000, y: 1400, width: 400, height: 225)
+        a.size = p0.size
+        v.setSize(a, centre: .zero)
+        v.cam = v.tileView(a)
+        v.apply()
+        v.updateMini()
+        if let m = v.mini {
+            m.layoutSubtreeIfNeeded()
+            v.hold = .inside(a)
+            lastWarp = 0
+            let picCenterView = CGPoint(
+                x: m.frame.minX + m.pipPictureRect.midX, y: m.frame.minY + m.pipPictureRect.midY)
+            let qWin = v.window!.convertPoint(toScreen: v.convert(picCenterView, to: nil))
+            let screenPt = CGPoint(x: qWin.x, y: mainTop() - qWin.y)
+            if let stagePt = v.onStage(a, screenPt), p0.contains(stagePt) {
+                v.testPointerEvent(type: .mouseMoved, delta: .zero, preReadStage: stagePt)
+                let stayedIdle = v.inside === a
+                v.testPointerEvent(type: .mouseMoved, delta: CGPoint(x: 5, y: 0), preReadStage: stagePt)
+                let exitedOnMove = v.inside == nil
+                ok(
+                    "MiniPlayer under stationary pointer never kicks out idle cursor, exits on real move",
+                    stayedIdle && exitedOnMove)
+            } else {
+                ok("MiniPlayer under stationary pointer test setup", false)
+            }
+        }
+        v.endMini()
+        v.pip = nil
+
+        // rebalancePinnedSlots exits inside cleanly at seenAt when inside's slot changes.
+        v.hold = .inside(a)
+        let keepPin = CGPoint(x: 640, y: 420)
+        seenAt = keepPin
+        v.pinnedLive = [b.id]
+        a.slot = 0
+        b.slot = 0
+        warped.removeAll()
+        v.rebalancePinnedSlots()
+        ok(
+            "rebalancePinnedSlots exits inside cleanly at seenAt when moving inside tile's slot",
+            a.slot == 1 && v.inside == nil && v.away === a && seenAt == keepPin && warped.last == keepPin)
+    }
+
+    // 5. PiP Hover-jump invariance, layout clearances, resize miniCorner guard, hit zones, leavePip(keepBar:),
+    // lifecycle & accessibility/theme parity.
+    do {
+        let (v, win) = makeCanvas()
+        var warped: [CGPoint] = []
+        let savedSeen = seenAt
+        let savedWarp = lastWarp
+        let savedWarpTo = lastWarpTo
+        let savedCorner = UserDefaults.standard.object(forKey: "miniCorner")
+        let savedWide = UserDefaults.standard.object(forKey: "miniWide")
+        warpHook = { warped.append($0) }
+        defer {
+            warpHook = nil
+            seenAt = savedSeen
+            lastWarp = savedWarp
+            lastWarpTo = savedWarpTo
+            if let savedCorner {
+                UserDefaults.standard.set(savedCorner, forKey: "miniCorner")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "miniCorner")
+            }
+            if let savedWide {
+                UserDefaults.standard.set(savedWide, forKey: "miniWide")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "miniWide")
+            }
+            UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+            HotSettings.shared.refresh()
+        }
+        let hostTile = v.add(
+            id: 9730, window: nil2(), size: CGSize(width: 1200, height: 800), centre: .zero, appearing: false)
+        hostTile.staged = true
+        hostTile.ownerPid = 4242
+        hostTile.media = .audio
+        hostTile.soundAt = 1
+        hostTile.song = Song(title: "Test Track", by: "Artist", cover: CGRect(x: 0, y: 0, width: 0.1, height: 0.1))
+        let pTile = Tile(id: 9731, window: nil2(), size: CGSize(width: 480, height: 270), origin: .zero)
+        pTile.ownerPid = 4242
+        v.pip = pTile
+        v.stageBounds = Area(each: [CGRect(x: 1728, y: 1117, width: 1808, height: 1135)])
+        v.places = [CGRect(x: 1800, y: 1159, width: 1704, height: 1041)]
+        v.pipStageFrame = CGRect(x: 2900, y: 1800, width: 480, height: 270)
+        v.makeMap()
+        v.layoutPlay()
+        v.updateMini()
+        guard let m = v.mini, let pb = v.playBar else {
+            ok("PiP + PlayBar test setup", false)
+            return
+        }
+        m.layoutSubtreeIfNeeded()
+
+        // Hover-jump invariance: miniFrame is bit-for-bit identical across playBar alpha 0 vs 1 (want == 0),
+        // and shifts upward cleanly ONLY when playBar.want == 1.
+        UserDefaults.standard.set(1, forKey: "miniCorner")  // bottom-right
+        pb.alphaValue = 0
+        let fAlpha0 = v.miniFrame(m)
+        pb.alphaValue = 1
+        let fAlpha1 = v.miniFrame(m)
+        let evHover = NSEvent.mouseEvent(
+            with: .mouseMoved, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        pb.mouseEntered(with: evHover)
+        let endWant = CACurrentMediaTime() + 1.0
+        while pb.want != 1 && CACurrentMediaTime() < endWant {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        let fExpanded = v.miniFrame(m)
+        pb.mouseExited(with: evHover)
+        let endClose = CACurrentMediaTime() + 1.0
+        while pb.want != 0 && CACurrentMediaTime() < endClose {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        ok(
+            "miniFrame is invariant across playBar alphaValue 0 vs 1 and lifts only when playBar.want == 1",
+            fAlpha0 == fAlpha1 && fExpanded.minY > fAlpha1.minY + 40)
+
+        // Bottom-left toolbar clearances: Top toolbar -> 16 - halo; Left toolbar -> aboveBar - halo.
+        UserDefaults.standard.set(0, forKey: "miniCorner")
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": "Graphite", "toolbarPlace": "Top"], forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        let blTop = v.miniFrame(m)
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": "Graphite", "toolbarPlace": "Left"], forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        let blLeft = v.miniFrame(m)
+        ok(
+            "bottom-left miniFrame reserves 16 - halo for Top toolbar and aboveBar - halo for Left toolbar",
+            abs(blTop.minY - (16 - MiniPlayer.halo)) < 0.5
+                && abs(blLeft.minY - (CanvasView.aboveBar - MiniPlayer.halo)) < 0.5)
+
+        // Top-right clears map when showMap == true.
+        UserDefaults.standard.set(3, forKey: "miniCorner")
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": "Graphite", "showMap": true], forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        v.mapWant = 0
+        let trMapCollapsed = v.miniFrame(m)
+        v.mapWant = 1
+        let trMapExpanded = v.miniFrame(m)
+        v.mapWant = 0
+        ok(
+            "top-right miniFrame clears top-right map when showMap is enabled",
+            trMapCollapsed.maxY <= v.bounds.height - (Shelf.edge + Shelf.rest + 12) + 0.5
+                && trMapExpanded.maxY < trMapCollapsed.maxY - 80)
+
+        // isPip width clamps to <= bounds.width * 0.6 and setFrameSize re-clamps mini inside shrunk bounds.
+        UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        v.miniWide = 5000
+        let clampedBig = v.miniFrame(m)
+        let bigPicW = clampedBig.width - 2 * MiniPlayer.halo
+        v.setFrameSize(CGSize(width: 900, height: 600))
+        let shrunkContained = v.bounds.insetBy(dx: -0.5, dy: -0.5).contains(m.frame)
+        v.setFrameSize(CGSize(width: 1728, height: 1117))
+        v.miniWide = 400
+        m.frame = v.miniFrame(m)
+        m.placed = m.frame
+        m.layoutSubtreeIfNeeded()
+        ok(
+            "isPip clamps picture width to <= 60% viewport and setFrameSize keeps mini inside bounds",
+            bigPicW <= 1728 * 0.6 + 1 && shrunkContained)
+
+        // Resize drag past bounds.midX / bounds.midY must NEVER mutate miniCorner.
+        UserDefaults.standard.set(1, forKey: "miniCorner")  // bottom-right
+        m.frame = v.miniFrame(m)
+        m.placed = m.frame
+        m.layoutSubtreeIfNeeded()
+        let cornerStart = CGPoint(x: m.frame.minX + 2, y: m.frame.maxY - MiniPlayer.pipHeader + 2)
+        let cornerEnd = CGPoint(x: 200, y: 900)  // far past midX & midY into top-left quadrant
+        let downEv = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: cornerStart, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
+            eventNumber: 1, clickCount: 1, pressure: 1)!
+        let dragEv = NSEvent.mouseEvent(
+            with: .leftMouseDragged, location: cornerEnd, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime + 0.02, windowNumber: win.windowNumber, context: nil,
+            eventNumber: 2, clickCount: 1, pressure: 1)!
+        let upEv = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: cornerEnd, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime + 0.04, windowNumber: win.windowNumber, context: nil,
+            eventNumber: 3, clickCount: 1, pressure: 0)!
+        m.mouseDown(with: downEv)
+        m.mouseDragged(with: dragEv)
+        m.mouseUp(with: upEv)
+        ok(
+            "resizing PiP past canvas midlines preserves saved miniCorner",
+            UserDefaults.standard.integer(forKey: "miniCorner") == 1)
+
+        // takesPointer(at:): false on transparent top-left/top-right wings, true on 6 pt halo & pipBar bridge.
+        m.setPipBar(true)
+        m.layoutSubtreeIfNeeded()
+        let wingL = CGPoint(x: m.frame.minX + 6, y: m.frame.maxY - 6)
+        let wingR = CGPoint(x: m.frame.maxX - 6, y: m.frame.maxY - 6)
+        let haloL = CGPoint(x: m.frame.minX + 2, y: m.frame.minY + m.pipPictureRect.midY)
+        let bridgePt = CGPoint(x: m.frame.minX + m.pipBar.frame.midX, y: m.frame.minY + m.pipPictureRect.maxY + 2)
+        ok(
+            "takesPointer rejects transparent header wings and accepts exterior halo + pipBar bridge",
+            !m.takesPointer(at: wingL) && !m.takesPointer(at: wingR) && m.takesPointer(at: haloL)
+                && m.takesPointer(at: bridgePt))
+
+        // leavePip(keepBar: true) preserves pipBar visibility; leavePip(keepBar: false) hides it.
+        v.pipInside = true
+        m.setPipBar(true)
+        v.leavePip(to: CGPoint(x: 800, y: 500), keepBar: true)
+        let keptBar = !v.pipInside && m.pipBarShown && m.pipBar.alphaValue > 0.01
+        v.pipInside = true
+        v.leavePip(to: CGPoint(x: 800, y: 500), keepBar: false)
+        let hidBar = !v.pipInside && !m.pipBarShown
+        ok("leavePip(keepBar: true) preserves pipBar and keepBar: false hides it", keptBar && hidBar)
+
+        // Accessibility custom actions & theme restyle parity (Graphite vs Paper + calm 1 ms timing).
+        let actions = m.accessibilityCustomActions() ?? []
+        let actionNames = Set(actions.map(\.name))
+        let hasA11yActions =
+            actionNames.contains(Copy.Mini.go) && actionNames.contains(Copy.Mini.small)
+            && actionNames.contains(Copy.Mini.medium) && actionNames.contains(Copy.Mini.large)
+            && actionNames.contains(Copy.Mini.close)
+        m.restyle(Theme.named("Graphite"))
+        let darkBg = m.pipBar.layer?.backgroundColor
+        m.restyle(Theme.named("Paper"))
+        let lightBg = m.pipBar.layer?.backgroundColor
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": "Graphite", "motion": false], forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        let calmHoverTime = Tokens.hoverIn
+        UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        ok(
+            "MiniPlayer exposes accessibility custom actions, adapts theme restyle, and honors calm 1 ms fades",
+            hasA11yActions && darkBg != lightBg && m.cornerCues.count == 4 && calmHoverTime == 0.001)
+
+        // knownPipAX retention and cleanup across pipsOut / close.
+        let dummyAX = AXUIElementCreateApplication(getpid())
+        v.knownPipAX[pTile.id] = dummyAX
+        v.pipsOut[pTile.id] = (dummyAX, CGPoint(x: 2900, y: 1800))
+        v.miniClosed.insert(pTile.id)
+        let keptAcrossMove = v.knownPipAX[pTile.id] != nil && v.pipsOut[pTile.id] != nil
+        v.pipLook([])
+        ok(
+            "knownPipAX retained across pipsOut and pipLook([]) clears miniClosed cleanly",
+            keptAcrossMove && !v.miniClosed.contains(pTile.id) && v.pip == nil)
     }
 }

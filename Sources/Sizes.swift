@@ -634,12 +634,12 @@ extension CanvasView {
     /// that size (show), or after 150 ms.
     func sized(_ t: Tile, late: Bool = false) {
         guard let w = t.sizing else { return }
+        let keepSeen = currentScreenPointerForReanchor(t)
         t.sizing = nil
         // Test pre-resize framing against `w.oldSize` because `takeSize` already updated `t.size`.
         let seen =
             focus === t && fly == nil && steering == nil
             && (cam.near(tileView(t, size: w.oldSize)) || cam.near(tileView(t)))
-        let at = inside === t ? CGEvent(source: nil).flatMap { onCanvas(t, $0.location) } : nil
         let a = t.layer.frame
         let oldPicture = t.layer.contents
         let oldRect = t.layer.contentsRect
@@ -659,10 +659,6 @@ extension CanvasView {
         if !liveDragging {
             grow(t, from: a, oldPicture: oldPicture, oldRect: oldRect)
         }
-        if let at, let q = onStage(t, at) {
-            warp(q)
-            seenAt = at
-        }  // the window grew or shrank about its middle: the pointer you see stays where it is
         if page?.id == t.id {
             cam = tileView(t)
             fly = nil
@@ -671,6 +667,10 @@ extension CanvasView {
         } else if !liveDragging, pageCover == nil, pageExiting != t.id, seen, !cam.near(tileView(t)) {
             glide(to: tileView(t))
         }  // Chrome gave another size than asked, or a Near-Full preset changed dimensions
+        // Reanchor after final frame and camera snap so the visible cursor stays fixed and `hand` stays aimed.
+        if let keepSeen {
+            reanchorPointerPreservingSeenAt(t, keep: keepSeen)
+        }
         log(
             "size: window \(t.id) shown at \(Int(t.size.width))x\(Int(t.size.height)) after \(Int((CACurrentMediaTime() - w.at) * 1000)) ms\(late ? ", no picture of that size came" : "")"
         )

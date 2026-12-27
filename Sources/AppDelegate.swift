@@ -999,6 +999,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         pendingFillOnReturn = false
         DisplayGate.markFullScreenChanged(replacing: window.toggledAt)
         canvas?.onLaunchFullScreenEntered()
+        canvas?.schedulePipsHome()
         if launchStagePending {
             scheduleDeferredLaunchStage()
         } else {

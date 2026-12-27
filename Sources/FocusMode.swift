@@ -26,11 +26,11 @@ extension CanvasView {
     /// Allows `safeAreaInsets.top` on notched MacBooks where `t.size.height` sits below the notch while full-screen
     /// `CanvasView.bounds.height` spans the entire display.
     func edgeToEdge(_ t: Tile) -> Bool {
+        // PageFull fills the hidden display directly without Chrome resize borders, so skip 4/3 edge remapping.
+        if page?.id == t.id { return false }
         let notch = window?.screen?.safeAreaInsets.top ?? 0
-        // Wide-stage PageFull is letterboxed to the viewport width (`shown(t) < reach`): check actual on-screen scale
-        // so letterboxed video does not trigger 4/3 edge-distortion math.
-        let k = page?.id == t.id && pageWideCrop != nil ? shown(t) : reach
-        return fills(t) && (t.size.width + 2) * k >= bounds.width && (t.size.height + 2) * k >= bounds.height - notch
+        return fills(t) && (t.size.width + 2) * reach >= bounds.width
+            && (t.size.height + 2) * reach >= bounds.height - notch
             && immersed
     }
     /// The window the view is locked to, judged by where the view is going: no scroll moves the canvas until

@@ -69,6 +69,7 @@ extension CanvasView {
         let size: CGSize
         let anchor: CGPoint
         let scale: CGFloat
+        let isTransparent: Bool
     }
     private static let cursorQueue = DispatchQueue(label: "chukki.cursor", qos: .userInteractive)
     private static var cursorCache: [Int32: CursorCacheEntry] = [:]
@@ -77,11 +78,48 @@ extension CanvasView {
     private static var cursorAppliedScale: CGFloat = 0
     private static var cursorRetryAt: Double = 0
 
+    /// Returns true when every pixel in `cg` has alpha == 0 (for example a browser's CSS `cursor: none` bitmap).
+    static func isTransparentCGImage(_ cg: CGImage) -> Bool {
+        switch cg.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast:
+            return false
+        default:
+            break
+        }
+        let w = min(max(cg.width, 1), 64)
+        let h = min(max(cg.height, 1), 64)
+        var alpha = [UInt8](repeating: 0, count: w * h)
+        guard
+            let ctx = CGContext(
+                data: &alpha, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue)
+        else { return false }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return !alpha.contains { $0 > 0 }
+    }
+
+    /// Immediately paints the standard arrow cursor on frame 0 when the last applied cursor was a transparent
+    /// bitmap (without polluting `cursorCache[seed]`), then kicks off an async refresh to pick up the real cursor.
+    func resetTransparentCursorToArrow() {
+        guard lastCursorTransparent else { return }
+        lastCursorTransparent = false
+        Self.cursorAppliedSeed = -1
+        let scale = max(window?.backingScaleFactor ?? 2, 1)
+        let c = NSCursor.arrow
+        let image = c.image
+        let size = image.size
+        let img = image.layerContents(forContentsScale: scale)
+        let anchor = CGPoint(x: c.hotSpot.x / max(size.width, 1), y: 1 - c.hotSpot.y / max(size.height, 1))
+        applyCursor(img: img, size: size, anchor: anchor, scale: scale, transparent: false)
+        refreshCursorShape()
+    }
+
     func invalidateCursorShapeCache() {
         Self.cursorCache.removeAll(keepingCapacity: true)
         Self.cursorAppliedSeed = -1
         Self.cursorAppliedScale = 0
         Self.cursorCacheScale = 0
+        lastCursorTransparent = false
     }
 
     func steer(_ stamp: Double, _ change: (inout Camera) -> Void) {
@@ -208,6 +246,7 @@ extension CanvasView {
     /// the 120 Hz cursor off-main and `CADisplayLink` is paused; cancels itself after ~250 ms of cursor stillness.
     func armHandWatch() {
         handWatchStill = 0
+        if inside != nil { refreshCursorShape() }
         guard handWatchTimer == nil else { return }
         let t = DispatchSource.makeTimerSource(queue: .main)
         t.schedule(
@@ -229,6 +268,7 @@ extension CanvasView {
                     self.followHand(stagePoint: p)
                     if self.inside != nil { self.refreshCursorShape() }
                 } else {
+                    if self.inside != nil { self.refreshCursorShape() }
                     self.handWatchStill += 1
                     if self.handWatchStill >= Self.handWatchStillLimit { self.stopHandWatch() }
                 }
@@ -241,12 +281,12 @@ extension CanvasView {
     }
 
     /// True when `Hand` owns 120 Hz cursor drawing inside a tile and nothing else needs the main-thread `CADisplayLink`,
-    /// so pointer movement can stay on the lightweight 30 Hz edge/bar watcher instead of spinning 120 CA commits/s.
+    /// so pointer movement can stay on the lightweight 20 Hz edge/bar watcher instead of spinning 120 CA commits/s.
     func shouldDeferLinkToHand(now: Double) -> Bool {
-        guard inside != nil, hand != nil, !pipInside, fly == nil, steering == nil, !landingLODDue,
+        guard inside != nil, hand?.isAimed == true, !pipInside, fly == nil, steering == nil, !landingLODDue,
             !streamsCheckDue, drag == nil, mini?.held != true, mapPart == mapWant, playBar?.moving != true,
-            lastMove <= now, !Backgrounds.isParallaxSpringRunning, afterFlight == nil, !afterFlightPending, !dipped,
-            cursorHasArtwork, !cursor.isHidden, now - inAt >= 0.05,
+            now - lastMove > 0.15, !Backgrounds.isParallaxSpringRunning, afterFlight == nil, !afterFlightPending,
+            !dipped, cursorHasArtwork, !cursor.isHidden, now - inAt >= 0.05,
             NSEvent.modifierFlags.intersection([.command, .control]).isEmpty
         else { return false }
         Tile.lock.lock()
@@ -508,6 +548,8 @@ extension CanvasView {
         // the view moves: the name field would stay behind, so it takes what you typed and goes
         endRename(commit: true)
         if !flying { motion = .rest }
+        lastMove = max(lastMove, CACurrentMediaTime())
+        settled = false  // max: a spring that still settles (settleFor) keeps its later time
         wake()
         layoutClock(zooming: flying && cam.scale != stripScale)  // it grows and fades with the zoom (Clock.swift)
         CATransaction.begin()
@@ -555,8 +597,6 @@ extension CanvasView {
         layoutMap(ringOnly: true)
         CATransaction.commit()
         if !flying { updateNearShade() }
-        lastMove = max(lastMove, CACurrentMediaTime())
-        settled = false  // max: a spring that still settles (settleFor) keeps its later time
     }
 
     /// How much larger than it is a window is shown where it fills your screen. A window is never larger than its place on
@@ -1307,14 +1347,15 @@ extension CanvasView {
         if cursorLost, now < Self.cursorRetryAt { return }
         // One read of the shape costs 4 to 13.5 ms (measured). With a seed: trust the WindowServer seed and reuse
         // the cached bitmap indefinitely until the seed actually changes. Without a seed: poll every 200 ms.
-        guard !cursorReading, edgePast == 0 else { return }
+        guard !cursorReading, edgePast == 0 || lastCursorTransparent else { return }
         if cursorHasArtwork && fly != nil { return }
         if let seed, seed != 0, Self.cursorCacheScale == scale, let hit = Self.cursorCache[seed] {
             if Self.cursorAppliedSeed != seed || Self.cursorAppliedScale != scale {
                 Self.cursorAppliedSeed = seed
                 Self.cursorAppliedScale = scale
                 cursorSeen = seed
-                applyCursor(img: hit.img, size: hit.size, anchor: hit.anchor, scale: hit.scale)
+                applyCursor(
+                    img: hit.img, size: hit.size, anchor: hit.anchor, scale: hit.scale, transparent: hit.isTransparent)
             }
             if cursorHasArtwork { return }
         } else if cursorHasArtwork,
@@ -1331,6 +1372,8 @@ extension CanvasView {
             let image = c.image
             let size = image.size
             let img = image.layerContents(forContentsScale: scale)
+            let cg = asCGImage(img) ?? image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            let transparent = seen != nil && cg.map(Self.isTransparentCGImage) == true
             let anchor = CGPoint(x: c.hotSpot.x / max(size.width, 1), y: 1 - c.hotSpot.y / max(size.height, 1))
             let ms = (CACurrentMediaTime() - c0) * 1000
             DispatchQueue.main.async {
@@ -1352,19 +1395,21 @@ extension CanvasView {
                         if Self.cursorCache.count >= 16, Self.cursorCache[seed] == nil {
                             Self.cursorCache.removeAll(keepingCapacity: true)
                         }
-                        Self.cursorCache[seed] = CursorCacheEntry(img: img, size: size, anchor: anchor, scale: scale)
+                        Self.cursorCache[seed] = CursorCacheEntry(
+                            img: img, size: size, anchor: anchor, scale: scale, isTransparent: transparent)
                     }
                 }
                 guard self.inside != nil || self.pipInside || !self.cursorHasArtwork else { return }
                 Self.cursorAppliedSeed = seed ?? -1
                 Self.cursorAppliedScale = scale
-                self.applyCursor(img: img, size: size, anchor: anchor, scale: scale)
+                self.applyCursor(img: img, size: size, anchor: anchor, scale: scale, transparent: transparent)
                 if ms > 4 { log(String(format: "slow: cursor shape %.1f ms, off the main thread", ms)) }
             }
         }
     }
-    private func applyCursor(img: Any, size: CGSize, anchor: CGPoint, scale: CGFloat) {
+    private func applyCursor(img: Any, size: CGSize, anchor: CGPoint, scale: CGFloat, transparent: Bool) {
         cursorHasArtwork = true
+        lastCursorTransparent = transparent
         if let h = hand {
             h.setCursor(contents: img, size: size, anchor: anchor, scale: scale)
         } else {
