@@ -183,7 +183,7 @@ extension CanvasView {
                         guard let self else { return }
                         if self.peeking == t.id, t.peekAt == now { self.peekEnd(t, ax) }
                         guard let img, self.tiles[t.id] === t, t.paused == .shared else { return }
-                        self.takeCover(t, img, fromStageRegion: t.part != nil)
+                        self.takeCover(t, img, fromStageRegion: false)
                         CATransaction.begin()
                         CATransaction.setDisableActions(true)
                         self.show(t, img)

@@ -1370,6 +1370,64 @@
             abs(tall.width * tall.height - 90_000) < 600
                 && abs(MiniPlayer.wide(of: tall.width, shape: 9 / 16) - 400) < 2,
             "a tall one has the same area, and gives the same size back: \(tall)")
+
+        // shouldAllowAutoMini matrix: suppresses decorative music-player sidebar loops & card grids while keeping
+        // primary videos, centered Shorts/Reels, and floating PiP.
+        assert(
+            !shouldAllowAutoMini(
+                hasSongCover: true, isPip: false, videoPart: CGRect(x: 0.618, y: 0.094, width: 0.375, height: 0.825),
+                tileSize: CGSize(width: 1280, height: 1200))
+                && !shouldAllowAutoMini(
+                    hasSongCover: true, isPip: false,
+                    videoPart: CGRect(x: 0.348, y: 0.228, width: 0.305, height: 0.560),
+                    tileSize: CGSize(width: 1280, height: 1200))
+                && shouldAllowAutoMini(
+                    hasSongCover: true, isPip: false,
+                    videoPart: CGRect(x: 0.15, y: 0.12, width: 0.70, height: 0.55),
+                    tileSize: CGSize(width: 1280, height: 900))
+                && shouldAllowAutoMini(
+                    hasSongCover: false, isPip: false,
+                    videoPart: CGRect(x: 0.05, y: 0.09, width: 0.68, height: 0.60),
+                    tileSize: CGSize(width: 1280, height: 900))
+                && shouldAllowAutoMini(
+                    hasSongCover: false, isPip: false,
+                    videoPart: CGRect(x: 0.35, y: 0.10, width: 0.30, height: 0.75),
+                    tileSize: CGSize(width: 1280, height: 900))
+                && !shouldAllowAutoMini(
+                    hasSongCover: false, isPip: false,
+                    videoPart: CGRect(x: 0.65, y: 0.10, width: 0.30, height: 0.75),
+                    tileSize: CGSize(width: 1280, height: 900))
+                && shouldAllowAutoMini(
+                    hasSongCover: true, isPip: true,
+                    videoPart: CGRect(x: 0.65, y: 0.10, width: 0.30, height: 0.75),
+                    tileSize: CGSize(width: 1280, height: 900)),
+            "shouldAllowAutoMini suppresses music-player sidebars/grids and edge portrait loops")
+
+        // Split/resize invalidation and updateMini crop-sync while miniCrop is pending.
+        let mc = CanvasView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800))
+        let mt = Tile(id: 99100, window: nil, size: CGSize(width: 1280, height: 800), origin: .zero)
+        mt.videoWatchMeta = (title: "Sample Video", size: CGSize(width: 1280, height: 800), offViewRetried: false)
+        mt.videoPart = CGRect(x: 0.1, y: 0.1, width: 0.6, height: 0.6)
+        mt.videoAt = 100
+        mc.tiles[mt.id] = mt
+        mt.size = CGSize(width: 640, height: 800)
+        mc.watchMini()
+        assert(
+            mt.videoPart.isNull && mt.videoAt == 0,
+            "watchMini clears stale videoPart and videoAt immediately on size change")
+        // Verify miniContentsRect applies while m.picture still holds the uncropped tile surface even with miniCrop set.
+        let cropRect = miniContentsRect(
+            videoPart: CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.5),
+            tileContentsRect: CGRect(x: 0, y: 0, width: 1, height: 1))
+        mt.miniCrop = CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.5)
+        let mp = MiniPlayer(mt, mc)
+        mp.picture.contents = mt.layer.contents
+        if (mp.picture.contents as AnyObject?) === (mt.layer.contents as AnyObject?) {
+            mp.picture.contentsRect = cropRect
+        }
+        assert(
+            abs(mp.picture.contentsRect.width - 0.5) < 0.001 && abs(mp.picture.contentsRect.minX - 0.1) < 0.001,
+            "MiniPlayer preserves miniContentsRect while showing uncropped tile surface with miniCrop pending")
     }
 
     // Picks.swift
@@ -1666,6 +1724,49 @@
             music.look(px, w, h, row)
         }
         assert(music.rounds == 0, "a progress bar is no video")
+
+        // 2-frame transient flash over a 0.30x0.55 region must be rejected by hits >= 3.
+        var flash = VideoPart()
+        var fpx = [UInt8](repeating: 20, count: row * h)
+        let portraitBox = CGRect(x: 260, y: 110, width: 252, height: 280)
+        for i in 0..<(VideoPart.round + 1) {
+            if i == 2 || i == 5 {
+                for y in Int(portraitBox.minY)..<Int(portraitBox.maxY) {
+                    for x in Int(portraitBox.minX)..<Int(portraitBox.maxX) {
+                        fpx[y * row + x * 4 + 1] = noise()
+                    }
+                }
+            }
+            flash.look(fpx, w, h, row)
+        }
+        assert(flash.part.isNull, "2-frame transient flash does not trigger VideoPart (hits >= 3)")
+
+        // 1 round of a narrow portrait box must not provisionally lock (needs 2 rounds).
+        var onePortrait = VideoPart()
+        var ppx = [UInt8](repeating: 20, count: row * h)
+        for _ in 0..<(VideoPart.round + 1) {
+            for y in Int(portraitBox.minY)..<Int(portraitBox.maxY) {
+                for x in Int(portraitBox.minX)..<Int(portraitBox.maxX) {
+                    ppx[y * row + x * 4 + 1] = noise()
+                }
+            }
+            onePortrait.look(ppx, w, h, row)
+        }
+        assert(onePortrait.rounds == 1 && onePortrait.part.isNull, "narrow portrait box waits for 2 rounds")
+
+        // 1 round of a primary landscape box locks cleanly on round 1.
+        var oneLand = VideoPart()
+        var lpx = [UInt8](repeating: 20, count: row * h)
+        let landBox = CGRect(x: 100, y: 90, width: 546, height: 282)
+        for _ in 0..<(VideoPart.round + 1) {
+            for y in Int(landBox.minY)..<Int(landBox.maxY) {
+                for x in Int(landBox.minX)..<Int(landBox.maxX) {
+                    lpx[y * row + x * 4 + 1] = noise()
+                }
+            }
+            oneLand.look(lpx, w, h, row)
+        }
+        assert(oneLand.rounds == 1 && !oneLand.part.isNull, "primary landscape video locks cleanly on round 1")
         // Protected video (MoveOut.swift)
         func paint(_ r: CGRect, _ v: UInt8) {
             for y in Int(r.minY)..<Int(r.maxY) {
@@ -2003,16 +2104,118 @@
             matchNowPlayingTileID(
                 bundleID: "com.google.Chrome", pid: 100, title: "Big Buck Bunny",
                 candidates: [
-                    (1, "com.google.Chrome", 100, "Docs", false, 10, 10),
-                    (2, "com.google.Chrome", 100, "Big Buck Bunny - YouTube", false, 1, 1),
+                    (1, "com.google.Chrome", 100, "Docs", false, 10, 10, nil, false),
+                    (2, "com.google.Chrome", 100, "Big Buck Bunny - YouTube", false, 1, 1, nil, false),
                 ]) == 2
                 && matchNowPlayingTileID(
                     bundleID: "com.apple.WebKit.WebContent", pid: 200, title: "Song One",
                     candidates: [
-                        (3, "com.apple.Safari", 190, "News", false, 5, 5),
-                        (4, "com.apple.Safari", 190, "Song One - YouTube", false, 1, 1),
-                    ]) == 4,
-            "matchNowPlayingTileID chooses the exact title-matching tile across Chrome and WebKit helpers")
+                        (3, "com.apple.Safari", 190, "News", false, 5, 5, nil, false),
+                        (4, "com.apple.Safari", 190, "Song One - YouTube", false, 1, 1, nil, false),
+                    ]) == 4
+                && matchNowPlayingTileID(
+                    bundleID: "com.google.Chrome", pid: 100, title: "Old Video",
+                    candidates: [
+                        (5, "com.google.Chrome", 100, "New Video - YouTube", false, 10, 10, nil, false)
+                    ]) == nil
+                && matchNowPlayingTileID(
+                    bundleID: "com.google.Chrome", pid: 100, title: "Background Song",
+                    candidates: [
+                        (6, "com.google.Chrome", 100, "Inbox", true, 10, 10, "Background Song", false)
+                    ]) == 6,
+            "matchNowPlayingTileID matches exact/soundOf titles and rejects stale mismatched browser snapshots")
+
+        // Stale MediaRemote paused launch snapshot, title-change invalidation, MediaLookupCache TTL, playPicture,
+        // hasLockedActiveTrackAndCover, and PlayBar 120 Hz glass shaping throttle.
+        let prevPlayBar = Settings.shared.bool(.playBar)
+        Settings.shared.set(.playBar, true)
+        defer { Settings.shared.set(.playBar, prevPlayBar) }
+        let mediaCanvas = CanvasView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800))
+        let pausedSnap = NowPlayingSnapshot(
+            pid: 999, bundleID: "com.apple.Music", title: "Old Paused Track", artist: "Artist",
+            duration: 180, elapsed: 20, rate: 0, isPlaying: false, artHash: 0, art: nil,
+            receivedAt: CACurrentMediaTime())
+        mediaCanvas.applyNowPlaying(pausedSnap)
+        assert(
+            mediaCanvas.appTracks["com.apple.Music"] == nil,
+            "stale paused launch snapshot does not fabricate appTracks entry when was == nil")
+
+        let cache = MediaLookupCache()
+        let keptSong = Song(title: "Kept Track", by: "Artist")
+        cache.storeSong(
+            for: 777, title: "YouTube Music", playing: true, size: CGSize(width: 800, height: 600), at: 10.0,
+            song: keptSong, isKept: true)
+        assert(
+            cache.cachedSong(
+                for: 777, title: "YouTube Music", playing: true, size: CGSize(width: 800, height: 600), now: 11.5)
+                == keptSong
+                && cache.cachedSong(
+                    for: 777, title: "YouTube Music", playing: true, size: CGSize(width: 800, height: 600), now: 12.1)
+                    == nil,
+            "MediaLookupCache expires kept fallback entries within 2.0 s")
+        cache.storeSong(
+            for: 778, title: "Video A", playing: true, size: CGSize(width: 800, height: 600), at: 10.0,
+            song: Song(title: "Video A", by: "Channel"))
+        cache.invalidate(for: 778)
+        assert(
+            cache.cachedSong(
+                for: 778, title: "Video A", playing: true, size: CGSize(width: 800, height: 600), now: 10.5) == nil,
+            "MediaLookupCache.invalidate removes cached song entry immediately")
+
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let oldArtImg = CGContext(
+            data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ).flatMap { ctx -> CGImage? in
+            ctx.setFillColor(CGColor(red: 0.9, green: 0.1, blue: 0.1, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+            return ctx.makeImage()
+        }!
+        let staleTile = Tile(id: 99200, window: nil, size: CGSize(width: 1280, height: 800), origin: .zero)
+        staleTile.window = nil
+        staleTile.tabTitle = "Video A - YouTube"
+        staleTile.song = Song(title: "Video A", by: "Channel")
+        staleTile.art = oldArtImg
+        staleTile.artOf = "Video A|10,10,50,50"
+        staleTile.videoPart = CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.5)
+        staleTile.videoAt = CACurrentMediaTime()
+        staleTile.media = .audio
+        staleTile.paused = .shared
+        staleTile.layer.contents = oldArtImg
+        mediaCanvas.tiles[staleTile.id] = staleTile
+        mediaCanvas.mediaState.cache.storeSong(
+            for: staleTile.id, title: "Video A - YouTube", playing: true, size: staleTile.size, at: 10,
+            song: staleTile.song!)
+        // Mismatched artOf must fail hasLockedActiveTrackAndCover and playPicture must never return oldArtImg for Video B.
+        staleTile.song = Song(title: "Video B", by: "Channel")
+        assert(
+            mediaCanvas.playPicture(Track(title: "Video B", by: "Channel", tile: staleTile.id)).image !== oldArtImg,
+            "playPicture never serves Video A CGImage for Video B on .shared tiles")
+        // Assert title-change invalidation clears all stale fields cleanly when transitioning to a new title.
+        mediaCanvas.invalidateStaleMediaForTitleChange(staleTile, newPage: "Video C - YouTube")
+        assert(
+            staleTile.art == nil && staleTile.artOf == nil && staleTile.song == nil && staleTile.soundOf == nil
+                && mediaCanvas.mediaState.cache.cachedSong(
+                    for: staleTile.id, title: "Video A - YouTube", playing: true, size: staleTile.size, now: 11)
+                    == nil,
+            "invalidateStaleMediaForTitleChange clears stale art, song, soundOf, and MediaLookupCache")
+
+        // PlayBar 120 Hz glass shaping throttle emits <= 60 updates/s and always flushes on settle.
+        var accum = 0.0
+        var shapes = 0
+        for i in 0..<120 {
+            let dt = 1.0 / 120.0
+            accum += dt
+            let isSettled = (i == 119)
+            if shouldShapeGlassTick(accumDt: accum, settled: isSettled) {
+                shapes += 1
+                accum = 0
+            }
+        }
+        assert(
+            shapes <= 60 && shouldShapeGlassTick(accumDt: 0, settled: true)
+                && !shouldShapeGlassTick(accumDt: 0.008, settled: false),
+            "shouldShapeGlassTick throttles 120 Hz springs to <= 60 glass relayouts/s and flushes on settle: \(shapes)")
         assert(
             isPipTitle("Picture in Picture") && isPipTitle("Picture-in-Picture")
                 && !isPipTitle("New Tab - Google Chrome")

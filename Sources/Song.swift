@@ -341,15 +341,75 @@ func axWords(_ e: AXUIElement, _ depth: Int = 0) -> String {
         : (v[3] as? [AXUIElement] ?? []).prefix(12).map { axWords($0, depth + 1) }.filter { !$0.isEmpty }.joined(
             separator: " ")
 }
+/// True for channel/video stats and UI metadata labels (e.g. "55.3K subscribers", "1.2M views", "3.4K watching",
+/// "2 years ago", "Subscribe") or bare metric numbers that must never be accepted as a song title or artist.
+func isMetadataStatLine(_ s: String) -> Bool {
+    let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return true }
+    let lower = trimmed.lowercased()
+    let tokens = lower.split { !$0.isLetter && !$0.isNumber }
+    let statWords: Set<String> = [
+        "subscriber", "subscribers", "view", "views", "watching", "like", "likes",
+        "comment", "comments", "follower", "followers", "ago", "subscribe", "subscribed",
+        "follow", "following", "share", "download", "save", "clip", "join", "remix",
+    ]
+    // Short action labels exact-matched or combined with metric numbers.
+    if tokens.count == 1, let only = tokens.first, statWords.contains(String(only)) { return true }
+    if tokens.count <= 4,
+        tokens.contains(where: { statWords.contains(String($0)) }),
+        tokens.contains(where: { tok in tok.contains(where: \.isNumber) })
+            || ["ago", "subscribe", "subscribed", "follow", "following"].contains(where: {
+                tokens.contains($0[...])
+            })
+    {
+        return true
+    }
+    // Reject bare numeric / abbreviated metric / timestamp strings (e.g. "55.3K", "1,234", "3:45").
+    let hasWordLetter = tokens.contains { tok in
+        let letters = tok.filter(\.isLetter)
+        if letters.isEmpty { return false }
+        if letters.count == 1, "kmb".contains(letters), tok.contains(where: \.isNumber) { return false }
+        return true
+    }
+    return !hasWordLetter
+}
+
+/// Extracts the channel name from already-walked footer text lines when a stacked pair has a `"subscriber"` stat
+/// line below a real name (0 extra AX IPC). Ignores unrelated pairs like `"55K views • 2 years ago"`.
+func channelNameFromStats(_ lines: [(r: CGRect, s: String)], gap: CGFloat = 20) -> String? {
+    for b in lines.indices {
+        let lower = lines[b].s.lowercased()
+        guard lower.contains("subscriber") else { continue }
+        let upper = lines.indices.filter { a in
+            a != b && !isMetadataStatLine(lines[a].s) && abs(lines[b].r.minX - lines[a].r.minX) < 12
+                && lines[b].r.midY > lines[a].r.maxY - 2 && lines[b].r.minY < lines[a].r.maxY + gap
+        }.min { abs(lines[$0].r.maxY - lines[b].r.minY) < abs(lines[$1].r.maxY - lines[b].r.minY) }
+        if let u = upper {
+            return lines[u].s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+    return nil
+}
+
+/// True when `title` only names the bare app (e.g. `"YouTube Music"`, `"Spotify - Web Player"`).
+func isBareAppTitle(_ title: String, app: String?) -> Bool {
+    let t = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !t.isEmpty else { return true }
+    guard let app = app?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !app.isEmpty else {
+        return false
+    }
+    return t == app || t.hasPrefix(app + " -") || t.hasPrefix(app + " \u{2013}") || t.contains("web player")
+}
+
 /// The song in a player's words alone, where the page names nothing. For a next song in YouTube Music the slider
 /// was found but the names of its parts were not. Two lines of text, one under the other from the same left edge:
 /// the one most to the left, and of the lower line all words up to its first dot. nil: no such pair.
 func songLines(_ l: [(r: CGRect, s: String)], gap: CGFloat = 16) -> (at: Int, by: String)? {
     let word = { (s: String) in s.contains(where: \.isLetter) }
-    let pairs = l.indices.filter { word(l[$0].s) }.compactMap { a in
+    let pairs = l.indices.filter { word(l[$0].s) && !isMetadataStatLine(l[$0].s) }.compactMap { a in
         l.indices.first { b in
-            a != b && word(l[b].s) && abs(l[b].r.minX - l[a].r.minX) < 6 && l[b].r.midY > l[a].r.maxY - 2
-                && l[b].r.minY < l[a].r.maxY + gap
+            a != b && word(l[b].s) && !isMetadataStatLine(l[b].s) && abs(l[b].r.minX - l[a].r.minX) < 6
+                && l[b].r.midY > l[a].r.maxY - 2 && l[b].r.minY < l[a].r.maxY + gap
         }.map { (a, $0) }
     }
     guard let (a, b) = pairs.min(by: { (l[$0.0].r.minX, l[$0.0].r.minY) < (l[$1.0].r.minX, l[$1.0].r.minY) }) else {
@@ -598,6 +658,7 @@ func playerIn(_ w: AXUIElement) -> (
     var words = ""
     var covers: [(CGRect, Bool)] = []
     var slider: AXUIElement?
+    var sliderInStrip = false
     // the song's slider is the widest, the loudness's is short. Spotify's are 1 point wide: the box around one
     // counts (the second of each pair)
     var wide: CGFloat = 120
@@ -662,6 +723,7 @@ func playerIn(_ w: AXUIElement) -> (
         if role == kAXSliderRole || role == kAXProgressIndicatorRole && foot, broad > wide {
             wide = broad
             slider = e
+            sliderInStrip = foot || (!r.isEmpty && r.minY >= strip.minY - 8)
         }
         if foot, (30...100).contains(r.height) {
             if role == kAXImageRole, (0.9...1.9).contains(r.width / r.height) {
@@ -674,11 +736,15 @@ func playerIn(_ w: AXUIElement) -> (
         let kids = v[3] as? [AXUIElement] ?? []
         if !r.isEmpty, foot { near += kids.reversed().map { ($0, broad) } } else { q += kids.map { ($0, broad) } }
     }
+    var footerSaid: [(CGRect, AXUIElement, String)]?
     if name == nil, slider != nil {
         let said = lines.filter { axString($0.1, kAXRoleAttribute) == kAXStaticTextRole }.prefix(40).map {
             ($0.0, $0.1, axWords($0.1))
         }
-        if let p = songLines(said.map { ($0.0, $0.2) }) {
+        footerSaid = said
+        // Only match stacked footer `(title, artist)` lines when the slider itself sits inside the bottom strip;
+        // on YouTube watch pages the video scrubber sits above `strip` while the channel row sits inside it.
+        if sliderInStrip, let p = songLines(said.map { ($0.0, $0.2) }) {
             song.title = said[p.at].2
             song.by = p.by
             name = said[p.at].1
@@ -687,9 +753,19 @@ func playerIn(_ w: AXUIElement) -> (
         }
     }
     if name == nil, let s = slider, let r = axFrame(s), r.width > 120, r.minY < strip.minY,
-        let p = playerAround(s, r, f)
+        let p = playerAround(s, r, f, aboveSliderOnly: true)
     {
         return (p.song, p.name, p.song.title, i + p.asked, s, p.keys)
+    }
+    if name == nil, song.by.isEmpty {
+        let saidPairs =
+            footerSaid.map { $0.map { ($0.0, $0.2) } }
+            ?? lines.filter { axString($0.1, kAXRoleAttribute) == kAXStaticTextRole }.prefix(40).map {
+                ($0.0, axWords($0.1))
+            }
+        if let ch = channelNameFromStats(saidPairs) {
+            song.by = ch
+        }
     }
     var tell = name == nil && slider != nil
     #if HOOKS
@@ -709,12 +785,17 @@ func playerIn(_ w: AXUIElement) -> (
             }
         }  // asked from three queues
     }
+    var byRect = CGRect.null
     if name != nil, song.by.isEmpty,
         let l = lines.first(where: {
             abs($0.0.minX - title.minX) < 6 && $0.0.midY > title.maxY && $0.0.minY < title.maxY + 16
         })
     {
-        song.by = artistIn(axWords(l.1))
+        let candidate = artistIn(axWords(l.1))
+        if !isMetadataStatLine(candidate) {
+            song.by = candidate
+            byRect = l.0
+        }
     }  // the line under the title
     // A page may hide its cover from readers (alt=""): then it is the box at the title's left inside the web area,
     // never inside a vertical-tab sidebar.
@@ -724,11 +805,20 @@ func playerIn(_ w: AXUIElement) -> (
             && $0.minY < title.maxY && $0.maxY > title.minY
     }.max { $0.height < $1.height }
     let webCovers = covers.filter { $0.0.minX >= webFrame.minX - 4 }
+    let fallbackCover: CGRect? =
+        title.isNull || title.minX - webFrame.minX < 60
+        ? nil
+        : {
+            let coverY =
+                byRect.isNull
+                ? max(webFrame.minY, title.minY - 2)
+                : max(webFrame.minY, (title.minY + byRect.maxY) / 2 - 20)
+            return CGRect(x: title.minX - 56, y: coverY, width: 40, height: 40)
+        }()
     // A page of posts has pictures at its foot too, and no song
     if name != nil,
         let r = webCovers.filter(\.1).first?.0 ?? beside ?? webCovers.min(by: { $0.0.minX < $1.0.minX })?.0
-            ?? (title.isNull || title.minX - webFrame.minX < 60
-                ? nil : CGRect(x: title.minX - 56, y: title.maxY - 18, width: 40, height: 40))
+            ?? fallbackCover
     {
         song.cover = CGRect(
             x: (r.minX - f.minX) / f.width, y: (r.minY - f.minY) / f.height, width: r.width / f.width,
@@ -793,7 +883,7 @@ func postsOn(_ page: AXUIElement, over v: CGRect) -> Song? {
 /// A player that fills its page: YouTube Music in a narrow window has a large cover, the words, the line r and the
 /// keys in the middle, and only tabs at its foot. Search from the line outward, box by box, up to the page; what
 /// lies under the player is not read. nil: no song there.
-func playerAround(_ slider: AXUIElement, _ r: CGRect, _ f: CGRect) -> (
+func playerAround(_ slider: AXUIElement, _ r: CGRect, _ f: CGRect, aboveSliderOnly: Bool = false) -> (
     song: Song, name: AXUIElement, asked: Int, keys: [AXUIElement?]
 )? {
     let near = r.insetBy(dx: -36, dy: -180)
@@ -826,7 +916,11 @@ func playerAround(_ slider: AXUIElement, _ r: CGRect, _ f: CGRect) -> (
             i += 1
             // Skip playlist/queue lists ("Up Next") so their hundreds of rows never exhaust the element budget.
             if role == kAXListRole || role == kAXTableRole, !b.isEmpty, !b.intersects(near) { continue }
-            if role == kAXStaticTextRole, b.width > 1, near.contains(b) { lines.append((b, n, axWords(n))) }
+            if role == kAXStaticTextRole, b.width > 1, near.contains(b),
+                !aboveSliderOnly || b.maxY <= r.minY + 12
+            {
+                lines.append((b, n, axWords(n)))
+            }
             if role == kAXButtonRole, near.contains(b) {
                 buttons.append((b, n))
                 if let k = keyOf(
@@ -1119,12 +1213,12 @@ let retinaCoverPixels = 160
 /// transient status bubbles or popup menus (`grown`).
 func windowSubRectInImage(
     imageWidth: Int, imageHeight: Int, tileSize: CGSize, contentsRect: CGRect, region: CGRect?, grown: Bool,
-    fromStageRegion: Bool = false
+    fromStageRegion: Bool = false, desktopIndependent: Bool = false, windowOriginInRegion: CGPoint = .zero
 ) -> CGRect {
     let W = CGFloat(imageWidth)
     let H = CGFloat(imageHeight)
     let full = CGRect(x: 0, y: 0, width: W, height: H)
-    guard W >= 16, H >= 16 else { return full }
+    guard W >= 16, H >= 16, !desktopIndependent else { return full }
     let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
 
     // 1. If `contentsRect` actively crops a grown frame (CALayer uses bottom-up y; CGImage uses top-down y),
@@ -1144,8 +1238,8 @@ func windowSubRectInImage(
         if sub.width >= 16, sub.height >= 16 { return sub }
     }
 
-    // 2. If `img` was captured from the tile's stage region (`region.size` > `tileSize`), the window sits at the
-    // top-left of its stage slot at `tileSize / region.size`.
+    // 2. If `img` was captured from the tile's stage region (`region.size` > `tileSize`), map the window using its
+    // origin inside the stage region (zero for top-left slots, offset for Split right-half or padded slots).
     if let reg = region, reg.width >= tileSize.width + 2 || reg.height >= tileSize.height + 2,
         tileSize.width >= 60, tileSize.height >= 60
     {
@@ -1154,8 +1248,8 @@ func windowSubRectInImage(
         let tileAspect = tileSize.width / max(tileSize.height, 1)
         if fromStageRegion || abs(imgAspect - regAspect) + 0.01 < abs(imgAspect - tileAspect) {
             let sub = CGRect(
-                x: 0,
-                y: 0,
+                x: max(0, (windowOriginInRegion.x / max(reg.width, 1)) * W),
+                y: max(0, (windowOriginInRegion.y / max(reg.height, 1)) * H),
                 width: min(W, (tileSize.width / reg.width) * W),
                 height: min(H, (tileSize.height / reg.height) * H)
             ).intersection(full)
@@ -1163,6 +1257,84 @@ func windowSubRectInImage(
         }
     }
     return full
+}
+
+/// True when a wide/tall container's outer 15% strips both contain real image detail (a full-bleed 16:9 thumbnail)
+/// rather than a uniform pillarboxed background around a centered square cover.
+private func outerStripsHaveDetail(_ px: [UInt8], _ w: Int, _ h: Int, _ r: CGRect) -> Bool {
+    let clamped = r.intersection(CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
+    guard !clamped.isNull, clamped.width >= 16, clamped.height >= 16 else { return false }
+    func stripHasDetail(x0: Int, x1: Int, y0: Int, y1: Int) -> Bool {
+        let sx0 = max(0, min(x0, w - 1))
+        let sx1 = max(sx0 + 1, min(x1, w))
+        let sy0 = max(0, min(y0, h - 1))
+        let sy1 = max(sy0 + 1, min(y1, h))
+        var diffs = 0
+        var total = 0
+        var minLuma = 255
+        var maxLuma = 0
+        for y in sy0..<sy1 {
+            for x in sx0..<sx1 {
+                let i = (y * w + x) * 4
+                let luma = (Int(px[i]) + Int(px[i + 1]) + Int(px[i + 2])) / 3
+                if luma < minLuma { minLuma = luma }
+                if luma > maxLuma { maxLuma = luma }
+                if x + 1 < sx1 {
+                    let j = i + 4
+                    total += 1
+                    if abs(Int(px[i]) - Int(px[j])) > 10 || abs(Int(px[i + 1]) - Int(px[j + 1])) > 10
+                        || abs(Int(px[i + 2]) - Int(px[j + 2])) > 10
+                    {
+                        diffs += 1
+                    }
+                }
+            }
+        }
+        return (total > 0 && Float(diffs) / Float(total) > 0.04) || (maxLuma - minLuma > 32)
+    }
+    if clamped.width > clamped.height {
+        let stripW = max(2, Int((clamped.width * 0.15).rounded()))
+        let left = stripHasDetail(
+            x0: Int(clamped.minX), x1: Int(clamped.minX) + stripW, y0: Int(clamped.minY), y1: Int(clamped.maxY))
+        let right = stripHasDetail(
+            x0: Int(clamped.maxX) - stripW, x1: Int(clamped.maxX), y0: Int(clamped.minY), y1: Int(clamped.maxY))
+        return left && right
+    } else {
+        let stripH = max(2, Int((clamped.height * 0.15).rounded()))
+        let top = stripHasDetail(
+            x0: Int(clamped.minX), x1: Int(clamped.maxX), y0: Int(clamped.minY), y1: Int(clamped.minY) + stripH)
+        let bot = stripHasDetail(
+            x0: Int(clamped.minX), x1: Int(clamped.maxX), y0: Int(clamped.maxY) - stripH, y1: Int(clamped.maxY))
+        return top && bot
+    }
+}
+
+/// True when `img` is nearly uniform/blank (e.g. mid-crossfade skeleton or solid placeholder frame).
+func isMostlyUniformImage(_ img: CGImage) -> Bool {
+    let grid = 16
+    let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    var px = [UInt8](repeating: 0, count: grid * grid * 4)
+    guard
+        let ctx = px.withUnsafeMutableBytes({
+            CGContext(
+                data: $0.baseAddress, width: grid, height: grid, bitsPerComponent: 8, bytesPerRow: grid * 4,
+                space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        })
+    else { return false }
+    ctx.interpolationQuality = .low
+    ctx.draw(img, in: CGRect(x: 0, y: 0, width: grid, height: grid))
+    let r0 = Int(px[0])
+    let g0 = Int(px[1])
+    let b0 = Int(px[2])
+    var matching = 0
+    let total = grid * grid
+    for i in 0..<total {
+        let o = i * 4
+        if abs(Int(px[o]) - r0) <= 10 && abs(Int(px[o + 1]) - g0) <= 10 && abs(Int(px[o + 2]) - b0) <= 10 {
+            matching += 1
+        }
+    }
+    return Float(matching) / Float(total) > 0.95
 }
 
 /// Where the cover really lies in a picture of its surroundings (w by h, 4 bytes a pixel, y down), r being where
@@ -1179,6 +1351,11 @@ func coverBox(_ px: [UInt8], _ w: Int, _ h: Int, _ r: CGRect) -> CGRect {
             x: r.midX - CGFloat(side) / 2, y: r.midY - CGFloat(side) / 2, width: CGFloat(side), height: CGFloat(side))
         : r
     guard w > 8, h > 8, side > 8, px.count >= w * h * 4, max(r.width, r.height) < CGFloat(side) * 2.15 else {
+        return fallbackSquare
+    }
+    // Full-bleed 16:9 thumbnails fill both outer 15% strips with image detail: center-crop instead of drifting onto
+    // internal image texture edges.
+    if wideContainer, outerStripsHaveDetail(px, w, h, r) {
         return fallbackSquare
     }
     func far(_ x: Int, _ y: Int, _ u: Int, _ v: Int) -> Bool {  // past the picture's end it is calm
@@ -1204,13 +1381,17 @@ func coverBox(_ px: [UInt8], _ w: Int, _ h: Int, _ r: CGRect) -> CGRect {
     var best: (Float, CGRect) = (wideContainer ? 2.2 : 0, fallbackSquare)
     let sizeStep = (max(w, h) > 96 && side > 64) ? 2 : 1
     let posStep = (max(w, h) > 120 && side > 80) ? 2 : 1
-    for s in stride(from: max(side * 6 / 10, 8), through: min(side * 14 / 10, w - 2, h - 2), by: sizeStep) {
+    let maxShift = CGFloat(side) * 0.35
+    for s in stride(from: max(side * 6 / 10, 8), through: min(side * 11 / 10, w - 2, h - 2), by: sizeStep) {
         let c = s / 8
         let long = Float(s - 2 * c)  // round corners tell nothing
+        let sizeBonus = 1.2 * min(Float(s) / Float(side), 1.0)
         for x in stride(from: 1, to: w - s, by: posStep) {
             let l = x * (h + 1)
             let m = (x + s) * (h + 1)
             for y in stride(from: 1, to: h - s, by: posStep) {
+                let shift = hypot(CGFloat(x) + CGFloat(s) / 2 - r.midX, CGFloat(y) + CGFloat(s) / 2 - r.midY)
+                guard shift <= maxShift else { continue }
                 let a = y + c
                 let b = y + s - c
                 let left = Float(lefts[l + b] - lefts[l + a]) / long
@@ -1222,10 +1403,7 @@ func coverBox(_ px: [UInt8], _ w: Int, _ h: Int, _ r: CGRect) -> CGRect {
                 let foot = Float(feet[u + x + s - c] - feet[u + x + c]) / long
                 let sides = [left, right, top, foot].filter { $0 > 0.25 }
                 guard sides.count > 2 else { continue }
-                let all =
-                    left + right + top + foot + 1.2 * Float(s) / Float(side) - 0.5
-                    * Float(hypot(CGFloat(x) + CGFloat(s) / 2 - r.midX, CGFloat(y) + CGFloat(s) / 2 - r.midY))
-                    / Float(side)
+                let all = left + right + top + foot + sizeBonus - 0.8 * Float(shift) / Float(side)
                 // a frame inside the cover is a square too: the larger one
                 if all > best.0 { best = (all, CGRect(x: x, y: y, width: s, height: s)) }
             }
@@ -1760,14 +1938,20 @@ final class NativeMusicBridge {
                         [weak self] winArt in
                         guard let self, let winArt else { return }
                         let h = Self.coverSampleHash(winArt)
+                        let uniform = isMostlyUniformImage(winArt)
                         self.cacheLock.lock()
                         let stillCurrentAfter = self.artGen[app] == myArtGen && self.latestTitleByApp[app] == cleanTitle
-                        if stillCurrentAfter, prevHash == nil || h != prevHash {
+                        let isFresh = Self.shouldMarkArtFresh(prevHash: prevHash, newHash: h, isUniform: uniform)
+                        if stillCurrentAfter, isFresh {
                             self.freshArtGen[app] = myArtGen
                         }
                         self.cacheLock.unlock()
                         guard stillCurrentAfter else { return }
-                        self.storeAndDeliver(winArt, hash: h, key: cacheKey, app: app, title: title, deliver)
+                        if Self.shouldCacheCapturedArtwork(
+                            delay: delay, prevHash: prevHash, newHash: h, isUniform: uniform)
+                        {
+                            self.storeAndDeliver(winArt, hash: h, key: cacheKey, app: app, title: title, deliver)
+                        }
                     }
                 }
             }
@@ -1786,6 +1970,18 @@ final class NativeMusicBridge {
                 app: app, title: p.title, artist: p.artist, userInfo: [:],
                 coverHint: p.coverHint, pidHint: p.pidHint, p.deliver)
         }
+    }
+
+    /// Never cache an early retry that still shows the previous track's cover, nor a uniform/blank frame.
+    static func shouldCacheCapturedArtwork(delay: Double, prevHash: Int?, newHash: Int, isUniform: Bool) -> Bool {
+        if isUniform { return false }
+        if delay < 0.5, let prevHash, newHash == prevHash { return false }
+        return true
+    }
+
+    /// Only mark artwork as fresh (skipping the +1.2 s retry) when it is non-uniform and distinct from the prior track.
+    static func shouldMarkArtFresh(prevHash: Int?, newHash: Int, isUniform: Bool) -> Bool {
+        !isUniform && (prevHash == nil || newHash != prevHash)
     }
 
     private func storeAndDeliver(
@@ -2012,6 +2208,7 @@ final class NativeMusicBridge {
                     cfg.scalesToFit = true
                     cfg.showsCursor = false
                     cfg.ignoreShadowsSingleWindow = true
+                    if #available(macOS 14.2, *) { cfg.includeChildWindows = false }
                     SCScreenshotManager.captureImage(
                         contentFilter: SCContentFilter(desktopIndependentWindow: win), configuration: cfg
                     ) { [weak self] img, _ in
@@ -2434,5 +2631,137 @@ func webSounds(title: String, old: String?, moved: Bool) -> Bool { title != old 
             SongSpot(at: 5, of: 0, read: 0).part(10) == 0
                 && !VideoPart.blackBox([UInt8](repeating: 0, count: 64), 4, 4, 16),
             "SongSpot and VideoPart guard zero/undersized inputs safely")
+
+        // YouTube channel-row stat rejection & channel extraction (no extra AX IPC).
+        assert(
+            isMetadataStatLine("55.3K subscribers") && isMetadataStatLine("1.2M views")
+                && isMetadataStatLine("3.4K watching") && isMetadataStatLine("120 likes")
+                && isMetadataStatLine("2 years ago") && isMetadataStatLine("Subscribe")
+                && isMetadataStatLine("3:45") && !isMetadataStatLine("Sample Channel")
+                && !isMetadataStatLine("Sample Video Title"),
+            "isMetadataStatLine rejects channel/video stats and keeps real names")
+        let ytChannelRow = [
+            (r: CGRect(x: 90, y: 690, width: 140, height: 22), s: "Channel Name"),
+            (r: CGRect(x: 90, y: 714, width: 140, height: 18), s: "55.3K subscribers"),
+        ]
+        let ytViewsRow = [
+            (r: CGRect(x: 90, y: 690, width: 140, height: 22), s: "Video Title"),
+            (r: CGRect(x: 90, y: 714, width: 140, height: 18), s: "1.2M views"),
+        ]
+        let ytWatchingRow = [
+            (r: CGRect(x: 90, y: 690, width: 140, height: 22), s: "Host Name"),
+            (r: CGRect(x: 90, y: 714, width: 140, height: 18), s: "3.4K watching"),
+        ]
+        let ytStatsOnly = [
+            (r: CGRect(x: 90, y: 690, width: 200, height: 20), s: "55K views \u{2022} 2 years ago"),
+            (r: CGRect(x: 90, y: 714, width: 160, height: 18), s: "1.2K comments"),
+        ]
+        assert(
+            songLines(ytChannelRow, gap: 24) == nil && songLines(ytViewsRow, gap: 24) == nil
+                && songLines(ytWatchingRow, gap: 24) == nil
+                && channelNameFromStats(ytChannelRow) == "Channel Name"
+                && channelNameFromStats(ytStatsOnly) == nil,
+            "songLines rejects channel/stat rows while channelNameFromStats extracts channel name")
+
+        // coverBox circular avatar & full-bleed 16:9 thumbnail invariants.
+        let avW = 240
+        let avH = 140
+        var avPx = [UInt8](repeating: 15, count: avW * avH * 4)
+        for y in 0..<avH {
+            for x in 0..<avW {
+                let i = (y * avW + x) * 4
+                let dx = CGFloat(x) - 70
+                let dy = CGFloat(y) - 70
+                if dx * dx + dy * dy <= 40 * 40 {
+                    avPx[i] = 200
+                    avPx[i + 1] = 120
+                    avPx[i + 2] = 60
+                } else if (x >= 120 && x <= 220 && y >= 50 && y <= 66 && (x + y) % 5 < 3)
+                    || (x >= 60 && x <= 200 && y >= 4 && y <= 20 && x % 4 < 2)
+                {
+                    avPx[i] = 230
+                    avPx[i + 1] = 230
+                    avPx[i + 2] = 230
+                }
+            }
+        }
+        let avTold = CGRect(x: 30, y: 30, width: 80, height: 80)
+        let avBox = coverBox(avPx, avW, avH, avTold)
+        let avShift = hypot(avBox.midX - avTold.midX, avBox.midY - avTold.midY)
+        assert(
+            avBox.width <= 80 * 1.10 && avShift <= 80 * 0.35 && abs(avBox.midX - avTold.midX) <= 4
+                && abs(avBox.midY - avTold.midY) <= 4,
+            "circular avatar coverBox stays centered without expanding onto neighbor text: \(avBox)")
+
+        var full16x9 = [UInt8](repeating: 20, count: 240 * 140 * 4)
+        for y in 30..<110 {
+            for x in 53..<195 {
+                let i = (y * 240 + x) * 4
+                full16x9[i] = UInt8((x * 13 + y * 7) % 220 + 20)
+                full16x9[i + 1] = UInt8((x * 5 + y * 19) % 200 + 30)
+                full16x9[i + 2] = UInt8((x * 11 + y * 3) % 210 + 25)
+            }
+        }
+        let fullBox = coverBox(full16x9, 240, 140, CGRect(x: 53, y: 30, width: 142, height: 80))
+        assert(
+            abs(fullBox.minX - 84) <= 1 && abs(fullBox.minY - 30) <= 1 && abs(fullBox.width - 80) <= 1,
+            "full-bleed 16:9 thumbnail returns exact centered square: \(fullBox)")
+
+        // Dark-bottom cover with bright neighbor text never expands > 1.10*side or shifts > 0.35*side.
+        var darkFoot = [UInt8](repeating: 10, count: 160 * 120 * 4)
+        for y in 20..<60 {
+            for x in 20..<80 {
+                let i = (y * 160 + x) * 4
+                darkFoot[i] = 210
+                darkFoot[i + 1] = 80
+                darkFoot[i + 2] = 60
+            }
+        }
+        for y in 10..<110 where y % 8 < 4 {
+            for x in 90..<150 {
+                let i = (y * 160 + x) * 4
+                darkFoot[i] = 240
+                darkFoot[i + 1] = 240
+                darkFoot[i + 2] = 240
+            }
+        }
+        let darkTold = CGRect(x: 20, y: 20, width: 60, height: 60)
+        let darkBox = coverBox(darkFoot, 160, 120, darkTold)
+        assert(
+            darkBox.width <= 60 * 1.10 + 0.1
+                && hypot(darkBox.midX - darkTold.midX, darkBox.midY - darkTold.midY) <= 60 * 0.35 + 0.1,
+            "dark-bottom cover with neighbor text bounds size and shift: \(darkBox)")
+
+        // windowSubRectInImage: desktopIndependent ignores stale contentsRect/region; offset origin shifts Split right.
+        let indep = windowSubRectInImage(
+            imageWidth: 2400, imageHeight: 1600, tileSize: CGSize(width: 1200, height: 800),
+            contentsRect: CGRect(x: 0, y: 0.1, width: 0.9, height: 0.9),
+            region: CGRect(x: 0, y: 0, width: 1600, height: 1000), grown: true,
+            fromStageRegion: false, desktopIndependent: true)
+        assert(
+            indep == CGRect(x: 0, y: 0, width: 2400, height: 1600),
+            "desktopIndependent capture ignores stale contentsRect and stage region: \(indep)")
+        let offsetSub = windowSubRectInImage(
+            imageWidth: 3200, imageHeight: 2000, tileSize: CGSize(width: 800, height: 1000),
+            contentsRect: CGRect(x: 0, y: 0, width: 1, height: 1),
+            region: CGRect(x: 0, y: 0, width: 1600, height: 1000), grown: false,
+            fromStageRegion: true, windowOriginInRegion: CGPoint(x: 800, y: 0))
+        assert(
+            abs(offsetSub.minX - 1600) < 1 && abs(offsetSub.width - 1600) < 1 && abs(offsetSub.height - 2000) < 1,
+            "offset windowOriginInRegion shifts Split right-half crop accurately: \(offsetSub)")
+
+        // NativeMusicBridge cache/freshness guards.
+        assert(
+            !NativeMusicBridge.shouldCacheCapturedArtwork(delay: 0.35, prevHash: 42, newHash: 42, isUniform: false)
+                && NativeMusicBridge.shouldCacheCapturedArtwork(
+                    delay: 1.2, prevHash: 42, newHash: 42, isUniform: false)
+                && NativeMusicBridge.shouldCacheCapturedArtwork(
+                    delay: 0.35, prevHash: 42, newHash: 99, isUniform: false)
+                && !NativeMusicBridge.shouldCacheCapturedArtwork(
+                    delay: 1.2, prevHash: 42, newHash: 99, isUniform: true)
+                && !NativeMusicBridge.shouldMarkArtFresh(prevHash: 42, newHash: 42, isUniform: false)
+                && !NativeMusicBridge.shouldMarkArtFresh(prevHash: nil, newHash: 99, isUniform: true)
+                && NativeMusicBridge.shouldMarkArtFresh(prevHash: 42, newHash: 99, isUniform: false),
+            "NativeMusicBridge refuses to poison artCache with prevHash on early retry or uniform frames")
     }
 #endif

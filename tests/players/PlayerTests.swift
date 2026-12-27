@@ -355,6 +355,34 @@ func runPlayers() {
     } else {
         row(false, "the stopped video left the bar")
     }
+    // Synthetic YouTube-watch-style fixture: video + scrubber above bottom 112 pt strip, channel avatar + stat row
+    // inside bottom strip. PlayBar must show the video title + channel name and leave song.cover == nil.
+    if let wt = of["window"] {
+        js("window", "location='/?watch&t=Sample+Video+Title'")
+        _ = until(4) { value("window", "document.title") == "Sample Video Title - YouTube" }
+        wt.tabTitle = "Sample Video Title - YouTube"
+        js("window", "a.play()")
+        let watchMS = until(10) {
+            card("window")?.on == true && card("window")?.title == "Sample Video Title"
+        }
+        row(
+            watchMS != nil && card("window")?.by == "Channel Name" && wt.song?.cover == nil,
+            "watch fixture rejects channel row/avatar: title=\"\(card("window")?.title ?? "-")\" by=\"\(card("window")?.by ?? "-")\" coverNil=\(wt.song?.cover == nil) after \(watchMS ?? -1) ms"
+        )
+        // Navigate Video A -> Video B while playing: title updates promptly and artOf does not stay pinned to Video A.
+        js("window", "document.title='Video A - YouTube';h.textContent='Video A'")
+        wt.tabTitle = "Video A - YouTube"
+        wt.artOf = "Video A"
+        _ = until(6) { card("window")?.title == "Video A" }
+        js("window", "document.title='Video B - YouTube';h.textContent='Video B'")
+        wt.tabTitle = "Video B - YouTube"
+        v.invalidateStaleMediaForTitleChange(wt, newPage: "Video B - YouTube")
+        let navMS = until(8) { card("window")?.title == "Video B" }
+        row(
+            navMS != nil && wt.artOf != "Video A",
+            "watch fixture Video A -> Video B updates title and clears stale artOf after \(navMS ?? -1) ms")
+        js("window", "a.pause()")
+    }
     closeKeys()
 }
 
