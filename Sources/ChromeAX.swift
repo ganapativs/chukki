@@ -556,6 +556,7 @@ func otherDesktopWindowsAsync(
             notFound += missing
         }
         let finishedAt = CACurrentMediaTime()
+        var failCandidates: [CGWindowID] = []
         otherLock.lock()
         for (id, e) in found {
             otherDesktops[id] = e
@@ -566,17 +567,29 @@ func otherDesktopWindowsAsync(
             for id in notFound {
                 let misses = (otherMissed[id]?.n ?? 0) + 1
                 otherMissed[id] = (finishedAt, misses)
-                // Only park permanently in `otherFailed` after 3 exponential-backoff misses, and never permanently
-                // suppress floating PiP windows whose Spaces can change when the user returns to Chukki.
-                if misses >= 3 {
-                    let live = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first
-                    if live.flatMap(pipOwner) == nil { otherFailed.insert(id) }
-                }
+                if misses >= 3 { failCandidates.append(id) }
             }
         }
         otherScanning = false
         let totalCount = otherDesktops.count
         otherLock.unlock()
+
+        if !failCandidates.isEmpty {
+            // Query WindowServer outside `otherLock` so main-thread `clearOtherDesktopFailures()` never blocks on IPC,
+            // and never permanently suppress floating PiP windows whose Spaces can change on return.
+            var permanentFails: [CGWindowID] = []
+            for id in failCandidates {
+                let live = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first
+                if live.flatMap(pipOwner) == nil { permanentFails.append(id) }
+            }
+            if !permanentFails.isEmpty {
+                otherLock.lock()
+                for id in permanentFails where otherDesktops[id] == nil && (otherMissed[id]?.n ?? 0) >= 3 {
+                    otherFailed.insert(id)
+                }
+                otherLock.unlock()
+            }
+        }
         log(
             "chrome: \(totalCount) window(s) on other desktops found in \(tried) tries, \(Int((finishedAt - t0) * 1000)) ms\(abortedAway ? " (paused away)" : notFound.isEmpty ? "" : ", not found: \(notFound.sorted())")"
         )
@@ -584,12 +597,29 @@ func otherDesktopWindowsAsync(
     }
     return snapshot
 }
-/// Clears permanent off-Space AX lookup failures when returning to Chukki's Space so stranded windows can retry.
+/// Clears off-Space AX lookup failures and backoff timers when returning to Chukki's Space so stranded windows and
+/// floating PiPs retry immediately.
 func clearOtherDesktopFailures() {
     otherLock.lock()
     otherFailed.removeAll()
+    otherMissed.removeAll()
+    otherScanAt = 0
     otherLock.unlock()
 }
+#if HOOKS
+    func testSeedOtherDesktopFailure(_ id: CGWindowID, misses: Int = 3, scanAt: Double = 100) {
+        otherLock.lock()
+        otherMissed[id] = (CACurrentMediaTime(), misses)
+        otherFailed.insert(id)
+        otherScanAt = scanAt
+        otherLock.unlock()
+    }
+    func testOtherDesktopFailureCounts() -> (failed: Int, missed: Int, scanAt: Double) {
+        otherLock.lock()
+        defer { otherLock.unlock() }
+        return (otherFailed.count, otherMissed.count, otherScanAt)
+    }
+#endif
 /// Read-only lookup into the shared other-desktop AX cache without mutating it or tripping the 10 s global scan gate.
 func cachedOtherDesktopWindow(_ id: CGWindowID) -> AXUIElement? {
     otherLock.lock()

@@ -270,6 +270,10 @@ func renderNextGen() {
         win.isReleasedWhenClosed = false
         let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
         win.contentView = v
+        v.places = [
+            CGRect(x: 4000, y: 4000, width: 1440, height: 900),
+            CGRect(x: 5500, y: 4000, width: 1440, height: 900),
+        ]
         v.makeMap()
         v.paintInk(Settings.shared.theme)
         let specs: [(CGWindowID, CGSize, CGPoint, String, String?, String?, Bool)] = [

@@ -21,9 +21,13 @@
 - Faster launch wake-up: shared-place windows no longer spin up extra capture streams at launch, redundant background bakes are gone, and startup waits match macOS settle times instead of stacking full hardware holds
 - Instant full-screen web video with no 3-second wait screen: live video appears behind a clean black transition in about 420 ms, then settles to full edge-to-edge controls in the background
 - Smoother scrolling in narrow sidebars and vertical tab strips, and full 1:1 pixel sharpness on focused windows across Retina and 4K screens
+- Polished floating Picture-in-Picture controls: smooth edge and corner resizing down to compact sizes, corner-anchored dragging, Option-drag from anywhere on the frame, subtle hover corner cues, clean drag lift, and VoiceOver size actions
 
 ### Fixed
 
+- Cursor transitions stay visible and anchored across full-screen web video, tile resizes, multi-slot stage seams, and floating Picture-in-Picture without hiding behind transparent web cursors or sticking on interrupted drags
+- Floating Picture-in-Picture windows recover cleanly across Spaces and full-screen return without bouncing off-stage or leaving controls open
+- Hardened Move Out and Bring Back, multi-display/notch/4K transitions, lid-close and sleep wake, Scenes, overlay clamping, and multi-browser profile window opening
 - Full-screen web video from an open split, a collapsed stack or a fanned stack no longer shrinks, flashes black or drops back to the overview. Leaving full screen returns straight to your split or stack without a display swap
 - Leaving Focus Mode, Near-Full, an open split, or a fanned stack returns to the zoomed or panned overview where you started instead of resetting to fit all windows, and a second tap zooms out to all windows
 - Narrow split halves (such as 35/65 splits zoomed out to fit all windows) keep their title strips and bottom Split opener visible and clickable without overlapping icons or badges

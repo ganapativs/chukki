@@ -36,10 +36,12 @@ final class MiniPlayer: NSView {
     private(set) var cornerCues: [CAShapeLayer] = []
     private let cornerDirs: [(dx: CGFloat, dy: CGFloat)] = [(-1, -1), (1, -1), (-1, 1), (1, 1)]
     private var hoverOutWork: DispatchWorkItem?, hovered = false
-    private var activeResize: (dx: CGFloat, dy: CGFloat)?, optionHover = false, dragCursorPushed = false
+    private var activeResize: (dx: CGFloat, dy: CGFloat)?
+    private(set) var optionHover = false, dragCursorPushed = false
     private var drawn = 0, lateOnes = 0, since = 0.0  // frames of this drag, for its row
     var letGoAt = 0.0  // when a drag of it ended (endPress)
-    private var grab: (at: CGPoint, frame: CGRect, x: CGFloat, y: CGFloat)?, dragged = false, onPipBar = false,
+    private var grab: (at: CGPoint, frame: CGRect, x: CGFloat, y: CGFloat, option: Bool)?, dragged = false,
+        onPipBar = false,
         trail: [(t: Double, p: CGPoint)] = []  // x, y: the edge in the hand, -1, 0 or 1
     private var lastPipShadowSize = CGSize.zero, lastShadowPicRect = CGRect.null, lastCornerPicRect = CGRect.null
     var placed = CGRect.null  // where it belongs; a drag and its way back are the hand's
@@ -48,7 +50,6 @@ final class MiniPlayer: NSView {
     private var askedAt = 0.0  // the button was pressed then: Chrome's sound mark follows 2 to 4 s later
     static let halo: CGFloat = 6, edge: CGFloat = 8, cornerEdge: CGFloat = 14, radius: CGFloat = 12,
         pipHeader: CGFloat = 30, pipBarGap: CGFloat = 4, pipBarHeight: CGFloat = 26, pipBarGripWidth: CGFloat = 42
-    static let pipBarSize = CGSize(width: 98, height: pipBarHeight)
 
     enum PipHitZone: Equatable {
         case outside
@@ -166,7 +167,8 @@ final class MiniPlayer: NSView {
         shadowLayer.contentsScale = 2
         shadowLayer.contentsCenter = CGRect(
             x: sc, y: sc, width: 2 / MiniPlayer.shadowSide, height: 2 / MiniPlayer.shadowSide)
-        shadowLayer.actions = Chrome.still("bounds", "position", "frame", "contents", "opacity", "hidden")
+        shadowLayer.actions = Chrome.still(
+            "bounds", "position", "frame", "contents", "opacity", "hidden", "transform")
         layer!.addSublayer(shadowLayer)
         picture.cornerRadius = MiniPlayer.radius
         picture.cornerCurve = .continuous
@@ -302,9 +304,7 @@ final class MiniPlayer: NSView {
                     c.miniWide = CGFloat(width)
                     c.saveMini()
                     c.settled = false
-                    let f = c.miniFrame(self)
-                    self.placed = f
-                    self.frame = f
+                    self.settle(.zero, Tokens.panelOpen)
                     return true
                 })
         }
@@ -347,8 +347,6 @@ final class MiniPlayer: NSView {
         player.dress(playing ? "pause.fill" : "play.fill", n)
     }
 
-    func paintPipBar(_ th: Theme) { restyle(th) }
-
     /// Applies theme, Increase Contrast, and Reduce Transparency styling across the video rim, corner resize cues,
     /// floating PiP pill, and non-PiP control plates.
     func restyle(_ th: Theme) {
@@ -367,7 +365,7 @@ final class MiniPlayer: NSView {
             cornerCasings[i].lineWidth = highContrast ? 4.0 : 3.5
             cornerCues[i].lineWidth = highContrast ? 2.5 : 2.0
         }
-        updateCornerCues(animated: false, theme: th)
+        updateCornerCues(animated: false, light: light)
         guard pipBar.superview === self, let l = pipBar.layer else { return }
         let alpha: CGFloat = solidMaterials || highContrast ? (light ? 0.96 : 0.94) : (light ? 0.88 : 0.80)
         l.backgroundColor = NSColor(white: light ? 0.98 : 0.10, alpha: alpha).cgColor
@@ -376,7 +374,7 @@ final class MiniPlayer: NSView {
         l.shadowOpacity = light ? 0.18 : 0.35
         pipDivider?.layer?.backgroundColor = NSColor(white: light ? 0 : 1, alpha: light ? 0.14 : 0.18).cgColor
         pipGrip?.contentTintColor = NSColor(white: light ? 0.10 : 1, alpha: light ? 0.72 : 0.80)
-        let tint = NSColor(white: light ? 0.10 : 1, alpha: light ? 0.92 : 0.92)
+        let tint = NSColor(white: light ? 0.10 : 1, alpha: 0.92)
         for b in [pipMore, pipGo, pipHide].compactMap({ $0 }) {
             b.contentTintColor = tint
             b.hoverInk = th.ink
@@ -407,13 +405,12 @@ final class MiniPlayer: NSView {
         return false
     }
 
-    private func updateCornerCues(animated: Bool, theme th: Theme = Settings.shared.theme) {
-        let show = hovered || held || activeResize != nil
-        let light = th.light
+    private func updateCornerCues(animated: Bool, light: Bool = HotSettings.shared.themeLight) {
+        let movingDrag = held && activeResize == nil
+        let show = !movingDrag && (hovered || held || activeResize != nil)
         let idleStroke = NSColor(white: light ? 0.10 : 1, alpha: highContrast ? 0.95 : 0.88).cgColor
         let casingStroke = NSColor(white: light ? 1 : 0, alpha: light ? 0.55 : 0.42).cgColor
         let accentStroke = Tokens.accent.cgColor
-        let dur = show ? Tokens.hoverIn : Tokens.hoverOut
         for (i, dir) in cornerDirs.enumerated() {
             let active = show && isCornerActive(dir)
             let targetOpacity: Float = !show ? 0 : (active ? 0.95 : 0.45)
@@ -426,6 +423,7 @@ final class MiniPlayer: NSView {
                 casing.isHidden = false
             }
             if animated && cue.opacity != targetOpacity {
+                let dur = targetOpacity > cue.opacity ? Tokens.hoverIn : Tokens.hoverOut
                 CATransaction.begin()
                 if targetOpacity == 0 {
                     CATransaction.setCompletionBlock { [weak cue, weak casing] in
@@ -436,7 +434,7 @@ final class MiniPlayer: NSView {
                 for l in [cue, casing] {
                     let a = CABasicAnimation(keyPath: "opacity")
                     a.fromValue = l.presentation()?.opacity ?? l.opacity
-                    a.toValue = targetOpacity
+                    a.toValue = l === cue ? targetOpacity : targetOpacity * 0.75
                     a.duration = dur
                     a.timingFunction = easeOut
                     l.add(a, forKey: "cueFade")
@@ -478,24 +476,73 @@ final class MiniPlayer: NSView {
         NSCursor.pop()
     }
 
-    private func applyDragLift(_ on: Bool) {
-        guard !calm else {
-            picture.transform = CATransform3DIdentity
-            shadowLayer.transform = CATransform3DIdentity
+    /// Aborts any active move or resize drag cleanly (lost mouse-up, app resign/hide, Space switch, or `endMini()`),
+    /// popping `NSCursor.closedHand`, resetting transform/lift, and clearing resize state.
+    func cancelDrag() {
+        hoverOutWork?.cancel()
+        hoverOutWork = nil
+        let wasHeld = grab != nil
+        let wasMoving = grab.map { $0.x == 0 && $0.y == 0 } ?? false
+        let wasDragged = dragged
+        grab = nil
+        dragged = false
+        onPipBar = false
+        activeResize = nil
+        popDragCursorIfNeeded()
+        if wasHeld {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer?.setAffineTransform(.identity)
+            CATransaction.commit()
+            applyDragLift(false, animated: false)
+            if wasMoving && wasDragged, superview != nil, let c = canvas {
+                let f = c.miniFrame(self)
+                placed = f
+                frame = f
+            }
+            updateCornerCues(animated: false)
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+
+    private func applyDragLift(_ on: Bool, animated: Bool = true) {
+        let liftPic = on ? CATransform3DMakeScale(1.015, 1.015, 1) : CATransform3DIdentity
+        let barDy = on ? max(2, (pipPictureRect.height * 0.0075).rounded()) : 0
+        let liftBar = on ? CATransform3DMakeTranslation(0, barDy, 0) : CATransform3DIdentity
+        guard animated, !calm else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for l in [picture, shadowLayer] {
+                l.removeAnimation(forKey: "dragLift")
+                l.transform = liftPic
+            }
+            if let bl = pipBar.layer {
+                bl.removeAnimation(forKey: "dragLift")
+                bl.transform = liftBar
+            }
+            CATransaction.commit()
             return
         }
-        let target = on ? CATransform3DMakeScale(1.015, 1.015, 1) : CATransform3DIdentity
         CATransaction.begin()
         CATransaction.setAnimationDuration(Tokens.lift)
         CATransaction.setAnimationTimingFunction(easeOut)
         for l in [picture, shadowLayer] {
             let a = CABasicAnimation(keyPath: "transform")
             a.fromValue = l.presentation()?.transform ?? l.transform
-            a.toValue = target
+            a.toValue = liftPic
             a.duration = Tokens.lift
             a.timingFunction = easeOut
-            l.transform = target
+            l.transform = liftPic
             l.add(a, forKey: "dragLift")
+        }
+        if pipBar.superview === self, let bl = pipBar.layer {
+            let a = CABasicAnimation(keyPath: "transform")
+            a.fromValue = bl.presentation()?.transform ?? bl.transform
+            a.toValue = liftBar
+            a.duration = Tokens.lift
+            a.timingFunction = easeOut
+            bl.transform = liftBar
+            bl.add(a, forKey: "dragLift")
         }
         CATransaction.commit()
     }
@@ -540,10 +587,46 @@ final class MiniPlayer: NSView {
         let c = MiniPlayer.cornerEdge
         let pic = pipPictureRect
         guard pic.width > 0, pic.height > 0 else { return }
+        let outer = pic.insetBy(dx: -h, dy: -h)
+        // Option-hover turns the entire PiP surface (edges and corners included) into a move grab, excluding pipBar.
+        if isPip, optionHover {
+            if pipBarShown, pipBar.superview === self {
+                let belowBarH = max(0, min(outer.maxY, pipBar.frame.minY) - outer.minY)
+                if belowBarH > 0 {
+                    addCursorRect(
+                        NSRect(x: outer.minX, y: outer.minY, width: outer.width, height: belowBarH),
+                        cursor: .openHand)
+                }
+                let topBandH = max(0, outer.maxY - pipBar.frame.minY)
+                if topBandH > 0 {
+                    let leftW = max(0, pipBar.frame.minX - 2 - outer.minX)
+                    if leftW > 0 {
+                        addCursorRect(
+                            NSRect(x: outer.minX, y: pipBar.frame.minY, width: leftW, height: topBandH),
+                            cursor: .openHand)
+                    }
+                    let rightStart = pipBar.frame.maxX + 2
+                    let rightW = max(0, outer.maxX - rightStart)
+                    if rightW > 0 {
+                        addCursorRect(
+                            NSRect(x: rightStart, y: pipBar.frame.minY, width: rightW, height: topBandH),
+                            cursor: .openHand)
+                    }
+                }
+                addCursorRect(
+                    NSRect(
+                        x: pipBar.frame.minX, y: pipBar.frame.minY,
+                        width: MiniPlayer.pipBarGripWidth, height: pipBar.frame.height),
+                    cursor: .openHand)
+            } else {
+                addCursorRect(outer, cursor: .openHand)
+            }
+            return
+        }
         let cw = min(h + c, pic.width * 0.45)
         let ch = min(h + c, pic.height * 0.45)
         let ew = h + e
-        let outer = pic.insetBy(dx: -h, dy: -h)
+        let eEff = min(e, min(pic.width, pic.height) * 0.25)
         // Four 20x20 pt corner resize targets (6 pt exterior + 14 pt interior).
         addCursorRect(
             NSRect(x: outer.minX, y: outer.minY, width: cw, height: ch),
@@ -579,6 +662,13 @@ final class MiniPlayer: NSView {
                         NSRect(x: outer.minX + cw, y: outer.maxY - ew, width: leftSpan, height: ew),
                         cursor: .frameResize(position: .top, directions: .all))
                 }
+                let barSpanStart = max(outer.minX + cw, pipBar.frame.minX - 2)
+                let barSpanEnd = min(outer.maxX - cw, pipBar.frame.maxX + 2)
+                if barSpanEnd > barSpanStart, eEff > 0 {
+                    addCursorRect(
+                        NSRect(x: barSpanStart, y: pic.maxY - eEff, width: barSpanEnd - barSpanStart, height: eEff),
+                        cursor: .frameResize(position: .top, directions: .all))
+                }
                 let rightStart = max(outer.minX + cw, pipBar.frame.maxX + 2)
                 let rightSpan = max(0, outer.maxX - cw - rightStart)
                 if rightSpan > 0 {
@@ -598,10 +688,6 @@ final class MiniPlayer: NSView {
                     x: pipBar.frame.minX, y: pipBar.frame.minY,
                     width: MiniPlayer.pipBarGripWidth, height: pipBar.frame.height),
                 cursor: .openHand)
-        }
-        if isPip, optionHover {
-            let body = pic.insetBy(dx: e, dy: e)
-            if body.width > 0, body.height > 0 { addCursorRect(body, cursor: .openHand) }
         }
     }
     override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
@@ -661,11 +747,6 @@ final class MiniPlayer: NSView {
             mark(0)
         }
     }
-    /// Hover pill region in parent (`CanvasView`) coordinates.
-    func pipHeaderRect(in view: NSView) -> CGRect {
-        guard pipBar.superview === self else { return .null }
-        return pipBar.convert(pipBar.bounds, to: view).insetBy(dx: -4, dy: -4)
-    }
     func scheduleHoverOut() {
         hoverOutWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -685,36 +766,76 @@ final class MiniPlayer: NSView {
         if dirChanged { updateCornerCues(animated: true) }
         if optChanged, !held { window?.invalidateCursorRects(for: self) }
     }
+    /// Syncs Option-hover state on `.flagsChanged` even when the pointer stays stationary over the PiP.
+    func updateOptionModifier(_ option: Bool, atScreenPoint screenPt: CGPoint) {
+        guard isPip, !held, let c = canvas else { return }
+        let vp = c.viewPoint(screenPt)
+        let local = convert(vp, from: c)
+        let barVis = pipBarShown || pipBar.alphaValue > 0.05
+        let zone = Self.classifyHit(
+            local: local, bounds: bounds, isPip: true, pipBarFrame: pipBar.frame, pipBarVisible: barVis)
+        if zone == .outside {
+            if optionHover { updateActiveZone(.outside, option: false) }
+            return
+        }
+        updateActiveZone(zone, option: option)
+        if !option, NSEvent.pressedMouseButtons == 0,
+            c.window?.isOnActiveSpace == true, NSApp.isActive || c.familyFront
+        {
+            let enterZone = Self.classifyHit(
+                local: local, bounds: bounds, isPip: true, pipBarFrame: pipBar.frame, pipBarVisible: barVis,
+                inset: MiniPlayer.edge + 2, corner: MiniPlayer.cornerEdge + 2)
+            if enterZone == .videoBody {
+                c.enterPip(at: vp, in: self)
+            }
+        }
+    }
     func setPipBar(_ show: Bool) {
         hoverOutWork?.cancel()
         hoverOutWork = nil
+        let cuesChanged: Bool
         if show {
+            cuesChanged = !hovered
             hovered = true
         } else {
+            cuesChanged = hovered || activeResize != nil || optionHover
             hovered = false
             activeResize = nil
             optionHover = false
         }
-        updateCornerCues(animated: true)
+        if cuesChanged { updateCornerCues(animated: true) }
         guard pipBar.superview === self else { return }
         guard show != pipBarShown else { return }
         pipBarShown = show
         if show { syncPipBarLayout() }
         window?.invalidateCursorRects(for: self)
-        NSAnimationContext.runAnimationGroup {
-            $0.duration = show ? Tokens.hoverIn : Tokens.hoverOut
-            $0.timingFunction = easeOut
-            pipBar.animator().alphaValue = show ? 1 : 0
-        }
+        let dur = show ? Tokens.hoverIn : Tokens.hoverOut
         if !calm, let l = pipBar.layer {
+            l.removeAnimation(forKey: "pipBarSlide")
             let slide = CABasicAnimation(keyPath: "position.y")
             slide.isAdditive = true
             slide.fromValue = show ? -3.0 : 0.0
             slide.toValue = show ? 0.0 : -3.0
-            slide.duration = show ? Tokens.hoverIn : Tokens.hoverOut
+            slide.duration = dur
             slide.timingFunction = easeOut
+            if !show {
+                slide.fillMode = .forwards
+                slide.isRemovedOnCompletion = false
+            }
             l.add(slide, forKey: "pipBarSlide")
         }
+        NSAnimationContext.runAnimationGroup(
+            {
+                $0.duration = dur
+                $0.timingFunction = easeOut
+                pipBar.animator().alphaValue = show ? 1 : 0
+            },
+            completionHandler: { [weak self] in
+                guard let self else { return }
+                if self.pipBar.alphaValue < 0.01 {
+                    self.pipBar.layer?.removeAnimation(forKey: "pipBarSlide")
+                }
+            })
     }
     private func handlePipMove(_ e: NSEvent) {
         guard let c = canvas, !held else { return }
@@ -780,11 +901,9 @@ final class MiniPlayer: NSView {
             pipBarVisible: pipBarShown || pipBar.alphaValue > 0.05)
         onPipBar = isPip && (zone == .pipBar || zone == .pipBridge)
         let resizeDir: (dx: CGFloat, dy: CGFloat)? = (onPipBar || option) ? nil : zone.resizeDirection
-        grab = (e.locationInWindow, frame, resizeDir?.dx ?? 0, resizeDir?.dy ?? 0)
-        if let resizeDir {
-            activeResize = resizeDir
-            updateCornerCues(animated: true)
-        }
+        grab = (e.locationInWindow, frame, resizeDir?.dx ?? 0, resizeDir?.dy ?? 0, option)
+        activeResize = resizeDir
+        updateCornerCues(animated: true)
         dragged = false
         trail = [(e.timestamp, e.locationInWindow)]
     }
@@ -812,11 +931,15 @@ final class MiniPlayer: NSView {
     /// Setting the view's frame on each mouse event made the drag rough: events come at their own times, so a
     /// frame showed two steps and the next one none. A move is the layer's transform only; the view gets its
     /// frame when you let go.
-    func follow(late: Bool) {
+    func follow(late: Bool, at overrideWindowPoint: CGPoint? = nil) {
         guard let g = grab, dragged, let c = canvas, let w = window else { return }
+        if overrideWindowPoint == nil, NSEvent.pressedMouseButtons & 1 == 0 {
+            cancelDrag()
+            return
+        }
         drawn += 1
         if late, drawn > 1 { lateOnes += 1 }
-        let p = w.convertPoint(fromScreen: NSEvent.mouseLocation)
+        let p = overrideWindowPoint ?? w.convertPoint(fromScreen: NSEvent.mouseLocation)
         let d = CGPoint(x: p.x - g.at.x, y: p.y - g.at.y)
         guard g.x != 0 || g.y != 0 else {
             CATransaction.begin()
@@ -834,15 +957,17 @@ final class MiniPlayer: NSView {
         let wide = max(
             g.x == 0 ? -.infinity : picW + g.x * d.x,
             g.y == 0 ? -.infinity : (picH + g.y * d.y) * picW / picH)
-        let tileW = max(tile.size.width, 1)
         let picShape = picW / picH
-        c.miniWide =
-            tile === c.pip
-            ? 400 * wide / tileW : MiniPlayer.wide(of: wide, shape: picShape)
+        c.miniWide = tile === c.pip ? wide : MiniPlayer.wide(of: wide, shape: picShape)
         let s = c.miniFrame(self).size
+        let corner = UserDefaults.standard.object(forKey: "miniCorner") as? Int ?? 3
+        let right = corner & 1 == 1
+        let up = corner & 2 == 2
+        let anchorRight = g.x < 0 || (g.x == 0 && right)
+        let anchorTop = g.y < 0 || (g.y == 0 && up)
         frame = NSRect(
-            x: g.x < 0 ? g.frame.maxX - s.width : g.frame.minX,
-            y: g.y < 0 ? g.frame.maxY - s.height : g.frame.minY,
+            x: anchorRight ? g.frame.maxX - s.width : g.frame.minX,
+            y: anchorTop ? g.frame.maxY - s.height : g.frame.minY,
             width: s.width, height: s.height)
     }
     override func mouseUp(with e: NSEvent) {
@@ -852,20 +977,23 @@ final class MiniPlayer: NSView {
         onPipBar = false
         popDragCursorIfNeeded()
         applyDragLift(false)
-        if g.x != 0 || g.y != 0 {
-            activeResize = nil
-            updateCornerCues(animated: true)
-        }
+        activeResize = nil
+        updateCornerCues(animated: true)
         guard dragged, let c = canvas else {
             let p = convert(e.locationInWindow, from: nil)
+            let isResizeOrOption = g.x != 0 || g.y != 0 || g.option
             if let c = canvas, tile === c.pip {
                 let pic = pipPictureRect
-                if !wasOnBar, pic.contains(p), pic.width > 0, pic.height > 0 {
+                if !wasOnBar, !isResizeOrOption, pic.contains(p), pic.width > 0, pic.height > 0 {
                     c.pipClick((p.x - pic.minX) / pic.width, 1 - (p.y - pic.minY) / pic.height)
                 }
                 if frame.origin != placed.origin { settle(.zero) }  // caught on its way, and not dragged
             } else {
-                go()
+                if !isResizeOrOption {
+                    go()
+                } else if frame.origin != placed.origin {
+                    settle(.zero)
+                }
             }
             return
         }
@@ -1127,15 +1255,16 @@ extension CanvasView {
         rise(m)
         log("mini: shows window \(t.id)")
     }
-    /// Its size, as the width of a 16:9 picture; kept.
+    /// Its size, as the width of a 16:9 picture (or direct picture width in `[160, maxW]` for floating PiP); kept.
     var miniWide: CGFloat {
         get {
             if miniNow == 0 { miniNow = UserDefaults.standard.double(forKey: "miniWide") }
             return miniNow > 0 ? miniNow : 400
         }
         set {
-            let cap = bounds.width > 0 ? max(240, bounds.width * 0.6) : max(newValue, 240)
-            miniNow = min(max(newValue, 240), cap)
+            let floor: CGFloat = mini?.isPip == true ? 160 : 240
+            let cap = bounds.width > 0 ? max(floor, bounds.width * 0.6) : max(newValue, floor)
+            miniNow = min(max(newValue, floor), cap)
         }
     }
     // when you let go, not at each step
@@ -1151,10 +1280,13 @@ extension CanvasView {
         let picSize: CGSize
         let s: CGSize
         if m.tile === pip {
-            let maxW = bounds.width > 0 ? max(240, bounds.width * 0.6) : max(tw, 240)
+            let maxW = bounds.width > 0 ? max(160, bounds.width * 0.6) : max(tw, 160)
             let maxH = bounds.height > 0 ? max(120, bounds.height * 0.7) : max(th, 120)
-            let k = min(miniWide / 400, maxW / tw, maxH / th)
-            picSize = CGSize(width: max(1, (tw * k).rounded()), height: max(1, (th * k).rounded()))
+            let aspect = tw / th
+            let targetW = min(max(miniWide, 160), maxW)
+            let picH = max(1, min(targetW / aspect, maxH))
+            let picW = min(maxW, max(130, (picH * aspect).rounded()))
+            picSize = CGSize(width: picW, height: picH.rounded())
             s = CGSize(width: picSize.width + 2 * h, height: picSize.height + h + MiniPlayer.pipHeader)
         } else {
             picSize = MiniPlayer.size(miniWide, shape: (r.width * tw) / max(r.height * th, 1), in: bounds.size)
@@ -1172,20 +1304,15 @@ extension CanvasView {
         let lowPic: CGFloat = (right ? playClear : (hasBottomLeftToolbar ? CanvasView.aboveBar : 16)) + box
         let rightClear = rightDockClearance()
         let leftClear = leftDockClearance()
-        let notchOverlap: CGFloat = {
-            guard let screen = window?.screen, let win = window else { return 0 }
-            let inset = screen.safeAreaInsets.top
-            guard inset > 0 else { return 0 }
-            return max(0, win.frame.maxY - (screen.frame.maxY - inset))
-        }()
+        let notch = notchOverlap
         let baseTop: CGFloat =
             (right && fpsBox != nil && !full ? 52 : window?.styleMask.contains(.fullScreen) == true ? 16 : 40)
-            + notchOverlap
+            + notch
         let hasTopRightMap =
             !full && !zenMode && right && Settings.shared.bool(.showMap) && map != nil && !tiles.isEmpty
         let topPic: CGFloat = max(
             baseTop,
-            hasTopRightMap ? Shelf.edge + (mapWant == 1 ? 136 : Shelf.rest) + 12 + notchOverlap : 0)
+            hasTopRightMap ? Shelf.edge + (mapWant == 1 ? 136 : Shelf.rest) + 12 + notch : 0)
         m.autoresizingMask = [right ? .minXMargin : .maxXMargin, up ? .minYMargin : .maxYMargin]
         let rawX = right ? bounds.width - s.width - 16 - rightClear + h : 16 + leftClear - h
         let rawY =
@@ -1209,6 +1336,7 @@ extension CanvasView {
     func endMini() {
         guard let m = mini else { return }
         let wasPip = m.tile === pip
+        m.cancelDrag()
         m.tile.miniCrop = nil
         leavePip()
         mini = nil

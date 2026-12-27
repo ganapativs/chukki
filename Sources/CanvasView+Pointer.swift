@@ -14,11 +14,13 @@ func warp(_ p: CGPoint) {
     lastWarpTo = p
     #if HOOKS
         if let hook = warpHook {
+            lastWarpFrom = nil
             hook(p)
             lastWarp = CACurrentMediaTime()
             return
         }
     #endif
+    lastWarpFrom = CGEvent(source: nil)?.location
     let t0 = CACurrentMediaTime()
     CGWarpMouseCursorPosition(p)
     slow("warp: the jump", t0)
@@ -34,6 +36,7 @@ func warp(_ p: CGPoint) {
 // the hidden display.
 var seenAt = CGPoint.zero
 var lastWarp = 0.0  // main thread: when the pointer last jumped, cleared once landed (!isWarpInFlight)
+var lastWarpFrom: CGPoint?  // main thread: cursor position right before warp(), used to distinguish cross-display warps
 var lastWarpTo = CGPoint.zero  // main thread: target screen/stage coordinate of the most recent warp()
 private let noJumpFreezeOK: Bool = {
     guard let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSetLocalEventsSuppressionInterval") else {
@@ -268,11 +271,24 @@ extension CanvasView {
         }
     }
     /// True while a recent `warp(_:)` to `lastWarpTo` has not yet landed in WindowServer.
+    /// Cross-display warps (where `lastWarpFrom` and `lastWarpTo` lie on opposite sides of `stageBounds`) settle as
+    /// soon as `p` reaches the target display side so fast (> 4 pt/frame) hand motion does not hold `warpInFlight`
+    /// for 60 ms; same-display warps use `settleRadius`.
     static func isWarpInFlight(
         at p: CGPoint, lastWarp: Double, lastWarpTo: CGPoint, now: Double,
+        lastWarpFrom: CGPoint? = nil, stageBounds: Area? = nil,
         window: Double = 0.06, settleRadius: CGFloat = 4
     ) -> Bool {
-        lastWarp > 0 && now - lastWarp < window && hypot(p.x - lastWarpTo.x, p.y - lastWarpTo.y) > settleRadius
+        guard lastWarp > 0, now - lastWarp < window else { return false }
+        if let stage = stageBounds, !stage.isEmpty {
+            let pOnStage = stage.contains(p)
+            let toOnStage = stage.contains(lastWarpTo)
+            if pOnStage != toOnStage { return true }
+            if let from = lastWarpFrom, stage.contains(from) != toOnStage {
+                return false
+            }
+        }
+        return hypot(p.x - lastWarpTo.x, p.y - lastWarpTo.y) > settleRadius
     }
 
     /// True when `p` slipped off-stage through the shared display-join corner onto the opposite real-display
@@ -307,7 +323,9 @@ extension CanvasView {
     func currentScreenPointerForReanchor(_ t: Tile) -> CGPoint? {
         guard inside === t else { return nil }
         if let p = CGEvent(source: nil)?.location, stageBounds.contains(p),
-            !Self.isWarpInFlight(at: p, lastWarp: lastWarp, lastWarpTo: lastWarpTo, now: CACurrentMediaTime()),
+            !Self.isWarpInFlight(
+                at: p, lastWarp: lastWarp, lastWarpTo: lastWarpTo, now: CACurrentMediaTime(),
+                lastWarpFrom: lastWarpFrom, stageBounds: stageBounds),
             let q = onCanvas(t, p, atStage: p)
         {
             return q
@@ -828,7 +846,8 @@ extension CanvasView {
             }
             if let p = CGEvent(source: nil)?.location, self.stageBounds.contains(p) {
                 if Self.isWarpInFlight(
-                    at: p, lastWarp: lastWarp, lastWarpTo: lastWarpTo, now: now),
+                    at: p, lastWarp: lastWarp, lastWarpTo: lastWarpTo, now: now,
+                    lastWarpFrom: lastWarpFrom, stageBounds: self.stageBounds),
                     !self.stageBounds.contains(lastWarpTo)
                 {
                     return
@@ -1178,10 +1197,17 @@ extension CanvasView {
             endInside(why: "no stage")
             return
         }
-        let warpInFlight = Self.isWarpInFlight(at: p, lastWarp: lastWarp, lastWarpTo: lastWarpTo, now: t0)
+        let warpInFlight = Self.isWarpInFlight(
+            at: p, lastWarp: lastWarp, lastWarpTo: lastWarpTo, now: t0,
+            lastWarpFrom: lastWarpFrom, stageBounds: stageBounds)
         let jumped = lastWarp > 0  // no move since the last jump
         let warpAt = lastWarp
-        if type == .mouseMoved, !warpInFlight { lastWarp = 0 }
+        if !warpInFlight,
+            type == .mouseMoved || type == .leftMouseDragged || type == .leftMouseUp || type == .rightMouseDragged
+                || type == .rightMouseUp
+        {
+            lastWarp = 0
+        }
         // over the line where two windows' parts of the hidden display meet: back to its own. Right after a
         // jump it is the old place, and the next move says the new one
         // a menu of this window reaches over the next part: the pointer goes along
@@ -1197,17 +1223,17 @@ extension CanvasView {
         let room = onMenu ? part.flatMap { stageBounds.at(CGPoint(x: $0.midX, y: $0.midY)) } : part
         if let i = inside, let d = room, !d.contains(p), stageBounds.contains(p) {
             // a drag from another app sends no move that ends the jump
-            if jumped, type != .leftMouseDragged || t0 - inAt < 0.3 { return }
+            if warpInFlight, type != .leftMouseDragged || t0 - inAt < 0.3 { return }
             p = CGPoint(x: min(max(p.x, d.minX + 1), d.maxX - 2), y: min(max(p.y, d.minY + 1), d.maxY - 2))
             warp(p)
-            // not a jump: the next crossing, in a drag too, comes back at once
+            lastWarp = 0  // not a jump: the next crossing, in a drag too, comes back at once
             hand?.aim(place(i).map { handMap(i, $0) })
         } else if let d = room, p.x >= d.minX, p.y >= d.minY {
             p = CGPoint(x: min(p.x, d.maxX - 1), y: min(p.y, d.maxY - 1))
         }  // past its outer edges lies no display: a hand that pushes there is at the edge
         // Live pointer inside a floating browser PiP (Google Meet): map 1:1 to canvas cursor and let macOS
         // deliver native hover, CSS tooltips, popups, clicks, right-clicks, and scrolling directly to Chrome.
-        if pipInside, !stageBounds.contains(p), warpInFlight, stageBounds.contains(lastWarpTo) {
+        if pipInside, warpInFlight, stageBounds.contains(lastWarpTo) {
             return
         }
         if pipInside, let m = mini, m.tile === pip, let pf = pipStageFrame, stageBounds.contains(p),
@@ -1217,7 +1243,7 @@ extension CanvasView {
             let k = vf.width / max(pf.width, 1)
             let at = hand?.seen(at: p) ?? CGPoint(x: vf.minX + (p.x - pf.minX) * k, y: vf.maxY - (p.y - pf.minY) * k)
             if hand == nil { cursor.position = at }
-            m.setPipBar(true)
+            if !m.pipBarShown { m.setPipBar(true) }
             if let w = window {
                 let q = w.convertPoint(toScreen: convert(at, to: nil))
                 seenAt = CGPoint(x: q.x, y: mainTop() - q.y)
@@ -1310,6 +1336,9 @@ extension CanvasView {
                 if !cmdCtrl {
                     keysSent = false
                     shotKeysSent = false
+                }
+                if let m = mini, m.isPip, !m.held {
+                    m.updateOptionModifier(modifiers.contains(.option), atScreenPoint: p)
                 }
                 if cmdCtrl, (focus != nil || away != nil || modifiers.contains(.shift)), NSApp.isActive || familyFront {
                     topWindowCache = (0, .zero, -99)

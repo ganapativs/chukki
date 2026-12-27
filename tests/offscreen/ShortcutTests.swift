@@ -4527,7 +4527,8 @@ private func scenarioMatrixTests(_ ok: (String, Bool) -> Void) {
         v.setFrameSize(CGSize(width: 960, height: 680))
         let shrunkOK =
             popoverDismissedOnResize
-            && v.miniNow <= 600.1
+            && v.miniNow == 900
+            && mp.frame.width - 2 * MiniPlayer.halo <= 960 * 0.6 + 1
             && v.bounds.contains(mp.frame)
             && (v.toast.map { v.bounds.contains($0.frame) } ?? false)
             && (v.modal.map { v.bounds.contains($0.panel.frame) } ?? false)
@@ -4563,6 +4564,7 @@ private func scenarioMatrixTests(_ ok: (String, Bool) -> Void) {
     do {
         let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1512, height: 944))
         v.wantsLayer = true
+        v.places = [CGRect(x: 4000, y: 4000, width: 1512, height: 944)]
         let origSize = CGSize(width: 1100, height: 700)
         let a = v.add(id: 99561, window: nil2(), size: origSize, centre: .zero, appearing: false)
         let b = v.add(id: 99562, window: nil2(), size: origSize, centre: CGPoint(x: 1300, y: 0), appearing: false)
@@ -5384,13 +5386,349 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
 
         // knownPipAX retention and cleanup across pipsOut / close.
         let dummyAX = AXUIElementCreateApplication(getpid())
-        v.knownPipAX[pTile.id] = dummyAX
-        v.pipsOut[pTile.id] = (dummyAX, CGPoint(x: 2900, y: 1800))
+        let nowPip = CACurrentMediaTime()
+        v.knownPipAX[pTile.id] = (dummyAX, nowPip)
+        v.pipsOut[pTile.id] = (dummyAX, CGPoint(x: 2900, y: 1800), nowPip)
         v.miniClosed.insert(pTile.id)
         let keptAcrossMove = v.knownPipAX[pTile.id] != nil && v.pipsOut[pTile.id] != nil
         v.pipLook([])
         ok(
             "knownPipAX retained across pipsOut and pipLook([]) clears miniClosed cleanly",
             keptAcrossMove && !v.miniClosed.contains(pTile.id) && v.pip == nil)
+    }
+
+    // 6. Focused review regressions: cached transparent cursor reset, endMini/endLostPress drag cancel,
+    // pipsHome -> pipFirst + clearOtherDesktopFailures, pageEnd(onRestored:), outMark fan guard + graveyard AX
+    // resize, MiniPlayer corner-anchored single-edge resize, and non-drag edge/Option click suppression.
+    do {
+        let (v, win) = makeCanvas()
+        var warped: [CGPoint] = []
+        let savedSeen = seenAt
+        let savedWarp = lastWarp
+        let savedWarpTo = lastWarpTo
+        let savedWarpFrom = lastWarpFrom
+        let savedCorner = UserDefaults.standard.object(forKey: "miniCorner")
+        let savedWide = UserDefaults.standard.object(forKey: "miniWide")
+        warpHook = { warped.append($0) }
+        defer {
+            warpHook = nil
+            seenAt = savedSeen
+            lastWarp = savedWarp
+            lastWarpTo = savedWarpTo
+            lastWarpFrom = savedWarpFrom
+            v.invalidateCursorShapeCache()
+            v.pipsHomeWindowInfoHook = nil
+            v.pipsHomeMoveHook = nil
+            if let savedCorner {
+                UserDefaults.standard.set(savedCorner, forKey: "miniCorner")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "miniCorner")
+            }
+            if let savedWide {
+                UserDefaults.standard.set(savedWide, forKey: "miniWide")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "miniWide")
+            }
+            UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+            HotSettings.shared.refresh()
+        }
+
+        // (a) resetTransparentCursorToArrow() with a cached transparent entry in cursorCache and edgePast == 0
+        // keeps the arrow applied across refreshCursorShape() until WindowServer's cursor seed advances.
+        let liveSeed = cursorSeed?() ?? 0
+        let scale = max(v.window?.backingScaleFactor ?? 2, 1)
+        let testSeed: Int32 = liveSeed != 0 ? liveSeed : 777
+        v.edgePast = 0
+        v.testSeedTransparentCursorCache(seed: testSeed, scale: scale)
+        let wasTransparentBefore = v.lastCursorTransparent
+        v.resetTransparentCursorToArrow()
+        v.refreshCursorShape()
+        let stayedArrow =
+            wasTransparentBefore && !v.lastCursorTransparent && v.cursorHasArtwork
+            && CanvasView.testAppliedCursorSeed() == liveSeed
+        ok(
+            "resetTransparentCursorToArrow keeps arrow across refreshCursorShape when transparent seed is cached",
+            stayedArrow)
+
+        // (b) endMini() and endLostPress() clear m.held and m.dragCursorPushed cleanly without leaking closedHand.
+        let stage = CGRect(x: 1728, y: 1117, width: 1808, height: 1135)
+        let p0 = CGRect(x: 1800, y: 1159, width: 1704, height: 1041)
+        v.stageBounds = Area(each: [stage])
+        v.places = [p0]
+        let pTile = Tile(id: 9740, window: nil2(), size: CGSize(width: 480, height: 270), origin: .zero)
+        pTile.ax = AXUIElementCreateApplication(getpid())
+        v.pip = pTile
+        v.pipStageFrame = CGRect(x: 2900, y: 1800, width: 480, height: 270)
+        v.updateMini()
+        var endMiniCleared = false
+        var endLostCleared = false
+        if let m1 = v.mini {
+            m1.layoutSubtreeIfNeeded()
+            m1.setPipBar(true)
+            let gripPt = CGPoint(
+                x: m1.frame.minX + m1.pipBar.frame.minX + 12, y: m1.frame.minY + m1.pipBar.frame.midY)
+            let dragPt = CGPoint(x: gripPt.x - 30, y: gripPt.y - 20)
+            let d1 = NSEvent.mouseEvent(
+                with: .leftMouseDown, location: gripPt, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
+                eventNumber: 10, clickCount: 1, pressure: 1)!
+            let g1 = NSEvent.mouseEvent(
+                with: .leftMouseDragged, location: dragPt, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime + 0.02, windowNumber: win.windowNumber, context: nil,
+                eventNumber: 11, clickCount: 1, pressure: 1)!
+            m1.mouseDown(with: d1)
+            m1.mouseDragged(with: g1)
+            let pushedBeforeLost = m1.held && m1.dragCursorPushed
+            v.endLostPress()
+            endLostCleared = pushedBeforeLost && !m1.held && !m1.dragCursorPushed
+
+            m1.mouseDown(with: d1)
+            m1.mouseDragged(with: g1)
+            let pushedBeforeEnd = m1.held && m1.dragCursorPushed
+            v.endMini()
+            endMiniCleared = pushedBeforeEnd && !m1.held && !m1.dragCursorPushed && v.mini == nil
+        }
+        ok(
+            "endLostPress and endMini clear MiniPlayer held state and pop closedHand cursor",
+            endLostCleared && endMiniCleared)
+
+        // (c) pipsHome() calls pipFirst(id) on .moveToStage and clearOtherDesktopFailures() clears otherMissed.
+        let homePipID: CGWindowID = 9741
+        let dummyAX = AXUIElementCreateApplication(getpid())
+        v.pipsOut[homePipID] = (dummyAX, CGPoint(x: 4200, y: 1900), CACurrentMediaTime())
+        v.pipsHomeWindowInfoHook = { _ in (true, false, CGSize(width: 480, height: 270)) }
+        v.pipsHomeMoveHook = { _, _, _ in true }
+        v.pipsHome()
+        let homeDeadline = CACurrentMediaTime() + 1.0
+        while v.pipsHomeChecking && CACurrentMediaTime() < homeDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        let pipFirstConsumed = !pipFirst(homePipID)
+        let pipsHomeMovedOK = v.pipsOut[homePipID] == nil && v.knownPipAX[homePipID] != nil && pipFirstConsumed
+        testSeedOtherDesktopFailure(9742, misses: 3, scanAt: 123.0)
+        let beforeClear = testOtherDesktopFailureCounts()
+        clearOtherDesktopFailures()
+        let afterClear = testOtherDesktopFailureCounts()
+        let clearedBackoff =
+            beforeClear.failed > 0 && beforeClear.missed > 0 && beforeClear.scanAt > 0
+            && afterClear.failed == 0 && afterClear.missed == 0 && afterClear.scanAt == 0
+        ok(
+            "pipsHome consumes pipFirst on .moveToStage and clearOtherDesktopFailures clears otherMissed/scanAt",
+            pipsHomeMovedOK && clearedBackoff)
+
+        // (d) pageEnd(onRestored:) sequences follow-up transitions strictly after restorePageOrigin completes.
+        let pageTile = v.add(
+            id: 9743, window: nil2(), size: CGSize(width: 1100, height: 700), centre: .zero, appearing: false)
+        pageTile.staged = true
+        v.focus = pageTile
+        v.full = (pageTile.id, pageTile.size)
+        v.page = (pageTile.id, pageTile.size, true)
+        v.pageOrigin = .overview(
+            was: pageTile.size, cam: Camera(scale: 0.4, offset: CGPoint(x: 200, y: 200)), nearFull: false)
+        v.cam = v.tileView(pageTile)
+        v.apply()
+        v.pageCover = nil
+        var restoredRanAfterClear = false
+        v.pageEnd(pageTile) {
+            restoredRanAfterClear = v.page == nil && v.full == nil && !v.bg.isHidden
+        }
+        let restoreDeadline = CACurrentMediaTime() + 0.5
+        while !restoredRanAfterClear && CACurrentMediaTime() < restoreDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        ok("pageEnd(onRestored:) invokes follow-up after restorePageOrigin completes", restoredRanAfterClear)
+
+        // (e) outMark(at:) returns nil while fan != nil, and applyGraveyardRestore sets t.want when t.ax != nil.
+        let f1 = v.add(id: 9744, window: nil2(), size: CGSize(width: 900, height: 600), centre: .zero, appearing: false)
+        let f2 = v.add(id: 9745, window: nil2(), size: CGSize(width: 900, height: 600), centre: .zero, appearing: false)
+        f1.staged = true
+        f2.staged = true
+        v.piles = [[f1.id, f2.id]]
+        v.settlePiles()
+        let phOut = v.markOut(9746, at: CGPoint(x: 100, y: 100), "Out", CGSize(width: 900, height: 600), 1, nil)
+        v.movedOut[9746] = dummyAX
+        v.cam = Camera(scale: 0.5, offset: CGPoint(x: 800, y: 500))
+        v.apply()
+        let phHitPt = v.cam.toView(CGRect(origin: phOut.layer.position, size: .zero)).origin
+        let markHitBeforeFan = v.outMark(at: phHitPt) === phOut
+        v.fanOut(f1)
+        let markBlockedDuringFan = v.fan != nil && v.outMark(at: phHitPt) == nil
+        v.gather(follow: false)
+        v.movedOut.removeValue(forKey: 9746)
+        v.unmarkOut(phOut)
+        let graveTarget = CGSize(width: 1040, height: 660)
+        let axTile = v.add(
+            id: 9747, window: nil2(), size: CanvasView.workSize, centre: CGPoint(x: 1200, y: 0), appearing: false)
+        axTile.ax = dummyAX
+        axTile.want = nil
+        v.applyGraveyardRestore(
+            (
+                title: "Restored", bundleID: nil, centre: .zero, zoom: 0.85, size: graveTarget, customName: nil,
+                colour: nil
+            ),
+            to: axTile)
+        let graveyardQueuedAXResize = axTile.want == graveTarget && abs(axTile.zoom - 0.85) < 0.001
+        ok(
+            "outMark(at:) ignores dimmed cards during fan and applyGraveyardRestore sets t.want when t.ax != nil",
+            markHitBeforeFan && markBlockedDuringFan && graveyardQueuedAXResize)
+
+        // (f) MiniPlayer.follow() single-edge resize anchors right/top edges on miniCorner == 3,
+        // large Document PiP resizes down to 160 pt, narrow PiP stays >= 130 pt wide,
+        // and non-drag edge/Option clicks do not fire pipClick() or go().
+        UserDefaults.standard.set(3, forKey: "miniCorner")  // top-right
+        let docPip = Tile(id: 9748, window: nil2(), size: CGSize(width: 800, height: 500), origin: .zero)
+        docPip.ax = dummyAX
+        v.pip = docPip
+        v.pipStageFrame = CGRect(x: 2600, y: 1600, width: 800, height: 500)
+        v.miniWide = 400
+        v.updateMini()
+        var singleEdgeAnchored = false
+        var largeDocShrunkTo160 = false
+        var pipEdgeClickSuppressed = false
+        var pipOptionClickSuppressed = false
+        if let mp = v.mini {
+            mp.layoutSubtreeIfNeeded()
+            let beforeFrame = mp.frame
+            // Left-edge drag (dx = -1, dy = 0): right edge (maxX) and top edge (maxY) must stay anchored.
+            let leftEdgePt = CGPoint(x: beforeFrame.minX + 2, y: beforeFrame.minY + mp.pipPictureRect.midY)
+            let leftPullPt = CGPoint(x: leftEdgePt.x + 240, y: leftEdgePt.y)  // shrink from 400 -> 160
+            let ld = NSEvent.mouseEvent(
+                with: .leftMouseDown, location: leftEdgePt, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
+                eventNumber: 20, clickCount: 1, pressure: 1)!
+            let lg = NSEvent.mouseEvent(
+                with: .leftMouseDragged, location: leftPullPt, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime + 0.02, windowNumber: win.windowNumber, context: nil,
+                eventNumber: 21, clickCount: 1, pressure: 1)!
+            mp.mouseDown(with: ld)
+            mp.mouseDragged(with: lg)
+            mp.follow(late: false, at: leftPullPt)
+            let leftAnchored =
+                abs(mp.frame.maxX - beforeFrame.maxX) < 1.0 && abs(mp.frame.maxY - beforeFrame.maxY) < 1.0
+            largeDocShrunkTo160 = abs((mp.frame.width - 2 * MiniPlayer.halo) - 160) <= 1.0
+            mp.cancelDrag()
+
+            // Bottom-edge drag (dx = 0, dy = -1): right edge (maxX) and top edge (maxY) must stay anchored.
+            v.miniWide = 400
+            mp.frame = v.miniFrame(mp)
+            mp.placed = mp.frame
+            mp.layoutSubtreeIfNeeded()
+            let bFrame = mp.frame
+            let botEdgePt = CGPoint(x: bFrame.minX + mp.pipPictureRect.midX, y: bFrame.minY + 2)
+            let botPullPt = CGPoint(x: botEdgePt.x, y: botEdgePt.y - 40)  // grow downward
+            let bd = NSEvent.mouseEvent(
+                with: .leftMouseDown, location: botEdgePt, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
+                eventNumber: 22, clickCount: 1, pressure: 1)!
+            let bg = NSEvent.mouseEvent(
+                with: .leftMouseDragged, location: botPullPt, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime + 0.02, windowNumber: win.windowNumber, context: nil,
+                eventNumber: 23, clickCount: 1, pressure: 1)!
+            mp.mouseDown(with: bd)
+            mp.mouseDragged(with: bg)
+            mp.follow(late: false, at: botPullPt)
+            let botAnchored =
+                abs(mp.frame.maxX - bFrame.maxX) < 1.0 && abs(mp.frame.maxY - bFrame.maxY) < 1.0
+                && mp.frame.width > bFrame.width + 10
+            mp.cancelDrag()
+            singleEdgeAnchored = leftAnchored && botAnchored
+
+            // Non-drag click on interior resize edge and Option-click on video body must not trigger pipClick().
+            v.pipBusy = false
+            let innerEdgePt = CGPoint(x: mp.frame.minX + MiniPlayer.halo + 3, y: mp.frame.minY + mp.pipPictureRect.midY)
+            let ed = NSEvent.mouseEvent(
+                with: .leftMouseDown, location: innerEdgePt, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
+                eventNumber: 24, clickCount: 1, pressure: 1)!
+            let eu = NSEvent.mouseEvent(
+                with: .leftMouseUp, location: innerEdgePt, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime + 0.01, windowNumber: win.windowNumber, context: nil,
+                eventNumber: 25, clickCount: 1, pressure: 0)!
+            mp.mouseDown(with: ed)
+            mp.mouseUp(with: eu)
+            pipEdgeClickSuppressed = !v.pipBusy
+
+            let bodyPt = CGPoint(x: mp.frame.minX + mp.pipPictureRect.midX, y: mp.frame.minY + mp.pipPictureRect.midY)
+            let od = NSEvent.mouseEvent(
+                with: .leftMouseDown, location: bodyPt, modifierFlags: [.option],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
+                eventNumber: 26, clickCount: 1, pressure: 1)!
+            let ou = NSEvent.mouseEvent(
+                with: .leftMouseUp, location: bodyPt, modifierFlags: [.option],
+                timestamp: ProcessInfo.processInfo.systemUptime + 0.01, windowNumber: win.windowNumber, context: nil,
+                eventNumber: 27, clickCount: 1, pressure: 0)!
+            mp.mouseDown(with: od)
+            mp.mouseUp(with: ou)
+            pipOptionClickSuppressed = !v.pipBusy
+        }
+        v.endMini()
+        v.pip = nil
+
+        // Non-PiP MiniPlayer: non-drag edge click and Option-click must not fire go() (which calls endMini()).
+        let nonPipMini = MiniPlayer(f1, v)
+        v.mini = nonPipMini
+        nonPipMini.frame = v.miniFrame(nonPipMini)
+        nonPipMini.placed = nonPipMini.frame
+        v.addSubview(nonPipMini)
+        nonPipMini.layoutSubtreeIfNeeded()
+        let npEdgePt = CGPoint(
+            x: nonPipMini.frame.minX + MiniPlayer.halo + 3, y: nonPipMini.frame.minY + nonPipMini.pipPictureRect.midY)
+        let npEd = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: npEdgePt, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
+            eventNumber: 28, clickCount: 1, pressure: 1)!
+        let npEu = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: npEdgePt, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime + 0.01, windowNumber: win.windowNumber, context: nil,
+            eventNumber: 29, clickCount: 1, pressure: 0)!
+        nonPipMini.mouseDown(with: npEd)
+        nonPipMini.mouseUp(with: npEu)
+        let nonPipEdgeSafe = v.mini === nonPipMini
+        let npBodyPt = CGPoint(
+            x: nonPipMini.frame.minX + nonPipMini.pipPictureRect.midX,
+            y: nonPipMini.frame.minY + nonPipMini.pipPictureRect.midY)
+        let npOd = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: npBodyPt, modifierFlags: [.option],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
+            eventNumber: 30, clickCount: 1, pressure: 1)!
+        let npOu = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: npBodyPt, modifierFlags: [.option],
+            timestamp: ProcessInfo.processInfo.systemUptime + 0.01, windowNumber: win.windowNumber, context: nil,
+            eventNumber: 31, clickCount: 1, pressure: 0)!
+        nonPipMini.mouseDown(with: npOd)
+        nonPipMini.mouseUp(with: npOu)
+        let nonPipOptionSafe = v.mini === nonPipMini
+        v.endMini()
+
+        ok(
+            "MiniPlayer single-edge resize anchors top-right corner, large Document PiP shrinks to 160 pt, and non-drag edge/Option clicks suppress pipClick/go",
+            singleEdgeAnchored && largeDocShrunkTo160 && pipEdgeClickSuppressed && pipOptionClickSuppressed
+                && nonPipEdgeSafe && nonPipOptionSafe)
+
+        // (g) Tall narrow PiP enforces picSize.width >= 130 so 123 pt pipBar never overflows bounds,
+        // and cleanupInterruptedPageFull skips sizeLanded when lidAway is true.
+        let tallPip = Tile(id: 9749, window: nil2(), size: CGSize(width: 100, height: 600), origin: .zero)
+        v.pip = tallPip
+        v.miniWide = 160
+        let tallMP = MiniPlayer(tallPip, v)
+        let tallFrame = v.miniFrame(tallMP)
+        let tallMinWidthOK = (tallFrame.width - 2 * MiniPlayer.halo) >= 130
+        v.pip = nil
+
+        v.lidAway = true
+        v.places = []
+        let lidTile = v.add(
+            id: 9750, window: nil2(), size: CGSize(width: 1808, height: 1135), centre: .zero, appearing: false)
+        lidTile.want = nil
+        v.full = (lidTile.id, CGSize(width: 1100, height: 700))
+        v.focus = lidTile
+        v.page = (lidTile.id, CGSize(width: 1100, height: 700), false)
+        v.pageOrigin = .focus(was: CGSize(width: 1100, height: 700))
+        v.cleanupInterruptedPageFull(lidTile, clearFocusFull: false)
+        let lidSkippedResize = lidTile.want == nil
+        v.lidAway = false
+        ok(
+            "narrow tall PiP keeps picSize.width >= 130 and lidAway skips cleanupInterruptedPageFull resize loop",
+            tallMinWidthOK && lidSkippedResize)
     }
 }

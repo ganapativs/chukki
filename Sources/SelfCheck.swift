@@ -4473,6 +4473,7 @@
 
             // 13h. Cursor warp-in-flight, display-corner slip, per-axis HandMap, transparent cursor probe,
             // MiniPlayer hit-zone classifier, pipsHome decision, and promoted-layer PiP fallback.
+            let warpStage = Area(each: [CGRect(x: 1728, y: 1117, width: 1808, height: 1135)])
             assert(
                 CanvasView.isWarpInFlight(
                     at: CGPoint(x: 400, y: 300), lastWarp: 10.0, lastWarpTo: CGPoint(x: 2400, y: 1500), now: 10.02)
@@ -4482,8 +4483,15 @@
                     && !CanvasView.isWarpInFlight(
                         at: CGPoint(x: 400, y: 300), lastWarp: 10.0, lastWarpTo: CGPoint(x: 2400, y: 1500), now: 10.07)
                     && !CanvasView.isWarpInFlight(
-                        at: CGPoint(x: 400, y: 300), lastWarp: 0, lastWarpTo: CGPoint(x: 2400, y: 1500), now: 10.02),
-                "isWarpInFlight tracks unsettled warps within 60 ms / 4 pt settle radius")
+                        at: CGPoint(x: 400, y: 300), lastWarp: 0, lastWarpTo: CGPoint(x: 2400, y: 1500), now: 10.02)
+                    && !CanvasView.isWarpInFlight(
+                        at: CGPoint(x: 2425, y: 1500), lastWarp: 10.0, lastWarpTo: CGPoint(x: 2400, y: 1500),
+                        now: 10.01, lastWarpFrom: CGPoint(x: 400, y: 300), stageBounds: warpStage)
+                    && CanvasView.isWarpInFlight(
+                        at: CGPoint(x: 1850, y: 1200), lastWarp: 10.0, lastWarpTo: CGPoint(x: 2400, y: 1500),
+                        now: 10.01, lastWarpFrom: CGPoint(x: 1850, y: 1200), stageBounds: warpStage),
+                "isWarpInFlight tracks unsettled warps within 60 ms / 4 pt settle radius and settles cross-display warps on arrival"
+            )
 
             let realDisplay = CGRect(x: 0, y: 0, width: 1728, height: 1117)
             let touchingStage = Area(each: [CGRect(x: 1728, y: 1117, width: 1808, height: 1135)])

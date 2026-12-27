@@ -479,9 +479,13 @@ extension CanvasView {
     /// Chrome's window is out of full screen (Escape, f, the page's button, askPageOut): covers cleanly with the
     /// cinema exit curtain, restores the exact saved `PageOrigin` (Split, Fanned Stack, Collapsed Stack, Overview,
     /// or Focus Mode) atomically behind the curtain, stages the window back at its restored size, and lifts the
-    /// curtain once a clean post-Space frame lands.
-    func pageEnd(_ t: Tile) {
-        guard let p = page, p.id == t.id else { return }
+    /// curtain once a clean post-Space frame lands. Invokes `onRestored` immediately after `restorePageOrigin`
+    /// and `finishCloseFilm` complete so follow-up transitions never race `PageCover.exitBlack`.
+    func pageEnd(_ t: Tile, onRestored: (() -> Void)? = nil) {
+        guard let p = page, p.id == t.id else {
+            onRestored?()
+            return
+        }
         let keepSeen = currentScreenPointerForReanchor(t)
         let savedOrigin = pageOrigin
         let there = focus === t && (pageGlidePending == t.id || (fly?.to ?? cam).near(tileView(t)))
@@ -512,10 +516,12 @@ extension CanvasView {
                 if p.mine { self.full = nil }
                 self.solid(false)
                 self.uncoverPage()
+                onRestored?()
                 return
             }
             self.restorePageOrigin(savedOrigin, fallback: p, for: t, there: there, keepSeen: keepSeen)
             self.finishCloseFilm(t, exitStartAt: exitStartAt)
+            onRestored?()
         }
 
         let curtainWait: Double
@@ -778,7 +784,8 @@ extension CanvasView {
             if validInTile {
                 reanchorPointerPreservingSeenAt(t, keep: keep)
             } else {
-                endInside(why: "overview", to: keep, yours: false)
+                let staysFocused = full?.id == t.id || splitPair?.has(t.id) == true
+                endInside(why: staysFocused ? "edge" : "overview", to: keep, yours: staysFocused)
                 warp(keep)
                 seenAt = keep
             }

@@ -711,11 +711,16 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var peeking: CGWindowID?  // Saver.swift: this window stands out of its place for a picture
     // Pip.swift: the small window drawn on the canvas (not in tiles), where it waits, whether a click or live
     // pointer is inside it, and its fresh stage frame.
-    var pip: Tile?, pipAt: CGPoint?, pipBusy = false, pipInside = false, pipStageFrame: CGRect?
+    var pip: Tile?, pipAt: CGPoint?, pipBusy = false, pipInside = false, pipStageFrame: CGRect?,
+        pipsHomeChecking = false
     // floating windows moved to your screen, and where they were on the stage (pipsHome)
-    var pipsOut: [CGWindowID: (e: AXUIElement, home: CGPoint)] = [:]
+    var pipsOut: [CGWindowID: (e: AXUIElement, home: CGPoint, at: Double)] = [:]
     // persistent AX handles for known floating PiPs across Space switches and pipsOut moves (pruned on close)
-    var knownPipAX: [CGWindowID: AXUIElement] = [:]
+    var knownPipAX: [CGWindowID: (e: AXUIElement, at: Double)] = [:]
+    #if HOOKS
+        var pipsHomeWindowInfoHook: ((CGWindowID) -> (exists: Bool, isOnScreen: Bool, size: CGSize))?
+        var pipsHomeMoveHook: ((CGWindowID, AXUIElement, CGPoint) -> Bool)?
+    #endif
     var stageMoves = 0  // Moves of the stage to the corner since it was last there; macOS may refuse it
     // read up to 30 times a second: the list of running apps is asked only when Chrome was not running or quit
     private var chromeApp: NSRunningApplication?
@@ -937,6 +942,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     guard let s = self else { return }
                     if NSApp.isHidden {
                         s.awayAt = CACurrentMediaTime()
+                        s.mini?.cancelDrag()
                         s.drainLandingCallbacks()
                         s.updateLOD(force: true)
                         _ = s.syncVisibilityState()
@@ -948,6 +954,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     }
                 })
         }
+        ownedNCObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                self?.mini?.cancelDrag()
+            })
         ownedNCObservers.append(
             NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) {
                 [weak self] n in
@@ -1834,6 +1846,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         syncActiveInputMonitors(active: !away)
         quitHeld()
         if away {
+            mini?.cancelDrag()
             quietResumeGen &+= 1
             returnWork?.cancel()
             returnWork = nil

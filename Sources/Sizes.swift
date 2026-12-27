@@ -668,8 +668,15 @@ extension CanvasView {
             glide(to: tileView(t))
         }  // Chrome gave another size than asked, or a Near-Full preset changed dimensions
         // Reanchor after final frame and camera snap so the visible cursor stays fixed and `hand` stays aimed.
+        // If a non-PageFull tile shrank out from under `keepSeen` at rest, exit cleanly instead of trapping inside.
         if let keepSeen {
-            reanchorPointerPreservingSeenAt(t, keep: keepSeen)
+            if page?.id != t.id, fly == nil, !screenRect(t).contains(keepSeen) {
+                endInside(why: "edge", to: keepSeen, yours: true)
+                warp(keepSeen)
+                seenAt = keepSeen
+            } else {
+                reanchorPointerPreservingSeenAt(t, keep: keepSeen)
+            }
         }
         log(
             "size: window \(t.id) shown at \(Int(t.size.width))x\(Int(t.size.height)) after \(Int((CACurrentMediaTime() - w.at) * 1000)) ms\(late ? ", no picture of that size came" : "")"

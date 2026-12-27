@@ -709,22 +709,23 @@ extension CanvasView {
             c.animator().alphaValue = 0
         }) { c.removeFromSuperview() }
     }
-    /// Positions the toast and coach line clear of a left Dock and clamped inside the current canvas bounds.
+    /// Positions the toast and coach line clear of a left/right Dock and clamped inside the current canvas bounds.
     func layoutToastAndCoach() {
         let isTop = Settings.shared.string(.toolbarPlace) != "Left"
         let minX = 16 + leftDockClearance()
+        let rightClear = rightDockClearance()
         let baseY: CGFloat = isTop ? 16 : CanvasView.aboveBar
         if let c = coach {
-            let maxX = max(minX, bounds.maxX - c.frame.width - 16 - rightDockClearance())
+            let x = max(16, min(minX, bounds.maxX - c.frame.width - 16 - rightClear))
             let maxY = max(16, bounds.maxY - c.frame.height - 16 - notchOverlap)
-            let pt = NSPoint(x: min(minX, maxX).rounded(), y: min(baseY, maxY).rounded())
+            let pt = NSPoint(x: x.rounded(), y: min(baseY, maxY).rounded())
             if c.frame.origin != pt { c.setFrameOrigin(pt) }
         }
         if let p = toast {
             let coachOffset = coach.map { $0.isHidden ? 0 : $0.frame.height + 8 } ?? 0
-            let maxX = max(minX, bounds.maxX - p.frame.width - 16 - rightDockClearance())
+            let x = max(16, min(minX, bounds.maxX - p.frame.width - 16 - rightClear))
             let maxY = max(16, bounds.maxY - p.frame.height - 16 - notchOverlap)
-            let pt = NSPoint(x: min(minX, maxX).rounded(), y: min(baseY + coachOffset, maxY).rounded())
+            let pt = NSPoint(x: x.rounded(), y: min(baseY + coachOffset, maxY).rounded())
             if p.frame.origin != pt { p.setFrameOrigin(pt) }
         }
     }

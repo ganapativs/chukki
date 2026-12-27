@@ -3722,10 +3722,11 @@ extension CanvasView {
         } else if resized, splitPair == nil, fan == nil, fly == nil, steering == nil, !tiles.isEmpty,
             oldBounds.width > 0, oldBounds.height > 0,
             full == nil
-                && (s.width < oldBounds.width || s.height < oldBounds.height || cam.scale > nearReach
+                && (inLiveResize || s.width < oldBounds.width || s.height < oldBounds.height || cam.scale > nearReach
                     || !showsVisibleTile(at: cam))
         {
-            // Keep the viewport's world center anchored when shrinking, clamping stale scales, or recovering off-screen tiles.
+            // Keep the viewport's world center anchored symmetrically during interactive resizes and when
+            // shrinking, clamping stale scales, or recovering off-screen tiles.
             cam.offset.x += (s.width - oldBounds.width) / 2
             cam.offset.y += (s.height - oldBounds.height) / 2
             cam = adaptCamera(cam)
@@ -3794,16 +3795,11 @@ extension CanvasView {
         if resized, renaming != nil {
             endRename(commit: true)
         }
-        if let m = mini {
-            if bounds.width > 0, miniNow > 0 {
-                miniNow = min(max(miniNow, 240), max(240, bounds.width * 0.6))
-            }
-            if !m.held {
-                let f = miniFrame(m)
-                if m.placed != f || m.frame != f {
-                    m.placed = f
-                    m.frame = f
-                }
+        if let m = mini, !m.held {
+            let f = miniFrame(m)
+            if m.placed != f || m.frame != f {
+                m.placed = f
+                m.frame = f
             }
         }
         layoutToastAndCoach()

@@ -568,6 +568,9 @@ extension CanvasView {
             openerDown = nil
             pressOpener(t, false)
         }
+        if let m = mini, m.held, NSEvent.pressedMouseButtons & 1 == 0 {
+            m.cancelDrag()
+        }
         guard drag != nil || resizing != nil || onMap || box != nil, !dragHeld else { return }
         log(
             "press: no button is down and no mouse-up came: the \(resizing != nil ? "corner drag" : drag != nil ? "tile drag" : "map drag") ends here"
@@ -1028,14 +1031,21 @@ extension CanvasView {
                                 axQueue.asyncAfter(deadline: .now() + 0.25) {
                                     // its own first window comes before the press, or not at all (3 s)
                                     let last = axMap(pid).keys.max()
-                                    let count = adapter.profiles(pid: pid).count
-                                    let ok =
-                                        (last != nil || n > 12)
-                                        && (profile.map {
-                                            adapter.openProfile($0, incognito: incognito, pid: pid, bundleID: browserID)
-                                        } == true
+                                    let count: Int
+                                    let ok: Bool
+                                    if last != nil || n > 12 {
+                                        count = adapter.profiles(pid: pid).count
+                                        ok =
+                                            profile.map {
+                                                adapter.openProfile(
+                                                    $0, incognito: incognito, pid: pid, bundleID: browserID)
+                                            } == true
                                             || adapter.performFileAction(
-                                                incognito ? .newIncognito : .newWindow, pid: pid))
+                                                incognito ? .newIncognito : .newWindow, pid: pid)
+                                    } else {
+                                        count = 0
+                                        ok = false
+                                    }
                                     DispatchQueue.main.async {
                                         guard ok else { return tryMenu(n + 1) }
                                         guard self.asking === ph else { return }
@@ -1066,7 +1076,8 @@ extension CanvasView {
             pendingProfiles = -1
             watchChrome(pid)
             axQueue.async {
-                let count = adapter.profiles(pid: pid).count
+                let profiles = adapter.profiles(pid: pid)
+                let count = profiles.count
                 DispatchQueue.main.async {
                     if self.asking === ph { self.pendingProfiles = max(count, incognito ? 2 : 1) }
                 }
@@ -1076,7 +1087,7 @@ extension CanvasView {
                 {
                     ok = true
                 } else {
-                    if let hit = adapter.profiles(pid: pid).first(where: { $0.name == profile }) {
+                    if let hit = profiles.first(where: { $0.name == profile }) {
                         AXUIElementPerformAction(hit.item, kAXPressAction as CFString)
                         Thread.sleep(forTimeInterval: 0.25)
                     }

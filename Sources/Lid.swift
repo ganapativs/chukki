@@ -201,6 +201,7 @@ extension CanvasView {
         let ts = Array(tiles.values) + (pip.map { [$0] } ?? [])
         if !Tile.quitting {
             leaveTile()
+            leavePip()
             // Tear down triple-buffered Metal drawables immediately before sleep while copying the newest frame
             // onto `t.layer.contents` so an aborted partial lid close also recovers seamlessly without flicker.
             endDirect(keep: true)

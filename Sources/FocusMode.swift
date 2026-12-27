@@ -23,12 +23,12 @@ extension CanvasView {
     /// The window in focus; the rest of the canvas is not seen.
     func fills(_ t: Tile) -> Bool { full?.id == t.id }
     /// It has your screen's size by now, and the view lies on it: the pointer's way to its edges (edgeOut).
-    /// Allows `safeAreaInsets.top` on notched MacBooks where `t.size.height` sits below the notch while full-screen
-    /// `CanvasView.bounds.height` spans the entire display.
+    /// Allows `notchOverlap` on notched MacBooks when full-screen `CanvasView.bounds.height` spans the display
+    /// while `t.size.height` sits below the notch (and 0 in windowed mode).
     func edgeToEdge(_ t: Tile) -> Bool {
         // PageFull fills the hidden display directly without Chrome resize borders, so skip 4/3 edge remapping.
         if page?.id == t.id { return false }
-        let notch = window?.screen?.safeAreaInsets.top ?? 0
+        let notch = notchOverlap
         return fills(t) && (t.size.width + 2) * reach >= bounds.width
             && (t.size.height + 2) * reach >= bounds.height - notch
             && immersed
@@ -43,7 +43,10 @@ extension CanvasView {
     /// `reach` caps at 2.5 and `edgeToEdge` remains false.
     func focusFilled(_ t: Tile) -> Bool {
         let target = focusSize
-        return fills(t) && immersed && t.sizing == nil
+        let sizeSettled =
+            t.want == nil
+            || (abs(t.size.width - target.width) <= 2 && abs(t.size.height - target.height) <= 2)
+        return fills(t) && immersed && t.sizing == nil && sizeSettled
             && t.size.width + 2 >= target.width && t.size.height + 2 >= target.height
     }
 

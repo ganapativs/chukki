@@ -166,7 +166,7 @@ extension CanvasView {
         }
         guard let f = found.max(by: { $0.w.windowID < $1.w.windowID }), !places.isEmpty else { return }
         if let p = pip, p.id == f.w.windowID {
-            knownPipAX[p.id] = f.e
+            knownPipAX[p.id] = (f.e, CACurrentMediaTime())
             pipsOut[p.id] = nil
             p.window = f.w
             var ep: pid_t = 0
@@ -214,7 +214,7 @@ extension CanvasView {
         let initialOnStage = isPipOnStage(f.w.frame, stage: stageBounds)
         t.region = initialOnStage ? f.w.frame : nil
         t.staged = initialOnStage
-        knownPipAX[t.id] = f.e
+        knownPipAX[t.id] = (f.e, CACurrentMediaTime())
         pipsOut[t.id] = nil
         pip = t
         pipAt = nil
@@ -295,7 +295,7 @@ extension CanvasView {
         let seen = window?.occlusionState.contains(.visible) == true
         let inFullScreen = window?.styleMask.contains(.fullScreen) == true
         let stageNow = stageBounds
-        let savedPipAX = pipsOut.mapValues(\.e).merging(knownPipAX) { a, _ in a }
+        let savedPipAX = pipsOut.mapValues(\.e).merging(knownPipAX.mapValues(\.e)) { a, _ in a }
         guard seen, !stageNow.isEmpty else { return }
         mediaState.pipProbing = true
         mediaState.pipProbeAt = now
@@ -453,18 +453,30 @@ extension CanvasView {
         }
     }
     /// Returns the live cursor cleanly from the hidden-display PiP window back to the canvas without jumping.
-    /// Pass `keepBar: true` when exiting onto the resize perimeter or header bridge so PiP chrome stays visible.
+    /// Pass `keepBar: true` when exiting onto the resize perimeter or header bridge so PiP chrome stays visible
+    /// briefly (armed with `scheduleHoverOut()` so fast exits onto the canvas never strand chrome open).
     func leavePip(to screenPt: CGPoint? = nil, keepBar: Bool = false) {
         guard pipInside else { return }
         pipInside = false
-        if !keepBar { mini?.setPipBar(false) }
+        if keepBar {
+            mini?.scheduleHoverOut()
+        } else {
+            mini?.setPipBar(false)
+        }
         hand?.aim(nil)
         cursor.isHidden = true
         if let back = screenPt {
-            warp(back)
-            seenAt = back
-        } else {
-            warp(seenAt)
+            if back != .zero {
+                warp(back)
+                seenAt = back
+            }
+        } else if seenAt != .zero {
+            let cur = CGEvent(source: nil)?.location
+            let alreadyOffStage = cur.map { !stageBounds.contains($0) } ?? false
+            let chukkiActive = window?.isOnActiveSpace == true && (NSApp.isActive || familyFront)
+            if !alreadyOffStage || chukkiActive {
+                warp(seenAt)
+            }
         }
     }
     func pipSizeMenu(_ m: MiniPlayer) -> NSMenu {
@@ -510,7 +522,8 @@ extension CanvasView {
     /// A click at (u, v) of its picture, v from the top: the pointer goes to that point of the real window,
     /// clicks, and is back at once.
     func pipClick(_ u: CGFloat, _ v: CGFloat) {
-        guard let t = pip, let e = t.ax, !pipBusy else { return }
+        guard let t = pip, let e = t.ax, !pipBusy, inside == nil, !pipInside else { return }
+        pipBusy = true
         let pid = t.pid
         axQueue.async { [weak self, weak t] in
             AXUIElementPerformAction(e, kAXRaiseAction as CFString)
@@ -518,13 +531,17 @@ extension CanvasView {
             let f = t.flatMap { pipWindowFrame($0.id) } ?? axFrame(e)
             DispatchQueue.main.async {
                 guard let self else { return }
-                guard let t, !Tile.quitting, self.pip === t, !self.pipBusy else { return }
+                guard let t, !Tile.quitting, self.pip === t, self.inside == nil, !self.pipInside else {
+                    self.pipBusy = false
+                    return
+                }
                 let p = f.map { CGPoint(x: $0.minX + u * $0.width, y: $0.minY + v * $0.height) }
                 guard let p, self.stageBounds.contains(p), pipTop(p, pid: pid, id: t.id) else {
+                    self.pipBusy = false
                     return log("pip: no click, window \(t.id) is not on top at its place")
                 }
-                let back = CGEvent(source: nil)?.location ?? seenAt
-                self.pipBusy = true
+                let live = CGEvent(source: nil)?.location
+                let back = (live.map { !self.stageBounds.contains($0) } == true ? live : nil) ?? seenAt
                 func post(_ k: CGEventType) {
                     CGEvent(mouseEventSource: nil, mouseType: k, mouseCursorPosition: p, mouseButton: .left)?.post(
                         tap: .cghidEventTap)
@@ -535,8 +552,10 @@ extension CanvasView {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
                     post(.leftMouseUp)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
-                        warp(back)
-                        seenAt = back
+                        if back != .zero {
+                            warp(back)
+                            seenAt = back
+                        }
                         self?.pipBusy = false
                         log("pip: a click went into window \(t.id)")
                     }

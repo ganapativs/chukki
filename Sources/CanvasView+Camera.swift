@@ -99,11 +99,11 @@ extension CanvasView {
     }
 
     /// Immediately paints the standard arrow cursor on frame 0 when the last applied cursor was a transparent
-    /// bitmap (without polluting `cursorCache[seed]`), then kicks off an async refresh to pick up the real cursor.
+    /// bitmap (without polluting `cursorCache[seed]`), keeping `cursorAppliedSeed` pinned to the current seed so
+    /// `refreshCursorShape()` never repaints the cached transparent bitmap before WindowServer advances the seed.
     func resetTransparentCursorToArrow() {
         guard lastCursorTransparent else { return }
         lastCursorTransparent = false
-        Self.cursorAppliedSeed = -1
         let scale = max(window?.backingScaleFactor ?? 2, 1)
         let c = NSCursor.arrow
         let image = c.image
@@ -111,8 +111,33 @@ extension CanvasView {
         let img = image.layerContents(forContentsScale: scale)
         let anchor = CGPoint(x: c.hotSpot.x / max(size.width, 1), y: 1 - c.hotSpot.y / max(size.height, 1))
         applyCursor(img: img, size: size, anchor: anchor, scale: scale, transparent: false)
-        refreshCursorShape()
+        let curSeed = cursorSeed?() ?? 0
+        cursorSeen = curSeed
+        Self.cursorAppliedSeed = curSeed
+        Self.cursorAppliedScale = scale
     }
+
+    #if HOOKS
+        func testSeedTransparentCursorCache(seed: Int32, scale: CGFloat) {
+            guard
+                let clearCtx = CGContext(
+                    data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 64,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                let clearImg = clearCtx.makeImage()
+            else { return }
+            Self.cursorCacheScale = scale
+            Self.cursorCache[seed] = CursorCacheEntry(
+                img: clearImg, size: CGSize(width: 16, height: 16), anchor: CGPoint(x: 0.5, y: 0.5),
+                scale: scale, isTransparent: true)
+            Self.cursorAppliedSeed = seed
+            Self.cursorAppliedScale = scale
+            cursorSeen = seed
+            applyCursor(
+                img: clearImg, size: CGSize(width: 16, height: 16), anchor: CGPoint(x: 0.5, y: 0.5),
+                scale: scale, transparent: true)
+        }
+        static func testAppliedCursorSeed() -> Int32 { cursorAppliedSeed }
+    #endif
 
     func invalidateCursorShapeCache() {
         Self.cursorCache.removeAll(keepingCapacity: true)
@@ -246,8 +271,8 @@ extension CanvasView {
     /// the 120 Hz cursor off-main and `CADisplayLink` is paused; cancels itself after ~250 ms of cursor stillness.
     func armHandWatch() {
         handWatchStill = 0
-        if inside != nil { refreshCursorShape() }
         guard handWatchTimer == nil else { return }
+        if inside != nil { refreshCursorShape() }
         let t = DispatchSource.makeTimerSource(queue: .main)
         t.schedule(
             deadline: .now() + .milliseconds(Self.handWatchIntervalMs),
@@ -298,7 +323,7 @@ extension CanvasView {
     /// The display link sleeps when nothing moves (tick, idle). A camera move, the pointer in a tile or a
     /// level-of-detail change wakes it; a picture does not. Suppressed while a Space-swipe freeze is active.
     /// When `Hand` already draws the 120 Hz cursor inside a tile and nothing else needs main-thread ticks, keeps the
-    /// main `CADisplayLink` paused and runs the lightweight self-stopping 30 Hz edge/bar/cursor-shape watcher instead.
+    /// main `CADisplayLink` paused and runs the lightweight self-stopping 20 Hz edge/bar/cursor-shape watcher instead.
     func wake(force: Bool = false) {
         let now = CACurrentMediaTime()
         guard !systemAsleep, now >= swipeFreezeUntil else { return }
@@ -931,7 +956,7 @@ extension CanvasView {
                 if !awake.isHidden { awake.isHidden = true }
                 lastTick = 0
                 link.isPaused = true
-                // Keep 30 Hz edge/bar/cursor-shape watching alive across the link pause during continuous motion
+                // Keep 20 Hz edge/bar/cursor-shape watching alive across the link pause during continuous motion
                 // inside a tile so cursor shapes and edge/seam/FocusBar exits never stall up to 500 ms.
                 if handOwnsCursor, !outOfSight, !systemAsleep, !isLockedOrSaver { armHandWatch() }
             } else {

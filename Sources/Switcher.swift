@@ -1096,16 +1096,19 @@ extension CanvasView {
         NSAccessibility.post(element: self, notification: .layoutChanged, userInfo: [.uiElements: [panel]])
         log("modal: \(kind) open")
     }
-    /// Repositions the active modal panel (honoring its top anchor) and clamps it inside the current canvas bounds.
+    /// Repositions the active modal panel (honoring its top anchor and notch clearance) inside current canvas bounds.
     func layoutModal() {
         guard let m = modal else { return }
         if m.backdrop.frame != bounds { m.backdrop.frame = bounds }
         let s = m.panel.frame.size
-        let safe = bounds.insetBy(dx: 16, dy: 16)
+        let safeMinX = bounds.minX + 16
+        let safeMaxX = bounds.maxX - 16
+        let safeMinY = bounds.minY + 16
+        let safeMaxY = max(safeMinY, bounds.maxY - 16 - notchOverlap)
         let rawX = ((bounds.width - s.width) / 2).rounded()
         let rawY = (m.top.map { bounds.height * (1 - $0) - s.height } ?? (bounds.height - s.height) / 2).rounded()
-        let x = min(max(safe.minX, rawX), max(safe.minX, safe.maxX - s.width))
-        let y = min(max(safe.minY, rawY), max(safe.minY, safe.maxY - s.height))
+        let x = min(max(safeMinX, rawX), max(safeMinX, safeMaxX - s.width))
+        let y = min(max(safeMinY, rawY), max(safeMinY, safeMaxY - s.height))
         let origin = NSPoint(x: x, y: y)
         if m.panel.frame.origin != origin { m.panel.setFrameOrigin(origin) }
     }

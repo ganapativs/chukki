@@ -111,7 +111,7 @@ extension CanvasView {
             }
             if full?.id == t.id {
                 exitedFull = true
-                endFull()
+                endFull(skipNearShade: true)
             }  // after the tile is gone: no order for its old size goes to Chrome
             putOut(t.id, ax, pid, to, front: t === go.last)
         }
@@ -397,7 +397,7 @@ extension CanvasView {
         }
     }
     func outMark(at p: CGPoint) -> Tile? {
-        guard full == nil, splitPair == nil, page == nil else { return nil }
+        guard full == nil, splitPair == nil, page == nil, fan == nil else { return nil }
         return outMarks.first { !$0.layer.isHidden && cam.toView($0.layer.frame).contains(p) }
     }
     /// What the window takes on the canvas when it is back.
@@ -494,11 +494,14 @@ extension CanvasView {
                 guard let self, !Tile.quitting else { return }
                 if ok {
                     if let pt = self.tiles[p.id] {
-                        self.pageEnd(pt)
+                        self.pageEnd(pt) { [weak self] in
+                            guard let self, !Tile.quitting else { return }
+                            self.bringBack(ids)
+                        }
                     } else {
                         self.cleanupInterruptedPageFull(nil, clearFocusFull: true)
+                        self.bringBack(ids)
                     }
-                    self.bringBack(ids)
                 } else {
                     self.showToast(Copy.Toast.pageStays)
                 }
@@ -518,10 +521,15 @@ extension CanvasView {
             ph.cross?.isHidden = true
             whileWaiting(3, ph) { ph.says?.string = Copy.Strip.stillComing }
         }
-        if full != nil { endFull(skipNearShade: true) }
+        let wasFull = full != nil
+        if wasFull { endFull(skipNearShade: true) }
         if splitPair != nil { endSplitPair(stay: marks.count == 1) }
         if fan != nil { gather(follow: false) }
-        if marks.count == 1 { glide(to: tileView(marks[0])) }
+        if marks.count == 1 {
+            glide(to: tileView(marks[0]))
+        } else if wasFull, full == nil, splitPair == nil, fan == nil {
+            glide(to: adaptCamera(lookout ?? allWindows() ?? cam))
+        }
         pollFast = max(pollFast, CACurrentMediaTime() + 3)
         refresh()
     }
