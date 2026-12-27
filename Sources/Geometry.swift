@@ -641,6 +641,23 @@ func spillFrame(tile f: CGRect, place r: CGRect, grown g: CGRect) -> CGRect {
 func holdsPointer(_ l: [(frame: CGRect, layer: Int)], _ p: CGPoint, place r: CGRect) -> Bool {
     l.contains { $0.frame.contains(p) || ($0.layer == 101 && $0.frame.intersects(r)) }
 }
+/// Clamps `p` into the 1 pt interior of each real display and returns the closest clamped point, keeping
+/// corner-crossing drags pinned smoothly at the real display corner instead of jumping to a stale cursor point.
+func nearestRealPoint(to p: CGPoint, in real: [CGRect]) -> CGPoint? {
+    var best: CGPoint?
+    var bestDist = CGFloat.greatestFiniteMagnitude
+    for r in real where r.width >= 4 && r.height >= 4 {
+        let inset = r.insetBy(dx: 1, dy: 1)
+        let c = CGPoint(x: min(max(p.x, inset.minX), inset.maxX), y: min(max(p.y, inset.minY), inset.maxY))
+        let d = hypot(p.x - c.x, p.y - c.y)
+        if d < bestDist {
+            bestDist = d
+            best = c
+        }
+    }
+    return best
+}
+
 /// The bottom-right corner of the display that reaches furthest right plus down. No display has a point past it on
 /// both axes, so the stage put there lies in none.
 func outerCorner(_ displays: [CGRect]) -> CGPoint? {

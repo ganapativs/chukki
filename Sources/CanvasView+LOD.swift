@@ -89,42 +89,119 @@ extension LOD {
 }
 
 extension CanvasView {
-    // No stream changes while the view moves: each size or rate change stretches 3 to 6 frames (Instruments: 26
-    // to 39 late frames in 15 s with a pass a second mid-motion, 0 without). Only two passes run: one at a
-    // flight's start (raises, lowers nothing) and one full pass at rest.
-    /// True iff any eligible tile still needs a stream rate, sharpness, or filter update.
-    func needsStreamWork() -> Bool {
-        tiles.values.contains { t in
-            !Tile.held && !t.rests && (t.want == nil || t.slow || t.lod.res == 0) && t.wanted.fps > 0
-                && (t.wanted != t.lod || t.part != t.shown || t.filterDue)
+    /// Grace window (seconds) after crossing off a focused tile (`away === focus`) before dropping 120 fps / Metal
+    /// direct scanout, stopping Split-divider and tile-edge ping-pong reconfigs.
+    static let focusInsideGrace: Double = 1.2
+
+    /// Rate cap for visible non-focused tiles (`t !== focus && t !== inside`): audio-only tabs without detected
+    /// video (`media == .audio && videoAt == 0`) cap at 30 fps (`pool = 5`, ~90 MB IOSurface savings vs 120 fps),
+    /// while moving or video-playing secondary tiles cap at 60 fps.
+    static func secondaryLiveFPS(zoom: CGFloat, maxHz: Int, media: Media, videoAt: Double) -> Int {
+        let cap = (media == .audio && videoAt == 0) ? 30 : 60
+        return min(maxHz, min(LOD.rate(zoom: zoom), cap))
+    }
+
+    /// Preserves an existing stream's resolution across low-rate overview/idle transitions while memory and battery
+    /// are healthy so focus-exit or hover sweeps never yo-yo `1.0 -> 0.5 -> 1.0` on tiles emitting ~0 frames/s.
+    static func resWithHysteresis(
+        bestRes: CGFloat, currentRes: CGFloat, bestFps: Int, part: CGFloat, underPressure: Bool, saver: Bool
+    ) -> CGFloat {
+        guard !underPressure, !saver, currentRes > bestRes else { return bestRes }
+        if part > 0, bestFps <= 5 { return min(currentRes, 1.0) }
+        if part == 0, bestFps <= 1 { return max(bestRes, min(currentRes, 0.5)) }
+        return bestRes
+    }
+
+    /// Pure out-of-sight lidding gate: skips tiles actively recording/screen-sharing so shared browser tabs
+    /// keep painting on the hidden display while the user is on another Space.
+    static func shouldLidOutOfSight(staged: Bool, hasWindow: Bool, painted: Bool, media: Media) -> Bool {
+        staged && hasWindow && painted && media != .recording
+    }
+
+    /// Real hardware screen frames (excluding Chukki's `0x7AB` virtual stage displays) for multi-monitor lid guards.
+    static func realScreenFrames() -> [NSRect] {
+        NSScreen.screens.compactMap { s in
+            let id = s.displayID
+            guard id != 0, !isChukkiStage(id) else { return nil }
+            return s.frame
         }
     }
 
-    /// Nobody sees the canvas: another Space is shown, or something covers it.
+    // No stream changes while the view moves: each size or rate change stretches 3 to 6 frames (Instruments: 26
+    // to 39 late frames in 15 s with a pass a second mid-motion, 0 without). Only two passes run: one at a
+    // flight's start (raises, lowers nothing) and one full pass at rest.
+    /// True iff any eligible tile (or floating PiP) still needs a stream rate, sharpness, crop, or filter update.
+    func needsStreamWork() -> Bool {
+        if let p = pip, !Tile.held, !p.rests, !miniClosed.contains(p.id), mini?.tile === p, p.lod.fps == 0 {
+            return true
+        }
+        return tiles.values.contains { t in
+            !Tile.held && !t.rests && (t.want == nil || t.slow || t.lod.res == 0) && t.wanted.fps > 0
+                && (t.wanted != t.lod || t.part != t.shown || t.scaleDue || t.filterDue || t.miniCropDue
+                    || t.offSpaceSlow)
+        }
+    }
+
+    /// Effective capture ceiling: never capture faster than the real screen currently showing the canvas.
+    var effectiveMaxHz: Int {
+        guard let screen = window?.screen else { return stageHz }
+        let id = screen.displayID
+        guard id == 0 || !isChukkiStage(id) else { return stageHz }
+        let hz = screen.maximumFramesPerSecond
+        return hz >= 30 ? min(stageHz, hz) : stageHz
+    }
+
+    /// Nobody sees the canvas: another Space is shown, the app is hidden, or something covers it.
     var outOfSight: Bool {
-        window?.occlusionState.contains(.visible) == false || window?.isOnActiveSpace == false
+        window?.occlusionState.contains(.visible) == false || window?.isOnActiveSpace == false || NSApp.isHidden
     }
     /// A swipe brings it in: you see it, and its Space is not the active one yet.
     var slidingIn: Bool {
         window?.occlusionState.contains(.visible) == true && window?.isOnActiveSpace == false
     }
+    /// True iff any active live (non-closing, unpaused) window tile still has `lod.res == 0` and needs an initial stream.
+    /// Excludes `.shared`, `.concealed`, and closing tiles that permanently sit at `lod.res == 0`.
+    static func hasUnstartedLiveTile(_ tiles: some Sequence<Tile>) -> Bool {
+        tiles.contains { !$0.closing && $0.paused == nil && $0.window != nil && $0.lod.res == 0 }
+    }
+
+    var hasUnstartedLiveTile: Bool { Self.hasUnstartedLiveTile(tiles.values) }
+
     func updateLOD(force: Bool = false) {
         // The canvas just left your screen: covers and new streams are work for the window server, and the swipe is still
         // on. Here and not at the callers: a page that stopped moving, or another app that came to the front, asked for
         // this pass in the middle of the swipe.
         if !outOfSight {
             awayAt = 0
+            awaySuspendAt = 0
         } else {
             if awayAt == 0 || slidingIn { awayAt = CACurrentMediaTime() }
-            if CACurrentMediaTime() - awayAt < Tokens.awayWait {
-                settled = false  // its timer asks again
+            // Unlid with alpha 0 while sliding back in so Chrome starts painting during the Space swipe with zero stall.
+            if slidingIn, !lids.isEmpty { unlidVisibleForSlide() }
+            let remaining = Tokens.awayWait - (CACurrentMediaTime() - awayAt)
+            if remaining > 0 {
+                settled = false
+                // Schedule a one-shot wakeup on main so OOS suspension still fires after awayWait even when
+                // NSView.displayLink and periodic timers are already paused off-Space or on Cmd-H.
+                if !slidingIn {
+                    let stamp = awayAt
+                    if awaySuspendAt != stamp {
+                        awaySuspendAt = stamp
+                        DispatchQueue.main.asyncAfter(deadline: .now() + remaining + 0.05) { [weak self] in
+                            guard let self else { return }
+                            if self.awaySuspendAt == stamp { self.awaySuspendAt = 0 }
+                            guard self.outOfSight, !self.slidingIn, self.awayAt == stamp else { return }
+                            self.updateLOD(force: true)
+                        }
+                    }
+                }
                 return
             }
         }
         // Rest = no flight, no steering, no tile in the hand. A dragged tile never sets lastMove, and a
         // drop sets it ahead by its spring (dragEnd, settlePiles).
         let full = (force ? fly == nil && steering == nil : CACurrentMediaTime() - lastMove > 0.15) && drag == nil
-        guard force || (full ? !settled : tiles.values.contains { $0.lod.res == 0 }) else { return }
+        guard force || (full ? !settled : hasUnstartedLiveTile) else { return }
         settled = full
         CATransaction.begin()
         // its strips and the map in one commit, not two: each top-level commit waits while the window
@@ -134,7 +211,10 @@ extension CanvasView {
         // so Retina tile textures land on exact hardware pixels instead of subpixel resampling.
         if full, fly == nil, steering == nil, resizing == nil {
             let backing = max(window?.backingScaleFactor ?? 2, 1)
-            if fan == nil {
+            // World-space origin rounding aligns tiles to device pixels only at <= 100% camera scale; when zoomed in
+            // on a scaled-down tile (cam.scale > 1), the screen-space anchor snap below aligns it exactly without
+            // amplifying a 0.25 pt world nudge by cam.scale.
+            if fan == nil, cam.scale <= 1.01 {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 for t in tiles.values where t.window != nil && !isHiddenCard(t) && t.tilt == 0 {
@@ -175,7 +255,7 @@ extension CanvasView {
             layoutRing()
             CATransaction.commit()
         }
-        if full, fly == nil, steering == nil, modal == nil, let f = self.full,
+        if full, fly == nil, steering == nil, modal == nil, page == nil, let f = self.full, pageGlidePending != f.id,
             tiles[f.id].map({ $0.want == nil && !cam.near(tileView($0)) }) ?? true
         {
             log("focus: the view left window \(f.id)")
@@ -186,11 +266,15 @@ extension CanvasView {
             layoutClock()  // the exact zoom readout and ring and edge widths: mid-motion they move in steps
             fadeBars()  // the view moved under a pointer in a tile: does the tile cover the bars now
             // the stacks follow the zoom, their top card's size and the windows beside them
-            // (Stacks.swift), at rest only
-            if drag == nil, resizing == nil, fan == nil, peeked == nil, splitPair == nil, !piles.isEmpty, pilesOff {
+            // (Stacks.swift), at rest only; never unhide or re-deal behind Focus Mode or PageFull.
+            if page == nil, self.full == nil, drag == nil, resizing == nil, fan == nil, peeked == nil,
+                splitPair == nil, !piles.isEmpty, pilesOff
+            {
                 layPiles()
             }
-            if fan != nil, drag == nil, resizing == nil, inside == nil, nearCard == nil { refan() }
+            if page == nil, self.full == nil, fan != nil, drag == nil, resizing == nil, inside == nil, nearCard == nil {
+                refan()
+            }
             showOpeners()
             updateNearShade()  // a neighbour closed, a drop, a stack closed: no move of the view says so
             if modal == nil, let f = focus, f.window != nil,
@@ -200,55 +284,125 @@ extension CanvasView {
             }
             trimTileSnapBudget()
         }
-        // Nobody sees the canvas (another Space, covered, minimised) or a modal panel shows
-        // (Switcher.swift): 1 picture a second at each tile's size, so it is sharp on return. In one run, 4
-        // tiles kept 513 Mpx a second going while the user typed elsewhere. Not in a modal's first 2 s
-        // (openModal asks again then): a short visit's drop and return would be 2 stream changes.
-        let offSpace = window?.isOnActiveSpace == false
-        if outOfSight
-            || (modal != nil && CACurrentMediaTime() - modalAt >= 2)
-        {
-            if outOfSight {
-                endDirect(keep: !offSpace)
-                Backgrounds.markActiveWorldVolatile()
+        // Nobody sees the canvas (another Space, covered, hidden, minimised): suspend streams directly on main
+        // instead of waiting on NSView.displayLink (which macOS pauses off-Space), keep crisp 2x heldPictures for
+        // visible tiles, cover every staged window so Chrome halts GPU painting, and leave CGVirtualDisplay alive
+        // for zero DisplayGate churn on return.
+        // Out of sight: drop to 1 fps/60 s anchor, clear focus-grace timers, and hide SteadyLight.
+        if outOfSight {
+            for t in tiles.values where t.focusLeftInsideAt != 0 {
+                t.focusLeftInsideAt = 0
+                t.wasFocusInside = false
             }
+            let now = CACurrentMediaTime()
+            // Snap only flights/steering that were already running before leaving sight (never a brand-new flight).
+            if let target = (fly.flatMap { now - $0.t0 > 0.5 ? $0.to : nil })
+                ?? (steering.flatMap { now - $0.t0 > 0.5 ? $0.to : nil })
+            {
+                motion = .rest
+                cam = target
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                world.position = cam.offset
+                world.setAffineTransform(CGAffineTransform(scaleX: cam.scale, y: cam.scale))
+                CATransaction.commit()
+            }
+            if fly == nil && steering == nil {
+                lastTick = 0
+                link?.isPaused = true
+                Tile.lock.lock()
+                Tile.asleep = true
+                Tile.lock.unlock()
+            }
+            endDirect(keep: true)
+            light?.layer.isHidden = true
+            Backgrounds.markActiveWorldVolatile()
+            // Never cover tiles actively screen-sharing/recording (Zoom/Slack/Teams) out of sight so shared tabs
+            // keep painting cleanly on the hidden display.
+            lid(
+                modal != nil
+                    ? []
+                    : Set(
+                        tiles.values.filter {
+                            Self.shouldLidOutOfSight(
+                                staged: $0.staged, hasWindow: $0.window != nil, painted: painted($0), media: $0.media)
+                        }.map(\.id)))
+            // Keep one anchor stream alive in place at 1 frame / 60 s (under lids -> 0 frames painted) so macOS
+            // never tears down and rebuilds its screen-sharing menu-bar Live Activity across Space switches;
+            // always prefer a tile with a live SCStream over a non-streaming tile so activeStreams never hits 0.
+            let anchor = CanvasView.pickOffSpaceAnchor(tiles: Array(tiles.values), focus: focus)
             for t in tiles.values {
                 t.setPointerActive(false)
-                if t.lod.res > 0 { t.wanted = LOD(res: t.lod.res, fps: 1) }
+                t.miniCrop = nil
+                Tile.lock.lock()
+                t.watched = false
+                Tile.lock.unlock()
+                let keepRes = t.lod.res > 0 ? t.lod.res : t.wanted.res
+                if keepRes > 0 { t.wanted = LOD(res: keepRes, fps: 1) }
+                if t === anchor {
+                    if !t.offSpaceSlow {
+                        t.offSpaceSlow = true
+                        if keepRes > 0 { t.lod = LOD(res: keepRes, fps: 1) }
+                        t.applyOffSpaceRate(slow: true)
+                    }
+                } else {
+                    t.offSpaceSlow = false
+                    if t.lod.fps > 0 || t.shown != nil || t.hasActiveStream {
+                        t.suspendStream(keepRes: keepRes)
+                    }
+                }
+                // Keep 2x heldPicture only for visible/focused tiles so offscreen tiles release ~30 MB IOSurfaces
+                // after the stream has stopped.
+                if t !== focus, !cam.toView(t.layer.frame).intersects(bounds), t.heldPicture != nil {
+                    t.heldPicture = nil
+                }
             }
-            // nobody sees the canvas: every window is covered
-            if full {
-                lid(
-                    modal != nil
-                        ? [] : Set(tiles.values.filter { $0.staged && $0.window != nil && painted($0) }.map(\.id)))
+            if let p = pip {
+                p.setPointerActive(false)
+                if p.lod.fps > 0 || p.shown != nil || p.hasActiveStream {
+                    p.suspendStream(keepRes: p.lod.res)
+                }
             }
+            streamsCheckDue = false
+            settled = true
             if modal == nil, deepSleepGen != hideGen {
                 deepSleepGen = hideGen
                 let gen = hideGen
                 DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
-                    guard let self, self.hideGen == gen,
-                        self.window?.occlusionState.contains(.visible) == false
-                            || self.window?.isOnActiveSpace == false
-                    else { return }
+                    guard let self, self.hideGen == gen, self.outOfSight else { return }
                     self.clearAllTileSnaps()
                     Backgrounds.ci.clearCaches()
                     malloc_zone_pressure_relief(nil, 0)
-                    var changed = false
-                    for t in self.tiles.values where !t.offSpaceSlow && t.lod.fps == 1 && t.lod.res > 0 {
-                        t.offSpaceSlow = true
-                        t.applyOffSpaceRate(slow: true)
-                        changed = true
-                    }
-                    if changed { log("energy: off-space deep sleep 0.2 fps") }
+                    log("energy: off-space deep sleep caches cleared")
                 }
             }
+            return
+        }
+        // Restore light and any off-space anchor stream BEFORE modal early-return so returning to a Space while
+        // Switcher/modal is open never leaves the anchor stuck at 1 frame / 60 s or dims XDR.
+        deepSleepGen = -1
+        syncSteadyLightForDirectScanout()
+        let maxHz = effectiveMaxHz
+        Tile.captureScale = tileCaptureScale
+        syncDisplayLinkRate()
+        // Modal panel on screen (Switcher, Shortcut sheet): drop tiles to 1 fps after 2 s while blur is static.
+        if modal != nil && CACurrentMediaTime() - modalAt >= 2 {
+            for t in tiles.values {
+                t.setPointerActive(false)
+                if t.lod.res > 0 { t.wanted = LOD(res: t.lod.res, fps: 1) }
+                if t.offSpaceSlow {
+                    t.offSpaceSlow = false
+                    t.applyOffSpaceRate(slow: false)
+                }
+                if t.heldPicture != nil { t.heldPicture = nil }
+            }
+            if full { lid([]) }
             if needsStreamWork() {
                 streamsCheckDue = true
                 wake()
             }
             return
         }
-        deepSleepGen = -1
         if let dt = directTile, dt !== focus || dt === mini?.tile || fly != nil || steering != nil || drag != nil {
             _ = dt.clearDirectFeed()
         }
@@ -266,11 +420,54 @@ extension CanvasView {
         let saver = full && Settings.shared.bool(.batterySaver) && onBattery()
         let underPressure = SystemPressure.isActive()
         let now = CACurrentMediaTime()
+        let singleFull =
+            full && splitPair == nil && modal == nil && fly == nil && steering == nil
+            && (page != nil || (immersed && focus.map(focusFilled) == true))
         if full, modal == nil { updateMini() }  // not over an open panel
         var covered = Set<CGWindowID>()
+        var resumeTiles: [Tile] = []
+        var resumedAnchorID: CGWindowID?
+        let focusHasLiveStream =
+            focus.map { !$0.rests && ($0.hasActiveStream || ($0.window == nil && $0.lod.fps > 0)) } ?? false
         for t in tiles.values {
+            t.isPriority = t === focus || page?.id == t.id
             t.setPointerActive(t === inside || t === hovered)
             t.setSkipVideoLook(page?.id == t.id)
+            // Keep staged non-occluded tiles consistently on stageRect capture so FPS/res changes stay in-place
+            // (< 2 ms updateConfiguration) instead of tearing down and rebuilding SCStreams on startQueue.
+            t.preferWindowCapture = false
+            // 1.2 s grace period on `inside` loss while `t === focus && away === t` stops Split-divider / tile-edge
+            // crossings from ping-ponging 120 <-> 30/60 fps and tearing down directTile.
+            if t === focus {
+                if inside === t {
+                    t.wasFocusInside = true
+                    t.focusLeftInsideAt = 0
+                } else if t.wasFocusInside, away === t {
+                    if t.focusLeftInsideAt == 0 {
+                        t.focusLeftInsideAt = now
+                        let leftAt = now
+                        DispatchQueue.main.asyncAfter(deadline: .now() + Self.focusInsideGrace + 0.02) {
+                            [weak self, weak t] in
+                            guard let self, let t, !Tile.quitting, !self.outOfSight, !self.systemAsleep,
+                                self.focus === t, self.inside !== t, t.focusLeftInsideAt == leftAt
+                            else { return }
+                            t.wasFocusInside = false
+                            t.focusLeftInsideAt = 0
+                            self.settled = false
+                            self.wake()
+                        }
+                    } else if now - t.focusLeftInsideAt >= Self.focusInsideGrace {
+                        t.wasFocusInside = false
+                        t.focusLeftInsideAt = 0
+                    }
+                } else {
+                    t.wasFocusInside = false
+                    t.focusLeftInsideAt = 0
+                }
+            } else {
+                t.wasFocusInside = false
+                t.focusLeftInsideAt = 0
+            }
             // Hover dwell (130 ms) prevents SCStream reconfig storms during fast overview cursor sweeps;
             // cooldown (300 ms) avoids stepping down and immediately back up on brief cursor jitters.
             if t === inside {
@@ -327,30 +524,46 @@ extension CanvasView {
             // behind an open stack, or a hidden card of a pile (Stacks.swift): 1 picture a second, at
             // the size it has. At rest only: the flight pass above only raises
             if isHiddenCard(t) || fan != nil && !fanned(t.id) { best.fps = 1 }
-            // The tile with the keyboard, and a big tile whose page moves or plays sound, get every
-            // picture whenever they show (a step from 20 to 120 is a new stream); a still page sends
-            // about 0 at any rate. Else the normal rate. ponytail: which tile is not proven; a stream
-            // of a part of the stage may get a picture for a change anywhere on it. run.log's `top=`
-            // names the tile and its rate.
-            if t === focus, part > 0 {
-                best.fps = inside === t ? stageHz : LOD.rate(zoom: cam.scale * t.zoom)
-                // The window your pointer is in gets every picture the stage makes, at any zoom;
-                // otherwise the rate follows its size on your screen (LOD.rate).
-            } else if part >= 0.5, cam.scale * t.zoom >= 0.3, !saver, moving(t) || t.media == .audio {
-                best.fps = LOD.rate(zoom: cam.scale * t.zoom)
+            // The tile with the keyboard gets full/live rate while active (inside, away, Focus, Split, PageFull,
+            // or zoom >= 0.60); in true Overview at rest (< 0.60x), focused tiles follow LOD.pickCrisp (10 fps at
+            // 0.2-0.5x, 5 fps < 0.2x) so small animating pages don't burn 230+ MP/s. Quiet moving secondary tiles
+            // boost only at zoom >= 0.50, while audio tiles keep >= 0.30.
+            let effZoom = cam.scale * t.zoom
+            let focusActive =
+                page?.id == t.id || inside === t || away === t || fills(t) || inSplit(t) || effZoom >= 0.60
+            if t === focus, part > 0, focusActive {
+                let keepInsideRate =
+                    inside === t
+                    || (away === t && t.focusLeftInsideAt > 0 && now - t.focusLeftInsideAt < Self.focusInsideGrace)
+                best.fps =
+                    page?.id == t.id
+                    ? min(maxHz, 60)
+                    : keepInsideRate ? maxHz : min(maxHz, LOD.rate(zoom: effZoom))
+            } else if t === inside, part > 0 {
+                best.fps = maxHz
+            } else if part >= 0.5, !saver,
+                (t.media == .audio && effZoom >= 0.30) || (moving(t) && effZoom >= 0.50)
+            {
+                best.fps = Self.secondaryLiveFPS(
+                    zoom: effZoom, maxHz: maxHz, media: t.media, videoAt: t.videoAt)
             }
             let warmEligible =
                 t === inside || t === hovered || (t.hoverWarmed && t.hoverLeaveAt > 0 && now - t.hoverLeaveAt < 0.30)
             if warmEligible, part > 0, let w = warmth(t) {
-                best = LOD(res: max(best.res, w.res), fps: w.fps)
+                best = LOD(res: max(best.res, w.res), fps: max(best.fps, w.fps))
             }  // hover() asks for this pass; dwell/cooldown prevents reconfig thrashing
             let isMini = t === mini?.tile
             let protectFromShed = t === hovered || t === inside || isMini
             best.fps = SystemPressure.shedFPS(
-                best.fps, focused: t === focus, hovered: protectFromShed, underPressure: underPressure)
+                best.fps, focused: t === focus && focusActive, hovered: protectFromShed, underPressure: underPressure)
             if isMini {
                 let m = miniLOD(t)
-                best = LOD(res: max(best.res, m.res), fps: m.fps)
+                best = LOD(res: max(best.res, m.res), fps: max(best.fps, m.fps))
+                let vp = miniPart(t)
+                let isSubRect = vp != CGRect(x: 0, y: 0, width: 1, height: 1)
+                t.miniCrop = part == 0 && t.staged && t.region != nil && t.reach == nil && isSubRect ? vp : nil
+            } else {
+                t.miniCrop = nil
             }
             // Out of the view a tile keeps its size up to 0.25 at 1 picture a second. Dropping it to
             // 0.125 while you were in a window made 5 streams grow again at each zoom out (2 of 9 zooms
@@ -359,11 +572,51 @@ extension CanvasView {
             if tiles.count <= 8, part > 0 {
                 best.res = max(best.res, 0.5)
             }
+            best.res = Self.resWithHysteresis(
+                bestRes: best.res, currentRes: t.lod.res, bestFps: best.fps, part: part,
+                underPressure: underPressure, saver: saver)
+            // Keep native 1.0x pixels in Overview for static focus tiles (0 MP/s) and active/large focus tiles,
+            // while small animating overview focus tiles drop to crispRes (0.5x at 0.32x = 2.5x screen pixels).
+            // Require 3 quiet report ticks before re-promoting an animating tile that lowered to < 1.0x so 7-8 fps
+            // animations near the moving(t) threshold never oscillate 0.5x <-> 1.0x every second, while focusing a
+            // previously static unfocused tile promotes immediately.
+            let tileMoving = moving(t)
+            if tileMoving {
+                t.overviewMovedRecently = true
+                t.overviewQuietTicks = 0
+            }
+            let overviewStill =
+                !tileMoving
+                && (!(t.overviewMovedRecently && t.lod.res > 0 && t.lod.res < 1.0) || t.overviewQuietTicks >= 3)
+            let keepFocusRes = t === focus && (focusActive || overviewStill)
+            let keepFullRes =
+                keepFocusRes
+                || (!underPressure && t.id == fullBefore && (effZoom >= 0.60 || overviewStill))
+            if keepFullRes, part > 0 { best.res = 1.0 }
             best.res = SystemPressure.shedRes(
-                best.res, focused: t === focus, hovered: protectFromShed, underPressure: underPressure)
-            // The window a tap or a key takes you back to keeps every pixel in the overview: a flight changes no
-            // stream, so at 0.5 or 0.75 it was a blur until after the landing. Nor does its stream change twice a trip.
-            if t === focus || (!underPressure && t.id == fullBefore), part > 0 { best.res = 1.0 }
+                best.res, focused: keepFocusRes, hovered: protectFromShed, underPressure: underPressure)
+            // In edge-to-edge Focus Mode or PageFull (not split), suspend streams on completely hidden background
+            // tiles so WindowServer/GPU only composite the one active window. Exempt audio tiles still probing for
+            // video onset so a background tab that starts playing video can still open MiniPlayer.
+            var probingAudioVideo = false
+            if singleFull, part == 0, t.media == .audio, t.videoAt == 0 {
+                Tile.lock.lock()
+                probingAudioVideo = t.video.quietRounds < 10
+                Tile.lock.unlock()
+            }
+            if singleFull, focusHasLiveStream, part == 0, t !== focus, !isMini, !probingAudioVideo, !t.rests,
+                t.window != nil
+            {
+                let keepRes = max(t.lod.res, 0.25)
+                t.wanted = LOD(res: keepRes, fps: 0)
+                if t.lod.fps > 0 || t.shown != nil || t.hasActiveStream {
+                    t.suspendStream(keepRes: keepRes)
+                }
+                if t.staged, painted(t), mayCover(t.media, known: mediaKnown && mediaAt > lastMove) {
+                    covered.insert(t.id)
+                }
+                continue
+            }
             if full || t.lod.res == 0 {
                 t.wanted = best
             }  // at rest, and a tile with no stream yet
@@ -377,38 +630,107 @@ extension CanvasView {
             else if force, part > 0, best.res > t.wanted.res {
                 t.wanted = LOD(res: best.res, fps: t.wanted.fps)
             }
-            // Space-return: only restore 0.2 -> 1 fps in place for tiles staying at 1 fps; tiles ramping up
-            // get a single setLOD(t.wanted) call instead of two back-to-back updateConfiguration IPCs.
+            // Space-return: restore the anchor stream in place (<2 ms updateConfiguration) without creating a new
+            // SCStream. Tiles staying at the exact same 1 fps LOD clear the 60 s throttle directly; tiles changing
+            // rate or resolution keep `offSpaceSlow` until `setLOD` succeeds so a deferred call can never leave the
+            // live stream stuck at 1 frame / 60 s.
+            var wasOffSpaceSlow = false
             if t.offSpaceSlow {
-                t.offSpaceSlow = false
-                if t.wanted.fps == 1 && t.lod.fps == 1 && t.lod.res > 0 {
+                wasOffSpaceSlow = true
+                if t.wanted == t.lod && t.lod.fps == 1 && t.lod.res > 0 {
+                    t.offSpaceSlow = false
                     t.applyOffSpaceRate(slow: false)
+                } else if t.wanted.fps > 0, t.wanted.res > 0 {
+                    resumedAnchorID = t.id
                 }
             }
-            if full, part == 0, t !== focus, t !== mini?.tile, t.staged, t.window != nil, painted(t),
-                mayCover(t.media, known: mediaKnown && mediaAt > lastMove)
+            if full, fly == nil, steering == nil, !Tile.held, !t.rests, part > 0 || isMini,
+                t.lod.fps == 0 || (wasOffSpaceSlow && (t.wanted != t.lod || t.offSpaceSlow)), t.wanted.fps > 0,
+                t.wanted.res > 0
+            {
+                resumeTiles.append(t)
+            }
+            if full, part == 0, t !== focus, t !== mini?.tile, !probingAudioVideo, t.staged, t.window != nil,
+                painted(t), mayCover(t.media, known: mediaKnown && mediaAt > lastMove)
             {
                 covered.insert(t.id)
             }  // no part of it is in the view; lid() shares one cover per stage place when all tiles there are covered
         }
         // a modal panel's first 2 s: no lids, so the switcher's previews of windows out of view are fresh
-        if full { lid(modal != nil ? [] : covered) }
-        // At landing/rest (`fly == nil && steering == nil`), promote focused landed tiles to full 1.0 Retina
-        // immediately without waiting 0.15 s for `lastMove`.
-        if full, !Tile.held, let f = focus, !f.rests, f.wanted.fps > 0,
-            f.wanted.res >= 1.0 && f.lod.res < 1.0
-        {
-            f.setLOD(f.wanted)
+        if full {
+            if modal != nil {
+                for t in tiles.values where t.heldPicture != nil { t.heldPicture = nil }
+            }
+            lid(modal != nil ? [] : covered)
+        } else if !lids.isEmpty {
+            let stillCovered = Set(
+                lids.keys.filter { id in
+                    tiles[id].map { t in !views.contains { $0.toView(t.layer.frame).intersects(bounds) } } ?? false
+                })
+            if stillCovered.count != lids.count { lid(stillCovered) }
+        }
+        // Immediately resume suspended streams on Space/Focus return (focus first, then visible tiles) without
+        // waiting for CADisplayLink stepStreams, and promote landed focus tiles to 1.0 Retina at once.
+        var resumedAny = false
+        if full, fly == nil, steering == nil, !Tile.held {
+            func resumeStream(_ t: Tile, priority: Bool = false) -> Bool {
+                let wasSlow = t.offSpaceSlow
+                if wasSlow { t.offSpaceSlow = false }
+                if t.setLOD(t.wanted, priority: priority) { return true }
+                if wasSlow { t.offSpaceSlow = true }
+                return false
+            }
+            if let f = focus, !f.rests, f.wanted.fps > 0, f.wanted.res > 0,
+                f.lod.fps == 0 || (resumedAnchorID == f.id && (f.lod != f.wanted || f.offSpaceSlow))
+                    || (f.wanted.res >= 1.0 && f.lod.res < 1.0)
+            {
+                let needsWake = f.lod.fps == 0 || resumedAnchorID == f.id
+                if resumeStream(f, priority: true), needsWake { resumedAny = true }
+            }
+            for t in resumeTiles where t !== focus && (t.lod.fps == 0 || t.id == resumedAnchorID) {
+                if resumeStream(t) { resumedAny = true }
+            }
+            for t in tiles.values where !t.rests && t.miniCropDue && t.wanted.fps > 0 && t.wanted.res > 0 {
+                t.setLOD(t.wanted)
+            }
+            if let p = pip, !miniClosed.contains(p.id), mini?.tile === p, p.lod.fps == 0 {
+                if p.setLOD(LOD(res: miniLOD(p).res, fps: min(maxHz, 60))) { resumedAny = true }
+            }
         }
         let streamWork = needsStreamWork()
         if streamWork { streamsCheckDue = true }
-        if streamWork || fly != nil || steering != nil { wake() }
+        if streamWork || resumedAny || fly != nil || steering != nil { wake() }
         if full { peekSaver() }  // one that grew, or came out of a stack, has a picture too small for its new size
     }
-    /// True when a stage lid frame would overlap the user's main canvas screen (guards against macOS clamping a lid
-    /// onto the main display during a display reconfiguration).
+    /// Unlids only tiles visible in the current viewport (plus `focus` and active MiniPlayer) during a Space swipe IN
+    /// so hidden offscreen Focus-Mode background windows stay lidded instead of waking Chrome and re-lidding on land.
+    func unlidVisibleForSlide() {
+        guard !lids.isEmpty else { return }
+        let keepCovered = Set(
+            lids.keys.filter { id in
+                guard let t = tiles[id] else { return false }
+                if t === focus || t === mini?.tile { return false }
+                return !cam.toView(t.layer.frame).intersects(bounds)
+            })
+        if keepCovered.count != lids.count { lid(keepCovered) }
+    }
+
+    /// Picks the single tile to hold an active stream alive in place out of sight so `activeStreams` never drops to 0.
+    /// Always prefers tiles with a real live `SCStream` (`hasActiveStream`) over non-streaming `lod.fps > 0` tiles.
+    static func pickOffSpaceAnchor(tiles: [Tile], focus: Tile?) -> Tile? {
+        let liveStreams = tiles.filter { !$0.rests && $0.hasActiveStream }
+        let candidates = !liveStreams.isEmpty ? liveStreams : tiles.filter { !$0.rests && $0.lod.fps > 0 }
+        if let f = focus, candidates.contains(where: { $0 === f }) { return f }
+        return candidates.min(by: { $0.id < $1.id })
+    }
+    /// True when a stage lid frame would overlap ANY real hardware display (guards against macOS clamping a
+    /// `SolidStageWindow` onto the main screen or a secondary external monitor during a display reconfiguration).
+    static func lidOverlapsAnyRealScreen(_ lidFrame: NSRect, realFrames: [NSRect]) -> Bool {
+        realFrames.contains { !$0.isEmpty && lidFrame.intersects($0.insetBy(dx: 8, dy: 8)) }
+    }
+    /// Single-screen convenience wrapper kept for existing callers/tests.
     static func lidOverlapsMain(_ lidFrame: NSRect, mainFrame: NSRect) -> Bool {
-        !mainFrame.isEmpty && lidFrame.intersects(mainFrame.insetBy(dx: 8, dy: 8))
+        lidOverlapsAnyRealScreen(lidFrame, realFrames: [mainFrame])
     }
     /// Maximum waiting covers kept in `lidPool` at rest: capped at `max(1, places.count)` (falling back to
     /// `max(1, liveWanted)` when no virtual displays exist in offscreen unit tests) so 50+ covered tiles never pin
@@ -430,15 +752,16 @@ extension CanvasView {
     func lid(_ want: Set<CGWindowID>) {
         guard !Tile.quitting else { return }
         let prevKeys = Set(lids.keys)
-        let mainFrame = window?.screen?.frame ?? NSScreen.main?.frame ?? .zero
+        let real = Self.realScreenFrames()
+        let realFrames = real.isEmpty ? [window?.screen?.frame ?? NSScreen.main?.frame ?? .zero] : real
         var evicted = false
         var evictedWindows: [NSWindow] = []
-        for (id, w) in lids where CanvasView.lidOverlapsMain(w.frame, mainFrame: mainFrame) {
+        for (id, w) in lids where CanvasView.lidOverlapsAnyRealScreen(w.frame, realFrames: realFrames) {
             lids[id] = nil
             tiles[id]?.setLidded(false)
             if !evictedWindows.contains(where: { $0 === w }) { evictedWindows.append(w) }
             evicted = true
-            log("lids: evicted window \(id) lid after macOS clamped it onto main screen")
+            log("lids: evicted window \(id) lid after macOS clamped it onto a real screen")
         }
         for w in evictedWindows where !lids.values.contains(where: { $0 === w }) {
             recycleLidWindow(w)
@@ -481,20 +804,22 @@ extension CanvasView {
                 var unionRect: CGRect?
                 for u in group {
                     if let r = place(u) { unionRect = unionRect?.union(r) ?? r }
+                    if let sr = stageRect(u) { unionRect = unionRect?.union(sr) ?? sr }
                 }
                 guard let r = unionRect else { continue }
                 let target = NSRect(x: r.minX - 2, y: top - r.maxY - 2, width: r.width + 4, height: r.height + 4)
-                if CanvasView.lidOverlapsMain(target, mainFrame: mainFrame) {
-                    log("lids: skipped place \(slot), target lid overlaps main screen")
+                if CanvasView.lidOverlapsAnyRealScreen(target, realFrames: realFrames) {
+                    log("lids: skipped place \(slot), target lid overlaps a real screen")
                     continue
                 }
                 let shared =
                     distinct.first
                     ?? lidPool.popLast()
-                    ?? SolidStageWindow(level: .init(rawValue: 2), color: Tokens.placeholder(light: false))
+                    ?? SolidStageWindow(level: .init(rawValue: 2), color: .black)
                 for u in group { u.setLidded(true) }
+                let wasHidden = !shared.isVisible || shared.alphaValue < 0.99
                 shared.setFrame(target, display: false)
-                if CanvasView.lidOverlapsMain(shared.frame, mainFrame: mainFrame) {
+                if CanvasView.lidOverlapsAnyRealScreen(shared.frame, realFrames: realFrames) {
                     for u in group {
                         lids[u.id] = nil
                         u.setLidded(false)
@@ -503,11 +828,11 @@ extension CanvasView {
                     for old in distinct where old !== shared && !lids.values.contains(where: { $0 === old }) {
                         recycleLidWindow(old)
                     }
-                    log("lids: skipped place \(slot), macOS clamped lid onto main screen")
+                    log("lids: skipped place \(slot), macOS clamped lid onto a real screen")
                     continue
                 }
                 shared.alphaValue = 1
-                if !shared.isVisible { shared.orderFront(nil) }
+                if wasHidden { shared.orderFront(nil) }
                 for u in group { lids[u.id] = shared }
                 for old in distinct where old !== shared && !lids.values.contains(where: { $0 === old }) {
                     recycleLidWindow(old)
@@ -594,7 +919,7 @@ extension CanvasView {
     /// The page in t moves: at the stage's rate it still sends 12 or more pictures a second; below it, 80% of
     /// what it is asked for.
     func moving(_ t: Tile) -> Bool {
-        t.lod.fps >= stageHz ? t.rate >= 12 : t.lod.fps >= 5 && t.rate * 5 >= t.lod.fps * 4
+        t.lod.fps >= effectiveMaxHz ? t.rate >= 12 : t.lod.fps >= 5 && t.rate * 5 >= t.lod.fps * 4
     }
     /// Flights in from 45% had commits of 4.4 to 40.3 ms because the stream went to the landing's size in the
     /// first frame. Now the tile under the pointer gets the landing's size and every picture at rest after a
@@ -612,7 +937,7 @@ extension CanvasView {
         }
         return LOD(
             res: 1.0,
-            fps: inside === t ? stageHz : min(30, stageHz))
+            fps: inside === t ? effectiveMaxHz : min(30, effectiveMaxHz))
     }
     /// Tiles ride a spring now (a drop, a pile): the full pass waits until it settles, through lastMove, and
     /// the 0.1 s timer runs it then (row 5 of review code-3).

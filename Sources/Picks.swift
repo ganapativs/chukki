@@ -196,7 +196,7 @@ extension CanvasView {
                 }
             ),
             ("share", Copy.Tip.share, { [weak self] b in if let s = self { s.share(s.picks, from: b) } }),
-            ("closeWindow", Copy.Tip.closeSelected, { [weak self] _ in if let s = self { s.closeAll(s.picks) } }),
+            ("closeWindow", Copy.Tip.closeSelected, { [weak self] _ in if let s = self { s.requestClose(s.picks) } }),
         ]
         let acts = (n > 1 ? many : []) + all
         let label = textLabel(Copy.Strip.selected(n), Tokens.pill, ink.withAlphaComponent(Tokens.inkPrimary))

@@ -1,6 +1,7 @@
 // System hooks: cursor seed, finger watcher, menu-bar display, system keys, Stage Manager.
 import AppKit
 import Carbon.HIToolbox
+import os
 
 /// A number that changes when the pointer's shape changes (a private call of the window server; nil when this macOS
 /// does not have it).
@@ -18,23 +19,57 @@ func handsOff(since t: Double) -> Bool {
 /// When you last pressed a modifier key or the button, from the listeners. macOS 27 tells CGEventSource's ages half a second
 /// late, so a rule that asks them for less never holds.
 struct LastHand {
-    var flags = 0.0, click = 0.0
+    var flags = 0.0, click = 0.0, enter = 0.0
     mutating func note(_ type: NSEvent.EventType, _ at: Double) {
         if type == .flagsChanged { flags = max(flags, at) }
         if type == .leftMouseDown || type == .leftMouseUp { click = max(click, at) }
     }
-    /// Command-Tab, or a click in the Dock or on a link, brought the app change of that time.
-    func changedApp(_ at: Double) -> Bool { (-0.1..<0.4).contains(at - flags) || (-0.1..<0.7).contains(at - click) }
+    mutating func noteReturn(_ at: Double) { enter = max(enter, at) }
+    /// Command-Tab, a Return/Enter launch (Spotlight/Raycast), or a click in the Dock/link brought the app change.
+    func changedApp(_ at: Double, clickWindow: Double = 0.7) -> Bool {
+        (-0.1..<0.4).contains(at - flags) || (-0.1..<clickWindow).contains(at - click)
+            || (-0.1..<1.0).contains(at - enter)
+    }
     /// What macOS says now: right, but nothing of the last half second.
     static func told() -> LastHand {
         let at = { (e: CGEventType) in
             CACurrentMediaTime() - CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: e)
         }
-        return LastHand(flags: at(.flagsChanged), click: max(at(.leftMouseDown), at(.leftMouseUp)))
+        return LastHand(
+            flags: at(.flagsChanged), click: max(at(.leftMouseDown), at(.leftMouseUp)), enter: at(.keyDown))
     }
 }
-var fingersAt = 0.0  // main thread: the last time 3 or more fingers moved on a trackpad (a swipe between desktops)
+private let voiceOverLock = NSLock()
+private var _voiceOverEnabled = false
+/// Thread-safe cached VoiceOver state refreshed on main so background AX queues never query NSWorkspace off-main.
+func isVoiceOverEnabledCached() -> Bool {
+    voiceOverLock.lock()
+    defer { voiceOverLock.unlock() }
+    return _voiceOverEnabled
+}
+func refreshVoiceOverState() {
+    let on = NSWorkspace.shared.isVoiceOverEnabled
+    voiceOverLock.lock()
+    _voiceOverEnabled = on
+    voiceOverLock.unlock()
+}
+private let fingersAtLock = NSLock()
+private var _fingersAt = 0.0
+/// Last time 3 or more fingers moved on a trackpad (Space swipe). Thread-safe across main and background queues.
+var fingersAt: Double {
+    get {
+        fingersAtLock.lock()
+        defer { fingersAtLock.unlock() }
+        return _fingersAt
+    }
+    set {
+        fingersAtLock.lock()
+        _fingersAt = newValue
+        fingersAtLock.unlock()
+    }
+}
 var onFingers: ((Int32) -> Void)?
+var onFingersEnd: (() -> Void)?  // main thread: fingers dropped below swipe threshold after swipeSent
 var onPinch: (() -> Void)?  // four or more fingers close together: macOS opens Spotlight or the apps
 var fingers: Int32 = 0
 var touchDevices: [AnyObject] = []  // ponytail: turn three-finger drag on and it leaves the tile too
@@ -47,6 +82,20 @@ var onTap4: (() -> Void)?
 /// screenshot.
 func shotStarts(_ keys: Bool, _ keysWas: Bool, _ cap: Bool, _ capWas: Bool) -> Bool {
     (keys && !keysWas) || (cap && !capWas && !keysWas)
+}
+/// True when `w` belongs to an active interactive macOS screenshot session (`/usr/sbin/screencapture` or a
+/// full-screen `screencaptureui` overlay covering > 50% of a screen), ignoring the 5 s floating preview thumbnail
+/// and small recording indicator pill.
+func isInteractiveScreenCaptureWindow(_ w: [String: Any], screenAreas: [CGFloat]) -> Bool {
+    guard let owner = (w[kCGWindowOwnerName as String] as? String)?.lowercased() else { return false }
+    if owner == "screencapture" { return true }
+    guard owner.contains("screencapture") else { return false }
+    guard let f = wsFrame(w), f.width > 0, f.height > 0 else { return false }
+    let area = f.width * f.height
+    return screenAreas.contains { $0 > 0 && area > $0 * 0.5 }
+}
+func realScreenAreas() -> [CGFloat] {
+    NSScreen.screens.filter { !isChukkiStage($0.displayID) }.map { $0.frame.width * $0.frame.height }
 }
 func isTap4(most: Int32, moved: Float, held: Double) -> Bool { most == 4 && moved < 0.075 && held < 0.35 }
 var tapFrom = 0.0
@@ -74,6 +123,34 @@ func pinches(_ at: [(x: Float, y: Float)]) -> Bool {
 // ponytail: tune if a slow swipe is missed
 let swipeMove: Float = 0.015
 let tapLock = NSLock()
+/// Atomic gate so the 50-120 Hz MultitouchSupport callback exits immediately while Chukki is out of sight and no
+/// tile holds the pointer. Resetting touch state when going inactive ensures instant, clean gesture tracking on return.
+private let canvasTouchActive = OSAllocatedUnfairLock(initialState: true)
+func setCanvasTouchActive(_ on: Bool) {
+    let changed = canvasTouchActive.withLock { state -> Bool in
+        let diff = state != on
+        state = on
+        return diff
+    }
+    if changed, !on {
+        tapLock.lock()
+        swipeFrom.removeAll(keepingCapacity: true)
+        fingers = 0
+        swipeSent = false
+        pinchSent = false
+        tapMost = 0
+        tapAt.removeAll(keepingCapacity: true)
+        pinchFrom = (0, 0)
+        tapLock.unlock()
+    }
+}
+func isCanvasTouchActive() -> Bool { canvasTouchActive.withLock { $0 } }
+/// Thread-safe snapshot of the current trackpad finger count (`fingers` is mutated on the MultitouchSupport thread).
+func currentFingers() -> Int32 {
+    tapLock.lock()
+    defer { tapLock.unlock() }
+    return fingers
+}
 /// Per trackpad (each numbers its own touches): its touch count, and where each finger was when that count last
 /// changed. A finger that lands or lifts starts every finger again: a thumb that rests through a minute of scroll
 /// strokes drifts past swipeMove since it landed, but not within one stroke.
@@ -90,10 +167,16 @@ func swipeMoved(pad: Int, n: Int32, id: Int32, x: Float, y: Float) -> Bool {
     }
     return hypot(x - a.x, y - a.y) > swipeMove
 }
+/// True when a window's owner/path/bundle belongs to macOS's Open/Save file-picker XPC service.
+func isOpenSavePanelOwner(name: String? = nil, path: String? = nil, bundleID: String? = nil) -> Bool {
+    let fields = [name, path, bundleID].compactMap { $0?.lowercased() }
+    return fields.contains {
+        $0.contains("openandsavepanelservice") || $0.contains("savepanel") || $0.contains("openpanel")
+    }
+}
 /// The finger rule: 3 or more moving fingers leave the tile (a swipe between desktops); a resting thumb with a
 /// two-finger scroll is 2 moving and stays. Pure, so the self-check and do=fingers test the trackpad thread's rule.
 /// With three-finger drag on, or three-finger swipes off, macOS swipes with 4 fingers, so 4 moving fingers leave.
-/// ponytail: read once at launch.
 func fingersLeave(_ moving: Int32, need: Int32 = swipeFingers) -> Bool { moving >= need }
 func swipeFingersNeeded(_ p: UserDefaults?) -> Int32 {
     guard let p else { return 3 }
@@ -102,7 +185,26 @@ func swipeFingersNeeded(_ p: UserDefaults?) -> Int32 {
     }
     return p.bool(forKey: "TrackpadThreeFingerDrag") || !three ? 4 : 3
 }
-let swipeFingers = swipeFingersNeeded(UserDefaults(suiteName: "com.apple.AppleMultitouchTrackpad"))
+func swipeFingersNeeded(builtIn: UserDefaults?, bluetooth: UserDefaults?) -> Int32 {
+    max(swipeFingersNeeded(builtIn), swipeFingersNeeded(bluetooth))
+}
+private let swipeFingersLock = NSLock()
+private var _swipeFingers: Int32 = swipeFingersNeeded(
+    builtIn: UserDefaults(suiteName: "com.apple.AppleMultitouchTrackpad"),
+    bluetooth: UserDefaults(suiteName: "com.apple.driver.AppleBluetoothMultitouch.trackpad"))
+var swipeFingers: Int32 {
+    swipeFingersLock.lock()
+    defer { swipeFingersLock.unlock() }
+    return _swipeFingers
+}
+func refreshSwipeFingers() {
+    let n = swipeFingersNeeded(
+        builtIn: UserDefaults(suiteName: "com.apple.AppleMultitouchTrackpad"),
+        bluetooth: UserDefaults(suiteName: "com.apple.driver.AppleBluetoothMultitouch.trackpad"))
+    swipeFingersLock.lock()
+    _swipeFingers = n
+    swipeFingersLock.unlock()
+}
 func watchFingers() {
     guard touchDevices.isEmpty else { return }
     typealias Frame = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, Int32, Double, Int32) -> Int32
@@ -120,11 +222,13 @@ func watchFingers() {
     // the trackpad's thread, about 50 times a second: only 3 moving fingers, and a tap of 4, go to the main
     // thread
     let frame: Frame = { dev, touches, n, at, _ in
+        guard isCanvasTouchActive() else { return 0 }
         tapLock.lock()
         defer { tapLock.unlock() }
         let pad = Int(bitPattern: dev)
         if n == 0 { swipeFrom[pad] = nil }
         if n > 0 {
+            if n < swipeFingers { Tile.noteDirectInput(scroll: n == 2) }
             if fingers == 0 {
                 tapFrom = at
                 tapMost = 0
@@ -174,16 +278,26 @@ func watchFingers() {
             }
             // all fingers up after 4 or more: a row in the log each time, so a tap that did nothing can
             // be explained
-        } else if fingers > 0, tapMost >= 4 {
-            let most = tapMost
-            let moved = tapMoved
-            let held = at - tapFrom
-            let tap = isTap4(most: most, moved: moved, held: held)
-            DispatchQueue.main.async {
-                log(
-                    "touch: \(most) fingers for \(Int(held * 1000)) ms, moved \(moved) of the trackpad: \(tap ? "a tap, all windows" : "no tap")"
-                )
-                if tap { onTap4?() }
+            if swipeSent, n < swipeFingers {
+                swipeSent = false
+                DispatchQueue.main.async { onFingersEnd?() }
+            }
+        } else {
+            if swipeSent {
+                swipeSent = false
+                DispatchQueue.main.async { onFingersEnd?() }
+            }
+            if fingers > 0, tapMost >= 4 {
+                let most = tapMost
+                let moved = tapMoved
+                let held = at - tapFrom
+                let tap = isTap4(most: most, moved: moved, held: held)
+                DispatchQueue.main.async {
+                    log(
+                        "touch: \(most) fingers for \(Int(held * 1000)) ms, moved \(moved) of the trackpad: \(tap ? "a tap, all windows" : "no tap")"
+                    )
+                    if tap { onTap4?() }
+                }
             }
         }
         fingers = n
@@ -234,6 +348,21 @@ func systemKeysDown() -> Bool {
             == .maskControl
             && (down(kVK_LeftArrow) || down(kVK_RightArrow) || down(kVK_UpArrow) || down(kVK_DownArrow)))
 }
+/// Command-Shift-3, 4 or 5 is down (interactive macOS screenshot / recording). Polled only while Command is held.
+func shotKeysDown() -> Bool {
+    let f = CGEventSource.flagsState(.combinedSessionState)
+    guard f.isSuperset(of: [.maskCommand, .maskShift]) else { return false }
+    return [kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5].contains {
+        CGEventSource.keyState(.combinedSessionState, key: CGKeyCode($0))
+    }
+}
+func isReturnKeyCode(_ code: UInt16) -> Bool {
+    code == UInt16(kVK_Return) || code == UInt16(kVK_ANSI_KeypadEnter)
+}
+func isReturnKeyDown() -> Bool {
+    CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Return))
+        || CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_ANSI_KeypadEnter))
+}
 func spaceDown() -> Bool { CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Space)) }
 /// Is Command-Space macOS's Spotlight? No: you gave the key to another launcher and turned Spotlight's off (Keyboard
 /// settings, number 64 of the system's shortcuts).
@@ -282,10 +411,16 @@ func holdQuitKey(_ on: Bool) {
 /// The workbench needs Stage Manager off: with it on, only the focused tile stays live (measured: the other windows
 /// go to its strip at 143x97, one at 0 pictures per second). This app turns it off at launch and back on at quit.
 /// The note in this app's own settings survives a crash, so the next launch still puts it back.
-func stageManager(on: Bool) {
+func stageManager(on: Bool, asyncSync: Bool = false) {
     CFPreferencesSetAppValue(
         "GloballyEnabled" as CFString, on ? kCFBooleanTrue : kCFBooleanFalse, "com.apple.WindowManager" as CFString)
-    CFPreferencesAppSynchronize("com.apple.WindowManager" as CFString)
+    if asyncSync {
+        DispatchQueue.global(qos: .utility).async {
+            CFPreferencesAppSynchronize("com.apple.WindowManager" as CFString)
+        }
+    } else {
+        CFPreferencesAppSynchronize("com.apple.WindowManager" as CFString)
+    }
 }
 func stageManagerIsOn() -> Bool {
     CFPreferencesGetAppBooleanValue("GloballyEnabled" as CFString, "com.apple.WindowManager" as CFString, nil)

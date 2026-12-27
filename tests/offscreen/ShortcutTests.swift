@@ -4,8 +4,10 @@
 import AppKit
 import Carbon.HIToolbox
 import CoreAudio
+import CoreMedia
 import CoreVideo
 import IOSurface
+import ScreenCaptureKit
 
 private let letters: [String: Int] = [
     "a": kVK_ANSI_A, "b": kVK_ANSI_B, "c": kVK_ANSI_C, "d": kVK_ANSI_D, "e": kVK_ANSI_E, "f": kVK_ANSI_F,
@@ -1063,6 +1065,13 @@ func renderSwitches() {
     defer { NotificationCenter.default.removeObserver(typedToken) }
     ok("typed SettingKey set/bool round-trip", s.set(.showMap, true) && s.bool(.showMap) && typedHeard == [.showMap])
     s.set(.showMap, false)
+    typedHeard.removeAll()
+    let closeDefaultOn = s.bool(.confirmCloseMultiTab)
+    let closeRoundTrip =
+        s.set(.confirmCloseMultiTab, false) && !s.bool(.confirmCloseMultiTab)
+        && s.set(.confirmCloseMultiTab, true) && s.bool(.confirmCloseMultiTab)
+        && typedHeard == [.confirmCloseMultiTab, .confirmCloseMultiTab]
+    ok("confirmCloseMultiTab defaults true and round-trips via SettingKey", closeDefaultOn && closeRoundTrip)
 
     let savedGate = DisplayGate.lastChange
     DisplayGate.markChanged(at: 100.0)
@@ -1105,6 +1114,18 @@ func renderSwitches() {
     ok(
         "full screen by hand waits for the last display change, two presses are one, and at once when quiet",
         early == 0 && once == 1 && w.toggles == 2)
+    DisplayGate.lastChange = CACurrentMediaTime() - DisplayGate.quietSeconds + 0.15
+    w.toggleFullScreen(nil)
+    let wasWaiting = w.isWaitingForFullScreen
+    w.cancelPendingFullScreen()
+    let clearedWaiting = !w.isWaitingForFullScreen
+    RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+    let cancelledHeld = w.toggles == 2
+    DisplayGate.lastChange = CACurrentMediaTime() - DisplayGate.quietSeconds - 1
+    w.toggleFullScreen(nil)
+    ok(
+        "CanvasWindow.cancelPendingFullScreen cancels an in-flight DisplayGate wait so a revive toggle is not dropped",
+        wasWaiting && clearedWaiting && cancelledHeld && w.toggles == 3)
     DisplayGate.lastChange = savedGate
 
     let dummyA = Tile(id: 101, window: nil2(), size: CGSize(width: 800, height: 600), origin: .zero)
@@ -1540,6 +1561,14 @@ func renderSwitches() {
     vc.setSaver(near, true)
     ok("one from a half painted window is taken again", near.halfPainted)
     sharpWaiting(ok)
+    focusScanoutChecks(ok)
+    focusCrispnessChecks(ok)
+    wsLaunchSafetyChecks(ok)
+    pageFullOriginsChecks(ok)
+    layoutCameraAndPageFullEdgeChecks(ok)
+    tileCornerBackgroundChecks(ok)
+    interopAndScreenshotChecks(ok)
+    exposeAndTelemetryPerfChecks(ok)
 
     // A video stopped and another tab came to the front: its title is not what played.
     let clip = vc.add(id: 9605, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 0, y: 2400))
@@ -1838,9 +1867,227 @@ func renderSwitches() {
             v.awayAt -= Tokens.awayWait
             v.updateLOD(force: true)
             ok("after it the window gets 1 picture a second", t.wanted.fps == 1)
+            ok(
+                "out-of-sight keeps one anchor stream alive in place at off-space rate while preserving wanted.fps == 1",
+                t.offSpaceSlow && t.lod.fps == 1 && t.wanted.fps == 1)
             testAway = false
             v.updateLOD(force: true)
-            ok("back in sight the next swipe waits again", v.awayAt == 0)
+            ok("back in sight the next swipe waits again", v.awayAt == 0 && !t.offSpaceSlow)
+            // Two live tiles out of sight: focused anchor stays alive in place while secondary stops.
+            do {
+                let v2 = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+                v2.wantsLayer = true
+                let anchor = v2.add(
+                    id: 11, window: nil2(), size: CGSize(width: 900, height: 700), centre: .zero, appearing: false)
+                let secondary = v2.add(
+                    id: 12, window: nil2(), size: CGSize(width: 900, height: 700), centre: CGPoint(x: 1100, y: 0),
+                    appearing: false)
+                anchor.lod = LOD(res: 1, fps: 120)
+                anchor.wanted = anchor.lod
+                secondary.lod = LOD(res: 1, fps: 20)
+                secondary.wanted = secondary.lod
+                v2.focus = anchor
+                testAway = true
+                v2.updateLOD(force: true)
+                v2.awayAt -= Tokens.awayWait
+                v2.updateLOD(force: true)
+                ok(
+                    "out-of-sight anchor stays at off-space rate while secondary stream suspends",
+                    anchor.offSpaceSlow && anchor.lod.fps == 1 && !secondary.offSpaceSlow && secondary.lod.fps == 0
+                        && !secondary.hasActiveStream)
+                // Anchor selection prefers a real live stream over a non-streaming focused tile.
+                anchor.testForceActiveStream = false
+                secondary.testForceActiveStream = true
+                secondary.lod = LOD(res: 1, fps: 20)
+                let picked = CanvasView.pickOffSpaceAnchor(tiles: [anchor, secondary], focus: anchor)
+                ok("anchor prefers live SCStream over non-streaming focus", picked === secondary)
+                secondary.testForceActiveStream = false
+                testAway = false
+                v2.updateLOD(force: true)
+                ok("returning to sight clears anchor off-space throttle immediately", !anchor.offSpaceSlow)
+                // Tile.rest() clears offSpaceSlow so later 1 fps streams never stay throttled at 60 s.
+                anchor.offSpaceSlow = true
+                anchor.rest()
+                ok("Tile.rest clears offSpaceSlow cleanly", !anchor.offSpaceSlow)
+                // Deferred setLOD returns false without spinning stepStreams budget and preserves coalesced fresh: true.
+                let prevSpaceAt = Tile.lastSpaceChangeAt
+                let prevActive: Int = {
+                    Tile.lock.lock()
+                    defer { Tile.lock.unlock() }
+                    return Tile.activeStreams
+                }()
+                let prevAsleep = Tile.isSystemAsleep
+                let prevAway = Tile.isOutOfSight
+                defer {
+                    Tile.lastSpaceChangeAt = prevSpaceAt
+                    Tile.lock.lock()
+                    Tile.activeStreams = prevActive
+                    Tile.lock.unlock()
+                    Tile.isSystemAsleep = prevAsleep
+                    Tile.isOutOfSight = prevAway
+                }
+                Tile.isSystemAsleep = { false }
+                Tile.isOutOfSight = { false }
+                Tile.lock.lock()
+                Tile.activeStreams = 1
+                Tile.lock.unlock()
+                let v3 = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+                v3.wantsLayer = true
+                let deferTile = v3.add(
+                    id: 13, window: nil2(), size: CGSize(width: 900, height: 700), centre: CGPoint(x: 2200, y: 0),
+                    appearing: false)
+                deferTile.testForceDeferWindow = true
+                deferTile.wanted = LOD(res: 1, fps: 20)
+                Tile.lastSpaceChangeAt = CACurrentMediaTime() - 0.30  // ~200 ms remaining in 0.5 s secondary gate
+                v3.streamsCheckDue = true
+                let budgetLeft = v3.stepStreams(now: CACurrentMediaTime(), most: 6)
+                ok(
+                    "deferred setLOD returns false without burning stepStreams budget",
+                    budgetLeft == 6 && !v3.streamsCheckDue && deferTile.lod.fps == 0)
+                // Coalesce a fresh: true request during the same deferral window and verify it applies once quiet.
+                let freshDeferred = deferTile.setLOD(LOD(res: 1, fps: 20), fresh: true, priority: true)
+                ok("coalesced fresh setLOD inside deferral window also returns false", !freshDeferred)
+                waitUntil(1.5) { deferTile.lod == LOD(res: 1, fps: 20) }
+                ok(
+                    "coalesced fresh: true deferral fires cleanly after Space fence clears",
+                    deferTile.lod == LOD(res: 1, fps: 20))
+                deferTile.testForceDeferWindow = false
+                // Swipe-freeze gate suppresses wake() and non-tick showPictures commits during a Space slide.
+                Tile.lock.lock()
+                Tile.asleep = true
+                Tile.paced.removeAll()
+                Tile.lock.unlock()
+                v3.swipeFreezeUntil = CACurrentMediaTime() + 1.0
+                v3.wake()
+                let stayedAsleep: Bool = {
+                    Tile.lock.lock()
+                    defer { Tile.lock.unlock() }
+                    return Tile.asleep
+                }()
+                let frozenPacing = v3.showPictures(tick: false)
+                ok("swipe-freeze gate suppresses wake and commits mid-swipe", stayedAsleep && !frozenPacing)
+                // Default clearSwipeFreeze() clears the freeze while preserving Tile.asleep == true when link stays
+                // paused and Tile.paced is empty so future non-paced tile frames still hop to the main thread.
+                v3.streamsCheckDue = false
+                v3.clearSwipeFreeze()
+                let keptAsleepWithoutWake: Bool = {
+                    Tile.lock.lock()
+                    defer { Tile.lock.unlock() }
+                    return Tile.asleep
+                }()
+                ok(
+                    "default clearSwipeFreeze keeps Tile.asleep == true while link stays paused with empty paced queue",
+                    v3.swipeFreezeUntil == 0 && keptAsleepWithoutWake)
+                // When stream/camera work arrived during the freeze, default clearSwipeFreeze() wakes cleanly.
+                v3.swipeFreezeUntil = CACurrentMediaTime() + 1.0
+                v3.streamsCheckDue = true
+                v3.clearSwipeFreeze()
+                let wokeForPendingStream: Bool = {
+                    Tile.lock.lock()
+                    defer { Tile.lock.unlock() }
+                    return !Tile.asleep
+                }()
+                v3.streamsCheckDue = false
+                ok(
+                    "default clearSwipeFreeze wakes display link when streamsCheckDue arrived during freeze",
+                    v3.swipeFreezeUntil == 0 && wokeForPendingStream)
+                // shortenSwipeFreeze caps a 1.2 s freeze down to ~0.45 s without extending a shorter freeze.
+                let tShort = CACurrentMediaTime()
+                v3.swipeFreezeUntil = tShort + 1.2
+                v3.shortenSwipeFreeze(to: 0.45)
+                let cappedAfterLift = v3.swipeFreezeUntil
+                v3.shortenSwipeFreeze(to: 0.9)
+                ok(
+                    "shortenSwipeFreeze caps long freeze to ~0.45 s without extending a shorter deadline",
+                    cappedAfterLift > tShort + 0.35 && cappedAfterLift < tShort + 0.6
+                        && v3.swipeFreezeUntil == cappedAfterLift && currentFingers() == 0)
+                Tile.lock.lock()
+                Tile.asleep = true
+                Tile.lock.unlock()
+                v3.clearSwipeFreeze(wakeLink: true)
+                let wokeCleanly: Bool = {
+                    Tile.lock.lock()
+                    defer { Tile.lock.unlock() }
+                    return !Tile.asleep
+                }()
+                ok(
+                    "clearSwipeFreeze(wakeLink: true) resumes wake and flushes cleanly",
+                    v3.swipeFreezeUntil == 0 && wokeCleanly)
+                // Deferred pipOnly stream retries directly even when wanted.fps == 0 and tile is not in tiles.values,
+                // while a deferred non-PiP tile whose wanted.fps drops to 0 (singleFull background) stays suspended.
+                let pipTile = Tile(
+                    id: 14, window: nil2(), size: CGSize(width: 400, height: 225), origin: .zero)
+                pipTile.pipOnly = true
+                pipTile.testForceDeferWindow = true
+                let bgHiddenTile = Tile(
+                    id: 16, window: nil2(), size: CGSize(width: 800, height: 600), origin: .zero)
+                bgHiddenTile.wanted = LOD(res: 1, fps: 20)
+                bgHiddenTile.testForceDeferWindow = true
+                Tile.lastSpaceChangeAt = CACurrentMediaTime() - 0.30
+                let pipDeferred = pipTile.setLOD(LOD(res: 1, fps: 60))
+                let bgDeferred = bgHiddenTile.setLOD(LOD(res: 1, fps: 20))
+                bgHiddenTile.wanted = LOD(res: 1, fps: 0)  // singleFull suspended it while deferred
+                ok(
+                    "deferred pipOnly & bg setLOD return false inside 0.5 s Space gate",
+                    !pipDeferred && pipTile.lod.fps == 0 && !bgDeferred && bgHiddenTile.lod.fps == 0)
+                waitUntil(1.5) { pipTile.lod == LOD(res: 1, fps: 60) }
+                ok(
+                    "deferred pipOnly retries directly while suspended non-PiP tile (wanted.fps == 0) stays at 0 fps",
+                    pipTile.lod == LOD(res: 1, fps: 60) && bgHiddenTile.lod.fps == 0)
+                pipTile.testForceDeferWindow = false
+                bgHiddenTile.testForceDeferWindow = false
+                // watchChrome from refresh() respects watchRetryAttempts backoff/exhaustion without creating observers.
+                let fakePid: pid_t = 999_991
+                CanvasView.watchRetryAttempts[fakePid] = 2
+                v3.watchChrome(fakePid)
+                let skippedDuringBackoff = v3.watchers[fakePid] == nil && !v3.watchMissed.contains(fakePid)
+                CanvasView.watchRetryAttempts[fakePid] = nil
+                ok("watchChrome skips PIDs already in retry backoff or exhaustion", skippedDuringBackoff)
+                // Clearing offSpaceSlow after a 1 fps anchor lets setLOD reconfigure even when l == lod.
+                let anchorCheck = v3.add(
+                    id: 15, window: nil2(), size: CGSize(width: 900, height: 700), centre: .zero, appearing: false)
+                anchorCheck.offSpaceSlow = true
+                anchorCheck.setLOD(LOD(res: 1, fps: 1))
+                anchorCheck.offSpaceSlow = false
+                ok(
+                    "setLOD reconfigures 1 fps tile when offSpaceDesired transitions true -> false",
+                    anchorCheck.setLOD(LOD(res: 1, fps: 1)))
+                // Sleep suspends syncVisibilityState() (tearing down active .keyDown/.scrollWheel monitors) even while
+                // visible, and wake transitions wasSuspended -> true, deferring LOD/wake until DisplayGate is quiet.
+                let prevLastChange = DisplayGate.lastChange
+                defer { DisplayGate.lastChange = prevLastChange }
+                v3.systemAsleep = true
+                let sleepRes = v3.syncVisibilityState()
+                let sleepSuspendedAll =
+                    !isCanvasTouchActive() && isCanvasMediaAway() && !v3.activeInputMonitorsInstalled
+                let nowWake = CACurrentMediaTime()
+                v3.wokeAt = nowWake - 0.94
+                DisplayGate.lastChange = nowWake - (DisplayGate.quietSeconds - 0.06)
+                v3.systemAsleep = false
+                v3.streamsCheckDue = false
+                let wakeRes = v3.syncVisibilityState()
+                let wakeRestoredAll =
+                    isCanvasTouchActive() && !isCanvasMediaAway() && v3.activeInputMonitorsInstalled
+                let deferredBeforeQuiet: Bool = {
+                    Tile.lock.lock()
+                    defer { Tile.lock.unlock() }
+                    return Tile.asleep && !v3.streamsCheckDue
+                }()
+                waitUntil(1.5) {
+                    Tile.lock.lock()
+                    defer { Tile.lock.unlock() }
+                    return !Tile.asleep && v3.streamsCheckDue
+                }
+                let resumedAfterQuiet: Bool = {
+                    Tile.lock.lock()
+                    defer { Tile.lock.unlock() }
+                    return !Tile.asleep && v3.streamsCheckDue
+                }()
+                ok(
+                    "syncVisibilityState tears down scroll/key monitors while away, defers inside DisplayGate/wake window, and retries once quiet",
+                    !sleepRes && sleepSuspendedAll && wakeRes && wakeRestoredAll && deferredBeforeQuiet
+                        && resumedAfterQuiet)
+            }
             // a swipe back in, long after you left: its Space is not the active one before the swipe has ended
             t.wanted = LOD(res: 1, fps: 120)
             testAway = true
@@ -1851,15 +2098,50 @@ func renderSwitches() {
             ok("nothing is covered or slowed while the canvas slides in", t.wanted.fps == 120)
             // The screen's HDR level stays as it is when the canvas comes in; at plain white nothing is held.
             v.steadyLight(now: 1, lowPower: false)
-            ok("a plain screen gets no HDR speck", v.light == nil)
+            ok("a plain screen gets no HDR speck", v.light == nil && v.lastSteadyLight == false)
             v.steadyLight(now: 1.2, lowPower: false)
             if #available(macOS 26.0, *), Presenter.device != nil {
+                let firstLight = v.light
                 ok(
-                    "a screen above white keeps its level",
+                    "a screen above white keeps its level with an opaque 1x1 corner speck",
                     v.light?.layer.superlayer === v.layer && v.light?.layer.isHidden == false
-                        && v.light?.layer.contentsHeadroom == 1.2 && (v.light?.layer.opacity ?? 1) < 0.03)
+                        && v.light?.layer.contentsHeadroom == 1.2 && v.light?.layer.isOpaque == true
+                        && v.light?.layer.frame == CGRect(x: 0, y: 0, width: 1, height: 1)
+                        && v.light?.presented == false)
+                v.steadyLight(now: 1.2, lowPower: false)
+                ok(
+                    "duplicate steadyLight calls are idempotent",
+                    v.light === firstLight && v.lastSteadyLight == true && v.light?.layer.isHidden == false)
+                // Moving onto a different display while our layer stayed presented refuses to self-latch 1.2 EDR.
+                firstLight?.markPresentedForTest(screenID: 999_999, activeSince: CACurrentMediaTime() - 2.0)
+                v.steadyLight(now: 1.2, lowPower: false)
+                ok(
+                    "SteadyLight refuses to self-latch EDR when moving onto a different display holding 1.2",
+                    v.lastSteadyLight == false && v.light?.layer.isHidden == true)
+                // Re-enable cleanly from hidden while in sight; stays steady during Focus Direct scroll (zero XDR flash)
+                // and hides only when out of sight.
+                let prevTestAway = testAway
+                testAway = false
+                v.steadyLight(now: 1.2, lowPower: false)
+                v.bg.isHidden = true
+                v.directTile = t
+                fingersAt = -99
+                v.syncSteadyLightForDirectScanout()
+                let steadyInDirect = v.light?.layer.isHidden == false && v.light?.wanted == true
+                testAway = true
+                v.syncSteadyLightForDirectScanout()
+                let hiddenOutOfSight = v.light?.layer.isHidden == true && v.light?.wanted == true
+                testAway = false
+                v.directTile = nil
+                v.bg.isHidden = false
+                v.syncSteadyLightForDirectScanout()
+                let restoredInSight = v.light?.layer.isHidden == false
+                testAway = prevTestAway
+                ok(
+                    "SteadyLight stays steady across Focus Direct scroll without XDR flash and hides out of sight",
+                    steadyInDirect && hiddenOutOfSight && restoredInSight)
                 v.steadyLight(now: 1.2, lowPower: true)
-                ok("not in Low Power Mode", v.light?.layer.isHidden == true)
+                ok("not in Low Power Mode", v.light?.layer.isHidden == true && v.lastSteadyLight == false)
             }
             // The grey box: macOS drew the cover of the window into the picture that you still saw.
             let page = IOSurface(properties: [
@@ -1868,13 +2150,36 @@ func renderSwitches() {
             let next = IOSurface(properties: [
                 .width: 64, .height: 64, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
             ])!
-            v.show(t, page)
             let free = page.localUseCount
+            v.show(t, page)
+            ok("a displayed tile picture is pinned against pool reuse", page.localUseCount == free + 1)
             t.setLidded(true)
-            ok("a covered window's picture is held", page.localUseCount == free + 1)
+            ok("a covered window's picture is held", page.localUseCount == free + 2)
             t.setLidded(false)
             v.show(t, next)
             ok("and let go when the page's next one comes", page.localUseCount == free && t.heldPicture == nil)
+            // FocusMode.solid(true) enables direct scanout only on a single live non-concealed tile and restores all.
+            let t2 = v.add(
+                id: 2, window: nil2(), size: CGSize(width: 900, height: 700), centre: CGPoint(x: 1100, y: 0),
+                appearing: false)
+            v.focus = t
+            v.solid(true)
+            let liveDirect =
+                t.layer.cornerRadius == 0 && !t.layer.masksToBounds && t.layer.isOpaque
+                && t2.layer.isHidden && t2.layer.masksToBounds && !t2.layer.isOpaque
+            v.solid(false)
+            let restoredAll =
+                abs(t.layer.cornerRadius - Chrome.radius * t.zoom) < 0.01 && t.layer.masksToBounds && !t.layer.isOpaque
+                && !t2.layer.isHidden && abs(t2.layer.cornerRadius - Chrome.radius * t2.zoom) < 0.01
+                && t2.layer.masksToBounds && !t2.layer.isOpaque
+            t.paused = .concealed
+            v.solid(true)
+            let concealedSafe = t.layer.cornerRadius > 0 && t.layer.masksToBounds && !t.layer.isOpaque
+            v.solid(false)
+            t.paused = nil
+            ok(
+                "FocusMode.solid enables direct scanout only on a single live non-concealed tile and restores all",
+                liveDirect && restoredAll && concealedSafe)
         }
         // Another app's popover at the bottom of the hidden display, over the window: left there only if you see it.
         let stageRect = CGRect(x: 2000, y: 0, width: 1700, height: 1000)
@@ -2039,17 +2344,13 @@ private func sharedStage(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Voi
     a.layer.contents = shot
     a.videoPart = CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
     let free = shot.localUseCount
-    let start = v.cam.toView(a.layer.frame)
     v.pageStart(a)
     let c = v.pageCover
-    ok("a page on its way into full screen: a film over the old and stretched pictures", c?.superview === v)
     ok(
-        "it grows from the video's place to the middle of the canvas",
-        c.map {
-            abs($0.film.frame.midX - v.bounds.midX) < 1 && v.bounds.insetBy(dx: -1, dy: -1).contains($0.film.frame)
-        }
-            == true && c?.film.animation(forKey: "position") != nil && start.width > 0)
-    ok("and its picture stays its own", shot.localUseCount == free + 1)
+        "a page on its way into full screen: pure cinema curtain sits above canvas chrome",
+        c?.superview === v && c?.layer?.zPosition == 7)
+    ok("cinema curtain uses pure black with no VideoPart crop double-exposure", c?.black.backgroundColor == .black)
+    ok("cinema curtain never pins tile IOSurfaces", shot.localUseCount == free)
     ok("and every click goes through it", v.pageCover?.hitTest(CGPoint(x: 9, y: 9)) == nil)
     v.page = nil
     ok("the page is out again: no black stays", v.pageCover == nil)
@@ -2057,7 +2358,9 @@ private func sharedStage(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Voi
     a.videoPart = .null
     v.full = nil
     v.pageStart(a)
-    ok("with no video found: black alone", v.pageCover != nil && v.pageCover?.film.contents == nil)
+    ok(
+        "with no video found: black alone",
+        v.pageCover != nil && v.pageCover?.black.backgroundColor == .black && v.pageCover?.layer?.zPosition == 7)
     let placed = a.staged
     a.staged = true
     v.lookAgain(a)  // the look after the click on the page's own full-screen button
@@ -2067,19 +2370,19 @@ private func sharedStage(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Voi
     v.places = Array(v.places.prefix(1))
     v.stageNarrow = true
     ok(
-        "a split asked for on the narrow display of a page's full screen: no split yet, and the wide one need not wait",
-        v.places.count == 1 && !v.splitHasRoom() && !v.stageNarrow)
+        "a split asked for on the narrow 1-place stage opens immediately side-by-side without blocking",
+        v.places.count == 1 && v.splitHasRoom())
     ok(
         "a window still drawn as a Stage Manager thumbnail gets no launch picture; one at its own size does",
         drawnSmall(CGSize(width: 260, height: 160), own: CGSize(width: 1728, height: 1085))
             && !drawnSmall(CGSize(width: 1728, height: 1085), own: CGSize(width: 1728, height: 1085))
             && !drawnSmall(CGSize(width: 260, height: 160), own: nil))
     v.places = Array(v.places.prefix(1))
-    (v.stageNarrow, v.growing, v.pageOutAt) = (true, true, CACurrentMediaTime())
-    _ = v.splitHasRoom()
+    (v.stageNarrow, v.growing, v.pageOutAt) = (true, false, CACurrentMediaTime())
+    let allowedOnNarrow = v.splitHasRoom()
     ok(
-        "a split asked for in the minute after a page's full screen: the wide display waits for neither the minute nor a wait that runs",
-        !v.growing && CACurrentMediaTime() - v.pageOutAt > 60 && v.liveAsk > 0)
+        "a split asked for in the minute after a page's full screen stays allowed on 1 place",
+        allowedOnNarrow && v.stageNarrow)
     (v.places, v.stageNarrow, v.pageOutAt) = (hadPlaces, hadNarrow, -99)
     v.pageCover?.removeFromSuperview()
     v.page = nil
@@ -2294,4 +2597,3247 @@ private func sharpWaiting(_ ok: (String, Bool) -> Void) {
     ok("it asks when it has a new size", next()?.tile === other)
     v.newShape(half)
     ok("the card on top comes first", next()?.tile === half)
+}
+
+/// Focused full-size tile direct-scanout sync: an opacity-0 veil stays opaque, while a waking veil or Stale/Shared
+/// overlay restores rounded transparency and re-enables scanout once lifted.
+private func focusScanoutChecks(_ ok: (String, Bool) -> Void) {
+    let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+    let t = v.add(id: 9631, window: nil2(), size: CGSize(width: 1200, height: 800), centre: .zero)
+    t.staged = true
+    v.focus = t
+    v.solid(true)
+    ok("focused full-size tile enters direct scanout", t.layer.isOpaque && t.layer.cornerRadius == 0)
+
+    let veil = CALayer()
+    veil.opacity = 1
+    t.layer.addSublayer(veil)
+    t.veil = veil
+    v.syncFocusTileScanout(t)
+    ok("visible waking veil disables direct scanout", !t.layer.isOpaque && t.layer.cornerRadius == Chrome.radius)
+
+    veil.opacity = 0
+    v.syncFocusTileScanout(t)
+    ok("opacity-0 waking veil does not block direct scanout", t.layer.isOpaque && t.layer.cornerRadius == 0)
+
+    v.setPaused(t, .stale)
+    ok(
+        "paused badge disables direct scanout on focused tile",
+        !t.layer.isOpaque && t.layer.cornerRadius == Chrome.radius)
+
+    v.setPaused(t, nil)
+    ok("clearing paused state restores direct scanout on focused tile", t.layer.isOpaque && t.layer.cornerRadius == 0)
+
+    v.frameTile(t, CGRect(x: 0, y: 0, width: 1200, height: 800))
+    ok("frameTile preserves Focus direct scanout flags on resize", t.layer.isOpaque && t.layer.cornerRadius == 0)
+}
+
+/// Scaled-down tiles (e.g. from Fill Screen) must map back to exact 1:1 Retina pixel dimensions and whole-point
+/// screen origins in both Near-Full and Focus Mode without 1-2 px rounding distortion or world-snap drift.
+private func focusCrispnessChecks(_ ok: (String, Bool) -> Void) {
+    let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1084))
+    let size = CGSize(width: 1704, height: 1041)
+    let zooms: [CGFloat] = [0.443075117370892, 0.44284341978866476, 0.421689220406819, 1.0]
+    var allExactNear = true
+    var allWholeOrigin = true
+    var allStableAfterRest = true
+    for (idx, z) in zooms.enumerated() {
+        let t = v.addTile(
+            id: CGWindowID(9700 + idx), window: nil2(), size: size, zoom: z,
+            centre: CGPoint(x: 8000 + CGFloat(idx) * 900, y: 1500), appearing: false)
+        t.staged = true
+        let c = v.tileView(t)
+        let shown = c.toView(t.layer.frame)
+        if abs(shown.width - size.width) > 1e-3 || abs(shown.height - size.height) > 1e-3 {
+            allExactNear = false
+        }
+        if abs(shown.minX - shown.minX.rounded()) > 1e-3 || abs(shown.minY - shown.minY.rounded()) > 1e-3 {
+            allWholeOrigin = false
+        }
+        v.focus = t
+        v.cam = c
+        v.apply()
+        let beforePos = t.layer.position
+        v.updateLOD(force: true)
+        let afterShown = v.cam.toView(t.layer.frame)
+        if abs(afterShown.width - size.width) > 1e-3 || abs(afterShown.height - size.height) > 1e-3
+            || abs(afterShown.minX * 2 - (afterShown.minX * 2).rounded()) > 1e-3
+            || abs(afterShown.minY * 2 - (afterShown.minY * 2).rounded()) > 1e-3
+            || (c.scale > 1.01 && t.layer.position != beforePos)
+        {
+            allStableAfterRest = false
+        }
+    }
+    ok("scaled tiles focus at exact 1:1 pixel dimensions across fractional Fill-Screen zooms", allExactNear)
+    ok("scaled tiles pin to whole-point screen origins in focus view", allWholeOrigin)
+    ok("rest pixel-snap preserves exact 1:1 focus geometry without shifting zoomed tiles", allStableAfterRest)
+
+    // Edge-to-edge Focus Mode on a scaled-down tile also lands at exact 1:1 focusSize.
+    let f = v.addTile(
+        id: 9750, window: nil2(), size: v.focusSize, zoom: 0.443075117370892,
+        centre: CGPoint(x: 4000, y: 2000), appearing: false)
+    f.staged = true
+    v.full = (f.id, size)
+    let fc = v.tileView(f)
+    let fShown = fc.toView(f.layer.frame)
+    ok(
+        "edge-to-edge Focus Mode lands at exact 1:1 focusSize pixels for scaled tiles",
+        abs(fShown.width - v.focusSize.width) < 1e-3 && abs(fShown.height - v.focusSize.height) < 1e-3)
+
+    // Metal Presenter stays off during active flights (no 120 Hz CAMetalLayer churn) and endDirect resets directRun.
+    if let surf = IOSurface(properties: [
+        .width: 64, .height: 64, .bytesPerElement: 4, .bytesPerRow: 256,
+        .pixelFormat: kCVPixelFormatType_32BGRA,
+    ]) {
+        v.focus = f
+        f.lod = LOD(res: 1, fps: 120)
+        v.directRun = 40
+        v.directAt = CACurrentMediaTime() - 0.008
+        v.lastMove = CACurrentMediaTime() - 1
+        v.fly = Fly(
+            from: v.cam, around: nil, to: Camera(scale: 0.6, offset: .zero),
+            view: v.bounds.size, at: CACurrentMediaTime())
+        let enteredDuringFlight = v.direct(
+            f, surf, crop: CGRect(x: 0, y: 0, width: 64, height: 64),
+            rect: CGRect(x: 0, y: 0, width: 1, height: 1))
+        ok(
+            "CanvasView.direct refuses Metal activation during an active flight",
+            !enteredDuringFlight && v.presenter == nil && v.directTile == nil)
+        v.fly = nil
+        v.directTile = f
+        v.directRun = 40
+        v.endDirect(keep: false)
+        ok(
+            "CanvasView.endDirect resets directRun so re-entry honors hysteresis",
+            v.directRun == 0 && v.directTile == nil)
+
+        // Mission Control / Exposé frames must be rejected even during 5-of-7 unread animation bursts (moved >= 8),
+        // and Tile.setDisplayedContents must pin/unpin IOSurface useCount cleanly.
+        let makeExposeSurface: (Int, Int, Bool, Bool, UInt8) -> IOSurface = { w, h, opaque, expose, shade in
+            let s = IOSurface(properties: [
+                .width: w, .height: h, .bytesPerElement: 4, .bytesPerRow: w * 4,
+                .pixelFormat: kCVPixelFormatType_32BGRA,
+            ])!
+            s.lock(options: [], seed: nil)
+            let p = s.baseAddress.assumingMemoryBound(to: UInt8.self)
+            memset(p, opaque ? 0xFF : 0x00, s.allocationSize)
+            if opaque {
+                for y in 0..<h {
+                    let row = p + y * s.bytesPerRow
+                    for x in 0..<w {
+                        row[x * 4] = shade
+                        row[x * 4 + 3] = 0xFF
+                    }
+                }
+            } else if expose {
+                for y in (h * 4 / 10)..<(h * 76 / 100) {
+                    memset(p + y * s.bytesPerRow + (w * 63 / 100) * 4, 0xFF, (w * 35 / 100) * 4)
+                }
+            }
+            s.unlock(options: [], seed: nil)
+            return s
+        }
+        let exposeTile = Tile(id: 9751, window: nil, size: CGSize(width: 200, height: 120), origin: .zero)
+        let pts: [CGPoint] = [
+            CGPoint(x: 0.01, y: 0.05), CGPoint(x: 0.99, y: 0.05),
+            CGPoint(x: 0.01, y: 0.95), CGPoint(x: 0.99, y: 0.95),
+            CGPoint(x: 0.50, y: 0.01), CGPoint(x: 0.50, y: 0.99),
+        ]
+        let edges: Tile.EdgeCheck = (w: 200, h: 120, at: pts, grown: false)
+        // Drive 10 distinct full opaque frames so `moved >= 8` enters the 5-of-7 unread fast path.
+        for i in 0..<10 {
+            let frame = makeExposeSurface(200, 120, true, false, UInt8(20 + i * 10))
+            _ = exposeTile.testLook(frame, flowing: true, fastVideo: false, sides: edges)
+        }
+        let badExpose = makeExposeSurface(200, 120, false, true, 0)
+        let badScaled = makeExposeSurface(150, 90, false, true, 0)
+        var leakedExpose = 0
+        for _ in 0..<7 {
+            if exposeTile.testLook(badExpose, flowing: true, fastVideo: false, sides: edges) != nil {
+                leakedExpose += 1
+            }
+        }
+        ok(
+            "Mission Control Exposé frames never leak through 5-of-7 unread animation bursts",
+            leakedExpose == 0 && Tile.gap(badScaled, edges))
+        // Verify top-center probe catches vertical-only Exposé shifts even when lower body stays opaque.
+        let shiftedDown = makeExposeSurface(200, 120, true, false, 90)
+        shiftedDown.lock(options: [], seed: nil)
+        memset(shiftedDown.baseAddress, 0x00, 4 * shiftedDown.bytesPerRow)
+        shiftedDown.unlock(options: [], seed: nil)
+        ok("top-center gap probe catches vertical Exposé shift from frame 1", Tile.gap(shiftedDown, edges))
+
+        // Verify Tile.setDisplayedContents clears placeholder backgroundColor on non-opaque tiles, keeps it on opaque
+        // tiles, and pins/unpins IOSurface useCount cleanly.
+        let goodA = makeExposeSurface(200, 120, true, false, 40)
+        let goodB = makeExposeSurface(200, 120, true, false, 80)
+        let hadPlaceholderBG = exposeTile.layer.backgroundColor != nil
+        exposeTile.layer.isOpaque = false
+        exposeTile.setDisplayedContents(goodA, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let clearedBG = hadPlaceholderBG && exposeTile.layer.backgroundColor == nil
+        let pinnedA = goodA.isInUse
+        exposeTile.layer.backgroundColor = .black
+        exposeTile.layer.isOpaque = true
+        exposeTile.setDisplayedContents(goodB)
+        let keptOpaqueBG = exposeTile.layer.backgroundColor == .black
+        exposeTile.layer.isOpaque = false
+        let swappedPin = !goodA.isInUse && goodB.isInUse
+        exposeTile.setDisplayedContents(nil)
+        let releasedPin = !goodB.isInUse
+        ok(
+            "Tile.setDisplayedContents pins displayed IOSurface and clears placeholder backgroundColor on non-opaque tiles",
+            pinnedA && swappedPin && releasedPin && clearedBG && keptOpaqueBG)
+
+        // Verify Tile.deinit releases displayedSurface and directFeed pins without explicit clearing.
+        let deinitSurf = makeExposeSurface(200, 120, true, false, 60)
+        let feedSurf = makeExposeSurface(200, 120, true, false, 70)
+        var handoffStayedPinned = false
+        autoreleasepool {
+            let tempTile = Tile(id: 9752, window: nil, size: CGSize(width: 200, height: 120), origin: .zero)
+            tempTile.setDisplayedContents(deinitSurf)
+            if let p = Presenter(CGSize(width: 64, height: 64), nil) {
+                let armed = tempTile.armDirectFeed(
+                    presenter: p, width: 200, height: 120, crop: CGRect(x: 0, y: 0, width: 200, height: 120),
+                    rect: CGRect(x: 0, y: 0, width: 1, height: 1), surface: feedSurf, reportMeter: false)
+                _ = tempTile.clearDirectFeed { handed, _, _ in
+                    handoffStayedPinned = armed && handed.isInUse
+                }
+                _ = tempTile.armDirectFeed(
+                    presenter: p, width: 200, height: 120, crop: CGRect(x: 0, y: 0, width: 200, height: 120),
+                    rect: CGRect(x: 0, y: 0, width: 1, height: 1), surface: feedSurf, reportMeter: false)
+                p.teardown()
+            }
+        }
+        ok(
+            "Tile.deinit and clearDirectFeed handoff preserve IOSurface useCount balance",
+            handoffStayedPinned && !deinitSurf.isInUse && !feedSurf.isInUse)
+
+        // Verify CanvasView.directLast pins/unpins cleanly and endDirect hands off without dropping useCount.
+        let directSurf = makeExposeSurface(200, 120, true, false, 95)
+        v.directLast = (directSurf, CGRect(x: 0, y: 0, width: 1, height: 1), nil)
+        let directLastPinned = directSurf.isInUse
+        v.directLast = nil
+        ok("CanvasView.directLast pins and releases IOSurface useCount", directLastPinned && !directSurf.isInUse)
+
+        // Capture/LOD/Camera performance & PageFull safety regression suite.
+        do {
+            let vp = CanvasView(frame: NSRect(x: 0, y: 0, width: 1440, height: 900))
+            let a = vp.add(id: 9801, window: nil2(), size: CGSize(width: 900, height: 600), centre: .zero)
+            let b = vp.add(
+                id: 9802, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 960, y: 0))
+            a.lod = LOD(res: 1.0, fps: vp.effectiveMaxHz)
+            b.lod = LOD(res: 1.0, fps: 5)
+            b.media = .audio
+            b.videoAt = 0
+            vp.focus = a
+            vp.cam = Camera(scale: 0.75, offset: CGPoint(x: 400, y: 450))
+            // Focus tile stays full maxHz while non-focus audio-only tile caps at <= 30 fps and preferWindowCapture never thrashes.
+            vp.hold = .inside(a)
+            vp.updateLOD(force: true)
+            let focusFullRate = a.wanted.fps == vp.effectiveMaxHz
+            let audioCapped30 = b.wanted.fps <= 30
+            let noPreferWindowThrash = !a.preferWindowCapture && !b.preferWindowCapture
+            ok(
+                "non-focus audio-only tile caps at <= 30 fps while focused stays maxHz and preferWindowCapture stays off",
+                focusFullRate && audioCapped30 && noPreferWindowThrash)
+
+            // Focus inside-loss 1.2 s grace keeps maxHz when away === focus (e.g. Split divider / edge crossing)
+            // and drops immediately when away == nil (explicit clickOutside / overview).
+            vp.exiting = true
+            vp.hold = .away(a, nil)
+            vp.exiting = false
+            vp.updateLOD(force: true)
+            let keptDuringGrace = a.wanted.fps == vp.effectiveMaxHz && a.focusLeftInsideAt > 0
+            a.focusLeftInsideAt = CACurrentMediaTime() - CanvasView.focusInsideGrace - 0.1
+            vp.updateLOD(force: true)
+            let droppedAfterGrace = a.wanted.fps < vp.effectiveMaxHz || vp.effectiveMaxHz <= 60
+            // Re-enter and exit with away == nil -> drops immediately without grace.
+            vp.hold = .inside(a)
+            vp.updateLOD(force: true)
+            vp.exiting = true
+            vp.hold = .free
+            vp.exiting = false
+            vp.updateLOD(force: true)
+            let droppedNoAway = a.focusLeftInsideAt == 0
+            ok(
+                "focus inside-loss 1.2 s grace preserves maxHz on Split/edge crossing and clears after grace or explicit exit",
+                keptDuringGrace && droppedAfterGrace && droppedNoAway)
+
+            // PageFull updateLOD guards: while page != nil, updateLOD never fires endFull() or unhides stack siblings.
+            let c = vp.add(
+                id: 9803, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 1920, y: 0))
+            vp.piles = [[a.id, c.id]]
+            c.layer.isHidden = true
+            vp.full = (a.id, a.size)
+            vp.page = (a.id, a.size, true)
+            vp.cam = Camera(scale: 0.2, offset: CGPoint(x: -5000, y: -5000))  // deliberately off tileView(a)
+            vp.updateLOD(force: true)
+            let pageKeptFull = vp.full?.id == a.id && vp.page?.id == a.id && c.layer.isHidden
+            vp.page = nil
+            vp.full = nil
+            vp.piles = []
+            ok("PageFull guards prevent updateLOD from aborting full or unhiding stack siblings", pageKeptFull)
+
+            // stir() skipped and awake hidden during solid(true) or directTile != nil.
+            vp.bg.isHidden = false
+            vp.directTile = nil
+            vp.stir()
+            let stirShownOverview = !vp.awake.isHidden
+            vp.bg.isHidden = true
+            vp.stir()
+            let stirHiddenSolid = vp.awake.isHidden
+            vp.bg.isHidden = false
+            vp.stir()
+            vp.directTile = a
+            vp.stir()
+            let stirHiddenDirect = vp.awake.isHidden
+            vp.directTile = nil
+            ok(
+                "stir() hides awake during solid(true) and directTile while staying available in overview",
+                stirShownOverview && stirHiddenSolid && stirHiddenDirect)
+
+            // Main display link pauses when inside != nil && hand != nil past initial entry settle; lastTick resets on OOS pause.
+            vp.hold = .inside(a)
+            vp.handStill = 0
+            vp.inAt = CACurrentMediaTime() - 0.2
+            vp.fly = nil
+            vp.steering = nil
+            vp.landingLODDue = false
+            vp.lastMove = 0
+            let linkPausedForHand =
+                hand != nil
+                ? !vp.hasActiveMotion(now: CACurrentMediaTime(), budget: 6, most: 6, keys: false, pacing: false)
+                : true
+            vp.exiting = true
+            vp.hold = .free
+            vp.exiting = false
+            vp.lastTick = CACurrentMediaTime()
+            testAway = true
+            vp.awayAt = CACurrentMediaTime() - 60
+            vp.updateLOD(force: true)
+            let isAsleep: Bool = {
+                Tile.lock.lock()
+                defer { Tile.lock.unlock() }
+                return Tile.asleep
+            }()
+            let clearedLastTick = vp.lastTick == 0 && isAsleep && vp.link?.isPaused != false
+            testAway = false
+            vp.awayAt = 0
+            ok(
+                "main link yields to Hand inside a tile and resets lastTick = 0 when pausing out of sight",
+                linkPausedForHand && clearedLastTick)
+
+            // landingLODDue dispatches updateLOD asynchronously after stepStreams instead of stalling the tick commit.
+            vp.fly = nil
+            vp.steering = nil
+            vp.settled = true
+            vp.landingLODDue = true
+            _ = vp.stepStreams(now: CACurrentMediaTime(), most: 6)
+            let clearedSync = !vp.landingLODDue
+            ok("stepStreams dispatches landingLODDue asynchronously outside the frame commit", clearedSync)
+        }
+    }
+}
+
+/// Pumps the main run loop in 10 ms slices until `cond` turns true or `timeout` expires so async timers don't flake on loaded CI VMs.
+private func waitUntil(_ timeout: Double = 1.5, _ cond: () -> Bool) {
+    let end = Date().addingTimeInterval(timeout)
+    while !cond(), Date() < end {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    }
+}
+
+/// Regression checks for DisplayGate transition classes, deterministic pausedLooks front-tile fallback, Swap
+/// pausedLooks, watchMissed backoff/pruning, songOf cache, topWindowCache, and OOS setLive deferral.
+private func wsLaunchSafetyChecks(_ ok: (String, Bool) -> Void) {
+    // 1. DisplayGate.whenQuietForStageLaunch honors 1.5 s fullscreen window (independent of 2.6 s hardware)
+    //    and still waits full 2.6 s for real hardware display transitions.
+    let savedGate = DisplayGate.lastChange
+    defer { DisplayGate.lastChange = savedGate }
+    let now = CACurrentMediaTime()
+    DisplayGate.lastChange = now - 10
+    DisplayGate.markFullScreenChanged(at: now - 1.42)
+    var stageFired = 0
+    DisplayGate.whenQuietForStageLaunch { stageFired += 1 }
+    let waitedBeforeFS = stageFired == 0
+    waitUntil(1.2) { stageFired == 1 }
+    let firedAfterFS = stageFired == 1
+    DisplayGate.lastChange = now - 10
+    DisplayGate.markChanged(at: CACurrentMediaTime() - 1.42, real: true)
+    let hardwareStillBlocks = !DisplayGate.isQuietForStageLaunch()
+    ok(
+        "DisplayGate.whenQuietForStageLaunch fires after 1.5 s fullscreen quiet while honoring 2.6 s hardware",
+        waitedBeforeFS && firedAfterFS && hardwareStillBlocks)
+
+    // 2. pausedLooks() deterministic front-tile fallback when zOrder is empty (cold launch with 5 tiles / 2 places).
+    let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1084))
+    v.places = [
+        CGRect(x: 4000, y: 0, width: 1728, height: 1084),
+        CGRect(x: 5800, y: 0, width: 1728, height: 1084),
+    ]
+    var ts: [Tile] = []
+    let usedTimes: [Double] = [10, 20, 50, 50, 30]
+    for i in 0..<5 {
+        let t = v.add(
+            id: CGWindowID(9800 + i), window: nil2(), size: CGSize(width: 1704, height: 1041),
+            centre: CGPoint(x: CGFloat(i) * 1800, y: 0), appearing: false)
+        t.slot = i % 2
+        t.staged = true
+        t.region = nil
+        t.used = usedTimes[i]
+        ts.append(t)
+    }
+    v.focus = nil
+    v.zOrder = []
+    v.pausedLooks()
+    let liveIDs = Set(ts.filter { $0.paused == nil }.map(\.id))
+    let sharedIDs = Set(ts.filter { $0.paused == .shared }.map(\.id))
+    // Slot 0 has tiles 9800 (used 10), 9802 (used 50), 9804 (used 30) -> winner 9802.
+    // Slot 1 has tiles 9801 (used 20), 9803 (used 50) -> winner 9803.
+    ok(
+        "pausedLooks picks 1 deterministic front tile per slot when zOrder is empty (highest used, tie-break id)",
+        liveIDs == Set([9802, 9803]) && sharedIDs == Set([9800, 9801, 9804]))
+
+    // Tie-break on equal `used` chooses highest window ID deterministically.
+    ts[0].used = 50
+    ts[2].used = 50
+    ts[4].used = 50
+    v.pausedLooks()
+    ok(
+        "pausedLooks breaks equal-used ties deterministically by highest window ID",
+        ts[4].paused == nil && ts[0].paused == .shared && ts[2].paused == .shared)
+
+    // 3. reached() calls pausedLooks() when tiles.count > places.count so newly staged shared tiles pause immediately.
+    let newcomer = v.add(
+        id: 9810, window: nil2(), size: CGSize(width: 1704, height: 1041),
+        centre: CGPoint(x: 9000, y: 0), appearing: false)
+    newcomer.slot = 0
+    newcomer.used = 5  // older than existing slot 0 front tile 9804 (used 50)
+    v.reached(newcomer, v.place(newcomer)!, 0)
+    ok(
+        "reached pauses covered same-place tiles via pausedLooks before updateLOD",
+        newcomer.paused == .shared && v.tiles.values.filter { $0.paused == nil }.count == 2)
+
+    // 4. Swap.exchange() runs pausedLooks() so covered same-place tiles stay <= places.
+    ts[0].paused = nil
+    ts[0].region = nil
+    v.exchange(ts[0], ts[1])
+    ok(
+        "Swap.exchange invokes pausedLooks keeping live unpaused tiles <= places",
+        v.tiles.values.filter { $0.paused == nil }.count <= v.places.count)
+
+    // 5. watchMissed prunes dead/non-UI PIDs and respects backoff timestamps in hasDueWatchMissed().
+    let deadPid: pid_t = 999_992
+    v.watchMissed.insert(deadPid)
+    v.watchMissedBackoff[deadPid] = (tries: 1, nextAt: 0)
+    let deadDue = v.hasDueWatchMissed(at: CACurrentMediaTime())
+    let deadPruned = !v.watchMissed.contains(deadPid) && v.watchMissedBackoff[deadPid] == nil
+    let selfPid = getpid()
+    let nowCheck = CACurrentMediaTime()
+    v.watchMissed.insert(selfPid)
+    v.watchMissedBackoff[selfPid] = (tries: 2, nextAt: nowCheck + 10)
+    let deferredWhileBackedOff = !v.hasDueWatchMissed(at: nowCheck)
+    let dueAfterBackoff = v.hasDueWatchMissed(at: nowCheck + 11)
+    v.watchMissed.remove(selfPid)
+    v.watchMissedBackoff.removeValue(forKey: selfPid)
+    ok(
+        "watchMissed prunes dead PIDs and respects exponential backoff in hasDueWatchMissed",
+        !deadDue && deadPruned && deferredWhileBackedOff && dueAfterBackoff)
+
+    // 6. MediaLookupCache songOf cache deduplicates resize-only changes and invalidates on title/playing change.
+    let cache = v.mediaState.cache
+    let song = Song(title: "Example Song", by: "Example Artist")
+    let fullSz = CGSize(width: 1704, height: 1041)
+    let splitSz = CGSize(width: 861, height: 1084)
+    cache.storeSong(
+        for: 9802, title: "Example Song", playing: true, size: fullSz, at: 50.0, song: song)
+    let resizeHit = cache.cachedSong(for: 9802, title: "Example Song", playing: true, size: splitSz, now: 54.0) == song
+    let resizeExpired =
+        cache.cachedSong(for: 9802, title: "Example Song", playing: true, size: splitSz, now: 60.0) == nil
+    let titleMiss = cache.cachedSong(for: 9802, title: "Next Song", playing: true, size: fullSz, now: 51.0) == nil
+    let playMiss = cache.cachedSong(for: 9802, title: "Example Song", playing: false, size: fullSz, now: 51.0) == nil
+    ok(
+        "MediaLookupCache caches songOf across split/focus resizes and misses on title, play-state, or cooldown expiry",
+        resizeHit && resizeExpired && titleMiss && playMiss)
+
+    // 7. OOS setLive deferral: stageNarrow while outOfSight defers without waking a background swap.
+    let savedAway = testAway
+    defer { testAway = savedAway }
+    testAway = true
+    v.stageNarrow = true
+    v.deferredSetLive = false
+    let deferredPredicate = CanvasView.shouldDeferSetLive(
+        outOfSight: v.outOfSight, stageNarrow: v.stageNarrow, systemAsleep: false, screenLocked: false,
+        sinceSpaceChange: 5.0)
+    testAway = false
+    let allowedVisible = !CanvasView.shouldDeferSetLive(
+        outOfSight: v.outOfSight, stageNarrow: v.stageNarrow, systemAsleep: false, screenLocked: false,
+        sinceSpaceChange: 5.0)
+    ok(
+        "setLive deferral blocks automatic stageNarrow widening while out of sight and permits it when visible",
+        deferredPredicate && allowedVisible)
+
+    // 8. Priority upgrade shortens an in-flight hardware-gated deferral timer to the shorter Space fence.
+    do {
+        let prevSpaceAt = Tile.lastSpaceChangeAt
+        let prevActive: Int = {
+            Tile.lock.lock()
+            defer { Tile.lock.unlock() }
+            return Tile.activeStreams
+        }()
+        let prevAsleep = Tile.isSystemAsleep
+        let prevAway = Tile.isOutOfSight
+        defer {
+            Tile.lastSpaceChangeAt = prevSpaceAt
+            Tile.lock.lock()
+            Tile.activeStreams = prevActive
+            Tile.lock.unlock()
+            Tile.isSystemAsleep = prevAsleep
+            Tile.isOutOfSight = prevAway
+        }
+        Tile.isSystemAsleep = { false }
+        Tile.isOutOfSight = { false }
+        Tile.lock.lock()
+        Tile.activeStreams = 1
+        Tile.lock.unlock()
+        let prioTile = Tile(id: 9899, window: nil2(), size: CGSize(width: 900, height: 600), origin: .zero)
+        prioTile.testForceDeferWindow = true
+        prioTile.wanted = LOD(res: 1, fps: 30)
+        let tNow = CACurrentMediaTime()
+        DisplayGate.lastChange = tNow - 10
+        DisplayGate.markChanged(at: tNow, real: true)  // ~2.6 s hardware gate
+        Tile.lastSpaceChangeAt = tNow - 0.35  // ~0.15 s Space gate
+        let nonPrioDeferred = prioTile.setLOD(LOD(res: 1, fps: 30), fresh: true, priority: false)
+        let prioUpgraded = prioTile.setLOD(LOD(res: 1, fps: 30), fresh: true, priority: true)
+        waitUntil(1.2) { prioTile.lod == LOD(res: 1, fps: 30) }
+        let firedEarly = prioTile.lod == LOD(res: 1, fps: 30)
+        prioTile.testForceDeferWindow = false
+        ok(
+            "priority: true upgrade shortens an in-flight hardware-gated deferral timer to the Space fence",
+            !nonPrioDeferred && !prioUpgraded && firedEarly)
+    }
+
+    // 9. syncVisibilityState preserves pending screenSettleNeeded when cancelled while going out of sight,
+    //    and cancels handWatchTimer cleanly; setPaused(.shared) preserves waking skeleton when blank.
+    do {
+        let prevAway = testAway
+        defer { testAway = prevAway }
+        testAway = false
+        v.scheduleScreenSettle(delay: 0.55)
+        let clearedWhileScheduled = !v.screenSettleNeeded
+        v.armHandWatch()
+        let armedWatch = v.handWatchTimer != nil
+        testAway = true
+        _ = v.syncVisibilityState()
+        let restoredSettleFlag = v.screenSettleNeeded && v.handWatchTimer == nil
+        testAway = false
+        _ = v.syncVisibilityState()
+        ok(
+            "syncVisibilityState preserves screenSettleNeeded on OOS cancel and stops handWatchTimer",
+            clearedWhileScheduled && armedWatch && restoredSettleFlag)
+
+        let blankShared = v.add(
+            id: 9898, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 5000, y: 0),
+            appearing: false)
+        blankShared.layer.contents = nil
+        blankShared.sneak = nil
+        let face = CALayer()
+        let says = CATextLayer()
+        face.addSublayer(says)
+        blankShared.layer.addSublayer(face)
+        blankShared.says = says
+        v.setPaused(blankShared, .shared)
+        ok(
+            "setPaused(.shared) preserves waking skeleton when tile has no live contents yet",
+            blankShared.says != nil)
+    }
+}
+
+/// PageFull origin preservation and zero-ghosting across Split Focus (1-place & 2-place), Collapsed Stack,
+/// Fanned Stack, Standalone Overview, and Standalone Focus Mode, plus grow() suppression and SystemPressure snap guard.
+private func pageFullOriginsChecks(_ ok: (String, Bool) -> Void) {
+    let savedGate = DisplayGate.lastChange
+    defer { DisplayGate.lastChange = savedGate }
+    let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+    let stage = CGRect(x: 4000, y: 1000, width: 1808, height: 1135)
+    v.stageBounds = Area(each: [stage])
+    v.stageParts = 1
+    v.places = [CGRect(x: 4072, y: 1042, width: 1728, height: 1085)]
+
+    // 1. Split Focus -> pageStart -> pageEnd (on a 1-place stage: zero self-abort, restores Split side-by-side).
+    let sa = v.add(
+        id: 9801, window: nil2(), size: CGSize(width: 597, height: 800), centre: CGPoint(x: 0, y: 0), appearing: false)
+    let sb = v.add(
+        id: 9802, window: nil2(), size: CGSize(width: 597, height: 800), centre: CGPoint(x: 700, y: 0), appearing: false
+    )
+    sa.staged = true
+    sb.staged = true
+    let sp = SplitPair(
+        left: sa.id, right: sb.id, leftWas: CGSize(width: 900, height: 700), rightWas: CGSize(width: 900, height: 700),
+        leftZoom: 1, rightZoom: 1, ratio: .even)
+    v.piles = [sp.pile]
+    v.splits = [sp]
+    v.splitPair = sp
+    v.splitState.from = Camera(scale: 0.5, offset: CGPoint(x: 100, y: 80))
+    v.splitState.mid = CGPoint(x: 350, y: 0)
+    v.splitState.zoom = 1
+    v.layoutSplitPair(sp, animated: false)
+    v.liveHalves(sa, sb)
+    v.focus = sa
+    let preLeftPlace = v.place(sa)
+    let preRightPlace = v.place(sb)
+    ok(
+        "1-place Split Focus places halves side-by-side non-overlapping with stage regions on both",
+        preLeftPlace != nil && preRightPlace != nil && preLeftPlace?.intersects(preRightPlace!) == false
+            && sa.region == preLeftPlace && sb.region == preRightPlace)
+    // Clicking the right half in 1-place Split keeps BOTH halves live (`region != nil`, `paused == nil`).
+    v.focusOn(sb)
+    let bothKeptLiveOnFocus =
+        sa.region != nil && sb.region != nil && sa.paused == nil && sb.paused == nil
+    // Changing Split ratio updates `sb.region.origin` to match the new right-half origin (no left-half bleed).
+    let oldRightX = sb.region?.minX ?? -1
+    v.setSplitRatio(.wideLeft)
+    let rightOriginShifted =
+        sb.region?.origin == v.place(sb)?.origin && (sb.region?.minX ?? -1) > oldRightX
+        && sa.region?.intersects(sb.region ?? .zero) == false
+    v.setSplitRatio(.even)
+    ok(
+        "1-place Split keeps both halves live on focus switch and updates right region origin on ratio change",
+        bothKeptLiveOnFocus && rightOriginShifted)
+    v.pageStart(sa)
+    let frame0Steady = v.splitSeam?.isHidden == false && v.pageCover?.layer?.zPosition == 7
+    waitUntil(1.5) { v.pageGlidePending == nil }
+    let splitSuspended =
+        v.page?.id == sa.id && v.splitPair == nil && v.splitSeam?.isHidden == true && sa.strip.isHidden
+        && v.pageCover?.layer?.zPosition == 7 && v.fly == nil
+    v.pageEnd(sa)
+    let splitRestored =
+        v.page == nil && v.splitPair == sp && v.splitSeam?.isHidden == false
+        && v.place(sa)?.intersects(v.place(sb) ?? .zero) == false
+        && sa.region == v.place(sa) && sb.region == v.place(sb)
+    ok(
+        "Split Focus pageStart keeps frame-0 steady under fade-in then suspends Split UI behind opaque curtain",
+        frame0Steady && splitSuspended)
+    ok("Split Focus pageEnd restores Split Focus even when places.count == 1", splitRestored)
+    v.pageCover?.removeFromSuperview()
+    v.pageCover = nil
+    v.endSplitPair(animated: false)
+
+    // 2. Collapsed Stack -> pageStart -> updateLOD/layPiles keeps under-cards hidden -> pageEnd restores stack.
+    let c0 = v.add(
+        id: 9811, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 2000, y: 0),
+        appearing: false)
+    let c1 = v.add(
+        id: 9812, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 2000, y: 0),
+        appearing: false)
+    let c2 = v.add(
+        id: 9813, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 2000, y: 0),
+        appearing: false)
+    for c in [c0, c1, c2] { c.staged = true }
+    v.piles = [[c0.id, c1.id, c2.id]]
+    v.splits = []
+    v.layPiles()
+    v.dressStrips()
+    let stackCam = Camera(scale: 0.65, offset: CGPoint(x: -700, y: 200))
+    v.cam = stackCam
+    v.apply()
+    v.focus = c0
+    v.pageStart(c0)
+    let stackFrame0Steady = !c0.strip.isHidden && !c1.layer.isHidden
+    // Wait for the entry curtain snap behind black, then verify layPiles keeps under-cards hidden.
+    waitUntil(1.5) { v.pageGlidePending == nil }
+    v.solid(true)
+    v.cam = v.tileView(c0)
+    v.apply()
+    v.layPiles()
+    let underStayedHidden =
+        stackFrame0Steady && c1.layer.isHidden && c2.layer.isHidden && c0.strip.isHidden && v.page?.id == c0.id
+    v.pageEnd(c0)
+    let collapsedRestored =
+        v.page == nil && !c1.layer.isHidden && !c0.strip.isHidden && v.cam.near(stackCam)
+    ok("Collapsed Stack keeps sibling cards and strip hidden behind PageFull across layPiles", underStayedHidden)
+    ok("Collapsed Stack pageEnd restores stack cards, strip, and pre-fullscreen camera", collapsedRestored)
+    v.pageCover?.removeFromSuperview()
+    v.pageCover = nil
+
+    // 3. Fanned Stack -> pageStart preserves fan & hides shade -> refan blocked -> pageEnd restores fan & shade.
+    v.fanOut(c0)
+    let fanBefore = v.fan
+    let fanCam = v.cam
+    v.focus = c0
+    v.pageStart(c0)
+    waitUntil(1.5) { v.pageGlidePending == nil }
+    v.refan()
+    let fanPreserved =
+        v.page?.id == c0.id && v.fan?.pile == fanBefore?.pile && v.shade.isHidden && c0.strip.isHidden
+    v.pageEnd(c0)
+    let fanRestored =
+        v.page == nil && v.fan?.pile == fanBefore?.pile && !v.shade.isHidden && v.cam.near(fanCam)
+    ok("Fanned Stack pageStart preserves fan state, hides shade, and suppresses refan aborts", fanPreserved)
+    ok("Fanned Stack pageEnd restores fan, shade, and camera cleanly", fanRestored)
+    v.pageCover?.removeFromSuperview()
+    v.pageCover = nil
+    // Closing the fullscreen tile mid-PageFull (forget) restores backdrop, fan shade, and clears PageFull state.
+    v.pageStart(c0)
+    waitUntil(1.5) { v.pageGlidePending == nil }
+    v.forget(c0)
+    let forgotCleanedUp =
+        v.page == nil && v.pageOrigin == nil && v.pageExiting == nil && v.full == nil
+        && !v.bg.isHidden && !v.shade.isHidden
+    ok("forget(t) mid-PageFull restores backdrop/shade and clears pageOrigin/full cleanly", forgotCleanedUp)
+    v.gather(follow: false)
+
+    // 4. Standalone Overview + Focus Mode + grow() suppression + wide-stage crop + viewed + SystemPressure snap guard.
+    let solo = v.add(
+        id: 9821, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 4000, y: 500),
+        appearing: false)
+    solo.staged = true
+    let overviewCam = Camera(scale: 0.42, offset: CGPoint(x: -1100, y: 120))
+    v.cam = overviewCam
+    v.apply()
+    v.focus = solo
+    v.stageBounds = Area(each: [CGRect(x: 4000, y: 1000, width: 3616, height: 1135)])
+    v.stageParts = 2
+    v.places = v.stageCuts.map { CGRect(x: $0.maxX - 1736, y: $0.maxY - 1093, width: 1728, height: 1085) }
+    v.pageStart(solo)
+    let wideCropActive =
+        v.pageWideCrop?.size == CGSize(width: 2018, height: 1135) && v.place(solo) == v.pageWideCrop
+    // Suppresses grow() ghost/scale animations during active page/pageCover.
+    let subBefore = v.world.sublayers?.count ?? 0
+    v.takeSize(solo, CGSize(width: 1808, height: 1135))
+    v.sized(solo)
+    let noGrowGhost =
+        solo.layer.animation(forKey: "morphIn") == nil
+        && solo.layer.animation(forKey: "transform.scale.x") == nil
+        && (v.world.sublayers?.count ?? 0) == subBefore
+    // viewed includes active page full-screen tile when resting at tileView.
+    v.pageGlidePending = nil
+    v.cam = v.tileView(solo)
+    v.apply()
+    let viewedInPage = v.viewed === solo
+    v.pageEnd(solo)
+    let overviewRestored =
+        v.page == nil && v.full == nil && v.pageWideCrop == nil
+        && solo.size == CGSize(width: 900, height: 600) && v.cam.near(overviewCam)
+    ok(
+        "wide-stage pageStart activates centered pageWideCrop immediately without waiting for narrowStage",
+        wideCropActive)
+    ok("Sizes.grow() spawns zero ghost layers or scale springs during PageFull", noGrowGhost)
+    ok("CanvasView.viewed tracks the active PageFull tile for screen changes", viewedInPage)
+    ok("Standalone Overview pageEnd restores exact size and overview camera", overviewRestored)
+    v.pageCover?.removeFromSuperview()
+    v.pageCover = nil
+
+    // Standalone Focus Mode -> pageStart -> pageEnd preserves Focus Mode & original pre-Focus size.
+    v.stageBounds = Area(each: [stage])
+    v.stageParts = 1
+    v.places = [CGRect(x: 4072, y: 1042, width: 1728, height: 1085)]
+    v.full = (solo.id, CGSize(width: 900, height: 600))
+    solo.size = v.focusSize
+    v.cam = v.tileView(solo)
+    v.apply()
+    v.pageStart(solo)
+    v.pageEnd(solo)
+    ok(
+        "Standalone Focus Mode pageEnd preserves Focus Mode and original pre-Focus size",
+        v.page == nil && v.full?.id == solo.id && v.full?.was == CGSize(width: 900, height: 600)
+            && solo.size == v.focusSize)
+    v.pageCover?.removeFromSuperview()
+    v.pageCover = nil
+
+    // SystemPressure blocks scheduleTileSnap from copying 30 MB Retina IOSurfaces under memory pressure.
+    if let surf = IOSurface(properties: [
+        .width: 64, .height: 64, .bytesPerElement: 4, .bytesPerRow: 256,
+        .pixelFormat: kCVPixelFormatType_32BGRA,
+    ]) {
+        solo.layer.contents = surf
+        solo.canvasSnap = nil
+        SystemPressure.noteMemoryPressure()
+        v.scheduleTileSnap(solo, forFocus: false, minAge: 0)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        let blockedUnderPressure = solo.canvasSnap == nil
+        SystemPressure.resetForTesting()
+        ok("scheduleTileSnap skips snapshot copy while SystemPressure is active", blockedUnderPressure)
+    }
+}
+
+/// Zero-overhead tile corner lifecycle: Chrome.radius matches OS, solid(false) clears backgroundColor on live tiles
+/// while preserving placeholder on empty tiles, and theme changes never re-apply placeholder behind live tiles.
+private func tileCornerBackgroundChecks(_ ok: (String, Bool) -> Void) {
+    let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+    let live = v.add(id: 9851, window: nil2(), size: CGSize(width: 800, height: 500), centre: .zero, appearing: false)
+    let empty = v.add(
+        id: 9852, window: nil2(), size: CGSize(width: 800, height: 500), centre: CGPoint(x: 900, y: 0),
+        appearing: false)
+    if let surf = IOSurface(properties: [
+        .width: 64, .height: 64, .bytesPerElement: 4, .bytesPerRow: 256,
+        .pixelFormat: kCVPixelFormatType_32BGRA,
+    ]) {
+        live.layer.contents = surf
+    }
+    v.focus = live
+    let prevAwayTC = testAway
+    testAway = false
+    if let sl = SteadyLight() {
+        sl.wanted = true
+        sl.markPresentedForTest()
+        sl.layer.isHidden = false
+        v.light = sl
+        v.directTile = live
+    }
+    v.solid(true)
+    let focusBlack = live.layer.backgroundColor == CGColor.black
+    let lightSteadyOnSolid = v.light.map { !$0.layer.isHidden } ?? true
+    v.solid(false)
+    let clearedOnLiveKeptOnEmpty = live.layer.backgroundColor == nil && empty.layer.backgroundColor != nil
+    let lightStillVisible = v.light.map { !$0.layer.isHidden } ?? true
+    v.directTile = nil
+    v.light = nil
+    testAway = prevAwayTC
+    v.settingChanged(.theme)
+    let themePreservesClearLive = live.layer.backgroundColor == nil && empty.layer.backgroundColor != nil
+    ok(
+        "solid(true) keeps focused tile background black and SteadyLight steady, and solid(false) clears live tile corners",
+        focusBlack && clearedOnLiveKeptOnEmpty && lightSteadyOnSolid && lightStillVisible)
+    ok(
+        "SettingsDispatch theme change updates placeholder only on empty tiles, keeping live tile corners clear",
+        themePreservesClearLive)
+}
+
+/// Behavioral checks for macOS screenshot guards, foreign overlay cache bypass, systemSheetOver persistence,
+/// edge-release grace, and skipping out-of-sight lidding on active microphone/camera recording tiles.
+private func interopAndScreenshotChecks(_ ok: (String, Bool) -> Void) {
+    let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+    let t = v.add(id: 9871, window: nil2(), size: CGSize(width: 900, height: 600), centre: .zero, appearing: false)
+    t.staged = true
+
+    // 1. hold.didSet resets stale screenshot latches + panels on exit and preserves wide/foreign/reach per tile in systemSheetOver.
+    let t2 = v.add(
+        id: 9872, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 1000, y: 0),
+        appearing: false)
+    t2.staged = true
+    v.hold = holdStep(v.hold, .enter(t))
+    v.keysWas = true
+    v.capWas = true
+    v.panels = [CGRect(x: 0, y: 0, width: 1200, height: 800)]
+    v.setWide(t, true, ["OpenPanel"], foreign: true)
+    v.setReach(t, CGRect(x: 0, y: 0, width: 1000, height: 700))
+    v.systemSheetOver.insert(t.id)
+    v.systemSheetOver.insert(t2.id)
+    v.hold = holdStep(v.hold, .end)
+    let sheetPreservedAndLatchesReset =
+        !v.keysWas && !v.capWas && v.panels.isEmpty && t.wide && t.foreign && t.reach != nil
+        && v.systemSheetOver.contains(t.id) && v.systemSheetOver.contains(t2.id)
+    // Without systemSheetOver, leaving the tile clears wide/foreign/reach as usual.
+    v.systemSheetOver.remove(t.id)
+    v.hold = holdStep(v.hold, .enter(t))
+    v.hold = holdStep(v.hold, .end)
+    let normalCleared = !t.wide && !t.foreign && t.reach == nil && v.systemSheetOver.contains(t2.id)
+    v.systemSheetOver.removeAll()
+    ok(
+        "hold.didSet clears panels and screenshot latches on exit while preserving Open/Save capture per tile in systemSheetOver",
+        sheetPreservedAndLatchesReset && normalCleared)
+
+    // 2. backIn pre-entry gate and topWindowCache tightness (0.08 s, 8 pt, foreign panel bypass).
+    let nowT = 500.0
+    let pt = CGPoint(x: 600, y: 400)
+    let clearAllowed = CanvasView.mayAttemptBackIn(
+        at: pt, now: nowT, shotGuardUntil: 499.0, shotKeysHeld: false, pressedButtons: 0,
+        edgeReleaseAt: 0, edgeX: nil, edgeY: nil)
+    let blockedByShotGuard = !CanvasView.mayAttemptBackIn(
+        at: pt, now: nowT, shotGuardUntil: 500.6, shotKeysHeld: false, pressedButtons: 0,
+        edgeReleaseAt: 0, edgeX: nil, edgeY: nil)
+    let blockedByShotKeys = !CanvasView.mayAttemptBackIn(
+        at: pt, now: nowT, shotGuardUntil: 0, shotKeysHeld: true, pressedButtons: 0,
+        edgeReleaseAt: 0, edgeX: nil, edgeY: nil)
+    let blockedByMouseDown = !CanvasView.mayAttemptBackIn(
+        at: pt, now: nowT, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 1,
+        edgeReleaseAt: 0, edgeX: nil, edgeY: nil)
+    let blockedByEdgeGrace = !CanvasView.mayAttemptBackIn(
+        at: CGPoint(x: 600, y: 798), now: nowT, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
+        edgeReleaseAt: 499.8, edgeX: nil, edgeY: 799)
+    let freshCache = (number: 42, point: CGPoint(x: 600, y: 400), at: nowT - 0.05)
+    let cacheHitFresh =
+        CanvasView.cachedTopWindowHit(
+            cache: freshCache, at: NSPoint(x: 604, y: 404), windowNumber: 42, panelsEmpty: true, now: nowT) == true
+    let cacheMissStale =
+        CanvasView.cachedTopWindowHit(
+            cache: freshCache, at: NSPoint(x: 600, y: 400), windowNumber: 42, panelsEmpty: true, now: nowT + 0.05)
+        == nil
+    let cacheMissFar =
+        CanvasView.cachedTopWindowHit(
+            cache: freshCache, at: NSPoint(x: 612, y: 400), windowNumber: 42, panelsEmpty: true, now: nowT) == nil
+    let cacheBypassedWithPanel =
+        CanvasView.cachedTopWindowHit(
+            cache: freshCache, at: NSPoint(x: 600, y: 400), windowNumber: 42, panelsEmpty: false, now: nowT) == nil
+    ok(
+        "backIn gate rejects shotGuard, shotKeys, pressed mouse, and edge-release grace while allowing clear moves",
+        clearAllowed && blockedByShotGuard && blockedByShotKeys && blockedByMouseDown && blockedByEdgeGrace)
+    ok(
+        "cachedTopWindowHit enforces 0.08 s / 8 pt freshness and bypasses immediately whenever any foreign panel exists",
+        cacheHitFresh && cacheMissStale && cacheMissFar && cacheBypassedWithPanel)
+
+    // 3. Separate isScreenSaverActive vs isScreenLocked prevents screensaver.didstop from waking behind lock screen.
+    v.isScreenLocked = true
+    v.isScreenSaverActive = true
+    let bothSuspended = v.isLockedOrSaver && v.streamsRest
+    v.isScreenSaverActive = false
+    let stillLockedAfterSaverStop = v.isLockedOrSaver && v.streamsRest
+    v.isScreenLocked = false
+    let unlockedAfterLockClears = !v.isLockedOrSaver
+    ok(
+        "isScreenSaverActive stays separate from isScreenLocked so screensaver.didstop never wakes streams behind a locked screen",
+        bothSuspended && stillLockedAfterSaverStop && unlockedAfterLockClears)
+
+    // 4. Out-of-sight lidding skips tiles with active microphone/camera recording while lidding quiet/audio tiles.
+    let recordingSkipped =
+        !CanvasView.shouldLidOutOfSight(staged: true, hasWindow: true, painted: true, media: .recording)
+        && CanvasView.shouldLidOutOfSight(staged: true, hasWindow: true, painted: true, media: .quiet)
+        && CanvasView.shouldLidOutOfSight(staged: true, hasWindow: true, painted: true, media: .audio)
+        && !CanvasView.shouldLidOutOfSight(staged: false, hasWindow: true, painted: true, media: .quiet)
+    ok("out-of-sight lidding skips active recording tiles while covering quiet/audio tiles", recordingSkipped)
+}
+
+/// Regression checks for zoomed-Overview round-trips, Cmd-scroll out of scaled Split, Split->Focus & Fan->Focus
+/// handoffs, Near-Full preset resize + collapsed stack settle, and PageFull `there == false` / interrupted Split
+/// cleanup + post-display-change camera adaptation.
+private func layoutCameraAndPageFullEdgeChecks(_ ok: (String, Bool) -> Void) {
+    let savedGate = DisplayGate.lastChange
+    defer {
+        DisplayGate.lastChange = savedGate
+        Camera.maxScale = 1
+    }
+    func land(_ v: CanvasView) {
+        if let s = v.steering {
+            v.cam = s.to
+            v.steering = nil
+        }
+        if let f = v.fly {
+            v.cam = f.to
+            v.fly = nil
+        }
+        v.apply()
+    }
+    func wheel(_ dx: Int32, _ dy: Int32, phase: Int64, _ flags: CGEventFlags = []) -> NSEvent {
+        let e = CGEvent(
+            scrollWheelEvent2Source: nil, units: phase == 0 ? .line : .pixel, wheelCount: 2, wheel1: dy, wheel2: dx,
+            wheel3: 0)!
+        e.setIntegerValueField(.scrollWheelEventIsContinuous, value: phase == 0 ? 0 : 1)
+        e.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+        e.flags = flags
+        return NSEvent(cgEvent: e)!
+    }
+
+    // Single-window Focus & Near-Full zoomed-Overview round-trip.
+    do {
+        UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1117))
+        v.wantsLayer = true
+        v.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1085)]
+        let ts = (0..<6).map { i in
+            let t = v.add(
+                id: CGWindowID(9900 + i), window: nil2(), size: CGSize(width: 1400, height: 900),
+                centre: CGPoint(x: CGFloat(i) * 1900, y: 0), appearing: false)
+            t.staged = true
+            v.name(t)
+            return t
+        }
+        let customCam = Camera(scale: 0.55, offset: CGPoint(x: 120, y: 420))
+        v.cam = customCam
+        v.lookout = nil
+        v.apply()
+        let fitAll = v.allView()!
+        let fitsOnlyAtAllView = !customCam.near(fitAll) && v.allWindows()!.near(fitAll)
+
+        // Near-Full round-trip: returns to exact customCam; 2nd tap fits all.
+        v.jump(to: ts[0])
+        land(v)
+        v.performOverview()
+        let nearReturned = fitsOnlyAtAllView && v.fly?.to.near(customCam) == true
+        land(v)
+        v.performOverview()
+        let secondTapFitAll = v.fly?.to.near(fitAll) == true
+        land(v)
+        ok(
+            "Near-Full performOverview returns to exact zoomed/panned Overview and 2nd tap fits all",
+            nearReturned && secondTapFitAll)
+
+        // Focus Mode round-trip + switching tiles in Focus preserves original lookout.
+        v.cam = customCam
+        v.lookout = nil
+        v.apply()
+        v.focusWindow(ts[0])
+        land(v)
+        v.jump(to: ts[1])
+        land(v)
+        v.performOverview()
+        let focusReturned = v.full == nil && v.fly?.to.near(customCam) == true
+        land(v)
+        ok("Focus Mode switch preserves original zoomed/panned Overview lookout on exit", focusReturned)
+
+        // Closing the only visible tile in lookout falls back to allWindows().
+        for i in 1..<ts.count {
+            v.put(ts[i], CGPoint(x: 20_000 + CGFloat(i) * 1900, y: 0))
+        }
+        let soloCam = Camera(scale: 0.7, offset: CGPoint(x: 800, y: 500))
+        v.cam = soloCam
+        v.lookout = nil
+        v.apply()
+        v.jump(to: ts[0])
+        land(v)
+        ts[0].closing = true
+        let expectedFallback = v.allWindows()!
+        v.performOverview()
+        let closedFallbackOK =
+            !v.showsVisibleTile(at: soloCam) && v.fly?.to.near(expectedFallback) == true
+        ok("closing the only visible tile in lookout falls back to allWindows()", closedFallbackOK)
+
+        // 1-tile canvas at Near-Full still zooms out to allView.
+        let one = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1117))
+        one.wantsLayer = true
+        one.places = v.places
+        let o = one.add(id: 9919, window: nil2(), size: CanvasView.workSize, centre: .zero, appearing: false)
+        o.staged = true
+        one.name(o)
+        one.focus = o
+        one.cam = one.tileView(o)
+        one.lookout = one.cam
+        one.apply()
+        one.performOverview()
+        ok(
+            "1-tile canvas at Near-Full zooms out to allView on performOverview",
+            one.fly?.to.near(one.allView()!) == true && (one.fly?.to.scale ?? 1) <= 0.61)
+    }
+
+    // Cmd-scroll out of Split on scaled display + Split->Focus & Fan->Focus handoffs.
+    do {
+        UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 2560, height: 1440))
+        v.wantsLayer = true
+        v.places = [
+            CGRect(x: 4000, y: 4000, width: CanvasView.tileSize.width, height: CanvasView.tileSize.height),
+            CGRect(x: 6000, y: 4000, width: CanvasView.tileSize.width, height: CanvasView.tileSize.height),
+        ]
+        let ts = (0..<5).map { i in
+            let t = v.add(
+                id: CGWindowID(9920 + i), window: nil2(), size: CGSize(width: 1200, height: 800),
+                centre: CGPoint(x: CGFloat(i) * 1600, y: 0), appearing: false)
+            t.staged = true
+            v.name(t)
+            return t
+        }
+        let sp = SplitPair(
+            left: ts[0].id, right: ts[1].id, leftWas: ts[0].size, rightWas: ts[1].size, leftZoom: 1, rightZoom: 1,
+            ratio: .even)
+        v.piles = [sp.pile, [ts[3].id, ts[4].id]]
+        v.splits = [sp]
+        v.settlePiles()
+        let preCam = Camera(scale: 0.45, offset: CGPoint(x: 150, y: 500))
+        v.cam = preCam
+        v.lookout = nil
+        v.apply()
+        v.openSplit(sp, on: ts[0])
+        land(v)
+        v.layoutSplitPair(sp, animated: false)
+        let splitScale = v.cam.scale
+        // Command-scroll out of Split on scaled 2560x1440 keeps scale continuous (no snap to 1.0).
+        v.scrollWheel(with: wheel(0, -1, phase: 1, .maskCommand))
+        v.scrollWheel(with: wheel(0, -8, phase: 2, .maskCommand))
+        let smoothExit =
+            splitScale > 1.2 && v.splitPair == nil && v.held && Camera.maxScale >= v.reach - 0.001
+            && (v.steering?.to.scale ?? 0) > 1.15
+        v.scrollWheel(with: wheel(0, 0, phase: 4, .maskCommand))
+        land(v)
+        ok("Command-scroll out of Split on 2560x1440 stays continuous without snapping to 100%", smoothExit)
+
+        // Split -> Focus handoff stays on current view (no 1-frame Overview flash) and preserves pre-split lookout.
+        v.cam = preCam
+        v.lookout = nil
+        v.apply()
+        v.openSplit(sp, on: ts[0])
+        land(v)
+        v.layoutSplitPair(sp, animated: false)
+        v.focusWindow(ts[2])
+        let smoothToFocus =
+            v.splitPair == nil && v.full?.id == ts[2].id && v.fly != nil
+            && v.fly?.to.near(v.tileView(ts[2])) == true && !v.cam.near(preCam)
+            && v.lookout?.near(preCam) == true
+        v.endFull()
+        land(v)
+        ok("focusWindow from Split hands off from live split view without flashing Overview", smoothToFocus)
+
+        // Fan -> Focus inherits fan.from into lookout.
+        let preFanCam = Camera(scale: 0.42, offset: CGPoint(x: 100, y: 450))
+        v.cam = preFanCam
+        v.lookout = nil
+        v.apply()
+        v.fanOut(ts[3])
+        land(v)
+        let fanFrom = v.fan!.from
+        v.focusWindow(ts[4])
+        let fanToFocusLookout = v.fan == nil && v.full?.id == ts[4].id && v.lookout?.near(fanFrom) == true
+        v.endFull()
+        land(v)
+        ok("focusWindow from Fanned Stack inherits fan.from as lookout", fanToFocusLookout)
+    }
+
+    // Near-Full preset resize refits camera + collapsed stack settles on restored size.
+    do {
+        UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800))
+        v.wantsLayer = true
+        v.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1085)]
+        let t = v.add(
+            id: 9930, window: nil2(), size: CGSize(width: 1440, height: 900), centre: .zero, appearing: false)
+        t.staged = true
+        v.name(t)
+        v.focus = t
+        v.cam = v.tileView(t)
+        v.apply()
+        let desktopScale = v.cam.scale
+        v.takeSize(t, CGSize(width: 390, height: 700))
+        v.sized(t)
+        let targetAfterResize = v.fly?.to ?? v.cam
+        ok(
+            "Sizes.sized refits Near-Full camera when resizing Desktop to Mobile preset",
+            desktopScale < 0.9 && targetAfterResize.near(v.tileView(t)) && targetAfterResize.scale > desktopScale + 0.05
+        )
+
+        // Collapsed stack under-cards re-layout when restored size settles in Sizes.sized.
+        let c0 = v.add(
+            id: 9931, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 3000, y: 0),
+            appearing: false)
+        let c1 = v.add(
+            id: 9932, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 3000, y: 0),
+            appearing: false)
+        let c2 = v.add(
+            id: 9933, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 3000, y: 0),
+            appearing: false)
+        for c in [c0, c1, c2] { c.staged = true }
+        v.piles = [[c0.id, c1.id, c2.id]]
+        v.settlePiles()
+        v.full = (c0.id, CGSize(width: 900, height: 600))
+        v.setSize(c0, size: v.focusSize)
+        v.endFull()
+        c0.want = nil
+        v.takeSize(c0, CGSize(width: 900, height: 600))
+        v.sized(c0)
+        let expectedC1 = v.pileLook([c0, c1, c2], step: v.pileStep).first!.at
+        ok(
+            "Sizes.sized re-runs layPiles when stacked window restores from Focus size",
+            hypot(c1.layer.position.x - expectedC1.x, c1.layer.position.y - expectedC1.y) < 2)
+    }
+
+    // PageFull `there == false` gating, interrupted-Split cleanup, and post-display-change camera adaptation.
+    do {
+        UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        let stage = CGRect(x: 4000, y: 1000, width: 1808, height: 1135)
+        v.stageBounds = Area(each: [stage])
+        v.stageParts = 1
+        v.places = [CGRect(x: 4072, y: 1042, width: 1728, height: 1085)]
+        let sa = v.add(
+            id: 9941, window: nil2(), size: CGSize(width: 597, height: 800), centre: CGPoint(x: 0, y: 0),
+            appearing: false)
+        let sb = v.add(
+            id: 9942, window: nil2(), size: CGSize(width: 597, height: 800), centre: CGPoint(x: 700, y: 0),
+            appearing: false)
+        let solo = v.add(
+            id: 9943, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 2400, y: 0),
+            appearing: false)
+        let other = v.add(
+            id: 9944, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 4000, y: 0),
+            appearing: false)
+        for u in [sa, sb, solo, other] { u.staged = true }
+
+        // Split PageFull exit when user already navigated away does not re-set splitPair/solid(true) or hijack cam,
+        // and restores the split opener in Overview.
+        let sp = SplitPair(
+            left: sa.id, right: sb.id, leftWas: CGSize(width: 900, height: 700),
+            rightWas: CGSize(width: 900, height: 700), leftZoom: 0.7, rightZoom: 0.7, ratio: .even)
+        v.piles = [sp.pile]
+        v.splits = [sp]
+        v.layPiles()
+        v.dressStrips()
+        v.splitPair = sp
+        let preSplitCam = Camera(scale: 0.5, offset: CGPoint(x: 200, y: 400))
+        v.splitState.from = preSplitCam
+        v.splitState.mid = CGPoint(x: 350, y: 0)
+        v.splitState.zoom = 0.7
+        v.layoutSplitPair(sp, animated: false)
+        v.focus = sa
+        v.pageStart(sa)
+        waitUntil(1.5) { v.pageGlidePending == nil }
+        let awayCam = Camera(scale: 0.4, offset: CGPoint(x: -500, y: 300))
+        v.focus = other
+        v.cam = awayCam
+        v.solid(false)
+        v.apply()
+        v.pageEnd(sa)
+        v.showOpeners(CGPoint(x: -2000, y: -2000))
+        let splitAwayOK =
+            v.splitPair == nil && v.splitSeam == nil && !v.bg.isHidden && v.cam.near(awayCam)
+            && v.fitted[sa.id] == nil && v.fitted[sb.id] == nil
+            && abs(sa.zoom - 0.7) < 0.01 && abs(sb.zoom - 0.7) < 0.01
+            && !sa.strip.isHidden && !sb.strip.isHidden && sa.opener?.isHidden == false
+        ok(
+            "PageFull .split pageEnd with there == false restores halves and opener without hijacking cam or splitPair",
+            splitAwayOK)
+        v.pageCover?.removeFromSuperview()
+        v.pageCover = nil
+
+        // Focus PageFull exit while another tile owns Focus preserves active Focus and restores original size.
+        v.full = (solo.id, CGSize(width: 900, height: 600))
+        solo.size = v.focusSize
+        v.focus = solo
+        v.cam = v.tileView(solo)
+        v.apply()
+        v.pageStart(solo)
+        waitUntil(1.5) { v.pageGlidePending == nil }
+        v.full = (other.id, other.size)
+        v.focus = other
+        v.cam = v.tileView(other)
+        v.solid(true)
+        v.apply()
+        v.pageEnd(solo)
+        let focusOtherPreserved =
+            v.full?.id == other.id && v.bg.isHidden && solo.size == CGSize(width: 900, height: 600)
+            && v.cam.near(v.tileView(other))
+        v.full = nil
+        v.solid(false)
+        v.pageCover?.removeFromSuperview()
+        v.pageCover = nil
+        ok(
+            "PageFull .focus pageEnd with there == false restores origWas without clobbering unrelated active full",
+            focusOtherPreserved)
+
+        // Focus PageFull exit in Overview restores original size, strip/shadow, and stack badge/opener.
+        let stackUnder = v.add(
+            id: 9945, window: nil2(), size: CGSize(width: 900, height: 600), centre: solo.layer.position,
+            appearing: false)
+        stackUnder.staged = true
+        v.piles = [sp.pile, [solo.id, stackUnder.id]]
+        v.layPiles()
+        v.dressStrips()
+        v.full = (solo.id, CGSize(width: 900, height: 600))
+        solo.size = v.focusSize
+        v.focus = solo
+        v.cam = v.tileView(solo)
+        v.apply()
+        v.pageStart(solo)
+        waitUntil(1.5) { v.pageGlidePending == nil }
+        v.full = nil
+        v.focus = other
+        v.solid(false)
+        v.cam = awayCam
+        v.apply()
+        v.pageEnd(solo)
+        v.showOpeners(CGPoint(x: -2000, y: -2000))
+        let focusOverviewOK =
+            v.full == nil && !v.bg.isHidden && solo.size == CGSize(width: 900, height: 600)
+            && !solo.strip.isHidden && !solo.shadow.isHidden && v.cam.near(awayCam)
+            && solo.badge?.isHidden == false && solo.opener?.isHidden == false
+        v.piles = [sp.pile]
+        v.forget(stackUnder)
+        v.pageCover?.removeFromSuperview()
+        v.pageCover = nil
+        ok(
+            "PageFull .focus pageEnd with there == false in Overview restores origWas, strip, badge, and opener",
+            focusOverviewOK)
+
+        // Interrupted PageFull cleanup from .split keeps halves hidden if another Focus is active, and restores
+        // split opener on non-removing Overview recovery.
+        v.splitPair = sp
+        v.splitState.from = preSplitCam
+        v.splitState.mid = CGPoint(x: 350, y: 0)
+        v.splitState.zoom = 0.7
+        v.layoutSplitPair(sp, animated: false)
+        v.focus = sa
+        v.pageStart(sa)
+        waitUntil(1.5) { v.pageGlidePending == nil }
+        v.splitPair = nil
+        v.full = (other.id, other.size)
+        v.solid(true)
+        v.cleanupInterruptedPageFull(sa, clearFocusFull: false, removingTile: false)
+        let keptHiddenUnderOtherFocus = v.bg.isHidden && sa.layer.isHidden && sb.layer.isHidden
+        v.full = nil
+        v.solid(false)
+        v.splitPair = sp
+        v.layoutSplitPair(sp, animated: false)
+        v.focus = sa
+        v.pageStart(sa)
+        waitUntil(1.5) { v.pageGlidePending == nil }
+        v.splitPair = nil
+        v.cleanupInterruptedPageFull(sa, clearFocusFull: true, removingTile: false)
+        v.showOpeners(CGPoint(x: -2000, y: -2000))
+        let restoredOpenerOnInterrupt = !v.bg.isHidden && !sa.strip.isHidden && sa.opener?.isHidden == false
+        ok(
+            "cleanupInterruptedPageFull respects active Focus gating and restores opener on Overview return",
+            keptHiddenUnderOtherFocus && restoredOpenerOnInterrupt)
+
+        // Interrupted PageFull cleanup from .split via forget clears fitted and restores surviving half geometry.
+        v.splitPair = sp
+        v.splitState.from = preSplitCam
+        v.splitState.mid = CGPoint(x: 350, y: 0)
+        v.splitState.zoom = 0.7
+        v.layoutSplitPair(sp, animated: false)
+        v.focus = sa
+        v.pageStart(sa)
+        waitUntil(1.5) { v.pageGlidePending == nil }
+        v.forget(sa)
+        let interruptedSplitOK =
+            v.page == nil && v.pageOrigin == nil && v.splitSeam == nil && !v.bg.isHidden
+            && v.fitted[sb.id] == nil && abs(sb.zoom - 0.7) < 0.01
+            && hypot(sb.layer.position.x - 350, sb.layer.position.y) < 2 && !sb.strip.isHidden
+            && v.cam.near(preSplitCam)
+        ok(
+            "cleanupInterruptedPageFull from .split restores surviving half geometry, clears fitted, and recovers cam",
+            interruptedSplitOK)
+
+        // Post-display-change adaptCamera clamps stale 4K scale and recovers off-screen saved camera mid-PageFull.
+        v.setFrameSize(CGSize(width: 3840, height: 2160))
+        let stale4K = Camera(scale: 2.22, offset: CGPoint(x: -50_000, y: -50_000))
+        v.cam = stale4K
+        v.apply()
+        v.focus = solo
+        v.pageStart(solo)
+        waitUntil(1.5) { v.pageGlidePending == nil }
+        v.setFrameSize(CGSize(width: 1200, height: 800))
+        v.cam = v.tileView(solo)
+        v.apply()
+        v.pageEnd(solo)
+        let adaptedOK = v.cam.scale <= v.nearReach + 0.001 && v.showsVisibleTile(at: v.cam)
+        v.pageCover?.removeFromSuperview()
+        v.pageCover = nil
+        ok("PageFull exit adapts stale post-display-change saved camera to <= nearReach with visible tiles", adaptedOK)
+    }
+}
+
+/// Regression checks for Mission Control Exposé freeze/unfreeze, deep-idle gap detection, overview LOD caps
+/// and quiet-dwell hysteresis, popup timer wakeups, deferred flight callbacks, and stage creation coalescing.
+private func exposeAndTelemetryPerfChecks(_ ok: (String, Bool) -> Void) {
+    func makePB(
+        _ w: Int, _ h: Int, b: UInt8, g: UInt8, r: UInt8, gapBorder: Bool = false, attachSC: Bool = false
+    ) -> (IOSurface, CMSampleBuffer)? {
+        var pb: CVPixelBuffer?
+        let attrs: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:]]
+        guard
+            CVPixelBufferCreate(kCFAllocatorDefault, w, h, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pb)
+                == kCVReturnSuccess, let pb,
+            let rawSurf = CVPixelBufferGetIOSurface(pb)?.takeUnretainedValue()
+        else { return nil }
+        let surf = unsafeBitCast(rawSurf, to: IOSurface.self)
+        if surf.lock(options: [], seed: nil) == kIOReturnSuccess {
+            let p = surf.baseAddress.assumingMemoryBound(to: UInt8.self)
+            for y in 0..<h {
+                let row = p + y * surf.bytesPerRow
+                for x in 0..<w {
+                    let transparent = gapBorder && (x < 12 || x >= w - 12 || y < 12 || y >= h - 12)
+                    row[x * 4] = transparent ? 0 : b
+                    row[x * 4 + 1] = transparent ? 0 : g
+                    row[x * 4 + 2] = transparent ? 0 : r
+                    row[x * 4 + 3] = transparent ? 0 : 0xFF
+                }
+            }
+            surf.unlock(options: [], seed: nil)
+        }
+        var fmt: CMVideoFormatDescription?
+        guard
+            CMVideoFormatDescriptionCreateForImageBuffer(
+                allocator: kCFAllocatorDefault, imageBuffer: pb, formatDescriptionOut: &fmt) == noErr, let fmt
+        else { return nil }
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+        var sb: CMSampleBuffer?
+        guard
+            CMSampleBufferCreateForImageBuffer(
+                allocator: kCFAllocatorDefault, imageBuffer: pb, dataReady: true, makeDataReadyCallback: nil,
+                refcon: nil, formatDescription: fmt, sampleTiming: &timing, sampleBufferOut: &sb) == noErr, let sb
+        else { return nil }
+        if attachSC,
+            let attachments = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: true)
+                as? [NSMutableDictionary], let dict = attachments.first
+        {
+            let fullRect = CGRect(x: 0, y: 0, width: w, height: h).dictionaryRepresentation
+            dict[SCStreamFrameInfo.status.rawValue] = SCFrameStatus.complete.rawValue
+            dict[SCStreamFrameInfo.dirtyRects.rawValue] = [fullRect]
+            dict[SCStreamFrameInfo.contentRect.rawValue] = fullRect
+            dict[SCStreamFrameInfo.contentScale.rawValue] = 1.0
+            dict[SCStreamFrameInfo.scaleFactor.rawValue] = 1.0
+        }
+        return (surf, sb)
+    }
+
+    // Exposé freeze: first Tile.gap freezes clean IOSurface off-main to immutable CGImage, releases CMSampleBuffer,
+    // drops queued Tile.pending/Tile.paced frames, catches gaps during deepIdle, syncs MiniPlayer/Metal handoff,
+    // and unfreezes static pages on the next clean frame through Tile's sample-buffer pipeline.
+    do {
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1085))
+        let t = v.add(
+            id: 9910, window: nil2(), size: CGSize(width: 1704, height: 1041), centre: .zero, appearing: false)
+        let cleanSurf: IOSurface? = autoreleasepool {
+            guard let (s, sb) = makePB(64, 64, b: 0xAA, g: 0x55, r: 0x11) else { return nil }
+            v.show(t, s, sampleBuffer: sb)
+            return s
+        }
+        if let cleanSurf {
+            let pinnedBefore = cleanSurf.isInUse && t.hasDisplayedSampleBuffer
+            t.testTriggerGapFreeze()
+            waitUntil(0.5) { asCGImage(t.layer.contents) != nil }
+            let frozenNow = t.isExposeFrozen && asCGImage(t.layer.contents) != nil
+            let releasedBeforeOverwrite = !cleanSurf.isInUse && !t.hasDisplayedSampleBuffer
+            // Overwrite old IOSurface in-place to prove frozen CGImage cannot be corrupted by replayd.
+            if cleanSurf.lock(options: [], seed: nil) == kIOReturnSuccess {
+                memset(cleanSurf.baseAddress, 0, cleanSurf.allocationSize)
+                cleanSurf.unlock(options: [], seed: nil)
+            }
+            var firstBlue: UInt8 = 0
+            if let cg = asCGImage(t.layer.contents), let d = cg.dataProvider?.data, let ptr = CFDataGetBytePtr(d) {
+                firstBlue = ptr[0]
+            }
+            // Next clean frame unfreezes back to live IOSurface + CMSampleBuffer.
+            t.testResetExposeFrozen()
+            let nextSurf: IOSurface? = autoreleasepool {
+                guard let (s, sb) = makePB(64, 64, b: 0x22, g: 0xBB, r: 0x44) else { return nil }
+                v.show(t, s, sampleBuffer: sb)
+                return s
+            }
+            let unfroze =
+                nextSurf.map {
+                    !t.isExposeFrozen && (t.layer.contents is IOSurface) && $0.isInUse && t.hasDisplayedSampleBuffer
+                } ?? false
+            t.setDisplayedContents(nil)
+            let releasedNext = nextSurf.map { !$0.isInUse && !t.hasDisplayedSampleBuffer } ?? false
+            ok(
+                "Exposé first gap freezes tile to immutable CGImage, releases CMSampleBuffer, and unfreezes on next clean frame",
+                pinnedBefore && frozenNow && releasedBeforeOverwrite && firstBlue == 0xAA && unfroze && releasedNext)
+        } else {
+            ok("Exposé first gap freeze/unfreeze sample buffer setup", false)
+        }
+
+        // Drive deepIdle + Tile.gap + pending/paced clearing + static wasExposeFrozen unfreeze + Metal/MiniPlayer hooks.
+        let t2 = v.add(
+            id: 9919, window: nil2(), size: CGSize(width: 200, height: 120), centre: CGPoint(x: 2200, y: 0),
+            appearing: false)
+        let probes = Tile.edgeProbes(
+            window: CGRect(x: 0, y: 0, width: 200, height: 120), in: CGRect(x: 0, y: 0, width: 200, height: 120))
+        let fullEdges: Tile.EdgeCheck = (200, 120, probes, false)
+        let clean1: IOSurface? = autoreleasepool {
+            guard let (s, sb) = makePB(200, 120, b: 0x99, g: 0x33, r: 0x11, gapBorder: false, attachSC: true) else {
+                return nil
+            }
+            // Establish baseline digest on clean frame 1.
+            t2.testFeedSampleBuffer(sb, edges: fullEdges, fps: 120, idleSeconds: 0.1)
+            _ = v.showPictures(tick: false)
+            return s
+        }
+        if let clean1,
+            let (stalePending, sbPending) = makePB(
+                200, 120, b: 0x55, g: 0x55, r: 0x55, gapBorder: false, attachSC: true),
+            let (_, sbGap) = makePB(200, 120, b: 0x99, g: 0x33, r: 0x11, gapBorder: true, attachSC: true),
+            let (_, sbStaticClean) = makePB(200, 120, b: 0x99, g: 0x33, r: 0x11, gapBorder: false, attachSC: true)
+        {
+            // Pre-queue a stale pending frame and attach a MiniPlayer + Metal handoff observer.
+            t2.testEnqueuePending(surface: stalePending, sampleBuffer: sbPending, paced: false)
+            var beforeFreezeCalled = false
+            var frozenHookImage: CGImage?
+            let savedBefore = Tile.onExposeBeforeFreeze
+            let savedFrozen = Tile.onExposeFrozen
+            defer {
+                Tile.onExposeBeforeFreeze = savedBefore
+                Tile.onExposeFrozen = savedFrozen
+            }
+            Tile.onExposeBeforeFreeze = { tile in
+                if tile === t2 { beforeFreezeCalled = true }
+                savedBefore?(tile)
+            }
+            Tile.onExposeFrozen = { tile, img in
+                if tile === t2 { frozenHookImage = img }
+                savedFrozen?(tile, img)
+            }
+            // Feed a gapped Exposé frame while deeply idle (>2 s, quiet = 400 -> deepIdle skipMask active).
+            t2.testFeedSampleBuffer(sbGap, edges: fullEdges, fps: 120, deepIdleQuiet: 400, idleSeconds: 10.0)
+            let caughtInDeepIdle = t2.isExposeFrozen && !t2.testHasPendingOrPaced && !t2.hasUnsureSampleBuffer
+            // A vsync showPictures(tick: true) right after gap must not overwrite back to IOSurface.
+            _ = v.showPictures(tick: true)
+            waitUntil(0.5) { asCGImage(t2.layer.contents) != nil && frozenHookImage != nil }
+            _ = v.showPictures(tick: true)
+            let stayedFrozen =
+                asCGImage(t2.layer.contents) != nil && beforeFreezeCalled && frozenHookImage != nil
+                && !clean1.isInUse && !t2.hasDisplayedSampleBuffer
+            // Identical static clean frame after Exposé must unfreeze via wasExposeFrozen even with zero pixel diff.
+            t2.testFeedSampleBuffer(sbStaticClean, edges: fullEdges, fps: 120, idleSeconds: 10.0)
+            let clearedFlagAndQueued = !t2.isExposeFrozen && t2.testHasPendingOrPaced
+            _ = v.showPictures(tick: false)
+            let unfrozeStaticPage = (t2.layer.contents is IOSurface) && t2.hasDisplayedSampleBuffer
+            t2.setDisplayedContents(nil)
+            ok(
+                "deepIdle catches Exposé gap on frame 0, clears Tile.pending, invokes freeze hooks, and unfreezes static pages",
+                caughtInDeepIdle && stayedFrozen && clearedFlagAndQueued && unfrozeStaticPage)
+        } else {
+            ok("Exposé stream pipeline sample buffer setup", false)
+        }
+    }
+
+    // Overview idle animating focus tile drops to 0.5x @ 10 fps while static overview focus keeps 1.0x,
+    // lowered tiles require 3 quiet ticks before re-promoting to 1.0x, secondary gates match zoom thresholds,
+    // and memory pressure sheds animating overview focus and fullBefore.
+    do {
+        let prevDomain = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        UserDefaults.standard.setVolatileDomain(
+            prevDomain.merging(["batterySaver": false]) { _, new in new },
+            forName: UserDefaults.argumentDomain)
+        defer { UserDefaults.standard.setVolatileDomain(prevDomain, forName: UserDefaults.argumentDomain) }
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1085))
+        let a = v.add(
+            id: 9911, window: nil2(), size: CGSize(width: 1704, height: 1041), centre: CGPoint(x: 0, y: 0),
+            appearing: false)
+        let b = v.add(
+            id: 9912, window: nil2(), size: CGSize(width: 1704, height: 1041), centre: CGPoint(x: 1800, y: 0),
+            appearing: false)
+        v.focus = a
+        v.hold = .free
+        v.cam = Camera(scale: 0.32, offset: CGPoint(x: 500, y: 540))
+        a.lod = LOD(res: 1.0, fps: 30)
+        a.rate = 30  // moving(a) == true
+        a.media = .quiet
+        b.lod = LOD(res: 0.5, fps: 10)
+        b.rate = 10  // moving(b) == true
+        b.media = .quiet
+        v.fullBefore = a.id
+        v.updateLOD(force: true)
+        let animatingOverviewCapped = a.wanted.fps == 10 && a.wanted.res == 0.5
+        let quietSecondaryBelow50NotBoosted = b.wanted.fps == 10
+
+        // Static overview focus tile still keeps 1.0x crispness (0 MP/s).
+        a.rate = 0
+        v.updateLOD(force: true)
+        let staticFocusKeptFullRes = a.wanted.res == 1.0 && a.wanted.fps == 10
+
+        // Lowered overview focus tile holds 0.5x across 1-2 quiet ticks and re-promotes at 3 quiet ticks.
+        a.lod = LOD(res: 0.5, fps: 10)
+        a.rate = 7  // !moving(a) near 7-8 fps boundary
+        a.overviewMovedRecently = true
+        a.overviewQuietTicks = 1
+        v.updateLOD(force: true)
+        let heldHalfResDuringDwell = a.wanted.res == 0.5
+        a.overviewQuietTicks = 3
+        v.updateLOD(force: true)
+        let promotedAfterDwell = a.wanted.res == 1.0
+        a.lod = LOD(res: 1.0, fps: 30)
+        a.overviewMovedRecently = false
+        a.overviewQuietTicks = 0
+
+        // Audio secondary tile still boosts at zoom >= 0.30 (0.32x -> 30 fps audio-only).
+        b.media = .audio
+        b.videoAt = 0
+        v.updateLOD(force: true)
+        let audioSecondaryAt32Boosted = b.wanted.fps == 30
+
+        // Quiet animating secondary tile boosts once zoom >= 0.50.
+        b.media = .quiet
+        b.rate = 30
+        b.lod = LOD(res: 0.75, fps: 30)
+        v.cam = Camera(scale: 0.52, offset: CGPoint(x: 100, y: 540))
+        v.updateLOD(force: true)
+        let quietSecondaryAt52Boosted = b.wanted.fps == 60
+
+        // SystemPressure sheds animating overview focus (<= 5 fps, <= 0.5x) and non-focus fullBefore (<= 0.5x).
+        v.cam = Camera(scale: 0.32, offset: CGPoint(x: 500, y: 540))
+        a.rate = 30
+        b.rate = 0
+        b.lod = LOD(res: 1.0, fps: 10)
+        v.fullBefore = b.id
+        SystemPressure.noteMemoryPressure()
+        v.updateLOD(force: true)
+        let pressureShedOverviewFocus = a.wanted.fps <= 5 && a.wanted.res <= 0.5 && b.wanted.res <= 0.5
+        SystemPressure.resetForTesting()
+
+        ok(
+            "Overview idle animating focus drops to 0.5x@10fps with 3-tick quiet dwell, static keeps 1.0x, secondary gates match zoom, and pressure sheds",
+            animatingOverviewCapped && quietSecondaryBelow50NotBoosted && staticFocusKeptFullRes
+                && heldHalfResDuringDwell && promotedAfterDwell
+                && audioSecondaryAt32Boosted && quietSecondaryAt52Boosted && pressureShedOverviewFocus)
+    }
+
+    // Rested (.shared/.concealed) and closing tiles at lod.res == 0 never force updateLOD()/refresh() loops.
+    do {
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        let live = v.add(
+            id: 9913, window: nil2(), size: CGSize(width: 800, height: 500), centre: .zero, appearing: false)
+        let shared = v.add(
+            id: 9914, window: nil2(), size: CGSize(width: 800, height: 500), centre: CGPoint(x: 900, y: 0),
+            appearing: false)
+        let concealed = v.add(
+            id: 9915, window: nil2(), size: CGSize(width: 800, height: 500), centre: CGPoint(x: 1800, y: 0),
+            appearing: false)
+        let closing = v.add(
+            id: 9916, window: nil2(), size: CGSize(width: 800, height: 500), centre: CGPoint(x: 2700, y: 0),
+            appearing: false)
+        live.lod = LOD(res: 1.0, fps: 10)
+        shared.lod = LOD(res: 0, fps: 0)
+        shared.paused = .shared
+        concealed.lod = LOD(res: 0, fps: 0)
+        concealed.paused = .concealed
+        closing.lod = LOD(res: 0, fps: 0)
+        closing.closing = true
+        v.settled = true
+        v.lastMove = CACurrentMediaTime()  // full == false (mid-motion)
+        v.updateLOD()
+        let ignoredRestedTiles = !v.hasUnstartedLiveTile && v.settled
+        live.lod = LOD(res: 0, fps: 0)
+        let caughtUnstartedLive = v.hasUnstartedLiveTile
+        ok(
+            "updateLOD and refresh ignore .shared/.concealed/closing tiles at lod.res == 0 while catching unstarted live tiles",
+            ignoredRestedTiles && caughtUnstartedLive)
+    }
+
+    // stepCamera defers afterFlight onto main.async while keeping holdKey active in the 1-turn gap and
+    // cancelling stale callbacks when a new flight or focus switch supersedes them.
+    do {
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        let t = v.add(
+            id: 9917, window: nil2(), size: CGSize(width: 800, height: 500), centre: .zero, appearing: false)
+        v.focus = t
+        var ran = false
+        v.afterFlight = { ran = true }
+        v.fly = nil
+        let now = CACurrentMediaTime()
+        v.testStepCamera(now: now, shown: now)
+        let deferredSync = !ran && v.afterFlight == nil && v.afterFlightPending
+        let keyEv = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: UInt16(kVK_ANSI_A))
+        let heldInGap = keyEv.map { v.holdKey($0) } == true
+        waitUntil(0.5) { ran && !v.afterFlightPending }
+
+        // A new flight starting before the deferred block executes cancels the stale afterFlight callback.
+        var staleRan = false
+        v.afterFlight = { staleRan = true }
+        v.fly = nil
+        v.testStepCamera(now: now, shown: now)
+        let pendingBeforeNewFlight = v.afterFlightPending
+        v.glide(to: Camera(scale: 0.4, offset: CGPoint(x: 100, y: 100)))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let staleBlocked = pendingBeforeNewFlight && !staleRan && !v.afterFlightPending
+        v.fly = nil
+        ok(
+            "stepCamera defers afterFlight out of landing tick while preserving holdKey and cancelling stale flights",
+            deferredSync && heldInGap && ran && staleBlocked)
+    }
+
+    // wakeLookTimer respects the 0.5 s active and 0.2 s lookSoon cadences during scroll/motion, wakes a 2.0 s
+    // idle timer, and pulls immediately when called with urgent: true for clicks/modifiers/pokes.
+    do {
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        let t = v.add(
+            id: 9918, window: nil2(), size: CGSize(width: 800, height: 500), centre: .zero, appearing: false)
+        v.hold = holdStep(v.hold, .enter(t))
+        if let lt = v.lookTimer {
+            v.lookSoon = 0
+            lt.fireDate = Date(timeIntervalSinceNow: 0.48)
+            v.wakeLookTimer()
+            let keptActiveCadence = lt.fireDate.timeIntervalSinceNow > 0.35
+
+            v.lookSoon = CACurrentMediaTime() + 0.5
+            lt.fireDate = Date(timeIntervalSinceNow: 0.19)
+            v.wakeLookTimer()
+            let keptSoonCadence = lt.fireDate.timeIntervalSinceNow > 0.14
+
+            v.lookSoon = 0
+            lt.fireDate = Date(timeIntervalSinceNow: 1.9)
+            v.wakeLookTimer()
+            let wokeFromIdle = lt.fireDate.timeIntervalSinceNow <= 0.25
+
+            lt.fireDate = Date(timeIntervalSinceNow: 0.48)
+            v.wakeLookTimer(urgent: true)
+            let urgentWoke = lt.fireDate.timeIntervalSinceNow <= 0.10
+
+            ok(
+                "wakeLookTimer preserves 0.5 s / 0.2 s cadence on scroll/motion, wakes 2.0 s idle, and fires fast when urgent",
+                keptActiveCadence && keptSoonCadence && wokeFromIdle && urgentWoke)
+        } else {
+            ok("wakeLookTimer test timer setup", false)
+        }
+    }
+
+    // lidAway blocks scheduleMakeStageWhenQuiet and stageMakePending coalesces display-change bursts to 1.
+    do {
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        let savedGate = DisplayGate.lastChange
+        let savedDefer = AppDelegate.deferStageForFullScreenLaunch
+        defer {
+            DisplayGate.lastChange = savedGate
+            AppDelegate.deferStageForFullScreenLaunch = savedDefer
+        }
+        AppDelegate.deferStageForFullScreenLaunch = false
+        DisplayGate.lastChange = CACurrentMediaTime() - DisplayGate.quietSeconds + 0.08
+        v.lidAway = true
+        v.scheduleMakeStageWhenQuiet()
+        let blockedWhileLidAway = !v.stageMakePending
+        v.lidAway = false
+        v.scheduleMakeStageWhenQuiet()
+        let armedOnce = v.stageMakePending
+        v.scheduleMakeStageWhenQuiet()
+        let stillCoalesced = v.stageMakePending
+        v.lidAway = true  // drain the coalesced timer cleanly without calling makeStage in offscreen test
+        waitUntil(0.5) { !v.stageMakePending }
+        let drainedCleanly = !v.stageMakePending
+        ok(
+            "scheduleMakeStageWhenQuiet skips while lidAway and coalesces burst screen notices via stageMakePending",
+            blockedWhileLidAway && armedOnce && stillCoalesced && drainedCleanly)
+    }
+
+    scenarioMatrixTests(ok)
+    renderCursorAndPipRegressions(ok)
+}
+
+/// Cross-scenario regression suite covering move-out/bring-back, display/resolution transitions,
+/// lid/sleep recovery, scenes, graveyard restore, and multi-browser profile matching.
+private func scenarioMatrixTests(_ ok: (String, Bool) -> Void) {
+    // Clamshell / no-stage bringBack keeps movedOut intact and card cross clickable.
+    do {
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        v.wantsLayer = true
+        let id: CGWindowID = 99501
+        let dummyAX = AXUIElementCreateApplication(0)
+        let ph = v.markOut(id, at: .zero, "Docs", CGSize(width: 1100, height: 700), 1, nil)
+        v.movedOut[id] = dummyAX
+        v.places = []
+        v.lidAway = false
+        v.bringBack([id])
+        let emptyPlacesSafe = v.movedOut[id] != nil && v.comingBack[id] == nil && ph.cross?.isHidden == false
+        v.places = [CGRect(x: 4000, y: 4000, width: 1440, height: 900)]
+        v.lidAway = true
+        v.bringBack([id])
+        let lidAwaySafe = v.movedOut[id] != nil && v.comingBack[id] == nil && ph.cross?.isHidden == false
+        v.movedOut.removeAll()
+        ok(
+            "bringBack refuses when places are empty or lidAway without stranding movedOut",
+            emptyPlacesSafe && lidAwaySafe)
+    }
+
+    // solid(true) hides loaders and moved-out marks and disables outMark(at:) hit-testing; solid(false) restores them.
+    do {
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        v.wantsLayer = true
+        let b = v.add(
+            id: 99502, window: nil2(), size: CGSize(width: 1000, height: 700), centre: .zero, appearing: false)
+        b.staged = true
+        let id: CGWindowID = 99503
+        let ph = v.markOut(id, at: .zero, "Video", CGSize(width: 1000, height: 700), 1, nil)
+        v.movedOut[id] = AXUIElementCreateApplication(0)
+        let plainLoader = v.placeholder(
+            at: CGPoint(x: 400, y: 0), "Saved", title: "Saved", letter: nil, incognito: false,
+            size: CGSize(width: 800, height: 600), zoom: 1, appearing: false, expect: 99504)
+        v.savedLoaderHidden.insert(ObjectIdentifier(plainLoader))
+        plainLoader.strip.isHidden = true
+        v.cam = Camera(scale: 1, offset: CGPoint(x: 720, y: 450))
+        v.apply()
+        let hitPt = v.cam.toView(CGRect(origin: ph.layer.position, size: .zero)).origin
+        let hitBefore = v.outMark(at: hitPt) === ph
+        v.solid(true)
+        let hiddenSolid =
+            ph.layer.isHidden && v.outMark(at: hitPt) == nil && plainLoader.layer.isHidden
+            && plainLoader.shadow.isHidden && plainLoader.strip.isHidden
+        v.solid(false)
+        let restored =
+            !ph.layer.isHidden && v.outMark(at: hitPt) === ph && !plainLoader.layer.isHidden
+            && !plainLoader.shadow.isHidden && plainLoader.strip.isHidden
+        v.movedOut.removeAll()
+        ok(
+            "solid(true) hides moved-out marks and loaders and solid(false) restores visibility and hit-testing",
+            hitBefore && hiddenSolid && restored)
+    }
+
+    // outFrame clamps oversized homes, markOut dims behind fan shade, and moveOut exits Focus scale <= nearReach.
+    do {
+        let small = CGRect(x: 0, y: 0, width: 1512, height: 944)
+        let clamped = outFrame(
+            home: CGRect(x: -444, y: -228, width: 2400, height: 1400), size: CGSize(width: 2400, height: 1400),
+            on: small)
+        let clampedOK = small.contains(clamped)
+
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 2560, height: 1440))
+        v.wantsLayer = true
+        v.piles = []
+        v.places = [CGRect(x: 4000, y: 4000, width: 1440, height: 900)]
+        let c1 = v.add(
+            id: 99511, window: nil2(), size: CGSize(width: 900, height: 600), centre: .zero, appearing: false)
+        let c2 = v.add(
+            id: 99512, window: nil2(), size: CGSize(width: 900, height: 600), centre: .zero, appearing: false)
+        let c3 = v.add(
+            id: 99513, window: nil2(), size: CGSize(width: 900, height: 600), centre: .zero, appearing: false)
+        for c in [c1, c2, c3] { c.staged = true }
+        v.piles = [[c1.id, c2.id, c3.id]]
+        v.settlePiles()
+        v.fanOut(c1)
+        let ph = v.markOut(99514, at: CGPoint(x: 1000, y: 0), "Moved", CGSize(width: 900, height: 600), 1, nil)
+        let subs = v.world.sublayers ?? []
+        let phIdx = subs.firstIndex(of: ph.layer) ?? Int.max
+        let shadeIdx = subs.firstIndex(of: v.shade) ?? -1
+        let belowShade = phIdx < shadeIdx && ph.layer.animation(forKey: "fan") != nil
+        v.gather(follow: false)
+        let restoredOnGather =
+            (ph.layer.animation(forKey: "fan") as? CABasicAnimation).flatMap { ($0.toValue as? NSNumber)?.doubleValue }
+            == 0
+
+        // Moving out the focused tile on a scaled viewport exits Focus Mode with target scale <= nearReach.
+        let focusW = max(2560, ceil(CanvasView.tileSize.width * 1.5))
+        let focusH = max(1440, ceil(CanvasView.tileSize.height * 1.5))
+        v.setFrameSize(CGSize(width: focusW, height: focusH))
+        let focused = v.add(
+            id: 99515, window: nil2(), size: CGSize(width: 1200, height: 800), centre: CGPoint(x: 2000, y: 0),
+            appearing: false)
+        focused.staged = true
+        focused.ax = AXUIElementCreateApplication(0)
+        focused.ownerPid = 1
+        v.full = (focused.id, focused.size)
+        v.focus = focused
+        v.cam = v.tileView(focused)
+        v.lookout = nil
+        v.apply()
+        let wasScaledFocus = v.cam.scale > v.nearReach + 0.2
+        v.moveOut([focused])
+        let targetScale = (v.fly?.to ?? v.cam).scale
+        let exitedFocusClean = wasScaledFocus && v.full == nil && targetScale <= v.nearReach + 0.001
+        v.movedOut.removeAll()
+        v.fly = nil
+        ok(
+            "outFrame clamps oversized homes, markOut layers below fan shade, and moveOut exits Focus scale cleanly",
+            clampedOK && belowShade && restoredOnGather && exitedFocusClean)
+    }
+
+    // bringBack during Focus Mode and Fanned Stack exits active modes cleanly and glides to tileView(mark).
+    do {
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        v.wantsLayer = true
+        v.piles = []
+        v.places = [CGRect(x: 4000, y: 4000, width: 1440, height: 900)]
+        let a = v.add(
+            id: 99521, window: nil2(), size: CGSize(width: 1000, height: 700), centre: .zero, appearing: false)
+        let b = v.add(
+            id: 99522, window: nil2(), size: CGSize(width: 1000, height: 700), centre: .zero, appearing: false)
+        a.staged = true
+        b.staged = true
+        let outID1: CGWindowID = 99523
+        let mark1 = v.markOut(outID1, at: CGPoint(x: 2200, y: 0), "FocusOut", CGSize(width: 1000, height: 700), 1, nil)
+        v.movedOut[outID1] = AXUIElementCreateApplication(0)
+        v.focus = a
+        v.full = (a.id, a.size)
+        v.solid(true)
+        v.bringBack([outID1])
+        let fromFocusOK =
+            v.full == nil && !v.bg.isHidden && (v.fly?.to ?? v.cam).near(v.tileView(mark1))
+        v.comingBack.removeAll()
+        v.pollFast = 0
+        v.fly = nil
+
+        v.piles = [[a.id, b.id]]
+        v.settlePiles()
+        v.fanOut(a)
+        let outID2: CGWindowID = 99524
+        let mark2 = v.markOut(outID2, at: CGPoint(x: -2200, y: 0), "FanOut", CGSize(width: 1000, height: 700), 1, nil)
+        v.movedOut[outID2] = AXUIElementCreateApplication(0)
+        v.bringBack([outID2])
+        let fromFanOK =
+            v.fan == nil && !v.bg.isHidden && (v.fly?.to ?? v.cam).near(v.tileView(mark2))
+        v.comingBack.removeAll()
+        v.pollFast = 0
+        v.fly = nil
+        ok(
+            "bringBack cleanly exits Focus Mode and Fanned Stack before gliding to the moved-out card",
+            fromFocusOK && fromFanOK)
+    }
+
+    // focusSize clears notch overlap even when reach == 1, preserves windowed height, and windowed head bar offset is 0.
+    do {
+        let notched = CanvasView.focusSize(
+            bounds: CGSize(width: 1512, height: 982), tileSize: CGSize(width: 3840, height: 2160), notchOverlap: 38)
+        let windowed = CanvasView.focusSize(
+            bounds: CGSize(width: 1512, height: 900), tileSize: CGSize(width: 3840, height: 2160), notchOverlap: 0)
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        v.wantsLayer = true
+        let t = v.add(
+            id: 99531, window: nil2(), size: CGSize(width: 1000, height: 700), centre: .zero, appearing: false)
+        t.staged = true
+        v.focus = t
+        v.full = (t.id, t.size)
+        v.cam = v.tileView(t)
+        v.apply()
+        v.showHead(t)
+        let barTop = v.focusBar.map { abs($0.frame.maxY - (v.bounds.height - 6)) < 1 } ?? false
+        v.hideHead()
+        ok(
+            "focusSize clears notchOverlap on 4K-to-notched moves and windowed Focus Bar omits menu-bar offset",
+            notched == CGSize(width: 1512, height: 944) && windowed == CGSize(width: 1512, height: 900)
+                && v.focusHeadBarTopOffset == 0 && barTop)
+    }
+
+    // focusFilled and solid(true) engage when reach caps at 2.5 even though focusSize * reach < bounds (edgeToEdge == false).
+    do {
+        let wideW = max(3840, ceil(CanvasView.tileSize.width * 2.8))
+        let wideH = max(2160, ceil(CanvasView.tileSize.height * 2.8))
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: wideW, height: wideH))
+        v.wantsLayer = true
+        let t = v.add(
+            id: 99541, window: nil2(), size: v.focusSize, centre: .zero, appearing: false)
+        t.staged = true
+        v.focus = t
+        v.full = (t.id, CGSize(width: 1200, height: 800))
+        v.cam = v.tileView(t)
+        v.apply()
+        let notEdge = !v.edgeToEdge(t) && v.focusSize.width * v.reach < v.bounds.width
+        let filled = v.focusFilled(t)
+        v.lastMove = 0
+        v.testStepIdle(now: CACurrentMediaTime() + 1)
+        let solidEngaged = v.bg.isHidden
+        ok(
+            "focusFilled engages solid(true) on 4K with capped reach even when edgeToEdge is false",
+            notEdge && filled && solidEngaged)
+    }
+
+    // Transient overlays (NewWindowPopover, Toast, MiniPlayer, Renaming, top-anchored Switcher) reflow inside bounds.
+    do {
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 2560, height: 1440))
+        v.wantsLayer = true
+        let t = v.add(
+            id: 99551, window: nil2(), size: CGSize(width: 1000, height: 700), centre: .zero, appearing: false)
+        t.staged = true
+        let desc = BrowserDescriptor(
+            bundleID: chromeID, shortName: "Chrome", fullName: "Google Chrome", engine: .chromium,
+            privateLabel: "Incognito", url: URL(fileURLWithPath: "/Applications/Google Chrome.app"),
+            isRunning: true, pid: 1)
+        let pop = NewWindowPopoverView(
+            model: NewWindowLauncherModel(
+                browsers: [desc], profiles: [:], webApps: [], openWebAppBundleIDs: [],
+                selectedBrowserID: chromeID, query: ""),
+            ink: v.ink, light: false, anchor: CGPoint(x: 500, y: 2000), opensDown: true)
+        pop.position(in: CGRect(x: 0, y: 0, width: 1000, height: 700))
+        let popClamped = pop.frame.maxY <= 700 - 12 && pop.frame.minY >= 12
+        v.addSubview(pop)
+        v.newWindowPopover = pop
+        v.showToast("Checking overlay reflow")
+        let mp = MiniPlayer(t, v)
+        v.mini = mp
+        v.miniNow = 900
+        v.addSubview(mp)
+        v.setFrameSize(CGSize(width: 1000, height: 700))
+        let popoverDismissedOnResize = v.newWindowPopover == nil
+        v.openSwitcher()
+        v.setFrameSize(CGSize(width: 960, height: 680))
+        let shrunkOK =
+            popoverDismissedOnResize
+            && v.miniNow == 900
+            && mp.frame.width - 2 * MiniPlayer.halo <= 960 * 0.6 + 1
+            && v.bounds.contains(mp.frame)
+            && (v.toast.map { v.bounds.contains($0.frame) } ?? false)
+            && (v.modal.map { v.bounds.contains($0.panel.frame) } ?? false)
+        v.closeModal(animated: false)
+        v.hideToast()
+
+        // Top-anchored Switcher (0.28) and Scenes (0.22) opened on 860x600 stay at their top anchor on 2560x1440.
+        v.setFrameSize(CGSize(width: 860, height: 600))
+        v.openSwitcher()
+        v.setFrameSize(CGSize(width: 2560, height: 1440))
+        let expandedSwitcherTopOK =
+            v.modal.map {
+                v.bounds.contains($0.panel.frame) && abs($0.panel.frame.maxY - 1440 * 0.72) < 4
+            } ?? false
+        v.closeModal(animated: false)
+        v.setFrameSize(CGSize(width: 860, height: 600))
+        let sceneStoreURL = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "chukki-modal-scenes-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: sceneStoreURL) }
+        v.openScenes(SceneStore(url: sceneStoreURL))
+        v.setFrameSize(CGSize(width: 2560, height: 1440))
+        let expandedScenesTopOK =
+            v.modal.map {
+                v.bounds.contains($0.panel.frame) && abs($0.panel.frame.maxY - 1440 * 0.78) < 4
+            } ?? false
+        v.closeModal(animated: false)
+        ok(
+            "transient overlays dismiss/clamp on resize and top-anchored modals preserve their top anchor",
+            popClamped && shrunkOK && expandedSwitcherTopOK && expandedScenesTopOK)
+    }
+
+    // cleanupInterruptedPageFull restores .overview, .stack, and .focus, and restoreLidPageWas restores focusSize.
+    do {
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1512, height: 944))
+        v.wantsLayer = true
+        v.places = [CGRect(x: 4000, y: 4000, width: 1512, height: 944)]
+        let origSize = CGSize(width: 1100, height: 700)
+        let a = v.add(id: 99561, window: nil2(), size: origSize, centre: .zero, appearing: false)
+        let b = v.add(id: 99562, window: nil2(), size: origSize, centre: CGPoint(x: 1300, y: 0), appearing: false)
+        a.staged = true
+        b.staged = true
+
+        // (a) Overview + PageFull restores savedCam.
+        let savedOverviewCam = Camera(scale: 0.55, offset: CGPoint(x: 420, y: 310))
+        v.page = (a.id, origSize, true)
+        v.pageOrigin = .overview(was: origSize, cam: savedOverviewCam, nearFull: false)
+        v.full = (a.id, origSize)
+        v.solid(true)
+        v.cam = Camera(scale: 1.5, offset: .zero)
+        v.apply()
+        v.cleanupInterruptedPageFull(a, clearFocusFull: true)
+        let overviewRestored = !v.bg.isHidden && v.full == nil && v.cam.near(v.adaptCamera(savedOverviewCam))
+
+        // (b) Stack + PageFull restores fittedZoom and savedCam for a stacked tile.
+        let smallTop = v.add(
+            id: 99563, window: nil2(), size: CGSize(width: 880, height: 560), centre: CGPoint(x: 1300, y: 0),
+            appearing: false)
+        smallTop.staged = true
+        v.piles = [[smallTop.id, a.id]]
+        let savedStackCam = Camera(scale: 0.6, offset: CGPoint(x: 500, y: 350))
+        v.page = (a.id, origSize, true)
+        v.pageOrigin = .stack(was: origSize, cam: savedStackCam, wasFan: nil, fittedZoom: (own: 1.0, fit: 0.8))
+        v.full = (a.id, origSize)
+        v.solid(true)
+        v.cleanupInterruptedPageFull(a, clearFocusFull: true)
+        let stackRestored =
+            !v.bg.isHidden && v.fitted[a.id] != nil && v.cam.near(v.adaptCamera(savedStackCam))
+        v.piles = []
+        v.fitted.removeAll()
+        v.forget(smallTop)
+
+        // (c) Focus + PageFull + lid-open restore sets t.want == focusSize (not oversized stage rect) and cam == tileView(t).
+        a.size = CGSize(width: 1808, height: 1135)
+        a.want = nil
+        v.full = (a.id, origSize)
+        v.focus = a
+        v.page = (a.id, origSize, false)
+        v.pageOrigin = .focus(was: origSize)
+        v.cleanupInterruptedPageFull(a, clearFocusFull: false)
+        let clearedAfterInterrupt = a.want == v.focusSize && v.cam.near(v.tileView(a))
+        a.want = nil
+        v.lidPageWas = (id: a.id, size: origSize)
+        v.restoreLidPageWas()
+        let lidOpenFocusOK =
+            clearedAfterInterrupt && v.lidPageWas == nil && a.want == v.focusSize && v.cam.near(v.tileView(a))
+        ok(
+            "cleanupInterruptedPageFull restores overview/stack/focus origins and lid-open restore targets focusSize",
+            overviewRestored && stackRestored && lidOpenFocusOK)
+    }
+
+    // With places empty (clamshell / lid closed), focusSplitPair and openSplit refuse without blacking out canvas.
+    do {
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        v.wantsLayer = true
+        v.places = []
+        let a = v.add(
+            id: 99571, window: nil2(), size: CGSize(width: 1000, height: 700), centre: .zero, appearing: false)
+        let b = v.add(
+            id: 99572, window: nil2(), size: CGSize(width: 1000, height: 700), centre: CGPoint(x: 1200, y: 0),
+            appearing: false)
+        a.staged = true
+        b.staged = true
+        v.focus = a
+        v.focusSplitPair()
+        let focusSplitBlocked = v.splitPair == nil && !v.bg.isHidden
+        let sp = SplitPair(
+            left: a.id, right: b.id, leftWas: a.size, rightWas: b.size, leftZoom: 1, rightZoom: 1, ratio: .even)
+        v.openSplit(sp, on: a)
+        let openSplitBlocked = v.splitPair == nil && !v.bg.isHidden
+        ok(
+            "focusSplitPair and openSplit refuse cleanly when places are empty",
+            focusSplitBlocked && openSplitBlocked)
+    }
+
+    // Non-plain-unlock wake marks lookDue = true even while outOfSight == true so return-to-sight runs refresh().
+    do {
+        let savedAway = testAway
+        let savedGate = DisplayGate.lastChange
+        defer {
+            testAway = savedAway
+            DisplayGate.lastChange = savedGate
+        }
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1200, height: 800))
+        v.wantsLayer = true
+        testAway = true
+        _ = v.syncVisibilityState()
+        v.systemAsleep = true
+        v.lookDue = false
+        v.wakePending = true  // keep test synchronous without spinning delayed wake timers
+        v.handleSystemWakeNotification(Notification(name: NSWorkspace.didWakeNotification))
+        let sleepWakeMarked = v.outOfSight && v.lookDue && !v.systemAsleep
+        v.lookDue = false
+        v.systemAsleep = false
+        v.handleSystemWakeNotification(Notification(name: .init("com.apple.screenIsUnlocked")))
+        let plainUnlockUntouched = !v.lookDue
+        ok(
+            "non-plain-unlock wake sets lookDue while out of sight without affecting plain unlock",
+            sleepWakeMarked && plainUnlockUntouched)
+    }
+
+    // Scenes save viewToSave/centres/sizeKept in Focus & Fan, adapt off-screen cameras, and guard page != nil.
+    do {
+        let storeURL = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "chukki-scenes-test-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: storeURL) }
+        let store = SceneStore(url: storeURL)
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1512, height: 944))
+        v.wantsLayer = true
+        v.piles = []
+        v.places = [CGRect(x: 4000, y: 4000, width: 1512, height: 944)]
+        let origSize = CGSize(width: 1050, height: 680)
+        let a = v.add(
+            id: 99581, window: nil2(), size: origSize, centre: CGPoint(x: 100, y: 50), appearing: false)
+        let b = v.add(
+            id: 99582, window: nil2(), size: origSize, centre: CGPoint(x: 100, y: 50), appearing: false)
+        a.tabTitle = "Alpha"
+        b.tabTitle = "Beta"
+        a.staged = true
+        b.staged = true
+
+        // Save during Focus Mode: camera matches viewToSave and tile size matches sizeKept(a).
+        let preFocus = Camera(scale: 0.5, offset: CGPoint(x: 320, y: 240))
+        v.lookout = preFocus
+        v.full = (a.id, origSize)
+        a.size = v.focusSize
+        v.cam = v.tileView(a)
+        v.apply()
+        let focusScene = v.saveScene(named: "FocusSave", store: store)
+        let expectedFocusView = v.viewToSave
+        let focusCamMatch =
+            abs(focusScene.camera.scale - Double(expectedFocusView.scale)) < 0.001
+            && abs(focusScene.camera.offsetX - Double(expectedFocusView.offset.x)) < 1
+        let focusTileMatch =
+            focusScene.tiles.first { $0.fingerprint.lastWindowID == a.id }.map {
+                abs($0.width - Double(origSize.width)) < 1 && abs($0.height - Double(origSize.height)) < 1
+            } == true
+        let focusSceneOK = focusCamMatch && focusTileMatch
+        v.full = nil
+        a.size = origSize
+
+        // Save during Fanned Stack: camera matches viewToSave and positions match centres().
+        v.piles = [[a.id, b.id]]
+        v.settlePiles()
+        let preFan = Camera(scale: 0.45, offset: CGPoint(x: 200, y: 180))
+        v.cam = preFan
+        v.apply()
+        v.fanOut(a)
+        let fanCentres = v.centres()
+        let fanScene = v.saveScene(named: "FanSave", store: store)
+        let expectedFanView = v.viewToSave
+        let fanCamMatch = abs(fanScene.camera.scale - Double(expectedFanView.scale)) < 0.001
+        let fanPosMatch = fanScene.tiles.allSatisfy { st in
+            guard let c = fanCentres[st.fingerprint.lastWindowID] else { return false }
+            return abs(st.x - Double(c.x)) < 1 && abs(st.y - Double(c.y)) < 1
+        }
+        let fanSceneOK = fanCamMatch && fanPosMatch
+        v.gather(follow: false)
+
+        // Apply with off-screen camera (50000, 50000) adapts onto visible tiles; applying while page != nil returns 0.
+        let offScreenScene = CanvasScene(
+            id: "offscreen-scene", name: "Offscreen", icon: "sparkles", updatedAt: 0,
+            camera: SavedCamera(scale: 0.6, offsetX: 50_000, offsetY: 50_000),
+            tiles: focusScene.tiles)
+        let applied = v.applyScene(offScreenScene)
+        let adaptedCamOK = applied > 0 && v.showsVisibleTile(at: v.fly?.to ?? v.cam)
+        v.fly = nil
+        v.page = (a.id, origSize, false)
+        let blockedInPage = v.applyScene(offScreenScene) == 0
+        v.page = nil
+        ok(
+            "Scenes save overview geometry from Focus/Fan, adapt off-screen cameras, and guard active PageFull",
+            focusSceneOK && fanSceneOK && adaptedCamOK && blockedInPage)
+    }
+
+    // Graveyard restores zoom/size/name/colour after launchIDs expire, and non-Chrome isAskedWindow checks profile.
+    do {
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        v.wantsLayer = true
+        v.seeded = true
+        v.launchIDs = []
+        let customSize = CGSize(width: 1100, height: 700)
+        let old = v.add(
+            id: 99591, window: nil2(), size: customSize, centre: CGPoint(x: 240, y: -120), appearing: false)
+        old.tabTitle = "Project Docs"
+        v.setSize(old, size: customSize, zoom: 0.7, centre: old.layer.position)
+        v.tileNames[String(old.id)] = "Docs"
+        v.tileColours[String(old.id)] = "Amber"
+        v.recordGraveyard(old)
+        v.forget(old)
+        v.savePlaces()
+        let reborn = v.add(
+            id: 99592, window: nil2(), size: CanvasView.workSize, centre: .zero, appearing: false)
+        reborn.tabTitle = "Project Docs"
+        let matched = v.takeGraveyardMatch(title: "Project Docs", bundleID: nil)
+        if let matched { v.applyGraveyardRestore(matched, to: reborn) }
+        let restoredAllFour =
+            matched != nil && abs(reborn.zoom - 0.7) < 0.001 && reborn.size == customSize
+            && v.tileNames[String(reborn.id)] == "Docs" && v.tileColours[String(reborn.id)] == "Amber"
+        v.tileNames.removeValue(forKey: String(reborn.id))
+        v.tileColours.removeValue(forKey: String(reborn.id))
+        UserDefaults.standard.removeObject(forKey: "names")
+        UserDefaults.standard.removeObject(forKey: "colours")
+
+        let braveID = "com.brave.Browser"
+        let rejectsOtherProfile = !isAskedWindow(
+            "New Tab - Brave \u{2013} Personal", profile: "Work", incognito: false, profiles: 2, bundleID: braveID)
+        let acceptsAskedProfile = isAskedWindow(
+            "New Tab - Brave \u{2013} Work", profile: "Work", incognito: false, profiles: 2, bundleID: braveID)
+        ok(
+            "graveyard restores zoom/size/name/colour after launchIDs expire and multi-profile Brave matching filters profiles",
+            restoredAllFour && rejectsOtherProfile && acceptsAskedProfile)
+    }
+}
+
+private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
+    let savedGate = DisplayGate.lastChange
+    defer { DisplayGate.lastChange = savedGate }
+    func makeCanvas(size: CGSize = CGSize(width: 1728, height: 1117)) -> (CanvasView, NSWindow) {
+        let v = CanvasView(frame: CGRect(origin: .zero, size: size))
+        v.wantsLayer = true
+        let w = CanvasWindow(contentRect: v.bounds, styleMask: .borderless, backing: .buffered, defer: true)
+        w.isReleasedWhenClosed = false
+        w.contentView = v
+        return (v, w)
+    }
+
+    // 1. Warp-in-flight race suite + onCanvas off-stage guard + clampPointerOffStage preserved warpAt.
+    do {
+        let (v, _) = makeCanvas()
+        var warped: [CGPoint] = []
+        let savedSeen = seenAt
+        let savedWarp = lastWarp
+        let savedWarpTo = lastWarpTo
+        warpHook = { warped.append($0) }
+        defer {
+            warpHook = nil
+            seenAt = savedSeen
+            lastWarp = savedWarp
+            lastWarpTo = savedWarpTo
+        }
+        let stage = CGRect(x: 1728, y: 1117, width: 1808, height: 1135)
+        let place0 = CGRect(x: 1800, y: 1159, width: 1704, height: 1041)
+        v.stageBounds = Area(each: [stage])
+        v.places = [place0]
+        v.stageParts = 1
+        let t = v.add(id: 9701, window: nil2(), size: place0.size, centre: .zero, appearing: false)
+        t.staged = true
+        v.focus = t
+        v.cam = v.tileView(t)
+        v.apply()
+
+        // Race A: goIn in flight (real-screen queued .mouseMoved must NOT exit with "off the stage").
+        v.hold = .inside(t)
+        seenAt = CGPoint(x: 800, y: 500)
+        warp(CGPoint(x: 2600, y: 1650))
+        warped.removeAll()
+        v.testPointerEvent(type: .mouseMoved, delta: CGPoint(x: 2, y: 0), preReadStage: CGPoint(x: 802, y: 500))
+        ok(
+            "warpInFlight prevents goIn queued mouseMoved from firing off-the-stage exit",
+            v.inside === t && lastWarp > 0)
+
+        // Race B: goOut/leaveTile in flight (stage queued .mouseMoved must NOT clamp to real corner).
+        v.hold = .away(t, nil)
+        seenAt = CGPoint(x: 800, y: 500)
+        warp(CGPoint(x: 800, y: 500))
+        warped.removeAll()
+        v.testPointerEvent(type: .mouseMoved, delta: CGPoint(x: 1, y: 0), preReadStage: CGPoint(x: 2600, y: 1650))
+        ok("warpInFlight prevents goOut queued mouseMoved from clamping onto corner", warped.isEmpty && lastWarp > 0)
+
+        // Race C: enterPip in flight (real-screen queued .mouseMoved must NOT call leavePip).
+        let pTile = Tile(id: 9702, window: nil2(), size: CGSize(width: 400, height: 225), origin: .zero)
+        v.pip = pTile
+        v.pipStageFrame = CGRect(x: 3000, y: 1800, width: 400, height: 225)
+        v.updateMini()
+        v.pipInside = true
+        warp(CGPoint(x: 3200, y: 1900))
+        warped.removeAll()
+        v.testPointerEvent(type: .mouseMoved, delta: CGPoint(x: 1, y: 0), preReadStage: CGPoint(x: 800, y: 500))
+        ok("warpInFlight prevents enterPip queued mouseMoved from calling leavePip", v.pipInside && warped.isEmpty)
+        v.pipInside = false
+        v.endMini()
+        v.pip = nil
+
+        // onCanvas off-stage guard: passing real-screen p returns seenAt instead of clamping to (2, 2).
+        v.hold = .inside(t)
+        seenAt = CGPoint(x: 780, y: 490)
+        let mappedOffStage = v.onCanvas(t, CGPoint(x: 780, y: 490))
+        ok(
+            "onCanvas off-stage guard returns seenAt instead of clamping to (2, 2)",
+            mappedOffStage == CGPoint(x: 780, y: 490))
+
+        // clampPointerOffStage uses seenAt + delta when jumped with preserved warpAt within 50 ms.
+        v.hold = .free
+        let realScreen = NSScreen.screens.first { !isChukkiStage($0.displayID) }.map { flipY($0.frame) }
+        if let realScreen, !stage.contains(CGPoint(x: realScreen.midX, y: realScreen.midY)) {
+            let safeSeen = CGPoint(x: realScreen.midX, y: realScreen.midY)
+            seenAt = safeSeen
+            let freshWarpAt = CACurrentMediaTime()
+            lastWarp = 0  // even if cleared, preserved warpAt lets seenAt + delta run
+            warped.removeAll()
+            v.clampPointerOffStage(
+                CGPoint(x: stage.minX + 50, y: stage.minY + 50), delta: CGPoint(x: 4, y: -3), jumped: true,
+                warpAt: freshWarpAt)
+            ok(
+                "clampPointerOffStage preserves seenAt when jumped within 50 ms",
+                warped.last.map { hypot($0.x - safeSeen.x, $0.y - safeSeen.y) < 10 } == true)
+        }
+    }
+
+    // 2. PageFull cursor screen-anchor invariance across pageStart, crop refine, narrowStage, Sizes.sized, and pageEnd.
+    do {
+        let (v, _) = makeCanvas()
+        var warped: [CGPoint] = []
+        let savedSeen = seenAt
+        let savedWarp = lastWarp
+        let savedWarpTo = lastWarpTo
+        warpHook = { warped.append($0) }
+        defer {
+            warpHook = nil
+            seenAt = savedSeen
+            lastWarp = savedWarp
+            lastWarpTo = savedWarpTo
+        }
+        let wideStage = CGRect(x: 1728, y: 1117, width: 3616, height: 1135)
+        let p0 = CGRect(x: 1800, y: 1159, width: 1704, height: 1041)
+        let p1 = CGRect(x: 3608, y: 1159, width: 1704, height: 1041)
+        v.stageBounds = Area(each: [wideStage])
+        v.places = [p0, p1]
+        v.stageParts = 2
+        let t = v.add(id: 9710, window: nil2(), size: p0.size, centre: .zero, appearing: false)
+        t.staged = true
+        t.slot = 0
+        v.focus = t
+        v.cam = v.tileView(t)
+        v.apply()
+
+        func screenOfStage(_ tile: Tile, _ stagePt: CGPoint) -> CGPoint? {
+            guard let r = v.place(tile), let win = v.window else { return nil }
+            let at = v.drawn(stagePt, tile, r)
+            let q = win.convertPoint(toScreen: v.convert(at, to: nil))
+            return CGPoint(x: q.x, y: mainTop() - q.y)
+        }
+
+        // Entering PageFull from slot 0 (left half of screen) preserves seenAt <= 1 pt.
+        let keepLeft = v.screenRect(t).origin.applying(.init(translationX: 260, y: 310))
+        v.hold = .inside(t)
+        seenAt = keepLeft
+        warped.removeAll()
+        v.pageStart(t)
+        let afterStartStage = warped.last
+        let afterStartScreen = afterStartStage.flatMap { screenOfStage(t, $0) }
+        let startOK =
+            seenAt == keepLeft
+            && afterStartScreen.map { hypot($0.x - keepLeft.x, $0.y - keepLeft.y) <= 1.0 } == true
+        ok("pageStart wide 2-place slot 0 preserves seenAt within 1 pt", startOK)
+
+        // Wide-stage crop refinement (2018 -> 1808, minX +105) preserves seenAt <= 1 pt.
+        let refined = CGRect(x: 2632, y: 1117, width: 1808, height: 1135)
+        v.pageWideCrop = refined
+        t.region = refined
+        warped.removeAll()
+        v.reanchorPointerPreservingSeenAt(t, keep: keepLeft)
+        let refinedScreen = warped.last.flatMap { screenOfStage(t, $0) }
+        ok(
+            "waitAndRefineWideCrop reanchor preserves seenAt within 1 pt",
+            seenAt == keepLeft && refinedScreen.map { hypot($0.x - keepLeft.x, $0.y - keepLeft.y) <= 1.0 } == true)
+
+        // Narrowing stage (3616 -> 1808) with pointer in right half keeps inside === t and seenAt <= 1 pt.
+        let keepRight = v.screenRect(t).origin.applying(.init(translationX: 1450, y: 520))
+        seenAt = keepRight
+        v.reanchorPointerPreservingSeenAt(t, keep: keepRight)
+        let narrowStage = CGRect(x: 1728, y: 1117, width: 1808, height: 1135)
+        v.pageWideCrop = nil
+        v.stageParts = 1
+        v.stageBounds = Area(each: [narrowStage])
+        t.region = v.stageRect(t)
+        warped.removeAll()
+        v.reanchorPointerPreservingSeenAt(t, keep: keepRight)
+        let narrowTarget = warped.last
+        let narrowScreen = narrowTarget.flatMap { screenOfStage(t, $0) }
+        ok(
+            "narrowStage reanchor lands inside narrowed rect and preserves seenAt within 1 pt",
+            v.inside === t && narrowTarget.map { narrowStage.contains($0) } == true && seenAt == keepRight
+                && narrowScreen.map { hypot($0.x - keepRight.x, $0.y - keepRight.y) <= 1.0 } == true)
+
+        // Sizes.sized during PageFull snaps cam BEFORE reanchor warp, preserves seenAt, and apply() updates lastMove.
+        let prevSize = t.size
+        t.sizing = (CACurrentMediaTime(), nil, prevSize, nil)
+        t.size = narrowStage.size
+        warped.removeAll()
+        v.lastMove = 0
+        v.sized(t)
+        let sizedScreen = warped.last.flatMap { screenOfStage(t, $0) }
+        ok(
+            "Sizes.sized snaps PageFull cam before reanchor warp and updates lastMove",
+            v.cam.near(v.tileView(t)) && seenAt == keepRight && v.lastMove > 0
+                && sizedScreen.map { hypot($0.x - keepRight.x, $0.y - keepRight.y) <= 1.0 } == true)
+        ok(
+            "shouldDeferLinkToHand is false when hand is nil/unaimed or immediately after apply()",
+            !v.shouldDeferLinkToHand(now: CACurrentMediaTime()))
+
+        // PageFull edgeToEdge is false and backIn allows bottom-left / bottom-right corners.
+        ok("edgeToEdge is false during PageFull", !v.edgeToEdge(t))
+
+        // pageEnd back to Overview when keepSeen falls outside restored tile releases cleanly at exact keepSeen.
+        let overviewCam = Camera(scale: 0.35, offset: CGPoint(x: 120, y: 120))
+        v.pageOrigin = .overview(was: p0.size, cam: overviewCam, nearFull: false)
+        let winTopRight = v.window!.convertPoint(toScreen: v.convert(CGPoint(x: 1690, y: 40), to: nil))
+        let outsideKeep = CGPoint(x: winTopRight.x, y: mainTop() - winTopRight.y)
+        seenAt = outsideKeep
+        v.hold = .inside(t)
+        warped.removeAll()
+        v.pageCover = nil
+        v.pageEnd(t)
+        let endDeadline = CACurrentMediaTime() + 0.5
+        while v.inside != nil && CACurrentMediaTime() < endDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        ok(
+            "pageEnd to Overview releases inside cleanly at exact keepSeen when outside restored tile",
+            v.inside == nil && v.away == nil && seenAt == outsideKeep && warped.last == outsideKeep)
+    }
+
+    // 3. PageFull display-corner slip + wide-stage 16 pt horizontal slack + transparent cursor recovery.
+    do {
+        let (v, _) = makeCanvas()
+        var warped: [CGPoint] = []
+        let savedSeen = seenAt
+        let savedWarp = lastWarp
+        let savedWarpTo = lastWarpTo
+        warpHook = { warped.append($0) }
+        defer {
+            warpHook = nil
+            seenAt = savedSeen
+            lastWarp = savedWarp
+            lastWarpTo = savedWarpTo
+        }
+        let realRect =
+            NSScreen.screens.first { !isChukkiStage($0.displayID) }.map { flipY($0.frame) }
+            ?? CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        let stage = CGRect(x: realRect.maxX, y: realRect.maxY, width: 1808, height: 1135)
+        v.stageBounds = Area(each: [stage])
+        v.places = [CGRect(x: stage.minX + 72, y: stage.minY + 42, width: 1704, height: 1041)]
+        v.stageParts = 1
+        let t = v.add(id: 9715, window: nil2(), size: stage.size, centre: .zero, appearing: false)
+        t.staged = true
+        v.focus = t
+        v.full = (t.id, stage.size)
+        v.page = (t.id, stage.size, false)
+        v.cam = v.tileView(t)
+        v.apply()
+        v.hold = .inside(t)
+        lastWarp = 0
+        let cornerSeen = CGPoint(x: realRect.minX + 4, y: realRect.minY + 4)
+        seenAt = cornerSeen
+        warped.removeAll()
+        v.testPointerEvent(
+            type: .mouseMoved, delta: CGPoint(x: -1, y: -1),
+            preReadStage: CGPoint(x: realRect.maxX - 1, y: realRect.maxY - 1))
+        ok(
+            "display-corner slip exits cleanly at seenAt with yours=true instead of stranding at opposite corner",
+            v.inside == nil && v.away === t && seenAt == cornerSeen && warped.last == cornerSeen)
+
+        // Wide-stage pageWideCrop 16 pt horizontal slack reaches edgeReleaseDecision without warp-clamping back.
+        let wideStage = CGRect(x: realRect.maxX, y: realRect.maxY, width: 3616, height: 1135)
+        let crop = CGRect(x: wideStage.minX + 799, y: wideStage.minY, width: 2018, height: 1135)
+        v.stageBounds = Area(each: [wideStage])
+        v.stageParts = 2
+        v.pageWideCrop = crop
+        t.size = crop.size
+        v.setSize(t, centre: .zero)
+        v.cam = v.tileView(t)
+        v.apply()
+        v.hold = .inside(t)
+        v.edgeDwellStart = 0
+        lastWarp = 0
+        warped.removeAll()
+        // Push 8 pt past left edge of crop (inside 16 pt slack): must arm edgeDwellStart instead of warping back.
+        v.testPointerEvent(
+            type: .mouseMoved, delta: CGPoint(x: -8, y: 0),
+            preReadStage: CGPoint(x: crop.minX - 8, y: crop.midY))
+        ok(
+            "wide-stage pageWideCrop 16 pt slack lets edge pushes arm edgeReleaseDecision without clamping",
+            v.inside === t && v.edgeDwellStart > 0 && warped.isEmpty)
+
+        // Transparent cursor recovery: resetTransparentCursorToArrow restores .arrow immediately on frame 0,
+        // and refreshCursorShape is not blocked by edgePast != 0 while lastCursorTransparent is true.
+        v.lastCursorTransparent = true
+        v.edgePast = 12
+        v.cursor.contents = nil
+        v.resetTransparentCursorToArrow()
+        let recoveredArrow = !v.lastCursorTransparent && v.cursorHasArtwork && (hand != nil || v.cursor.contents != nil)
+        v.edgePast = 0
+        ok("resetTransparentCursorToArrow clears transparent flag and paints arrow immediately", recoveredArrow)
+
+        // Hand.isAimed, Hand.aim(nil) clearing putting/token, and Hand.aim(changedMap) pace reset.
+        if let testHand = Hand(v, moved: {}) {
+            defer { testHand.stop() }
+            let initiallyUnaimed = !testHand.isAimed
+            let m1 = HandMap(
+                r: CGRect(x: 1800, y: 1159, width: 1704, height: 1041),
+                v: CGRect(x: 0, y: 0, width: 1728, height: 1117),
+                b: v.bounds, k: 1.0, whole: false,
+                stage: CGRect(x: 1728, y: 1117, width: 1808, height: 1135))
+            testHand.aim(m1)
+            let aimedNow = testHand.isAimed
+            testHand.put(CGPoint(x: 2200, y: 1500)) {}
+            testHand.aim(nil)
+            let unaimedAfterNil = !testHand.isAimed
+            let m2 = HandMap(
+                r: CGRect(x: 2527, y: 1117, width: 2018, height: 1135),
+                v: CGRect(x: 0, y: 0, width: 1728, height: 1117),
+                b: v.bounds, k: 0.85, whole: false,
+                stage: CGRect(x: 1728, y: 1117, width: 3616, height: 1135))
+            testHand.aim(m1)
+            testHand.aim(m2)
+            let reAimedOnChange = testHand.isAimed
+            testHand.aim(nil)
+            ok(
+                "Hand.isAimed tracks aim state and aim(nil) cleanly clears active put state",
+                initiallyUnaimed && aimedNow && unaimedAfterNil && reAimedOnChange && !testHand.isAimed)
+        }
+    }
+
+    // 4. Idle / normal-tile zero-reposition suite: leaveForAWhile, enterIfPointerOver (goInNow), idle mini, rebalancePinnedSlots.
+    do {
+        let (v, _) = makeCanvas()
+        var warped: [CGPoint] = []
+        let savedSeen = seenAt
+        let savedWarp = lastWarp
+        let savedWarpTo = lastWarpTo
+        warpHook = { warped.append($0) }
+        defer {
+            warpHook = nil
+            seenAt = savedSeen
+            lastWarp = savedWarp
+            lastWarpTo = savedWarpTo
+        }
+        let stage = CGRect(x: 1728, y: 1117, width: 3616, height: 1135)
+        let p0 = CGRect(x: 1800, y: 1159, width: 1704, height: 1041)
+        let p1 = CGRect(x: 3608, y: 1159, width: 1704, height: 1041)
+        v.stageBounds = Area(each: [stage])
+        v.places = [p0, p1]
+        v.stageParts = 2
+        let a = v.add(id: 9720, window: nil2(), size: CGSize(width: 900, height: 600), centre: .zero, appearing: false)
+        let b = v.add(
+            id: 9721, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 1100, y: 0),
+            appearing: false)
+        a.staged = true
+        b.staged = true
+        a.slot = 0
+        b.slot = 0
+        v.cam = v.allView()!
+        v.apply()
+
+        // leaveForAWhile saves seenAt (not stage coords).
+        let parkedPt = CGPoint(x: 512, y: 410)
+        v.hold = .inside(a)
+        v.leaveForAWhile(a, CGPoint(x: 2000, y: 1300)) {
+            v.endInside(why: "screenshot", to: parkedPt, yours: true)
+            seenAt = parkedPt
+        }
+        let savedSpotAt: CGPoint? = if case .away(_, let s?) = v.hold { s.at } else { nil }
+        ok("leaveForAWhile saves seenAt rather than async stage coords", savedSpotAt == parkedPt)
+
+        // enterIfPointerOver (backing goInNow) drops when pointer moved off tile a, enters when over tile a.
+        v.hold = .free
+        let offTilePt = CGPoint(x: 20, y: 20)
+        warped.removeAll()
+        let enteredOff = v.enterIfPointerOver(a, at: offTilePt)
+        let aRect = v.screenRect(a)
+        let onTilePt = CGPoint(x: aRect.midX, y: aRect.midY)
+        let enteredOn = v.enterIfPointerOver(a, at: onTilePt)
+        ok(
+            "enterIfPointerOver rejects pointer moved off tile and enters at current point when on tile",
+            !enteredOff && enteredOn && v.inside === a)
+
+        // Idle pointer under MiniPlayer (.own with movedDist == 0) must NOT be kicked out of tile.
+        let pTile = Tile(id: 9722, window: nil2(), size: CGSize(width: 400, height: 225), origin: .zero)
+        v.pip = pTile
+        v.pipStageFrame = CGRect(x: 4000, y: 1400, width: 400, height: 225)
+        a.size = p0.size
+        v.setSize(a, centre: .zero)
+        v.cam = v.tileView(a)
+        v.apply()
+        v.updateMini()
+        if let m = v.mini {
+            m.layoutSubtreeIfNeeded()
+            v.hold = .inside(a)
+            lastWarp = 0
+            let picCenterView = CGPoint(
+                x: m.frame.minX + m.pipPictureRect.midX, y: m.frame.minY + m.pipPictureRect.midY)
+            let qWin = v.window!.convertPoint(toScreen: v.convert(picCenterView, to: nil))
+            let screenPt = CGPoint(x: qWin.x, y: mainTop() - qWin.y)
+            if let stagePt = v.onStage(a, screenPt), p0.contains(stagePt) {
+                v.testPointerEvent(type: .mouseMoved, delta: .zero, preReadStage: stagePt)
+                let stayedIdle = v.inside === a
+                v.testPointerEvent(type: .mouseMoved, delta: CGPoint(x: 5, y: 0), preReadStage: stagePt)
+                let exitedOnMove = v.inside == nil
+                ok(
+                    "MiniPlayer under stationary pointer never kicks out idle cursor, exits on real move",
+                    stayedIdle && exitedOnMove)
+            } else {
+                ok("MiniPlayer under stationary pointer test setup", false)
+            }
+        }
+        v.endMini()
+        v.pip = nil
+
+        // rebalancePinnedSlots exits inside cleanly at seenAt when inside's slot changes.
+        v.hold = .inside(a)
+        let keepPin = CGPoint(x: 640, y: 420)
+        seenAt = keepPin
+        v.pinnedLive = [b.id]
+        a.slot = 0
+        b.slot = 0
+        warped.removeAll()
+        v.rebalancePinnedSlots()
+        ok(
+            "rebalancePinnedSlots exits inside cleanly at seenAt when moving inside tile's slot",
+            a.slot == 1 && v.inside == nil && v.away === a && seenAt == keepPin && warped.last == keepPin)
+    }
+
+    // 5. PiP Hover-jump invariance, layout clearances, resize miniCorner guard, hit zones, leavePip(keepBar:),
+    // lifecycle & accessibility/theme parity.
+    do {
+        let (v, win) = makeCanvas()
+        var warped: [CGPoint] = []
+        let savedSeen = seenAt
+        let savedWarp = lastWarp
+        let savedWarpTo = lastWarpTo
+        let savedCorner = UserDefaults.standard.object(forKey: "miniCorner")
+        let savedWide = UserDefaults.standard.object(forKey: "miniWide")
+        warpHook = { warped.append($0) }
+        defer {
+            warpHook = nil
+            seenAt = savedSeen
+            lastWarp = savedWarp
+            lastWarpTo = savedWarpTo
+            if let savedCorner {
+                UserDefaults.standard.set(savedCorner, forKey: "miniCorner")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "miniCorner")
+            }
+            if let savedWide {
+                UserDefaults.standard.set(savedWide, forKey: "miniWide")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "miniWide")
+            }
+            UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+            HotSettings.shared.refresh()
+        }
+        let hostTile = v.add(
+            id: 9730, window: nil2(), size: CGSize(width: 1200, height: 800), centre: .zero, appearing: false)
+        hostTile.staged = true
+        hostTile.ownerPid = 4242
+        hostTile.media = .audio
+        hostTile.soundAt = 1
+        hostTile.song = Song(title: "Test Track", by: "Artist", cover: CGRect(x: 0, y: 0, width: 0.1, height: 0.1))
+        let pTile = Tile(id: 9731, window: nil2(), size: CGSize(width: 480, height: 270), origin: .zero)
+        pTile.ownerPid = 4242
+        v.pip = pTile
+        v.stageBounds = Area(each: [CGRect(x: 1728, y: 1117, width: 1808, height: 1135)])
+        v.places = [CGRect(x: 1800, y: 1159, width: 1704, height: 1041)]
+        v.pipStageFrame = CGRect(x: 2900, y: 1800, width: 480, height: 270)
+        v.makeMap()
+        v.layoutPlay()
+        v.updateMini()
+        guard let m = v.mini, let pb = v.playBar else {
+            ok("PiP + PlayBar test setup", false)
+            return
+        }
+        m.layoutSubtreeIfNeeded()
+
+        // Hover-jump invariance: miniFrame is bit-for-bit identical across playBar alpha 0 vs 1 (want == 0),
+        // and shifts upward cleanly ONLY when playBar.want == 1.
+        UserDefaults.standard.set(1, forKey: "miniCorner")  // bottom-right
+        pb.alphaValue = 0
+        let fAlpha0 = v.miniFrame(m)
+        pb.alphaValue = 1
+        let fAlpha1 = v.miniFrame(m)
+        let evHover = NSEvent.mouseEvent(
+            with: .mouseMoved, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        pb.mouseEntered(with: evHover)
+        let endWant = CACurrentMediaTime() + 1.0
+        while pb.want != 1 && CACurrentMediaTime() < endWant {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        let fExpanded = v.miniFrame(m)
+        pb.mouseExited(with: evHover)
+        let endClose = CACurrentMediaTime() + 1.0
+        while pb.want != 0 && CACurrentMediaTime() < endClose {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        ok(
+            "miniFrame is invariant across playBar alphaValue 0 vs 1 and lifts only when playBar.want == 1",
+            fAlpha0 == fAlpha1 && fExpanded.minY > fAlpha1.minY + 40)
+
+        // Bottom-left toolbar clearances: Top toolbar -> 16 - halo; Left toolbar -> aboveBar - halo.
+        UserDefaults.standard.set(0, forKey: "miniCorner")
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": "Graphite", "toolbarPlace": "Top"], forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        let blTop = v.miniFrame(m)
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": "Graphite", "toolbarPlace": "Left"], forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        let blLeft = v.miniFrame(m)
+        ok(
+            "bottom-left miniFrame reserves 16 - halo for Top toolbar and aboveBar - halo for Left toolbar",
+            abs(blTop.minY - (16 - MiniPlayer.halo)) < 0.5
+                && abs(blLeft.minY - (CanvasView.aboveBar - MiniPlayer.halo)) < 0.5)
+
+        // Top-right clears map when showMap == true.
+        UserDefaults.standard.set(3, forKey: "miniCorner")
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": "Graphite", "showMap": true], forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        v.mapWant = 0
+        let trMapCollapsed = v.miniFrame(m)
+        v.mapWant = 1
+        let trMapExpanded = v.miniFrame(m)
+        v.mapWant = 0
+        ok(
+            "top-right miniFrame clears top-right map when showMap is enabled",
+            trMapCollapsed.maxY <= v.bounds.height - (Shelf.edge + Shelf.rest + 12) + 0.5
+                && trMapExpanded.maxY < trMapCollapsed.maxY - 80)
+
+        // isPip width clamps to <= bounds.width * 0.6 and setFrameSize re-clamps mini inside shrunk bounds.
+        UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        v.miniWide = 5000
+        let clampedBig = v.miniFrame(m)
+        let bigPicW = clampedBig.width - 2 * MiniPlayer.halo
+        v.setFrameSize(CGSize(width: 900, height: 600))
+        let shrunkContained = v.bounds.insetBy(dx: -0.5, dy: -0.5).contains(m.frame)
+        v.setFrameSize(CGSize(width: 1728, height: 1117))
+        v.miniWide = 400
+        m.frame = v.miniFrame(m)
+        m.placed = m.frame
+        m.layoutSubtreeIfNeeded()
+        ok(
+            "isPip clamps picture width to <= 60% viewport and setFrameSize keeps mini inside bounds",
+            bigPicW <= 1728 * 0.6 + 1 && shrunkContained)
+
+        // Resize drag past bounds.midX / bounds.midY must NEVER mutate miniCorner.
+        UserDefaults.standard.set(1, forKey: "miniCorner")  // bottom-right
+        m.frame = v.miniFrame(m)
+        m.placed = m.frame
+        m.layoutSubtreeIfNeeded()
+        let cornerStart = CGPoint(x: m.frame.minX + 2, y: m.frame.maxY - MiniPlayer.pipHeader + 2)
+        let cornerEnd = CGPoint(x: 200, y: 900)  // far past midX & midY into top-left quadrant
+        let downEv = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: cornerStart, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
+            eventNumber: 1, clickCount: 1, pressure: 1)!
+        let dragEv = NSEvent.mouseEvent(
+            with: .leftMouseDragged, location: cornerEnd, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime + 0.02, windowNumber: win.windowNumber, context: nil,
+            eventNumber: 2, clickCount: 1, pressure: 1)!
+        let upEv = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: cornerEnd, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime + 0.04, windowNumber: win.windowNumber, context: nil,
+            eventNumber: 3, clickCount: 1, pressure: 0)!
+        m.mouseDown(with: downEv)
+        m.mouseDragged(with: dragEv)
+        m.mouseUp(with: upEv)
+        ok(
+            "resizing PiP past canvas midlines preserves saved miniCorner",
+            UserDefaults.standard.integer(forKey: "miniCorner") == 1)
+
+        // takesPointer(at:): false on transparent top-left/top-right wings, true on 6 pt halo & pipBar bridge.
+        m.setPipBar(true)
+        m.layoutSubtreeIfNeeded()
+        let wingL = CGPoint(x: m.frame.minX + 6, y: m.frame.maxY - 6)
+        let wingR = CGPoint(x: m.frame.maxX - 6, y: m.frame.maxY - 6)
+        let haloL = CGPoint(x: m.frame.minX + 2, y: m.frame.minY + m.pipPictureRect.midY)
+        let bridgePt = CGPoint(x: m.frame.minX + m.pipBar.frame.midX, y: m.frame.minY + m.pipPictureRect.maxY + 2)
+        ok(
+            "takesPointer rejects transparent header wings and accepts exterior halo + pipBar bridge",
+            !m.takesPointer(at: wingL) && !m.takesPointer(at: wingR) && m.takesPointer(at: haloL)
+                && m.takesPointer(at: bridgePt))
+
+        // leavePip(keepBar: true) preserves pipBar visibility; leavePip(keepBar: false) hides it.
+        v.pipInside = true
+        m.setPipBar(true)
+        v.leavePip(to: CGPoint(x: 800, y: 500), keepBar: true)
+        let keptBar = !v.pipInside && m.pipBarShown && m.pipBar.alphaValue > 0.01
+        v.pipInside = true
+        v.leavePip(to: CGPoint(x: 800, y: 500), keepBar: false)
+        let hidBar = !v.pipInside && !m.pipBarShown
+        ok("leavePip(keepBar: true) preserves pipBar and keepBar: false hides it", keptBar && hidBar)
+
+        // Accessibility custom actions & theme restyle parity (Graphite vs Paper + calm 1 ms timing).
+        let actions = m.accessibilityCustomActions() ?? []
+        let actionNames = Set(actions.map(\.name))
+        let hasA11yActions =
+            actionNames.contains(Copy.Mini.go) && actionNames.contains(Copy.Mini.small)
+            && actionNames.contains(Copy.Mini.medium) && actionNames.contains(Copy.Mini.large)
+            && actionNames.contains(Copy.Mini.close)
+        m.restyle(Theme.named("Graphite"))
+        let darkBg = m.pipBar.layer?.backgroundColor
+        m.restyle(Theme.named("Paper"))
+        let lightBg = m.pipBar.layer?.backgroundColor
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": "Graphite", "motion": false], forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        let calmHoverTime = Tokens.hoverIn
+        UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        ok(
+            "MiniPlayer exposes accessibility custom actions, adapts theme restyle, and honors calm 1 ms fades",
+            hasA11yActions && darkBg != lightBg && m.cornerCues.count == 4 && calmHoverTime == 0.001)
+
+        // knownPipAX retention and cleanup across pipsOut / close.
+        let dummyAX = AXUIElementCreateApplication(getpid())
+        let nowPip = CACurrentMediaTime()
+        v.knownPipAX[pTile.id] = (dummyAX, nowPip)
+        v.pipsOut[pTile.id] = (dummyAX, CGPoint(x: 2900, y: 1800), nowPip)
+        v.miniClosed.insert(pTile.id)
+        let keptAcrossMove = v.knownPipAX[pTile.id] != nil && v.pipsOut[pTile.id] != nil
+        v.pipLook([])
+        ok(
+            "knownPipAX retained across pipsOut and pipLook([]) clears miniClosed cleanly",
+            keptAcrossMove && !v.miniClosed.contains(pTile.id) && v.pip == nil)
+    }
+
+    // 6. Focused review regressions: cached transparent cursor reset, endMini/endLostPress drag cancel,
+    // pipsHome -> pipFirst + clearOtherDesktopFailures, pageEnd(onRestored:), outMark fan guard + graveyard AX
+    // resize, MiniPlayer corner-anchored single-edge resize, and non-drag edge/Option click suppression.
+    do {
+        let (v, win) = makeCanvas()
+        var warped: [CGPoint] = []
+        let savedSeen = seenAt
+        let savedWarp = lastWarp
+        let savedWarpTo = lastWarpTo
+        let savedWarpFrom = lastWarpFrom
+        let savedCorner = UserDefaults.standard.object(forKey: "miniCorner")
+        let savedWide = UserDefaults.standard.object(forKey: "miniWide")
+        warpHook = { warped.append($0) }
+        defer {
+            warpHook = nil
+            seenAt = savedSeen
+            lastWarp = savedWarp
+            lastWarpTo = savedWarpTo
+            lastWarpFrom = savedWarpFrom
+            v.invalidateCursorShapeCache()
+            v.pipsHomeWindowInfoHook = nil
+            v.pipsHomeMoveHook = nil
+            if let savedCorner {
+                UserDefaults.standard.set(savedCorner, forKey: "miniCorner")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "miniCorner")
+            }
+            if let savedWide {
+                UserDefaults.standard.set(savedWide, forKey: "miniWide")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "miniWide")
+            }
+            UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+            HotSettings.shared.refresh()
+        }
+
+        // (a) resetTransparentCursorToArrow() with a cached transparent entry in cursorCache and edgePast == 0
+        // keeps the arrow applied across refreshCursorShape() until WindowServer's cursor seed advances.
+        let liveSeed = cursorSeed?() ?? 0
+        let scale = max(v.window?.backingScaleFactor ?? 2, 1)
+        let testSeed: Int32 = liveSeed != 0 ? liveSeed : 777
+        v.edgePast = 0
+        v.testSeedTransparentCursorCache(seed: testSeed, scale: scale)
+        let wasTransparentBefore = v.lastCursorTransparent
+        v.resetTransparentCursorToArrow()
+        v.refreshCursorShape()
+        let stayedArrow =
+            wasTransparentBefore && !v.lastCursorTransparent && v.cursorHasArtwork
+            && CanvasView.testAppliedCursorSeed() == liveSeed
+        ok(
+            "resetTransparentCursorToArrow keeps arrow across refreshCursorShape when transparent seed is cached",
+            stayedArrow)
+
+        // (b) endMini() and endLostPress() clear m.held and m.dragCursorPushed cleanly without leaking closedHand.
+        let stage = CGRect(x: 1728, y: 1117, width: 1808, height: 1135)
+        let p0 = CGRect(x: 1800, y: 1159, width: 1704, height: 1041)
+        v.stageBounds = Area(each: [stage])
+        v.places = [p0]
+        let pTile = Tile(id: 9740, window: nil2(), size: CGSize(width: 480, height: 270), origin: .zero)
+        pTile.ax = AXUIElementCreateApplication(getpid())
+        v.pip = pTile
+        v.pipStageFrame = CGRect(x: 2900, y: 1800, width: 480, height: 270)
+        v.updateMini()
+        var endMiniCleared = false
+        var endLostCleared = false
+        if let m1 = v.mini {
+            m1.layoutSubtreeIfNeeded()
+            m1.setPipBar(true)
+            let gripPt = CGPoint(
+                x: m1.frame.minX + m1.pipBar.frame.minX + 12, y: m1.frame.minY + m1.pipBar.frame.midY)
+            let dragPt = CGPoint(x: gripPt.x - 30, y: gripPt.y - 20)
+            let d1 = NSEvent.mouseEvent(
+                with: .leftMouseDown, location: gripPt, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
+                eventNumber: 10, clickCount: 1, pressure: 1)!
+            let g1 = NSEvent.mouseEvent(
+                with: .leftMouseDragged, location: dragPt, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime + 0.02, windowNumber: win.windowNumber, context: nil,
+                eventNumber: 11, clickCount: 1, pressure: 1)!
+            m1.mouseDown(with: d1)
+            m1.mouseDragged(with: g1)
+            let pushedBeforeLost = m1.held && m1.dragCursorPushed
+            v.endLostPress()
+            endLostCleared = pushedBeforeLost && !m1.held && !m1.dragCursorPushed
+
+            m1.mouseDown(with: d1)
+            m1.mouseDragged(with: g1)
+            let pushedBeforeEnd = m1.held && m1.dragCursorPushed
+            v.endMini()
+            endMiniCleared = pushedBeforeEnd && !m1.held && !m1.dragCursorPushed && v.mini == nil
+        }
+        ok(
+            "endLostPress and endMini clear MiniPlayer held state and pop closedHand cursor",
+            endLostCleared && endMiniCleared)
+
+        // (c) pipsHome() calls pipFirst(id) on .moveToStage and clearOtherDesktopFailures() clears otherMissed.
+        let homePipID: CGWindowID = 9741
+        let dummyAX = AXUIElementCreateApplication(getpid())
+        v.pipsOut[homePipID] = (dummyAX, CGPoint(x: 4200, y: 1900), CACurrentMediaTime())
+        v.pipsHomeWindowInfoHook = { _ in (true, false, CGSize(width: 480, height: 270)) }
+        v.pipsHomeMoveHook = { _, _, _ in true }
+        v.pipsHome()
+        let homeDeadline = CACurrentMediaTime() + 1.0
+        while v.pipsHomeChecking && CACurrentMediaTime() < homeDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        let pipFirstConsumed = !pipFirst(homePipID)
+        let pipsHomeMovedOK = v.pipsOut[homePipID] == nil && v.knownPipAX[homePipID] != nil && pipFirstConsumed
+        testSeedOtherDesktopFailure(9742, misses: 3, scanAt: 123.0)
+        let beforeClear = testOtherDesktopFailureCounts()
+        clearOtherDesktopFailures()
+        let afterClear = testOtherDesktopFailureCounts()
+        let clearedBackoff =
+            beforeClear.failed > 0 && beforeClear.missed > 0 && beforeClear.scanAt > 0
+            && afterClear.failed == 0 && afterClear.missed == 0 && afterClear.scanAt == 0
+        ok(
+            "pipsHome consumes pipFirst on .moveToStage and clearOtherDesktopFailures clears otherMissed/scanAt",
+            pipsHomeMovedOK && clearedBackoff)
+
+        // (d) pageEnd(onRestored:) sequences follow-up transitions strictly after restorePageOrigin completes.
+        let pageTile = v.add(
+            id: 9743, window: nil2(), size: CGSize(width: 1100, height: 700), centre: .zero, appearing: false)
+        pageTile.staged = true
+        v.focus = pageTile
+        v.full = (pageTile.id, pageTile.size)
+        v.page = (pageTile.id, pageTile.size, true)
+        v.pageOrigin = .overview(
+            was: pageTile.size, cam: Camera(scale: 0.4, offset: CGPoint(x: 200, y: 200)), nearFull: false)
+        v.cam = v.tileView(pageTile)
+        v.apply()
+        v.pageCover = nil
+        var restoredRanAfterClear = false
+        v.pageEnd(pageTile) {
+            restoredRanAfterClear = v.page == nil && v.full == nil && !v.bg.isHidden
+        }
+        let restoreDeadline = CACurrentMediaTime() + 0.5
+        while !restoredRanAfterClear && CACurrentMediaTime() < restoreDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        ok("pageEnd(onRestored:) invokes follow-up after restorePageOrigin completes", restoredRanAfterClear)
+
+        // (e) outMark(at:) returns nil while fan != nil, and applyGraveyardRestore sets t.want when t.ax != nil.
+        let f1 = v.add(id: 9744, window: nil2(), size: CGSize(width: 900, height: 600), centre: .zero, appearing: false)
+        let f2 = v.add(id: 9745, window: nil2(), size: CGSize(width: 900, height: 600), centre: .zero, appearing: false)
+        f1.staged = true
+        f2.staged = true
+        v.piles = [[f1.id, f2.id]]
+        v.settlePiles()
+        let phOut = v.markOut(9746, at: CGPoint(x: 100, y: 100), "Out", CGSize(width: 900, height: 600), 1, nil)
+        v.movedOut[9746] = dummyAX
+        v.cam = Camera(scale: 0.5, offset: CGPoint(x: 800, y: 500))
+        v.apply()
+        let phHitPt = v.cam.toView(CGRect(origin: phOut.layer.position, size: .zero)).origin
+        let markHitBeforeFan = v.outMark(at: phHitPt) === phOut
+        v.fanOut(f1)
+        let markBlockedDuringFan = v.fan != nil && v.outMark(at: phHitPt) == nil
+        v.gather(follow: false)
+        v.movedOut.removeValue(forKey: 9746)
+        v.unmarkOut(phOut)
+        let graveTarget = CGSize(width: 1040, height: 660)
+        let axTile = v.add(
+            id: 9747, window: nil2(), size: CanvasView.workSize, centre: CGPoint(x: 1200, y: 0), appearing: false)
+        axTile.ax = dummyAX
+        axTile.want = nil
+        v.applyGraveyardRestore(
+            (
+                title: "Restored", bundleID: nil, centre: .zero, zoom: 0.85, size: graveTarget, customName: nil,
+                colour: nil
+            ),
+            to: axTile)
+        let graveyardQueuedAXResize = axTile.want == graveTarget && abs(axTile.zoom - 0.85) < 0.001
+        ok(
+            "outMark(at:) ignores dimmed cards during fan and applyGraveyardRestore sets t.want when t.ax != nil",
+            markHitBeforeFan && markBlockedDuringFan && graveyardQueuedAXResize)
+
+        // (f) MiniPlayer.follow() single-edge resize anchors right/top edges on miniCorner == 3,
+        // large Document PiP resizes down to 160 pt, narrow PiP stays >= 130 pt wide,
+        // and non-drag edge/Option clicks do not fire pipClick() or go().
+        UserDefaults.standard.set(3, forKey: "miniCorner")  // top-right
+        let docPip = Tile(id: 9748, window: nil2(), size: CGSize(width: 800, height: 500), origin: .zero)
+        docPip.ax = dummyAX
+        v.pip = docPip
+        v.pipStageFrame = CGRect(x: 2600, y: 1600, width: 800, height: 500)
+        v.miniWide = 400
+        v.updateMini()
+        var singleEdgeAnchored = false
+        var largeDocShrunkTo160 = false
+        var pipEdgeClickSuppressed = false
+        var pipOptionClickSuppressed = false
+        if let mp = v.mini {
+            mp.layoutSubtreeIfNeeded()
+            let beforeFrame = mp.frame
+            // Left-edge drag (dx = -1, dy = 0): right edge (maxX) and top edge (maxY) must stay anchored.
+            let leftEdgePt = CGPoint(x: beforeFrame.minX + 2, y: beforeFrame.minY + mp.pipPictureRect.midY)
+            let leftPullPt = CGPoint(x: leftEdgePt.x + 240, y: leftEdgePt.y)  // shrink from 400 -> 160
+            let ld = NSEvent.mouseEvent(
+                with: .leftMouseDown, location: leftEdgePt, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
+                eventNumber: 20, clickCount: 1, pressure: 1)!
+            let lg = NSEvent.mouseEvent(
+                with: .leftMouseDragged, location: leftPullPt, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime + 0.02, windowNumber: win.windowNumber, context: nil,
+                eventNumber: 21, clickCount: 1, pressure: 1)!
+            mp.mouseDown(with: ld)
+            mp.mouseDragged(with: lg)
+            mp.follow(late: false, at: leftPullPt)
+            let leftAnchored =
+                abs(mp.frame.maxX - beforeFrame.maxX) < 1.0 && abs(mp.frame.maxY - beforeFrame.maxY) < 1.0
+            largeDocShrunkTo160 = abs((mp.frame.width - 2 * MiniPlayer.halo) - 160) <= 1.0
+            mp.cancelDrag()
+
+            // Bottom-edge drag (dx = 0, dy = -1): right edge (maxX) and top edge (maxY) must stay anchored.
+            v.miniWide = 400
+            mp.frame = v.miniFrame(mp)
+            mp.placed = mp.frame
+            mp.layoutSubtreeIfNeeded()
+            let bFrame = mp.frame
+            let botEdgePt = CGPoint(x: bFrame.minX + mp.pipPictureRect.midX, y: bFrame.minY + 2)
+            let botPullPt = CGPoint(x: botEdgePt.x, y: botEdgePt.y - 40)  // grow downward
+            let bd = NSEvent.mouseEvent(
+                with: .leftMouseDown, location: botEdgePt, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
+                eventNumber: 22, clickCount: 1, pressure: 1)!
+            let bg = NSEvent.mouseEvent(
+                with: .leftMouseDragged, location: botPullPt, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime + 0.02, windowNumber: win.windowNumber, context: nil,
+                eventNumber: 23, clickCount: 1, pressure: 1)!
+            mp.mouseDown(with: bd)
+            mp.mouseDragged(with: bg)
+            mp.follow(late: false, at: botPullPt)
+            let botAnchored =
+                abs(mp.frame.maxX - bFrame.maxX) < 1.0 && abs(mp.frame.maxY - bFrame.maxY) < 1.0
+                && mp.frame.width > bFrame.width + 10
+            mp.cancelDrag()
+            singleEdgeAnchored = leftAnchored && botAnchored
+
+            // Non-drag click on interior resize edge and Option-click on video body must not trigger pipClick().
+            v.pipBusy = false
+            let innerEdgePt = CGPoint(x: mp.frame.minX + MiniPlayer.halo + 3, y: mp.frame.minY + mp.pipPictureRect.midY)
+            let ed = NSEvent.mouseEvent(
+                with: .leftMouseDown, location: innerEdgePt, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
+                eventNumber: 24, clickCount: 1, pressure: 1)!
+            let eu = NSEvent.mouseEvent(
+                with: .leftMouseUp, location: innerEdgePt, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime + 0.01, windowNumber: win.windowNumber, context: nil,
+                eventNumber: 25, clickCount: 1, pressure: 0)!
+            mp.mouseDown(with: ed)
+            mp.mouseUp(with: eu)
+            pipEdgeClickSuppressed = !v.pipBusy
+
+            let bodyPt = CGPoint(x: mp.frame.minX + mp.pipPictureRect.midX, y: mp.frame.minY + mp.pipPictureRect.midY)
+            let od = NSEvent.mouseEvent(
+                with: .leftMouseDown, location: bodyPt, modifierFlags: [.option],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
+                eventNumber: 26, clickCount: 1, pressure: 1)!
+            let ou = NSEvent.mouseEvent(
+                with: .leftMouseUp, location: bodyPt, modifierFlags: [.option],
+                timestamp: ProcessInfo.processInfo.systemUptime + 0.01, windowNumber: win.windowNumber, context: nil,
+                eventNumber: 27, clickCount: 1, pressure: 0)!
+            mp.mouseDown(with: od)
+            mp.mouseUp(with: ou)
+            pipOptionClickSuppressed = !v.pipBusy
+        }
+        v.endMini()
+        v.pip = nil
+
+        // Non-PiP MiniPlayer: non-drag edge click and Option-click must not fire go() (which calls endMini()).
+        let nonPipMini = MiniPlayer(f1, v)
+        v.mini = nonPipMini
+        nonPipMini.frame = v.miniFrame(nonPipMini)
+        nonPipMini.placed = nonPipMini.frame
+        v.addSubview(nonPipMini)
+        nonPipMini.layoutSubtreeIfNeeded()
+        let npEdgePt = CGPoint(
+            x: nonPipMini.frame.minX + MiniPlayer.halo + 3, y: nonPipMini.frame.minY + nonPipMini.pipPictureRect.midY)
+        let npEd = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: npEdgePt, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
+            eventNumber: 28, clickCount: 1, pressure: 1)!
+        let npEu = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: npEdgePt, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime + 0.01, windowNumber: win.windowNumber, context: nil,
+            eventNumber: 29, clickCount: 1, pressure: 0)!
+        nonPipMini.mouseDown(with: npEd)
+        nonPipMini.mouseUp(with: npEu)
+        let nonPipEdgeSafe = v.mini === nonPipMini
+        let npBodyPt = CGPoint(
+            x: nonPipMini.frame.minX + nonPipMini.pipPictureRect.midX,
+            y: nonPipMini.frame.minY + nonPipMini.pipPictureRect.midY)
+        let npOd = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: npBodyPt, modifierFlags: [.option],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
+            eventNumber: 30, clickCount: 1, pressure: 1)!
+        let npOu = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: npBodyPt, modifierFlags: [.option],
+            timestamp: ProcessInfo.processInfo.systemUptime + 0.01, windowNumber: win.windowNumber, context: nil,
+            eventNumber: 31, clickCount: 1, pressure: 0)!
+        nonPipMini.mouseDown(with: npOd)
+        nonPipMini.mouseUp(with: npOu)
+        let nonPipOptionSafe = v.mini === nonPipMini
+        v.endMini()
+
+        ok(
+            "MiniPlayer single-edge resize anchors top-right corner, large Document PiP shrinks to 160 pt, and non-drag edge/Option clicks suppress pipClick/go",
+            singleEdgeAnchored && largeDocShrunkTo160 && pipEdgeClickSuppressed && pipOptionClickSuppressed
+                && nonPipEdgeSafe && nonPipOptionSafe)
+
+        // (g) Tall narrow PiP enforces picSize.width >= 130 so 123 pt pipBar never overflows bounds,
+        // and cleanupInterruptedPageFull skips sizeLanded when lidAway is true.
+        let tallPip = Tile(id: 9749, window: nil2(), size: CGSize(width: 100, height: 600), origin: .zero)
+        v.pip = tallPip
+        v.miniWide = 160
+        let tallMP = MiniPlayer(tallPip, v)
+        let tallFrame = v.miniFrame(tallMP)
+        let tallMinWidthOK = (tallFrame.width - 2 * MiniPlayer.halo) >= 130
+        v.pip = nil
+
+        v.lidAway = true
+        v.places = []
+        let lidTile = v.add(
+            id: 9750, window: nil2(), size: CGSize(width: 1808, height: 1135), centre: .zero, appearing: false)
+        lidTile.want = nil
+        v.full = (lidTile.id, CGSize(width: 1100, height: 700))
+        v.focus = lidTile
+        v.page = (lidTile.id, CGSize(width: 1100, height: 700), false)
+        v.pageOrigin = .focus(was: CGSize(width: 1100, height: 700))
+        v.cleanupInterruptedPageFull(lidTile, clearFocusFull: false)
+        let lidSkippedResize = lidTile.want == nil
+        v.lidAway = false
+        ok(
+            "narrow tall PiP keeps picSize.width >= 130 and lidAway skips cleanupInterruptedPageFull resize loop",
+            tallMinWidthOK && lidSkippedResize)
+
+        // (h) PiP source resolution matches sibling Chrome PWAs across PIDs, prefers video over audio-only music,
+        // ignores unrelated browsers, upgrades unconfirmed cold starts, and recognizes Back-to-tab labels cleanly.
+        let chromePID: pid_t = 5001
+        let ytPwaPID: pid_t = 5002
+        let spotifyPwaPID: pid_t = 5003
+        let safariPID: pid_t = 5004
+        let cChromeActive = PipSourceCandidate(
+            id: 475, pid: chromePID, bundleID: "com.google.Chrome", media: .quiet, videoAt: 0, soundAt: 0, used: 900)
+        let cSpotifyAudio = PipSourceCandidate(
+            id: 634, pid: spotifyPwaPID, bundleID: "com.google.Chrome.app.spotify", media: .audio, videoAt: 0,
+            soundAt: 850, used: 800)
+        let cYouTubePwa = PipSourceCandidate(
+            id: 9749, pid: ytPwaPID, bundleID: "com.google.Chrome.app.youtube", media: .audio, videoAt: 880,
+            soundAt: 870, used: 700)
+        let cSafariVideo = PipSourceCandidate(
+            id: 8800, pid: safariPID, bundleID: "com.apple.Safari", media: .audio, videoAt: 999, soundAt: 999,
+            used: 999)
+        let pwaMatch = resolvePipSource(
+            pipPid: chromePID, pipBundleID: "com.google.Chrome",
+            candidates: [cChromeActive, cSpotifyAudio, cYouTubePwa, cSafariVideo],
+            activeID: 475, nowPlayingID: 9749, videoHeldID: nil, playHeldIDs: [9749], captureActiveFallback: true)
+        let pausedVideoHeld = resolvePipSource(
+            pipPid: chromePID, pipBundleID: "com.google.Chrome",
+            candidates: [
+                cChromeActive,
+                PipSourceCandidate(
+                    id: 9749, pid: ytPwaPID, bundleID: "com.google.Chrome.app.youtube", media: .quiet, videoAt: 0,
+                    soundAt: 870, used: 700),
+            ],
+            activeID: 475, nowPlayingID: nil, videoHeldID: 9749, playHeldIDs: [9749], captureActiveFallback: false)
+        let mutedActiveSpawn = resolvePipSource(
+            pipPid: chromePID, pipBundleID: "com.google.Chrome",
+            candidates: [
+                cChromeActive,
+                PipSourceCandidate(
+                    id: 9749, pid: ytPwaPID, bundleID: "com.google.Chrome.app.youtube", media: .quiet, videoAt: 0,
+                    soundAt: 0, used: 500),
+            ],
+            activeID: 9749, nowPlayingID: nil, videoHeldID: nil, playHeldIDs: [], captureActiveFallback: true)
+        let coldUnconfirmed = resolvePipSource(
+            pipPid: chromePID, pipBundleID: "com.google.Chrome",
+            candidates: [cChromeActive, cSafariVideo],
+            activeID: nil, nowPlayingID: nil, videoHeldID: nil, playHeldIDs: [], captureActiveFallback: false)
+        let safariIsolated = !pipMatchesBrowserFamily(
+            pipPid: chromePID, pipBundleID: "com.google.Chrome", tilePid: safariPID, tileBundleID: "com.apple.Safari")
+        let labelsOK =
+            isPipBackToTabLabel("Back to tab") && isPipBackToTabLabel("Return to Tab")
+            && isPipBackToTabLabel("Exit Picture-in-Picture") && isPipBackToTabLabel("Exit picture in picture")
+            && !isPipBackToTabLabel("Close") && !isPipBackToTabLabel("Hide") && !isPipBackToTabLabel("Minimize")
+            && !isPipBackToTabLabel("Mute") && !isPipBackToTabLabel("")
+        ok(
+            "PiP source resolution matches sibling Chrome PWAs, prefers video over audio-only/active tiles, isolates browsers, and classifies Back-to-tab labels",
+            pwaMatch?.id == 9749 && pwaMatch?.confirmed == true
+                && pausedVideoHeld?.id == 9749 && pausedVideoHeld?.confirmed == true
+                && mutedActiveSpawn?.id == 9749 && mutedActiveSpawn?.confirmed == true
+                && coldUnconfirmed?.id == 475 && coldUnconfirmed?.confirmed == false
+                && safariIsolated && labelsOK)
+
+        // (i) PiP corner resize cues match scaled continuous border radius concentrically at 2 pt (no 16 pt cap),
+        // stay non-overlapping on compact 160x90 PiPs, and rebuild when tile.size changes.
+        func cornerMidGap(pic: CGRect, r: CGFloat) -> CGFloat {
+            let p = MiniPlayer.cornerCuePath(for: pic, dx: -1, dy: -1, radius: r)
+            var curves: [(p0: CGPoint, c1: CGPoint, c2: CGPoint, p3: CGPoint)] = []
+            var cur = CGPoint.zero
+            p.applyWithBlock { el in
+                let e = el.pointee
+                switch e.type {
+                case .moveToPoint: cur = e.points[0]
+                case .addLineToPoint: cur = e.points[0]
+                case .addCurveToPoint:
+                    curves.append((cur, e.points[0], e.points[1], e.points[2]))
+                    cur = e.points[2]
+                default: break
+                }
+            }
+            guard curves.count == 3 else { return 99 }
+            let c = curves[1]
+            let midX = 0.125 * c.p0.x + 0.375 * c.c1.x + 0.375 * c.c2.x + 0.125 * c.p3.x
+            let midY = 0.125 * c.p0.y + 0.375 * c.c1.y + 0.375 * c.c2.y + 0.125 * c.p3.y
+            let picMidX = pic.minX + 0.291508 * r
+            let picMidY = pic.minY + 0.291508 * r
+            return hypot(picMidX - midX, picMidY - midY)
+        }
+        let bigPic = CGRect(x: 6, y: 6, width: 806, height: 372)
+        let smallPic = CGRect(x: 6, y: 6, width: 160, height: 90)
+        let gapAt12 = cornerMidGap(pic: smallPic, r: 12)
+        let gapAt30 = cornerMidGap(pic: bigPic, r: 30.7)
+        let bigCueBox = MiniPlayer.cornerCuePath(for: bigPic, dx: -1, dy: -1, radius: 30.7).boundingBoxOfPath
+        let smallCueBox = MiniPlayer.cornerCuePath(for: smallPic, dx: -1, dy: -1, radius: 12).boundingBoxOfPath
+        let radPip = Tile(id: 9751, window: nil2(), size: CGSize(width: 479, height: 221), origin: .zero)
+        v.pip = radPip
+        let radMP = MiniPlayer(radPip, v)
+        radMP.frame = NSRect(x: 0, y: 0, width: 818, height: 408)
+        radMP.layoutSubtreeIfNeeded()
+        let rBefore = radMP.picture.cornerRadius
+        let boxBefore = radMP.cornerCues[0].path?.boundingBoxOfPath ?? .zero
+        radPip.size = CGSize(width: 806, height: 372)
+        radMP.needsLayout = true
+        radMP.layoutSubtreeIfNeeded()
+        let rAfter = radMP.picture.cornerRadius
+        let boxAfter = radMP.cornerCues[0].path?.boundingBoxOfPath ?? .zero
+        v.pip = nil
+        ok(
+            "PiP corner resize cues track scaled continuous cornerRadius at 2 pt concentric gap and rebuild on tile.size change",
+            abs(gapAt12 - 2.0) < 0.15 && abs(gapAt30 - 2.0) < 0.15
+                && bigCueBox.width > 45 && smallCueBox.width < smallPic.width * 0.48
+                && smallCueBox.height < smallPic.height * 0.48
+                && rBefore > 29 && rAfter < 20 && abs(boxBefore.width - boxAfter.width) > 10)
+    }
 }

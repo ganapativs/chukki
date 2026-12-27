@@ -1,8 +1,7 @@
 // The equalizer of the playing bar (PlayBar.swift). The sound comes from ScreenCaptureKit, under the Screen
 // Recording permission the app has: 16 kHz, one channel, from the browser (or the music app) alone, with no picture
-// asked for. The bars move 120 times a second, or as fast as the screen; the sums are done only when new sound has
-// come, and the frames between glide. Paused, hidden, out of sight, Reduce Motion or Low Power Mode: no capture, no
-// clock, nothing.
+// asked for. The bars move up to 60 times a second; the sums are done only when new sound has come, and the frames
+// between glide. Paused, hidden, out of sight, Reduce Motion or Low Power Mode: no capture, no clock, nothing.
 import Accelerate
 import AppKit
 import ScreenCaptureKit
@@ -82,6 +81,14 @@ struct Bar {
 final class Ears: NSObject, SCStreamOutput, SCStreamDelegate {
     private static let queue = DispatchQueue(label: "chukki.ears", qos: .userInitiated)
     private static let setupQueue = DispatchQueue(label: "chukki.ears.setup", qos: .utility)
+    /// Main-thread hook matching `CanvasView.lidAway` so audio stream starts stay blocked while the lid is falling.
+    static var isLidAway: (() -> Bool)?
+
+    /// Minimum wait before starting an audio SCStream so `replayd` never collides with Space or display fences.
+    static func startDelay(displayGateRemaining: Double, sinceSpaceChange: Double) -> Double {
+        let spaceWait = sinceSpaceChange >= 0 && sinceSpaceChange < 0.5 ? 0.5 - sinceSpaceChange : 0
+        return max(max(0, displayGateRemaining), spaceWait)
+    }
 
     /// Enters `group` and leaves once every start/stop block already queued on `Ears.setupQueue` has run.
     static func drainSetup(in group: DispatchGroup) {
@@ -92,14 +99,47 @@ final class Ears: NSObject, SCStreamOutput, SCStreamDelegate {
     private var stream: SCStream?, run = 0  // under Tile.lock: a stream that comes after stop is never started
     private var apps: Set<String> = [], notBefore = 0.0  // main thread
 
+    private static func isBlocked() -> Bool {
+        Tile.lock.lock()
+        let quitting = Tile.quitting
+        Tile.lock.unlock()
+        if quitting || Tile.held { return true }
+        if Thread.isMainThread {
+            return (Tile.isSystemAsleep?() ?? false) || (Ears.isLidAway?() ?? false)
+        }
+        return false
+    }
+
     func start(_ ids: Set<String>) {
         // held: you stopped the sharing in the menu bar
-        guard ids != apps, !Tile.held, CACurrentMediaTime() >= notBefore else { return }
+        guard ids != apps, !Self.isBlocked(), CACurrentMediaTime() >= notBefore else { return }
         stop()
         apps = ids
         Tile.lock.lock()
         let mine = run
         Tile.lock.unlock()
+        scheduleStart(ids, mine: mine)
+    }
+
+    private func scheduleStart(_ ids: Set<String>, mine: Int) {
+        Tile.lock.lock()
+        let stillMine = !Tile.quitting && mine == run
+        Tile.lock.unlock()
+        guard stillMine else { return }
+        guard !Self.isBlocked() else {
+            apps = []
+            return
+        }
+        let now = CACurrentMediaTime()
+        let delay = Self.startDelay(
+            displayGateRemaining: DisplayGate.remainingForStreamStart(at: now),
+            sinceSpaceChange: now - Tile.lastSpaceChangeAt)
+        if delay > 0.005 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay + 0.02) { [weak self] in
+                self?.scheduleStart(ids, mine: mine)
+            }
+            return
+        }
         let failed = { [weak self] (why: String) in
             log("eq: no sound, \(why)")
             DispatchQueue.main.async {
@@ -114,20 +154,25 @@ final class Ears: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         }  // not sooner: each failed start leaves pipes in replayd (Tile.swift)
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self] c, _ in
-            guard let self, let c,
-                let d = c.displays.first(where: { CGDisplayIsBuiltin($0.displayID) != 0 }) ?? c.displays.first
-            else { return failed("no display") }
+            guard let self, let c else { return failed("no display") }
+            // Never bind Ears' SCStream to Chukki's 0x7AB virtual stage or a mirrored slave display.
+            let real = c.displays.filter { !isChukkiStage($0.displayID) && !isMirroredSlave($0.displayID) }
+            guard let d = real.first(where: { CGDisplayIsBuiltin($0.displayID) != 0 }) ?? real.first else {
+                return failed("no display")
+            }
             let heard = c.applications.filter { app in
                 ids.contains { app.bundleIdentifier == $0 || app.bundleIdentifier.hasPrefix($0 + ".") }
             }
             guard !heard.isEmpty else { return failed("the app is not in the list") }
-            // a picture cannot be refused: the smallest, once in 10 s, of apps whose windows are on
-            // other displays
+            // A picture cannot be refused: the smallest, once a minute with depth 1, of apps whose windows are on
+            // other displays, with 16 kHz mono audio matching Spectrum.rate.
             let cfg = SCStreamConfiguration()
             cfg.width = 2
             cfg.height = 2
-            cfg.minimumFrameInterval = CMTime(value: 10, timescale: 1)
+            cfg.minimumFrameInterval = CMTime(value: 60, timescale: 1)
+            cfg.queueDepth = 1
             cfg.showsCursor = false
+            cfg.backgroundColor = CGColor.clear
             cfg.capturesAudio = true
             cfg.sampleRate = Int(Spectrum.rate)
             cfg.channelCount = 1
@@ -138,25 +183,43 @@ final class Ears: NSObject, SCStreamOutput, SCStreamDelegate {
             do { try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: Ears.queue) } catch {
                 return failed(error.localizedDescription)
             }
-            Ears.setupQueue.async {  // dedicated queue so up.wait never blocks Tile.setup SCStreams
-                Tile.lock.lock()
-                let ok = !Tile.quitting && mine == self.run
-                if ok { self.stream = s }
-                Tile.lock.unlock()
-                guard ok else { return }
-                let up = DispatchSemaphore(value: 0)
-                s.startCapture { e in
-                    if let e {
-                        failed(e.localizedDescription)
-                    } else {
-                        Tile.lock.lock()
-                        let orphan = self.stream !== s
-                        Tile.lock.unlock()
-                        if orphan { Tile.end(s) }
+            Ears.setupQueue.async { [weak self] in  // dedicated queue so up.wait never blocks Tile.setup SCStreams
+                guard let self else { return }
+                // Serialize brand-new startCapture through Tile.startQueue so Ears never races Tile starts into replayd.
+                var retryDelay = 0.0
+                Tile.startQueue.sync {
+                    let checkNow = CACurrentMediaTime()
+                    let inFlightDelay = Self.startDelay(
+                        displayGateRemaining: DisplayGate.remainingForStreamStart(at: checkNow),
+                        sinceSpaceChange: checkNow - Tile.lastSpaceChangeAt)
+                    Tile.lock.lock()
+                    let ok = !Tile.quitting && mine == self.run
+                    if ok, inFlightDelay <= 0.005 { self.stream = s }
+                    Tile.lock.unlock()
+                    guard ok else { return }
+                    if inFlightDelay > 0.005 {
+                        retryDelay = inFlightDelay
+                        return
                     }
-                    up.signal()
+                    let up = DispatchSemaphore(value: 0)
+                    s.startCapture { e in
+                        if let e {
+                            failed(e.localizedDescription)
+                        } else {
+                            Tile.lock.lock()
+                            let orphan = self.stream !== s
+                            Tile.lock.unlock()
+                            if orphan { Tile.end(s) }
+                        }
+                        up.signal()
+                    }
+                    _ = up.wait(timeout: .now() + 1)
                 }
-                _ = up.wait(timeout: .now() + 1)
+                if retryDelay > 0.005 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + retryDelay + 0.02) { [weak self] in
+                        self?.scheduleStart(ids, mine: mine)
+                    }
+                }
             }
         }
     }
@@ -499,8 +562,13 @@ final class Equalizer: NSObject {
             repeating: [CGFloat](repeating: 0, count: Spectrum.bands), count: Look.ridges.strands.count),
         oldHead = 0,
         aged: CGFloat = 0
-    private var tall: [CALayer] = [], caps: [CALayer] = [], small: [CALayer] = [], paint: Paint?, smallPaint: Paint?,
-        link: CADisplayLink?, stopWork: DispatchWorkItem?, last = 0.0, since: Float = 0, time: CGFloat = 0, goes = false
+    private var tall: [CALayer] = [], caps: [CALayer] = [], small: [CALayer] = [],
+        mirrorBars: [CALayer] = [], mirrorLit: [CGColor] = [],
+        paint: Paint?, smallPaint: Paint?,
+        link: CADisplayLink?, stopWork: DispatchWorkItem?, motionResumeWork: DispatchWorkItem?,
+        last = 0.0, since: Float = 0, time: CGFloat = 0, goes = false
+    private var lastHaloRect = CGRect.null, lastHaloRadius: CGFloat = -1, lastHaloWidth: CGFloat = -1,
+        lastHaloStrokeEnd: CGFloat = -1, lastDiscAngle = CGFloat.nan, lastDiscScale = CGFloat.nan
     private(set) var look = Look.lamps, smallLook = SmallLook.bars
     // no sound for 1.2 s: a break, a page without sound, a capture that failed
     private(set) var colours: [NSColor] = [], quiet = false
@@ -523,6 +591,8 @@ final class Equalizer: NSObject {
     var onCoverColours: (() -> Void)?
     /// When true, skips CADisplayLink ticks while occluded or in full-screen video.
     var suspend: () -> Bool = { false }
+    /// When true, pauses CADisplayLink during camera flights, pans, or Space swipes without tearing down SCStream.
+    var pauseMotion: () -> Bool = { false }
     private static let colourQueue = DispatchQueue(label: "chukki.eq.colours", qos: .utility)
     #if HOOKS
         private(set) var drawn = 0
@@ -566,8 +636,16 @@ final class Equalizer: NSObject {
         tall = []
         caps = []
         small = []
+        mirrorBars = []
+        mirrorLit = []
         paint = nil
         smallPaint = nil
+        lastHaloRect = .null
+        lastHaloRadius = -1
+        lastHaloWidth = -1
+        lastHaloStrokeEnd = -1
+        lastDiscAngle = .nan
+        lastDiscScale = .nan
         if l == .lamps {
             let lit = Equalizer.column(Equalizer.height, colours, cut: true)
             // a lamp that is off is there too
@@ -579,6 +657,31 @@ final class Equalizer: NSObject {
                 tall.append(layer(lit, CGRect(x: x, y: 0, width: 5, height: 0), in: card, of: Equalizer.height))
                 caps.append(
                     layer(lit, CGRect(x: x, y: 0, width: 5, height: Equalizer.lamp), in: card, of: Equalizer.height))
+            }
+        } else if l == .mirror {
+            // Pre-allocated GPU bar layers avoid 60 Hz CPU CAShapeLayer CGPath rasterization for the default look.
+            let many = 44
+            let mid = Equalizer.height / 2
+            let atColor = { (t: CGFloat) -> CGColor in
+                guard self.colours.count >= 3 else { return self.inkColour.cgColor }
+                return
+                    (t < 0.5
+                    ? mix(self.colours[1], over: self.colours[0], t * 2)
+                    : mix(self.colours[2], over: self.colours[1], t * 2 - 1)).cgColor
+            }
+            for i in 0..<many {
+                let x = (CGFloat(i) + 0.5) * Equalizer.width / CGFloat(many)
+                let col = atColor((CGFloat(i) + 0.5) / CGFloat(many))
+                let bar = CALayer()
+                bar.actions = Chrome.still("bounds", "position", "backgroundColor", "opacity")
+                bar.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+                bar.position = CGPoint(x: x, y: mid)
+                bar.bounds = CGRect(x: 0, y: 0, width: 3, height: 3)
+                bar.cornerRadius = 1.5
+                bar.backgroundColor = col
+                card.addSublayer(bar)
+                mirrorBars.append(bar)
+                mirrorLit.append(col)
             }
         } else {
             let p = Paint(l.strands)
@@ -744,6 +847,10 @@ final class Equalizer: NSObject {
     /// on: it plays and you can see it. The capture goes 3 s after the last need: a jump that hides the bar for
     /// a moment does not start a new one.
     func set(_ on: Bool, _ apps: Set<String>) {
+        if on, suspend() {
+            end()
+            return
+        }
         if on {
             stopWork?.cancel()
             stopWork = nil
@@ -763,6 +870,7 @@ final class Equalizer: NSObject {
                 link?.add(to: .main, forMode: .common)
             }
             goes = link != nil
+            syncMotionPause()
         } else {
             goes = false
             stopWork?.cancel()
@@ -775,11 +883,44 @@ final class Equalizer: NSObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: item)
         }
     }
+    /// Pauses the equalizer display link during camera motion/swipes so 120 Hz canvas frames never share budget with
+    /// the bar, then resumes cleanly as soon as motion settles without restarting the audio stream.
+    func syncMotionPause() {
+        guard let link else {
+            motionResumeWork?.cancel()
+            motionResumeWork = nil
+            return
+        }
+        if pauseMotion() {
+            if !link.isPaused {
+                link.isPaused = true
+                last = 0
+            }
+            if motionResumeWork == nil {
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.motionResumeWork = nil
+                    self.syncMotionPause()
+                }
+                motionResumeWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+            }
+        } else {
+            motionResumeWork?.cancel()
+            motionResumeWork = nil
+            if link.isPaused {
+                last = 0
+                link.isPaused = false
+            }
+        }
+    }
     /// At once: the bar leaves, or the app quits. The clock holds this object, so it must be ended.
     func end() {
         goes = false
         stopWork?.cancel()
         stopWork = nil
+        motionResumeWork?.cancel()
+        motionResumeWork = nil
         link?.invalidate()
         link = nil
         ears.stop()
@@ -787,7 +928,12 @@ final class Equalizer: NSObject {
 
     @objc private func tick(_ l: CADisplayLink) {
         if suspend() {
-            last = 0
+            // Stop the display link and SCStream immediately instead of firing 30-60 Hz no-ops while hidden/fullscreen.
+            end()
+            return
+        }
+        if pauseMotion() {
+            syncMotionPause()
             return
         }
         let dt = Float(min(last == 0 ? 1.0 / 60 : l.timestamp - last, 0.1))
@@ -866,18 +1012,53 @@ final class Equalizer: NSObject {
             let o: Float = p == 1 || (CGFloat(i) * Equalizer.pitch + 2.5) / Equalizer.width <= p ? 1 : 0.35
             if l.opacity != o { l.opacity = o }
         }
+        if !mirrorBars.isEmpty {
+            let dim = inkColour.withAlphaComponent(0.3).cgColor
+            let n = CGFloat(mirrorBars.count)
+            for (i, l) in mirrorBars.enumerated() {
+                let col = p == 1 || (CGFloat(i) + 0.5) / n <= p ? mirrorLit[i] : dim
+                if l.backgroundColor != col { l.backgroundColor = col }
+            }
+        }
     }
     private func draw() {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
+        var txOpen = false
+        func ensureTx() {
+            if !txOpen {
+                txOpen = true
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+            }
+        }
+        defer { if txOpen { CATransaction.commit() } }
         func size(_ l: CALayer, _ v: CGFloat, _ full: CGFloat, _ least: CGFloat) {
             let h = max((v * full * 2).rounded() / 2, least)
             guard l.bounds.height != h else { return }  // a bar that stands costs nothing
+            ensureTx()
             l.bounds.size.height = h
             l.contentsRect = CGRect(x: 0, y: 0, width: 1, height: h / full)
         }
-        if open > 0, let p = paint {
+        if open > 0, !mirrorBars.isEmpty {
+            let n = bars.count
+            let mid = Equalizer.height / 2
+            let many = mirrorBars.count
+            for i in 0..<many {
+                let x = CGFloat(i) / CGFloat(many - 1)
+                let f = min(max(x, 0), 1) * CGFloat(n - 1)
+                let idx = min(Int(f), n - 2)
+                let k = f - CGFloat(idx)
+                let s = k * k * (3 - 2 * k)
+                let level = CGFloat(bars[idx].at) + (CGFloat(bars[idx + 1].at) - CGFloat(bars[idx].at)) * s
+                let a = max(level * (mid - 1.5), 0.01)
+                let h = max(((2 * a + 3) * 2).rounded() / 2, 3)
+                let l = mirrorBars[i]
+                if l.bounds.height != h {
+                    ensureTx()
+                    l.bounds.size.height = h
+                }
+            }
+        } else if open > 0, let p = paint {
+            ensureTx()
             for i in bars.indices {
                 vBuf[i] = CGFloat(bars[i].at)
                 peakBuf[i] = CGFloat(bars[i].peak)
@@ -907,20 +1088,34 @@ final class Equalizer: NSObject {
                 let k = (CGFloat(bars[i].peak) * many).rounded() - 1
                 let o: Float = k < 0 ? 0 : tall[i].opacity
                 if k >= 0, caps[i].position.y != k * Equalizer.lamp {
+                    ensureTx()
                     caps[i].position.y = k * Equalizer.lamp
                     caps[i].contentsRect.origin.y = k / many
                 }
-                if caps[i].opacity != o { caps[i].opacity = o }
+                if caps[i].opacity != o {
+                    ensureTx()
+                    caps[i].opacity = o
+                }
             }
         }
         func mean(_ a: Int, _ b: Int) -> CGFloat { CGFloat(bars[a..<b].reduce(0) { $0 + $1.at }) / CGFloat(b - a) }
         let on = Equalizer.isOn
         let bass = mean(0, 8)
         if smallLook == .record, on {  // the beat lifts it a little; into the card it comes upright
-            let a = (turn > .pi ? turn - 2 * .pi : turn) * max(0, 1 - open * 2)
-            let k = 1 + 0.07 * bass * max(0, 1 - open * 4)
-            disc.transform = CATransform3DScale(CATransform3DMakeRotation(-a, 0, 0, 1), k, k, 1)
+            let rawA = (turn > .pi ? turn - 2 * .pi : turn) * max(0, 1 - open * 2)
+            let rawK = 1 + 0.07 * bass * max(0, 1 - open * 4)
+            let a = (rawA * 200).rounded() / 200
+            let k = (rawK * 200).rounded() / 200
+            if a != lastDiscAngle || k != lastDiscScale {
+                ensureTx()
+                lastDiscAngle = a
+                lastDiscScale = k
+                disc.transform = CATransform3DScale(CATransform3DMakeRotation(-a, 0, 0, 1), k, k, 1)
+            }
         } else if !CATransform3DIsIdentity(disc.transform) {
+            ensureTx()
+            lastDiscAngle = .nan
+            lastDiscScale = .nan
             disc.transform = CATransform3DIdentity
         }
         func low(_ all: [CALayer]) {
@@ -936,19 +1131,37 @@ final class Equalizer: NSObject {
         // the ring starts at the top and runs with the clock: the part played, or all of it; the bass makes
         // it wide
         if smallLook == .halo {
-            let path = Equalizer.ring(
-                CGRect(
-                    x: disc.position.x - disc.bounds.width / 2, y: disc.position.y - disc.bounds.height / 2,
-                    width: disc.bounds.width, height: disc.bounds.height
-                ).insetBy(dx: -3, dy: -3), disc.cornerRadius + 3)
-            for (i, s) in p.strands.enumerated() {
-                s.path = path
-                s.lineWidth = 1.25 + (i == 1 ? 2 * bass : 0)
+            let rect = CGRect(
+                x: disc.position.x - disc.bounds.width / 2, y: disc.position.y - disc.bounds.height / 2,
+                width: disc.bounds.width, height: disc.bounds.height
+            ).insetBy(dx: -3, dy: -3)
+            let rad = disc.cornerRadius + 3
+            let strokeW = ((1.25 + 2 * bass) * 8).rounded() / 8
+            let end = part < 0 ? 1 : part
+            if rect != lastHaloRect || rad != lastHaloRadius {
+                ensureTx()
+                lastHaloRect = rect
+                lastHaloRadius = rad
+                let path = Equalizer.ring(rect, rad)
+                for (i, s) in p.strands.enumerated() {
+                    s.path = path
+                    s.lineWidth = i == 1 ? strokeW : 1.25
+                }
+                lastHaloWidth = strokeW
+            } else if strokeW != lastHaloWidth {
+                ensureTx()
+                lastHaloWidth = strokeW
+                p.strands[1].lineWidth = strokeW
             }
-            p.strands[1].strokeEnd = part < 0 ? 1 : part
+            if end != lastHaloStrokeEnd {
+                ensureTx()
+                lastHaloStrokeEnd = end
+                p.strands[1].strokeEnd = end
+            }
         } else {  // a tide: two waves, as high as the sound is loud
             let w = glassSize.width
             guard w > 0 else { return }
+            ensureTx()
             let loud = mean(0, bars.count)
             for (i, s) in p.strands.enumerated() {
                 let k = CGFloat(i)

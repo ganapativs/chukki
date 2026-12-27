@@ -230,6 +230,11 @@ func renderNextGen() {
         host.render(in: c)
         v.world.removeFromSuperlayer()
         v.lens.addSublayer(v.world)
+        if !v.guideLayer.isHidden, v.guideLayer.opacity > 0.01 {
+            c.saveGState()
+            v.guideLayer.render(in: c)
+            c.restoreGState()
+        }
         if !v.dropBar.isHidden {  // Stack, Split or Swap, above the canvas
             c.saveGState()
             c.translateBy(x: v.dropBar.frame.minX, y: v.dropBar.frame.minY)
@@ -265,6 +270,10 @@ func renderNextGen() {
         win.isReleasedWhenClosed = false
         let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
         win.contentView = v
+        v.places = [
+            CGRect(x: 4000, y: 4000, width: 1440, height: 900),
+            CGRect(x: 5500, y: 4000, width: 1440, height: 900),
+        ]
         v.makeMap()
         v.paintInk(Settings.shared.theme)
         let specs: [(CGWindowID, CGSize, CGPoint, String, String?, String?, Bool)] = [
@@ -900,6 +909,206 @@ func renderNextGen() {
         answer(v, ts)
         ok("and Undo makes the split again", v.splits.map(\.pile) == [[u0.id, h0.id]] && v.splitPair == nil)
 
+        // Regression checks + visual verification shots for drag-drop target selection, clamped DropBar hit zones,
+        // whole-split drag snapping/targeting, and companion strip hiding.
+        do {
+            let savedToolbarPlace = UserDefaults.standard.string(forKey: "toolbarPlace")
+            UserDefaults.standard.set("Top", forKey: "toolbarPlace")
+            defer {
+                if let savedToolbarPlace {
+                    UserDefaults.standard.set(savedToolbarPlace, forKey: "toolbarPlace")
+                } else {
+                    UserDefaults.standard.removeObject(forKey: "toolbarPlace")
+                }
+            }
+            let (dw, dv, _) = makeCanvas(theme: "Midnight")
+            defer { dw.contentView = nil }
+            dv.layoutToolbar()
+            for id in Array(dv.tiles.keys) { if let t = dv.tiles[id] { dv.forget(t) } }
+            dv.piles = []
+            dv.setSplits([])
+            let topLeft = dv.add(
+                id: 9750, window: nil2(), size: CGSize(width: 600, height: 380), centre: CGPoint(x: 340, y: 660),
+                appearing: false)
+            let topMid = dv.add(
+                id: 9751, window: nil2(), size: CGSize(width: 600, height: 380), centre: CGPoint(x: 980, y: 660),
+                appearing: false)
+            let topRight = dv.add(
+                id: 9752, window: nil2(), size: CGSize(width: 600, height: 380), centre: CGPoint(x: 1620, y: 660),
+                appearing: false)
+            let botLeft = dv.add(
+                id: 9753, window: nil2(), size: CGSize(width: 920, height: 540), centre: CGPoint(x: 500, y: 120),
+                appearing: false)
+            let botRight = dv.add(
+                id: 9754, window: nil2(), size: CGSize(width: 920, height: 540), centre: CGPoint(x: 1460, y: 120),
+                appearing: false)
+            let labels = ["Left Window", "Center Window", "Right Window", "Bottom Left", "Dragged Wide"]
+            for (idx, t) in [topLeft, topMid, topRight, botLeft, botRight].enumerated() {
+                t.tabTitle = labels[idx]
+                t.layer.contents = mockup(idx, t.size)
+                dv.layoutStrip(t)
+            }
+            dv.raise(topLeft)  // Give topLeft higher z-order than topMid
+            dv.cam = dv.allView()!
+            dv.apply()
+            let midView = dv.cam.toView(topMid.layer.frame)
+            let dragFrom = botRight.layer.position
+            let dragTo = CGPoint(x: 820, y: 550)  // ~87% over topMid, ~45% over topLeft
+            dv.dragBegin(botRight)
+            dv.dragBy(
+                CGPoint(x: (dragTo.x - dragFrom.x) * dv.cam.scale, y: (dragTo.y - dragFrom.y) * dv.cam.scale),
+                free: false, hand: CGPoint(x: midView.midX, y: midView.midY))
+            ok(
+                "wide tile dragged over middle tile targets middle (not higher-z-order left) and centers DropBar on middle",
+                dv.target === topMid && !dv.dropBar.isHidden && dv.dropBar.choice == .split
+                    && abs(dv.dropBar.position.x - midView.midX.rounded()) <= 1
+                    && dv.dropBar.shadowPath != nil)
+            snap(dv, "\(dir)/drag-overlap-middle.png")
+            dv.dragEnd(free: true)
+
+            // Clamped DropBar near left screen edge keeps all 3 hit zones aligned with the visible pill.
+            dv.put(botRight, CGPoint(x: 1460, y: 120))
+            dv.cam = Camera(scale: 1.0, offset: CGPoint(x: -540, y: 20))
+            dv.apply()
+            let edgeStart = botRight.layer.position
+            dv.dragBegin(botRight)
+            dv.dragBy(
+                CGPoint(
+                    x: (topLeft.layer.position.x - edgeStart.x) * dv.cam.scale,
+                    y: (topLeft.layer.position.y - edgeStart.y) * dv.cam.scale),
+                free: false, hand: CGPoint(x: 130, y: 700))
+            let barPos = dv.dropBar.position
+            dv.offer(CGPoint(x: barPos.x, y: barPos.y))
+            let midSplit = dv.dropBar.choice == .split
+            dv.offer(CGPoint(x: barPos.x - 30, y: barPos.y))
+            let midInnerSplit = dv.dropBar.choice == .split
+            dv.offer(CGPoint(x: barPos.x - DropBar.part.width, y: barPos.y))
+            let leftStack = dv.dropBar.choice == .stack
+            dv.offer(CGPoint(x: barPos.x + DropBar.part.width, y: barPos.y))
+            let rightSwap = dv.dropBar.choice == .swap
+            dv.offer(CGPoint(x: barPos.x, y: barPos.y))
+            ok(
+                "clamped DropBar at left screen edge aligns Stack/Split/Swap hit zones to visible pill",
+                dv.target === topLeft && dv.dropBar.parts == Drop.allCases && midSplit && midInnerSplit && leftStack
+                    && rightSwap)
+            snap(dv, "\(dir)/drag-edge-clamp.png")
+            dv.dragEnd(free: true)
+
+            // Target near top-center floating toolbar clamps DropBar cleanly below the toolbar.
+            dv.put(botRight, CGPoint(x: 1460, y: 120))
+            dv.cam = Camera(
+                scale: 1.0, offset: CGPoint(x: 720 - topMid.layer.position.x, y: 880 - topMid.layer.position.y))
+            dv.apply()
+            dv.dragBegin(botRight)
+            dv.dragBy(
+                CGPoint(
+                    x: (topMid.layer.position.x - botRight.layer.position.x) * dv.cam.scale,
+                    y: (topMid.layer.position.y - botRight.layer.position.y) * dv.cam.scale),
+                free: false, hand: CGPoint(x: 720, y: 840))
+            let topBarPos = dv.dropBar.position
+            let clearOfTopBar: Bool = {
+                guard let bar = dv.toolbar, !bar.isHidden, bar.alphaValue > 0.01, bar.frame.minY > dv.bounds.height / 2
+                else { return false }
+                return topBarPos.y + dv.dropBar.bounds.height / 2 + 8 <= bar.frame.minY + 1
+            }()
+            ok(
+                "DropBar over a top-edge tile clamps cleanly below the visible floating toolbar",
+                dv.target === topMid && !dv.dropBar.isHidden && clearOfTopBar)
+            snap(dv, "\(dir)/drag-toolbar-clamp.png")
+            dv.dragEnd(free: true)
+
+            // Whole-split drag targets a tile covered by the right half and hides title strips under both halves.
+            dv.put(botRight, CGPoint(x: 1460, y: 120))
+            let sLeft = dv.add(
+                id: 9755, window: nil2(), size: CGSize(width: 480, height: 360), centre: CGPoint(x: 760, y: 120),
+                appearing: false)
+            let sRight = dv.add(
+                id: 9756, window: nil2(), size: CGSize(width: 480, height: 360), centre: CGPoint(x: 1260, y: 120),
+                appearing: false)
+            for (idx, t) in [sLeft, sRight].enumerated() {
+                t.tabTitle = idx == 0 ? "Split Left" : "Split Right"
+                t.layer.contents = mockup(idx + 5, t.size)
+                dv.layoutStrip(t)
+            }
+            _ = dv.makeSplit(sLeft, sRight, mid: CGPoint(x: 1010, y: 120), zoom: 1)
+            answer(dv, [sLeft, sRight])
+            dv.cam = Camera(scale: 0.45, offset: CGPoint(x: 240, y: 240))
+            dv.apply()
+            let stripVisibleBefore = topRight.strip.opacity == 1
+            let rightStart = sRight.layer.position
+            let targetPos = topRight.layer.position
+            dv.dragBegin(sLeft)
+            dv.dragBy(
+                CGPoint(x: (targetPos.x - rightStart.x) * dv.cam.scale, y: (targetPos.y - rightStart.y) * dv.cam.scale),
+                free: false, hand: dv.cam.toView(topRight.layer.frame).origin)
+            let splitRightHit = dv.target === topRight && !dv.dropBar.isHidden
+            let rightCompanionHidStrip = topRight.strip.opacity == 0
+            ok(
+                "dragging a split pair targets a tile under its right half and fades title strips under companion mates",
+                stripVisibleBefore && splitRightHit && rightCompanionHidStrip)
+            snap(dv, "\(dir)/drag-split-right-half.png")
+            dv.dragEnd(free: true)
+            ok("title strip restores when split drag ends", topRight.strip.opacity == 1)
+
+            // PageFilm enter/wait/close visual verification: aspect-locked film layer, black-alone enter when
+            // videoPart is null, and covered exit that survives page = nil when started early.
+            if let surf = IOSurface(properties: [
+                .width: 960, .height: 600, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+            ]) {
+                surf.lock(options: [], seed: nil)
+                let ptr = surf.baseAddress.assumingMemoryBound(to: UInt8.self)
+                let bpr = surf.bytesPerRow
+                for y in 0..<600 {
+                    for x in 0..<960 {
+                        let o = y * bpr + x * 4
+                        let inVideo = x >= 60 && x < 720 && y >= 70 && y < 440
+                        ptr[o] = inVideo ? UInt8((x * 200) / 960 + 40) : 26
+                        ptr[o + 1] = inVideo ? UInt8((y * 180) / 600 + 30) : 24
+                        ptr[o + 2] = inVideo ? 210 : 28
+                        ptr[o + 3] = 255
+                    }
+                }
+                surf.unlock(options: [], seed: nil)
+                let vt = dv.add(
+                    id: 9757, window: nil2(), size: CGSize(width: 960, height: 600), centre: CGPoint(x: 0, y: 0),
+                    appearing: false)
+                vt.layer.contents = surf
+                vt.videoPart = CGRect(x: 60.0 / 960, y: 70.0 / 600, width: 660.0 / 960, height: 370.0 / 600)
+                dv.cam = dv.tileView(vt)
+                dv.apply()
+                dv.openFilm(vt)
+                let openedCover = dv.pageCover
+                let openCurtainOk =
+                    openedCover?.closing == false && openedCover?.layer?.zPosition == 7
+                    && openedCover?.black.backgroundColor == .black
+                openedCover?.wait(2.0)
+                CATransaction.flush()
+                snap(dv, "\(dir)/pagefilm-wait.png")
+                dv.pageCover?.removeFromSuperview()
+                dv.pageCover = nil
+                // Null videoPart: enter shows pure black curtain at zPosition 7 with zero crop ghosting.
+                vt.videoPart = .null
+                dv.openFilm(vt)
+                let blackAloneEnter =
+                    dv.pageCover != nil && dv.pageCover?.black.backgroundColor == .black
+                    && dv.pageCover?.layer?.zPosition == 7
+                dv.pageCover?.removeFromSuperview()
+                dv.pageCover = nil
+                dv.page = (vt.id, vt.size, false)
+                dv.closeFilm(vt)
+                let earlyCloseCover = dv.pageCover
+                dv.page = nil  // Must NOT tear down an active closing cover
+                let closeSurvivesPageNil =
+                    earlyCloseCover?.closing == true && dv.pageCover === earlyCloseCover
+                    && earlyCloseCover?.layer?.zPosition == 7 && earlyCloseCover?.black.backgroundColor == .black
+                dv.pageCover?.removeFromSuperview()
+                dv.pageCover = nil
+                ok(
+                    "PageFilm uses pure cinema black curtain at zPosition 7 on enter/exit and preserves early exit cover across page = nil",
+                    openCurtainOk && blackAloneEnter && closeSurvivesPageNil)
+            }
+        }
+
         // a lock says no at the drop: the card is back in its stack, which looks as before
         v.piles = []
         v.setSplits([])
@@ -1129,9 +1338,18 @@ func renderNextGen() {
             "both halves are live, each at its own place, also where another window was in front",
             !v.samePlace(a, b) && a.paused == nil && b.paused == nil)
         v.endSplitPair(animated: false)
+        a.staged = true
+        b.staged = true
         v.places = [CGRect(x: 0, y: 0, width: 1440, height: 900)]
         v.openSplit(p, on: a)
-        ok("with one live window it says why, and opens nothing", v.splitPair == nil && v.toast != nil)
+        v.pausedLooks()
+        let leftOne = v.place(a)
+        let rightOne = v.place(b)
+        ok(
+            "with one live place, split opens side-by-side non-overlapping inside places[0] with both halves live",
+            v.splitPair == p && leftOne != nil && rightOne != nil && leftOne?.intersects(rightOne!) == false
+                && a.region == leftOne && b.region == rightOne && a.paused == nil && b.paused == nil)
+        v.endSplitPair(animated: false)
         v.places = []
         let small = CanvasView(frame: CGRect(x: 0, y: 0, width: 1180, height: 760)).halves(.wideRight)
         let least = CanvasView(frame: CGRect(x: 0, y: 0, width: 860, height: 600)).halves(.wideLeft)
@@ -2447,6 +2665,248 @@ func renderNextGen() {
                 sameItemTop && boldWhenQueried && boldCleared)
             hlWin.contentView = nil
             hlWin.close()
+        }
+
+        // MARK: 9. Multi-tab close confirmation end-to-end, keyboard safety, privacy & dark/light visual snapshots
+        do {
+            let oldSetting = Settings.shared.bool(.confirmCloseMultiTab)
+            Settings.shared.set(.confirmCloseMultiTab, true)
+            defer {
+                CloseConfirm.testTabCountProvider = nil
+                Settings.shared.set(.confirmCloseMultiTab, oldSetting)
+            }
+
+            func keyEvt(_ code: Int, mods: NSEvent.ModifierFlags = [], chars: String = "") -> NSEvent {
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: mods, timestamp: 0, windowNumber: 0, context: nil,
+                    characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: UInt16(code))!
+            }
+
+            // 9a. Tier 0 bypass: standalone web app & setting OFF close immediately with zero probe calls.
+            let (ccWin, ccView, ccTiles) = makeCanvas(theme: "Graphite")
+            for t in ccTiles { t.ownerPid = 99_999_999 }
+            var probeCalls = 0
+            CloseConfirm.testTabCountProvider = { _ in
+                probeCalls += 1
+                return .exact(14)
+            }
+
+            hookWeb.insert(ccTiles[2].id)
+            defer { hookWeb.remove(ccTiles[2].id) }
+            ccView.requestClose(ccTiles[2])
+            hookWeb.remove(ccTiles[2].id)
+            ok(
+                "CloseConfirm Tier 0: standalone web app closes immediately without probing or opening sheet",
+                ccTiles[2].closing && ccView.modal == nil && probeCalls == 0)
+
+            Settings.shared.set(.confirmCloseMultiTab, false)
+            ccView.requestClose(ccTiles[3])
+            ok(
+                "CloseConfirm Tier 0: setting OFF closes immediately without probing or opening sheet",
+                ccTiles[3].closing && ccView.modal == nil && probeCalls == 0)
+            Settings.shared.set(.confirmCloseMultiTab, true)
+
+            // 9b. Tier 1 single-tab instant close.
+            CloseConfirm.testTabCountProvider = { t in
+                t.id == ccTiles[1].id ? .exact(1) : .exact(14)
+            }
+            ccView.requestClose(ccTiles[1])
+            ok(
+                "CloseConfirm Tier 1: confirmed single-tab window closes immediately",
+                ccTiles[1].closing && ccView.modal == nil)
+
+            // 9c. Multi-tab single window opens confirmation sheet; keyboard safety checks.
+            ccTiles[0].tabTitle = "Design System — Documentation"
+            ccView.requestClose(ccTiles[0])
+            let openedSingle =
+                ccView.modal?.kind == .closeConfirm
+                && ccView.closeConfirm?.model.headline == "Close window with 14 tabs?"
+                && ccView.closeConfirm?.focused == .cancel && !ccTiles[0].closing
+            ok("CloseConfirm opens glass sheet for 14-tab window with safe Cancel focus", openedSingle)
+            snap(ccView, "\(dir)/close-confirm-single-dark.png")
+
+            // Escape cancels without closing.
+            ccView.keyDown(with: keyEvt(kVK_Escape))
+            ok("CloseConfirm Escape cancels safely without closing tile", ccView.modal == nil && !ccTiles[0].closing)
+
+            // Bare Return on default Cancel focus cancels safely; "Don't ask again" must NOT commit on Cancel.
+            ccView.requestClose(ccTiles[0])
+            ccView.closeConfirm?.checkbox.toggle()
+            let checkedBeforeCancel = ccView.closeConfirm?.dontAskAgain == true
+            ccView.keyDown(with: keyEvt(kVK_Return, chars: "\r"))
+            ok(
+                "CloseConfirm bare Return cancels safely and never commits Don't ask again",
+                checkedBeforeCancel && ccView.modal == nil && !ccTiles[0].closing
+                    && Settings.shared.bool(.confirmCloseMultiTab))
+
+            // Pressing close hotKey (⌃⌥W, index 3 -> id 63) while sheet is open cancels without re-opening.
+            ccView.requestClose(ccTiles[0])
+            ccView.hotKey(63)
+            ok(
+                "CloseConfirm ⌃⌥W while open cancels cleanly without flicker loop",
+                ccView.modal == nil && !ccTiles[0].closing)
+
+            // Tab moves focus Cancel -> Confirm -> Don't ask again -> Cancel; Cmd+Return confirms & commits Don't ask again.
+            ccView.requestClose(ccTiles[0])
+            ccView.keyDown(with: keyEvt(kVK_Tab, chars: "\t"))
+            let tabbedToConfirm = ccView.closeConfirm?.focused == .confirm
+            ccView.keyDown(with: keyEvt(kVK_Tab, chars: "\t"))
+            let tabbedToCheck = ccView.closeConfirm?.focused == .dontAsk
+            ccView.keyDown(with: keyEvt(kVK_Space, chars: " "))
+            let toggledBySpace = ccView.closeConfirm?.dontAskAgain == true
+            ccView.keyDown(with: keyEvt(kVK_Tab, mods: .shift, chars: "\t"))
+            let shiftTabbedBack = ccView.closeConfirm?.focused == .confirm
+            ccView.keyDown(with: keyEvt(kVK_Return, mods: .command, chars: "\r"))
+            ok(
+                "CloseConfirm Tab/Shift-Tab/Space focus loop and Cmd+Return confirm + commit Don't ask again",
+                tabbedToConfirm && tabbedToCheck && toggledBySpace && shiftTabbedBack
+                    && ccView.modal == nil && ccTiles[0].closing && !Settings.shared.bool(.confirmCloseMultiTab))
+            Settings.shared.set(.confirmCloseMultiTab, true)
+            ccWin.contentView = nil
+            ccWin.close()
+
+            // 9d. Multi-select (3 windows / 14 tabs), selection preservation on Cancel, concealed privacy, unknown fallback,
+            // Switcher closeCurrent integration, and Dark + Light visual snapshots.
+            let (msWin, msView, msTiles) = makeCanvas(theme: "Graphite")
+            for t in msTiles { t.ownerPid = 99_999_999 }
+            msTiles[0].tabTitle = "Roadmap & Specs"
+            msTiles[1].tabTitle = "Top Secret Page Title"
+            msTiles[2].tabTitle = "Pull Requests"
+            msTiles[3].appName = "Firefox"
+            msTiles[3].tabTitle = "Release Notes"
+            msView.concealed.insert(String(msTiles[1].id))
+            defer { msView.concealed.remove(String(msTiles[1].id)) }
+
+            CloseConfirm.testTabCountProvider = { t in
+                switch t.id {
+                case msTiles[0].id: return .exact(8)
+                case msTiles[1].id: return .exact(5)
+                case msTiles[2].id: return .exact(1)
+                default: return .unknown
+                }
+            }
+            msView.choose([msTiles[0].id, msTiles[1].id, msTiles[2].id])
+            msView.requestClose(msView.picks)
+            let multiModel = msView.closeConfirm?.model
+            let concealedRow = multiModel?.rows.first { $0.id == msTiles[1].id }
+            ok(
+                "CloseConfirm multi-select aggregates 3 windows / 14 tabs and masks concealed window title",
+                msView.modal?.kind == .closeConfirm && multiModel?.headline == "Close 3 windows with 14 tabs?"
+                    && multiModel?.rows.map(\.id) == [msTiles[0].id, msTiles[1].id, msTiles[2].id]
+                    && concealedRow?.displayName == Copy.Strip.hiddenTitle
+                    && concealedRow?.displayName.contains("Top Secret") == false)
+            snap(msView, "\(dir)/close-confirm-multi-dark.png")
+
+            msView.closeConfirm?.cancel()
+            ok(
+                "CloseConfirm Cancel preserves multi-select chosen set and pickBar intact",
+                msView.modal == nil && msView.chosen == Set([msTiles[0].id, msTiles[1].id, msTiles[2].id])
+                    && msView.pickBar != nil && msTiles.prefix(3).allSatisfy { !$0.closing })
+            msView.choose([])
+
+            // Unknown fallback (e.g. Firefox without AXManualAccessibility).
+            msView.requestClose(msTiles[3])
+            ok(
+                "CloseConfirm unknown tab count opens honest Firefox fallback sheet",
+                msView.modal?.kind == .closeConfirm
+                    && msView.closeConfirm?.model.headline == "Close this Firefox window?"
+                    && msView.closeConfirm?.model.subtitle.contains(Copy.CloseConfirm.unknownSubtitle) == true)
+            msView.closeModal(animated: false)
+
+            // Switcher closeCurrent: multi-tab opens confirmation sheet (replaces Switcher); 1-tab prunes immediately.
+            msView.openSwitcher()
+            if let sw = msView.switcher,
+                let idx = sw.shownItems.firstIndex(where: { $0.tile.id == msTiles[0].id && $0.browserTab == nil })
+            {
+                sw.pick = idx
+                sw.closeCurrent()
+            }
+            ok(
+                "Switcher closeCurrent on multi-tab window opens closeConfirm without closing tile yet",
+                msView.modal?.kind == .closeConfirm && !msTiles[0].closing)
+            msView.closeModal(animated: false)
+
+            msView.openSwitcher()
+            if let sw = msView.switcher,
+                let idx = sw.shownItems.firstIndex(where: { $0.tile.id == msTiles[2].id && $0.browserTab == nil })
+            {
+                sw.pick = idx
+                sw.closeCurrent()
+                let pruned = !sw.windowItems.contains { $0.tile.id == msTiles[2].id }
+                ok(
+                    "Switcher closeCurrent on 1-tab window closes immediately and prunes Switcher row",
+                    msTiles[2].closing && msView.modal?.kind == .switcher && pruned)
+            } else {
+                ok("Switcher located 1-tab window row", false)
+            }
+            msView.closeModal(animated: false)
+            // Dismissing Switcher cancels in-flight Tier 2 close probes so sheet never pops after Switcher closed;
+            // closing a disjoint web app (Tier 0) does not cancel an unrelated pending probe.
+            msView.openSwitcher()
+            msView.closeProbes[777] = [msTiles[0].id]
+            msView.closeModal(animated: false)
+            let switcherClearedProbe = msView.closeProbes.isEmpty
+            msView.closeProbes[778] = [msTiles[0].id]
+            let webTile = msView.add(
+                id: 99_779, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 900, y: 0),
+                appearing: false)
+            webTile.ownerPid = 99_999_999
+            hookWeb.insert(webTile.id)
+            defer { hookWeb.remove(webTile.id) }
+            msView.requestClose(webTile)
+            let disjointKept = msView.closeProbes[778] == [msTiles[0].id] && webTile.closing
+            msView.cancelCloseProbes()
+            ok(
+                "Switcher closeModal cancels pending probes and disjoint Tier 0 web-app close preserves unrelated probes",
+                switcherClearedProbe && disjointKept)
+            msView.concealed.remove(String(msTiles[1].id))
+            // Focus Mode bar hides cleanly when a confirmation modal opens.
+            msView.fly = nil
+            msView.focus = msTiles[0]
+            msView.full = (msTiles[0].id, msTiles[0].size)
+            msView.cam = msView.tileView(msTiles[0])
+            msView.showHead(msTiles[0])
+            let headShownBefore = msView.headUp && msView.focusBar != nil
+            msView.requestClose(msTiles[0])
+            let closeModalDeadline = Date().addingTimeInterval(1.5)
+            while msView.modal?.kind != .closeConfirm || msView.focusBar != nil, Date() < closeModalDeadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            ok(
+                "openModal(.closeConfirm) hides Focus Mode top bar cleanly",
+                headShownBefore && msView.modal?.kind == .closeConfirm && !msView.headUp && msView.focusBar == nil)
+            msView.closeModal(animated: false)
+            msView.full = nil
+            msWin.contentView = nil
+            msWin.close()
+
+            // Light theme (Paper) single-window + multi-window PNG snapshots + live paintInk verification.
+            let (ltWin, ltView, ltTiles) = makeCanvas(theme: "Paper")
+            for t in ltTiles { t.ownerPid = 99_999_999 }
+            ltTiles[0].tabTitle = "Architecture Specification"
+            ltTiles[1].tabTitle = "Private Research"
+            ltTiles[1].incognito = true
+            ltTiles[2].tabTitle = "Pull Requests"
+            CloseConfirm.testTabCountProvider = { t in
+                switch t.id {
+                case ltTiles[0].id: return .exact(14)
+                case ltTiles[1].id: return .atLeast(45)
+                default: return .exact(1)
+                }
+            }
+            ltView.requestClose(ltTiles[0])
+            snap(ltView, "\(dir)/close-confirm-single-light.png")
+            ltView.closeModal(animated: false)
+
+            ltView.requestClose([ltTiles[0], ltTiles[1], ltTiles[2]])
+            ltView.paintInk(Settings.shared.theme)
+            snap(ltView, "\(dir)/close-confirm-multi-light.png")
+            ok(
+                "CloseConfirm renders cleanly in Paper light theme with private/atLeast multi-window rows",
+                ltView.modal?.kind == .closeConfirm && ltView.closeConfirm?.model.hasPrivateWindow == true)
+            ltView.closeModal(animated: false)
+            ltWin.contentView = nil
+            ltWin.close()
         }
     }
 

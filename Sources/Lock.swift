@@ -158,7 +158,7 @@ extension CanvasView {
     var viewHome: Camera? {
         guard !lock.isDisjoint(with: .view) else { return nil }
         if lockHome == nil { lockHome = cam }
-        return lockHome
+        return lockHome.map { adaptCamera($0) }
     }
     /// The window lies in the locked view (some of it shows there). No pan lock: every window does.
     func inLockedView(_ t: Tile) -> Bool {

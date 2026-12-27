@@ -16,8 +16,14 @@ extension CanvasView {
         let s = cam.scale
         // the strip's width on the screen. Bounds, not frame: a lifted tile's 1.5% must not redraw its name
         let W = t.layer.bounds.width * s
-        let show: Float = W < 140 || t.closing || drag?.hid.contains(t.id) == true ? 0 : 1
-        // Mid-motion fast path: when the strip is invisible (W < 140), hide it and skip all 8 child sublayer writes.
+        // a click opens a split anyway: its halves, often small, keep the eye and not the focus mark
+        let half = split(of: t) != nil
+        // Progressive width ladder: narrow split halves (e.g. 35/65 at fitAll) keep their strip and clickable
+        // Split bottom opener down to 40 pt when the combined split block is >= 120 pt wide; standalone tiles
+        // stay visible down to 64 pt (matching `showOpeners`'s 64 pt floor).
+        let minW: CGFloat = (half && block(t).width * s >= 120) ? 40 : 64
+        let show: Float = W < minW || t.closing || drag?.hid.contains(t.id) == true ? 0 : 1
+        // Mid-motion fast path: when the strip is invisible (W < minW), hide it and skip all 8 child sublayer writes.
         if moving, show == 0 {
             if t.strip.opacity != 0 {
                 t.strip.opacity = 0
@@ -35,15 +41,36 @@ extension CanvasView {
         }
         t.stripDirty = false
         // At rest: rebuild the left group if the priority state icon, browser icon, or profile mark changed.
+        let wantState = shouldShowStateMark(t, stripWidth: W)
         let wantIcon = shouldShowBrowserIcon(t, stripWidth: W)
         let wantMono = shouldShowMono(t, stripWidth: W)
         if !moving,
-            t.stateMark.isHidden != (t.stateMark.position.x < 0)
+            t.stripIconsDirty
+                || t.stateMark.isHidden != !wantState || (wantState && t.stateMark.position.x < 0)
                 || t.browserMark.isHidden != !wantIcon
                 || t.mono.isHidden != !wantMono
         {
             layoutStrip(t)
             return
+        }
+        // Mid-motion: hide left icons as soon as the strip narrows past their thresholds (zero text layout) so
+        // `t.closer` never slides over them during zoom-out; `stripIconsDirty` triggers exact relayout at rest.
+        if moving {
+            if !wantState, !t.stateMark.isHidden {
+                t.stateMark.removeAnimation(forKey: "blend")
+                t.stateMark.isHidden = true
+                t.stripIconsDirty = true
+            }
+            if !wantIcon, !t.browserMark.isHidden {
+                t.browserMark.removeAnimation(forKey: "blend")
+                t.browserMark.isHidden = true
+                t.stripIconsDirty = true
+            }
+            if !wantMono, !t.mono.isHidden {
+                t.mono.removeAnimation(forKey: "blend")
+                t.mono.isHidden = true
+                t.stripIconsDirty = true
+            }
         }
         t.strip.position = CGPoint(x: f.minX, y: f.maxY)
         t.strip.setAffineTransform(CGAffineTransform(scaleX: 1 / s, y: 1 / s))
@@ -52,13 +79,20 @@ extension CanvasView {
         if t.layer.borderColor != nil, !moving || abs(t.layer.borderWidth * s / t.edgeWidth - 1) > 0.1 {
             t.layer.borderWidth = t.edgeWidth / s
         }
-        let b = t.badge.map { $0.isHidden ? 0 : $0.bounds.width + 6 } ?? 0
+        let showClose = W >= 60
         let showMore = W >= 180
-        // a click opens a split anyway: its halves, often small, keep the eye and not the focus mark
-        let half = split(of: t) != nil
         let showFocus = W >= 220 && !half
         let showHide = W >= (half ? 220 : 260)
-        let actionsW: CGFloat = 30 + (showMore ? 22 : 0) + (showFocus ? 22 : 0) + (showHide ? 22 : 0)
+        let actionsW: CGFloat =
+            (showClose ? 30 : 8) + (showMore ? 22 : 0) + (showFocus ? 22 : 0) + (showHide ? 22 : 0)
+        let hasStackBadge =
+            t.badge != nil && fan == nil && !half && page?.id != t.id
+            && (pile(t).map { $0.first === t && $0.count > 1 } ?? false)
+        let bw = t.badge?.bounds.width ?? 0
+        let rightEdge = W - actionsW - 4
+        let showBadge = hasStackBadge && bw > 0 && rightEdge - bw >= t.label.position.x + 4
+        if let badge = t.badge, hasStackBadge { badge.blend(hidden: !showBadge) }
+        let b: CGFloat = showBadge ? bw + 6 : 0
         let room = actionsW + b  // a pile's badge sits left of the actions (Stacks.swift)
         let w = min(max(W - t.label.position.x - room - 4, 0), t.titleW)
         // never wider than its text, nor than its tile on the screen, and the actions have their room
@@ -79,7 +113,7 @@ extension CanvasView {
                 a.duration = Tokens.calmFade
                 a.timingFunction = easeOut
                 t.strip.add(a, forKey: "lod")
-            }  // The W < 140 rule fades in over 120 ms; a drag (Guides) and a close keep their own fades.
+            }  // Strips below minW fade over 120 ms; a drag (Guides) and a close keep their own fades.
         }
         var rx = W - 24
         t.closer.position.x = rx
@@ -92,14 +126,13 @@ extension CanvasView {
             t.focusMark.position.x = rx
         }
         if showHide { t.hideMark.position.x = rx - 22 }
+        t.closer.blend(hidden: !showClose)
         t.moreMark.blend(hidden: !showMore)
         t.focusMark.blend(hidden: !showFocus)
         t.hideMark.blend(hidden: !showHide)
         if !moving, isWaking(t) { fitWakeLine(t) }
         // Dock the stack count capsule cleanly right after the visible title text (clamped clear of actions).
-        if b > 0, let badge = t.badge {
-            let bw = badge.bounds.width
-            let rightEdge = W - actionsW - 4
+        if showBadge, let badge = t.badge {
             let titleEnd = t.label.position.x + min(w, t.titleW) + 8
             let bx = max(t.label.position.x + 4, min(titleEnd, rightEdge - bw))
             badge.position.x = bx + bw / 2
@@ -448,10 +481,17 @@ extension CanvasView {
         }
         return launchIDs
     }
+    /// Single source of truth for the overview camera persisted to `UserDefaults` and `layout.json`: never leaks
+    /// transient Split Focus, Fanned Stack, or Focus Mode (`full != nil` or `cam.scale > nearReach`) views.
+    var viewToSave: Camera {
+        if splitPair != nil { return splitState.from }
+        if let f = fan { return f.from }
+        if full != nil || cam.scale > nearReach { return lookout ?? allWindows() ?? cam }
+        return cam
+    }
     func saveView() {
         guard !tiles.isEmpty else { return }
-        // inside a window that is small on the canvas the view is nearer than any start takes: the one behind it
-        let c = splitPair != nil ? splitState.from : cam.scale > nearReach ? allWindows() ?? cam : cam
+        let c = viewToSave
         UserDefaults.standard.set([Double(c.scale), Double(c.offset.x), Double(c.offset.y)], forKey: "view")
     }
     /// The view you left, if a start can take it and it shows one of these windows. Else the start showed an empty part of
@@ -520,7 +560,7 @@ extension CanvasView {
     /// A new picture of t. Of the window alone: on the tile. Grown (setReach): the tile shows the window's part
     /// of it, and the spill layer shows the whole, over the canvas and the tiles around, at the grown part's
     /// place. A grown one that comes late, after the menus closed: on the tile only.
-    func show(_ t: Tile, _ surface: Any) {
+    func show(_ t: Tile, _ surface: Any, sampleBuffer: CMSampleBuffer? = nil) {
         guard t.paused != .concealed else { return }  // one that was on its way when you hid the window (Conceal.swift)
         let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
         // Hold the optimistic target-size snapshot crisp until Chrome starts sending the resized layout.
@@ -585,11 +625,10 @@ extension CanvasView {
             if let s,
                 direct(
                     t, s, crop: cut.map { $0.integral } ?? CGRect(x: 0, y: 0, width: s.width, height: s.height),
-                    rect: rect)
+                    rect: rect, sampleBuffer: sampleBuffer)
             {
             } else {
-                t.layer.contents = surface
-                if t.layer.contentsRect != rect { t.layer.contentsRect = rect }
+                t.setDisplayedContents(surface, sampleBuffer: sampleBuffer, rect: rect)
             }
             // the window alone again: the spill goes in the same frame as the tile's new picture comes,
             // so nothing flickers
@@ -609,10 +648,10 @@ extension CanvasView {
             t, s,
             crop: CGRect(
                 x: ((r.minX - g.minX) * px).rounded(), y: ((r.minY - g.minY) * px).rounded(),
-                width: (r.width * px).rounded(), height: (r.height * px).rounded()), rect: rect)
+                width: (r.width * px).rounded(), height: (r.height * px).rounded()),
+            rect: rect, sampleBuffer: sampleBuffer)
         {
-            t.layer.contents = surface
-            t.layer.contentsRect = rect
+            t.setDisplayedContents(surface, sampleBuffer: sampleBuffer, rect: rect)
         }
         // A grown picture after the menus closed: tile and spill show the same one. `reach` is set only for
         // the tile the pointer is in (inside's didSet clears it).
@@ -626,6 +665,19 @@ extension CanvasView {
             fadeBars()
             log("menu: grown picture shown \(Int((CACurrentMediaTime() - reachAt) * 1000)) ms after the menu was seen")
         }  // a menu past the tile can lie where the toolbar or the map is
+    }
+
+    /// Shared unit-space `contentsRect` for a captured tile surface, honoring both grown stage captures (`t.grown`)
+    /// and status-bubble crops (`Tile.marked`) so `show(_:_:)` and modal Switcher previews stay pixel-identical.
+    func surfaceContentsRect(for t: Tile, surface: Any) -> CGRect {
+        let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
+        guard let s = surface as? IOSurface else { return whole }
+        if let g = t.grown(s.width, s.height), let r = place(t) {
+            return CGRect(
+                x: (r.minX - g.minX) / g.width, y: (g.maxY - r.maxY) / g.height, width: r.width / g.width,
+                height: r.height / g.height)
+        }
+        return Tile.marked(s).map { Tile.unit($0, s) } ?? whole
     }
 
     @discardableResult
@@ -726,6 +778,7 @@ extension CanvasView {
             guard let t = tiles[id] else { continue }
             var s = t.slot % count
             if reserved.contains(s), let open = (0..<count).first(where: { !reserved.contains($0) }) {
+                if t === inside { releaseInsidePreservingSeenAt(why: "off the stage") }
                 s = open
                 t.slot = s
                 if t.staged, page?.id != t.id {
@@ -742,6 +795,7 @@ extension CanvasView {
                 (slot, tiles.values.filter { $0 !== t && $0.slot % count == slot }.count)
             }
             if let best = counts.min(by: { $0.1 < $1.1 })?.0 {
+                if t === inside { releaseInsidePreservingSeenAt(why: "off the stage") }
                 t.slot = best
                 if t.staged, page?.id != t.id {
                     t.staged = false

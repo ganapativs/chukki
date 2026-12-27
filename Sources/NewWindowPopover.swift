@@ -557,12 +557,9 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         let w = Self.popoverWidth
         let h = frame.height
         let x = min(max(anchorPoint.x, container.minX + 12), max(container.minX + 12, container.maxX - w - 12))
-        let y: CGFloat
-        if opensDown {
-            y = max(container.minY + 12, anchorPoint.y - h)
-        } else {
-            y = min(container.maxY - h - 12, anchorPoint.y)
-        }
+        let maxY = max(container.minY + 12, container.maxY - h - 12)
+        let rawY = opensDown ? anchorPoint.y - h : anchorPoint.y
+        let y = min(max(container.minY + 12, rawY), maxY)
         setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
     }
 

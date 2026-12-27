@@ -187,7 +187,7 @@ final class Clock {
         let c = CATextLayer()
         c.font = font
         c.fontSize = 28
-        c.contentsScale = 2
+        c.contentsScale = date.contentsScale
         c.alignmentMode = .center
         c.foregroundColor = ink.withAlphaComponent(Tokens.inkPrimary).cgColor
         c.actions = ["contents": NSNull(), "position": NSNull(), "bounds": NSNull(), "opacity": NSNull()]
@@ -249,7 +249,6 @@ extension CanvasView {
     func layoutClock(zooming: Bool = false) {
         guard let bar = toolbar else { return }
         let clockOn = HotSettings.shared.clock
-        timeClock.setPaused(!clockOn)
         let l = timeClock.layer
         if l.superlayer == nil {
             layer!.addSublayer(l)
@@ -286,6 +285,9 @@ extension CanvasView {
             }
         }
         if !zooming, k > 0 { k = 1 }
+        // Pause the per-minute clock timer while disabled, hidden at >= 90% zoom, or out of sight; unpausing ticks
+        // immediately without animation so the displayed minute is always current on return.
+        timeClock.setPaused(!clockOn || outOfSight || k <= 0.004)
         guard abs(CGFloat(l.opacity) - k) > 0.004 || (k != CGFloat(l.opacity) && (k == 0 || k == 1)) else { return }
         #if HOOKS
             if (k > CGFloat(l.opacity)) != clockGrows {

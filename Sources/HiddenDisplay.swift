@@ -14,39 +14,98 @@ let stageHz =
     // launch (a "stage:" row says so).
     CommandLine.arguments.contains("--stage60") || (canvasScreen()?.maximumFramesPerSecond ?? 120) < 100 ? 60 : 120
 
-/// The screen the canvas lives on: your fastest real screen (a 120 Hz built-in beats a 60 Hz external), the
-/// menu-bar screen on a tie. Never the stage. Taking the window size from the last-clicked screen once grew the
-/// stage to 15368x6500 at 1x with an external 4K display added, and the canvas went full screen on it.
-func canvasScreen() -> NSScreen? {
-    let real = NSScreen.screens.filter { $0.localizedName != stageName }
-    // max keeps the first of equals: screens[0] has the menu bar
-    return real.max { $0.maximumFramesPerSecond < $1.maximumFramesPerSecond } ?? NSScreen.screens.first
+/// True when `id` is one of Chukki's own virtual stage displays (vendor 0x7AB).
+func isChukkiStage(_ id: CGDirectDisplayID) -> Bool {
+    CGDisplayVendorNumber(id) == 0x7AB
 }
-/// A display with no hardware, w x h points, Retina, one mode at stageHz. It exists while the returned object is alive.
+/// True when `id` is a mirrored slave display rather than a primary/independent display.
+func isMirroredSlave(_ id: CGDirectDisplayID) -> Bool {
+    CGDisplayMirrorsDisplay(id) != kCGNullDirectDisplay
+}
+/// Pure hardware-display filter used by display enumeration and self-checks: excludes Chukki's virtual stages
+/// (`0x7AB`), any explicitly excluded stage IDs, and mirrored slave displays.
+func isPrimaryRealDisplay(
+    id: CGDirectDisplayID, vendor: UInt32, mirrors: CGDirectDisplayID, excluded: [CGDirectDisplayID] = []
+) -> Bool {
+    vendor != 0x7AB && mirrors == kCGNullDirectDisplay && !excluded.contains(id)
+}
+extension NSScreen {
+    var displayID: CGDirectDisplayID {
+        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID) ?? 0
+    }
+}
+
+/// The screen the canvas lives on: your fastest real screen (a 120 Hz built-in beats a 60 Hz external), the
+/// menu-bar screen on a tie. Never falls back to a 0x7AB stage display.
+func canvasScreen() -> NSScreen? {
+    let real = NSScreen.screens.filter { !isChukkiStage($0.displayID) }
+    // max keeps the first of equals: screens[0] has the menu bar
+    return real.max { $0.maximumFramesPerSecond < $1.maximumFramesPerSecond }
+}
+/// Pure pixel-scale rule for a hidden display given all real displays `(width, backing)` and the canvas's per-slot
+/// point width (`slotWidth`). Keeps 1x when a single logical slot is already >= 3400 pt (native 1x 4K+) and no
+/// >= 3400 pt HiDPI display is attached (preventing 8K/15K framebuffers even if a Retina lid opens later); uses 2x
+/// whenever any real display is HiDPI (>= 2x) or physically wider than a single slot so 4K `reach` and mixed
+/// 1x+Retina monitor setups stay razor sharp.
+func stagePixelScale(screens: [(width: CGFloat, backing: CGFloat)], slotWidth: CGFloat) -> Int {
+    guard !screens.isEmpty else { return 2 }
+    if slotWidth >= 3400, !screens.contains(where: { $0.width >= 3400 && $0.backing >= 2 }) { return 1 }
+    if screens.contains(where: { $0.backing >= 2 || $0.width * max($0.backing, 1) > slotWidth * 1.05 }) {
+        return 2
+    }
+    return 1
+}
+func currentStagePixelScale(slotWidth: CGFloat = CanvasView.tileSize.width) -> Int {
+    let real = NSScreen.screens.filter { !isChukkiStage($0.displayID) }.map {
+        (width: $0.frame.width, backing: $0.backingScaleFactor)
+    }
+    return stagePixelScale(screens: real, slotWidth: slotWidth)
+}
+let stageScale: Int = currentStagePixelScale(slotWidth: canvasScreen()?.frame.width ?? 1728)
+private let stageScaleLock = NSLock()
+private var _currentStageScale: Int = stageScale
+var currentStageScale: Int {
+    get {
+        stageScaleLock.lock()
+        defer { stageScaleLock.unlock() }
+        return _currentStageScale
+    }
+    set {
+        stageScaleLock.lock()
+        _currentStageScale = newValue
+        stageScaleLock.unlock()
+    }
+}
+/// A display with no hardware, w x h points, matched to the real displays' pixel density, one mode at stageHz.
+/// It exists while the returned object is alive.
 let stageName = "Chukki stage"  // the hidden display's name
 func makeHiddenDisplay(_ w: Int, _ h: Int, _ i: Int) -> CGVirtualDisplay? {  // i: which one, a few numbers from 0
     guard w > 0, h > 0, i >= 0 else { return nil }
+    let scale = currentStagePixelScale(slotWidth: CanvasView.tileSize.width)
     let desc = CGVirtualDisplayDescriptor()
     desc.queue = DispatchQueue.main
     desc.name = stageName
-    desc.maxPixelsWide = UInt32(w * 2)
-    desc.maxPixelsHigh = UInt32(h * 2)
+    desc.maxPixelsWide = UInt32(w * scale)
+    desc.maxPixelsHigh = UInt32(h * scale)
     desc.sizeInMillimeters = CGSize(width: Double(w) * 0.31, height: Double(h) * 0.31)
     desc.vendorID = 0x7AB
     desc.productID = 0x7AB
     // one identity for each always: every new one is a ColorSync profile for good (frkcn/terminal-app)
     desc.serialNum = UInt32(i + 1)
     guard let d = CGVirtualDisplay(descriptor: desc) else { return nil }
-    let ok = d.apply(stageMode(w, h))
-    if ok { DisplayGate.markChanged() }
+    let ok = d.apply(stageMode(w, h, scale: scale))
+    if ok {
+        currentStageScale = scale
+        DisplayGate.markStageCreated()
+    }
     return ok ? d : nil
 }
-/// One mode, w x h points, Retina, at stageHz. One only: given several, macOS started the stage at the biggest
+/// One mode, w x h points at stageHz. One only: given several, macOS started the stage at the biggest
 /// (13840x6550 pixels for 3480x1145) and the shrink moved every Chrome window. It only ever gets smaller while the app
 /// runs (narrowStage): a grow left the grown part with no pictures.
-func stageMode(_ w: Int, _ h: Int) -> CGVirtualDisplaySettings {
+func stageMode(_ w: Int, _ h: Int, scale: Int = currentStageScale) -> CGVirtualDisplaySettings {
     let s = CGVirtualDisplaySettings()
-    s.hiDPI = 1
+    s.hiDPI = scale > 1 ? 1 : 0
     s.modes = [CGVirtualDisplayMode(width: UInt(w), height: UInt(h), refreshRate: CGFloat(stageHz))]
     return s
 }
@@ -67,24 +126,35 @@ var screenLocked: () -> Bool = {
 /// just then: 3 frames in 100 were late, 0.9 without a fade. So the first of a burst is looked at at once, then one every
 /// 0.1 s, and one after the last.
 struct NoticeBurst {
+    private let interval: Double
     private var at = -99.0, due = false
+    init(interval: Double = 0.13) {
+        self.interval = interval
+    }
     /// How long this notice's look waits; nil: one is on its way already.
     mutating func wait(_ now: Double) -> Double? {
         guard !due else { return nil }
         due = true
-        return max(0, at + 0.1 - now)
+        return max(0, at + interval - now)
     }
     mutating func looked(_ now: Double) {
         at = now
         due = false
     }
 }
-/// Single owner of the 2.6 s WindowServer quiet window: macOS display and full-screen transitions must stay at
-/// least 2.6 s apart so WindowServer never deadlocks.
+/// Single owner of WindowServer quiet windows: keeps hardware display/lid/wake/teardown transitions at least
+/// 2.6 s apart while allowing measured narrower launch windows (1.5 s after full-screen entry for stage creation,
+/// 2.0 s after stage creation for 0->1 stream start) whenever no hardware display reconfiguration is in flight.
 enum DisplayGate {
     static let quietSeconds: Double = 2.6
+    static let fullScreenQuietSeconds: Double = 1.5
+    static let stageCreateQuietSeconds: Double = 2.0
     private static let lock = NSLock()
     private static var _lastChange: Double = 0
+    private static var _lastHardware: Double = -99
+    private static var _prevHardware: Double = -99
+    private static var _lastFullScreen: Double = -99
+    private static var _lastStageCreated: Double = -99
     static var lastChange: Double {
         get {
             lock.lock()
@@ -94,6 +164,10 @@ enum DisplayGate {
         set {
             lock.lock()
             _lastChange = newValue
+            _lastHardware = newValue
+            _prevHardware = newValue
+            _lastFullScreen = newValue
+            _lastStageCreated = newValue
             lock.unlock()
         }
     }
@@ -108,17 +182,72 @@ enum DisplayGate {
     static func markChanged(at now: Double = CACurrentMediaTime(), real: Bool = true) {
         lock.lock()
         _lastChange = max(_lastChange, now)
-        if real { _lastReal = max(_lastReal, now) }
+        if real {
+            _lastReal = max(_lastReal, now)
+            if now > _lastHardware {
+                _prevHardware = _lastHardware
+                _lastHardware = now
+            }
+        }
+        lock.unlock()
+    }
+    /// Marks a full-screen Space enter transition (1.5 s launch stage quiet window, still honoring 2.6 s hardware).
+    /// When `replacing` matches the exact timestamp stamped by `CanvasWindow.toggleNow`, downgrades that toggle
+    /// stamp out of `_lastHardware` without erasing any earlier or newer real hardware display transition.
+    static func markFullScreenChanged(at now: Double = CACurrentMediaTime(), replacing toggleAt: Double? = nil) {
+        lock.lock()
+        _lastChange = max(_lastChange, now)
+        _lastReal = max(_lastReal, now)
+        if let toggleAt, _lastHardware == toggleAt {
+            _lastHardware = _prevHardware
+        }
+        _lastFullScreen = max(_lastFullScreen, now)
+        lock.unlock()
+    }
+    /// Marks initial virtual-stage creation (2.0 s quiet window for 0->1 SCStream start, still honoring 2.6 s
+    /// hardware transitions and keeping full 2.6 s `remaining()` for display teardowns and full-screen exits).
+    static func markStageCreated(at now: Double = CACurrentMediaTime()) {
+        lock.lock()
+        _lastChange = max(_lastChange, now)
+        _lastReal = max(_lastReal, now)
+        _lastStageCreated = max(_lastStageCreated, now)
         lock.unlock()
     }
     static func elapsed(at now: Double = CACurrentMediaTime()) -> Double { now - lastChange }
     static func remaining(at now: Double = CACurrentMediaTime()) -> Double { max(0, quietSeconds - elapsed(at: now)) }
     static func isQuiet(at now: Double = CACurrentMediaTime()) -> Bool { elapsed(at: now) > quietSeconds }
+    /// Remaining wait before creating the launch virtual stage: 1.5 s past full-screen entry, 2.0 s past stage
+    /// creation, and full 2.6 s past any real hardware display, lid, wake, or teardown change.
+    static func remainingForStageLaunch(at now: Double = CACurrentMediaTime()) -> Double {
+        remainingForStreamStart(at: now)
+    }
+    static func isQuietForStageLaunch(at now: Double = CACurrentMediaTime()) -> Bool {
+        remainingForStageLaunch(at: now) <= 0
+    }
+    /// Remaining wait before a 0->1 `SCStream` start (or launch stage creation): 2.0 s past virtual-stage creation
+    /// (past MenuBarAgent's virtual-display update source settle), 1.5 s past full-screen entry, and 2.6 s past
+    /// real hardware display changes.
+    static func remainingForStreamStart(at now: Double = CACurrentMediaTime()) -> Double {
+        lock.lock()
+        let hw = _lastHardware
+        let fs = _lastFullScreen
+        let sc = _lastStageCreated
+        lock.unlock()
+        return max(
+            0, hw + quietSeconds - now, fs + fullScreenQuietSeconds - now, sc + stageCreateQuietSeconds - now)
+    }
     /// Makes one display or full-screen change: now if it is quiet, else as soon as it is. Looked at again after
     /// each wait, because another change can come during it.
     static func whenQuiet(_ change: @escaping () -> Void) {
         if isQuiet() { return change() }
         DispatchQueue.main.asyncAfter(deadline: .now() + remaining() + 0.05) { whenQuiet(change) }
+    }
+    /// Runs launch stage creation once full-screen entry (1.5 s) and any hardware change (2.6 s) are quiet.
+    static func whenQuietForStageLaunch(_ change: @escaping () -> Void) {
+        if isQuietForStageLaunch() { return change() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + remainingForStageLaunch() + 0.05) {
+            whenQuietForStageLaunch(change)
+        }
     }
 }
 /// The order in which hidden displays end: those already on their way, then the others, the main one last, so no
@@ -133,19 +262,25 @@ func endOrder<D>(_ dying: [D], then stages: [D], isMain: (D) -> Bool) -> [D] {
 func lidHolds(closed: Bool, outside: Bool, quiet: Double) -> Bool {
     closed && (!outside || quiet < DisplayGate.quietSeconds)
 }
-/// A screen that is not the Mac's own is on. A hidden display is none (vendor 0x7AB): one can still be on its way out.
+/// A screen that is not the Mac's own is on. Excludes Chukki virtual displays (0x7AB) and mirrored slaves.
 func outsideScreen() -> Bool {
     var n: UInt32 = 0
     var ids = [CGDirectDisplayID](repeating: 0, count: 16)
     CGGetActiveDisplayList(16, &ids, &n)
-    return ids.prefix(Int(n)).contains { CGDisplayIsBuiltin($0) == 0 && CGDisplayVendorNumber($0) != 0x7AB }
+    return ids.prefix(Int(n)).contains {
+        CGDisplayIsBuiltin($0) == 0
+            && isPrimaryRealDisplay(id: $0, vendor: CGDisplayVendorNumber($0), mirrors: CGDisplayMirrorsDisplay($0))
+    }
 }
-/// True when at least one non-virtual hardware display (vendor != 0x7AB) is currently active.
+/// True when at least one non-virtual primary hardware display (not 0x7AB, not mirrored slave) is active.
 func hasRealDisplay(not stages: [CGDirectDisplayID]) -> Bool {
     var n: UInt32 = 0
     var ids = [CGDirectDisplayID](repeating: 0, count: 16)
     CGGetActiveDisplayList(16, &ids, &n)
-    return ids.prefix(Int(n)).contains { !stages.contains($0) && CGDisplayVendorNumber($0) != 0x7AB }
+    return ids.prefix(Int(n)).contains {
+        isPrimaryRealDisplay(
+            id: $0, vendor: CGDisplayVendorNumber($0), mirrors: CGDisplayMirrorsDisplay($0), excluded: stages)
+    }
 }
 /// The hidden display before this one may end: the windows' places are all on the new one, and no window is on its way
 /// (coming), or it was waited for at 3 looks.
@@ -175,14 +310,79 @@ func displayShapes() -> [CGDirectDisplayID: CGRect] {
     CGGetActiveDisplayList(16, &ids, &n)
     return Dictionary(uniqueKeysWithValues: Set(ids.prefix(Int(n))).map { ($0, stageShape($0)) })
 }
-/// Your displays: every active one but the hidden ones. With none (lid closed) the main one, whatever it is.
+/// Snapshot of one display's topology and active mode so pure XDR brightness-fade notifications can be told apart
+/// from real display plug/unplug, move, scale, or refresh-rate transitions.
+struct DisplayTopologyEntry: Equatable {
+    var x, y, width, height: Int
+    var pixelWidth, pixelHeight, hz: Int
+    var modeID: Int32
+}
+/// True iff two online display snapshots differ in attached display IDs, bounds, pixel sizes, refresh rates, or mode IDs.
+func displayTopologyChanged(
+    from previous: [CGDirectDisplayID: DisplayTopologyEntry],
+    to current: [CGDirectDisplayID: DisplayTopologyEntry]
+) -> Bool {
+    previous != current
+}
+/// True when the topology change between `previous` and `current` is strictly adding or positioning our own
+/// newly created virtual stage(s) (`stageIDs`), with zero real-display changes, display removals, or stage resizes.
+func isOwnStageCreationTopologyChange(
+    from previous: [CGDirectDisplayID: DisplayTopologyEntry],
+    to current: [CGDirectDisplayID: DisplayTopologyEntry],
+    stageIDs: [CGDirectDisplayID],
+    isStage: (CGDirectDisplayID) -> Bool = isChukkiStage
+) -> Bool {
+    guard !stageIDs.isEmpty else { return false }
+    guard previous.filter({ !isStage($0.key) }) == current.filter({ !isStage($0.key) }) else { return false }
+    guard Set(previous.keys).isSubset(of: Set(current.keys)) else { return false }
+    let stageSet = Set(stageIDs)
+    var sawStageDelta = false
+    for (id, entry) in current where previous[id] != entry {
+        guard stageSet.contains(id), isStage(id) else { return false }
+        if let prev = previous[id],
+            prev.width != entry.width || prev.height != entry.height
+                || prev.pixelWidth != entry.pixelWidth || prev.pixelHeight != entry.pixelHeight
+                || prev.hz != entry.hz || prev.modeID != entry.modeID
+        {
+            return false
+        }
+        sawStageDelta = true
+    }
+    return sawStageDelta
+}
+/// Every online display with its bounds, pixel dimensions, refresh rate, and active mode ID.
+func displayTopology() -> [CGDirectDisplayID: DisplayTopologyEntry] {
+    var n: UInt32 = 0
+    var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+    CGGetOnlineDisplayList(16, &ids, &n)
+    var out: [CGDirectDisplayID: DisplayTopologyEntry] = [:]
+    for id in ids.prefix(Int(n)) {
+        let b = CGDisplayBounds(id)
+        let mode = CGDisplayCopyDisplayMode(id)
+        out[id] = DisplayTopologyEntry(
+            x: b.origin.x.isFinite ? Int(b.origin.x.rounded()) : 0,
+            y: b.origin.y.isFinite ? Int(b.origin.y.rounded()) : 0,
+            width: b.size.width.isFinite ? Int(b.size.width.rounded()) : 0,
+            height: b.size.height.isFinite ? Int(b.size.height.rounded()) : 0,
+            pixelWidth: mode?.pixelWidth ?? CGDisplayPixelsWide(id),
+            pixelHeight: mode?.pixelHeight ?? CGDisplayPixelsHigh(id),
+            hz: mode.map { Int($0.refreshRate.rounded()) } ?? 0,
+            modeID: mode?.ioDisplayModeID ?? 0)
+    }
+    return out
+}
+/// Your displays: every active non-mirrored real display (no 0x7AB virtual stages, no mirrored slaves).
+/// With none (lid closed) the main one, whatever it is.
 func realDisplays(not stages: [CGDirectDisplayID]) -> [CGRect] {
     var n: UInt32 = 0
     CGGetActiveDisplayList(0, nil, &n)
     guard n > 0 else { return [CGDisplayBounds(CGMainDisplayID())] }
     var ids = [CGDirectDisplayID](repeating: 0, count: Int(n))
     CGGetActiveDisplayList(n, &ids, &n)
-    let real = ids.prefix(Int(n)).filter { !stages.contains($0) && CGDisplayVendorNumber($0) != 0x7AB }
+    let real = ids.prefix(Int(n)).filter {
+        isPrimaryRealDisplay(
+            id: $0, vendor: CGDisplayVendorNumber($0), mirrors: CGDisplayMirrorsDisplay($0), excluded: stages)
+    }
     return (real.isEmpty ? [CGMainDisplayID()] : real).map { CGDisplayBounds($0) }
 }
 /// What tells one mode of a screen from another: its number in that screen's list, with its points, its pixels and
@@ -209,8 +409,9 @@ func realScreens() -> [CGDirectDisplayID: ScreenState] {
     Dictionary(
         uniqueKeysWithValues: displayShapes().compactMap { id, shape -> (CGDirectDisplayID, ScreenState)? in
             let at = shape.origin
-            // not a hidden display, and not a screen that went just now
-            guard CGDisplayVendorNumber(id) != 0x7AB, let m = CGDisplayCopyDisplayMode(id), at.x.isFinite,
+            // not a hidden display, not a mirrored slave, and not a screen that went just now
+            guard isPrimaryRealDisplay(id: id, vendor: CGDisplayVendorNumber(id), mirrors: CGDisplayMirrorsDisplay(id)),
+                let m = CGDisplayCopyDisplayMode(id), at.x.isFinite,
                 at.y.isFinite
             else { return nil }
             return (id, ScreenState(mode: ScreenMode(m), x: Int(at.x), y: Int(at.y)))
@@ -252,7 +453,9 @@ func screensBack(
 /// while Chukki is open is saved by macOS for that set alone and is undone here the next time: choose it with Chukki
 /// closed. Each mode is looked up again in the screen's list of today, the one with the Retina modes in it (a
 /// screen's own mode can be missing from the short list): one that is not there any more is not asked for.
-func setScreens(_ screens: [(CGDirectDisplayID, ScreenState)]) -> Bool {
+func setScreens(
+    _ screens: [(CGDirectDisplayID, ScreenState)], stageOrigins: [(CGDirectDisplayID, CGPoint)] = []
+) -> Bool {
     let all = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue] as CFDictionary
     let found = screens.compactMap { id, want in
         (CGDisplayCopyAllDisplayModes(id, all) as? [CGDisplayMode])?.first { ScreenMode($0) == want.mode }
@@ -271,11 +474,18 @@ func setScreens(_ screens: [(CGDirectDisplayID, ScreenState)]) -> Bool {
             return false
         }
     }
+    // Include stage origins in the same transaction so keepScreenModes never triggers a second placeDisplays 50 ms later.
+    for (id, p) in stageOrigins where p.x.isFinite && p.y.isFinite {
+        CGConfigureDisplayMirrorOfDisplay(cfg, id, kCGNullDirectDisplay)
+        CGConfigureDisplayOrigin(cfg, id, Int32(clamping: Int(p.x.rounded())), Int32(clamping: Int(p.y.rounded())))
+    }
     return CGCompleteDisplayConfiguration(cfg, .permanently) == .success
 }
 /// Puts displays at the given top-left points, for this app's lifetime only. Corner to corner, so the pointer
-/// cannot wander from one to the next.
-@discardableResult func placeDisplays(_ at: [(CGDirectDisplayID, CGPoint)]) -> Bool {
+/// cannot wander from one to the next. Marks DisplayGate on success so concurrent display reconfigurations never overlap.
+@discardableResult func placeDisplays(
+    _ at: [(CGDirectDisplayID, CGPoint)], markAsStageCreate: Bool = false
+) -> Bool {
     guard !at.isEmpty else { return false }
     var cfg: CGDisplayConfigRef?
     guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { return false }
@@ -287,5 +497,13 @@ func setScreens(_ screens: [(CGDirectDisplayID, ScreenState)]) -> Bool {
         CGConfigureDisplayMirrorOfDisplay(cfg, id, kCGNullDirectDisplay)
         CGConfigureDisplayOrigin(cfg, id, Int32(clamping: Int(p.x.rounded())), Int32(clamping: Int(p.y.rounded())))
     }
-    return CGCompleteDisplayConfiguration(cfg, .forAppOnly) == .success
+    let ok = CGCompleteDisplayConfiguration(cfg, .forAppOnly) == .success
+    if ok {
+        if markAsStageCreate {
+            DisplayGate.markStageCreated()
+        } else {
+            DisplayGate.markChanged(real: true)
+        }
+    }
+    return ok
 }

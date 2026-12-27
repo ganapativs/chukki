@@ -9,6 +9,7 @@ extension CanvasView {
     /// 55 = Command-Q while it would quit a tile's app (quitHeld): Chukki quits instead, 54 =
     /// control-option-backtick (the window you worked in last, and back).
     func hotKey(_ id: Int) {
+        clearSwipeFreeze()
         // Command-Q with the keyboard in a window showed a toast and quit nothing. You see one app, Chukki:
         // it quits, Chrome stays.
         if id == 55, let t = inside ?? focus {
@@ -47,8 +48,11 @@ extension CanvasView {
         // the interactive tour's own small desk answers the key, and your windows stay where they are
         if modal != nil, let tour { return tour.input.send(.key(id)) }
         if let m = modal {  // a hot key closes the modal panel; the one that opened it only closes it
+            let isCloseHotKey =
+                id >= 60 && id - 60 < AppDelegate.menuKeys.count && AppDelegate.menuKeys[id - 60].id == "closeWindow"
             let again =
                 (id == 52 && m.kind == .switcher) || (id == 53 && m.kind == .sheet) || (id == 43 && m.kind == .scenes)
+                || (isCloseHotKey && m.kind == .closeConfirm)
             closeModal()
             if again { return }
         }
@@ -199,6 +203,8 @@ extension CanvasView {
         c.post(tap: .cghidEventTap)
     }
     override func scrollWheel(with e: NSEvent) {
+        Tile.noteDirectInput(scroll: true)
+        clearSwipeFreeze()
         if e.phase == .ended || e.phase == .cancelled {
             held = false
             rawL = nil
@@ -258,15 +264,20 @@ extension CanvasView {
             if e.phase.isEmpty ? d > 0 : was < 24 && lockPull >= 24 { lockedTry(lockedPart) }
             return
         }  // Lock.swift: independent pan and zoom locks
-        if splitPair != nil {  // Command-scroll leaves a split, from the view it had
-            endSplitPair(stay: true)
-            canvasScroll = true
-        }
+        // Fingers on: a new gesture, a new raw zoom for the rubber band (set before endSplitPair so maxScale holds).
         if starts {
             held = true
             rawL = nil
             canvasScroll = true
-        }  // fingers on: a new gesture, a new raw zoom for the rubber band
+        }
+        if splitPair != nil {  // Command-scroll leaves a split, from the view it had
+            let wasHeld = held
+            held = true
+            rawL = nil
+            canvasScroll = true
+            endSplitPair(stay: true)
+            if e.phase.isEmpty { held = wasHeld }
+        }
         // The rest of a gesture that began in a tile, after the pointer was taken out (a moving thumb, a
         // page's new window, another app, a Space change): not a pan. A mouse wheel has no phase and always
         // pans.
@@ -289,6 +300,8 @@ extension CanvasView {
         }  // else when the steering (or the coast after it) ends: tick
     }
     override func magnify(with e: NSEvent) {
+        Tile.noteDirectInput(scroll: false)
+        clearSwipeFreeze()
         if e.phase == .ended || e.phase == .cancelled {
             held = false
             rawL = nil
@@ -407,10 +420,10 @@ extension CanvasView {
             pressMark(ph, true)
         }
     }
-    /// The close mark takes the last 28 points of the strip; its tooltip asks the same (TileChrome.swift).
-    /// 40 took clicks on the name.
+    /// The close mark hit area matches `headerPart(_:_:)` and `showPlate` so hover plate, press dim,
+    /// tooltip, and click share one exact hitbox.
     func onCloseMark(_ t: Tile, _ p: CGPoint) -> Bool {
-        (cam.toWorld(p).x - t.layer.frame.minX) * cam.scale > t.layer.bounds.width * cam.scale - 28
+        headerPart(t, p) == "close"
     }
     /// Which part of t's strip is at view point p: 4 right actions (`close`, `more`, `focus`, `conceal`),
     /// then 3 left slots (`key`, `state`, `mono`), or `title`.
@@ -555,6 +568,9 @@ extension CanvasView {
             openerDown = nil
             pressOpener(t, false)
         }
+        if let m = mini, m.held, NSEvent.pressedMouseButtons & 1 == 0 {
+            m.cancelDrag()
+        }
         guard drag != nil || resizing != nil || onMap || box != nil, !dragHeld else { return }
         log(
             "press: no button is down and no mouse-up came: the \(resizing != nil ? "corner drag" : drag != nil ? "tile drag" : "map drag") ends here"
@@ -635,7 +651,7 @@ extension CanvasView {
         headerClicked = nil
         if let t = dragTile, onHeader {
             switch headerPart(t, p) {
-            case "close": closeWindow(t)
+            case "close": requestClose(t)
             case "more": popTileMoreMenu(t)
             case "focus": focusWindow(t)
             case "conceal": toggleConcealed([t], at: p)
@@ -676,11 +692,14 @@ extension CanvasView {
         goPointed()
     }
     override func keyDown(with e: NSEvent) {
+        Tile.noteDirectInput(scroll: false)
+        clearSwipeFreeze()
         if newWindowPopover != nil {
             if Int(e.keyCode) == kVK_Escape { closeNewWindowPopover(animated: true) }
             return
         }
-        if modal != nil {
+        if let m = modal {
+            if m.kind == .closeConfirm, closeConfirm?.handleKeyDown(e) == true { return }
             if Int(e.keyCode) == kVK_Escape {
                 closeModal()
                 log("modal: closed with Escape")
@@ -695,7 +714,7 @@ extension CanvasView {
         // the selection (Picks.swift): Escape ends it, Command-Delete closes it, as Finder's keys
         if !chosen.isEmpty, fan == nil {
             if Int(e.keyCode) == kVK_Escape { return choose([]) }
-            if Int(e.keyCode) == kVK_Delete, e.modifierFlags.contains(.command) { return closeAll(picks) }
+            if Int(e.keyCode) == kVK_Delete, e.modifierFlags.contains(.command) { return requestClose(picks) }
         }
         if fanKey(Int(e.keyCode)) { return }  // Stacks.swift: arrows, Return and Escape while a fan is open, only
         if splitPair != nil, Int(e.keyCode) == kVK_Escape {
@@ -714,7 +733,8 @@ extension CanvasView {
     /// The keyboard is on its way to a window (the view flies there, or its app comes to the front), and this app still
     /// has it: what you type meanwhile waits and goes to that window. It was lost before.
     func holdKey(_ e: NSEvent) -> Bool {
-        guard let t = focus, t.paused != .concealed, afterFlight != nil || raising > 0, heldKeys.count < 64,
+        guard let t = focus, t.paused != .concealed, afterFlight != nil || afterFlightPending || raising > 0,
+            heldKeys.count < 64,
             Int(e.keyCode) != kVK_Escape,
             e.modifierFlags.intersection([.command, .control]).isEmpty,
             !e.isARepeat || !heldKeys.isEmpty,  // a Return you still hold from the switcher is not typed
@@ -1011,18 +1031,26 @@ extension CanvasView {
                                 axQueue.asyncAfter(deadline: .now() + 0.25) {
                                     // its own first window comes before the press, or not at all (3 s)
                                     let last = axMap(pid).keys.max()
-                                    let ok =
-                                        (last != nil || n > 12)
-                                        && (profile.map {
-                                            adapter.openProfile($0, incognito: incognito, pid: pid, bundleID: browserID)
-                                        } == true
+                                    let count: Int
+                                    let ok: Bool
+                                    if last != nil || n > 12 {
+                                        count = adapter.profiles(pid: pid).count
+                                        ok =
+                                            profile.map {
+                                                adapter.openProfile(
+                                                    $0, incognito: incognito, pid: pid, bundleID: browserID)
+                                            } == true
                                             || adapter.performFileAction(
-                                                incognito ? .newIncognito : .newWindow, pid: pid))
+                                                incognito ? .newIncognito : .newWindow, pid: pid)
+                                    } else {
+                                        count = 0
+                                        ok = false
+                                    }
                                     DispatchQueue.main.async {
                                         guard ok else { return tryMenu(n + 1) }
                                         guard self.asking === ph else { return }
                                         self.pendingAfter = max(self.pendingAfter, last ?? 0)
-                                        self.pendingProfiles = incognito ? 2 : 1
+                                        self.pendingProfiles = max(count, incognito ? 2 : 1)
                                         self.pollFast = max(self.pollFast, CACurrentMediaTime() + 10)
                                         self.refresh()  // the window can be here before this rule
                                     }
@@ -1045,16 +1073,21 @@ extension CanvasView {
         // Non-Chrome browsers take a direct semantic File / Profile menu press without disturbing Chrome's
         // workbench profile-switching sequence.
         if browserID != chromeID {
+            pendingProfiles = -1
             watchChrome(pid)
-            pendingProfiles = incognito ? 2 : 1
             axQueue.async {
+                let profiles = adapter.profiles(pid: pid)
+                let count = profiles.count
+                DispatchQueue.main.async {
+                    if self.asking === ph { self.pendingProfiles = max(count, incognito ? 2 : 1) }
+                }
                 let ok: Bool
                 if let name = profile,
                     adapter.openProfile(name, incognito: incognito, pid: pid, bundleID: browserID)
                 {
                     ok = true
                 } else {
-                    if let hit = adapter.profiles(pid: pid).first(where: { $0.name == profile }) {
+                    if let hit = profiles.first(where: { $0.name == profile }) {
                         AXUIElementPerformAction(hit.item, kAXPressAction as CFString)
                         Thread.sleep(forTimeInterval: 0.25)
                     }

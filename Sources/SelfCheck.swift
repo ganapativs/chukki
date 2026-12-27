@@ -2,6 +2,9 @@
 // only: the build you run has none of it (build.sh).
 #if HOOKS
     import AppKit
+    import CoreMedia
+    import Metal
+    import ScreenCaptureKit
     import UniformTypeIdentifiers
 
     func selfCheck() {
@@ -146,8 +149,8 @@
             "a video whose place is not known, or that has no shape of one, gives no film")
         let (first, next) = (CanvasView.filmWait(first: true), CanvasView.filmWait(first: false))
         assert(
-            first.says == 0.5 && first.whole > DisplayGate.quietSeconds && next.says >= 1.5 && next.whole > next.says,
-            "only the way in that changes the hidden display says at once that it waits")
+            first.says >= 1.5 && first.whole > DisplayGate.quietSeconds && next.says >= 1.5 && next.whole > next.says,
+            "the progress line is a >= 1.5 s stall fallback on both first and repeat full-screen entries")
         assert(Tile.partWaits.film < Tile.partWaits.usual, "under the film no long wait for a sharper picture")
         let whole = filmFit(onCanvas.size, in: CGRect(x: 0, y: 0, width: 1728, height: 1085))
         assert(
@@ -2125,6 +2128,61 @@
             "BrowserRegistry normalizes per-browser disabled bundle IDs"
         )
         assert(Tile.gate(0) >= 1 && Tile.gate(-5) >= 1, "Tile.gate never returns 0 (kCMTimeInvalid uncapped capture)")
+        assert(
+            Tile.pool(60, maxHz: 60) == 8 && Tile.pool(60, maxHz: 120) == 5 && Tile.pool(120, maxHz: 120) == 8
+                && Tile.pool(30, maxHz: 60) == 5 && Tile.pool(1, maxHz: 60) == 2,
+            "Tile.pool grants full 8-surface budget at the active display ceiling (60 Hz external or 120 Hz ProMotion)")
+        do {
+            let savedHz = Tile.activeMaxHz
+            defer { Tile.activeMaxHz = savedHz }
+            Tile.activeMaxHz = 60
+            let countTile = Tile(id: 9998, window: nil, size: CGSize(width: 800, height: 600), origin: .zero)
+            let step60 = UInt64((Double(Tile.second) / 60.0).rounded())
+            let baseT: UInt64 = Tile.second * 10
+            Tile.lock.lock()
+            countTile.fast = true
+            countTile.count([SCStreamFrameInfo.displayTime.rawValue: NSNumber(value: baseT)] as CFDictionary)
+            countTile.count([SCStreamFrameInfo.displayTime.rawValue: NSNumber(value: baseT + step60)] as CFDictionary)
+            countTile.count(
+                [SCStreamFrameInfo.displayTime.rawValue: NSNumber(value: baseT + step60 * 2)] as CFDictionary)
+            let skippedSteady = countTile.skipped
+            countTile.count(
+                [SCStreamFrameInfo.displayTime.rawValue: NSNumber(value: baseT + step60 * 4)] as CFDictionary)
+            let skippedAfterGap = countTile.skipped
+            Tile.lock.unlock()
+            assert(
+                skippedSteady == 0 && skippedAfterGap == 1,
+                "Tile.count uses activeMaxHz (60 Hz external monitor reports 0 skips at 16.67 ms cadence, 1 skip on 33.3 ms gap)"
+            )
+        }
+        assert(
+            CanvasView.shouldAttemptWatch(attempts: 0, fromRetry: false)
+                && !CanvasView.shouldAttemptWatch(attempts: 1, fromRetry: false)
+                && !CanvasView.shouldAttemptWatch(attempts: 5, fromRetry: false)
+                && CanvasView.shouldAttemptWatch(attempts: 2, fromRetry: true),
+            "watchChrome external callers respect in-flight backoff and exhausted retry cap while retry callbacks proceed"
+        )
+        assert(
+            CanvasView.displaysReadyForResume(
+                wokeAgo: 5.0, lidClosed: false, outside: false, displayQuiet: 0.5, hasReal: true, stageIsMain: false)
+                && CanvasView.displaysReadyForResume(
+                    wokeAgo: 5.0, lidClosed: true, outside: true, displayQuiet: 3.0, hasReal: true, stageIsMain: false)
+                && !CanvasView.displaysReadyForResume(
+                    wokeAgo: 5.0, lidClosed: true, outside: true, displayQuiet: 1.0, hasReal: true, stageIsMain: false)
+                && !CanvasView.displaysReadyForResume(
+                    wokeAgo: 5.0, lidClosed: true, outside: false, displayQuiet: 10.0, hasReal: true, stageIsMain: false
+                )
+                && !CanvasView.displaysReadyForResume(
+                    wokeAgo: 0.3, lidClosed: false, outside: false, displayQuiet: 10.0, hasReal: true,
+                    stageIsMain: false)
+                && !CanvasView.displaysReadyForResume(
+                    wokeAgo: 5.0, lidClosed: false, outside: false, displayQuiet: 10.0, hasReal: false,
+                    stageIsMain: false)
+                && !CanvasView.displaysReadyForResume(
+                    wokeAgo: 5.0, lidClosed: false, outside: false, displayQuiet: 10.0, hasReal: true, stageIsMain: true
+                ),
+            "displaysReadyForResume allows open-lid & settled clamshell while deferring wake/unsettled clamshell/virtual-main"
+        )
         let audioOurs: Set<String> = ["com.google.Chrome", "com.apple.Safari", "com.apple.WebKit.GPU"]
         let chromeUnderLauncher = AudioProcessEntry(
             objectID: 1, pid: 100, hostPID: 200, bundleID: "com.google.Chrome.helper",
@@ -2558,5 +2616,1982 @@
                     forHostPID: 100, hostBundleID: "com.google.Chrome", freshOnset: true,
                     candidates: alreadyPlayingSiblings) == nil,
             "focusedSiblingWebAudioWindow surfaces focused sibling PWA on fresh host audio onset only")
+
+        // 11. Resource-efficiency and full-screen launch/reopen regression checks.
+        // 11a. Stage pixel scale across mixed 1x/2x/4K/clamshell combos and unified tileCaptureScale helper.
+        assert(
+            stagePixelScale(screens: [], slotWidth: 1728) == 2
+                && stagePixelScale(screens: [(3840, 1)], slotWidth: 3840) == 1
+                && stagePixelScale(screens: [(3840, 1), (1728, 2)], slotWidth: 3840) == 1
+                && stagePixelScale(screens: [(3840, 2)], slotWidth: 3840) == 2
+                && stagePixelScale(screens: [(1728, 2)], slotWidth: 1728) == 2
+                && stagePixelScale(screens: [(1728, 2), (3840, 1)], slotWidth: 1728) == 2
+                && stagePixelScale(screens: [(1920, 1)], slotWidth: 1920) == 1
+                && stagePixelScale(screens: [(1920, 1), (3840, 1)], slotWidth: 1920) == 2
+                && CanvasView.capturePixelScale(stageScale: 1, backingScale: 1, reach: 1) == 1
+                && CanvasView.capturePixelScale(stageScale: 1, backingScale: 2, reach: 1) == 1
+                && CanvasView.capturePixelScale(stageScale: 2, backingScale: 1, reach: 2.22) == 2
+                && CanvasView.capturePixelScale(stageScale: 2, backingScale: 2, reach: 1) == 2,
+            "stagePixelScale and capturePixelScale protect 4K reach sharpness and block clamshell 8K blowup")
+
+        // 11b. Adaptive LidWatch 10 Hz / 20 Hz polling thresholds and NoticeBurst leading-edge throttling.
+        assert(
+            LidWatch.pollInterval(angle: 110, prevAngle: 110) == 0.10
+                && LidWatch.pollInterval(angle: 80, prevAngle: 80) == 0.10
+                && LidWatch.pollInterval(angle: 109, prevAngle: 110) == 0.10
+                && LidWatch.pollInterval(angle: 108, prevAngle: 110) == 0.05
+                && LidWatch.pollInterval(angle: 79, prevAngle: 79) == 0.05,
+            "LidWatch polls at 10 Hz while steady wide open and steps immediately to 20 Hz on drops or below 80 deg")
+        var burst = NoticeBurst(interval: 0.13)
+        let w0 = burst.wait(10.0)
+        let wDup = burst.wait(10.02)
+        burst.looked(10.0)
+        let wMid = burst.wait(10.05)
+        burst.looked(10.13)
+        let wAfter = burst.wait(10.30)
+        assert(
+            w0 == 0 && wDup == nil && wMid.map { abs($0 - 0.08) < 1e-6 } == true && wAfter == 0,
+            "NoticeBurst fires immediately on leading edge, coalesces repeats, and paces follow-ups")
+
+        // 11c. Fast-video alternating cadence, clean pause settle to nil (zero oscillation), and 2x12 caret detection.
+        if let sa = IOSurface(properties: [
+            .width: 128, .height: 128, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+        ]),
+            let sb = IOSurface(properties: [
+                .width: 128, .height: 128, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+            ])
+        {
+            sa.lock(options: [], seed: nil)
+            memset(sa.baseAddress, 0x30, sa.allocationSize)
+            sa.unlock(options: [], seed: nil)
+            sb.lock(options: [], seed: nil)
+            memset(sb.baseAddress, 0x60, sb.allocationSize)
+            sb.unlock(options: [], seed: nil)
+            let vTile = Tile(id: 88_885, window: nil, size: CGSize(width: 64, height: 64), origin: .zero)
+            var alternatingHits = 0
+            for i in 0..<24 {
+                let s = (i / 2) % 2 == 0 ? sa : sb
+                let res = vTile.testLook(s, flowing: true, fastVideo: true)
+                if i % 2 == 0, res != nil { alternatingHits += 1 }
+            }
+            assert(
+                alternatingHits >= 10, "fastVideo catches alternating 60 fps cadence over 120 Hz (\(alternatingHits))")
+            // Feed identical frames until fastVideo exits on pause and seeds the 64-band digest; then must stay nil.
+            var postSettle: [Int?] = []
+            for i in 0..<18 {
+                let res = vTile.testLook(sa, flowing: true, fastVideo: true)
+                if i >= 10 { postSettle.append(res) }
+            }
+            assert(
+                postSettle.allSatisfy { $0 == nil },
+                "fastVideo settles cleanly to nil on paused video without oscillating: \(postSettle)")
+            // Flip a 2x12 pixel caret and verify full 64-band detection catches it cleanly.
+            sa.lock(options: [], seed: nil)
+            for dy in 0..<12 {
+                let row = sa.baseAddress.advanced(by: (17 + dy) * sa.bytesPerRow)
+                row.storeBytes(of: 0xFF, toByteOffset: 13 * 4, as: UInt8.self)
+                row.storeBytes(of: 0xFF, toByteOffset: 14 * 4, as: UInt8.self)
+            }
+            sa.unlock(options: [], seed: nil)
+            var caretSeen = false
+            for _ in 0..<4 {
+                if vTile.testLook(sa, flowing: true, fastVideo: false) != nil {
+                    caretSeen = true
+                    break
+                }
+            }
+            assert(caretSeen, "full 64-band digest detects 2x12 caret after fastVideo settles")
+        }
+
+        // 11d. VideoPart stableRounds/quietRounds tracking and pipOwner layer-101 menu filtering.
+        var vpTracker = VideoPart()
+        let vpW = 192
+        let vpH = 120
+        let vpRow = vpW * 4
+        var vpBuf = [UInt8](repeating: 20, count: vpRow * vpH)
+        vpBuf.withUnsafeBufferPointer { ptr in
+            for _ in 0...(VideoPart.round) {
+                vpTracker.look(ptr.baseAddress!, vpW, vpH, vpRow)
+            }
+        }
+        assert(
+            vpTracker.quietRounds == 1 && vpTracker.rounds == 0 && vpTracker.stableRounds == 0,
+            "VideoPart increments quietRounds on static audio-only frames")
+        // Animate a crisp bounded video box across 2 full rounds to verify stableRounds increments and resets on skip().
+        for step in 0..<(VideoPart.round * 2 + 2) {
+            let shade = UInt8((step * 37 + 60) % 200 + 30)
+            for y in 24..<96 {
+                let rowStart = y * vpRow
+                for x in 32..<160 {
+                    let off = rowStart + x * 4
+                    vpBuf[off + 1] = shade
+                }
+            }
+            vpBuf.withUnsafeBufferPointer { ptr in
+                vpTracker.look(ptr.baseAddress!, vpW, vpH, vpRow)
+            }
+        }
+        assert(
+            vpTracker.quietRounds == 0 && vpTracker.rounds >= 2 && vpTracker.stableRounds >= 1,
+            "VideoPart locks moving box and increments stableRounds on repeated identical bounds")
+        vpTracker.skip()
+        assert(vpTracker.stableRounds == 0, "VideoPart.skip resets stableRounds")
+        let menuWin: [String: Any] = [
+            kCGWindowLayer as String: 101,
+            kCGWindowName as String: "",
+            kCGWindowOwnerPID as String: pid_t(42),
+            kCGWindowBounds as String: ["X": 100.0, "Y": 100.0, "Width": 300.0, "Height": 200.0],
+        ]
+        let titledPip101: [String: Any] = [
+            kCGWindowLayer as String: 101,
+            kCGWindowName as String: "Picture-in-Picture",
+            kCGWindowOwnerPID as String: pid_t(42),
+            kCGWindowBounds as String: ["X": 100.0, "Y": 100.0, "Width": 300.0, "Height": 200.0],
+        ]
+        let floatingPip3: [String: Any] = [
+            kCGWindowLayer as String: 3,
+            kCGWindowName as String: "Meet - abc",
+            kCGWindowOwnerPID as String: pid_t(77),
+            kCGWindowBounds as String: ["X": 100.0, "Y": 100.0, "Width": 360.0, "Height": 220.0],
+        ]
+        assert(
+            pipOwner(menuWin) == nil && pipOwner(titledPip101) == 42 && pipOwner(floatingPip3) == 77,
+            "pipOwner rejects untitled layer-101 menus and accepts titled layer-101 or layer-3 PiP windows")
+
+        // 11e. linkHolds, Perf.json canonicalization, SystemLoad light sample, Chrome.glow, setCanvasTouchActive.
+        assert(
+            !linkHolds(visible: true, idleFor: 0.1, proMotion: false)
+                && linkHolds(visible: true, idleFor: 0.4, proMotion: true, hold: 0.5)
+                && !linkHolds(visible: true, idleFor: 0.6, proMotion: true, hold: 0.5)
+                && !linkHolds(visible: false, idleFor: 0.1, proMotion: true),
+            "linkHolds gates ProMotion wake holds on visibility, > 60 Hz display, and hold duration")
+        let scrA: [[String: Any]] = [["hz": 120, "w": 1728, "h": 1117, "scale": 2.0]]
+        let scrB: [[String: Any]] = [["scale": 2.0, "h": 1117, "w": 1728, "hz": 120]]
+        assert(
+            Perf.json(scrA) == Perf.json(scrB),
+            "Perf.json canonicalizes dictionary key order idempotently")
+        let loadSampler = SystemLoad()
+        _ = loadSampler.sample(light: true)
+        usleep(5_000)
+        let lightSample = loadSampler.sample(light: true)
+        assert(
+            lightSample["cores"] != nil && lightSample["cpu"] != nil && lightSample["app"] != nil
+                && lightSample["top"] == nil && lightSample["pageins"] != nil,
+            "SystemLoad.sample(light: true) reports cores/cpu/app/pageins with zero /bin/ps top scan")
+        if let glowImg = Chrome.glow(for: .systemBlue), let space = CGColorSpace(name: CGColorSpace.sRGB) {
+            var rgba = [UInt8](repeating: 0, count: glowImg.width * glowImg.height * 4)
+            let drawn = rgba.withUnsafeMutableBytes { buf -> Bool in
+                guard
+                    let ctx = CGContext(
+                        data: buf.baseAddress, width: glowImg.width, height: glowImg.height, bitsPerComponent: 8,
+                        bytesPerRow: glowImg.width * 4, space: space,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                else { return false }
+                ctx.draw(glowImg, in: CGRect(x: 0, y: 0, width: glowImg.width, height: glowImg.height))
+                return true
+            }
+            let midX = glowImg.width / 2
+            let midY = glowImg.height / 2
+            let centerAlpha = rgba[(midY * glowImg.width + midX) * 4 + 3]
+            let haloX = max(0, Int(Chrome.glowMargin * 2) - 4)
+            let haloAlpha = rgba[(midY * glowImg.width + haloX) * 4 + 3]
+            assert(
+                drawn && centerAlpha == 0 && haloAlpha > 0,
+                "Chrome.glow(for:) produces 9-slice halo with cleared center (center=\(centerAlpha), halo=\(haloAlpha))"
+            )
+        } else {
+            assertionFailure("Chrome.glow(for:) returned nil")
+        }
+        let savedTouchActive = isCanvasTouchActive()
+        setCanvasTouchActive(false)
+        let touchOff = !isCanvasTouchActive()
+        setCanvasTouchActive(true)
+        let touchOn = isCanvasTouchActive()
+        setCanvasTouchActive(savedTouchActive)
+        assert(touchOff && touchOn, "setCanvasTouchActive toggles and resets touch callback gate")
+
+        // 11f. Stage Manager skew/size guards, MediaLookupCache TTLs, coverSampleHash, setCanvasMediaAway.
+        if let space = CGColorSpace(name: CGColorSpace.sRGB),
+            let flatCtx = CGContext(
+                data: nil, width: 200, height: 150, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+            let tiltCtx = CGContext(
+                data: nil, width: 200, height: 150, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        {
+            flatCtx.setFillColor(CGColor(red: 0.2, green: 0.4, blue: 0.7, alpha: 1))
+            flatCtx.fill(CGRect(x: 0, y: 0, width: 200, height: 150))
+            tiltCtx.clear(CGRect(x: 0, y: 0, width: 200, height: 150))
+            tiltCtx.setFillColor(CGColor(red: 0.2, green: 0.4, blue: 0.7, alpha: 1))
+            tiltCtx.fill(CGRect(x: 24, y: 24, width: 152, height: 102))
+            if let flatImg = flatCtx.makeImage(), let tiltImg = tiltCtx.makeImage() {
+                assert(
+                    !looksSkewed(flatImg) && looksSkewed(tiltImg),
+                    "looksSkewed distinguishes opaque flat windows from perspective thumbnails with transparent corners"
+                )
+            }
+        }
+        assert(
+            drawnSmall(CGSize(width: 1200, height: 800), own: CGSize(width: 1000, height: 800))
+                && !drawnSmall(CGSize(width: 950, height: 760), own: CGSize(width: 1000, height: 800))
+                && drawnSmall(CGSize(width: 850, height: 800), own: CGSize(width: 1000, height: 800))
+                && !drawnSmall(CGSize(width: 200, height: 150), own: nil),
+            "drawnSmall rejects >12% aspect mismatch and <90% shrinkage while returning false for own == nil")
+        let mediaCache = MediaLookupCache()
+        assert(!mediaCache.shouldSkipTabStripSearch(for: 10, now: 100), "tab-strip miss cache starts empty")
+        mediaCache.recordTabStripMiss(for: 10, at: 100)
+        assert(
+            mediaCache.shouldSkipTabStripSearch(for: 10, now: 105)
+                && !mediaCache.shouldSkipTabStripSearch(for: 10, now: 111),
+            "tab-strip miss cache respects 10 s TTL")
+        mediaCache.clearTabStripMiss(for: 10)
+        assert(!mediaCache.shouldSkipTabStripSearch(for: 10, now: 105), "clearTabStripMiss invalidates immediately")
+        let sampleSong = Song(title: "Track A", by: "Artist A")
+        mediaCache.storePosted(for: 11, title: "Post 1", partKey: "p1", at: 200, song: sampleSong)
+        let posHit = mediaCache.cachedPosted(for: 11, title: "Post 1", partKey: "p1", now: 208)
+        let posExpired = mediaCache.cachedPosted(for: 11, title: "Post 1", partKey: "p1", now: 213)
+        let titleMiss = mediaCache.cachedPosted(for: 11, title: "Post 2", partKey: "p1", now: 202)
+        let partMiss = mediaCache.cachedPosted(for: 11, title: "Post 1", partKey: "p2", now: 202)
+        mediaCache.storePosted(for: 12, title: "Silent", partKey: "p1", at: 200, song: nil)
+        let negHit = mediaCache.cachedPosted(for: 12, title: "Silent", partKey: "p1", now: 202)
+        let negExpired = mediaCache.cachedPosted(for: 12, title: "Silent", partKey: "p1", now: 205)
+        mediaCache.prune(keeping: [12])
+        let prunedMiss = mediaCache.cachedPosted(for: 11, title: "Post 1", partKey: "p1", now: 202)
+        assert(
+            posHit.hit && posHit.song == sampleSong && !posExpired.hit && !titleMiss.hit && !partMiss.hit
+                && negHit.hit && negHit.song == nil && !negExpired.hit && !prunedMiss.hit,
+            "MediaLookupCache enforces positive/negative TTLs, title/partKey invalidation, and pruning")
+        if let space = CGColorSpace(name: CGColorSpace.sRGB),
+            let c1 = CGContext(
+                data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+            let c2 = CGContext(
+                data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+            let c3 = CGContext(
+                data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        {
+            c1.setFillColor(CGColor(red: 0.8, green: 0.2, blue: 0.3, alpha: 1))
+            c1.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+            c2.setFillColor(CGColor(red: 0.8, green: 0.2, blue: 0.3, alpha: 1))
+            c2.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+            c3.setFillColor(CGColor(red: 0.1, green: 0.7, blue: 0.4, alpha: 1))
+            c3.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+            if let i1 = c1.makeImage(), let i2 = c2.makeImage(), let i3 = c3.makeImage() {
+                assert(
+                    NativeMusicBridge.coverSampleHash(i1) == NativeMusicBridge.coverSampleHash(i2)
+                        && NativeMusicBridge.coverSampleHash(i1) != NativeMusicBridge.coverSampleHash(i3),
+                    "NativeMusicBridge.coverSampleHash matches identical covers and separates distinct covers")
+            }
+        }
+        let savedMediaAway = isCanvasMediaAway()
+        setCanvasMediaAway(true)
+        let mediaAwayOn = isCanvasMediaAway()
+        setCanvasMediaAway(false)
+        let mediaAwayOff = !isCanvasMediaAway()
+        setCanvasMediaAway(savedMediaAway)
+        assert(mediaAwayOn && mediaAwayOff, "setCanvasMediaAway toggles and resets media-away flag")
+        assert(
+            !webAppMatchesAudio(
+                pid: 400, bundleID: "com.google.Chrome.app.music", outputPIDs: [], inputPIDs: [],
+                outputBundles: [], inputBundles: [], anyOutput: false, anyInput: false)
+                && !webAppMatchesAudio(
+                    pid: 400, bundleID: "com.google.Chrome.app.music", outputPIDs: [500], inputPIDs: [],
+                    outputBundles: ["com.apple.Music"], inputBundles: [], anyOutput: true, anyInput: false)
+                && webAppMatchesAudio(
+                    pid: 400, bundleID: "com.google.Chrome.app.music", outputPIDs: [501], inputPIDs: [],
+                    outputBundles: ["com.google.Chrome"], inputBundles: [], anyOutput: true, anyInput: false)
+                && webAppMatchesAudio(
+                    pid: 400, bundleID: "com.google.Chrome.app.music", outputPIDs: [400], inputPIDs: [],
+                    outputBundles: [], inputBundles: [], anyOutput: true, anyInput: false)
+                && webAppMatchesAudio(
+                    pid: 400, bundleID: nil, outputPIDs: [501], inputPIDs: [],
+                    outputBundles: ["com.google.Chrome"], inputBundles: [], anyOutput: true, anyInput: false),
+            "webAppMatchesAudio skips quiet/unrelated PWAs while matching host-browser Chrome Audio Service output")
+
+        // 11g. Reopen during termination and DisplayGate topology-change comparison.
+        let termReopen = quitStep(.terminating, .reopen(windingDown: false, restarting: false))
+        let termDup = quitStep(.terminating, .reopen(windingDown: false, restarting: true))
+        assert(
+            termReopen.phase == .terminating && termReopen.reply == .none && termReopen.actions == [.scheduleRestart]
+                && termDup.phase == .terminating && termDup.actions.isEmpty,
+            "reopen during .terminating schedules a single clean relaunch instead of dropping")
+        let topoMain = DisplayTopologyEntry(
+            x: 0, y: 0, width: 1728, height: 1117, pixelWidth: 3456, pixelHeight: 2234, hz: 120, modeID: 54)
+        let topoExt = DisplayTopologyEntry(
+            x: 1728, y: 0, width: 3840, height: 2160, pixelWidth: 3840, pixelHeight: 2160, hz: 60, modeID: 78)
+        let topoMoved = DisplayTopologyEntry(
+            x: 10, y: 0, width: 1728, height: 1117, pixelWidth: 3456, pixelHeight: 2234, hz: 120, modeID: 54)
+        let topoRescaled = DisplayTopologyEntry(
+            x: 0, y: 0, width: 1728, height: 1117, pixelWidth: 1728, pixelHeight: 1117, hz: 120, modeID: 54)
+        let topo60 = DisplayTopologyEntry(
+            x: 0, y: 0, width: 1728, height: 1117, pixelWidth: 3456, pixelHeight: 2234, hz: 60, modeID: 55)
+        assert(
+            !displayTopologyChanged(from: [1: topoMain], to: [1: topoMain])
+                && displayTopologyChanged(from: [1: topoMain], to: [1: topoMain, 2: topoExt])
+                && displayTopologyChanged(from: [1: topoMain, 2: topoExt], to: [1: topoMain])
+                && displayTopologyChanged(from: [1: topoMain], to: [1: topoMoved])
+                && displayTopologyChanged(from: [1: topoMain], to: [1: topoRescaled])
+                && displayTopologyChanged(from: [1: topoMain], to: [1: topo60]),
+            "displayTopologyChanged ignores unchanged XDR fades while catching plug/unplug, move, scale, and mode changes"
+        )
+
+        // 11h. Retina rounded-corner skew guard, Metal 120 Hz gate, SDR SteadyLight bypass, progressive deepIdle,
+        // 16 kHz equalizer spectrum edges, and clamshell LidWatch backoff.
+        if let space = CGColorSpace(name: CGColorSpace.sRGB),
+            let roundCtx = CGContext(
+                data: nil, width: 1600, height: 1000, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        {
+            roundCtx.clear(CGRect(x: 0, y: 0, width: 1600, height: 1000))
+            let roundedPath = CGPath(
+                roundedRect: CGRect(x: 0, y: 0, width: 1600, height: 1000), cornerWidth: 52, cornerHeight: 52,
+                transform: nil)
+            roundCtx.addPath(roundedPath)
+            roundCtx.setFillColor(CGColor(red: 0.25, green: 0.35, blue: 0.55, alpha: 1))
+            roundCtx.fillPath()
+            if let roundImg = roundCtx.makeImage() {
+                assert(
+                    !looksSkewed(roundImg),
+                    "looksSkewed allows flat 2x Retina windows with wide rounded corners without misclassifying them as skewed"
+                )
+            }
+        }
+        assert(
+            CanvasView.directStep(run: 5, dt: 0.0167) == 0
+                && CanvasView.directStep(run: 5, dt: 0.015) == 0
+                && CanvasView.directStep(run: 5, dt: -0.001) == 0
+                && CanvasView.directStep(run: 5, dt: 0.0083) == 6,
+            "CanvasView.directStep resets on <= 60 fps intervals and accumulates only on > 66 Hz intervals")
+        assert(
+            !SteadyLight.holds(now: 1.2, lowPower: false, maxPotential: 1.0)
+                && !SteadyLight.holds(now: 1.2, lowPower: false, maxPotential: 1.01)
+                && SteadyLight.holds(now: 1.2, lowPower: false, maxPotential: 2.0)
+                && !SteadyLight.holds(now: 1.2, lowPower: true, maxPotential: 2.0),
+            "SteadyLight skips SDR displays and activates only on XDR-capable screens outside Low Power Mode")
+        assert(
+            Tile.deepIdleSkipMask(quiet: 241, activeHz: 120) == 7
+                && Tile.deepIdleSkipMask(quiet: 601, activeHz: 120) == 15
+                && Tile.deepIdleSkipMask(quiet: 121, activeHz: 60) == 3
+                && Tile.deepIdleSkipMask(quiet: 301, activeHz: 60) == 7
+                && Tile.deepIdleSkipMask(quiet: 41, activeHz: 20) == 1
+                && Tile.deepIdleSkipMask(quiet: 101, activeHz: 20) == 3,
+            "Tile.deepIdleSkipMask steps static idle scans down to ~15 Hz after 2 s and ~7.5 Hz after 5 s")
+        assert(
+            Spectrum.rate == 16000.0 && Spectrum.edges.count == Spectrum.bands + 1
+                && abs(Spectrum.edges[0] - 60.0 * Double(Spectrum.size) / 16000.0) < 0.001
+                && abs(Spectrum.edges[Spectrum.bands] - 7500.0 * Double(Spectrum.size) / 16000.0) < 0.001,
+            "Spectrum FFT band edges match 16 kHz audio capture rate")
+        assert(
+            LidWatch.pollInterval(angle: 0, prevAngle: 0) == 1.0
+                && LidWatch.pollInterval(angle: 2, prevAngle: 2, shut: true) == 1.0
+                && LidWatch.pollLeewayMs(angle: 0) == 200
+                && LidWatch.pollLeewayMs(angle: 110) == 20
+                && LidWatch.pollLeewayMs(angle: 79) == 5,
+            "LidWatch backs off to 1 s in clamshell mode and widens leeway while wide open")
+
+        // 11i. Stream-start CA-fence deferral (0 -> 1 and 1 -> N with hardware reconfig + priority) and muted jittery-video WyHash cadence.
+        assert(
+            abs(Tile.streamStartDelay(activeStreams: 0, displayGateRemaining: 0, sinceSpaceChange: 0.1) - 0.4) < 0.001
+                && abs(Tile.streamStartDelay(activeStreams: 0, displayGateRemaining: 1.8, sinceSpaceChange: 0.1) - 1.8)
+                    < 0.001
+                && Tile.streamStartDelay(activeStreams: 0, displayGateRemaining: 0, sinceSpaceChange: 0.6) == 0
+                && abs(Tile.streamStartDelay(activeStreams: 1, displayGateRemaining: 1.8, sinceSpaceChange: 0.1) - 0.4)
+                    < 0.001
+                && abs(Tile.streamStartDelay(activeStreams: 1, displayGateRemaining: 1.8, sinceSpaceChange: 0.4) - 0.1)
+                    < 0.001
+                && Tile.streamStartDelay(activeStreams: 1, displayGateRemaining: 1.8, sinceSpaceChange: 0.6) == 0
+                && abs(
+                    Tile.streamStartDelay(
+                        activeStreams: 1, displayGateRemaining: 0, sinceSpaceChange: 0.6,
+                        hardwareGateRemaining: 1.5, priority: false) - 1.5) < 0.001
+                && Tile.streamStartDelay(
+                    activeStreams: 1, displayGateRemaining: 0, sinceSpaceChange: 0.6,
+                    hardwareGateRemaining: 1.5, priority: true) == 0
+                && abs(
+                    Tile.streamStartDelay(
+                        activeStreams: 1, displayGateRemaining: 0, sinceSpaceChange: 0.1,
+                        hardwareGateRemaining: 1.5, priority: true) - 0.4) < 0.001,
+            "Tile.streamStartDelay gates 0->1 on DisplayGate + 0.5 s Space quiet and 1->N on 0.5 s Space + hardware reconfigs (priority replacement exempt from hardware gate)"
+        )
+        if let ma = IOSurface(properties: [
+            .width: 128, .height: 128, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+        ]),
+            let mb = IOSurface(properties: [
+                .width: 128, .height: 128, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+            ])
+        {
+            ma.lock(options: [], seed: nil)
+            memset(ma.baseAddress, 0x24, ma.allocationSize)
+            ma.unlock(options: [], seed: nil)
+            mb.lock(options: [], seed: nil)
+            memset(mb.baseAddress, 0x74, mb.allocationSize)
+            mb.unlock(options: [], seed: nil)
+            let mutedTile = Tile(id: 88_884, window: nil, size: CGSize(width: 64, height: 64), origin: .zero)
+            var mutedHits = 0
+            for i in 0..<24 {
+                let surf = (i / 2) % 2 == 0 ? ma : mb
+                // Simulate 60 fps jittery delivery where flowing == false (sinceLast > 2.1/120).
+                if mutedTile.testLook(surf, flowing: false, fastVideo: true) != nil, i % 2 == 0 { mutedHits += 1 }
+            }
+            var settledNil = true
+            for i in 0..<16 {
+                let r = mutedTile.testLook(ma, flowing: false, fastVideo: true)
+                if i >= 10, r != nil { settledNil = false }
+            }
+            assert(
+                mutedHits >= 10 && settledNil,
+                "fastVideo stays active on muted/jittery 60 fps video (flowing == false) and settles cleanly on pause")
+        }
+
+        // 11j. Chrome sidebar scroll fixes (16-strip coverage, self-healing ban, direct input/scroll tracking,
+        // conservative interacted deepIdle cap, Metal scroll gap admission) & Space-swipe backoff / blackout separation.
+        if let wide = IOSurface(properties: [
+            .width: 3456, .height: 64, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+        ]) {
+            wide.lock(options: [], seed: nil)
+            memset(wide.baseAddress, 0x20, wide.allocationSize)
+            wide.unlock(options: [], seed: nil)
+            let sideTile = Tile(id: 88_883, window: nil, size: CGSize(width: 1728, height: 32), origin: .zero)
+            assert(sideTile.testVideoDigestChange(wide) == 0, "videoDigestChange seeds baseline cleanly")
+            assert(sideTile.testVideoDigestChange(wide) == nil, "identical wide frame settles to nil")
+            // Mutate left sidebar (~x = 120..240 pt -> 240..480 px) to verify left-sidebar scrolling is caught by
+            // the 16-strip hash.
+            wide.lock(options: [], seed: nil)
+            let sampleY = 1 * 64 / 32
+            memset(wide.baseAddress.advanced(by: sampleY * wide.bytesPerRow + 240 * 4), 0xE0, 240 * 4)
+            wide.unlock(options: [], seed: nil)
+            assert(
+                sideTile.testVideoDigestChange(wide) != nil,
+                "16-strip videoDigestChange catches left-sidebar scrolling at x = 120..240 pt")
+        }
+        // Self-healing videoDigestBanUntil lockout: narrow motion between video rows exits at quiet == 6,
+        // full digestChange immediately catches it and bans fastVideo for 5 s so no 6-on/6-off freeze loop occurs.
+        if let ba = IOSurface(properties: [
+            .width: 128, .height: 128, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+        ]),
+            let bb = IOSurface(properties: [
+                .width: 128, .height: 128, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+            ])
+        {
+            ba.lock(options: [], seed: nil)
+            memset(ba.baseAddress, 0x30, ba.allocationSize)
+            ba.unlock(options: [], seed: nil)
+            bb.lock(options: [], seed: nil)
+            memset(bb.baseAddress, 0x30, bb.allocationSize)
+            // Mutate ONLY row 0 (between videoDigestChange's 16 sampled rows (slot*2+1)*128/32 = 4, 12, ...).
+            memset(bb.baseAddress, 0xD0, 128 * 4)
+            bb.unlock(options: [], seed: nil)
+            let banTile = Tile(id: 88_882, window: nil, size: CGSize(width: 64, height: 64), origin: .zero)
+            // Prime alternating 60 fps cadence so moved stays < 8 while recentDiffs enters useFastVideo cleanly.
+            let fullDiff = IOSurface(properties: [
+                .width: 128, .height: 128, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+            ])!
+            fullDiff.lock(options: [], seed: nil)
+            memset(fullDiff.baseAddress, 0x80, fullDiff.allocationSize)
+            fullDiff.unlock(options: [], seed: nil)
+            for i in 0..<14 { _ = banTile.testLook((i / 2) % 2 == 0 ? ba : fullDiff, flowing: true, fastVideo: true) }
+            // Genuine pause must NOT trigger lockout.
+            let pauseTile = Tile(id: 88_881, window: nil, size: CGSize(width: 64, height: 64), origin: .zero)
+            for i in 0..<14 { _ = pauseTile.testLook((i / 2) % 2 == 0 ? ba : fullDiff, flowing: true, fastVideo: true) }
+            for _ in 0..<12 { _ = pauseTile.testLook(ba, flowing: true, fastVideo: true) }
+            assert(!pauseTile.testVideoDigestBanned, "genuine video pause does not trigger false-negative lockout")
+            // Alternate only row 0 at 24 fps cadence (1 diff every 5 frames, between videoDigestChange rows):
+            // 6-frame full-scan probe reliably catches slow off-strip motion -> bans fastVideo for 5 s.
+            for i in 0..<18 {
+                let s = (i % 5 == 4) ? bb : ba
+                _ = banTile.testLook(s, flowing: true, fastVideo: true)
+            }
+            assert(
+                banTile.testVideoDigestBanned,
+                "6-frame videoDigestBanProbe catches slow 24 fps off-strip motion and triggers 5 s lockout")
+        }
+        assert(
+            processExecutablePath(
+                999, runningAppPath: { _ in nil },
+                pidPath: { _ in "/System/Library/PrivateFrameworks/ViewBridge.framework/XPCServices/openAndSave.xpc" })
+                == "/System/Library/PrivateFrameworks/ViewBridge.framework/XPCServices/openAndSave.xpc"
+                && processExecutablePath(
+                    999, runningAppPath: { _ in "/Applications/Safari.app" }, pidPath: { _ in nil })
+                    == "/Applications/Safari.app",
+            "processExecutablePath falls back to proc_pidpath for headless system XPC services")
+        assert(
+            !CanvasView.sharedPeekNeedsArt(hasCover: false, hasArt: false, artOf: nil, songTitle: "Stream")
+                && CanvasView.sharedPeekNeedsArt(hasCover: true, hasArt: false, artOf: nil, songTitle: "Track A")
+                && CanvasView.sharedPeekNeedsArt(hasCover: true, hasArt: true, artOf: "Track A", songTitle: "Track B")
+                && !CanvasView.sharedPeekNeedsArt(
+                    hasCover: true, hasArt: true, artOf: "Track A", songTitle: "Track A"),
+            "sharedPeekNeedsArt skips coverless audio tabs and triggers full capture only for missing or stale song covers"
+        )
+        Tile.resetDirectInputForTest()
+        let tNow = CACurrentMediaTime()
+        assert(!Tile.recentDirectInput(within: 1.0, now: tNow) && !Tile.recentScroll(within: 1.0, now: tNow))
+        Tile.noteDirectInput(scroll: false, at: tNow)
+        assert(Tile.recentDirectInput(within: 1.0, now: tNow + 0.2) && !Tile.recentScroll(within: 1.0, now: tNow + 0.2))
+        Tile.noteDirectInput(scroll: true, at: tNow + 0.3)
+        assert(Tile.recentScroll(within: 1.0, now: tNow + 0.5) && !Tile.recentScroll(within: 0.1, now: tNow + 0.5))
+        Tile.resetDirectInputForTest()
+        assert(
+            Tile.deepIdleSkipMask(quiet: 800, activeHz: 120, pointerActive: true) == 1
+                && Tile.deepIdleSkipMask(quiet: 800, activeHz: 60, pointerActive: true) == 0,
+            "interacted tiles cap deepIdleSkipMask conservatively instead of dropping to 7.5 Hz")
+        assert(
+            CanvasView.directStep(run: 5, dt: 0.025, scrolling: false) == 0
+                && CanvasView.directStep(run: 5, dt: 0.025, scrolling: true) == 6
+                && CanvasView.directStep(run: 5, dt: 0.040, scrolling: true) == 0,
+            "CanvasView.directStep keeps 60 fps video off Metal while admitting active scroll frames up to 35 ms")
+        assert(
+            CanvasView.watchRetryDelay(attempt: 0) == 0.5
+                && CanvasView.watchRetryDelay(attempt: 1) == 1.0
+                && CanvasView.watchRetryDelay(attempt: 2) == 2.0
+                && CanvasView.watchRetryDelay(attempt: 3) == 4.0
+                && CanvasView.watchRetryDelay(attempt: 4) == 8.0
+                && CanvasView.watchRetryDelay(attempt: 5) == nil,
+            "AXObserver retries use genuine exponential backoff and stop after cap")
+        let probeWithBlackout = GlassProbe.count([1.0, 1.00833, 1.030, 1.600, 1.60833], lost: 1, period: 1.0 / 120)
+        assert(
+            probeWithBlackout["glassBlackouts"] as? Int == 1
+                && probeWithBlackout["glassLate"] as? Int == 1
+                && (probeWithBlackout["glassWorst"] as? Double ?? 999) < 30,
+            "GlassProbe.count separates > 250 ms probe blackouts from real frame drops")
+        // Drop-target selection prefers largest overlap over z-order, breaking < 2% ties by z-order.
+        let topMid = CGRect(x: 680, y: 200, width: 600, height: 380)
+        let topLeftHigherZ = CGRect(x: 40, y: 200, width: 600, height: 380)
+        let draggedWide = CGRect(x: 340, y: 180, width: 920, height: 560)  // ~87% over topMid, ~45% over topLeft
+        assert(
+            CanvasView.bestDropTargetIndex(for: draggedWide, among: [topMid, topLeftHigherZ]) == 0
+                && CanvasView.bestDropTargetIndex(for: draggedWide, among: [topLeftHigherZ, topMid]) == 1,
+            "bestDropTargetIndex picks highest overlap (middle tile) even when another >40% tile has higher z-order")
+        let tiedA = CGRect(x: 0, y: 0, width: 400, height: 400)
+        let tiedB = CGRect(x: 4, y: 0, width: 400, height: 400)  // ~1% diff: higher z-order wins
+        assert(
+            CanvasView.bestDropTargetIndex(for: CGRect(x: 0, y: 0, width: 400, height: 400), among: [tiedA, tiedB]) == 1
+                && CanvasView.bestDropTargetIndex(for: CGRect(x: 2000, y: 0, width: 400, height: 400), among: [tiedA])
+                    == nil,
+            "bestDropTargetIndex breaks near-ties by z-order and rejects <= 40% overlap")
+        // Single-window SCK frames stretched across a 2-slot wide stage (>15% aspect divergence) are dropped.
+        assert(
+            Tile.isStretchedFrame(
+                contentRect: CGRect(x: 0, y: 0, width: 3616, height: 1135), bufferWidth: 3456, bufferHeight: 2170)
+                && !Tile.isStretchedFrame(
+                    contentRect: CGRect(x: 0, y: 0, width: 1728, height: 1085), bufferWidth: 3456, bufferHeight: 2170)
+                && !Tile.isStretchedFrame(
+                    contentRect: CGRect(x: 0, y: 0, width: 40, height: 40), bufferWidth: 3456, bufferHeight: 2170),
+            "Tile.isStretchedFrame rejects >15% stretched fullscreen frames and keeps valid window frames")
+        // Presenter keeps exact 1:1 capture pixels for focused tiles (no double bilinear blur on 1-2 px rounding or
+        // near-full margins) while still capping genuinely zoomed-out tiles (< 85%) and oversized full-screen video.
+        let retinaCrop = CGSize(width: 3408, height: 2082)
+        assert(
+            Presenter.drawableTarget(
+                cropSize: retinaCrop, shownPixels: CGSize(width: 3408, height: 2081), isPageFull: false) == retinaCrop
+                && Presenter.drawableTarget(
+                    cropSize: retinaCrop, shownPixels: CGSize(width: 3200, height: 1955), isPageFull: false)
+                    == retinaCrop
+                && Presenter.drawableTarget(
+                    cropSize: retinaCrop, shownPixels: CGSize(width: 3840, height: 2160), isPageFull: false)
+                    == retinaCrop
+                && Presenter.drawableTarget(
+                    cropSize: retinaCrop, shownPixels: CGSize(width: 1704, height: 1041), isPageFull: false)
+                    == CGSize(width: 1704, height: 1041)
+                && Presenter.drawableTarget(
+                    cropSize: CGSize(width: 3840, height: 2160), shownPixels: CGSize(width: 1920, height: 1080),
+                    isPageFull: true) == CGSize(width: 1920, height: 1080)
+                && Presenter.drawableTarget(
+                    cropSize: retinaCrop, shownPixels: CGSize(width: 3408, height: 2081), isPageFull: true)
+                    == retinaCrop,
+            "Presenter.drawableTarget preserves exact 1:1 focus drawables and caps genuinely downscaled views")
+        assert(
+            Presenter.filterForScale(shownWidth: 3408, drawableWidth: 3408) == .linear
+                && Presenter.filterForScale(shownWidth: 2100, drawableWidth: 3408) == .linear
+                && Presenter.filterForScale(shownWidth: 1600, drawableWidth: 3408) == .trilinear,
+            "Presenter.filterForScale avoids mipmaps in focus (>=60%) and stays crisp when zoomed out (<60%)")
+        if Presenter.device != nil {
+            let p = Presenter(CGSize(width: 64, height: 64), nil)
+            assert(
+                p != nil && p?.layer.minificationFilterBias == -0.75,
+                "Presenter compiles exact 1:1 Metal shader and configures crisp minification bias")
+            p?.teardown()
+        }
+        // ScreenCaptureKit stream configs must leave `shouldBeOpaque` false so rounded Chrome window corners stay
+        // transparent instead of filling with white crescents around `Chrome.radius`.
+        if #available(macOS 14.2, *) {
+            let baseCfg = SCStreamConfiguration()
+            baseCfg.shouldBeOpaque = true
+            let copied = Tile.copyStreamCfg(baseCfg, interval: CMTime(value: 1, timescale: 60))
+            assert(
+                !copied.shouldBeOpaque && copied.backgroundColor == CGColor.clear,
+                "Tile.copyStreamCfg keeps shouldBeOpaque false and backgroundColor clear to avoid corner bleed")
+        }
+        // Metal Presenter must stay disengaged during flights, pans, and drags so shrinking camera moves never churn
+        // CAMetalLayer drawables at 120 Hz.
+        assert(
+            CanvasView.mayUseDirect(focused: true, flying: false, steering: false, dragging: false, lastMove: 5, now: 6)
+                && !CanvasView.mayUseDirect(
+                    focused: false, flying: false, steering: false, dragging: false, lastMove: 5, now: 6)
+                && !CanvasView.mayUseDirect(
+                    focused: true, flying: true, steering: false, dragging: false, lastMove: 5, now: 6)
+                && !CanvasView.mayUseDirect(
+                    focused: true, flying: false, steering: true, dragging: false, lastMove: 5, now: 6)
+                && !CanvasView.mayUseDirect(
+                    focused: true, flying: false, steering: false, dragging: true, lastMove: 5, now: 6)
+                && !CanvasView.mayUseDirect(
+                    focused: true, flying: false, steering: false, dragging: false, lastMove: 7, now: 6),
+            "CanvasView.mayUseDirect rejects active flights, pans, drags, and unfocused tiles")
+        // Hotkey registration defers briefly during Space swipes to avoid blocking WindowServer mid-transition.
+        assert(
+            AppDelegate.shouldDeferHotKeyRegistration(sinceFingers: 0.05)
+                && AppDelegate.shouldDeferHotKeyRegistration(sinceFingers: 0.79)
+                && !AppDelegate.shouldDeferHotKeyRegistration(sinceFingers: 0.80)
+                && !AppDelegate.shouldDeferHotKeyRegistration(sinceFingers: -1),
+            "AppDelegate.shouldDeferHotKeyRegistration defers only during active Space swipes")
+        // Off-Space AX brute-force scanning stands down when away or behind the lock screen.
+        assert(
+            !shouldSkipOtherDesktopScan(away: false, locked: false)
+                && shouldSkipOtherDesktopScan(away: true, locked: false)
+                && shouldSkipOtherDesktopScan(away: false, locked: true)
+                && shouldSkipOtherDesktopScan(away: true, locked: true),
+            "shouldSkipOtherDesktopScan skips when out of sight or screen locked")
+        // Mission Control / App Exposé stage frames shrink windows inside transparent borders: Tile.gap must reject
+        // them at exact and LOD-scaled resolutions, even during 5-of-7 unread animation bursts, while passing normal
+        // opaque frames with rounded corners.
+        let makeSurf: (Int, Int, Bool, Bool) -> IOSurface? = { w, h, fillOpaque, shrinkExpose in
+            guard
+                let s = IOSurface(properties: [
+                    .width: w, .height: h, .bytesPerElement: 4, .bytesPerRow: w * 4,
+                    .pixelFormat: kCVPixelFormatType_32BGRA,
+                ]), s.lock(options: [], seed: nil) == kIOReturnSuccess
+            else { return nil }
+            let base = s.baseAddress.assumingMemoryBound(to: UInt8.self)
+            memset(base, fillOpaque ? 0xFF : 0x00, s.allocationSize)
+            if shrinkExpose {
+                // Simulate a ~35% Exposé thumbnail sitting in the lower-right of the stage slot.
+                for y in (h * 4 / 10)..<(h * 76 / 100) {
+                    memset(base + y * s.bytesPerRow + (w * 63 / 100) * 4, 0xFF, (w * 35 / 100) * 4)
+                }
+            } else if fillOpaque {
+                // Transparent 1x1 extreme corners mimic rounded macOS window chrome without tripping inset probes.
+                base[3] = 0
+                base[(w - 1) * 4 + 3] = 0
+                base[(h - 1) * s.bytesPerRow + 3] = 0
+                base[(h - 1) * s.bytesPerRow + (w - 1) * 4 + 3] = 0
+            }
+            s.unlock(options: [], seed: nil)
+            return s
+        }
+        let edgePts: [CGPoint] = [
+            CGPoint(x: 0.01, y: 0.05), CGPoint(x: 0.99, y: 0.05),
+            CGPoint(x: 0.01, y: 0.95), CGPoint(x: 0.99, y: 0.95),
+            CGPoint(x: 0.50, y: 0.01), CGPoint(x: 0.50, y: 0.99),
+        ]
+        if let fullFrame = makeSurf(400, 240, true, false),
+            let exposeFrame = makeSurf(400, 240, false, true),
+            let scaledExpose = makeSurf(300, 180, false, true),
+            let wrongAspect = makeSurf(240, 240, false, true),
+            let alpha15 = makeSurf(400, 240, true, false),
+            let alpha16 = makeSurf(400, 240, true, false)
+        {
+            // Verify alpha threshold (< 16 rejected, >= 16 accepted) and grown vs non-grown size/aspect rules.
+            let probeX = min(max(1, Int(399 * 0.01)), 398)
+            let probeY = min(max(1, Int(239 * 0.05)), 238)
+            for (s, alpha) in [(alpha15, UInt8(15)), (alpha16, UInt8(16))] {
+                if s.lock(options: [], seed: nil) == kIOReturnSuccess {
+                    let p = s.baseAddress.assumingMemoryBound(to: UInt8.self)
+                    p[probeY * s.bytesPerRow + probeX * 4 + 3] = alpha
+                    s.unlock(options: [], seed: nil)
+                }
+            }
+            let fullEdges: Tile.EdgeCheck = (w: 400, h: 240, at: edgePts, grown: false)
+            let grownEdges: Tile.EdgeCheck = (w: 400, h: 240, at: edgePts, grown: true)
+            assert(
+                !Tile.gap(fullFrame, fullEdges) && Tile.gap(exposeFrame, fullEdges)
+                    && Tile.gap(scaledExpose, fullEdges) && !Tile.gap(wrongAspect, fullEdges)
+                    && !Tile.gap(scaledExpose, grownEdges) && Tile.gap(alpha15, fullEdges)
+                    && !Tile.gap(alpha16, fullEdges),
+                "Tile.gap enforces alpha < 16 threshold, grown exact-size rule, and LOD aspect-ratio rule")
+            // Pinning via setDisplayedContents keeps the IOSurface marked in-use until replaced or cleared.
+            let probeTile = Tile(id: 99991, window: nil, size: CGSize(width: 400, height: 240), origin: .zero)
+            assert(!fullFrame.isInUse, "fresh IOSurface starts not in use")
+            probeTile.setDisplayedContents(fullFrame, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
+            assert(fullFrame.isInUse, "Tile.setDisplayedContents pins active IOSurface useCount")
+            probeTile.setDisplayedContents(exposeFrame)
+            assert(!fullFrame.isInUse && exposeFrame.isInUse, "replacing displayed contents transfers IOSurface pin")
+            probeTile.setDisplayedContents(nil)
+            assert(!exposeFrame.isInUse, "clearing displayed contents releases IOSurface pin")
+        }
+        // Small low-res tile (64x64) with transparent 1 px outer border must not falsely trip Tile.gap (probes clamp to 1...w-2).
+        if let smallTile = makeSurf(64, 64, true, false) {
+            if smallTile.lock(options: [], seed: nil) == kIOReturnSuccess {
+                let p = smallTile.baseAddress.assumingMemoryBound(to: UInt8.self)
+                for y in 0..<64 {
+                    p[y * smallTile.bytesPerRow + 3] = 0
+                    p[y * smallTile.bytesPerRow + 63 * 4 + 3] = 0
+                }
+                for x in 0..<64 {
+                    p[x * 4 + 3] = 0
+                    p[63 * smallTile.bytesPerRow + x * 4 + 3] = 0
+                }
+                smallTile.unlock(options: [], seed: nil)
+            }
+            let smallEdges: Tile.EdgeCheck = (w: 64, h: 64, at: edgePts, grown: false)
+            assert(
+                !Tile.gap(smallTile, smallEdges), "Tile.gap clamps inset probes away from 1 px border on 64x64 tiles")
+        }
+        // 11k. WindowServer crash immunity, DisplayGate transition classes, mirrored exclusion, watchMissed backoff,
+        // songOf cache, glass half-size key, and OOS setLive deferral.
+        do {
+            let savedGate = DisplayGate.lastChange
+            defer { DisplayGate.lastChange = savedGate }
+
+            // Hardware change enforces full 2.6 s across all three gates.
+            DisplayGate.lastChange = 100.0
+            DisplayGate.markChanged(at: 200.0, real: true)
+            assert(
+                abs(DisplayGate.remaining(at: 201.0) - 1.6) < 0.001
+                    && abs(DisplayGate.remainingForStageLaunch(at: 201.0) - 1.6) < 0.001
+                    && abs(DisplayGate.remainingForStreamStart(at: 201.0) - 1.6) < 0.001
+                    && DisplayGate.isQuietForStageLaunch(at: 202.7),
+                "DisplayGate hardware change enforces 2.6 s across remaining, stage launch, and stream start")
+
+            // Full-screen transition enforces 1.5 s for stage launch while keeping 2.6 s general remaining(), and
+            // downgrades a matching toggleNow stamp without erasing an earlier real hardware transition.
+            DisplayGate.lastChange = 100.0
+            DisplayGate.markChanged(at: 300.0, real: true)  // simulates CanvasWindow.toggleNow
+            DisplayGate.markFullScreenChanged(at: 300.2, replacing: 300.0)
+            assert(
+                !DisplayGate.isQuietForStageLaunch(at: 301.6)
+                    && DisplayGate.isQuietForStageLaunch(at: 301.75)
+                    && abs(DisplayGate.remainingForStageLaunch(at: 300.7) - 1.0) < 0.001
+                    && !DisplayGate.isQuiet(at: 302.0),
+                "DisplayGate fullscreen transition enforces 1.5 s launch gate and downgrades matching toggleNow stamp")
+
+            // Earlier real hardware change is preserved when toggleNow is replaced by fullscreen mark.
+            DisplayGate.lastChange = 100.0
+            DisplayGate.markChanged(at: 400.0, real: true)  // real monitor event
+            DisplayGate.markChanged(at: 400.4, real: true)  // toggleNow
+            DisplayGate.markFullScreenChanged(at: 400.5, replacing: 400.4)
+            assert(
+                abs(DisplayGate.remainingForStageLaunch(at: 402.0) - 0.6) < 0.001
+                    && DisplayGate.isQuietForStageLaunch(at: 402.65),
+                "DisplayGate preserves earlier 2.6 s hardware quiet window after downgrading toggleNow")
+
+            // Stage creation enforces 2.0 s for 0->1 stream start while keeping 2.6 s for general DisplayGate.
+            DisplayGate.lastChange = 100.0
+            DisplayGate.markStageCreated(at: 500.0)
+            assert(
+                abs(DisplayGate.remainingForStreamStart(at: 501.2) - 0.8) < 0.001
+                    && DisplayGate.remainingForStreamStart(at: 502.05) == 0
+                    && abs(DisplayGate.remaining(at: 502.0) - 0.6) < 0.001,
+                "DisplayGate stage creation enforces 2.0 s stream start floor and 2.6 s general quiet window")
+
+            // DisplayGate.remainingForStreamStart() ignores non-real XDR brightness-fade marks while honoring
+            // 2.0 s stage-create and 2.6 s hardware quiet windows (and matches remainingForStageLaunch).
+            let nowGate = CACurrentMediaTime()
+            DisplayGate.lastChange = nowGate - 10.0
+            DisplayGate.markChanged(at: nowGate, real: false)
+            assert(
+                DisplayGate.remainingForStreamStart(at: nowGate) == 0
+                    && DisplayGate.remainingForStageLaunch(at: nowGate) == 0,
+                "DisplayGate launch/stream gates ignore non-real XDR brightness-fade marks")
+            DisplayGate.markStageCreated(at: nowGate - 1.0)
+            assert(
+                DisplayGate.remainingForStreamStart(at: nowGate) > 0.5
+                    && DisplayGate.remainingForStreamStart(at: nowGate) <= 1.05
+                    && DisplayGate.remainingForStageLaunch(at: nowGate)
+                        == DisplayGate.remainingForStreamStart(at: nowGate),
+                "DisplayGate launch/stream gates honor 2.0 s stage-create window consistently")
+        }
+
+        // Virtual-display vendor check, mirrored slave exclusion, and own-stage topology classification.
+        assert(
+            !isPrimaryRealDisplay(id: 20, vendor: 0x7AB, mirrors: kCGNullDirectDisplay)
+                && !isPrimaryRealDisplay(id: 3, vendor: 0x10AC, mirrors: 1)
+                && !isPrimaryRealDisplay(id: 2, vendor: 0x10AC, mirrors: kCGNullDirectDisplay, excluded: [2])
+                && isPrimaryRealDisplay(id: 1, vendor: 0x610, mirrors: kCGNullDirectDisplay),
+            "isPrimaryRealDisplay excludes 0x7AB virtual stages, mirrored slaves, and excluded IDs")
+        let builtinEntry = DisplayTopologyEntry(
+            x: 0, y: 0, width: 1728, height: 1117, pixelWidth: 3456, pixelHeight: 2234, hz: 120, modeID: 1)
+        let stageEntry = DisplayTopologyEntry(
+            x: 1728, y: 1117, width: 3616, height: 1135, pixelWidth: 7232, pixelHeight: 2270, hz: 120, modeID: 1)
+        let narrowEntry = DisplayTopologyEntry(
+            x: 1728, y: 1117, width: 1808, height: 1135, pixelWidth: 3616, pixelHeight: 2270, hz: 120, modeID: 2)
+        let extEntry = DisplayTopologyEntry(
+            x: 1728, y: 0, width: 3840, height: 2160, pixelWidth: 3840, pixelHeight: 2160, hz: 60, modeID: 3)
+        let stagePred: (CGDirectDisplayID) -> Bool = { $0 == 20 }
+        assert(
+            isOwnStageCreationTopologyChange(
+                from: [1: builtinEntry], to: [1: builtinEntry, 20: stageEntry], stageIDs: [20], isStage: stagePred)
+                && !isOwnStageCreationTopologyChange(
+                    from: [1: builtinEntry, 20: stageEntry], to: [1: builtinEntry], stageIDs: [20], isStage: stagePred)
+                && !isOwnStageCreationTopologyChange(
+                    from: [1: builtinEntry, 20: stageEntry], to: [1: builtinEntry, 20: narrowEntry], stageIDs: [20],
+                    isStage: stagePred)
+                && !isOwnStageCreationTopologyChange(
+                    from: [1: builtinEntry], to: [1: builtinEntry, 3: extEntry, 20: stageEntry], stageIDs: [20],
+                    isStage: stagePred),
+            "isOwnStageCreationTopologyChange matches pure stage creation and rejects removals, resizes, and hardware changes"
+        )
+
+        // Ears gate, GlassProbe 4-finger Mission Control guard, glassHalfSize 1084/1085 dedup, watchMissed backoff,
+        // songOf cache, and OOS setLive deferral.
+        assert(
+            abs(Ears.startDelay(displayGateRemaining: 1.4, sinceSpaceChange: 0.1) - 1.4) < 0.001
+                && abs(Ears.startDelay(displayGateRemaining: 0, sinceSpaceChange: 0.2) - 0.3) < 0.001
+                && Ears.startDelay(displayGateRemaining: 0, sinceSpaceChange: 0.6) == 0,
+            "Ears.startDelay enforces DisplayGate stream floor and 0.5 s Space-switch quiet window")
+        assert(
+            !Perf.shouldWakeGlassProbe(changed: false, fingerCount: 4)
+                && Perf.shouldWakeGlassProbe(changed: false, fingerCount: 3)
+                && Perf.shouldWakeGlassProbe(changed: true, fingerCount: 4),
+            "Perf.shouldWakeGlassProbe suppresses 4-finger Mission Control swipe wakes")
+        assert(
+            Backgrounds.glassHalfSize(CGSize(width: 1728, height: 1084))
+                == Backgrounds.glassHalfSize(CGSize(width: 1728, height: 1085))
+                && Backgrounds.glassHalfSize(CGSize(width: 1728, height: 1084)) == CGSize(width: 864, height: 542),
+            "Backgrounds.glassHalfSize deduplicates 1084 vs 1085 notch heights to 864x542")
+        assert(
+            CanvasView.watchMissedDelay(tries: 1) == 2.0
+                && CanvasView.watchMissedDelay(tries: 3) == 8.0
+                && CanvasView.watchMissedDelay(tries: 5) == 32.0
+                && CanvasView.watchMissedDelay(tries: 6) == nil,
+            "CanvasView.watchMissedDelay backs off exponentially and caps retries")
+        do {
+            let cache = MediaLookupCache()
+            let track = Song(title: "Track A", by: "Artist A")
+            let s1 = CGSize(width: 1704, height: 1041)
+            let s2 = CGSize(width: 861, height: 1084)
+            cache.storeSong(for: 42, title: "Track A", playing: true, size: s1, at: 100.0, song: track)
+            assert(
+                cache.cachedSong(for: 42, title: "Track A", playing: true, size: s1, now: 110.0) == track
+                    && cache.cachedSong(for: 42, title: "Track A", playing: true, size: s2, now: 105.0) == track
+                    && cache.cachedSong(for: 42, title: "Track A", playing: true, size: s2, now: 109.0) == nil
+                    && cache.cachedSong(for: 42, title: "Track B", playing: true, size: s1, now: 101.0) == nil
+                    && cache.cachedSong(for: 42, title: "Track A", playing: false, size: s1, now: 101.0) == nil,
+                "MediaLookupCache caches songOf by (windowID, title, playing) with resize-only cooldown")
+        }
+        assert(
+            CanvasView.shouldDeferSetLive(
+                outOfSight: true, stageNarrow: true, systemAsleep: false, screenLocked: false, sinceSpaceChange: 2.0)
+                && !CanvasView.shouldDeferSetLive(
+                    outOfSight: false, stageNarrow: true, systemAsleep: false, screenLocked: false,
+                    sinceSpaceChange: 2.0)
+                && CanvasView.shouldDeferSetLive(
+                    outOfSight: false, stageNarrow: false, systemAsleep: true, screenLocked: false,
+                    sinceSpaceChange: 2.0)
+                && CanvasView.shouldDeferSetLive(
+                    outOfSight: false, stageNarrow: false, systemAsleep: false, sessionInactive: true,
+                    screenLocked: false, sinceSpaceChange: 2.0)
+                && CanvasView.shouldDeferSetLive(
+                    outOfSight: false, stageNarrow: false, systemAsleep: false, screenLocked: true,
+                    sinceSpaceChange: 2.0)
+                && CanvasView.shouldDeferSetLive(
+                    outOfSight: false, stageNarrow: false, systemAsleep: false, screenLocked: false,
+                    sinceSpaceChange: 0.2)
+                && CanvasView.shouldDeferSetLive(
+                    outOfSight: false, stageNarrow: false, systemAsleep: false, screenLocked: false,
+                    sinceSpaceChange: 2.0, sinceFingers: 0.5),
+            "CanvasView.shouldDeferSetLive defers OOS stageNarrow widening, sleep, inactive session, lock, Space, and trackpad swipes"
+        )
+        // P0/P1 safety gates: fitProbe no sync recursion, narrowStage Space/OOS/lock/swipe, sneakPictures launch
+        // quiet deferral, and Hand progressive rest backoff.
+        assert(
+            Perf.fitProbeGate(displayQuiet: false, asleep: false, lidAway: false) == .waitDisplayGate
+                && Perf.fitProbeGate(displayQuiet: true, asleep: true, lidAway: false) == .deferRetry
+                && Perf.fitProbeGate(displayQuiet: true, asleep: false, lidAway: true) == .deferRetry
+                && Perf.fitProbeGate(displayQuiet: true, asleep: false, lidAway: false) == .ready,
+            "Perf.fitProbeGate defers async when DisplayGate is quiet during sleep/lidAway instead of recursing")
+        assert(
+            CanvasView.mayNarrowStage(
+                displayQuiet: true, outsEmpty: true, dyingEmpty: true, systemAsleep: false, sessionInactive: false,
+                outOfSight: false, lidClosed: false, screenLocked: false, hasRealDisplay: true,
+                sinceSpaceChange: 1.0, sinceFingers: 2.0)
+                && !CanvasView.mayNarrowStage(
+                    displayQuiet: true, outsEmpty: true, dyingEmpty: true, systemAsleep: false, sessionInactive: false,
+                    outOfSight: true, lidClosed: false, screenLocked: false, hasRealDisplay: true,
+                    sinceSpaceChange: 1.0, sinceFingers: 2.0)
+                && !CanvasView.mayNarrowStage(
+                    displayQuiet: true, outsEmpty: true, dyingEmpty: true, systemAsleep: false, sessionInactive: false,
+                    outOfSight: false, lidClosed: false, screenLocked: true, hasRealDisplay: true,
+                    sinceSpaceChange: 1.0, sinceFingers: 2.0)
+                && !CanvasView.mayNarrowStage(
+                    displayQuiet: true, outsEmpty: true, dyingEmpty: true, systemAsleep: false, sessionInactive: false,
+                    outOfSight: false, lidClosed: false, screenLocked: false, hasRealDisplay: true,
+                    sinceSpaceChange: 0.2, sinceFingers: 2.0)
+                && !CanvasView.mayNarrowStage(
+                    displayQuiet: true, outsEmpty: true, dyingEmpty: true, systemAsleep: false, sessionInactive: false,
+                    outOfSight: false, lidClosed: false, screenLocked: false, hasRealDisplay: true,
+                    sinceSpaceChange: 1.0, sinceFingers: 0.8),
+            "CanvasView.mayNarrowStage blocks narrowStage when outOfSight, locked, mid-Space, or mid-swipe")
+        let spaceDelay = CanvasView.sneakPicturesDelay(
+            now: 10.0, lastSpaceChangeAt: 9.8, lastFingersAt: 0, hasStage: false, deferredForFullScreen: true,
+            stageLaunchRemaining: 1.2)
+        let fingerDelay = CanvasView.sneakPicturesDelay(
+            now: 10.0, lastSpaceChangeAt: 5.0, lastFingersAt: 9.2, hasStage: true, deferredForFullScreen: false,
+            stageLaunchRemaining: 0)
+        assert(
+            spaceDelay.map { abs($0 - 0.3) < 0.001 } == true
+                && fingerDelay.map { abs($0 - 0.7) < 0.001 } == true
+                && CanvasView.sneakPicturesDelay(
+                    now: 10.0, lastSpaceChangeAt: 5.0, lastFingersAt: 0, hasStage: false, deferredForFullScreen: true,
+                    stageLaunchRemaining: 0.1) == nil
+                && (CanvasView.sneakPicturesDelay(
+                    now: 10.0, lastSpaceChangeAt: 5.0, lastFingersAt: 0, hasStage: false, deferredForFullScreen: false,
+                    stageLaunchRemaining: 0) ?? 0) >= 0.35,
+            "sneakPicturesDelay defers past Space/swipe/windowed-stage creation and skips imminent makeStage")
+        assert(
+            Hand.restInterval(idleFor: 0.0) == 0.03
+                && Hand.restInterval(idleFor: 1.9) == 0.03
+                && Hand.restInterval(idleFor: 2.0) == 0.10
+                && Hand.restInterval(idleFor: 7.9) == 0.10
+                && Hand.restInterval(idleFor: 8.0) == 0.25,
+            "Hand.restInterval steps idle polling cleanly 30 ms -> 100 ms -> 250 ms")
+
+        // 11l. Capture/LOD/Camera/Presenter perf & safety checks: 60 Hz external gate/dedup, decoupled fastVideo +
+        // sparse 1-2 Hz caret deepIdle, continuous scroll 16 KB digest stride, multi-monitor lid overlap, secondary
+        // audio/video rate caps, overview res hysteresis, SteadyLight no self-latch / direct-scanout suppression, stir.
+        assert(
+            Tile.gate(60, maxHz: 60) == 120 && Tile.gate(60, maxHz: 120) == 66 && Tile.gate(120, maxHz: 120) == 240
+                && Tile.pacedDedupWindow(maxHz: 60) == Tile.second / 120
+                && Tile.pacedDedupWindow(maxHz: 120) == Tile.second / 240,
+            "Tile.gate and pacedDedupWindow adapt to min(stageHz, activeMaxHz) on 60 Hz external monitors")
+        assert(
+            Tile.allowFastVideoPath(
+                sure: false, inputIdle: 2.0, scrollIdle: 2.0, keyIdle: 2.0, recentDirectInput: false, sinceLast: 0.02)
+                && !Tile.allowFastVideoPath(
+                    sure: false, inputIdle: 2.0, scrollIdle: 2.0, keyIdle: 2.0, recentDirectInput: true,
+                    sinceLast: 0.02)
+                && !Tile.allowFastVideoPath(
+                    sure: false, inputIdle: 1.0, scrollIdle: 2.0, keyIdle: 2.0, recentDirectInput: false,
+                    sinceLast: 0.02)
+                && !Tile.allowFastVideoPath(
+                    sure: true, inputIdle: 2.0, scrollIdle: 2.0, keyIdle: 2.0, recentDirectInput: false,
+                    sinceLast: 0.02),
+            "Tile.allowFastVideoPath gates solely on actual recent input (decoupled from static pointerActive)")
+        assert(
+            Tile.deepIdleSkipMask(quiet: 10, activeHz: 120, sparseIdle: 241, recentDiffCount: 2) == 3
+                && Tile.deepIdleSkipMask(quiet: 10, activeHz: 120, sparseIdle: 481, recentDiffCount: 2) == 7
+                && Tile.deepIdleSkipMask(quiet: 10, activeHz: 120, sparseIdle: 721, recentDiffCount: 2) == 15
+                && Tile.deepIdleSkipMask(quiet: 10, activeHz: 120, sparseIdle: 721, recentDiffCount: 3) == 0
+                && Tile.deepIdleSkipMask(quiet: 10, activeHz: 60, sparseIdle: 121, recentDiffCount: 1) == 1
+                && Tile.deepIdleSkipMask(quiet: 10, activeHz: 60, sparseIdle: 241, recentDiffCount: 1) == 3
+                && Tile.deepIdleSkipMask(quiet: 10, activeHz: 60, sparseIdle: 361, recentDiffCount: 1) == 7,
+            "Tile.deepIdleSkipMask steps 1-2 Hz blinking-caret/clock pages 3->7->15 and wakes on >2 diff bursts")
+        // Continuous scroll (moved >= 8) probes frames 5 & 6 via 16 KB videoDigestChange (never full crc32_z) and
+        // settles cleanly to nil when motion stops.
+        if let sa = IOSurface(properties: [
+            .width: 128, .height: 128, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+        ]),
+            let sb = IOSurface(properties: [
+                .width: 128, .height: 128, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+            ])
+        {
+            sa.lock(options: [], seed: nil)
+            memset(sa.baseAddress, 0x22, sa.allocationSize)
+            sa.unlock(options: [], seed: nil)
+            sb.lock(options: [], seed: nil)
+            memset(sb.baseAddress, 0x88, sb.allocationSize)
+            sb.unlock(options: [], seed: nil)
+            let scrollTile = Tile(id: 88_880, window: nil, size: CGSize(width: 64, height: 64), origin: .zero)
+            for i in 0..<10 {
+                _ = scrollTile.testLook(i % 2 == 0 ? sa : sb, flowing: true, fastVideo: false)
+            }
+            var usedFullDuringScroll = false
+            var deliveredDuringScroll = 0
+            for i in 0..<14 {
+                if scrollTile.testLook(i % 2 == 0 ? sa : sb, flowing: true, fastVideo: false) != nil {
+                    deliveredDuringScroll += 1
+                }
+                if scrollTile.testLastLookUsedFullDigest { usedFullDuringScroll = true }
+            }
+            var stoppedNil = false
+            for _ in 0..<10 {
+                if scrollTile.testLook(sa, flowing: true, fastVideo: false) == nil {
+                    stoppedNil = true
+                    break
+                }
+            }
+            assert(
+                deliveredDuringScroll == 14 && !usedFullDuringScroll && stoppedNil,
+                "continuous scroll (moved >= 8) delivers 100% of frames without double full crc32_z scans and settles on stop"
+            )
+        }
+        // Multi-monitor lid safety: catches overlap on secondary real displays while allowing off-screen stage lids.
+        let mainRect = NSRect(x: 0, y: 0, width: 1728, height: 1117)
+        let extRect = NSRect(x: -3840, y: 0, width: 3840, height: 2160)
+        assert(
+            CanvasView.lidOverlapsAnyRealScreen(
+                NSRect(x: -3840, y: 100, width: 1732, height: 1089), realFrames: [mainRect, extRect])
+                && CanvasView.lidOverlapsAnyRealScreen(
+                    NSRect(x: 0, y: 32, width: 1732, height: 1089), realFrames: [mainRect, extRect])
+                && !CanvasView.lidOverlapsAnyRealScreen(
+                    NSRect(x: 1728, y: -18, width: 1732, height: 1089), realFrames: [mainRect, extRect]),
+            "lidOverlapsAnyRealScreen catches secondary-monitor lid clamps while allowing adjacent stage lids")
+        assert(
+            CanvasView.secondaryLiveFPS(zoom: 1.0, maxHz: 120, media: .audio, videoAt: 0) == 30
+                && CanvasView.secondaryLiveFPS(zoom: 1.0, maxHz: 120, media: .audio, videoAt: 1.0) == 60
+                && CanvasView.secondaryLiveFPS(zoom: 1.0, maxHz: 120, media: .quiet, videoAt: 0) == 60
+                && CanvasView.secondaryLiveFPS(zoom: 0.35, maxHz: 120, media: .audio, videoAt: 0) == 30
+                && CanvasView.secondaryLiveFPS(zoom: 1.0, maxHz: 60, media: .audio, videoAt: 0) == 30,
+            "secondaryLiveFPS caps non-focus audio-only tiles at 30 fps and non-focus video at 60 fps")
+        assert(
+            CanvasView.resWithHysteresis(
+                bestRes: 0.5, currentRes: 1.0, bestFps: 5, part: 1, underPressure: false, saver: false) == 1.0
+                && CanvasView.resWithHysteresis(
+                    bestRes: 0.5, currentRes: 1.0, bestFps: 5, part: 1, underPressure: true, saver: false) == 0.5
+                && CanvasView.resWithHysteresis(
+                    bestRes: 0.25, currentRes: 1.0, bestFps: 1, part: 0, underPressure: false, saver: false) == 0.5
+                && CanvasView.resWithHysteresis(
+                    bestRes: 0.5, currentRes: 0.25, bestFps: 5, part: 1, underPressure: false, saver: false) == 0.5,
+            "resWithHysteresis prevents 1.0->0.5->1.0 overview yo-yo while still shedding under memory pressure")
+        assert(
+            !SteadyLight.holds(now: 1.2, lowPower: false, maxPotential: 2.0, selfHolding: true)
+                && SteadyLight.holds(now: 1.5, lowPower: false, maxPotential: 2.0, selfHolding: true)
+                && !CanvasView.shouldHideSteadyLight(wanted: true, outOfSight: false)
+                && CanvasView.shouldHideSteadyLight(wanted: true, outOfSight: true)
+                && CanvasView.shouldHideSteadyLight(wanted: false, outOfSight: false),
+            "SteadyLight prevents cross-screen EDR self-latching and hides only when unwanted or out of sight"
+        )
+        assert(
+            CanvasView.mayStir(solidActive: false, directActive: false)
+                && !CanvasView.mayStir(solidActive: true, directActive: false)
+                && !CanvasView.mayStir(solidActive: false, directActive: true)
+                && !CanvasView.mayStir(solidActive: true, directActive: true),
+            "CanvasView.mayStir skips stir() during solid(true) or active Metal direct scanout")
+        assert(
+            !CanvasView.needsMainLinkForPointer(
+                inside: true, pipInside: false, hasHand: true, handStill: 0, sinceEnter: 0.2)
+                && CanvasView.needsMainLinkForPointer(
+                    inside: true, pipInside: false, hasHand: true, handStill: 0, sinceEnter: 0.01)
+                && CanvasView.needsMainLinkForPointer(
+                    inside: true, pipInside: false, hasHand: false, handStill: 0, sinceEnter: 0.2)
+                && CanvasView.needsMainLinkForPointer(
+                    inside: false, pipInside: true, hasHand: true, handStill: 0, sinceEnter: 0.2),
+            "needsMainLinkForPointer yields main CADisplayLink to Hand inside a tile while keeping PiP and fallback active"
+        )
+        // 11m. OS-aware tile corners, PageCover zPosition, wide-stage crop, 1-place Split, and FS helper overlay.
+        if #available(macOS 26.0, *) {
+            assert(Chrome.radius == 17, "Chrome.radius matches macOS 26+ 16 pt corners plus 1 pt dark AA fringe")
+        } else {
+            assert(Chrome.radius == 10, "Chrome.radius stays 10 pt on macOS < 26")
+        }
+        assert(Chrome.glowRadius == Chrome.radius + 2, "Chrome.glowRadius tracks Chrome.radius concentrically")
+        // PageCover sits above toolbar, PlayBar, SplitSeamView (5), and ZenPill (5), below modals (8-9) and cursor (10).
+        let coverProbe = PageCover(frame: NSRect(x: 0, y: 0, width: 800, height: 600), closing: false)
+        assert(coverProbe.layer?.zPosition == 7, "PageCover layer sits at zPosition 7 above canvas chrome")
+        // Centered wide-stage crop math: 9:16 portrait and 4:3 clamp to 1808x1135; 16:9 and nil span give 2018x1135.
+        let wideStage = CGRect(x: 1728, y: -18, width: 3616, height: 1135)
+        let crop916 = CanvasView.centeredWideStageCrop(stage: wideStage, partWidth: 1808, contentSpanWidth: 638)
+        let crop43 = CanvasView.centeredWideStageCrop(stage: wideStage, partWidth: 1808, contentSpanWidth: 1513)
+        let crop169 = CanvasView.centeredWideStageCrop(stage: wideStage, partWidth: 1808, contentSpanWidth: 2018)
+        let cropNil = CanvasView.centeredWideStageCrop(stage: wideStage, partWidth: 1808, contentSpanWidth: nil)
+        assert(
+            crop916.size == CGSize(width: 1808, height: 1135) && abs(crop916.midX - wideStage.midX) <= 1
+                && crop43.size == CGSize(width: 1808, height: 1135)
+                && crop169.size == CGSize(width: 2018, height: 1135) && abs(crop169.midX - wideStage.midX) <= 1
+                && cropNil.size == CGSize(width: 2018, height: 1135)
+                && wideStage.contains(crop916) && wideStage.contains(crop169),
+            "centeredWideStageCrop produces exact centered 1808x1135 (9:16/4:3) and 2018x1135 (16:9) stage crops")
+        // Video span measurement on synthetic BGRA IOSurfaces (portrait 9:16, landscape 16:9, dark-left, all-black).
+        let makeVideoSurf: (Int, Int, Range<Int>?) -> IOSurface? = { w, h, litX in
+            guard
+                let s = IOSurface(properties: [
+                    .width: w, .height: h, .bytesPerElement: 4, .bytesPerRow: w * 4,
+                    .pixelFormat: kCVPixelFormatType_32BGRA,
+                ]), s.lock(options: [], seed: nil) == kIOReturnSuccess
+            else { return nil }
+            let base = s.baseAddress.assumingMemoryBound(to: UInt8.self)
+            memset(base, 0x00, s.allocationSize)
+            for y in 0..<h {
+                let row = base + y * s.bytesPerRow
+                for x in 0..<w {
+                    let o = x * 4
+                    row[o + 3] = 0xFF
+                    if let litX, litX.contains(x) {
+                        row[o] = 180
+                        row[o + 1] = 140
+                        row[o + 2] = 90
+                    }
+                }
+            }
+            s.unlock(options: [], seed: nil)
+            return s
+        }
+        if let portSurf = makeVideoSurf(404, 227, 138..<266),
+            let landSurf = makeVideoSurf(404, 227, 0..<404),
+            let darkLeftSurf = makeVideoSurf(404, 227, 202..<404),
+            let blackSurf = makeVideoSurf(404, 227, nil)
+        {
+            let portSpan = CanvasView.measureVideoSpan(in: portSurf, cropWidth: 2018)
+            let landSpan = CanvasView.measureVideoSpan(in: landSurf, cropWidth: 2018)
+            let asymSpan = CanvasView.measureVideoSpan(in: darkLeftSurf, cropWidth: 2018)
+            let blackSpan = CanvasView.measureVideoSpan(in: blackSurf, cropWidth: 2018)
+            assert(
+                portSpan.map { $0 > 550 && $0 < 750 } == true
+                    && landSpan.map { $0 >= 2000 } == true
+                    && asymSpan.map { $0 >= 2000 } == true
+                    && blackSpan == nil,
+                "measureVideoSpan distinguishes 9:16 portrait, 16:9 landscape, dark-left scenes, and black frames")
+        }
+        // Side-by-side 1-place Split Focus rects stay strictly non-overlapping and inside places[0] across 1006..3840.
+        let singlePlace = CGRect(x: 1728, y: 42, width: 1728, height: 1085)
+        for screenW in [1006, 1280, 1440, 1728, 2560, 3840] as [CGFloat] {
+            let k = screenW > 1728 * 1.05 ? min(screenW / 1728, 2.5, max(1, screenW / 1006)) : 1
+            let w = min((screenW / k).rounded(), singlePlace.width)
+            let all = w - SplitSeamView.seamWidth
+            let least = min(500, (all / 2).rounded())
+            for ratio in SplitRatio.allCases {
+                let lw = min(max((all * ratio.rawValue).rounded(), least), all - least)
+                let rw = all - lw
+                let rects = CanvasView.splitSinglePlaceRects(
+                    place: singlePlace,
+                    leftSize: CGSize(width: lw, height: singlePlace.height),
+                    rightSize: CGSize(width: rw, height: singlePlace.height))
+                assert(
+                    !rects.left.intersects(rects.right)
+                        && rects.right.minX == rects.left.maxX + SplitSeamView.seamWidth
+                        && singlePlace.contains(rects.left) && singlePlace.contains(rects.right),
+                    "1-place Split rects stay non-overlapping inside places[0] at \(Int(screenW))pt \(ratio.label)")
+            }
+        }
+        // Full-screen helper overlay filter ignores Chrome's toolbar/Esc toast without hiding menus or foreign sheets.
+        assert(
+            CanvasView.isPageFullHelperOverlay(sameOwner: true, layer: 999, height: 50)
+                && CanvasView.isPageFullHelperOverlay(sameOwner: true, layer: 0, height: 106)
+                && !CanvasView.isPageFullHelperOverlay(sameOwner: true, layer: 101, height: 80)
+                && !CanvasView.isPageFullHelperOverlay(sameOwner: true, layer: 0, height: 300)
+                && !CanvasView.isPageFullHelperOverlay(sameOwner: false, layer: 999, height: 50),
+            "isPageFullHelperOverlay filters Chrome FS overlays only")
+        closeConfirmCheck()
+        interopAndScreenshotCheck()
+    }
+
+    /// Multi-tab close confirmation: WCAG AA danger token contrast (including composited danger pill over context box),
+    /// pure CloseConfirmModel rules, and adapter helpers.
+    private func closeConfirmCheck() {
+        func blend(_ fg: NSColor, alpha a: CGFloat, over bg: NSColor) -> NSColor {
+            let f = fg.usingColorSpace(.sRGB)!
+            let b = bg.usingColorSpace(.sRGB)!
+            return NSColor(
+                srgbRed: f.redComponent * a + b.redComponent * (1 - a),
+                green: f.greenComponent * a + b.greenComponent * (1 - a),
+                blue: f.blueComponent * a + b.blueComponent * (1 - a),
+                alpha: 1)
+        }
+        for light in [false, true] {
+            let surf = Tokens.solid(light: light)
+            let inkBase = light ? NSColor.black : NSColor.white
+            let contextBg = blend(inkBase, alpha: 0.055, over: surf)
+            let dangerInk = Tokens.danger(light: light)
+            let dangerFill = Tokens.dangerFill(light: light)
+            let pillBg = blend(dangerInk, alpha: 0.12, over: contextBg)
+            assert(
+                contrast(dangerInk, 1, on: surf) >= 4.5,
+                "Tokens.danger(light: \(light)) must be >= 4.5:1 on solid surface, got \(contrast(dangerInk, 1, on: surf))"
+            )
+            assert(
+                contrast(dangerInk, 1, on: pillBg) >= 4.5,
+                "Tokens.danger(light: \(light)) must be >= 4.5:1 on composited danger pillBg, got \(contrast(dangerInk, 1, on: pillBg))"
+            )
+            assert(
+                contrast(.white, 1, on: dangerFill) >= 4.5,
+                "white text on Tokens.dangerFill(light: \(light)) must be >= 4.5:1, got \(contrast(.white, 1, on: dangerFill))"
+            )
+        }
+
+        func makeTarget(
+            id: CGWindowID, name: String = "Docs", browser: String = "Chrome", isWeb: Bool = false,
+            incognito: Bool = false, concealed: Bool = false, count: TabCountResult
+        ) -> CloseTargetSummary {
+            CloseTargetSummary(
+                id: id, displayName: name, browserName: browser, bundleID: nil, isWebApp: isWeb,
+                incognito: incognito, concealed: concealed, tabCount: count, appIcon: nil)
+        }
+
+        // Web apps and single-tab windows bypass confirmation.
+        let webOnly = CloseConfirmModel(targets: [makeTarget(id: 1, name: "Music", isWeb: true, count: .unknown)])
+        assert(!webOnly.needsConfirmation && webOnly.rows[0].pillText == Copy.CloseConfirm.pillWebApp, "web app bypass")
+        let oneTab = CloseConfirmModel(targets: [makeTarget(id: 2, count: .exact(1))])
+        assert(!oneTab.needsConfirmation && oneTab.rows[0].pillText == "1 tab", "single-tab bypass")
+        let zeroTab = CloseConfirmModel(targets: [makeTarget(id: 3, count: .exact(0))])
+        assert(!zeroTab.needsConfirmation, "zero-tab bypass")
+
+        // Setting OFF bypasses even multi-tab windows.
+        let disabled = CloseConfirmModel(
+            targets: [makeTarget(id: 4, count: .exact(14))], confirmEnabled: false)
+        assert(!disabled.needsConfirmation, "setting OFF bypasses confirmation")
+
+        // Single window >= 2 exact, atLeast, and unknown.
+        let twoTabs = CloseConfirmModel(
+            targets: [makeTarget(id: 5, count: .exact(2))], reopenShortcut: "\u{21E7}\u{2318}T")
+        assert(
+            twoTabs.needsConfirmation && twoTabs.headline == "Close window with 2 tabs?"
+                && twoTabs.confirmButtonTitle == "Close Window"
+                && twoTabs.subtitle.contains("\u{21E7}\u{2318}T"),
+            "2-tab window confirms with reopen hint")
+        let manyTabs = CloseConfirmModel(targets: [makeTarget(id: 6, count: .atLeast(45))])
+        assert(
+            manyTabs.needsConfirmation && manyTabs.headline == "Close window with 45+ tabs?"
+                && manyTabs.rows[0].pillText == "45+ tabs" && manyTabs.rows[0].usesDangerPill,
+            "atLeast count formats with + suffix")
+        let unknownWin = CloseConfirmModel(targets: [makeTarget(id: 7, browser: "Firefox", count: .unknown)])
+        assert(
+            unknownWin.needsConfirmation && unknownWin.headline == "Close this Firefox window?"
+                && unknownWin.subtitle.contains(Copy.CloseConfirm.unknownSubtitle)
+                && unknownWin.rows[0].pillText == Copy.CloseConfirm.pillUnknown,
+            "unknown tab count presents honest browser fallback")
+
+        // Private / incognito warning copy (single and multi).
+        let privSingle = CloseConfirmModel(targets: [makeTarget(id: 8, incognito: true, count: .exact(4))])
+        assert(
+            privSingle.needsConfirmation && privSingle.hasPrivateWindow
+                && privSingle.subtitle == Copy.CloseConfirm.privateSingleNote,
+            "single incognito warns tabs cannot be reopened")
+
+        // Multi-window aggregation, descending sort, mixed unknown/web-app handling, and >4 overflow.
+        let multiKnown = CloseConfirmModel(targets: [
+            makeTarget(id: 10, name: "Light", count: .exact(1)),
+            makeTarget(id: 11, name: "Heavy", count: .exact(9)),
+            makeTarget(id: 12, name: "Medium", count: .exact(4)),
+        ])
+        assert(
+            multiKnown.needsConfirmation && multiKnown.headline == "Close 3 windows with 14 tabs?"
+                && multiKnown.confirmButtonTitle == "Close 3 Windows"
+                && multiKnown.rows.map(\.id) == [11, 12, 10] && multiKnown.overflowCount == 0,
+            "multi-select aggregates tab sum and sorts descending")
+
+        let multiMixed = CloseConfirmModel(targets: [
+            makeTarget(id: 20, name: "Web", isWeb: true, count: .exact(0)),
+            makeTarget(id: 21, name: "Firefox", browser: "Firefox", count: .unknown),
+            makeTarget(id: 22, name: "Work", incognito: true, count: .exact(6)),
+            makeTarget(id: 23, name: "Notes", count: .exact(2)),
+            makeTarget(id: 24, name: "Chat", count: .exact(1)),
+        ])
+        assert(
+            multiMixed.needsConfirmation && multiMixed.headline == "Close 5 windows?"
+                && multiMixed.subtitle.contains("At least 9 tabs open; 1 couldn't be checked.")
+                && multiMixed.subtitle.contains(Copy.CloseConfirm.privateMultiNote)
+                && multiMixed.rows.map(\.id) == [22, 23, 21, 24, 20] && multiMixed.overflowCount == 1,
+            "mixed multi-select summarizes known + unknown + private and tracks overflow")
+
+        // Concealed window summary keeps masked title intact.
+        let concealed = CloseConfirmModel(targets: [
+            makeTarget(id: 30, name: Copy.Strip.hiddenTitle, concealed: true, count: .exact(5))
+        ])
+        assert(
+            concealed.needsConfirmation && concealed.rows[0].concealed
+                && concealed.rows[0].displayName == Copy.Strip.hiddenTitle,
+            "concealed summary carries masked title")
+
+        // Browser adapter pure helpers for Chromium collapsed tab groups and Safari tab-only sidebar outlines.
+        assert(
+            ChromiumAdapter.indicatesCollapsedTabGroup("Work, tab group, collapsed")
+                && ChromiumAdapter.indicatesCollapsedTabGroup("Research tab group")
+                && !ChromiumAdapter.indicatesCollapsedTabGroup("Work, tab group, expanded")
+                && !ChromiumAdapter.indicatesCollapsedTabGroup("New Tab"),
+            "Chromium collapsed tab group classifier avoids false positives on expanded groups and regular buttons")
+        assert(
+            ChromiumAdapter.resolveChromiumTabCount(
+                stripCount: .exact(0), hasStrip: true, hasCollapsedGroup: true, hasWindowChildren: true)
+                == .atLeast(2)
+                && ChromiumAdapter.resolveChromiumTabCount(
+                    stripCount: .exact(0), hasStrip: true, hasCollapsedGroup: false, hasWindowChildren: true)
+                    == .unknown
+                && ChromiumAdapter.resolveChromiumTabCount(
+                    stripCount: .exact(1), hasStrip: true, hasCollapsedGroup: true, hasWindowChildren: true)
+                    == .atLeast(2)
+                && ChromiumAdapter.resolveChromiumTabCount(
+                    stripCount: .exact(0), hasStrip: false, hasCollapsedGroup: false, hasWindowChildren: true)
+                    == .exact(1)
+                && ChromiumAdapter.resolveChromiumTabCount(
+                    stripCount: .exact(0), hasStrip: false, hasCollapsedGroup: false, hasWindowChildren: false)
+                    == .unknown,
+            "ChromiumAdapter resolves collapsed tab groups (0 or 1 visible tab) and collapsed sidebars safely without silent close"
+        )
+        assert(
+            SafariAdapter.isTabSidebarOutline(
+                role: "AXOutline", identifier: "SidebarTabGroupsOutline", description: nil)
+                && SafariAdapter.isTabSidebarOutline(role: "AXOutline", identifier: nil, description: "Open Tabs")
+                && !SafariAdapter.isTabSidebarOutline(
+                    role: "AXOutline", identifier: "BookmarksOutline", description: "Bookmarks")
+                && !SafariAdapter.isTabSidebarOutline(
+                    role: "AXOutline", identifier: "ReadingList", description: "Reading List")
+                && !SafariAdapter.isTabSidebarOutline(role: "AXGroup", identifier: "TabGroup", description: "Tabs"),
+            "Safari tab sidebar classifier excludes Bookmarks and Reading List outlines")
+    }
+
+    /// macOS screenshot corner clamping, interactive capture classification, HandMap bounds, system XPC sheet
+    /// capture filter, Passkey/TCC auth owners, LastHand Return/click windows, Bluetooth trackpad swipe count,
+    /// off-Space hotkey policy, and edge-release grace.
+    private func interopAndScreenshotCheck() {
+        // 1. nearestRealPoint: single display + dual display (built-in below 4K, both bottom-right and top-left corners).
+        let laptop = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        let monitor4K = CGRect(x: -1000, y: -2160, width: 3840, height: 2160)
+        assert(
+            nearestRealPoint(to: CGPoint(x: 1900, y: 1200), in: [laptop]) == CGPoint(x: 1727, y: 1116),
+            "nearestRealPoint clamps bottom-right stage escape back to real display corner")
+        assert(
+            nearestRealPoint(to: CGPoint(x: 1900, y: 1200), in: [laptop, monitor4K]) == CGPoint(x: 1727, y: 1116)
+                && nearestRealPoint(to: CGPoint(x: -1200, y: -2300), in: [laptop, monitor4K])
+                    == CGPoint(x: -999, y: -2159)
+                && nearestRealPoint(to: CGPoint(x: 100, y: 100), in: []) == nil,
+            "nearestRealPoint picks the closest real display interior corner across multi-display layouts")
+
+        // 2. isInteractiveScreenCaptureWindow: interactive tool & full-screen overlay vs floating preview thumbnail.
+        let areas: [CGFloat] = [1728 * 1117]
+        func capWin(_ owner: String, w: CGFloat, h: CGFloat) -> [String: Any] {
+            [
+                kCGWindowOwnerName as String: owner,
+                kCGWindowBounds as String: CGRect(x: 0, y: 0, width: w, height: h).dictionaryRepresentation,
+            ]
+        }
+        assert(
+            isInteractiveScreenCaptureWindow(capWin("screencapture", w: 100, h: 100), screenAreas: areas)
+                && isInteractiveScreenCaptureWindow(capWin("screencaptureui", w: 1728, h: 1117), screenAreas: areas)
+                && !isInteractiveScreenCaptureWindow(capWin("screencaptureui", w: 260, h: 160), screenAreas: areas)
+                && !isInteractiveScreenCaptureWindow(capWin("Finder", w: 1728, h: 1117), screenAreas: areas),
+            "isInteractiveScreenCaptureWindow matches active capture overlays and ignores the floating thumbnail")
+
+        // 3. HandMap.holds: rejects points off-stage under up:true staggered displays and empty stages.
+        let stageR = CGRect(x: 1728, y: 1117, width: 1808, height: 1135)
+        let hm = HandMap(
+            r: CGRect(x: 1760, y: 1150, width: 1728, height: 1085),
+            v: CGRect(x: 0, y: 0, width: 1728, height: 1085),
+            b: CGRect(x: 0, y: 0, width: 1728, height: 1117),
+            k: 1, whole: false, stage: stageR)
+        let emptyHM = HandMap(
+            r: .zero, v: .zero, b: CGRect(x: 0, y: 0, width: 1728, height: 1117), k: 1, whole: false, stage: .zero)
+        assert(
+            hm.holds(CGPoint(x: 1728, y: 1117)) && hm.holds(CGPoint(x: 1726, y: 1115))
+                && !hm.holds(CGPoint(x: 1700, y: 1080)) && !hm.holds(CGPoint(x: -20, y: -20))
+                && !emptyHM.holds(.zero),
+            "HandMap.holds stays strictly inside stage.insetBy(-2) and rejects empty stage")
+
+        // 4. Tile.shouldUseAloneFilter: foreign XPC overlays always disable browser-only capture even when reach != nil.
+        assert(
+            Tile.shouldUseAloneFilter(hasOwner: true, wide: false, foreign: false)
+                && Tile.shouldUseAloneFilter(hasOwner: true, wide: true, foreign: false)
+                && !Tile.shouldUseAloneFilter(hasOwner: true, wide: true, foreign: true)
+                && !Tile.shouldUseAloneFilter(hasOwner: false, wide: false, foreign: false),
+            "Tile.alone turns off whenever wide && foreign so Open/Save, Emoji, Dictation, and IME remain visible")
+
+        // 5. strayPanels: detects compact launchers (220x44) and high-layer overlays (layer 200), excludes /System/ & dots.
+        let hidden = Area(each: [CGRect(x: 1728, y: 1117, width: 3616, height: 1135)])
+        func panelWin(_ id: Int, _ pid: Int, _ layer: Int, w: CGFloat, h: CGFloat, owner: String = "Launcher")
+            -> [String: Any]
+        {
+            [
+                kCGWindowNumber as String: CGWindowID(id), kCGWindowOwnerPID as String: pid_t(pid),
+                kCGWindowLayer as String: layer, kCGWindowAlpha as String: 1.0,
+                kCGWindowOwnerName as String: owner,
+                kCGWindowBounds as String: CGRect(x: 2000, y: 1300, width: w, height: h).dictionaryRepresentation,
+            ]
+        }
+        let strayFound = strayPanels(
+            [
+                panelWin(10, 92001, 200, w: 220, h: 44),
+                panelWin(11, 92001, 25, w: 70, h: 44),
+                panelWin(12, 92001, 25, w: 220, h: 20),
+                panelWin(13, 92002, 200, w: 300, h: 120, owner: "SystemUIServer"),
+                panelWin(14, 92003, 1500, w: 320, h: 180, owner: "AuthenticationServicesAgent"),
+            ], on: hidden, not: []
+        ) { pid in
+            switch pid {
+            case 92002: return ("/System/Library/CoreServices/SystemUIServer.app", "com.apple.systemuiserver")
+            case 92003:
+                return (
+                    "/System/Library/Frameworks/AuthenticationServices.framework",
+                    "com.apple.authenticationservicescore"
+                )
+            default: return ("/Applications/Launcher.app", "com.example.launcher")
+            }
+        }
+        assert(
+            strayFound.map(\.id) == [10, 14] && !strayFound[0].auth && strayFound[1].auth,
+            "strayPanels catches compact high-layer launchers and Passkey prompts while ignoring tiny dots and system UI"
+        )
+
+        // 6. isSystemAuthOwner: Passkey, TCC, and Keychain prompts.
+        assert(
+            isSystemAuthOwner(name: "AuthenticationServicesAgent", bundleID: nil)
+                && isSystemAuthOwner(name: nil, bundleID: "com.apple.authenticationservicescore")
+                && isSystemAuthOwner(name: "UserNotificationCenter", bundleID: "com.apple.UserNotificationCenter")
+                && isSystemAuthOwner(name: "coreautha", bundleID: nil)
+                && !isSystemAuthOwner(name: "Google Chrome", bundleID: "com.google.Chrome"),
+            "isSystemAuthOwner recognizes Passkey, Keychain/TCC, and Touch ID prompts")
+
+        // 7. LastHand Return/Enter window (1.0 s) and widened clickWindow (1.2 s) without weakening default 0.7 s.
+        var lh = LastHand()
+        lh.noteReturn(200.0)
+        assert(
+            lh.changedApp(200.9) && !lh.changedApp(201.1),
+            "LastHand.noteReturn marks Return/Enter app launches for 1.0 s")
+        lh = LastHand()
+        lh.note(.leftMouseUp, 300.0)
+        assert(
+            lh.changedApp(300.6) && !lh.changedApp(300.8) && lh.changedApp(301.1, clickWindow: 1.2)
+                && !lh.changedApp(301.3, clickWindow: 1.2),
+            "LastHand keeps 0.7 s default clickWindow while supporting 1.2 s for Dock/link browser launches")
+
+        // 8. Bluetooth Magic Trackpad 3-finger drag detection.
+        let builtIn = UserDefaults(suiteName: "chukki.selfcheck.builtin")!
+        let bt = UserDefaults(suiteName: "chukki.selfcheck.bt")!
+        builtIn.removePersistentDomain(forName: "chukki.selfcheck.builtin")
+        bt.removePersistentDomain(forName: "chukki.selfcheck.bt")
+        bt.set(true, forKey: "TrackpadThreeFingerDrag")
+        let combinedFingers = swipeFingersNeeded(builtIn: builtIn, bluetooth: bt)
+        builtIn.removePersistentDomain(forName: "chukki.selfcheck.builtin")
+        bt.removePersistentDomain(forName: "chukki.selfcheck.bt")
+        assert(
+            combinedFingers == 4,
+            "swipeFingersNeeded checks both built-in and external Bluetooth trackpad suites")
+
+        // 9. Off-Space global Carbon hot-key policy.
+        assert(
+            AppDelegate.desiredHotKeyMode(
+                gone: false, onActiveSpace: true, appHidden: false, miniaturized: false, isOurFront: true,
+                hasMovedOut: false) == .all
+                && AppDelegate.desiredHotKeyMode(
+                    gone: false, onActiveSpace: false, appHidden: false, miniaturized: false, isOurFront: true,
+                    hasMovedOut: false) == .none
+                && AppDelegate.desiredHotKeyMode(
+                    gone: false, onActiveSpace: false, appHidden: false, miniaturized: false, isOurFront: true,
+                    hasMovedOut: true) == .bringBackOnly
+                && AppDelegate.desiredHotKeyMode(
+                    gone: false, onActiveSpace: true, appHidden: true, miniaturized: false, isOurFront: true,
+                    hasMovedOut: true) == .bringBackOnly
+                && AppDelegate.desiredHotKeyMode(
+                    gone: false, onActiveSpace: true, appHidden: false, miniaturized: true, isOurFront: true,
+                    hasMovedOut: false) == .none
+                && AppDelegate.desiredHotKeyMode(
+                    gone: true, onActiveSpace: true, appHidden: false, miniaturized: false, isOurFront: true,
+                    hasMovedOut: true) == .none,
+            "AppDelegate.desiredHotKeyMode releases global hot keys off-Space except bringBack when movedOut exists")
+
+        // 10. Edge-release grace, stage-reachable push/dwell decision, and windowed no-teleport snap.
+        assert(
+            CanvasView.isInEdgeReleaseGrace(
+                at: CGPoint(x: 420, y: 1114), now: 50.2, releasedAt: 50.0, edgeX: nil, edgeY: 1116)
+                && !CanvasView.isInEdgeReleaseGrace(
+                    at: CGPoint(x: 420, y: 1100), now: 50.2, releasedAt: 50.0, edgeX: nil, edgeY: 1116)
+                && !CanvasView.isInEdgeReleaseGrace(
+                    at: CGPoint(x: 420, y: 1116), now: 50.45, releasedAt: 50.0, edgeX: nil, edgeY: 1116)
+                && CanvasView.isInEdgeReleaseGrace(
+                    at: CGPoint(x: 3, y: 400), now: 50.1, releasedAt: 50.0, edgeX: 0, edgeY: nil),
+            "edge release grace holds backIn for 0.4 s along the released edge and releases immediately inward")
+        let viewBounds = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        assert(
+            CanvasView.edgeReleaseDecision(
+                at: CGPoint(x: 864, y: 1130), bounds: viewBounds, past: 13, immersed: true, headUp: false,
+                dwellElapsed: 0.2) == .none
+                && CanvasView.edgeReleaseDecision(
+                    at: CGPoint(x: 864, y: 1118), bounds: viewBounds, past: 1, immersed: true, headUp: true,
+                    dwellElapsed: nil) == .release(why: "top")
+                && CanvasView.edgeReleaseDecision(
+                    at: CGPoint(x: 864, y: -6), bounds: viewBounds, past: 6, immersed: true, headUp: false,
+                    dwellElapsed: 0.05) == .armDwell
+                && CanvasView.edgeReleaseDecision(
+                    at: CGPoint(x: 864, y: -6), bounds: viewBounds, past: 6, immersed: true, headUp: false,
+                    dwellElapsed: 0.12) == .release(why: "edge")
+                && CanvasView.edgeReleaseDecision(
+                    at: CGPoint(x: 1734, y: 500), bounds: viewBounds, past: 6, immersed: false, headUp: false,
+                    dwellElapsed: 0.12) == .release(why: "edge")
+                && CanvasView.edgeReleaseDecision(
+                    at: CGPoint(x: 864, y: -3), bounds: viewBounds, past: 3, immersed: true, headUp: false,
+                    dwellElapsed: 0.2) == .none,
+            "edgeReleaseDecision protects Focus Mode top Focus Bar while releasing bottom/right edges at stage-reachable past >= 5 after 120 ms"
+        )
+        let winCenter = CGRect(x: 200, y: 150, width: 1000, height: 700)
+        let winEdgeRes = CanvasView.exactEdgeReleasePoint(
+            clampedScreenPoint: CGPoint(x: 700, y: 850), at: CGPoint(x: 500, y: -6),
+            bounds: CGRect(x: 0, y: 0, width: 1000, height: 700),
+            windowScreenRect: winCenter, screenFrame: laptop, fullScreen: false)
+        let fsEdgeRes = CanvasView.exactEdgeReleasePoint(
+            clampedScreenPoint: CGPoint(x: 700, y: 1115), at: CGPoint(x: 700, y: -6),
+            bounds: viewBounds, windowScreenRect: laptop, screenFrame: laptop, fullScreen: true)
+        assert(
+            winEdgeRes.point == CGPoint(x: 700, y: 850) && fsEdgeRes.point == CGPoint(x: 700, y: 1116)
+                && fsEdgeRes.edgeY == 1116,
+            "exactEdgeReleasePoint snaps to physical screen edges when full-screen/flush without teleporting windowed cursors"
+        )
+
+        // 11. LastHand.told populates enter from keyDown, and quitHeld releases Cmd+Q for moved-out desktop Chrome windows.
+        let toldHand = LastHand.told()
+        assert(toldHand.enter != 0, "LastHand.told populates enter from system keyDown clock")
+        assert(
+            CanvasView.shouldHoldQuitKey(
+                shown: true, hasInside: false, appActive: false, familyFront: true, hasFocus: true,
+                hasMovedOut: false, pointerOnCanvas: false)
+                && !CanvasView.shouldHoldQuitKey(
+                    shown: true, hasInside: false, appActive: false, familyFront: true, hasFocus: true,
+                    hasMovedOut: true, pointerOnCanvas: false)
+                && CanvasView.shouldHoldQuitKey(
+                    shown: true, hasInside: false, appActive: false, familyFront: true, hasFocus: true,
+                    hasMovedOut: true, pointerOnCanvas: true)
+                && !CanvasView.shouldHoldQuitKey(
+                    shown: false, hasInside: true, appActive: true, familyFront: true, hasFocus: true,
+                    hasMovedOut: false, pointerOnCanvas: true),
+            "shouldHoldQuitKey never hijacks Cmd+Q when pointer is over a moved-out desktop Chrome window or off-Space")
+
+        // 12. External stray rescue excludes /System/ and Input Method helpers while keeping regular apps, auth, and 3rd-party launchers.
+        assert(
+            CanvasView.shouldRescueExternalApp(
+                pid: 500, myPid: 100, activationPolicy: .regular, bundlePath: "/System/Applications/Notes.app",
+                bundleID: "com.apple.Notes", ownerName: "Notes", isBrowserOrTile: false)
+                && CanvasView.shouldRescueExternalApp(
+                    pid: 501, myPid: 100, activationPolicy: .accessory, bundlePath: "/Applications/Raycast.app",
+                    bundleID: "com.raycast.macos", ownerName: "Raycast", isBrowserOrTile: false)
+                && CanvasView.shouldRescueExternalApp(
+                    pid: 502, myPid: 100, activationPolicy: .accessory,
+                    bundlePath: "/System/Library/Frameworks/AuthenticationServices.framework",
+                    bundleID: "com.apple.authenticationservicescore", ownerName: "AuthenticationServicesAgent",
+                    isBrowserOrTile: false)
+                && !CanvasView.shouldRescueExternalApp(
+                    pid: 503, myPid: 100, activationPolicy: .accessory,
+                    bundlePath: "/System/Library/Input Methods/CharacterPalette.app",
+                    bundleID: "com.apple.CharacterPaletteIM", ownerName: "CharacterPalette", isBrowserOrTile: false)
+                && !CanvasView.shouldRescueExternalApp(
+                    pid: 504, myPid: 100, activationPolicy: .prohibited,
+                    bundlePath: "/System/Library/CoreServices/screencaptureui.app",
+                    bundleID: "com.apple.screencaptureui", ownerName: "screencaptureui", isBrowserOrTile: false)
+                && !CanvasView.shouldRescueExternalApp(
+                    pid: 505, myPid: 100, activationPolicy: .accessory,
+                    bundlePath: "/System/Library/CoreServices/ScreenSaverEngine.app",
+                    bundleID: "com.apple.ScreenSaver.Engine", ownerName: "ScreenSaverEngine", isBrowserOrTile: false)
+                && isOpenSavePanelOwner(name: "com.apple.appkit.xpc.openAndSavePanelService")
+                && !isOpenSavePanelOwner(name: "Google Chrome", path: "/Applications/Google Chrome.app"),
+            "external stray rescue skips /System/ & Input Method helpers while covering regular apps, auth prompts, and 3rd-party launchers"
+        )
+
+        // 13. Mission Control Exposé two-layer freeze, 4 pt inset probes, single-window non-union gap check,
+        // and telemetry performance invariants (LRU-2 texCache, restream coalescing, launch frame, timer cadences).
+        do {
+            // 13a. 4 pt inset edge probes catch early ~6 pt Exposé shrink while passing 26 pt rounded corners & 64x64 1 px borders.
+            let winRect = CGRect(x: 0, y: 0, width: 1704, height: 1041)
+            let probes = Tile.edgeProbes(window: winRect, in: winRect)
+            assert(
+                probes.count == 6 && probes[0].x < 0.003 && probes[4].y < 0.005
+                    && abs(probes[0].y - 0.05) < 0.001,
+                "Tile.edgeProbes uses ~4 pt horizontal/vertical insets while keeping corner cy >= 28 pt clear")
+            let makeAlphaSurf: (Int, Int, (Int, Int) -> UInt8) -> IOSurface? = { w, h, alphaAt in
+                guard
+                    let s = IOSurface(properties: [
+                        .width: w, .height: h, .bytesPerElement: 4, .bytesPerRow: w * 4,
+                        .pixelFormat: kCVPixelFormatType_32BGRA,
+                    ]), s.lock(options: [], seed: nil) == kIOReturnSuccess
+                else { return nil }
+                let base = s.baseAddress.assumingMemoryBound(to: UInt8.self)
+                for y in 0..<h {
+                    let row = base + y * s.bytesPerRow
+                    for x in 0..<w {
+                        let a = alphaAt(x, y)
+                        row[x * 4] = a
+                        row[x * 4 + 1] = a
+                        row[x * 4 + 2] = a
+                        row[x * 4 + 3] = a
+                    }
+                }
+                s.unlock(options: [], seed: nil)
+                return s
+            }
+            if let earlyShrink = makeAlphaSurf(
+                1704, 1041,
+                { x, y in
+                    (x < 6 || x >= 1698 || y < 6 || y >= 1035) ? 0 : 255
+                })
+            {
+                let tightEdges: Tile.EdgeCheck = (w: 1704, h: 1041, at: probes, grown: false)
+                assert(
+                    Tile.gap(earlyShrink, tightEdges),
+                    "4 pt inset edge probe catches early 6 pt Mission Control opening shrink on desktop tiles")
+            }
+            let roundedRect = CGRect(x: 0, y: 0, width: 400, height: 240)
+            let roundedProbes = Tile.edgeProbes(window: roundedRect, in: roundedRect)
+            if let roundedWin = makeAlphaSurf(
+                400, 240,
+                { x, y in
+                    let rad = 26
+                    let dx = x < rad ? rad - x : (x >= 400 - rad ? x - (400 - rad - 1) : 0)
+                    let dy = y < rad ? rad - y : (y >= 240 - rad ? y - (240 - rad - 1) : 0)
+                    return (dx > 0 && dy > 0 && dx * dx + dy * dy > rad * rad) ? 0 : 255
+                })
+            {
+                let roundedEdges: Tile.EdgeCheck = (w: 400, h: 240, at: roundedProbes, grown: false)
+                assert(
+                    !Tile.gap(roundedWin, roundedEdges),
+                    "4 pt inset edge probes stay clear of 26 pt macOS rounded window corners")
+            }
+            let tinyRect = CGRect(x: 0, y: 0, width: 64, height: 64)
+            let tinyProbes = Tile.edgeProbes(window: tinyRect, in: tinyRect)
+            if let tinyBorder = makeAlphaSurf(
+                64, 64,
+                { x, y in
+                    (x == 0 || x == 63 || y == 0 || y == 63) ? 0 : 255
+                })
+            {
+                let tinyEdges: Tile.EdgeCheck = (w: 64, h: 64, at: tinyProbes, grown: false)
+                assert(
+                    !Tile.gap(tinyBorder, tinyEdges),
+                    "4 pt inset edge probes clamp away from 1 px transparent outer border on 64x64 tiles")
+            }
+
+            // 13b. Single-window (part == nil) non-union frames run edge checks; markPart unions skip gap.
+            let singleEdges: Tile.EdgeCheck = (w: 2000, h: 1200, at: probes, grown: false)
+            let nonUnionEdges = Tile.effectiveGapEdges(
+                singleEdges, isPartStream: false, contentRect: CGRect(x: 0, y: 0, width: 1000, height: 600),
+                contentScale: 1.0, scaleFactor: 2.0, bufferWidth: 2000, bufferHeight: 1200)
+            let unionEdges = Tile.effectiveGapEdges(
+                singleEdges, isPartStream: false, contentRect: CGRect(x: 0, y: 0, width: 920, height: 550),
+                contentScale: 0.92, scaleFactor: 2.0, bufferWidth: 2000, bufferHeight: 1200)
+            let partEdges = Tile.effectiveGapEdges(
+                singleEdges, isPartStream: true, contentRect: nil, contentScale: nil, scaleFactor: nil,
+                bufferWidth: 2000, bufferHeight: 1200)
+            assert(
+                nonUnionEdges != nil && unionEdges == nil && partEdges != nil,
+                "effectiveGapEdges checks single-window non-union frames without false-positiving markPart unions")
+
+            // 13c. CMSampleBuffer retention + immutable CGImage Exposé freeze survives in-place IOSurface overwrite.
+            func makePixelSampleBuffer(b: UInt8, g: UInt8, r: UInt8) -> (IOSurface, CMSampleBuffer)? {
+                var pb: CVPixelBuffer?
+                let attrs: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:]]
+                guard
+                    CVPixelBufferCreate(
+                        kCFAllocatorDefault, 64, 64, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pb)
+                        == kCVReturnSuccess, let pb,
+                    let rawSurf = CVPixelBufferGetIOSurface(pb)?.takeUnretainedValue()
+                else { return nil }
+                let surf = unsafeBitCast(rawSurf, to: IOSurface.self)
+                if surf.lock(options: [], seed: nil) == kIOReturnSuccess {
+                    let p = surf.baseAddress.assumingMemoryBound(to: UInt8.self)
+                    for y in 0..<64 {
+                        let row = p + y * surf.bytesPerRow
+                        for x in 0..<64 {
+                            row[x * 4] = b
+                            row[x * 4 + 1] = g
+                            row[x * 4 + 2] = r
+                            row[x * 4 + 3] = 0xFF
+                        }
+                    }
+                    surf.unlock(options: [], seed: nil)
+                }
+                var fmt: CMVideoFormatDescription?
+                guard
+                    CMVideoFormatDescriptionCreateForImageBuffer(
+                        allocator: kCFAllocatorDefault, imageBuffer: pb, formatDescriptionOut: &fmt) == noErr,
+                    let fmt
+                else { return nil }
+                var timing = CMSampleTimingInfo(
+                    duration: .invalid, presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+                var sb: CMSampleBuffer?
+                guard
+                    CMSampleBufferCreateForImageBuffer(
+                        allocator: kCFAllocatorDefault, imageBuffer: pb, dataReady: true, makeDataReadyCallback: nil,
+                        refcon: nil, formatDescription: fmt, sampleTiming: &timing, sampleBufferOut: &sb) == noErr,
+                    let sb
+                else { return nil }
+                return (surf, sb)
+            }
+            let freezeTile = Tile(id: 99994, window: nil, size: CGSize(width: 64, height: 64), origin: .zero)
+            let cleanSurf: IOSurface? = autoreleasepool {
+                guard let (s, sb) = makePixelSampleBuffer(b: 0xCC, g: 0x44, r: 0x22) else { return nil }
+                freezeTile.setDisplayedContents(
+                    s, sampleBuffer: sb, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
+                return s
+            }
+            if let cleanSurf {
+                // Sole owner of the CMSampleBuffer/CVPixelBuffer is now freezeTile.displayedSampleBuffer.
+                assert(
+                    cleanSurf.isInUse && freezeTile.hasDisplayedSampleBuffer,
+                    "setDisplayedContents pins IOSurface and backing CMSampleBuffer")
+                let froze = freezeTile.freezeDisplayedForExpose()
+                let frozenCG = asCGImage(freezeTile.layer.contents)
+                // Simulate replayd overwriting the old IOSurface in-place in VRAM with zeros.
+                if cleanSurf.lock(options: [], seed: nil) == kIOReturnSuccess {
+                    memset(cleanSurf.baseAddress, 0, cleanSurf.allocationSize)
+                    cleanSurf.unlock(options: [], seed: nil)
+                }
+                var preservedBlue: UInt8 = 0
+                if let frozenCG, let data = frozenCG.dataProvider?.data, let ptr = CFDataGetBytePtr(data) {
+                    preservedBlue = ptr[0]
+                }
+                assert(
+                    froze && frozenCG != nil && !cleanSurf.isInUse && !freezeTile.hasDisplayedSampleBuffer
+                        && preservedBlue == 0xCC,
+                    "Exposé freeze replaces live IOSurface with immutable CGImage, releases CMSampleBuffer, and resists in-place VRAM overwrite"
+                )
+                let nextSurf: IOSurface? = autoreleasepool {
+                    guard let (s, sb) = makePixelSampleBuffer(b: 0x11, g: 0xAA, r: 0x33) else { return nil }
+                    freezeTile.setDisplayedContents(
+                        s, sampleBuffer: sb, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
+                    return s
+                }
+                if let nextSurf {
+                    assert(
+                        freezeTile.layer.contents is IOSurface && nextSurf.isInUse
+                            && freezeTile.hasDisplayedSampleBuffer,
+                        "next clean frame unfreezes tile back to live IOSurface with backing CMSampleBuffer")
+                    freezeTile.setDisplayedContents(nil)
+                    assert(
+                        !nextSurf.isInUse && !freezeTile.hasDisplayedSampleBuffer,
+                        "clearing tile releases sample buffer")
+                }
+            }
+
+            // 13d. hasUnstartedLiveTile skips .shared/.concealed/closing tiles at lod.res == 0.
+            let tShared = Tile(id: 99995, window: nil, size: CGSize(width: 400, height: 300), origin: .zero)
+            tShared.paused = .shared
+            let tConcealed = Tile(id: 99996, window: nil, size: CGSize(width: 400, height: 300), origin: .zero)
+            tConcealed.paused = .concealed
+            let tClosing = Tile(id: 99997, window: nil, size: CGSize(width: 400, height: 300), origin: .zero)
+            tClosing.closing = true
+            assert(
+                !CanvasView.hasUnstartedLiveTile([tShared, tConcealed, tClosing]),
+                "hasUnstartedLiveTile ignores .shared/.concealed/closing/placeholder tiles permanently at lod.res == 0")
+
+            // 13e. restreamStage 0.35 s coalescing & AppDelegate initialLaunchFrame notch subtraction.
+            let coalescedDelay: Double? =
+                if case .coalesce(let d) = CanvasView.restreamDecision(sinceLast: 0.15, shapesChanged: true) {
+                    d
+                } else {
+                    nil
+                }
+            assert(
+                CanvasView.restreamDecision(sinceLast: 0.40, shapesChanged: false) == .runNow
+                    && CanvasView.restreamDecision(sinceLast: 0.11, shapesChanged: false) == .skipDuplicate
+                    && coalescedDelay.map { abs($0 - 0.20) < 1e-6 } == true,
+                "restreamDecision skips identical duplicates within 0.35 s and coalesces real shape changes")
+            let notched = AppDelegate.initialLaunchFrame(
+                screenFrame: NSRect(x: 0, y: 0, width: 1728, height: 1117),
+                visibleFrame: NSRect(x: 0, y: 70, width: 1728, height: 1015),
+                safeAreaTop: 32, willFillAtLaunch: true)
+            let flat = AppDelegate.initialLaunchFrame(
+                screenFrame: NSRect(x: 0, y: 0, width: 2560, height: 1440),
+                visibleFrame: NSRect(x: 0, y: 60, width: 2560, height: 1355),
+                safeAreaTop: 0, willFillAtLaunch: true)
+            let windowed = AppDelegate.initialLaunchFrame(
+                screenFrame: NSRect(x: 0, y: 0, width: 1728, height: 1117),
+                visibleFrame: NSRect(x: 0, y: 70, width: 1728, height: 1015),
+                safeAreaTop: 32, willFillAtLaunch: false)
+            assert(
+                notched.size == NSSize(width: 1728, height: 1085)
+                    && flat.size == NSSize(width: 2560, height: 1440)
+                    && windowed == NSRect(x: 0, y: 70, width: 1728, height: 1015),
+                "AppDelegate.initialLaunchFrame subtracts notch height for fullscreen launch so bitmap worlds bake once"
+            )
+
+            // 13f. Presenter.TexLRU keeps an 8-surface working set at 100% hit rate, evicts LRU past 8,
+            // and drops all retired-dimension entries immediately when (width, height) changes.
+            if let dev = Presenter.device {
+                let d32 = MTLTextureDescriptor.texture2DDescriptor(
+                    pixelFormat: .bgra8Unorm, width: 32, height: 32, mipmapped: false)
+                d32.usage = .shaderRead
+                let d64 = MTLTextureDescriptor.texture2DDescriptor(
+                    pixelFormat: .bgra8Unorm, width: 64, height: 64, mipmapped: false)
+                d64.usage = .shaderRead
+                let surfs = (0..<9).compactMap { _ in
+                    IOSurface(properties: [
+                        .width: 32, .height: 32, .bytesPerElement: 4, .bytesPerRow: 128,
+                        .pixelFormat: kCVPixelFormatType_32BGRA,
+                    ])
+                }
+                let surf64 = IOSurface(properties: [
+                    .width: 64, .height: 64, .bytesPerElement: 4, .bytesPerRow: 256,
+                    .pixelFormat: kCVPixelFormatType_32BGRA,
+                ])
+                if surfs.count == 9, let surf64 {
+                    let texs = surfs.compactMap { dev.makeTexture(descriptor: d32, iosurface: $0, plane: 0) }
+                    if texs.count == 9, let tex64 = dev.makeTexture(descriptor: d64, iosurface: surf64, plane: 0) {
+                        var lru = Presenter.TexLRU()
+                        for i in 0..<8 { lru.insert(id: IOSurfaceGetID(surfs[i]), tex: texs[i]) }
+                        let cappedAt8 = lru.count == 8
+                        let all8Hit = (0..<8).allSatisfy { i in
+                            lru.get(
+                                id: IOSurfaceGetID(surfs[i]), width: 32, height: 32,
+                                surfaceRef: unsafeBitCast(surfs[i], to: IOSurfaceRef.self)) != nil
+                        }
+                        // Touching surfs[0] promotes it to MRU (making surfs[1] the LRU), so inserting surfs[8]
+                        // must keep surfs[0] and evict surfs[1].
+                        let hitPromoted =
+                            lru.get(
+                                id: IOSurfaceGetID(surfs[0]), width: 32, height: 32,
+                                surfaceRef: unsafeBitCast(surfs[0], to: IOSurfaceRef.self)) != nil
+                        lru.insert(id: IOSurfaceGetID(surfs[8]), tex: texs[8])
+                        let keptPromoted =
+                            lru.get(
+                                id: IOSurfaceGetID(surfs[0]), width: 32, height: 32,
+                                surfaceRef: unsafeBitCast(surfs[0], to: IOSurfaceRef.self)) != nil
+                        let evictedLRU =
+                            lru.get(
+                                id: IOSurfaceGetID(surfs[1]), width: 32, height: 32,
+                                surfaceRef: unsafeBitCast(surfs[1], to: IOSurfaceRef.self)) == nil
+                        let still8 = lru.count == 8
+                        // Dimension change drops all retired 32x32 wrappers immediately.
+                        let missOnResize =
+                            lru.get(
+                                id: IOSurfaceGetID(surf64), width: 64, height: 64,
+                                surfaceRef: unsafeBitCast(surf64, to: IOSurfaceRef.self)) == nil
+                        let clearedOnResize = lru.count == 0
+                        lru.insert(id: IOSurfaceGetID(surf64), tex: tex64)
+                        let insertedNewDim =
+                            lru.count == 1
+                            && lru.get(
+                                id: IOSurfaceGetID(surf64), width: 64, height: 64,
+                                surfaceRef: unsafeBitCast(surf64, to: IOSurfaceRef.self)) != nil
+                        assert(
+                            cappedAt8 && all8Hit && hitPromoted && keptPromoted && evictedLRU && still8
+                                && missOnResize && clearedOnResize && insertedNewDim,
+                            "Presenter.TexLRU keeps an 8-surface working set hot and drops retired dimensions immediately"
+                        )
+                    }
+                }
+            }
+
+            // 13g. 20 Hz handWatch, throttled lookTimer with no popup, and goIn live-stream LOD deferral.
+            assert(
+                CanvasView.handWatchIntervalMs == 50 && CanvasView.handWatchLeewayMs == 10
+                    && CanvasView.lookTimerInterval(
+                        inside: false, fastMenu: false, lookSoon: false, hasPopups: false, inputIdle: 0, hasHand: true)
+                        == 2.0
+                    && CanvasView.lookTimerInterval(
+                        inside: true, fastMenu: true, lookSoon: false, hasPopups: true, inputIdle: 0, hasHand: true)
+                        == 0.1
+                    && CanvasView.lookTimerInterval(
+                        inside: true, fastMenu: false, lookSoon: true, hasPopups: false, inputIdle: 0, hasHand: true)
+                        == 0.2
+                    && CanvasView.lookTimerInterval(
+                        inside: true, fastMenu: false, lookSoon: false, hasPopups: false, inputIdle: 0.2, hasHand: true)
+                        == 0.5
+                    && CanvasView.lookTimerInterval(
+                        inside: true, fastMenu: false, lookSoon: false, hasPopups: false, inputIdle: 2.0, hasHand: true)
+                        == 2.0
+                    && CanvasView.shouldDeferLODOnGoIn(
+                        hasActiveStream: true, paused: nil, lod: LOD(res: 0.5, fps: 10))
+                    && !CanvasView.shouldDeferLODOnGoIn(
+                        hasActiveStream: false, paused: nil, lod: LOD(res: 0.5, fps: 10))
+                    && !CanvasView.shouldDeferLODOnGoIn(
+                        hasActiveStream: true, paused: .shared, lod: LOD(res: 0.5, fps: 10)),
+                "20 Hz handWatch, throttled popup-free lookTimer, and live-stream goIn LOD deferral match spec")
+
+            // 13h. Cursor warp-in-flight, display-corner slip, per-axis HandMap, transparent cursor probe,
+            // MiniPlayer hit-zone classifier, pipsHome decision, and promoted-layer PiP fallback.
+            let warpStage = Area(each: [CGRect(x: 1728, y: 1117, width: 1808, height: 1135)])
+            assert(
+                CanvasView.isWarpInFlight(
+                    at: CGPoint(x: 400, y: 300), lastWarp: 10.0, lastWarpTo: CGPoint(x: 2400, y: 1500), now: 10.02)
+                    && !CanvasView.isWarpInFlight(
+                        at: CGPoint(x: 2401, y: 1501), lastWarp: 10.0, lastWarpTo: CGPoint(x: 2400, y: 1500),
+                        now: 10.02)
+                    && !CanvasView.isWarpInFlight(
+                        at: CGPoint(x: 400, y: 300), lastWarp: 10.0, lastWarpTo: CGPoint(x: 2400, y: 1500), now: 10.07)
+                    && !CanvasView.isWarpInFlight(
+                        at: CGPoint(x: 400, y: 300), lastWarp: 0, lastWarpTo: CGPoint(x: 2400, y: 1500), now: 10.02)
+                    && !CanvasView.isWarpInFlight(
+                        at: CGPoint(x: 2425, y: 1500), lastWarp: 10.0, lastWarpTo: CGPoint(x: 2400, y: 1500),
+                        now: 10.01, lastWarpFrom: CGPoint(x: 400, y: 300), stageBounds: warpStage)
+                    && CanvasView.isWarpInFlight(
+                        at: CGPoint(x: 1850, y: 1200), lastWarp: 10.0, lastWarpTo: CGPoint(x: 2400, y: 1500),
+                        now: 10.01, lastWarpFrom: CGPoint(x: 1850, y: 1200), stageBounds: warpStage),
+                "isWarpInFlight tracks unsettled warps within 60 ms / 4 pt settle radius and settles cross-display warps on arrival"
+            )
+
+            let realDisplay = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+            let touchingStage = Area(each: [CGRect(x: 1728, y: 1117, width: 1808, height: 1135)])
+            let upperStage = Area(each: [CGRect(x: 1728, y: -1135, width: 1808, height: 1135)])
+            assert(
+                CanvasView.isDisplayCornerSlip(
+                    at: CGPoint(x: 1727, y: 1116), seenAt: CGPoint(x: 4, y: 4),
+                    stageBounds: touchingStage, realRects: [realDisplay])
+                    && CanvasView.isDisplayCornerSlip(
+                        at: CGPoint(x: 1727, y: 1), seenAt: CGPoint(x: 4, y: 1113),
+                        stageBounds: upperStage, realRects: [realDisplay])
+                    && !CanvasView.isDisplayCornerSlip(
+                        at: CGPoint(x: 1720, y: 1110), seenAt: CGPoint(x: 1715, y: 1105),
+                        stageBounds: touchingStage, realRects: [realDisplay])
+                    && !CanvasView.isDisplayCornerSlip(
+                        at: CGPoint(x: 500, y: 500), seenAt: CGPoint(x: 4, y: 4),
+                        stageBounds: touchingStage, realRects: [realDisplay]),
+                "isDisplayCornerSlip distinguishes opposite-corner stage escapes from ordinary moves")
+
+            // Per-axis HandMap.drawn preserves exact screen mapping while t.size != r.size mid-transition.
+            let transMap = HandMap(
+                r: CGRect(x: 2527, y: 1117, width: 2018, height: 1135),
+                v: CGRect(x: 0, y: 0, width: 1728, height: 1117),
+                b: CGRect(x: 0, y: 0, width: 1728, height: 1117), k: 1.0, whole: false,
+                stage: CGRect(x: 1728, y: 1117, width: 3616, height: 1135))
+            let midDrawn = transMap.drawn(CGPoint(x: 2527 + 1009, y: 1117 + 567.5))
+            assert(
+                abs(midDrawn.x - 864) < 0.01 && abs(midDrawn.y - 558.5) < 0.01,
+                "HandMap.drawn derives per-axis scale from v/r so mid-transition mappings never overshoot")
+
+            // Transparent cursor bitmap detection (CSS cursor: none vs visible arrow).
+            if let clearCtx = CGContext(
+                data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 128,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                let clearImg = clearCtx.makeImage(),
+                let arrowCG = NSCursor.arrow.image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            {
+                assert(
+                    CanvasView.isTransparentCGImage(clearImg) && !CanvasView.isTransparentCGImage(arrowCG),
+                    "isTransparentCGImage flags all-zero alpha bitmaps without false positives on visible cursors")
+            }
+
+            // MiniPlayer.classifyHit: exterior halo, 20x20 corners, 14 pt edges, 4 pt bridge, wings, and hysteresis.
+            let mBounds = CGRect(x: 0, y: 0, width: 412, height: 261)  // 400x225 pic + 6 halo + 30 pipHeader
+            let mBar = CGRect(x: 157, y: 235, width: 98, height: 26)
+            assert(
+                MiniPlayer.classifyHit(
+                    local: CGPoint(x: 6, y: 255), bounds: mBounds, isPip: true, pipBarFrame: mBar, pipBarVisible: true)
+                    == .outside
+                    && MiniPlayer.classifyHit(
+                        local: CGPoint(x: 406, y: 255), bounds: mBounds, isPip: true, pipBarFrame: mBar,
+                        pipBarVisible: true) == .outside
+                    && MiniPlayer.classifyHit(
+                        local: CGPoint(x: 2, y: 120), bounds: mBounds, isPip: true, pipBarFrame: mBar,
+                        pipBarVisible: true) == .resize(dx: -1, dy: 0)
+                    && MiniPlayer.classifyHit(
+                        local: CGPoint(x: 19, y: 19), bounds: mBounds, isPip: true, pipBarFrame: mBar,
+                        pipBarVisible: true) == .resize(dx: -1, dy: -1)
+                    && MiniPlayer.classifyHit(
+                        local: CGPoint(x: 190, y: 233), bounds: mBounds, isPip: true, pipBarFrame: mBar,
+                        pipBarVisible: true) == .pipBridge
+                    && MiniPlayer.classifyHit(
+                        local: CGPoint(x: 180, y: 248), bounds: mBounds, isPip: true, pipBarFrame: mBar,
+                        pipBarVisible: true) == .pipBar
+                    && MiniPlayer.classifyHit(
+                        local: CGPoint(x: 15, y: 120), bounds: mBounds, isPip: true, pipBarFrame: mBar,
+                        pipBarVisible: true, inset: MiniPlayer.edge + 2, corner: MiniPlayer.cornerEdge + 2)
+                        == .resize(dx: -1, dy: 0)
+                    && MiniPlayer.classifyHit(
+                        local: CGPoint(x: 15, y: 120), bounds: mBounds, isPip: true, pipBarFrame: mBar,
+                        pipBarVisible: true, inset: MiniPlayer.edge, corner: MiniPlayer.cornerEdge) == .videoBody,
+                "MiniPlayer.classifyHit handles exterior halo, corners, edges, bridge, wings, and 2 pt hysteresis")
+
+            // pipsHomeAction and promoted-layer direct new-window fallback.
+            let freshPlaces = [CGRect(x: 1800, y: 1159, width: 1704, height: 1041)]
+            let freshStage = Area(each: [CGRect(x: 1728, y: 1117, width: 1808, height: 1135)])
+            let staleHome = CGPoint(x: 4200, y: 1900)
+            let pipSz = CGSize(width: 479, height: 221)
+            let expectedSpot = pipSpot(pipSz, places: freshPlaces, busy: 0)!
+            assert(
+                CanvasView.pipsHomeAction(
+                    windowExists: false, isOnScreen: false, curSize: pipSz, places: freshPlaces, stage: freshStage,
+                    busySlot: 0, savedHome: staleHome) == .dropClosed
+                    && CanvasView.pipsHomeAction(
+                        windowExists: true, isOnScreen: true, curSize: pipSz, places: freshPlaces, stage: freshStage,
+                        busySlot: 0, savedHome: staleHome) == .keepFloatingOnScreen
+                    && CanvasView.pipsHomeAction(
+                        windowExists: true, isOnScreen: false, curSize: pipSz, places: freshPlaces, stage: freshStage,
+                        busySlot: 0, savedHome: staleHome) == .moveToStage(expectedSpot)
+                    && CanvasView.pipsHomeAction(
+                        windowExists: true, isOnScreen: false, curSize: pipSz, places: [], stage: freshStage,
+                        busySlot: nil, savedHome: staleHome) == .deferNoSpot
+                    && CanvasView.classifyDirectNewWindowFallback(
+                        liveLayer: 3, frame: CGRect(x: 1200, y: 800, width: 479, height: 221),
+                        subrole: kAXStandardWindowSubrole as String, title: "Picture-in-Picture")
+                        == .adoptFloatingPip
+                    && CanvasView.classifyDirectNewWindowFallback(
+                        liveLayer: 0, frame: CGRect(x: 1200, y: 800, width: 320, height: 120),
+                        subrole: kAXStandardWindowSubrole as String, title: "") == .excludePopup,
+                "pipsHomeAction computes fresh stage spots and promoted layer-3 PiPs bypass excludedPopups")
+        }
     }
 #endif

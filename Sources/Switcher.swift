@@ -101,7 +101,7 @@ func switcherFirstPick(rows: Int, query: String, topIsFocus: Bool) -> Int {
     query.isEmpty && topIsFocus && rows > 1 ? 1 : 0
 }
 
-enum ModalKind { case switcher, scenes, sheet, tour, issue, firstRun }
+enum ModalKind { case switcher, scenes, sheet, tour, issue, firstRun, closeConfirm }
 
 /// The blur under a modal panel, over the whole window: the full-screen material, dimmed (black 0.30, Paper 0.10),
 /// so the panel's glass is not glass on grey glass. A click on it closes the panel; scroll and pinch stop here, so
@@ -110,6 +110,7 @@ final class Backdrop: NSView {
     var onClick: (() -> Void)?
     weak var panel: NSView?
     let isSolid: Bool
+    private weak var effectView: NSVisualEffectView?
     private weak var veilView: NSView?
     init(frame: NSRect, solid: Bool, light: Bool) {
         self.isSolid = solid
@@ -126,6 +127,7 @@ final class Backdrop: NSView {
         v.state = .active
         v.autoresizingMask = [.width, .height]
         addSubview(v)
+        effectView = v
         let d = NSView(frame: bounds)
         d.wantsLayer = true
         d.layer!.backgroundColor = Tokens.veil(light: light).cgColor
@@ -134,8 +136,14 @@ final class Backdrop: NSView {
         veilView = d
     }
     required init?(coder: NSCoder) { fatalError() }
+    func setBlurActive(_ active: Bool) {
+        guard let v = effectView else { return }
+        let want: NSVisualEffectView.State = active ? .active : .inactive
+        if v.state != want { v.state = want }
+    }
     func configure(frame: NSRect, light: Bool) {
         if self.frame != frame { self.frame = frame }
+        setBlurActive(true)
         if isSolid {
             layer?.backgroundColor = Tokens.scrim.cgColor
         } else {
@@ -558,6 +566,9 @@ final class Switcher: NSObject, NSTextFieldDelegate {
     /// Backwards-compatible window list for tests and callers inspecting matched parent tiles.
     var shown: [Tile] { shownItems.map(\.tile) }
     var pick = 0, wasApp: NSRunningApplication?
+    /// Latest modal-time frames keyed by tile ID so arrowing Down -> Up stays current without mutating occluded
+    /// background tile layers underneath the static 4K modal blur.
+    var modalPreviewCache: [CGWindowID: (surface: Any, rect: CGRect)] = [:]
     private var indexGen = 0
     private var rowPool: [SwitcherRow] = []
     var currentItem: SwitcherItem? { shownItems.indices.contains(pick) ? shownItems[pick] : nil }
@@ -862,7 +873,10 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         previewWrap.isHidden = currentItem == nil
         preview.isHidden = currentItem == nil
         let (previewSurface, previewRect) =
-            current.map { v.latestSurface(for: $0) } ?? (nil, CGRect(x: 0, y: 0, width: 1, height: 1))
+            current.map { t -> (Any?, CGRect) in
+                if let hit = modalPreviewCache[t.id] { return (hit.surface, hit.rect) }
+                return v.latestSurface(for: t)
+            } ?? (nil, CGRect(x: 0, y: 0, width: 1, height: 1))
         preview.contents = previewSurface
         preview.contentsRect = previewRect
         if case .tab(_, let tab, let winName, _, _, _) = currentItem {
@@ -914,15 +928,17 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             return
         }
         let t = item.tile
-        windowItems.removeAll { $0.tile.id == t.id }
-        tabItems.removeAll { $0.tile.id == t.id }
-        byID[t.id] = nil
-        v.closeWindow(t)
-        let oldPick = pick
-        filter()
-        if !shownItems.isEmpty {
-            pick = min(oldPick, shownItems.count - 1)
-            show()
+        v.requestClose([t]) { [weak self] in
+            guard let self else { return }
+            self.windowItems.removeAll { $0.tile.id == t.id }
+            self.tabItems.removeAll { $0.tile.id == t.id }
+            self.byID[t.id] = nil
+            let oldPick = self.pick
+            self.filter()
+            if !self.shownItems.isEmpty {
+                self.pick = min(oldPick, self.shownItems.count - 1)
+                self.show()
+            }
         }
     }
 
@@ -1010,6 +1026,7 @@ extension CanvasView {
         endDirect(keep: true)
         leavePip()
         hideNearShade()
+        hideHead()
         motion = .rest  // locked: the blur is over still content
         held = false
         rawL = nil
@@ -1022,10 +1039,6 @@ extension CanvasView {
             self?.closeModal()
             log("modal: closed by a click outside")
         }
-        let s = panel.frame.size
-        let y = top.map { bounds.height * (1 - $0) - s.height } ?? (bounds.height - s.height) / 2
-        // a window narrower than the panel: its left edge stays on screen
-        panel.frame.origin = NSPoint(x: max(16, ((bounds.width - s.width) / 2).rounded()), y: max(16, y.rounded()))
         panel.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
         // The switcher is used a hundred times a day: its panel and backdrop are there on the first frame,
         // with no lens move. The sheet and the first-run card are rare: they fade in over 200 ms and grow
@@ -1039,7 +1052,8 @@ extension CanvasView {
         panel.layer?.zPosition = 9
         addSubview(b)
         addSubview(panel)
-        modal = (kind, b, panel)
+        modal = (kind, b, panel, top)
+        layoutModal()
         if !quick {
             NSAnimationContext.runAnimationGroup {
                 $0.duration = Tokens.backdropIn
@@ -1082,14 +1096,46 @@ extension CanvasView {
         NSAccessibility.post(element: self, notification: .layoutChanged, userInfo: [.uiElements: [panel]])
         log("modal: \(kind) open")
     }
+    /// Repositions the active modal panel (honoring its top anchor and notch clearance) inside current canvas bounds.
+    func layoutModal() {
+        guard let m = modal else { return }
+        if m.backdrop.frame != bounds { m.backdrop.frame = bounds }
+        let s = m.panel.frame.size
+        let safeMinX = bounds.minX + 16
+        let safeMaxX = bounds.maxX - 16
+        let safeMinY = bounds.minY + 16
+        let safeMaxY = max(safeMinY, bounds.maxY - 16 - notchOverlap)
+        let rawX = ((bounds.width - s.width) / 2).rounded()
+        let rawY = (m.top.map { bounds.height * (1 - $0) - s.height } ?? (bounds.height - s.height) / 2).rounded()
+        let x = min(max(safeMinX, rawX), max(safeMinX, safeMaxX - s.width))
+        let y = min(max(safeMinY, rawY), max(safeMinY, safeMaxY - s.height))
+        let origin = NSPoint(x: x, y: y)
+        if m.panel.frame.origin != origin { m.panel.setFrameOrigin(origin) }
+    }
     /// Closes the modal panel: it and the backdrop fade (140 ms), the lens comes back. The pictures come back
     /// with the next pass at rest (the 0.1 s timer), or with the flight that follows (glide's pass), never by a
     /// stream change in the middle of a move.
     func closeModal(animated: Bool = true) {
         guard let m = modal else { return }
         modal = nil
+        let cachedPreviews = switcher?.modalPreviewCache ?? [:]
+        switcher?.modalPreviewCache.removeAll()
         switcher = nil
+        if m.kind == .switcher { cancelCloseProbes() }
+        if !cachedPreviews.isEmpty {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for (id, entry) in cachedPreviews {
+                if let t = tiles[id], t.paused != .concealed, t.sizing == nil, t.morphHold == nil {
+                    show(t, entry.surface)
+                    if t.unveil || isWaking(t) || t.paused == .stale || t.frostSpot != nil { firstPicture(t) }
+                    t.pickFilter(cam.scale * (window?.backingScaleFactor ?? 2))
+                }
+            }
+            CATransaction.commit()
+        }
         scenesPanel = nil
+        closeConfirm = nil
         tour = nil
         if let active = issueSession {
             issueSession = nil
@@ -1119,10 +1165,12 @@ extension CanvasView {
                 views.forEach { v in
                     // Keep pooled backdrop attached if a new modal immediately reused it.
                     if v === m.backdrop, reused { return }
+                    if v === m.backdrop { m.backdrop.setBlurActive(false) }
                     v.removeFromSuperview()
                 }
             }
         } else {
+            m.backdrop.setBlurActive(false)
             views.forEach { $0.removeFromSuperview() }
         }
         CATransaction.begin()
@@ -1136,7 +1184,7 @@ extension CanvasView {
         settled = false
         // a flight's raise and activation that waited for this panel (tick). A pick's jump replaces it
         // before that tick
-        if afterFlight != nil { wake() }
+        if afterFlight != nil || afterFlightPending { wake() }
     }
 
     // MARK: the switcher

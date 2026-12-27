@@ -1,16 +1,19 @@
 // CanvasView camera: apply, steer, glide, fly to views, the display-link tick and its report.
 import AppKit
 
-func linkHolds(visible: Bool, idleFor: Double) -> Bool { visible && idleFor <= Tokens.linkHold }
+func linkHolds(
+    visible: Bool, idleFor: Double, proMotion: Bool = true, hold: Double = Tokens.linkHold
+) -> Bool {
+    visible && proMotion && idleFor <= hold
+}
 
 extension CanvasView {
-    private static var pendingSwap: [CGWindowID: Any] = [:]
-    private static var onesSwap: [CGWindowID: (Any, UInt64)] = [:]
+    private static var pendingSwap: [CGWindowID: Tile.PendingFrame] = [:]
+    private static var onesSwap: [CGWindowID: (Tile.PendingFrame, UInt64)] = [:]
     private static var emptyPacedIDs: [CGWindowID] = []
-    private static var landingLODDue = false
 
     /// Fixed-capacity ring buffer for scroll/pinch velocity trail (zero array shifting per 120 Hz event).
-    private struct TrailRing {
+    struct TrailRing {
         private var buf: [(t: Double, cam: Camera)] = []
         private var head = 0
         private var count = 0
@@ -49,7 +52,6 @@ extension CanvasView {
             return (buf[head], buf[lastIdx])
         }
     }
-    private static var trailRings: [ObjectIdentifier: TrailRing] = [:]
 
     /// Runs `go` on the exact frame the current flight/steering lands, unified with `landed(_:)` so off-Space
     /// swipes or occluded windows still drain callbacks cleanly without stranding `namingSoon` or split layout.
@@ -67,6 +69,7 @@ extension CanvasView {
         let size: CGSize
         let anchor: CGPoint
         let scale: CGFloat
+        let isTransparent: Bool
     }
     private static let cursorQueue = DispatchQueue(label: "chukki.cursor", qos: .userInteractive)
     private static var cursorCache: [Int32: CursorCacheEntry] = [:]
@@ -75,11 +78,73 @@ extension CanvasView {
     private static var cursorAppliedScale: CGFloat = 0
     private static var cursorRetryAt: Double = 0
 
+    /// Returns true when every pixel in `cg` has alpha == 0 (for example a browser's CSS `cursor: none` bitmap).
+    static func isTransparentCGImage(_ cg: CGImage) -> Bool {
+        switch cg.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast:
+            return false
+        default:
+            break
+        }
+        let w = min(max(cg.width, 1), 64)
+        let h = min(max(cg.height, 1), 64)
+        var alpha = [UInt8](repeating: 0, count: w * h)
+        guard
+            let ctx = CGContext(
+                data: &alpha, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue)
+        else { return false }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return !alpha.contains { $0 > 0 }
+    }
+
+    /// Immediately paints the standard arrow cursor on frame 0 when the last applied cursor was a transparent
+    /// bitmap (without polluting `cursorCache[seed]`), keeping `cursorAppliedSeed` pinned to the current seed so
+    /// `refreshCursorShape()` never repaints the cached transparent bitmap before WindowServer advances the seed.
+    func resetTransparentCursorToArrow() {
+        guard lastCursorTransparent else { return }
+        lastCursorTransparent = false
+        let scale = max(window?.backingScaleFactor ?? 2, 1)
+        let c = NSCursor.arrow
+        let image = c.image
+        let size = image.size
+        let img = image.layerContents(forContentsScale: scale)
+        let anchor = CGPoint(x: c.hotSpot.x / max(size.width, 1), y: 1 - c.hotSpot.y / max(size.height, 1))
+        applyCursor(img: img, size: size, anchor: anchor, scale: scale, transparent: false)
+        let curSeed = cursorSeed?() ?? 0
+        cursorSeen = curSeed
+        Self.cursorAppliedSeed = curSeed
+        Self.cursorAppliedScale = scale
+    }
+
+    #if HOOKS
+        func testSeedTransparentCursorCache(seed: Int32, scale: CGFloat) {
+            guard
+                let clearCtx = CGContext(
+                    data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 64,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                let clearImg = clearCtx.makeImage()
+            else { return }
+            Self.cursorCacheScale = scale
+            Self.cursorCache[seed] = CursorCacheEntry(
+                img: clearImg, size: CGSize(width: 16, height: 16), anchor: CGPoint(x: 0.5, y: 0.5),
+                scale: scale, isTransparent: true)
+            Self.cursorAppliedSeed = seed
+            Self.cursorAppliedScale = scale
+            cursorSeen = seed
+            applyCursor(
+                img: clearImg, size: CGSize(width: 16, height: 16), anchor: CGPoint(x: 0.5, y: 0.5),
+                scale: scale, transparent: true)
+        }
+        static func testAppliedCursorSeed() -> Int32 { cursorAppliedSeed }
+    #endif
+
     func invalidateCursorShapeCache() {
         Self.cursorCache.removeAll(keepingCapacity: true)
         Self.cursorAppliedSeed = -1
         Self.cursorAppliedScale = 0
         Self.cursorCacheScale = 0
+        lastCursorTransparent = false
     }
 
     func steer(_ stamp: Double, _ change: (inout Camera) -> Void) {
@@ -99,7 +164,7 @@ extension CanvasView {
         let n = gap > 0.05 ? 1 : max(1, min(3, (gap / frameDur).rounded()))
         // from what the screen shows now, counted from the frame that showed it
         steering = (cam, to, max(shownAt, CACurrentMediaTime() - frameDur), n * frameDur)
-        Self.trailRings[ObjectIdentifier(self), default: TrailRing()].push(t: stamp, cam: to, cutoff: 0.08)
+        trailRing.push(t: stamp, cam: to, cutoff: 0.08)
         steerStamp = stamp
         panEvents += 1
         panFresh = true
@@ -109,7 +174,7 @@ extension CanvasView {
     /// 80 ms; nil: it had stopped. Not from the steering: that is over one frame after an event, so a coast
     /// came only sometimes.
     func flung() -> (from: Camera, to: Camera, dt: Double)? {
-        guard !calm, let pair = Self.trailRings[ObjectIdentifier(self)]?.endpoints,
+        guard !calm, let pair = trailRing.endpoints,
             pair.last.t - pair.first.t > 0.004, CACurrentMediaTime() - pair.last.t < 0.05
         else { return nil }
         return (pair.first.cam, pair.last.cam, pair.last.t - pair.first.t)
@@ -122,6 +187,7 @@ extension CanvasView {
         to c: Camera, about: CGPoint? = nil, response: CGFloat? = nil, coast: CGFloat? = nil, deferLOD: Bool = false
     ) {
         guard modal == nil, !viewHeld(c) else { return }  // Lock.swift: pan and zoom locked, the view stays
+        pageGlidePending = nil
         // a new window, one that comes back, a page's full screen: the view goes elsewhere, so the split is over
         if splitPair != nil { endSplitPair(stay: true) }
         var isTileView = false
@@ -147,7 +213,7 @@ extension CanvasView {
             } ?? (moving ? viewMoving(at: t0 - 0.001).flatMap { a in viewMoving(at: t0 + 0.001).map { (a, $0) } } : nil)
         steering = nil
         rawL = nil
-        Self.trailRings[ObjectIdentifier(self)]?.clear()
+        trailRing.clear()
         flightClick = nil  // goIn sets it after this
         guard c != cam else {
             fly = nil
@@ -174,7 +240,7 @@ extension CanvasView {
         fly = Fly(
             from: cam, around: around, to: c, view: bounds.size, at: t0, about: about, response: response, coast: coast)
         fly?.fresh = !moving
-        Self.landingLODDue = false
+        landingLODDue = false
         wake()  // always start the 120 Hz link for a flight, even when no stream needs changing
         flightLog = nil  // focusOn names the window it flies into
         if !deferLOD {
@@ -191,10 +257,81 @@ extension CanvasView {
         return nil
     }
 
+    func stopHandWatch() {
+        handWatchTimer?.cancel()
+        handWatchTimer = nil
+        handWatchStill = 0
+    }
+
+    static let handWatchIntervalMs = 50
+    static let handWatchLeewayMs = 10
+    static let handWatchStillLimit = 5
+
+    /// Runs lightweight 20 Hz edge/bar/cursor-shape checks without main-thread `CATransaction`s while `Hand` draws
+    /// the 120 Hz cursor off-main and `CADisplayLink` is paused; cancels itself after ~250 ms of cursor stillness.
+    func armHandWatch() {
+        handWatchStill = 0
+        guard handWatchTimer == nil else { return }
+        if inside != nil { refreshCursorShape() }
+        let t = DispatchSource.makeTimerSource(queue: .main)
+        t.schedule(
+            deadline: .now() + .milliseconds(Self.handWatchIntervalMs),
+            repeating: .milliseconds(Self.handWatchIntervalMs),
+            leeway: .milliseconds(Self.handWatchLeewayMs))
+        t.setEventHandler { [weak self] in
+            guard let self else { return }
+            guard self.inside != nil, hand != nil, !self.outOfSight, !self.systemAsleep, !self.isLockedOrSaver,
+                self.link?.isPaused != false
+            else {
+                self.stopHandWatch()
+                return
+            }
+            if let p = CGEvent(source: nil)?.location {
+                if p != self.handWas {
+                    self.handWatchStill = 0
+                    Tile.noteDirectInput(scroll: false)
+                    self.followHand(stagePoint: p)
+                    if self.inside != nil { self.refreshCursorShape() }
+                } else {
+                    if self.inside != nil { self.refreshCursorShape() }
+                    self.handWatchStill += 1
+                    if self.handWatchStill >= Self.handWatchStillLimit { self.stopHandWatch() }
+                }
+            } else {
+                self.stopHandWatch()
+            }
+        }
+        handWatchTimer = t
+        t.resume()
+    }
+
+    /// True when `Hand` owns 120 Hz cursor drawing inside a tile and nothing else needs the main-thread `CADisplayLink`,
+    /// so pointer movement can stay on the lightweight 20 Hz edge/bar watcher instead of spinning 120 CA commits/s.
+    func shouldDeferLinkToHand(now: Double) -> Bool {
+        guard inside != nil, hand?.isAimed == true, !pipInside, fly == nil, steering == nil, !landingLODDue,
+            !streamsCheckDue, drag == nil, mini?.held != true, mapPart == mapWant, playBar?.moving != true,
+            now - lastMove > 0.15, !Backgrounds.isParallaxSpringRunning, afterFlight == nil, !afterFlightPending,
+            !dipped, cursorHasArtwork, !cursor.isHidden, now - inAt >= 0.05,
+            NSEvent.modifierFlags.intersection([.command, .control]).isEmpty
+        else { return false }
+        Tile.lock.lock()
+        let pacing = !Tile.paced.isEmpty || now - Tile.pacedAt < 0.05
+        Tile.lock.unlock()
+        return !pacing
+    }
+
     /// The display link sleeps when nothing moves (tick, idle). A camera move, the pointer in a tile or a
-    /// level-of-detail change wakes it; a picture does not.
-    func wake() {
-        guard !systemAsleep else { return }
+    /// level-of-detail change wakes it; a picture does not. Suppressed while a Space-swipe freeze is active.
+    /// When `Hand` already draws the 120 Hz cursor inside a tile and nothing else needs main-thread ticks, keeps the
+    /// main `CADisplayLink` paused and runs the lightweight self-stopping 20 Hz edge/bar/cursor-shape watcher instead.
+    func wake(force: Bool = false) {
+        let now = CACurrentMediaTime()
+        guard !systemAsleep, now >= swipeFreezeUntil else { return }
+        if !force, link?.isPaused != false, shouldDeferLinkToHand(now: now) {
+            armHandWatch()
+            return
+        }
+        stopHandWatch()
         idle = 0
         Tile.lock.lock()
         Tile.asleep = false
@@ -206,6 +343,9 @@ extension CanvasView {
     /// Returns whether paced fast-tile delivery is still active so `stepIdle` avoids a second `Tile.lock` acquisition.
     @discardableResult
     func showPictures(tick: Bool = false) -> Bool {
+        // Keep `Tile.hopping = true` during Space-swipe freezes so Tile.stream skips dispatching 120 wakeups/s
+        // onto main; clearSwipeFreeze() drains or clears `Tile.hopping` once the freeze lifts.
+        if !tick, CACurrentMediaTime() < swipeFreezeUntil { return false }
         Tile.lock.lock()
         swap(&Tile.pending, &Self.pendingSwap)
         Tile.hopping = false
@@ -242,7 +382,7 @@ extension CanvasView {
         for (id, (s, _)) in Self.onesSwap where Self.pendingSwap[id] == nil { Self.pendingSwap[id] = s }
         // the report's screen and lag counters: tests, Debug Mode and the frame-rate box only, not every frame of a
         // normal run
-        if hooks || fpsBox != nil || Perf.on, tick, let f = focus, f.lod.fps >= stageHz {
+        if hooks || fpsBox != nil || Perf.on, tick, let f = focus, f.lod.fps >= effectiveMaxHz {
             let one = Self.onesSwap[f.id]
             pacedTicks += 1
             if one == nil { pacedRepeats += 1 }
@@ -255,29 +395,47 @@ extension CanvasView {
                 }
             }
         }
-        // a paced picture came while the link slept: from now on one per frame of your screen
-        if !tick, !Self.onesSwap.isEmpty || more { wake() }
+        // Wake the display link when paced frames arrive continuously (< 80 ms apart, e.g. video/scroll), a backlog
+        // remains, or direct scroll/input just occurred so scroll frame 0 gets 120 Hz pacing immediately while
+        // isolated blinking carets stay asleep.
+        if !tick, !Self.onesSwap.isEmpty || more {
+            let now = CACurrentMediaTime()
+            if more || now - lastPacedWakeAt < 0.08 || Tile.recentDirectInput(within: 0.5, now: now) {
+                wake(force: true)
+            }
+            if !Self.onesSwap.isEmpty { lastPacedWakeAt = now }
+        }
         guard !Self.pendingSwap.isEmpty else { return pacing }
+        // While a fullscreen modal backdrop blur is up, skip applying new surfaces to occluded background tiles so
+        // WindowServer keeps the 4K modal blur static from frame 0; cache fresh frames for Switcher previews so
+        // arrowing Down -> Up never jumps backwards in time, and update only the active Switcher preview.
+        if modal != nil {
+            if let s = switcher {
+                for (id, frame) in Self.pendingSwap {
+                    guard let t = tiles[id], t.paused != .concealed, t.sizing == nil, t.morphHold == nil else {
+                        continue
+                    }
+                    s.modalPreviewCache[id] = (frame.surface, surfaceContentsRect(for: t, surface: frame.surface))
+                }
+                if let t = s.current, let hit = s.modalPreviewCache[t.id] {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    s.preview.contents = hit.surface
+                    if s.preview.contentsRect != hit.rect { s.preview.contentsRect = hit.rect }
+                    CATransaction.commit()
+                }
+            }
+            return pacing
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for (id, surface) in Self.pendingSwap {
+        for (id, frame) in Self.pendingSwap {
+            let surface = frame.surface
             if id == pip?.id {
-                let s = surface as? IOSurface
-                let cut = s.flatMap {
-                    (IOSurfaceCopyValue($0, Tile.partKey) as? [CGFloat]).flatMap {
-                        $0.count == 4 ? CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) : nil
-                    }
-                }
                 let rect =
-                    s.flatMap { s in
-                        cut.map {
-                            CGRect(
-                                x: $0.minX / CGFloat(s.width), y: 1 - $0.maxY / CGFloat(s.height),
-                                width: $0.width / CGFloat(s.width), height: $0.height / CGFloat(s.height))
-                        }
-                    } ?? CGRect(x: 0, y: 0, width: 1, height: 1)
-                pip?.layer.contents = surface
-                if pip?.layer.contentsRect != rect { pip?.layer.contentsRect = rect }
+                    (surface as? IOSurface).flatMap { s in Tile.marked(s).map { Tile.unit($0, s) } }
+                    ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+                pip?.setDisplayedContents(surface, sampleBuffer: frame.sampleBuffer, rect: rect)
                 if mini?.tile === pip {
                     mini?.picture.contents = surface
                     if mini?.picture.contentsRect != rect { mini?.picture.contentsRect = rect }
@@ -285,15 +443,10 @@ extension CanvasView {
                 continue
             }
             guard let t = tiles[id] else { continue }
-            show(t, surface)
+            show(t, surface, sampleBuffer: frame.sampleBuffer)
             if t.unveil || isWaking(t) || t.paused == .stale || t.frostSpot != nil { firstPicture(t) }
             t.pickFilter(cam.scale * (window?.backingScaleFactor ?? 2))
         }  // Loader.swift: once per tile
-        if let s = switcher, let t = s.current, Self.pendingSwap[t.id] != nil {
-            if t === directTile { keepDirect() }
-            s.preview.contents = t.layer.contents
-            s.preview.contentsRect = t.layer.contentsRect
-        }  // the switcher's picture: the tile's own, no stream of its own (of a grown one, the window's part)
         CATransaction.commit()
         if Perf.on, directTile == nil {
             // in a frame its own commit comes later (Perf.frame)
@@ -377,10 +530,11 @@ extension CanvasView {
     private func uncoverForCamera(_ target: Camera) {
         guard !lids.isEmpty else { return }
         let near = bounds.insetBy(dx: -bounds.width / 2, dy: -bounds.height / 2)
-        let mainFrame = window?.screen?.frame ?? NSScreen.main?.frame ?? .zero
+        let real = Self.realScreenFrames()
+        let realFrames = real.isEmpty ? [window?.screen?.frame ?? NSScreen.main?.frame ?? .zero] : real
         var anyUncover = false
         for (id, w) in lids {
-            if CanvasView.lidOverlapsMain(w.frame, mainFrame: mainFrame) {
+            if CanvasView.lidOverlapsAnyRealScreen(w.frame, realFrames: realFrames) {
                 anyUncover = true
                 break
             }
@@ -419,6 +573,8 @@ extension CanvasView {
         // the view moves: the name field would stay behind, so it takes what you typed and goes
         endRename(commit: true)
         if !flying { motion = .rest }
+        lastMove = max(lastMove, CACurrentMediaTime())
+        settled = false  // max: a spring that still settles (settleFor) keeps its later time
         wake()
         layoutClock(zooming: flying && cam.scale != stripScale)  // it grows and fades with the zoom (Clock.swift)
         CATransaction.begin()
@@ -466,8 +622,6 @@ extension CanvasView {
         layoutMap(ringOnly: true)
         CATransaction.commit()
         if !flying { updateNearShade() }
-        lastMove = max(lastMove, CACurrentMediaTime())
-        settled = false  // max: a spring that still settles (settleFor) keeps its later time
     }
 
     /// How much larger than it is a window is shown where it fills your screen. A window is never larger than its place on
@@ -483,28 +637,59 @@ extension CanvasView {
     /// The same for near full and your pinch, where text stays sharp: a window's picture has 2 pixels a point, enough for
     /// that on a plain screen, and on a Retina one for 100%.
     var nearReach: CGFloat { (window?.backingScaleFactor ?? 2) < 2 ? reach : 1 }
-    /// A window in focus: your screen's shape, at `reach` as large as the screen.
-    var focusSize: CGSize {
-        let k = reach
-        let s = k == 1 ? bounds.size : clearScreen
-        return CGSize(
-            width: min((s.width / k).rounded(), CanvasView.tileSize.width),
-            height: min((s.height / k).rounded(), CanvasView.tileSize.height))
+    /// Pure capture pixel-scale rule shared by `report()` blurry-heal and `snapMatches()`: capped by the active hidden
+    /// display's `stageScale` (`currentStageScale`) while raising to `ceil(max(backingScale, reach))` so 4K Focus
+    /// stays sharp and clamshell/1x transitions never trigger blurry-heal loops.
+    static func capturePixelScale(stageScale: Int, backingScale: CGFloat, reach: CGFloat) -> CGFloat {
+        let cap = CGFloat(max(stageScale, 1))
+        let needed = ceil(max(backingScale, reach))
+        return max(1, min(cap, needed))
     }
-    /// The canvas without the notch's row.
+    /// Target capture pixel scale on the current display. Headless offscreen canvases (`window == nil`) keep 2x so
+    /// snapshot checks stay deterministic regardless of the host runner's backing scale.
+    var tileCaptureScale: CGFloat {
+        guard let win = window else { return 2 }
+        return Self.capturePixelScale(
+            stageScale: currentStageScale, backingScale: win.backingScaleFactor, reach: reach)
+    }
+    /// Exact overlap between the canvas window's top edge and the screen's camera-notch inset (0 in windowed mode
+    /// below the menu bar or on notchless displays).
+    var notchOverlap: CGFloat {
+        guard let win = window, let scr = win.screen, scr.safeAreaInsets.top > 0 else { return 0 }
+        return max(0, win.frame.maxY - (scr.frame.maxY - scr.safeAreaInsets.top))
+    }
+    /// Pure Focus Mode target window size: always clears `notchOverlap` (even when `reach == 1`, such as a 4K
+    /// launch moved onto a notched MacBook) and clamps to `tileSize`.
+    static func focusSize(bounds: CGSize, tileSize: CGSize, notchOverlap: CGFloat) -> CGSize {
+        let clearH = bounds.height > 0 ? max(200, bounds.height - max(0, notchOverlap)) : 0
+        let s = CGSize(width: bounds.width, height: clearH)
+        let rawK = max(s.width / max(tileSize.width, 1), s.height / max(tileSize.height, 1))
+        let k: CGFloat = rawK > 1.05 ? min(rawK, 2.5, max(1, s.width / 1006)) : 1
+        return CGSize(
+            width: min((s.width / k).rounded(), tileSize.width),
+            height: min((s.height / k).rounded(), tileSize.height))
+    }
+    /// A window in focus: your screen's shape below any notch overlap, at `reach` as large as the screen.
+    var focusSize: CGSize {
+        Self.focusSize(bounds: bounds.size, tileSize: CanvasView.tileSize, notchOverlap: notchOverlap)
+    }
+    /// The canvas without any camera-notch overlap at the top edge.
     private var clearScreen: CGSize {
-        CGSize(width: bounds.width, height: bounds.height - (window?.screen?.safeAreaInsets.top ?? 0))
+        CGSize(width: bounds.width, height: bounds.height > 0 ? max(200, bounds.height - notchOverlap) : 0)
     }
 
     /// The view of one window, always the same two. Focus: the window from edge to edge. Else near full: its
     /// title above it and 12 points of canvas around, at `nearReach` at most, so its text is sharp.
     func tileView(_ t: Tile) -> Camera {
+        tileView(t, size: t.want ?? t.size)
+    }
+    /// Computes `tileView` for an explicit logical window size `s` (used by `Sizes.sized` to test pre-resize framing).
+    func tileView(_ t: Tile, size s: CGSize) -> Camera {
         var c = cam
-        let s = t.want ?? t.size
         let mid = t.layer.position
-        let w = (s.width * t.zoom).rounded()
-        let h = (s.height * t.zoom).rounded()
-        let f = CGRect(x: (mid.x - w / 2).rounded(), y: (mid.y - h / 2).rounded(), width: w, height: h)
+        let w = s.width * t.zoom
+        let h = s.height * t.zoom
+        let f = CGRect(x: mid.x - w / 2, y: mid.y - h / 2, width: w, height: h)
         let m = CanvasView.margin
         if fills(t) {
             c.scale = page?.id == t.id ? min(bounds.width / w, bounds.height / h) : reach / t.zoom
@@ -561,7 +746,7 @@ extension CanvasView {
             tiles[t.id] === t, renaming == nil, modal == nil, let pid = t.pid
         else { return }
         // A flight longer than 1 s: the activation waits for the landing, so the 1 s counts from there.
-        if afterFlight != nil {
+        if afterFlight != nil || afterFlightPending {
             return DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
                 self?.checkKeyboard(t, flying: true)
             }
@@ -608,14 +793,55 @@ extension CanvasView {
         guard window?.isVisible == true, window?.isOnActiveSpace == true else { return }
         performOverview()
     }
+    /// True when at least one non-closing tile (excluding hidden stack under-cards) or moved-out mark intersects
+    /// the current viewport at camera `c`. Works even while `solid(true)` has temporarily hidden non-focused layers.
+    func showsVisibleTile(at c: Camera) -> Bool {
+        guard !bounds.isEmpty else { return true }
+        let tileFrames = tiles.values.compactMap { !$0.closing && !isHiddenCard($0) ? c.toView($0.layer.frame) : nil }
+        let markFrames = outMarks.map { c.toView(place(of: $0)) }
+        return hasVisibleTile(frames: tileFrames + markFrames, view: bounds)
+    }
+    /// Clamps `c`'s scale into `[Camera.minScale, limit]` around the viewport center, optionally preserving a scale
+    /// above `limit` when `c` already matches an active tile's view.
+    func clampCameraScale(_ c: Camera, maxScale: CGFloat? = nil, allowTileView: Bool = false) -> Camera {
+        guard !bounds.isEmpty else { return c }
+        let limit = maxScale ?? nearReach
+        var out = c
+        if out.scale > limit {
+            let matchesCurrentTileView = allowTileView && tiles.values.contains { !$0.closing && c.near(tileView($0)) }
+            if !matchesCurrentTileView {
+                out.zoom(about: CGPoint(x: bounds.midX, y: bounds.midY), to: limit)
+            }
+        } else if out.scale < Camera.minScale {
+            out.zoom(about: CGPoint(x: bounds.midX, y: bounds.midY), to: Camera.minScale)
+        }
+        return out
+    }
+    /// Adapts a saved camera (`pageOrigin`, `splitState.from`, `lookout`, `lockHome`) for the current display/bounds:
+    /// clamps `scale` within `[Camera.minScale, maxScale]` (default `nearReach`) unless it already matches an active
+    /// tile view, preserves framing when any tile stays visible, and falls back to `allView()` only if empty.
+    func adaptCamera(_ c: Camera, maxScale: CGFloat? = nil) -> Camera {
+        let out = clampCameraScale(c, maxScale: maxScale, allowTileView: true)
+        if showsVisibleTile(at: out) { return out }
+        return allView() ?? out
+    }
+
     /// Pure overview transition (separated from window visibility check so offscreen tests can exercise it).
     func performOverview() {
-        guard let all = fanView() ?? viewHome ?? allWindows() else {
+        // Exiting Split Focus returns straight to the pre-split camera (or locked `viewHome`) without overwriting
+        // the flight with `allWindows()`; a second tap once back in Overview then fits all windows.
+        if splitPair != nil {
+            haptic(.change)
+            hover(nil)
+            leaveTile(why: "overview")
+            fullBefore = nil
+            endSplitPair()
             return
-        }  // an open stack, or the locked overview camera when Pan/Zoom is locked, else all windows
+        }
+        guard fan != nil || viewHome != nil || allPlaces != nil else { return }
         let now = fly?.to ?? cam
         // Already resting on the locked overview with nothing pointed at: pulse the lock softly.
-        if let home = viewHome, full == nil, splitPair == nil, now.near(home) {
+        if let home = viewHome, full == nil, now.near(home) {
             return lockedTry(lock.contains(.pan) ? .pan : .zoom)
         }
         haptic(.change)
@@ -625,8 +851,19 @@ extension CanvasView {
         leaveTile(why: "overview")
         let wasFull = full != nil
         let was = full?.id ?? fullBefore
-        if splitPair != nil { endSplitPair() }
         endFull(skipNearShade: true)
+        // Return directly to the exact zoomed/panned Overview camera saved in `lookout` when leaving Focus Mode
+        // or Near-Full; a second tap from Overview then has `lookout == nil` and falls through to `allWindows()`.
+        let savedLookout: Camera? = {
+            guard fan == nil, viewHome == nil, let saved = lookout else { return nil }
+            let clamped = clampCameraScale(saved)
+            if tiles.count == 1, let only = tiles.values.first, clamped.near(tileView(only)) { return nil }
+            guard !now.near(clamped), showsVisibleTile(at: clamped) else { return nil }
+            return clamped
+        }()
+        guard let all = fanView() ?? viewHome ?? savedLookout ?? allWindows() else {
+            return
+        }  // an open stack, or the locked overview camera when Pan/Zoom is locked, else saved lookout, else all windows
         // Judged by where the view is going, so Option-Tab twice quickly turns the flight back
         // instead of starting it again. Never immediately re-enter focus on the tap that just exited it.
         if !wasFull, now.near(all),
@@ -704,11 +941,24 @@ extension CanvasView {
         // asleep, the main thread took no mouse event for half of every frame, and with a moving hand every
         // zoom had late frames.
         if idle > 3 {
-            if !linkHolds(
-                visible: window?.occlusionState.contains(.visible) != false && window?.isOnActiveSpace != false,
-                idleFor: CACurrentMediaTime() - restAt)
+            let now = CACurrentMediaTime()
+            // Keep ProMotion warm only on VRR overview when neither `solid(true)` nor `directTile` is active, never
+            // during a Space swipe, and pause immediately when `Hand` owns 120 Hz cursor drawing inside a tile.
+            let proMotion = (window?.screen?.maximumFramesPerSecond ?? 60) > 60
+            let swipeQuiet = now - fingersAt >= 1.5
+            let canStir = Self.mayStir(solidActive: bg.isHidden, directActive: directTile != nil)
+            let handOwnsCursor = inside != nil && hand != nil
+            let hold = inside != nil ? (Tile.recentDirectInput(within: 2.0, now: now) ? 2.0 : 0.5) : Tokens.linkHold
+            if !canStir || handOwnsCursor
+                || !linkHolds(
+                    visible: !outOfSight && swipeQuiet, idleFor: now - restAt, proMotion: proMotion, hold: hold)
             {
+                if !awake.isHidden { awake.isHidden = true }
+                lastTick = 0
                 link.isPaused = true
+                // Keep 20 Hz edge/bar/cursor-shape watching alive across the link pause during continuous motion
+                // inside a tile so cursor shapes and edge/seam/FocusBar exits never stall up to 500 ms.
+                if handOwnsCursor, !outOfSight, !systemAsleep, !isLockedOrSaver { armHandWatch() }
             } else {
                 stir()
             }
@@ -724,17 +974,27 @@ extension CanvasView {
         frameDue = true
         frameTimer.schedule(deadline: .now() + early, leeway: .nanoseconds(0))
     }
+    /// Pure gate for `stir()`: never draw a `zPosition = 9999` translucent layer over `solid(true)` (`bg.isHidden`)
+    /// or active Metal `Presenter` direct scanout (`directTile != nil`).
+    static func mayStir(solidActive: Bool, directActive: Bool) -> Bool {
+        !solidActive && !directActive
+    }
     /// A point nobody sees (black at 1 or 2%) changes in every frame of the hold. The display link alone did
     /// not keep the screen at 120 Hz: with nothing new on it, the next zoom into a window had one 19 ms frame
     /// about 120 ms in (11 of 30 zooms, against 1 of 28 with the point).
     func stir() {
+        guard Self.mayStir(solidActive: bg.isHidden, directActive: directTile != nil) else {
+            if !awake.isHidden { awake.isHidden = true }
+            return
+        }
         if awake.superlayer == nil {
             awake.frame = CGRect(x: 2, y: 2, width: 1, height: 1)
             awake.zPosition = 9999
             awake.backgroundColor = .black
-            awake.actions = Chrome.still("opacity")
+            awake.actions = Chrome.still("opacity", "hidden")
             layer?.addSublayer(awake)
         }
+        if awake.isHidden { awake.isHidden = false }
         awake.opacity = awake.opacity > 0.015 ? 0.01 : 0.02
     }
     func frame(_ link: CADisplayLink) {
@@ -761,7 +1021,11 @@ extension CanvasView {
                 Perf.shared.frame(
                     now, gap: since, work: c0 - now, commit: CACurrentMediaTime() - c0, period: frameDur, doing: moves)
             }
-            if inside != nil { followHand() }  // asked anew: the commit can wait 20 ms, and your hand went on
+            if inside != nil {
+                // Reuse stageCursor when the commit was fast (< 4 ms) to avoid a duplicate CGEvent.location IPC;
+                // only re-read after a slow WindowServer commit so fast hand motion stays current.
+                followHand(stagePoint: CACurrentMediaTime() - c0 < 0.004 ? stageCursor : nil)
+            }
         }  // after the commit: what a move costs (a way out, a panel) never holds this frame
         if lastTick > 0 {
             let gap = now - lastTick
@@ -789,10 +1053,14 @@ extension CanvasView {
     }
 
     func stepStreams(now: Double, most: Int) -> Int {
-        // Landing frame +1: trigger full LOD and stream reconciliation one frame after the flight commits its landing.
-        if fly == nil, steering == nil, Self.landingLODDue {
-            Self.landingLODDue = false
-            updateLOD(force: true)
+        // Landing frame +1: dispatch full LOD and stream reconciliation asynchronously right after this tick's
+        // `CATransaction.commit()` so `updateLOD(force: true)` never stalls the display-link frame commit (5-11 ms).
+        if fly == nil, steering == nil, landingLODDue {
+            landingLODDue = false
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.fly == nil, self.steering == nil else { return }
+                self.updateLOD(force: true)
+            }
         }
         // Keep SCStream reconfigurations completely frozen during active flights so replayd/WindowServer never stall
         // mid-animation; only start a first stream for a blank tile that has no picture at all yet.
@@ -804,8 +1072,7 @@ extension CanvasView {
                 && t.wanted.res > 0
             {
                 guard budget > 0 else { break }
-                t.setLOD(t.wanted)
-                budget -= 1
+                if t.setLOD(t.wanted) { budget -= 1 }
             }
             return budget
         }
@@ -822,10 +1089,14 @@ extension CanvasView {
         for visibleFirst in [true, false] {
             for t in tiles.values
             where !Tile.held && !t.rests && (t.want == nil || t.slow || t.lod.res == 0)
-                && t.wanted.fps > 0 && (t.wanted != t.lod || swap(t))
+                && t.wanted.fps > 0
+                && (t.wanted != t.lod || t.scaleDue || swap(t) || t.miniCropDue || t.offSpaceSlow)
                 && (t.wanted.fps > 1) == visibleFirst
             {
-                guard streamMayChange(t.wanted, t.lod, moving: moving) || swap(t) else {
+                guard
+                    streamMayChange(t.wanted, t.lod, moving: moving) || t.scaleDue || swap(t) || t.miniCropDue
+                        || t.offSpaceSlow
+                else {
                     pendingMore = true
                     continue
                 }
@@ -833,9 +1104,17 @@ extension CanvasView {
                     pendingMore = true
                     break
                 }
-                t.setLOD(t.wanted)
-                budget -= 1
+                let wasSlow = t.offSpaceSlow
+                if wasSlow { t.offSpaceSlow = false }
+                if t.setLOD(t.wanted) {
+                    budget -= 1
+                } else if wasSlow {
+                    t.offSpaceSlow = true
+                }
             }
+        }
+        if let p = pip, !Tile.held, !p.rests, !miniClosed.contains(p.id), mini?.tile === p, p.lod.fps == 0, budget > 0 {
+            if p.setLOD(LOD(res: miniLOD(p).res, fps: min(effectiveMaxHz, 60))) { budget -= 1 }
         }
         if !pendingMore, budget == most { streamsCheckDue = false }
         return budget
@@ -846,19 +1125,20 @@ extension CanvasView {
         inside ?? (!NSApp.isActive && familyFront && window?.isOnActiveSpace == true ? focus : nil)
     }
     /// macOS is about to show a panel of its own (Spotlight, the app switcher). With Chrome active its window makes
-    /// the stage the active display (log: "menu bar on stage") and the panel opens there, unseen. This app becomes
-    /// the active one, so it opens on your screen, and a command-tab back lands on the canvas.
+    /// the stage the active display (log: "menu bar on stage") and the panel opens there, unseen. Leaving the tile
+    /// cleanly clears `away` so hovering Spotlight never jumps back into the stage, and activating this app puts
+    /// the panel on your screen.
     func systemPanelHere(_ why: String) {
-        if let t = inside, let p = CGEvent(source: nil)?.location { goOut(t, p, why: why) }
+        leaveTile(why: why)
         if pipInside { leavePip() }
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func stepPointerOverlay(stageCursor: CGPoint?) -> (keysIn: Tile?, mods: Bool) {
-        // Your pointer in a tile, drawn at the same point of the picture from the pointer's current
-        // position (one picture behind your hand). Keys also go to a tile with the pointer parked on the
-        // canvas, because Chrome is the active app and its menu bar is on the stage. Modifiers are checked
-        // first: the app asks only while Command or Control is down.
+    /// Checks system shortcuts (Cmd+Tab, Cmd+Space, Ctrl+Arrow) and screenshot chords (Cmd+Shift+3/4/5) sub-frame.
+    /// Callable from display-link ticks as well as `.flagsChanged`/`.keyDown` monitors so screenshot and launcher
+    /// shortcuts leave the hidden stage in < 1 ms instead of waiting for a 200 ms poll.
+    @discardableResult
+    func checkSystemAndShotKeysNow() -> (keysIn: Tile?, mods: Bool) {
         let mods = !NSEvent.modifierFlags.intersection([.command, .control]).isEmpty
         let keysIn = inside ?? (mods ? keysTile : nil)
         // One action per press: activate is not immediate, so for a few ticks the keys still count through
@@ -882,12 +1162,34 @@ extension CanvasView {
             }
         }
         keysSent = keysHit
+        let shotHit = mods && shotKeysDown()
+        if shotHit, !shotKeysSent {
+            let now = CACurrentMediaTime()
+            shotGuardUntil = max(shotGuardUntil, now + 0.6)
+            keysWas = true
+            armShotCornerGuard()
+            if let t = inside, let p = CGEvent(source: nil)?.location {
+                log("screenshot: command-shift-3/4/5 in window \(t.id), pointer back on the canvas")
+                leaveForAWhile(t, p) { goOut(t, p, why: "screenshot") }
+            }
+        }
+        shotKeysSent = shotHit
+        return (keysIn, mods)
+    }
+
+    private func stepPointerOverlay(stageCursor: CGPoint?) -> (keysIn: Tile?, mods: Bool) {
+        // Your pointer in a tile, drawn at the same point of the picture from the pointer's current
+        // position (one picture behind your hand). Keys also go to a tile with the pointer parked on the
+        // canvas, because Chrome is the active app and its menu bar is on the stage. Modifiers are checked
+        // first: the app asks only while Command or Control is down.
+        let (keysIn, mods) = checkSystemAndShotKeysNow()
         if let t = inside, tiles[t.id] === t, let r = place(t) {
             refreshCursorShape()
             let at = drawnPointer(t, r, stagePoint: stageCursor)
             if at != handAt {
                 handStill = 0
                 handAt = at
+                Tile.noteDirectInput(scroll: false)
             } else {
                 handStill += 1
             }
@@ -904,6 +1206,7 @@ extension CanvasView {
             if at != handAt {
                 handStill = 0
                 handAt = at
+                Tile.noteDirectInput(scroll: false)
             } else {
                 handStill += 1
             }
@@ -930,6 +1233,15 @@ extension CanvasView {
         return (keysIn, mods)
     }
 
+    #if HOOKS
+        func testStepCamera(now: Double, shown: Double) {
+            stepCamera(now: now, shown: shown)
+        }
+        func testStepIdle(now: Double) {
+            stepIdle(now: now, budget: 0, most: 0, keysIn: nil, mods: false, pacing: false, parallaxActive: false)
+        }
+    #endif
+
     private func stepCamera(now: Double, shown: Double) {
         // Mark 95% progress for depth lift and click-in-tail handling without reconfiguring SCStreams mid-flight;
         // full LOD reconciliation runs cleanly on landing frame +1.
@@ -948,7 +1260,7 @@ extension CanvasView {
             } else {
                 cam = f.to
                 apply()
-                Self.landingLODDue = true
+                landingLODDue = true
                 streamsCheckDue = true
             }
         } else if let s = steering {
@@ -993,10 +1305,22 @@ extension CanvasView {
             }
             if modal == nil, let a = afterFlight {
                 afterFlight = nil
-                a()
-                focusTip()
-                // focusOn's raise and activation wait for the landing: at 99% of the way they cost
-                // 3 to 6 late frames. A panel opened mid-flight keeps it until it closes (closeModal wakes).
+                let gen = afterFlightGen
+                afterFlightPending = true
+                // Defer activation and focusTip out of stepCamera's synchronous CATransaction (matching
+                // drainLandingCallbacks and backIn) so concealed-flight keysHome -> NSApp.activate + syncHotKeys
+                // never stalls the landing tick for 10-12 ms.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.afterFlightGen == gen else { return }
+                    self.afterFlightPending = false
+                    guard !Tile.quitting, self.fly == nil else { return }
+                    if self.modal != nil {
+                        if self.afterFlight == nil { self.afterFlight = a }
+                        return
+                    }
+                    a()
+                    self.focusTip()
+                }
             }
         }
         // 95% of the way, or a hand took the view over: the others come back
@@ -1010,7 +1334,8 @@ extension CanvasView {
         // or a stream change wakes it. Pictures do not wake it (showPictures). Before this, at rest with 4
         // tiles at 30% zoom, ticks/s was 120, because a page that redraws every frame sent a picture every
         // tick and each one kept the link awake.
-        let keys = keysIn != nil && mods
+        let shotReady = !outOfSight && !stages.isEmpty && NSEvent.modifierFlags.contains([.command, .shift])
+        let keys = (keysIn != nil && mods) || shotReady
         let active =
             hasActiveMotion(now: now, budget: budget, most: most, keys: keys, pacing: pacing) || parallaxActive
         idle = active ? 0 : idle + 1
@@ -1018,8 +1343,12 @@ extension CanvasView {
         let full =
             fly == nil && steering == nil && drag == nil && (immersed || splitPair != nil)
             && (now >= lastMove || bg.isHidden)
-        // not before the window has the screen's size: the theme, not a black rim, shows until then
-        solid(splitPair != nil || page != nil || (full && focus.map { edgeToEdge($0) && $0.sizing == nil } == true))
+        // not before the window has its focus size: the theme, not a black rim, shows until then
+        solid(splitPair != nil || page != nil || (full && focus.map(focusFilled) == true))
+        if !Self.mayStir(solidActive: bg.isHidden, directActive: directTile != nil), !awake.isHidden {
+            awake.isHidden = true
+        }
+        syncSteadyLightForDirectScanout()
         if idle > 3 {
             Tile.lock.lock()
             Tile.asleep = true
@@ -1041,20 +1370,21 @@ extension CanvasView {
         let scale = max(window?.backingScaleFactor ?? 2, 1)
         let now = CACurrentMediaTime()
         if cursorLost, now < Self.cursorRetryAt { return }
-        // One read of the shape costs 4 to 13.5 ms (measured). With a seed: reuse cached bitmap immediately on
-        // hit, and only re-query on a new seed (or every 3 s as a safety check). Without a seed: every 200 ms.
-        guard !cursorReading, edgePast == 0 else { return }
+        // One read of the shape costs 4 to 13.5 ms (measured). With a seed: trust the WindowServer seed and reuse
+        // the cached bitmap indefinitely until the seed actually changes. Without a seed: poll every 200 ms.
+        guard !cursorReading, edgePast == 0 || lastCursorTransparent else { return }
         if cursorHasArtwork && fly != nil { return }
-        if let seed, seed != 0, Self.cursorCacheScale == scale, ticks % 360 != 0, let hit = Self.cursorCache[seed] {
+        if let seed, seed != 0, Self.cursorCacheScale == scale, let hit = Self.cursorCache[seed] {
             if Self.cursorAppliedSeed != seed || Self.cursorAppliedScale != scale {
                 Self.cursorAppliedSeed = seed
                 Self.cursorAppliedScale = scale
                 cursorSeen = seed
-                applyCursor(img: hit.img, size: hit.size, anchor: hit.anchor, scale: hit.scale)
+                applyCursor(
+                    img: hit.img, size: hit.size, anchor: hit.anchor, scale: hit.scale, transparent: hit.isTransparent)
             }
             if cursorHasArtwork { return }
         } else if cursorHasArtwork,
-            !(seed.map { $0 != cursorSeen || ticks % 360 == 0 } ?? (ticks % 24 == 0))
+            !(seed.map { $0 != cursorSeen } ?? (ticks % 24 == 0))
         {
             return
         }
@@ -1067,6 +1397,8 @@ extension CanvasView {
             let image = c.image
             let size = image.size
             let img = image.layerContents(forContentsScale: scale)
+            let cg = asCGImage(img) ?? image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            let transparent = seen != nil && cg.map(Self.isTransparentCGImage) == true
             let anchor = CGPoint(x: c.hotSpot.x / max(size.width, 1), y: 1 - c.hotSpot.y / max(size.height, 1))
             let ms = (CACurrentMediaTime() - c0) * 1000
             DispatchQueue.main.async {
@@ -1088,19 +1420,21 @@ extension CanvasView {
                         if Self.cursorCache.count >= 16, Self.cursorCache[seed] == nil {
                             Self.cursorCache.removeAll(keepingCapacity: true)
                         }
-                        Self.cursorCache[seed] = CursorCacheEntry(img: img, size: size, anchor: anchor, scale: scale)
+                        Self.cursorCache[seed] = CursorCacheEntry(
+                            img: img, size: size, anchor: anchor, scale: scale, isTransparent: transparent)
                     }
                 }
                 guard self.inside != nil || self.pipInside || !self.cursorHasArtwork else { return }
                 Self.cursorAppliedSeed = seed ?? -1
                 Self.cursorAppliedScale = scale
-                self.applyCursor(img: img, size: size, anchor: anchor, scale: scale)
+                self.applyCursor(img: img, size: size, anchor: anchor, scale: scale, transparent: transparent)
                 if ms > 4 { log(String(format: "slow: cursor shape %.1f ms, off the main thread", ms)) }
             }
         }
     }
-    private func applyCursor(img: Any, size: CGSize, anchor: CGPoint, scale: CGFloat) {
+    private func applyCursor(img: Any, size: CGSize, anchor: CGPoint, scale: CGFloat, transparent: Bool) {
         cursorHasArtwork = true
+        lastCursorTransparent = transparent
         if let h = hand {
             h.setCursor(contents: img, size: size, anchor: anchor, scale: scale)
         } else {
@@ -1111,11 +1445,26 @@ extension CanvasView {
         }
     }
 
+    /// Pure rule for whether the main-thread `CADisplayLink` must stay awake solely for pointer drawing:
+    /// needed for floating PiP, when `Hand` is unavailable, or for the first 50 ms on tile entry (`h.aim` + cursor
+    /// unhide). Once `Hand` owns 120 Hz cursor drawing on `chukki.hand`, main-thread ticks yield to `Hand`.
+    static func needsMainLinkForPointer(
+        inside: Bool, pipInside: Bool, hasHand: Bool, handStill: Int, sinceEnter: Double
+    ) -> Bool {
+        (pipInside && (handStill < 2 || sinceEnter < 0.15))
+            || (inside && (hasHand ? sinceEnter < 0.05 : (handStill < 2 || sinceEnter < 0.15)))
+    }
+
     /// Single predicate owning whether any feature needs the 120 Hz display link to keep ticking.
+    /// When `Hand` already draws the 120 Hz cursor off-main inside a tile (`inside != nil && hand != nil`), the main
+    /// display link does not need to spin at 120 Hz once initial cursor setup (`inAt`) finishes.
     func hasActiveMotion(now: Double, budget: Int, most: Int, keys: Bool, pacing: Bool) -> Bool {
-        fly != nil || steering != nil || Self.landingLODDue || budget < most || keys || pacing || mini?.held == true
+        let mainPointerActive = Self.needsMainLinkForPointer(
+            inside: inside != nil, pipInside: pipInside, hasHand: hand != nil, handStill: handStill,
+            sinceEnter: now - inAt)
+        return fly != nil || steering != nil || landingLODDue || budget < most || keys || pacing || mini?.held == true
             || mapPart != mapWant || playBar?.moving == true || lastMove > now || Backgrounds.isParallaxSpringRunning
-            || ((inside != nil || pipInside) && (handStill < 4 || now - inAt < 1))
+            || mainPointerActive
     }
 
     func report() {
@@ -1130,7 +1479,20 @@ extension CanvasView {
         for t in tiles.values {
             let was = moving(t)
             t.rate = t.frames
-            if moving(t) != was { anyMovingChanged = true }
+            let nowMoving = moving(t)
+            if nowMoving != was { anyMovingChanged = true }
+            if nowMoving {
+                t.overviewMovedRecently = true
+                t.overviewQuietTicks = 0
+            } else if t.overviewMovedRecently {
+                t.overviewQuietTicks += 1
+                if t.overviewQuietTicks >= 3 {
+                    t.overviewMovedRecently = false
+                    if t.lod.res > 0, t.lod.res < 1.0, t === focus || t.id == fullBefore {
+                        anyMovingChanged = true
+                    }
+                }
+            }
             if t.frames > maxFrames {
                 maxFrames = t.frames
                 maxTile = t
@@ -1148,15 +1510,20 @@ extension CanvasView {
             top = "-"
             widths = []
         } else {
-            f = tiles.values.map(\.frames).sorted()
-            top =
-                maxTile.map {
-                    "window \($0.id) at \($0.frames)/s, asked \($0.lod.fps)"
-                        + ($0.lod.fps >= stageHz
-                            ? " [stage frames: \($0.complete) new, \($0.idle) idle, \($0.skipped) not sent; longest stretch without a new picture \($0.longest); overwritten \($0.overwritten); screen: \(pacedTicks) frames, \(pacedRepeats) with no new picture; lag after the stage: mean \(lagN > 0 ? String(format: "%.1f", lagSum / Double(lagN)) : "-") ms, max \(String(format: "%.1f", lagMax)) ms]"
-                            : "")
-                } ?? "-"
             widths = tiles.values.map { ($0, $0.got) }
+            if hooks {
+                f = tiles.values.map(\.frames).sorted()
+                top =
+                    maxTile.map {
+                        "window \($0.id) at \($0.frames)/s, asked \($0.lod.fps)"
+                            + ($0.lod.fps >= stageHz
+                                ? " [stage frames: \($0.complete) new, \($0.idle) idle, \($0.skipped) not sent; longest stretch without a new picture \($0.longest); overwritten \($0.overwritten); screen: \(pacedTicks) frames, \(pacedRepeats) with no new picture; lag after the stage: mean \(lagN > 0 ? String(format: "%.1f", lagSum / Double(lagN)) : "-") ms, max \(String(format: "%.1f", lagMax)) ms]"
+                                : "")
+                    } ?? "-"
+            } else {
+                f = []
+                top = "-"
+            }
         }
         let perf = Perf.on ? tiles.mapValues { $0.takeSecond() } : [:]
         let paced = (pacedTicks, pacedRepeats)
@@ -1197,8 +1564,12 @@ extension CanvasView {
             // Not while the view moves or a tile is dragged or settles: a new stream mid-motion stretches 3 to
             // 6 frames (row 6 of review code-3). The next report at rest heals it. 2 px tolerance avoids false heals.
             let still = t0 - lastMove > 0.15 && drag == nil
+            // Use the active display's capture scale (matching Tile.setLOD and snapMatches) so moving from a 1x
+            // screen to a 2x Retina or 4K reach > 1 display heals any stale 1x stream immediately.
+            let captureScale = tileCaptureScale
+            Tile.captureScale = captureScale
             for (t, got) in widths where still && t.window != nil && got > 0 && t.lod == t.wanted {
-                let want = max(64, Int(t.size.width * 2 * t.lod.res))
+                let want = max(64, Int(t.size.width * captureScale * t.lod.res))
                 guard got + 2 < want, t0 - t.lodAt > 1, t.healed != want else {
                     if got + 2 >= want { t.healed = 0 }
                     continue
@@ -1210,10 +1581,6 @@ extension CanvasView {
                 )
                 t.setLOD(t.lod, fresh: true)
             }
-            // top: the tile with the most pictures and the rate its stream asks for, so a stream above its
-            // level-of-detail rate shows. link: stopped at rest (tick, idle).
-            let line =
-                "tiles=\(f.count) updating=\(f.filter { $0 > 0 }.count) pictures/s med=\(f.isEmpty ? 0 : f[f.count / 2]) max=\(f.last ?? 0) top=\(top) | captured=\(Int(mpx))Mpx/s reconfigs=\(Tile.reconfigs) | ticks/s=\(ticks) link=\(linkOn ? "running" : "stopped") worst gap=\(String(format: "%.1f", worstTick * 1000))ms | zoom=\(Int(cam.scale * 100))%"
             if panFrames > 0 {
                 log(
                     "pan: \(panEvents) events moved the view over \(panFrames) frames; \(panStarved) of those frames had no new event and still moved"
@@ -1225,17 +1592,25 @@ extension CanvasView {
             // Only a test copy has this row: Debug Mode's sec and sys rows say the same without the main thread.
             let ed = hooks ? energy.sample() : nil
             let nowSec = CACurrentMediaTime()
+            let curTicks = ticks
+            let curWorst = worstTick
+            let curReconfigs = Tile.reconfigs
             Tile.reconfigs = 0
             ticks = 0
             worstTick = 0
-            let cpu = clock()
+            let cpu = hooks ? clock() : 0
             if hooks {
+                // top: the tile with the most pictures and the rate its stream asks for, so a stream above its
+                // level-of-detail rate shows. link: stopped at rest (tick, idle).
+                let line =
+                    "tiles=\(f.count) updating=\(f.filter { $0 > 0 }.count) pictures/s med=\(f.isEmpty ? 0 : f[f.count / 2]) max=\(f.last ?? 0) top=\(top) | captured=\(Int(mpx))Mpx/s reconfigs=\(curReconfigs) | ticks/s=\(curTicks) link=\(linkOn ? "running" : "stopped") worst gap=\(String(format: "%.1f", curWorst * 1000))ms | zoom=\(Int(cam.scale * 100))%"
                 let cpuStr =
                     ed.map { String(format: "%.1f%%", $0.cpuPct) }
                     ?? "\(Int(Double(cpu - lastCPU) / Double(CLOCKS_PER_SEC) * 100))%"
                 let wkupStr = ed.map { String(format: " wkups=%.0f/s", $0.wakeupsPerSec) } ?? ""
                 let mem = ed?.memMB ?? footprintMB()
                 log(line + " | mem=\(mem)MB cpu=\(cpuStr)\(wkupStr)")
+                lastCPU = cpu
             }  // this app only; capture work inside the system is not in it
             if let ed {
                 let hot = ed.cpuPct >= 10 || mpx > 5 || ed.wakeupsPerSec >= 30
@@ -1251,11 +1626,10 @@ extension CanvasView {
             }
             // the numbers go to run.log only. Messages are toasts (Toast.swift); help is the coach line and the
             // shortcut sheet
-            lastCPU = cpu
         }
         endLostPress()  // CanvasView+Input.swift: a drag with no button down
         heldLooks()  // Loader.swift: Stop sharing, a window with no stream
-        let offSpaceIdle = !inMotion && window?.isOnActiveSpace == false && !linkOn && (f.last ?? 0) == 0 && !hooks
+        let offSpaceIdle = !inMotion && window?.isOnActiveSpace == false && !linkOn && maxFrames == 0 && !hooks
         offSpaceReport += 1
         if !offSpaceIdle || offSpaceReport % 5 == 0 {
             checkState()  // AppStates.swift: once a second on-screen, every 5 s idle off-space

@@ -10,8 +10,11 @@ struct HandMap: Equatable {
     func drawn(_ p: CGPoint) -> CGPoint {
         let x = p.x - r.minX
         let y = p.y - r.minY
+        let kx = r.width > 0 && v.width > 0 ? v.width / r.width : k
+        let ky = r.height > 0 && v.height > 0 ? v.height / r.height : k
         return CGPoint(
-            x: v.minX + (whole ? edgeOut(x, r.width) : x) * k, y: v.maxY - (whole ? edgeOut(y, r.height) : y) * k)
+            x: v.minX + (whole ? edgeOut(x, r.width) : x) * kx,
+            y: v.maxY - (whole ? edgeOut(y, r.height) : y) * ky)
     }
     /// Another app's panel at f on the hidden display lies in the window, and you see all of it there. Zoomed in you
     /// see a part of the window, and a popover at its bottom is in the part you do not see.
@@ -19,9 +22,9 @@ struct HandMap: Equatable {
         r.insetBy(dx: -2, dy: -2).contains(f)
             && [f.origin, CGPoint(x: f.maxX, y: f.maxY)].allSatisfy { b.insetBy(dx: -2, dy: -2).contains(drawn($0)) }
     }
-    /// A push at the screen's edge runs the real one past it until warp() has it back: you see it stay at the edge.
-    // on the hidden display, past your screen's bottom right corner
-    func holds(_ p: CGPoint) -> Bool { p.x >= stage.minX && p.y >= stage.minY }
+    /// True while `p` lies on the hidden stage rect (with 2 pt slack for edge pushes); checking full rect bounds
+    /// instead of `minX/minY` alone avoids misclassifying real-monitor points under staggered `up: true` layouts.
+    func holds(_ p: CGPoint) -> Bool { !stage.isEmpty && stage.insetBy(dx: -2, dy: -2).contains(p) }
     func onGlass(_ at: CGPoint) -> CGPoint {
         CGPoint(x: min(max(at.x, b.minX + 1), b.maxX - 1), y: min(max(at.y, b.minY + 1), b.maxY - 1))
     }
@@ -100,21 +103,31 @@ struct Pace {
 final class Hand: NSObject {
     let layer = CALayer(), host = CALayerHost()
     private let context: CAContext, lock = NSLock(), moved: () -> Void
-    // map, pace, quiet, moves: under lock; link, rest, restTap, was, still: this thread's
+    // map, pace, quiet, moves: under lock; link, rest, was, still: this thread's
     private var map: HandMap?, loop: CFRunLoop?, link: CADisplayLink!, rest: Timer!
-    private var restTap: CFMachPort?, restingNow = false
+    private var restingNow = false, restStartedAt = 0.0
+    /// Progressive idle-poll interval while resting inside a tile: 30 ms for the first 2 s, 100 ms up to 8 s,
+    /// then 250 ms (4 polls/s) so stationary reading/video watching avoids 33.3/s CoreGraphics IPCs without a tap.
+    static func restInterval(idleFor seconds: Double) -> Double {
+        if seconds < 2.0 { return 0.03 }
+        if seconds < 8.0 { return 0.10 }
+        return 0.25
+    }
     // Dedicated serial queue for put() so usleep and CGEvent polling never block the main thread.
     private let putQueue = DispatchQueue(label: "chukki.hand.put", qos: .userInteractive)
     private var putGen: UInt64 = 0, activePutToken: UInt64 = 0
     // quiet: until then nothing is added (a click this app makes); sentAt: the last addition; taken: macOS was
     // seen to take one; misses: those it did not, before that; putting: true while put() sleeps outside lock
-    private var pace: Pace?, quiet = 0.0, moves = HIDMoves(), sentAt = 0.0, taken = false, misses = 0, putting = false
+    private var pace: Pace?, quiet = 0.0, moves: HIDMoves?, sentAt = 0.0, lastAdd: (dx: Int32, dy: Int32) = (0, 0),
+        taken = false, misses = 0, putting = false
     private var pendingCursor: (contents: Any?, size: CGSize, anchor: CGPoint, scale: CGFloat)?
     private var pendingScale: CGFloat?
+    private var pendingRate: Float?
     #if HOOKS
         var landed: [Double] = []  // ms, this thread's; the test reads it at rest
     #endif
-    private var was = CGPoint.zero, still = 0, at: CGPoint?, scale: CGFloat = 2
+    private var was = CGPoint.zero, lastStage = CGPoint.zero, still = 0, stillSince = 0.0, at: CGPoint?,
+        scale: CGFloat = 2
     /// moved: your hand moves again after a rest, on the main thread.
     init?(_ view: NSView, moved: @escaping () -> Void) {
         guard NSClassFromString("CAContext") != nil, NSClassFromString("CALayerHost") != nil,
@@ -128,35 +141,13 @@ final class Hand: NSObject {
         link = view.displayLink(target: self, selector: #selector(beat(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 120, maximum: 120, preferred: 120)
         link.isPaused = true
-        rest = Timer(fire: .distantFuture, interval: 1.0 / 20, repeats: true) { [weak self] _ in self?.look() }
+        // Backoff-scheduled poll ONLY while resting inside a tile (0 wakeups otherwise), avoiding global
+        // CGEvent.tapCreate which registers persistent AXVisualSupportAgent Live Activity scenes in MenuBarAgent.
+        rest = Timer(fire: .distantFuture, interval: 1_000_000, repeats: true) { [weak self] _ in self?.look() }
         rest.tolerance = 0.01
         let t = Thread { [self] in
             link.add(to: .current, forMode: .common)
             RunLoop.current.add(rest, forMode: .common)
-            // Passive listen-only tap wakes Hand on the very first mouse/scroll event with 0 idle wakeups/s.
-            let mask: CGEventMask =
-                (1 << CGEventType.mouseMoved.rawValue) | (1 << CGEventType.leftMouseDragged.rawValue)
-                | (1 << CGEventType.rightMouseDragged.rawValue) | (1 << CGEventType.otherMouseDragged.rawValue)
-                | (1 << CGEventType.scrollWheel.rawValue)
-            let me = Unmanaged.passUnretained(self).toOpaque()
-            if let tap = CGEvent.tapCreate(
-                tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly, eventsOfInterest: mask,
-                callback: { _, type, event, refcon in
-                    guard let refcon else { return Unmanaged.passUnretained(event) }
-                    let h = Unmanaged<Hand>.fromOpaque(refcon).takeUnretainedValue()
-                    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                        if h.restingNow, let port = h.restTap { CGEvent.tapEnable(tap: port, enable: true) }
-                    } else {
-                        h.wakeFromTap()
-                    }
-                    return Unmanaged.passUnretained(event)
-                }, userInfo: me)
-            {
-                restTap = tap
-                let src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-                CFRunLoopAddSource(CFRunLoopGetCurrent(), src, .commonModes)
-                CGEvent.tapEnable(tap: tap, enable: false)
-            }
             lock.lock()
             loop = CFRunLoopGetCurrent()
             let due = map != nil
@@ -164,7 +155,12 @@ final class Hand: NSObject {
             pendingCursor = nil
             let queuedScale = pendingScale
             pendingScale = nil
+            let queuedRate = pendingRate
+            pendingRate = nil
             lock.unlock()
+            if let hz = queuedRate {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: hz, maximum: hz, preferred: hz)
+            }
             if let sc = queuedScale {
                 scale = sc
                 CATransaction.begin()
@@ -189,8 +185,16 @@ final class Hand: NSObject {
         t.name = "chukki.hand"
         t.qualityOfService = .userInteractive
         t.start()
+        // Open the IOHIDSystem service off the main thread so launch never blocks on synchronous IOServiceOpen IPC.
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            let hid = HIDMoves()
+            self.lock.lock()
+            self.moves = hid
+            self.lock.unlock()
+        }
     }
-    /// Tears down the display link, idle timer, passive event tap, and dedicated run loop so multiple canvases never leak.
+    /// Tears down the display link, idle timer, and dedicated run loop so multiple canvases never leak.
     func stop() {
         lock.lock()
         let l = loop
@@ -203,30 +207,61 @@ final class Hand: NSObject {
             guard let self else { return }
             self.link.invalidate()
             self.rest.invalidate()
-            if let tap = self.restTap {
-                CGEvent.tapEnable(tap: tap, enable: false)
-                CFMachPortInvalidate(tap)
-                self.restTap = nil
-            }
             CFRunLoopStop(l)
         }
         CFRunLoopWakeUp(l)
+    }
+    /// Caps the hand display link to the current display's refresh rate (e.g. 30-60 Hz on 4K HDMI, 120 Hz on ProMotion).
+    func setPreferredRate(_ hz: Float) {
+        let clamped = max(min(hz, 120), 30)
+        lock.lock()
+        let l = loop
+        if l == nil { pendingRate = clamped }
+        lock.unlock()
+        guard let l else { return }
+        CFRunLoopPerformBlock(l, CFRunLoopMode.commonModes.rawValue) { [weak self] in
+            self?.link.preferredFrameRateRange = CAFrameRateRange(
+                minimum: clamped, maximum: clamped, preferred: clamped)
+        }
+        CFRunLoopWakeUp(l)
+    }
+    /// True while `Hand` holds an active `HandMap` and drives cursor positioning off the main thread.
+    var isAimed: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return map != nil
     }
     /// Which window has the pointer, each frame and at each way in; nil: none, or the real pointer is about to
     /// jump (warp).
     func aim(_ m: HandMap?) {
         lock.lock()
-        let begins = m != nil && m != map
+        let wasMap = map
+        let begins = m != nil && m != wasMap
+        let ends = m == nil && wasMap != nil
         let l = loop  // a new map draws again, also with the hand at rest: the view moved under it
         map = m
         if m == nil {
             at = nil
             pace = nil
+            lastAdd = (0, 0)
+            putting = false
             putGen &+= 1
+            activePutToken &+= 1
+        } else if let m, let wasMap,
+            m.r != wasMap.r || m.stage != wasMap.stage || abs(m.k - wasMap.k) > 0.01
+        {
+            pace = nil
+            lastAdd = (0, 0)
         }
         lock.unlock()
-        if begins, let l {
-            CFRunLoopPerformBlock(l, CFRunLoopMode.commonModes.rawValue) { [weak self] in self?.run(true) }
+        if begins || ends, let l {
+            CFRunLoopPerformBlock(l, CFRunLoopMode.commonModes.rawValue) { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                let active = self.map != nil
+                self.lock.unlock()
+                self.run(active)
+            }
             CFRunLoopWakeUp(l)
         }
     }
@@ -385,26 +420,39 @@ final class Hand: NSObject {
             self.lock.unlock()
         }
     }
-    private func wakeFromTap() {
-        guard restingNow else { return }
+    /// Wakes a backed-off resting cursor immediately on click, scroll, key, or modifier activity.
+    func wakeFromInput() {
         lock.lock()
-        let on = map != nil
+        let l = loop
         lock.unlock()
-        guard on else { return run(false) }
-        run(true)
-        DispatchQueue.main.async(execute: moved)
+        guard let l else { return }
+        CFRunLoopPerformBlock(l, CFRunLoopMode.commonModes.rawValue) { [weak self] in
+            guard let self, self.restingNow else { return }
+            self.restStartedAt = CACurrentMediaTime()
+            if let p = CGEvent(source: nil)?.location, p != self.was {
+                self.run(true)
+                DispatchQueue.main.async(execute: self.moved)
+            } else {
+                let dt = Self.restInterval(idleFor: 0)
+                self.rest.tolerance = dt * 0.25
+                self.rest.fireDate = Date(timeIntervalSinceNow: dt)
+            }
+        }
+        CFRunLoopWakeUp(l)
     }
     private func run(_ on: Bool, resting: Bool = false) {
         still = 0
+        stillSince = 0
         was = .zero
         restingNow = resting
         link.isPaused = !on
-        if resting, let tap = restTap {
-            rest.fireDate = .distantFuture
-            CGEvent.tapEnable(tap: tap, enable: true)
+        if resting {
+            restStartedAt = CACurrentMediaTime()
+            let dt = Self.restInterval(idleFor: 0)
+            rest.tolerance = dt * 0.25
+            rest.fireDate = Date(timeIntervalSinceNow: dt)
         } else {
-            if let tap = restTap { CGEvent.tapEnable(tap: tap, enable: false) }
-            rest.fireDate = resting ? Date() : .distantFuture
+            rest.fireDate = .distantFuture
         }
     }
     @objc private func beat(_ link: CADisplayLink) {
@@ -425,18 +473,36 @@ final class Hand: NSObject {
         guard m.holds(p) else { return lock.unlock() }
         var c = pace ?? Pace(p)
         var add: (dx: Int32, dy: Int32) = (0, 0)
+        // At 1:1 scale (standard Retina or 100% Focus Mode), the real pointer already tracks the hand at glass speed,
+        // so skip HID relative-move adjustments and center-button state IPC.
         // ponytail: a middle-button drag goes at the window's scale, an added move would end it; send
         // NX_OMOUSEDRAGGED with the button's number if somebody misses it
-        if moves == nil || CGEventSource.buttonState(.combinedSessionState, button: .center) {
+        let stageMoved = p != lastStage
+        lastStage = p
+        if abs(m.k - 1) < 0.01 || moves == nil || CGEventSource.buttonState(.combinedSessionState, button: .center) {
             c = Pace(p)
+            lastAdd = (0, 0)
+        } else if !stageMoved, lastAdd != (0, 0) {
+            // If WindowServer dropped a relative HID add instead of moving the real cursor, reset pace cleanly
+            // after 20 ms rather than feeding `-add / k` backward into `c.at`.
+            if CACurrentMediaTime() - sentAt > 0.02 {
+                c = Pace(p)
+                lastAdd = (0, 0)
+            }
         } else {
+            if stageMoved { lastAdd = (0, 0) }
             c.take(p, m.k)
-            if CACurrentMediaTime() > quiet { add = c.owed(m.stage) }
+            // On scaled-up 4K Focus Mode (k > 1), coalesce sub-0.75 pt residuals while moving so tiny jitter does not
+            // fire 120 Hz IOHIDPostEvent calls while keeping cursor-to-page hit-test alignment within ~1.5 screen pt.
+            let needPost =
+                m.k <= 1 || !stageMoved || abs(c.at.x - c.due.x) >= 0.75 || abs(c.at.y - c.due.y) >= 0.75
+            if needPost, CACurrentMediaTime() > quiet { add = c.owed(m.stage) }
         }
         var probeLands: (sent: Double, p: CGPoint, add: (dx: Int32, dy: Int32))?
         if add != (0, 0) {
             let tSent = CACurrentMediaTime()
             sentAt = tSent
+            lastAdd = add
             if moves?.move(add.dx, add.dy) != true {
                 misses = 5
             } else if !taken {
@@ -445,6 +511,7 @@ final class Hand: NSObject {
             if misses > 4 {
                 moves = nil
                 c = Pace(p)
+                lastAdd = (0, 0)
                 log("pointer: macOS takes no added moves: in a zoomed-out window it goes at the window's scale")
             }
         }
@@ -471,19 +538,27 @@ final class Hand: NSObject {
         }
         if to == was {
             still += 1
-            if still > 60 {
+            if still == 1 { stillSince = CACurrentMediaTime() }
+            // Rest after 0.25 s stationary (rate-independent across 60 Hz 4K and 120 Hz ProMotion) so Hand does not
+            // keep ticking for a full 1.0 s on 60 Hz displays.
+            if CACurrentMediaTime() - stillSince >= 0.25 {
                 run(false, resting: true)
                 was = p
             }
             return
         }
+        // Wake CanvasView on the exact frame motion resumes after >= 2 stationary frames (when CanvasView.link may
+        // have already paused on 60 Hz monitors), preventing tile-exit or cursor-shape lag.
+        let wokeMain = still >= 2
         still = 0
+        stillSince = 0
         was = to
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.position = to
         CATransaction.commit()
         CATransaction.flush()
+        if wokeMain { DispatchQueue.main.async(execute: moved) }
         #if HOOKS
             if add != (0, 0) {  // how soon macOS has an added move in
                 let t = CACurrentMediaTime()
@@ -505,15 +580,21 @@ final class Hand: NSObject {
         }
         return false
     }
-    /// At rest: 120 looks a second at where the hand is, and no display link, so the screen may slow down.
+    /// At rest inside a tile: polls cursor position with progressive backoff (30 ms -> 100 ms -> 250 ms) while
+    /// the display link stays paused so the screen can drop refresh rate without installing a global event tap.
     private func look() {
         lock.lock()
         let on = map != nil
         lock.unlock()
         guard on else { return run(false) }
-        guard let p = CGEvent(source: nil)?.location, p != was else { return }
-        run(true)
-        DispatchQueue.main.async(execute: moved)
+        if let p = CGEvent(source: nil)?.location, p != was {
+            run(true)
+            DispatchQueue.main.async(execute: moved)
+            return
+        }
+        let dt = Self.restInterval(idleFor: CACurrentMediaTime() - restStartedAt)
+        rest.tolerance = dt * 0.25
+        rest.fireDate = Date(timeIntervalSinceNow: dt)
     }
 }
 // main thread, set once (CanvasView.init); nil: the classes are gone from macOS, and the main thread draws the

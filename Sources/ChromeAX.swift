@@ -39,14 +39,17 @@ func foreignOver(_ id: CGWindowID, pid: pid_t?, at p: CGPoint) -> String? {
 func isWebApp(_ a: NSRunningApplication?) -> Bool {
     a.map { isWebApp($0.bundleIdentifier, exe: $0.executableURL?.lastPathComponent) } ?? false
 }
-/// Recognizes macOS authentication UI processes (Touch ID / password unlock sheets for Safari Private Browsing).
+/// Recognizes macOS authentication UI processes (Touch ID, password unlock, Passkey/WebAuthn, TCC/Keychain prompts).
 func isSystemAuthOwner(name: String?, bundleID: String?) -> Bool {
     let bid = bundleID?.lowercased() ?? ""
-    if bid == "com.apple.localauthentication.uiagent" || bid == "com.apple.securityagent" || bid.contains("coreautha") {
+    if bid == "com.apple.localauthentication.uiagent" || bid == "com.apple.securityagent" || bid.contains("coreautha")
+        || bid == "com.apple.authenticationservicescore" || bid == "com.apple.usernotificationcenter"
+    {
         return true
     }
     let low = name?.lowercased() ?? ""
     return low.contains("coreautha") || low.contains("securityagent") || low.contains("localauthentication")
+        || low.contains("authenticationservicesagent") || low.contains("usernotificationcenter")
 }
 func isSystemAuthApp(_ app: NSRunningApplication?) -> Bool {
     guard let app else { return false }
@@ -132,13 +135,17 @@ func axWindows(_ pid: pid_t) -> [AXUIElement] {
 }
 
 /// All tab lists of a browser window (horizontal top bar and vertical sidebar), non-empty strips first.
-func findTabStrips(_ w: AXUIElement) -> [AXUIElement] {
+/// Pass a finite `deadline` (`CACurrentMediaTime()` clock) for bounded close-confirmation probes.
+func findTabStrips(_ w: AXUIElement, deadline: Double = .infinity) -> [AXUIElement] {
     var q = [w]
+    var qi = 0
     var n = 0
     var strips: [AXUIElement] = []
     // Never enter AXWebArea: asking a web area for its children turns on page accessibility for every tab.
-    while !q.isEmpty, n < 360 {
-        let e = q.removeFirst()
+    while qi < q.count, n < 360 {
+        if deadline.isFinite, CACurrentMediaTime() >= deadline { break }
+        let e = q[qi]
+        qi += 1
         let role = axString(e, kAXRoleAttribute)
         n += 1
         if role == kAXTabGroupRole {
@@ -147,7 +154,7 @@ func findTabStrips(_ w: AXUIElement) -> [AXUIElement] {
         }
         if role != "AXWebArea", role != "AXMenuBar", role != "AXMenu" { q += axKids(e) }
     }
-    guard strips.count > 1 else { return strips }
+    guard strips.count > 1, !deadline.isFinite || CACurrentMediaTime() < deadline else { return strips }
     let tagged = strips.map { ($0, !axKids($0).isEmpty) }
     return tagged.filter(\.1).map(\.0) + tagged.filter { !$0.1 }.map(\.0)
 }
@@ -450,9 +457,33 @@ func isBrowserWindow(_ title: String?, bundleID: String? = chromeID) -> Bool {
 private var otherDesktops: [CGWindowID: AXUIElement] = [:]
 private var otherScanAt = 0.0
 private var otherMissed: [CGWindowID: (at: Double, n: Int)] = [:]
+private var otherFailed: Set<CGWindowID> = []
+private var otherLastWant: Set<CGWindowID> = []
 private var otherScanning = false
 private let otherLock = NSLock()
 private let otherDesktopQueue = DispatchQueue(label: "chukki.other.desktops", qos: .utility)
+
+private let canvasAwayLock = NSLock()
+private var canvasAwayFlag = false
+
+/// Thread-safe mirror of CanvasView's out-of-sight state so background AX, CoreAudio, and MediaRemote
+/// queues can pause work off the main thread without touching AppKit windows.
+func setCanvasMediaAway(_ away: Bool) {
+    canvasAwayLock.lock()
+    canvasAwayFlag = away
+    canvasAwayLock.unlock()
+}
+
+func isCanvasMediaAway() -> Bool {
+    canvasAwayLock.lock()
+    defer { canvasAwayLock.unlock() }
+    return canvasAwayFlag
+}
+
+/// True when off-Space AX token brute-force scanning must stand down (canvas out of sight or screen locked, where
+/// macOS hides AX windows and scanning would waste 15,000+ IPC tries finding nothing).
+func shouldSkipOtherDesktopScan(away: Bool, locked: Bool) -> Bool { away || locked }
+
 /// Seconds before a window missed n scans in a row is looked for again.
 func missWait(_ n: Int) -> Double { 60 * Double(1 << min(max(n - 1, 0), 5)) }
 /// Non-blocking cache lookup that kicks off the 5,000-token scan on an independent `.utility` queue when due,
@@ -469,10 +500,21 @@ func otherDesktopWindowsAsync(
     otherLock.lock()
     otherDesktops = otherDesktops.filter { want.contains($0.key) }
     otherMissed = otherMissed.filter { want.contains($0.key) || now - $0.value.at < 60 }
-    let due = want.subtracting(otherDesktops.keys).filter { m in
-        otherMissed[m].map { now - $0.at >= missWait($0.n) + (rest ? 0 : 60) } ?? true
+    if want != otherLastWant {
+        otherFailed.removeAll()
+        otherLastWant = want
+    } else {
+        otherFailed.formIntersection(want)
     }
     let snapshot = otherDesktops
+    // Never run the 5,000-token AX brute-force scan while Chukki is out of sight or behind the lock screen.
+    if shouldSkipOtherDesktopScan(away: isCanvasMediaAway(), locked: screenLocked()) {
+        otherLock.unlock()
+        return snapshot
+    }
+    let due = want.subtracting(otherDesktops.keys).subtracting(otherFailed).filter { m in
+        otherMissed[m].map { now - $0.at >= missWait($0.n) + (rest ? 0 : 60) } ?? true
+    }
     guard !due.isEmpty, !otherScanning, now - otherScanAt > 10 else {
         otherLock.unlock()
         return snapshot
@@ -486,6 +528,7 @@ func otherDesktopWindowsAsync(
         var tried = 0
         var found: [CGWindowID: AXUIElement] = [:]
         var notFound: [CGWindowID] = []
+        var abortedAway = false
         for (pid, ids) in wanted {
             var missing = due.intersection(ids)
             guard !missing.isEmpty else { continue }
@@ -495,6 +538,10 @@ func otherDesktopWindowsAsync(
             let isDiaLike =
                 NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map(DiaAdapter.ownsBundle) == true
             for n in UInt64(0)..<5000 where !missing.isEmpty {
+                if n & 63 == 0, shouldSkipOtherDesktopScan(away: isCanvasMediaAway(), locked: screenLocked()) {
+                    abortedAway = true
+                    break
+                }
                 tried += 1
                 token.replaceSubrange(12..<20, with: withUnsafeBytes(of: n) { Data($0) })
                 guard let e = _AXUIElementCreateWithRemoteToken(token as CFData)?.takeRetainedValue(),
@@ -505,25 +552,74 @@ func otherDesktopWindowsAsync(
                 if isDiaLike { DiaAdapter.recordWindowAX(id: id, element: e) }
                 missing.remove(id)
             }
+            if abortedAway { break }
             notFound += missing
         }
         let finishedAt = CACurrentMediaTime()
+        var failCandidates: [CGWindowID] = []
         otherLock.lock()
         for (id, e) in found {
             otherDesktops[id] = e
             otherMissed[id] = nil
+            otherFailed.remove(id)
         }
-        for id in notFound { otherMissed[id] = (finishedAt, (otherMissed[id]?.n ?? 0) + 1) }
+        if !abortedAway {
+            for id in notFound {
+                let misses = (otherMissed[id]?.n ?? 0) + 1
+                otherMissed[id] = (finishedAt, misses)
+                if misses >= 3 { failCandidates.append(id) }
+            }
+        }
         otherScanning = false
         let totalCount = otherDesktops.count
         otherLock.unlock()
+
+        if !failCandidates.isEmpty {
+            // Query WindowServer outside `otherLock` so main-thread `clearOtherDesktopFailures()` never blocks on IPC,
+            // and never permanently suppress floating PiP windows whose Spaces can change on return.
+            var permanentFails: [CGWindowID] = []
+            for id in failCandidates {
+                let live = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first
+                if live.flatMap(pipOwner) == nil { permanentFails.append(id) }
+            }
+            if !permanentFails.isEmpty {
+                otherLock.lock()
+                for id in permanentFails where otherDesktops[id] == nil && (otherMissed[id]?.n ?? 0) >= 3 {
+                    otherFailed.insert(id)
+                }
+                otherLock.unlock()
+            }
+        }
         log(
-            "chrome: \(totalCount) window(s) on other desktops found in \(tried) tries, \(Int((finishedAt - t0) * 1000)) ms\(notFound.isEmpty ? "" : ", not found: \(notFound.sorted())")"
+            "chrome: \(totalCount) window(s) on other desktops found in \(tried) tries, \(Int((finishedAt - t0) * 1000)) ms\(abortedAway ? " (paused away)" : notFound.isEmpty ? "" : ", not found: \(notFound.sorted())")"
         )
         if !found.isEmpty { onFound() }
     }
     return snapshot
 }
+/// Clears off-Space AX lookup failures and backoff timers when returning to Chukki's Space so stranded windows and
+/// floating PiPs retry immediately.
+func clearOtherDesktopFailures() {
+    otherLock.lock()
+    otherFailed.removeAll()
+    otherMissed.removeAll()
+    otherScanAt = 0
+    otherLock.unlock()
+}
+#if HOOKS
+    func testSeedOtherDesktopFailure(_ id: CGWindowID, misses: Int = 3, scanAt: Double = 100) {
+        otherLock.lock()
+        otherMissed[id] = (CACurrentMediaTime(), misses)
+        otherFailed.insert(id)
+        otherScanAt = scanAt
+        otherLock.unlock()
+    }
+    func testOtherDesktopFailureCounts() -> (failed: Int, missed: Int, scanAt: Double) {
+        otherLock.lock()
+        defer { otherLock.unlock() }
+        return (otherFailed.count, otherMissed.count, otherScanAt)
+    }
+#endif
 /// Read-only lookup into the shared other-desktop AX cache without mutating it or tripping the 10 s global scan gate.
 func cachedOtherDesktopWindow(_ id: CGWindowID) -> AXUIElement? {
     otherLock.lock()

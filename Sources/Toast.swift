@@ -36,6 +36,29 @@ func glass(_ size: NSSize, radius: CGFloat) -> (panel: NSView, content: NSView) 
     panel.frame = NSRect(origin: .zero, size: size)
     return (panel, content)
 }
+/// Pauses live backdrop blur sampling on glass bars while keeping `view.isHidden == false` so VoiceOver and keyboard
+/// shortcuts stay intact. On macOS 26+, `NSGlassEffectView` owns the bar's content sublayers, so only hide its layer
+/// when the bar is faded out or hidden (`allowHideLayer` and `alphaValue < 0.01 || isHidden`), never while visible
+/// out-of-sight (which would pop in during a Space swipe back to Chukki).
+func setGlassActive(_ view: NSView?, _ active: Bool, allowHideLayer: Bool = true) {
+    guard let view else { return }
+    let hideGlassLayer = !active && allowHideLayer && (view.alphaValue < 0.01 || view.isHidden)
+    func apply(_ target: NSView) {
+        if let v = target as? NSVisualEffectView {
+            let want: NSVisualEffectView.State = active ? .active : .inactive
+            if v.state != want { v.state = want }
+        } else if #available(macOS 26.0, *), target is NSGlassEffectView {
+            if let l = target.layer, l.isHidden != hideGlassLayer {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                l.isHidden = hideGlassLayer
+                CATransaction.commit()
+            }
+        }
+    }
+    apply(view)
+    for sub in view.subviews { apply(sub) }
+}
 /// Machined edges: one static bezel on every glass panel. Inside, a 1 point ring of light (white 0.16 at the top to
 /// 0.04 at the bottom); outside, a 0.5 point dark line (Paper: a light ring 0.70, a black line 0.10), so the edge
 /// holds on any background. Increase Contrast: a 1 point line of the ink at 0.5. Set at creation and by paintInk.
@@ -390,6 +413,22 @@ final class Press: NSButton {
     // The last word of the tracking area: a menu opened from this button ate the pointer's way out, and the
     // highlight stayed.
     private var over = false
+    #if HOOKS
+        var isHoveredForTest: Bool { over }
+    #endif
+    /// Clears transient hover and press state before detaching a reused button so it never reopens highlighted.
+    func resetHover() {
+        over = false
+        guard let l = layer else { return }
+        l.removeAnimation(forKey: "hover")
+        l.removeAnimation(forKey: "press")
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        l.backgroundColor = ground?.cgColor
+        l.transform = CATransform3DIdentity
+        l.opacity = 1
+        CATransaction.commit()
+    }
     override func mouseEntered(with e: NSEvent) {
         over = true
         fill(0.10, Tokens.hoverIn)
@@ -553,14 +592,10 @@ extension CanvasView {
                 if text == Copy.Toast.stageManager { self?.stageManagerSeen = true }
                 self?.hideToast()
             })
-        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
-        let tx: CGFloat = 16
-        let ty: CGFloat =
-            (isTop ? 16 : CanvasView.aboveBar) + (coach.map { $0.isHidden ? 0 : $0.frame.height + 8 } ?? 0)
-        p.setFrameOrigin(NSPoint(x: tx, y: ty))
         addSubview(p)
-        rise(p)
         toast = p
+        layoutToastAndCoach()
+        rise(p)
         toastActs = action != nil
         layoutClock()  // the clock steps aside while a toast shows
         NSAccessibility.post(
@@ -647,12 +682,11 @@ extension CanvasView {
         let from = coach?.alphaValue ?? 0
         coach?.removeFromSuperview()  // made again (a new ink, new keys): it goes on from what you see
         let p = pill(Copy.coach())
-        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
-        p.setFrameOrigin(NSPoint(x: 16, y: isTop ? 16 : CanvasView.aboveBar))
         p.alphaValue = from
         p.isHidden = shownState != .ok  // a state card says what to do first
         addSubview(p, positioned: .below, relativeTo: toolbar)  // under a modal's blur too
         coach = p
+        layoutToastAndCoach()
         NSAnimationContext.runAnimationGroup {
             $0.duration = Tokens.hoverOut
             $0.timingFunction = easeOut
@@ -674,6 +708,26 @@ extension CanvasView {
             $0.timingFunction = easeOut
             c.animator().alphaValue = 0
         }) { c.removeFromSuperview() }
+    }
+    /// Positions the toast and coach line clear of a left/right Dock and clamped inside the current canvas bounds.
+    func layoutToastAndCoach() {
+        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
+        let minX = 16 + leftDockClearance()
+        let rightClear = rightDockClearance()
+        let baseY: CGFloat = isTop ? 16 : CanvasView.aboveBar
+        if let c = coach {
+            let x = max(16, min(minX, bounds.maxX - c.frame.width - 16 - rightClear))
+            let maxY = max(16, bounds.maxY - c.frame.height - 16 - notchOverlap)
+            let pt = NSPoint(x: x.rounded(), y: min(baseY, maxY).rounded())
+            if c.frame.origin != pt { c.setFrameOrigin(pt) }
+        }
+        if let p = toast {
+            let coachOffset = coach.map { $0.isHidden ? 0 : $0.frame.height + 8 } ?? 0
+            let x = max(16, min(minX, bounds.maxX - p.frame.width - 16 - rightClear))
+            let maxY = max(16, bounds.maxY - p.frame.height - 16 - notchOverlap)
+            let pt = NSPoint(x: x.rounded(), y: min(baseY + coachOffset, maxY).rounded())
+            if p.frame.origin != pt { p.setFrameOrigin(pt) }
+        }
     }
 }
 

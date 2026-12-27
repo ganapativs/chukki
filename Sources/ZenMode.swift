@@ -146,7 +146,11 @@ final class ZenPillView: NSView {
         for b in eqBars { b.backgroundColor = barColor }
         lockDot.isHidden = !locked
         eqWrap.isHidden = !music
-        if music && !calm && !ProcessInfo.processInfo.isLowPowerModeEnabled {
+        let visibleInWindow =
+            !NSApp.isHidden
+            && (window == nil
+                || (window?.occlusionState.contains(.visible) != false && window?.isOnActiveSpace != false))
+        if music && !calm && !ProcessInfo.processInfo.isLowPowerModeEnabled && visibleInWindow {
             startPulse()
         } else {
             eqBars.forEach { $0.removeAllAnimations() }
@@ -272,9 +276,11 @@ extension CanvasView {
                         guard let self, self.zenState.gen == gen, self.zenActive else { return }
                         v?.isHidden = true
                         v?.layer?.removeAnimation(forKey: "zenCollapse")
+                        setGlassActive(v, false)
                     }
                 }
                 if showNow {
+                    setGlassActive(pill, !outOfSight, allowHideLayer: false)
                     pill.alphaValue = 0
                     if let l = pill.layer {
                         let pop = Tokens.spring("transform", Tokens.panelOpen)
@@ -289,6 +295,7 @@ extension CanvasView {
                     }
                 } else {
                     pill.alphaValue = 0
+                    setGlassActive(pill, false)
                 }
                 if !showNow { pill.stopPulse() }
             } else {
@@ -299,8 +306,10 @@ extension CanvasView {
                     v.layer?.transform = CATransform3DIdentity
                     v.alphaValue = 0
                     v.isHidden = true
+                    setGlassActive(v, false)
                 }
                 pill.alphaValue = showNow ? 1 : 0
+                setGlassActive(pill, showNow && !outOfSight, allowHideLayer: !showNow)
                 if !showNow { pill.stopPulse() }
             }
             fadeBars()
@@ -317,11 +326,16 @@ extension CanvasView {
                     }) { [weak self] in
                         guard let self, self.zenState.gen == gen, !self.zenActive else { return }
                         pill.isHidden = true
+                        setGlassActive(pill, false)
                     }
                 } else {
                     pill.alphaValue = 0
                     pill.isHidden = true
+                    setGlassActive(pill, false)
                 }
+            }
+            let coveredTile = inside.map {
+                (fly?.to ?? cam).toView(spillOf === $0 ? $0.layer.frame.union(spill.frame) : $0.layer.frame)
             }
             for v in bottomViews {
                 let fromNow = v.layer?.presentation()?.transform
@@ -338,7 +352,10 @@ extension CanvasView {
                 guard shouldShow else { continue }
                 v.isHidden = false
                 let hideChrome = immersed || splitPair != nil
-                if !hideChrome || barsUp {
+                let hiddenByTile = !hideChrome && barHidden(coveredTile, bar: v.frame) && !barsNear
+                if (!hideChrome || barsUp) && !hiddenByTile {
+                    // Activate glass before the expand spring so bars never animate in hidden or unblurred.
+                    setGlassActive(v, !outOfSight, allowHideLayer: false)
                     if animated, !calm, let l = v.layer {
                         let dx = centerX - v.frame.midX
                         let expand = Tokens.spring("transform", Tokens.panelOpen)
@@ -357,6 +374,8 @@ extension CanvasView {
                     } else {
                         v.alphaValue = 1
                     }
+                } else {
+                    v.alphaValue = 0
                 }
             }
             layoutShelf()
@@ -396,6 +415,11 @@ extension CanvasView {
     func syncZenStatus() {
         guard zenActive, let pill = zenPillView else { return }
         layoutZen()
-        if pill.alphaValue < 0.01 { pill.stopPulse() }
+        if outOfSight || pill.alphaValue < 0.01 {
+            pill.stopPulse()
+            setGlassActive(pill, false, allowHideLayer: pill.alphaValue < 0.01)
+        } else {
+            setGlassActive(pill, true)
+        }
     }
 }

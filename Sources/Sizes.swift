@@ -138,8 +138,31 @@ func copyPicture(_ picture: Any?, contentsRect r: CGRect = CGRect(x: 0, y: 0, wi
 }
 
 private let snapSRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+private let snapP3 = CGColorSpace(name: CGColorSpace.displayP3) ?? snapSRGB
+private let snapBGRA = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+
+/// Reads the IOSurface's declared RGB color space when present so CoreGraphics skips gamut conversion during
+/// downscaling, falling back to Display P3.
+private func surfaceColorSpace(_ s: IOSurface) -> CGColorSpace {
+    let ref = unsafeBitCast(s, to: IOSurfaceRef.self)
+    if let val = IOSurfaceCopyValue(ref, kIOSurfaceColorSpace) {
+        if CFGetTypeID(val) == CFStringGetTypeID(),
+            let cs = CGColorSpace(name: unsafeBitCast(val, to: CFString.self)), cs.model == .rgb
+        {
+            return cs
+        }
+        if CFGetTypeID(val) == CFDataGetTypeID(),
+            let cs = CGColorSpace(iccData: unsafeBitCast(val, to: CFData.self)), cs.model == .rgb
+        {
+            return cs
+        }
+    }
+    return snapP3
+}
+
 /// Captures a bounded crisp CGImage snapshot from an IOSurface or CGImage (Saver.swift's small pictures).
-/// Uses a zero-copy CGDataProvider wrap while the IOSurface is read-locked so only the final downscaled buffer is allocated.
+/// Uses a zero-copy CGDataProvider wrap while the IOSurface is read-locked and draws into matching native
+/// little-endian BGRA in the source color space so CoreGraphics skips both channel swizzles and gamut conversion.
 func snapshotSurface(
     _ surface: Any?, contentsRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1), maxDim: CGFloat = 1280
 )
@@ -163,12 +186,13 @@ func snapshotSurface(
         if scale >= 1 { return cropped }
         let dw = max(1, Int((CGFloat(cropped.width) * scale).rounded()))
         let dh = max(1, Int((CGFloat(cropped.height) * scale).rounded()))
+        let dstSpace = (cropped.colorSpace?.model == .rgb ? cropped.colorSpace : nil) ?? snapP3
         // A row of the shrunk picture holds its pixels and nothing more (dw * 4, here and below). Left to
         // CoreGraphics, a row ends in spare bytes when the width is no multiple of 8, and the tile is drawn slanted.
         guard
             let dst = CGContext(
                 data: nil, width: dw, height: dh, bitsPerComponent: 8, bytesPerRow: dw * 4,
-                space: snapSRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                space: dstSpace, bitmapInfo: snapBGRA)
         else { return cropped }
         dst.interpolationQuality = .medium
         dst.draw(cropped, in: CGRect(x: 0, y: 0, width: dw, height: dh))
@@ -184,12 +208,12 @@ func snapshotSurface(
     defer { IOSurfaceUnlock(s, .readOnly, nil) }
     let bpr = IOSurfaceGetBytesPerRow(s)
     guard bpr >= w * 4, bpr * h > 0 else { return nil }
+    let space = surfaceColorSpace(s)
     guard
         let provider = CGDataProvider(dataInfo: nil, data: base, size: bpr * h, releaseData: { _, _, _ in }),
         let wrapped = CGImage(
-            width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bpr, space: snapSRGB,
-            bitmapInfo: CGBitmapInfo(
-                rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue),
+            width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bpr, space: space,
+            bitmapInfo: CGBitmapInfo(rawValue: snapBGRA),
             provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     else { return nil }
     let iw = CGFloat(w)
@@ -209,7 +233,7 @@ func snapshotSurface(
     guard
         let dst = CGContext(
             data: nil, width: dw, height: dh, bitsPerComponent: 8, bytesPerRow: dw * 4,
-            space: snapSRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            space: space, bitmapInfo: snapBGRA)
     else { return nil }
     dst.interpolationQuality = .medium
     dst.draw(cropped, in: CGRect(x: 0, y: 0, width: dw, height: dh))
@@ -394,6 +418,12 @@ extension CanvasView {
         }
     }
 
+    func isResizeInFlight(_ id: CGWindowID) -> Bool {
+        axResizeLock.lock()
+        defer { axResizeLock.unlock() }
+        return axResizeInFlight.contains(id)
+    }
+
     /// The tile's model frame from its size and zoom, around `centre` (its own centre if nil). Inside the
     /// caller's transaction or none: no implicit motion. moving: the tile springs or follows the hand. The
     /// title then only shrinks and the ring's width waits (layoutLabel); the pass at rest (updateLOD) gives the
@@ -421,6 +451,7 @@ extension CanvasView {
         t.layer.position = CGPoint(x: r.midX, y: r.midY)
         // 10 points at the window's own size: a tile you made small had 37 in focus, over Chrome's buttons
         t.layer.cornerRadius = Chrome.radius * t.zoom
+        syncFocusTileScanout(t)
         t.shadow.bounds = t.layer.bounds.insetBy(dx: -Chrome.margin, dy: -Chrome.margin)
         t.shadow.position = t.layer.position
         for l in t.layer.sublayers ?? [] { l.frame = t.layer.bounds }  // the veil, a placeholder's face
@@ -518,7 +549,7 @@ extension CanvasView {
         let s = CGSize(width: min(want.width, cap.width).rounded(), height: min(want.height, cap.height).rounded())
         guard page?.id != t.id else { return }  // the whole hidden display is its size until its page is out (pageEnd)
         guard let ax = t.ax, !places.isEmpty else { return showToast(Copy.Toast.stillOpening) }
-        let at = places[t.slot % places.count].origin
+        let at = place(t)?.origin ?? places[t.slot % places.count].origin
         let id = t.id
         log("size: window \(id) asked \(Int(s.width))x\(Int(s.height))")
         if let w = t.want {
@@ -540,7 +571,8 @@ extension CanvasView {
     func takeSize(_ t: Tile, _ got: CGSize) {
         let cap =
             page?.id == t.id
-            ? stageRect(t)?.size ?? t.size : whole(t) ? CanvasView.tileSize : CanvasView.workSize
+            ? (pageWideCrop?.size ?? stageRect(t)?.size ?? t.size)
+            : whole(t) ? CanvasView.tileSize : CanvasView.workSize
         // 64: a 0 size from Accessibility gave Int(inf) in a stream size, a trap (BREAK-IT 15)
         let s = CGSize(width: min(max(got.width, 64), cap.width), height: min(max(got.height, 64), cap.height))
         let old = t.size
@@ -555,8 +587,8 @@ extension CanvasView {
         if directTile === t { endDirect(keep: true) }
         newShape(t)
         t.sizing = (at, nil, old, t.morphHold?.firstSig)
-        // a part of the stage: the new size's part, before the stream changes below
-        if let r = t.region { t.region = CGRect(origin: r.origin, size: s) }
+        // a part of the stage: update origin from `place(t)` as well as size so 1-place Split ratio/swap moves align.
+        if let r = t.region { t.region = CGRect(origin: place(t)?.origin ?? r.origin, size: s) }
         // into focus: the sharper picture and the new size in one change of the stream, not two 10 to 60 ms
         // apart (tick waits while the size is asked)
         if t.lod.res > 0, t.wanted.fps > 0 { t.lod = t.wanted }
@@ -602,9 +634,12 @@ extension CanvasView {
     /// that size (show), or after 150 ms.
     func sized(_ t: Tile, late: Bool = false) {
         guard let w = t.sizing else { return }
+        let keepSeen = currentScreenPointerForReanchor(t)
         t.sizing = nil
-        let seen = focus === t && fly == nil && steering == nil && cam.near(tileView(t))
-        let at = inside === t ? CGEvent(source: nil).flatMap { onCanvas(t, $0.location) } : nil
+        // Test pre-resize framing against `w.oldSize` because `takeSize` already updated `t.size`.
+        let seen =
+            focus === t && fly == nil && steering == nil
+            && (cam.near(tileView(t, size: w.oldSize)) || cam.near(tileView(t)))
         let a = t.layer.frame
         let oldPicture = t.layer.contents
         let oldRect = t.layer.contentsRect
@@ -624,15 +659,30 @@ extension CanvasView {
         if !liveDragging {
             grow(t, from: a, oldPicture: oldPicture, oldRect: oldRect)
         }
-        if let at, let q = onStage(t, at) {
-            warp(q)
-            seenAt = at
-        }  // the window grew or shrank about its middle: the pointer you see stays where it is
-        if seen, !cam.near(tileView(t)) { glide(to: tileView(t)) }  // Chrome gave another size than asked
+        if page?.id == t.id {
+            cam = tileView(t)
+            fly = nil
+            steering = nil
+            apply()
+        } else if !liveDragging, pageCover == nil, pageExiting != t.id, seen, !cam.near(tileView(t)) {
+            glide(to: tileView(t))
+        }  // Chrome gave another size than asked, or a Near-Full preset changed dimensions
+        // Reanchor after final frame and camera snap so the visible cursor stays fixed and `hand` stays aimed.
+        // If a non-PageFull tile shrank out from under `keepSeen` at rest, exit cleanly instead of trapping inside.
+        if let keepSeen {
+            if page?.id != t.id, fly == nil, !screenRect(t).contains(keepSeen) {
+                endInside(why: "edge", to: keepSeen, yours: true)
+                warp(keepSeen)
+                seenAt = keepSeen
+            } else {
+                reanchorPointerPreservingSeenAt(t, keep: keepSeen)
+            }
+        }
         log(
             "size: window \(t.id) shown at \(Int(t.size.width))x\(Int(t.size.height)) after \(Int((CACurrentMediaTime() - w.at) * 1000)) ms\(late ? ", no picture of that size came" : "")"
         )
         if !liveDragging {
+            if pile(t) != nil, fan == nil, splitPair == nil, full == nil { layPiles() }
             savePlaces()
             layoutMap()
         }
@@ -642,6 +692,8 @@ extension CanvasView {
     /// (e.g. narrow mobile/tablet ↔ full screen) cross-dissolve a ghost of the previous picture while the new
     /// layout fades in, eliminating stretched-pixel flicker completely.
     private func grow(_ t: Tile, from a: CGRect, oldPicture: Any?, oldRect: CGRect) {
+        // Full-screen enter/exit snaps atomically behind the opaque cinema curtain so no ghost crossfade or scale wobble runs.
+        guard page == nil, pageCover == nil else { return }
         let b = t.layer.frame
         let kx = a.width / max(b.width, 1)
         let ky = a.height / max(b.height, 1)

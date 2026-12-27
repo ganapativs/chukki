@@ -9,7 +9,14 @@ enum Chrome {
     /// 0.75 (the dragged strength). A tile shows it at rest by opacity (0.45 of 0.75, Paper 0.24). The middle
     /// is cut out so a fading tile shows no black slab. Then a contact line, blur 1.5 at 0.6, tight on the
     /// edge.
-    static let margin: CGFloat = 56, radius: CGFloat = 10, side = 2 * (margin + radius) + 2
+    static let margin: CGFloat = 56
+    /// Matches macOS 26+ 16 pt continuous window corners plus 1 pt of dark AA fringe so corners clip cleanly
+    /// with zero interior loss and zero extra compositor passes.
+    static let radius: CGFloat = {
+        if #available(macOS 26.0, *) { return 17 }
+        return 10
+    }()
+    static let side = 2 * (margin + radius) + 2
     static let shadow: CGImage? = {
         let k: CGFloat = 2
         let inner = (side - 2 * margin) * k  // pixels: Core Graphics does not scale shadow values by the transform
@@ -31,6 +38,47 @@ enum Chrome {
         c.fillPath()
         return c.makeImage()
     }()
+    /// Pre-baked 9-slice focus glow per colour (blur 8, alpha 0.30, centre cleared): gives the same soft halo around
+    /// the focused window without a live offscreen shadow pass over a 120 Hz tile.
+    static let glowMargin: CGFloat = 20, glowRadius: CGFloat = radius + 2, glowSide = 2 * (glowMargin + glowRadius) + 2
+    private static var glowCache: [String: CGImage] = [:]
+    static func glow(for color: NSColor) -> CGImage? {
+        let s = color.usingColorSpace(.sRGB) ?? color
+        let key = String(
+            format: "%.3f,%.3f,%.3f", s.redComponent, s.greenComponent, s.blueComponent)
+        if let hit = glowCache[key] { return hit }
+        if glowCache.count >= 16 { glowCache.removeAll(keepingCapacity: true) }
+        let k: CGFloat = 2
+        let inner = (glowSide - 2 * glowMargin) * k
+        guard let c = Backgrounds.context(Int(glowSide * k), Int(glowSide * k)) else { return nil }
+        let shape = CGPath(
+            roundedRect: CGRect(x: glowMargin * k, y: glowMargin * k, width: inner, height: inner),
+            cornerWidth: glowRadius * k, cornerHeight: glowRadius * k, transform: nil)
+        c.setShadow(offset: .zero, blur: 8 * k, color: s.withAlphaComponent(0.30).cgColor)
+        c.addPath(shape)
+        c.setFillColor(s.cgColor)
+        c.fillPath()
+        c.setShadow(offset: .zero, blur: 0, color: nil)
+        c.setBlendMode(.clear)
+        c.addPath(shape)
+        c.fillPath()
+        guard let img = c.makeImage() else { return nil }
+        glowCache[key] = img
+        return img
+    }
+    /// Per-ring 9-slice glow sublayer so multiple CanvasView instances never share a single CALayer.
+    static func ringGlow(in ring: CALayer) -> CALayer {
+        if let existing = ring.sublayers?.first(where: { $0.name == "ringGlow" }) { return existing }
+        let l = CALayer()
+        l.name = "ringGlow"
+        l.contentsScale = 2
+        let c = (glowMargin + glowRadius) / glowSide
+        l.contentsCenter = CGRect(x: c, y: c, width: 2 / glowSide, height: 2 / glowSide)
+        l.actions = still("position", "bounds", "transform", "contents", "opacity", "hidden")
+        l.isHidden = true
+        ring.insertSublayer(l, at: 0)
+        return l
+    }
     /// A layer's actions with no implicit animation for the keys named: a change of them shows at once.
     static func still(_ keys: String...) -> [String: CAAction] {
         Dictionary(uniqueKeysWithValues: keys.map { ($0, NSNull() as CAAction) })
@@ -169,13 +217,22 @@ extension CanvasView {
         // Origin at the strip's, so the label keeps its coordinates; a bounds change here draws nothing
         // (layoutLabel).
         clip.addSublayer(t.label)
+        t.actionsBox.anchorPoint = .zero
+        t.actionsBox.position = .zero
+        t.actionsBox.actions = still
+        t.actionsBox.isHidden = true
         for l in [
             t.keyCap, t.keyText, t.browserMark, t.mono, t.monoText, t.dot, clip, t.label, t.stateMark,
             t.hideMark, t.focusMark, t.moreMark, t.closer,
         ] {
             l.actions = still
-            if l !== t.keyText, l !== t.monoText, l !== t.label { t.strip.addSublayer(l) }
+            if l === t.hideMark || l === t.focusMark || l === t.moreMark || l === t.closer {
+                t.actionsBox.addSublayer(l)
+            } else if l !== t.keyText, l !== t.monoText, l !== t.label {
+                t.strip.addSublayer(l)
+            }
         }
+        t.strip.addSublayer(t.actionsBox)
         t.keyCap.actions?["backgroundColor"] = nil  // the cap's colour eases with the focus (focusRingFade)
         world.addSublayer(t.strip)
         paintCap(t)
@@ -188,25 +245,31 @@ extension CanvasView {
         t.hideMark.contents = headMarks[isConcealed(t) ? "reveal" : "conceal"]
         if inSplit(t) { paintSeamEyes() }
     }
+    /// Priority state-mark icon key: audio/recording > Always-Live pin > power-saver leaf.
+    func stateMarkKey(_ t: Tile) -> String? {
+        let pinned = isPinnedLive(t)
+        if t.media == .recording { return "recording" }
+        if t.media == .audio { return pinned ? "audioPin" : "audio" }
+        if pinned { return "pin" }
+        if t.paused == .shared { return "saver" }
+        return nil
+    }
+    /// Single source of truth for state-mark visibility: hides below 76 pt strip width so narrow split halves
+    /// never collide the state icon with the key cap or close button. Uses `contents != nil` (owned by
+    /// `updateStateMark`) so `layoutStrip` never unhides the leaf before `setSaver` initializes `peekPx`.
+    func shouldShowStateMark(_ t: Tile, stripWidth W: CGFloat) -> Bool {
+        W >= 76 && t.stateMark.contents != nil
+    }
     /// Single priority left-side status indicator: audio/recording > Always-Live pin > power-saver leaf.
     func updateStateMark(_ t: Tile, animate: Bool = false) {
-        let pinned = isPinnedLive(t)
-        let key: String?
-        if t.media == .recording {
-            key = "recording"
-        } else if t.media == .audio {
-            key = pinned ? "audioPin" : "audio"
-        } else if pinned {
-            key = "pin"
-        } else if t.paused == .shared {
-            key = "saver"
-        } else {
-            key = nil
-        }
+        let key = stateMarkKey(t)
+        let W = t.layer.bounds.width * cam.scale
         let wasHidden = t.stateMark.isHidden
-        if let key {
-            t.stateMark.contents = headMarks[key]
-            if animate && wasHidden {
+        t.stateMark.contents = key.flatMap { headMarks[$0] }
+        let show = shouldShowStateMark(t, stripWidth: W)
+        let animatedIn = show && animate && wasHidden
+        if show {
+            if animatedIn {
                 t.stateMark.blend(hidden: false, Tokens.focusRingFade)
             } else {
                 t.stateMark.removeAnimation(forKey: "blend")
@@ -216,15 +279,16 @@ extension CanvasView {
             t.stateMark.removeAnimation(forKey: "blend")
             t.stateMark.isHidden = true
         }
-        if wasHidden != t.stateMark.isHidden { layoutStrip(t) }
+        if wasHidden != t.stateMark.isHidden { layoutStrip(t, keepStateBlend: animatedIn) }
     }
 
     /// Consolidated strip layout (max 3 left slots, 3 right hover icons):
     /// Left: [keyCap (colour-tinted) or dot] [single priority stateMark] [profile initial] [title].
     /// Custom names replace the page title directly so the strip never shows duplicate text.
-    func layoutStrip(_ t: Tile, animated: Bool = false) {
+    func layoutStrip(_ t: Tile, animated: Bool = false, keepStateBlend: Bool = false) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        t.stripIconsDirty = false
         let x0 = t.label.position.x
         var x: CGFloat = 8
         let key = t.keyText.string as? String ?? ""
@@ -246,9 +310,14 @@ extension CanvasView {
         } else {
             t.dot.blend(hidden: true)
         }
-        t.stateMark.position.x = t.stateMark.isHidden ? -100 : x
-        if !t.stateMark.isHidden { x += 21 }
         let stripW = t.layer.bounds.width * cam.scale
+        let showState = shouldShowStateMark(t, stripWidth: stripW)
+        if !keepStateBlend || !showState {
+            t.stateMark.removeAnimation(forKey: "blend")
+        }
+        t.stateMark.isHidden = !showState
+        t.stateMark.position.x = showState ? x : -100
+        if showState { x += 21 }
         let showIcon = shouldShowBrowserIcon(t, stripWidth: stripW)
         t.browserMark.removeAnimation(forKey: "blend")
         t.browserMark.isHidden = !showIcon
@@ -359,11 +428,21 @@ extension CanvasView {
             if !moving || abs(r.borderWidth * s / w - 1) > 0.1 {
                 r.borderWidth = w / s
                 r.cornerRadius = Chrome.radius * t.zoom + out
-                if r === ring {
-                    let glow = !solidMaterials && !highContrast && !HotSettings.shared.themeLight
-                    r.shadowOpacity = glow ? 0.30 : 0
-                    r.shadowRadius = glow ? 8 / s : 0
-                    r.shadowOffset = .zero
+            }
+            if r === ring {
+                if r.shadowOpacity != 0 { r.shadowOpacity = 0 }
+                let glowOn = !solidMaterials && !highContrast && !HotSettings.shared.themeLight
+                let g = Chrome.ringGlow(in: r)
+                if glowOn {
+                    if g.contents == nil { g.contents = Chrome.glow(for: focus.flatMap(colour) ?? Tokens.accent) }
+                    g.isHidden = false
+                    g.position = CGPoint(x: r.bounds.midX, y: r.bounds.midY)
+                    g.bounds = CGRect(
+                        x: 0, y: 0, width: r.bounds.width * s + 2 * Chrome.glowMargin,
+                        height: r.bounds.height * s + 2 * Chrome.glowMargin)
+                    g.setAffineTransform(CGAffineTransform(scaleX: 1 / s, y: 1 / s))
+                } else if !g.isHidden {
+                    g.isHidden = true
                 }
             }
         }
@@ -383,9 +462,18 @@ extension CanvasView {
         }
     }
     func paintRing(_ d: Double = 0) {
-        let col = (focus.flatMap(colour) ?? Tokens.accent).cgColor
-        ring.tint(col, d)
-        ring.shadowColor = col
+        let color = focus.flatMap(colour) ?? Tokens.accent
+        ring.tint(color.cgColor, d)
+        ring.shadowOpacity = 0
+        let g = Chrome.ringGlow(in: ring)
+        if d > 0, !calm, !g.isHidden {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = d
+            fade.timingFunction = easeOut
+            g.add(fade, forKey: "glowTint")
+        }
+        g.contents = Chrome.glow(for: color)
     }
     /// The key cap: the window's colour, or the accent fill, with its text colour for the tile with the
     /// keyboard; else a tint of the colour, or the ink's faint fill.
@@ -580,6 +668,14 @@ extension CanvasView {
                 on ? Tokens.hoverIn : Tokens.hoverOut)
             // The centre mark hides too, like the other responsive buttons.
             let showActions = on && u.id != 0 && !isWaking(u)
+            if showActions {
+                u.actionsBox.isHidden = false
+            } else {
+                CATransaction.setCompletionBlock { [weak u] in
+                    guard let u, u.closer.opacity == 0 else { return }
+                    u.actionsBox.isHidden = true
+                }
+            }
             for m in [u.closer, u.moreMark, u.focusMark, u.hideMark] { m.opacity = showActions ? 1 : 0 }
             CATransaction.commit()
         }
@@ -923,7 +1019,7 @@ extension CanvasView {
             rename(t)
         }
     }
-    @objc func closeItem(_ i: NSMenuItem) { closeAll(meant(i)) }
+    @objc func closeItem(_ i: NSMenuItem) { requestClose(meant(i)) }
     @objc func takeOutItem(_ i: NSMenuItem) { if let t = tiles[CGWindowID(i.tag)] { takeOut(t) } }
     @objc func swapSidesItem(_ i: NSMenuItem) { swapSplitPair(of: tiles[CGWindowID(i.tag)]) }
     @objc func stackWithItem(_ i: NSMenuItem) {

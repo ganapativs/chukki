@@ -28,11 +28,35 @@ final class LidWatch {
     private let queue = DispatchQueue(label: "chukki.lid", qos: .userInteractive)
     private var timer: DispatchSourceTimer?  // made last: one that never started may not be let go
     private var fall = LidFall()  // the timer's queue
+    private var pollStep = 0.0  // the timer's queue: 1 s clamshell, 10 Hz wide open, 20 Hz below 80 deg or on a drop
+    private var pollLeeway = 5  // the timer's queue, milliseconds
+    private var prevAngle = 0  // the timer's queue
     private let lock = NSLock()
     private let ioLock = NSLock()
     private var last = 0
     private var paused = false
-    /// In degrees, 0.05 s old at most; read anew while nobody watches. Any thread.
+    /// Poll interval in seconds for the current lid angle, drop, and clamshell state:
+    /// while shut in clamshell mode (`shut || angle == 0`), backs off to 1.0 s instead of polling at 20 Hz;
+    /// while steady wide open (>= 80 deg) polls at 10 Hz; steps immediately to 20 Hz on drops or below 80 deg.
+    static func pollInterval(angle: Int, prevAngle: Int, shut: Bool = false) -> Double {
+        if shut || angle == 0 { return 1.0 }
+        return angle < 80 || (prevAngle > 0 && prevAngle - angle >= 2) ? 0.05 : 0.10
+    }
+    /// Timer leeway in milliseconds for the lid sensor: 200 ms in clamshell, 20 ms while wide open (>= 100 deg),
+    /// and tight 5 ms below 100 deg so rapid lid closures are still caught within 400 ms.
+    static func pollLeewayMs(angle: Int, shut: Bool = false) -> Int {
+        if shut || angle == 0 { return 200 }
+        return angle >= 100 ? 20 : 5
+    }
+    private func scheduleTimer(step: Double, leewayMs: Int, immediate: Bool = false) {
+        guard let timer else { return }
+        pollStep = step
+        pollLeeway = leewayMs
+        timer.schedule(
+            deadline: immediate ? .now() : .now() + step, repeating: step,
+            leeway: .milliseconds(leewayMs))
+    }
+    /// In degrees, 0.05-0.1 s old at most; read anew while nobody watches. Any thread.
     var angle: Int {
         lock.lock()
         let isPaused = paused
@@ -50,6 +74,7 @@ final class LidWatch {
     func setPaused(_ pause: Bool) {
         lock.lock()
         let changed = paused != pause
+        let cached = last
         paused = pause
         lock.unlock()
         guard changed else { return }
@@ -59,7 +84,11 @@ final class LidWatch {
                 timer.schedule(deadline: .distantFuture)
             } else {
                 self.fall = LidFall()
-                timer.schedule(deadline: .now(), repeating: 0.05, leeway: .milliseconds(5))
+                self.prevAngle = cached
+                let shut = cached <= 3 ? (cached == 0 || lidClosed()) : false
+                self.scheduleTimer(
+                    step: LidWatch.pollInterval(angle: cached, prevAngle: cached, shut: shut),
+                    leewayMs: LidWatch.pollLeewayMs(angle: cached, shut: shut), immediate: true)
             }
         }
     }
@@ -77,8 +106,8 @@ final class LidWatch {
             return nil
         }
         last = a
+        prevAngle = a
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now(), repeating: 0.05, leeway: .milliseconds(5))
         timer.setEventHandler { [weak self] in
             guard let self, let a = self.read() else { return }
             self.lock.lock()
@@ -86,10 +115,23 @@ final class LidWatch {
             self.last = a
             self.lock.unlock()
             let now = CACurrentMediaTime()
-            if !isPaused, self.fall.take(a, at: now) { DispatchQueue.main.async { falls(a, now) } }
+            if !isPaused {
+                let shut = a <= 3 ? (a == 0 || lidClosed()) : false
+                let step = LidWatch.pollInterval(angle: a, prevAngle: self.prevAngle, shut: shut)
+                let leewayMs = LidWatch.pollLeewayMs(angle: a, shut: shut)
+                self.prevAngle = a
+                if step != self.pollStep || leewayMs != self.pollLeeway {
+                    self.scheduleTimer(step: step, leewayMs: leewayMs)
+                }
+                if self.fall.take(a, at: now) { DispatchQueue.main.async { falls(a, now) } }
+            }
         }
-        timer.activate()
         self.timer = timer
+        let shut = a <= 3 ? (a == 0 || lidClosed()) : false
+        scheduleTimer(
+            step: LidWatch.pollInterval(angle: a, prevAngle: a, shut: shut),
+            leewayMs: LidWatch.pollLeewayMs(angle: a, shut: shut), immediate: true)
+        timer.activate()
     }
     deinit {
         timer?.cancel()
@@ -134,7 +176,8 @@ extension CanvasView {
         var why = ""
         let ready = {
             let (angle, shut, now) = (lid.angle, lidClosed(), CACurrentMediaTime())
-            let (screens, since) = (realDisplays(not: self.hiddenIDs).count, now - DisplayGate.lastReal)
+            let since = min(now - DisplayGate.lastReal, now - Tile.lastSpaceChangeAt)
+            let screens = realDisplays(not: self.hiddenIDs).count
             // how late this thread was: a lid shut in a hurry leaves 0.4 s in all
             why = String(
                 format: "seen at %d degrees %.0f ms ago, now %d degrees, shut %d, %d screens, last change %.1f s ago",
@@ -150,6 +193,7 @@ extension CanvasView {
                 "lid: it falls, the hidden display stays (\(why)\(dying.isEmpty ? "" : ", another one is ending"))")
         }
         lidAway = true
+        syncPerfOutOfSight()
         log("lid: it falls, the hidden display goes (\(why))")
         lidPage = page != nil
         tuckedOnce = false
@@ -157,6 +201,7 @@ extension CanvasView {
         let ts = Array(tiles.values) + (pip.map { [$0] } ?? [])
         if !Tile.quitting {
             leaveTile()
+            leavePip()
             // Tear down triple-buffered Metal drawables immediately before sleep while copying the newest frame
             // onto `t.layer.contents` so an aborted partial lid close also recovers seamlessly without flicker.
             endDirect(keep: true)
@@ -165,10 +210,10 @@ extension CanvasView {
             picturesKept = true
             // Defer clearing `page`/`full` and restoring `p.was` until `go` confirms the hidden display actually
             // drops so an aborted partial lid close preserves active full-screen video cleanly.
+            playBar?.eq.end()
             tiles.values.forEach { $0.rest() }
             pip?.rest()
         }
-        clearStage()
         pipAt = nil
         stages = []
         places = []
@@ -181,18 +226,25 @@ extension CanvasView {
             gone = nil
             if ready() {
                 log("lid: the hidden display goes now, at \(lid.angle) degrees")
+                self.clearStage()
+                for t in self.tiles.values {
+                    t.staged = false
+                    t.region = nil
+                }
+                self.pip?.staged = false
+                self.pip?.region = nil
+                self.pipStageFrame = nil
                 if !Tile.quitting, let p = self.page {  // its Space goes to your screen
                     // Skip `takeSize(t, p.was)` while Chrome is still in native full screen; restore cleanly
                     // on wake after `pagesOut` completes.
                     self.lidPageWas = (id: p.id, size: p.was)
-                    self.page = nil
-                    self.pageOutAt = CACurrentMediaTime()
-                    if p.mine, self.full?.id == p.id { self.full = nil }
+                    self.cleanupInterruptedPageFull(self.tiles[p.id], clearFocusFull: p.mine)
                 }
             } else {
                 // too late: it stays, and layoutStage goes on with it
                 self.stages = [d]
                 self.lidAway = false
+                self.syncPerfOutOfSight()
                 self.lidPage = false
                 self.lidPageWas = nil
                 self.whereStages()
@@ -223,7 +275,9 @@ extension CanvasView {
     }
     /// The lid is watched while there is a hidden display, also with your screen asleep: shut then, it is the same freeze.
     /// And while the display is away: a lid that goes on falling must not look as if it had stood still (mayComeBack).
-    func watchLid() { lidWatch?.setPaused(!CanvasView.lidNeeded(stages: stages.count, away: lidAway)) }
+    func watchLid() {
+        lidWatch?.setPaused(!CanvasView.lidNeeded(stages: stages.count, away: lidAway) || sessionInactive)
+    }
     static func lidNeeded(stages: Int, away: Bool) -> Bool { stages > 0 || away }
     /// Wakes `lidBack()` immediately on system wake or display parameter changes instead of waiting for 1 s backoff.
     func nudgeLidBack() {
@@ -241,14 +295,17 @@ extension CanvasView {
             let shut = lidClosed()
             self.lidRest(shut: shut, outside: outsideScreen(), locked: screenLocked())
             if !self.lidRests { self.tuckAway() }
-            // behind the lock screen too: the windows are back before you are
-            guard !Tile.quitting, !self.systemAsleep, hasRealDisplay(not: []),
-                mayComeBack(angle: lid.angle, shut: shut, sinceFall: CACurrentMediaTime() - self.fellAt),
+            // behind the lock screen too: the windows are back before you are, but never while another Fast User
+            // Switch session owns the console or mid-Space/swipe transition.
+            let now = CACurrentMediaTime()
+            guard !Tile.quitting, !self.systemAsleep, !self.sessionInactive, hasRealDisplay(not: []),
+                mayComeBack(angle: lid.angle, shut: shut, sinceFall: now - self.fellAt),
                 // not isQuiet: the brightness fades and the unlock after a lid opens kept it waiting for 5 to 9 s
-                CACurrentMediaTime() - DisplayGate.lastReal > DisplayGate.quietSeconds
+                now - DisplayGate.lastReal > DisplayGate.quietSeconds,
+                now - Tile.lastSpaceChangeAt >= 0.5, now - fingersAt >= 1.5
             else {
-                // Back off to 1 s while the lid stays shut (woken immediately by wake/display notices).
-                return self.lidBack(delay: shut || self.systemAsleep ? 1.0 : 0.3)
+                // Back off to 1 s while the lid stays shut or session is inactive (woken immediately by wake/session).
+                return self.lidBack(delay: shut || self.systemAsleep || self.sessionInactive ? 1.0 : 0.3)
             }
             // a page still in full screen: out first, a change of its own
             if self.lidPage {
@@ -256,29 +313,41 @@ extension CanvasView {
                 let asked = CACurrentMediaTime()
                 return self.pagesOut { [weak self] _ in
                     guard let self else { return }
-                    if let saved = self.lidPageWas {
-                        self.lidPageWas = nil
-                        if let t = self.tiles[saved.id], self.page == nil, self.full?.id != saved.id {
-                            self.takeSize(t, saved.size)
-                        }
-                    }
+                    self.restoreLidPageWas()
                     // out since the display went (its answer comes after 0.7 s then): no change now, so no wait for one
                     if CACurrentMediaTime() - asked > 1 { DisplayGate.markChanged() }
                     self.lidBack()
                 }
             }
-            if let saved = self.lidPageWas {
-                self.lidPageWas = nil
-                if let t = self.tiles[saved.id], self.page == nil, self.full?.id != saved.id {
-                    self.takeSize(t, saved.size)
-                }
-            }
+            self.restoreLidPageWas()
             self.lidAway = false
+            self.syncPerfOutOfSight()
+            let wantScale = currentStagePixelScale(slotWidth: CanvasView.tileSize.width)
+            if wantScale != currentStageScale {
+                log("lid: stage scale promoted from \(currentStageScale)x to \(wantScale)x on lid open")
+            }
             log("lid: open, a new hidden display")
             self.makeStage()
             self.untuckLater()
         }
     }
+    /// Restores a window that was in page full screen when the lid closed: resizes to `focusSize` when Focus Mode
+    /// remained active on that tile, else restores its pre-page-full size.
+    func restoreLidPageWas() {
+        guard let saved = lidPageWas else { return }
+        lidPageWas = nil
+        guard let t = tiles[saved.id], page == nil else { return }
+        if full?.id == saved.id {
+            sizeLanded(t, focusSize, immediate: true)
+            cam = tileView(t)
+            fly = nil
+            steering = nil
+            apply()
+        } else {
+            takeSize(t, saved.size)
+        }
+    }
+
     /// The lid is shut and you work on another screen. No hidden display comes there (mayComeBack), so the browsers show
     /// on that screen as plain windows until the lid opens; then they hide once more, until their windows have their
     /// places. The tiles keep their last pictures all the while.
@@ -351,7 +420,7 @@ extension CanvasView {
     /// No stream starts while the Mac sleeps, nor for a hidden display that goes.
     /// Nor while a hidden display is the main one: no screen is on then, a stream of it sends nothing, and the watch for
     /// streams that stopped made two more every 10 s for as long as the lid was shut.
-    var streamsRest: Bool { systemAsleep || lidAway || stageMain }
+    var streamsRest: Bool { systemAsleep || lidAway || stageMain || sessionInactive || isLockedOrSaver }
     func untuckWhenPlaced() {
         guard picturesKept, !lidAway, !places.isEmpty else { return }
         if !tiles.values.contains(where: { t in

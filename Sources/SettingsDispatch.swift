@@ -51,8 +51,11 @@ extension CanvasView {
                 $0.backgroundColor = floorColor
                 $0.contentView?.layer?.backgroundColor = floorColor.cgColor
             }
-            // The tile's own colour shows in a window picture's clear corners.
-            for t in tiles.values { t.layer.backgroundColor = Tokens.placeholder(light: s.theme.light).cgColor }
+            // Only empty placeholder tiles keep a solid background colour; live tiles stay clear once a picture lands.
+            for t in tiles.values
+            where t.layer.contents == nil && !(bg.isHidden && (splitPair == nil ? t === focus : inSplit(t))) {
+                t.layer.backgroundColor = floorColor.cgColor
+            }
             if SettingsWindow.window?.isKeyWindow == true, let w = window {
                 let p = convert(w.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
                 pourAt = CGPoint(x: min(max(p.x, 0), bounds.width), y: min(max(p.y, 0), bounds.height))
@@ -149,7 +152,8 @@ extension CanvasView {
             settled = false
             updateMini()
         // Handled by AppDelegate, read directly on demand, or applied when opening windows/panels:
-        case .snapGrid, .guides, .newWindowProfile, .fullScreen, .openAtLogin, .updates, .haptics,
+        case .snapGrid, .guides, .newWindowProfile, .confirmCloseMultiTab, .fullScreen, .openAtLogin, .updates,
+            .haptics,
             .clickFocus, .ripple, .saverEvery, .extensionBridge, .switcherScope, .switcherTabs,
             .autoStackMedia, .autoStackDomain, .autoColorProfile,
             .introSeen, .soundFX, .soundVolume, .autoRescueDRM, .debugMode:

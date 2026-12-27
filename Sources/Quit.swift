@@ -53,13 +53,15 @@ enum QuitReply: Equatable { case none, now, later, cancel }
 
 enum QuitAction: Equatable {
     case waitPages, leaveFullScreen, vanish, replyTerminate(Bool), requit, abortPageStays, startWindDown, revive,
-        finishTerminate
+        finishTerminate, scheduleRestart
 }
 
 /// Pure, exhaustive transition function for the app's quit lifecycle.
 func quitStep(_ phase: QuitPhase, _ event: QuitEvent) -> (phase: QuitPhase, reply: QuitReply, actions: [QuitAction]) {
     switch (phase, event) {
     case (.terminating, .askQuit): return (.terminating, .now, [])
+    case (.terminating, .reopen(_, let restarting)):
+        return (.terminating, .none, restarting ? [] : [.scheduleRestart])
     case (.terminating, _): return (.terminating, .none, [])
 
     case (.active, .askQuit(let macEnds, let pageUp, let fullScreen)):
@@ -248,9 +250,11 @@ extension CanvasView {
     func letGo() {
         guard !Tile.quitting else { return }
         askedAt = CACurrentMediaTime()
+        stopShotCornerGuard()
         untuck()
         leavePip()
         leaveTile()  // the pointer is not left on a display that goes away
+        cancelCloseProbes()
         saveView()
         savePlaces()
         savePlacesIfChanged(force: true)
@@ -349,7 +353,6 @@ extension CanvasView {
         lids = [:]
         lidPool = []
         tiles.values.forEach { $0.setLidded(false) }
-        CATransaction.flush()
     }
     /// The next hidden display ends, your main one last. The pool: it ends here, not with the process.
     private func endOne() {
@@ -387,17 +390,18 @@ extension CanvasView {
         DisplayGate.markChanged()
         let clock = Timer(timeInterval: 0.2, repeats: true) { [weak self] c in
             guard let self else { return c.invalidate() }
-            if lidClosed() {
-                DisplayGate.markChanged()
-                return
-            }  // none ends behind a closed lid, nor in the first moments after it opened (dropStage)
-            guard DisplayGate.isQuiet() else {
-                return
-            }
-            guard !self.stages.isEmpty || !self.dying.isEmpty else {
+            if self.stages.isEmpty, self.dying.isEmpty {
+                guard DisplayGate.isQuiet() else { return }
                 c.invalidate()
                 self.windClock = nil
                 return over()
+            }
+            if lidClosed() || self.systemAsleep || screenLocked() {
+                DisplayGate.markChanged()
+                return
+            }  // none ends behind a closed lid, sleep, or lock screen (dropStage)
+            guard DisplayGate.isQuiet(), CACurrentMediaTime() - Tile.lastSpaceChangeAt >= 0.5 else {
+                return
             }
             let nextID: CGDirectDisplayID? =
                 self.dying.first?.displayID
@@ -417,9 +421,9 @@ extension CanvasView {
         RunLoop.main.add(clock, forMode: .common)
     }
     /// Opened again before the end: the windows go back to the hidden displays that are still there, with new
-    /// streams. What is missing is made later, with nothing else going on (setLive). false: no display is left,
-    /// makeStage follows.
-    func comeBack() -> Bool {
+    /// streams. When `deferStageResume` is true, layout/restreaming waits until revive's full-screen transition and
+    /// DisplayGate quiet window finish so they never collide. false: no display is left, makeStage follows.
+    func comeBack(deferStageResume: Bool = false) -> Bool {
         windClock?.invalidate()
         windClock = nil
         Tile.lock.lock()
@@ -427,7 +431,9 @@ extension CanvasView {
         Tile.lock.unlock()
         refreshing = false
         watchSound()  // letGo stopped both
-        if mediaState.musicHeard { NowPlayingBridge.shared.start { [weak self] snap in self?.applyNowPlaying(snap) } }
+        if mediaState.musicHeard {
+            NowPlayingBridge.shared.start { [weak self] snap in self?.applyNowPlaying(snap) }
+        }
         lookDue = true
         places = []
         settled = false
@@ -435,18 +441,8 @@ extension CanvasView {
             t.staged = false
             t.region = nil
         }
-        let resumeStage = { [weak self] in
-            guard let self, !Tile.quitting else { return }
-            self.layoutStage()
-            self.tiles.values.forEach { self.stageIt($0) }
-            self.lookMedia()
-            self.wake()
-            if !self.stages.isEmpty { self.restreamStage() }
-        }
-        if DisplayGate.isQuiet() {
-            resumeStage()
-        } else {
-            DisplayGate.whenQuiet(resumeStage)
+        if !deferStageResume {
+            resumeStageAfterRevive()
         }
         // some were on their way out when the quit began, and dropStage stopped for it
         if !dying.isEmpty {
@@ -457,6 +453,27 @@ extension CanvasView {
         }
         guard !stages.isEmpty else { return false }  // each window waits for its place (stageIt)
         return true
+    }
+
+    /// Re-stages tiles, restreams surviving hidden displays, and restores live display count once revive's
+    /// full-screen transition and DisplayGate quiet window have settled.
+    func resumeStageAfterRevive() {
+        let resumeStage = { [weak self] in
+            guard let self, !Tile.quitting else { return }
+            self.layoutStage()
+            self.tiles.values.forEach { self.stageIt($0) }
+            self.lookMedia()
+            self.wake()
+            if !self.stages.isEmpty {
+                self.restreamStage()
+                self.setLive()
+            }
+        }
+        if DisplayGate.isQuiet() {
+            resumeStage()
+        } else {
+            DisplayGate.whenQuiet(resumeStage)
+        }
     }
 }
 @discardableResult func axSet(_ e: AXUIElement, at p: CGPoint) -> Bool {

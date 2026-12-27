@@ -23,12 +23,14 @@ extension CanvasView {
     /// The window in focus; the rest of the canvas is not seen.
     func fills(_ t: Tile) -> Bool { full?.id == t.id }
     /// It has your screen's size by now, and the view lies on it: the pointer's way to its edges (edgeOut).
-    /// Allows `safeAreaInsets.top` on notched MacBooks where `t.size.height` sits below the notch while full-screen
-    /// `CanvasView.bounds.height` spans the entire display.
+    /// Allows `notchOverlap` on notched MacBooks when full-screen `CanvasView.bounds.height` spans the display
+    /// while `t.size.height` sits below the notch (and 0 in windowed mode).
     func edgeToEdge(_ t: Tile) -> Bool {
-        let notch = window?.screen?.safeAreaInsets.top ?? 0
-        let k = reach
-        return fills(t) && (t.size.width + 2) * k >= bounds.width && (t.size.height + 2) * k >= bounds.height - notch
+        // PageFull fills the hidden display directly without Chrome resize borders, so skip 4/3 edge remapping.
+        if page?.id == t.id { return false }
+        let notch = notchOverlap
+        return fills(t) && (t.size.width + 2) * reach >= bounds.width
+            && (t.size.height + 2) * reach >= bounds.height - notch
             && immersed
     }
     /// The window the view is locked to, judged by where the view is going: no scroll moves the canvas until
@@ -37,6 +39,16 @@ extension CanvasView {
         focus.flatMap { t in (fills(t) || (inside ?? away) === t) && (fly?.to ?? cam).near(tileView(t)) ? t : nil }
     }
     var immersed: Bool { full != nil && (locked.map(fills) ?? false) }
+    /// True once the focused tile has reached `focusSize` and settled in Focus Mode, even on large displays where
+    /// `reach` caps at 2.5 and `edgeToEdge` remains false.
+    func focusFilled(_ t: Tile) -> Bool {
+        let target = focusSize
+        let sizeSettled =
+            t.want == nil
+            || (abs(t.size.width - target.width) <= 2 && abs(t.size.height - target.height) <= 2)
+        return fills(t) && immersed && t.sizing == nil && sizeSettled
+            && t.size.width + 2 >= target.width && t.size.height + 2 >= target.height
+    }
 
     /// The focus mark, Control-Option-Return, the menus. Again: near full, as a click on the title.
     func focusWindow(_ t: Tile) {
@@ -48,8 +60,9 @@ extension CanvasView {
         if let p = split(of: t) { return openSplit(p, on: t) }
         // hidden: near full, still under its frost. A new size needs a page that draws, and no key shows it by accident
         if t.paused == .concealed { return jump(to: t) }
-        if splitPair != nil { endSplitPair(animated: false) }
         guard t.staged, t.window != nil, !places.isEmpty else { return showToast(Copy.Toast.stillOpening) }
+        // Stay on the live split view when switching directly to another tile so Overview never flashes for 1 frame.
+        if splitPair != nil { endSplitPair(stay: true) }
         enterFull(t)
         jump(to: t)
     }
@@ -95,12 +108,18 @@ extension CanvasView {
     /// Refreshes `canvasSnap` or `focusSnap` asynchronously on `Backgrounds.queue` so `enterFull`/`endFull` never
     /// lock a 30 MB Retina IOSurface or copy pixels on the main thread.
     func scheduleTileSnap(_ t: Tile, forFocus: Bool, minAge: Double = 1.5) {
-        guard t.sizing == nil, t.morphHold == nil else { return }
+        guard !SystemPressure.isActive(), t.sizing == nil, t.morphHold == nil else { return }
         let now = CACurrentMediaTime()
         if let cur = forFocus ? t.focusSnap : t.canvasSnap,
-            snapMatches(cur, target: t.size, tile: t), now - cur.at < minAge
+            snapMatches(cur, target: t.size, tile: t)
         {
-            return
+            Tile.lock.lock()
+            let lastPic = t.lastPicture
+            Tile.lock.unlock()
+            // Skip copying a 30 MB Retina surface when the tile has received no new frame since the cached snap.
+            if now - cur.at < minAge || (lastPic > 0 && lastPic <= cur.at) {
+                return
+            }
         }
         let (latest, rect) = latestSurface(for: t)
         guard let src = latest else { return }
@@ -144,10 +163,11 @@ extension CanvasView {
         snapOrder.removeAll()
     }
     func snapMatches(_ snap: TileSnap, target: CGSize, tile t: Tile) -> Bool {
+        // Match the active display's capture scale so 1x 4K snapshots match cleanly while Retina and 4K Focus stay sharp.
         guard abs(snap.size.width - target.width) < 6, abs(snap.size.height - target.height) < 6,
             CACurrentMediaTime() - snap.at < 180,
             // as many pixels as the real picture will have, or it is a blur until that one comes
-            CGFloat(snap.px.w) >= target.width * 2 * 0.95
+            CGFloat(snap.px.w) >= target.width * tileCaptureScale * 0.95
         else { return false }
         if let app = t.appName, snap.appName == app { return true }
         return !snap.title.isEmpty && snap.title == (t.tabTitle ?? "")
@@ -166,7 +186,7 @@ extension CanvasView {
             last: t.morphHold?.last ?? latestSurface(for: t).0)
         let a = t.layer.presentation()?.frame ?? t.layer.frame
         let c = t.layer.position
-        let n = CGSize(width: (target.width * t.zoom).rounded(), height: (target.height * t.zoom).rounded())
+        let n = CGSize(width: target.width * t.zoom, height: target.height * t.zoom)
         let b = CGRect(
             x: (c.x - n.width / 2).rounded(), y: (c.y - n.height / 2).rounded(), width: n.width, height: n.height)
         CATransaction.begin()
@@ -177,8 +197,7 @@ extension CanvasView {
         t.layer.removeAnimation(forKey: "position")
         t.shadow.removeAnimation(forKey: "morphSize")
         if directTile === t { endDirect(keep: false) }
-        t.layer.contents = snap.image
-        t.layer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        t.setDisplayedContents(snap.image, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
         frameTile(t, b, moving: true)
         CATransaction.commit()
         if !calm, a.width > 1, a.height > 1 {
@@ -278,7 +297,7 @@ extension CanvasView {
     }
     func enterFull(_ t: Tile) {
         endRename(commit: true)
-        if splitPair != nil { endSplitPair(animated: false) }
+        if splitPair != nil { endSplitPair(stay: true) }
         endFull(skipNearShade: true)
         hideNearShade()
         // still on its way out of a page's full screen: resizeWindow refuses it, and its want would stay
@@ -286,8 +305,12 @@ extension CanvasView {
         guard page?.id != t.id else { return }
         // A stacked window entering full screen must come to top, leave any open fan, and restore its own zoom
         // first so siblings never overlap the full-screen window and 4-finger tap exits cleanly.
+        let fanBefore = fan
         if isUnder(t) { bringTop(t) }
         if fan != nil { gather(follow: false) }
+        if let fb = fanBefore, lookout == nil || lookout?.near(fb.home) == true {
+            lookout = fb.from
+        }
         if let f = fitted.removeValue(forKey: t.id) { setSize(t, zoom: f.own, centre: t.layer.position) }
         raise(t)
         scheduleTileSnap(t, forFocus: false)
@@ -302,15 +325,17 @@ extension CanvasView {
     /// The canvas has another size: it went to another screen, or into full screen. The view of a window in it fills that
     /// too. The browser follows at the end of a drag of the canvas's edge.
     func refill(_ t: Tile) {
-        if !inLiveResize, fills(t) { sizeLanded(t, focusSize, immediate: true) }
+        if !inLiveResize, fills(t), page?.id != t.id { sizeLanded(t, focusSize, immediate: true) }
         cam = tileView(t)
         apply()
+        layoutHeadBar()
         refilled = (t.id, cam)
     }
     /// The window whose view the canvas shows, at rest.
     var viewed: Tile? {
         focus.flatMap {
-            !Tile.quitting && fly == nil && steering == nil && page == nil && cam.near(tileView($0)) ? $0 : nil
+            !Tile.quitting && fly == nil && steering == nil && (page == nil || page?.id == $0.id)
+                && cam.near(tileView($0)) ? $0 : nil
         }
     }
     /// Focus is over, whatever ended it: the window gets its own size back immediately so it morphs with the
@@ -421,13 +446,20 @@ extension CanvasView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
             guard let s = self else { return }
             s.edgeWaits = false
-            if s.inside === t { if s.edgePast > 0 { s.edgeHome(t) } } else { s.edgePast = 0 }
+            if s.inside === t {
+                if s.edgeDwellStart == 0, s.edgePast > 0 { s.edgeHome(t) }
+            } else {
+                s.edgePast = 0
+            }
         }
     }
     @discardableResult func edgeHome(_ t: Tile) -> CGPoint? {
         edgePast = 0
-        guard let r = place(t), let d = stageRect(t), var p = CGEvent(source: nil)?.location, p.x >= d.minX,
-            p.y >= d.minY
+        guard let r = place(t),
+            let d =
+                (page?.id == t.id && pageWideCrop != nil
+                    ? stageBounds.at(CGPoint(x: r.midX, y: r.midY)) ?? r : stageRect(t)),
+            var p = CGEvent(source: nil)?.location, p.x >= d.minX, p.y >= d.minY
         else { return nil }
         // as pointer() does: a push can stand past the last display
         p = CGPoint(x: min(p.x, d.maxX - 1), y: min(p.y, d.maxY - 1))
@@ -441,35 +473,69 @@ extension CanvasView {
         hand?.aim(handMap(t, r))
         return home
     }
+    /// Updates direct-scanout layer flags for one tile: drops rounded-corner masking and marks opaque only for a
+    /// single live full-screen Focus tile with no pause, frost, or active veil so Presenter/CALayer can scan out
+    /// directly even on launch-restored tiles whose `t.veil` remains attached at opacity 0.
+    func syncFocusTileScanout(_ t: Tile) {
+        let veilClear = t.veil.map { $0.opacity < 0.01 && ($0.animationKeys()?.isEmpty ?? true) } ?? true
+        let directScanout =
+            bg.isHidden && splitPair == nil && (page != nil ? t.id == page?.id : t === focus) && t.paused == nil
+            && t.frost == nil && veilClear
+        let wantRadius: CGFloat = directScanout ? 0 : Chrome.radius * t.zoom
+        if t.layer.cornerRadius != wantRadius { t.layer.cornerRadius = wantRadius }
+        if t.layer.masksToBounds != !directScanout { t.layer.masksToBounds = !directScanout }
+        if t.layer.isOpaque != directScanout { t.layer.isOpaque = directScanout }
+    }
+
     /// At rest in focus mode there is black behind the window, as in the Mac's full screen: the theme showed in
     /// the window's round corners, light ones on a dark page with Paper. The canvas's layers are not drawn
     /// then.
     func solid(_ on: Bool) {
+        // Hold off snapping the canvas background to black while the entry cinema curtain is still fading in.
+        if on, pageGlidePending != nil { return }
         guard bg.isHidden != on else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         bg.isHidden = on
         layer?.backgroundColor = on ? .black : nil
+        layer?.isOpaque = on || !glassOn
         layGlass()  // macOS blurs nothing behind black
         for t in tiles.values {
             let kept =
-                splitPair == nil ? t === focus : inSplit(t)
+                page != nil ? t.id == page?.id : (splitPair == nil ? t === focus : inSplit(t))
             let other = on && !kept
             if other {
                 t.layer.isHidden = true
                 t.shadow.isHidden = true
                 t.strip.isHidden = true
-            } else if !on, !t.closing {
+            } else if on {
+                if page != nil {
+                    t.strip.isHidden = true
+                    t.shadow.isHidden = true
+                }
+            } else if !t.closing {
                 let under = isHiddenCard(t)
                 t.layer.isHidden = under && (pile(t)?.firstIndex(of: t) ?? 0) > 3
                 t.shadow.isHidden = t.layer.isHidden
                 t.strip.isHidden = under
             }
+            syncFocusTileScanout(t)
             t.layer.backgroundColor =
-                on && kept ? .black : Tokens.placeholder(light: HotSettings.shared.themeLight).cgColor
+                on && kept
+                ? .black
+                : (t.layer.contents == nil ? Tokens.placeholder(light: HotSettings.shared.themeLight).cgColor : nil)
+        }
+        // Hide placeholder and moved-out cards behind opaque Focus, Split, and PageFull surfaces.
+        for l in loaders {
+            l.layer.isHidden = on
+            if l.card == .zero {
+                l.shadow.isHidden = on
+                l.strip.isHidden = on || savedLoaderHidden.contains(ObjectIdentifier(l))
+            }
         }
         layoutRing()
+        syncSteadyLightForDirectScanout()
     }
     /// The toolbar and the map, for as long as you use them.
     func showBars() {
@@ -511,8 +577,10 @@ extension CanvasView {
             addSubview(bar)
             focusBar = bar
         }
+        layoutHeadBar()
         headUp = true
         headGenState &+= 1
+        setGlassActive(bar, true)
         log("title: over the page")
         slide(bar, in: true, by: bounds.maxY - bar.frame.minY)
         linger()
@@ -523,7 +591,7 @@ extension CanvasView {
         headGenState &+= 1
         let gen = headGenState
         log("title: gone")
-        slide(b, in: false, by: bounds.maxY - b.frame.minY) { [weak self] in
+        let finish: () -> Void = { [weak self] in
             if self?.headGenState == gen, self?.headUp == false, self?.focusBar === b {
                 b.layer?.removeAnimation(forKey: "edge")
                 b.removeFromSuperview()
@@ -531,6 +599,9 @@ extension CanvasView {
                 self?.focusBarTileID = 0
             }
         }
+        slide(b, in: false, by: bounds.maxY - b.frame.minY, then: finish)
+        // Occluded or off-screen windows may not flush NSAnimationContext completions; guarantee cleanup.
+        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.panelClose + 0.05, execute: finish)
     }
     /// A panel comes out of the screen's edge it belongs to, or goes back into it, from where you see it now: a
     /// change of mind half way turns it round. by: how far off it starts (up is positive). Reduce Motion: the
@@ -578,6 +649,21 @@ extension CanvasView {
     /// With the title out, the last 4 points at the top: the pointer is the canvas's there, so one more push
     /// goes on to the Mac's menu bar.
     var headRim: CGRect? { headUp ? CGRect(x: 0, y: bounds.maxY - 4, width: bounds.width, height: 4) : nil }
+    /// Menu-bar clearance reserved at the top edge in Focus Mode: only needed in full screen on displays without a
+    /// camera notch, since notched displays place the menu bar in the notch row and windowed canvases sit below it.
+    var focusHeadBarTopOffset: CGFloat {
+        window?.styleMask.contains(.fullScreen) == true && (window?.screen?.safeAreaInsets.top ?? 0) == 0
+            ? NSStatusBar.system.thickness + 6 : 0
+    }
+    /// Repositions the Focus Bar vertically so notch vs notchless menu-bar clearance stays exact across displays.
+    func layoutHeadBar() {
+        guard let bar = focusBar else { return }
+        let menuBar = focusHeadBarTopOffset
+        let origin = NSPoint(
+            x: ((bounds.width - bar.frame.width) / 2).rounded(), y: bounds.height - menuBar - 6 - bar.frame.height)
+        if bar.frame.origin != origin { bar.setFrameOrigin(origin) }
+    }
+
     /// Unified Top Focus Bar: Exit focus (Press[0]), window name + menu (Press[1]), compact Now Playing toggle
     /// when audio is present, consolidated `⋯` overflow, and Close.
     private func headView(_ t: Tile) -> NSView {
@@ -654,7 +740,7 @@ extension CanvasView {
         menu.setAccessibilityRole(.menuButton)
         var rx = W - 32
         _ = button(rx, 28, Copy.Tip.close, "xmark") { [weak self] in
-            if let s = self, let t = s.tiles[id] { s.closeWindow(t) }
+            if let s = self, let t = s.tiles[id] { s.requestClose(t) }
         }
         rx -= moreW + 2
         _ = button(rx, moreW, Copy.Tip.more, "ellipsis") { [weak self] in
@@ -681,9 +767,9 @@ extension CanvasView {
             weakBtn = pbBtn
             pbBtn.contentTintColor = playingNow ? Tokens.accent : ink
         }
-        // With no camera notch the Mac's menu bar comes down over the canvas's top while the pointer is
-        // there: the title lies below it.
-        let menuBar = (window?.screen?.safeAreaInsets.top ?? 0) > 0 ? 0 : NSStatusBar.system.thickness + 6
+        // In full screen on a notchless display the Mac's menu bar drops over the canvas top when the pointer reaches
+        // the edge, so the Focus Bar sits just below it.
+        let menuBar = focusHeadBarTopOffset
         bar.setFrameOrigin(NSPoint(x: ((bounds.width - W) / 2).rounded(), y: bounds.height - menuBar - 6 - 36))
         bar.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin]
         bar.setAccessibilityElement(true)

@@ -223,21 +223,38 @@ extension CanvasView {
         let size = t.layer.bounds.size
         g.free.x += d.x / s
         g.free.y += d.y / s
+        // A whole split pair snaps and drop-targets as one combined block (whether dragged by its left or right half).
+        let wholeSplit = !g.tear && !g.group && split(of: t) != nil && !g.mates.isEmpty
+        var footprint = CGRect(origin: g.free, size: size)
+        if wholeSplit {
+            let leadCentre = CGPoint(x: g.free.x + size.width / 2, y: g.free.y + size.height / 2)
+            for (m, o) in g.mates {
+                let ms = m.layer.bounds.size
+                footprint = footprint.union(
+                    CGRect(
+                        x: leadCentre.x + o.x - ms.width / 2, y: leadCentre.y + o.y - ms.height / 2,
+                        width: ms.width, height: ms.height))
+            }
+        }
+        let footDelta = CGPoint(x: footprint.minX - g.free.x, y: footprint.minY - g.free.y)
         let out: (origin: CGPoint, held: (x: CGFloat?, y: CGFloat?), guides: [Guide])
         if HotSettings.shared.guides {
             let cache = g.snapCache ?? buildDragSnapCache(skipIDs: g.skipIDs)
             if g.snapCache == nil { g.snapCache = cache }
             out = snapCached(
-                CGRect(origin: g.free, size: CGSize(width: size.width, height: size.height + CanvasView.header)),
+                CGRect(
+                    origin: footprint.origin,
+                    size: CGSize(width: footprint.width, height: footprint.height + CanvasView.header)),
                 cache: cache, scale: s, held: g.held, off: off)
         } else {
-            out = (g.free, (nil, nil), [])
+            out = (footprint.origin, (nil, nil), [])
         }
         if (out.held.x != nil && out.held.x != g.held.x) || (out.held.y != nil && out.held.y != g.held.y) {
             haptic(.snap)
         }  // once per new snap
         g.held = out.held
-        let c = CGPoint(x: out.origin.x + size.width / 2, y: out.origin.y + size.height / 2)
+        let leadOrigin = CGPoint(x: out.origin.x - footDelta.x, y: out.origin.y - footDelta.y)
+        let c = CGPoint(x: leadOrigin.x + size.width / 2, y: leadOrigin.y + size.height / 2)
         let tearNow =
             g.tear && !g.torn
             && hypot(g.free.x + size.width / 2 - g.home.x, g.free.y + size.height / 2 - g.home.y) * s > 64
@@ -257,7 +274,9 @@ extension CanvasView {
         // over 40% of another tile: a stack or a swap on release. Command held, or a locked layout: it
         // lies where you put it
         if !g.group, !g.tear || g.torn {
-            aim(off || lock.contains(.arrange) ? nil : CGRect(origin: out.origin, size: size), skip: skip, hand: hand)
+            aim(
+                off || lock.contains(.arrange) ? nil : CGRect(origin: out.origin, size: footprint.size),
+                skip: skip, hand: hand)
             offer(hand)
         }
         CATransaction.begin()
@@ -307,8 +326,9 @@ extension CanvasView {
         let t = g.tile
         let size = t.layer.bounds.size
         let p0 = t.layer.position
-        if let tg = target {  // a stack forms (Stacks.swift); no grid snap
-            aim(nil, skip: [])
+        let tg = target
+        if tg != nil { aim(nil, skip: []) }
+        if !off, let tg {  // a stack forms (Stacks.swift); no grid snap
             lift(t, false)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -367,19 +387,27 @@ extension CanvasView {
         }
         layoutMap()
     }
-    /// Strips have no backing, so a strip that the dragged tile or its strip covers fades out (80 ms, opacity
-    /// only), and back when it is clear. Only opens an 80 ms fade transaction when at least one strip changes state.
+    /// Strips have no backing, so a strip that any dragged tile (lead, split mate, or multi-select companion) or its
+    /// strip covers fades out (80 ms, opacity only), and back when clear. Only opens an 80 ms fade transaction when at
+    /// least one strip changes state.
     func hideStrips(under t: Tile, skipIDs: Set<CGWindowID>) {
         guard var g = drag else { return }
         let h = CanvasView.header / cam.scale
+        var covered: [CGRect] = []
+        covered.reserveCapacity(1 + g.mates.count)
         let tf = t.layer.frame
-        let mine = CGRect(x: tf.minX, y: tf.minY, width: tf.width, height: tf.height + h)
+        covered.append(CGRect(x: tf.minX, y: tf.minY, width: tf.width, height: tf.height + h))
+        for (m, _) in g.mates {
+            let mf = m.layer.frame
+            covered.append(
+                CGRect(x: mf.minX, y: mf.minY, width: mf.width, height: mf.height + (m.strip.isHidden ? 0 : h)))
+        }
         var toHide: [Tile] = []
         var toShow: [Tile] = []
         for u in tiles.values where u.window != nil && !skipIDs.contains(u.id) {
             let uf = u.layer.frame
             let stripRect = CGRect(x: uf.minX, y: uf.maxY, width: uf.width, height: h)
-            let hit = stripRect.intersects(mine)
+            let hit = covered.contains { $0.intersects(stripRect) }
             let shown = u.strip.opacity == 1
             if hit, shown {
                 toHide.append(u)

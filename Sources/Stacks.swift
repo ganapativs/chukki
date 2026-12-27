@@ -229,6 +229,8 @@ extension CanvasView {
     /// Positions, sizes, transforms and hidden only, no text, so it may run in the middle of a drag (a
     /// tear-off).
     func layPiles(_ s: Tokens.Spring = Tokens.pileGather, step: CGFloat? = nil, after: [CGWindowID: Double]? = nil) {
+        // Never unhide or reposition stack cards while a page owns full screen.
+        guard page == nil else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         pileStep = step ?? pileOffset(cam.scale)
@@ -513,17 +515,53 @@ extension CanvasView {
         layoutRing()
         CATransaction.commit()
     }
-    /// While a tile is dragged: the tile it covers by over 40% (of the smaller of the two, so a small window can
-    /// take the place of a large one) becomes the target of a stack or a swap, with the ring and a scale of 0.98 (120 ms). Sets a transform and the ring's frame on a change of target only.
+    /// Picks the candidate with the largest overlap ratio (`> 0.4` of the smaller rect), breaking near-ties (`< 0.02`)
+    /// in favor of the higher z-order index so coincident or stacked tiles still prefer frontmost order.
+    static func bestDropTargetIndex(for dragged: CGRect, among candidates: [CGRect]) -> Int? {
+        let fArea = dragged.width * dragged.height
+        guard fArea > 0 else { return nil }
+        var bestIdx: Int?
+        var bestRatio: CGFloat = 0.4
+        for (idx, rect) in candidates.enumerated() {
+            let uArea = rect.width * rect.height
+            guard uArea > 0 else { continue }
+            let inter = rect.intersection(dragged)
+            guard !inter.isNull else { continue }
+            let ratio = (inter.width * inter.height) / min(uArea, fArea)
+            guard ratio > 0.4 else { continue }
+            // Near-ties (< 2% difference) favor later candidates (higher z-order in `stacked`).
+            if bestIdx == nil || ratio >= bestRatio - 0.02 {
+                bestRatio = max(bestRatio, ratio)
+                bestIdx = idx
+            }
+        }
+        return bestIdx
+    }
+
+    /// While a tile is dragged: the tile it covers most (over 40% of the smaller of the two, so a small window can
+    /// take the place of a large one) becomes the target of a stack or a swap, with the ring and a scale of 0.98
+    /// (120 ms). Sets a transform and the ring's frame on a change of target only.
     /// hand: your pointer in the view, which says which half of a split.
     func aim(_ f: CGRect?, skip: [Tile], hand: CGPoint? = nil) {
-        let hit = f.flatMap { f in
-            stacked.last { u in
-                guard !skip.contains(where: { $0 === u }), !isHiddenCard(u), !fanned(u.id) else { return false }
-                let i = u.layer.frame.intersection(f)
-                let of = u.layer.bounds
-                return !i.isNull && i.width * i.height > 0.4 * min(of.width * of.height, f.width * f.height)
-            }.map { half(of: $0, under: hand) }
+        let hit: Tile? = f.flatMap { f in
+            var eligible: [Tile] = []
+            var rects: [CGRect] = []
+            let ordered = zOrdered
+            eligible.reserveCapacity(ordered.count)
+            rects.reserveCapacity(ordered.count)
+            // Single pass over zOrdered using unscaled model rects so an already-targeted tile scaled to 0.98 does
+            // not lose 4% area to neighbors.
+            for u in ordered
+            where u.layer.opacity > 0 && !u.layer.isHidden && !skip.contains(where: { $0 === u }) && !isHiddenCard(u)
+                && !fanned(u.id)
+            {
+                let s = u.layer.bounds.size
+                let p = u.layer.position
+                eligible.append(u)
+                rects.append(CGRect(x: p.x - s.width / 2, y: p.y - s.height / 2, width: s.width, height: s.height))
+            }
+            guard let idx = Self.bestDropTargetIndex(for: f, among: rects) else { return nil }
+            return half(of: eligible[idx], under: hand)
         }
         guard hit !== target else { return }
         drag?.rooms = [:]
@@ -700,14 +738,24 @@ extension CanvasView {
         guard fan == nil, let cards = pile(t) else { return }
         haptic(.change)
         if inside != nil { leaveTile() }
+        let wasFull = full != nil
+        let preLookout = lookout
         if splitPair != nil { endSplitPair(animated: false) }
         endFull()
         let sizes = cards.map { $0.want ?? $0.size }
         guard let plan = fanPlan(sizes, in: clearRoom(Tokens.fanAir)) else {
             return log("stack: no room to open \(cards.count) cards")
         }
-        let from = fly?.to ?? steering?.to ?? cam
-        let home = fanHome(from, plan, sizes, view: bounds.size)
+        // Derive `from` from pre-focus `lookout` when fanning out of Focus Mode and clamp to `nearReach` so
+        // 4K/scaled Focus cameras never leave `fan.home` above `Camera.maxScale`.
+        var from = (wasFull ? preLookout : nil) ?? fly?.to ?? steering?.to ?? cam
+        if !bounds.isEmpty, from.scale > nearReach {
+            from.zoom(about: CGPoint(x: bounds.midX, y: bounds.midY), to: nearReach)
+        }
+        var home = fanHome(from, plan, sizes, view: bounds.size)
+        if !bounds.isEmpty, home.scale > nearReach {
+            home.zoom(about: CGPoint(x: bounds.midX, y: bounds.midY), to: nearReach)
+        }
         fan = Fan(pile: cards.map(\.id), anchor: cards[0].layer.position, from: from, home: home, view: bounds.size)
         raise(cards[0])
         showShade()
@@ -760,24 +808,64 @@ extension CanvasView {
             v.scale > tileView($0).scale * 0.9 && v.toView($0.layer.frame).contains(m)
         }
     }
+    /// Resizes and recenters the active fan or Near-Full backdrop tint for the current viewport bounds and scale.
+    func recenterShade() {
+        guard !shade.isHidden, shade.superlayer != nil, !bounds.isEmpty else { return }
+        let v: Camera
+        if let f = fan {
+            v = f.home
+        } else if nearShaded != nil {
+            v = fly?.to ?? cam
+        } else {
+            return
+        }
+        let s = max(min(v.scale, cam.scale), 0.05)
+        let tintW = max(bounds.width / s * 4, 4096)
+        let tintH = max(bounds.height / s * 4, 4096)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        tint.bounds = CGRect(x: 0, y: 0, width: tintW, height: tintH)
+        tint.position = v.toWorld(CGPoint(x: bounds.midX, y: bounds.midY))
+        CATransaction.commit()
+    }
     /// A card closed, or has a new size, or the canvas has: the others make room or close the gap. Nothing
     /// moves when each is in its place. One card left is no stack.
-    func refan() {
-        guard let f = fan else { return }
+    func refan(zoomedCard preZoomed: Tile? = nil) {
+        guard page == nil, let f = fan else { return }
         let ids = f.pile.filter { tiles[$0] != nil }
         guard ids.count > 1 else { return gather() }
         let cards = ids.compactMap { tiles[$0] }.filter { !$0.closing }
         let sizes = cards.map { $0.want ?? $0.size }
         guard let plan = fanPlan(sizes, in: clearRoom(Tokens.fanAir)) else { return }
-        if ids != f.pile || f.view != bounds.size {
+        let resized = f.view != bounds.size
+        let zoomedCard = resized ? (preZoomed ?? nearCard) : nil
+        var newHome = fanHome(f.home, plan, sizes, view: bounds.size)
+        if !bounds.isEmpty, newHome.scale > nearReach {
+            newHome.zoom(about: CGPoint(x: bounds.midX, y: bounds.midY), to: nearReach)
+        }
+        if ids != f.pile || resized {
             fan = Fan(
-                pile: ids, anchor: f.anchor, from: f.from, home: fanHome(f.home, plan, sizes, view: bounds.size),
+                pile: ids, anchor: f.anchor, from: f.from, home: newHome,
                 view: bounds.size, pick: min(f.pick, ids.count - 1))
         }
+        // Keep the camera aligned with the updated fan home when resized outside a near-full card.
+        if resized, zoomedCard == nil, !newHome.near(f.home), !cam.near(newHome) {
+            cam = newHome
+            fly = nil
+            steering = nil
+            apply()
+        }
+        if resized { recenterShade() }
         if deal(cards, plan, Tokens.pileGather) {
             settleFor(Tokens.pileGather)
             layoutMap()
         }  // only then: the rest pass asks this, and a move asks for another rest pass
+        if let card = zoomedCard {
+            cam = tileView(card)
+            fly = nil
+            steering = nil
+            apply()
+        }
     }
     /// An open fan owns the stage. The windows outside it go (200 ms ease-out, with the deal) and come back
     /// when it closes (300 ms), however it closes (CanvasView.fan's didSet); what is left of them is the
@@ -1092,9 +1180,11 @@ extension CanvasView {
         fan = nil
         showPick(nil)
         if let over, !over.closing, f.pile.contains(over.id) { piles = onTop(piles, over.id) }
+        var anchorTile: Tile?
         if let top = piles.first(where: { !Set($0).isDisjoint(with: f.pile) })?.lazy.compactMap({ self.tiles[$0] })
             .first ?? f.pile.lazy.compactMap({ self.tiles[$0] }).first
         {  // the last one left goes back to the pile's place too
+            anchorTile = top
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             rideHome(top, to: f.anchor, Tokens.pileGather)
@@ -1104,11 +1194,17 @@ extension CanvasView {
         settlePiles()
         savePlaces()
         if let pick, tiles[pick.id] === pick, pick.staged {
+            let replaceLookout = lookout == nil || lookout?.near(f.home) == true
             jump(to: pick)
-            if lookout?.near(f.home) == true { lookout = f.from }
-        } else if follow, !f.home.near(f.from), (fly?.to ?? steering?.to ?? cam).near(f.home) {
-            glide(to: f.from)
-        }  // opening it took the view nearer, and you did not move it since: back to what you saw
+            if replaceLookout { lookout = f.from }
+        } else if follow {
+            let now = fly?.to ?? steering?.to ?? cam
+            let anchorFrame = anchorTile?.layer.frame ?? CGRect(origin: f.anchor, size: .zero)
+            let anchorOffScreen = !bounds.isEmpty && !now.toView(anchorFrame).intersects(bounds)
+            if (!f.home.near(f.from) && now.near(f.home)) || anchorOffScreen {
+                glide(to: adaptCamera(f.from))
+            }
+        }  // opening it took the view nearer, or you panned the anchor off-screen: back to what you saw
         log("stack: gathered \(f.pile)\(pick.map { ", window \($0.id) on top" } ?? "")")
     }
     /// The keys of an open fan, while Chukki has the keyboard: arrows move the pick, Return takes it, Escape

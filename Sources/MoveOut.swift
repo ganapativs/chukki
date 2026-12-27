@@ -40,6 +40,8 @@ struct DRMOutWatch {
     let bundleID: String?
     let rescuedAt: Double
     var quietSince: Double?
+    var lastCheckAt: Double = 0
+    var lastAwayCheck: Bool = false
     var pendingOffer = false
     var offered = false
 }
@@ -47,7 +49,13 @@ struct DRMOutWatch {
 /// Where a window goes on your screen s: the home it had there, else the middle, no larger than the screen. All
 /// from the top left.
 func outFrame(home: CGRect?, size: CGSize, on s: CGRect) -> CGRect {
-    if let h = home, s.contains(CGPoint(x: h.midX, y: h.midY)) { return h }
+    if let h = home, s.contains(CGPoint(x: h.midX, y: h.midY)) {
+        let w = min(h.width, s.width).rounded(.down)
+        let hgt = min(h.height, s.height).rounded(.down)
+        let x = min(max(h.minX.rounded(), s.minX), s.maxX - w)
+        let y = min(max(h.minY.rounded(), s.minY), s.maxY - hgt)
+        return CGRect(x: x, y: y, width: w, height: hgt)
+    }
     let z = CGSize(width: min(size.width, s.width), height: min(size.height, s.height))
     return CGRect(x: s.midX - z.width / 2, y: s.midY - z.height / 2, width: z.width, height: z.height).integral
 }
@@ -69,13 +77,15 @@ extension CanvasView {
             }
         }
         let go = ts.filter { $0.ax != nil && $0.pid != nil && tiles[$0.id] === $0 }
-        guard !go.isEmpty, let screen = window?.screen.map({ flipY($0.visibleFrame) }) else {
+        let screen = realScreenFrame(visible: true)
+        guard !go.isEmpty, !screen.isEmpty else {
             return showToast(Copy.Toast.stillOpening)
         }
         haptic(.land)
         leaveTile()
         go.forEach { unpinLive($0.id) }
         savePlaces()
+        var exitedFull = false
         for t in go {
             guard let ax = t.ax, let pid = t.pid else { continue }
             movedOut[t.id] = ax
@@ -99,8 +109,14 @@ extension CanvasView {
                     seen.contents = nil
                 }
             }
-            if full?.id == t.id { endFull() }  // after the tile is gone: no order for its old size goes to Chrome
+            if full?.id == t.id {
+                exitedFull = true
+                endFull(skipNearShade: true)
+            }  // after the tile is gone: no order for its old size goes to Chrome
             putOut(t.id, ax, pid, to, front: t === go.last)
+        }
+        if exitedFull, full == nil, splitPair == nil, fan == nil {
+            glide(to: adaptCamera(lookout ?? allWindows() ?? cam))
         }
         refresh()
     }
@@ -226,6 +242,23 @@ extension CanvasView {
         t.layer.position = c
         t.layer.addSublayer(face)
         layoutCard(t)
+        if bg.isHidden { t.layer.isHidden = true }
+        // Keep a card created while a stack is fanned behind the shade and dimmed so gather() restores it cleanly.
+        if fan != nil {
+            if shade.superlayer === world {
+                world.insertSublayer(t.layer, below: shade)
+                invalidateZOrder()
+            }
+            let a = CABasicAnimation(keyPath: "opacity")
+            a.isAdditive = true
+            a.fromValue = 0
+            a.toValue = -1
+            a.duration = Tokens.fanDimIn
+            a.timingFunction = easeOut
+            a.fillMode = .both
+            a.isRemovedOnCompletion = false
+            t.layer.add(a, forKey: "fan")
+        }
         CATransaction.commit()
         markFades(face, in: true)
         return t
@@ -363,7 +396,10 @@ extension CanvasView {
             }
         }
     }
-    func outMark(at p: CGPoint) -> Tile? { outMarks.first { cam.toView($0.layer.frame).contains(p) } }
+    func outMark(at p: CGPoint) -> Tile? {
+        guard full == nil, splitPair == nil, page == nil, fan == nil else { return nil }
+        return outMarks.first { !$0.layer.isHidden && cam.toView($0.layer.frame).contains(p) }
+    }
     /// What the window takes on the canvas when it is back.
     func place(of ph: Tile) -> CGRect {
         let w = ph.size.width * ph.zoom
@@ -449,6 +485,28 @@ extension CanvasView {
         bringBack(movedOut.keys.filter { one == 0 || $0 == one })
     }
     func bringBack(_ ids: [CGWindowID]) {
+        guard !ids.isEmpty else { return }
+        // Without a live hidden display (e.g. lid shut in clamshell mode), refresh cannot adopt windows back;
+        // refuse before mutating movedOut so cards stay clickable once the stage returns.
+        guard !places.isEmpty, !lidAway else { return showToast(Copy.Toast.notReady) }
+        if let p = page {
+            return pagesOut(quick: true) { [weak self] ok in
+                guard let self, !Tile.quitting else { return }
+                if ok {
+                    if let pt = self.tiles[p.id] {
+                        self.pageEnd(pt) { [weak self] in
+                            guard let self, !Tile.quitting else { return }
+                            self.bringBack(ids)
+                        }
+                    } else {
+                        self.cleanupInterruptedPageFull(nil, clearFocusFull: true)
+                        self.bringBack(ids)
+                    }
+                } else {
+                    self.showToast(Copy.Toast.pageStays)
+                }
+            }
+        }
         log("moved out: \(ids.count) asked back")
         haptic(.land)
         for id in ids {
@@ -463,7 +521,15 @@ extension CanvasView {
             ph.cross?.isHidden = true
             whileWaiting(3, ph) { ph.says?.string = Copy.Strip.stillComing }
         }
-        if marks.count == 1 { glide(to: tileView(marks[0])) }
+        let wasFull = full != nil
+        if wasFull { endFull(skipNearShade: true) }
+        if splitPair != nil { endSplitPair(stay: marks.count == 1) }
+        if fan != nil { gather(follow: false) }
+        if marks.count == 1 {
+            glide(to: tileView(marks[0]))
+        } else if wasFull, full == nil, splitPair == nil, fan == nil {
+            glide(to: adaptCamera(lookout ?? allWindows() ?? cam))
+        }
         pollFast = max(pollFast, CACurrentMediaTime() + 3)
         refresh()
     }
@@ -481,32 +547,54 @@ extension CanvasView {
     private static var drmWatchBusy = Set<ObjectIdentifier>()
     private static var protectedCheckState:
         [CGWindowID: (soundAt: Double, title: String, liveHits: Int, lastAt: Double)] = [:]
+    private static var emptyVideoState: [CGWindowID: (title: String, size: CGSize, at: Double)] = [:]
 
     /// Can a video of one flat colour be the one you hear? Not while something moves in the window (that is the one that
     /// plays), nor while a video floats in its own window: its place in the page is empty then.
     static func canBeBlank(_ m: Media, videos: Int, rounds: Int, floats: Bool) -> Bool {
         m == .audio && videos > 0 && rounds == 0 && !floats
     }
-    /// Asks the page where its videos are: every 5 s, and every 1.5 s once one is blank, as a scroll moves it. Only
-    /// where a page may be asked at all (canInspectBrowserDOM).
+    /// Asks the page where its videos are: every 5 s, and every 1.5 s once one is blank, as a scroll moves it.
+    /// Read-only (never activates AXEnhancedUserInterface), waits >= 2 s of motionless audio on multi-tab browsers,
+    /// and backs off to 30 s on audio-only pages with no video.
     private func askVideos(_ t: Tile) {
-        guard let ax = t.ax,
+        let now = CACurrentMediaTime()
+        guard !isMediaAway, let ax = t.ax,
+            t.isWeb || (t.soundAt > 0 && now - t.soundAt >= 2.0),
             canInspectBrowserDOM(
                 isWeb: t.isWeb, isAudio: t.media == .audio, inFront: t.frontAudio,
                 isFocusedWindow: t === inside || t === focus,
-                isFocusedBrowserProcess: focusedMultiTabBrowserPIDs().contains(t.pid ?? 0))
+                isFocusedBrowserProcess: focusedMultiTabBrowserPIDs().contains(t.pid ?? 0),
+                readOnly: true)
         else {
             t.videoBoxes = []
             return
         }
-        let now = CACurrentMediaTime()
+        let title = t.tabTitle ?? t.window?.title ?? ""
+        let size = t.size
+        if t.blackLooks == 0, t.videoBoxes.isEmpty, let empty = Self.emptyVideoState[t.id],
+            empty.title == title, empty.size == size, now - empty.at < 30.0
+        {
+            return
+        }
         guard now - t.videoBoxesAt > (t.blackLooks == 0 ? 5 : 1.5) else { return }
         t.videoBoxesAt = now
-        mediaQueue.async { [weak t] in
+        let tid = t.id
+        mediaQueue.async { [weak self, weak t] in
             guard let t, !Tile.quitting else { return }
             // a browser's window may show another tab since its player was found
             let boxes = ((t.isWeb ? t.songPage : nil) ?? pageIn(ax)).map { videosOn($0, ax) } ?? []
-            DispatchQueue.main.async { t.videoBoxes = boxes }
+            DispatchQueue.main.async {
+                t.videoBoxes = boxes
+                if self != nil {
+                    if Self.emptyVideoState.count > 64 { Self.emptyVideoState.removeAll(keepingCapacity: true) }
+                    if boxes.isEmpty {
+                        Self.emptyVideoState[tid] = (title: title, size: size, at: CACurrentMediaTime())
+                    } else {
+                        Self.emptyVideoState.removeValue(forKey: tid)
+                    }
+                }
+            }
         }
     }
 
@@ -521,7 +609,7 @@ extension CanvasView {
             if t.blackLooks < 10 { t.blackLooks = 0 }
             return
         }
-        guard t.media == .audio, t.staged, t.paused == nil, t.blackLooks < 10,
+        guard t.media == .audio, t.staged, t.paused == nil, t.blackLooks < 10, !isMediaAway,
             window?.occlusionState.contains(.visible) == true,
             let s = latestSurface(for: t).0 as? IOSurface
         else { return }
@@ -624,7 +712,8 @@ extension CanvasView {
     }
 
     /// Watches DRM-rescued desktop windows and offers a 1-click "Bring Back" [Return] toast as soon as playback
-    /// pauses or finishes and Chukki's canvas is in sight.
+    /// pauses or finishes and Chukki's canvas is in sight. Uses CoreAudio only while out of sight (0 AX IPCs while
+    /// watching on desktop) and a lightweight single-attribute title check at 3-5 s cadence when in sight.
     func watchProtectedDesktopReturn() {
         guard !mediaState.drmOut.isEmpty else { return }
         let now = CACurrentMediaTime()
@@ -632,7 +721,7 @@ extension CanvasView {
             mediaState.drmOut.removeValue(forKey: id)
         }
         guard !mediaState.drmOut.isEmpty else { return }
-        let canvasVisible = window?.occlusionState.contains(.visible) == true
+        let canvasVisible = !isMediaAway && window?.occlusionState.contains(.visible) == true
         let snapshot = mediaState.drmOut.compactMap { id, watch -> (CGWindowID, DRMOutWatch, AXUIElement)? in
             guard !watch.offered, now - watch.rescuedAt > 2.0, let ax = movedOut[id] else { return nil }
             return (id, watch, ax)
@@ -645,9 +734,20 @@ extension CanvasView {
             }
             return
         }
-        let toCheck = snapshot.filter { !$0.1.pendingOffer }
+        let interval = canvasVisible ? 3.0 : 4.0
+        let toCheck = snapshot.filter { _, watch, _ in
+            guard !watch.pendingOffer else { return false }
+            // Check immediately on returning to sight so a paused desktop video gets its toast without delay.
+            if canvasVisible && watch.lastAwayCheck { return true }
+            return now - watch.lastCheckAt >= interval
+        }
         let key = ObjectIdentifier(self)
         guard !toCheck.isEmpty, !Tile.quitting, Self.drmWatchBusy.insert(key).inserted else { return }
+        for (id, var watch, _) in toCheck {
+            watch.lastCheckAt = now
+            watch.lastAwayCheck = !canvasVisible
+            mediaState.drmOut[id] = watch
+        }
         let prefixes = BrowserRegistry.shared.audioBundlePrefixes(
             for: Set(toCheck.compactMap { $0.1.bundleID }).union(BrowserRegistry.shared.enabledBundleIDs))
         mediaQueue.async { [weak self] in
@@ -658,25 +758,29 @@ extension CanvasView {
                     (watch.pid > 1 && audio.outputPIDs.contains(watch.pid))
                     || BrowserRegistry.shared.matchesAudioOutput(
                         tileBundleID: watch.bundleID, outputBundles: audio.outputBundles)
-                var windowAudible = false
-                if pidPlaying {
-                    let title = axString(ax, kAXTitleAttribute) ?? ""
-                    let tabs = findTabStrip(ax).map(tabNames) ?? []
+                if !pidPlaying {
+                    silentIDs.insert(id)
+                    continue
+                }
+                // Out of sight: CoreAudio output alone confirms playback with zero AX IPCs to Chrome.
+                guard canvasVisible else { continue }
+                let title = axString(ax, kAXTitleAttribute) ?? ""
+                let windowAudible: Bool
+                if BrowserRegistry.shared.marksAudioInTitle(for: watch.bundleID) {
+                    windowAudible = soundSaid(title: title, tabs: []) != nil || axWindows(watch.pid).count <= 1
+                } else {
                     windowAudible =
-                        soundSaid(title: title, tabs: tabs) != nil
+                        soundSaid(title: title, tabs: []) != nil
                         || chromeWindowAudio(ax, title: title).audible
-                        // Single-window browser outputting audio on desktop is still playing.
                         || axWindows(watch.pid).count <= 1
                 }
-                if !pidPlaying || !windowAudible {
-                    silentIDs.insert(id)
-                }
+                if !windowAudible { silentIDs.insert(id) }
             }
             DispatchQueue.main.async {
                 Self.drmWatchBusy.remove(key)
                 guard let self, !Tile.quitting else { return }
                 let ts = CACurrentMediaTime()
-                let vis = self.window?.occlusionState.contains(.visible) == true
+                let vis = !self.isMediaAway && self.window?.occlusionState.contains(.visible) == true
                 for (id, _, _) in toCheck {
                     guard var cur = self.mediaState.drmOut[id], self.movedOut[id] != nil, !cur.offered else { continue }
                     if silentIDs.contains(id) {
