@@ -2048,6 +2048,219 @@ func renderLayoutAndDisplayFixes() {
                 "fresh tiles preserve PageFull and fan anchor/lookout while Smart Rules protect active Split Focus and rebalance pinned slots",
                 pageIntact && fanClean && splitProtected && pinsDistinct)
         }
+
+        // Live Page Cutouts, Watch for Changes, Live Wipe Compare, and Option-Hover Quick Peek.
+        do {
+            let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+            let th = Settings.shared.theme
+            v.ink = th.ink
+            v.wantsLayer = true
+            let makeTestImg: (NSColor) -> CGImage = { col in
+                let ctx = CGContext(
+                    data: nil, width: 64, height: 48, bitsPerComponent: 8, bytesPerRow: 0,
+                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                ctx.setFillColor(col.cgColor)
+                ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+                return ctx.makeImage()!
+            }
+            let imgA = makeTestImg(.systemBlue)
+            let imgB = makeTestImg(.systemGreen)
+            let ta = v.add(
+                id: 9101, window: nil2(), size: CGSize(width: 1200, height: 800),
+                centre: CGPoint(x: 0, y: 0), appearing: false)
+            let tb = v.add(
+                id: 9102, window: nil2(), size: CGSize(width: 1200, height: 800),
+                centre: CGPoint(x: 1400, y: 0), appearing: false)
+            ta.tabTitle = "First Window"
+            tb.tabTitle = "Second Window"
+            ta.layer.contents = imgA
+            tb.layer.contents = imgB
+            ta.layer.contentsRect = CGRect(x: 0.0, y: 0.1, width: 0.8, height: 0.8)
+            ta.staged = true
+            tb.staged = true
+
+            // 1. Live Page Cutouts: crop normalization, contentsRect composition, zero-stream reuse, persistence, conceal/close hiding.
+            let container = CGRect(x: 100, y: 100, width: 400, height: 200)
+            let tooSmall = PageCutout.normalizeCropRect(CGRect(x: 120, y: 120, width: 40, height: 30), in: container)
+            let norm = PageCutout.normalizeCropRect(CGRect(x: 200, y: 200, width: 100, height: 100), in: container)
+            // y-up [200..300] inside [100..300] is top half -> y-down minY == 0.0, height == 0.5, x == 0.25, width == 0.25.
+            let normOK =
+                tooSmall == nil && norm != nil
+                && abs(norm!.minX - 0.25) < 0.001 && abs(norm!.minY - 0.0) < 0.001
+                && abs(norm!.width - 0.25) < 0.001 && abs(norm!.height - 0.5) < 0.001
+            let clamped = PageCutout.clampNormRect(CGRect(x: -0.4, y: 0.8, width: 2.0, height: 1.5))
+            let clampOK =
+                clamped.minX >= 0 && clamped.minY >= 0 && clamped.maxX <= 1.0001 && clamped.maxY <= 1.0001
+            let composed = PageCutout.contentsRect(for: norm!, tileContentsRect: ta.layer.contentsRect)
+            let expectedComposed = miniContentsRect(videoPart: norm!, tileContentsRect: ta.layer.contentsRect)
+            let composeOK = composed == expectedComposed
+
+            let suiteName = "chukki.cutout.test.\(UUID().uuidString)"
+            let testDefaults = UserDefaults(suiteName: suiteName)!
+            defer { testDefaults.removePersistentDomain(forName: suiteName) }
+            let cutoutStore = PageCutoutStore(defaults: testDefaults)
+            let added = v.addPageCutout(tileID: ta.id, normRect: norm!, title: "Sample Cutout")!
+            cutoutStore.save([added])
+            let loaded = cutoutStore.load()
+            let cv = v.pageCutoutView(id: added.id)!
+            let reusesContents = (cv.picture.contents as AnyObject?) === (ta.layer.contents as AnyObject?)
+            let rectsMatch = cv.picture.contentsRect == composed
+            let visibleAtRest = !cv.isHidden
+
+            // Concealing source tile auto-hides cutout cleanly.
+            ta.paused = .concealed
+            v.syncPageCutouts()
+            let hiddenWhenConcealed = cv.isHidden
+            ta.paused = nil
+            v.syncPageCutouts()
+            let shownAfterReveal = !cv.isHidden
+
+            // Closing/removing source tile auto-hides cutout cleanly.
+            ta.closing = true
+            v.syncPageCutouts()
+            let hiddenWhenClosing = cv.isHidden
+            ta.closing = false
+            v.removePageCutout(added.id)
+            let removedOK = v.pageCutoutsCount() == 0 && v.pageCutoutView(id: added.id) == nil
+
+            // Crop overlay dimension badge updates and Esc/Cancel clears overlay.
+            v.cam = Camera(scale: 0.8, offset: CGPoint(x: 400, y: 400))
+            v.apply()
+            v.startCutoutCrop(for: ta)
+            let cropActive = v.isCutoutCropActive
+            v.cutoutCropOverlay()?.setSelectionForTest(CGRect(x: 200, y: 200, width: 160, height: 120))
+            let badgeOK = v.cutoutCropOverlay()?.testBadgeString.contains("160") == true
+            v.cancelCutoutCrop()
+            let cropCleared = !v.isCutoutCropActive
+            ok(
+                "page cutout normalizes y-down crops, reuses tile IOSurface contentsRect with zero streams, persists, and hides on conceal/close",
+                normOK && clampOK && composeOK && loaded == [added] && reusesContents && rectsMatch
+                    && visibleAtRest && hiddenWhenConcealed && shownAfterReveal && hiddenWhenClosing
+                    && removedOK && cropActive && badgeOK && cropCleared)
+
+            // 2. Watch for Changes: .anyChange, .untilStill, auto-disarm, 256->64 band folding, zero-work when unarmed.
+            var engine = PageWatchEngine()
+            let base64 = [UInt64](repeating: 11, count: 64)
+            let same64 = base64
+            var diff1 = base64
+            diff1[0] = 99
+            var diff3 = base64
+            diff3[0] = 99
+            diff3[10] = 88
+            diff3[20] = 77
+            let unarmedEvent = engine.evaluate(tileID: 9101, digest: diff3, at: 1.0)
+            let unarmedTickEmpty = engine.tick(at: 10.0).isEmpty
+
+            engine.arm(tileID: 9101, mode: .anyChange, baseline: base64, at: 1.0)
+            let ignoreNoise = engine.evaluate(tileID: 9101, digest: diff1, at: 1.5) == .none
+            let anyFired = engine.evaluate(tileID: 9101, digest: diff3, at: 2.0) == .changed
+            let disarmedAfterAny = engine.isEmpty
+
+            engine.arm(tileID: 9102, mode: .untilStill, baseline: base64, at: 10.0)
+            let stillNoChange = engine.evaluate(tileID: 9102, digest: same64, at: 15.0) == .none
+            let sawMotion = engine.evaluate(tileID: 9102, digest: diff3, at: 16.0) == .none
+            let tooEarlyTick = engine.tick(at: 17.5).isEmpty
+            let settledTick = engine.tick(at: 18.1)
+            let settledOK =
+                settledTick.count == 1 && settledTick[0].tileID == 9102 && settledTick[0].event == .settled
+            let disarmedAfterSettle = engine.isEmpty
+            let folded256 = PageWatchEngine.foldTo64Bands((0..<256).map { UInt64($0) })
+            let foldOK = folded256.count == 64
+
+            // CanvasView integration: arm, evaluate frame change -> auto-disarm, clear on conceal.
+            v.togglePageWatch(for: ta, mode: .anyChange)
+            let armedOnCanvas = v.isWatchingPage(ta.id) && v.armedPageWatchCount == 1
+            v.evaluatePageWatchFrame(tile: ta, digest: base64, at: 1.0)
+            let stillArmedOnBase = v.isWatchingPage(ta.id)
+            v.evaluatePageWatchFrame(tile: ta, digest: diff3, at: 1.5)
+            let autoDisarmedOnCanvas = !v.isWatchingPage(ta.id) && v.armedPageWatchCount == 0
+            v.togglePageWatch(for: tb, mode: .untilStill)
+            tb.paused = .concealed
+            v.handlePageWatchTick(at: 2.0)
+            let clearedOnConceal = !v.isWatchingPage(tb.id)
+            tb.paused = nil
+            ok(
+                "page watch enforces zero-work when unarmed, handles anyChange/untilStill transitions with 256->64 folding, and auto-disarms on fire/conceal",
+                unarmedEvent == .none && unarmedTickEmpty && ignoreNoise && anyFired && disarmedAfterAny
+                    && stillNoChange && sawMotion && tooEarlyTick && settledOK && disarmedAfterSettle
+                    && foldOK && armedOnCanvas && stillArmedOnBase && autoDisarmedOnCanvas && clearedOnConceal)
+
+            // 3. Live Wipe Compare: ratio clamping, 50% magnetic detent, arrow key nudge ±5%, zero-stream reuse.
+            var wipe = WipeCompareState(leftID: ta.id, rightID: tb.id, ratio: 0.50)
+            let clampedLow = WipeCompareState.clampRatio(-0.5)
+            let clampedHigh = WipeCompareState.clampRatio(1.4)
+            let snappedMid = WipeCompareState.ratio(forX: 503, inWidth: 1000, snap: true)
+            let freeMid = WipeCompareState.ratio(forX: 503, inWidth: 1000, snap: false)
+            wipe.nudge(by: WipeCompareState.arrowStep)
+            let nudgedRight = abs(wipe.ratio - 0.55) < 0.001
+            wipe.swap()
+            let swappedOK = wipe.leftID == tb.id && wipe.rightID == ta.id
+
+            v.startWipeCompare(left: ta, right: tb)
+            let overlay = v.wipeCompareOverlay
+            let leftArrow = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 123)!
+            let rightArrow = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 124)!
+            let escKey = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 53)!
+            _ = overlay?.handleKey(rightArrow)
+            let keyRightOK = abs((overlay?.testRatio ?? 0) - 0.55) < 0.001 && overlay?.testPctText == "55%"
+            _ = overlay?.handleKey(leftArrow)
+            let keyLeftOK = abs((overlay?.testRatio ?? 0) - 0.50) < 0.001
+            let escHandled = v.handleWipeCompareKey(escKey)
+            let wipeDismissed = v.wipeCompareOverlay == nil
+            ok(
+                "wipe compare clamps divider, applies magnetic 50% detent, nudges +/-5% with arrows, swaps cleanly, and exits on Escape",
+                clampedLow == WipeCompareState.minRatio && clampedHigh == WipeCompareState.maxRatio
+                    && snappedMid.snapped && snappedMid.ratio == 0.50 && !freeMid.snapped
+                    && nudgedRight && swappedOK && keyRightOK && keyLeftOK && escHandled && wipeDismissed)
+
+            // 4. Option-Hover Quick Peek: Overview zoom < 0.65 gate, inside/mini/modal/drag exclusions, viewport clamping.
+            let okOverview = QuickPeekPolicy.isEligible(
+                optionHeld: true, camScale: 0.45, insideActive: false, overMini: false, dragging: false,
+                modalOpen: false, renaming: false, wipeActive: false, cutoutCropActive: false,
+                tileExists: true, tileConcealed: false)
+            let blockedZoom = !QuickPeekPolicy.isEligible(
+                optionHeld: true, camScale: 0.65, insideActive: false, overMini: false, dragging: false,
+                modalOpen: false, renaming: false, wipeActive: false, cutoutCropActive: false,
+                tileExists: true, tileConcealed: false)
+            let blockedInside = !QuickPeekPolicy.isEligible(
+                optionHeld: true, camScale: 0.45, insideActive: true, overMini: false, dragging: false,
+                modalOpen: false, renaming: false, wipeActive: false, cutoutCropActive: false,
+                tileExists: true, tileConcealed: false)
+            let blockedMini = !QuickPeekPolicy.isEligible(
+                optionHeld: true, camScale: 0.45, insideActive: false, overMini: true, dragging: false,
+                modalOpen: false, renaming: false, wipeActive: false, cutoutCropActive: false,
+                tileExists: true, tileConcealed: false)
+            let blockedNoOption = !QuickPeekPolicy.isEligible(
+                optionHeld: false, camScale: 0.45, insideActive: false, overMini: false, dragging: false,
+                modalOpen: false, renaming: false, wipeActive: false, cutoutCropActive: false,
+                tileExists: true, tileConcealed: false)
+            let clampedPeek = QuickPeekPolicy.previewFrame(
+                for: CGRect(x: 10, y: 10, width: 120, height: 80), tileAspect: 1.5,
+                in: CGRect(x: 0, y: 0, width: 1440, height: 900))
+            let peekInBounds =
+                clampedPeek.minX >= 24 && clampedPeek.minY >= 24
+                && clampedPeek.maxX <= 1416 && clampedPeek.maxY <= 872
+
+            v.cam = Camera(scale: 0.40, offset: CGPoint(x: 600, y: 500))
+            v.apply()
+            let tileRect = v.cam.toView(ta.layer.frame)
+            let tileCenter = CGPoint(x: tileRect.midX, y: tileRect.midY)
+            v.updateQuickPeek(at: tileCenter, optionHeld: true)
+            let peekShown = v.quickPeekOverlay?.tileID == ta.id
+            v.updateQuickPeek(at: tileCenter, optionHeld: false)
+            let peekDismissed = v.quickPeekOverlay == nil
+            ok(
+                "quick peek enforces Overview zoom < 0.65, excludes inside/PiP Option-drag/optionless states, clamps to viewport, and dismisses on release",
+                okOverview && blockedZoom && blockedInside && blockedMini && blockedNoOption
+                    && peekInBounds && peekShown && peekDismissed)
+        }
     }
     Camera.maxScale = 1
 }
