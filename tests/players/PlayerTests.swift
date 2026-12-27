@@ -375,6 +375,7 @@ func runPlayers() {
         js("window", "a.play()")
         let watchMS = until(10) {
             card("window")?.on == true && card("window")?.title == "Sample Video Title"
+                && card("window")?.by == "Channel Name"
         }
         row(
             watchMS != nil && card("window")?.by == "Channel Name" && wt.song?.cover == nil,
