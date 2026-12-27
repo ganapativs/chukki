@@ -245,25 +245,31 @@ extension CanvasView {
         t.hideMark.contents = headMarks[isConcealed(t) ? "reveal" : "conceal"]
         if inSplit(t) { paintSeamEyes() }
     }
+    /// Priority state-mark icon key: audio/recording > Always-Live pin > power-saver leaf.
+    func stateMarkKey(_ t: Tile) -> String? {
+        let pinned = isPinnedLive(t)
+        if t.media == .recording { return "recording" }
+        if t.media == .audio { return pinned ? "audioPin" : "audio" }
+        if pinned { return "pin" }
+        if t.paused == .shared { return "saver" }
+        return nil
+    }
+    /// Single source of truth for state-mark visibility: hides below 76 pt strip width so narrow split halves
+    /// never collide the state icon with the key cap or close button. Uses `contents != nil` (owned by
+    /// `updateStateMark`) so `layoutStrip` never unhides the leaf before `setSaver` initializes `peekPx`.
+    func shouldShowStateMark(_ t: Tile, stripWidth W: CGFloat) -> Bool {
+        W >= 76 && t.stateMark.contents != nil
+    }
     /// Single priority left-side status indicator: audio/recording > Always-Live pin > power-saver leaf.
     func updateStateMark(_ t: Tile, animate: Bool = false) {
-        let pinned = isPinnedLive(t)
-        let key: String?
-        if t.media == .recording {
-            key = "recording"
-        } else if t.media == .audio {
-            key = pinned ? "audioPin" : "audio"
-        } else if pinned {
-            key = "pin"
-        } else if t.paused == .shared {
-            key = "saver"
-        } else {
-            key = nil
-        }
+        let key = stateMarkKey(t)
+        let W = t.layer.bounds.width * cam.scale
         let wasHidden = t.stateMark.isHidden
-        if let key {
-            t.stateMark.contents = headMarks[key]
-            if animate && wasHidden {
+        t.stateMark.contents = key.flatMap { headMarks[$0] }
+        let show = shouldShowStateMark(t, stripWidth: W)
+        let animatedIn = show && animate && wasHidden
+        if show {
+            if animatedIn {
                 t.stateMark.blend(hidden: false, Tokens.focusRingFade)
             } else {
                 t.stateMark.removeAnimation(forKey: "blend")
@@ -273,15 +279,16 @@ extension CanvasView {
             t.stateMark.removeAnimation(forKey: "blend")
             t.stateMark.isHidden = true
         }
-        if wasHidden != t.stateMark.isHidden { layoutStrip(t) }
+        if wasHidden != t.stateMark.isHidden { layoutStrip(t, keepStateBlend: animatedIn) }
     }
 
     /// Consolidated strip layout (max 3 left slots, 3 right hover icons):
     /// Left: [keyCap (colour-tinted) or dot] [single priority stateMark] [profile initial] [title].
     /// Custom names replace the page title directly so the strip never shows duplicate text.
-    func layoutStrip(_ t: Tile, animated: Bool = false) {
+    func layoutStrip(_ t: Tile, animated: Bool = false, keepStateBlend: Bool = false) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        t.stripIconsDirty = false
         let x0 = t.label.position.x
         var x: CGFloat = 8
         let key = t.keyText.string as? String ?? ""
@@ -303,9 +310,14 @@ extension CanvasView {
         } else {
             t.dot.blend(hidden: true)
         }
-        t.stateMark.position.x = t.stateMark.isHidden ? -100 : x
-        if !t.stateMark.isHidden { x += 21 }
         let stripW = t.layer.bounds.width * cam.scale
+        let showState = shouldShowStateMark(t, stripWidth: stripW)
+        if !keepStateBlend || !showState {
+            t.stateMark.removeAnimation(forKey: "blend")
+        }
+        t.stateMark.isHidden = !showState
+        t.stateMark.position.x = showState ? x : -100
+        if showState { x += 21 }
         let showIcon = shouldShowBrowserIcon(t, stripWidth: stripW)
         t.browserMark.removeAnimation(forKey: "blend")
         t.browserMark.isHidden = !showIcon

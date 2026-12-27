@@ -147,6 +147,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             keen = nil
         }
     }
+    /// Computes the initial launch window frame so notched displays entering macOS full screen match their
+    /// post-fullscreen content height from frame 0, ensuring Custom and photo worlds bake once instead of twice.
+    static func initialLaunchFrame(
+        screenFrame: NSRect, visibleFrame: NSRect, safeAreaTop: CGFloat, willFillAtLaunch: Bool
+    ) -> NSRect {
+        guard willFillAtLaunch else { return visibleFrame }
+        let notch = max(0, safeAreaTop)
+        return NSRect(
+            x: screenFrame.minX, y: screenFrame.minY,
+            width: screenFrame.width, height: max(600, screenFrame.height - notch))
+    }
+
     func applicationDidFinishLaunching(_ n: Notification) {
         awake = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiatedAllowingIdleSystemSleep], reason: "live windows on the canvas")
@@ -188,29 +200,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             RunLoop.main.perform(inModes: [.common]) { NSApp.terminate(nil) }
         }
         onTerm.resume()
-        // Settings' theme swatches are drawn once the launch has settled (5 s), so its first open is complete. Never a
-        // desktop screenshot (80-170 ms WindowServer stall) unless Desktop is the active theme.
-        let prewarmSwatches: () -> Void = { [weak self] in
-            guard let self, !self.gone, !self.leaving, !args.contains("--selfcheck") else { return }
-            let draw = { AppearancePane.draw(Theme.all) }
-            guard !hooks, Settings.shared.theme.name == "Desktop",
-                !FileManager.default.fileExists(atPath: Backgrounds.deskFile.path),
-                let id = self.canvas?.window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")]
-                    as? CGDirectDisplayID
-            else { return draw() }
-            Backgrounds.queue.async {
-                _ = Backgrounds.desk(shoot: CGDisplayBounds(id))
-                Backgrounds.queue.async { DispatchQueue.main.async(execute: draw) }  // after the copy is written
-            }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-            guard let self, !self.gone, !self.leaving else { return }
-            if self.canvas?.fly != nil || self.canvas?.steering != nil || self.canvas?.settled == false {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: prewarmSwatches)
-            } else {
-                prewarmSwatches()
-            }
-        }
         // DESIGN.md section 8: tooltips after 500 ms, in this app only
         UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 500])
         if !hooks {
@@ -336,8 +325,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         Self.deferStageForFullScreenLaunch = willFillAtLaunch
         let targetScreen = canvasScreen() ?? NSScreen.main ?? NSScreen.screens.first
         let frame =
-            targetScreen.map { willFillAtLaunch ? $0.frame : $0.visibleFrame }
-            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            targetScreen.map {
+                Self.initialLaunchFrame(
+                    screenFrame: $0.frame, visibleFrame: $0.visibleFrame,
+                    safeAreaTop: $0.safeAreaInsets.top, willFillAtLaunch: willFillAtLaunch)
+            } ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         window = CanvasWindow(
             contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
@@ -1041,7 +1033,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         leaveTimer?.invalidate()
         leaveTimer = nil
         leaveRetries = 0
-        if !leaving { window.alphaValue = 1 }
+        if !leaving {
+            window.alphaValue = 1
+            canvas?.scheduleScreenSettle()
+        }
         if leaving {
             log("quit: out of full screen in \(Int((CACurrentMediaTime() - leftAt) * 1000)) ms")
             let step = quitStep(quitPhase, .fullScreenExited)

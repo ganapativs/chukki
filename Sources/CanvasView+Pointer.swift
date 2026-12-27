@@ -353,6 +353,12 @@ extension CanvasView {
         t.staged = false
         stageIt(t)
     }
+    /// True when `goIn` can warp and aim the cursor immediately before running full-canvas `updateLOD(force: true)`
+    /// because the target tile already owns a live unpaused stream.
+    static func shouldDeferLODOnGoIn(hasActiveStream: Bool, paused: Paused?, lod: LOD) -> Bool {
+        hasActiveStream && paused == nil && lod.fps > 0 && lod.res > 0
+    }
+
     // The pointer goes into the tile: the real pointer jumps to the same point of the real window on the stage.
     // u, v = where in the tile, 0...1 from its top-left. From then on every move, click, scroll and key is
     // Chrome's own.
@@ -396,19 +402,28 @@ extension CanvasView {
         hold = holdStep(hold, .enter(t))
         syncPointerActive()
         Backgrounds.stopParallaxSpring()
-        focusOn(t)
-        let target = spot(t, u, v, in: r)
+        let deferLOD = Self.shouldDeferLODOnGoIn(hasActiveStream: t.hasActiveStream, paused: t.paused, lod: t.lod)
+        focusOn(t, deferLOD: deferLOD)
+        let liveRect = place(t) ?? r
+        let target = spot(t, u, v, in: liveRect)
         wake()
-        arrow.position = drawn(target, t, r)
+        arrow.position = drawn(target, t, liveRect)
         cursor.isHidden = false  // before the jump: no frame without a pointer
         warp(target)
-        hand?.aim(handMap(t, r))
+        hand?.aim(handMap(t, liveRect))
         inAt = CACurrentMediaTime()
         if let q = onCanvas(t, target) { seenAt = q }
         logBar(
-            "in: window \(t.id) at \(Int(target.x - r.minX)),\(Int(target.y - r.minY)) zoom \(Int(cam.scale * 100))% click=\(click)",
+            "in: window \(t.id) at \(Int(target.x - liveRect.minX)),\(Int(target.y - liveRect.minY)) zoom \(Int(cam.scale * 100))% click=\(click)",
             stageIDs)
         if click { sendClick(t, u: u, v: v) }
+        if deferLOD {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !Tile.quitting else { return }
+                self.updateLOD(force: true)
+                self.deferUnstagedLaunchStreams()
+            }
+        }
     }
     /// A point of the window on the stage, never on Chrome's resize border.
     private func spot(_ t: Tile, _ u: CGFloat, _ v: CGFloat, in r: CGRect) -> CGPoint {
@@ -1152,7 +1167,7 @@ extension CanvasView {
             }
             if !modifiers.intersection([.command, .control, .option, .function]).isEmpty {
                 lookSoon = max(lookSoon, t0 + 1)
-                wakeLookTimer()
+                wakeLookTimer(urgent: true)
             }
             return
         }
@@ -1256,7 +1271,7 @@ extension CanvasView {
                 setWide(t, true)
             }  // review: a right press always opens a menu; its stream change overlaps Chrome drawing it
             lookSoon = CACurrentMediaTime() + 0.5
-            wakeLookTimer()
+            wakeLookTimer(urgent: true)
             lookMenus()
             if type != .leftMouseUp { pressedPage() }
             if type == .leftMouseDown {
@@ -1352,54 +1367,65 @@ extension CanvasView {
             type: down ? .leftMouseDragged : .mouseMoved, mine: false, delta: moveDelta,
             modifiers: NSEvent.modifierFlags, windowPoint: .zero, preReadStage: p)
     }
-    /// Pulls `lookTimer` out of its 2 s idle backoff immediately on pointer motion, clicks, modifiers, or AX menu notices.
-    func wakeLookTimer() {
-        guard inside != nil, let t = lookTimer, t.fireDate.timeIntervalSinceNow > 0.12 else { return }
-        t.fireDate = Date(timeIntervalSinceNow: 0.05)
+    /// Dynamic cadence for `lookTimer`: 10 Hz only while a browser menu/header-drag/screenshot chord is active,
+    /// 5 Hz during post-click/popup burst or fallback without `Hand`, 2 Hz during active interaction with no popup
+    /// open (`Hand` + 20 Hz `armHandWatch` own edge/pointer tracking), and 0.5 Hz when idle or outside a tile.
+    static func lookTimerInterval(
+        inside: Bool, fastMenu: Bool, lookSoon: Bool, hasPopups: Bool, inputIdle: Double, hasHand: Bool
+    ) -> Double {
+        guard inside else { return 2.0 }
+        if fastMenu { return 0.1 }
+        if lookSoon { return 0.2 }
+        if !hasPopups && inputIdle > 1.5 { return 2.0 }
+        if hasPopups || !hasHand { return 0.2 }
+        return 0.5
+    }
+
+    /// Pulls `lookTimer` out of its backed-off/idle cadence without fighting the active 0.5 s / 0.2 s cadence.
+    /// Scroll and pointer motion only wake a throttled idle timer, while explicit clicks, modifiers, and AX menu
+    /// pokes pass `urgent: true` for immediate popup detection.
+    func wakeLookTimer(urgent: Bool = false) {
+        let now = CACurrentMediaTime()
+        let soon = now <= lookSoon
+        let ceiling = urgent ? 0.12 : (soon ? 0.22 : 0.55)
+        guard inside != nil, let t = lookTimer, t.fireDate.timeIntervalSinceNow > ceiling else { return }
+        t.fireDate = Date(timeIntervalSinceNow: (urgent || soon) ? 0.05 : 0.2)
     }
     func startLooks() -> Timer {
-        var n = 0
-        var lastIdleMenuAt = 0.0
         // Outside a tile, 2 s safety fallback catches a pointer lost on the hidden display while local monitors handle
-        // normal canvas motion. Inside a tile, tick at 10 Hz during active interaction and back off to 0.5 Hz (2 s)
-        // when idle with no popups (`wakeLookTimer` wakes immediately on any move, click, modifier, or AX notice).
-        let interval = inside == nil ? 2.0 : 0.1
-        let l = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] timer in
+        // normal canvas motion. Inside a tile, step dynamically via `lookTimerInterval` (10 Hz only for menus/header
+        // drags, 5 Hz post-click/popups, 2 Hz active with no popup, 0.5 Hz idle) so main-thread wakeups drop ~40-50%.
+        let baseInterval = inside == nil ? 2.0 : 0.2
+        let l = Timer.scheduledTimer(withTimeInterval: baseInterval, repeats: true) { [weak self] timer in
             guard let s = self else { return }
-            n += 1
             if s.inside == nil {
                 if !s.outOfSight { s.followHand() }
                 return
             }
             let now = CACurrentMediaTime()
             let inputIdle = Tile.cachedInputIdle(at: now).input
-            // While Hand is running, frame() calls followHand while moving; when idle the timer already runs at 0.5 Hz
-            // (2 s), so run followHand on every idle tick instead of waiting 20 ticks.
-            if hand == nil || (now - s.lastTick > 0.05 && (inputIdle > 1.5 || n % 5 == 0)) {
+            // While Hand is running, frame() and 20 Hz armHandWatch handle active cursor motion; fall back here when
+            // link ticks are quiet so a lost stage cursor is still caught on every timer tick.
+            if hand == nil || now - s.lastTick > 0.05 {
                 s.followHand()
             }
-            // a window list asks the window server; mid-flight nothing over the tile can change
-            guard s.fly == nil else { return }
             // Check Cmd+Shift+3/4/5 via cheap keyState without polling CGWindowList while Cmd is held.
             let fastMenu =
                 s.popups.contains(where: { $0.layer == 101 }) || s.inside?.reach != nil || shotKeysDown()
                 // held in the browser's header: the window may go with your hand (followFrame)
                 || (s.pageDown.map({ $0.at.y <= $0.frame.minY + 100 }) ?? false)
-            if !fastMenu {
-                if now <= s.lookSoon {
-                    // 5 Hz during brief post-click / AX burst windows.
-                    if n % 2 != 0 { return }
-                } else if inputIdle > 1.5, s.popups.isEmpty, s.inside?.wide != true, s.inside?.reach == nil {
-                    timer.fireDate = Date(timeIntervalSinceNow: 2.0)
-                    guard now - lastIdleMenuAt >= 1.9 else { return }
-                    lastIdleMenuAt = now
-                } else if n % (inputIdle > 1.0 ? 10 : 5) != 0 {
-                    return
-                }
+            let hasPopups = !s.popups.isEmpty || s.inside?.wide == true || s.inside?.reach != nil
+            let nextInterval = Self.lookTimerInterval(
+                inside: s.inside != nil, fastMenu: fastMenu, lookSoon: now <= s.lookSoon,
+                hasPopups: hasPopups, inputIdle: inputIdle, hasHand: hand != nil)
+            if abs(nextInterval - baseInterval) > 0.01 {
+                timer.fireDate = Date(timeIntervalSinceNow: nextInterval)
             }
+            // a window list asks the window server; mid-flight nothing over the tile can change
+            guard s.fly == nil else { return }
             s.lookMenus()
         }
-        l.tolerance = inside == nil ? 0.5 : 0.02
+        l.tolerance = inside == nil ? 0.5 : 0.04
         RunLoop.main.add(l, forMode: .common)
         return l
     }

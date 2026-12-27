@@ -8,8 +8,8 @@ func linkHolds(
 }
 
 extension CanvasView {
-    private static var pendingSwap: [CGWindowID: Any] = [:]
-    private static var onesSwap: [CGWindowID: (Any, UInt64)] = [:]
+    private static var pendingSwap: [CGWindowID: Tile.PendingFrame] = [:]
+    private static var onesSwap: [CGWindowID: (Tile.PendingFrame, UInt64)] = [:]
     private static var emptyPacedIDs: [CGWindowID] = []
 
     /// Fixed-capacity ring buffer for scroll/pinch velocity trail (zero array shifting per 120 Hz event).
@@ -200,13 +200,20 @@ extension CanvasView {
         handWatchStill = 0
     }
 
-    /// Runs lightweight 30 Hz edge/bar/cursor-shape checks without main-thread `CATransaction`s while `Hand` draws
+    static let handWatchIntervalMs = 50
+    static let handWatchLeewayMs = 10
+    static let handWatchStillLimit = 5
+
+    /// Runs lightweight 20 Hz edge/bar/cursor-shape checks without main-thread `CATransaction`s while `Hand` draws
     /// the 120 Hz cursor off-main and `CADisplayLink` is paused; cancels itself after ~250 ms of cursor stillness.
     func armHandWatch() {
         handWatchStill = 0
         guard handWatchTimer == nil else { return }
         let t = DispatchSource.makeTimerSource(queue: .main)
-        t.schedule(deadline: .now() + .milliseconds(33), repeating: .milliseconds(33), leeway: .milliseconds(5))
+        t.schedule(
+            deadline: .now() + .milliseconds(Self.handWatchIntervalMs),
+            repeating: .milliseconds(Self.handWatchIntervalMs),
+            leeway: .milliseconds(Self.handWatchLeewayMs))
         t.setEventHandler { [weak self] in
             guard let self else { return }
             guard self.inside != nil, hand != nil, !self.outOfSight, !self.systemAsleep, !self.isLockedOrSaver,
@@ -223,7 +230,7 @@ extension CanvasView {
                     if self.inside != nil { self.refreshCursorShape() }
                 } else {
                     self.handWatchStill += 1
-                    if self.handWatchStill >= 8 { self.stopHandWatch() }
+                    if self.handWatchStill >= Self.handWatchStillLimit { self.stopHandWatch() }
                 }
             } else {
                 self.stopHandWatch()
@@ -238,7 +245,7 @@ extension CanvasView {
     func shouldDeferLinkToHand(now: Double) -> Bool {
         guard inside != nil, hand != nil, !pipInside, fly == nil, steering == nil, !landingLODDue,
             !streamsCheckDue, drag == nil, mini?.held != true, mapPart == mapWant, playBar?.moving != true,
-            lastMove <= now, !Backgrounds.isParallaxSpringRunning, afterFlight == nil, !dipped,
+            lastMove <= now, !Backgrounds.isParallaxSpringRunning, afterFlight == nil, !afterFlightPending, !dipped,
             cursorHasArtwork, !cursor.isHidden, now - inAt >= 0.05,
             NSEvent.modifierFlags.intersection([.command, .control]).isEmpty
         else { return false }
@@ -339,11 +346,11 @@ extension CanvasView {
         // arrowing Down -> Up never jumps backwards in time, and update only the active Switcher preview.
         if modal != nil {
             if let s = switcher {
-                for (id, surface) in Self.pendingSwap {
+                for (id, frame) in Self.pendingSwap {
                     guard let t = tiles[id], t.paused != .concealed, t.sizing == nil, t.morphHold == nil else {
                         continue
                     }
-                    s.modalPreviewCache[id] = (surface, surfaceContentsRect(for: t, surface: surface))
+                    s.modalPreviewCache[id] = (frame.surface, surfaceContentsRect(for: t, surface: frame.surface))
                 }
                 if let t = s.current, let hit = s.modalPreviewCache[t.id] {
                     CATransaction.begin()
@@ -357,12 +364,13 @@ extension CanvasView {
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for (id, surface) in Self.pendingSwap {
+        for (id, frame) in Self.pendingSwap {
+            let surface = frame.surface
             if id == pip?.id {
                 let rect =
                     (surface as? IOSurface).flatMap { s in Tile.marked(s).map { Tile.unit($0, s) } }
                     ?? CGRect(x: 0, y: 0, width: 1, height: 1)
-                pip?.setDisplayedContents(surface, rect: rect)
+                pip?.setDisplayedContents(surface, sampleBuffer: frame.sampleBuffer, rect: rect)
                 if mini?.tile === pip {
                     mini?.picture.contents = surface
                     if mini?.picture.contentsRect != rect { mini?.picture.contentsRect = rect }
@@ -370,7 +378,7 @@ extension CanvasView {
                 continue
             }
             guard let t = tiles[id] else { continue }
-            show(t, surface)
+            show(t, surface, sampleBuffer: frame.sampleBuffer)
             if t.unveil || isWaking(t) || t.paused == .stale || t.frostSpot != nil { firstPicture(t) }
             t.pickFilter(cam.scale * (window?.backingScaleFactor ?? 2))
         }  // Loader.swift: once per tile
@@ -595,8 +603,11 @@ extension CanvasView {
     /// The view of one window, always the same two. Focus: the window from edge to edge. Else near full: its
     /// title above it and 12 points of canvas around, at `nearReach` at most, so its text is sharp.
     func tileView(_ t: Tile) -> Camera {
+        tileView(t, size: t.want ?? t.size)
+    }
+    /// Computes `tileView` for an explicit logical window size `s` (used by `Sizes.sized` to test pre-resize framing).
+    func tileView(_ t: Tile, size s: CGSize) -> Camera {
         var c = cam
-        let s = t.want ?? t.size
         let mid = t.layer.position
         let w = s.width * t.zoom
         let h = s.height * t.zoom
@@ -657,7 +668,7 @@ extension CanvasView {
             tiles[t.id] === t, renaming == nil, modal == nil, let pid = t.pid
         else { return }
         // A flight longer than 1 s: the activation waits for the landing, so the 1 s counts from there.
-        if afterFlight != nil {
+        if afterFlight != nil || afterFlightPending {
             return DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
                 self?.checkKeyboard(t, flying: true)
             }
@@ -704,14 +715,55 @@ extension CanvasView {
         guard window?.isVisible == true, window?.isOnActiveSpace == true else { return }
         performOverview()
     }
+    /// True when at least one non-closing tile (excluding hidden stack under-cards) or moved-out mark intersects
+    /// the current viewport at camera `c`. Works even while `solid(true)` has temporarily hidden non-focused layers.
+    func showsVisibleTile(at c: Camera) -> Bool {
+        guard !bounds.isEmpty else { return true }
+        let tileFrames = tiles.values.compactMap { !$0.closing && !isHiddenCard($0) ? c.toView($0.layer.frame) : nil }
+        let markFrames = outMarks.map { c.toView(place(of: $0)) }
+        return hasVisibleTile(frames: tileFrames + markFrames, view: bounds)
+    }
+    /// Clamps `c`'s scale into `[Camera.minScale, limit]` around the viewport center, optionally preserving a scale
+    /// above `limit` when `c` already matches an active tile's view.
+    func clampCameraScale(_ c: Camera, maxScale: CGFloat? = nil, allowTileView: Bool = false) -> Camera {
+        guard !bounds.isEmpty else { return c }
+        let limit = maxScale ?? nearReach
+        var out = c
+        if out.scale > limit {
+            let matchesCurrentTileView = allowTileView && tiles.values.contains { !$0.closing && c.near(tileView($0)) }
+            if !matchesCurrentTileView {
+                out.zoom(about: CGPoint(x: bounds.midX, y: bounds.midY), to: limit)
+            }
+        } else if out.scale < Camera.minScale {
+            out.zoom(about: CGPoint(x: bounds.midX, y: bounds.midY), to: Camera.minScale)
+        }
+        return out
+    }
+    /// Adapts a saved camera (`pageOrigin`, `splitState.from`, `lookout`, `lockHome`) for the current display/bounds:
+    /// clamps `scale` within `[Camera.minScale, maxScale]` (default `nearReach`) unless it already matches an active
+    /// tile view, preserves framing when any tile stays visible, and falls back to `allView()` only if empty.
+    func adaptCamera(_ c: Camera, maxScale: CGFloat? = nil) -> Camera {
+        let out = clampCameraScale(c, maxScale: maxScale, allowTileView: true)
+        if showsVisibleTile(at: out) { return out }
+        return allView() ?? out
+    }
+
     /// Pure overview transition (separated from window visibility check so offscreen tests can exercise it).
     func performOverview() {
-        guard let all = fanView() ?? viewHome ?? allWindows() else {
+        // Exiting Split Focus returns straight to the pre-split camera (or locked `viewHome`) without overwriting
+        // the flight with `allWindows()`; a second tap once back in Overview then fits all windows.
+        if splitPair != nil {
+            haptic(.change)
+            hover(nil)
+            leaveTile(why: "overview")
+            fullBefore = nil
+            endSplitPair()
             return
-        }  // an open stack, or the locked overview camera when Pan/Zoom is locked, else all windows
+        }
+        guard fan != nil || viewHome != nil || allPlaces != nil else { return }
         let now = fly?.to ?? cam
         // Already resting on the locked overview with nothing pointed at: pulse the lock softly.
-        if let home = viewHome, full == nil, splitPair == nil, now.near(home) {
+        if let home = viewHome, full == nil, now.near(home) {
             return lockedTry(lock.contains(.pan) ? .pan : .zoom)
         }
         haptic(.change)
@@ -721,8 +773,19 @@ extension CanvasView {
         leaveTile(why: "overview")
         let wasFull = full != nil
         let was = full?.id ?? fullBefore
-        if splitPair != nil { endSplitPair() }
         endFull(skipNearShade: true)
+        // Return directly to the exact zoomed/panned Overview camera saved in `lookout` when leaving Focus Mode
+        // or Near-Full; a second tap from Overview then has `lookout == nil` and falls through to `allWindows()`.
+        let savedLookout: Camera? = {
+            guard fan == nil, viewHome == nil, let saved = lookout else { return nil }
+            let clamped = clampCameraScale(saved)
+            if tiles.count == 1, let only = tiles.values.first, clamped.near(tileView(only)) { return nil }
+            guard !now.near(clamped), showsVisibleTile(at: clamped) else { return nil }
+            return clamped
+        }()
+        guard let all = fanView() ?? viewHome ?? savedLookout ?? allWindows() else {
+            return
+        }  // an open stack, or the locked overview camera when Pan/Zoom is locked, else saved lookout, else all windows
         // Judged by where the view is going, so Option-Tab twice quickly turns the flight back
         // instead of starting it again. Never immediately re-enter focus on the tap that just exited it.
         if !wasFull, now.near(all),
@@ -1092,6 +1155,12 @@ extension CanvasView {
         return (keysIn, mods)
     }
 
+    #if HOOKS
+        func testStepCamera(now: Double, shown: Double) {
+            stepCamera(now: now, shown: shown)
+        }
+    #endif
+
     private func stepCamera(now: Double, shown: Double) {
         // Mark 95% progress for depth lift and click-in-tail handling without reconfiguring SCStreams mid-flight;
         // full LOD reconciliation runs cleanly on landing frame +1.
@@ -1155,10 +1224,22 @@ extension CanvasView {
             }
             if modal == nil, let a = afterFlight {
                 afterFlight = nil
-                a()
-                focusTip()
-                // focusOn's raise and activation wait for the landing: at 99% of the way they cost
-                // 3 to 6 late frames. A panel opened mid-flight keeps it until it closes (closeModal wakes).
+                let gen = afterFlightGen
+                afterFlightPending = true
+                // Defer activation and focusTip out of stepCamera's synchronous CATransaction (matching
+                // drainLandingCallbacks and backIn) so concealed-flight keysHome -> NSApp.activate + syncHotKeys
+                // never stalls the landing tick for 10-12 ms.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.afterFlightGen == gen else { return }
+                    self.afterFlightPending = false
+                    guard !Tile.quitting, self.fly == nil else { return }
+                    if self.modal != nil {
+                        if self.afterFlight == nil { self.afterFlight = a }
+                        return
+                    }
+                    a()
+                    self.focusTip()
+                }
             }
         }
         // 95% of the way, or a hand took the view over: the others come back
@@ -1312,7 +1393,20 @@ extension CanvasView {
         for t in tiles.values {
             let was = moving(t)
             t.rate = t.frames
-            if moving(t) != was { anyMovingChanged = true }
+            let nowMoving = moving(t)
+            if nowMoving != was { anyMovingChanged = true }
+            if nowMoving {
+                t.overviewMovedRecently = true
+                t.overviewQuietTicks = 0
+            } else if t.overviewMovedRecently {
+                t.overviewQuietTicks += 1
+                if t.overviewQuietTicks >= 3 {
+                    t.overviewMovedRecently = false
+                    if t.lod.res > 0, t.lod.res < 1.0, t === focus || t.id == fullBefore {
+                        anyMovingChanged = true
+                    }
+                }
+            }
             if t.frames > maxFrames {
                 maxFrames = t.frames
                 maxTile = t

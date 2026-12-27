@@ -50,8 +50,9 @@ extension CanvasView {
         if let p = split(of: t) { return openSplit(p, on: t) }
         // hidden: near full, still under its frost. A new size needs a page that draws, and no key shows it by accident
         if t.paused == .concealed { return jump(to: t) }
-        if splitPair != nil { endSplitPair(animated: false) }
         guard t.staged, t.window != nil, !places.isEmpty else { return showToast(Copy.Toast.stillOpening) }
+        // Stay on the live split view when switching directly to another tile so Overview never flashes for 1 frame.
+        if splitPair != nil { endSplitPair(stay: true) }
         enterFull(t)
         jump(to: t)
     }
@@ -286,7 +287,7 @@ extension CanvasView {
     }
     func enterFull(_ t: Tile) {
         endRename(commit: true)
-        if splitPair != nil { endSplitPair(animated: false) }
+        if splitPair != nil { endSplitPair(stay: true) }
         endFull(skipNearShade: true)
         hideNearShade()
         // still on its way out of a page's full screen: resizeWindow refuses it, and its want would stay
@@ -294,8 +295,12 @@ extension CanvasView {
         guard page?.id != t.id else { return }
         // A stacked window entering full screen must come to top, leave any open fan, and restore its own zoom
         // first so siblings never overlap the full-screen window and 4-finger tap exits cleanly.
+        let fanBefore = fan
         if isUnder(t) { bringTop(t) }
         if fan != nil { gather(follow: false) }
+        if let fb = fanBefore, lookout == nil || lookout?.near(fb.home) == true {
+            lookout = fb.from
+        }
         if let f = fitted.removeValue(forKey: t.id) { setSize(t, zoom: f.own, centre: t.layer.position) }
         raise(t)
         scheduleTileSnap(t, forFocus: false)
@@ -568,7 +573,7 @@ extension CanvasView {
         headGenState &+= 1
         let gen = headGenState
         log("title: gone")
-        slide(b, in: false, by: bounds.maxY - b.frame.minY) { [weak self] in
+        let finish: () -> Void = { [weak self] in
             if self?.headGenState == gen, self?.headUp == false, self?.focusBar === b {
                 b.layer?.removeAnimation(forKey: "edge")
                 b.removeFromSuperview()
@@ -576,6 +581,9 @@ extension CanvasView {
                 self?.focusBarTileID = 0
             }
         }
+        slide(b, in: false, by: bounds.maxY - b.frame.minY, then: finish)
+        // Occluded or off-screen windows may not flush NSAnimationContext completions; guarantee cleanup.
+        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.panelClose + 0.05, execute: finish)
     }
     /// A panel comes out of the screen's edge it belongs to, or goes back into it, from where you see it now: a
     /// change of mind half way turns it round. by: how far off it starts (up is positive). Reduce Motion: the

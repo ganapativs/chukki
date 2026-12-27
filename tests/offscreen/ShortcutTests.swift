@@ -4,8 +4,10 @@
 import AppKit
 import Carbon.HIToolbox
 import CoreAudio
+import CoreMedia
 import CoreVideo
 import IOSurface
+import ScreenCaptureKit
 
 private let letters: [String: Int] = [
     "a": kVK_ANSI_A, "b": kVK_ANSI_B, "c": kVK_ANSI_C, "d": kVK_ANSI_D, "e": kVK_ANSI_E, "f": kVK_ANSI_F,
@@ -1563,8 +1565,10 @@ func renderSwitches() {
     focusCrispnessChecks(ok)
     wsLaunchSafetyChecks(ok)
     pageFullOriginsChecks(ok)
+    layoutCameraAndPageFullEdgeChecks(ok)
     tileCornerBackgroundChecks(ok)
     interopAndScreenshotChecks(ok)
+    exposeAndTelemetryPerfChecks(ok)
 
     // A video stopped and another tab came to the front: its title is not what played.
     let clip = vc.add(id: 9605, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 0, y: 2400))
@@ -2795,7 +2799,7 @@ private func focusCrispnessChecks(_ ok: (String, Bool) -> Void) {
                 let armed = tempTile.armDirectFeed(
                     presenter: p, width: 200, height: 120, crop: CGRect(x: 0, y: 0, width: 200, height: 120),
                     rect: CGRect(x: 0, y: 0, width: 1, height: 1), surface: feedSurf, reportMeter: false)
-                _ = tempTile.clearDirectFeed { handed, _ in
+                _ = tempTile.clearDirectFeed { handed, _, _ in
                     handoffStayedPinned = armed && handed.isInUse
                 }
                 _ = tempTile.armDirectFeed(
@@ -2810,7 +2814,7 @@ private func focusCrispnessChecks(_ ok: (String, Bool) -> Void) {
 
         // Verify CanvasView.directLast pins/unpins cleanly and endDirect hands off without dropping useCount.
         let directSurf = makeExposeSurface(200, 120, true, false, 95)
-        v.directLast = (directSurf, CGRect(x: 0, y: 0, width: 1, height: 1))
+        v.directLast = (directSurf, CGRect(x: 0, y: 0, width: 1, height: 1), nil)
         let directLastPinned = directSurf.isInUse
         v.directLast = nil
         ok("CanvasView.directLast pins and releases IOSurface useCount", directLastPinned && !directSurf.isInUse)
@@ -3492,4 +3496,794 @@ private func interopAndScreenshotChecks(_ ok: (String, Bool) -> Void) {
         && CanvasView.shouldLidOutOfSight(staged: true, hasWindow: true, painted: true, media: .audio)
         && !CanvasView.shouldLidOutOfSight(staged: false, hasWindow: true, painted: true, media: .quiet)
     ok("out-of-sight lidding skips active recording tiles while covering quiet/audio tiles", recordingSkipped)
+}
+
+/// Regression checks for zoomed-Overview round-trips, Cmd-scroll out of scaled Split, Split->Focus & Fan->Focus
+/// handoffs, Near-Full preset resize + collapsed stack settle, and PageFull `there == false` / interrupted Split
+/// cleanup + post-display-change camera adaptation.
+private func layoutCameraAndPageFullEdgeChecks(_ ok: (String, Bool) -> Void) {
+    let savedGate = DisplayGate.lastChange
+    defer {
+        DisplayGate.lastChange = savedGate
+        Camera.maxScale = 1
+    }
+    func land(_ v: CanvasView) {
+        if let s = v.steering {
+            v.cam = s.to
+            v.steering = nil
+        }
+        if let f = v.fly {
+            v.cam = f.to
+            v.fly = nil
+        }
+        v.apply()
+    }
+    func wheel(_ dx: Int32, _ dy: Int32, phase: Int64, _ flags: CGEventFlags = []) -> NSEvent {
+        let e = CGEvent(
+            scrollWheelEvent2Source: nil, units: phase == 0 ? .line : .pixel, wheelCount: 2, wheel1: dy, wheel2: dx,
+            wheel3: 0)!
+        e.setIntegerValueField(.scrollWheelEventIsContinuous, value: phase == 0 ? 0 : 1)
+        e.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+        e.flags = flags
+        return NSEvent(cgEvent: e)!
+    }
+
+    // Single-window Focus & Near-Full zoomed-Overview round-trip.
+    do {
+        UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1117))
+        v.wantsLayer = true
+        v.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1085)]
+        let ts = (0..<6).map { i in
+            let t = v.add(
+                id: CGWindowID(9900 + i), window: nil2(), size: CGSize(width: 1400, height: 900),
+                centre: CGPoint(x: CGFloat(i) * 1900, y: 0), appearing: false)
+            t.staged = true
+            v.name(t)
+            return t
+        }
+        let customCam = Camera(scale: 0.55, offset: CGPoint(x: 120, y: 420))
+        v.cam = customCam
+        v.lookout = nil
+        v.apply()
+        let fitAll = v.allView()!
+        let fitsOnlyAtAllView = !customCam.near(fitAll) && v.allWindows()!.near(fitAll)
+
+        // Near-Full round-trip: returns to exact customCam; 2nd tap fits all.
+        v.jump(to: ts[0])
+        land(v)
+        v.performOverview()
+        let nearReturned = fitsOnlyAtAllView && v.fly?.to.near(customCam) == true
+        land(v)
+        v.performOverview()
+        let secondTapFitAll = v.fly?.to.near(fitAll) == true
+        land(v)
+        ok(
+            "Near-Full performOverview returns to exact zoomed/panned Overview and 2nd tap fits all",
+            nearReturned && secondTapFitAll)
+
+        // Focus Mode round-trip + switching tiles in Focus preserves original lookout.
+        v.cam = customCam
+        v.lookout = nil
+        v.apply()
+        v.focusWindow(ts[0])
+        land(v)
+        v.jump(to: ts[1])
+        land(v)
+        v.performOverview()
+        let focusReturned = v.full == nil && v.fly?.to.near(customCam) == true
+        land(v)
+        ok("Focus Mode switch preserves original zoomed/panned Overview lookout on exit", focusReturned)
+
+        // Closing the only visible tile in lookout falls back to allWindows().
+        for i in 1..<ts.count {
+            v.put(ts[i], CGPoint(x: 20_000 + CGFloat(i) * 1900, y: 0))
+        }
+        let soloCam = Camera(scale: 0.7, offset: CGPoint(x: 800, y: 500))
+        v.cam = soloCam
+        v.lookout = nil
+        v.apply()
+        v.jump(to: ts[0])
+        land(v)
+        ts[0].closing = true
+        let expectedFallback = v.allWindows()!
+        v.performOverview()
+        let closedFallbackOK =
+            !v.showsVisibleTile(at: soloCam) && v.fly?.to.near(expectedFallback) == true
+        ok("closing the only visible tile in lookout falls back to allWindows()", closedFallbackOK)
+
+        // 1-tile canvas at Near-Full still zooms out to allView.
+        let one = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1117))
+        one.wantsLayer = true
+        one.places = v.places
+        let o = one.add(id: 9919, window: nil2(), size: CanvasView.workSize, centre: .zero, appearing: false)
+        o.staged = true
+        one.name(o)
+        one.focus = o
+        one.cam = one.tileView(o)
+        one.lookout = one.cam
+        one.apply()
+        one.performOverview()
+        ok(
+            "1-tile canvas at Near-Full zooms out to allView on performOverview",
+            one.fly?.to.near(one.allView()!) == true && (one.fly?.to.scale ?? 1) <= 0.61)
+    }
+
+    // Cmd-scroll out of Split on scaled display + Split->Focus & Fan->Focus handoffs.
+    do {
+        UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 2560, height: 1440))
+        v.wantsLayer = true
+        v.places = [
+            CGRect(x: 4000, y: 4000, width: CanvasView.tileSize.width, height: CanvasView.tileSize.height),
+            CGRect(x: 6000, y: 4000, width: CanvasView.tileSize.width, height: CanvasView.tileSize.height),
+        ]
+        let ts = (0..<5).map { i in
+            let t = v.add(
+                id: CGWindowID(9920 + i), window: nil2(), size: CGSize(width: 1200, height: 800),
+                centre: CGPoint(x: CGFloat(i) * 1600, y: 0), appearing: false)
+            t.staged = true
+            v.name(t)
+            return t
+        }
+        let sp = SplitPair(
+            left: ts[0].id, right: ts[1].id, leftWas: ts[0].size, rightWas: ts[1].size, leftZoom: 1, rightZoom: 1,
+            ratio: .even)
+        v.piles = [sp.pile, [ts[3].id, ts[4].id]]
+        v.splits = [sp]
+        v.settlePiles()
+        let preCam = Camera(scale: 0.45, offset: CGPoint(x: 150, y: 500))
+        v.cam = preCam
+        v.lookout = nil
+        v.apply()
+        v.openSplit(sp, on: ts[0])
+        land(v)
+        v.layoutSplitPair(sp, animated: false)
+        let splitScale = v.cam.scale
+        // Command-scroll out of Split on scaled 2560x1440 keeps scale continuous (no snap to 1.0).
+        v.scrollWheel(with: wheel(0, -1, phase: 1, .maskCommand))
+        v.scrollWheel(with: wheel(0, -8, phase: 2, .maskCommand))
+        let smoothExit =
+            splitScale > 1.2 && v.splitPair == nil && v.held && Camera.maxScale >= v.reach - 0.001
+            && (v.steering?.to.scale ?? 0) > 1.15
+        v.scrollWheel(with: wheel(0, 0, phase: 4, .maskCommand))
+        land(v)
+        ok("Command-scroll out of Split on 2560x1440 stays continuous without snapping to 100%", smoothExit)
+
+        // Split -> Focus handoff stays on current view (no 1-frame Overview flash) and preserves pre-split lookout.
+        v.cam = preCam
+        v.lookout = nil
+        v.apply()
+        v.openSplit(sp, on: ts[0])
+        land(v)
+        v.layoutSplitPair(sp, animated: false)
+        v.focusWindow(ts[2])
+        let smoothToFocus =
+            v.splitPair == nil && v.full?.id == ts[2].id && v.fly != nil
+            && v.fly?.to.near(v.tileView(ts[2])) == true && !v.cam.near(preCam)
+            && v.lookout?.near(preCam) == true
+        v.endFull()
+        land(v)
+        ok("focusWindow from Split hands off from live split view without flashing Overview", smoothToFocus)
+
+        // Fan -> Focus inherits fan.from into lookout.
+        let preFanCam = Camera(scale: 0.42, offset: CGPoint(x: 100, y: 450))
+        v.cam = preFanCam
+        v.lookout = nil
+        v.apply()
+        v.fanOut(ts[3])
+        land(v)
+        let fanFrom = v.fan!.from
+        v.focusWindow(ts[4])
+        let fanToFocusLookout = v.fan == nil && v.full?.id == ts[4].id && v.lookout?.near(fanFrom) == true
+        v.endFull()
+        land(v)
+        ok("focusWindow from Fanned Stack inherits fan.from as lookout", fanToFocusLookout)
+    }
+
+    // Near-Full preset resize refits camera + collapsed stack settles on restored size.
+    do {
+        UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800))
+        v.wantsLayer = true
+        v.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1085)]
+        let t = v.add(
+            id: 9930, window: nil2(), size: CGSize(width: 1440, height: 900), centre: .zero, appearing: false)
+        t.staged = true
+        v.name(t)
+        v.focus = t
+        v.cam = v.tileView(t)
+        v.apply()
+        let desktopScale = v.cam.scale
+        v.takeSize(t, CGSize(width: 390, height: 700))
+        v.sized(t)
+        let targetAfterResize = v.fly?.to ?? v.cam
+        ok(
+            "Sizes.sized refits Near-Full camera when resizing Desktop to Mobile preset",
+            desktopScale < 0.9 && targetAfterResize.near(v.tileView(t)) && targetAfterResize.scale > desktopScale + 0.05
+        )
+
+        // Collapsed stack under-cards re-layout when restored size settles in Sizes.sized.
+        let c0 = v.add(
+            id: 9931, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 3000, y: 0),
+            appearing: false)
+        let c1 = v.add(
+            id: 9932, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 3000, y: 0),
+            appearing: false)
+        let c2 = v.add(
+            id: 9933, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 3000, y: 0),
+            appearing: false)
+        for c in [c0, c1, c2] { c.staged = true }
+        v.piles = [[c0.id, c1.id, c2.id]]
+        v.settlePiles()
+        v.full = (c0.id, CGSize(width: 900, height: 600))
+        v.setSize(c0, size: v.focusSize)
+        v.endFull()
+        c0.want = nil
+        v.takeSize(c0, CGSize(width: 900, height: 600))
+        v.sized(c0)
+        let expectedC1 = v.pileLook([c0, c1, c2], step: v.pileStep).first!.at
+        ok(
+            "Sizes.sized re-runs layPiles when stacked window restores from Focus size",
+            hypot(c1.layer.position.x - expectedC1.x, c1.layer.position.y - expectedC1.y) < 2)
+    }
+
+    // PageFull `there == false` gating, interrupted-Split cleanup, and post-display-change camera adaptation.
+    do {
+        UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        let stage = CGRect(x: 4000, y: 1000, width: 1808, height: 1135)
+        v.stageBounds = Area(each: [stage])
+        v.stageParts = 1
+        v.places = [CGRect(x: 4072, y: 1042, width: 1728, height: 1085)]
+        let sa = v.add(
+            id: 9941, window: nil2(), size: CGSize(width: 597, height: 800), centre: CGPoint(x: 0, y: 0),
+            appearing: false)
+        let sb = v.add(
+            id: 9942, window: nil2(), size: CGSize(width: 597, height: 800), centre: CGPoint(x: 700, y: 0),
+            appearing: false)
+        let solo = v.add(
+            id: 9943, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 2400, y: 0),
+            appearing: false)
+        let other = v.add(
+            id: 9944, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 4000, y: 0),
+            appearing: false)
+        for u in [sa, sb, solo, other] { u.staged = true }
+
+        // Split PageFull exit when user already navigated away does not re-set splitPair/solid(true) or hijack cam,
+        // and restores the split opener in Overview.
+        let sp = SplitPair(
+            left: sa.id, right: sb.id, leftWas: CGSize(width: 900, height: 700),
+            rightWas: CGSize(width: 900, height: 700), leftZoom: 0.7, rightZoom: 0.7, ratio: .even)
+        v.piles = [sp.pile]
+        v.splits = [sp]
+        v.layPiles()
+        v.dressStrips()
+        v.splitPair = sp
+        let preSplitCam = Camera(scale: 0.5, offset: CGPoint(x: 200, y: 400))
+        v.splitState.from = preSplitCam
+        v.splitState.mid = CGPoint(x: 350, y: 0)
+        v.splitState.zoom = 0.7
+        v.layoutSplitPair(sp, animated: false)
+        v.focus = sa
+        v.pageStart(sa)
+        waitUntil(1.5) { v.pageGlidePending == nil }
+        let awayCam = Camera(scale: 0.4, offset: CGPoint(x: -500, y: 300))
+        v.focus = other
+        v.cam = awayCam
+        v.solid(false)
+        v.apply()
+        v.pageEnd(sa)
+        v.showOpeners(CGPoint(x: -2000, y: -2000))
+        let splitAwayOK =
+            v.splitPair == nil && v.splitSeam == nil && !v.bg.isHidden && v.cam.near(awayCam)
+            && v.fitted[sa.id] == nil && v.fitted[sb.id] == nil
+            && abs(sa.zoom - 0.7) < 0.01 && abs(sb.zoom - 0.7) < 0.01
+            && !sa.strip.isHidden && !sb.strip.isHidden && sa.opener?.isHidden == false
+        ok(
+            "PageFull .split pageEnd with there == false restores halves and opener without hijacking cam or splitPair",
+            splitAwayOK)
+        v.pageCover?.removeFromSuperview()
+        v.pageCover = nil
+
+        // Focus PageFull exit while another tile owns Focus preserves active Focus and restores original size.
+        v.full = (solo.id, CGSize(width: 900, height: 600))
+        solo.size = v.focusSize
+        v.focus = solo
+        v.cam = v.tileView(solo)
+        v.apply()
+        v.pageStart(solo)
+        waitUntil(1.5) { v.pageGlidePending == nil }
+        v.full = (other.id, other.size)
+        v.focus = other
+        v.cam = v.tileView(other)
+        v.solid(true)
+        v.apply()
+        v.pageEnd(solo)
+        let focusOtherPreserved =
+            v.full?.id == other.id && v.bg.isHidden && solo.size == CGSize(width: 900, height: 600)
+            && v.cam.near(v.tileView(other))
+        v.full = nil
+        v.solid(false)
+        v.pageCover?.removeFromSuperview()
+        v.pageCover = nil
+        ok(
+            "PageFull .focus pageEnd with there == false restores origWas without clobbering unrelated active full",
+            focusOtherPreserved)
+
+        // Focus PageFull exit in Overview restores original size, strip/shadow, and stack badge/opener.
+        let stackUnder = v.add(
+            id: 9945, window: nil2(), size: CGSize(width: 900, height: 600), centre: solo.layer.position,
+            appearing: false)
+        stackUnder.staged = true
+        v.piles = [sp.pile, [solo.id, stackUnder.id]]
+        v.layPiles()
+        v.dressStrips()
+        v.full = (solo.id, CGSize(width: 900, height: 600))
+        solo.size = v.focusSize
+        v.focus = solo
+        v.cam = v.tileView(solo)
+        v.apply()
+        v.pageStart(solo)
+        waitUntil(1.5) { v.pageGlidePending == nil }
+        v.full = nil
+        v.focus = other
+        v.solid(false)
+        v.cam = awayCam
+        v.apply()
+        v.pageEnd(solo)
+        v.showOpeners(CGPoint(x: -2000, y: -2000))
+        let focusOverviewOK =
+            v.full == nil && !v.bg.isHidden && solo.size == CGSize(width: 900, height: 600)
+            && !solo.strip.isHidden && !solo.shadow.isHidden && v.cam.near(awayCam)
+            && solo.badge?.isHidden == false && solo.opener?.isHidden == false
+        v.piles = [sp.pile]
+        v.forget(stackUnder)
+        v.pageCover?.removeFromSuperview()
+        v.pageCover = nil
+        ok(
+            "PageFull .focus pageEnd with there == false in Overview restores origWas, strip, badge, and opener",
+            focusOverviewOK)
+
+        // Interrupted PageFull cleanup from .split keeps halves hidden if another Focus is active, and restores
+        // split opener on non-removing Overview recovery.
+        v.splitPair = sp
+        v.splitState.from = preSplitCam
+        v.splitState.mid = CGPoint(x: 350, y: 0)
+        v.splitState.zoom = 0.7
+        v.layoutSplitPair(sp, animated: false)
+        v.focus = sa
+        v.pageStart(sa)
+        waitUntil(1.5) { v.pageGlidePending == nil }
+        v.splitPair = nil
+        v.full = (other.id, other.size)
+        v.solid(true)
+        v.cleanupInterruptedPageFull(sa, clearFocusFull: false, removingTile: false)
+        let keptHiddenUnderOtherFocus = v.bg.isHidden && sa.layer.isHidden && sb.layer.isHidden
+        v.full = nil
+        v.solid(false)
+        v.splitPair = sp
+        v.layoutSplitPair(sp, animated: false)
+        v.focus = sa
+        v.pageStart(sa)
+        waitUntil(1.5) { v.pageGlidePending == nil }
+        v.splitPair = nil
+        v.cleanupInterruptedPageFull(sa, clearFocusFull: true, removingTile: false)
+        v.showOpeners(CGPoint(x: -2000, y: -2000))
+        let restoredOpenerOnInterrupt = !v.bg.isHidden && !sa.strip.isHidden && sa.opener?.isHidden == false
+        ok(
+            "cleanupInterruptedPageFull respects active Focus gating and restores opener on Overview return",
+            keptHiddenUnderOtherFocus && restoredOpenerOnInterrupt)
+
+        // Interrupted PageFull cleanup from .split via forget clears fitted and restores surviving half geometry.
+        v.splitPair = sp
+        v.splitState.from = preSplitCam
+        v.splitState.mid = CGPoint(x: 350, y: 0)
+        v.splitState.zoom = 0.7
+        v.layoutSplitPair(sp, animated: false)
+        v.focus = sa
+        v.pageStart(sa)
+        waitUntil(1.5) { v.pageGlidePending == nil }
+        v.forget(sa)
+        let interruptedSplitOK =
+            v.page == nil && v.pageOrigin == nil && v.splitSeam == nil && !v.bg.isHidden
+            && v.fitted[sb.id] == nil && abs(sb.zoom - 0.7) < 0.01
+            && hypot(sb.layer.position.x - 350, sb.layer.position.y) < 2 && !sb.strip.isHidden
+            && v.cam.near(preSplitCam)
+        ok(
+            "cleanupInterruptedPageFull from .split restores surviving half geometry, clears fitted, and recovers cam",
+            interruptedSplitOK)
+
+        // Post-display-change adaptCamera clamps stale 4K scale and recovers off-screen saved camera mid-PageFull.
+        v.setFrameSize(CGSize(width: 3840, height: 2160))
+        let stale4K = Camera(scale: 2.22, offset: CGPoint(x: -50_000, y: -50_000))
+        v.cam = stale4K
+        v.apply()
+        v.focus = solo
+        v.pageStart(solo)
+        waitUntil(1.5) { v.pageGlidePending == nil }
+        v.setFrameSize(CGSize(width: 1200, height: 800))
+        v.cam = v.tileView(solo)
+        v.apply()
+        v.pageEnd(solo)
+        let adaptedOK = v.cam.scale <= v.nearReach + 0.001 && v.showsVisibleTile(at: v.cam)
+        v.pageCover?.removeFromSuperview()
+        v.pageCover = nil
+        ok("PageFull exit adapts stale post-display-change saved camera to <= nearReach with visible tiles", adaptedOK)
+    }
+}
+
+/// Regression checks for Mission Control Exposé freeze/unfreeze, deep-idle gap detection, overview LOD caps
+/// and quiet-dwell hysteresis, popup timer wakeups, deferred flight callbacks, and stage creation coalescing.
+private func exposeAndTelemetryPerfChecks(_ ok: (String, Bool) -> Void) {
+    func makePB(
+        _ w: Int, _ h: Int, b: UInt8, g: UInt8, r: UInt8, gapBorder: Bool = false, attachSC: Bool = false
+    ) -> (IOSurface, CMSampleBuffer)? {
+        var pb: CVPixelBuffer?
+        let attrs: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:]]
+        guard
+            CVPixelBufferCreate(kCFAllocatorDefault, w, h, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pb)
+                == kCVReturnSuccess, let pb,
+            let rawSurf = CVPixelBufferGetIOSurface(pb)?.takeUnretainedValue()
+        else { return nil }
+        let surf = unsafeBitCast(rawSurf, to: IOSurface.self)
+        if surf.lock(options: [], seed: nil) == kIOReturnSuccess {
+            let p = surf.baseAddress.assumingMemoryBound(to: UInt8.self)
+            for y in 0..<h {
+                let row = p + y * surf.bytesPerRow
+                for x in 0..<w {
+                    let transparent = gapBorder && (x < 12 || x >= w - 12 || y < 12 || y >= h - 12)
+                    row[x * 4] = transparent ? 0 : b
+                    row[x * 4 + 1] = transparent ? 0 : g
+                    row[x * 4 + 2] = transparent ? 0 : r
+                    row[x * 4 + 3] = transparent ? 0 : 0xFF
+                }
+            }
+            surf.unlock(options: [], seed: nil)
+        }
+        var fmt: CMVideoFormatDescription?
+        guard
+            CMVideoFormatDescriptionCreateForImageBuffer(
+                allocator: kCFAllocatorDefault, imageBuffer: pb, formatDescriptionOut: &fmt) == noErr, let fmt
+        else { return nil }
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+        var sb: CMSampleBuffer?
+        guard
+            CMSampleBufferCreateForImageBuffer(
+                allocator: kCFAllocatorDefault, imageBuffer: pb, dataReady: true, makeDataReadyCallback: nil,
+                refcon: nil, formatDescription: fmt, sampleTiming: &timing, sampleBufferOut: &sb) == noErr, let sb
+        else { return nil }
+        if attachSC,
+            let attachments = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: true)
+                as? [NSMutableDictionary], let dict = attachments.first
+        {
+            let fullRect = CGRect(x: 0, y: 0, width: w, height: h).dictionaryRepresentation
+            dict[SCStreamFrameInfo.status.rawValue] = SCFrameStatus.complete.rawValue
+            dict[SCStreamFrameInfo.dirtyRects.rawValue] = [fullRect]
+            dict[SCStreamFrameInfo.contentRect.rawValue] = fullRect
+            dict[SCStreamFrameInfo.contentScale.rawValue] = 1.0
+            dict[SCStreamFrameInfo.scaleFactor.rawValue] = 1.0
+        }
+        return (surf, sb)
+    }
+
+    // Exposé freeze: first Tile.gap freezes clean IOSurface off-main to immutable CGImage, releases CMSampleBuffer,
+    // drops queued Tile.pending/Tile.paced frames, catches gaps during deepIdle, syncs MiniPlayer/Metal handoff,
+    // and unfreezes static pages on the next clean frame through Tile's sample-buffer pipeline.
+    do {
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1085))
+        let t = v.add(
+            id: 9910, window: nil2(), size: CGSize(width: 1704, height: 1041), centre: .zero, appearing: false)
+        let cleanSurf: IOSurface? = autoreleasepool {
+            guard let (s, sb) = makePB(64, 64, b: 0xAA, g: 0x55, r: 0x11) else { return nil }
+            v.show(t, s, sampleBuffer: sb)
+            return s
+        }
+        if let cleanSurf {
+            let pinnedBefore = cleanSurf.isInUse && t.hasDisplayedSampleBuffer
+            t.testTriggerGapFreeze()
+            waitUntil(0.5) { asCGImage(t.layer.contents) != nil }
+            let frozenNow = t.isExposeFrozen && asCGImage(t.layer.contents) != nil
+            let releasedBeforeOverwrite = !cleanSurf.isInUse && !t.hasDisplayedSampleBuffer
+            // Overwrite old IOSurface in-place to prove frozen CGImage cannot be corrupted by replayd.
+            if cleanSurf.lock(options: [], seed: nil) == kIOReturnSuccess {
+                memset(cleanSurf.baseAddress, 0, cleanSurf.allocationSize)
+                cleanSurf.unlock(options: [], seed: nil)
+            }
+            var firstBlue: UInt8 = 0
+            if let cg = asCGImage(t.layer.contents), let d = cg.dataProvider?.data, let ptr = CFDataGetBytePtr(d) {
+                firstBlue = ptr[0]
+            }
+            // Next clean frame unfreezes back to live IOSurface + CMSampleBuffer.
+            t.testResetExposeFrozen()
+            let nextSurf: IOSurface? = autoreleasepool {
+                guard let (s, sb) = makePB(64, 64, b: 0x22, g: 0xBB, r: 0x44) else { return nil }
+                v.show(t, s, sampleBuffer: sb)
+                return s
+            }
+            let unfroze =
+                nextSurf.map {
+                    !t.isExposeFrozen && (t.layer.contents is IOSurface) && $0.isInUse && t.hasDisplayedSampleBuffer
+                } ?? false
+            t.setDisplayedContents(nil)
+            let releasedNext = nextSurf.map { !$0.isInUse && !t.hasDisplayedSampleBuffer } ?? false
+            ok(
+                "Exposé first gap freezes tile to immutable CGImage, releases CMSampleBuffer, and unfreezes on next clean frame",
+                pinnedBefore && frozenNow && releasedBeforeOverwrite && firstBlue == 0xAA && unfroze && releasedNext)
+        } else {
+            ok("Exposé first gap freeze/unfreeze sample buffer setup", false)
+        }
+
+        // Drive deepIdle + Tile.gap + pending/paced clearing + static wasExposeFrozen unfreeze + Metal/MiniPlayer hooks.
+        let t2 = v.add(
+            id: 9919, window: nil2(), size: CGSize(width: 200, height: 120), centre: CGPoint(x: 2200, y: 0),
+            appearing: false)
+        let probes = Tile.edgeProbes(
+            window: CGRect(x: 0, y: 0, width: 200, height: 120), in: CGRect(x: 0, y: 0, width: 200, height: 120))
+        let fullEdges: Tile.EdgeCheck = (200, 120, probes, false)
+        let clean1: IOSurface? = autoreleasepool {
+            guard let (s, sb) = makePB(200, 120, b: 0x99, g: 0x33, r: 0x11, gapBorder: false, attachSC: true) else {
+                return nil
+            }
+            // Establish baseline digest on clean frame 1.
+            t2.testFeedSampleBuffer(sb, edges: fullEdges, fps: 120, idleSeconds: 0.1)
+            _ = v.showPictures(tick: false)
+            return s
+        }
+        if let clean1,
+            let (stalePending, sbPending) = makePB(
+                200, 120, b: 0x55, g: 0x55, r: 0x55, gapBorder: false, attachSC: true),
+            let (_, sbGap) = makePB(200, 120, b: 0x99, g: 0x33, r: 0x11, gapBorder: true, attachSC: true),
+            let (_, sbStaticClean) = makePB(200, 120, b: 0x99, g: 0x33, r: 0x11, gapBorder: false, attachSC: true)
+        {
+            // Pre-queue a stale pending frame and attach a MiniPlayer + Metal handoff observer.
+            t2.testEnqueuePending(surface: stalePending, sampleBuffer: sbPending, paced: false)
+            var beforeFreezeCalled = false
+            var frozenHookImage: CGImage?
+            let savedBefore = Tile.onExposeBeforeFreeze
+            let savedFrozen = Tile.onExposeFrozen
+            defer {
+                Tile.onExposeBeforeFreeze = savedBefore
+                Tile.onExposeFrozen = savedFrozen
+            }
+            Tile.onExposeBeforeFreeze = { tile in
+                if tile === t2 { beforeFreezeCalled = true }
+                savedBefore?(tile)
+            }
+            Tile.onExposeFrozen = { tile, img in
+                if tile === t2 { frozenHookImage = img }
+                savedFrozen?(tile, img)
+            }
+            // Feed a gapped Exposé frame while deeply idle (>2 s, quiet = 400 -> deepIdle skipMask active).
+            t2.testFeedSampleBuffer(sbGap, edges: fullEdges, fps: 120, deepIdleQuiet: 400, idleSeconds: 10.0)
+            let caughtInDeepIdle = t2.isExposeFrozen && !t2.testHasPendingOrPaced && !t2.hasUnsureSampleBuffer
+            // A vsync showPictures(tick: true) right after gap must not overwrite back to IOSurface.
+            _ = v.showPictures(tick: true)
+            waitUntil(0.5) { asCGImage(t2.layer.contents) != nil && frozenHookImage != nil }
+            _ = v.showPictures(tick: true)
+            let stayedFrozen =
+                asCGImage(t2.layer.contents) != nil && beforeFreezeCalled && frozenHookImage != nil
+                && !clean1.isInUse && !t2.hasDisplayedSampleBuffer
+            // Identical static clean frame after Exposé must unfreeze via wasExposeFrozen even with zero pixel diff.
+            t2.testFeedSampleBuffer(sbStaticClean, edges: fullEdges, fps: 120, idleSeconds: 10.0)
+            let clearedFlagAndQueued = !t2.isExposeFrozen && t2.testHasPendingOrPaced
+            _ = v.showPictures(tick: false)
+            let unfrozeStaticPage = (t2.layer.contents is IOSurface) && t2.hasDisplayedSampleBuffer
+            t2.setDisplayedContents(nil)
+            ok(
+                "deepIdle catches Exposé gap on frame 0, clears Tile.pending, invokes freeze hooks, and unfreezes static pages",
+                caughtInDeepIdle && stayedFrozen && clearedFlagAndQueued && unfrozeStaticPage)
+        } else {
+            ok("Exposé stream pipeline sample buffer setup", false)
+        }
+    }
+
+    // Overview idle animating focus tile drops to 0.5x @ 10 fps while static overview focus keeps 1.0x,
+    // lowered tiles require 3 quiet ticks before re-promoting to 1.0x, secondary gates match zoom thresholds,
+    // and memory pressure sheds animating overview focus and fullBefore.
+    do {
+        let prevDomain = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        UserDefaults.standard.setVolatileDomain(
+            prevDomain.merging(["batterySaver": false]) { _, new in new },
+            forName: UserDefaults.argumentDomain)
+        defer { UserDefaults.standard.setVolatileDomain(prevDomain, forName: UserDefaults.argumentDomain) }
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1085))
+        let a = v.add(
+            id: 9911, window: nil2(), size: CGSize(width: 1704, height: 1041), centre: CGPoint(x: 0, y: 0),
+            appearing: false)
+        let b = v.add(
+            id: 9912, window: nil2(), size: CGSize(width: 1704, height: 1041), centre: CGPoint(x: 1800, y: 0),
+            appearing: false)
+        v.focus = a
+        v.hold = .free
+        v.cam = Camera(scale: 0.32, offset: CGPoint(x: 500, y: 540))
+        a.lod = LOD(res: 1.0, fps: 30)
+        a.rate = 30  // moving(a) == true
+        a.media = .quiet
+        b.lod = LOD(res: 0.5, fps: 10)
+        b.rate = 10  // moving(b) == true
+        b.media = .quiet
+        v.fullBefore = a.id
+        v.updateLOD(force: true)
+        let animatingOverviewCapped = a.wanted.fps == 10 && a.wanted.res == 0.5
+        let quietSecondaryBelow50NotBoosted = b.wanted.fps == 10
+
+        // Static overview focus tile still keeps 1.0x crispness (0 MP/s).
+        a.rate = 0
+        v.updateLOD(force: true)
+        let staticFocusKeptFullRes = a.wanted.res == 1.0 && a.wanted.fps == 10
+
+        // Lowered overview focus tile holds 0.5x across 1-2 quiet ticks and re-promotes at 3 quiet ticks.
+        a.lod = LOD(res: 0.5, fps: 10)
+        a.rate = 7  // !moving(a) near 7-8 fps boundary
+        a.overviewMovedRecently = true
+        a.overviewQuietTicks = 1
+        v.updateLOD(force: true)
+        let heldHalfResDuringDwell = a.wanted.res == 0.5
+        a.overviewQuietTicks = 3
+        v.updateLOD(force: true)
+        let promotedAfterDwell = a.wanted.res == 1.0
+        a.lod = LOD(res: 1.0, fps: 30)
+        a.overviewMovedRecently = false
+        a.overviewQuietTicks = 0
+
+        // Audio secondary tile still boosts at zoom >= 0.30 (0.32x -> 30 fps audio-only).
+        b.media = .audio
+        b.videoAt = 0
+        v.updateLOD(force: true)
+        let audioSecondaryAt32Boosted = b.wanted.fps == 30
+
+        // Quiet animating secondary tile boosts once zoom >= 0.50.
+        b.media = .quiet
+        b.rate = 30
+        b.lod = LOD(res: 0.75, fps: 30)
+        v.cam = Camera(scale: 0.52, offset: CGPoint(x: 100, y: 540))
+        v.updateLOD(force: true)
+        let quietSecondaryAt52Boosted = b.wanted.fps == 60
+
+        // SystemPressure sheds animating overview focus (<= 5 fps, <= 0.5x) and non-focus fullBefore (<= 0.5x).
+        v.cam = Camera(scale: 0.32, offset: CGPoint(x: 500, y: 540))
+        a.rate = 30
+        b.rate = 0
+        b.lod = LOD(res: 1.0, fps: 10)
+        v.fullBefore = b.id
+        SystemPressure.noteMemoryPressure()
+        v.updateLOD(force: true)
+        let pressureShedOverviewFocus = a.wanted.fps <= 5 && a.wanted.res <= 0.5 && b.wanted.res <= 0.5
+        SystemPressure.resetForTesting()
+
+        ok(
+            "Overview idle animating focus drops to 0.5x@10fps with 3-tick quiet dwell, static keeps 1.0x, secondary gates match zoom, and pressure sheds",
+            animatingOverviewCapped && quietSecondaryBelow50NotBoosted && staticFocusKeptFullRes
+                && heldHalfResDuringDwell && promotedAfterDwell
+                && audioSecondaryAt32Boosted && quietSecondaryAt52Boosted && pressureShedOverviewFocus)
+    }
+
+    // Rested (.shared/.concealed) and closing tiles at lod.res == 0 never force updateLOD()/refresh() loops.
+    do {
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        let live = v.add(
+            id: 9913, window: nil2(), size: CGSize(width: 800, height: 500), centre: .zero, appearing: false)
+        let shared = v.add(
+            id: 9914, window: nil2(), size: CGSize(width: 800, height: 500), centre: CGPoint(x: 900, y: 0),
+            appearing: false)
+        let concealed = v.add(
+            id: 9915, window: nil2(), size: CGSize(width: 800, height: 500), centre: CGPoint(x: 1800, y: 0),
+            appearing: false)
+        let closing = v.add(
+            id: 9916, window: nil2(), size: CGSize(width: 800, height: 500), centre: CGPoint(x: 2700, y: 0),
+            appearing: false)
+        live.lod = LOD(res: 1.0, fps: 10)
+        shared.lod = LOD(res: 0, fps: 0)
+        shared.paused = .shared
+        concealed.lod = LOD(res: 0, fps: 0)
+        concealed.paused = .concealed
+        closing.lod = LOD(res: 0, fps: 0)
+        closing.closing = true
+        v.settled = true
+        v.lastMove = CACurrentMediaTime()  // full == false (mid-motion)
+        v.updateLOD()
+        let ignoredRestedTiles = !v.hasUnstartedLiveTile && v.settled
+        live.lod = LOD(res: 0, fps: 0)
+        let caughtUnstartedLive = v.hasUnstartedLiveTile
+        ok(
+            "updateLOD and refresh ignore .shared/.concealed/closing tiles at lod.res == 0 while catching unstarted live tiles",
+            ignoredRestedTiles && caughtUnstartedLive)
+    }
+
+    // stepCamera defers afterFlight onto main.async while keeping holdKey active in the 1-turn gap and
+    // cancelling stale callbacks when a new flight or focus switch supersedes them.
+    do {
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        let t = v.add(
+            id: 9917, window: nil2(), size: CGSize(width: 800, height: 500), centre: .zero, appearing: false)
+        v.focus = t
+        var ran = false
+        v.afterFlight = { ran = true }
+        v.fly = nil
+        let now = CACurrentMediaTime()
+        v.testStepCamera(now: now, shown: now)
+        let deferredSync = !ran && v.afterFlight == nil && v.afterFlightPending
+        let keyEv = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: UInt16(kVK_ANSI_A))
+        let heldInGap = keyEv.map { v.holdKey($0) } == true
+        waitUntil(0.5) { ran && !v.afterFlightPending }
+
+        // A new flight starting before the deferred block executes cancels the stale afterFlight callback.
+        var staleRan = false
+        v.afterFlight = { staleRan = true }
+        v.fly = nil
+        v.testStepCamera(now: now, shown: now)
+        let pendingBeforeNewFlight = v.afterFlightPending
+        v.glide(to: Camera(scale: 0.4, offset: CGPoint(x: 100, y: 100)))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let staleBlocked = pendingBeforeNewFlight && !staleRan && !v.afterFlightPending
+        v.fly = nil
+        ok(
+            "stepCamera defers afterFlight out of landing tick while preserving holdKey and cancelling stale flights",
+            deferredSync && heldInGap && ran && staleBlocked)
+    }
+
+    // wakeLookTimer respects the 0.5 s active and 0.2 s lookSoon cadences during scroll/motion, wakes a 2.0 s
+    // idle timer, and pulls immediately when called with urgent: true for clicks/modifiers/pokes.
+    do {
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        let t = v.add(
+            id: 9918, window: nil2(), size: CGSize(width: 800, height: 500), centre: .zero, appearing: false)
+        v.hold = holdStep(v.hold, .enter(t))
+        if let lt = v.lookTimer {
+            v.lookSoon = 0
+            lt.fireDate = Date(timeIntervalSinceNow: 0.48)
+            v.wakeLookTimer()
+            let keptActiveCadence = lt.fireDate.timeIntervalSinceNow > 0.35
+
+            v.lookSoon = CACurrentMediaTime() + 0.5
+            lt.fireDate = Date(timeIntervalSinceNow: 0.19)
+            v.wakeLookTimer()
+            let keptSoonCadence = lt.fireDate.timeIntervalSinceNow > 0.14
+
+            v.lookSoon = 0
+            lt.fireDate = Date(timeIntervalSinceNow: 1.9)
+            v.wakeLookTimer()
+            let wokeFromIdle = lt.fireDate.timeIntervalSinceNow <= 0.25
+
+            lt.fireDate = Date(timeIntervalSinceNow: 0.48)
+            v.wakeLookTimer(urgent: true)
+            let urgentWoke = lt.fireDate.timeIntervalSinceNow <= 0.10
+
+            ok(
+                "wakeLookTimer preserves 0.5 s / 0.2 s cadence on scroll/motion, wakes 2.0 s idle, and fires fast when urgent",
+                keptActiveCadence && keptSoonCadence && wokeFromIdle && urgentWoke)
+        } else {
+            ok("wakeLookTimer test timer setup", false)
+        }
+    }
+
+    // lidAway blocks scheduleMakeStageWhenQuiet and stageMakePending coalesces display-change bursts to 1.
+    do {
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        let savedGate = DisplayGate.lastChange
+        let savedDefer = AppDelegate.deferStageForFullScreenLaunch
+        defer {
+            DisplayGate.lastChange = savedGate
+            AppDelegate.deferStageForFullScreenLaunch = savedDefer
+        }
+        AppDelegate.deferStageForFullScreenLaunch = false
+        DisplayGate.lastChange = CACurrentMediaTime() - DisplayGate.quietSeconds + 0.08
+        v.lidAway = true
+        v.scheduleMakeStageWhenQuiet()
+        let blockedWhileLidAway = !v.stageMakePending
+        v.lidAway = false
+        v.scheduleMakeStageWhenQuiet()
+        let armedOnce = v.stageMakePending
+        v.scheduleMakeStageWhenQuiet()
+        let stillCoalesced = v.stageMakePending
+        v.lidAway = true  // drain the coalesced timer cleanly without calling makeStage in offscreen test
+        waitUntil(0.5) { !v.stageMakePending }
+        let drainedCleanly = !v.stageMakePending
+        ok(
+            "scheduleMakeStageWhenQuiet skips while lidAway and coalesces burst screen notices via stageMakePending",
+            blockedWhileLidAway && armedOnce && stillCoalesced && drainedCleanly)
+    }
 }

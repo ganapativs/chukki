@@ -3365,7 +3365,7 @@ extension CanvasView {
         layoutRing()
         window?.appearance = NSAppearance(named: th.light ? .aqua : .darkAqua)
         timeClock.paint(th.ink)
-        splitSeam?.paintTheme()
+        (splitSeam ?? splitState.cachedSeam)?.paintTheme()
         for t in tiles.values {
             t.label.foregroundColor =
                 th.ink(Tokens.onCanvas(t === hovered ? Tokens.inkPrimary : Tokens.inkSecondary)).cgColor
@@ -3709,15 +3709,37 @@ extension CanvasView {
     }
 
     override func setFrameSize(_ s: NSSize) {
-        let was = splitPair == nil && s != bounds.size ? viewed : nil
+        let resized = s != bounds.size
+        let fanZoomed = splitPair == nil && resized && fan != nil ? nearCard : nil
+        let was = splitPair == nil && resized ? (viewed ?? fanZoomed) : nil
+        let flyingFull = splitPair == nil && resized && fly != nil ? full.flatMap { tiles[$0.id] } : nil
         super.setFrameSize(s)
-        if let was { refill(was) }
+        if let was {
+            refill(was)
+        } else if let t = flyingFull {
+            refill(t)
+        }
         launchView()  // a start gets the whole screen after its first frame
         settled = false
         playBar?.place()
         layoutToolbar()
+        shapeMap()
+        layoutShelf()
+        layoutClock()
+        layoutZen()
+        layoutHeadBar()
         if let sp = splitPair { layoutSplitPair(sp, animated: false) }
         if pickBar != nil { layoutPickBar() }
+        if fan != nil {
+            if !inLiveResize { refan(zoomedCard: fanZoomed) } else { recenterShade() }
+        } else if nearShaded != nil {
+            recenterShade()
+        }
+        let near = nearReach
+        let nextMaxScale = max(near, (full == nil && splitPair == nil ? near : reach) / (focus?.zoom ?? 1))
+        if Camera.maxScale != nextMaxScale, !held || nextMaxScale > Camera.maxScale {
+            Camera.maxScale = nextMaxScale
+        }
         lens.bounds = bounds
         lens.position = CGPoint(x: bounds.midX, y: bounds.midY)
         guard bg.superlayer != nil else { return }
@@ -3730,7 +3752,7 @@ extension CanvasView {
         }
         if Settings.shared.theme.texture != nil { putTexture(Settings.shared.theme) }
         layoutDesk()
-        if !inLiveResize, !outOfSight, !enteringFullScreen, Settings.shared.theme.bitmap, !systemAsleep, !lidClosed(),
+        if !inLiveResize, !outOfSight, !enteringFullScreen, !systemAsleep, !lidClosed(),
             !stageIDs.contains(CGMainDisplayID())
         {
             scheduleScreenSettle()
@@ -3751,7 +3773,11 @@ extension CanvasView {
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         // the other screen's size came first, with this one's scale
-        if let r = refilled, r.view == cam, fly == nil, let t = focus, t.id == r.id { refill(t) }
+        if let sp = splitPair {
+            layoutSplitPair(sp, animated: false)
+        } else if let r = refilled, r.view == cam, fly == nil, let t = focus, t.id == r.id {
+            refill(t)
+        }
         gridPictures = [:]
         lastGridScale = 0
         gridP = -1
@@ -3769,13 +3795,29 @@ extension CanvasView {
 
     override func viewDidEndLiveResize() {
         super.viewDidEndLiveResize()
-        if splitPair == nil, let t = viewed { refill(t) }
+        if let sp = splitPair {
+            layoutSplitPair(sp, animated: false)
+        } else if let t = viewed {
+            refill(t)
+        }
+        if fan != nil {
+            refan()
+        } else if nearShaded != nil {
+            recenterShade()
+        }
         if !outOfSight, !enteringFullScreen, Settings.shared.theme.bitmap, !systemAsleep, !lidClosed(),
             !stageIDs.contains(CGMainDisplayID())
         {
             applyTheme(animated: false)
         } else {
             refreshBakedLight()
+        }
+        if !outOfSight, !enteringFullScreen, !systemAsleep, !sessionInactive, !lidClosed(),
+            !stageIDs.contains(CGMainDisplayID())
+        {
+            scheduleScreenSettle(delay: 0.1)
+        } else if outOfSight || enteringFullScreen || systemAsleep || sessionInactive {
+            screenSettleNeeded = true
         }
     }
 

@@ -88,6 +88,7 @@ final class Tile: NSObject, SCStreamOutput {
     private let captureStateLock = NSLock()
     private var captureOnFastQueue = false  // under Tile.lock: true when current stream delivers on fastCaptureQueue
     private var streamIsPart = false  // under Tile.lock: true when current stream captures a stage display part
+    private var retiringIsPart = false  // under Tile.lock: pairs with retiring stream across transitions
     private var captureResetGen: UInt64 = 0  // under Tile.lock: bumped by rest() so main never locks captureStateLock
     private var appliedResetGen: UInt64 = 0  // captureStateLock: last captureResetGen applied on capture queue
     // Hard cap well below macOS replayd's ~25-stream cliff so 100s of Chrome windows never break system capture.
@@ -128,7 +129,16 @@ final class Tile: NSObject, SCStreamOutput {
     static var isOutOfSight: (() -> Bool)?  // main thread: blocks deferred fresh stream starts after leaving Space
     static var onDirectStats: ((CGWindowID) -> Void)?  // main thread: flushes direct Metal fast-path telemetry
     static var onMiniCropFrame: ((CGWindowID, IOSurface) -> Void)?  // main thread: delivers off-screen MiniPlayer crop
+    // Main thread: hands off direct Metal before Exposé CGImage freeze and syncs MiniPlayer after freeze.
+    static var onExposeBeforeFreeze: ((Tile) -> Void)?
+    static var onExposeFrozen: ((Tile, CGImage) -> Void)?
+    private static let exposeQueue = DispatchQueue(
+        label: "chukki.expose", qos: .userInitiated, attributes: .concurrent)
     var stripDirty = false  // viewport-culled zoom skipped this tile's strip; reconciled on pan-in or rest
+    var stripIconsDirty = false  // mid-motion zoom hid left strip icons; reconciled by layoutStrip at rest
+    // Consecutive quiet 1 s report ticks after overview animation before re-promoting a lowered tile to 1.0x.
+    var overviewQuietTicks = 0
+    var overviewMovedRecently = false
     /// Normalized video sub-rect (0...1, y down) captured via SCStream sourceRect when this tile is off-screen in MiniPlayer.
     var miniCrop: CGRect?
     private var shownMiniCrop: CGRect?  // main thread: miniCrop currently applied to stream
@@ -182,15 +192,21 @@ final class Tile: NSObject, SCStreamOutput {
     // Main-thread hover dwell (130 ms) and cooldown (300 ms) timestamps for warmth(_:), plus 1.2 s focus inside-loss grace.
     var hoverEnterAt = 0.0, hoverLeaveAt = 0.0, hoverWarmed = false
     var focusLeftInsideAt = 0.0, wasFocusInside = false
+    /// Queued captured frame carrying its backing `CMSampleBuffer` so `SCStream` / `replayd` cannot recycle the
+    /// underlying `IOSurface` in-place before the canvas replaces it.
+    struct PendingFrame {
+        let surface: Any
+        let sampleBuffer: CMSampleBuffer?
+    }
     static let lock = NSLock()  // guards pending, pixels and every tile's frames
-    static var pending: [CGWindowID: Any] = [:]  // newest picture per tile, shown on the next display tick
+    static var pending: [CGWindowID: PendingFrame] = [:]  // newest picture per tile, shown on the next display tick
     static var pixels = 0, reconfigs = 0  // since the last report
     // The tile you work in (a stream at the stage's rate) is paced: its pictures wait in a queue of 2 and the
     // display link shows one per frame of your screen. Shown as they arrive, two pictures of the stage's clock
     // could fall into one frame of your screen's clock: one never shown, the next frame a repeat.
     // per tile, at most 2 (review: one queue for all let two fast tiles push out each other's pictures).
     // UInt64: the stage frame's time (mach units), for the lag counter
-    static var paced: [CGWindowID: [(Any, UInt64)]] = [:], pacedAt = 0.0
+    static var paced: [CGWindowID: [(PendingFrame, UInt64)]] = [:], pacedAt = 0.0
     // Pictures a second of a window's own stream at the stage's rate. Measured on a page that paints every
     // frame: 160 the same, 180 and 240 missed 4 to 12 frames in every second.
     static let windowGate = stageHz * 11 / 10
@@ -411,6 +427,7 @@ final class Tile: NSObject, SCStreamOutput {
         var crop: CGRect
         var rect: CGRect
         var lastSurface: IOSurface?
+        var lastSampleBuffer: CMSampleBuffer?
         var frames = 0
         var lastAt = 0.0
         var lagSum = 0.0
@@ -431,17 +448,85 @@ final class Tile: NSObject, SCStreamOutput {
         }
     }
 
-    /// Main thread: pins the IOSurface currently shown on `layer.contents` so `replayd` cannot recycle and
-    /// overwrite it in-place while consecutive Mission Control / Dock-minimize frames are rejected by `Tile.gap`.
+    /// Main thread: pins the IOSurface and backing CMSampleBuffer currently shown on `layer.contents` so `replayd`
+    /// cannot recycle and overwrite it in-place while Mission Control / App Exposé frames are rejected by `Tile.gap`.
     private var displayedSurface: IOSurface?
+    private var displayedSampleBuffer: CMSampleBuffer?
+    // Under Tile.lock: latched on the first `Tile.gap == true` frame so main freezes `layer.contents` to an immutable
+    // private CGImage once and unfreezes on the next clean non-gapped frame.
+    private var exposeFrozen = false
+    private var exposeFreezeGen: UInt64 = 0
+    #if HOOKS
+        var isExposeFrozen: Bool {
+            Tile.lock.lock()
+            defer { Tile.lock.unlock() }
+            return exposeFrozen
+        }
+        var hasDisplayedSampleBuffer: Bool { displayedSampleBuffer != nil }
+        var hasUnsureSampleBuffer: Bool {
+            captureStateLock.lock()
+            defer { captureStateLock.unlock() }
+            return unsure != nil
+        }
+        var testHasPendingOrPaced: Bool {
+            Tile.lock.lock()
+            defer { Tile.lock.unlock() }
+            return Tile.pending[id] != nil || Tile.paced[id] != nil
+        }
+        func testEnqueuePending(surface: IOSurface, sampleBuffer: CMSampleBuffer, paced: Bool = false) {
+            Tile.lock.lock()
+            let frame = PendingFrame(surface: surface, sampleBuffer: sampleBuffer)
+            if paced {
+                Tile.paced[id] = [(frame, mach_absolute_time())]
+            } else {
+                Tile.pending[id] = frame
+            }
+            Tile.lock.unlock()
+        }
+        func testTriggerGapFreeze() { handleGapDetected() }
+        func testResetExposeFrozen() {
+            Tile.lock.lock()
+            exposeFrozen = false
+            exposeFreezeGen &+= 1
+            Tile.lock.unlock()
+        }
+        func testFeedSampleBuffer(
+            _ sb: CMSampleBuffer, edges testEdges: EdgeCheck? = nil, fps: Int = 120,
+            deepIdleQuiet: Int? = nil, idleSeconds: Double? = nil
+        ) {
+            Tile.lock.lock()
+            edges = testEdges
+            streamFps = fps
+            fast = fps >= stageHz
+            streamIsPart = false
+            Tile.lock.unlock()
+            if let q = deepIdleQuiet {
+                captureStateLock.lock()
+                quiet = q
+                sparseIdle = q
+                staticSkip = 0
+                wholeAt = CACurrentMediaTime() - 0.004
+                captureStateLock.unlock()
+            }
+            handleSampleBuffer(
+                sb, of: .screen, from: nil, streamID: ObjectIdentifier(self), testCurrent: true,
+                testIdle: idleSeconds.map { ($0, $0, $0) })
+        }
+    #endif
 
-    func setDisplayedContents(_ content: Any?, rect: CGRect? = nil) {
+    /// Releases the retained pre-Metal backing `CMSampleBuffer` once `Presenter` is live and opaque on screen.
+    func releaseDisplayedSampleBuffer() {
+        displayedSampleBuffer = nil
+    }
+
+    func setDisplayedContents(_ content: Any?, sampleBuffer: CMSampleBuffer? = nil, rect: CGRect? = nil) {
         let nextSurf = content as? IOSurface
         if nextSurf !== displayedSurface {
             nextSurf?.incrementUseCount()
             displayedSurface?.decrementUseCount()
             displayedSurface = nextSurf
         }
+        displayedSampleBuffer = nextSurf != nil ? sampleBuffer : nil
         if (layer.contents as AnyObject?) !== (content as AnyObject?) {
             layer.contents = content
         }
@@ -454,10 +539,85 @@ final class Tile: NSObject, SCStreamOutput {
         }
     }
 
+    /// Capture queue: latches `exposeFrozen` on the first gapped frame, drops queued pre-gap frames so vsync
+    /// delivery cannot overwrite the freeze, and dispatches an off-main `CGImage` freeze so main never stalls.
+    private func handleGapDetected() {
+        Tile.lock.lock()
+        var freezeGen: UInt64 = 0
+        if !exposeFrozen && !closed {
+            exposeFrozen = true
+            exposeFreezeGen &+= 1
+            freezeGen = exposeFreezeGen
+            Tile.pending[id] = nil
+            Tile.paced[id] = nil
+        }
+        Tile.lock.unlock()
+        guard freezeGen != 0 else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            Tile.lock.lock()
+            let stillFrozen = self.exposeFrozen && self.exposeFreezeGen == freezeGen && !self.closed
+            Tile.lock.unlock()
+            guard stillFrozen else { return }
+            self.freezeDisplayedForExposeAsync(expectedGen: freezeGen)
+        }
+    }
+
+    /// Main thread: hands off direct Metal if active, pins the current `IOSurface` + `CMSampleBuffer`, snapshots
+    /// into an immutable private `CGImage` off-main, and swaps on main only if `exposeFreezeGen` still matches.
+    private func freezeDisplayedForExposeAsync(expectedGen: UInt64) {
+        Tile.onExposeBeforeFreeze?(self)
+        guard let surf = displayedSurface ?? (layer.contents as? IOSurface) else { return }
+        let sb = displayedSampleBuffer
+        let rect = layer.contentsRect
+        surf.incrementUseCount()
+        Tile.exposeQueue.async { [weak self, sb] in
+            let frozen: CGImage? = autoreleasepool {
+                defer { surf.decrementUseCount() }
+                return withExtendedLifetime(sb) {
+                    snapshotSurface(surf, contentsRect: rect, maxDim: .greatestFiniteMagnitude)
+                }
+            }
+            guard let frozen else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                Tile.lock.lock()
+                let stillMatch = self.exposeFrozen && self.exposeFreezeGen == expectedGen && !self.closed
+                Tile.lock.unlock()
+                guard stillMatch,
+                    self.displayedSurface === surf || (self.layer.contents as? IOSurface) === surf
+                else { return }
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                self.setDisplayedContents(frozen, sampleBuffer: nil, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
+                CATransaction.commit()
+                Tile.onExposeFrozen?(self, frozen)
+            }
+        }
+    }
+
+    /// Main thread: synchronously snapshots the currently displayed live `IOSurface` into an immutable private
+    /// `CGImage` and releases `displayedSampleBuffer`.
+    @discardableResult
+    func freezeDisplayedForExpose() -> Bool {
+        Tile.onExposeBeforeFreeze?(self)
+        guard let surf = displayedSurface ?? (layer.contents as? IOSurface) else { return false }
+        let rect = layer.contentsRect
+        guard let frozen = snapshotSurface(surf, contentsRect: rect, maxDim: .greatestFiniteMagnitude) else {
+            return false
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        setDisplayedContents(frozen, sampleBuffer: nil, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
+        CATransaction.commit()
+        Tile.onExposeFrozen?(self, frozen)
+        return true
+    }
+
     @discardableResult
     func armDirectFeed(
         presenter: Presenter, width: Int, height: Int, crop: CGRect, rect: CGRect, surface: IOSurface,
-        reportMeter: Bool
+        sampleBuffer: CMSampleBuffer? = nil, reportMeter: Bool
     ) -> Bool {
         Tile.lock.lock()
         var armed = false
@@ -465,6 +625,7 @@ final class Tile: NSObject, SCStreamOutput {
             cur.crop = crop
             cur.rect = rect
             cur.lastSurface = surface
+            cur.lastSampleBuffer = sampleBuffer
             cur.reportMeter = reportMeter
             directFeed = cur
             armed = true
@@ -472,18 +633,19 @@ final class Tile: NSObject, SCStreamOutput {
             // a picture that still waits its turn is older than the next one: that one first
             directFeed = DirectFeed(
                 presenter: presenter, width: width, height: height, crop: crop, rect: rect, lastSurface: surface,
-                statsFlushedAt: CACurrentMediaTime(), reportMeter: reportMeter)
+                lastSampleBuffer: sampleBuffer, statsFlushedAt: CACurrentMediaTime(), reportMeter: reportMeter)
             armed = true
         }
         Tile.lock.unlock()
         return armed
     }
 
-    /// Clears the direct Metal fast-path, optionally handing off the latest surface while keeping its IOSurface
-    /// useCount >= 1 across the transfer so `replayd` cannot overwrite it before `t.setDisplayedContents` pins it.
+    /// Clears the direct Metal fast-path, optionally handing off the latest surface and backing sample buffer while
+    /// keeping useCount >= 1 across the transfer so `replayd` cannot overwrite it before `setDisplayedContents` pins it.
     @discardableResult
-    func clearDirectFeed(handoff: ((IOSurface, CGRect) -> Void)? = nil) -> (
-        surface: IOSurface?, rect: CGRect, frames: Int, lastAt: Double, lagSum: Double, lagN: Int, lagMax: Double
+    func clearDirectFeed(handoff: ((IOSurface, CMSampleBuffer?, CGRect) -> Void)? = nil) -> (
+        surface: IOSurface?, sampleBuffer: CMSampleBuffer?, rect: CGRect, frames: Int, lastAt: Double,
+        lagSum: Double, lagN: Int, lagMax: Double
     )? {
         Tile.lock.lock()
         guard let cur = directFeed else {
@@ -491,12 +653,13 @@ final class Tile: NSObject, SCStreamOutput {
             return nil
         }
         let surf = cur.lastSurface
+        let sb = cur.lastSampleBuffer
         surf?.incrementUseCount()
         directFeed = nil
         Tile.lock.unlock()
         defer { surf?.decrementUseCount() }
-        if let surf, let handoff { handoff(surf, cur.rect) }
-        return (surf, cur.rect, cur.frames, cur.lastAt, cur.lagSum, cur.lagN, cur.lagMax)
+        if let surf, let handoff { handoff(surf, sb, cur.rect) }
+        return (surf, sb, cur.rect, cur.frames, cur.lastAt, cur.lagSum, cur.lagN, cur.lagMax)
     }
 
     func takeDirectStats() -> (
@@ -1117,9 +1280,9 @@ final class Tile: NSObject, SCStreamOutput {
         // the canvas draws the pointer itself, one picture behind your hand: a pointer inside the capture
         // is about 3 behind
         cfg.showsCursor = false
-        // Live in-sight streams keep >= 3 pool buffers so Switcher's modalPreviewCache + t.layer.contents never
-        // starve a 1 fps stream, while the OOS anchor stays compact at queueDepth = 2.
-        cfg.queueDepth = offSpaceSlow && l.fps == 1 ? 2 : max(Tile.pool(l.fps, maxHz: capHz), 3)
+        // Keep queueDepth >= 4 on active multi-fps streams (>= 3 on 1 fps / off-space anchor) so retained
+        // displayedSampleBuffer, pending, and unsure never pin every buffer in replayd's pool simultaneously.
+        cfg.queueDepth = max(Tile.pool(l.fps, maxHz: capHz), l.fps > 1 ? 4 : 3)
         cfg.ignoreShadowsSingleWindow = true
         cfg.scalesToFit = true
         if #available(macOS 14.2, *) {
@@ -1131,21 +1294,16 @@ final class Tile: NSObject, SCStreamOutput {
         } else if let part, let o = on?.at {
             cfg.sourceRect = part.offsetBy(dx: -o.x, dy: -o.y)
         }
-        let sides =
+        let sides: [CGPoint]? =
             pipOnly || cropSubRect != nil
             ? nil
             : part.flatMap { p in
-                region.map { r in
-                    // Four inset corners (clear of ~26 pt macOS rounded corners even on short windows) plus top/bottom
-                    // centers so Mission Control, App Exposé, Show Desktop, and Dock minimize frames expose alpha < 16.
-                    let cy = r.height > 0 ? max(0.05, min(0.25, 28 / r.height)) : 0.05
-                    return [(0.01, cy), (0.99, cy), (0.01, 1 - cy), (0.99, 1 - cy), (0.50, 0.01), (0.50, 0.99)].map {
-                        CGPoint(
-                            x: (r.minX - p.minX + r.width * $0.0) / p.width,
-                            y: (r.minY - p.minY + r.height * $0.1) / p.height)
-                    }
-                }
+                region.map { r in Tile.edgeProbes(window: r, in: p) }
             }
+                ?? (size.width > 0 && size.height > 0
+                    ? Tile.edgeProbes(
+                        window: CGRect(origin: .zero, size: size), in: CGRect(origin: .zero, size: size))
+                    : nil)
         let newEdges: EdgeCheck? = sides.map { (cfg.width, cfg.height, $0, grown) }
         // Keep `shouldBeOpaque` false (ScreenCaptureKit default): Chrome's macOS 27 window corners are rounder than
         // `Chrome.radius`, so forcing opaque capture fills the corner gap with solid white on every tile.
@@ -1340,6 +1498,7 @@ final class Tile: NSObject, SCStreamOutput {
                 staleToEnd = self.retiring
                 self.retiring = self.stream
                 self.retiringEdges = self.edges
+                self.retiringIsPart = self.streamIsPart
                 let prevFastQueue = self.captureOnFastQueue
                 let prevStreamIsPart = self.streamIsPart
                 if !reservedSlot && self.stream == nil { Tile.activeStreams += 1 }
@@ -1384,6 +1543,7 @@ final class Tile: NSObject, SCStreamOutput {
                                 self.edges = self.retiringEdges
                                 self.retiring = nil
                                 self.retiringEdges = nil
+                                self.retiringIsPart = false
                                 self.captureOnFastQueue = prevFastQueue
                                 self.streamIsPart = prevStreamIsPart
                                 self.refused += 1
@@ -1392,6 +1552,7 @@ final class Tile: NSObject, SCStreamOutput {
                             } else {
                                 self.stream = nil
                                 self.edges = nil
+                                self.retiringIsPart = false
                                 self.captureOnFastQueue = false
                                 self.streamIsPart = false
                                 self.fast = false
@@ -1587,6 +1748,13 @@ final class Tile: NSObject, SCStreamOutput {
     }
 
     func stream(_ s: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
+        handleSampleBuffer(sb, of: type, from: s, streamID: ObjectIdentifier(s))
+    }
+
+    private func handleSampleBuffer(
+        _ sb: CMSampleBuffer, of type: SCStreamOutputType, from s: SCStream?, streamID: ObjectIdentifier,
+        testCurrent: Bool = false, testIdle: (input: Double, key: Double, scroll: Double)? = nil
+    ) {
         let a = Tile.sampleAttachments(sb)
         let status = a.flatMap { Tile.cfInt($0, Tile.kSCStatus) }.flatMap(SCFrameStatus.init(rawValue:))
         let dirtyArr = a.flatMap { Tile.cfArray($0, Tile.kSCDirtyRects) }
@@ -1599,8 +1767,8 @@ final class Tile: NSObject, SCStreamOutput {
 
         // Lock #1: coalesce stream identity, timing/idle counters, lid/retiring/probe/watch snapshots into one lock.
         Tile.lock.lock()
-        let cur = s === stream
-        if cur { heard = ObjectIdentifier(s) }
+        let cur = testCurrent || (s != nil && s === stream)
+        if cur { heard = streamID }
         if idleOrEmpty {
             if let st = status, (st == .idle || st == .complete), cur, let a {
                 idle += 1
@@ -1609,8 +1777,9 @@ final class Tile: NSObject, SCStreamOutput {
             }
             Tile.lock.unlock()
             // The page stopped right after a picture that was passed over on a part of it, or unread: now in full.
-            if status == .idle || status == .complete, let last = takeUnsure(s) {
-                stream(s, didOutputSampleBuffer: last, of: type)
+            if status == .idle || status == .complete, let last = takeUnsure(streamID) {
+                handleSampleBuffer(
+                    last, of: type, from: s, streamID: streamID, testCurrent: testCurrent, testIdle: testIdle)
             }
             return
         }
@@ -1625,11 +1794,13 @@ final class Tile: NSObject, SCStreamOutput {
         let lid = lidded || (stageTime > 0 && stageTime < unlidAt) || machNow < holdTill
         let justOpen = !lid && unlidAt > 0 && machNow < unlidAt + 3 * Tile.second
         let old = cur && surface != nil ? retiring : nil  // the old one ends when the new one has a picture
-        let odd = strange.map { $0.stream == ObjectIdentifier(s) && machNow < $0.till } == true
-        let mine = (cur || s === retiring) && !lid && !odd
+        let odd = strange.map { $0.stream == streamID && machNow < $0.till } == true
+        let mine = (cur || (s != nil && s === retiring)) && !lid && !odd
         let quick = fast
         let curFps = streamFps
-        let sides = cur ? edges : (s === retiring ? retiringEdges : nil)
+        let isPartStream = cur ? streamIsPart : (s != nil && s === retiring ? retiringIsPart : false)
+        let rawSides = cur ? edges : (s != nil && s === retiring ? retiringEdges : nil)
+        let wasExposeFrozen = exposeFrozen
         let watch = watched && !skipVideoLook
         let timed = Tile.recording && (fast || _priority)
         let needProbe = _needsReflowProbe
@@ -1641,6 +1812,7 @@ final class Tile: NSObject, SCStreamOutput {
         if old != nil {
             retiring = nil
             retiringEdges = nil
+            retiringIsPart = false
         }
         Tile.lock.unlock()
 
@@ -1651,13 +1823,19 @@ final class Tile: NSObject, SCStreamOutput {
 
         let bw = CVPixelBufferGetWidth(pb)
         let bh = CVPixelBufferGetHeight(pb)
+        let frameContentRect = a.flatMap { Tile.cfRect($0, Tile.kSCContentRect) }
         // Drop single-window frames whose source contentRect aspect ratio diverges > 15% from the capture buffer
         // (Chrome stretching across a 2-slot wide hidden display before AXFullScreen flips).
-        if mine, sides == nil, let a, let cr = Tile.cfRect(a, Tile.kSCContentRect),
+        if mine, !isPartStream, let cr = frameContentRect,
             Tile.isStretchedFrame(contentRect: cr, bufferWidth: bw, bufferHeight: bh)
         {
             return
         }
+        let sides = Tile.effectiveGapEdges(
+            rawSides, isPartStream: isPartStream, contentRect: frameContentRect,
+            contentScale: a.flatMap { Tile.cfDouble($0, Tile.kSCContentScale) },
+            scaleFactor: a.flatMap { Tile.cfDouble($0, Tile.kSCScaleFactor) },
+            bufferWidth: bw, bufferHeight: bh)
         var accounted = false
         var stillFrame = false
         var showFrame = false
@@ -1683,7 +1861,7 @@ final class Tile: NSObject, SCStreamOutput {
             head.look(
                 unsafeBitCast(surface, to: IOSurface.self), "window \(id) from macOS",
                 place:
-                    "\(Tile.cfRect(a, Tile.kSCContentRect) ?? .zero) x\(Tile.cfDouble(a, Tile.kSCContentScale) ?? 0)"
+                    "\(frameContentRect ?? .zero) x\(Tile.cfDouble(a, Tile.kSCContentScale) ?? 0)"
             )
         }
         if mine, cur, status != nil {
@@ -1695,11 +1873,11 @@ final class Tile: NSObject, SCStreamOutput {
             let all = r.map { Tile.whole($0.size, bw, bh) } ?? false
             // Share one process-wide 100 ms HID idle sample across all live tiles and combine with lock-free
             // direct input/scroll timestamps so macOS 27's 0.5 s CGEventSource lag never drops scroll frames.
-            let idleTimes = Tile.cachedInputIdle(at: now)
+            let idleTimes = testIdle ?? Tile.cachedInputIdle(at: now)
             let scrollIdle = idleTimes.scroll
             inputIdle = min(idleTimes.input, scrollIdle)
             keyIdle = idleTimes.key
-            let directIdle2s = !Tile.recentDirectInput(within: 2.0, now: now)
+            let directIdle2s = testIdle.map { $0.input > 2.0 } ?? !Tile.recentDirectInput(within: 2.0, now: now)
             // Never downshift live 120 Hz streams to 4 Hz (reconfiguring SCStream stalls replayd and drops frames),
             // and never skip frames during typing, scrolling, or pointer interaction. When deeply idle with no input
             // for > 2 s, progressively skip redundant static frames while capping interacted tiles conservatively.
@@ -1719,7 +1897,7 @@ final class Tile: NSObject, SCStreamOutput {
             let effectiveDiffCount = staticSkip == 0 ? max(recentDiffs.nonzeroBitCount, diffsInWindow) : diffsInWindow
             let effectiveSparse = max(sparseIdle, quiet)
             let canDeepIdle =
-                old == nil && all && fastCadence && !sure && handsIdle2s
+                old == nil && all && fastCadence && !sure && !wasExposeFrozen && handsIdle2s
                 && (quiet > activeHz * 2 || (effectiveSparse > activeHz * 2 && effectiveDiffCount <= 2))
             let deepIdle: Bool
             if canDeepIdle {
@@ -1729,6 +1907,18 @@ final class Tile: NSObject, SCStreamOutput {
                     sparseIdle: effectiveSparse, recentDiffCount: effectiveDiffCount)
                 deepIdle = skipMask > 0
                 if skipMask > 0, (staticSkip & skipMask) != 0 {
+                    // Still run the O(1) 6-pixel gap check before skipping so hot-corner, trackpad, or F3 Exposé
+                    // triggered after >2 s idle freezes on frame 0 without stashing a gapped frame in `unsure`.
+                    if let sides {
+                        gapChecked = true
+                        if Tile.gap(surface, sides) {
+                            isGapped = true
+                            sure = false
+                            captureStateLock.unlock()
+                            handleGapDetected()
+                            return
+                        }
+                    }
                     stillFrame = true
                     quiet += 1
                     sparseIdle += 1
@@ -1782,17 +1972,35 @@ final class Tile: NSObject, SCStreamOutput {
                 if isGapped {
                     sure = false
                     captureStateLock.unlock()
+                    handleGapDetected()
                     return
                 }
                 stillFrame = row == nil
             }
-            unsure = stillFrame && !sure && (deepIdle || flow >= 16 || usedFastVideo) ? (sb, ObjectIdentifier(s)) : nil
+            if stillFrame, wasExposeFrozen {
+                if !gapChecked, let sides {
+                    gapChecked = true
+                    if Tile.gap(surface, sides) { isGapped = true }
+                }
+                if isGapped {
+                    sure = false
+                    captureStateLock.unlock()
+                    handleGapDetected()
+                    return
+                }
+                // First clean non-gapped frame after Exposé unfreezes even a static page back to live IOSurface.
+                stillFrame = false
+            }
+            unsure =
+                stillFrame && !sure && curFps >= 20 && (deepIdle || flow >= 16 || usedFastVideo)
+                ? (sb, streamID) : nil
             sure = false
         } else {
             if mine, let sides {
                 gapChecked = true
                 if Tile.gap(surface, sides) {
                     captureStateLock.unlock()
+                    handleGapDetected()
                     return
                 }
             }
@@ -1822,7 +2030,10 @@ final class Tile: NSObject, SCStreamOutput {
             return
         }
         // gap: the window is on its way into Mission Control, the Dock, hidden or closing: its last whole picture stays.
-        if mine, !gapChecked, Tile.gap(surface, sides) { return }
+        if mine, !gapChecked, Tile.gap(surface, sides) {
+            handleGapDetected()
+            return
+        }
         if hooks, old != nil, mine { log("picture: window \(id), first of the new stream") }
         // Off-main reflow probe while resizing so CanvasView.show() never calls IOSurfaceLock on main.
         let reflowResult: (isGutter: Bool, signature: [UInt8])? =
@@ -1862,12 +2073,17 @@ final class Tile: NSObject, SCStreamOutput {
                 lastPicture = now
             } else {
                 staleMiniCropTarget = nil
+                if exposeFrozen {
+                    exposeFrozen = false
+                    exposeFreezeGen &+= 1
+                }
                 if let reflowResult { _reflowProbe = reflowResult }
                 if Tile.recording { noteCame(now, stageTime) }
                 if fast, !hasPartCrop, var feed = directFeed, let p = feed.presenter, p.live,
                     bw == feed.width, bh == feed.height
                 {
                     feed.lastSurface = surf
+                    feed.lastSampleBuffer = sb
                     feed.frames += 1
                     feed.lastAt = now
                     if stageTime > 0 {
@@ -1891,6 +2107,7 @@ final class Tile: NSObject, SCStreamOutput {
                     lastPicture = now
                 } else {
                     directFeed = nil  // this one waits its turn, so the next one must not go past it
+                    let frame = PendingFrame(surface: surf, sampleBuffer: sb)
                     if fast {
                         var q = Tile.paced[id] ?? []
                         // The window's own surface comes up to 169 times a second at a 120 Hz stage (measured): Chrome's page
@@ -1899,20 +2116,20 @@ final class Tile: NSObject, SCStreamOutput {
                         if let last = q.last, last.1 > 0, stageTime > last.1,
                             stageTime - last.1 < Tile.pacedDedupWindow(maxHz: min(stageHz, Tile._activeMaxHz))
                         {
-                            q[q.count - 1] = (surface, stageTime)
+                            q[q.count - 1] = (frame, stageTime)
                             overwritten += 1
                         } else {
                             if q.count >= 2 {
                                 q.removeFirst()
                                 overwritten += 1
                             }
-                            q.append((surface, stageTime))
+                            q.append((frame, stageTime))
                         }
                         Tile.paced[id] = q
                         Tile.pacedAt = now
                     } else {
                         if Tile.pending[id] != nil { overwritten += 1 }
-                        Tile.pending[id] = surface
+                        Tile.pending[id] = frame
                     }
                     Tile.pixels += bw * bh
                     frames += 1
@@ -1937,7 +2154,7 @@ final class Tile: NSObject, SCStreamOutput {
                 if let nextSurf { Tile.onMiniCropFrame?(tid, nextSurf) }
             }
         } else if let directTarget {
-            directTarget.presenter.show(surf, from: directTarget.crop)
+            directTarget.presenter.show(surf, from: directTarget.crop, sampleBuffer: sb)
             if flushDirect {
                 let tid = id
                 DispatchQueue.main.async { Tile.onDirectStats?(tid) }
@@ -1986,9 +2203,9 @@ final class Tile: NSObject, SCStreamOutput {
         }
     }
 
-    /// Downshifts the off-space anchor stream in place to 1 frame / 60 s (`queueDepth = 2`, keeping resolution)
+    /// Downshifts the off-space anchor stream in place to 1 frame / 60 s (`queueDepth = 3`, keeping resolution)
     /// so macOS keeps its ScreenCaptureKit sharing session alive across Space switches without rebuilding the
-    /// menu-bar Live Activity, or restores it to 1 fps on Space return.
+    /// menu-bar Live Activity or starving retained `displayedSampleBuffer`, or restores it to 1 fps on Space return.
     func applyOffSpaceRate(slow: Bool = true) {
         Tile.lock.lock()
         offSpaceDesired = slow
@@ -2009,7 +2226,7 @@ final class Tile: NSObject, SCStreamOutput {
             Tile.lock.unlock()
             guard valid, let base = self.lastCfg else { return }
             let interval = slow ? CMTime(value: 60, timescale: 1) : CMTime(value: 1, timescale: 1)
-            let depth = slow ? 2 : max(Tile.pool(1), 3)
+            let depth = max(Tile.pool(1), 3)
             let updated = Tile.copyStreamCfg(base, interval: interval, queueDepth: depth)
             self.lastCfg = updated
             if slow {
@@ -2306,12 +2523,12 @@ final class Tile: NSObject, SCStreamOutput {
     /// The last picture and its stream, when it passed as the same on a part of its rows or unread. One of the pool's 8.
     private var unsure: (CMSampleBuffer, ObjectIdentifier)?
     private var sure = false  // the picture that comes now is that one: read it in full
-    private func takeUnsure(_ s: SCStream) -> CMSampleBuffer? {
+    private func takeUnsure(_ streamID: ObjectIdentifier) -> CMSampleBuffer? {
         captureStateLock.lock()
         defer { captureStateLock.unlock() }
         guard let last = unsure else { return nil }
         unsure = nil
-        sure = last.1 == ObjectIdentifier(s)
+        sure = last.1 == streamID
         return sure ? last.0 : nil
     }
     static let anyInput = CGEventType(rawValue: ~0)!  // kCGAnyInputEventType
@@ -2708,6 +2925,37 @@ final class Tile: NSObject, SCStreamOutput {
         mach_timebase_info(&tb)
         return UInt64(1e9 * Double(tb.denom) / Double(tb.numer))
     }()
+    /// Normalized 6-point inset edge probes for window rect `r` inside captured region `p` (`p == r` for
+    /// single-window frames). Uses `min(0.01, 4 / max(dim, 1))` (~4 pt on desktop tiles) so frame 1 of Mission
+    /// Control's opening shrink is caught before touching `layer.contents`, while `cy` stays >= 28 pt clear of
+    /// macOS rounded window corners (`max(0.05, min(0.25, 28 / r.height))`).
+    static func edgeProbes(window r: CGRect, in p: CGRect) -> [CGPoint] {
+        guard r.width > 0, r.height > 0, p.width > 0, p.height > 0 else { return [] }
+        let ix = min(0.01, 4 / max(r.width, 1))
+        let iy = min(0.01, 4 / max(r.height, 1))
+        let cy = max(0.05, min(0.25, 28 / r.height))
+        return [(ix, cy), (1 - ix, cy), (ix, 1 - cy), (1 - ix, 1 - cy), (0.50, iy), (0.50, 1 - iy)].map {
+            CGPoint(
+                x: (r.minX - p.minX + r.width * $0.0) / p.width,
+                y: (r.minY - p.minY + r.height * $0.1) / p.height)
+        }
+    }
+
+    /// Returns `edges` for stage-part streams unconditionally, and for single-window (`part == nil`) streams only
+    /// when the frame is NOT a `markPart` popup/bubble union (`contentRect * scaleFactor` fills >= 99% of buffer
+    /// width and height) so Exposé shrinks are rejected on single-window streams without false-positiving unions.
+    static func effectiveGapEdges(
+        _ edges: EdgeCheck?, isPartStream: Bool, contentRect: CGRect?, contentScale: Double?,
+        scaleFactor: Double?, bufferWidth: Int, bufferHeight: Int
+    ) -> EdgeCheck? {
+        guard let edges else { return nil }
+        if isPartStream { return edges }
+        guard let c = contentRect, let k = contentScale, let f = scaleFactor, k > 0, f > 0,
+            c.width * f >= Double(bufferWidth) * 0.99 && c.height * f >= Double(bufferHeight) * 0.99
+        else { return nil }
+        return edges
+    }
+
     /// Checks inset corner/edge alpha bytes on an already-locked BGRA surface without acquiring a second IOSurfaceLock.
     private static func hasGap(
         _ p: UnsafePointer<UInt8>, w: Int, h: Int, bpr: Int, _ e: EdgeCheck?
@@ -2791,6 +3039,7 @@ final class Tile: NSObject, SCStreamOutput {
         offSpaceSlow = false
         focusLeftInsideAt = 0
         wasFocusInside = false
+        displayedSampleBuffer = nil
         startDeferUntil = 0
         startDeferGen &+= 1
         deferredFresh = false
@@ -2799,6 +3048,8 @@ final class Tile: NSObject, SCStreamOutput {
         Tile.lock.lock()
         activeLodGen = restGen
         captureResetGen &+= 1
+        exposeFrozen = false
+        exposeFreezeGen &+= 1
         offSpaceDesired = false
         streamFps = 0
         Tile.pending[id] = nil
@@ -2828,6 +3079,7 @@ final class Tile: NSObject, SCStreamOutput {
             self.edges = nil
             self.retiring = nil
             self.retiringEdges = nil
+            self.retiringIsPart = false
             self.captureOnFastQueue = false
             self.streamIsPart = false
             if had {
@@ -2899,12 +3151,14 @@ extension Tile: SCStreamDelegate {
             strayRetiring = retiring
             retiring = nil
             retiringEdges = nil
+            retiringIsPart = false
             Tile.activeStreams = max(0, Tile.activeStreams - 1)
             if noSource { lost = true }
         } else if s === retiring {
             wasRetiring = true
             retiring = nil
             retiringEdges = nil
+            retiringIsPart = false
         }
         Tile.lock.unlock()
         if let strayRetiring { Tile.setup.async { Tile.end(strayRetiring, output: self) } }

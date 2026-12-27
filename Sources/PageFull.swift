@@ -527,9 +527,14 @@ extension CanvasView {
         let rawSize: CGSize
         let isWhole: Bool
         switch origin {
-        case .focus:
-            rawSize = bounds.isEmpty ? p.was : focusSize
-            isWhole = true
+        case .focus(let origWas):
+            if there {
+                rawSize = bounds.isEmpty ? p.was : focusSize
+                isWhole = true
+            } else {
+                rawSize = origWas
+                isWhole = split(of: t) != nil
+            }
         case .split(let pair, let was, _, _, _):
             if tiles[pair.left] != nil, tiles[pair.right] != nil, splits.contains(where: pair.same) {
                 let s = halves(pair.ratio)
@@ -559,75 +564,128 @@ extension CanvasView {
         CATransaction.setDisableActions(true)
         switch origin {
         case .focus(let origWas):
-            full = (t.id, origWas)
-            setSize(t, zoom: t.zoom, centre: t.layer.position)
-            t.layer.isHidden = false
-            t.shadow.isHidden = true
-            t.strip.isHidden = true
-            solid(true)
-            syncFocusTileScanout(t)
             if there {
+                full = (t.id, origWas)
+                setSize(t, zoom: t.zoom, centre: t.layer.position)
+                t.layer.isHidden = false
+                t.shadow.isHidden = true
+                t.strip.isHidden = true
+                solid(true)
+                syncFocusTileScanout(t)
                 cam = tileView(t)
                 fly = nil
                 steering = nil
                 apply()
+            } else {
+                if full?.id == t.id {
+                    full = nil
+                    dwellAt = 0
+                    hideBars()
+                    hideHead()
+                }
+                if full == nil, splitPair == nil { solid(false) }
+                setSize(t, zoom: t.zoom, centre: t.layer.position)
+                if !bg.isHidden {
+                    t.layer.isHidden = false
+                    t.shadow.isHidden = false
+                    t.strip.isHidden = isHiddenCard(t)
+                }
             }
         case .split(let pair, _, let from, let mid, let zoom):
-            full = nil
-            dwellAt = 0
-            hideBars()
-            hideHead()
-            splitState.from = from
-            splitState.mid = mid
-            splitState.zoom = zoom
-            if let lt = tiles[pair.left], let rt = tiles[pair.right], splits.contains(where: pair.same) {
-                splitPair = pair
-                // Layout before liveHalves so `l.want` reflects the current screen geometry before `place(rt)` runs.
-                layoutSplitPair(pair, animated: false)
-                liveHalves(lt, rt)
-                // Sizes already match restored split geometry; drop any redundant holdPart overlays.
-                dropHold(lt)
-                dropHold(rt)
-                solid(true)
-                for h in [lt, rt] {
-                    h.layer.backgroundColor = .black
-                    syncFocusTileScanout(h)
-                }
-                let other = t === lt ? rt : lt
-                if let ax = other.ax { focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) } }
-            } else {
-                splitSeam?.removeFromSuperview()
-                splitSeam = nil
-                splitPair = nil
-                solid(false)
-                setSize(t, zoom: ownZoom(t), centre: t.layer.position)
-                if there {
-                    cam = from
+            if full?.id == t.id {
+                full = nil
+                dwellAt = 0
+                hideBars()
+                hideHead()
+            }
+            let adaptedFrom = adaptCamera(from)
+            if there {
+                splitState.from = adaptedFrom
+                splitState.mid = mid
+                splitState.zoom = zoom
+                if let lt = tiles[pair.left], let rt = tiles[pair.right], splits.contains(where: pair.same) {
+                    splitPair = pair
+                    // Layout before liveHalves so `l.want` reflects the current screen geometry before `place(rt)` runs.
+                    layoutSplitPair(pair, animated: false)
+                    liveHalves(lt, rt)
+                    // Sizes already match restored split geometry; drop any redundant holdPart overlays.
+                    dropHold(lt)
+                    dropHold(rt)
+                    solid(true)
+                    for h in [lt, rt] {
+                        h.layer.backgroundColor = .black
+                        syncFocusTileScanout(h)
+                    }
+                    let other = t === lt ? rt : lt
+                    if let ax = other.ax {
+                        focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) }
+                    }
+                } else {
+                    detachSplitSeam()
+                    splitPair = nil
+                    if full == nil { solid(false) }
+                    fitted[t.id] = nil
+                    setSize(t, zoom: ownZoom(t), centre: t.layer.position)
+                    cam = adaptedFrom
                     fly = nil
                     steering = nil
                     apply()
                 }
-            }
-        case .stack(_, let savedCam, let wasFan, let fittedZoom):
-            full = nil
-            dwellAt = 0
-            hideBars()
-            hideHead()
-            solid(false)
-            fitted[t.id] = fittedZoom
-            if let f = wasFan, fan != nil {
-                setSize(t, zoom: fittedZoom?.fit ?? t.zoom, centre: t.layer.position)
-                shade.isHidden = false
-                for id in f.pile {
-                    if let c = tiles[id] {
-                        c.layer.isHidden = false
-                        c.shadow.isHidden = false
-                        c.strip.isHidden = false
+            } else {
+                if splitPair == nil { detachSplitSeam() }
+                if full == nil, splitPair == nil { solid(false) }
+                if let lt = tiles[pair.left], let rt = tiles[pair.right], splits.contains(where: pair.same) {
+                    if splitPair?.same(pair) != true {
+                        dropHold(lt)
+                        dropHold(rt)
+                        fitted[lt.id] = nil
+                        fitted[rt.id] = nil
+                        let lPos = leftSpot(pair, mid: mid, zoom: zoom)
+                        setSize(lt, zoom: zoom, centre: lPos)
+                        if let b = besideLeft(pair) { setSize(rt, zoom: b.zoom, centre: b.at) }
+                        if !bg.isHidden {
+                            for h in [lt, rt] {
+                                h.layer.isHidden = false
+                                h.shadow.isHidden = false
+                                h.strip.isHidden = false
+                            }
+                        }
+                    }
+                } else {
+                    dropHold(t)
+                    fitted[t.id] = nil
+                    setSize(t, zoom: zoom, centre: mid)
+                    if !bg.isHidden {
+                        t.layer.isHidden = false
+                        t.shadow.isHidden = false
+                        t.strip.isHidden = isHiddenCard(t)
                     }
                 }
-                dimOthers(fan)
+            }
+        case .stack(_, let savedCam, let wasFan, let fittedZoom):
+            if full?.id == t.id {
+                full = nil
+                dwellAt = 0
+                hideBars()
+                hideHead()
+            }
+            if full == nil, splitPair == nil { solid(false) }
+            if splitPair?.has(t.id) != true { fitted[t.id] = fittedZoom }
+            if let f = wasFan, fan != nil {
+                setSize(t, zoom: fittedZoom?.fit ?? t.zoom, centre: t.layer.position)
+                if !bg.isHidden {
+                    shade.isHidden = false
+                    for id in f.pile {
+                        if let c = tiles[id] {
+                            c.layer.isHidden = false
+                            c.shadow.isHidden = false
+                            c.strip.isHidden = false
+                        }
+                    }
+                    dimOthers(fan)
+                }
                 if there {
-                    cam = savedCam
+                    cam = adaptCamera(savedCam)
                     fly = nil
                     steering = nil
                     apply()
@@ -635,24 +693,28 @@ extension CanvasView {
             } else {
                 setSize(t, zoom: fittedZoom?.fit ?? ownZoom(t), centre: t.layer.position)
                 if there {
-                    cam = savedCam
+                    cam = adaptCamera(savedCam)
                     fly = nil
                     steering = nil
                     apply()
                 }
             }
         case .overview(_, let savedCam, let nearFull):
-            full = nil
-            dwellAt = 0
-            hideBars()
-            hideHead()
-            solid(false)
+            if full?.id == t.id {
+                full = nil
+                dwellAt = 0
+                hideBars()
+                hideHead()
+            }
+            if full == nil, splitPair == nil { solid(false) }
             setSize(t, zoom: t.zoom, centre: t.layer.position)
-            t.layer.isHidden = false
-            t.shadow.isHidden = false
-            t.strip.isHidden = false
+            if !bg.isHidden {
+                t.layer.isHidden = false
+                t.shadow.isHidden = false
+                t.strip.isHidden = isHiddenCard(t)
+            }
             if there {
-                cam = nearFull ? tileView(t) : savedCam
+                cam = nearFull ? tileView(t) : adaptCamera(savedCam)
                 fly = nil
                 steering = nil
                 apply()
@@ -664,19 +726,26 @@ extension CanvasView {
         case .stack(_, _, let wasFan, _):
             if wasFan != nil, fan != nil {
                 refan()
-            } else {
+                recenterShade()
+            } else if full == nil, splitPair == nil {
                 layPiles()
                 dressStrips()
                 updateNearShade()
             }
         case .overview:
-            if split(of: t) != nil || pile(t) != nil {
+            if full == nil, splitPair == nil {
+                if split(of: t) != nil || pile(t) != nil {
+                    layPiles()
+                    dressStrips()
+                }
+                updateNearShade()
+            }
+        case .focus, .split:
+            if full == nil, splitPair == nil {
                 layPiles()
                 dressStrips()
+                updateNearShade()
             }
-            updateNearShade()
-        case .focus, .split:
-            break
         }
 
         t.region = place(t)

@@ -1,5 +1,6 @@
 // CanvasView: the canvas view itself, its stored state, init and layers.
 import AppKit
+import CoreMedia
 
 final class CanvasView: NSView, NSTextFieldDelegate {
     /// Every workbench window, in points: the whole screen, less the strip above the tile. The tile you work in
@@ -100,6 +101,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     struct SplitState {
         var pair: SplitPair?
         var seam: SplitSeamView?
+        // Reused across split open/close so split enter avoids rebuilding 5 buttons, SF Symbols, and tracking areas.
+        var cachedSeam: SplitSeamView?
         // the view you came from; the split's middle and its scale on the canvas; the newest way in
         var from = Camera(), mid = CGPoint.zero, zoom: CGFloat = 1, gen = 0
     }
@@ -297,11 +300,21 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var sessionInactive = false
     var wokeAt = -99.0
     var lastRestreamStageAt = -99.0
+    var restreamStageStartedAt = -99.0
+    var restreamCoalesceWork: DispatchWorkItem?
+    var stageMakePending = false
     var stageMoveDeferred = false
     var deferredSetLive = false
     var savePlacesPending = false
     var screenSettleNeeded = false
     private var screenSettleWork: DispatchWorkItem?
+    var hasPendingScreenSettle: Bool { screenSettleWork != nil }
+    #if HOOKS
+        func testClearPendingScreenSettle() {
+            screenSettleWork?.cancel()
+            screenSettleWork = nil
+        }
+    #endif
     private var themeDeferredUntilWindow = false
     var growing = false  // setLive waits for its moment
     var liveAsk = 0  // raised by setLiveNow: a wait from before is dropped
@@ -531,9 +544,20 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             let wasMoving: Bool = if case .rest = oldValue { false } else { true }
             let nowMoving: Bool = if case .rest = motion { false } else { true }
             if wasMoving != nowMoving { playBar?.eq.syncMotionPause() }
+            if case .flying = motion, afterFlightPending {
+                afterFlightPending = false
+                afterFlightGen &+= 1
+            }
         }
     }
-    var afterFlight: (() -> Void)?
+    var afterFlight: (() -> Void)? {
+        didSet {
+            afterFlightPending = false
+            afterFlightGen &+= 1
+        }
+    }
+    var afterFlightPending = false
+    var afterFlightGen: UInt64 = 0
     var fly: Fly? {
         get {
             if case .flying(let f) = motion { return f }
@@ -629,6 +653,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var displayTopologySeen: [CGDirectDisplayID: DisplayTopologyEntry] = [:]  // online displays + modes
     var pendingTopologyChange = false  // real topology/mode delta caught before throttled screenLook runs
     var stageShapeSeen: [CGRect] = []  // each hidden display's bounds and pixel size at the last restreamStage
+    var stageScreensWaiting = false
+    var stageMoveWaiting = false
     // PageFull.swift: the window whose page is in full screen on the hidden display
     var page: (id: CGWindowID, was: CGSize, mine: Bool)? {
         didSet {
@@ -761,8 +787,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var mini: MiniPlayer?, miniNow: CGFloat = 0, miniClosed = Set<CGWindowID>()  // MiniPlayer.swift
     var presenter: Presenter?, directTile: Tile?, directAt = 0.0, directN = 0,
         directStill = 0, directRun = 0, directFrom = 0.0  // Presenter.swift
-    /// Latest direct-presented IOSurface pinned via useCount so `replayd` cannot overwrite it before `keepDirect()`.
-    var directLast: (IOSurface, CGRect)? {
+    /// Latest direct-presented IOSurface and backing CMSampleBuffer pinned so `replayd` cannot overwrite it
+    /// before `keepDirect()`.
+    var directLast: (IOSurface, CGRect, CMSampleBuffer?)? {
         didSet {
             if directLast?.0 !== oldValue?.0 {
                 directLast?.0.incrementUseCount()
@@ -955,11 +982,27 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             if m.picture.contentsRect != unit { m.picture.contentsRect = unit }
             CATransaction.commit()
         }
+        Tile.onExposeBeforeFreeze = { [weak self] t in
+            guard let self, self.directTile === t else { return }
+            // Hand off the newest clean IOSurface to t.layer before tearing down Presenter so
+            // `freezeDisplayedForExpose` snapshots the freshest frame with zero flash.
+            self.endDirect(keep: true)
+        }
+        Tile.onExposeFrozen = { [weak self] t, frozen in
+            guard let self, let m = self.mini, m.tile === t else { return }
+            let r = self.miniPart(t)
+            let rect = CGRect(x: r.minX, y: 1 - r.maxY, width: r.width, height: r.height)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            m.picture.contents = frozen
+            if m.picture.contentsRect != rect { m.picture.contentsRect = rect }
+            CATransaction.commit()
+        }
         rebuildPileLookup()
-        // Defer Desktop theme baking until viewDidMoveToWindow only when bounds are still 0x0 so
-        // headless/offscreen CanvasView instances with an explicit frame apply Desktop immediately.
+        // Defer bitmap theme baking until viewDidMoveToWindow only when bounds are still 0x0 so
+        // headless/offscreen CanvasView instances with an explicit frame apply immediately.
         let initialTheme = Settings.shared.theme
-        if window == nil && bounds.isEmpty && initialTheme.isDesktop {
+        if window == nil && bounds.isEmpty && initialTheme.bitmap {
             themeDeferredUntilWindow = true
             ink = initialTheme.ink
         } else {
@@ -1066,16 +1109,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             if self.isLockedOrSaver || screenLocked() { return }
             if self.lidAway {
                 self.nudgeLidBack()
-            } else if n.name == NSWorkspace.sessionDidBecomeActiveNotification, self.stages.isEmpty,
-                self.dying.isEmpty, !Tile.quitting, !AppDelegate.deferStageForFullScreenLaunch, !lidClosed(),
-                !isChukkiStage(CGMainDisplayID())
-            {
-                DisplayGate.whenQuiet { [weak self] in
-                    guard let self, self.stages.isEmpty, self.dying.isEmpty, !Tile.quitting,
-                        !self.systemAsleep, !self.sessionInactive, !self.isLockedOrSaver, !screenLocked(), !lidClosed()
-                    else { return }
-                    self.makeStage()
-                }
+            } else if n.name == NSWorkspace.sessionDidBecomeActiveNotification, !lidClosed() {
+                self.scheduleMakeStageWhenQuiet()
             }
             guard !self.wakePending else { return }  // an unlock sends up to 4 of these: one pass (review)
             if n.name.rawValue == "com.apple.screenIsUnlocked" { self.unlocked() }  // Lid.swift
@@ -1172,7 +1207,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         Tile.poked = { [weak self] t in
             guard let s = self, s.inside === t else { return }
             s.lookSoon = CACurrentMediaTime() + 0.5
-            s.wakeLookTimer()
+            s.wakeLookTimer(urgent: true)
             s.lookMenus()
         }
         Tile.others = { [weak self] t in
@@ -1452,20 +1487,23 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             let stagesSteady = !s.stages.isEmpty || AppDelegate.deferStageForFullScreenLaunch
             if !topologyChanged, !s.displaysSeen.isEmpty, shapes == s.displaysSeen,
                 abs(scale - s.lastBackingScale) <= 0.01,
-                stageShapes == s.stageShapeSeen, !s.lidAway, stagesSteady, !s.isWaitingForStageScreens
+                stageShapes == s.stageShapeSeen, !s.lidAway, stagesSteady, !s.isWaitingForStageScreens,
+                !s.isWaitingForStageMove
             {
                 s.syncDisplayLinkRate()
                 offerRate()
                 return
             }
             // This comes for many changes that leave the stage as it was (25 in one group); new streams
-            // only when the stage itself changed and a real hardware display is online.
+            // only when the stage itself changed and no stage-move/creation settle probe already owns restreamStage.
             s.updateBackingScale()
             s.syncDisplayLinkRate()
             s.screenChanged()
             if s.lidAway { s.nudgeLidBack() }
+            let postStageShapes = s.stages.isEmpty ? [] : s.stageIDs.map(stageShape)
             if !s.stages.isEmpty, !s.systemAsleep, !lidClosed(), !s.stageIDs.contains(CGMainDisplayID()),
-                hasRealDisplay(not: s.stageIDs), stageShapes != s.stageShapeSeen
+                hasRealDisplay(not: s.stageIDs), !s.isWaitingForStageMove, !s.isWaitingForStageScreens,
+                postStageShapes != s.stageShapeSeen
             {
                 s.restreamStage()
             }
@@ -1515,6 +1553,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         toolbarDelay?.cancel()
         returnWork?.cancel()
         screenSettleWork?.cancel()
+        restreamCoalesceWork?.cancel()
         link?.invalidate()
         if frameTimerMade { frameTimer.cancel() }
         pressure?.cancel()
@@ -1700,12 +1739,22 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             self.updateBackingScale()
             self.syncDisplayLinkRate()
             self.steadyLight(now: self.window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1)
-            if self.splitPair == nil, let t = self.viewed { self.refill(t) }
+            if let sp = self.splitPair {
+                self.layoutSplitPair(sp, animated: false)
+            } else if let t = self.viewed {
+                self.refill(t)
+            }
+            if self.fan != nil {
+                self.refan()
+            } else if self.nearShaded != nil {
+                self.recenterShade()
+            }
             self.layoutHeadBar()
             self.layoutToolbar()
             self.shapeMap()
             self.layoutShelf()
             self.layoutClock()
+            self.layoutZen()
             self.settled = false
             self.updateLOD(force: true)
             if Settings.shared.theme.bitmap, !lidClosed(), !self.stageIDs.contains(CGMainDisplayID()) {

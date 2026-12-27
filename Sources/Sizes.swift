@@ -635,7 +635,10 @@ extension CanvasView {
     func sized(_ t: Tile, late: Bool = false) {
         guard let w = t.sizing else { return }
         t.sizing = nil
-        let seen = focus === t && fly == nil && steering == nil && cam.near(tileView(t))
+        // Test pre-resize framing against `w.oldSize` because `takeSize` already updated `t.size`.
+        let seen =
+            focus === t && fly == nil && steering == nil
+            && (cam.near(tileView(t, size: w.oldSize)) || cam.near(tileView(t)))
         let at = inside === t ? CGEvent(source: nil).flatMap { onCanvas(t, $0.location) } : nil
         let a = t.layer.frame
         let oldPicture = t.layer.contents
@@ -665,13 +668,14 @@ extension CanvasView {
             fly = nil
             steering = nil
             apply()
-        } else if pageCover == nil, pageExiting != t.id, seen, !cam.near(tileView(t)) {
+        } else if !liveDragging, pageCover == nil, pageExiting != t.id, seen, !cam.near(tileView(t)) {
             glide(to: tileView(t))
-        }  // Chrome gave another size than asked
+        }  // Chrome gave another size than asked, or a Near-Full preset changed dimensions
         log(
             "size: window \(t.id) shown at \(Int(t.size.width))x\(Int(t.size.height)) after \(Int((CACurrentMediaTime() - w.at) * 1000)) ms\(late ? ", no picture of that size came" : "")"
         )
         if !liveDragging {
+            if pile(t) != nil, fan == nil, splitPair == nil, full == nil { layPiles() }
             savePlaces()
             layoutMap()
         }

@@ -2,6 +2,8 @@
 // only: the build you run has none of it (build.sh).
 #if HOOKS
     import AppKit
+    import CoreMedia
+    import Metal
     import ScreenCaptureKit
     import UniformTypeIdentifiers
 
@@ -4159,5 +4161,315 @@
                 && !isOpenSavePanelOwner(name: "Google Chrome", path: "/Applications/Google Chrome.app"),
             "external stray rescue skips /System/ & Input Method helpers while covering regular apps, auth prompts, and 3rd-party launchers"
         )
+
+        // 13. Mission Control Exposé two-layer freeze, 4 pt inset probes, single-window non-union gap check,
+        // and telemetry performance invariants (LRU-2 texCache, restream coalescing, launch frame, timer cadences).
+        do {
+            // 13a. 4 pt inset edge probes catch early ~6 pt Exposé shrink while passing 26 pt rounded corners & 64x64 1 px borders.
+            let winRect = CGRect(x: 0, y: 0, width: 1704, height: 1041)
+            let probes = Tile.edgeProbes(window: winRect, in: winRect)
+            assert(
+                probes.count == 6 && probes[0].x < 0.003 && probes[4].y < 0.005
+                    && abs(probes[0].y - 0.05) < 0.001,
+                "Tile.edgeProbes uses ~4 pt horizontal/vertical insets while keeping corner cy >= 28 pt clear")
+            let makeAlphaSurf: (Int, Int, (Int, Int) -> UInt8) -> IOSurface? = { w, h, alphaAt in
+                guard
+                    let s = IOSurface(properties: [
+                        .width: w, .height: h, .bytesPerElement: 4, .bytesPerRow: w * 4,
+                        .pixelFormat: kCVPixelFormatType_32BGRA,
+                    ]), s.lock(options: [], seed: nil) == kIOReturnSuccess
+                else { return nil }
+                let base = s.baseAddress.assumingMemoryBound(to: UInt8.self)
+                for y in 0..<h {
+                    let row = base + y * s.bytesPerRow
+                    for x in 0..<w {
+                        let a = alphaAt(x, y)
+                        row[x * 4] = a
+                        row[x * 4 + 1] = a
+                        row[x * 4 + 2] = a
+                        row[x * 4 + 3] = a
+                    }
+                }
+                s.unlock(options: [], seed: nil)
+                return s
+            }
+            if let earlyShrink = makeAlphaSurf(
+                1704, 1041,
+                { x, y in
+                    (x < 6 || x >= 1698 || y < 6 || y >= 1035) ? 0 : 255
+                })
+            {
+                let tightEdges: Tile.EdgeCheck = (w: 1704, h: 1041, at: probes, grown: false)
+                assert(
+                    Tile.gap(earlyShrink, tightEdges),
+                    "4 pt inset edge probe catches early 6 pt Mission Control opening shrink on desktop tiles")
+            }
+            let roundedRect = CGRect(x: 0, y: 0, width: 400, height: 240)
+            let roundedProbes = Tile.edgeProbes(window: roundedRect, in: roundedRect)
+            if let roundedWin = makeAlphaSurf(
+                400, 240,
+                { x, y in
+                    let rad = 26
+                    let dx = x < rad ? rad - x : (x >= 400 - rad ? x - (400 - rad - 1) : 0)
+                    let dy = y < rad ? rad - y : (y >= 240 - rad ? y - (240 - rad - 1) : 0)
+                    return (dx > 0 && dy > 0 && dx * dx + dy * dy > rad * rad) ? 0 : 255
+                })
+            {
+                let roundedEdges: Tile.EdgeCheck = (w: 400, h: 240, at: roundedProbes, grown: false)
+                assert(
+                    !Tile.gap(roundedWin, roundedEdges),
+                    "4 pt inset edge probes stay clear of 26 pt macOS rounded window corners")
+            }
+            let tinyRect = CGRect(x: 0, y: 0, width: 64, height: 64)
+            let tinyProbes = Tile.edgeProbes(window: tinyRect, in: tinyRect)
+            if let tinyBorder = makeAlphaSurf(
+                64, 64,
+                { x, y in
+                    (x == 0 || x == 63 || y == 0 || y == 63) ? 0 : 255
+                })
+            {
+                let tinyEdges: Tile.EdgeCheck = (w: 64, h: 64, at: tinyProbes, grown: false)
+                assert(
+                    !Tile.gap(tinyBorder, tinyEdges),
+                    "4 pt inset edge probes clamp away from 1 px transparent outer border on 64x64 tiles")
+            }
+
+            // 13b. Single-window (part == nil) non-union frames run edge checks; markPart unions skip gap.
+            let singleEdges: Tile.EdgeCheck = (w: 2000, h: 1200, at: probes, grown: false)
+            let nonUnionEdges = Tile.effectiveGapEdges(
+                singleEdges, isPartStream: false, contentRect: CGRect(x: 0, y: 0, width: 1000, height: 600),
+                contentScale: 1.0, scaleFactor: 2.0, bufferWidth: 2000, bufferHeight: 1200)
+            let unionEdges = Tile.effectiveGapEdges(
+                singleEdges, isPartStream: false, contentRect: CGRect(x: 0, y: 0, width: 920, height: 550),
+                contentScale: 0.92, scaleFactor: 2.0, bufferWidth: 2000, bufferHeight: 1200)
+            let partEdges = Tile.effectiveGapEdges(
+                singleEdges, isPartStream: true, contentRect: nil, contentScale: nil, scaleFactor: nil,
+                bufferWidth: 2000, bufferHeight: 1200)
+            assert(
+                nonUnionEdges != nil && unionEdges == nil && partEdges != nil,
+                "effectiveGapEdges checks single-window non-union frames without false-positiving markPart unions")
+
+            // 13c. CMSampleBuffer retention + immutable CGImage Exposé freeze survives in-place IOSurface overwrite.
+            func makePixelSampleBuffer(b: UInt8, g: UInt8, r: UInt8) -> (IOSurface, CMSampleBuffer)? {
+                var pb: CVPixelBuffer?
+                let attrs: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:]]
+                guard
+                    CVPixelBufferCreate(
+                        kCFAllocatorDefault, 64, 64, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pb)
+                        == kCVReturnSuccess, let pb,
+                    let rawSurf = CVPixelBufferGetIOSurface(pb)?.takeUnretainedValue()
+                else { return nil }
+                let surf = unsafeBitCast(rawSurf, to: IOSurface.self)
+                if surf.lock(options: [], seed: nil) == kIOReturnSuccess {
+                    let p = surf.baseAddress.assumingMemoryBound(to: UInt8.self)
+                    for y in 0..<64 {
+                        let row = p + y * surf.bytesPerRow
+                        for x in 0..<64 {
+                            row[x * 4] = b
+                            row[x * 4 + 1] = g
+                            row[x * 4 + 2] = r
+                            row[x * 4 + 3] = 0xFF
+                        }
+                    }
+                    surf.unlock(options: [], seed: nil)
+                }
+                var fmt: CMVideoFormatDescription?
+                guard
+                    CMVideoFormatDescriptionCreateForImageBuffer(
+                        allocator: kCFAllocatorDefault, imageBuffer: pb, formatDescriptionOut: &fmt) == noErr,
+                    let fmt
+                else { return nil }
+                var timing = CMSampleTimingInfo(
+                    duration: .invalid, presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+                var sb: CMSampleBuffer?
+                guard
+                    CMSampleBufferCreateForImageBuffer(
+                        allocator: kCFAllocatorDefault, imageBuffer: pb, dataReady: true, makeDataReadyCallback: nil,
+                        refcon: nil, formatDescription: fmt, sampleTiming: &timing, sampleBufferOut: &sb) == noErr,
+                    let sb
+                else { return nil }
+                return (surf, sb)
+            }
+            let freezeTile = Tile(id: 99994, window: nil, size: CGSize(width: 64, height: 64), origin: .zero)
+            let cleanSurf: IOSurface? = autoreleasepool {
+                guard let (s, sb) = makePixelSampleBuffer(b: 0xCC, g: 0x44, r: 0x22) else { return nil }
+                freezeTile.setDisplayedContents(
+                    s, sampleBuffer: sb, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
+                return s
+            }
+            if let cleanSurf {
+                // Sole owner of the CMSampleBuffer/CVPixelBuffer is now freezeTile.displayedSampleBuffer.
+                assert(
+                    cleanSurf.isInUse && freezeTile.hasDisplayedSampleBuffer,
+                    "setDisplayedContents pins IOSurface and backing CMSampleBuffer")
+                let froze = freezeTile.freezeDisplayedForExpose()
+                let frozenCG = asCGImage(freezeTile.layer.contents)
+                // Simulate replayd overwriting the old IOSurface in-place in VRAM with zeros.
+                if cleanSurf.lock(options: [], seed: nil) == kIOReturnSuccess {
+                    memset(cleanSurf.baseAddress, 0, cleanSurf.allocationSize)
+                    cleanSurf.unlock(options: [], seed: nil)
+                }
+                var preservedBlue: UInt8 = 0
+                if let frozenCG, let data = frozenCG.dataProvider?.data, let ptr = CFDataGetBytePtr(data) {
+                    preservedBlue = ptr[0]
+                }
+                assert(
+                    froze && frozenCG != nil && !cleanSurf.isInUse && !freezeTile.hasDisplayedSampleBuffer
+                        && preservedBlue == 0xCC,
+                    "Exposé freeze replaces live IOSurface with immutable CGImage, releases CMSampleBuffer, and resists in-place VRAM overwrite"
+                )
+                let nextSurf: IOSurface? = autoreleasepool {
+                    guard let (s, sb) = makePixelSampleBuffer(b: 0x11, g: 0xAA, r: 0x33) else { return nil }
+                    freezeTile.setDisplayedContents(
+                        s, sampleBuffer: sb, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
+                    return s
+                }
+                if let nextSurf {
+                    assert(
+                        freezeTile.layer.contents is IOSurface && nextSurf.isInUse
+                            && freezeTile.hasDisplayedSampleBuffer,
+                        "next clean frame unfreezes tile back to live IOSurface with backing CMSampleBuffer")
+                    freezeTile.setDisplayedContents(nil)
+                    assert(
+                        !nextSurf.isInUse && !freezeTile.hasDisplayedSampleBuffer,
+                        "clearing tile releases sample buffer")
+                }
+            }
+
+            // 13d. hasUnstartedLiveTile skips .shared/.concealed/closing tiles at lod.res == 0.
+            let tShared = Tile(id: 99995, window: nil, size: CGSize(width: 400, height: 300), origin: .zero)
+            tShared.paused = .shared
+            let tConcealed = Tile(id: 99996, window: nil, size: CGSize(width: 400, height: 300), origin: .zero)
+            tConcealed.paused = .concealed
+            let tClosing = Tile(id: 99997, window: nil, size: CGSize(width: 400, height: 300), origin: .zero)
+            tClosing.closing = true
+            assert(
+                !CanvasView.hasUnstartedLiveTile([tShared, tConcealed, tClosing]),
+                "hasUnstartedLiveTile ignores .shared/.concealed/closing/placeholder tiles permanently at lod.res == 0")
+
+            // 13e. restreamStage 0.35 s coalescing & AppDelegate initialLaunchFrame notch subtraction.
+            let coalescedDelay: Double? =
+                if case .coalesce(let d) = CanvasView.restreamDecision(sinceLast: 0.15, shapesChanged: true) {
+                    d
+                } else {
+                    nil
+                }
+            assert(
+                CanvasView.restreamDecision(sinceLast: 0.40, shapesChanged: false) == .runNow
+                    && CanvasView.restreamDecision(sinceLast: 0.11, shapesChanged: false) == .skipDuplicate
+                    && coalescedDelay.map { abs($0 - 0.20) < 1e-6 } == true,
+                "restreamDecision skips identical duplicates within 0.35 s and coalesces real shape changes")
+            let notched = AppDelegate.initialLaunchFrame(
+                screenFrame: NSRect(x: 0, y: 0, width: 1728, height: 1117),
+                visibleFrame: NSRect(x: 0, y: 70, width: 1728, height: 1015),
+                safeAreaTop: 32, willFillAtLaunch: true)
+            let flat = AppDelegate.initialLaunchFrame(
+                screenFrame: NSRect(x: 0, y: 0, width: 2560, height: 1440),
+                visibleFrame: NSRect(x: 0, y: 60, width: 2560, height: 1355),
+                safeAreaTop: 0, willFillAtLaunch: true)
+            let windowed = AppDelegate.initialLaunchFrame(
+                screenFrame: NSRect(x: 0, y: 0, width: 1728, height: 1117),
+                visibleFrame: NSRect(x: 0, y: 70, width: 1728, height: 1015),
+                safeAreaTop: 32, willFillAtLaunch: false)
+            assert(
+                notched.size == NSSize(width: 1728, height: 1085)
+                    && flat.size == NSSize(width: 2560, height: 1440)
+                    && windowed == NSRect(x: 0, y: 70, width: 1728, height: 1015),
+                "AppDelegate.initialLaunchFrame subtracts notch height for fullscreen launch so bitmap worlds bake once"
+            )
+
+            // 13f. Presenter.TexLRU keeps an 8-surface working set at 100% hit rate, evicts LRU past 8,
+            // and drops all retired-dimension entries immediately when (width, height) changes.
+            if let dev = Presenter.device {
+                let d32 = MTLTextureDescriptor.texture2DDescriptor(
+                    pixelFormat: .bgra8Unorm, width: 32, height: 32, mipmapped: false)
+                d32.usage = .shaderRead
+                let d64 = MTLTextureDescriptor.texture2DDescriptor(
+                    pixelFormat: .bgra8Unorm, width: 64, height: 64, mipmapped: false)
+                d64.usage = .shaderRead
+                let surfs = (0..<9).compactMap { _ in
+                    IOSurface(properties: [
+                        .width: 32, .height: 32, .bytesPerElement: 4, .bytesPerRow: 128,
+                        .pixelFormat: kCVPixelFormatType_32BGRA,
+                    ])
+                }
+                let surf64 = IOSurface(properties: [
+                    .width: 64, .height: 64, .bytesPerElement: 4, .bytesPerRow: 256,
+                    .pixelFormat: kCVPixelFormatType_32BGRA,
+                ])
+                if surfs.count == 9, let surf64 {
+                    let texs = surfs.compactMap { dev.makeTexture(descriptor: d32, iosurface: $0, plane: 0) }
+                    if texs.count == 9, let tex64 = dev.makeTexture(descriptor: d64, iosurface: surf64, plane: 0) {
+                        var lru = Presenter.TexLRU()
+                        for i in 0..<8 { lru.insert(id: IOSurfaceGetID(surfs[i]), tex: texs[i]) }
+                        let cappedAt8 = lru.count == 8
+                        let all8Hit = (0..<8).allSatisfy { i in
+                            lru.get(
+                                id: IOSurfaceGetID(surfs[i]), width: 32, height: 32,
+                                surfaceRef: unsafeBitCast(surfs[i], to: IOSurfaceRef.self)) != nil
+                        }
+                        // Touching surfs[0] promotes it to MRU (making surfs[1] the LRU), so inserting surfs[8]
+                        // must keep surfs[0] and evict surfs[1].
+                        let hitPromoted =
+                            lru.get(
+                                id: IOSurfaceGetID(surfs[0]), width: 32, height: 32,
+                                surfaceRef: unsafeBitCast(surfs[0], to: IOSurfaceRef.self)) != nil
+                        lru.insert(id: IOSurfaceGetID(surfs[8]), tex: texs[8])
+                        let keptPromoted =
+                            lru.get(
+                                id: IOSurfaceGetID(surfs[0]), width: 32, height: 32,
+                                surfaceRef: unsafeBitCast(surfs[0], to: IOSurfaceRef.self)) != nil
+                        let evictedLRU =
+                            lru.get(
+                                id: IOSurfaceGetID(surfs[1]), width: 32, height: 32,
+                                surfaceRef: unsafeBitCast(surfs[1], to: IOSurfaceRef.self)) == nil
+                        let still8 = lru.count == 8
+                        // Dimension change drops all retired 32x32 wrappers immediately.
+                        let missOnResize =
+                            lru.get(
+                                id: IOSurfaceGetID(surf64), width: 64, height: 64,
+                                surfaceRef: unsafeBitCast(surf64, to: IOSurfaceRef.self)) == nil
+                        let clearedOnResize = lru.count == 0
+                        lru.insert(id: IOSurfaceGetID(surf64), tex: tex64)
+                        let insertedNewDim =
+                            lru.count == 1
+                            && lru.get(
+                                id: IOSurfaceGetID(surf64), width: 64, height: 64,
+                                surfaceRef: unsafeBitCast(surf64, to: IOSurfaceRef.self)) != nil
+                        assert(
+                            cappedAt8 && all8Hit && hitPromoted && keptPromoted && evictedLRU && still8
+                                && missOnResize && clearedOnResize && insertedNewDim,
+                            "Presenter.TexLRU keeps an 8-surface working set hot and drops retired dimensions immediately"
+                        )
+                    }
+                }
+            }
+
+            // 13g. 20 Hz handWatch, throttled lookTimer with no popup, and goIn live-stream LOD deferral.
+            assert(
+                CanvasView.handWatchIntervalMs == 50 && CanvasView.handWatchLeewayMs == 10
+                    && CanvasView.lookTimerInterval(
+                        inside: false, fastMenu: false, lookSoon: false, hasPopups: false, inputIdle: 0, hasHand: true)
+                        == 2.0
+                    && CanvasView.lookTimerInterval(
+                        inside: true, fastMenu: true, lookSoon: false, hasPopups: true, inputIdle: 0, hasHand: true)
+                        == 0.1
+                    && CanvasView.lookTimerInterval(
+                        inside: true, fastMenu: false, lookSoon: true, hasPopups: false, inputIdle: 0, hasHand: true)
+                        == 0.2
+                    && CanvasView.lookTimerInterval(
+                        inside: true, fastMenu: false, lookSoon: false, hasPopups: false, inputIdle: 0.2, hasHand: true)
+                        == 0.5
+                    && CanvasView.lookTimerInterval(
+                        inside: true, fastMenu: false, lookSoon: false, hasPopups: false, inputIdle: 2.0, hasHand: true)
+                        == 2.0
+                    && CanvasView.shouldDeferLODOnGoIn(
+                        hasActiveStream: true, paused: nil, lod: LOD(res: 0.5, fps: 10))
+                    && !CanvasView.shouldDeferLODOnGoIn(
+                        hasActiveStream: false, paused: nil, lod: LOD(res: 0.5, fps: 10))
+                    && !CanvasView.shouldDeferLODOnGoIn(
+                        hasActiveStream: true, paused: .shared, lod: LOD(res: 0.5, fps: 10)),
+                "20 Hz handWatch, throttled popup-free lookTimer, and live-stream goIn LOD deferral match spec")
+        }
     }
 #endif

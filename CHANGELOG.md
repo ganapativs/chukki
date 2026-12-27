@@ -17,6 +17,7 @@
 ### Better
 
 - Much lower CPU, GPU, memory and WindowServer load across live windows, video playback, desktop swipes and out-of-sight Spaces. A moving page is no longer compared picture by picture, a resting pointer no longer keeps a focused tab in fast-capture mode, background audio-only tiles cap at 30 fps, the display clock sleeps at rest, and leaving the canvas parks timers and input monitors while keeping instant recovery
+- Lower idle overview GPU, CPU, and Metal memory peak: animating overview tiles capture at crisp half-scale while static tiles stay full sharpness, Metal texture wrappers drop retired window sizes immediately, and popup and display checks back off when idle
 - Faster launch wake-up: shared-place windows no longer spin up extra capture streams at launch, redundant background bakes are gone, and startup waits match macOS settle times instead of stacking full hardware holds
 - Instant full-screen web video with no 3-second wait screen: live video appears behind a clean black transition in about 420 ms, then settles to full edge-to-edge controls in the background
 - Smoother scrolling in narrow sidebars and vertical tab strips, and full 1:1 pixel sharpness on focused windows across Retina and 4K screens
@@ -24,6 +25,9 @@
 ### Fixed
 
 - Full-screen web video from an open split, a collapsed stack or a fanned stack no longer shrinks, flashes black or drops back to the overview. Leaving full screen returns straight to your split or stack without a display swap
+- Leaving Focus Mode, Near-Full, an open split, or a fanned stack returns to the zoomed or panned overview where you started instead of resetting to fit all windows, and a second tap zooms out to all windows
+- Narrow split halves (such as 35/65 splits zoomed out to fit all windows) keep their title strips and bottom Split opener visible and clickable without overlapping icons or badges
+- Opening Mission Control or App Exposé freezes live tiles on their last clean picture instead of shrinking or flashing blank while windows move
 - Hardened WindowServer stability across multi-monitor setups, Mission Control Space drags, fast user switching, screen saver, lock screen and lid changes by removing the global event tap, coalescing display reconfiguration passes and gating every display and stream transition
 - Tile corners match macOS window rounding with no white or black corner crescents in overview, near-full, split or focus mode
 - Mission Control previews keep your actual canvas instead of shrinking into a small tile over a grey background

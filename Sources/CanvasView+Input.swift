@@ -264,15 +264,20 @@ extension CanvasView {
             if e.phase.isEmpty ? d > 0 : was < 24 && lockPull >= 24 { lockedTry(lockedPart) }
             return
         }  // Lock.swift: independent pan and zoom locks
-        if splitPair != nil {  // Command-scroll leaves a split, from the view it had
-            endSplitPair(stay: true)
-            canvasScroll = true
-        }
+        // Fingers on: a new gesture, a new raw zoom for the rubber band (set before endSplitPair so maxScale holds).
         if starts {
             held = true
             rawL = nil
             canvasScroll = true
-        }  // fingers on: a new gesture, a new raw zoom for the rubber band
+        }
+        if splitPair != nil {  // Command-scroll leaves a split, from the view it had
+            let wasHeld = held
+            held = true
+            rawL = nil
+            canvasScroll = true
+            endSplitPair(stay: true)
+            if e.phase.isEmpty { held = wasHeld }
+        }
         // The rest of a gesture that began in a tile, after the pointer was taken out (a moving thumb, a
         // page's new window, another app, a Space change): not a pan. A mouse wheel has no phase and always
         // pans.
@@ -415,10 +420,10 @@ extension CanvasView {
             pressMark(ph, true)
         }
     }
-    /// The close mark takes the last 28 points of the strip; its tooltip asks the same (TileChrome.swift).
-    /// 40 took clicks on the name.
+    /// The close mark hit area matches `headerPart(_:_:)` and `showPlate` so hover plate, press dim,
+    /// tooltip, and click share one exact hitbox.
     func onCloseMark(_ t: Tile, _ p: CGPoint) -> Bool {
-        (cam.toWorld(p).x - t.layer.frame.minX) * cam.scale > t.layer.bounds.width * cam.scale - 28
+        headerPart(t, p) == "close"
     }
     /// Which part of t's strip is at view point p: 4 right actions (`close`, `more`, `focus`, `conceal`),
     /// then 3 left slots (`key`, `state`, `mono`), or `title`.
@@ -725,7 +730,8 @@ extension CanvasView {
     /// The keyboard is on its way to a window (the view flies there, or its app comes to the front), and this app still
     /// has it: what you type meanwhile waits and goes to that window. It was lost before.
     func holdKey(_ e: NSEvent) -> Bool {
-        guard let t = focus, t.paused != .concealed, afterFlight != nil || raising > 0, heldKeys.count < 64,
+        guard let t = focus, t.paused != .concealed, afterFlight != nil || afterFlightPending || raising > 0,
+            heldKeys.count < 64,
             Int(e.keyCode) != kVK_Escape,
             e.modifierFlags.intersection([.command, .control]).isEmpty,
             !e.isARepeat || !heldKeys.isEmpty,  // a Return you still hold from the switcher is not typed

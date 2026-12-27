@@ -61,7 +61,6 @@ extension CanvasView {
     private static var watchedAXWindows = Set<CGWindowID>()
     private static var lastPlacesDigest: [ObjectIdentifier: UInt64] = [:]
     private static var recoveredLayouts = Set<ObjectIdentifier>()
-    private static var stageScreensWaiting = Set<ObjectIdentifier>()
     private static var pendingTearOffs: [CGWindowID: PendingTearOff] = [:] {
         didSet { CanvasView.ignoredOverlapIDs = Set(pendingTearOffs.keys) }
     }
@@ -300,13 +299,15 @@ extension CanvasView {
         guard !hooks, !CommandLine.arguments.contains("--selfcheck"),
             ProcessInfo.processInfo.environment["STACK_OUT"] == nil
         else { return }
+        let savedCam = viewToSave
         let snap = SavedLayoutSnapshot(
             places: savedPlaces,
             titles: tileTitles,
             names: tileNames,
             colours: tileColours,
             stacks: piles.map { $0.map { UInt32($0) } },
-            view: !tiles.isEmpty ? [Double(cam.scale), Double(cam.offset.x), Double(cam.offset.y)] : nil,
+            view: !tiles.isEmpty
+                ? [Double(savedCam.scale), Double(savedCam.offset.x), Double(savedCam.offset.y)] : nil,
             splits: splits.map(\.saved),
             launchMeta: launchMeta, concealed: Array(concealed))
         let url = Self.defaultLayoutSnapshotURL
@@ -431,7 +432,7 @@ extension CanvasView {
         whereStages()
         let ids = stageIDs
         let gen = stageGen
-        Self.stageScreensWaiting.insert(ObjectIdentifier(self))
+        stageScreensWaiting = true
         waitForStageScreens(ids: ids, gen: gen, attempt: 0)
     }
 
@@ -514,9 +515,8 @@ extension CanvasView {
     /// Fast 50 ms `NSScreen` readiness probe (also woken immediately by `didChangeScreenParametersNotification`),
     /// replacing the old blind 1.5 s launch sleep while capping retries at 1.5 s if macOS is slow.
     private func waitForStageScreens(ids: [CGDirectDisplayID], gen: Int, attempt: Int) {
-        let key = ObjectIdentifier(self)
-        guard !Tile.quitting, stageGen == gen, stageIDs == ids, Self.stageScreensWaiting.contains(key) else {
-            Self.stageScreensWaiting.remove(key)
+        guard !Tile.quitting, stageGen == gen, stageIDs == ids, stageScreensWaiting else {
+            stageScreensWaiting = false
             return
         }
         let available = Set(
@@ -524,9 +524,10 @@ extension CanvasView {
                 $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
             })
         if ids.allSatisfy(available.contains) || attempt >= 30 {
-            Self.stageScreensWaiting.remove(key)
+            stageScreensWaiting = false
             layoutStage(move: true)
-            if !dying.isEmpty { restreamStage() }  // it took over from another one (setLive)
+            // It took over from another stage (setLive); waitForStageMove handles restream when moved.
+            if !dying.isEmpty, !isWaitingForStageMove { restreamStage(force: true) }
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
@@ -536,7 +537,10 @@ extension CanvasView {
 
     /// Fast 50 ms display-move settle probe used only when `placeDisplays` actually moved a virtual display.
     private func waitForStageMove(ids: [CGDirectDisplayID], target: [CGPoint], gen: Int, attempt: Int) {
-        guard !Tile.quitting, stageGen == gen, stageIDs == ids else { return }
+        guard !Tile.quitting, stageGen == gen, stageIDs == ids, stageMoveWaiting else {
+            stageMoveWaiting = false
+            return
+        }
         let atTarget = ids.map { CGDisplayBounds($0).origin } == target
         let available = Set(
             NSScreen.screens.compactMap {
@@ -544,9 +548,11 @@ extension CanvasView {
             })
         if (atTarget && ids.allSatisfy(available.contains)) || attempt >= 20 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                guard let self, !Tile.quitting, self.stageGen == gen, self.stageIDs == ids else { return }
+                guard let self else { return }
+                self.stageMoveWaiting = false
+                guard !Tile.quitting, self.stageGen == gen, self.stageIDs == ids else { return }
                 self.layoutStage()
-                self.restreamStage()
+                self.restreamStage(force: true)
             }
             return
         }
@@ -634,7 +640,7 @@ extension CanvasView {
         DisplayGate.markChanged()
         log("stage: a new hidden display takes over, \(was) to \(stageParts) live windows")
         whereStages()
-        Self.stageScreensWaiting.insert(ObjectIdentifier(self))
+        stageScreensWaiting = true
         waitForStageScreens(ids: stageIDs, gen: stageGen, attempt: 0)
         retire()
     }
@@ -876,6 +882,7 @@ extension CanvasView {
                 }
             }
             if moved {
+                stageMoveWaiting = true
                 return waitForStageMove(ids: ids, target: at, gen: stageGen, attempt: 0)
             }
             // Displays are already positioned in their corners: fall straight through with zero extra sleep.
@@ -921,10 +928,16 @@ extension CanvasView {
         // Windows that got slots before the places were known can share one: each window
         // that shares one moves to a free one.
         var held = Set<Int>()
-        for t in tiles.values.sorted(by: { ($0 === focus ? 0 : 1, $0.id) < ($1 === focus ? 0 : 1, $1.id) })
+        for t in tiles.values.sorted(by: {
+            ($0 === focus ? 0 : inSplit($0) ? 1 : 2, $0.id) < ($1 === focus ? 0 : inSplit($1) ? 1 : 2, $1.id)
+        })
         where !held.insert(t.slot % new.count).inserted {
             t.slot = freeSlot(not: t)
             held.insert(t.slot % new.count)
+        }
+        // Keep open Split Focus halves on distinct slots before moving windows when 2+ places exist.
+        if let sp = splitPair, let l = tiles[sp.left], let r = tiles[sp.right] {
+            separateSplitSlots(l, r)
         }
         log(
             "stage: \(stageBounds.each.map { "\(Int($0.width))x\(Int($0.height))@\(Int($0.minX)),\(Int($0.minY))" }.joined(separator: " ")) | \(places.count) places of \(Int(s.width))x\(Int(s.height))"
@@ -936,6 +949,9 @@ extension CanvasView {
         for t in tiles.values where t.staged && page?.id != t.id {
             t.region = focus !== t && !inSplit(t) && sharesPlace(t) ? nil : place(t)
         }  // alone at its place now: its picture is that part of the display again
+        if let sp = splitPair, let l = tiles[sp.left], let r = tiles[sp.right] {
+            liveHalves(l, r)
+        }
     }
 
     /// It goes to its place: it is not there yet, or its place is another one than `was`. Not a minimized window that was
@@ -976,7 +992,44 @@ extension CanvasView {
     }
 
     /// Whether this canvas is still waiting for macOS to publish NSScreens for newly created virtual displays.
-    var isWaitingForStageScreens: Bool { Self.stageScreensWaiting.contains(ObjectIdentifier(self)) }
+    var isWaitingForStageScreens: Bool { stageScreensWaiting }
+    /// Whether `layoutStage(move: true)` has an in-flight display-move settle probe that will call `restreamStage()`.
+    var isWaitingForStageMove: Bool { stageMoveWaiting }
+
+    enum RestreamAction: Equatable {
+        case runNow
+        case skipDuplicate
+        case coalesce(delay: Double)
+    }
+
+    /// Coalesces back-to-back `restreamStage()` calls within `window` (0.35 s): identical shapes are dropped as
+    /// duplicates, while genuinely changed shapes collapse into one trailing rebuild after the window.
+    static func restreamDecision(
+        sinceLast: Double, shapesChanged: Bool, window: Double = 0.35
+    ) -> RestreamAction {
+        if sinceLast >= window { return .runNow }
+        return shapesChanged ? .coalesce(delay: max(0.02, window - sinceLast)) : .skipDuplicate
+    }
+
+    /// Schedules at most one pending `makeStage()` after `DisplayGate` quiets, skipping bursts while `lidAway` is true.
+    func scheduleMakeStageWhenQuiet() {
+        guard !Tile.quitting, !systemAsleep, !sessionInactive, !lidAway, !stageMakePending,
+            stages.isEmpty, dying.isEmpty, !AppDelegate.deferStageForFullScreenLaunch,
+            !NSScreen.screens.isEmpty, !isChukkiStage(CGMainDisplayID())
+        else { return }
+        stageMakePending = true
+        DisplayGate.whenQuiet { [weak self] in
+            guard let self else { return }
+            self.stageMakePending = false
+            if !Tile.quitting, !self.systemAsleep, !self.sessionInactive, !self.lidAway, !lidClosed(),
+                !self.isLockedOrSaver, !screenLocked(),
+                !AppDelegate.deferStageForFullScreenLaunch, self.stages.isEmpty,
+                self.dying.isEmpty, !isChukkiStage(CGMainDisplayID())
+            {
+                self.makeStage()
+            }
+        }
+    }
 
     /// A notice of macOS that the screens changed: did a display come, go, move or change its size?
     func noteDisplays() {
@@ -1007,31 +1060,18 @@ extension CanvasView {
         guard !Tile.quitting, !systemAsleep, !sessionInactive else { return }
         // The stage was dropped (lid closed). Make it again only while a real display is the
         // main one (the stage's vendor is 0x7AB), else the new stage becomes main, is dropped, and the loop
-        // repeats.
+        // repeats. Coalesced via `stageMakePending` and gated on `!lidAway` to prevent 18x wake bursts.
         guard !stages.isEmpty else {
-            if dying.isEmpty, !AppDelegate.deferStageForFullScreenLaunch, !NSScreen.screens.isEmpty,
-                !isChukkiStage(CGMainDisplayID())
-            {
-                DisplayGate.whenQuiet { [weak self] in
-                    guard let self else { return }
-                    if !Tile.quitting, !self.systemAsleep, !self.sessionInactive,
-                        !AppDelegate.deferStageForFullScreenLaunch, self.stages.isEmpty,
-                        self.dying.isEmpty, !isChukkiStage(CGMainDisplayID())
-                    {
-                        self.makeStage()
-                    }
-                }  // after the last of several changes, not inside one
-            }
+            scheduleMakeStageWhenQuiet()
             return
         }
         // Wake launch screen-readiness wait immediately as soon as macOS publishes NSScreens for our virtual displays.
-        let key = ObjectIdentifier(self)
-        if Self.stageScreensWaiting.contains(key) {
+        if stageScreensWaiting {
             let available = Set(NSScreen.screens.map(\.displayID))
             if stageIDs.allSatisfy(available.contains) {
-                Self.stageScreensWaiting.remove(key)
+                stageScreensWaiting = false
                 layoutStage(move: true)
-                if !dying.isEmpty { restreamStage() }
+                if !dying.isEmpty, !isWaitingForStageMove { restreamStage(force: true) }
                 return
             }
         }
@@ -1060,12 +1100,39 @@ extension CanvasView {
     /// SCDisplay is stale. Take the new one, then give every tile a new stream (the old keeps its picture until
     /// the new one's first). stageGen goes up: an older refresh or restream never puts its older SCDisplay
     /// back, and a second call replaces the first.
-    func restreamStage(again: Bool = true) {
+    func restreamStage(again: Bool = true, force: Bool = false) {
         guard !Tile.quitting, !systemAsleep, !sessionInactive, !lidClosed() else { return }
         let ids = stageIDs
         guard !ids.contains(CGMainDisplayID()), hasRealDisplay(not: ids) else { return }
+        let now = CACurrentMediaTime()
+        let currentShapes = ids.map(stageShape)
+        if force {
+            restreamCoalesceWork?.cancel()
+            restreamCoalesceWork = nil
+            restreamStageStartedAt = now
+        } else {
+            let sinceLast = now - max(lastRestreamStageAt, restreamStageStartedAt)
+            switch Self.restreamDecision(sinceLast: sinceLast, shapesChanged: currentShapes != stageShapeSeen) {
+            case .skipDuplicate:
+                return
+            case .coalesce(let delay):
+                restreamCoalesceWork?.cancel()
+                let item = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.restreamCoalesceWork = nil
+                    self.restreamStage(again: again)
+                }
+                restreamCoalesceWork = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+                return
+            case .runNow:
+                restreamCoalesceWork?.cancel()
+                restreamCoalesceWork = nil
+                restreamStageStartedAt = now
+            }
+        }
         stageGen += 1
-        stageShapeSeen = ids.map(stageShape)
+        stageShapeSeen = currentShapes
         let gen0 = stageGen
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] c, _ in
             DispatchQueue.main.async {
@@ -1516,7 +1583,7 @@ extension CanvasView {
     }
     // The tile gets the keyboard: its window becomes Chrome's front window and Chrome the active app. The
     // canvas stays on screen (measured).
-    func focusOn(_ t: Tile) {
+    func focusOn(_ t: Tile, deferLOD: Bool = false) {
         let t0 = CACurrentMediaTime()
         defer { slow("focus", t0) }
         // a tile that refresh removed is still staged: the switcher's rows and late hops can hold one (row
@@ -1565,19 +1632,23 @@ extension CanvasView {
         frontThen = yours ? NSWorkspace.shared.frontmostApplication?.processIdentifier : nil
         let still = { [weak self] in self?.mayFront(t) == true }
         let give = { [weak self] in
+            guard let self else { return }
             // a page you cannot see gets no keys: they are the canvas's (Conceal.swift)
-            if t.paused == .concealed { return self?.keysHome(t) ?? () }
+            if t.paused == .concealed {
+                if self.focus === t { self.keysHome(t) }
+                return
+            }
             guard still() else { return }
-            self?.raising += 1
+            self.raising += 1
             focusQueue.async {
                 AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
                 DispatchQueue.main.async {
                     guard still() else {
-                        self?.raising -= 1
+                        self.raising -= 1
                         return
                     }
-                    bringFront(app, window: ax, if: still) { self?.raising -= 1 }
-                    if let s = self, s.inside !== t { s.whenFocused(t) { _ in } }
+                    bringFront(app, window: ax, if: still) { self.raising -= 1 }
+                    if self.inside !== t { self.whenFocused(t) { _ in } }
                 }
             }  // the tile's own app: Chrome, another browser or a web app
         }
@@ -1600,8 +1671,10 @@ extension CanvasView {
         raise(t)  // the tile you work in lies on top of the others
         fadeBars()
         pausedLooks()  // clear `.shared` on the newly raised tile BEFORE LOD evaluates stream work
-        updateLOD(force: true)
-        deferUnstagedLaunchStreams()
+        if !deferLOD {
+            updateLOD(force: true)
+            deferUnstagedLaunchStreams()
+        }
     }
 
     /// The keyboard may still go to t: you have not gone to another window, app or Space since, and no panel or
@@ -2761,21 +2834,23 @@ extension CanvasView {
         }
         let changed =
             !prevSeeded || listChanged || pileChange || z != prevZ
-            || tiles.values.contains { $0.lod.res == 0 }
+            || hasUnstartedLiveTile
             || stagedChanged || miniChanged
         if changed || !settled {
             settled = false
             // a full pass now when the view rests, else at the next rest; new tiles get their stream at once
             updateLOD()
             deferUnstagedLaunchStreams()
-            layoutMap()
+            // Skip duplicate layoutMap() when updateLOD() just completed a full rest pass (which already called it).
+            if !settled || fly != nil || steering != nil { layoutMap() }
         }
     }
 
     /// Restores canvas backdrop, chrome, and PageFull state cleanly when an active PageFull tile closes or
     /// the lid falls mid-PageFull so the canvas is never stranded in `solid(true)` with stale state.
-    func cleanupInterruptedPageFull(_ t: Tile?, clearFocusFull: Bool) {
+    func cleanupInterruptedPageFull(_ t: Tile?, clearFocusFull: Bool, removingTile: Bool = false) {
         let p = page
+        let origin = pageOrigin
         page = nil
         pageOrigin = nil
         pageExiting = nil
@@ -2786,11 +2861,75 @@ extension CanvasView {
         t?.setSkipVideoLook(false)
         if clearFocusFull, let id = p?.id ?? t?.id, full?.id == id { full = nil }
         if splitPair == nil, splitSeam != nil {
-            splitSeam?.removeFromSuperview()
-            splitSeam = nil
+            detachSplitSeam()
         }
-        if fan != nil { shade.isHidden = false }
-        solid(false)
+        if case .split(let pair, _, let from, let mid, let zoom) = origin {
+            let lt = tiles[pair.left]
+            let rt = tiles[pair.right]
+            let surviving = [lt, rt].compactMap { $0 }.filter { !(removingTile && $0 === t) }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for h in [lt, rt].compactMap({ $0 }) {
+                dropHold(h)
+                fitted[h.id] = nil
+            }
+            if surviving.count == 2, let lt, let rt, splits.contains(where: pair.same) {
+                let lPos = leftSpot(pair, mid: mid, zoom: zoom)
+                setSize(lt, zoom: zoom, centre: lPos)
+                if let b = besideLeft(pair) { setSize(rt, zoom: b.zoom, centre: b.at) }
+                if full == nil, splitPair == nil {
+                    for h in [lt, rt] {
+                        h.layer.isHidden = false
+                        h.shadow.isHidden = false
+                        h.strip.isHidden = false
+                    }
+                } else if bg.isHidden {
+                    for h in [lt, rt] where full?.id != h.id && splitPair?.has(h.id) != true {
+                        h.layer.isHidden = true
+                        h.shadow.isHidden = true
+                        h.strip.isHidden = true
+                    }
+                }
+            } else {
+                for h in surviving {
+                    setSize(h, zoom: zoom, centre: mid)
+                    if full == nil, splitPair == nil {
+                        h.layer.isHidden = false
+                        h.shadow.isHidden = false
+                        h.strip.isHidden = isHiddenCard(h)
+                    } else if bg.isHidden, full?.id != h.id, splitPair?.has(h.id) != true {
+                        h.layer.isHidden = true
+                        h.shadow.isHidden = true
+                        h.strip.isHidden = true
+                    }
+                }
+            }
+            CATransaction.commit()
+            if splitPair == nil, full == nil {
+                cam = adaptCamera(from)
+                fly = nil
+                steering = nil
+                apply()
+            }
+        }
+        if full == nil, splitPair == nil {
+            solid(false)
+            if fan != nil {
+                shade.isHidden = false
+                if !removingTile {
+                    refan()
+                    recenterShade()
+                }
+            } else {
+                if !removingTile {
+                    layPiles()
+                    dressStrips()
+                }
+                updateNearShade()
+            }
+        } else if fan != nil {
+            shade.isHidden = false
+        }
         settled = false
         wake()
     }
@@ -2800,7 +2939,7 @@ extension CanvasView {
         // before it goes: the other half of a split you aim at is shown at 0.98 too
         if let g = target, g === t || split(of: t)?.has(g.id) == true { aim(nil, skip: []) }
         if let p = page, p.id == t.id {
-            cleanupInterruptedPageFull(t, clearFocusFull: true)
+            cleanupInterruptedPageFull(t, clearFocusFull: true, removingTile: true)
             setLive()
         }  // the focus it brought goes with it
         if lidPageWas?.id == t.id { lidPageWas = nil }

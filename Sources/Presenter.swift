@@ -3,6 +3,7 @@
 // (Chrome 118, canvas 118, display 95 a second). A 3-vertex fullscreen-triangle render pass with framebufferOnly = true
 // and isOpaque = true enables Apple Silicon lossless framebuffer compression (DCC) and direct-to-display scanout.
 import AppKit
+import CoreMedia
 import IOSurface
 import Metal
 import simd
@@ -68,12 +69,62 @@ final class Presenter {
         DispatchQueue.global(qos: .utility).async { _ = pipeline }
     }
 
+    /// Fixed-capacity LRU cache of zero-copy IOSurface MTLTexture wrappers (work queue only), sized to the
+    /// active 120 Hz SCStream pool (8 surfaces) for ~100% hit rate while dropping retired-dimension pools
+    /// immediately on resize or LOD change so old surfaces never pin phys_footprint.
+    struct TexLRU {
+        private var entries: [(id: IOSurfaceID, tex: MTLTexture)] = []
+        private var cachedSize: (w: Int, h: Int) = (0, 0)
+        static let capacity = 8
+        var count: Int { entries.count }
+
+        mutating func get(id: IOSurfaceID, width: Int, height: Int, surfaceRef: IOSurfaceRef) -> MTLTexture? {
+            if cachedSize.w != width || cachedSize.h != height {
+                entries.removeAll(keepingCapacity: false)
+                cachedSize = (width, height)
+                return nil
+            }
+            for i in entries.indices where entries[i].id == id {
+                let hit = entries[i].tex
+                if hit.width == width, hit.height == height, hit.pixelFormat == .bgra8Unorm,
+                    let backing = hit.iosurface, CFEqual(backing, surfaceRef)
+                {
+                    if i != 0 {
+                        let item = entries.remove(at: i)
+                        entries.insert(item, at: 0)
+                    }
+                    return hit
+                } else {
+                    entries.remove(at: i)
+                    return nil
+                }
+            }
+            return nil
+        }
+
+        mutating func insert(id: IOSurfaceID, tex: MTLTexture) {
+            if cachedSize.w != tex.width || cachedSize.h != tex.height {
+                entries.removeAll(keepingCapacity: false)
+                cachedSize = (tex.width, tex.height)
+            }
+            entries.removeAll { $0.id == id }
+            entries.insert((id, tex), at: 0)
+            if entries.count > Self.capacity {
+                entries.removeLast(entries.count - Self.capacity)
+            }
+        }
+
+        mutating func removeAll() {
+            entries.removeAll(keepingCapacity: false)
+            cachedSize = (0, 0)
+        }
+    }
+
     let layer = CAMetalLayer()
     private let work = DispatchQueue(label: "chukki.present", qos: .userInteractive), lock = NSLock()
-    private var next: (IOSurface, CGRect)?, busy = false, onScreen = false, stopped = false
+    private var next: (IOSurface, CGRect, CMSampleBuffer?)?, busy = false, onScreen = false, stopped = false
     private var inFlight = 0, workDrained = false, tornDownOnMain = false
-    // Bounded per-IOSurfaceID MTLTexture cache (work queue only) avoids 120 makeTexture allocations/s.
-    private var texCache: [IOSurfaceID: MTLTexture] = [:]
+    private var texCache = TexLRU()
     private let desc: MTLTextureDescriptor = {
         let d = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
@@ -177,7 +228,7 @@ final class Presenter {
     }
     /// Any thread (main or `.userInteractive` capture queue). Renders `crop` (pixels from top-left) into the
     /// layer's drawable. The wait for a free drawable runs on `work`; a waiting picture gives way to a newer one.
-    func show(_ s: IOSurface, from crop: CGRect) {
+    func show(_ s: IOSurface, from crop: CGRect, sampleBuffer: CMSampleBuffer? = nil) {
         lock.lock()
         if stopped {
             lock.unlock()
@@ -186,7 +237,7 @@ final class Presenter {
         s.incrementUseCount()  // the stream must not draw into it while it waits or is sampled
         let old = next
         let go = !busy
-        next = (s, crop)
+        next = (s, crop, sampleBuffer)
         busy = true
         lock.unlock()
         old?.0.decrementUseCount()
@@ -195,18 +246,15 @@ final class Presenter {
     private func texture(for s: IOSurface) -> MTLTexture? {
         let sid = IOSurfaceGetID(s)
         let ref = unsafeBitCast(s, to: IOSurfaceRef.self)
-        if let hit = texCache[sid], hit.width == s.width, hit.height == s.height, hit.pixelFormat == .bgra8Unorm,
-            let backing = hit.iosurface, CFEqual(backing, ref)
-        {
+        if let hit = texCache.get(id: sid, width: s.width, height: s.height, surfaceRef: ref) {
             return hit
         }
-        if texCache.count >= 16 { texCache.removeAll(keepingCapacity: true) }
         if desc.width != s.width || desc.height != s.height {
             desc.width = s.width
             desc.height = s.height
         }
         guard let tex = Presenter.device?.makeTexture(descriptor: desc, iosurface: s, plane: 0) else { return nil }
-        texCache[sid] = tex
+        texCache.insert(id: sid, tex: tex)
         return tex
     }
     private func draw() {
@@ -229,7 +277,7 @@ final class Presenter {
             next = nil
             busy = false
             lock.unlock()  // the newest one, taken after the wait
-            guard let (s, crop) = n else { return }
+            guard let (s, crop, sb) = n else { return }
             guard !isStopped, s.width > 0, s.height > 0, s.bytesPerRow >= s.width * 4,
                 s.pixelFormat == kCVPixelFormatType_32BGRA || s.pixelFormat == 0x4247_5241
             else { return s.decrementUseCount() }
@@ -269,7 +317,8 @@ final class Presenter {
             }
             inFlight += 1
             lock.unlock()
-            b.addCompletedHandler { [self] cb in
+            b.addCompletedHandler { [self, sb] cb in
+                _ = sb
                 s.decrementUseCount()
                 if cb.status == .error, let err = cb.error {
                     log("presenter: Metal render error: \(err.localizedDescription)")
@@ -485,7 +534,9 @@ extension CanvasView {
     /// `endDirect()` (not every 1 s underneath the opaque Metal layer). Once live and steady, arms the direct
     /// background fast-path so `Tile`'s `.userInteractive` capture queue feeds `Presenter.show` without hopping
     /// through `Tile.paced`, the main thread, or the 4 ms `frameTimer`.
-    func direct(_ t: Tile, _ s: IOSurface, crop: CGRect, rect: CGRect) -> Bool {
+    func direct(
+        _ t: Tile, _ s: IOSurface, crop: CGRect, rect: CGRect, sampleBuffer: CMSampleBuffer? = nil
+    ) -> Bool {
         let now = CACurrentMediaTime()
         guard
             Self.mayUseDirect(
@@ -548,9 +599,14 @@ extension CanvasView {
         guard let p = presenter else { return false }
         let wantFilter = Presenter.filterForScale(shownWidth: shownWidthPx, drawableWidth: targetSize.width)
         if p.layer.minificationFilter != wantFilter { p.layer.minificationFilter = wantFilter }
-        directLast = (s, rect)
-        p.show(s, from: crop)
+        directLast = (s, rect, sampleBuffer)
+        p.show(s, from: crop, sampleBuffer: sampleBuffer)
         let isLive = p.live
+        if isLive {
+            // Metal now owns presentation (opaque CAMetalLayer covers t.layer.contents) and onExposeBeforeFreeze
+            // calls endDirect(keep: true) before snapshotting, so release t.layer's stale pre-Metal sample buffer.
+            t.releaseDisplayedSampleBuffer()
+        }
         let fullCrop =
             crop.origin.x == 0 && crop.origin.y == 0
             && Int(crop.width) == s.width && Int(crop.height) == s.height
@@ -560,7 +616,7 @@ extension CanvasView {
         if steady,
             t.armDirectFeed(
                 presenter: p, width: s.width, height: s.height, crop: crop, rect: rect, surface: s,
-                reportMeter: hooks || fpsBox != nil)
+                sampleBuffer: sampleBuffer, reportMeter: hooks || fpsBox != nil)
         {
             // Release main's duplicate pin now that `directFeed.lastSurface` owns the single fast-path pin.
             directLast = nil
@@ -595,8 +651,8 @@ extension CanvasView {
         var handedOff = false
         if let final = t.clearDirectFeed(
             handoff: keep
-                ? { s, r in
-                    t.setDisplayedContents(s, rect: r)
+                ? { s, sb, r in
+                    t.setDisplayedContents(s, sampleBuffer: sb, rect: r)
                     handedOff = true
                 } : nil)
         {
@@ -652,8 +708,8 @@ extension CanvasView {
     func keepDirect() {
         if let t = directTile {
             syncDirectFromTile(t)
-            if let (s, r) = directLast {
-                t.setDisplayedContents(s, rect: r)
+            if let (s, r, sb) = directLast {
+                t.setDisplayedContents(s, sampleBuffer: sb, rect: r)
             }
         }
     }

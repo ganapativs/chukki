@@ -56,7 +56,7 @@ extension CanvasView {
     func painted(_ t: Tile) -> Bool { CACurrentMediaTime() - t.shapedAt >= Tokens.paintWait }
     /// The leaf in the strip: on while the window saves power.
     func setSaver(_ t: Tile, _ on: Bool) {
-        let wasOn = !t.stateMark.isHidden && t.media == .quiet && !isPinnedLive(t)
+        let wasOn = t.stateMark.contents != nil && t.media == .quiet && !isPinnedLive(t)
         guard wasOn != on else { return }
         if on {
             t.peekAt = CACurrentMediaTime()

@@ -1,6 +1,7 @@
 // The stacks, off the screen: real mouse events on a canvas with no window, no hidden display and no Chrome.
 // tests/offscreen.sh builds and runs it; it is never part of the app.
 import AppKit
+import Carbon.HIToolbox
 
 func renderStacks() {
     let dir = ProcessInfo.processInfo.environment["STACK_OUT"]!
@@ -517,6 +518,7 @@ func renderStacks() {
     renderPlainScreen()
     renderBigScreen()
     renderStill()
+    renderLayoutAndDisplayFixes()
 }
 
 /// Settings > Canvas > "A click opens the window in focus": off, all stays as it was; on, a click on a window, its
@@ -1300,6 +1302,533 @@ func renderBigScreen() {
         v.splitPair = nil
         v.splitSeam?.removeFromSuperview()
         v.splitSeam = nil
+    }
+    Camera.maxScale = 1
+}
+
+/// Regression checks for layout, camera, strip width ladder, fanned stack resize, split seam reuse,
+/// notched halves, resize adaptation, and unified `viewToSave`.
+func renderLayoutAndDisplayFixes() {
+    func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "layout-fixes:", s) }
+    func land(_ v: CanvasView) {
+        if let s = v.steering {
+            v.cam = s.to
+            v.steering = nil
+        }
+        if let f = v.fly {
+            v.cam = f.to
+            v.fly = nil
+        }
+        v.apply()
+    }
+    func waitTurn(_ sec: Double = 0.06) {
+        RunLoop.main.run(until: Date().addingTimeInterval(sec))
+    }
+
+    // Split zoomed-Overview round-trip, exit hygiene (leaveTile + locked viewHome + lookout),
+    // Fan->Split home capture, and SplitSeamView instance reuse, ratio label updates, and hover reset.
+    do {
+        UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+        v.wantsLayer = true
+        v.piles = []
+        v.places = [
+            CGRect(x: 4000, y: 4000, width: 1728, height: 1085),
+            CGRect(x: 6000, y: 4000, width: 1728, height: 1085),
+        ]
+        let ts = (1...6).map { i in
+            let t = v.add(
+                id: CGWindowID(8100 + i), window: nil2(), size: CGSize(width: 1400, height: 900),
+                centre: CGPoint(x: CGFloat(i - 1) * 1900, y: 0), appearing: false)
+            t.staged = true
+            v.name(t)
+            return t
+        }
+        guard let pair = v.makeSplit(ts[2], ts[3], .wideRight, mid: ts[2].layer.position) else {
+            ok("split zoomed-Overview setup created 35/65 split", false)
+            return
+        }
+        let hs = v.halves(.wideRight)
+        v.setSize(ts[2], size: hs.left)
+        v.setSize(ts[3], size: hs.right)
+        ts[2].want = nil
+        ts[3].want = nil
+        let preSplitCam = Camera(scale: 0.55, offset: CGPoint(x: 120, y: 420))
+        v.cam = preSplitCam
+        v.lookout = nil
+        v.apply()
+        let fitAllCam = v.allView()!
+        let allExtendsPast = !preSplitCam.near(fitAllCam) && v.allWindows()!.near(fitAllCam)
+        v.openSplit(pair, on: ts[2])
+        land(v)
+        v.layoutSplitPair(pair, animated: false)
+        v.solid(true)
+        let firstSeam = v.splitSeam
+        v.hold = holdStep(v.hold, .enter(ts[2]))
+        let wasInside = v.inside === ts[2]
+        v.performOverview()
+        let returnedExact =
+            allExtendsPast && wasInside && v.splitPair == nil && v.splitSeam == nil && v.inside == nil
+            && v.fullBefore == nil && v.fly?.to.near(preSplitCam) == true && v.fly?.to.near(fitAllCam) == false
+        ok(
+            "Split Focus exit via performOverview returns to exact zoomed/panned Overview and leaves tile",
+            returnedExact)
+        land(v)
+        v.performOverview()
+        ok("second performOverview from zoomed Overview zooms out to fitAll", v.fly?.to.near(fitAllCam) == true)
+        land(v)
+
+        // Reopen split: verifies cached SplitSeamView reuse and leaveTile on Ctrl-Opt-D / Escape exits.
+        v.cam = preSplitCam
+        v.apply()
+        v.openSplit(pair, on: ts[2])
+        land(v)
+        v.layoutSplitPair(pair, animated: false)
+        let reusedSeam =
+            firstSeam != nil && v.splitSeam === firstSeam && v.subviews.filter { $0 is SplitSeamView }.count == 1
+        // Cycling ratio updates ratioBtn label even when cycleTapped pre-assigns ratio before onRatioChange -> setRatio.
+        let seam = v.splitSeam!
+        let beforeRatioLabel = seam.testRatioLabel
+        seam.testTriggerCycle()
+        let expectedNextRatio = pair.ratio.next()
+        let ratioLabelUpdated =
+            beforeRatioLabel == pair.ratio.label && seam.testRatioLabel == expectedNextRatio.label
+            && v.splitPair?.ratio == expectedNextRatio
+        // Simulate hovering a seam button before exit, then verify resetForReuse clears hover state & animations
+        // and theme updates reach the detached cached seam.
+        let hoverBtn = seam.testButtons[3]
+        if let enterEv = NSEvent.enterExitEvent(
+            with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            eventNumber: 0, trackingNumber: 0, userData: nil)
+        {
+            hoverBtn.mouseEntered(with: enterEv)
+        }
+        let wasHovered = hoverBtn.isHoveredForTest
+        v.hold = holdStep(v.hold, .enter(ts[2]))
+        v.focusSplitPair()
+        let hoverClearedOnDetach =
+            wasHovered && !hoverBtn.isHoveredForTest && hoverBtn.layer?.animation(forKey: "hover") == nil
+            && seam.testPill.layer?.animationKeys() == nil
+        UserDefaults.standard.setVolatileDomain(["theme": "Paper"], forName: UserDefaults.argumentDomain)
+        v.applyTheme(animated: false)
+        UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+        v.applyTheme(animated: false)
+        ok(
+            "SplitSeamView reuses instance, updates ratioBtn label on cycle, and resets button hover state on detach",
+            reusedSeam && ratioLabelUpdated && hoverClearedOnDetach)
+        let ctrlOptDExited = v.splitPair == nil && v.inside == nil && v.fly?.to.near(preSplitCam) == true
+        land(v)
+        v.openSplit(pair, on: ts[2])
+        land(v)
+        v.layoutSplitPair(pair, animated: false)
+        v.hold = holdStep(v.hold, .enter(ts[3]))
+        if let esc = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: UInt16(kVK_Escape))
+        {
+            v.keyDown(with: esc)
+        }
+        let escExited = v.splitPair == nil && v.inside == nil
+        land(v)
+        ok("endSplitPair leaves tile cleanly via Ctrl-Opt-D and Escape", ctrlOptDExited && escExited)
+
+        // Locked viewHome honored on Split exit.
+        let lockedCam = Camera(scale: 0.42, offset: CGPoint(x: 90, y: 380))
+        v.cam = lockedCam
+        v.apply()
+        v.setLock([.pan, .zoom])
+        v.openSplit(pair, on: ts[2])
+        land(v)
+        v.layoutSplitPair(pair, animated: false)
+        v.performOverview()
+        let honoredLock = v.splitPair == nil && v.fly?.to.near(lockedCam) == true
+        v.setLock([])
+        land(v)
+        ok("Split exit honors locked viewHome", honoredLock)
+
+        // Opening split from a fanned stack saves fan.from (not fan.home) as splitState.from.
+        v.piles = [pair.pile, [ts[0].id, ts[1].id]]
+        v.settlePiles()
+        let preFanCam = Camera(scale: 0.48, offset: CGPoint(x: 80, y: 400))
+        v.cam = preFanCam
+        v.lookout = nil
+        v.apply()
+        v.fanOut(ts[0])
+        land(v)
+        let savedFanFrom = v.fan?.from
+        v.openSplit(pair, on: ts[2])
+        let splitSavedFanFrom = savedFanFrom != nil && v.splitState.from.near(savedFanFrom!)
+        v.endSplitPair(animated: false)
+        ok(
+            "openSplit from a fanned stack preserves fan.from and clears stale lookout on non-animated exit",
+            splitSavedFanFrom && v.lookout == nil)
+
+        // Animated split exit targeting a tileView preserves pre-split lookout instead of capturing splitView(l).
+        v.piles = [pair.pile]
+        v.settlePiles()
+        let outerCam = Camera(scale: 0.5, offset: CGPoint(x: 100, y: 400))
+        v.cam = outerCam
+        v.lookout = nil
+        v.apply()
+        v.openSplit(pair, on: ts[2])
+        land(v)
+        v.layoutSplitPair(pair, animated: false)
+        v.splitState.from = v.tileView(ts[0])
+        v.lookout = outerCam
+        v.endSplitPair(animated: true)
+        let keptOuterLookout = v.lookout?.near(outerCam) == true
+        land(v)
+        ok("endSplitPair returning to a tileView preserves pre-split lookout", keptOuterLookout)
+    }
+
+    // Narrow split strip & opener visibility, stack badge collision guard, and close-mark hit parity.
+    do {
+        UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 2000, height: 1263))
+        v.wantsLayer = true
+        v.paintInk(Settings.shared.theme)
+        v.piles = []
+        v.places = [
+            CGRect(x: 4000, y: 4000, width: 1728, height: 1085),
+            CGRect(x: 6000, y: 4000, width: 1728, height: 1085),
+        ]
+        let left = v.add(
+            id: 8201, window: nil2(), size: CGSize(width: 603, height: 1085), centre: CGPoint(x: 0, y: 0),
+            appearing: false)
+        let right = v.add(
+            id: 8202, window: nil2(), size: CGSize(width: 1119, height: 1085), centre: CGPoint(x: 867, y: 0),
+            appearing: false)
+        let solo = v.add(
+            id: 8203, window: nil2(), size: CGSize(width: 500, height: 900), centre: CGPoint(x: 3200, y: 0),
+            appearing: false)
+        for (idx, tile) in [left, right, solo].enumerated() {
+            tile.staged = true
+            tile.number = idx + 1
+            v.name(tile)
+        }
+        let sp = SplitPair(
+            left: left.id, right: right.id, leftWas: CGSize(width: 1200, height: 800),
+            rightWas: CGSize(width: 1200, height: 800), leftZoom: 1, rightZoom: 1, ratio: .wideRight)
+        v.piles = [sp.pile]
+        v.splits = [sp]
+        v.layPiles()
+        v.dressStrips()
+        // Zoom so 35% left half renders at W ~ 112 pt, 65% right half at W ~ 209 pt, split block ~ 321 pt.
+        v.cam = Camera(scale: 0.186, offset: CGPoint(x: 400, y: 600))
+        v.apply()
+        for tile in [left, right, solo] {
+            v.layoutStrip(tile)
+            v.layoutLabel(tile)
+        }
+        v.showOpeners(CGPoint(x: -1000, y: -1000))
+        let opRect = v.openerRect(left)
+        let opHit = opRect.flatMap { v.opener(at: CGPoint(x: $0.midX, y: $0.midY)) } === left
+        ok(
+            "35/65 split at fitAll (~112 pt left half) keeps both strips visible and Split opener clickable",
+            left.strip.opacity == 1 && right.strip.opacity == 1 && left.opener?.isHidden == false && opHit)
+
+        // Zoom further so left half is 52 pt wide (combined split ~149 pt >= 120 pt) and solo is 50 pt (< 64 pt).
+        let sNarrow: CGFloat = 52.0 / 603.0
+        v.cam = Camera(scale: sNarrow, offset: CGPoint(x: 400, y: 600))
+        v.apply()
+        left.media = .audio
+        v.updateStateMark(left)
+        v.layoutStrip(left)
+        v.layoutLabel(left)
+        v.layoutStrip(solo)
+        v.layoutLabel(solo)
+        let narrowHalfClean =
+            left.strip.opacity == 1 && left.stateMark.isHidden && left.closer.isHidden && !left.keyCap.isHidden
+            && left.keyCap.frame.maxX <= 52
+        // Standalone tile at W = 50 pt (< 64 pt floor): scale 50 / 500 = 0.10.
+        v.cam = Camera(scale: 0.10, offset: CGPoint(x: 400, y: 600))
+        v.apply()
+        v.layoutStrip(solo)
+        v.layoutLabel(solo)
+        ok(
+            "52 pt split half hides stateMark and closer with zero keyCap overlap while 50 pt standalone tile hides strip",
+            narrowHalfClean && solo.strip.opacity == 0)
+
+        // 35/65 split across combined width 120..137 pt keeps left half (~41.9..47.8 pt) strip and opener clickable.
+        let splitBlockW = v.block(left).width
+        let s120: CGFloat = 120.0 / splitBlockW
+        v.cam = Camera(scale: s120, offset: CGPoint(x: 400, y: 600))
+        v.apply()
+        v.layoutStrip(left)
+        v.layoutLabel(left)
+        v.layoutStrip(right)
+        v.layoutLabel(right)
+        v.showOpeners(CGPoint(x: -1000, y: -1000))
+        let op120Rect = v.openerRect(left)
+        let op120Hit = op120Rect.flatMap { v.opener(at: CGPoint(x: $0.midX, y: $0.midY)) } === left
+        ok(
+            "35/65 split at 120 pt combined width keeps both strips visible and Split opener clickable",
+            left.strip.opacity == 1 && right.strip.opacity == 1 && left.opener?.isHidden == false && op120Hit)
+
+        // Stack top badge hides at W = 64..100 pt so it never collides with closer, then reappears when wider.
+        let s1 = v.add(
+            id: 8204, window: nil2(), size: CGSize(width: 1000, height: 700), centre: CGPoint(x: 5000, y: 0),
+            appearing: false)
+        let s2 = v.add(
+            id: 8205, window: nil2(), size: CGSize(width: 1000, height: 700), centre: CGPoint(x: 5000, y: 0),
+            appearing: false)
+        for u in [s1, s2] {
+            u.staged = true
+            v.name(u)
+        }
+        s1.number = 4
+        v.name(s1)
+        v.piles = [sp.pile, [s1.id, s2.id]]
+        v.layPiles()
+        v.dressStrips()
+        v.cam = Camera(scale: 0.08, offset: CGPoint(x: 0, y: 600))  // s1 W = 80 pt
+        v.apply()
+        v.layoutStrip(s1)
+        v.layoutLabel(s1)
+        let badgeHiddenNarrow = s1.strip.opacity == 1 && s1.badge?.isHidden == true
+        v.cam = Camera(scale: 0.22, offset: CGPoint(x: 0, y: 600))  // s1 W = 220 pt
+        v.apply()
+        v.layoutStrip(s1)
+        v.layoutLabel(s1)
+        let badgeVisibleWide =
+            s1.badge?.isHidden == false && (s1.badge?.frame.maxX ?? 999) <= s1.closer.frame.minX
+        // onCloseMark matches headerPart(t, p) == "close" across the close mark and dead-zone edges.
+        let tileViewRect = v.cam.toView(s1.layer.frame)
+        let headerY = tileViewRect.maxY + 14
+        let W = s1.layer.bounds.width * v.cam.scale
+        let parityOK = [-30, -27, -26, -16, -6, -5, -1].allSatisfy { dx in
+            let pt = CGPoint(x: tileViewRect.minX + W + CGFloat(dx), y: headerY)
+            return v.onCloseMark(s1, pt) == (v.headerPart(s1, pt) == "close")
+        }
+        // Moving zoom-out hides stateMark immediately without glyph overlap and reconciles at rest.
+        s1.media = .audio
+        v.updateStateMark(s1)
+        v.layoutStrip(s1)
+        v.cam = Camera(scale: 0.07, offset: CGPoint(x: 0, y: 600))  // W = 70 pt < 76 pt
+        v.layoutLabel(s1, moving: true)
+        let hiddenWhileMoving = s1.stateMark.isHidden && s1.stripIconsDirty
+        v.layoutLabel(s1, moving: false)
+        let reconciledAtRest = !s1.stripIconsDirty && s1.stateMark.isHidden
+        ok(
+            "stack badge hides cleanly at narrow strip widths, onCloseMark matches headerPart, and moving zoom hides left icons",
+            badgeHiddenNarrow && badgeVisibleWide && parityOK && hiddenWhileMoving && reconciledAtRest)
+    }
+
+    // Fanned Stack resize, Focus-to-Fan clamp, zoomed nearCard resize, and gather lookout preservation.
+    do {
+        UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+        // Use a large Retina viewport (2560x1440: reach ~1.48 > nearReach == 1.0) so Focus Mode scale exceeds nearReach.
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 2560, height: 1440))
+        v.wantsLayer = true
+        v.piles = []
+        v.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1085)]
+        let c0 = v.add(
+            id: 8601, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 0, y: 0),
+            appearing: false)
+        let c1 = v.add(
+            id: 8602, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 0, y: 0),
+            appearing: false)
+        let c2 = v.add(
+            id: 8603, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 0, y: 0),
+            appearing: false)
+        for c in [c0, c1, c2] {
+            c.staged = true
+            v.name(c)
+        }
+        v.piles = [[c0.id, c1.id, c2.id]]
+        v.settlePiles()
+        // Enter scaled Focus (scale = reach > nearReach == 1.0).
+        v.full = (c0.id, c0.size)
+        v.focus = c0
+        v.cam = v.tileView(c0)
+        v.apply()
+        let wasScaleOverNear = v.cam.scale > v.nearReach + 0.3
+        v.fanOut(c0)
+        let fanClamped = wasScaleOverNear && v.fan != nil && v.fan!.home.scale <= v.nearReach + 0.001
+        ok("fanOut from scaled Focus clamps fan.home.scale <= nearReach", fanClamped)
+        v.gather(follow: false)
+
+        // Resize while fanned updates fan.home, cam, and tint.bounds.
+        v.setFrameSize(CGSize(width: 1200, height: 800))
+        let preFanCam = Camera(scale: 0.45, offset: CGPoint(x: 500, y: 400))
+        v.cam = preFanCam
+        v.lookout = nil
+        v.apply()
+        v.fanOut(c0)
+        land(v)
+        let oldTintW = v.tint.bounds.width
+        v.setFrameSize(CGSize(width: 3840, height: 2160))
+        let resizedFanOK =
+            v.fan?.view == CGSize(width: 3840, height: 2160)
+            && v.fan.map { v.cam.near($0.home) } == true
+            && v.tint.bounds.width != oldTintW
+        ok("setFrameSize while fanned updates fan.home, cam, and tint.bounds", resizedFanOK)
+
+        // Resize while zoomed into a fanned card snaps cam onto the card's post-deal position.
+        v.cam = v.tileView(c1)
+        v.apply()
+        v.setFrameSize(CGSize(width: 1728, height: 1117))
+        let zoomedCardCentered = v.cam.near(v.tileView(c1))
+        ok("refan keeps zoomed-in fan card centered after viewport resize", zoomedCardCentered)
+
+        // Pan inside nearCard clears lookout; gather(pick:) restores lookout = f.from.
+        v.cam = v.tileView(c1)
+        v.apply()
+        v.steer(CACurrentMediaTime()) { $0.offset.x += 12 }
+        land(v)
+        let lookoutClearedByPan = v.lookout == nil && v.nearCard === c1
+        let expectedFrom = v.fan!.from
+        v.gather(pick: c1)
+        ok(
+            "gather(pick:) after pan inside nearCard restores lookout = f.from",
+            lookoutClearedByPan && v.lookout?.near(expectedFrom) == true)
+        land(v)
+
+        // Closing fan after panning anchor off-screen glides back to f.from.
+        v.setFrameSize(CGSize(width: 1200, height: 800))
+        v.cam = preFanCam
+        v.apply()
+        v.fanOut(c0)
+        land(v)
+        let fanOrigin = v.fan!.from
+        v.cam = Camera(scale: 0.5, offset: CGPoint(x: 50_000, y: 50_000))
+        v.apply()
+        v.gather()
+        ok("gather() with anchor off-screen glides back to f.from", v.fly?.to.near(fanOrigin) == true)
+        land(v)
+    }
+
+    // Display/window resize adaptation, notched halves, mid-flight Focus, non-bitmap settle,
+    // chrome layout, unified viewToSave, and distinct split stage slots.
+    do {
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": "Graphite", "showMap": true], forName: UserDefaults.argumentDomain)
+        let notchSize = CGSize(width: CanvasView.tileSize.width, height: CanvasView.tileSize.height + 32)
+        let v = CanvasView(frame: CGRect(origin: .zero, size: notchSize))
+        v.wantsLayer = true
+        v.places = [
+            CGRect(x: 4000, y: 4000, width: CanvasView.tileSize.width, height: CanvasView.tileSize.height),
+            CGRect(x: 6000, y: 4000, width: CanvasView.tileSize.width, height: CanvasView.tileSize.height),
+        ]
+        let hs = v.halves(.wideRight)
+        ok(
+            "halves(.wideRight) on notched display clamps height to CanvasView.tileSize.height",
+            hs.left.height == CanvasView.tileSize.height && hs.right.height == CanvasView.tileSize.height)
+
+        let a = v.add(
+            id: 8801, window: nil2(), size: CGSize(width: 1200, height: 800), centre: CGPoint(x: 0, y: 0),
+            appearing: false)
+        let b = v.add(
+            id: 8802, window: nil2(), size: CGSize(width: 1200, height: 800), centre: CGPoint(x: 1500, y: 0),
+            appearing: false)
+        a.staged = true
+        b.staged = true
+        v.name(a)
+        v.name(b)
+        v.makeMap()
+        v.setZen(true, animated: false)
+        v.setFrameSize(CGSize(width: 1600, height: 1000))
+        let graphiteSettled = v.hasPendingScreenSettle
+        let mapRight = v.map.map { $0.frame.maxX > 1560 && $0.frame.maxY > 950 } ?? false
+        let zenCentered = v.zenPill.map { abs($0.frame.midX - 800) < 4 } ?? false
+        ok(
+            "setFrameSize schedules screen settle on Graphite and repositions Map and ZenPill",
+            graphiteSettled && mapRight && zenCentered)
+        v.setZen(false, animated: false)
+
+        // Mid-flight Focus survives setFrameSize without updateLOD kicking user out of Focus Mode, clears fly,
+        // and stays framed on the new screen across subsequent camera ticks.
+        v.cam = v.allView()!
+        v.apply()
+        v.focusWindow(a)
+        let wasMidFlight = v.fly != nil && v.full?.id == a.id
+        v.setFrameSize(CGSize(width: 2560, height: 1440))
+        let clearedFly = v.fly == nil
+        let now = CACurrentMediaTime()
+        v.testStepCamera(now: now, shown: now)
+        land(v)
+        let survivedResize = wasMidFlight && clearedFly && v.full?.id == a.id && v.cam.near(v.tileView(a))
+        ok("mid-flight Focus survives setFrameSize, clears fly, and stays retargeted to new screen", survivedResize)
+        v.endFull()
+
+        // viewDidEndLiveResize schedules a screen-settle pass on non-bitmap themes (Graphite).
+        v.testClearPendingScreenSettle()
+        let clearedBeforeLiveEnd = !v.hasPendingScreenSettle
+        v.viewDidEndLiveResize()
+        ok(
+            "viewDidEndLiveResize schedules screen settle on Graphite",
+            clearedBeforeLiveEnd && v.hasPendingScreenSettle)
+
+        // Split updates on viewDidEndLiveResize and viewDidChangeBackingProperties.
+        v.setFrameSize(CGSize(width: CanvasView.tileSize.width, height: CanvasView.tileSize.height))
+        let sp = SplitPair(
+            left: a.id, right: b.id, leftWas: a.size, rightWas: b.size, leftZoom: 1, rightZoom: 1, ratio: .even)
+        v.piles = [sp.pile]
+        v.splits = [sp]
+        v.splitPair = sp
+        let preSplitView = Camera(scale: 0.4, offset: CGPoint(x: 120, y: 300))
+        v.splitState.from = preSplitView
+        v.splitState.mid = CGPoint(x: 750, y: 0)
+        v.layoutSplitPair(sp, animated: false)
+        v.setFrameSize(CGSize(width: 2560, height: 1440))
+        v.viewDidEndLiveResize()
+        let seamAfterLive = v.splitSeam.map { abs($0.frame.midX - 1280) < 3 } ?? false
+        v.viewDidChangeBackingProperties()
+        let seamAfterBacking = v.splitSeam.map { abs($0.frame.midX - 1280) < 3 } ?? false
+        ok(
+            "splitPair and SplitSeamView update cleanly on viewDidEndLiveResize and viewDidChangeBackingProperties",
+            seamAfterLive && seamAfterBacking)
+
+        // viewToSave never leaks Split, Focus, or Fan cameras into UserDefaults["view"].
+        let savedInSplit = v.viewToSave
+        v.saveView()
+        let storedSplit = UserDefaults.standard.array(forKey: "view") as? [Double]
+        let splitSaveClean =
+            savedInSplit.near(preSplitView)
+            && storedSplit.map { abs($0[0] - Double(preSplitView.scale)) < 0.01 } == true
+        v.endSplitPair(animated: false)
+        v.piles = [[a.id, b.id]]
+        v.splits = []
+        v.settlePiles()
+        let preFan = Camera(scale: 0.45, offset: CGPoint(x: 100, y: 260))
+        v.cam = preFan
+        v.apply()
+        v.fanOut(a)
+        land(v)
+        let fanSaveClean = v.viewToSave.near(preFan)
+        v.gather(follow: false)
+        let preFocus = Camera(scale: 0.5, offset: CGPoint(x: 140, y: 220))
+        v.cam = preFocus
+        v.lookout = nil
+        v.apply()
+        v.focusWindow(a)
+        land(v)
+        let focusSaveClean = v.viewToSave.near(preFocus)
+        v.endFull()
+        UserDefaults.standard.removeObject(forKey: "view")
+        ok(
+            "viewToSave returns overview camera in Split, Fanned Stack, and Focus Mode",
+            splitSaveClean && fanSaveClean && focusSaveClean)
+
+        // liveHalves keeps open split halves on distinct stage slots when 2+ places exist.
+        a.slot = 0
+        b.slot = 0
+        a.staged = true
+        b.staged = true
+        v.piles = [sp.pile]
+        v.splits = [sp]
+        v.splitPair = sp
+        v.liveHalves(a, b)
+        let splitSlotsDistinct = a.slot % v.places.count != b.slot % v.places.count
+        // Once the moved half finishes staging at its new slot, both halves hold distinct non-overlapping regions.
+        a.staged = true
+        b.staged = true
+        v.liveHalves(a, b)
+        ok(
+            "open Split Focus halves occupy distinct stage slots when 2+ places exist",
+            splitSlotsDistinct && a.region != nil && b.region != nil && a.region?.intersects(b.region!) == false)
+        v.endSplitPair(animated: false)
+        waitTurn(0.02)
     }
     Camera.maxScale = 1
 }

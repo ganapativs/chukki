@@ -159,6 +159,14 @@ extension CanvasView {
     var slidingIn: Bool {
         window?.occlusionState.contains(.visible) == true && window?.isOnActiveSpace == false
     }
+    /// True iff any active live (non-closing, unpaused) window tile still has `lod.res == 0` and needs an initial stream.
+    /// Excludes `.shared`, `.concealed`, and closing tiles that permanently sit at `lod.res == 0`.
+    static func hasUnstartedLiveTile(_ tiles: some Sequence<Tile>) -> Bool {
+        tiles.contains { !$0.closing && $0.paused == nil && $0.window != nil && $0.lod.res == 0 }
+    }
+
+    var hasUnstartedLiveTile: Bool { Self.hasUnstartedLiveTile(tiles.values) }
+
     func updateLOD(force: Bool = false) {
         // The canvas just left your screen: covers and new streams are work for the window server, and the swipe is still
         // on. Here and not at the callers: a page that stopped moving, or another app that came to the front, asked for
@@ -193,7 +201,7 @@ extension CanvasView {
         // Rest = no flight, no steering, no tile in the hand. A dragged tile never sets lastMove, and a
         // drop sets it ahead by its spring (dragEnd, settlePiles).
         let full = (force ? fly == nil && steering == nil : CACurrentMediaTime() - lastMove > 0.15) && drag == nil
-        guard force || (full ? !settled : tiles.values.contains { $0.lod.res == 0 }) else { return }
+        guard force || (full ? !settled : hasUnstartedLiveTile) else { return }
         settled = full
         CATransaction.begin()
         // its strips and the map in one commit, not two: each top-level commit waits while the window
@@ -516,23 +524,28 @@ extension CanvasView {
             // behind an open stack, or a hidden card of a pile (Stacks.swift): 1 picture a second, at
             // the size it has. At rest only: the flight pass above only raises
             if isHiddenCard(t) || fan != nil && !fanned(t.id) { best.fps = 1 }
-            // The tile with the keyboard, and a big tile whose page moves or plays sound, get every
-            // picture whenever they show (a step from 20 to 120 is a new stream); a still page sends
-            // about 0 at any rate. Full-screen video caps at 60 fps (no web video exceeds 60 fps; Hand
-            // still draws the pointer at 120 fps), and 60 Hz external screens cap at 60 fps.
-            if t === focus, part > 0 {
+            // The tile with the keyboard gets full/live rate while active (inside, away, Focus, Split, PageFull,
+            // or zoom >= 0.60); in true Overview at rest (< 0.60x), focused tiles follow LOD.pickCrisp (10 fps at
+            // 0.2-0.5x, 5 fps < 0.2x) so small animating pages don't burn 230+ MP/s. Quiet moving secondary tiles
+            // boost only at zoom >= 0.50, while audio tiles keep >= 0.30.
+            let effZoom = cam.scale * t.zoom
+            let focusActive =
+                page?.id == t.id || inside === t || away === t || fills(t) || inSplit(t) || effZoom >= 0.60
+            if t === focus, part > 0, focusActive {
                 let keepInsideRate =
                     inside === t
                     || (away === t && t.focusLeftInsideAt > 0 && now - t.focusLeftInsideAt < Self.focusInsideGrace)
                 best.fps =
                     page?.id == t.id
                     ? min(maxHz, 60)
-                    : keepInsideRate ? maxHz : min(maxHz, LOD.rate(zoom: cam.scale * t.zoom))
+                    : keepInsideRate ? maxHz : min(maxHz, LOD.rate(zoom: effZoom))
             } else if t === inside, part > 0 {
                 best.fps = maxHz
-            } else if part >= 0.5, cam.scale * t.zoom >= 0.3, !saver, moving(t) || t.media == .audio {
+            } else if part >= 0.5, !saver,
+                (t.media == .audio && effZoom >= 0.30) || (moving(t) && effZoom >= 0.50)
+            {
                 best.fps = Self.secondaryLiveFPS(
-                    zoom: cam.scale * t.zoom, maxHz: maxHz, media: t.media, videoAt: t.videoAt)
+                    zoom: effZoom, maxHz: maxHz, media: t.media, videoAt: t.videoAt)
             }
             let warmEligible =
                 t === inside || t === hovered || (t.hoverWarmed && t.hoverLeaveAt > 0 && now - t.hoverLeaveAt < 0.30)
@@ -542,7 +555,7 @@ extension CanvasView {
             let isMini = t === mini?.tile
             let protectFromShed = t === hovered || t === inside || isMini
             best.fps = SystemPressure.shedFPS(
-                best.fps, focused: t === focus, hovered: protectFromShed, underPressure: underPressure)
+                best.fps, focused: t === focus && focusActive, hovered: protectFromShed, underPressure: underPressure)
             if isMini {
                 let m = miniLOD(t)
                 best = LOD(res: max(best.res, m.res), fps: max(best.fps, m.fps))
@@ -562,11 +575,26 @@ extension CanvasView {
             best.res = Self.resWithHysteresis(
                 bestRes: best.res, currentRes: t.lod.res, bestFps: best.fps, part: part,
                 underPressure: underPressure, saver: saver)
+            // Keep native 1.0x pixels in Overview for static focus tiles (0 MP/s) and active/large focus tiles,
+            // while small animating overview focus tiles drop to crispRes (0.5x at 0.32x = 2.5x screen pixels).
+            // Require 3 quiet report ticks before re-promoting an animating tile that lowered to < 1.0x so 7-8 fps
+            // animations near the moving(t) threshold never oscillate 0.5x <-> 1.0x every second, while focusing a
+            // previously static unfocused tile promotes immediately.
+            let tileMoving = moving(t)
+            if tileMoving {
+                t.overviewMovedRecently = true
+                t.overviewQuietTicks = 0
+            }
+            let overviewStill =
+                !tileMoving
+                && (!(t.overviewMovedRecently && t.lod.res > 0 && t.lod.res < 1.0) || t.overviewQuietTicks >= 3)
+            let keepFocusRes = t === focus && (focusActive || overviewStill)
+            let keepFullRes =
+                keepFocusRes
+                || (!underPressure && t.id == fullBefore && (effZoom >= 0.60 || overviewStill))
+            if keepFullRes, part > 0 { best.res = 1.0 }
             best.res = SystemPressure.shedRes(
-                best.res, focused: t === focus, hovered: protectFromShed, underPressure: underPressure)
-            // The window a tap or a key takes you back to keeps every pixel in the overview: a flight changes no
-            // stream, so at 0.5 or 0.75 it was a blur until after the landing. Nor does its stream change twice a trip.
-            if t === focus || (!underPressure && t.id == fullBefore), part > 0 { best.res = 1.0 }
+                best.res, focused: keepFocusRes, hovered: protectFromShed, underPressure: underPressure)
             // In edge-to-edge Focus Mode or PageFull (not split), suspend streams on completely hidden background
             // tiles so WindowServer/GPU only composite the one active window. Exempt audio tiles still probing for
             // video onset so a background tab that starts playing video can still open MiniPlayer.

@@ -1171,7 +1171,7 @@ extension CanvasView {
         settled = false
         // a flight's raise and activation that waited for this panel (tick). A pick's jump replaces it
         // before that tick
-        if afterFlight != nil { wake() }
+        if afterFlight != nil || afterFlightPending { wake() }
     }
 
     // MARK: the switcher

@@ -413,6 +413,22 @@ final class Press: NSButton {
     // The last word of the tracking area: a menu opened from this button ate the pointer's way out, and the
     // highlight stayed.
     private var over = false
+    #if HOOKS
+        var isHoveredForTest: Bool { over }
+    #endif
+    /// Clears transient hover and press state before detaching a reused button so it never reopens highlighted.
+    func resetHover() {
+        over = false
+        guard let l = layer else { return }
+        l.removeAnimation(forKey: "hover")
+        l.removeAnimation(forKey: "press")
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        l.backgroundColor = ground?.cgColor
+        l.transform = CATransform3DIdentity
+        l.opacity = 1
+        CATransaction.commit()
+    }
     override func mouseEntered(with e: NSEvent) {
         over = true
         fill(0.10, Tokens.hoverIn)
