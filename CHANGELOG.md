@@ -1,22 +1,35 @@
 # Changelog
 
-## Unreleased
+## 1.10.0
 
 ### Added
 
 - Glass behind your windows: Settings > Appearance > Finish has Sharp, Clear and Frosted, for the Desktop theme, the photo worlds and your own images. The glass stays lined up with the desktop beside the window, works in full screen, and is only as dark as the windows' names need to be read. It is one still picture, so moving and zooming cost nothing more
 - See-through window: with the Desktop theme on Clear or Frosted, and Chukki as a window, the glass is real. It shows what lies behind, other apps too. Off at first: it works the graphics chip hard while a video plays or the canvas moves
 - Strength and Tint: how much the glass blurs, and how much colour it has
+- Confirm before closing a multi-tab window (`Settings > Canvas`, on by default): shows a glass confirmation sheet before closing any browser window with more than one tab across Chrome, Safari, Firefox, Brave, Edge and Dia. Standalone web apps and single-tab windows still close right away
 
 ### Changed
 
 - The Glass theme is now the Desktop theme with the Frosted finish. If you used it, you have that already, with its dots
 - Desktop is the last theme in the list, beside your own images
 
-- Less work for the processor while a window is live. A page that moves all the time, such as a video, is no longer compared picture by picture, and repeats are found at a quarter of the cost
+### Better
+
+- Much lower CPU, GPU, memory and WindowServer load across live windows, video playback, desktop swipes and out-of-sight Spaces. A moving page is no longer compared picture by picture, a resting pointer no longer keeps a focused tab in fast-capture mode, background audio-only tiles cap at 30 fps, the display clock sleeps at rest, and leaving the canvas parks timers and input monitors while keeping instant recovery
+- Faster launch wake-up: shared-place windows no longer spin up extra capture streams at launch, redundant background bakes are gone, and startup waits match macOS settle times instead of stacking full hardware holds
+- Instant full-screen web video with no 3-second wait screen: live video appears behind a clean black transition in about 420 ms, then settles to full edge-to-edge controls in the background
+- Smoother scrolling in narrow sidebars and vertical tab strips, and full 1:1 pixel sharpness on focused windows across Retina and 4K screens
 
 ### Fixed
 
+- Full-screen web video from an open split, a collapsed stack or a fanned stack no longer shrinks, flashes black or drops back to the overview. Leaving full screen returns straight to your split or stack without a display swap
+- Hardened WindowServer stability across multi-monitor setups, Mission Control Space drags, fast user switching, screen saver, lock screen and lid changes by removing the global event tap, coalescing display reconfiguration passes and gating every display and stream transition
+- Tile corners match macOS window rounding with no white or black corner crescents in overview, near-full, split or focus mode
+- Mission Control previews keep your actual canvas instead of shrinking into a small tile over a grey background
+- Command-Shift-4 screenshot drags stay on your display instead of crossing onto the hidden display or resetting, and floating screenshot thumbnails no longer block pointer forwarding
+- Spotlight, third-party launchers (such as Raycast and Tinycast), Upload and Save panels, Emoji Picker, Dictation, sign-in popups, Dock, Hot Corners, Universal Control, Bluetooth Magic Trackpad swipes and off-Space shortcuts stay responsive alongside Chukki
+- The Stack, Split and Swap drop bar stays aligned with the target tile near screen edges
 - On a screen that is not Retina, such as a 4K screen at its full resolution, the icons over a window are no longer twice as big
 - A window in focus, near full or in an open split fills a screen that is larger than your MacBook's. It stayed at the MacBook's size, 45% of the width of a 4K screen
 - A window in view fills the canvas again when you move that to another screen or make it full screen
