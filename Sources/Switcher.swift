@@ -168,6 +168,67 @@ final class Backdrop: NSView {
     override func smartMagnify(with e: NSEvent) {}
 }
 
+/// Quick Open action classification for Switcher (`⌃⌥K`): pure O(len) URL vs web-search check (0 network calls).
+enum SwitcherQuickOpenKind: Equatable {
+    case url(URL, displayHost: String)
+    case search(query: String, url: URL)
+}
+
+/// Pure classifier turning a typed Switcher query into either a direct URL open or a fallback web search.
+func classifyQuickOpenQuery(
+    _ raw: String, searchTemplate: String = "https://www.google.com/search?q=%@"
+) -> SwitcherQuickOpenKind? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    if !trimmed.contains(" "), let url = pageLink(trimmed),
+        let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+        let host = url.host, !host.isEmpty,
+        host.contains(".") || host.lowercased() == "localhost"
+    {
+        let cleanHost = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        let path = url.path == "/" ? "" : url.path
+        let display = path.isEmpty ? cleanHost : "\(cleanHost)\(path)"
+        return .url(url, displayHost: display)
+    }
+    let encoded =
+        trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)
+        ?? trimmed.replacingOccurrences(of: " ", with: "+")
+    let formatted = searchTemplate.replacingOccurrences(of: "%@", with: encoded)
+    guard let searchURL = URL(string: formatted) else { return nil }
+    return .search(query: trimmed, url: searchURL)
+}
+
+struct SwitcherQuickOpen: Equatable {
+    let kind: SwitcherQuickOpenKind
+    let browserID: String
+    let browserName: String
+
+    var url: URL {
+        switch kind {
+        case .url(let u, _), .search(_, let u): u
+        }
+    }
+    var isURL: Bool {
+        if case .url = kind { return true }
+        return false
+    }
+    var title: String {
+        switch kind {
+        case .url(_, let host): "Open \(host)"
+        case .search(let q, _): "Search \"\(q)\""
+        }
+    }
+    var headline: String {
+        switch kind {
+        case .url(_, let host): host
+        case .search(let q, _): q
+        }
+    }
+    var detail: String {
+        "In \(browserName) \u{00B7} \u{21A9} New \u{00B7} \u{2325}\u{21A9} Split \u{00B7} \u{21E7}\u{21A9} Private"
+    }
+}
+
 /// One pooled row of the switcher: owns reusable subviews/layers so keystrokes, arrows, and scrolls do zero
 /// view or NSTrackingArea allocations.
 final class SwitcherRow: NSView {
@@ -177,6 +238,9 @@ final class SwitcherRow: NSView {
         .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
     private static let speakerTabImage = NSImage(
         systemSymbolName: "speaker.wave.2.fill", accessibilityDescription: "Tab")?
+        .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
+    private static let quickSearchImage = NSImage(
+        systemSymbolName: "magnifyingglass", accessibilityDescription: "Search")?
         .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
 
     var onClick: (() -> Void)?
@@ -246,6 +310,8 @@ final class SwitcherRow: NSView {
         isHidden = false
         layer?.removeAnimation(forKey: "tint")
         layer?.backgroundColor = on ? Tokens.accentFill(v) : nil
+        layer?.borderWidth = (on && highContrast) ? Tokens.focusRing : 0
+        layer?.borderColor = (on && highContrast) ? Tokens.accent.cgColor : nil
         self.ink = fg
         self.picked = on
         self.onClick = onClick
@@ -333,6 +399,49 @@ final class SwitcherRow: NSView {
         if accessibilityLabel() != a11yLabel { setAccessibilityLabel(a11yLabel) }
     }
 
+    func configureQuickOpen(
+        y: CGFloat, quickOpen: SwitcherQuickOpen, on: Bool, v: CanvasView, ink: NSColor, fg: NSColor,
+        bodyFont: NSFont, onClick: @escaping () -> Void
+    ) {
+        let newFrame = NSRect(x: 0, y: y, width: 324, height: 44)
+        if frame != newFrame { frame = newFrame }
+        isHidden = false
+        layer?.removeAnimation(forKey: "tint")
+        layer?.backgroundColor = on ? Tokens.accentFill(v) : nil
+        layer?.borderWidth = (on && highContrast) ? Tokens.focusRing : 0
+        layer?.borderColor = (on && highContrast) ? Tokens.accent.cgColor : nil
+        self.ink = fg
+        self.picked = on
+        self.onClick = onClick
+
+        dot.isHidden = true
+        keyCap.isHidden = true
+        mono.isHidden = true
+        winBadge.isHidden = true
+        tabPill.layer?.backgroundColor =
+            on
+            ? NSColor.white.withAlphaComponent(0.20).cgColor
+            : Tokens.accent.withAlphaComponent(highContrast ? 0.22 : 0.14).cgColor
+        tabPill.image = quickOpen.isURL ? Self.globeTabImage : Self.quickSearchImage
+        tabPill.contentTintColor = on ? fg : Tokens.accent
+        tabPill.isHidden = false
+
+        let x: CGFloat = 42
+        let w: CGFloat = 312 - x
+        wasHighlighted = false
+        titleField.stringValue = quickOpen.title
+        titleField.font = NSFont.systemFont(ofSize: bodyFont.pointSize, weight: .medium)
+        titleField.textColor = fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary)
+        detailField.stringValue = quickOpen.detail
+        detailField.textColor = fg.withAlphaComponent(on ? 0.85 : Tokens.inkSecondary)
+        let tf = NSRect(x: x, y: 21, width: w, height: 17)
+        let df = NSRect(x: x, y: 5, width: w, height: 15)
+        if titleField.frame != tf { titleField.frame = tf }
+        if detailField.frame != df { detailField.frame = df }
+        setAccessibilitySelected(on)
+        setAccessibilityLabel("Quick open: \(quickOpen.title), \(quickOpen.detail)")
+    }
+
     override func mouseDown(with e: NSEvent) {
         haptic(.press)
         onClick?()
@@ -403,6 +512,12 @@ enum SwitcherScope: String, CaseIterable {
         let idx = cases.firstIndex(of: self) ?? 0
         return cases[(idx + 1) % cases.count]
     }
+
+    func prev() -> SwitcherScope {
+        let cases = SwitcherScope.allCases
+        let idx = cases.firstIndex(of: self) ?? 0
+        return cases[(idx - 1 + cases.count) % cases.count]
+    }
 }
 
 /// Discriminated union representing either a canvas window or an individual browser tab inside a window.
@@ -458,9 +573,9 @@ final class ScopePillView: NSView {
         wantsLayer = true
         layer!.cornerRadius = frame.height / 2
         layer!.cornerCurve = .continuous
-        layer!.backgroundColor = ink.withAlphaComponent(0.08).cgColor
-        layer!.borderWidth = Tokens.hairline
-        layer!.borderColor = ink.withAlphaComponent(0.12).cgColor
+        layer!.backgroundColor = ink.withAlphaComponent(highContrast ? Tokens.keyCapFill : 0.08).cgColor
+        layer!.borderWidth = highContrast ? 1 : Tokens.hairline
+        layer!.borderColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.12).cgColor
 
         thumb.cornerRadius = (frame.height - 4) / 2
         thumb.cornerCurve = .continuous
@@ -549,12 +664,17 @@ private final class SwitcherField: NSTextField {
 /// The switcher's panel, 660 wide and as tall as its rows (4 to 7, counted at open): the field, segmented scope pill
 /// (`All` · `Windows` · `Tabs`), and rows on the left; the picked window's live picture and tab context on the right.
 final class Switcher: NSObject, NSTextFieldDelegate {
+    private static let searchIconImage = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
     #if HOOKS
         static var testTabsProvider: ((Tile) -> [BrowserTab])?
+        static var testQuickOpenHandler: ((URL, String, Bool, Tile?) -> Void)?
     #endif
     unowned let v: CanvasView
     let panel: NSView, field: NSTextField = SwitcherField(), rows: SwitcherRows, preview = CALayer(),
         previewWrap = CALayer()
+    let quickOpenCard = NSView(), quickOpenIcon = NSImageView(), quickOpenHeading: NSTextField,
+        quickOpenLegend: NSTextField
     let empty: NSTextField, position: NSTextField, hintBar: NSTextField, previewCaption: NSTextField
     let scopePill: ScopePillView
     // Pre-computed search indexes built once at open; AX tab rows merge asynchronously without clearing query.
@@ -563,8 +683,11 @@ final class Switcher: NSObject, NSTextFieldDelegate {
     var byID: [CGWindowID: (name: String, detail: String)] = [:]
     var scope: SwitcherScope
     var shownItems: [SwitcherItem] = []
+    var quickOpenItem: SwitcherQuickOpen?
     /// Backwards-compatible window list for tests and callers inspecting matched parent tiles.
     var shown: [Tile] { shownItems.map(\.tile) }
+    var totalRowCount: Int { shownItems.count + (quickOpenItem != nil ? 1 : 0) }
+    var isQuickOpenSelected: Bool { quickOpenItem != nil && pick == shownItems.count }
     var pick = 0, wasApp: NSRunningApplication?
     /// Latest modal-time frames keyed by tile ID so arrowing Down -> Up stays current without mutating occluded
     /// background tile layers underneath the static 4K modal blur.
@@ -589,16 +712,20 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         previewCaption = textLabel("", Tokens.caption, ink.withAlphaComponent(Tokens.inkSecondary))
         previewCaption.alignment = .center
         hintBar = textLabel(
-            "\u{21A9} Open \u{00B7} \u{2325}\u{21A9} Split \u{00B7} \u{21E7}\u{21A9} Focus \u{00B7} \u{2318}\u{232B} Close",
+            "\u{21A9} Open \u{00B7} \u{2325}\u{21A9} Split \u{00B7} \u{21E7}\u{21A9} Private \u{00B7} \u{21E5} Filter \u{00B7} \u{2318}\u{232B} Close",
             Tokens.caption, ink.withAlphaComponent(Tokens.inkTertiary))
         hintBar.alignment = .center
+        quickOpenHeading = textLabel(
+            "", (14, .semibold, -0.1), ink.withAlphaComponent(Tokens.inkPrimary), align: .center)
+        quickOpenLegend = textLabel(
+            "\u{21A9} Open new window\n\u{2325}\u{21A9} Split beside active\n\u{21E7}\u{21A9} Open in Private",
+            Tokens.caption, ink.withAlphaComponent(Tokens.inkSecondary), align: .center)
         scopePill = ScopePillView(frame: NSRect(x: 16, y: H - 88, width: 196, height: 24), ink: ink, initial: scope)
         super.init()
         scopePill.onSelect = { [weak self] next in self?.setScope(next) }
         rows.onStep = { [weak self] d in self?.move(d) }
         let searchIcon = NSImageView(frame: NSRect(x: 18, y: H - 41, width: 18, height: 18))
-        searchIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
+        searchIcon.image = Self.searchIconImage
         searchIcon.imageScaling = .scaleNone
         searchIcon.imageAlignment = .alignCenter
         searchIcon.contentTintColor = ink.withAlphaComponent(Tokens.inkTertiary)
@@ -615,6 +742,14 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         let down = NSBox(frame: NSRect(x: 340, y: 0, width: 1, height: H))
         across.boxType = .separator
         down.boxType = .separator
+        if highContrast {
+            across.boxType = .custom
+            across.borderWidth = 0
+            across.fillColor = ink.withAlphaComponent(0.50)
+            down.boxType = .custom
+            down.borderWidth = 0
+            down.fillColor = ink.withAlphaComponent(0.50)
+        }
         let slotH = max(140, H - 82)
         let ph = min((288 * CanvasView.tileSize.height / CanvasView.tileSize.width).rounded(), min(210, slotH))
         let py = 58 + ((H - 74 - ph) / 2).rounded()
@@ -636,15 +771,37 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         preview.cornerRadius = Tokens.Radius.tile
         preview.cornerCurve = .continuous
         preview.masksToBounds = true
-        preview.borderWidth = Tokens.hairline
-        preview.borderColor = ink.withAlphaComponent(Tokens.previewEdge).cgColor
+        preview.borderWidth = highContrast ? 1 : Tokens.hairline
+        preview.borderColor = ink.withAlphaComponent(highContrast ? 0.50 : Tokens.previewEdge).cgColor
         preview.actions = ["contents": NSNull()]
         previewWrap.addSublayer(preview)
         content.layer!.addSublayer(previewWrap)
+
+        quickOpenCard.frame = previewWrap.frame
+        quickOpenCard.wantsLayer = true
+        quickOpenCard.layer!.cornerRadius = Tokens.Radius.tile
+        quickOpenCard.layer!.cornerCurve = .continuous
+        quickOpenCard.layer!.backgroundColor = ink.withAlphaComponent(0.05).cgColor
+        quickOpenCard.layer!.borderWidth = highContrast ? 1 : Tokens.hairline
+        quickOpenCard.layer!.borderColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.12).cgColor
+        quickOpenCard.isHidden = true
+        quickOpenIcon.frame = NSRect(x: (288 - 32) / 2, y: ph - 52, width: 32, height: 32)
+        quickOpenIcon.imageScaling = .scaleProportionallyUpOrDown
+        quickOpenHeading.maximumNumberOfLines = 2
+        quickOpenHeading.lineBreakMode = .byTruncatingMiddle
+        quickOpenHeading.frame = NSRect(x: 16, y: ph - 98, width: 256, height: 38)
+        quickOpenLegend.maximumNumberOfLines = 3
+        quickOpenLegend.frame = NSRect(x: 16, y: 14, width: 256, height: 54)
+        quickOpenCard.addSubview(quickOpenIcon)
+        quickOpenCard.addSubview(quickOpenHeading)
+        quickOpenCard.addSubview(quickOpenLegend)
+
         previewCaption.frame = NSRect(x: 352, y: 34, width: 296, height: 16)
         hintBar.frame = NSRect(x: 346, y: 12, width: 308, height: 16)
         empty.frame = NSRect(x: 20, y: H - 126, width: 300, height: 18)
-        for s in [searchIcon, field, scopePill, position, across, down, rows, empty, previewCaption, hintBar]
+        for s in [
+            searchIcon, field, scopePill, position, across, down, rows, empty, quickOpenCard, previewCaption, hintBar,
+        ]
             as [NSView]
         {
             content.addSubview(s)
@@ -803,10 +960,26 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             nextItems = kept + added
         }
         shownItems = nextItems
+        if let classified = classifyQuickOpenQuery(q),
+            case .url = classified
+        {
+            let bid = v.preferredBrowserForURL()
+            quickOpenItem = SwitcherQuickOpen(
+                kind: classified, browserID: bid, browserName: BrowserRegistry.shared.shortName(bid))
+        } else if shownItems.isEmpty, let classified = classifyQuickOpenQuery(q) {
+            let bid = v.preferredBrowserForURL()
+            quickOpenItem = SwitcherQuickOpen(
+                kind: classified, browserID: bid, browserName: BrowserRegistry.shared.shortName(bid))
+        } else {
+            quickOpenItem = nil
+        }
+
         if let prevID,
             let kept = shownItems.firstIndex(where: { Self.itemKey($0) == prevID })
         {
             pick = kept
+        } else if shownItems.isEmpty, quickOpenItem != nil {
+            pick = 0
         } else {
             let topIsFocus =
                 shownItems.first.map {
@@ -816,9 +989,14 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             pick = switcherFirstPick(rows: shownItems.count, query: q, topIsFocus: topIsFocus)
         }
         show()
-        let said =
-            currentItem.map { [$0.name, $0.detail].filter { !$0.isEmpty }.joined(separator: ", ") }
-            ?? empty.stringValue
+        let said: String
+        if isQuickOpenSelected, let qo = quickOpenItem {
+            said = "Quick open: \(qo.title)"
+        } else {
+            said =
+                currentItem.map { [$0.name, $0.detail].filter { !$0.isEmpty }.joined(separator: ", ") }
+                ?? empty.stringValue
+        }
         if !said.isEmpty {
             NSAccessibility.post(
                 element: panel, notification: .announcementRequested,
@@ -827,44 +1005,67 @@ final class Switcher: NSObject, NSTextFieldDelegate {
     }
 
     func move(_ d: Int) {
-        guard !shownItems.isEmpty else { return }
+        let count = totalRowCount
+        guard count > 0 else { return }
         let was = pick
-        pick = min(max(pick + d, 0), shownItems.count - 1)
+        pick = min(max(pick + d, 0), count - 1)
         show()
         if pick != was { haptic(.pass) }
-        if let item = currentItem {
+        let announced: String?
+        if isQuickOpenSelected, let qo = quickOpenItem {
+            announced = "Quick open: \(qo.title)"
+        } else if let item = currentItem {
+            announced = [item.name, item.detail].filter { !$0.isEmpty }.joined(separator: ", ")
+        } else {
+            announced = nil
+        }
+        if let announced {
             NSAccessibility.post(
                 element: panel, notification: .announcementRequested,
                 userInfo: [
-                    .announcement: [item.name, item.detail].filter { !$0.isEmpty }.joined(separator: ", "),
+                    .announcement: announced,
                     .priority: NSAccessibilityPriorityLevel.high.rawValue,
                 ])
         }
     }
 
     func show() {
+        let total = totalRowCount
         let fit = min(Int(rows.bounds.height / 44), rowPool.count)
-        let start = max(0, min(pick - fit / 2, shownItems.count - fit))
+        let start = max(0, min(pick - fit / 2, total - fit))
         let ink = v.ink
         let q = field.stringValue
         let bodyFont = Tokens.font(Tokens.body)
         let matchFont = NSFont.systemFont(ofSize: Tokens.body.size, weight: .semibold)
         let onAccentColor = NSColor(cgColor: Tokens.onAccent(v)) ?? .alternateSelectedControlTextColor
         var poolIdx = 0
-        for (n, item) in shownItems.enumerated().dropFirst(start).prefix(fit) {
+        for n in start..<min(total, start + fit) {
             let on = n == pick
             let fg: NSColor = on ? onAccentColor : ink
             let y = rows.bounds.height - CGFloat(poolIdx + 1) * 44
             let r = rowPool[poolIdx]
             poolIdx += 1
-            r.configure(
-                y: y, item: item, on: on, scope: scope, query: q,
-                v: v, ink: ink, fg: fg, bodyFont: bodyFont, matchFont: matchFont
-            ) { [weak self] in
-                guard let self else { return }
-                withExtendedLifetime(self) {
-                    self.pick = n
-                    self.go()
+            if n < shownItems.count {
+                let item = shownItems[n]
+                r.configure(
+                    y: y, item: item, on: on, scope: scope, query: q,
+                    v: v, ink: ink, fg: fg, bodyFont: bodyFont, matchFont: matchFont
+                ) { [weak self] in
+                    guard let self else { return }
+                    withExtendedLifetime(self) {
+                        self.pick = n
+                        self.go()
+                    }
+                }
+            } else if let qo = quickOpenItem {
+                r.configureQuickOpen(
+                    y: y, quickOpen: qo, on: on, v: v, ink: ink, fg: fg, bodyFont: bodyFont
+                ) { [weak self] in
+                    guard let self else { return }
+                    withExtendedLifetime(self) {
+                        self.pick = n
+                        self.go()
+                    }
                 }
             }
         }
@@ -875,32 +1076,70 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             poolIdx += 1
         }
         empty.stringValue =
-            !shownItems.isEmpty
+            total > 0
             ? ""
             : scope == .tabs && tabItems.isEmpty
                 ? "No open tabs found."
                 : field.stringValue.isEmpty ? Copy.State.emptyTitle : Copy.Switcher.noMatch(field.stringValue)
-        position.stringValue = shownItems.count > fit ? Copy.Switcher.position(pick + 1, shownItems.count) : ""
-        previewWrap.isHidden = currentItem == nil
-        preview.isHidden = currentItem == nil
-        let (previewSurface, previewRect) =
-            current.map { t -> (Any?, CGRect) in
-                if let hit = modalPreviewCache[t.id] { return (hit.surface, hit.rect) }
-                return v.latestSurface(for: t)
-            } ?? (nil, CGRect(x: 0, y: 0, width: 1, height: 1))
-        preview.contents = previewSurface
-        preview.contentsRect = previewRect
-        if case .tab(_, let tab, let winName, _, _, _) = currentItem {
-            let cap = tab.domain.isEmpty ? "in \(winName)" : "\(tab.domain) \u{00B7} in \(winName)"
-            previewCaption.stringValue = cap
+        position.stringValue = total > fit ? Copy.Switcher.position(pick + 1, total) : ""
+
+        if isQuickOpenSelected, let qo = quickOpenItem {
+            previewWrap.isHidden = true
+            preview.isHidden = true
+            quickOpenCard.isHidden = false
+            quickOpenHeading.stringValue = qo.headline
+            if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: qo.browserID) {
+                quickOpenIcon.image = NSWorkspace.shared.icon(forFile: appURL.path)
+            } else {
+                quickOpenIcon.image = NSImage(
+                    systemSymbolName: qo.isURL ? "globe" : "magnifyingglass", accessibilityDescription: nil)
+            }
+            previewCaption.stringValue = "In \(qo.browserName)"
             previewCaption.isHidden = false
         } else {
-            previewCaption.stringValue = ""
-            previewCaption.isHidden = true
+            quickOpenCard.isHidden = true
+            previewWrap.isHidden = currentItem == nil
+            preview.isHidden = currentItem == nil
+            let (previewSurface, previewRect) =
+                current.map { t -> (Any?, CGRect) in
+                    if let hit = modalPreviewCache[t.id] { return (hit.surface, hit.rect) }
+                    return v.latestSurface(for: t)
+                } ?? (nil, CGRect(x: 0, y: 0, width: 1, height: 1))
+            preview.contents = previewSurface
+            preview.contentsRect = previewRect
+            if case .tab(_, let tab, let winName, _, _, _) = currentItem {
+                let cap = tab.domain.isEmpty ? "in \(winName)" : "\(tab.domain) \u{00B7} in \(winName)"
+                previewCaption.stringValue = cap
+                previewCaption.isHidden = false
+            } else {
+                previewCaption.stringValue = ""
+                previewCaption.isHidden = true
+            }
         }
     }
 
+    private func executeQuickOpen(_ qo: SwitcherQuickOpen, incognito: Bool, split: Bool) {
+        let v = self.v
+        let anchor: Tile? =
+            split
+            ? (v.focus ?? v.ordered.first(where: \.staged))
+            : nil
+        v.closeModal()
+        #if HOOKS
+            if let handler = Switcher.testQuickOpenHandler {
+                handler(qo.url, qo.browserID, incognito, anchor)
+                return
+            }
+        #endif
+        v.openURLInBrowser(qo.url, browserID: qo.browserID, incognito: incognito, splitWith: anchor)
+        log("switcher: quick open (\(qo.isURL ? "url" : "search"), incognito=\(incognito), split=\(split))")
+    }
+
     func go(focusMode: Bool = false) {
+        if isQuickOpenSelected, let qo = quickOpenItem {
+            executeQuickOpen(qo, incognito: focusMode, split: false)
+            return
+        }
         guard let item = currentItem else { return }
         let t = item.tile
         let tab = item.browserTab
@@ -919,8 +1158,13 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         }
     }
 
-    /// Opens the selected window side-by-side in Split with the active tile (`⌥↩` in Switcher).
+    /// Opens the selected window side-by-side in Split with the active tile (`⌥↩` in Switcher), or opens the
+    /// Quick Open URL side-by-side in Split when Quick Open is selected.
     func openInSplit() {
+        if isQuickOpenSelected, let qo = quickOpenItem {
+            executeQuickOpen(qo, incognito: false, split: true)
+            return
+        }
         guard let item = currentItem else { return }
         let target = item.tile
         let tab = item.browserTab
@@ -996,6 +1240,10 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             setScope(scope.next())
             return true
         }
+        if sel == #selector(NSResponder.insertBacktab(_:)) {
+            setScope(scope.prev())
+            return true
+        }
         if mods.contains(.command), let chars = NSApp.currentEvent?.charactersIgnoringModifiers {
             if chars == "1" {
                 setScope(.all)
@@ -1037,12 +1285,20 @@ extension CanvasView {
         weak var owner: CanvasView?
         var backdrop: Backdrop
         var gen: Int = 0
+        weak var priorResponder: NSResponder?
+        var switcherLODWork: DispatchWorkItem?
+        var switcherLODGen: UInt64 = 0
         init(owner: CanvasView, backdrop: Backdrop) {
             self.owner = owner
             self.backdrop = backdrop
         }
     }
     private static var pooledBackdrops: [ObjectIdentifier: BackdropPoolEntry] = [:]
+
+    /// True while Switcher's 80 ms deferred `updateLOD` work item is armed (exposed for offscreen perf tests).
+    var hasPendingSwitcherLODWork: Bool {
+        Self.pooledBackdrops[ObjectIdentifier(self)]?.switcherLODWork != nil
+    }
 
     private func obtainBackdrop(solid: Bool, light: Bool) -> Backdrop {
         Self.pooledBackdrops = Self.pooledBackdrops.filter { $0.value.owner != nil }
@@ -1071,7 +1327,15 @@ extension CanvasView {
     /// (updateLOD at rest), the world scales to 0.985 (the lens). top: the panel's top edge as a part of the
     /// window's height from the top; nil = in the middle.
     func openModal(_ kind: ModalKind, _ panel: NSView, top: CGFloat? = nil) {
+        let rawResponder = window?.firstResponder
+        let savedResponder: NSResponder? =
+            if let tv = rawResponder as? NSTextView, tv.isFieldEditor, let owner = tv.delegate as? NSResponder {
+                owner
+            } else {
+                rawResponder
+            }
         closeNewWindowPopover(animated: false)
+        closeTabDrawer(animated: false, restoreFocus: false)
         closeModal(animated: false)
         endDirect(keep: true)
         leavePip()
@@ -1084,6 +1348,11 @@ extension CanvasView {
         endRename(commit: true)
         peekAt(nil)
         let b = obtainBackdrop(solid: solidMaterials, light: HotSettings.shared.themeLight)
+        let poolEntry = Self.pooledBackdrops[ObjectIdentifier(self)]
+        poolEntry?.priorResponder = savedResponder
+        poolEntry?.switcherLODWork?.cancel()
+        poolEntry?.switcherLODWork = nil
+        poolEntry?.switcherLODGen &+= 1
         b.panel = panel
         b.onClick = { [weak self] in
             self?.closeModal()
@@ -1129,12 +1398,20 @@ extension CanvasView {
         }
         modalAt = CACurrentMediaTime()
         if quick {
-            // Frame-0 instant open for Switcher: commit frame 0 first, then run updateLOD on the next turn so
-            // background tile state and lids stay synchronized without blocking Switcher's opening frame.
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.modal?.kind == .switcher else { return }
+            // Delay deferred updateLOD by 80 ms (cancelled on close or modal gen change) so Frame 0 of Backdrop +
+            // Switcher composites cleanly without synchronous unlid/layout contention.
+            let expectedGen = poolEntry?.switcherLODGen ?? 0
+            let work = DispatchWorkItem { [weak self] in
+                guard let self,
+                    let entry = Self.pooledBackdrops[ObjectIdentifier(self)],
+                    entry.switcherLODGen == expectedGen,
+                    self.modal?.kind == .switcher
+                else { return }
+                entry.switcherLODWork = nil
                 self.updateLOD(force: true)
             }
+            poolEntry?.switcherLODWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
         } else {
             // A full pass at rest: the rates stay for 2 s, then every tile drops to 1 picture a second.
             updateLOD(force: true)
@@ -1199,7 +1476,23 @@ extension CanvasView {
         // Clear backdrop click handler immediately so clicking a fading backdrop cannot dismiss a new modal.
         m.backdrop.onClick = nil
         m.backdrop.panel = nil
-        window?.makeFirstResponder(self)
+        let poolKey = ObjectIdentifier(self)
+        let poolEntry = Self.pooledBackdrops[poolKey]
+        poolEntry?.switcherLODWork?.cancel()
+        poolEntry?.switcherLODWork = nil
+        poolEntry?.switcherLODGen &+= 1
+        let restoreTo = poolEntry?.priorResponder
+        poolEntry?.priorResponder = nil
+        if let restoreTo,
+            restoreTo !== m.panel,
+            let vResp = restoreTo as? NSView,
+            vResp.window === window,
+            !vResp.isDescendant(of: m.panel)
+        {
+            window?.makeFirstResponder(vResp)
+        } else {
+            window?.makeFirstResponder(self)
+        }
         let views: [NSView] = [m.backdrop, m.panel]
         if animated, m.kind != .switcher {
             let key = ObjectIdentifier(self)

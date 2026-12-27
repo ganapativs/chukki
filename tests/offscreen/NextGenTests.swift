@@ -3105,6 +3105,332 @@ func renderNextGen() {
             "CanvasView.setTileSize updates both tileSize and workSize live",
             CanvasView.tileSize == CGSize(width: 2560, height: 1440)
                 && CanvasView.workSize.width == 2560 - 2 * CanvasView.margin)
+
+        // MARK: 9. Wave 2A Workbench — Park & Wake, Quick Open + Paste Links, Tab Drawer, Canvas Zones
+        // 9.1 Park & Wake Workspaces + ScenesPanel a11y
+        let parkStoreURL = tmpDir.appendingPathComponent("park-scenes.json")
+        let parkStore = SceneStore(url: parkStoreURL)
+        let (pwWin, pwView, pwTiles) = makeCanvas(theme: "Graphite")
+        pwTiles[0].layer.position = CGPoint(x: 120, y: 240)
+        pwTiles[1].layer.position = CGPoint(x: 820, y: 240)
+        pwTiles[2].incognito = true  // Private window: MUST be strictly skipped
+        pwView.concealed.insert(String(pwTiles[3].id))  // Concealed window: MUST be strictly skipped
+        pwView.piles = [[pwTiles[0].id, pwTiles[1].id]]
+        pwView.tileColours[String(pwTiles[0].id)] = "Blue"
+        pwView.tileNames[String(pwTiles[0].id)] = "Repo Docs"
+        let (eligiblePark, skippedPark) = parkableTiles(
+            from: pwTiles, isConcealed: { pwView.isConcealed($0) })
+        ok(
+            "parkableTiles strictly skips Private/Incognito and Concealed windows",
+            eligiblePark.count == 2 && skippedPark == 2
+                && !eligiblePark.contains { $0.id == pwTiles[2].id || $0.id == pwTiles[3].id })
+        let subFact = parkedSceneSubtitle(windowCount: 2, splitCount: 1, skippedCount: 2)
+        ok(
+            "parkedSceneSubtitle reports factual window count with zero fake RAM estimates",
+            subFact.contains("2 windows") && subFact.contains("Parked") && subFact.contains("1 split")
+                && !subFact.localizedCaseInsensitiveContains("mb")
+                && !subFact.localizedCaseInsensitiveContains("gb")
+                && !subFact.localizedCaseInsensitiveContains("ram"))
+        var parkedResult: CanvasScene?
+        pwView.parkScene(
+            named: "Sprint Alpha",
+            store: parkStore,
+            urlsByID: [
+                pwTiles[0].id: URL(string: "https://example.org/docs")!,
+                pwTiles[1].id: URL(string: "https://example.net/board")!,
+            ],
+            closeWindows: false
+        ) { parkedResult = $0 }
+        let reloadedParkStore = SceneStore(url: parkStoreURL)
+        ok(
+            "parkScene persists parked workspace with URLs, stacks, metadata, and skipped count",
+            parkedResult?.parked == true && parkedResult?.tiles.count == 2
+                && parkedResult?.skippedPrivateOrHidden == 2
+                && reloadedParkStore.scenes.first?.parked == true
+                && reloadedParkStore.scenes.first?.tiles.first?.url == "https://example.org/docs"
+                && reloadedParkStore.scenes.first?.tiles.first?.stackGroup == 0)
+        var wokenURLs: [(URL, String?, String?)] = []
+        if let ps = parkedResult {
+            let wakeCount = pwView.wakeScene(ps) { u, b, p in wokenURLs.append((u, b, p)) }
+            ok(
+                "wakeScene reopens saved URLs in original browsers and arms PendingWakePlan",
+                wakeCount == 2 && wokenURLs.count == 2
+                    && wokenURLs[0].0.absoluteString == "https://example.org/docs"
+                    && pwView.activePendingWakePlan?.remaining.count == 2)
+            // Verify arriving windows land right back in place and rebuild stack.
+            let arrivingA = Tile(id: 99_001, window: nil, size: CGSize(width: 900, height: 600), origin: .zero)
+            arrivingA.tabTitle = "example.org"
+            let arrivingB = Tile(id: 99_002, window: nil, size: CGSize(width: 900, height: 600), origin: .zero)
+            arrivingB.tabTitle = "example.net"
+            pwView.tiles[arrivingA.id] = arrivingA
+            pwView.tiles[arrivingB.id] = arrivingB
+            pwView.piles = []
+            let landedA = pwView.applyPendingWakeIfNeeded(for: arrivingA, urlHint: "https://example.org/docs")
+            let landedB = pwView.applyPendingWakeIfNeeded(for: arrivingB, urlHint: "https://example.net/board")
+            ok(
+                "applyPendingWakeIfNeeded restores exact coordinates, custom name, colour, and stack",
+                landedA && landedB
+                    && abs(arrivingA.layer.position.x - 120) <= 1
+                    && abs(arrivingA.layer.position.y - 240) <= 1
+                    && arrivingB.layer.position != .zero
+                    && pwView.tileNames[String(arrivingA.id)] == "Repo Docs"
+                    && pwView.tileColours[String(arrivingA.id)] == "Blue"
+                    && pwView.piles.contains { Set($0) == Set([arrivingA.id, arrivingB.id]) }
+                    && pwView.activePendingWakePlan == nil)
+        } else {
+            ok("parkScene produced CanvasScene", false)
+        }
+        // ScenesPanel a11y: .sheet role, row .button + selected + label, Tab focus loop
+        pwView.openScenes(parkStore)
+        if let sp = pwView.scenesPanel {
+            let row0 = sp.rows.subviews.first
+            sp.cycleFocus(reverse: false)
+            let afterTab1 = sp.focusStop
+            sp.cycleFocus(reverse: false)
+            let afterTab2 = sp.focusStop
+            sp.cycleFocus(reverse: false)
+            let afterTab3 = sp.focusStop
+            sp.cycleFocus(reverse: false)
+            let wrappedBack = sp.focusStop
+            ok(
+                "ScenesPanel exposes .sheet role, row .button VO label, and Tab focus loop",
+                sp.panel.accessibilityRole() == .sheet
+                    && sp.panel.accessibilityLabel() == "Scenes"
+                    && row0?.accessibilityRole() == .button
+                    && row0?.isAccessibilitySelected() == true
+                    && (row0?.accessibilityLabel()?.contains("Parked") == true)
+                    && afterTab1 == .rows && afterTab2 == .park && afterTab3 == .save
+                    && wrappedBack == .field)
+        } else {
+            ok("ScenesPanel created for a11y test", false)
+        }
+        pwView.closeModal(animated: false)
+        pwWin.contentView = nil
+        pwWin.close()
+
+        // 9.2 Quick Open Bar in Switcher + Shift-Tab reverse scope + Responder restore + 80 ms LOD cancel + Paste Links
+        ok(
+            "classifyQuickOpenQuery recognizes bare domains, https URLs, localhost, and fallback search",
+            {
+                let a = classifyQuickOpenQuery("github.com/org/repo")
+                let b = classifyQuickOpenQuery("https://example.com/path")
+                let c = classifyQuickOpenQuery("localhost:3000/api")
+                let d = classifyQuickOpenQuery("swift concurrency guide")
+                let e = classifyQuickOpenQuery("   ")
+                if case .url(let u1, _) = a, case .url(let u2, _) = b, case .url(let u3, _) = c,
+                    case .search(let q4, let u4) = d
+                {
+                    return u1.absoluteString == "https://github.com/org/repo"
+                        && u2.absoluteString == "https://example.com/path"
+                        && u3.absoluteString == "http://localhost:3000/api"
+                        && q4 == "swift concurrency guide"
+                        && u4.absoluteString.contains("swift%20concurrency%20guide")
+                        && e == nil
+                }
+                return false
+            }())
+
+        let parsedLinks = parsePastedURLs(
+            from: """
+                Check [Docs](https://example.org/docs) and <https://example.net/app>.
+                Also github.com/org/repo, https://example.org/docs, not-a-link, javascript:alert(1)
+                """)
+        ok(
+            "parsePastedURLs extracts deduplicated http/https URLs from plain, angle, and Markdown text",
+            parsedLinks.map(\.absoluteString) == [
+                "https://example.org/docs",
+                "https://example.net/app",
+                "https://github.com/org/repo",
+            ])
+        let twoPlan = planPastedLinksLayout(count: 2, origin: CGPoint(x: 500, y: 400))
+        let threePlan = planPastedLinksLayout(count: 3, origin: CGPoint(x: 500, y: 400))
+        ok(
+            "planPastedLinksLayout places 1-2 links side-by-side and groups 3+ links into a stack",
+            !twoPlan.shouldStack && twoPlan.spots.count == 2 && twoPlan.spots[0].x < twoPlan.spots[1].x
+                && threePlan.shouldStack && threePlan.spots.count == 3)
+
+        let (qoWin, qoView, qoTiles) = makeCanvas(theme: "Graphite")
+        let priorField = NSTextField(frame: NSRect(x: 0, y: 0, width: 80, height: 22))
+        qoView.addSubview(priorField)
+        qoWin.makeFirstResponder(priorField)
+        qoView.openSwitcher()
+        let hadPendingLOD = qoView.hasPendingSwitcherLODWork
+        if let sw = qoView.switcher {
+            // Shift-Tab reverse scope cycle
+            sw.setScope(.all)
+            let reverseHandled = sw.control(
+                sw.field, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertBacktab(_:)))
+            let afterBacktab = sw.scope
+            // Quick Open URL row & preview card + ↩ / ⌥↩ / ⇧↩ actions
+            var qoCalls: [(url: String, incognito: Bool, hasSplitAnchor: Bool)] = []
+            let prevQOHandler = Switcher.testQuickOpenHandler
+            Switcher.testQuickOpenHandler = { url, _, inc, anchor in
+                qoCalls.append((url.absoluteString, inc, anchor != nil))
+            }
+            defer { Switcher.testQuickOpenHandler = prevQOHandler }
+            sw.field.stringValue = "example.org/guide"
+            sw.filter()
+            let urlRowReady = sw.quickOpenItem?.isURL == true && sw.isQuickOpenSelected && !sw.quickOpenCard.isHidden
+            sw.go(focusMode: false)  // ↩ new window
+            qoView.openSwitcher("example.org/private")
+            qoView.switcher?.go(focusMode: true)  // ⇧↩ private window
+            qoView.openSwitcher("example.org/split")
+            qoView.focus = qoTiles[0]
+            qoView.switcher?.openInSplit()  // ⌥↩ split
+            ok(
+                "Switcher Quick Open supports URL row, preview card, Shift-Tab reverse scope, and ↩/⇧↩/⌥↩",
+                reverseHandled && afterBacktab == .tabs && urlRowReady && qoCalls.count == 3
+                    && qoCalls[0].url == "https://example.org/guide" && !qoCalls[0].incognito
+                    && !qoCalls[0].hasSplitAnchor
+                    && qoCalls[1].url == "https://example.org/private" && qoCalls[1].incognito
+                    && qoCalls[2].url == "https://example.org/split" && qoCalls[2].hasSplitAnchor)
+        } else {
+            ok("Switcher Quick Open created", false)
+        }
+        // Verify 80 ms deferred updateLOD cancels cleanly on immediate close + restores prior firstResponder
+        qoWin.makeFirstResponder(priorField)
+        qoView.openSwitcher()
+        let armedOnOpen = qoView.hasPendingSwitcherLODWork
+        qoView.closeModal(animated: false)
+        let restoredPriorField =
+            qoWin.firstResponder === priorField
+            || ((qoWin.firstResponder as? NSTextView)?.delegate as? AnyObject === priorField)
+        ok(
+            "Switcher cancels 80 ms deferred updateLOD on immediate close and restores prior firstResponder",
+            hadPendingLOD && armedOnOpen && !qoView.hasPendingSwitcherLODWork && restoredPriorField)
+        var pastedCalls: [URL] = []
+        let pasteOK = qoView.pasteLinksToCanvas(parsedLinks) { url, _, _ in pastedCalls.append(url) }
+        ok(
+            "pasteLinksToCanvas opens 3+ links with stack expectation and toast",
+            pasteOK && pastedCalls.count == 3
+                && qoView.pendingLinkExpectations.count == 3
+                && qoView.pendingLinkExpectations.allSatisfy { $0.stackGroupKey != nil })
+        qoView.clearPendingLinks()
+        qoWin.contentView = nil
+        qoWin.close()
+
+        // 9.3 Tile Tab Drawer & Cleanup
+        let sampleTabs = [
+            BrowserTab(
+                id: "ext:1", windowID: 1, index: 0, title: "Docs",
+                url: "https://www.example.org/docs/?utm_source=test#top", active: false),
+            BrowserTab(
+                id: "ext:2", windowID: 1, index: 1, title: "Docs",
+                url: "https://example.org/docs", active: true),
+            BrowserTab(
+                id: "ext:3", windowID: 1, index: 2, title: "Video",
+                url: "https://example.net/watch", active: false, audible: true),
+            BrowserTab(
+                id: "ext:4", windowID: 1, index: 3, title: "Notes",
+                url: "", active: false),
+            BrowserTab(
+                id: "ext:5", windowID: 1, index: 4, title: "notes",
+                url: "", active: false),
+        ]
+        let dupes = findDuplicateTabIDs(in: sampleTabs)
+        ok(
+            "TabDrawer dupe detection normalizes URLs/tracking params, preserves active tab, and dedupes AX-only titles",
+            dupes == Set(["ext:1", "ext:5"]) && !dupes.contains("ext:2"))
+        let idleIDs = findIdleTabIDs(in: sampleTabs)
+        ok(
+            "TabDrawer idle tab finder excludes active and audible tabs",
+            idleIDs == ["ext:1", "ext:4", "ext:5"])
+        let clamped = clampedTabDrawerOrigin(
+            anchor: CGRect(x: 1200, y: 40, width: 40, height: 28),
+            size: CGSize(width: 276, height: 220),
+            in: CGRect(x: 0, y: 0, width: 1280, height: 800))
+        ok(
+            "TabDrawer popover clamps inside viewport and flips above strip near bottom edge",
+            clamped.flippedAbove && clamped.origin.x >= 12 && clamped.origin.x + 276 <= 1268
+                && clamped.origin.y >= 12)
+        let (tdWin, tdView, tdTiles) = makeCanvas(theme: "Graphite")
+        let prevTDProvider = CanvasView.testTabDrawerProvider
+        CanvasView.testTabDrawerProvider = { _ in sampleTabs }
+        defer { CanvasView.testTabDrawerProvider = prevTDProvider }
+        tdWin.makeFirstResponder(tdView)
+        tdView.openTabDrawer(for: tdTiles[0])
+        if let pop = tdView.tabDrawerPopover {
+            let isInCanvasNotWorld = pop.superview === tdView && pop.layer?.superlayer !== tdView.world
+            let voRoleOK = pop.accessibilityRole() == .popover
+            pop.moveSelection(1)
+            let movedTo1 = pop.selectedIndex == 1
+            pop.cycleFocus(reverse: false)
+            let focusedDupes = pop.focusZone == .closeDupes
+            var poppedTab: BrowserTab?
+            pop.onPopOutTab = { poppedTab = $0 }
+            pop.cycleFocus(reverse: true)
+            let cmdReturn = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0,
+                context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false,
+                keyCode: UInt16(kVK_Return))!
+            _ = pop.handleKeyEvent(cmdReturn)
+            let escEvt = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false,
+                keyCode: UInt16(kVK_Escape))!
+            _ = pop.handleKeyEvent(escEvt)
+            ok(
+                "TabDrawer mounts in CanvasView (never world), handles ↑/↓/Tab/⌘↩/Esc, restores focus, and exposes VO .popover",
+                isInCanvasNotWorld && voRoleOK && movedTo1 && focusedDupes
+                    && poppedTab?.id == "ext:2"
+                    && !tdView.isTabDrawerOpen && tdWin.firstResponder === tdView)
+        } else {
+            ok("TabDrawer popover opened", false)
+        }
+        tdWin.contentView = nil
+        tdWin.close()
+
+        // 9.4 Canvas Zones + Auto-Hide on Screen Share
+        let zoneSuite = "app.chukki.test.zones.\(UUID().uuidString)"
+        let zoneDefaults = UserDefaults(suiteName: zoneSuite)!
+        defer { UserDefaults.standard.removePersistentDomain(forName: zoneSuite) }
+        let zStore = CanvasZoneStore(defaults: zoneDefaults)
+        let (zWin, zView, zTiles) = makeCanvas(theme: "Graphite")
+        zView.setZoneStore(zStore)
+        zTiles[0].layer.position = CGPoint(x: 200, y: 200)
+        zTiles[1].layer.position = CGPoint(x: 500, y: 200)
+        zTiles[2].layer.position = CGPoint(x: 2400, y: 200)  // outside zone
+        let personalZone = zView.createZone(
+            named: "Personal", colorIndex: 0, around: [zTiles[0], zTiles[1]], autoHideOnShare: true)
+        let worldHasNoGlassOrBlur =
+            (zView.world.sublayers ?? []).allSatisfy { layer in
+                !(layer is CanvasZoneLayer) || layer.zPosition < 0
+            } && !zView.subviews.contains { $0 is NSVisualEffectView }
+        let z0Before = zTiles[0].layer.position
+        let z2Before = zTiles[2].layer.position
+        let movedIDs = zView.moveZone(id: personalZone.id, by: CGPoint(x: 150, y: -80))
+        ok(
+            "CanvasZone renders flat behind tiles (0 blur in world) and moves enclosed tiles together",
+            worldHasNoGlassOrBlur && Set(movedIDs) == Set([zTiles[0].id, zTiles[1].id])
+                && abs(zTiles[0].layer.position.x - (z0Before.x + 150)) < 0.5
+                && abs(zTiles[0].layer.position.y - (z0Before.y - 80)) < 0.5
+                && zTiles[2].layer.position == z2Before)
+        // Auto-Hide on Screen Share: hides marked zone when sharing starts, restores when sharing stops,
+        // while preserving manually concealed zones.
+        let manualZone = zView.createZone(
+            named: "Archive", colorIndex: 2, around: [zTiles[2]], autoHideOnShare: false)
+        zView.toggleZoneConceal(id: manualZone.id)
+        let shareOn = zView.syncZonesWithScreenShare(isSharing: true)
+        let hiddenDuringShare =
+            shareOn.hidden == [personalZone.id]
+            && zView.isConcealed(zTiles[0]) && zView.isConcealed(zTiles[1])
+            && zView.isConcealed(zTiles[2])
+        let shareOff = zView.syncZonesWithScreenShare(isSharing: false)
+        let restoredAfterShare =
+            shareOff.shown == [personalZone.id]
+            && !zView.isConcealed(zTiles[0]) && !zView.isConcealed(zTiles[1])
+            && zView.isConcealed(zTiles[2])  // manually hidden zone remains hidden
+        let voZones = zView.zoneAccessibilityElements()
+        let voZoneOK =
+            voZones.count == 2
+            && voZones.first?.accessibilityRole() == .group
+            && (voZones.first?.accessibilityCustomActions()?.count ?? 0) >= 3
+        let reloadedZones = CanvasZoneStore(defaults: zoneDefaults).zones
+        ok(
+            "CanvasZone Auto-Hide on Screen Share conceals/restores protected zones, persists JSON, and exposes VO group/actions",
+            hiddenDuringShare && restoredAfterShare && voZoneOK && reloadedZones.count == 2)
+        zWin.contentView = nil
+        zWin.close()
     }
 
     Backgrounds.clearCache()
