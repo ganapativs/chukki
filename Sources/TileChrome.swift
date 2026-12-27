@@ -414,7 +414,39 @@ extension CanvasView {
         a.toValue = 1
         a.duration = Tokens.focusRingFade
         a.timingFunction = easeOut
-        ring.add(a, forKey: "in")
+        if !(bg.isHidden || chosen.contains(t.id) || hidesFocusChrome(t)) {
+            ring.add(a, forKey: "in")
+        }
+    }
+    /// Visual-only predicate: rings and custom color borders belong strictly to zoomed-out Overview, never to
+    /// focused, active, split, or near-full zoomed-in tiles. Leaves `locked` (scroll-locking physics) untouched.
+    func hidesFocusChrome(_ t: Tile) -> Bool {
+        if bg.isHidden || fills(t) || splitPair?.has(t.id) == true || inside === t { return true }
+        let view = fly?.to ?? steering?.to ?? cam
+        let tv = tileView(t)
+        let scaleMatch = abs(log(max(view.scale, 0.001) / max(tv.scale, 0.001))) < 0.08
+        let r = view.toView(t.layer.frame)
+        let dominates = r.width >= bounds.width * 0.72 || r.height >= bounds.height * 0.72
+        return scaleMatch && dominates && r.intersects(bounds)
+    }
+    func layoutOverviewRing() {
+        let s = max(cam.scale, 0.01)
+        guard let id = overviewFocusID, let t = tiles[id], !isHiddenCard(t), !bg.isHidden else {
+            overviewRing.removeFromSuperlayer()
+            return
+        }
+        if overviewRing.superlayer == nil {
+            overviewRing.actions = Chrome.ringActions
+            overviewRing.cornerCurve = .continuous
+        }
+        let w = Tokens.focusRing
+        let out = (2 + w) / s
+        overviewRing.borderColor = Tokens.accent.cgColor
+        overviewRing.borderWidth = w / s
+        overviewRing.frame = block(t).insetBy(dx: -out, dy: -out)
+        overviewRing.cornerRadius = Chrome.radius * t.zoom + out
+        overviewRing.opacity = 1
+        world.insertSublayer(overviewRing, above: t.layer)
     }
     func layoutRing(moving: Bool = false) {
         let s = max(cam.scale, 0.01)
@@ -432,8 +464,9 @@ extension CanvasView {
             if r === ring {
                 if r.shadowOpacity != 0 { r.shadowOpacity = 0 }
                 let glowOn = !solidMaterials && !highContrast && !HotSettings.shared.themeLight
+                let hideRing = bg.isHidden || focus.map { chosen.contains($0.id) || hidesFocusChrome($0) } ?? true
                 let g = Chrome.ringGlow(in: r)
-                if glowOn {
+                if glowOn && !hideRing {
                     if g.contents == nil { g.contents = Chrome.glow(for: focus.flatMap(colour) ?? Tokens.accent) }
                     g.isHidden = false
                     g.position = CGPoint(x: r.bounds.midX, y: r.bounds.midY)
@@ -446,15 +479,18 @@ extension CanvasView {
                 }
             }
         }
-        // In the window at about 100%, in focus or not: no line around it at all, its key cap keeps the colour.
-        if locked !== bare {
+        // In the window at about 100%, in focus, near-full, or split: no line around it at all; key cap keeps color.
+        let nextBare = [focus, inside, full.flatMap { tiles[$0.id] }].compactMap { $0 }.first(where: hidesFocusChrome)
+        if nextBare !== bare {
             let o = bare
-            bare = locked
+            bare = nextBare
             for u in [o, bare].compactMap({ $0 }) { paintEdge(u, Tokens.focusRingFade) }
         }
-        // not in focus either: its round corners showed blue in your screen's
-        let twice = bare != nil || bg.isHidden || focus.map { chosen.contains($0.id) } == true
-        ring.blend(hidden: twice, Tokens.focusRingFade)  // one line, not two, around a selected window
+        // Hide ring and glow on selected, full, split, or near-full active tiles.
+        let hideRing = bg.isHidden || focus.map { chosen.contains($0.id) || hidesFocusChrome($0) } ?? true
+        ring.blend(hidden: hideRing, Tokens.focusRingFade)
+        if hideRing { Chrome.ringGlow(in: ring).isHidden = true }
+        layoutOverviewRing()
         for id in chosen {
             if let m = tiles[id]?.mark, !moving || abs(m.borderWidth * s / (2 * ringWidth) - 1) > 0.1 {
                 m.fit(s, 2 * ringWidth)
@@ -536,7 +572,7 @@ extension CanvasView {
         CATransaction.setDisableActions(true)
         let e = highContrast ? max(tileEdge, 0.3) : tileEdge
         let edge =
-            bare === t
+            (bare === t || hidesFocusChrome(t))
             ? (c ?? ink).withAlphaComponent(0)
             : c.map { focus === t || t.mark != nil ? $0.withAlphaComponent(0) : $0 }
                 ?? (t.window == nil && t.expect == 0
@@ -701,7 +737,10 @@ extension CanvasView {
     /// Its ring: the focus ring's shape in the ink, half as strong. None on the window with the keyboard, whose
     /// ring is the accent's. In 80 ms, out 150 ms.
     func layoutHover() {
-        let t = pointed().flatMap { $0 === focus || $0 === inside || isHiddenCard($0) || bg.isHidden ? nil : $0 }
+        let t = pointed().flatMap {
+            $0 === focus || $0 === inside || isHiddenCard($0) || bg.isHidden || inSplit($0) || hidesFocusChrome($0)
+                ? nil : $0
+        }
         if t !== haloed {
             halo.leaveGhost()
             haloed = t

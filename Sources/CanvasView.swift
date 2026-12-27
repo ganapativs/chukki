@@ -658,6 +658,17 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // straysSeen: other apps' panels on the hidden display at the last look. launching: launcherHere is at work.
     var straysSeen = Set<CGWindowID>(), launching = false
     var lastHand = LastHand(), screenNotices = NoticeBurst()
+    var focusSuppressor = SelfFocusSuppressor()
+    var pendingHandoff: PendingHandoff?
+    var pendingStageHandoff: PendingStageHandoff?
+    var focusCoalesceWork: DispatchWorkItem?
+    var lastEscapeAt = 0.0
+    var shortcutScroll: NSScrollView?
+    var overviewFocusID: CGWindowID?
+    let overviewRing = CALayer()
+    var cachedRealRects: [CGRect]?
+    var cachedRealNSFrames: [NSRect]?
+    var mapShapeAccum: CGFloat = 0
     var keysSent = false, watchMissed: Set<pid_t> = []
     var watchMissedBackoff: [pid_t: (tries: Int, nextAt: Double)] = [:]
     var topWindowCache: (number: Int, point: CGPoint, at: Double) = (0, .zero, -99)
@@ -1212,6 +1223,21 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     if e.type == .leftMouseDown || e.type == .rightMouseDown { s.clearSwipeFreeze() }
                 }
                 self?.lastHand.note(e.type, e.timestamp)
+                if let s = self, e.type == .leftMouseDown,
+                    s.pipInside || !s.knownPipAX.isEmpty || !s.pipsOut.isEmpty
+                {
+                    let sp = CGPoint(x: NSEvent.mouseLocation.x, y: mainTop() - NSEvent.mouseLocation.y)
+                    if s.pipInside
+                        || s.mini.map({
+                            $0.tile === s.pip
+                                && $0.frame.contains(
+                                    s.convert(
+                                        s.window?.convertPoint(fromScreen: NSEvent.mouseLocation) ?? .zero, from: nil))
+                        }) == true
+                    {
+                        s.classifyPipClickIntent(at: sp, sourceID: s.pipSourceID)
+                    }
+                }
                 self?.pointer(e)
             }
         ) {
@@ -1348,6 +1374,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         s.clearSwipeFreeze()
                         s.schedulePipsHome()
                         let restored = s.syncVisibilityState()
+                        s.consumePendingHandoff()
                         if !restored, !s.systemAsleep,
                             !s.lids.isEmpty
                                 || s.tiles.values.contains(where: { $0.lod.fps <= 1 || ($0.lod.res == 0 && !$0.rests) })
@@ -1461,6 +1488,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
             ) { [weak self] _ in
                 guard let s = self else { return }
+                s.invalidateRealScreenCache()
                 // Only bump DisplayGate when online display topology or modes actually changed so 120 Hz XDR
                 // brightness fades never starve launch or reopen full-screen transitions while real plug/unplug
                 // events still enforce the full 2.6 s WindowServer quiet window.
@@ -1646,6 +1674,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 guard let s = self else { return }
                 if !isScroll {
                     if isReturnKeyCode(e.keyCode) { s.lastHand.noteReturn(e.timestamp) }
+                    if e.keyCode == 53 { s.lastEscapeAt = e.timestamp }
                     if !e.modifierFlags.intersection([.command, .control]).isEmpty {
                         s.checkSystemAndShotKeysNow()
                     }

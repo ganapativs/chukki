@@ -99,7 +99,7 @@ enum Copy {
     static func key(_ id: String) -> Key { keys.first { $0.id == id }! }  // selfCheck lists every id the code asks for
 
     /// The key as a cap: "⌃⌥K", "⇧⌘N", "⌥Tab". Modifiers in Apple's order. A gesture: how you do it.
-    static func cap(_ k: Key, command: Bool = Settings.shared.withCommand) -> String {
+    static func cap(_ k: Key, command: Bool = Settings.shared.withCommand || isVoiceOverEnabledCached()) -> String {
         let key = k.key == "\t" ? "Tab" : k.key == "\r" ? "\u{21A9}" : k.key.count == 1 ? k.key.uppercased() : k.key
         switch k.mods {
         case .hot: return (command ? "\u{2303}\u{2325}\u{2318}" : "\u{2303}\u{2325}") + key
@@ -117,7 +117,9 @@ enum Copy {
     }
     static func mask(_ k: Key) -> NSEvent.ModifierFlags {
         switch k.mods {
-        case .hot: return Settings.shared.withCommand ? [.control, .option, .command] : [.control, .option]
+        case .hot:
+            return (Settings.shared.withCommand || isVoiceOverEnabledCached())
+                ? [.control, .option, .command] : [.control, .option]
         case .cmd(let f): return f
         case .none: return []
         }

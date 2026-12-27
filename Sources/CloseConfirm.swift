@@ -728,6 +728,9 @@ final class CloseConfirmController: NSObject {
         }
         focusRing.frame = targetFrame
         focusRing.cornerRadius = radius
+        cancelButton.setAccessibilityFocused(focused == .cancel)
+        confirmButton.setAccessibilityFocused(focused == .confirm)
+        checkbox.setAccessibilityFocused(focused == .dontAsk)
     }
 
     func moveFocus(_ delta: Int) {
@@ -775,6 +778,14 @@ final class CloseConfirmController: NSObject {
                 return true
             }
             return false
+        case kVK_LeftArrow,
+            kVK_UpArrow where mods.isEmpty:
+            moveFocus(-1)
+            return true
+        case kVK_RightArrow,
+            kVK_DownArrow where mods.isEmpty:
+            moveFocus(1)
+            return true
         case kVK_Space where mods.isEmpty:
             switch focused {
             case .cancel: cancel()

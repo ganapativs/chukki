@@ -1417,7 +1417,7 @@ extension CanvasView {
                             Self.cursorCache.removeAll(keepingCapacity: true)
                             Self.cursorCacheScale = scale
                         }
-                        if Self.cursorCache.count >= 16, Self.cursorCache[seed] == nil {
+                        if Self.cursorCache.count >= 32, Self.cursorCache[seed] == nil {
                             Self.cursorCache.removeAll(keepingCapacity: true)
                         }
                         Self.cursorCache[seed] = CursorCacheEntry(

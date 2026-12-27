@@ -1,4 +1,4 @@
-// Shortcut sheet (DESIGN.md section 7): ⌘?, the hot key /, the toolbar's keyboard button or Help > Keyboard
+// Shortcut sheet (DESIGN.md section 7): ⌃⌥/ (or ⌘?), the toolbar's keyboard button or Help > Keyboard
 // Shortcuts. 840 wide and as tall as its list, over the backdrop, with every key of Copy.keys and the gestures in
 // six groups and three columns. The Shortcuts pane of Settings shows the same list (ShortcutList) in 3 compact columns.
 import SwiftUI
@@ -72,7 +72,9 @@ private struct ShortcutRow: View {
                             .fill(Color.primary.opacity(Tokens.keyCapFill))
                             .overlay(
                                 RoundedRectangle(cornerRadius: Tokens.Radius.keyCap, style: .continuous)
-                                    .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5))
+                                    .strokeBorder(
+                                        Color.primary.opacity(highContrast ? 0.50 : 0.14),
+                                        lineWidth: highContrast ? 1 : 0.5))
                     )
                     .fixedSize()
             }
@@ -89,15 +91,63 @@ extension CanvasView {
         // 840: each of the 3 columns gets 242 points, room for the longest row ("New Incognito Window" and
         // its cap) without a cut. Height: the list's own.
         let sheetW = min(840, max(360, bounds.width - 48))
+        let modalItems: [(String, String)] = [
+            ("Switcher", "⌘K"),
+            ("Split / Private", "⌥↩"),
+            ("Focus / Private New", "⇧↩"),
+            ("Close Selected / Row", "⌘⌫"),
+            ("Jump Browser (Launcher)", "⌘1–7"),
+            ("Confirm Close", "⌘↩"),
+            ("Linked Scroll (Split)", "⌃⌥⇧L"),
+            ("Reload Both (Split)", "⌃⌥⇧R"),
+            ("Filter Lenses", "⌃⌥\\"),
+        ]
         let list = NSHostingView(
-            rootView: VStack(alignment: .leading, spacing: 20) {
+            rootView: VStack(alignment: .leading, spacing: 18) {
                 Text(Copy.Sheet.title).font(Font(Tokens.font(Tokens.sheetTitle))).tracking(Tokens.sheetTitle.tracking)
                 ShortcutList(columns: sheetW >= 720 ? 3 : 2)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Quick & Modal Shortcuts")
+                        .font(Font(Tokens.font(Tokens.sheetHead))).tracking(Tokens.sheetHead.tracking)
+                        .foregroundStyle(quiet)
+                    LazyVGrid(
+                        columns: [
+                            GridItem(.flexible(), spacing: 16),
+                            GridItem(.flexible(), spacing: 16),
+                            GridItem(.flexible(), spacing: 16),
+                        ], alignment: .leading, spacing: 6
+                    ) {
+                        ForEach(modalItems, id: \.0) { title, cap in
+                            HStack(spacing: 6) {
+                                Text(title).font(.system(size: Tokens.caption.size)).foregroundStyle(quiet).lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text(cap)
+                                    .font(.system(size: Tokens.keyCap.size, weight: .semibold))
+                                    .monospacedDigit()
+                                    .padding(.horizontal, 5)
+                                    .frame(minHeight: 17)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: Tokens.Radius.keyCap, style: .continuous)
+                                            .fill(Color.primary.opacity(Tokens.keyCapFill))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: Tokens.Radius.keyCap, style: .continuous)
+                                                    .strokeBorder(
+                                                        Color.primary.opacity(highContrast ? 0.50 : 0.14),
+                                                        lineWidth: highContrast ? 1 : 0.5))
+                                    )
+                                    .fixedSize()
+                            }
+                        }
+                    }
+                }
             }.padding(28).frame(width: sheetW, alignment: .topLeading))
         let fitH = list.fittingSize.height.rounded(.up)
         let maxH = max(280, bounds.height - 48)
         let sheetH = min(fitH, maxH)
         let (panel, content) = glass(NSSize(width: sheetW, height: sheetH), radius: Tokens.Radius.sheet)
+        panel.setAccessibilityElement(false)
+        panel.setAccessibilityRole(.sheet)
+        panel.setAccessibilityLabel(Copy.Sheet.title)
         if fitH > maxH {
             let scroll = NSScrollView(frame: content.bounds)
             scroll.hasVerticalScroller = true
@@ -106,15 +156,38 @@ extension CanvasView {
             list.frame = NSRect(x: 0, y: 0, width: sheetW, height: fitH)
             scroll.documentView = list
             content.addSubview(scroll)
+            shortcutScroll = scroll
         } else {
             list.frame = content.bounds
             list.autoresizingMask = [.width, .height]
             content.addSubview(list)
+            shortcutScroll = nil
         }
         openModal(.sheet, panel)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
         window?.makeFirstResponder(self)  // Escape comes here (keyDown)
         log("shortcuts: sheet open")
+    }
+    /// Handles keyboard scrolling for an overflowing ShortcutSheet. Returns true when handled.
+    func scrollShortcutSheet(keyCode: Int) -> Bool {
+        guard let scroll = shortcutScroll, let doc = scroll.documentView else { return false }
+        let clip = scroll.contentView
+        let maxY = max(0, doc.bounds.height - clip.bounds.height)
+        guard maxY > 0 else { return false }
+        let curY = clip.bounds.origin.y
+        let delta: CGFloat? =
+            switch keyCode {
+            case 125: 48  // Down
+            case 126: -48  // Up
+            case 121, 49: clip.bounds.height * 0.85  // Page Down / Space
+            case 116: -clip.bounds.height * 0.85  // Page Up
+            default: nil
+            }
+        guard let delta else { return false }
+        let nextY = min(max(curY + delta, 0), maxY)
+        clip.scroll(to: NSPoint(x: 0, y: nextY))
+        scroll.reflectScrolledClipView(clip)
+        return true
     }
 }

@@ -11,36 +11,44 @@ enum SettingsWindow {
     static var shownAt = 0.0  // a window asked for before this does not take the keyboard from Settings (mayFront)
     static var closeToken: NSObjectProtocol?
     private static var releaseWork: DispatchWorkItem?
+    /// Tracks which pane indices have already materialized their SwiftUI hosting controller.
+    private(set) static var materializedPanes: Set<Int> = []
+    private static var isMaking = false
     /// The window and its 5 panes; built at the first open, and again after `release`.
-    static func make() -> NSWindow {
+    /// Non-selected tabs instantiate their SwiftUI `NSHostingController` lazily on `willSelect` to cut open stalls.
+    static func make(initialPane: Int = 0) -> NSWindow {
         let tabs = Panes()
         tabs.tabStyle = .toolbar
         let c = Copy.Pref.self
-        let panes: [(String, String, AnyView)] = [
-            (c.appearance, "paintpalette", AnyView(AppearancePane())),
-            (c.canvas, "square.grid.3x3", AnyView(CanvasPane())),
-            (c.music, "music.note", AnyView(MusicPane())),
-            (c.shortcuts, "keyboard", AnyView(ShortcutsPane())),
-            (c.general, "gearshape", AnyView(GeneralPane())),
+        let specs: [(String, String, () -> AnyView)] = [
+            (c.appearance, "paintpalette", { AnyView(AppearancePane()) }),
+            (c.canvas, "square.grid.3x3", { AnyView(CanvasPane()) }),
+            (c.music, "music.note", { AnyView(MusicPane()) }),
+            (c.shortcuts, "keyboard", { AnyView(ShortcutsPane()) }),
+            (c.general, "gearshape", { AnyView(GeneralPane()) }),
         ]
-        for (title, icon, pane) in panes {
-            // No text colour for the whole pane: the system draws its lines and buttons from the same levels, and they
-            // were nearly white.
-            let h = NSHostingController(
-                rootView: SettingsScrollWrap(content: pane.formStyle(.grouped)).buttonBorderShape(.capsule))
-            h.title = title
-            let item = NSTabViewItem(viewController: h)
+        materializedPanes.removeAll()
+        isMaking = true
+        defer { isMaking = false }
+        let activeIdx = specs.indices.contains(initialPane) ? initialPane : 0
+        for (idx, (title, icon, builder)) in specs.enumerated() {
+            let container = LazyPaneContainer(title: title, builder: builder)
+            if idx == activeIdx {
+                container.ensureLoaded()
+                materializedPanes.insert(idx)
+            }
+            let item = NSTabViewItem(viewController: container)
             item.label = title
             item.image = NSImage(systemSymbolName: icon, accessibilityDescription: title)
             tabs.addTabViewItem(item)
         }
+        tabs.selectedTabViewItemIndex = activeIdx
         let w = NSWindow(contentViewController: tabs)
         w.styleMask = [.titled, .closable]
         w.toolbarStyle = .preference
         w.isReleasedWhenClosed = false
         // it opens over the full-screen canvas, not on another Space
         w.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
-        tabs.fit(animate: false)
         w.center()
         // 30 s after it closes the window and its panes are let go (the swatches stay in
         // AppearancePane.cache): a window you opened once is not 5 SwiftUI trees for the rest of the run.
@@ -56,6 +64,19 @@ enum SettingsWindow {
         }
         return w
     }
+    static func makePaneController(title: String, builder: () -> AnyView) -> NSViewController {
+        let h = NSHostingController(
+            rootView: SettingsScrollWrap(content: builder().formStyle(.grouped)).buttonBorderShape(.capsule))
+        h.title = title
+        return h
+    }
+    static func materializePane(at idx: Int, in tabs: Panes) {
+        guard !isMaking, !materializedPanes.contains(idx), tabs.tabViewItems.indices.contains(idx),
+            let container = tabs.tabViewItems[idx].viewController as? LazyPaneContainer
+        else { return }
+        container.ensureLoaded()
+        materializedPanes.insert(idx)
+    }
     /// Not while it shows. Also asked by macOS's memory warning (CanvasView.relieve).
     static func release() {
         releaseWork?.cancel()
@@ -66,6 +87,7 @@ enum SettingsWindow {
             closeToken.map(NotificationCenter.default.removeObserver)
             closeToken = nil
         }
+        materializedPanes.removeAll()
         AppearancePane.cache.removeAll()
         AppearancePane.lastCacheKey = ""
         AppearancePane.clearDrawGenerations()
@@ -84,9 +106,10 @@ enum SettingsWindow {
         releaseWork = nil
         SoundFX.warm()
         Backgrounds.settingsOpen = true
-        let w = window ?? make()
+        let w = window ?? make(initialPane: pane ?? 0)
         window = w
         if let pane, let tabs = w.contentViewController as? Panes, tabs.tabViewItems.indices.contains(pane) {
+            materializePane(at: pane, in: tabs)
             tabs.selectedTabViewItemIndex = pane
         }
         // With the keyboard in a tile the system's "main" screen is the hidden display, and center() put
@@ -165,12 +188,56 @@ private struct SettingsScrollWrap<Content: View>: View {
     }
 }
 
+/// Hosts a Settings pane's SwiftUI controller lazily so `NSTabViewItem.viewController` is never replaced after
+/// insertion (which triggers AppKit consistency exceptions on unselected tabs).
+final class LazyPaneContainer: NSViewController {
+    private let paneTitle: String
+    private let builder: () -> AnyView
+    private(set) var hosting: NSViewController?
+
+    init(title: String, builder: @escaping () -> AnyView) {
+        self.paneTitle = title
+        self.builder = builder
+        super.init(nibName: nil, bundle: nil)
+        self.title = title
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        view = NSView(frame: NSRect(x: 0, y: 0, width: 660, height: 320))
+    }
+
+    func ensureLoaded() {
+        guard hosting == nil else { return }
+        let h = SettingsWindow.makePaneController(title: paneTitle, builder: builder)
+        addChild(h)
+        h.view.frame = view.bounds
+        h.view.autoresizingMask = [.width, .height]
+        view.addSubview(h.view)
+        hosting = h
+    }
+}
+
 /// The window is as tall as the pane's controls; its top edge stays put when you switch panes, as in the system's
 /// own settings windows.
 final class Panes: NSTabViewController {
+    override func tabView(_ t: NSTabView, willSelect item: NSTabViewItem?) {
+        if let item, let idx = tabViewItems.firstIndex(of: item) {
+            SettingsWindow.materializePane(at: idx, in: self)
+        }
+        super.tabView(t, willSelect: item)
+    }
     override func tabView(_ t: NSTabView, didSelect item: NSTabViewItem?) {
         super.tabView(t, didSelect: item)
         fit(animate: !calm)
+    }
+    /// Escape closes Settings when no attached sheet or active text field editor owns focus.
+    override func cancelOperation(_ sender: Any?) {
+        guard let w = view.window, w.attachedSheet == nil, !(w.firstResponder is NSText) else {
+            super.cancelOperation(sender)
+            return
+        }
+        w.performClose(sender)
     }
     /// The pane grew or shrank (a row shows for Dusk only, a note for Desktop): the window follows, after
     /// SwiftUI's layout.
@@ -179,8 +246,9 @@ final class Panes: NSTabViewController {
     }
     func fit(animate: Bool) {
         guard let w = view.window, tabViewItems.indices.contains(selectedTabViewItemIndex),
-            let v = tabViewItems[selectedTabViewItemIndex].viewController?.view
+            let vc = tabViewItems[selectedTabViewItemIndex].viewController
         else { return }
+        let v = (vc as? LazyPaneContainer)?.hosting?.view ?? vc.view
         let vis = w.screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 860)
         var f = w.frameRect(forContentRect: NSRect(origin: .zero, size: v.fittingSize))
         f.size.height = min(f.height, max(280, vis.height - 48))

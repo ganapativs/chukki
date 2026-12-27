@@ -576,11 +576,16 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         lensIcon.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
         bodyContainer.addSubview(lensIcon)
 
-        let divColor = ink.withAlphaComponent(0.10).cgColor
+        let divColor = ink.withAlphaComponent(highContrast ? 0.45 : 0.10).cgColor
         for d in [topDivider, dockDivider, chipsDivider, footerDivider] {
             d.wantsLayer = true
             d.layer!.backgroundColor = divColor
             bodyContainer.addSubview(d)
+        }
+        if highContrast || solidMaterials {
+            layer?.borderWidth = highContrast ? 1 : 0.5
+            layer?.borderColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.16).cgColor
+            layer?.cornerRadius = Tokens.Radius.switcher
         }
         statusDot.wantsLayer = true
         statusDot.layer!.cornerRadius = 2.5
@@ -717,6 +722,7 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
                 : ink.withAlphaComponent(light ? 0.08 : 0.13).cgColor
             slot.row.restingFill = picked ? pickFill : nil
             slot.row.layer!.backgroundColor = slot.row.restingFill
+            slot.row.setAccessibilitySelected(picked)
             if slot.hasAltButton {
                 slot.altButton.restingFill =
                     ink.withAlphaComponent(picked ? (light ? 0.11 : 0.11) : (light ? 0.06 : 0.07)).cgColor
@@ -1010,6 +1016,7 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
                 slot.row.setAccessibilityElement(true)
                 slot.row.setAccessibilityRole(.button)
                 slot.row.setAccessibilityLabel("\(entry.title), \(entry.subtitle)")
+                slot.row.setAccessibilitySelected(slot.entryIndex == pickIndex)
                 slot.row.onClick = { [weak self] mods in
                     guard let self else { return }
                     let forcePriv = mods.contains(.option)
@@ -1142,6 +1149,28 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             let next = (cur + step + model.browsers.count) % model.browsers.count
             selectBrowser(model.browsers[next].bundleID)
             say(model.browsers[next].fullName)
+            return true
+        case #selector(NSResponder.insertTab(_:)):
+            if !visibleEntries.isEmpty {
+                pickIndex = (pickIndex + 1) % visibleEntries.count
+                if max(0, pickIndex - visibleMaxRows + 1) == visibleTop {
+                    updateSelectionHighlights()
+                } else {
+                    rebuildBody()
+                }
+                sayPick()
+            }
+            return true
+        case #selector(NSResponder.insertBacktab(_:)):
+            if !visibleEntries.isEmpty {
+                pickIndex = (pickIndex - 1 + visibleEntries.count) % visibleEntries.count
+                if max(0, pickIndex - visibleMaxRows + 1) == visibleTop {
+                    updateSelectionHighlights()
+                } else {
+                    rebuildBody()
+                }
+                sayPick()
+            }
             return true
         case #selector(NSResponder.insertNewline(_:)),
             #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):

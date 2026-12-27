@@ -127,6 +127,26 @@ extension CanvasView {
         }
     }
 
+    /// Invalidates cached non-stage screen geometry on display parameter or stage updates.
+    func invalidateRealScreenCache() {
+        cachedRealNSFrames = nil
+        cachedRealRects = nil
+    }
+
+    func cachedRealScreenNSFrames() -> [NSRect] {
+        if let hit = cachedRealNSFrames { return hit }
+        let fresh = Self.realScreenFrames()
+        cachedRealNSFrames = fresh
+        return fresh
+    }
+
+    func cachedRealScreenRects() -> [CGRect] {
+        if let hit = cachedRealRects { return hit }
+        let fresh = cachedRealScreenNSFrames().map { flipY($0) }
+        cachedRealRects = fresh
+        return fresh
+    }
+
     // No stream changes while the view moves: each size or rate change stretches 3 to 6 frames (Instruments: 26
     // to 39 late frames in 15 s with a pass a second mid-motion, 0 without). Only two passes run: one at a
     // flight's start (raises, lowers nothing) and one full pass at rest.
@@ -751,8 +771,10 @@ extension CanvasView {
     /// assigned to that stage place is in `want`, capping live lid windows to `places.count`.
     func lid(_ want: Set<CGWindowID>) {
         guard !Tile.quitting else { return }
+        // Fast-return when nothing is covered and nothing should be covered, skipping NSScreen queries.
+        if lids.isEmpty && want.isEmpty { return }
         let prevKeys = Set(lids.keys)
-        let real = Self.realScreenFrames()
+        let real = cachedRealScreenNSFrames()
         let realFrames = real.isEmpty ? [window?.screen?.frame ?? NSScreen.main?.frame ?? .zero] : real
         var evicted = false
         var evictedWindows: [NSWindow] = []
@@ -818,7 +840,7 @@ extension CanvasView {
                     ?? SolidStageWindow(level: .init(rawValue: 2), color: .black)
                 for u in group { u.setLidded(true) }
                 let wasHidden = !shared.isVisible || shared.alphaValue < 0.99
-                shared.setFrame(target, display: false)
+                if shared.frame != target { shared.setFrame(target, display: false) }
                 if CanvasView.lidOverlapsAnyRealScreen(shared.frame, realFrames: realFrames) {
                     for u in group {
                         lids[u.id] = nil
@@ -856,10 +878,9 @@ extension CanvasView {
         guard fly == nil, steering == nil, drag == nil, inside == nil, CACurrentMediaTime() - lastMove > 10 else {
             return armLidTrim()
         }
+        // SolidStageWindow uses layerContentsRedrawPolicy = .never and contents = nil (zero backing bitmap),
+        // so keeping retained pool frames avoids WindowServer setFrame resize IPC on the next lid cycle.
         while lidPool.count > cap { lidPool.removeLast().close() }
-        for w in lidPool where w.frame.width > 1 || w.frame.height > 1 {
-            w.setFrame(NSRect(origin: w.frame.origin, size: NSSize(width: 1, height: 1)), display: false)
-        }
     }
     /// macOS says memory is short (warning or critical): let go of what comes back by itself. That is the
     /// waiting covers (not while the view moves), idle Metal drawables, Core Image's pools, a

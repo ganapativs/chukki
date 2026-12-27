@@ -177,6 +177,13 @@ extension CanvasView {
         addSubview(p)
         firstRunHint = p
         rise(p)
+        setGlassActive(p, fly == nil && !outOfSight, allowHideLayer: false)
+        NSAccessibility.post(
+            element: p, notification: .announcementRequested,
+            userInfo: [
+                .announcement: "Quick start tips available",
+                .priority: NSAccessibilityPriorityLevel.low.rawValue,
+            ])
     }
 
     func dismissFirstRunHint(permanent: Bool) {
@@ -197,10 +204,15 @@ extension CanvasView {
 
     /// Opens the single glass card listing installed browsers with enabled/disabled toggles.
     func openBrowserPicker() {
-        let size = NSSize(width: 360, height: 340)
+        let rowCount = min(max(BrowserPickerModel.installedRows().count, 1), 7)
+        let cardH = CGFloat(158 + rowCount * 42)
+        let size = NSSize(width: 360, height: cardH)
         let (panel, content) = glass(size, radius: Tokens.Radius.sheet)
+        panel.setAccessibilityElement(false)
+        panel.setAccessibilityRole(.sheet)
+        panel.setAccessibilityLabel(Copy.BrowserPicker.title)
         let view = BrowserPickerCardView(
-            ink: ink,
+            ink: ink, size: size,
             onDone: { [weak self] in self?.closeModal() })
         view.frame = content.bounds
         view.autoresizingMask = [.width, .height]
@@ -209,7 +221,7 @@ extension CanvasView {
         modal?.backdrop.onClick = { [weak self] in self?.closeModal() }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
-        window?.makeFirstResponder(view)
+        view.focusInitialRow(in: window)
         log("browsers: picker open")
     }
 }
@@ -261,7 +273,7 @@ final class FirstRunHintPill: NSView {
         let tw = max(46, tourBtn.fittingSize.width.rounded(.up) + 14)
         let kw: CGFloat = 24
         let bw = max(68, browsersBtn.fittingSize.width.rounded(.up) + 14)
-        let cw: CGFloat = 22
+        let cw: CGFloat = 24
         let divW: CGFloat = 1
         let totalW = 14 + pw + 10 + divW + 10 + tw + gap + kw + gap + bw + gap + cw + 10
 
@@ -287,13 +299,25 @@ final class FirstRunHintPill: NSView {
             content.addSubview(btn)
             x += w + gap
         }
-        closeBtn.frame = NSRect(x: x, y: 7, width: cw, height: 22)
+        closeBtn.frame = NSRect(x: x, y: 6, width: cw, height: 24)
         content.addSubview(closeBtn)
 
         setAccessibilityElement(false)
-        setAccessibilityLabel(Copy.FirstRunHint.label)
+        setAccessibilityRole(.group)
+        setAccessibilityRoleDescription(Copy.FirstRunHint.label)
     }
     required init?(coder: NSCoder) { nil }
+
+    override func cancelOperation(_ sender: Any?) {
+        onDismiss()
+    }
+    override func keyDown(with e: NSEvent) {
+        if e.keyCode == 53 {
+            onDismiss()
+        } else {
+            super.keyDown(with: e)
+        }
+    }
 
     private static func makePillButton(
         title: String, toolTip: String? = nil, ink: NSColor, primary: NSColor, action: @escaping () -> Void
@@ -345,25 +369,58 @@ final class BrowserPickerCardView: NSView {
     private let ink: NSColor
     private let onDone: () -> Void
     private var rows: [BrowserDescriptor] = []
+    private var orderedCheckboxes: [NSButton] = []
     private var checkboxes: [String: NSButton] = [:]
+    private var focusedIndex = 0
     private let noteLabel: NSTextField
 
-    init(ink: NSColor, onDone: @escaping () -> Void) {
+    init(ink: NSColor, size: NSSize = NSSize(width: 360, height: 340), onDone: @escaping () -> Void) {
         self.ink = ink
         self.onDone = onDone
         self.noteLabel = textLabel(
             Copy.BrowserPicker.subtitle, Tokens.caption, ink.withAlphaComponent(Tokens.inkSecondary))
-        super.init(frame: NSRect(x: 0, y: 0, width: 360, height: 340))
+        super.init(frame: NSRect(origin: .zero, size: size))
         wantsLayer = true
+        if highContrast {
+            layer?.borderWidth = 1
+            layer?.borderColor = ink.withAlphaComponent(0.50).cgColor
+            layer?.cornerRadius = Tokens.Radius.sheet
+        }
         build()
     }
     required init?(coder: NSCoder) { nil }
 
     override var acceptsFirstResponder: Bool { true }
-    override func keyDown(with e: NSEvent) {
-        if e.keyCode == 53 || e.keyCode == 36 || e.keyCode == 76 {
-            onDone()
+    func focusInitialRow(in window: NSWindow?) {
+        focusedIndex = 0
+        if let first = orderedCheckboxes.first {
+            window?.makeFirstResponder(first)
         } else {
+            window?.makeFirstResponder(self)
+        }
+    }
+    func handleArrow(delta: Int) {
+        guard !orderedCheckboxes.isEmpty else { return }
+        focusedIndex = (focusedIndex + delta + orderedCheckboxes.count) % orderedCheckboxes.count
+        let cb = orderedCheckboxes[focusedIndex]
+        window?.makeFirstResponder(cb)
+        cb.setAccessibilityFocused(true)
+    }
+    func toggleFocused() {
+        guard orderedCheckboxes.indices.contains(focusedIndex) else { return }
+        orderedCheckboxes[focusedIndex].performClick(nil)
+    }
+    override func keyDown(with e: NSEvent) {
+        switch e.keyCode {
+        case 53, 36, 76:
+            onDone()
+        case 125:
+            handleArrow(delta: 1)
+        case 126:
+            handleArrow(delta: -1)
+        case 49:
+            toggleFocused()
+        default:
             super.keyDown(with: e)
         }
     }
@@ -371,6 +428,7 @@ final class BrowserPickerCardView: NSView {
     private func build() {
         subviews.forEach { $0.removeFromSuperview() }
         checkboxes.removeAll()
+        orderedCheckboxes.removeAll()
         rows = BrowserPickerModel.installedRows()
         let primary = ink.withAlphaComponent(Tokens.inkPrimary)
         let secondary = ink.withAlphaComponent(Tokens.inkSecondary)
@@ -384,26 +442,34 @@ final class BrowserPickerCardView: NSView {
         noteLabel.frame = NSRect(x: 20, y: bounds.height - 66, width: bounds.width - 40, height: 18)
         addSubview(noteLabel)
 
-        var y = bounds.height - 104
+        var y = bounds.height - 114
         if rows.isEmpty {
             let empty = textLabel(Copy.BrowserPicker.empty, Tokens.body, secondary)
-            empty.frame = NSRect(x: 20, y: y - 10, width: bounds.width - 40, height: 22)
+            empty.frame = NSRect(x: 20, y: y, width: bounds.width - 40, height: 22)
             addSubview(empty)
         } else {
             for b in rows.prefix(7) {
-                let icon = NSImageView(frame: NSRect(x: 20, y: y + 2, width: 20, height: 20))
+                let rowBox = NSView(frame: NSRect(x: 16, y: y, width: bounds.width - 32, height: 38))
+                rowBox.wantsLayer = true
+                rowBox.layer?.cornerRadius = Tokens.Radius.button
+                rowBox.layer?.borderWidth = highContrast ? 1 : Tokens.hairline
+                rowBox.layer?.borderColor = ink.withAlphaComponent(highContrast ? 0.45 : 0.10).cgColor
+                addSubview(rowBox)
+
+                let icon = NSImageView(frame: NSRect(x: 10, y: 9, width: 20, height: 20))
                 icon.image = NSWorkspace.shared.icon(forFile: b.url.path)
-                addSubview(icon)
+                rowBox.addSubview(icon)
 
                 let cb = NSButton(checkboxWithTitle: b.fullName, target: self, action: #selector(toggled(_:)))
                 cb.identifier = NSUserInterfaceItemIdentifier(b.bundleID)
                 cb.state = BrowserRegistry.shared.isBrowserEnabled(b.bundleID) ? .on : .off
                 cb.font = Tokens.font(Tokens.body)
-                cb.frame = NSRect(x: 48, y: y, width: bounds.width - 68, height: 24)
+                cb.frame = NSRect(x: 38, y: 7, width: rowBox.bounds.width - 46, height: 24)
                 cb.setAccessibilityLabel(b.fullName)
-                addSubview(cb)
+                rowBox.addSubview(cb)
                 checkboxes[b.bundleID] = cb
-                y -= 30
+                orderedCheckboxes.append(cb)
+                y -= 42
             }
         }
 
@@ -426,6 +492,12 @@ final class BrowserPickerCardView: NSView {
             haptic(.limit)
             noteLabel.stringValue = Copy.BrowserPicker.keepOne
             noteLabel.textColor = Tokens.danger(light: Settings.shared.theme.light)
+            NSAccessibility.post(
+                element: self, notification: .announcementRequested,
+                userInfo: [
+                    .announcement: Copy.BrowserPicker.keepOne,
+                    .priority: NSAccessibilityPriorityLevel.high.rawValue,
+                ])
         }
     }
 }

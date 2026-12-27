@@ -79,6 +79,7 @@ swap("scripts/build.sh", r"app\.chukki\.mac", mine)
 swap_all(sources, r"\"Chukki/", f'"{mine}/', min_count=5)
 swap("scripts/build.sh", r"<key>NSHighResolutionCapable</key><true/>", r"\g<0><key>LSUIElement</key><true/>")
 swap_all(sources, r"makeKeyAndOrderFront\(nil\)", "displayIfNeeded()", min_count=15)
+swap_all(sources, r"orderFront\(nil\)", "displayIfNeeded()", min_count=2)
 swap_all(sources, r"NSApp\.activate\(ignoringOtherApps: true\)", "()", min_count=17)
 swap("Sources/AppStates.swift", r"\(\)\n\s*window\?\.displayIfNeeded\(\)\n\s*window\?\.makeFirstResponder\(self\)\n", "\n")
 # Glass needs the screen, so it is drawn in its solid look.

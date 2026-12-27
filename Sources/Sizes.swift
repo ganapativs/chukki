@@ -683,8 +683,11 @@ extension CanvasView {
         )
         if !liveDragging {
             if pile(t) != nil, fan == nil, splitPair == nil, full == nil { layPiles() }
-            savePlaces()
-            layoutMap()
+            scheduleSavePlacesIfChanged()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !Tile.quitting else { return }
+                self.layoutMap()
+            }
         }
     }
 

@@ -26,9 +26,9 @@ struct LastHand {
     }
     mutating func noteReturn(_ at: Double) { enter = max(enter, at) }
     /// Command-Tab, a Return/Enter launch (Spotlight/Raycast), or a click in the Dock/link brought the app change.
-    func changedApp(_ at: Double, clickWindow: Double = 0.7) -> Bool {
+    func changedApp(_ at: Double, clickWindow: Double = 0.7, keyWindow: Double = 1.0) -> Bool {
         (-0.1..<0.4).contains(at - flags) || (-0.1..<clickWindow).contains(at - click)
-            || (-0.1..<1.0).contains(at - enter)
+            || (-0.1..<keyWindow).contains(at - enter)
     }
     /// What macOS says now: right, but nothing of the last half second.
     static func told() -> LastHand {

@@ -321,6 +321,7 @@ extension CanvasView {
         full = (t.id, t.want ?? t.size)
         log("focus: window \(t.id) fills the screen, its own size \(Int(t.size.width))x\(Int(t.size.height))")
         sizeLanded(t, target, immediate: true)
+        layoutRing()
     }
     /// The canvas has another size: it went to another screen, or into full screen. The view of a window in it fills that
     /// too. The browser follows at the end of a drag of the canvas's edge.
@@ -365,6 +366,7 @@ extension CanvasView {
                 if pile(t) != nil { layPiles() }
             }
         }
+        layoutRing()
     }
     /// The size to keep for the next start: not the screen's, when the window is in focus or was until a moment ago.
     func sizeKept(_ t: Tile) -> CGSize {
@@ -459,7 +461,7 @@ extension CanvasView {
             let d =
                 (page?.id == t.id && pageWideCrop != nil
                     ? stageBounds.at(CGPoint(x: r.midX, y: r.midY)) ?? r : stageRect(t)),
-            var p = CGEvent(source: nil)?.location, p.x >= d.minX, p.y >= d.minY
+            var p = CGEvent(source: nil)?.location, stageBounds.contains(p)
         else { return nil }
         // as pointer() does: a push can stand past the last display
         p = CGPoint(x: min(p.x, d.maxX - 1), y: min(p.y, d.maxY - 1))

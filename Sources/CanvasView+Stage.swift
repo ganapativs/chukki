@@ -70,6 +70,8 @@ extension CanvasView {
     private static var pendingTearOffInspecting: [pid_t: Int] = [:]
     private static var tearOffSpots: [CGWindowID: (point: CGPoint, at: Double)] = [:]
     private static var autoStagingIDs: [CGWindowID: (slot: Int, dest: CGRect, at: CFTimeInterval)] = [:]
+    static var hasPendingTearOffs: Bool { !pendingTearOffs.isEmpty }
+    static func isAutoStaging(_ id: CGWindowID) -> Bool { autoStagingIDs[id] != nil }
     private static var excludedPopups: [CGWindowID: Double] = [:]
     private static var dropPageRetries: [ObjectIdentifier: Int] = [:]
     private static var watchRetryGen: [pid_t: Int] = [:]
@@ -842,6 +844,7 @@ extension CanvasView {
     func whereStages() {
         stageBounds = Area(each: stageIDs.map { CGDisplayBounds($0) })
         Tile.areas = Dictionary(uniqueKeysWithValues: zip(stageIDs, stageBounds.each))
+        invalidateRealScreenCache()
     }
     func layoutStage(move: Bool = false, settled: Bool = false, fromScreenChange: Bool = false) {
         let id = CGMainDisplayID()
@@ -1522,6 +1525,7 @@ extension CanvasView {
         t.staged = true
         untuckWhenPlaced()  // Lid.swift
         goInNow(t)
+        consumePendingStageHandoff(for: t)
         newShape(t)
         streamsCheckDue = true
         if t.paused == .shared, isWaking(t) { finishWaking(t, animated: true) }
@@ -1780,6 +1784,7 @@ extension CanvasView {
             }
             guard still() else { return }
             self.raising += 1
+            self.focusSuppressor.mark(pid: t.pid, tileID: t.id, duration: 0.85)
             focusQueue.async {
                 AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
                 DispatchQueue.main.async {
@@ -3105,11 +3110,14 @@ extension CanvasView {
             || stagedChanged || miniChanged
         if changed || !settled {
             settled = false
-            // a full pass now when the view rests, else at the next rest; new tiles get their stream at once
-            updateLOD()
-            deferUnstagedLaunchStreams()
-            // Skip duplicate layoutMap() when updateLOD() just completed a full rest pass (which already called it).
-            if !settled || fly != nil || steering != nil { layoutMap() }
+            // Defer LOD/lid/map work past refresh()'s CATransaction.commit() so WindowServer never stalls
+            // lid setFrame IPC inside the refresh transaction.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !Tile.quitting else { return }
+                self.updateLOD()
+                self.deferUnstagedLaunchStreams()
+                if !self.settled || self.fly != nil || self.steering != nil { self.layoutMap() }
+            }
         }
     }
 
@@ -3529,6 +3537,7 @@ extension CanvasView {
                     if ![
                         kAXTitleChangedNotification, kAXMenuOpenedNotification, kAXMenuClosedNotification,
                         kAXUIElementDestroyedNotification, kAXWindowCreatedNotification,
+                        kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification,
                     ].contains(nameStr), nameStr != kAXMovedNotification || v.peeking == nil {
                         v.lookDue = true
                         // these change no window (or handle lookDue selectively in their handlers)
@@ -3542,6 +3551,8 @@ extension CanvasView {
                     case kAXMenuOpenedNotification, kAXMenuClosedNotification: v.lookMenus()
                     case kAXWindowCreatedNotification:
                         v.chromeMadeWindow(e)
+                    case kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification:
+                        v.browserWindowFocused(e, notification: nameStr)
                     default: break  // moved, to the Dock, back from it: the next look
                     }
                 }, &o) == .success, let o
@@ -3570,6 +3581,8 @@ extension CanvasView {
             if add(kAXWindowCreatedNotification) {
                 _ = add(kAXMenuOpenedNotification)
                 _ = add(kAXMenuClosedNotification)
+                _ = add(kAXFocusedWindowChangedNotification)
+                _ = add(kAXMainWindowChangedNotification)
                 DispatchQueue.main.async {
                     Self.watchRetryAttempts[pid] = nil
                     Self.watchRetryGen[pid] = nil
@@ -3835,15 +3848,21 @@ extension CanvasView {
     }
 
     private func handleKnownClosedWindow(id: CGWindowID, element e: AXUIElement) {
+        let wasExcludedPopup = Self.excludedPopups[id] != nil
         Self.pendingTearOffs.removeValue(forKey: id)
         Self.tearOffSpots.removeValue(forKey: id)
         Self.autoStagingIDs.removeValue(forKey: id)
         Self.excludedPopups.removeValue(forKey: id)
+        if wasExcludedPopup {
+            focusSuppressor.markOAuthPopupClosed()
+        }
         var tracked = movedOut[id] != nil || comingBack[id] != nil || knownPipAX[id] != nil || pipsOut[id] != nil
         knownPipAX[id] = nil
         pipsOut[id] = nil
         miniClosed.remove(id)
         if let p = pip, p.ax.map({ CFEqual($0, e) }) == true || p.id == id {
+            let savedSourceID = pipSourceID
+            let savedPid = p.pid
             tracked = true
             if let pid = p.pid, let o = watchers[pid], let ax = p.ax {
                 axQueue.async {
@@ -3861,10 +3880,12 @@ extension CanvasView {
             settled = false
             wake()
             log("pip: window \(p.id) closed, browser said so")
+            onPipDestroyed(sourceID: savedSourceID, pid: savedPid)
         }
         if let t = tiles[id] {
             tracked = true
             if !t.closing {
+                focusSuppressor.markTileClose(duration: 0.35)
                 t.setLidded(true)
                 closeLook(t)
                 log("closed: window \(id), Chrome said so")
