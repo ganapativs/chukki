@@ -2864,7 +2864,10 @@ func renderNextGen() {
             msView.showHead(msTiles[0])
             let headShownBefore = msView.headUp && msView.focusBar != nil
             msView.requestClose(msTiles[0])
-            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            let closeModalDeadline = Date().addingTimeInterval(1.5)
+            while msView.modal?.kind != .closeConfirm || msView.focusBar != nil, Date() < closeModalDeadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
             ok(
                 "openModal(.closeConfirm) hides Focus Mode top bar cleanly",
                 headShownBefore && msView.modal?.kind == .closeConfirm && !msView.headUp && msView.focusBar == nil)

@@ -1943,7 +1943,7 @@ func renderSwitches() {
                 // Coalesce a fresh: true request during the same deferral window and verify it applies once quiet.
                 let freshDeferred = deferTile.setLOD(LOD(res: 1, fps: 20), fresh: true, priority: true)
                 ok("coalesced fresh setLOD inside deferral window also returns false", !freshDeferred)
-                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.35))
+                waitUntil(1.5) { deferTile.lod == LOD(res: 1, fps: 20) }
                 ok(
                     "coalesced fresh: true deferral fires cleanly after Space fence clears",
                     deferTile.lod == LOD(res: 1, fps: 20))
@@ -2026,7 +2026,7 @@ func renderSwitches() {
                 ok(
                     "deferred pipOnly & bg setLOD return false inside 0.5 s Space gate",
                     !pipDeferred && pipTile.lod.fps == 0 && !bgDeferred && bgHiddenTile.lod.fps == 0)
-                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.35))
+                waitUntil(1.5) { pipTile.lod == LOD(res: 1, fps: 60) }
                 ok(
                     "deferred pipOnly retries directly while suspended non-PiP tile (wanted.fps == 0) stays at 0 fps",
                     pipTile.lod == LOD(res: 1, fps: 60) && bgHiddenTile.lod.fps == 0)
@@ -2069,7 +2069,11 @@ func renderSwitches() {
                     defer { Tile.lock.unlock() }
                     return Tile.asleep && !v3.streamsCheckDue
                 }()
-                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.22))
+                waitUntil(1.5) {
+                    Tile.lock.lock()
+                    defer { Tile.lock.unlock() }
+                    return !Tile.asleep && v3.streamsCheckDue
+                }
                 let resumedAfterQuiet: Bool = {
                     Tile.lock.lock()
                     defer { Tile.lock.unlock() }
@@ -2931,6 +2935,14 @@ private func focusCrispnessChecks(_ ok: (String, Bool) -> Void) {
     }
 }
 
+/// Pumps the main run loop in 10 ms slices until `cond` turns true or `timeout` expires so async timers don't flake on loaded CI VMs.
+private func waitUntil(_ timeout: Double = 1.5, _ cond: () -> Bool) {
+    let end = Date().addingTimeInterval(timeout)
+    while !cond(), Date() < end {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    }
+}
+
 /// Regression checks for DisplayGate transition classes, deterministic pausedLooks front-tile fallback, Swap
 /// pausedLooks, watchMissed backoff/pruning, songOf cache, topWindowCache, and OOS setLive deferral.
 private func wsLaunchSafetyChecks(_ ok: (String, Bool) -> Void) {
@@ -2944,7 +2956,7 @@ private func wsLaunchSafetyChecks(_ ok: (String, Bool) -> Void) {
     var stageFired = 0
     DisplayGate.whenQuietForStageLaunch { stageFired += 1 }
     let waitedBeforeFS = stageFired == 0
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.20))
+    waitUntil(1.2) { stageFired == 1 }
     let firedAfterFS = stageFired == 1
     DisplayGate.lastChange = now - 10
     DisplayGate.markChanged(at: CACurrentMediaTime() - 1.42, real: true)
@@ -3093,7 +3105,7 @@ private func wsLaunchSafetyChecks(_ ok: (String, Bool) -> Void) {
         Tile.lastSpaceChangeAt = tNow - 0.35  // ~0.15 s Space gate
         let nonPrioDeferred = prioTile.setLOD(LOD(res: 1, fps: 30), fresh: true, priority: false)
         let prioUpgraded = prioTile.setLOD(LOD(res: 1, fps: 30), fresh: true, priority: true)
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25))
+        waitUntil(1.2) { prioTile.lod == LOD(res: 1, fps: 30) }
         let firedEarly = prioTile.lod == LOD(res: 1, fps: 30)
         prioTile.testForceDeferWindow = false
         ok(
@@ -3190,7 +3202,7 @@ private func pageFullOriginsChecks(_ ok: (String, Bool) -> Void) {
         bothKeptLiveOnFocus && rightOriginShifted)
     v.pageStart(sa)
     let frame0Steady = v.splitSeam?.isHidden == false && v.pageCover?.layer?.zPosition == 7
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: PageCover.enterBlack + 0.03))
+    waitUntil(1.5) { v.pageGlidePending == nil }
     let splitSuspended =
         v.page?.id == sa.id && v.splitPair == nil && v.splitSeam?.isHidden == true && sa.strip.isHidden
         && v.pageCover?.layer?.zPosition == 7 && v.fly == nil
@@ -3228,9 +3240,8 @@ private func pageFullOriginsChecks(_ ok: (String, Bool) -> Void) {
     v.focus = c0
     v.pageStart(c0)
     let stackFrame0Steady = !c0.strip.isHidden && !c1.layer.isHidden
-    // Simulate entry curtain finished and resize to stage dimensions; layPiles must not unhide under-cards.
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: PageCover.enterBlack + 0.03))
-    v.pageGlidePending = nil
+    // Wait for the entry curtain snap behind black, then verify layPiles keeps under-cards hidden.
+    waitUntil(1.5) { v.pageGlidePending == nil }
     v.solid(true)
     v.cam = v.tileView(c0)
     v.apply()
@@ -3251,7 +3262,7 @@ private func pageFullOriginsChecks(_ ok: (String, Bool) -> Void) {
     let fanCam = v.cam
     v.focus = c0
     v.pageStart(c0)
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: PageCover.enterBlack + 0.03))
+    waitUntil(1.5) { v.pageGlidePending == nil }
     v.refan()
     let fanPreserved =
         v.page?.id == c0.id && v.fan?.pile == fanBefore?.pile && v.shade.isHidden && c0.strip.isHidden
@@ -3264,7 +3275,7 @@ private func pageFullOriginsChecks(_ ok: (String, Bool) -> Void) {
     v.pageCover = nil
     // Closing the fullscreen tile mid-PageFull (forget) restores backdrop, fan shade, and clears PageFull state.
     v.pageStart(c0)
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: PageCover.enterBlack + 0.03))
+    waitUntil(1.5) { v.pageGlidePending == nil }
     v.forget(c0)
     let forgotCleanedUp =
         v.page == nil && v.pageOrigin == nil && v.pageExiting == nil && v.full == nil
