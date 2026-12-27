@@ -1031,9 +1031,22 @@ private var sentTo: [String: (Double, Double)] = [:]
 /// not go there. still: no newer place was asked for.
 func moveSlider(_ e: AXUIElement, to f: Double, while still: @escaping () -> Bool = { true }) -> Bool {
     let page = pageOf(e)
+    let readMax = { () -> Double? in
+        let v = axValues(e, [kAXMaxValueAttribute])[0]
+        return (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap(Double.init)
+    }
     stirPage(page)
     usleep(15_000)
-    guard let most = (axValues(e, [kAXMaxValueAttribute])[0] as? NSNumber)?.doubleValue, most > 0 else { return false }
+    var maxValue = readMax()
+    if (maxValue ?? 0) <= 0 {
+        for _ in 0..<4 where still() {
+            usleep(40_000)
+            stirPage(page)
+            maxValue = readMax()
+            if (maxValue ?? 0) > 0 { break }
+        }
+    }
+    guard let most = maxValue, most > 0 else { return false }
     let t0 = CACurrentMediaTime()
     let ms = { Int((CACurrentMediaTime() - t0) * 1000) }
     var steps = 0

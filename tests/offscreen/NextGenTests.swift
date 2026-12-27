@@ -3105,6 +3105,31 @@ func renderNextGen() {
             "CanvasView.setTileSize updates both tileSize and workSize live",
             CanvasView.tileSize == CGSize(width: 2560, height: 1440)
                 && CanvasView.workSize.width == 2560 - 2 * CanvasView.margin)
+        // Regression: adaptToCurrentDisplay must not recurse synchronously when DisplayGate is quiet and an
+        // interaction/growing flag blocks adaptation; it must mark deferredSetLive = true and retry async.
+        if let scr = canvasScreen() {
+            let prevLastChange = DisplayGate.lastChange
+            let prevHz = Tile.activeMaxHz
+            let prevAdaptTileSize = CanvasView.tileSize
+            let (_, adaptView, _) = makeCanvas(theme: "Graphite")
+            defer {
+                adaptView.deferredSetLive = false
+                adaptView.growing = false
+                adaptView.testStage = false
+                Tile.activeMaxHz = prevHz
+                CanvasView.setTileSize(prevAdaptTileSize)
+                DisplayGate.lastChange = prevLastChange
+            }
+            DisplayGate.lastChange = CACurrentMediaTime() - DisplayGate.quietSeconds - 1
+            CanvasView.setTileSize(CGSize(width: 900, height: 600))
+            adaptView.testStage = true
+            adaptView.growing = true
+            adaptView.deferredSetLive = false
+            adaptView.adaptToCurrentDisplay(screen: scr)
+            ok(
+                "adaptToCurrentDisplay defers asynchronously without recursion when DisplayGate is quiet and blocked",
+                adaptView.deferredSetLive)
+        }
 
         // MARK: 9. Wave 2A Workbench — Park & Wake, Quick Open + Paste Links, Tab Drawer, Canvas Zones
         // 9.1 Park & Wake Workspaces + ScenesPanel a11y

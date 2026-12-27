@@ -784,9 +784,11 @@ extension CanvasView {
             let dy = cropRect.midY - cardFrame.midY
             let sx = max(0.35, min(2.0, cropRect.width / max(1, cardFrame.width)))
             let sy = max(0.35, min(2.0, cropRect.height / max(1, cardFrame.height)))
-            let start = CATransform3DConcat(
-                CATransform3DMakeScale(sx, sy, 1),
-                CATransform3DMakeTranslation(dx, dy, 0))
+            let cx = cardFrame.width / 2
+            let cy = cardFrame.height / 2
+            let start = CATransform3DTranslate(
+                CATransform3DScale(CATransform3DMakeTranslation(dx + cx, dy + cy, 0), sx, sy, 1),
+                -cx, -cy, 0)
             let a = Tokens.spring("transform", Tokens.miniMove)
             a.fromValue = NSValue(caTransform3D: start)
             a.toValue = NSValue(caTransform3D: CATransform3DIdentity)

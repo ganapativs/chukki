@@ -2028,6 +2028,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 if self.screenSettleNeeded { self.scheduleScreenSettle(delay: 0.3) }
                 if self.deferredSetLive {
                     self.deferredSetLive = false
+                    self.adaptToCurrentDisplay()
                     self.setLive()
                 }
             }

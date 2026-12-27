@@ -364,6 +364,10 @@ extension CanvasView {
         let trimmed = newPage.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isBareAppTitle(trimmed, app: t.appName) else { return }
         if let cur = t.song?.title, !cur.isEmpty, titlesMatch(trimmed, cur) { return }
+        if (t.song?.title ?? "").isEmpty {
+            if let so = t.soundOf, !so.isEmpty, titlesMatch(trimmed, so) { return }
+            if let played = t.playedOn, !played.isEmpty, titlesMatch(trimmed, played) { return }
+        }
         t.art = nil
         t.artOf = nil
         t.soundOf = nil

@@ -2225,6 +2225,25 @@
                     for: staleTile.id, title: "Video A - YouTube", playing: true, size: staleTile.size, now: 11)
                     == nil,
             "invalidateStaleMediaForTitleChange clears stale art, song, soundOf, and MediaLookupCache")
+        let pauseKeepTile = Tile(id: 99201, window: nil, size: CGSize(width: 1280, height: 800), origin: .zero)
+        pauseKeepTile.window = nil
+        pauseKeepTile.tabTitle = "Video A - YouTube"
+        pauseKeepTile.song = nil
+        pauseKeepTile.art = oldArtImg
+        pauseKeepTile.artOf = "Video A"
+        pauseKeepTile.soundOf = "Video A"
+        pauseKeepTile.playedOn = "Video A - YouTube"
+        pauseKeepTile.media = .quiet
+        mediaCanvas.tiles[pauseKeepTile.id] = pauseKeepTile
+        mediaCanvas.invalidateStaleMediaForTitleChange(pauseKeepTile, newPage: "Video A")
+        assert(
+            pauseKeepTile.soundOf == "Video A" && pauseKeepTile.artOf == "Video A" && pauseKeepTile.art != nil,
+            "invalidateStaleMediaForTitleChange preserves soundOf when audio suffix is removed on pause")
+        mediaCanvas.invalidateStaleMediaForTitleChange(pauseKeepTile, newPage: "Video B - YouTube")
+        assert(
+            pauseKeepTile.art == nil && pauseKeepTile.artOf == nil && pauseKeepTile.soundOf == nil
+                && pauseKeepTile.song == nil,
+            "invalidateStaleMediaForTitleChange clears art, artOf, soundOf, and song on Video A -> Video B")
 
         // PlayBar 120 Hz glass shaping throttle emits <= 60 updates/s and always flushes on settle.
         var accum = 0.0

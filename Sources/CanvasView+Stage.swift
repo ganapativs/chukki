@@ -607,25 +607,40 @@ extension CanvasView {
             syncDisplayLinkRate()
         }
         guard plan.needsStageSwap else { return }
+        let displayQuiet = DisplayGate.isQuiet()
+        let hasStage = !stages.isEmpty
         if canAdaptDisplayStage(
-            displayQuiet: DisplayGate.isQuiet(),
+            displayQuiet: displayQuiet,
             dyingEmpty: dying.isEmpty,
             growing: growing,
-            hasStage: !stages.isEmpty,
+            hasStage: hasStage,
             lidClosed: lidClosed(),
             systemAsleep: systemAsleep,
             sessionInactive: sessionInactive,
             pageUp: pageUp,
             inInteraction: inside != nil || fly != nil || steering != nil || drag != nil)
         {
+            deferredSetLive = false
             CanvasView.setTileSize(plan.tileSize)
             stageCutsCache = nil
             setLive()
-        } else if !stages.isEmpty {
+        } else if hasStage {
+            guard !deferredSetLive else { return }
             deferredSetLive = true
-            DisplayGate.whenQuiet { [weak self] in
-                guard let self, self.deferredSetLive, !Tile.quitting else { return }
-                self.adaptToCurrentDisplay()
+            if !displayQuiet {
+                DisplayGate.whenQuiet { [weak self] in
+                    guard let self, self.deferredSetLive, !Tile.quitting else { return }
+                    self.deferredSetLive = false
+                    self.adaptToCurrentDisplay()
+                }
+            } else {
+                // `DisplayGate.whenQuiet` invokes synchronously once quiet; retry asynchronously so another
+                // blocking condition (e.g. `growing` or an active interaction) cannot recurse synchronously.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                    guard let self, self.deferredSetLive, !Tile.quitting else { return }
+                    self.deferredSetLive = false
+                    self.adaptToCurrentDisplay()
+                }
             }
         }
     }
@@ -3807,6 +3822,9 @@ extension CanvasView {
                         if priv != t.incognito { t.incognito = priv }
                     }
                     self.name(t)
+                    if let played = t.playedOn, titlesMatch(played, page) {
+                        t.playedOn = self.pageName(t)
+                    }
                     self.invalidateStaleMediaForTitleChange(t, newPage: page)
                     if t.media == .quiet, soundSaid(title: s, tabs: []) != nil {
                         self.lookMedia(force: true)  // a new mark: never lost to the look of 0.5 s ago

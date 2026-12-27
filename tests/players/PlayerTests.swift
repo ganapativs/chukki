@@ -358,6 +358,17 @@ func runPlayers() {
     // Synthetic YouTube-watch-style fixture: video + scrubber above bottom 112 pt strip, channel avatar + stat row
     // inside bottom strip. PlayBar must show the video title + channel name and leave song.cover == nil.
     if let wt = of["window"] {
+        js("app", "a.pause()")
+        _ = get("show")
+        hookWeb.insert(wt.id)
+        wt.appName = "YouTube"
+        wt.song = nil
+        wt.art = nil
+        wt.artOf = nil
+        wt.soundOf = nil
+        wt.songName = nil
+        wt.songAt = -99
+        wt.songTitle = ""
         js("window", "location='/?watch&t=Sample+Video+Title'")
         _ = until(4) { value("window", "document.title") == "Sample Video Title - YouTube" }
         wt.tabTitle = "Sample Video Title - YouTube"

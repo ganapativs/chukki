@@ -86,6 +86,7 @@ swap("Sources/AppStates.swift", r"\(\)\n\s*window\?\.displayIfNeeded\(\)\n\s*win
 swap("Sources/Tokens.swift", r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceTransparency \}", "drawSolid }")
 # A hidden display that is not there, for see-through glass.
 swap("Sources/Backgrounds.swift", r"stage: !stages\.isEmpty\)", "stage: testStage)")
+swap("Sources/CanvasView+Stage.swift", r"let hasStage = !stages\.isEmpty", "let hasStage = !stages.isEmpty || testStage")
 swap("Sources/CanvasView.swift", r"var glassOn = false", "var testStage = false, glassOn = false")
 # The main screen is the one you work on, and it changes under a test when you go to another one.
 swap("Sources/Backgrounds.swift", r"\(window\?\.screen \?\? NSScreen\.main\)\?\.frame \?\? bounds", "testScreen ?? bounds")
