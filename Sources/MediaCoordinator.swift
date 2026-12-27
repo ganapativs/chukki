@@ -1576,7 +1576,9 @@ extension CanvasView {
             Tile.lock.unlock()
             strayKey(t)
         }
+        let wasRecording = t.media == .recording
         t.media = m
+        if wasRecording != (m == .recording) { syncZonesWithScreenShare() }
         if m == .audio {
             startOnsetVideoAndDRMScan(t, gen: nextOnsetGen)
         }

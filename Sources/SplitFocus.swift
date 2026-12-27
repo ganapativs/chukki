@@ -1049,6 +1049,7 @@ extension CanvasView {
         lookout = home  // a tap goes back to the view you came from
         focusOn(t)
         focus = t  // also while its window is not at its place yet
+        layoutRing()
         if !t.staged || t.ax == nil || t.app == nil {
             pausedLooks()
             fadeBars()
@@ -1164,6 +1165,7 @@ extension CanvasView {
             cam = adaptCamera(viewHome ?? splitState.from)
         }
         apply()
+        layoutRing()
         CATransaction.commit()
         if !stay {
             let dest = adaptCamera(viewHome ?? splitState.from)

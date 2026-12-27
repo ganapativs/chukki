@@ -562,7 +562,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         didSet {
             let wasMoving: Bool = if case .rest = oldValue { false } else { true }
             let nowMoving: Bool = if case .rest = motion { false } else { true }
-            if wasMoving != nowMoving { playBar?.eq.syncMotionPause() }
+            if wasMoving != nowMoving {
+                playBar?.eq.syncMotionPause()
+                filterLensBar?.setGlassActiveState(!nowMoving)
+            }
             if case .flying = motion, afterFlightPending {
                 afterFlightPending = false
                 afterFlightGen &+= 1

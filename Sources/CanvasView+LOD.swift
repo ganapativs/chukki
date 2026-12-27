@@ -283,6 +283,9 @@ extension CanvasView {
         }
         if full, fly == nil, steering == nil {
             layoutMap()
+            layoutZones()
+            syncPageWatchBadges()
+            restorePageCutouts()
             layoutClock()  // the exact zoom readout and ring and edge widths: mid-motion they move in steps
             fadeBars()  // the view moved under a pointer in a tile: does the tile cover the bars now
             // the stacks follow the zoom, their top card's size and the windows beside them

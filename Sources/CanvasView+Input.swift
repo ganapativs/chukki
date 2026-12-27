@@ -68,6 +68,12 @@ extension CanvasView {
         }
         if id == 41 { return focusSplitPair() }
         if id == 42 { return swapSplitPair() }
+        if id == 44 { return toggleFilterLensBar() }
+        if id == 45 {
+            _ = toggleLinkedScroll()
+            return
+        }
+        if id == 46 { return reloadBothSplitPanes() }
         if id == 1 { return goPointed() }
         if id == 57 {
             if let t = pointed() ?? focus ?? ordered.max(by: { $0.used < $1.used }) {
@@ -224,6 +230,7 @@ extension CanvasView {
             return
         }
         let starts = e.phase == .began || e.phase == .mayBegin || (scrollWaits && e.phase == .changed)
+        if isTabDrawerOpen, starts || (e.phase.isEmpty && e.momentumPhase.isEmpty) { closeTabDrawer() }
         if let pop = newWindowPopover {
             let p = convert(e.locationInWindow, from: nil)
             if !pop.frame.contains(p), starts || (e.phase.isEmpty && e.momentumPhase.isEmpty) {
@@ -241,6 +248,9 @@ extension CanvasView {
             guard screenRect(a).contains(p) else { return }
             if backIn(a, p, edge: true) {
                 pageScroll(e, first: starts)
+                if splitPair != nil, linkedScrollEnabled {
+                    _ = forwardLinkedScroll(deltaY: e.scrollingDeltaY, from: a)
+                }
             } else {
                 log("scroll: over window \(a.id), which is still yours, but the pointer cannot go in now: no pan")
             }
@@ -320,6 +330,7 @@ extension CanvasView {
             return
         }
         if e.phase == .began {
+            if isTabDrawerOpen { closeTabDrawer() }
             held = true
             rawL = nil
         }
@@ -362,6 +373,16 @@ extension CanvasView {
             return endRename(commit: true)
             // the toolbar's padding, the toast's text, the coach line: the press is theirs (mouseUp and
             // mouseDragged then do nothing)
+        }
+        if dismissTabDrawerIfClickOutside(convert(downAt, from: nil)) {
+            onBar = true
+            dragTile = nil
+            return
+        }
+        if handleZoneMouseDown(at: convert(downAt, from: nil)) {
+            onBar = true
+            dragTile = nil
+            return
         }
         if let w = mapPoint(e) {
             onMap = true
@@ -454,6 +475,7 @@ extension CanvasView {
             positioning: nil, at: CGPoint(x: v.minX + max(t.moreMark.frame.minX, 8), y: v.maxY + 2), in: self)
     }
     override func mouseDragged(with e: NSEvent) {
+        if handleZoneMouseDragged(at: convert(e.locationInWindow, from: nil)) { return }
         if pressOver || openerDown != nil { return }
         if splitPair != nil { return }  // no window and no view moves in an open split
         let p = e.locationInWindow
@@ -580,6 +602,7 @@ extension CanvasView {
         updateLOD()  // a mouse-up still in the queue ends nothing more: not a click on the tile, nor on its close mark
     }
     override func mouseUp(with e: NSEvent) {
+        if handleZoneMouseUp(at: convert(e.locationInWindow, from: nil)) { return }
         if let ph = markDown {
             markDown = nil
             pressMark(ph, false)
@@ -661,11 +684,13 @@ extension CanvasView {
                 if onBadge(t, p) {
                     fanOut(t)
                 } else {
+                    if handleDimmedTileClick(t) { return }
                     headerClicked = t
                     if !clickFocus(t) { jump(to: t) }
                 }  // the pile's badge; else the name: go there (a second click renames)
             }
         } else if let t = dragTile {
+            if handleDimmedTileClick(t) { return }
             let r = cam.toView(t.layer.frame)
             if t.paused != nil {
                 wakeUp(t)
@@ -806,6 +831,12 @@ extension CanvasView {
             if Int(e.keyCode) == kVK_Escape { closeNewWindowPopover(animated: true) }
             return
         }
+        if isCutoutCropActive, Int(e.keyCode) == kVK_Escape {
+            cancelCutoutCrop()
+            return
+        }
+        if handleWipeCompareKey(e) { return }
+        if handleFilterLensKey(e) { return }
         if let m = modal {
             if m.kind == .closeConfirm, closeConfirm?.handleKeyDown(e) == true { return }
             if m.kind == .sheet, scrollShortcutSheet(keyCode: Int(e.keyCode)) { return }
@@ -820,6 +851,19 @@ extension CanvasView {
         {
             return openSwitcher()
         }  // the usual search key. In a page it is the page's own (Slack, Notion): there Control-Option-K
+        if Int(e.keyCode) == kVK_ANSI_V,
+            e.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+            Self.canHandleCanvasKey(
+                inside: inside != nil, pipInside: pipInside, modalOpen: modal != nil,
+                popoverOpen: newWindowPopover != nil, renaming: renaming != nil,
+                fanOpen: fan != nil, splitOpen: splitPair != nil,
+                cutoutCrop: isCutoutCropActive, wipeActive: wipeCompareOverlay != nil,
+                firstResponderIsText: window?.firstResponder is NSText,
+                appActive: NSApp.isActive, hasShortcutMods: false),
+            pasteLinksFromClipboard()
+        {
+            return
+        }
         // the selection (Picks.swift): Escape ends it, Command-Delete closes it, as Finder's keys
         if !chosen.isEmpty, fan == nil {
             if Int(e.keyCode) == kVK_Escape { return choose([]) }

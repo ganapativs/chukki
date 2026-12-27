@@ -2767,6 +2767,9 @@ extension CanvasView {
                             }
                             self.name(t)
                             if t.appIcon != nil { self.layoutStrip(t) }
+                            if !self.adoptPendingBrowserSwapIfMatching(t) && !self.applyPendingWakeIfNeeded(for: t) {
+                                _ = self.applyPendingLinkIfNeeded(for: t)
+                            }
                             log(
                                 "new: window \(w.windowID) \(mine ? "asked" : tearSpot != nil ? "torn-off tab" : "from \(t.appName ?? "Chrome")")\(hooks ? " \"\(w.title ?? "")\"" : "") -> place \(t.slot)\(alreadyAtPreStaged != nil ? " (pre-staged)" : "")\(isLaunchPriority ? " (prioritized)" : "")"
                             )
@@ -3310,6 +3313,11 @@ extension CanvasView {
         Self.autoStagingIDs.removeValue(forKey: t.id)
         Self.excludedPopups.removeValue(forKey: t.id)
         miniClosed.remove(t.id)
+        clearSwitchBrowserState(for: t.id)
+        clearPageWatch(for: t.id)
+        syncPageCutouts()
+        syncWipeCompare()
+        syncQuickPeek()
         hold = holdStep(hold, .gone(t))  // not yours any more, and its last picture (about 27.6 MB) is let go
         // the metal layer's 2 drawables (54 MB) and its hold on the tile go now, not at the next report
         if directTile === t { endDirect(keep: false) }
@@ -3793,6 +3801,7 @@ extension CanvasView {
                         if priv != t.incognito { t.incognito = priv }
                     }
                     self.name(t)
+                    self.invalidateStaleMediaForTitleChange(t, newPage: page)
                     if t.media == .quiet, soundSaid(title: s, tabs: []) != nil {
                         self.lookMedia(force: true)  // a new mark: never lost to the look of 0.5 s ago
                     } else if t.media != .quiet || self.mediaOn && t.isWeb,

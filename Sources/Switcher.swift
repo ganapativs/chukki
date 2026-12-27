@@ -1131,7 +1131,13 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                 return
             }
         #endif
-        v.openURLInBrowser(qo.url, browserID: qo.browserID, incognito: incognito, splitWith: anchor)
+        if qo.isURL && !incognito && !split {
+            v.openOrFocusURL(qo.url) { url in
+                v.openURLInBrowser(url, browserID: qo.browserID, incognito: false, splitWith: nil)
+            }
+        } else {
+            v.openURLInBrowser(qo.url, browserID: qo.browserID, incognito: incognito, splitWith: anchor)
+        }
         log("switcher: quick open (\(qo.isURL ? "url" : "search"), incognito=\(incognito), split=\(split))")
     }
 

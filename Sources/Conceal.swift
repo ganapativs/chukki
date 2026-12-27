@@ -190,6 +190,10 @@ extension CanvasView {
         t.focusSnap = nil
         let (picture, part) = (t.layer.contents, t.layer.contentsRect)
         concealed.insert(String(t.id))
+        clearPageWatch(for: t.id)
+        syncPageCutouts()
+        syncWipeCompare()
+        syncQuickPeek()
         setPaused(t, .concealed)
         keysHome(t)  // what you type goes to the canvas from now on, not into a page you cannot see
         log("conceal: window \(t.id) hidden")

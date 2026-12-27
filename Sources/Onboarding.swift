@@ -63,7 +63,9 @@ extension TourInput {
             Copy.key(AppDelegate.menuKeys[i - 60].id).title
         case .key(let i):
             [
-                40: "Fan out a stack", 41: "Split", 42: "Swap the split", 43: "Scenes", 50: "Back", 51: "Forward",
+                40: "Fan out a stack", 41: "Split", 42: "Swap the split", 43: "Scenes",
+                44: "Filter lenses", 45: "Linked scroll", 46: "Reload both windows",
+                50: "Back", 51: "Forward",
                 52: "Search", 53: "All shortcuts", 54: "Last window", 56: "The playing video", 57: "Focus",
                 58: "Lock the view", 59: "Zen mode",
             ][i]

@@ -2425,6 +2425,10 @@ extension CanvasView {
         window?.appearance = NSAppearance(named: th.light ? .aqua : .darkAqua)
         timeClock.paint(th.ink)
         (splitSeam ?? splitState.cachedSeam)?.paintTheme()
+        restylePageCutouts(th)
+        restylePageWatchBadges(th)
+        restyleWipeAndPeek(th)
+        layoutZones()
         for t in tiles.values {
             t.label.foregroundColor =
                 th.ink(Tokens.onCanvas(t === hovered ? Tokens.inkPrimary : Tokens.inkSecondary)).cgColor

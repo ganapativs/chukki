@@ -446,7 +446,11 @@ extension CanvasView {
             show(t, surface, sampleBuffer: frame.sampleBuffer)
             if t.unveil || isWaking(t) || t.paused == .stale || t.frostSpot != nil { firstPicture(t) }
             t.pickFilter(cam.scale * (window?.backingScaleFactor ?? 2))
+            if armedPageWatchCount > 0 { evaluatePageWatchFrame(tile: t, digest: nil) }
         }  // Loader.swift: once per tile
+        syncPageCutouts()
+        syncWipeCompare()
+        syncQuickPeek()
         CATransaction.commit()
         if Perf.on, directTile == nil {
             // in a frame its own commit comes later (Perf.frame)
@@ -620,6 +624,9 @@ extension CanvasView {
         // Per frame the map's view ring only; the blocks and the zoom readout at rest
         // (updateLOD). In this commit: one a frame, not two
         layoutMap(ringOnly: true)
+        if armedPageWatchCount > 0 { syncPageWatchBadges() }
+        if !flying { layoutZones() }
+        if filterLensBar != nil { layoutFilterLensBar() }
         CATransaction.commit()
         if !flying { updateNearShade() }
     }

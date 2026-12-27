@@ -1219,7 +1219,7 @@ func renderNextGen() {
         func inSeam(_ b: Press) -> NSRect { b.convert(b.bounds, to: seam) }
         ok(
             "\(tag): each button on the bar says what it does",
-            buttons().count == 7 && buttons().allSatisfy { !($0.toolTip ?? "").isEmpty }
+            buttons().count == 9 && buttons().allSatisfy { !($0.toolTip ?? "").isEmpty }
                 && buttons().allSatisfy { b in buttons().allSatisfy { $0 === b || !inSeam(b).intersects(inSeam($0)) } })
         let (left, right) = (button("Hide the left window")!, button("Hide the right window")!)
         let bar = left.superview!

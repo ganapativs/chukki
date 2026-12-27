@@ -651,8 +651,10 @@ extension CanvasView {
         }
         if toolTip != tip { toolTip = tip }
         cornerCursor(t == nil && openerOn == nil ? corner(at: p) : nil)
+        updateQuickPeek(at: p, optionHeld: e.modifierFlags.contains(.option))
     }
     override func mouseExited(with e: NSEvent) {
+        dismissQuickPeek()
         overMap(nil)
         hover(nil)
         hoverMark(nil)
@@ -827,7 +829,13 @@ extension CanvasView {
         // them.
         if onBars(p) || u.0 == .bar { return }
         // In the window you work in the pointer is on the stage, and the menu is Chrome's.
-        guard var t = u.1 ?? headerTile(at: p) else { return canvasMenu(e, p) }
+        guard var t = u.1 ?? headerTile(at: p) else {
+            if let zm = zoneContextMenu(at: p) {
+                NSMenu.popUpContextMenu(zm, with: e, for: self)
+                return
+            }
+            return canvasMenu(e, p)
+        }
         guard t.id != 0 else { return }
         if isHiddenCard(t), let top = pile(t)?.first { t = top }
         endRename(commit: true)
@@ -860,6 +868,12 @@ extension CanvasView {
                 item(Copy.Strip.stack, "stack", #selector(stackPicks), keyId: "stackPicks")
             }
             item(Copy.Strip.colour, "colour", nil, colours)
+            let newZone = m.addItem(
+                withTitle: "New Zone from Selection\u{2026}", action: #selector(newZoneFromSelectionItem(_:)),
+                keyEquivalent: "")
+            newZone.image = NSImage(systemSymbolName: "rectangle.dashed", accessibilityDescription: nil)
+            newZone.target = self
+            newZone.tag = Int(t.id)
         } else {
             let halves = split(of: t) != nil
             if halves {  // Fit and Focus would both open it
@@ -883,6 +897,55 @@ extension CanvasView {
             item(pinTitle, "pinLive", #selector(pinLiveItem(_:)))
             m.items.last?.isEnabled = pinned || canPinLive(t)
             m.items.last?.state = pinned ? .on : .off
+            let tabsItem = m.addItem(withTitle: "Tabs\u{2026}", action: #selector(tabDrawerItem(_:)), keyEquivalent: "")
+            tabsItem.image = NSImage(systemSymbolName: "square.on.square", accessibilityDescription: nil)
+            tabsItem.target = self
+            tabsItem.tag = Int(t.id)
+            if let bm = switchBrowserMenu(for: t) {
+                let bi = NSMenuItem(title: bm.title, action: nil, keyEquivalent: "")
+                bi.submenu = bm
+                bi.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: bm.title)
+                m.addItem(bi)
+            }
+            if !isConcealed(t) {
+                let cutItem = m.addItem(
+                    withTitle: "Pin Live Cutout\u{2026}", action: #selector(pinCutoutItem(_:)), keyEquivalent: "")
+                cutItem.image = NSImage(systemSymbolName: "crop", accessibilityDescription: nil)
+                cutItem.target = self
+                cutItem.tag = Int(t.id)
+
+                let watchMenu = NSMenu(title: "Watch for Changes")
+                watchMenu.autoenablesItems = false
+                let curMode = pageWatchMode(for: t.id)
+                for (title, mode) in [
+                    ("Any Change", PageWatchMode.anyChange), ("Until Still", PageWatchMode.untilStill),
+                ] {
+                    let wi = watchMenu.addItem(
+                        withTitle: title, action: #selector(watchModeItem(_:)), keyEquivalent: "")
+                    wi.target = self
+                    wi.tag = Int(t.id)
+                    wi.representedObject = mode.rawValue
+                    wi.state = curMode == mode ? .on : .off
+                }
+                if curMode != nil {
+                    watchMenu.addItem(.separator())
+                    let stop = watchMenu.addItem(
+                        withTitle: "Stop Watching", action: #selector(stopWatchItem(_:)), keyEquivalent: "")
+                    stop.target = self
+                    stop.tag = Int(t.id)
+                }
+                let watchItem = NSMenuItem(title: "Watch for Changes", action: nil, keyEquivalent: "")
+                watchItem.image = NSImage(systemSymbolName: "eye", accessibilityDescription: nil)
+                watchItem.submenu = watchMenu
+                m.addItem(watchItem)
+            }
+            if splitPair != nil || split(of: t) != nil {
+                let wipeItem = m.addItem(
+                    withTitle: "Wipe Compare\u{2026}", action: #selector(wipeCompareItem(_:)), keyEquivalent: "")
+                wipeItem.image = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: nil)
+                wipeItem.target = self
+                wipeItem.tag = Int(t.id)
+            }
             m.addItem(.separator())
             // Stack With: every other tile by name (this tile's whole pile goes on top of that one's);
             // Unstack: only for a tile in a pile.
@@ -1008,6 +1071,13 @@ extension CanvasView {
         m.addItem(.separator())
         item("all", #selector(allItem))
         item("goto", #selector(gotoItem))
+        if !ordered.isEmpty {
+            m.addItem(.separator())
+            let park = m.addItem(
+                withTitle: "Park Workspace\u{2026}", action: #selector(parkWorkspaceItem), keyEquivalent: "")
+            park.image = NSImage(systemSymbolName: "archivebox", accessibilityDescription: nil)
+            park.target = self
+        }
         log("menu: right-click on empty canvas")
         NSMenu.popUpContextMenu(m.withIcons, with: e, for: self)
     }
@@ -1068,6 +1138,41 @@ extension CanvasView {
     }
     @objc func unstackItem(_ i: NSMenuItem) { if let t = tiles[CGWindowID(i.tag)] { unstack(t) } }
     @objc func pinLiveItem(_ i: NSMenuItem) { if let t = tiles[CGWindowID(i.tag)] { togglePinLive(t) } }
+    @objc func tabDrawerItem(_ i: NSMenuItem) {
+        guard let t = tiles[CGWindowID(i.tag)] else { return }
+        let r = cam.toView(t.layer.frame)
+        let anchor = CGRect(x: r.maxX - 44, y: r.maxY, width: 40, height: CanvasView.header)
+        toggleTabDrawer(for: t, anchorViewRect: anchor)
+    }
+    @objc func pinCutoutItem(_ i: NSMenuItem) {
+        if let t = tiles[CGWindowID(i.tag)] { startCutoutCrop(for: t) }
+    }
+    @objc func watchModeItem(_ i: NSMenuItem) {
+        guard let t = tiles[CGWindowID(i.tag)], let raw = i.representedObject as? String,
+            let mode = PageWatchMode(rawValue: raw)
+        else { return }
+        if pageWatchMode(for: t.id) != nil { clearPageWatch(for: t.id) }
+        togglePageWatch(for: t, mode: mode)
+    }
+    @objc func stopWatchItem(_ i: NSMenuItem) { clearPageWatch(for: CGWindowID(i.tag)) }
+    @objc func wipeCompareItem(_ i: NSMenuItem) {
+        if splitPair != nil {
+            startWipeCompareFromSplit()
+        } else if let t = tiles[CGWindowID(i.tag)], let p = split(of: t), let l = tiles[p.left], let r = tiles[p.right]
+        {
+            startWipeCompare(left: l, right: r)
+        }
+    }
+    @objc func newZoneFromSelectionItem(_ i: NSMenuItem) {
+        guard let t = tiles[CGWindowID(i.tag)] else { return }
+        let members = targets(t)
+        let nextIndex = canvasZones.count + 1
+        _ = createZone(named: "Zone \(nextIndex)", colorIndex: canvasZones.count % 8, around: members)
+    }
+    @objc func parkWorkspaceItem() {
+        let name = "Workspace \(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short))"
+        parkScene(named: name)
+    }
     @objc func colourItem(_ i: NSMenuItem) {
         if let t = tiles[CGWindowID(i.tag)], let n = i.representedObject as? String {
             targets(t).forEach { setColour($0, n) }

@@ -1260,6 +1260,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             + [
                 (kVK_ANSI_S, both, 40), (kVK_ANSI_D, both, 41), (kVK_ANSI_X, both, 42),
                 (kVK_ANSI_L, both, 58), (kVK_ANSI_Z, both, 59),
+                (kVK_ANSI_Backslash, both, 44),
+                (kVK_ANSI_L, both | shiftKey, 45),
+                (kVK_ANSI_R, both | shiftKey, 46),
             ]
             + [
                 (kVK_ANSI_LeftBracket, both, 50), (kVK_ANSI_RightBracket, both, 51), (kVK_ANSI_K, both, 52),

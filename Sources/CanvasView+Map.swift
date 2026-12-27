@@ -231,7 +231,9 @@ extension CanvasView {
         if let m = modal, let h, h.isDescendant(of: m.backdrop) || h.isDescendant(of: m.panel) { return h }
         // The mini player's keys, line, rows and right click all get a press, not only its keys.
         if let h,
-            [mini, playBar, zenPill, splitSeam, newWindowPopover].contains(where: { $0.map(h.isDescendant) == true })
+            [mini, playBar, zenPill, splitSeam, newWindowPopover, tabDrawerPopover, filterLensBar].contains(where: {
+                $0.map(h.isDescendant) == true
+            })
         {
             return h
         }
@@ -243,7 +245,11 @@ extension CanvasView {
     func onBars(_ p: CGPoint) -> Bool {
         headZone?.contains(p) == true
             || splitSeam.map { !$0.isHidden && $0.alphaValue > 0 && $0.takes($0.convert(p, from: self)) } == true
-            || [toolbar, playBar, toast, coach, pickBar, fpsBox, zenPill, newWindowPopover].contains {
+            || [
+                toolbar, playBar, toast, coach, pickBar, fpsBox, zenPill, newWindowPopover, tabDrawerPopover,
+                filterLensBar,
+            ]
+            .contains {
                 $0.map { !$0.isHidden && $0.alphaValue > 0 && $0.frame.contains(p) } ?? false
             }
     }
@@ -550,6 +556,11 @@ extension CanvasView {
         // what lies behind the blur is out of reach, as for the pointer
         if let m = modal { return NSAccessibility.unignoredChildren(from: [m.panel]) }
         if let pop = newWindowPopover { return NSAccessibility.unignoredChildren(from: [pop]) }
+        if let pop = tabDrawerPopover { return NSAccessibility.unignoredChildren(from: [pop]) }
+        if isCutoutCropActive {
+            return NSAccessibility.unignoredChildren(from: subviews.filter { $0 is CutoutCropOverlay })
+        }
+        if let wipe = wipeCompareOverlay { return NSAccessibility.unignoredChildren(from: [wipe]) }
         for id in axItems.keys where tiles[id] == nil { axItems[id] = nil }
         let items = ordered.filter { !isHiddenCard($0) }.map { t -> AXItem in
             let e =
@@ -640,7 +651,7 @@ extension CanvasView {
             ])
             return e
         }
-        return (super.accessibilityChildren() ?? []) + items + out
+        return (super.accessibilityChildren() ?? []) + zoneAccessibilityElements() + items + out
     }
 
     /// The canvas point under the pointer when the pointer is on the map.
